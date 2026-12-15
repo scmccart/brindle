@@ -19,6 +19,7 @@ use gpui::{
 
 use crate::a11y::{Role, Semantic as _, Semantics};
 use crate::primitives::focus_visible::focus_from_pointer;
+use crate::primitives::text_selection::{is_word_char, word_bounds};
 use crate::actions::{
     TextInputBackspace, TextInputCopy, TextInputCut, TextInputDelete, TextInputDeleteWordBack, TextInputEnd,
     TextInputHome, TextInputLeft, TextInputPaste, TextInputRight, TextInputSelectAll, TextInputSelectEnd, TextInputSelectHome,
@@ -102,10 +103,6 @@ pub fn many_lines(text: &str) -> String {
             c => Some(c),
         })
         .collect()
-}
-
-fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
 }
 
 /// How a run of an input's text is underlined.
@@ -384,18 +381,11 @@ impl EditState {
     /// Double-click: selects the word (or run of separators) at `offset`.
     pub fn select_word_at(&mut self, offset: usize) {
         let offset = self.clamp(offset);
-        let word = |c: char| is_word_char(c);
-        let kind = self.text[offset..].chars().next().or_else(|| self.text[..offset].chars().next_back());
-        let Some(kind) = kind.map(word) else { return };
-        let start = self.text[..offset]
-            .char_indices()
-            .rev()
-            .take_while(|(_, c)| word(*c) == kind)
-            .last()
-            .map_or(offset, |(ix, _)| ix);
-        let end = offset
-            + self.text[offset..].char_indices().find(|(_, c)| word(*c) != kind).map_or(self.text.len() - offset, |(ix, _)| ix);
-        self.select(start..end, false);
+        if self.text.is_empty() {
+            return;
+        }
+        let word = word_bounds(&self.text, offset);
+        self.select(word, false);
     }
 
     pub fn to_utf16(&self, offset: usize) -> usize {

@@ -584,6 +584,190 @@ pub fn tooltip_at(links: &[InlineLink], index: usize) -> Option<&SharedString> {
     links.iter().find(|link| link.range.contains(&index)).and_then(|link| link.tooltip.as_ref())
 }
 
+// ---- the texts, for selecting and copying -----------------------------------------
+
+/// What kind of text a [`TextLeaf`] is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LeafKind {
+    Paragraph,
+    Heading,
+    /// A code block's code, and whether its text ended in a line break that
+    /// isn't drawn ([`Code::copy_text`] gives it back).
+    Code { ends_in_break: bool },
+    /// A table cell: the table's number among the response's tables, its
+    /// row as drawn (0 the head, body rows from 1) and its column.
+    Cell { table: usize, row: usize, column: usize },
+}
+
+/// Where a [`TextLeaf`] sits in a list: the outermost list's number among
+/// the response's lists, how deep it is nested (0 in an outermost list's
+/// item), and, on an item's first text, the item's marker as shown (`•`,
+/// `3.`, `[ ]`, `3. [x]`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemPlace {
+    pub list: usize,
+    pub depth: usize,
+    pub marker: Option<SharedString>,
+}
+
+/// One selectable text of a response, in the order [`Response`] draws
+/// them: its index in that walk (each paragraph, heading, table cell and
+/// code block one, as the element ids count them), the string it shows,
+/// its kind, its list item if it is in one, and how many quotes hold it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextLeaf {
+    pub index: usize,
+    pub text: SharedString,
+    pub kind: LeafKind,
+    pub item: Option<ItemPlace>,
+    pub quote: usize,
+}
+
+/// The texts `blocks` draw, in [`Response`]'s walk order. List markers,
+/// task marks, quote bars and rules are not texts; neither are a code
+/// block's line numbers.
+pub fn text_leaves<'a>(blocks: impl IntoIterator<Item = &'a RichBlock>) -> Vec<TextLeaf> {
+    let mut walk = LeafWalk::default();
+    for block in blocks {
+        walk.block(block);
+    }
+    walk.leaves
+}
+
+#[derive(Default)]
+struct LeafWalk {
+    leaves: Vec<TextLeaf>,
+    lists: usize,
+    tables: usize,
+    quote: usize,
+    /// The list item being walked: its outermost list, its depth, and the
+    /// marker its first text takes, until a text takes it.
+    item: Option<(usize, usize, Option<SharedString>)>,
+}
+
+impl LeafWalk {
+    fn push(&mut self, text: SharedString, kind: LeafKind) {
+        let item = self.item.as_mut().map(|(list, depth, marker)| ItemPlace { list: *list, depth: *depth, marker: marker.take() });
+        self.leaves.push(TextLeaf { index: self.leaves.len(), text, kind, item, quote: self.quote });
+    }
+
+    fn block(&mut self, block: &RichBlock) {
+        match block {
+            RichBlock::Paragraph(text) => self.push(text.text().clone(), LeafKind::Paragraph),
+            RichBlock::Heading { text, .. } => self.push(text.text().clone(), LeafKind::Heading),
+            RichBlock::Code(code) => self.push(code.shown().clone(), LeafKind::Code { ends_in_break: code.ends_in_break }),
+            RichBlock::List { kind, items } => {
+                let outer = self.item.clone();
+                let (list, depth) = match &outer {
+                    Some((list, depth, _)) => (*list, depth + 1),
+                    None => {
+                        self.lists += 1;
+                        (self.lists - 1, 0)
+                    }
+                };
+                for (index, item) in items.iter().enumerate() {
+                    let shown = list_marker(*kind, index, item.task);
+                    let mark = item.task.map(|task| match task {
+                        Task::Open => "[ ]",
+                        Task::Done => "[x]",
+                    });
+                    let own = match (shown, mark) {
+                        (Some(shown), Some(mark)) => Some(SharedString::from(format!("{shown} {mark}"))),
+                        (Some(shown), None) => Some(shown),
+                        (None, Some(mark)) => Some(SharedString::from(mark)),
+                        (None, None) => None,
+                    };
+                    // An item that opens with a nested list: the outer
+                    // item's marker, not yet taken, goes before its own.
+                    let pending = self.item.as_mut().and_then(|(_, _, marker)| marker.take());
+                    let marker = match (pending, own) {
+                        (Some(outer), Some(own)) => Some(SharedString::from(format!("{outer} {own}"))),
+                        (outer, own) => own.or(outer),
+                    };
+                    self.item = Some((list, depth, marker));
+                    for block in &item.blocks {
+                        self.block(block);
+                    }
+                }
+                self.item = outer.map(|(list, depth, _)| (list, depth, None));
+            }
+            RichBlock::Quote(blocks) => {
+                self.quote += 1;
+                for block in blocks {
+                    self.block(block);
+                }
+                self.quote -= 1;
+            }
+            RichBlock::Table(table) => {
+                let number = self.tables;
+                self.tables += 1;
+                let head = table.piece().edges().head.then(|| (0, table.head()));
+                let rows = head.into_iter().chain(table.rows().iter().enumerate().map(|(at, row)| (at + 1, row.as_slice())));
+                for (row, cells) in rows {
+                    for (column, cell) in cells.iter().enumerate() {
+                        self.push(cell.text().clone(), LeafKind::Cell { table: number, row, column });
+                    }
+                }
+            }
+            RichBlock::Rule => {}
+        }
+    }
+}
+
+/// What goes between two texts in a copy: a tab between a table row's
+/// cells and a line break between its rows, a line break between texts of
+/// one list, and a blank line between other blocks.
+fn leaf_separator(before: &TextLeaf, after: &TextLeaf) -> &'static str {
+    if let (LeafKind::Cell { table: a, row: ra, .. }, LeafKind::Cell { table: b, row: rb, .. }) = (&before.kind, &after.kind)
+        && a == b
+    {
+        return if ra == rb { "\t" } else { "\n" };
+    }
+    match (&before.item, &after.item) {
+        (Some(a), Some(b)) if a.list == b.list => "\n",
+        (Some(_) | None, Some(_) | None) => "\n\n",
+    }
+}
+
+/// The text a copy of `ranges` gives (OpenSpec change
+/// `agents-chat-selection`, decision 6), each a text's index in `leaves`
+/// and the bytes of it selected, in reading order: each selected slice; an
+/// item's marker and a space before its first text when the range covers
+/// that text from its start; a code block's line break back after its code
+/// when the range reaches the code's end; and [`leaf_separator`]'s
+/// separators between texts, less a line break already written. Indexes
+/// that name no text are skipped, and ranges are clamped to their text and
+/// floored to char boundaries.
+pub fn leaf_copy_text(leaves: &[TextLeaf], ranges: &[(usize, Range<usize>)]) -> String {
+    use crate::primitives::text_selection::floor_char;
+    let mut out = String::new();
+    let mut last: Option<&TextLeaf> = None;
+    for (index, range) in ranges {
+        let Some(leaf) = leaves.get(*index) else { continue };
+        let text = leaf.text.as_ref();
+        let (start, end) = (floor_char(text, range.start), floor_char(text, range.end));
+        if let Some(before) = last {
+            let separator = leaf_separator(before, leaf);
+            let written = out.ends_with('\n') && separator.starts_with('\n');
+            out.push_str(if written { &separator[1..] } else { separator });
+        }
+        if start == 0
+            && let Some(marker) = leaf.item.as_ref().and_then(|item| item.marker.as_ref())
+        {
+            out.push_str(marker);
+            out.push(' ');
+        }
+        out.push_str(&text[start..end.max(start)]);
+        if let LeafKind::Code { ends_in_break: true } = leaf.kind
+            && end == text.len()
+        {
+            out.push('\n');
+        }
+        last = Some(leaf);
+    }
+    out
+}
+
 /// A heading level's text size, when it isn't the size around it.
 fn heading_size(level: HeadingLevel) -> Option<gpui::Rems> {
     match level {
@@ -1440,6 +1624,149 @@ mod tests {
         assert_eq!(tooltip_at(&links, 3).map(|t| t.as_ref()), Some("https://a"));
         assert_eq!(tooltip_at(&links, 4), None);
         assert_eq!(tooltip_at(&links, 6), None);
+    }
+
+    // ---- the texts, for selecting and copying -------------------------------------
+
+    fn para(text: &'static str) -> RichBlock {
+        RichBlock::Paragraph(Inline::plain(text))
+    }
+
+    fn item(task: Option<Task>, blocks: Vec<RichBlock>) -> ListItem {
+        ListItem { task, blocks }
+    }
+
+    fn shown(leaves: &[TextLeaf]) -> Vec<(usize, &str)> {
+        leaves.iter().map(|leaf| (leaf.index, leaf.text.as_ref())).collect()
+    }
+
+    /// Every text of `leaves` whole, in order.
+    fn copy_all(leaves: &[TextLeaf]) -> String {
+        let ranges: Vec<(usize, Range<usize>)> = leaves.iter().map(|leaf| (leaf.index, 0..leaf.text.len())).collect();
+        leaf_copy_text(leaves, &ranges)
+    }
+
+    #[test]
+    fn a_paragraph_and_a_heading_are_texts_a_rule_isnt() {
+        let blocks = [
+            RichBlock::Heading { level: HeadingLevel::H2, text: Inline::plain("Title") },
+            RichBlock::Rule,
+            para("Body text"),
+        ];
+        let leaves = text_leaves(&blocks);
+        assert_eq!(shown(&leaves), [(0, "Title"), (1, "Body text")]);
+        assert_eq!((&leaves[0].kind, &leaves[1].kind), (&LeafKind::Heading, &LeafKind::Paragraph));
+        assert_eq!(copy_all(&leaves), "Title\n\nBody text");
+        // Part of one text: its slice alone.
+        assert_eq!(leaf_copy_text(&leaves, &[(1, 5..9)]), "text");
+        // An empty range copies nothing; an index past the texts is skipped.
+        assert_eq!(leaf_copy_text(&leaves, &[(1, 3..3), (9, 0..1)]), "");
+    }
+
+    /// The spec's "A list keeps its markers", nested: a line break between
+    /// items, each item's marker before it, a nested list's too.
+    #[test]
+    fn a_nested_list_copies_its_markers_and_line_breaks() {
+        let nested = RichBlock::List { kind: ListKind::Bullet, items: vec![item(None, vec![para("inner")])] };
+        let blocks = [
+            RichBlock::List {
+                kind: ListKind::Numbered { start: 3 },
+                items: vec![item(None, vec![para("three")]), item(None, vec![para("four"), nested])],
+            },
+            para("after"),
+        ];
+        let leaves = text_leaves(&blocks);
+        assert_eq!(shown(&leaves), [(0, "three"), (1, "four"), (2, "inner"), (3, "after")]);
+        let place = |at: usize| leaves[at].item.clone().map(|item| (item.list, item.depth, item.marker.map(|m| m.to_string())));
+        assert_eq!(place(0), Some((0, 0, Some("3.".into()))));
+        assert_eq!(place(2), Some((0, 1, Some("•".into()))));
+        assert_eq!(place(3), None);
+        assert_eq!(copy_all(&leaves), "3. three\n4. four\n• inner\n\nafter");
+        let bullets = [RichBlock::List {
+            kind: ListKind::Bullet,
+            items: vec![item(None, vec![para("one")]), item(None, vec![para("two")])],
+        }];
+        assert_eq!(copy_all(&text_leaves(&bullets)), "• one\n• two");
+    }
+
+    #[test]
+    fn a_task_list_copies_its_marks() {
+        let blocks = [
+            RichBlock::List {
+                kind: ListKind::Bullet,
+                items: vec![item(Some(Task::Open), vec![para("todo")]), item(Some(Task::Done), vec![para("done")])],
+            },
+            RichBlock::List { kind: ListKind::Numbered { start: 1 }, items: vec![item(Some(Task::Done), vec![para("n")])] },
+        ];
+        let leaves = text_leaves(&blocks);
+        assert_eq!(leaves[2].item.as_ref().map(|item| item.list), Some(1), "a second list is its own");
+        assert_eq!(copy_all(&leaves), "[ ] todo\n[x] done\n\n1. [x] n");
+    }
+
+    /// A range that starts inside an item's text leaves its marker out; the
+    /// next item, covered from its start, keeps its own.
+    #[test]
+    fn a_range_starting_mid_item_has_no_marker() {
+        let blocks = [RichBlock::List {
+            kind: ListKind::Bullet,
+            items: vec![item(None, vec![para("first")]), item(None, vec![para("second")])],
+        }];
+        let leaves = text_leaves(&blocks);
+        assert_eq!(leaf_copy_text(&leaves, &[(0, 2..5), (1, 0..3)]), "rst\n• sec");
+    }
+
+    #[test]
+    fn a_quote_is_counted_and_copied_as_blocks() {
+        let blocks = [RichBlock::Quote(vec![para("said"), para("more")]), para("plain")];
+        let leaves = text_leaves(&blocks);
+        assert_eq!(leaves.iter().map(|leaf| leaf.quote).collect::<Vec<_>>(), [1, 1, 0]);
+        assert_eq!(copy_all(&leaves), "said\n\nmore\n\nplain");
+    }
+
+    /// The spec's "A table row": a tab between cells, a line break between
+    /// rows, the head counted as row 0.
+    #[test]
+    fn a_table_copies_tabs_between_cells_and_line_breaks_between_rows() {
+        let table = Table::new(
+            vec![ColumnAlign::Start, ColumnAlign::End],
+            vec![cell("name"), cell("value")],
+            vec![vec![cell("a"), cell("b")], vec![cell("c"), cell("d")]],
+        );
+        let leaves = text_leaves(&[RichBlock::Table(table), para("end")]);
+        assert_eq!(shown(&leaves), [(0, "name"), (1, "value"), (2, "a"), (3, "b"), (4, "c"), (5, "d"), (6, "end")]);
+        assert_eq!(leaves[3].kind, LeafKind::Cell { table: 0, row: 1, column: 1 });
+        assert_eq!(copy_all(&leaves), "name\tvalue\na\tb\nc\td\n\nend");
+        assert_eq!(leaf_copy_text(&leaves, &[(2, 0..1), (3, 0..1)]), "a\tb");
+    }
+
+    /// A continued table's piece draws no head: its texts are its body
+    /// rows, numbered from 1 as drawn.
+    #[test]
+    fn a_continued_table_piece_has_no_head_texts() {
+        let table = two_columns(&[("x", "1"), ("y", "2")]).with_piece(Piece::Middle);
+        let leaves = text_leaves(&[RichBlock::Table(table)]);
+        assert_eq!(shown(&leaves), [(0, "x"), (1, "1"), (2, "y"), (3, "2")]);
+        assert_eq!(leaves[0].kind, LeafKind::Cell { table: 0, row: 1, column: 0 });
+        assert_eq!(copy_all(&leaves), "x\t1\ny\t2");
+    }
+
+    /// The spec's "A paragraph and a code block": the code as it is, its
+    /// line break back when the range reaches its end, and no extra blank
+    /// line after it.
+    #[test]
+    fn a_code_block_copies_as_it_is() {
+        let blocks = [
+            para("Run:"),
+            RichBlock::Code(Code::new(Some("sh".into()), "cargo test\n".into())),
+            para("then"),
+        ];
+        let leaves = text_leaves(&blocks);
+        assert_eq!(shown(&leaves), [(0, "Run:"), (1, "cargo test"), (2, "then")]);
+        assert_eq!(leaves[1].kind, LeafKind::Code { ends_in_break: true });
+        assert_eq!(leaf_copy_text(&leaves, &[(0, 0..4), (1, 0..10)]), "Run:\n\ncargo test\n");
+        assert_eq!(copy_all(&leaves), "Run:\n\ncargo test\n\nthen");
+        // Short of its end: no line break.
+        assert_eq!(leaf_copy_text(&leaves, &[(1, 0..5)]), "cargo");
     }
 
     // ---- drawing, in a window ----------------------------------------------------

@@ -1547,6 +1547,7 @@ const PURE_MODULES: &[&str] = &[
     "src/settings_dialog/usage_model.rs",
     "ui/src/filter.rs",
     "ui/src/primitives/placement.rs",
+    "ui/src/primitives/text_selection.rs",
     "remote-protocol/src/client.rs",
     "remote-protocol/src/holder.rs",
     "remote-protocol/src/wire.rs",

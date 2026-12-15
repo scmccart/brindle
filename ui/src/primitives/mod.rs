@@ -11,6 +11,7 @@ pub mod layer;
 pub mod nav;
 pub mod overlay;
 pub mod placement;
+pub mod text_selection;
 pub mod theme_scope;
 
 pub use chat::{ChatInset, ChatSurface, PartSpace, RemScope, chat_inset, drop_frame};
