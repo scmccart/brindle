@@ -889,15 +889,20 @@ impl Render for MessageScroller {
                 .size_full(),
             )
             .children((self.follow == Follow::Away && !self.held).then(|| {
+                // The button occludes what it is drawn over, so a press on it
+                // isn't also a press on the item under it (a selectable
+                // text's, `agents-chat-selection`).
                 div().absolute().bottom_4().left_0().right_0().flex().justify_center().child(
-                    Button::icon_only("message-scroller-end", Icon::ArrowDown, "Scroll to bottom")
-                        .variant(ButtonVariant::Outline)
-                        .size(ButtonSize::IconSm)
-                        .rounded_full()
-                        .on_click(move |_, _, cx| {
-                            scroller.update(cx, |this, cx| this.scroll_to_end(cx)).ok();
-                        })
-                        .maybe_hit_target(self.end_target.clone()),
+                    div().occlude().child(
+                        Button::icon_only("message-scroller-end", Icon::ArrowDown, "Scroll to bottom")
+                            .variant(ButtonVariant::Outline)
+                            .size(ButtonSize::IconSm)
+                            .rounded_full()
+                            .on_click(move |_, _, cx| {
+                                scroller.update(cx, |this, cx| this.scroll_to_end(cx)).ok();
+                            })
+                            .maybe_hit_target(self.end_target.clone()),
+                    ),
                 )
             }));
         div()

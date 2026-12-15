@@ -528,6 +528,36 @@ fn a_drag_goes_on_across_a_frame_where_a_text_left() {
     assert!(!f.view.read_with(f.cx, |view, cx| view.scroller.read(cx).follow_held()), "the scroller follows again");
 }
 
+/// A press and release inside one frame (before the drag's window
+/// listeners are drawn) end the drag, and the scroller follows again.
+#[test]
+fn a_click_inside_one_frame_ends_the_drag() {
+    let mut f = Fixture::new();
+    conversation(&mut f, &long_paragraph());
+    let at = on_first_row(text_bounds(&mut f, "text:2.0.0"), px(3.));
+    f.cx.simulate_mouse_move(at, None, Modifiers::none());
+    f.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    f.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    f.settle();
+    assert!(!dragging(&mut f));
+    assert!(!f.view.read_with(f.cx, |view, cx| view.scroller.read(cx).follow_held()));
+}
+
+/// The scroll button over a text takes its press alone: no selection
+/// starts under it, and the conversation goes back to its end.
+#[test]
+fn a_press_on_the_scroll_button_selects_nothing_under_it() {
+    let mut f = Fixture::new();
+    conversation(&mut f, &ten_paragraphs());
+    small_window(&mut f);
+    scroll_by(&mut f, px(-600.));
+    f.press("scroll-to-bottom");
+    assert!(!dragging(&mut f));
+    assert_eq!(selected(&mut f), None);
+    let follow = f.view.read_with(f.cx, |view, cx| view.scroller.read(cx).follow());
+    assert_eq!(follow, brindle_ui::Follow::AtEnd);
+}
+
 /// Decision 11: finishing a selection (a drag's release, a double click)
 /// writes neither the clipboard, even with `copy_on_select` on, nor the
 /// primary selection.

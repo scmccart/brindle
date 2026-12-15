@@ -3721,6 +3721,9 @@ impl Render for AgentView {
                     view.update(cx, |view, cx| view.press_landed(cx)).ok();
                 }
             })
+            // A press and release inside one frame come up before the
+            // drag's window listeners are drawn: the zone ends the drag.
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| this.release_selection(cx)))
             .on_action(cx.listener(Self::copy_selection))
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::cancel))

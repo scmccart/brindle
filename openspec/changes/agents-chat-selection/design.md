@@ -268,6 +268,7 @@ Made while implementing group 4:
 - The edge scroll reads the view from a new `MessageScroller::viewport()`, where the last frame drew it.
 - `AgentView::follow_drag` keeps each scroller's `hold_follow` equal to whether its list's drag is held, after a press, a release, a clear and each `sync`, so a drag whose entry leaves the list (a trim, a rewind) lets the scroller follow again.
 - A message that arrived during a held drag leaves the view where it is after the release (the scroll button shows), as `hold_follow`'s release rule from group 2 says: it follows its end again once a frame shows the end.
+- The scroll button occludes what it is drawn over: gpui's hitboxes don't block each other by default, so a press on it also started a selection in the text under it, which now holds the scroller and kept it from going back to the end (found by `zone_view`'s `a_named_press_on_scroll_to_bottom…`). The zone's root also ends a drag on a left button's release, for a press and release inside one frame, before the drag's window listeners are drawn.
 - `agent-select-copy`'s waits match the input line's last line (`… " cursor=`), since `--dump-when` turns a `\n` in its text into a line break that the dump's escaped line never holds.
 
 ## Risks / Trade-offs
