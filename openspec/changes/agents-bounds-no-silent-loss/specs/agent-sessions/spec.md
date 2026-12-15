@@ -16,7 +16,7 @@ A command whose name is empty, or holds whitespace, a control character or `/`, 
 - **THEN** the first 256 are kept, and a `normal` warning says the last 44 aren't listed and can still be typed
 
 ### Requirement: Session options are bounded
-At most 32 options SHALL be kept, each with at most 256 choices of at most 16 efforts, texts bounded as tool call titles are. An option the server can't read, or of an unknown kind, SHALL be left out without losing the others, and counted in one `detail` notice. Options, choices, and efforts that can be set and are left out SHALL be said in a `normal` warning naming the counts. A select's current choice SHALL always be among its kept choices.
+At most 32 options SHALL be kept, each with at most 256 choices of at most 16 efforts, each effort kept whole, texts bounded as tool call titles are. An option the server can't read, or of an unknown kind, SHALL be left out without losing the others, and counted in one `detail` notice. Options, choices, and efforts that can be set and are left out SHALL be said in a `normal` warning naming the counts. A select's current choice SHALL always be among its kept choices.
 
 #### Scenario: One unreadable option
 - **WHEN** the agent offers three options, the second with no name
@@ -146,10 +146,10 @@ A client SHALL take a paged list of commands or options once its last page arriv
 - **THEN** the list it shows is unchanged
 
 ### Requirement: Descriptions are shortened before a command or option is left out
-The server SHALL keep each list of commands, and of options, within 256 KiB as its pages encode. When the commands, or the options, the agent offers don't fit, the server SHALL shorten their descriptions first, the longest first, each to a character boundary ending in `…`, and SHALL leave a command, an option, or a choice out only when the list still doesn't fit with every description empty. Shortening alone SHALL add no notice.
+The server SHALL keep each list of commands, and of options, within 512 KiB as its pages encode. When the commands, or the options, the agent offers don't fit, the server SHALL shorten their descriptions first, the longest first, each to a character boundary ending in `…`, and SHALL leave a command, an option, or a choice out only when the list still doesn't fit with every description empty. Shortening alone SHALL add no notice.
 
 #### Scenario: Long descriptions in a full list
-- **WHEN** the agent offers 256 commands, each with a 1 KiB description, which don't fit whole
+- **WHEN** the agent offers 256 commands, each with a 1 KiB description of characters that escape to twice their bytes, which don't fit whole
 - **THEN** all 256 commands are kept, their descriptions shortened, and no notice is added
 
 #### Scenario: Short descriptions kept whole

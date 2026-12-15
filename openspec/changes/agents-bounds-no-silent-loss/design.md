@@ -176,27 +176,27 @@ pub struct MoreChoices {
 
 **A list replaced mid-paging.** The reducer emits all of a list's pages in the one step that offers it (`offer_commands`, `replace_options`, and `clear_lists`, whose empty list is one page), so the server's log never holds a pending list after a step, and pages of two lists never interleave in what it sends. Pages can't be split by a checkpoint either: a record is written after a step. The fold's rule for page 0 only guards a reader against a broken sender.
 
-**What a client shows before the last page**: the list it held before, whole, or none. `src/agent/shared.rs` sets `lists_changed` only when a fold made a pending list the held one (the fold says so), so the command palette, the `/` completion, and the option pickers redraw once, with the whole new list. The pages of a list at the budget (decision 6) are at most about 260 KiB, a frame or two sent together, so the old list shows for no longer than they take to arrive. A link that drops between pages drops the pending list with the copy: the reattach's replay rebuilds it whole.
+**What a client shows before the last page**: the list it held before, whole, or none. `src/agent/shared.rs` sets `lists_changed` only when a fold made a pending list the held one (the fold says so), so the command palette, the `/` completion, and the option pickers redraw once, with the whole new list. The pages of a list at the budget (decision 6) are at most about 520 KiB, one frame or two sent together, so the old list shows for no longer than they take to arrive. A link that drops between pages drops the pending list with the copy: the reattach's replay rebuilds it whole.
 
 **A replay** (`replay_from`, so attach, `page`, and the checkpoint's base) writes each held list's pages after the agent's state, as it writes the one event today; a fetch carries no lists, as today.
 
 Alternatives: split the list's JSON text into string chunks the reader joins (untyped, and every quote escapes again); raise the list's event to `MAX_EVENT` (1 MiB) in one event (the budget, not the event, is what the checkpoint pays for, and one model option at its bounds still passes 1 MiB); a last flag in place of a count (a reader can't bound or check what it holds pending). Rejected.
 
-### 6. The list budget: descriptions shrink before a command is left out (Q1, Q2 answered; open question 1)
+### 6. The list budget: descriptions shrink before a command is left out (Q1, Q2, and the budget answered; open question 1)
 
-Each list is kept within a budget, `LIST_LIMIT` (256 KiB, open question 1), the sum of its pages' encodings, and at most `MAX_LIST_PAGES` (16) pages. The budget, not the page, is what the checkpoint pays for (decision 9). `bounded_commands` becomes two passes, still pure:
+Each list is kept within a budget, `LIST_LIMIT` (512 KiB, answered 2026-12-15; where the checkpoint finds its room is open question 1), the sum of its pages' encodings, and at most `MAX_LIST_PAGES` (16) pages. The budget, not the page, is what the checkpoint pays for (decision 9). `bounded_commands` becomes two passes, still pure:
 1. Keep the typeable commands, at most `MAX_COMMANDS`, cleaned and with each description cut at `MAX_OPTION_DESCRIPTION`, as today.
 2. If their pages pass the budget, find the largest description cap `c` (binary search over `0..=MAX_OPTION_DESCRIPTION`, measuring the pages with each description cut at `c` at a character boundary with `…`) that fits, so the longest descriptions are shortened first and short ones keep their whole text. If even `c = 0` doesn't fit, commands are left out from the end until the rest fit at the largest cap that then does.
 
 The outcome is a closed record, `Kept { commands, shortened: usize, left_out: usize, untypeable: usize }`, where `left_out` counts typeable commands past `MAX_COMMANDS` and those left out for the budget.
 
-With 256 commands in 256 KiB each command has about 1 KiB, which holds a name, a hint, and a description of several lines; every captured agent's list, Claude's 145 commands of about 77,000 bytes included, is kept whole with whole descriptions. A command is left out for size only when the list with every description empty still passes the budget, that is when the names, hints, skill paths, and option ids alone average over 1 KiB a command; no captured agent comes near it, and the warning says it when one does. Keeping every list at every entry bound instead would need about 3.9 MiB for commands (256 × about 15 KiB) and far more for options (32 options of 256 choices of about 39 KiB), which no checkpoint holds; open question 1 records this.
+With 256 commands in 512 KiB each command has about 2 KiB, which holds a name, a hint, and a whole 1 KiB description escaped; every captured agent's list, Claude's 145 commands of about 77,000 bytes included, is kept whole with whole descriptions, and 256 commands are shortened only when their descriptions are long and escape heavily. A command is left out for size only when the list with every description empty still passes the budget, that is when the names, hints, skill paths, and option ids alone average over 2 KiB a command; no captured agent comes near it, and the warning says it when one does. Keeping every list at every entry bound instead would need about 3.9 MiB for commands (256 × about 15 KiB) and far more for options (32 options of 256 choices of about 39 KiB), which no checkpoint holds; the budget question (answered) records this.
 
-### 7. Options: the same, choices counted, efforts bounded (Q2 answered; open question 2)
+### 7. Options: the same, choices counted, efforts bounded (Q2 and the efforts answered)
 
 `bounded_options` gets the same second pass over every option's and choice's description (one shared cap), then leaves out whole options from the end, never part of one: an option's choices are left out only past `MAX_CHOICES` or when unsettable. Choices past `MAX_CHOICES` or with a value Brindle can't send back are counted. **The current choice is always kept**: when it falls past the 256th settable choice, it takes the 256th place, so the picker never shows a current value it doesn't list.
 
-**A choice's efforts are bounded** so a choice fits one page (decision 5): at most `MAX_EFFORTS` (16, open question 2) values, each a value Brindle could send back (within `MAX_OPTION_ID`, with no control character) and kept whole, since the recommendation and the thought level's `default` are matched by value (`resolve_defaults`). An effort past them is left out, and the efforts kept only when the recommendation is among them, as today. Today one choice can carry 256 efforts of 64 KiB, which passes any page; no captured agent sends more than five, each a short word (`low`, `medium`, `high`, `xhigh`, `max`).
+**A choice's efforts are bounded** so a choice fits one page (decision 5): at most `MAX_EFFORTS` (16, answered 2026-12-15) values, each a value Brindle could send back (within `MAX_OPTION_ID`, with no control character) and kept whole, since the recommendation and the thought level's `default` are matched by value (`resolve_defaults`). An effort past them is left out, and the efforts kept only when the recommendation is among them, as today. Today one choice can carry 256 efforts of 64 KiB, which passes any page; no captured agent sends more than five, each a short word (`low`, `medium`, `high`, `xhigh`, `max`).
 
 A model choice left out can't be picked from the picker or `/model`; paging keeps it unless the counts or the budget leave it out, and the warning says when they do.
 
@@ -218,18 +218,55 @@ Shortened descriptions add no notice: the entry is still listed and works. A lis
 - **An upgrade**: the same as a restart; the stepping-down core checkpoints the scan.
 - **A Brindle crash**: changes nothing here; all of it is in the core and the holder.
 
-**The lists.** The base's `log` holds each held list as its pages (decision 5's replay), and a segment the pages it applied, all of one list in one segment. A pending list is never stored: a record follows a step, and a step ends with none. A dev checkpoint written before the paging holds one-page lists, which read as they are. The lists leave `STATE_SLACK` for a term of their own, computed from the constants:
+**The lists.** The base's `log` holds each held list as its pages (decision 5's replay), and a segment the pages it applied, all of one list in one segment. A pending list is never stored: a record follows a step, and a step ends with none. A dev checkpoint written before the paging holds one-page lists, which read as they are. The lists leave `STATE_SLACK` for a term of their own, `LISTS_STATE` = 2 × (`LIST_LIMIT` + `MAX_LIST_PAGES`) = 2 × (524,288 + 16) = 1,048,608 at the answered 512 KiB (each list once, with a separator a page).
 
-| | Today | With the paging (256 KiB) |
+**What `STATE_SLACK` holds, counted** (2026-12-15, on `02dbd19a`, from `write_state` and `replay_each`). `STATE_SLACK` is a round 3 MiB that no test checks against its parts: the derivation test's largest session fills the log, the outputs, the plans, the anchors, the terminals, and the children, and leaves the slack's fields small (a scratch run on `2722e0c1` encoded it to 43,580,205 bytes). Every field of the base record that no other term of `LARGEST_CHECKPOINT` counts, at its bound, each string escaped to twice its bytes (`T` = 65,536, `F` = 128):
+
+| Part | Bound | Bytes |
 | --- | --- | --- |
-| The lists | inside `STATE_SLACK`, at most 2 × (T + F) = 131,328 | `LISTS_STATE` = 2 × (`LIST_LIMIT` + `MAX_LIST_PAGES`) = 2 × (262,144 + 16) = 524,320 (each list once, with a separator a page) |
-| `STATE_SLACK` | 3,145,728 | 2,621,440 (2.5 MiB: 3 MiB less 2 × `LIST_LIMIT`) |
-| `LARGEST_CHECKPOINT` | 67,008,641 | 67,008,641 − 524,288 + 524,320 = 67,008,673 |
-| Headroom under 64 MiB (67,108,864) | 100,223 | 100,191 |
+| The log's state events: `Queue` | `QUEUE_EVENT` | 725,632 |
+| `Conversation` | `CONVERSATION_EVENT` | 250,336 |
+| `Turn` | 2T + F | 131,200 |
+| `Agent` | 2T + `MAX_LOGIN_METHODS_LEN` + F (a `LoginRequired` carries the methods again; the `methods` field is the term `LARGEST_CHECKPOINT` already has) | 393,344 |
+| `Suggested` | `SUGGESTED_EVENT` | 8,320 |
+| `Cleared`, `Trimmed`, `Window`, `AgentTurn` | F each | 512 |
+| `phase` | the largest is `logging_in` after a clear's restart: a greeting's name and version (each `bound`, T, escaped), the login message (T), the clear's old session (`MAX_SESSION_ID`), its 32 kept values, its notice (about T), and the method (`MAX_LOGIN_ID`) | 697,088 |
+| `kept`, `restoring` | `MAX_OPTIONS` values each, a value 5,248 (id and value of `MAX_OPTION_ID`, name and shown of `MAX_OPTION_NAME`, escaped, its fields) | 335,872 |
+| `starting` | `MAX_STARTING_OPTIONS` × (two `MAX_STARTING_TEXT` texts escaped + 64) | 133,120 |
+| `option_keys` | `MAX_OPTIONS` × (an id and `{"config": id}` of `MAX_OPTION_ID`, escaped, + 32) | 132,096 |
+| `modes` | `MAX_OPTIONS` × (an id and a value of `MAX_OPTION_ID`, escaped, + 8); **not bounded today** (below) | 131,328 |
+| `cwd` | 96 KiB escaped, measured | 196,610 |
+| `rpc` | `MAX_WAITING` waiting ids of `MAX_ID_LEN`, escaped, with their entries (34,048 with `next_id`); Brindle's own checkpointed requests, one of each of eight purposes (512) | 34,112 |
+| `store`, `files_home` | three `MAX_PATH` paths each, escaped, with their fields | 49,376 |
+| `brought`, `usage`, `version`, `task_ends`, `prompts` | a session id; two `usage::MAX_TEXT` names; a short version; `MAX_TASKS` places | 3,432 |
+| Keys, flags, numbers, the `lines` object, separators, the record's header | | 2,224 |
+| **Sum** | | **3,224,602** |
+| The scan (decision 9, `MAX_ID_LEN` + `MAX_METHOD` escaped, + 64) | | 2,624 |
+| **Sum with this change** | | **3,227,226** |
 
-Adding the lists' term without taking it from `STATE_SLACK` would make `LARGEST_CHECKPOINT` 67,532,961, 424,097 bytes over 64 MiB, so the `const` assertion fails the build: the slack must give up what the lists take. What stays in it, counted from the constants: the slot's `Queue` (`QUEUE_EVENT`, 725,632), the `Conversation` (`CONVERSATION_EVENT`, 250,336), the `Turn` and `Agent` events (2T + F each, 262,400 together), the predicted prompt (about 8 KiB), the session's directory (196,610 encoded at its 96 KiB bound, measured), the waiting requests' ids (`MAX_WAITING` × 2 × `MAX_ID_LEN`, 32,768), and the attachment store (24,576): about 1.5 MB, plus the option keys and modes, which the implementation counts. 2.5 MiB keeps about 1 MB of slack over them. A scratch run of the derivation test on `2722e0c1` encoded its largest session (without lists) to 43,580,205 bytes, far within the computed bound, so the test still passes; the const assertion is what binds. Task 3.6 writes `STATE_SLACK`'s parts as named sums so the next change sees them.
+Two findings. **Today's 3 MiB doesn't hold its parts at their bounds**: with today's lists (2 × (T + F) = 131,328) they sum to 3,355,930, 210,202 over `STATE_SLACK` and 109,979 past the 100,223 of headroom. I2 holds today only if some parts can't be full at once; the likeliest is that a clear's restart (the 697,088 phase) comes after the first ready, so `starting` is empty, and after the agent stopped, so `restoring` is too, which brings the sum with today's lists to 3,054,874, within 3 MiB by 90,854. Nothing checks that, and the derivation test can't see it. **`modes` has no bound**: `replace_options` extends it with each list's mode options (`options.rs`, `self.s.modes.extend(mode_values(..))`) and nothing removes an id, so an agent that renames its mode option at each list grows it without end; the table counts it at `MAX_OPTIONS`, which task 3.6 makes true.
 
-The test `the_children_fit_the_checkpoint_headroom_the_design_states` changes its two pinned figures to 67,008,673 and 100,191, and the derivation test adds both lists at their budget (each page full, quotes escaping to twice their bytes) to its largest session.
+**512 KiB lists with `STATE_SLACK` at 2 MiB don't fit** (open question 1). 2 MiB is 1,130,074 short of the 3,227,226 the slack holds with this change. Counting the slack as its parts rather than a round figure:
+
+| | Today, as written | Today, counted | 512 KiB, `STATE_SLACK` 2 MiB as asked | 512 KiB, counted |
+| --- | --- | --- | --- | --- |
+| The rest of `LARGEST_CHECKPOINT` | 63,862,913 | 63,862,913 | 63,862,913 | 63,862,913 |
+| `STATE_SLACK` | 3,145,728 (lists inside) | 3,355,930 (lists inside) | 2,097,152 | 3,227,226 |
+| `LISTS_STATE` | — | — | 1,048,608 | 1,048,608 |
+| `LARGEST_CHECKPOINT` | 67,008,641 | 67,218,843 | 67,008,673 | 68,138,747 |
+| Under 64 MiB (67,108,864) | 100,223 | 109,979 over | 100,191, but the slack holds 1,130,074 less than its parts | **1,029,883 over** |
+
+The old recommendation (256 KiB, 2.5 MiB) didn't fit either: counted, it is 67,614,459, 505,595 over. The recommendation of open question 1, which the tasks follow until the user answers: keep 512 KiB, take the room from the log, `LOG_LIMIT` 16 MiB → 15 MiB (`LOG_TRIM_TO` stays 12 MiB, so a trim leaves as much as today, and only comes sooner), and make `STATE_SLACK` the named sum of its parts (`STATE_PARTS`, 3,227,226) with a `const` assertion, `modes` bounded to `MAX_OPTIONS`:
+
+| | 512 KiB, `LOG_LIMIT` 15 MiB, the slack counted |
+| --- | --- |
+| The rest of `LARGEST_CHECKPOINT` | 63,862,913 − 2 × 1,048,576 = 61,765,761 |
+| `STATE_PARTS` | 3,227,226 |
+| `LISTS_STATE` | 1,048,608 |
+| `LARGEST_CHECKPOINT` | 66,041,595 |
+| Under 64 MiB | 1,067,269 |
+
+The test `the_children_fit_the_checkpoint_headroom_the_design_states` pins the answer's two figures (66,041,595 and 1,067,269 by the recommendation), and the derivation test adds both lists at their budget (each page full, quotes escaping to twice their bytes) and the slack's parts at their bounds (a clear's restart in `logging_in`, full `kept`, `restoring`, `starting`, `option_keys`, and `modes`) to its largest session, so the parts are measured, not only summed.
 
 Nothing else is stored: commands and options keep their shapes (shortened text is ordinary text), the warnings are ordinary notices, and `Answer`, `Unread`, and `Head` live only within a step.
 
@@ -272,7 +309,7 @@ Transcript tests (`remote-protocol/tests/transcripts.rs`, `process R6`): a new f
 | `command_pages`, `option_pages` | `brindle-transcript`, `list_pages.rs` (new) | pure |
 | the pending lists and their fold, the replay's pages | `brindle-transcript`, `fold.rs`, `page.rs` | pure |
 | the `"scan"` field | `acp/checkpoint/state.rs` | pure codec |
-| `LIST_LIMIT`, `MAX_LIST_PAGES`, `MAX_EFFORTS`, `LISTS_STATE`, `STATE_SLACK`, `LARGEST_CHECKPOINT`, the derivation text | `acp/limits.rs` (`LIST_LIMIT` and `MAX_LIST_PAGES` in `brindle-transcript`, beside `MAX_COMMANDS`) | pure |
+| `LIST_LIMIT`, `MAX_LIST_PAGES`, `MAX_EFFORTS`, `LISTS_STATE`, `STATE_SLACK` (`STATE_PARTS` by open question 1's recommendation), `LOG_LIMIT`, `LARGEST_CHECKPOINT`, the derivation text; the `modes` bound in `acp/reduce/options.rs` | `acp/limits.rs` (`LIST_LIMIT` and `MAX_LIST_PAGES` in `brindle-transcript`, beside `MAX_COMMANDS`) | pure |
 | `lists_changed` on a whole list | `src/agent/shared.rs` | client model |
 | skipping a row already held | `src/agent/conversations.rs` | client model |
 | the doc comments of `Commands`, `Options`, `AGENT_LIST`, `AGENT_CONVERSATIONS` | `brindle-transcript`, `brindle-remote-protocol` (`client.rs`) | codec |
@@ -288,9 +325,9 @@ Nothing new is drawn. The warnings are notices, drawn by the existing notice row
 - **An agent that writes a request in parts** (not one JSON-RPC message a line) isn't ACP; nothing changes for it.
 - **A scan's false `Request`** needs a top-level `method` string and a readable `id` in a line over 8 MiB that isn't a request; JSON doesn't allow that shape otherwise, and the worst outcome is an error answer to an id the agent didn't send, which JSON-RPC peers ignore.
 - **Answering a permission `cancelled`** for a write the agent wanted makes it skip that write, as a person's Stop would; the warning says why. Answering it at all is what un-stalls the turn.
-- **Shortened descriptions** read worse than whole ones; the alternative is a command the person can't find. With the 256 KiB budget they are shortened only for lists far longer than any captured.
+- **Shortened descriptions** read worse than whole ones; the alternative is a command the person can't find. With the 512 KiB budget they are shortened only for lists far longer than any captured.
 - **The tail's cancel** stops work the agent may still have been doing after the lost bytes; Brindle already showed that turn as failed.
-- **A smaller `STATE_SLACK`** is checked by the `const` assertion and the derivation test, not by a count of every field; task 3.6 counts its parts so a later change can't overrun it unseen.
+- **`STATE_SLACK` counted** (decision 9) shows today's round 3 MiB short of its parts at their bounds, within it only if a clear's restart never meets full `starting` and `restoring`; task 3.6 replaces it with the named sum and a derivation test that fills each part, so a later change can't overrun it unseen. **A smaller `LOG_LIMIT`** (open question 1's recommendation) trims the log sooner; the trim still leaves 12 MiB.
 - **A long page asked for again** shows a row twice (skipped by the palette) or passes one over when the agent's list changed in between; a cursor-paged agent never sends a page over 256 rows from Brindle's directory, so only an unpaged agent with many conversations meets it.
 - **A client's pending list** lives for the frames of one list; a broken sender's pages out of order break the client's session, as any event that doesn't fold does, rather than show part of a list.
 
@@ -302,16 +339,15 @@ None: format 2 and protocol 4 are unreleased, and nothing else is stored. A dev 
 
 ### Answered (2026-12-15)
 
-1. **The commands and options budget.** Answered (2026-12-15): page the events, not the recommendation (keep 64 KiB and shorten). Long command and option lists go out in several events, so size alone never drops an entry and a long model list is never dropped whole; protocol 4 is unreleased, so this amends it in place with transcript tests, with no new version (decisions 5, 6, 9, 11). The budget the paging needs raised new open question 1.
+1. **The commands and options budget.** Answered (2026-12-15): page the events, not the recommendation (keep 64 KiB and shorten). Long command and option lists go out in several events, so size alone never drops an entry and a long model list is never dropped whole; protocol 4 is unreleased, so this amends it in place with transcript tests, with no new version (decisions 5, 6, 9, 11). The budget the paging needs raised question 7, and a choice's efforts question 8.
 2. **What the person sees when commands or choices are left out.** Answered (2026-12-15): as recommended, a `normal` warning for whatever the count caps still leave out (choices past 256, commands past 256, options past 32), naming the counts; untypeable and unreadable entries stay `detail`; shortening says nothing (decision 8).
 3. **Cancel the turn a truncated tail failed.** Answered (2026-12-15): as recommended, send `session/cancel` and answer the waiting requests cancelled (decision 4).
 4. **An over-long permission request in the zone.** Answered (2026-12-15): as recommended, a warning notice naming its size, no entry (decision 2).
 5. **The list page past 256 conversations** (case 6). Answered (2026-12-15): fold it in, not the recommendation (a follow-up); protocol 4 is unreleased, so it is amended in place (decision 10).
 6. **The prompt bound** (case 7). Answered (2026-12-15): a proposal-only follow-up, `agents-prompt-paste-attachment`, not the recommendation (out of scope); this change leaves the bound as it is.
+7. **How large a list may be.** Answered (2026-12-15): 512 KiB a list, not the recommendation (256 KiB), with `STATE_SLACK` 3 MiB → 2 MiB once the slack was counted exactly (decisions 6, 9). The count (decision 9) shows 2 MiB can't hold the slack's parts, so where the room comes from is new open question 1; the 512 KiB budget stands in the specs and tasks.
+8. **A choice's efforts.** Answered (2026-12-15): as recommended, at most 16 efforts a choice, each kept whole within `MAX_OPTION_ID`, so a choice always fits one page and is never split; the warning says when any are left out (decisions 7, 8).
 
 ### Open
 
-In blocking order; each has a recommendation the specs and tasks follow.
-
-1. **How large a list may be, and where the checkpoint finds the room.** The literal "size never drops an entry" for every list at every entry bound needs about 3.9 MiB for commands and hundreds of MiB for options, which no 64 MiB checkpoint holds, so a budget per list stays, and what it holds has to come out of `STATE_SLACK` (the headroom is 100,223 bytes). Recommended: `LIST_LIMIT` = 256 KiB a list, `STATE_SLACK` 3 MiB → 2.5 MiB, `LARGEST_CHECKPOINT` 67,008,673 (decision 9); every captured list fits whole with whole descriptions, and a list is shortened, then cut with a warning, only past 256 KiB. Alternatives: 128 KiB a list with `STATE_SLACK` 2.75 MiB (the same headroom; Claude's 77 KB fits, 256 commands of long descriptions are shortened sooner); 512 KiB a list with `STATE_SLACK` 2 MiB (leaving about 0.5 MB of slack over what it is counted to hold, so the count of task 3.6 must come first); tighter entry bounds (skill paths, option ids) so a smaller budget holds every list at its bounds.
-2. **A choice's efforts.** Recommended: at most 16 efforts a choice, each kept whole within `MAX_OPTION_ID`, so a choice always fits one page and is never split (decision 7); the warning says when efforts are left out. Alternative: keep 256 efforts of 64 KiB and split a choice's efforts across pages too (a third kind of continuation, for a shape no agent sends).
+1. **Where a checkpoint finds the room for 512 KiB lists.** The answer to question 7 took `STATE_SLACK` to 2 MiB on the condition that the slack be counted first. Counted (decision 9), it holds 3,227,226 bytes at its parts' bounds with this change, 1,130,074 more than 2 MiB, and today's 3 MiB is itself 210,202 short of its parts with today's lists. With the lists' 1,048,608 and the slack counted, `LARGEST_CHECKPOINT` is 68,138,747, **1,029,883 over** `MAX_CHECKPOINT_LEN`, so the build's `const` assertion fails unless something gives. Recommended: keep 512 KiB and lower `LOG_LIMIT` from 16 MiB to 15 MiB, which frees 2,097,152 (the log is stored at twice its measure); `LOG_TRIM_TO` stays 12 MiB, so a trim leaves as much log as today and only comes sooner. `STATE_SLACK` becomes `STATE_PARTS`, the named sum of decision 9's table (3,227,226), with `modes` bounded to `MAX_OPTIONS`; `LARGEST_CHECKPOINT` is then 66,041,595, 1,067,269 under 64 MiB. Alternatives: `ANCHORS_LIMIT` 1 MiB → 512 KiB or `PLANS_LIMIT` 4 MiB → 3 MiB (each frees 1,048,576, leaving 18,693 of headroom: too little for the next field); 256 KiB lists (still 505,595 over, so a log or plans cut is needed anyway); proving that a clear's restart never meets full `starting` and `restoring` and counting the slack's largest reachable state instead of its sum (saves 301,056, not enough alone); tighter bounds on the greeting's name and version (each a `bound` T today; at `usage::MAX_TEXT`, 256 bytes, the phase saves about 260 KB); raising `MAX_CHECKPOINT_LEN` (the holder's store, `brindle-remote-protocol`; out of this change's scope).
