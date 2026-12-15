@@ -2,7 +2,7 @@
 
 ## Context
 
-The proposal was written on 2026-12-08 from a review of `remote-agent/src/acp/limits.rs`. This design reads the code again on `main` at `388d51b6` (after background work, subagents, session management, option defaults and restore, form elicitation, and clear and rename landed) and checks every bound the remote agent's ACP reducer keeps for one question: can it lose something an agent sent, or leave a request unanswered, without the person being told? The user answered its open questions on 2026-12-15; the decisions below follow those answers, and the questions their answers raised are at the end.
+The proposal was written on 2026-12-08 from a review of `remote-agent/src/acp/limits.rs`. This design reads the code again on `main` at `388d51b6` (after background work, subagents, session management, option defaults and restore, form elicitation, and clear and rename landed) and checks every bound the remote agent's ACP reducer keeps for one question: can it lose something an agent sent, or leave a request unanswered, without the person being told? The user answered its open questions on 2026-12-15; the decisions below follow those answers, and the questions their answers raised, all answered the same day, are at the end.
 
 **How a line from the agent is read today.**
 - `acp/lines.rs`'s `Lines` splits stdout into `Piece::{Line, TooLong { len }, Lost { len }}`. A line past `MAX_LINE` (8 MiB) turns the partial into `Partial::TooLong { len }` and the bytes are dropped as they come (`Lines::extend`); at its newline the reducer gets `Piece::TooLong` and only writes the warning notice "a line of N bytes from the agent was over the 8 MiB limit and was dropped" (`reduce/mod.rs`, `Step::stdout`).
@@ -52,7 +52,7 @@ The proposal was written on 2026-12-08 from a review of `remote-agent/src/acp/li
 - Showing an over-long permission request as an entry the person can see and answer: Brindle never read its title or options (the user's answer to Q4, 2026-12-15).
 - Repairing a tool call whose over-long update was dropped (it keeps its last status until the agent sends another); the notice says a line was dropped.
 - The prompt bound (case 7), which goes to `agents-prompt-paste-attachment`.
-- A new protocol version: protocol 4 is unreleased (the 0.4.0 release PR #25 isn't merged), so the paging and the listed cursor amend it in place (decision 11).
+- A new protocol version: protocol 4 is unreleased (the 0.4.0 release PR #25 isn't merged), so the paging and the listed cursor amend it in place (decision 11); H1 is unreleased too, so its larger checkpoint maximum amends it in place (decision 9).
 - ACP v2 (`agents-acp-v2`): everything here is in the version-neutral envelope, reducer, and transcript, and routes requests through `Dialect::request_kind`, so v2 inherits it.
 
 ## Decisions
@@ -182,9 +182,9 @@ pub struct MoreChoices {
 
 Alternatives: split the list's JSON text into string chunks the reader joins (untyped, and every quote escapes again); raise the list's event to `MAX_EVENT` (1 MiB) in one event (the budget, not the event, is what the checkpoint pays for, and one model option at its bounds still passes 1 MiB); a last flag in place of a count (a reader can't bound or check what it holds pending). Rejected.
 
-### 6. The list budget: descriptions shrink before a command is left out (Q1, Q2, and the budget answered; open question 1)
+### 6. The list budget: descriptions shrink before a command is left out (Q1, Q2, the budget, and its room answered)
 
-Each list is kept within a budget, `LIST_LIMIT` (512 KiB, answered 2026-12-15; where the checkpoint finds its room is open question 1), the sum of its pages' encodings, and at most `MAX_LIST_PAGES` (16) pages. The budget, not the page, is what the checkpoint pays for (decision 9). `bounded_commands` becomes two passes, still pure:
+Each list is kept within a budget, `LIST_LIMIT` (512 KiB, answered 2026-12-15; the checkpoint finds its room in a larger `MAX_CHECKPOINT_LEN`, question 9 and decision 9), the sum of its pages' encodings, and at most `MAX_LIST_PAGES` (16) pages. The budget, not the page, is what the checkpoint pays for (decision 9). `bounded_commands` becomes two passes, still pure:
 1. Keep the typeable commands, at most `MAX_COMMANDS`, cleaned and with each description cut at `MAX_OPTION_DESCRIPTION`, as today.
 2. If their pages pass the budget, find the largest description cap `c` (binary search over `0..=MAX_OPTION_DESCRIPTION`, measuring the pages with each description cut at `c` at a character boundary with `…`) that fits, so the longest descriptions are shortened first and short ones keep their whole text. If even `c = 0` doesn't fit, commands are left out from the end until the rest fit at the largest cap that then does.
 
@@ -210,9 +210,9 @@ A model choice left out can't be picked from the picker or `/model`; paging keep
 
 Shortened descriptions add no notice: the entry is still listed and works. A list the same as the held one adds nothing, as today.
 
-### 9. The checkpoint (`process R2`, `R12`; format 2 amended in place)
+### 9. The checkpoint (`process R2`, `R12`; format 2 and H1's maximum amended in place)
 
-**The scan.** `Partial::TooLong` now carries `Scan`, so the checkpoint's `lines` object for `"partial": "too_long"` gains a `"scan"` object (depth, string state, current key, captured `id` and `method`, and whether the scan already gave up). It is bounded by the captures (`MAX_ID_LEN` + `MAX_METHOD` + 64), within `STATE_SLACK`; `LARGEST_CHECKPOINT`'s derivation names it beside `MAX_LINE`. Checkpoint format 2 is unreleased (`FORMAT = 2` in `acp/checkpoint/format.rs`), so it is amended in place with no reader for the earlier dev-build shape; a dev checkpoint without `"scan"` reads as `Unreadable::Field { name: "scan" }`, which `adopt` already turns into a session that says it couldn't be restored.
+**The scan.** `Partial::TooLong` now carries `Scan`, so the checkpoint's `lines` object for `"partial": "too_long"` gains a `"scan"` object (depth, string state, current key, captured `id` and `method`, and whether the scan already gave up). It is bounded by the captures (`MAX_ID_LEN` + `MAX_METHOD` + 64), a row of `STATE_PARTS` (below); `LARGEST_CHECKPOINT`'s derivation names it beside `MAX_LINE`. Checkpoint format 2 is unreleased (`FORMAT = 2` in `acp/checkpoint/format.rs`), so it is amended in place with no reader for the earlier dev-build shape; a dev checkpoint without `"scan"` reads as `Unreadable::Field { name: "scan" }`, which `adopt` already turns into a session that says it couldn't be restored.
 
 - **A core restart** in the middle of an over-long line: the new core restores the scan and feeds it the tail, so the request is still answered at its newline. A truncated tail cuts it (`cut_front` makes it `Resyncing`), and decision 4 covers the turn.
 - **An upgrade**: the same as a restart; the stepping-down core checkpoints the scan.
@@ -246,7 +246,9 @@ Shortened descriptions add no notice: the entry is still listed and works. A lis
 
 Two findings. **Today's 3 MiB doesn't hold its parts at their bounds**: with today's lists (2 × (T + F) = 131,328) they sum to 3,355,930, 210,202 over `STATE_SLACK` and 109,979 past the 100,223 of headroom. I2 holds today only if some parts can't be full at once; the likeliest is that a clear's restart (the 697,088 phase) comes after the first ready, so `starting` is empty, and after the agent stopped, so `restoring` is too, which brings the sum with today's lists to 3,054,874, within 3 MiB by 90,854. Nothing checks that, and the derivation test can't see it. **`modes` has no bound**: `replace_options` extends it with each list's mode options (`options.rs`, `self.s.modes.extend(mode_values(..))`) and nothing removes an id, so an agent that renames its mode option at each list grows it without end; the table counts it at `MAX_OPTIONS`, which task 3.6 makes true.
 
-**512 KiB lists with `STATE_SLACK` at 2 MiB don't fit** (open question 1). 2 MiB is 1,130,074 short of the 3,227,226 the slack holds with this change. Counting the slack as its parts rather than a round figure:
+**How this change resolves the first finding**: the round `STATE_SLACK` goes. In its place `STATE_PARTS` is the named sum of the table's rows, each written from the constants that bound it (`QUEUE_EVENT`, `CONVERSATION_EVENT`, `MAX_OPTIONS`, `MAX_WAITING`, and so on), with a `const` assertion that it is 3,227,226 bytes, so a change to any part changes the figure and the design with it; the lists leave it for `LISTS_STATE`; and the derivation test fills every part at once (a clear's restart in `logging_in` beside full `kept`, `restoring`, `starting`, `option_keys`, and `modes`), so I2 no longer rests on parts never being full together. The larger maximum below pays for the difference.
+
+**512 KiB lists with `STATE_SLACK` at 2 MiB don't fit** (answered by question 9: raise `MAX_CHECKPOINT_LEN`). 2 MiB is 1,130,074 short of the 3,227,226 the slack holds with this change. Counting the slack as its parts rather than a round figure:
 
 | | Today, as written | Today, counted | 512 KiB, `STATE_SLACK` 2 MiB as asked | 512 KiB, counted |
 | --- | --- | --- | --- | --- |
@@ -256,17 +258,41 @@ Two findings. **Today's 3 MiB doesn't hold its parts at their bounds**: with tod
 | `LARGEST_CHECKPOINT` | 67,008,641 | 67,218,843 | 67,008,673 | 68,138,747 |
 | Under 64 MiB (67,108,864) | 100,223 | 109,979 over | 100,191, but the slack holds 1,130,074 less than its parts | **1,029,883 over** |
 
-The old recommendation (256 KiB, 2.5 MiB) didn't fit either: counted, it is 67,614,459, 505,595 over. The recommendation of open question 1, which the tasks follow until the user answers: keep 512 KiB, take the room from the log, `LOG_LIMIT` 16 MiB → 15 MiB (`LOG_TRIM_TO` stays 12 MiB, so a trim leaves as much as today, and only comes sooner), and make `STATE_SLACK` the named sum of its parts (`STATE_PARTS`, 3,227,226) with a `const` assertion, `modes` bounded to `MAX_OPTIONS`:
+The old recommendation (256 KiB, 2.5 MiB) didn't fit either: counted, it is 67,614,459, 505,595 over.
 
-| | 512 KiB, `LOG_LIMIT` 15 MiB, the slack counted |
+**The room: a larger `MAX_CHECKPOINT_LEN`** (question 9, answered 2026-12-15, not the recommendation of a 15 MiB `LOG_LIMIT`). `LOG_LIMIT` (16 MiB), `LOG_TRIM_TO` (12 MiB), and the 512 KiB lists stay; `STATE_SLACK` becomes `STATE_PARTS` (above), `modes` is bounded to `MAX_OPTIONS`, and the holder's maximum grows to hold the sum:
+
+| | Bytes |
 | --- | --- |
-| The rest of `LARGEST_CHECKPOINT` | 63,862,913 − 2 × 1,048,576 = 61,765,761 |
+| The rest of `LARGEST_CHECKPOINT` (unchanged: `LOG_LIMIT` stays 16 MiB) | 63,862,913 |
 | `STATE_PARTS` | 3,227,226 |
-| `LISTS_STATE` | 1,048,608 |
-| `LARGEST_CHECKPOINT` | 66,041,595 |
-| Under 64 MiB | 1,067,269 |
+| `LISTS_STATE` = 2 × (524,288 + 16) | 1,048,608 |
+| `LARGEST_CHECKPOINT` | **68,138,747** (65.0 MiB) |
 
-The test `the_children_fit_the_checkpoint_headroom_the_design_states` pins the answer's two figures (66,041,595 and 1,067,269 by the recommendation), and the derivation test adds both lists at their budget (each page full, quotes escaping to twice their bytes) and the slack's parts at their bounds (a clear's restart in `logging_in`, full `kept`, `restoring`, `starting`, `option_keys`, and `modes`) to its largest session, so the parts are measured, not only summed.
+| `MAX_CHECKPOINT_LEN` | Bytes | Headroom over 68,138,747 |
+| --- | --- | --- |
+| 64 MiB (today) | 67,108,864 | 1,029,883 short |
+| 66 MiB | 69,206,016 | 1,067,269 (1.02 MiB) |
+| 68 MiB | 71,303,168 | 3,164,421 (3.02 MiB) |
+| 72 MiB (the recommendation) | 75,497,472 | 7,358,725 (7.02 MiB) |
+| **96 MiB** (answered, question 10) | **100,663,296** | **32,524,549 (31.02 MiB)** |
+
+66 MiB would have left what the 15 MiB log would have left, about 1 MiB, which the next stored field would use up. The recommendation was 72 MiB, headroom near the 8.7 MiB `agents-event-bounds` started with. The user answered **96 MiB** (question 10, 2026-12-15): 100,663,296 − 68,138,747 = 32,524,549 bytes of headroom, room for many more stored fields without touching the holder once H1 ships (below). Every agent change since `agents-event-bounds` has added a term (the plans' 4 MiB, the terminals' 0.27 MiB, the children's 6.6 MiB).
+
+**Where the maximum is used** (`brindle-remote-protocol`'s `holder::MAX_CHECKPOINT_LEN`, "the largest checkpoint either side accepts"; the change is the one constant, and every enforcement follows it):
+- **The holder** (`server/holder.rs`): its core connection's `Assembler::new(MAX_CHECKPOINT_LEN)` refuses a `CHECKPOINT_BEGIN` or `CHECKPOINT_APPEND` announcing more, with an `ERROR` for the session (`Assembler::begin`); `holder/policy.rs`'s `append_refusal` refuses an append that would take the stored checkpoint past it (`AppendRefusal::PastLimit`, whose message prints the figure).
+- **The core** (`server/core/holders.rs`): its `Assembler` for the checkpoint a holder sends on adoption; `core/policy.rs`'s `agent_checkpoint_form` writes whole rather than append past it.
+- **The checkpoint codec** (`acp/checkpoint/mod.rs`): `encode` is `encode_within(session, MAX_CHECKPOINT_LEN)` and refuses past it with `TooLarge`, whose message prints the figure in MiB (`format.rs`); `harness.rs`'s `record` builds test records within it. `server/core/agents.rs`'s `unstorable` relies on I2 to keep `TooLarge` unreachable.
+- **The bounds** (`acp/limits.rs`): `const _: () = assert!(LARGEST_CHECKPOINT <= MAX_CHECKPOINT_LEN)`, and `the_children_fit_the_checkpoint_headroom_the_design_states`, which pins 67,008,641 and 100,223 today.
+- **No wire frame or file read caps at it otherwise**: a checkpoint travels in `CHECKPOINT_CHUNK`s of at most `MAX_CHUNK_LEN` (within the 1 MiB frame), its `len` is a `u64`, and the record's state length a `u32`, both far past 96 MiB. `TAIL_LIMIT`, `MAX_FRAME_PAYLOAD_SIZE`, and the client protocol don't change.
+- **Tests that pin it**: `holder-checkpoint-append-refused.hex` (`remote-protocol/tests/transcripts.rs`) carries a `CHECKPOINT_APPEND` of `MAX_CHECKPOINT_LEN + 1` and the holder's `ERROR` text "session 2's blob is 67108865 bytes; the limit is 67108864", so the fixture's bytes and its `about` ("the 64 MiB limit") change; `remote-agent/tests/holder.rs` sends a base of `MAX_CHECKPOINT_LEN − 4` bytes and matches "would be 67108865 bytes"; `holder/policy.rs`'s test matches "past the holder's 67108864"; `core/policy.rs`'s and `checkpoint/mod.rs`'s tests follow the constant but say "64 MiB" in a comment or an `expect`.
+- **Docs that name 64 MiB for it**: `acp/checkpoint/mod.rs`'s module text ("64 MiB", and the stale "about 8.7 MiB to spare"), `acp/limits.rs`'s test comment ("within H1's 64 MiB"), and `docs/code-map.md`'s checkpoint tests ("well within 64 MiB"). The architecture docs and `.agents/rules/transcript.md` name the constant, not its value; the audits and archived changes are history and stay. (The 64 MiB of `attachments::STORE_LIMIT`, `agent_files::MAX_READ`, and Windows' `a_flood_arrives_in_order` are other bounds.)
+
+**Memory**: nothing is allocated at the maximum. `Assembler::begin` reserves at most `MAX_CHUNK_LEN` and grows with the chunks, and `encode` grows with the state, so a session costs what its checkpoint holds. What grows is the worst case: a holder keeps each agent session's stored checkpoint (a base and appends, together within the maximum), so one session can hold 96 MiB in place of 64 MiB, up to 32 MiB more in the worst case (a whole checkpoint is at most `LARGEST_CHECKPOINT`, 65 MiB; only appends grow a stored one past it, and only while its segments stay no larger than its base), and a holder assembling `MAX_OPEN_BLOBS` (16) at once can hold 16 × 96 MiB in place of 16 × 64 MiB; a core adopting one holds one more copy while it decodes. The one test that sends a full-size base (`remote-agent/tests/holder.rs`) sends 32 MiB more.
+
+**Across versions** (`process R1`, `R5`, `R12`). H1 is unreleased: v0.3.0, the one release, has no terminal server (`remote-agent/` held only `agent.rs` and `main.rs`), and `process R5` freezes only "a format that has shipped", so the maximum is amended in place with no new H1 version, as checkpoint format 2 is (the user's rule of 2026-11-25, recorded in the archived `agents-session-recovery` design: client protocol 4 and H1 3 "are not frozen yet" while every `agents-*` change ships in one release; and of 2026-11-27 for checkpoint formats). The one place two builds meet is a holder: it is never replaced while it has sessions (`R1`), and a holder of another build drains when empty (`R12`). A dev holder started before this change keeps 64 MiB; a new core writes only whole checkpoints to a holder of another build (`agent_appendable`), so a session that passes 64 MiB under it gets the holder's `ERROR`, the core forgets what is stored and writes whole next time, and the stored checkpoint stays the last that fit until the holder's sessions end. That needs a session near every bound at once, and the dev install's holder goes with its sessions. An older core reading a newer holder's larger checkpoint refuses it on adoption, the same one-time loss. Once H1 ships with 0.4.0, the value is frozen in effect: a later raise would meet released holders that refuse past their own limit for as long as they hold sessions, which is why the headroom is taken now.
+
+The test `the_children_fit_the_checkpoint_headroom_the_design_states` pins 68,138,747 and the headroom (32,524,549 at 96 MiB), a `const` assertion pins `STATE_PARTS` at 3,227,226, and the derivation test adds both lists at their budget (each page full, quotes escaping to twice their bytes) and the slack's parts at their bounds (a clear's restart in `logging_in`, full `kept`, `restoring`, `starting`, `option_keys`, and `modes`) to its largest session, so the parts are measured, not only summed.
 
 Nothing else is stored: commands and options keep their shapes (shortened text is ordinary text), the warnings are ordinary notices, and `Answer`, `Unread`, and `Head` live only within a step.
 
@@ -292,7 +318,7 @@ Protocol 4 is unreleased (the 0.4.0 release PR #25 isn't merged), so these amend
 - **`AGENT_CONVERSATIONS`' `next`** is Brindle's `ListCursor`, and `AGENT_LIST`'s `cursor` one it gave; the frames keep their shapes, and the doc comments in `remote-protocol/src/client.rs` say so. A dev client holding an agent's raw cursor across a core upgrade gets `Refused::BadCursor` once, and lists again from the start.
 - **The JSON-RPC answers to the agent** are ones Brindle already writes (`cancelled`, `decline`, an error) plus one new use of `-32600`. The `Refusal::TooLarge` line is pinned by an encoding test beside the other refusals'.
 
-Transcript tests (`remote-protocol/tests/transcripts.rs`, `process R6`): a new fixture `client-agent-commands-paged.hex` pins a `TRANSCRIPT` frame carrying a commands list in two pages and an options list whose model option continues on a second page with `more`; and `client-agent-list-long-page.hex` pins an `AGENT_LIST` with a `ListCursor`, its `AGENT_CONVERSATIONS` with the next one, and a `BadCursor` `ERROR`. The existing fixtures don't change. `every_message_variant_and_form_appears_in_a_transcript` names `ListPage` and `MoreChoices` among the forms it checks. The transcript fuzz test (`brindle-transcript`, `fuzz.rs`) generates paged lists, pages out of order, and `more` naming no select, and the client fuzz the new cursor.
+Transcript tests (`remote-protocol/tests/transcripts.rs`, `process R6`): a new fixture `client-agent-commands-paged.hex` pins a `TRANSCRIPT` frame carrying a commands list in two pages and an options list whose model option continues on a second page with `more`; and `client-agent-list-long-page.hex` pins an `AGENT_LIST` with a `ListCursor`, its `AGENT_CONVERSATIONS` with the next one, and a `BadCursor` `ERROR`. The existing client fixtures don't change. One H1 fixture does: `holder-checkpoint-append-refused.hex` announces `MAX_CHECKPOINT_LEN + 1` and carries the holder's refusal naming both figures, so the larger maximum (decision 9) changes its bytes; H1 is unreleased, so it is rewritten in place (deleted and written again with `BRINDLE_REGEN_FIXTURES=1`, which writes only a missing fixture), with its `about` naming the new limit. `every_message_variant_and_form_appears_in_a_transcript` names `ListPage` and `MoreChoices` among the forms it checks. The transcript fuzz test (`brindle-transcript`, `fuzz.rs`) generates paged lists, pages out of order, and `more` naming no select, and the client fuzz the new cursor.
 
 ### 12. Where the code goes (`fcis R1`–`R3`, `ports R14`)
 
@@ -309,7 +335,8 @@ Transcript tests (`remote-protocol/tests/transcripts.rs`, `process R6`): a new f
 | `command_pages`, `option_pages` | `brindle-transcript`, `list_pages.rs` (new) | pure |
 | the pending lists and their fold, the replay's pages | `brindle-transcript`, `fold.rs`, `page.rs` | pure |
 | the `"scan"` field | `acp/checkpoint/state.rs` | pure codec |
-| `LIST_LIMIT`, `MAX_LIST_PAGES`, `MAX_EFFORTS`, `LISTS_STATE`, `STATE_SLACK` (`STATE_PARTS` by open question 1's recommendation), `LOG_LIMIT`, `LARGEST_CHECKPOINT`, the derivation text; the `modes` bound in `acp/reduce/options.rs` | `acp/limits.rs` (`LIST_LIMIT` and `MAX_LIST_PAGES` in `brindle-transcript`, beside `MAX_COMMANDS`) | pure |
+| `LIST_LIMIT`, `MAX_LIST_PAGES`, `MAX_EFFORTS`, `LISTS_STATE`, `STATE_PARTS` (in place of `STATE_SLACK`), `LARGEST_CHECKPOINT`, the derivation text; the `modes` bound in `acp/reduce/options.rs` | `acp/limits.rs` (`LIST_LIMIT` and `MAX_LIST_PAGES` in `brindle-transcript`, beside `MAX_COMMANDS`) | pure |
+| `MAX_CHECKPOINT_LEN` (64 MiB → 96 MiB, question 10), H1 amended in place | `brindle-remote-protocol`, `holder.rs` | codec |
 | `lists_changed` on a whole list | `src/agent/shared.rs` | client model |
 | skipping a row already held | `src/agent/conversations.rs` | client model |
 | the doc comments of `Commands`, `Options`, `AGENT_LIST`, `AGENT_CONVERSATIONS` | `brindle-transcript`, `brindle-remote-protocol` (`client.rs`) | codec |
@@ -327,13 +354,13 @@ Nothing new is drawn. The warnings are notices, drawn by the existing notice row
 - **Answering a permission `cancelled`** for a write the agent wanted makes it skip that write, as a person's Stop would; the warning says why. Answering it at all is what un-stalls the turn.
 - **Shortened descriptions** read worse than whole ones; the alternative is a command the person can't find. With the 512 KiB budget they are shortened only for lists far longer than any captured.
 - **The tail's cancel** stops work the agent may still have been doing after the lost bytes; Brindle already showed that turn as failed.
-- **`STATE_SLACK` counted** (decision 9) shows today's round 3 MiB short of its parts at their bounds, within it only if a clear's restart never meets full `starting` and `restoring`; task 3.6 replaces it with the named sum and a derivation test that fills each part, so a later change can't overrun it unseen. **A smaller `LOG_LIMIT`** (open question 1's recommendation) trims the log sooner; the trim still leaves 12 MiB.
+- **`STATE_SLACK` counted** (decision 9) shows today's round 3 MiB short of its parts at their bounds, within it only if a clear's restart never meets full `starting` and `restoring`; task 3.6 replaces it with the named sum and a derivation test that fills each part, so a later change can't overrun it unseen. **A larger `MAX_CHECKPOINT_LEN`** (question 9) raises the worst case a holder keeps for one agent session from 64 MiB to 96 MiB, up to 32 MiB more (decision 9, "Memory"), and 16 blobs assembled at once from 1 GiB to 1.5 GiB; real sessions cost what their checkpoints hold. A dev holder started before the change keeps 64 MiB until its sessions end, and a session past it under that holder keeps its last checkpoint that fit.
 - **A long page asked for again** shows a row twice (skipped by the palette) or passes one over when the agent's list changed in between; a cursor-paged agent never sends a page over 256 rows from Brindle's directory, so only an unpaged agent with many conversations meets it.
 - **A client's pending list** lives for the frames of one list; a broken sender's pages out of order break the client's session, as any event that doesn't fold does, rather than show part of a list.
 
 ## Migration Plan
 
-None: format 2 and protocol 4 are unreleased, and nothing else is stored. A dev core's checkpoint written mid-over-long-line before this change reads as not restored (decision 9); a dev checkpoint's one-page lists read as they are; a dev client's raw agent cursor is refused once (decision 11).
+None: format 2, protocol 4, and H1 are unreleased, and nothing else is stored. A dev core's checkpoint written mid-over-long-line before this change reads as not restored (decision 9); a dev checkpoint's one-page lists read as they are; a dev client's raw agent cursor is refused once (decision 11); a dev holder keeps its 64 MiB maximum until its sessions end, and only a holder started by a build with this change takes checkpoints up to 96 MiB (decision 9, "Across versions").
 
 ## Open Questions
 
@@ -345,9 +372,11 @@ None: format 2 and protocol 4 are unreleased, and nothing else is stored. A dev 
 4. **An over-long permission request in the zone.** Answered (2026-12-15): as recommended, a warning notice naming its size, no entry (decision 2).
 5. **The list page past 256 conversations** (case 6). Answered (2026-12-15): fold it in, not the recommendation (a follow-up); protocol 4 is unreleased, so it is amended in place (decision 10).
 6. **The prompt bound** (case 7). Answered (2026-12-15): a proposal-only follow-up, `agents-prompt-paste-attachment`, not the recommendation (out of scope); this change leaves the bound as it is.
-7. **How large a list may be.** Answered (2026-12-15): 512 KiB a list, not the recommendation (256 KiB), with `STATE_SLACK` 3 MiB → 2 MiB once the slack was counted exactly (decisions 6, 9). The count (decision 9) shows 2 MiB can't hold the slack's parts, so where the room comes from is new open question 1; the 512 KiB budget stands in the specs and tasks.
+7. **How large a list may be.** Answered (2026-12-15): 512 KiB a list, not the recommendation (256 KiB), with `STATE_SLACK` 3 MiB → 2 MiB once the slack was counted exactly (decisions 6, 9). The count (decision 9) shows 2 MiB can't hold the slack's parts, which raised question 9; the 512 KiB budget stands.
 8. **A choice's efforts.** Answered (2026-12-15): as recommended, at most 16 efforts a choice, each kept whole within `MAX_OPTION_ID`, so a choice always fits one page and is never split; the warning says when any are left out (decisions 7, 8).
+9. **Where a checkpoint finds the room for 512 KiB lists.** Counted (decision 9), the slack holds 3,227,226 bytes at its parts' bounds with this change, 1,130,074 more than 2 MiB (and today's 3 MiB is itself 210,202 short of its parts with today's lists); with the lists' 1,048,608, `LARGEST_CHECKPOINT` is 68,138,747, 1,029,883 over 64 MiB. The recommendation was `LOG_LIMIT` 16 MiB → 15 MiB. Answered (2026-12-15): **raise `MAX_CHECKPOINT_LEN`**, not the recommendation; `LOG_LIMIT`, `LOG_TRIM_TO`, and the 512 KiB lists stay as they are. H1 and checkpoint format 2 are unreleased, so the larger maximum amends them in place with no new version or format number. `STATE_SLACK` becomes `STATE_PARTS` (3,227,226, pinned by a `const` assertion), the lists get `LISTS_STATE`, and `modes` is bounded to `MAX_OPTIONS` (decision 9). The value it takes raised question 10.
+10. **How large `MAX_CHECKPOINT_LEN` becomes.** `LARGEST_CHECKPOINT` is 68,138,747 bytes with this change (decision 9), so the maximum must be at least that; it costs the worst case a holder keeps for one agent session (nothing is allocated at the maximum, so real sessions cost what they hold), and it is frozen in effect once H1 ships with 0.4.0. The recommendation was 72 MiB (7,358,725 of headroom); the alternatives were 68 MiB and 66 MiB. Answered (2026-12-15): **96 MiB** (100,663,296 bytes), not the recommendation, leaving 32,524,549 bytes of headroom, for up to 32 MiB more per session than today in the worst case (decision 9, tasks 3.6 and 3.8).
 
 ### Open
 
-1. **Where a checkpoint finds the room for 512 KiB lists.** The answer to question 7 took `STATE_SLACK` to 2 MiB on the condition that the slack be counted first. Counted (decision 9), it holds 3,227,226 bytes at its parts' bounds with this change, 1,130,074 more than 2 MiB, and today's 3 MiB is itself 210,202 short of its parts with today's lists. With the lists' 1,048,608 and the slack counted, `LARGEST_CHECKPOINT` is 68,138,747, **1,029,883 over** `MAX_CHECKPOINT_LEN`, so the build's `const` assertion fails unless something gives. Recommended: keep 512 KiB and lower `LOG_LIMIT` from 16 MiB to 15 MiB, which frees 2,097,152 (the log is stored at twice its measure); `LOG_TRIM_TO` stays 12 MiB, so a trim leaves as much log as today and only comes sooner. `STATE_SLACK` becomes `STATE_PARTS`, the named sum of decision 9's table (3,227,226), with `modes` bounded to `MAX_OPTIONS`; `LARGEST_CHECKPOINT` is then 66,041,595, 1,067,269 under 64 MiB. Alternatives: `ANCHORS_LIMIT` 1 MiB → 512 KiB or `PLANS_LIMIT` 4 MiB → 3 MiB (each frees 1,048,576, leaving 18,693 of headroom: too little for the next field); 256 KiB lists (still 505,595 over, so a log or plans cut is needed anyway); proving that a clear's restart never meets full `starting` and `restoring` and counting the slack's largest reachable state instead of its sum (saves 301,056, not enough alone); tighter bounds on the greeting's name and version (each a `bound` T today; at `usage::MAX_TEXT`, 256 bytes, the phase saves about 260 KB); raising `MAX_CHECKPOINT_LEN` (the holder's store, `brindle-remote-protocol`; out of this change's scope).
+None.
