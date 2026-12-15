@@ -24,6 +24,7 @@ use crate::{FirstPrompt, LaunchOption};
 use crate::agent::Agent;
 use crate::agent::model::LaunchChoice;
 use crate::agent::spawn::OpenedBy;
+use crate::agent_options::RememberedValue;
 use crate::config::{Config, Profile};
 use crate::server::Host;
 use crate::terminal::Terminal;
@@ -48,14 +49,17 @@ pub enum Starts {
 /// gave them.
 #[derive(Clone, Debug)]
 pub enum NewAgent {
-    /// A new conversation, with a launch's first prompt and its starting
-    /// values over the profile's ([`Agent::spawn`]).
+    /// A new conversation, with a launch's first prompt, the values the
+    /// profile remembers (`remembered`: OpenSpec change
+    /// `agents-option-memory`) over its own, and the launch's starting
+    /// values over both ([`Agent::spawn`]).
     Spawn {
         profile: Profile,
         host: Host,
         cwd: Option<PathBuf>,
         opened: OpenedBy,
         first: Option<FirstPrompt>,
+        remembered: Vec<RememberedValue>,
         options: Vec<LaunchOption>,
     },
     /// An agent that waits for a conversation to be chosen, then does what
@@ -67,11 +71,12 @@ pub enum NewAgent {
         opened: OpenedBy,
         first: Option<FirstPrompt>,
         launch: Option<LaunchChoice>,
+        remembered: Vec<RememberedValue>,
     },
     /// A new conversation in the directory a person chose in the directory
     /// palette (OpenSpec change `agents-directory-picker`): started there
     /// or not at all ([`Agent::spawn_in`]).
-    Chosen { profile: Profile, host: Host, dir: PathBuf },
+    Chosen { profile: Profile, host: Host, dir: PathBuf, remembered: Vec<RememberedValue> },
     /// The listed conversation `conversation` continued in a new session
     /// ([`Agent::spawn_continuing`]).
     Continuing { profile: Profile, host: Host, cwd: Option<PathBuf>, conversation: String },
@@ -98,13 +103,15 @@ impl Starts {
     pub fn agent(&self, request: NewAgent, cx: &mut App) -> Entity<Agent> {
         match self {
             Self::Server => match request {
-                NewAgent::Spawn { profile, host, cwd, opened, first, options } => {
-                    cx.new(|cx| Agent::spawn(&profile, &host, cwd, opened, first, &options, cx))
+                NewAgent::Spawn { profile, host, cwd, opened, first, remembered, options } => {
+                    cx.new(|cx| Agent::spawn(&profile, &host, cwd, opened, first, &remembered, &options, cx))
                 }
-                NewAgent::Choosing { profile, host, cwd, opened, first, launch } => {
-                    cx.new(|cx| Agent::spawn_choosing(&profile, &host, cwd, opened, first, launch, cx))
+                NewAgent::Choosing { profile, host, cwd, opened, first, launch, remembered } => {
+                    cx.new(|cx| Agent::spawn_choosing(&profile, &host, cwd, opened, first, launch, &remembered, cx))
                 }
-                NewAgent::Chosen { profile, host, dir } => cx.new(|cx| Agent::spawn_in(&profile, &host, dir, cx)),
+                NewAgent::Chosen { profile, host, dir, remembered } => {
+                    cx.new(|cx| Agent::spawn_in(&profile, &host, dir, &remembered, cx))
+                }
                 NewAgent::Continuing { profile, host, cwd, conversation } => {
                     cx.new(|cx| Agent::spawn_continuing(&profile, &host, cwd, &conversation, cx))
                 }
@@ -149,14 +156,17 @@ impl NewAgent {
     }
 
     /// The starting values the start sends ([`Agent::spawn`]'s
-    /// `spawn::starting_options`): a new conversation's profile's with its
-    /// launch's over them, a chooser's and a chosen directory's the
-    /// profile's, and none for a continue.
+    /// `spawn::starting_options`): a new conversation's profile's with the
+    /// remembered ones and its launch's over them, a chooser's and a
+    /// chosen directory's the profile's with the remembered ones, and none
+    /// for a continue.
     pub fn starting_options(&self) -> Vec<brindle_remote_protocol::client::StartingOption> {
         use crate::agent::spawn::starting_options;
         match self {
-            Self::Spawn { profile, options, .. } => starting_options(profile, options),
-            Self::Choosing { profile, .. } | Self::Chosen { profile, .. } => starting_options(profile, &[]),
+            Self::Spawn { profile, remembered, options, .. } => starting_options(profile, remembered, options),
+            Self::Choosing { profile, remembered, .. } | Self::Chosen { profile, remembered, .. } => {
+                starting_options(profile, remembered, &[])
+            }
             Self::Continuing { .. } => Vec::new(),
         }
     }

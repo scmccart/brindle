@@ -223,8 +223,10 @@ impl Workspace {
                 (agent, None)
             }
             Lister::Chooser => {
+                let remembered = crate::session::AgentOptionsStore::starting(&profile, cx);
                 let (profile, host, cwd) = (profile.clone(), host.clone(), dir.clone());
-                let request = NewAgent::Choosing { profile, host, cwd, opened: OpenedBy::Window, first: None, launch: None };
+                let opened = OpenedBy::Window;
+                let request = NewAgent::Choosing { profile, host, cwd, opened, first: None, launch: None, remembered };
                 let agent = self.starts.agent(request, cx);
                 (agent.clone(), Some(agent))
             }

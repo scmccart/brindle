@@ -10,6 +10,8 @@ See proposal.md for why. Facts this design rests on, from main at 09a38877:
 - **Profile renames** from the settings dialog reach the workspace as `renames: &[(String, String)]` in `Workspace::apply_config`, matched ignoring case (`renamed`).
 - **Config checks**: an agent-only key on a terminal profile loads and is reported with `ConfigFinding::AgentOnly { key, profile }` (`options` is the precedent).
 
+**Re-read at 99cd509c (task 1.1), on `agents-option-flags`' branch:** `agents-option-flags` has landed there: `spawn::starting_options(profile, launch)` layers the profile's and a launch's values (`LaunchOption`, at the crate root); `Agent::spawned` computes the list once for the request and the pending chips, while `agent_spawn_request` still puts the profile's alone, which `renew` (a stopped zone's New conversation, a continue in a new session) and a restart used; the launch's merged bound is checked once, in `main.rs`'s `agent_profile`. The chat model is split into owned parts (`Session`, `ChatList`, `Ledger`, …): the pending choices are a new part, `Chosen`, beside the options in `agent/model/options.rs`. `Sent::SetOption` carries only the option's name. No wire message, reducer or checkpoint change, so no message number is claimed.
+
 ## Goals / Non-Goals
 
 **Goals:** a profile that opts in starts each new conversation the way the person last set it up in that profile, on this machine, without editing the config; one action goes back to the profile's fixed values; nothing changes for a profile that doesn't opt in.
@@ -124,6 +126,20 @@ No new part and no gap to approve.
 - A Brindle crash loses at most the last few seconds' choice (the coalesced write), as `recent-dirs.toml` does; quit writes it (`Workspace::quit`, `process R16`).
 - The terminal server sees only starting values, as today: a core restart or an upgrade changes nothing here.
 - A Brindle from before this change reads a config with `remember_options` as an unknown key, which fails the config (`process R15`, unknown keys rejected): as any new key, it needs the newer Brindle, and the config line says which key.
+
+## Chosen in implementation
+
+Small choices the design left open, made while applying it:
+
+- **Where `remembered_key` and `remembered_setting` live:** in `agent/model/options.rs`, beside `Chosen`, not in `agent_options.rs`: they read the agent's `SessionOption`, which only the `agent` band (4) can name, and `agent_options` joins `recent_dirs` in band 5 (`ports R15`, the band table and `APP_BANDS` changed together) and `fcis`'s whole pure modules (`PURE_MODULES`).
+- **The file's reader:** `toml_edit`'s `DocumentMut`, not `toml` into a struct: it keeps the items Brindle doesn't know byte for byte, and the inline table's order (most recently chosen last), which `toml` 0.8's sorted `Table` would lose. A profile left with no readable value is left out.
+- **The store:** `session.rs`'s `AgentOptionsStore`, as `RecentStore` (owner, newer, dirty, touched); its `starting(profile, cx)` gives the remembered layer, empty unless the profile sets `remember_options`. A newer file's values aren't read, and choices made while it stands apply for the run only.
+- **How the layer reaches a start:** the code that builds a new conversation's `NewAgent::{Spawn, Choosing, Chosen}` fills its `remembered` from the store, so a `Workspace` test sees what each start asked for; `Agent::new_conversation` reads it for a stopped zone's New conversation, and `renew` now takes the start's values (none for a continue) and shows them pending (`ChatModel::show_pending_options`).
+- **The merged bound:** `spawn::layered` returns the trimmed list and how many it left out, which `Agent` logs at debug (the module stays pure); `main.rs`'s launch check counts the list and the left-out values over the profile's and the launch's alone.
+- **Renames:** applied once, in `main.rs`'s `apply_config`, before the windows apply the config, rather than in each window's `Workspace::apply_config`.
+- **Whose values:** the zone's session profile (`Agent::remembering_profile`, the profile a continue runs, found in the config by name), which also decides whether Forget Remembered Options is listed and what it forgets.
+- **A choice is recorded** only once `AGENT_SET_OPTION` was sent; the agent's never starting, a lost or broken session clear it as a stop does.
+- **`remember_options = false` on a terminal profile** gives no finding: false is the default, so nothing is ignored.
 
 ## Risks / Trade-offs
 

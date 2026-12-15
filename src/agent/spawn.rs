@@ -11,10 +11,11 @@ use std::path::{Path, PathBuf};
 
 use crate::LaunchOption;
 use crate::agent::transcript::Conversation;
-use crate::config::{Config, Profile, ProfileKind};
+use crate::agent_options::RememberedValue;
+use crate::config::{Config, OptionSetting, Profile, ProfileKind};
 use crate::server::Host;
 pub use crate::server::agent::{AgentRestartRequest, AgentSpawnRequest, Keeping};
-use brindle_remote_protocol::client::{AgentConversation, StartingOption};
+use brindle_remote_protocol::client::{AgentConversation, MAX_STARTING_OPTIONS, StartingOption};
 use brindle_term_core::directory::normal_dir;
 use brindle_term_core::shell_integration::PathStyle;
 
@@ -147,7 +148,7 @@ pub fn agent_spawn_request(
         conversation: None,
         start: None,
         keeping: Keeping::default(),
-        options: starting_options(profile, &[]),
+        options: starting_options(profile, &[], &[]),
         terminals: profile.terminals(),
         cwd_required: false,
         // `[agent] prompt_suggestions` is the zone's to set
@@ -157,21 +158,50 @@ pub fn agent_spawn_request(
 }
 
 /// The starting values `SPAWN_AGENT` sends for a new conversation of
-/// `profile` opened by a launch with `launch`'s (`brindle agent -o`, empty
-/// otherwise), the server setting the model's first (OpenSpec change
-/// `agents-option-flags` decision 5): the profile's `options` in its
-/// table's (sorted) order, minus each whose key the launch names (ASCII
-/// case ignored), then the launch's in its own order. A later layer
-/// (`agents-option-memory`'s remembered one) goes between the two.
-pub(crate) fn starting_options(profile: &Profile, launch: &[LaunchOption]) -> Vec<StartingOption> {
-    let named = |key: &str| launch.iter().any(|option| option.option().eq_ignore_ascii_case(key));
-    profile
-        .options
-        .iter()
-        .filter(|(option, _)| !named(option))
+/// `profile` with the values it remembers, `remembered` (least recently
+/// chosen first; empty unless it sets `remember_options`), opened by a
+/// launch with `launch`'s (`brindle agent -o`, empty otherwise), the
+/// server setting the model's first: see [`layered`].
+pub(crate) fn starting_options(
+    profile: &Profile,
+    remembered: &[RememberedValue],
+    launch: &[LaunchOption],
+) -> Vec<StartingOption> {
+    layered(profile, remembered, launch).0
+}
+
+/// [`starting_options`]' list, and how many values its bound left out.
+/// Three layers (OpenSpec changes `agents-option-flags` decision 5 and
+/// `agents-option-memory` decisions 3 and 8): the profile's `options` in
+/// its table's (sorted) order, then the remembered values in the order
+/// chosen, then the launch's in its own order, a later layer's key
+/// replacing an earlier entry's with the same key (ASCII case ignored).
+/// Past [`MAX_STARTING_OPTIONS`] every launch value is kept, and the
+/// profile's are dropped from the end of its table, then the least
+/// recently chosen remembered ones: the remembered values, which the
+/// command line doesn't show, never fail a launch.
+pub(crate) fn layered(
+    profile: &Profile,
+    remembered: &[RememberedValue],
+    launch: &[LaunchOption],
+) -> (Vec<StartingOption>, usize) {
+    let launched = |key: &str| launch.iter().any(|option| option.option().eq_ignore_ascii_case(key));
+    let mut remembered: Vec<&RememberedValue> = remembered.iter().filter(|value| !launched(&value.key)).collect();
+    let later = |key: &str| launched(key) || remembered.iter().any(|value| value.key.eq_ignore_ascii_case(key));
+    let mut own: Vec<(&String, &OptionSetting)> = profile.options.iter().filter(|(key, _)| !later(key)).collect();
+    let mut over = (own.len() + remembered.len() + launch.len()).saturating_sub(MAX_STARTING_OPTIONS);
+    let dropped = over;
+    let from_own = over.min(own.len());
+    own.truncate(own.len() - from_own);
+    over -= from_own;
+    remembered.drain(..over.min(remembered.len()));
+    let options = own
+        .into_iter()
         .map(|(option, value)| StartingOption { option: option.clone(), value: value.starting_value() })
+        .chain(remembered.into_iter().map(|value| StartingOption { option: value.key.clone(), value: value.value.starting_value() }))
         .chain(launch.iter().map(LaunchOption::starting))
-        .collect()
+        .collect();
+    (options, dropped)
 }
 
 #[cfg(test)]
@@ -460,7 +490,7 @@ mod tests {
             args.iter().map(|text| crate::parse_launch_option(text).expect("a value")).collect()
         };
         let sent = |launch: &[LaunchOption]| -> Vec<(String, StartingValue)> {
-            starting_options(&profile, launch).into_iter().map(|option| (option.option, option.value)).collect()
+            starting_options(&profile, &[], launch).into_iter().map(|option| (option.option, option.value)).collect()
         };
         let text = |key: &str, text: &str| (key.to_string(), StartingValue::Text { text: text.into() });
         let flag = |key: &str, on: bool| (key.to_string(), StartingValue::Flag { on });
@@ -481,8 +511,63 @@ mod tests {
             "other keys both sent, the profile's first, the launch's in its order"
         );
         let plain = agent("");
-        assert_eq!(starting_options(&plain, &launch(&["mode=plan"])).len(), 1);
-        assert!(starting_options(&plain, &[]).is_empty());
+        assert_eq!(starting_options(&plain, &[], &launch(&["mode=plan"])).len(), 1);
+        assert!(starting_options(&plain, &[], &[]).is_empty());
+    }
+
+    fn remembered(key: &str, text: &str) -> RememberedValue {
+        RememberedValue { key: key.into(), value: OptionSetting::Text(text.into()) }
+    }
+
+    /// `agents-option-memory` 2.4: the remembered values over the
+    /// profile's by key with ASCII case ignored, the launch's over both,
+    /// each later layer's set after the earlier's.
+    #[test]
+    fn the_remembered_values_go_between_the_profiles_and_the_launchs() {
+        use brindle_remote_protocol::client::StartingValue;
+        let profile = agent("options = { mode = \"plan\", model = \"sonnet\", fast = true }\n");
+        let launch: Vec<LaunchOption> = ["model=haiku"].iter().map(|text| crate::parse_launch_option(text).unwrap()).collect();
+        let sent = |remembered: &[RememberedValue], launch: &[LaunchOption]| -> Vec<(String, StartingValue)> {
+            starting_options(&profile, remembered, launch).into_iter().map(|option| (option.option, option.value)).collect()
+        };
+        let text = |key: &str, text: &str| (key.to_string(), StartingValue::Text { text: text.into() });
+        let flag = |key: &str, on: bool| (key.to_string(), StartingValue::Flag { on });
+        let memory = [remembered("Model", "opus"), remembered("effort", "high")];
+        assert_eq!(
+            sent(&memory, &[]),
+            [flag("fast", true), text("mode", "plan"), text("Model", "opus"), text("effort", "high")],
+            "the remembered model over the profile's, set after the profile's others"
+        );
+        assert_eq!(
+            sent(&memory, &launch),
+            [flag("fast", true), text("mode", "plan"), text("effort", "high"), text("model", "haiku")],
+            "the launch's over both"
+        );
+        assert_eq!(sent(&[], &[]), [flag("fast", true), text("mode", "plan"), text("model", "sonnet")]);
+    }
+
+    /// Past 32 values every launch value is kept, then the profile's that
+    /// no later layer names are dropped from the end of its table, then the
+    /// least recently chosen remembered ones.
+    #[test]
+    fn past_32_the_profiles_values_go_first_then_the_oldest_remembered() {
+        let own: Vec<String> = (10..30).map(|n| format!("p{n} = \"v\"")).collect();
+        let profile = agent(&format!("options = {{ {} }}\n", own.join(", ")));
+        let memory: Vec<RememberedValue> = (10..30).map(|n| remembered(&format!("r{n}"), "v")).collect();
+        let (options, dropped) = layered(&profile, &memory, &[]);
+        assert_eq!((options.len(), dropped), (32, 8));
+        let keys: Vec<&str> = options.iter().map(|option| option.option.as_str()).collect();
+        assert_eq!(keys.first(), Some(&"p10"));
+        assert!(keys.contains(&"p21") && !keys.contains(&"p22"), "the profile's last eight went: {keys:?}");
+        assert_eq!(keys.iter().filter(|key| key.starts_with('r')).count(), 20, "every remembered kept");
+
+        let launch: Vec<LaunchOption> = (10..30).map(|n| crate::parse_launch_option(&format!("l{n}=v")).unwrap()).collect();
+        let (options, dropped) = layered(&profile, &memory, &launch);
+        assert_eq!((options.len(), dropped), (32, 28));
+        let keys: Vec<&str> = options.iter().map(|option| option.option.as_str()).collect();
+        assert!(keys.iter().all(|key| !key.starts_with('p')), "every profile value went: {keys:?}");
+        assert_eq!(keys[..12], ["r18", "r19", "r20", "r21", "r22", "r23", "r24", "r25", "r26", "r27", "r28", "r29"]);
+        assert_eq!(keys.iter().filter(|key| key.starts_with('l')).count(), 20, "every launch value kept");
     }
 
     /// The profile a continue runs is found by the session's profile name,

@@ -79,7 +79,8 @@ use crate::agent::spawn::{AgentRestartRequest, OpenedBy, agent_spawn_request, co
 use crate::agent::transcript::{Conversation, EntryId, GoalAction, ThreadId};
 use crate::config::{Config, Profile, Suggestions};
 use crate::notify::osc::{Notice, Source};
-use brindle_remote_protocol::client::{OptionValue, PromptAttachment, Reply, UploadKind};
+use crate::agent_options::RememberedValue;
+use brindle_remote_protocol::client::{OptionValue, PromptAttachment, Reply, StartingOption, UploadKind};
 use brindle_remote_protocol::{RequestId, SessionId};
 use crate::server::{AgentStart, Host, SessionKey, Unsupported};
 use crate::settings::Settings;
@@ -559,6 +560,14 @@ impl Hold {
     }
 }
 
+/// What a new conversation's start sends over the profile's own values:
+/// the ones the profile remembers, then a launch's.
+#[derive(Clone, Copy)]
+struct Starting<'a> {
+    remembered: &'a [RememberedValue],
+    launch: &'a [crate::LaunchOption],
+}
+
 /// An agent zone's session and its model: the entity that drains the
 /// sink, decides through [`ChatModel`] and sends the requests.
 pub struct Agent {
@@ -605,9 +614,11 @@ impl Agent {
     /// Starts an agent of `profile` in a new session of `host`'s terminal
     /// server, in `cwd` (`-d`) or the profile's directory, else as
     /// `opened` says ([`spawn::directory`]), with a launch's `first`
-    /// prompt and its starting values `launch` (`brindle agent -o`, over
-    /// the profile's: OpenSpec change `agents-option-flags` decision 7).
-    /// Returns at once; a session that can't start shows why.
+    /// prompt, the values the profile remembers, `remembered` (OpenSpec
+    /// change `agents-option-memory`), and the launch's starting values
+    /// `launch` (`brindle agent -o`, over the others: OpenSpec change
+    /// `agents-option-flags` decision 7). Returns at once; a session that
+    /// can't start shows why.
     #[allow(clippy::too_many_arguments, reason = "the profile, host and directory, and what the launch asked")]
     pub fn spawn(
         profile: &Profile,
@@ -615,28 +626,33 @@ impl Agent {
         cwd: Option<PathBuf>,
         opened: OpenedBy,
         first: Option<FirstPrompt>,
+        remembered: &[RememberedValue],
         launch: &[crate::LaunchOption],
         cx: &mut Context<Self>,
     ) -> Self {
         let model = ChatModel::new(profile.name.clone(), first);
-        Self::spawned(model, profile, host, cwd, opened, launch, |request| request, cx)
+        let starting = Starting { remembered, launch };
+        Self::spawned(model, profile, host, cwd, opened, starting, |request| request, cx)
     }
 
     /// Starts an agent of `profile` on `host` in `dir`, which a person chose
     /// in the directory palette (OpenSpec change `agents-directory-picker`
     /// decision 8): the server starts it there or refuses, never in the
     /// home directory instead, and the zone says why.
-    pub fn spawn_in(profile: &Profile, host: &Host, dir: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub fn spawn_in(profile: &Profile, host: &Host, dir: PathBuf, remembered: &[RememberedValue], cx: &mut Context<Self>) -> Self {
         let model = ChatModel::new(profile.name.clone(), None);
         let text = dir.to_string_lossy().into_owned();
-        Self::spawned(model, profile, host, Some(dir), OpenedBy::Window, &[], move |request| request.required(text), cx)
+        let starting = Starting { remembered, launch: &[] };
+        Self::spawned(model, profile, host, Some(dir), OpenedBy::Window, starting, move |request| request.required(text), cx)
     }
 
     /// Starts an agent of `profile` that chooses (OpenSpec change
     /// `agents-session-list` decision 1): initialized, it waits for a
     /// conversation to be chosen, then does what a launch's `launch` asked
     /// (`-c`, `-r`) and sends its `first` prompt once ready. In `cwd` as
-    /// [`Self::spawn`] says.
+    /// [`Self::spawn`] says; a new conversation chosen starts with the
+    /// profile's values and `remembered`.
+    #[allow(clippy::too_many_arguments, reason = "the profile, host and directory, and what the launch asked")]
     pub fn spawn_choosing(
         profile: &Profile,
         host: &Host,
@@ -644,12 +660,14 @@ impl Agent {
         opened: OpenedBy,
         first: Option<FirstPrompt>,
         launch: Option<LaunchChoice>,
+        remembered: &[RememberedValue],
         cx: &mut Context<Self>,
     ) -> Self {
         let home = dirs::home_dir();
         let directory = spawn::directory(profile, host, cwd.clone(), &opened, home.as_deref(), LOCAL_PATH_STYLE);
         let model = ChatModel::choosing(profile.name.clone(), first, launch, Self::dir_shown(host, directory.as_deref()));
-        Self::spawned(model, profile, host, cwd, opened, &[], AgentSpawnRequest::choosing, cx)
+        let starting = Starting { remembered, launch: &[] };
+        Self::spawned(model, profile, host, cwd, opened, starting, AgentSpawnRequest::choosing, cx)
     }
 
     /// Starts an agent of `profile` on `host` in `cwd` continuing the listed
@@ -667,9 +685,20 @@ impl Agent {
             let dir = dir.or_else(|| request.cwd.clone()).unwrap_or_default();
             request.continuing_listed(&id, &dir)
         };
-        let mut agent = Self::spawned(model, profile, host, cwd, OpenedBy::Window, &[], shape, cx);
+        let starting = Starting { remembered: &[], launch: &[] };
+        let mut agent = Self::spawned(model, profile, host, cwd, OpenedBy::Window, starting, shape, cx);
         agent.model.drop_pending_options();
         agent
+    }
+
+    /// The starting values of a new conversation of `profile`
+    /// ([`spawn::layered`]), logging the values its bound left out.
+    fn starting_values(profile: &Profile, remembered: &[RememberedValue], launch: &[crate::LaunchOption]) -> Vec<StartingOption> {
+        let (starting, dropped) = spawn::layered(profile, remembered, launch);
+        if dropped > 0 {
+            log::debug!("profile {:?}: {dropped} starting values left out, past the {} a start sends", profile.name, starting.len());
+        }
+        starting
     }
 
     /// `directory` as a reason or a title shows it ([`conversations::shown_dir`]):
@@ -687,7 +716,7 @@ impl Agent {
         host: &Host,
         cwd: Option<PathBuf>,
         opened: OpenedBy,
-        launch: &[crate::LaunchOption],
+        starting: Starting<'_>,
         shape: impl FnOnce(AgentSpawnRequest) -> AgentSpawnRequest + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -696,9 +725,11 @@ impl Agent {
         let (sink, feed) = Sink::new();
         let keeping = spawn::Keeping::of(host, profile, &Settings::get(cx).config.agent);
         let suggestions = written_suggestions(cx);
-        // The profile's starting values with the launch's over them, for
-        // this start alone (`agents-option-flags` decisions 5, 7).
-        let starting = spawn::starting_options(profile, launch);
+        // The profile's starting values with the remembered ones over them
+        // and the launch's over both, for this start alone
+        // (`agents-option-flags` decisions 5, 7; `agents-option-memory`
+        // decisions 3, 8).
+        let starting = Self::starting_values(profile, starting.remembered, starting.launch);
         let request = {
             let (profile, host, options) = (profile.clone(), host.clone(), starting.clone());
             // Built on the session's thread, as a terminal's spawn request
@@ -936,18 +967,21 @@ impl Agent {
         let directory = spawn::normal_path(PathBuf::from(&conversation.cwd), style);
         let shape = move |request| spawn::continuing(request, &conversation, style);
         // The server no longer has the zone's session: nothing to close.
-        self.renew(profile, directory, Box::new(shape), false, cx);
+        self.renew(profile, directory, Vec::new(), Box::new(shape), false, cx);
     }
 
-    /// A new session of `profile`'s agent in `directory`, its request
-    /// shaped by `shape`, in place of the zone's: what a continue in a new
-    /// session, a stopped zone's New conversation and a conversation chosen
-    /// into a stopped zone do. With `close_old` the zone's old session,
-    /// which the server keeps for a stopped agent, is closed first.
+    /// A new session of `profile`'s agent in `directory`, starting with
+    /// `starting` (a new conversation's; a continue's shape sends none),
+    /// its request shaped by `shape`, in place of the zone's: what a
+    /// continue in a new session, a stopped zone's New conversation and a
+    /// conversation chosen into a stopped zone do. With `close_old` the
+    /// zone's old session, which the server keeps for a stopped agent, is
+    /// closed first.
     fn renew(
         &mut self,
         profile: &Profile,
         directory: PathBuf,
+        starting: Vec<StartingOption>,
         shape: Box<dyn FnOnce(AgentSpawnRequest) -> AgentSpawnRequest + Send>,
         close_old: bool,
         cx: &mut Context<Self>,
@@ -960,24 +994,21 @@ impl Agent {
         let keeping = spawn::Keeping::of(&self.host, profile, &Settings::get(cx).config.agent);
         let suggestions = written_suggestions(cx);
         let request = {
-            let (profile, host, cwd) = (profile.clone(), self.host.clone(), directory.clone());
+            let (profile, host, cwd, options) = (profile.clone(), self.host.clone(), directory.clone(), starting.clone());
             // On the session's thread, as a new zone's start.
             Box::new(move || {
                 let home = dirs::home_dir();
-                shape(
-                    agent_spawn_request(
-                        &profile,
-                        &host,
-                        Some(cwd),
-                        &OpenedBy::Window,
-                        std::env::vars_os(),
-                        home.as_deref(),
-                        crate::session_env::LOCAL_ENV_IGNORES_CASE,
-                        LOCAL_PATH_STYLE,
-                    )
-                    .keeping(keeping)
-                    .suggesting(suggestions),
-                )
+                let request = agent_spawn_request(
+                    &profile,
+                    &host,
+                    Some(cwd),
+                    &OpenedBy::Window,
+                    std::env::vars_os(),
+                    home.as_deref(),
+                    crate::session_env::LOCAL_ENV_IGNORES_CASE,
+                    LOCAL_PATH_STYLE,
+                );
+                shape(AgentSpawnRequest { options, ..request }.keeping(keeping).suggesting(suggestions))
             })
         };
         let link = (self.connect)(self.host.clone(), AgentStart::Spawn(request), sink);
@@ -989,6 +1020,9 @@ impl Agent {
         self.shared = shared;
         self._events = Self::drain(events, taker, cx);
         let absorbed = self.model.respawning();
+        // A new conversation's values show pending until the agent's own
+        // options arrive (`agents-option-memory`).
+        self.model.show_pending_options(&starting);
         self.apply_absorbed(absorbed, cx);
         self.hold = match link {
             Ok(requests) => Hold::Open(requests),
@@ -1046,7 +1080,11 @@ impl Agent {
         }
         let (_, Some(profile)) = self.profile_found(&Settings::get(cx).config) else { return };
         let Some(directory) = self.zone_dir() else { return };
-        self.renew(&profile, directory, Box::new(|request| request), true, cx);
+        // A new conversation: the profile's values, with the ones it
+        // remembers over them (`agents-option-memory`, decision 3).
+        let remembered = crate::session::AgentOptionsStore::starting(&profile, cx);
+        let starting = Self::starting_values(&profile, &remembered, &[]);
+        self.renew(&profile, directory, starting, Box::new(|request| request), true, cx);
         self.model.forget_conversation();
     }
 
@@ -1066,7 +1104,7 @@ impl Agent {
         let (_, Some(profile)) = self.profile_found(&Settings::get(cx).config) else { return };
         let Some(directory) = self.zone_dir() else { return };
         let (id, cwd) = (id.to_string(), directory.to_string_lossy().into_owned());
-        self.renew(&profile, directory, Box::new(move |request| request.continuing_listed(&id, &cwd)), true, cx);
+        self.renew(&profile, directory, Vec::new(), Box::new(move |request| request.continuing_listed(&id, &cwd)), true, cx);
         self.model.forget_conversation();
     }
 
@@ -1359,7 +1397,9 @@ impl Agent {
             plans_changed: _,
             cleared,
             unwatch,
+            remembered,
         } = absorbed;
+        self.remember(remembered, cx);
         if let Some(cleared) = cleared {
             cx.emit(AgentAsk::Cleared { listed: cleared.listed });
         }
@@ -1821,7 +1861,45 @@ impl Agent {
     /// shows as changed until the agent answers; a refusal goes to the
     /// window's notice line ([`OptionRefused`]).
     pub fn set_option(&mut self, option: &str, name: String, value: OptionValue, cx: &mut Context<Self>) {
-        self.send(Sent::SetOption { name }, |requests| requests.set_option(option, value), cx);
+        // The person's choice, remembered once the agent shows it current
+        // (`agents-option-memory`, decision 2).
+        let chosen = value.clone();
+        match self.through(|requests| requests.set_option(option, value)) {
+            Ok(request) => {
+                self.model.choose_option(option, chosen);
+                self.model.sent(request, Sent::SetOption { name });
+            }
+            Err(why) => {
+                let replied = self.model.not_sent(Sent::SetOption { name }, why);
+                self.apply_replied(replied, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The session's agent profile, while it remembers its options
+    /// (`remember_options`): what the zone's confirmed choices are kept
+    /// for and Forget Remembered Options forgets.
+    pub fn remembering_profile(&self, cx: &App) -> Option<Profile> {
+        self.profile_found(&Settings::get(cx).config).1.filter(|profile| profile.remember_options)
+    }
+
+    /// The person's choices the agent now shows current: kept for the
+    /// session's profile while it remembers its options (OpenSpec change
+    /// `agents-option-memory`, decisions 1 and 2).
+    fn remember(&self, remembered: Vec<RememberedValue>, cx: &mut Context<Self>) {
+        if remembered.is_empty() {
+            return;
+        }
+        let Some(profile) = self.remembering_profile(cx) else { return };
+        if !cx.has_global::<crate::session::AgentOptionsStore>() {
+            return;
+        }
+        gpui::BorrowAppContext::update_global(cx, |store: &mut crate::session::AgentOptionsStore, _| {
+            for value in remembered {
+                store.remember(&profile.name, value);
+            }
+        });
     }
 
     /// The zone's tab was renamed to `title` by hand (OpenSpec change

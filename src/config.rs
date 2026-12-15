@@ -666,6 +666,12 @@ pub struct Profile {
     /// starts with its value. Sent in the table's (sorted) order; a
     /// terminal profile's are ignored ([`ConfigFinding::AgentOnly`]).
     pub options: BTreeMap<String, OptionSetting>,
+    /// Whether an agent profile's new conversations start with the option
+    /// values last chosen in its conversations, over its `options`
+    /// (OpenSpec change `agents-option-memory`, decision 4): `false` when
+    /// absent; a terminal profile's is ignored
+    /// ([`ConfigFinding::AgentOnly`]).
+    pub remember_options: bool,
     /// Whether an agent profile's agent is offered the terminal server's
     /// terminal methods (OpenSpec change `agents-client-terminals`): read
     /// through [`Profile::terminals`], `true` when absent; a config error
@@ -996,12 +1002,17 @@ impl Config {
             bail!("profile {:?}: `terminals` applies only to agent profiles", profile.name);
         }
         findings.extend(clamped);
-        // A terminal profile's starting values are ignored (decision 10).
-        findings.extend(config.profiles.iter().filter_map(|profile| match profile.kind {
-            ProfileKind::Terminal if !profile.options.is_empty() => {
-                Some(ConfigFinding::AgentOnly { key: "options", profile: profile.name.clone() })
-            }
-            ProfileKind::Terminal | ProfileKind::Agent => None,
+        // A terminal profile's starting values are ignored (decision 10),
+        // and so is its `remember_options` (`agents-option-memory`,
+        // decision 4).
+        findings.extend(config.profiles.iter().flat_map(|profile| {
+            let terminal = profile.kind == ProfileKind::Terminal;
+            let options = (terminal && !profile.options.is_empty()).then_some("options");
+            let remember = (terminal && profile.remember_options).then_some("remember_options");
+            [options, remember]
+                .into_iter()
+                .flatten()
+                .map(|key| ConfigFinding::AgentOnly { key, profile: profile.name.clone() })
         }));
         Ok(Loaded { config, findings })
     }
@@ -1673,6 +1684,24 @@ mod tests {
         let loaded = Config::parse("[[profiles]]\nname = \"work\"\noptions = { mode = \"plan\" }").expect("it loads");
         let lines: Vec<String> = loaded.findings.iter().map(ToString::to_string).collect();
         assert_eq!(lines, ["profile \"work\": options is ignored: only an agent profile takes it"]);
+    }
+
+    /// `agents-option-memory` 2.5: `remember_options` is an agent
+    /// profile's boolean, off when absent; another type is an error at its
+    /// line, and a terminal profile's is ignored and said.
+    #[test]
+    fn an_agent_profile_can_remember_its_options() {
+        let agent = |extra: &str| parsed(&format!("{AGENT}{extra}")).map(|mut config| config.profiles.remove(0));
+        assert!(!agent("").unwrap().remember_options);
+        assert!(agent("remember_options = true").unwrap().remember_options);
+        assert!(!agent("remember_options = false").unwrap().remember_options);
+        let error = format!("{:#}", agent("remember_options = \"yes\"").unwrap_err());
+        assert!(error.contains("remember_options") && error.contains("line 5"), "{error}");
+        let loaded = Config::parse("[[profiles]]\nname = \"work\"\nremember_options = true").expect("it loads");
+        let lines: Vec<String> = loaded.findings.iter().map(ToString::to_string).collect();
+        assert_eq!(lines, ["profile \"work\": remember_options is ignored: only an agent profile takes it"]);
+        let loaded = Config::parse("[[profiles]]\nname = \"work\"\nremember_options = false").expect("it loads");
+        assert!(loaded.findings.is_empty(), "off is the default: nothing ignored");
     }
 
     /// `agents-client-terminals` decision 1: an agent profile offers its

@@ -95,6 +95,7 @@ impl Window {
             let (_, notices) = notify::Notifier::init_for_test_logged(cx);
             cx.set_global(SessionStore::new(None));
             cx.set_global(crate::session::RecentStore::default());
+            cx.set_global(crate::session::AgentOptionsStore::default());
             // The config reload worker and Reload Config, as `main` starts
             // them: a reload reads the window's config file
             // ([`Window::rewrite_config`]) and applies it to the window. The

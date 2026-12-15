@@ -145,6 +145,11 @@ actions!(
         /// Sets the session's mode to the choice after the current one,
         /// wrapping.
         AgentNextMode,
+        /// Forgets the option values the active agent zone's profile
+        /// remembers, so its new conversations start with the profile's
+        /// `options` again (OpenSpec change `agents-option-memory`,
+        /// decision 6).
+        AgentForgetOptions,
         /// Shows the main conversation in place of a subagent's (OpenSpec
         /// change `agents-air-background-work`, decision 13).
         AgentBackToMain,
@@ -293,6 +298,7 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("agent_rewind", Some("Rewind Agent Conversation…"), || Box::new(AgentRewind)),
     ("agent_fork", Some("Fork Agent Conversation…"), || Box::new(AgentFork)),
     ("agent_next_mode", Some("Next Agent Mode"), || Box::new(AgentNextMode)),
+    ("agent_forget_options", Some("Forget Remembered Options"), || Box::new(AgentForgetOptions)),
     ("agent_back_to_main", Some("Back to Main Conversation"), || Box::new(AgentBackToMain)),
     ("agent_next_subagent", Some("Next Subagent"), || Box::new(AgentNextSubagent)),
     ("agent_previous_subagent", Some("Previous Subagent"), || Box::new(AgentPreviousSubagent)),
@@ -445,6 +451,10 @@ pub struct PaletteFacts {
     /// 8): Agent Options… and Next Agent Mode are listed only then.
     pub agent_options: bool,
     pub agent_modes: bool,
+    /// The active agent zone's profile remembers its options (OpenSpec
+    /// change `agents-option-memory`, decision 6): Forget Remembered
+    /// Options is listed only then.
+    pub agent_forget_options: bool,
     /// The active agent zone's next prompt has attachments (OpenSpec
     /// change `agents-prompt-context`): Clear Attachments is listed only
     /// then.
@@ -551,6 +561,7 @@ pub fn palette_lists(action: &dyn Action, facts: PaletteFacts) -> bool {
         // The session's options (OpenSpec change `agents-commands`).
         None if action.partial_eq(&AgentOptions) => facts.agent_options,
         None if action.partial_eq(&AgentNextMode) => facts.agent_modes,
+        None if action.partial_eq(&AgentForgetOptions) => facts.agent_forget_options,
         None if action.partial_eq(&AgentClearAttachments) => facts.agent_attachments,
         None if action.partial_eq(&ToggleAgentPlan) || action.partial_eq(&AgentDismissPlan) => facts.agent_plans,
         None if action.partial_eq(&AgentRewind) => facts.agent_rewind,
@@ -865,6 +876,7 @@ mod tests {
             agent_profiles: true,
             agent_options: true,
             agent_modes: true,
+            agent_forget_options: true,
             agent_attachments: true,
             agent_plans: true,
             agent_rewind: true,
@@ -1093,6 +1105,28 @@ mod tests {
         for action in [&AgentOptions as &dyn Action, &AgentNextMode] {
             assert!(bindings.iter().all(|b| !b.action().partial_eq(action)), "{} has no default key", action.name());
         }
+    }
+
+    /// `agents-option-memory` 3.3: Forget Remembered Options only while
+    /// the active agent zone's profile remembers its options; no default
+    /// key. The workspace answers it, so it is available in any zone.
+    #[test]
+    fn forget_remembered_options_is_listed_only_for_a_remembering_profile() {
+        use std::any::TypeId;
+        let listed = |facts: PaletteFacts| -> Vec<&'static str> {
+            palette_commands()
+                .into_iter()
+                .filter(|(_, a)| palette_lists(&**a, facts))
+                .filter(|(_, a)| a.as_any().type_id() == TypeId::of::<AgentForgetOptions>())
+                .map(|(l, _)| l)
+                .collect()
+        };
+        let remembering = both_kinds(PaletteZone::Agent);
+        assert_eq!(listed(remembering), ["Forget Remembered Options"]);
+        assert!(listed(PaletteFacts { agent_forget_options: false, ..remembering }).is_empty());
+        let terminal = PaletteFacts { agent_forget_options: false, ..both_kinds(PaletteZone::Terminal) };
+        assert!(listed(terminal).is_empty(), "a terminal zone's facts never say so");
+        assert!(default_bindings().iter().all(|b| !b.action().partial_eq(&AgentForgetOptions)));
     }
 
     /// A kind's two split commands are listed only while the config has a

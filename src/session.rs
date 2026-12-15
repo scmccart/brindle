@@ -21,6 +21,7 @@ use brindle_term_core::shell_integration::{PathStyle, is_absolute_path};
 
 use crate::config::{Config, Profile};
 use crate::recent_dirs::{self, RecentDirs, RecentLoad};
+use crate::agent_options::{self, AgentOptionsLoad, Remembered, RememberedValue};
 use crate::server::Host;
 use crate::zone_tree::{SplitAxis, ZoneId, ZoneTree};
 
@@ -1071,6 +1072,128 @@ impl RecentStore {
     }
 }
 
+/// The option values agent profiles remember (a GPUI global, OpenSpec
+/// change `agents-option-memory` decision 7): the values in
+/// `agent-options.toml` beside the session state, kept while Brindle runs
+/// and written as the recent directories are (changes only, off the UI
+/// thread, and once more on quit). Only the instance that owns the state
+/// directory writes; a file of a later version is read as empty and never
+/// written over, and one that doesn't read is replaced by the next write.
+#[derive(Debug, Default)]
+pub struct AgentOptionsStore {
+    remembered: Remembered,
+    /// Whether this process may write the file.
+    owner: bool,
+    /// The file is of a later version: left as it is.
+    newer: bool,
+    /// Changed since the last write was taken.
+    dirty: bool,
+    /// Changed at all this run: the final write is then due even when the
+    /// tick took the last change.
+    touched: bool,
+}
+
+impl gpui::Global for AgentOptionsStore {}
+
+impl AgentOptionsStore {
+    /// Reads `dir`'s file; the notice is what a file that doesn't read, or
+    /// that a later Brindle wrote, is logged as.
+    pub fn load(dir: Option<&Path>, owner: bool) -> (Self, Option<String>) {
+        let mut store = Self { owner, ..Self::default() };
+        let Some(dir) = dir else { return (store, None) };
+        let path = dir.join(agent_options::FILE_NAME);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (store, None),
+            Err(err) => return (store, Some(format!("ignoring agent options {}: {err}", path.display()))),
+        };
+        let notice = match Remembered::parse(&text) {
+            AgentOptionsLoad::Read(remembered) => {
+                store.remembered = remembered;
+                None
+            }
+            AgentOptionsLoad::Bad(why) => Some(format!("ignoring agent options {}: {why}", path.display())),
+            AgentOptionsLoad::Newer(version) => {
+                store.newer = true;
+                Some(format!(
+                    "leaving agent options {} as it is: it is of format version {version}, newer than this Brindle reads",
+                    path.display()
+                ))
+            }
+        };
+        (store, notice)
+    }
+
+    /// The values a new conversation of `profile` starts with over its
+    /// own: its remembered ones while it sets `remember_options`, else
+    /// none. None without the global (a test's app that set none).
+    pub fn starting(profile: &Profile, cx: &gpui::App) -> Vec<RememberedValue> {
+        if !profile.remember_options {
+            return Vec::new();
+        }
+        cx.try_global::<Self>().map(|store| store.for_profile(&profile.name).to_vec()).unwrap_or_default()
+    }
+
+    /// Profile `profile`'s values, least recently chosen first. A newer
+    /// file's are never read.
+    pub fn for_profile(&self, profile: &str) -> &[RememberedValue] {
+        self.remembered.for_profile(profile)
+    }
+
+    /// The person's choice `value`, confirmed in a zone of `profile`.
+    pub fn remember(&mut self, profile: &str, value: RememberedValue) {
+        if self.remembered.remember(profile, value) {
+            self.changed();
+        }
+    }
+
+    /// Forget Remembered Options: true when `profile` had values.
+    pub fn forget(&mut self, profile: &str) -> bool {
+        let forgot = self.remembered.forget(profile);
+        if forgot {
+            self.changed();
+        }
+        forgot
+    }
+
+    /// Profiles renamed in the settings dialog, `(old, new)`.
+    pub fn rename(&mut self, renames: &[(String, String)]) {
+        for (old, new) in renames {
+            if self.remembered.rename(old, new) {
+                self.changed();
+            }
+        }
+    }
+
+    fn changed(&mut self) {
+        self.dirty = true;
+        self.touched = true;
+    }
+
+    /// The file's text when a change waits to be written (the tick),
+    /// taking it.
+    pub fn pending_write(&mut self) -> Option<String> {
+        if !self.dirty {
+            return None;
+        }
+        self.dirty = false;
+        self.text()
+    }
+
+    /// The file's text when anything changed this run (quit).
+    pub fn final_write(&mut self) -> Option<String> {
+        self.dirty = false;
+        if !self.touched {
+            return None;
+        }
+        self.text()
+    }
+
+    fn text(&self) -> Option<String> {
+        (self.owner && !self.newer).then(|| self.remembered.to_text())
+    }
+}
+
 /// What the state file needs ([`SessionStore::pending_write`]).
 #[derive(Debug, PartialEq)]
 pub enum PendingWrite {
@@ -1238,6 +1361,69 @@ mod recent_store_tests {
         assert!(bad.for_host(&Host::Local).is_empty());
         assert!(notice.unwrap().starts_with("ignoring recent directories"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod agent_options_store_tests {
+    use super::*;
+    use crate::config::OptionSetting;
+
+    fn opus() -> RememberedValue {
+        RememberedValue { key: "model".into(), value: OptionSetting::Text("opus".into()) }
+    }
+
+    /// `agents-option-memory` 3.1: changes are written once, the final
+    /// state when anything changed, and only by the owner.
+    #[test]
+    fn a_store_writes_changes_once_and_only_as_the_owner() {
+        let (mut store, notice) = AgentOptionsStore::load(None, true);
+        assert_eq!(notice, None);
+        assert_eq!((store.pending_write(), store.final_write()), (None, None), "nothing changed");
+        store.remember("Claude", opus());
+        let text = store.pending_write().expect("a change");
+        assert!(text.contains("options = { model = \"opus\" }"), "{text}");
+        assert_eq!(store.pending_write(), None, "taken");
+        store.remember("Claude", opus());
+        assert_eq!(store.pending_write(), None, "no change");
+        assert_eq!(store.final_write(), Some(text), "the quit writes what the tick took");
+        store.rename(&[("claude".into(), "Claude Code".into())]);
+        assert_eq!(store.for_profile("Claude Code"), [opus()]);
+        assert!(store.pending_write().is_some());
+        assert!(store.forget("Claude Code"));
+        assert!(!store.forget("Claude Code"));
+        assert!(store.pending_write().is_some());
+
+        // A debug run beside the instance holds no lock: it never writes.
+        let (mut beside, _) = AgentOptionsStore::load(None, false);
+        beside.remember("Claude", opus());
+        assert_eq!(beside.for_profile("Claude"), [opus()], "the run's own");
+        assert_eq!((beside.pending_write(), beside.final_write()), (None, None));
+    }
+
+    #[test]
+    fn a_file_is_read_back_a_bad_one_replaced_and_a_newer_one_left_alone() {
+        let dir = crate::test_support::TempDir::new("agent-options");
+        let (mut first, _) = AgentOptionsStore::load(Some(&dir), true);
+        first.remember("Claude", opus());
+        let file = StateFile::new(dir.to_path_buf(), agent_options::FILE_NAME);
+        file.write(&first.pending_write().unwrap(), file.ticket()).unwrap();
+        let (again, notice) = AgentOptionsStore::load(Some(&dir), true);
+        assert_eq!((again.for_profile("Claude"), notice), (&[opus()][..], None));
+
+        std::fs::write(dir.join(agent_options::FILE_NAME), "garbage = [").unwrap();
+        let (mut bad, notice) = AgentOptionsStore::load(Some(&dir), true);
+        let notice = notice.unwrap();
+        assert!(notice.starts_with("ignoring agent options") && notice.contains(agent_options::FILE_NAME), "{notice}");
+        assert!(bad.for_profile("Claude").is_empty());
+        bad.remember("Claude", opus());
+        assert!(bad.pending_write().unwrap().starts_with("version = 1\n"), "the next write replaces it");
+
+        std::fs::write(dir.join(agent_options::FILE_NAME), "version = 9\n").unwrap();
+        let (mut newer, notice) = AgentOptionsStore::load(Some(&dir), true);
+        assert!(notice.unwrap().contains("newer than this Brindle"));
+        newer.remember("Claude", opus());
+        assert_eq!((newer.pending_write(), newer.final_write()), (None, None), "never written over");
     }
 }
 

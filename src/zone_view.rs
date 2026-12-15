@@ -1553,8 +1553,10 @@ impl ZoneTreeView {
                     cwd,
                     opened: OpenedBy::Window,
                     first: None,
-                    // A split starts with the profile's values alone
+                    // A split starts with the profile's values and the
+                    // ones it remembers, never a launch's
                     // (`agents-option-flags` decision 7).
+                    remembered: crate::session::AgentOptionsStore::starting(&profile, cx),
                     options: Vec::new(),
                 };
                 ZoneStart::Agent(self.starts.agent(request, cx))

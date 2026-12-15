@@ -158,6 +158,10 @@ pub struct Absorbed {
     /// record or log went (OpenSpec change `agents-air-background-work`,
     /// decision 13): the entity ends the watch.
     pub unwatch: bool,
+    /// The person's choices the agent now shows current, as the values a
+    /// remembering profile keeps (OpenSpec change `agents-option-memory`,
+    /// decision 2), in the order chosen.
+    pub remembered: Vec<crate::agent_options::RememberedValue>,
 }
 
 /// How much Markdown the zone rendered (OpenSpec change
@@ -292,6 +296,9 @@ pub struct ChatModel {
     /// conversation and the shown subagent's list (OpenSpec change
     /// `agents-air-background-work`, decision 13).
     threads: children::Threads,
+    /// The person's option choices waiting for the agent to show them
+    /// current (OpenSpec change `agents-option-memory`, decision 2).
+    chosen: options::Chosen,
 }
 
 /// How the agent's own turn ended (OpenSpec change
@@ -356,6 +363,7 @@ impl ChatModel {
             manages: false,
             questions: question::Questions::default(),
             threads: children::Threads::default(),
+            chosen: options::Chosen::default(),
         }
     }
 
@@ -586,6 +594,7 @@ impl ChatModel {
         // A conversation started: the session is an ordinary one now; a
         // launch's list waits for the session too (decision 2).
         let choosing = self.choosing.take_launch(&self.session, replayed, running);
+        let remembered = self.settle_chosen();
         Absorbed {
             choosing,
             splices,
@@ -598,6 +607,7 @@ impl ChatModel {
             plans_changed: false,
             cleared: None,
             unwatch: false,
+            remembered,
         }
     }
 }

@@ -21,7 +21,7 @@ use crate::palette_rows::PaletteGroup;
 use crate::picker::Palette;
 use crate::server::Host;
 use crate::server::client::{DirsError, shared};
-use crate::session::RecentStore;
+use crate::session::{AgentOptionsStore, RecentStore};
 use crate::terminal::process::LOCAL_PATH_STYLE;
 use crate::zone_view::{NewAgent, SplitAxis, ZoneSpec, ZoneStart};
 
@@ -201,11 +201,13 @@ impl Workspace {
         let request = match choice {
             DirChoice::In(dir) => {
                 record_dir(&host, &dir, cx);
-                NewAgent::Chosen { profile: profile.clone(), host: host.clone(), dir }
+                let remembered = AgentOptionsStore::starting(&profile, cx);
+                NewAgent::Chosen { profile: profile.clone(), host: host.clone(), dir, remembered }
             }
             DirChoice::Home => {
-                let (profile, host) = (profile.clone(), host.clone());
-                NewAgent::Spawn { profile, host, cwd: None, opened: OpenedBy::Window, first: None, options: Vec::new() }
+                let (remembered, profile, host) = (AgentOptionsStore::starting(&profile, cx), profile.clone(), host.clone());
+                let opened = OpenedBy::Window;
+                NewAgent::Spawn { profile, host, cwd: None, opened, first: None, remembered, options: Vec::new() }
             }
         };
         let agent = self.starts.agent(request, cx);

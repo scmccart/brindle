@@ -31,6 +31,7 @@ mod primary;
 mod queue_marks;
 mod reattach;
 mod recent_dirs;
+mod agent_options;
 mod session;
 mod server;
 mod session_env;
@@ -1549,6 +1550,11 @@ fn apply_config(config: Config, report: ConfigReport, renames: &[(String, String
     let mut settings = Settings::from_platform(config, report, path, cx).with_notices(notices).with_link_opener(opener);
     settings.zoom = zoom;
     cx.set_global(settings);
+    // A renamed profile's remembered option values go with it, once for
+    // every window (`agents-option-memory`, decision 8).
+    if !renames.is_empty() && cx.has_global::<session::AgentOptionsStore>() {
+        cx.update_global(|store: &mut session::AgentOptionsStore, _| store.rename(renames));
+    }
     Settings::apply_ui_theme(cx);
     apply_icon_theme(cx);
     bind_keys(cx);
@@ -1766,7 +1772,11 @@ fn launch_profile(asked: &Asked, config: &Config, config_error: bool) -> Result<
 fn agent_profile(config: &Config, launch: &AgentLaunch, config_error: bool) -> Result<usize, workspace::LaunchRefusal> {
     let index = workspace::profile_for(config, TabKind::Agent, launch.profile.as_deref(), config_error)?;
     let profile = &config.profiles[index];
-    let named = agent::spawn::starting_options(profile, launch.options()).len();
+    // The keys the two layers name before the bound trims them; the
+    // remembered values never fail a launch (`agents-option-memory`
+    // decision 8): the merged list drops them first.
+    let (options, dropped) = agent::spawn::layered(profile, &[], launch.options());
+    let named = options.len() + dropped;
     if named > MAX_LAUNCH_OPTIONS {
         return Err(workspace::LaunchRefusal::TooManyOptions { profile: profile.name.clone(), named });
     }
@@ -2047,6 +2057,8 @@ fn record_session(state_dir: Option<PathBuf>, cx: &mut App) {
     // state directory, no file: the layouts still go to the server.
     let file = state_dir.map(|dir| Arc::new(session::StateFile::new(dir, session::FILE_NAME)));
     let ticking = file.clone();
+    let options_file = state_dir_for_recent.clone().map(|dir| Arc::new(session::StateFile::new(dir, agent_options::FILE_NAME)));
+    let options_ticking = options_file.clone();
     let recent_file = state_dir_for_recent.map(|dir| Arc::new(session::StateFile::new(dir, recent_dirs::FILE_NAME)));
     let recent_ticking = recent_file.clone();
     cx.spawn(async move |cx| {
@@ -2077,6 +2089,15 @@ fn record_session(state_dir: Option<PathBuf>, cx: &mut App) {
                     cx.background_executor().spawn(async move { write(&file, &text, ticket) }).detach();
                 }
             }
+            // The remembered option values, as the recent directories: every
+            // other tick, and only a change.
+            if let Some(options_file) = options_ticking.as_ref().filter(|_| ticks.is_multiple_of(2)) {
+                let text = cx.update(|cx| cx.update_global(|store: &mut session::AgentOptionsStore, _| store.pending_write()));
+                if let Some(text) = text {
+                    let (file, ticket) = (options_file.clone(), options_file.ticket());
+                    cx.background_executor().spawn(async move { write(&file, &text, ticket) }).detach();
+                }
+            }
         }
     })
     .detach();
@@ -2103,6 +2124,13 @@ fn record_session(state_dir: Option<PathBuf>, cx: &mut App) {
         // The recent directories, last: the windows above recorded their zones'.
         if let Some(file) = &recent_file
             && let Some(text) = cx.update_global(|store: &mut session::RecentStore, _| store.final_write())
+        {
+            write(file, &text, file.ticket());
+        }
+        // The remembered option values, after the windows' zones took
+        // their last confirmed choices.
+        if let Some(file) = &options_file
+            && let Some(text) = cx.update_global(|store: &mut session::AgentOptionsStore, _| store.final_write())
         {
             write(file, &text, file.ticket());
         }
@@ -2282,6 +2310,12 @@ fn main() {
     if let Some(notice) = recent_notice {
         log::warn!("{notice}");
     }
+    // The option values agent profiles remember, likewise (OpenSpec change
+    // `agents-option-memory`): `--no-restore` doesn't skip them.
+    let (agent_options, agent_options_notice) = session::AgentOptionsStore::load(state_dir.as_deref(), lock.is_some());
+    if let Some(notice) = agent_options_notice {
+        log::warn!("{notice}");
+    }
 
     // Where the app icon's launcher refresh looks (`themed-app-icon`): only
     // the instance refreshes, and an elevated Brindle, or one that can't
@@ -2370,6 +2404,7 @@ fn main() {
 
         cx.set_global(SessionStore::new(lock));
         cx.set_global(recent);
+        cx.set_global(agent_options);
         // The next instance would replace it anyway; this keeps the runtime
         // directory tidy.
         #[cfg(unix)]
