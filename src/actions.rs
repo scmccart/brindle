@@ -580,7 +580,9 @@ pub fn palette_lists(action: &dyn Action, facts: PaletteFacts) -> bool {
     kind_listed
         && match facts.zone {
             PaletteZone::Terminal => facts.prompt_marks || !needs_prompt_marks(action),
-            PaletteZone::Agent => !acts_on_terminal(action),
+            // Copy copies the conversation's selection there too (OpenSpec
+            // change `agents-chat-selection`, decision 7).
+            PaletteZone::Agent => !acts_on_terminal(action) || action.partial_eq(&Copy),
         }
 }
 
@@ -739,6 +741,12 @@ pub(crate) fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", AgentCancel, a),
         KeyBinding::new("shift-pageup", ScrollPageUp, a),
         KeyBinding::new("shift-pagedown", ScrollPageDown, a),
+        // Copy copies the conversation's selection (OpenSpec change
+        // `agents-chat-selection`, decision 7): the prompt input's text area
+        // passes its copy keys on while nothing in it is selected.
+        KeyBinding::new("ctrl-insert", Copy, a),
+        KeyBinding::new("ctrl-shift-c", Copy, a),
+        KeyBinding::new("ctrl-c", Copy, a),
         // A palette's list keys and escape come from its command list
         // (`UiList`, `UiCommand`) and overlay (`UiLayer`). The host adds
         // the sessions palette's kill, and enter for a prompt, which submits
@@ -1536,9 +1544,11 @@ mod tests {
         ] {
             assert!(listed.contains(&label), "{label} is listed");
         }
-        for label in ["Clear Scrollback", "Find", "Copy", "Paste", "Scroll to Bottom", "Scroll Page Up", "Jump to Next Prompt"] {
+        for label in ["Clear Scrollback", "Find", "Paste", "Scroll to Bottom", "Scroll Page Up", "Jump to Next Prompt"] {
             assert!(!listed.contains(&label), "{label} isn't listed");
         }
+        // Copy copies the conversation's selection (`agents-chat-selection`).
+        assert!(listed.contains(&"Copy"), "Copy is listed");
     }
 
     /// The conversations commands (`agents-session-list` 5.1): in a shell

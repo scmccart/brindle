@@ -412,6 +412,10 @@ impl ChatModel {
             Showing::Show(shown) => {
                 self.threads.shown = shown;
                 self.threads.drop_copy();
+                // A selection is the conversation's it was made in
+                // (`agents-chat-selection`, decision 8): the subagent's went
+                // with its copy, the main one's goes as it is left.
+                self.list.clear_selection();
                 // The sheet was the other conversation's.
                 self.close_sheet();
                 ShowStep::Watch(shown.thread())
@@ -565,6 +569,18 @@ impl ChatModel {
         match which {
             Which::Main => &self.list,
             Which::Subagent => self.threads.list(),
+        }
+    }
+
+    /// The list `which` names, to change: `None` for a subagent's until its
+    /// watch's page came.
+    pub(super) fn list_of_mut(&mut self, which: Which) -> Option<&mut ChatList> {
+        match which {
+            Which::Main => Some(&mut self.list),
+            Which::Subagent => match (self.threads.shown, &mut self.threads.copy) {
+                (Shown::Child(shown), Some((held, list))) if *held == shown => Some(list),
+                (Shown::Child(_) | Shown::Main, _) => None,
+            },
         }
     }
 

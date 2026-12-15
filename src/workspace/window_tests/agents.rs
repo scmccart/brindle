@@ -628,8 +628,10 @@ const AGENT_COMMANDS: [&str; 5] =
 
 /// `agent-palette-commands`: the command palette in a ready agent zone
 /// lists the agent's commands, Split Agent Right, Split Terminal Right and
-/// Close Tab, and none that acts on a terminal; in the terminal tab beside
-/// it the palette lists Clear Scrollback and none of the agent's.
+/// Close Tab, Copy (which copies the conversation's selection, OpenSpec
+/// change `agents-chat-selection`), and none other that acts on a
+/// terminal; in the terminal tab beside it the palette lists Clear
+/// Scrollback and none of the agent's.
 #[test]
 fn an_agent_zones_palette_lists_its_commands_and_a_terminals_none_of_them() {
     let mut f = FakeAgents::new(FAKE_PROFILE);
@@ -639,10 +641,10 @@ fn an_agent_zones_palette_lists_its_commands_and_a_terminals_none_of_them() {
     f.w.action("open_command_palette");
     let labels = f.w.palette_labels();
     let listed = |label: &str| labels.iter().any(|l| l == label);
-    for label in AGENT_COMMANDS.iter().chain(&["Split Agent Right", "Split Terminal Right", "Close Tab"]) {
+    for label in AGENT_COMMANDS.iter().chain(&["Split Agent Right", "Split Terminal Right", "Close Tab", "Copy"]) {
         assert!(listed(label), "{label} isn't listed in the agent zone: {labels:?}");
     }
-    for label in ["Clear Scrollback", "Find", "Scroll to Bottom", "Copy"] {
+    for label in ["Clear Scrollback", "Find", "Scroll to Bottom"] {
         assert!(!listed(label), "{label} is listed in the agent zone: {labels:?}");
     }
 
@@ -2960,6 +2962,7 @@ fn hit_kind(name: &crate::pointer_hook::HitName) -> &'static str {
             AgentHit::CopyCode(_) => "copy-code",
             AgentHit::Link(_) => "link",
             AgentHit::Citation(_) => "citation",
+            AgentHit::Text(_) => "text",
             AgentHit::ScrollToBottom => "scroll-to-bottom",
             AgentHit::Earlier => "earlier",
             AgentHit::PromptAdd => "prompt-add",
@@ -3115,7 +3118,7 @@ fn every_name_kind_is_recorded_where_the_dump_numbers_it() {
         "tab", "tab-close", "new-tab", "profile-menu", "menu-item", "palette-row", "zone", "zone-header",
         "zone-split-right", "zone-split-down", "zone-close", "prompt", "queued:remove", "permission", "failure",
         "sheet:close", "attachment", "entry", "copy-message", "thought", "tool", "steps", "copy-code", "link", "citation",
-        "prompt-add", "submit", "confirm:cancel", "confirm:close", "confirm:open", "backdrop", "settings-section",
+        "text", "prompt-add", "submit", "confirm:cancel", "confirm:close", "confirm:open", "backdrop", "settings-section",
         "settings-row", "settings-field",
     ];
     let missing: Vec<&str> = shown.iter().copied().filter(|kind| !kinds.contains(kind)).collect();

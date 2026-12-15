@@ -45,13 +45,14 @@ use brindle_ui::MenuEntry;
 use brindle_ui::{Badge, Breadcrumb, BreadcrumbItem, ChainOfThought, StepInset};
 use brindle_ui::{DropdownMenu, DropdownTrigger, MenuEvent};
 use brindle_ui::{CitationKey, Code, CodeBlock, CodeBlockSize, Diff, HoverCardState, Sheet, SheetFooter};
+use brindle_ui::{LinkKey, SelectableText, SelectionFrame, TextPress};
 use std::cell::RefCell;
 use brindle_ui::{
     Attachment as UiAttachment, AttachmentSize, ChatInset, ChatSurface, Empty, FieldError, PartSpace, chat_inset, drop_frame,
 };
 
 use crate::actions::{
-    AgentAttachFile, AgentCancel, AgentClearAttachments, AgentPasteImage, AgentContinue, AgentConversations, AgentNextMode, AgentOptions, AgentResend, AgentScrollToBottom, AgentSubmit, AgentUnqueue, CopyLastAgentMessage, CopyLastCodeBlock,
+    Copy as CopySelection, AgentAttachFile, AgentCancel, AgentClearAttachments, AgentPasteImage, AgentContinue, AgentConversations, AgentNextMode, AgentOptions, AgentResend, AgentScrollToBottom, AgentSubmit, AgentUnqueue, CopyLastAgentMessage, CopyLastCodeBlock,
     CopyQueuedPrompt, ScrollPageDown, ScrollPageUp, ScrollToBottom, ToggleAgentSteps, ToggleAgentThoughts, ToggleDetailNotices,
     AgentDismissPlan, ToggleAgentPlan, AgentNextToolCall, AgentPreviousToolCall, AgentRewind, AgentFork,
     AgentBackToMain, AgentNextSubagent, AgentPreviousSubagent, AgentStopTask, AgentPauseGoal, AgentResumeGoal, AgentClearGoal,
@@ -65,7 +66,7 @@ use crate::pointer_hook::{AgentHit, AgentStop, FailureWord, HitName, PartItem};
 use crate::agent::model::{ZoneSheet, CompactionTone, Inset, ShownAction, SummaryTone, MessageActions, FORK_FROM_HERE, REWIND_TO_HERE,
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
     QueueRow, Resend, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
-    BackgroundChoice, Crumb, LinePress, MAIN_CONVERSATION, Shown, Step, ToolLine, Which,
+    BackgroundChoice, Crumb, LinePress, MAIN_CONVERSATION, Shown, Step, ToolLine, Which, ChatPoint,
 };
 use crate::agent::tool::{self, DetailPart};
 use crate::motion::{self, Motion};
@@ -859,6 +860,18 @@ pub struct AgentView {
     citation: Option<CitedAt>,
     citation_card: HoverCardState,
     citation_timer: Option<gpui::Task<()>>,
+    /// The zone's one link tooltip (OpenSpec change `agents-chat-selection`,
+    /// decision 3), as the citation card: the link the pointer is over or
+    /// last left, the tooltip's state and its timer.
+    link_tip: Option<CitedAt<LinkKey>>,
+    link_tip_state: HoverCardState,
+    link_tip_timer: Option<gpui::Task<()>>,
+    /// The conversation's texts as the last frame drew them, which a drag
+    /// is hit-tested over (decision 4): cleared as the zone renders.
+    selection_frame: SelectionFrame<TextAt>,
+    /// A text took the press going down now, so the zone's press rule
+    /// keeps the selection it started.
+    text_pressed: bool,
     /// A tool call's sheet's title and description, its parts taken out
     /// into `sheet_items`, so drawing it builds nothing.
     sheet_head: Option<model::ToolSheet>,
@@ -1074,6 +1087,11 @@ impl AgentView {
             citation: None,
             citation_card: HoverCardState::closed(Instant::now()),
             citation_timer: None,
+            link_tip: None,
+            link_tip_state: HoverCardState::closed(Instant::now()),
+            link_tip_timer: None,
+            selection_frame: SelectionFrame::new(),
+            text_pressed: false,
             sheet_head: None,
             _subscriptions: subscriptions,
         };
@@ -1691,8 +1709,9 @@ impl AgentView {
                     None => {}
                 });
             }
-            // The conversation's selection is task group 3's; nothing yet.
-            PromptInputEvent::Selected => {}
+            // One selection per zone (OpenSpec change `agents-chat-selection`,
+            // decision 7): one made in the prompt clears the conversation's.
+            PromptInputEvent::Selected => self.clear_selection(cx),
         }
     }
 
@@ -2246,6 +2265,100 @@ impl AgentView {
         self.citation.filter(|cited| self.citation_card.open && (cited.entry, cited.part) == at).map(|cited| cited.key)
     }
 
+    /// The pointer came over link `key` of block `at` (`Some`) or left that
+    /// block's links (`None`): the zone's one link tooltip follows, as the
+    /// citation card does (OpenSpec change `agents-chat-selection`,
+    /// decision 3).
+    fn hover_link(&mut self, at: (EntryId, usize), key: Option<LinkKey>, now: Instant, cx: &mut Context<Self>) {
+        let (link, state) = citation_hover(self.link_tip, self.link_tip_state, at, key, now);
+        self.link_tip = link;
+        self.set_link_tip(state, cx);
+    }
+
+    fn set_link_tip(&mut self, state: HoverCardState, cx: &mut Context<Self>) {
+        if self.link_tip_state != state {
+            self.link_tip_state = state;
+            cx.notify();
+        }
+        self.link_tip_timer = state.next_change().map(|at| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(at.saturating_duration_since(Instant::now())).await;
+                let _ = this.update(cx, |this, cx| {
+                    let state = this.link_tip_state.at(Instant::now());
+                    this.set_link_tip(state, cx);
+                });
+            })
+        });
+    }
+
+    /// Block `at`'s open link tooltip, if its link's.
+    fn open_link_tip(&self, at: (EntryId, usize)) -> Option<LinkKey> {
+        self.link_tip.filter(|link| self.link_tip_state.open && (link.entry, link.part) == at).map(|link| link.key)
+    }
+
+    // The conversation's selection (OpenSpec change `agents-chat-selection`).
+
+    /// A primary press on text `at` of list `which` (decision 10): the
+    /// model starts or extends the selection, and the prompt's selection
+    /// goes (one selection per zone, decision 7). The zone's press rule
+    /// still focuses the prompt.
+    fn press_text(&mut self, which: Which, at: ChatPoint, press: &TextPress, cx: &mut Context<Self>) {
+        self.text_pressed = true;
+        self.agent.update(cx, |agent, _| agent.select_press(which, at, press.clicks, press.shift));
+        self.prompt.update(cx, |prompt, cx| prompt.collapse_selection(cx));
+        cx.notify();
+    }
+
+    /// The zone's press rule's half for the selection: a press that no
+    /// text took clears it.
+    fn press_landed(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.text_pressed) {
+            self.clear_selection(cx);
+        }
+    }
+
+    /// Drops the shown conversation's selection.
+    fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        let which = self.agent.read(cx).model().shown_which();
+        if self.agent.update(cx, |agent, _| agent.clear_selection(which)) {
+            cx.notify();
+        }
+    }
+
+    /// The pointer moved to `position` while a drag is held (decision 4):
+    /// the head goes to the point it lands on among the anchor entry's
+    /// texts drawn in the last frame; the model holds it within its reach.
+    fn drag_selection(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let model = self.agent.read(cx).model();
+        let which = model.shown_which();
+        let Some(anchor) = model.selection_of(which).anchor() else { return };
+        let hit = self.selection_frame.hit(position, |text| text.which == which && text.entry == anchor.entry);
+        let Some((text, offset)) = hit else { return };
+        let at = ChatPoint { entry: text.entry, part: text.part, text: text.text, offset };
+        if self.agent.update(cx, |agent, _| agent.select_drag(which, at)) {
+            cx.notify();
+        }
+    }
+
+    /// The button came up on a drag: the selection is made, and nothing is
+    /// written anywhere (decision 11).
+    fn release_selection(&mut self, cx: &mut Context<Self>) {
+        let which = self.agent.read(cx).model().shown_which();
+        if self.agent.update(cx, |agent, _| agent.select_release(which)) {
+            cx.notify();
+        }
+    }
+
+    /// `Copy` (decision 7): the conversation's selection's text, as
+    /// decision 6 lays it out; with nothing selected the clipboard is left
+    /// alone.
+    fn copy_selection(&mut self, _: &CopySelection, _: &mut Window, cx: &mut Context<Self>) {
+        let model = self.agent.read(cx).model();
+        if let Some(text) = model.selection_text(model.shown_which()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
     /// A press released on a link in the conversation, with `modifiers`:
     /// with the link gesture it opens, asks first or says why not
     /// ([`link_press`], [`link_step`]); without it nothing happens.
@@ -2607,11 +2720,18 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
     } else {
         ToolLine::Own
     };
+    // The block's texts' part of the selection (`agents-chat-selection`).
+    let selecting = Selecting {
+        which,
+        frame: this.selection_frame.clone(),
+        slices: this.agent.read(cx).model().selection_of(which).slices(&block),
+        link_tip: this.open_link_tip((block.entry, block.part)).filter(|_| which == Which::Main),
+        names: brindle_ui::hit_targets_enabled(cx),
+    };
     let body = card.unwrap_or_else(|| block_element(
         view.clone(),
         &block,
-        &handles,
-        code_font,
+        (&handles, code_font),
         actions,
         speech,
         (
@@ -2621,6 +2741,7 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
             places,
             line,
         ),
+        selecting,
     ));
     let (top, bottom) = item_padding(&block);
     // An open step group's steps, each inset on its own (decision 5).
@@ -2629,6 +2750,72 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
         Inset::None => body,
     };
     chat_inset(ChatInset::Item { top, bottom }).child(body).into_any_element()
+}
+
+/// What a block's texts need to be selected (OpenSpec change
+/// `agents-chat-selection`): the list they are drawn in, the frame they
+/// record themselves in, the ranges the selection paints in them, the
+/// block's open link tooltip, and whether hit targets are named.
+struct Selecting {
+    which: Which,
+    frame: SelectionFrame<TextAt>,
+    slices: Vec<(usize, Range<usize>)>,
+    link_tip: Option<LinkKey>,
+    names: bool,
+}
+
+impl Selecting {
+    /// The frame's key of text `text` of block `(entry, part)`.
+    fn key(&self, entry: EntryId, part: usize) -> impl Fn(usize) -> TextAt + 'static {
+        let which = self.which;
+        move |text| TextAt { which, entry, part, text }
+    }
+
+    /// A press on text `press.text` of block `(entry, part)`, for the view.
+    fn on_press(
+        &self,
+        view: &WeakEntity<AgentView>,
+        entry: EntryId,
+        part: usize,
+    ) -> impl Fn(&TextPress, &mut Window, &mut App) + 'static {
+        let (view, which) = (view.clone(), self.which);
+        move |press, _, cx| {
+            let at = ChatPoint { entry, part, text: press.text, offset: press.offset };
+            view.update(cx, |view, cx| view.press_text(which, at, press, cx)).ok();
+        }
+    }
+
+    /// The range text 0 paints, for a block of one text.
+    fn first(&self) -> Option<Range<usize>> {
+        self.slices.iter().find(|(text, _)| *text == 0).map(|(_, range)| range.clone())
+    }
+
+    /// A response of block `(entry, part)` made selectable: its texts in
+    /// the frame, their ranges, their presses, their names (`text:N.P.K`,
+    /// a text `n` named `base + n` in part `group`), and its links'
+    /// tooltips through the view.
+    fn response(
+        &self,
+        view: &WeakEntity<AgentView>,
+        response: Response,
+        (entry, part): (EntryId, usize),
+        (group, base): (usize, usize),
+    ) -> Response {
+        let hover = view.clone();
+        let response = response
+            .selectable(&self.frame, self.key(entry, part))
+            .selected(self.slices.iter().cloned())
+            .on_select_press(self.on_press(view, entry, part))
+            .on_link_hover(move |key, _, cx| {
+                hover.update(cx, |view, cx| view.hover_link((entry, part), key, Instant::now(), cx)).ok();
+            })
+            .open_link_tooltip(self.link_tip);
+        if self.names {
+            response.text_targets(move |text| hit_name(AgentHit::Text(PartItem { entry: entry.0, part: group, index: base + text })))
+        } else {
+            response
+        }
+    }
 }
 
 /// What a block's trace line needs to move: whether the turn works,
@@ -2844,13 +3031,16 @@ fn detail_element(
 fn block_element(
     view: WeakEntity<AgentView>,
     block: &Block,
-    handles: &[(SharedString, FocusHandle)],
-    code_font: SharedString,
+    (handles, code_font): (&[(SharedString, FocusHandle)], SharedString),
     actions: MessageActions,
     (as_user, as_agent): (Speech, Speech),
     (row_focus, motion, open_citation, places, line): (Option<FocusHandle>, LineMotion, Option<CitationKey>, Rc<[PartPlace]>, ToolLine),
+    selecting: Selecting,
 ) -> gpui::AnyElement {
     let entry = block.entry;
+    // The part's place in the dump's numbering, which its texts' names
+    // count on from (`agents-chat-selection`).
+    let place = places.get(block.part).copied().unwrap_or(PartPlace { group: block.part, ..PartPlace::default() });
     let names = |first: usize| item_names(entry, first, places.clone());
     let id = |what: &str| ElementId::Name(format!("agent-{what}-{}-{}", entry.0, block.part).into());
     // One part of a message: a later part is set apart from the one above
@@ -2923,7 +3113,16 @@ fn block_element(
             .maybe_hit_target(block.last.then(|| hit_name(AgentHit::Entry(entry.0))))
     };
     match &block.body {
-        BlockBody::UserText { text } => message(view, MessageFrom::User, text.clone().into_any_element()),
+        // A user part is one selectable text (`agents-chat-selection`).
+        BlockBody::UserText { text } => {
+            let content = SelectableText::new(id("user-text"), 0, text.clone())
+                .selected(selecting.first())
+                .on_press(selecting.on_press(&view, entry, part))
+                .frame(&selecting.frame, selecting.key(entry, part)(0))
+                .hit_target(selecting.names.then(|| hit_name(AgentHit::Text(PartItem { entry: entry.0, part, index: 0 }))))
+                .into_any_element();
+            message(view, MessageFrom::User, content)
+        }
         BlockBody::AgentPart { block: rich, .. } => {
             // Its citations' card is the zone's one (decision 3).
             let open = open_citation;
@@ -2933,13 +3132,14 @@ fn block_element(
                 .open_citation(open)
                 .on_citation_hover(move |key, _, cx| {
                     hover.update(cx, |view, cx| view.hover_citation((entry, part), key, Instant::now(), cx)).ok();
-                })
-                .into_any_element();
+                });
+            let content = selecting.response(&view, content, (entry, part), (place.group, place.texts)).into_any_element();
             message(view, MessageFrom::Assistant, content)
         }
         BlockBody::Thought { blocks, open } => {
             let content =
                 response(view.clone(), id("thought-response"), blocks.iter().cloned(), code_font).hit_targets(names(0));
+            let content = selecting.response(&view, content, (entry, part), (0, 0));
             // Streaming: the conversation's last block while the turn works.
             Reasoning::new(id("thought"), *open)
                 .hit_target(hit_name(AgentHit::Thought(entry.0)))
@@ -3170,25 +3370,39 @@ fn block_element(
 }
 
 /// A citation in the conversation: its block's entry and part, and its key
-/// in that block's response.
+/// in that block's response; or a link with a tooltip, keyed so
+/// (`agents-chat-selection`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct CitedAt {
+struct CitedAt<K = CitationKey> {
     entry: EntryId,
     part: usize,
-    key: CitationKey,
+    key: K,
+}
+
+/// One of the conversation's selectable texts as the frame records it
+/// (OpenSpec change `agents-chat-selection`, decision 4): the list it is
+/// drawn in, its block's entry and part, and its index in the block's
+/// walk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TextAt {
+    which: Which,
+    entry: EntryId,
+    part: usize,
+    text: usize,
 }
 
 /// The zone's one citation card after the pointer comes over citation
 /// `key` of block `at` (`Some`) or leaves that block's (`None`), at `now`:
 /// another citation starts the card again, closed; leaving a block that
-/// isn't the card's changes nothing. Pure.
-fn citation_hover(
-    citation: Option<CitedAt>,
+/// isn't the card's changes nothing. A link's tooltip follows the same
+/// rule. Pure.
+fn citation_hover<K: Copy + PartialEq>(
+    citation: Option<CitedAt<K>>,
     card: HoverCardState,
     at: (EntryId, usize),
-    key: Option<CitationKey>,
+    key: Option<K>,
     now: Instant,
-) -> (Option<CitedAt>, HoverCardState) {
+) -> (Option<CitedAt<K>>, HoverCardState) {
     match key {
         Some(key) => {
             let over = CitedAt { entry: at.0, part: at.1, key };
@@ -3355,7 +3569,13 @@ impl Render for AgentView {
                 agent.update(cx, |agent, cx| agent.mark_typable(cx)).ok();
             });
         }
+        // The texts this frame draws record themselves as they paint
+        // (`agents-chat-selection`, decision 4).
+        self.selection_frame.clear();
         let model = self.agent.read(cx).model();
+        // While a drag is held, it follows the pointer anywhere in the
+        // window, and ends wherever the button comes up.
+        let dragging = model.selection_of(model.shown_which()).dragging().then(|| drag_listeners(cx.weak_entity()));
         let endpoint = self.agent.read(cx).names().1;
         let banner = model.banner(&endpoint);
         let notes: Vec<String> = model.notes().map(str::to_string).collect();
@@ -3403,11 +3623,18 @@ impl Render for AgentView {
             // this does nothing for it; bubble listeners run child first.
             // Without this, the zone tree's tracked focus would take the
             // press and leave the keyboard in no stop.
-            .on_any_mouse_down(move |_, window, cx| {
-                if !window.default_prevented() {
-                    brindle_ui::focus_from_pointer(&prompt_handle, window, cx);
+            // A press that no text took clears the conversation's selection
+            // (`agents-chat-selection`, decision 10).
+            .on_any_mouse_down({
+                let view = cx.weak_entity();
+                move |_, window, cx| {
+                    if !window.default_prevented() {
+                        brindle_ui::focus_from_pointer(&prompt_handle, window, cx);
+                    }
+                    view.update(cx, |view, cx| view.press_landed(cx)).ok();
                 }
             })
+            .on_action(cx.listener(Self::copy_selection))
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::unqueue))
@@ -3513,7 +3740,40 @@ impl Render for AgentView {
             // The zone's one sheet, over the zone alone (gaps G8, G15).
             .relative()
             .children(sheet)
+            .children(dragging)
     }
+}
+
+/// While a drag is held (OpenSpec change `agents-chat-selection`, decision
+/// 4): window-level listeners, as a terminal's drag has, so the head
+/// follows the pointer outside the text and the zone, and the button
+/// coming up anywhere ends it. A move with the button no longer down
+/// (released outside the window) ends it too.
+fn drag_listeners(view: WeakEntity<AgentView>) -> gpui::Canvas<()> {
+    gpui::canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            let moved = view.clone();
+            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, cx| {
+                if phase != gpui::DispatchPhase::Capture {
+                    return;
+                }
+                moved
+                    .update(cx, |view, cx| match event.pressed_button {
+                        Some(gpui::MouseButton::Left) => view.drag_selection(event.position, cx),
+                        Some(_) | None => view.release_selection(cx),
+                    })
+                    .ok();
+            });
+            let released = view.clone();
+            window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| {
+                if phase != gpui::DispatchPhase::Capture || event.button != gpui::MouseButton::Left {
+                    return;
+                }
+                released.update(cx, |view, cx| view.release_selection(cx)).ok();
+            });
+        },
+    )
 }
 
 mod question;

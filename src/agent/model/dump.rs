@@ -25,6 +25,30 @@ use super::phase::{AgentPhase, Link, PromptStatus, SessionLife};
 use super::plan::{Plans, Summary};
 use super::question::{FieldDraft, SingleChoice};
 
+/// The `--- agent-selection` line of `list`'s selection (OpenSpec change
+/// `agents-chat-selection`, decision 12), while there is one: each end as
+/// `N.P.K:B`, numbered as `--- block` lines and `text:` names number them
+/// (a long table's or list's parts one group, its texts counted on; a
+/// thought's texts in part 0; a user part's text 0 in its own part), the
+/// byte offset after the colon, ` dragging` while the drag is held, then
+/// what `Copy` would give.
+fn selection_line(list: &ChatList) -> Option<String> {
+    let selection = list.selection();
+    let (from, to) = selection.ends()?;
+    let name = |point: super::ChatPoint| {
+        let thought = matches!(list.held(point.entry), Some(Entry::Thought { .. }));
+        let (part, text) = match list.part_places(point.entry).get(point.part) {
+            _ if thought => (0, point.text),
+            Some(place) => (place.group, place.texts + point.text),
+            None => (point.part, point.text),
+        };
+        format!("{}.{part}.{text}:{}", point.entry, point.offset)
+    };
+    let text = selection.copy_text(list.blocks()).unwrap_or_default();
+    let dragging = if selection.dragging() { " dragging" } else { "" };
+    Some(format!("--- agent-selection from={} to={}{dragging} {text:?}\n", name(from), name(to)))
+}
+
 /// A `--- field` line's `value=`: a typed text, a number as typed and a
 /// note or `Other` text quoted, a boolean `yes` or `no`, a select's pick
 /// by its value (`none` before one), a multi-select's checked values as a
@@ -543,6 +567,9 @@ impl ChatModel {
                 out.push_str(&self.question_lines(*id, entry));
             }
         }
+        // The shown conversation's selection (OpenSpec change
+        // `agents-chat-selection`, decision 12).
+        out.push_str(&list.and_then(selection_line).unwrap_or_default());
         let hidden = self.notices_hidden();
         if hidden > 0 {
             out.push_str(&format!("--- notices-hidden count={hidden}\n"));
@@ -2104,5 +2131,58 @@ mod tests {
         assert!(dump.lines().next().is_some_and(|line| line.contains(" suggestions=off")), "{dump}");
         assert!(!dump.contains("--- suggestion "), "{dump}");
         assert!(dump.contains(" summary=12 open=yes\n"), "{dump}");
+    }
+
+    /// OpenSpec change `agents-chat-selection` task 3.5: the selection's
+    /// line after the entries, `dragging` while the drag is held, its text
+    /// escaped onto one line; none without a selection.
+    #[test]
+    fn the_selection_line_names_its_ends_and_text() {
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("say \"hi\" there")), added(2, agent("One.\n\nThe quick brown fox."))]);
+        let dump = |zone: &Zone| zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(!dump(&zone).contains("--- agent-selection"), "no selection");
+        let at = |entry, part, offset| ChatPoint { entry: EntryId(entry), part, text: 0, offset };
+        zone.model.select_press(Which::Main, at(2, 1, 4), 1, false);
+        zone.model.select_drag(Which::Main, at(2, 1, 9));
+        let text = dump(&zone);
+        assert!(text.contains("--- agent-selection from=2.1.0:4 to=2.1.0:9 dragging \"quick\"\n"), "{text}");
+        let entries_end = text.find("--- entry 2 ").unwrap();
+        assert!(text.find("--- agent-selection").unwrap() > entries_end, "after the entries: {text}");
+        zone.model.select_release(Which::Main);
+        assert!(dump(&zone).contains("--- agent-selection from=2.1.0:4 to=2.1.0:9 \"quick\"\n"));
+        // Backwards, in a user part: from is the start; quotes escaped.
+        zone.model.select_press(Which::Main, at(1, 0, 8), 1, false);
+        zone.model.select_drag(Which::Main, at(1, 0, 4));
+        zone.model.select_release(Which::Main);
+        assert!(dump(&zone).contains("--- agent-selection from=1.0.0:4 to=1.0.0:8 \"\\\"hi\\\"\"\n"), "{}", dump(&zone));
+    }
+
+    /// Task 3.5: a long table's later part counts its texts on from the
+    /// group's earlier parts, as `text:N.P.K` names do.
+    #[test]
+    fn a_continued_tables_texts_count_on_in_the_selection_line() {
+        let mut source = String::from("| h | i |\n|---|---|\n");
+        for n in 0..crate::agent::markdown::TABLE_ROWS + 5 {
+            source.push_str(&format!("| r{n} | x |\n"));
+        }
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, agent(&source))]);
+        let parts: Vec<_> = zone.model.blocks().iter().filter(|block| block.entry == EntryId(1)).collect();
+        assert_eq!(parts.len(), 2, "the table in two parts");
+        let first_texts = brindle_ui::text_leaves(match &parts[0].body {
+            BlockBody::AgentPart { block, .. } => vec![block.as_ref()],
+            other => panic!("{other:?}"),
+        })
+        .len();
+        assert_eq!(first_texts, 2 + 2 * crate::agent::markdown::TABLE_ROWS, "the head and the first part's rows");
+        let at = |offset| ChatPoint { entry: EntryId(1), part: 1, text: 0, offset };
+        zone.model.select_press(Which::Main, at(0), 1, false);
+        zone.model.select_drag(Which::Main, at(3));
+        zone.model.select_release(Which::Main);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let row = crate::agent::markdown::TABLE_ROWS;
+        let want = format!("--- agent-selection from=1.0.{first_texts}:0 to=1.0.{first_texts}:3 \"r{row}\"\n");
+        assert!(dump.contains(&want), "{want}{dump}");
     }
 }

@@ -1127,14 +1127,16 @@ pub fn code_count(block: &RichBlock) -> usize {
 /// Where a rendered part sits in the dump's numbering (`--- block`, `---
 /// link` and `--- citation` lines' `part=P`, and a pointer step's
 /// `N.P.K`): its group, the parts of a long table or list being one group
-/// as the dump prints them, and how many code blocks, links and citations
-/// the group's earlier parts hold, which its own are counted on from.
+/// as the dump prints them, and how many code blocks, links, citations and
+/// selectable texts (OpenSpec change `agents-chat-selection`) the group's
+/// earlier parts hold, which its own are counted on from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PartPlace {
     pub group: usize,
     pub codes: usize,
     pub links: usize,
     pub citations: usize,
+    pub texts: usize,
 }
 
 /// Each of `parts`' places, in order.
@@ -1148,6 +1150,7 @@ pub fn part_places(parts: &[Part]) -> Vec<PartPlace> {
                 codes: place.codes + code_count(&last.block),
                 links: place.links + block_links(&last.block).len(),
                 citations: place.citations + block_citations(&last.block).len(),
+                texts: place.texts + brindle_ui::text_leaves([last.block.as_ref()]).len(),
             },
             Some((_, place)) => PartPlace { group: place.group + 1, ..PartPlace::default() },
             None => PartPlace::default(),
@@ -1923,8 +1926,10 @@ mod tests {
         let parts = render(&source);
         assert_eq!(parts.iter().map(|part| part.continues).collect::<Vec<_>>(), [false, false, true, false]);
         let places = part_places(&parts);
-        let place = |group, codes, links| PartPlace { group, codes, links, citations: 0 };
-        assert_eq!(places, [place(0, 0, 0), place(1, 0, 0), place(1, 0, LIST_ITEMS), place(2, 0, 0)]);
+        let place = |group, codes, links, texts| PartPlace { group, codes, links, citations: 0, texts };
+        // Each item is one text (`agents-chat-selection`).
+        let places_wanted = [place(0, 0, 0, 0), place(1, 0, 0, 0), place(1, 0, LIST_ITEMS, LIST_ITEMS), place(2, 0, 0, 0)];
+        assert_eq!(places, places_wanted);
         assert_eq!(code_count(&parts[3].block), 1);
         assert!(part_places(&[]).is_empty());
     }

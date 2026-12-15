@@ -312,6 +312,11 @@ pub enum AgentHit {
     Link(PartItem),
     /// `citation:N.P.K`: a citation chip.
     Citation(PartItem),
+    /// `text:N.P.K`: a selectable text's whole bounds (OpenSpec change
+    /// `agents-chat-selection`): a paragraph, heading, table cell or code
+    /// block's code, counted on through a long table's or list's parts; a
+    /// thought's as part 0, a user part's as its text 0.
+    Text(PartItem),
     /// `scroll-to-bottom`: the conversation's scroll button.
     ScrollToBottom,
     /// `earlier`: the Earlier row.
@@ -346,6 +351,7 @@ impl fmt::Display for AgentHit {
             AgentHit::CopyCode(item) => write!(f, "copy-code:{item}"),
             AgentHit::Link(item) => write!(f, "link:{item}"),
             AgentHit::Citation(item) => write!(f, "citation:{item}"),
+            AgentHit::Text(item) => write!(f, "text:{item}"),
             AgentHit::ScrollToBottom => f.write_str("scroll-to-bottom"),
             AgentHit::Earlier => f.write_str("earlier"),
             AgentHit::PromptAdd => f.write_str("prompt-add"),
@@ -571,6 +577,7 @@ impl FromStr for HitName {
             "copy-code" => Ok(agent(AgentHit::CopyCode(with("n.p.k")?.parse()?))),
             "link" => Ok(agent(AgentHit::Link(with("n.p.k")?.parse()?))),
             "citation" => Ok(agent(AgentHit::Citation(with("n.p.k")?.parse()?))),
+            "text" => Ok(agent(AgentHit::Text(with("n.p.k")?.parse()?))),
             "scroll-to-bottom" => none(agent(AgentHit::ScrollToBottom)),
             "earlier" => none(agent(AgentHit::Earlier)),
             "prompt-add" => none(agent(AgentHit::PromptAdd)),
@@ -1009,6 +1016,7 @@ mod tests {
             (agent(AgentHit::CopyCode(item)), "copy-code:2.1.0"),
             (agent(AgentHit::Link(item)), "link:2.1.0"),
             (agent(AgentHit::Citation(item)), "citation:2.1.0"),
+            (agent(AgentHit::Text(item)), "text:2.1.0"),
             (agent(AgentHit::ScrollToBottom), "scroll-to-bottom"),
             (agent(AgentHit::Earlier), "earlier"),
             (agent(AgentHit::PromptAdd), "prompt-add"),
@@ -1073,6 +1081,8 @@ mod tests {
             "copy-code:2.1.0.4",
             "link:a.b.c",
             "citation:1",
+            "text:1.0",
+            "text:",
             "permission:4",
             "permission:3:",
             "permission:x:allow",

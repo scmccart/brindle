@@ -23,6 +23,10 @@ mod question;
 /// `agents-air-background-work`, tasks 6.2, 6.5 and 6.6).
 mod background;
 
+/// Selecting and copying the conversation's text (OpenSpec change
+/// `agents-chat-selection`, tasks 3.3 and 3.4).
+mod selection;
+
 struct Fixture {
     zone: Zone,
     view: Entity<AgentView>,
