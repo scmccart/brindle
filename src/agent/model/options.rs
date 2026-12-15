@@ -4,10 +4,10 @@
 use crate::agent::commands::{
     self, ClearOffer, Completion, CompletionAction, CompletionKey, Local, OptionItem, Pick, Stage, ZoneOffers, ZoneRun,
 };
-use crate::agent::transcript::{AgentState, OptionCategory, OptionControl, SessionOption};
+use crate::agent::transcript::{AgentState, Conversation, OptionCategory, OptionControl, SessionOption};
 use crate::agent_options::RememberedValue;
 use crate::config::OptionSetting;
-use brindle_remote_protocol::client::OptionValue;
+use brindle_remote_protocol::client::{KeptOption, OptionValue};
 
 use super::ChatModel;
 use super::phase::AgentPhase;
@@ -364,6 +364,76 @@ fn is_current(option: &SessionOption, value: &OptionValue) -> bool {
         (OptionControl::Toggle { on }, OptionValue::Toggle { on: sent }) => on == sent,
         (OptionControl::Select { .. }, OptionValue::Toggle { .. })
         | (OptionControl::Toggle { .. }, OptionValue::Choice { .. }) => false,
+    }
+}
+
+/// The values a conversation keeps, as its options now leave them
+/// (OpenSpec change `agents-option-restore-fresh`, decision 6, the
+/// server's `kept_values` rule mirrored): each select's current choice and
+/// each toggle's state, in the options' order, a select whose current
+/// value is none of its choices keeping the value `earlier` had for it.
+/// `None` for an empty list (the agent's stop), which changes nothing.
+pub fn kept_from(options: &[SessionOption], earlier: &[KeptOption]) -> Option<Vec<KeptOption>> {
+    if options.is_empty() {
+        return None;
+    }
+    let kept = options
+        .iter()
+        .filter_map(|option| match &option.kind {
+            OptionControl::Select { current, choices } => match choices.iter().find(|choice| choice.value == *current) {
+                Some(choice) => Some(KeptOption {
+                    id: option.id.clone(),
+                    name: option.name.clone(),
+                    value: OptionValue::Choice { value: current.clone() },
+                    shown: choice.name.clone(),
+                }),
+                None => earlier.iter().find(|kept| kept.id == option.id).cloned(),
+            },
+            OptionControl::Toggle { on } => Some(KeptOption {
+                id: option.id.clone(),
+                name: option.name.clone(),
+                value: OptionValue::Toggle { on: *on },
+                shown: if *on { "on" } else { "off" }.to_string(),
+            }),
+        })
+        .collect();
+    Some(kept)
+}
+
+/// The values the zone's conversation last had while its agent was ready
+/// (OpenSpec change `agents-option-restore-fresh`, decision 6): what the
+/// entity records for the conversation, per host, and a continue into a
+/// new session brings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConversationValues {
+    /// The conversation the values are of, and the values.
+    recorded: Option<(String, Vec<KeptOption>)>,
+}
+
+impl ConversationValues {
+    /// What the change just folded means for the record: while the agent
+    /// is ready in `conversation`, the values `options` leave
+    /// ([`kept_from`]), when they differ from the record, as the
+    /// conversation's id and its values. Nothing before ready, without a
+    /// conversation, or for the stop's empty list.
+    pub fn settle(
+        &mut self,
+        phase: &AgentPhase,
+        conversation: Option<&Conversation>,
+        options: &[SessionOption],
+    ) -> Option<(String, Vec<KeptOption>)> {
+        let AgentPhase::Live(AgentState::Ready { .. }) = phase else { return None };
+        let id = &conversation?.id;
+        let earlier = match &self.recorded {
+            Some((recorded, values)) if recorded == id => values.as_slice(),
+            Some(_) | None => &[],
+        };
+        let values = kept_from(options, earlier)?;
+        if matches!(&self.recorded, Some((recorded, known)) if recorded == id && *known == values) {
+            return None;
+        }
+        self.recorded = Some((id.clone(), values.clone()));
+        Some((id.clone(), values))
     }
 }
 
@@ -745,5 +815,100 @@ mod tests {
         assert!(zone.feed(&[options_now(&zone, "sonnet", false)]).remembered.is_empty(), "not while starting");
         zone.model.respawning();
         assert!(zone.model.chosen().pending().is_empty(), "a new conversation");
+    }
+
+    // --- a conversation's values (agents-option-restore-fresh) ----------
+
+    fn kept(id: &str, name: &str, value: OptionValue, shown: &str) -> KeptOption {
+        KeptOption { id: id.into(), name: name.into(), value, shown: shown.into() }
+    }
+
+    fn choice_value(value: &str) -> OptionValue {
+        OptionValue::Choice { value: value.into() }
+    }
+
+    /// A select `id` named `name` at `current`, offering `choices` as
+    /// `(value, name)`.
+    fn named_select(id: &str, name: &str, category: OptionCategory, current: &str, choices: &[(&str, &str)]) -> SessionOption {
+        use crate::agent::transcript::OptionChoice;
+        let choices = choices
+            .iter()
+            .map(|(value, name)| OptionChoice {
+                value: (*value).into(),
+                name: (*name).into(),
+                description: None,
+                group: None,
+                efforts: None,
+                mode: None,
+            })
+            .collect();
+        SessionOption { name: name.into(), ..option(id, category, OptionControl::Select { current: current.into(), choices }) }
+    }
+
+    /// `agents-option-restore-fresh` 5.1: the server's `kept_values` cases,
+    /// mirrored.
+    #[test]
+    fn a_conversation_keeps_each_options_current_value_with_its_names() {
+        let mode = |current: &str| named_select("mode", "Mode", OptionCategory::Mode, current, &[("default", "Default"), ("plan", "Plan")]);
+        let model = |current: &str| named_select("model", "Model", OptionCategory::Model, current, &[("opus", "Opus"), ("sonnet", "Sonnet")]);
+        let fast = |on: bool| SessionOption { name: "Fast mode".into(), ..option("fast", other("speed"), OptionControl::Toggle { on }) };
+        let all = kept_from(&[mode("plan"), model("sonnet"), fast(true)], &[]);
+        assert_eq!(
+            all,
+            Some(vec![
+                kept("mode", "Mode", choice_value("plan"), "Plan"),
+                kept("model", "Model", choice_value("sonnet"), "Sonnet"),
+                kept("fast", "Fast mode", OptionValue::Toggle { on: true }, "on"),
+            ])
+        );
+        // A value that is none of the choices (Copilot's transient empty
+        // mode) keeps the earlier one, or none.
+        let earlier = all.unwrap();
+        assert_eq!(
+            kept_from(&[mode(""), model("opus")], &earlier),
+            Some(vec![kept("mode", "Mode", choice_value("plan"), "Plan"), kept("model", "Model", choice_value("opus"), "Opus")])
+        );
+        assert_eq!(kept_from(&[mode("")], &[]), Some(Vec::new()));
+        assert_eq!(kept_from(&[fast(false)], &earlier), Some(vec![kept("fast", "Fast mode", OptionValue::Toggle { on: false }, "off")]));
+        // The stop's empty list changes nothing.
+        assert_eq!(kept_from(&[], &earlier), None);
+    }
+
+    /// `agents-option-restore-fresh` 5.1: recorded only while the agent is
+    /// ready in a conversation, once per change, never cleared by the stop,
+    /// and a value reported in passing keeps the one recorded.
+    #[test]
+    fn a_conversations_values_are_recorded_while_its_agent_is_ready() {
+        use crate::agent::transcript::Continuation;
+        let mut zone = with_lists();
+        assert_eq!(zone.feed(&[options_now(&zone, "sonnet", false)]).conversation_values, None, "no conversation yet");
+        let absorbed = zone.feed(&[Event::Conversation { conversation: super::super::harness::conversation(Continuation::Resume) }]);
+        let recorded = vec![
+            kept("mode", "Mode", choice_value("auto"), "Auto"),
+            kept("model", "Model", choice_value("sonnet"), "Sonnet"),
+            kept("fast", "Fast \"mode\"", OptionValue::Toggle { on: false }, "off"),
+        ];
+        assert_eq!(absorbed.conversation_values, Some(("sess-1".into(), recorded.clone())));
+        assert_eq!(zone.feed(&[turn(TurnState::Working)]).conversation_values, None, "nothing changed");
+        let absorbed = zone.feed(&[options_now(&zone, "opus", false)]);
+        assert_eq!(absorbed.conversation_values.map(|(_, values)| values[1].clone()), Some(kept("model", "Model", choice_value("opus"), "Opus")));
+        // The mode reported empty in passing: the record stands.
+        let mut passing = zone.model.options().to_vec();
+        if let OptionControl::Select { current, .. } = &mut passing[0].kind {
+            *current = String::new();
+        }
+        assert_eq!(zone.feed(&[Event::Options { options: passing }]).conversation_values, None);
+        // The agent stops: its empty list records nothing.
+        assert_eq!(zone.feed(&[Event::Options { options: Vec::new() }]).conversation_values, None);
+
+        // Nothing while the agent starts (a continue's values set back).
+        let shown = with_lists().model.options().to_vec();
+        let mut starting = Zone::new(None);
+        let absorbed = starting.feed(&[
+            Event::Conversation { conversation: super::super::harness::conversation(Continuation::Resume) },
+            agent_state(AgentState::starting()),
+            Event::Options { options: shown },
+        ]);
+        assert_eq!(absorbed.conversation_values, None);
     }
 }

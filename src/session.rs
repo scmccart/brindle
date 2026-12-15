@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use brindle_remote_protocol::client::KeptOption;
 use brindle_term_core::shell_integration::{PathStyle, is_absolute_path};
 
 use crate::config::{Config, Profile};
@@ -1109,7 +1110,7 @@ impl AgentOptionsStore {
         };
         let notice = match Remembered::parse(&text) {
             AgentOptionsLoad::Read(remembered) => {
-                store.remembered = remembered;
+                store.remembered = *remembered;
                 None
             }
             AgentOptionsLoad::Bad(why) => Some(format!("ignoring agent options {}: {why}", path.display())),
@@ -1145,6 +1146,21 @@ impl AgentOptionsStore {
         if self.remembered.remember(profile, value) {
             self.changed();
         }
+    }
+
+    /// Conversation `id` on `host` had `values` while its agent was ready
+    /// (OpenSpec change `agents-option-restore-fresh`, decision 6).
+    pub fn record_conversation(&mut self, host: &Host, id: &str, values: Vec<KeptOption>) {
+        if self.remembered.record_conversation(host, id, values) {
+            self.changed();
+        }
+    }
+
+    /// The values a continue of conversation `id` on `host` into a new
+    /// session brings: the ones it last had in this Brindle, else none.
+    /// None without the global (a test's app that set none).
+    pub fn brought(host: &Host, id: &str, cx: &gpui::App) -> Vec<KeptOption> {
+        cx.try_global::<Self>().map(|store| store.remembered.for_conversation(host, id).to_vec()).unwrap_or_default()
     }
 
     /// Forget Remembered Options: true when `profile` had values.

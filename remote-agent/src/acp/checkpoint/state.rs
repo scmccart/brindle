@@ -24,7 +24,7 @@ use crate::acp::reduce::{Announced, Children, ThreadLog, keep_plan_file};
 use crate::acp::reduce::{
     AfterLogin, AgentSession, Applied, BadRun, Clearing, ContinueOrigin, Greeting, KeptValue, Log, Login, Offer, OpenOutput, Phase, Replay,
     ReplayEnd, Run, Process, RunKind, StandardSeen, Start, Store, Terminal, Terminals, ToolBook, Via, env_len,
-    tool_index,
+    kept_from_value, kept_to_value, tool_index,
 };
 use crate::acp::rpc::{Ask, Purpose, Rpc, Waiting};
 use crate::acp::limits::ANCHORS_LIMIT;
@@ -386,6 +386,12 @@ pub(super) fn write_state(
     }
     if !session.restoring.is_empty() {
         state.value("restoring", &kept_value(&session.restoring))?;
+    }
+    // The conversation a client brought the kept values for
+    // (`agents-option-restore-fresh`, decision 8): written only while set,
+    // so a state written before reads as a continue in its own log.
+    if let Some(brought) = &session.brought {
+        state.value("brought", &json!(brought))?;
     }
     // The terminals (OpenSpec change `agents-client-terminals`, decision
     // 10): the agent's environment, up to `MAX_TERMINAL_ENV`, only in a
@@ -1271,6 +1277,14 @@ pub(super) fn restore(
     };
     let kept = restore_kept(state.get("kept"), "kept")?;
     let restoring = restore_kept(state.get("restoring"), "restoring")?;
+    // Brought values are kept ones: none brings nothing.
+    let brought = match state.get("brought") {
+        None => None,
+        Some(brought) => match brought.as_str() {
+            Some(id) if !kept.is_empty() => Some(id.to_owned()),
+            Some(_) | None => return Err(Unreadable::Field { name: "brought" }),
+        },
+    };
     let plan_files = restore_plan_files(state.get("plan_files"))?;
     let goal_updated = match state.get("goal_updated") {
         None => None,
@@ -1431,6 +1445,7 @@ pub(super) fn restore(
         starting,
         kept,
         restoring,
+        brought,
         terminals,
         dismissed,
         files_source,
@@ -1555,7 +1570,7 @@ fn restore_files(
 
 /// Kept option values as the state's array (`agents-option-restore`).
 fn kept_value(kept: &[KeptValue]) -> Value {
-    Value::Array(kept.iter().map(KeptValue::to_value).collect())
+    Value::Array(kept.iter().map(kept_to_value).collect())
 }
 
 /// The kept option values in the state's field `name`: none when it is
@@ -1572,7 +1587,7 @@ fn restore_kept(stored: Option<&Value>, name: &'static str) -> Result<Vec<KeptVa
     }
     items
         .iter()
-        .map(|item| KeptValue::from_value(item).ok_or(Unreadable::Field { name }))
+        .map(|item| kept_from_value(item).ok_or(Unreadable::Field { name }))
         .collect()
 }
 
@@ -2473,6 +2488,7 @@ mod tests {
         agent.step(Input::Command(Command::Choose {
             conversation: Some("c1".into()),
             suggestions: Suggestions::On,
+            kept: Vec::new(),
         }));
         assert!(matches!(
             agent.s.phase,
@@ -3904,6 +3920,84 @@ mod tests {
         let mut state = good;
         state["phase"].as_object_mut().map(|phase| phase.remove("restoring"));
         refused(&state, "restoring");
+    }
+
+    // --- brought values (agents-option-restore-fresh) -------------------
+
+    /// A `SPAWN_AGENT` continuing `s1` into a new session, bringing Plan
+    /// and Sonnet, its agent initialized (id 1) and its `session/resume`
+    /// (id 2) out.
+    fn bringing() -> Agent {
+        let brought = |id: &str, name: &str, value: &str, shown: &str| KeptValue {
+            id: id.into(),
+            name: name.into(),
+            value: brindle_remote_protocol::client::OptionValue::Choice { value: value.into() },
+            shown: shown.into(),
+        };
+        let mut agent = Agent::new();
+        let conversation = match continuing(Log::Fresh) {
+            Start::Continue { conversation, .. } => conversation,
+            Start::New | Start::Choose | Start::Clear(_) => unreachable!("a continue"),
+        };
+        agent.s = AgentSession::continuing(conversation, "0.3.0".into(), PathStyle::Posix)
+            .bringing("s1", vec![brought("mode", "Mode", "plan", "Plan"), brought("model", "Model", "sonnet", "Sonnet")]);
+        agent.step(Input::Spawned);
+        let out = agent.feed(&result(1, json!({"protocolVersion": 1,
+            "agentCapabilities": {"sessionCapabilities": {"resume": {}}}})));
+        assert_eq!(sent(&out.stdin)[0]["method"], json!("session/resume"));
+        agent
+    }
+
+    #[test]
+    fn brought_values_round_trip_and_a_state_without_them_reads_as_before() {
+        let agent = bringing();
+        let (state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert_eq!(state["brought"], json!("s1"));
+        assert_eq!(state["kept"].as_array().map(Vec::len), Some(2));
+        assert_eq!(agent.round_trip(), agent.s);
+        // Left out when unset, as by a state written before this change.
+        let (state, _) = state_of(&encode(&restoring().s).expect("it fits").bytes);
+        assert!(state.get("brought").is_none());
+        assert_eq!(restoring().round_trip().brought, None);
+        // Not a text, or with nothing kept, it doesn't read.
+        let (good, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        let mut bad = good.clone();
+        bad["brought"] = json!(7);
+        assert_eq!(decode(&rebuild(&bad, &partial), agent.now), Err(Unreadable::Field { name: "brought" }));
+        let mut bad = good;
+        bad.as_object_mut().map(|state| state.remove("kept"));
+        assert_eq!(decode(&rebuild(&bad, &partial), agent.now), Err(Unreadable::Field { name: "brought" }));
+    }
+
+    /// The `agent-sessions` delta's "Restart before the answer": a core
+    /// restart adopts the brought values, and the agent's answer after it
+    /// sets them back, said as brought.
+    #[test]
+    fn an_adoption_before_the_continues_answer_still_sets_the_brought_values_back() {
+        let agent = bringing();
+        let bytes = encode(&agent.s).expect("it fits").bytes;
+        let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
+        assert_eq!(adopted.restored, Ok(()));
+        let mut again = Agent {
+            s: adopted.session,
+            now: agent.now,
+        };
+        let out = again.feed(&result(2, options_answer("default", "opus")));
+        let set = &sent(&out.stdin)[0];
+        assert_eq!((set["method"].clone(), set["params"]["value"].clone()), (json!("session/set_config_option"), json!("sonnet")));
+        let out = again.feed(&result(3, json!({"configOptions": options_answer("default", "sonnet")["configOptions"].clone()})));
+        assert_eq!(sent(&out.stdin)[0]["params"]["modeId"], json!("plan"));
+        again.feed(&result(4, json!({})));
+        assert!(matches!(again.s.transcript.agent(), AgentState::Ready { .. }));
+        assert_eq!(again.s.brought, None);
+        let notices: Vec<String> = entries(&again.s)
+            .into_iter()
+            .filter_map(|entry| if let Entry::Notice { text, .. } = entry { Some(text) } else { None })
+            .collect();
+        assert!(
+            notices.contains(&"the conversation's Model was set back to Sonnet, as Brindle last had it".to_owned()),
+            "{notices:?}"
+        );
     }
 
     /// A Codex agent ready, its files read from `/home/u/.codex/sessions`

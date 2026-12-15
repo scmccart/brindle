@@ -578,7 +578,7 @@ fn a_respawn_starts_a_new_session_continuing_the_conversation() {
     let [Start::Spawn(request)] = starts.as_slice() else { panic!("one spawn: {starts:?}") };
     assert_eq!(
         request.conversation,
-        Some(brindle_remote_protocol::client::AgentConversation { id: "sess-1".into(), cwd: "/home/u/src".into() })
+        Some(brindle_remote_protocol::client::AgentConversation { id: "sess-1".into(), cwd: "/home/u/src".into(), kept: Vec::new() })
     );
     assert_eq!((request.cwd.as_deref(), request.command.as_str()), (Some("/home/u/src"), "fake-acp"));
     zone.agent.read_with(&cx, |agent, _| {
@@ -644,7 +644,7 @@ fn a_stopped_zone_starts_anew_or_takes_a_listed_conversation() {
     settle(&cx);
     assert_eq!(asked.borrow().as_slice(), [AgentAsk::Conversations]);
     choosing.agent.update(&mut cx, |agent, cx| agent.new_conversation(cx));
-    assert_eq!(choosing.take_calls(), [Call::Choose(None)]);
+    assert_eq!(choosing.take_calls(), [Call::Choose(None, Vec::new())]);
     assert!(choosing.take_starts().is_empty(), "the same session");
 }
 
@@ -900,6 +900,36 @@ fn enter_before_the_session_runs_keeps_the_text_without_a_refusal() {
     });
 }
 
+/// `agents-option-restore-fresh` 5.3: a choosing zone's choice (the
+/// palette's, `-c`'s or `-r`'s) brings the values the app keeps for the
+/// conversation, and New conversation none.
+#[test]
+fn a_choice_brings_the_conversations_kept_values() {
+    use brindle_remote_protocol::client::{KeptOption, OptionValue};
+    let mut cx = app();
+    let kept = vec![KeptOption {
+        id: "model".into(),
+        name: "Model".into(),
+        value: OptionValue::Choice { value: "sonnet".into() },
+        shown: "Sonnet".into(),
+    }];
+    cx.update(|cx| {
+        let mut store = crate::session::AgentOptionsStore::default();
+        store.record_conversation(&crate::server::Host::Local, "c1", kept.clone());
+        cx.set_global(store);
+    });
+    let mut zone = Zone::new(None, &mut cx);
+    zone.feed(&[Event::Agent { state: AgentState::Choosing { message: None } }]);
+    settle(&cx);
+    zone.agent.update(&mut cx, |agent, cx| agent.choose(Some("c1".into()), cx));
+    assert_eq!(zone.take_calls(), [Call::Choose(Some("c1".into()), kept)]);
+    let mut other = Zone::new(None, &mut cx);
+    other.feed(&[Event::Agent { state: AgentState::Choosing { message: None } }]);
+    settle(&cx);
+    other.agent.update(&mut cx, |agent, cx| agent.choose(Some("c2".into()), cx));
+    assert_eq!(other.take_calls(), [Call::Choose(Some("c2".into()), Vec::new())], "never shown here");
+}
+
 /// D-11 (`agents-client-state-fixes` task 1.8): a conversation chosen
 /// while the link is down isn't sent, and the choosing screen says why.
 #[test]
@@ -910,7 +940,7 @@ fn a_choice_while_reconnecting_says_why() {
     zone.sink.link_down();
     settle(&cx);
     zone.agent.update(&mut cx, |agent, cx| agent.choose(Some("c1".into()), cx));
-    assert!(!zone.take_calls().contains(&Call::Choose(Some("c1".into()))), "not sent");
+    assert!(!zone.take_calls().contains(&Call::Choose(Some("c1".into()), Vec::new())), "not sent");
     zone.agent.read_with(&cx, |agent, _| {
         let reason = agent.model().choosing_reason();
         assert!(reason.contains("connection to the terminal server"), "{reason}");

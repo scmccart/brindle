@@ -9,6 +9,7 @@ See proposal.md for why. Facts this design rests on, from main at 09a38877:
 - **Brindle's zone** sees the transcript: `Event::Conversation` (the conversation's id), `Event::Options` (the agent's options, the stop's empty list included), and `AgentState::Ready`. It doesn't see `kept`.
 - **The shared crates never reference each other** (`ports R1`): `kept_values` works on `brindle_transcript::SessionOption` and builds `brindle_remote_protocol`'s `OptionValue`, so it can't move into either shared crate as it is.
 - **Client protocol 4 and checkpoint format 2 are unreleased** (v0.3.0 predates the terminal server's agents), so both are amended in place: fields additive, optional, omitted when empty.
+- **Re-read at f66b142a** (task 1.1, on `agents-option-memory`'s branch): none of the above moved. `agent_options.rs` and `session.rs`'s `AgentOptionsStore` exist with `[[profiles]]` alone, so this change adds `[[conversations]]` beside it and takes nothing from `agents-option-memory`'s design. No message number is claimed: the new fields ride on `SPAWN_AGENT` and `AGENT_CHOOSE`, and the new fixture's name, `client-agent-kept-values`, was free.
 
 ## Goals / Non-Goals
 
@@ -116,6 +117,21 @@ pub struct AgentChoose { …, #[serde(default, skip_serializing_if = "Vec::is_em
 | The footer's options and the agent starting while values are set back | as built | none | none |
 
 No new part and no gap to approve.
+
+## Chosen in implementation
+
+Small choices the design left open, made while applying it:
+
+- **One bound check:** `acp/reduce/restore.rs`'s `brought_refusal(kept) -> Option<&'static str>` (pure) holds decision 7's bounds; `policy::agent_spawn_refusal` (after the command) and `choose_conversation` both call it, so the spawn's and the choice's texts are one: `a conversation brings at most 32 values`, `a brought value needs an option id`, `a brought value's option id or value is over 1 KiB`, `a brought value's name is over 256 bytes`, and `a brought value holds a control character`.
+- **The choice's refusals:** `Refused::KeptTooLarge { why }` carries that text, rather than decision 7's `{ what, len }`, since an empty id or a control character has no length to name; `Refused::KeptWithoutConversation` reads `values belong to a continued conversation, and a new one was chosen`. An over-long conversation id is refused first, as before.
+- **A choice bringing nothing** leaves the session's `kept` as it was (rather than emptying it), so it can't drop values the server took for the same conversation.
+- **Where `brought` is cleared:** in `become_ready` (the one door to ready, so after the set-backs are said) and when a new conversation opens; an agent that exits mid-restore keeps it, and the next continue's notices still say the values are Brindle's.
+- **The session's builder:** `AgentSession::bringing(conversation, kept)`, which `Agent::continuing` calls with `SPAWN_AGENT`'s `conversation.kept`.
+- **The file's host key:** an entry writes its host as `remote = { … }` (left out for this machine), the key `recent-dirs.toml` writes and the one `RecordedRemote` reads, rather than decision 6's `host`; each value, and the remote, is one inline table on its line.
+- **What the zone records:** the zone's options part `ConversationValues` keeps its own last record and emits `Absorbed::conversation_values` only when the values differ from it; a select's invalid value takes the earlier value from that record alone (never from the file). An empty list (the stop's, or a zone whose options are all unreadable) is never recorded, so the record stands.
+- **Bounds on both sides:** the app records and reads only values within the protocol's bounds (`bringable`: id and value at most 1 KiB, name at most 256 bytes, no control characters), at most 32 an entry, so a hand-edited file can't make the server refuse the continue. A `conversations` key that isn't a list of tables is ignored and replaced on the next write.
+- **The lookups:** `AgentOptionsStore::brought(host, id)` is read where the continue is built: `Agent::respawn` and `continue_listed`, `Agent::choose`, and the conversations palette when it builds `NewAgent::Continuing` (which now carries `kept`, so `Agent::spawn_continuing` takes it). A fork's continue looks it up too; a fork's id is new, so it brings none.
+- **`AgentOptionsLoad::Read` holds a `Box<Remembered>`**: the second table made the variant large enough for clippy's `large_enum_variant`.
 
 ## Risks / Trade-offs
 

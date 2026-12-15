@@ -3721,7 +3721,7 @@ fn presses_on_the_choosing_screens_buttons_list_or_start_a_conversation() {
     assert_eq!(asked.get(), 1, "Conversations… opens the conversations palette");
     assert!(f.calls().is_empty());
     f.press("new");
-    assert_eq!(f.calls(), [Call::Choose(None)], "New conversation");
+    assert_eq!(f.calls(), [Call::Choose(None, Vec::new())], "New conversation");
 }
 
 /// A stopped zone's reason line by presses: `@conversations` asks for the

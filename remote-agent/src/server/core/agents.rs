@@ -237,8 +237,11 @@ impl Agent {
     }
 
     /// A new agent session continuing `conversation` (a `SPAWN_AGENT` that
-    /// names one), into a fresh log, in the conversation's directory.
+    /// names one), into a fresh log, in the conversation's directory, with
+    /// the values the client brought for it, set back once the agent
+    /// answers the continue (`agents-option-restore-fresh`, decision 4).
     pub(super) fn continuing(conversation: &client::AgentConversation) -> Self {
+        let kept = conversation.kept.clone();
         let conversation = Conversation {
             id: conversation.id.clone(),
             cwd: conversation.cwd.clone(),
@@ -253,11 +256,10 @@ impl Agent {
             fork: false,
             details: Default::default(),
         };
-        Self::with(Acp::Running(Box::new(AgentSession::continuing(
-            conversation,
-            VERSION.to_owned(),
-            platform::DIRECTORY_STYLE,
-        ))))
+        let id = conversation.id.clone();
+        let session =
+            AgentSession::continuing(conversation, VERSION.to_owned(), platform::DIRECTORY_STYLE).bringing(&id, kept);
+        Self::with(Acp::Running(Box::new(session)))
     }
 
     /// Its agent is started again ([`Input::Restart`]): the new holder
@@ -788,6 +790,7 @@ impl AgentCommand {
             command: Command::Choose {
                 conversation: choose.conversation,
                 suggestions: choose.suggestions,
+                kept: choose.kept,
             },
         }
     }
@@ -898,7 +901,7 @@ fn managed_answer(id: SessionId, managed: Managed) -> ToClient {
         Ok(Settled::Forked { id: conversation, cwd }) => ToClient::AgentForked(client::AgentForked {
             req,
             session: id,
-            conversation: client::AgentConversation { id: conversation, cwd },
+            conversation: client::AgentConversation { id: conversation, cwd, kept: Vec::new() },
         }),
         Err(message) => error(Some(req), Some(id), format!("session {id}: {message}")),
     }
@@ -920,7 +923,8 @@ impl<L: EventLoop> Core<L> {
         if let Some(conversation) = spawn.conversation.as_mut() {
             conversation.cwd = normal_dir(&conversation.cwd, platform::DIRECTORY_STYLE);
         }
-        let refusal = policy::agent_spawn_refusal(&spawn.command, &spawn.options)
+        let kept = spawn.conversation.as_ref().map_or(&[][..], |conversation| &conversation.kept[..]);
+        let refusal = policy::agent_spawn_refusal(&spawn.command, &spawn.options, kept)
             .map(str::to_owned)
             .or_else(|| {
                 (spawn.conversation.is_some() && spawn.start.is_some())
@@ -1978,7 +1982,7 @@ mod tests {
             ToClient::AgentForked(client::AgentForked {
                 req: 4,
                 session: 7,
-                conversation: client::AgentConversation { id: "f1".into(), cwd: "/w".into() },
+                conversation: client::AgentConversation { id: "f1".into(), cwd: "/w".into(), kept: Vec::new() },
             })
         );
         let refused = Managed { req: 5, result: Err("stop the agent's turn first".into()) };

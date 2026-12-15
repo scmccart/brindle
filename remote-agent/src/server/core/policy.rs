@@ -44,7 +44,7 @@ use brindle_transcript::PAGE_BYTES;
 use super::clients::ClientToken;
 use super::sessions::{CHECKPOINT_AFTER, Life, Ownership, RestartStage};
 use crate::acp::checkpoint::{Written, WrittenChanges};
-use crate::acp::reduce::{Moment, ThreadGone};
+use crate::acp::reduce::{KeptValue, Moment, ThreadGone, brought_refusal};
 use super::{CLIENT_QUEUE_HIGH, CLIENT_QUEUE_LOW, MAX_LINGER, RECONNECT_GRACE, UNUSED_LIMIT};
 use crate::pty::Foreground;
 use crate::server::event_loop::Token;
@@ -874,10 +874,16 @@ pub(super) fn agent_fetch_refusal(
 /// refused before anything starts: an agent session has no login-shell
 /// default, so it needs a command, and its starting values keep the
 /// protocol's bounds (OpenSpec change `agents-option-defaults`, decision
-/// 11).
-pub(super) fn agent_spawn_refusal(command: &str, options: &[StartingOption]) -> Option<&'static str> {
+/// 11), as do the `kept` values its conversation brings (OpenSpec change
+/// `agents-option-restore-fresh`, decision 7).
+pub(super) fn agent_spawn_refusal(command: &str, options: &[StartingOption], kept: &[KeptValue]) -> Option<&'static str> {
     if command.trim().is_empty() {
         return Some("an agent session needs a command");
+    }
+    // The values a continued conversation brings (`agents-option-restore-fresh`,
+    // decision 7).
+    if let Some(why) = brought_refusal(kept) {
+        return Some(why);
     }
     if options.len() > MAX_STARTING_OPTIONS {
         return Some("a session takes at most 32 starting values");
@@ -2310,6 +2316,7 @@ mod tests {
                     session: 9,
                     conversation: None,
                     suggestions: Default::default(),
+                    kept: Vec::new(),
                 }),
                 AgentRequest::Choose,
                 Some(5),
@@ -2436,9 +2443,32 @@ mod tests {
     #[test]
     fn an_agent_spawn_needs_a_command() {
         for command in ["", "  ", "\t"] {
-            assert_eq!(agent_spawn_refusal(command, &[]), Some("an agent session needs a command"));
+            assert_eq!(agent_spawn_refusal(command, &[], &[]), Some("an agent session needs a command"));
         }
-        assert_eq!(agent_spawn_refusal("fake-agent", &[]), None);
+        assert_eq!(agent_spawn_refusal("fake-agent", &[], &[]), None);
+    }
+
+    /// `agents-option-restore-fresh` decision 7: a continue's brought
+    /// values keep the protocol's bounds (each bound is the reducer's
+    /// `brought_refusal`'s, tested there), after the command.
+    #[test]
+    fn an_agent_spawns_brought_values_keep_the_protocols_bounds() {
+        let model = |id: &str| KeptValue {
+            id: id.into(),
+            name: "Model".into(),
+            value: brindle_remote_protocol::client::OptionValue::Choice { value: "sonnet".into() },
+            shown: "Sonnet".into(),
+        };
+        assert_eq!(agent_spawn_refusal("agent", &[], &[model("model")]), None);
+        let many: Vec<KeptValue> = (0..=MAX_STARTING_OPTIONS).map(|n| model(&format!("o{n}"))).collect();
+        assert_eq!(agent_spawn_refusal("agent", &[], &many[1..]), None);
+        assert_eq!(agent_spawn_refusal("agent", &[], &many), Some("a conversation brings at most 32 values"));
+        assert_eq!(agent_spawn_refusal("agent", &[], &[model("")]), Some("a brought value needs an option id"));
+        assert_eq!(
+            agent_spawn_refusal("agent", &[], &[model("mo\u{1b}del")]),
+            Some("a brought value holds a control character")
+        );
+        assert_eq!(agent_spawn_refusal("", &[], &[model("")]), Some("an agent session needs a command"));
     }
 
     #[test]
@@ -2452,9 +2482,9 @@ mod tests {
             value: StartingValue::Flag { on: true },
         };
         let ok = [text("mode", "plan"), flag("fast"), text(&"m".repeat(MAX_STARTING_TEXT), "é")];
-        assert_eq!(agent_spawn_refusal("agent", &ok), None);
+        assert_eq!(agent_spawn_refusal("agent", &ok, &[]), None);
         let many: Vec<StartingOption> = (0..=MAX_STARTING_OPTIONS).map(|n| flag(&format!("o{n}"))).collect();
-        assert_eq!(agent_spawn_refusal("agent", &many[1..]), None);
+        assert_eq!(agent_spawn_refusal("agent", &many[1..], &[]), None);
         let cases = [
             (many, "a session takes at most 32 starting values"),
             (vec![flag("")], "a starting value needs an option"),
@@ -2466,10 +2496,10 @@ mod tests {
             (vec![flag("fa\u{7f}st")], "a starting value's option or text holds a control character"),
         ];
         for (options, why) in cases {
-            assert_eq!(agent_spawn_refusal("agent", &options), Some(why), "{options:?}");
+            assert_eq!(agent_spawn_refusal("agent", &options, &[]), Some(why), "{options:?}");
         }
         // The command comes first.
-        assert_eq!(agent_spawn_refusal("", &[flag("")]), Some("an agent session needs a command"));
+        assert_eq!(agent_spawn_refusal("", &[flag("")], &[]), Some("an agent session needs a command"));
     }
 
     // agents-sessions 4.6: agent checkpoints.

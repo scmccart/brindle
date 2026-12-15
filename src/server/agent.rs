@@ -227,11 +227,12 @@ impl AgentSpawnRequest {
     /// This start continuing the listed conversation `id` of directory
     /// `cwd` (a choice from a list a running zone's agent gave), in that
     /// directory, as `spawn::continuing` does a zone's own, with no
-    /// starting values.
-    pub fn continuing_listed(self, id: &str, cwd: &str) -> Self {
+    /// starting values, bringing the values `kept` it last had in this
+    /// Brindle (OpenSpec change `agents-option-restore-fresh`).
+    pub fn continuing_listed(self, id: &str, cwd: &str, kept: Vec<brindle_remote_protocol::client::KeptOption>) -> Self {
         Self {
             cwd: Some(cwd.to_string()),
-            conversation: Some(AgentConversation { id: id.to_string(), cwd: cwd.to_string() }),
+            conversation: Some(AgentConversation { id: id.to_string(), cwd: cwd.to_string(), kept }),
             start: None,
             options: Vec::new(),
             ..self
@@ -399,10 +400,10 @@ mod tests {
         assert_eq!(choosing.start, Some(SpawnStart::Choose));
         assert_eq!(choosing.options.len(), 1);
 
-        let listed = choosing.continuing_listed("s7", "/home/u/api");
+        let listed = choosing.continuing_listed("s7", "/home/u/api", Vec::new());
         assert_eq!(listed.start, None);
         assert_eq!(listed.cwd.as_deref(), Some("/home/u/api"));
-        assert_eq!(listed.conversation, Some(AgentConversation { id: "s7".into(), cwd: "/home/u/api".into() }));
+        assert_eq!(listed.conversation, Some(AgentConversation { id: "s7".into(), cwd: "/home/u/api".into(), kept: Vec::new() }));
         assert!(listed.options.is_empty());
 
         let restart = base.clone().restart();

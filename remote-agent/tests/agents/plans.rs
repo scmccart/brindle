@@ -257,7 +257,7 @@ fn a_load_into_a_fresh_log_rebuilds_the_plans() {
         .step("respond {}");
     let cwd = dir.path.display().to_string();
     let spawn = client::SpawnAgent {
-        conversation: Some(client::AgentConversation { id: "s1".into(), cwd }),
+        conversation: Some(client::AgentConversation { id: "s1".into(), cwd, kept: Vec::new() }),
         ..client_agent(&script.write())
     };
     let (id, _) = spawned(&mut client, &mut dir, spawn);

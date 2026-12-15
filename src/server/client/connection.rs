@@ -3821,13 +3821,19 @@ impl Running {
     }
 
     /// Ends a choosing agent's wait (`AGENT_CHOOSE`): continues the
-    /// conversation `conversation`, or starts a new one with `None`. `OK`
-    /// once the agent was asked, then the start's states as transcript
-    /// events.
-    pub fn choose(&self, conversation: Option<String>, suggestions: crate::config::Suggestions) -> Result<RequestId, NotSent> {
+    /// conversation `conversation`, or starts a new one with `None`,
+    /// bringing the conversation's `kept` values (OpenSpec change
+    /// `agents-option-restore-fresh`). `OK` once the agent was asked, then
+    /// the start's states as transcript events.
+    pub fn choose(
+        &self,
+        conversation: Option<String>,
+        suggestions: crate::config::Suggestions,
+        kept: Vec<client::KeptOption>,
+    ) -> Result<RequestId, NotSent> {
         let session = self.id;
         let suggestions = wire_suggestions(suggestions);
-        self.agent_request(|req| ToCore::AgentChoose(client::AgentChoose { req, session, conversation, suggestions }))
+        self.agent_request(|req| ToCore::AgentChoose(client::AgentChoose { req, session, conversation, suggestions, kept }))
     }
 
     /// Sets the session option whose id is `option` to `value`
@@ -4935,7 +4941,7 @@ mod tests {
             ToCore::AgentFork(fork) => out.send(ToClient::AgentForked(client::AgentForked {
                 req: fork.req,
                 session: fork.session,
-                conversation: client::AgentConversation { id: "fork-1".into(), cwd: "/w".into() },
+                conversation: client::AgentConversation { id: "fork-1".into(), cwd: "/w".into(), kept: Vec::new() },
             })),
             ToCore::AgentRewind(rewind) => out.send(ToClient::Error(client::ErrorMessage {
                 req: Some(rewind.req),

@@ -277,9 +277,9 @@ fn a_fork_closes_the_new_conversation_and_names_it_and_the_sources_own_is_refuse
     let before = client.events(id).len();
 
     let forked = client.fork(id, Some(user_entry(&log, "two"))).unwrap();
-    assert_eq!(forked, client::AgentConversation { id: "f1".into(), cwd: cwd.clone() });
+    assert_eq!(forked, client::AgentConversation { id: "f1".into(), cwd: cwd.clone(), kept: Vec::new() });
     let whole = client.fork(id, None).unwrap();
-    assert_eq!(whole, client::AgentConversation { id: "f2".into(), cwd: cwd.clone() });
+    assert_eq!(whole, client::AgentConversation { id: "f2".into(), cwd: cwd.clone(), kept: Vec::new() });
     let refusal = client.fork(id, None).unwrap_err();
     assert_eq!(refusal.message, format!("session {id}: Internal error: fork failed"));
     // No fork from a message without a point.

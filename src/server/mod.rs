@@ -249,13 +249,15 @@ impl AgentLink {
     }
 
     /// Ends a choosing agent's wait (`AGENT_CHOOSE`): continues
-    /// `conversation`, or starts a new one; as [`AgentLink::prompt`].
+    /// `conversation`, or starts a new one, bringing its `kept` values; as
+    /// [`AgentLink::prompt`].
     pub fn choose(
         &self,
         conversation: Option<String>,
         suggestions: crate::config::Suggestions,
+        kept: Vec<brindle_remote_protocol::client::KeptOption>,
     ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
-        self.0.choose(conversation, suggestions)
+        self.0.choose(conversation, suggestions, kept)
     }
 
     /// Sets session option `option` to `value` (`AGENT_SET_OPTION`,
@@ -432,6 +434,7 @@ impl AgentLink {
         &self,
         _conversation: Option<String>,
         _suggestions: crate::config::Suggestions,
+        _kept: Vec<brindle_remote_protocol::client::KeptOption>,
     ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }

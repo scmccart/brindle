@@ -158,3 +158,106 @@ pub fn option_memory(ctx: &Ctx) -> Result<Outcome> {
     );
     Ok(Outcome::Pass)
 }
+
+/// `agentCapabilities` of an agent that lists and resumes its
+/// conversations.
+const LISTS_RESUMES: &str = r#"{"sessionCapabilities":{"list":{},"resume":{}}}"#;
+
+/// `agent-option-restore-fresh` (OpenSpec change
+/// `agents-option-restore-fresh`): in the first launch the user sets the
+/// model to Opus in the options palette and steps the mode to Plan; Brindle
+/// quits and the terminal server is stopped, so the session is gone. Then
+/// `brindle agent Fake -c` continues the conversation, whose agent answers
+/// with its defaults: the model's set, then the mode's, reach the agent
+/// before it is ready, the zone shows both, and the notices say each was
+/// set back as Brindle last had it.
+pub fn option_restore_fresh(ctx: &Ctx) -> Result<Outcome> {
+    let (first, second) = (ctx.dir.join("first.jsonl"), ctx.dir.join("second.jsonl"));
+    for record in [&first, &second] {
+        std::fs::remove_file(record).ok();
+    }
+    let answer = |model: &str| format!(r#"{{"sessionId":"s1","modes":{MODES},"configOptions":{}}}"#, model_offered(model));
+    let chooser = Script::initialized(&first, LISTS_RESUMES)
+        .step("expect session/new")
+        .step(format!("respond {}", answer("sonnet")))
+        .step("expect session/set_config_option")
+        .step(format!(r#"respond {{"configOptions":{}}}"#, model_offered("opus")))
+        .step("expect session/set_mode")
+        .step("respond {}")
+        .step(format!("wait-file {}", gate(ctx, "never").display()))
+        .profile(ctx, "chooser")?;
+    // The palette's rows are Mode and Model: down to Model opens its
+    // choices at Sonnet, and down to Opus sets it.
+    Run::new(ctx, "chooser")
+        .config(&chooser)
+        .agent("Fake")
+        .keep_detached()
+        .wait_for(READY)
+        .action("agent_options")
+        .key("down")
+        .action("picker_confirm")
+        .key("down")
+        .action("picker_confirm")
+        .wait_for("current=\"opus\"")
+        .action("agent_next_mode")
+        .wait_for("current=\"plan\"")
+        .action("quit")
+        .expect_exit()
+        .dump_at(20.0)
+        .run()?;
+    let kept = std::fs::read_to_string(state_dir(ctx).join("agent-options.toml"))
+        .map_err(|e| format!("reading agent-options.toml: {e}"))?;
+    ensure!(kept.contains("[[conversations]]\nid = \"s1\"\n"), "the file holds the conversation: {kept}");
+    let stopped = std::process::Command::new(&ctx.helper)
+        .arg("stop")
+        .env("BRINDLE_SERVER_DIR", &ctx.server_dir)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("running {}: {e}", ctx.helper.display()))?;
+    ensure!(stopped.status.success(), "brindle-remote stop: {}", String::from_utf8_lossy(&stopped.stderr).trim());
+    let dir = ctx.server_dir.clone();
+    ctx.scale().eventually(15.0, "the terminal server stopped", || crate::server_processes(&dir).is_empty())?;
+
+    let cwd = std::env::current_dir().map_err(|e| format!("the current directory: {e}"))?;
+    let listed = serde_json::json!({"sessions": [{"sessionId": "s1", "cwd": cwd.display().to_string(), "title": "Earlier"}]});
+    let resumed = format!(r#"{{"modes":{MODES},"configOptions":{}}}"#, model_offered("sonnet"));
+    let continuer = Script::initialized(&second, LISTS_RESUMES)
+        .step("expect session/list")
+        .step(format!("respond {listed}"))
+        .step("expect session/resume")
+        .step(format!("respond {resumed}"))
+        .step("expect session/set_config_option")
+        .step(format!(r#"respond {{"configOptions":{}}}"#, model_offered("opus")))
+        .step("expect session/set_mode")
+        .step("respond {}")
+        .step(format!("wait-file {}", gate(ctx, "never").display()))
+        .profile(ctx, "continuer")?;
+    let out = Run::new(ctx, "continuer")
+        .config(&continuer)
+        .agent("Fake")
+        .arg("-c")
+        .dump_when(READY)
+        .dump_when("set back to Plan, as Brindle last had it")
+        .dump_at(30.0)
+        .run()?;
+    waited(&out)?;
+    let requests = received(&second)?;
+    let methods: Vec<&str> = requests.iter().map(|(method, _)| method.as_str()).collect();
+    ensure!(
+        methods == ["initialize", "session/list", "session/resume", "session/set_config_option", "session/set_mode"],
+        "the model, then the mode, set back: {methods:?}"
+    );
+    ensure!(requests[3].1["configId"] == "model" && requests[3].1["value"] == "opus", "the model: {:?}", requests[3].1);
+    ensure!(requests[4].1["modeId"] == "plan", "the mode: {:?}", requests[4].1);
+    let shows = |category: &str, value: &str| {
+        out.dump.agent.iter().any(|line| {
+            line.starts_with("option ") && line.contains(&format!("category={category}")) && line.contains(&format!("current=\"{value}\""))
+        })
+    };
+    ensure!(shows("model", "opus") && shows("mode", "plan"), "the zone shows both: {:?}", out.dump.agent);
+    let entries = out.dump.agent_entries();
+    for notice in ["the conversation's Model was set back to Opus, as Brindle last had it", "set back to Plan, as Brindle last had it"] {
+        ensure!(entries.iter().any(|entry| entry.starts_with("notice ") && entry.contains(notice)), "{notice}: {entries:?}");
+    }
+    Ok(Outcome::Pass)
+}

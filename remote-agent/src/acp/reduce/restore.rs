@@ -9,7 +9,7 @@
 
 use std::fmt;
 
-use brindle_remote_protocol::client::OptionValue;
+use brindle_remote_protocol::client::{MAX_KEPT_NAME, MAX_STARTING_OPTIONS, MAX_STARTING_TEXT, OptionValue};
 use brindle_remote_protocol::serde_json::{self, Value, json};
 use brindle_transcript::{AgentState, NoticeLevel, NoticeWeight, OptionCategory, OptionControl, SessionOption, StartStage};
 
@@ -18,31 +18,64 @@ use super::options::{Compare, default_met};
 use super::{Moment, Step};
 
 /// An option's value as last in effect in the conversation (decision 5):
-/// the option's id and name, its value, and that value's name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeptValue {
-    pub id: String,
-    pub name: String,
-    pub value: OptionValue,
-    /// A select's choice name, else `on` or `off`.
-    pub shown: String,
+/// the option's id and name, its value, and that value's name (a select's
+/// choice name, else `on` or `off`). The protocol's [`KeptOption`], so the
+/// values a client brings to a continue (OpenSpec change
+/// `agents-option-restore-fresh`, decision 2), the checkpoint's and the
+/// session's are one shape.
+///
+/// [`KeptOption`]: brindle_remote_protocol::client::KeptOption
+pub use brindle_remote_protocol::client::KeptOption as KeptValue;
+
+/// The checkpoint's form of a kept value: `{ "id", "name", "value",
+/// "shown" }`.
+pub fn kept_to_value(kept: &KeptValue) -> Value {
+    json!({ "id": kept.id, "name": kept.name, "value": kept.value, "shown": kept.shown })
 }
 
-impl KeptValue {
-    /// The checkpoint's form: `{ "id", "name", "value", "shown" }`.
-    pub fn to_value(&self) -> Value {
-        json!({ "id": self.id, "name": self.name, "value": self.value, "shown": self.shown })
-    }
+/// Read back from [`kept_to_value`]'s form; `None` for anything else.
+pub fn kept_from_value(value: &Value) -> Option<KeptValue> {
+    let text = |name: &str| value.get(name).and_then(Value::as_str).map(str::to_owned);
+    Some(KeptValue {
+        id: text("id")?,
+        name: text("name")?,
+        value: serde_json::from_value(value.get("value")?.clone()).ok()?,
+        shown: text("shown")?,
+    })
+}
 
-    /// Read back from [`Self::to_value`]'s form; `None` for anything else.
-    pub fn from_value(value: &Value) -> Option<Self> {
-        let text = |name: &str| value.get(name).and_then(Value::as_str).map(str::to_owned);
-        Some(Self {
-            id: text("id")?,
-            name: text("name")?,
-            value: serde_json::from_value(value.get("value")?.clone()).ok()?,
-            shown: text("shown")?,
+/// Why values a client brought to a continue are refused
+/// (`agents-option-restore-fresh`, decision 7), as the error's text; `None`
+/// when they keep the protocol's bounds: at most [`MAX_STARTING_OPTIONS`],
+/// each id not empty, ids and values at most [`MAX_STARTING_TEXT`] bytes,
+/// names at most [`MAX_KEPT_NAME`], and no control character in any.
+pub fn brought_refusal(kept: &[KeptValue]) -> Option<&'static str> {
+    if kept.len() > MAX_STARTING_OPTIONS {
+        return Some("a conversation brings at most 32 values");
+    }
+    let value_len = |kept: &KeptValue| match &kept.value {
+        OptionValue::Choice { value } => value.len(),
+        OptionValue::Toggle { .. } => 0,
+    };
+    let texts = || {
+        kept.iter().flat_map(|kept| {
+            let value = match &kept.value {
+                OptionValue::Choice { value } => Some(value.as_str()),
+                OptionValue::Toggle { .. } => None,
+            };
+            [kept.id.as_str(), kept.name.as_str(), kept.shown.as_str()].into_iter().chain(value)
         })
+    };
+    if kept.iter().any(|kept| kept.id.is_empty()) {
+        Some("a brought value needs an option id")
+    } else if kept.iter().any(|kept| kept.id.len() > MAX_STARTING_TEXT || value_len(kept) > MAX_STARTING_TEXT) {
+        Some("a brought value's option id or value is over 1 KiB")
+    } else if kept.iter().any(|kept| kept.name.len() > MAX_KEPT_NAME || kept.shown.len() > MAX_KEPT_NAME) {
+        Some("a brought value's name is over 256 bytes")
+    } else if texts().any(|text| text.chars().any(char::is_control)) {
+        Some("a brought value holds a control character")
+    } else {
+        None
     }
 }
 
@@ -72,6 +105,13 @@ impl fmt::Display for Unkept {
 /// The notice for a kept value set back (decision 8).
 pub(super) fn set_back(name: &str, shown: &str) -> String {
     format!("the agent didn't keep the conversation's {name}; it was set back to {shown}")
+}
+
+/// The notice for a value a client brought set back
+/// (`agents-option-restore-fresh`, decision 4): true whether or not the
+/// agent kept a newer one.
+pub(super) fn brought_back(name: &str, shown: &str) -> String {
+    format!("the conversation's {name} was set back to {shown}, as Brindle last had it")
 }
 
 /// The values `options` leave in effect (decision 5), in their order: each
@@ -154,15 +194,17 @@ pub(super) fn next_restoring(options: &[SessionOption], left: &[KeptValue]) -> O
 
 impl Step<'_> {
     /// Whether a continue answered in ACP session `session` sets values
-    /// back (decision 6): the transcript's conversation is that one, and it
-    /// kept values.
+    /// back (decision 6): the transcript's conversation is that one, or a
+    /// client brought that one's values to this session
+    /// (`agents-option-restore-fresh`, decision 4), and it kept values.
     pub(super) fn restores(&self, session: &str) -> bool {
         !self.s.kept.is_empty()
-            && self
-                .s
-                .transcript
-                .conversation()
-                .is_some_and(|conversation| conversation.id == session)
+            && (self.s.brought.as_deref() == Some(session)
+                || self
+                    .s
+                    .transcript
+                    .conversation()
+                    .is_some_and(|conversation| conversation.id == session))
     }
 
     /// Sets back the next of the kept values not yet set back, in
@@ -237,7 +279,10 @@ impl Step<'_> {
             (OptionControl::Select { .. } | OptionControl::Toggle { .. }, _) => None,
         };
         if let Some(shown) = shown {
-            let text = set_back(&option.name, &shown);
+            let text = match self.s.brought {
+                Some(_) => brought_back(&option.name, &shown),
+                None => set_back(&option.name, &shown),
+            };
             self.notice(NoticeLevel::Info, NoticeWeight::Normal, text);
         }
     }
@@ -391,13 +436,57 @@ mod tests {
     #[test]
     fn a_kept_value_reads_back_from_its_checkpoint_form() {
         let kept = choice("model", "Model", "sonnet", "Sonnet");
-        assert_eq!(KeptValue::from_value(&kept.to_value()), Some(kept.clone()));
+        assert_eq!(kept_from_value(&kept_to_value(&kept)), Some(kept.clone()));
         assert_eq!(
-            kept.to_value(),
+            kept_to_value(&kept),
             json!({"id": "model", "name": "Model", "value": {"kind": "choice", "value": "sonnet"}, "shown": "Sonnet"})
         );
-        assert_eq!(KeptValue::from_value(&json!({"id": "model"})), None);
-        assert_eq!(KeptValue::from_value(&json!("model")), None);
+        // The wire's form is the checkpoint's.
+        assert_eq!(serde_json::to_value(&kept).unwrap(), kept_to_value(&kept));
+        assert_eq!(kept_from_value(&json!({"id": "model"})), None);
+        assert_eq!(kept_from_value(&json!("model")), None);
+    }
+
+    #[test]
+    fn the_brought_back_notice_says_whose_value_it_is() {
+        assert_eq!(brought_back("Model", "Sonnet"), "the conversation's Model was set back to Sonnet, as Brindle last had it");
+    }
+
+    /// `agents-option-restore-fresh` decision 7: the protocol's bounds.
+    #[test]
+    fn brought_values_keep_the_protocols_bounds() {
+        let on = |id: &str| KeptValue {
+            id: id.into(),
+            name: "Fast mode".into(),
+            value: OptionValue::Toggle { on: true },
+            shown: "on".into(),
+        };
+        let at_limits = [
+            choice(&"m".repeat(MAX_STARTING_TEXT), &"M".repeat(MAX_KEPT_NAME), &"v".repeat(MAX_STARTING_TEXT), &"S".repeat(MAX_KEPT_NAME)),
+            on("fast"),
+            choice("model", "Modèle", "sonnet", "Sonnet"),
+        ];
+        assert_eq!(brought_refusal(&at_limits), None);
+        assert_eq!(brought_refusal(&[]), None);
+        let many: Vec<KeptValue> = (0..=MAX_STARTING_OPTIONS).map(|n| on(&format!("o{n}"))).collect();
+        assert_eq!(brought_refusal(&many[1..]), None);
+        let long = "x".repeat(MAX_STARTING_TEXT + 1);
+        let long_name = "x".repeat(MAX_KEPT_NAME + 1);
+        let cases = [
+            (many, "a conversation brings at most 32 values"),
+            (vec![on("")], "a brought value needs an option id"),
+            (vec![choice(&long, "Model", "sonnet", "Sonnet")], "a brought value's option id or value is over 1 KiB"),
+            (vec![choice("model", "Model", &long, "Sonnet")], "a brought value's option id or value is over 1 KiB"),
+            (vec![choice("model", &long_name, "sonnet", "Sonnet")], "a brought value's name is over 256 bytes"),
+            (vec![choice("model", "Model", "sonnet", &long_name)], "a brought value's name is over 256 bytes"),
+            (vec![choice("mo\ndel", "Model", "sonnet", "Sonnet")], "a brought value holds a control character"),
+            (vec![choice("model", "Mo\u{1b}del", "sonnet", "Sonnet")], "a brought value holds a control character"),
+            (vec![choice("model", "Model", "son\u{7f}net", "Sonnet")], "a brought value holds a control character"),
+            (vec![choice("model", "Model", "sonnet", "Son\tnet")], "a brought value holds a control character"),
+        ];
+        for (kept, why) in cases {
+            assert_eq!(brought_refusal(&kept), Some(why), "{kept:?}");
+        }
     }
 }
 
@@ -412,6 +501,7 @@ mod restoring {
 
     use super::super::harness::*;
     use super::super::*;
+    use super::kept_to_value;
 
     /// v1's modes in `mode`, Default and Plan.
     fn modes_in(mode: &str) -> Value {
@@ -1032,7 +1122,7 @@ mod restoring {
     }
 
     fn kept(agent: &Agent, id: &str) -> Option<Value> {
-        agent.s.kept.iter().find(|kept| kept.id == id).map(|kept| kept.to_value()["value"]["value"].clone())
+        agent.s.kept.iter().find(|kept| kept.id == id).map(|kept| kept_to_value(kept)["value"]["value"].clone())
     }
 
     #[test]
@@ -1098,5 +1188,215 @@ mod restoring {
         let notices = agent.notices();
         assert_eq!(mode_notices(&agent), ["Mode: Plan", "Mode: Agent"], "{notices:?}");
         assert!(!notices.iter().any(|text| text.contains("set back") || text.contains("no longer offers")), "{notices:?}");
+    }
+}
+
+/// Values a client brings to a continue into a new session (OpenSpec change
+/// `agents-option-restore-fresh`, tasks 3.1 and 3.2): the `agent-sessions`
+/// delta's scenarios but the restart, through the reducer.
+#[cfg(test)]
+mod bringing {
+    use brindle_remote_protocol::client::{StartingOption, StartingValue};
+    use brindle_remote_protocol::serde_json::{Value, json};
+    use brindle_transcript::{AgentState, Continuation, OptionControl, StartStage};
+
+    use super::super::harness::*;
+    use super::super::*;
+
+    fn modes_in(mode: &str) -> Value {
+        json!({"currentModeId": mode, "availableModes": [
+            {"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]})
+    }
+
+    fn config(model: &str) -> Value {
+        json!([
+            {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": model,
+             "options": [{"value": "opus", "name": "Opus"}, {"value": "sonnet", "name": "Sonnet"}]}])
+    }
+
+    fn answer(mode: &str, model: &str) -> Value {
+        json!({"modes": modes_in(mode), "configOptions": config(model)})
+    }
+
+    fn kept(id: &str, name: &str, value: &str, shown: &str) -> KeptValue {
+        KeptValue {
+            id: id.into(),
+            name: name.into(),
+            value: OptionValue::Choice { value: value.into() },
+            shown: shown.into(),
+        }
+    }
+
+    fn plan() -> KeptValue {
+        kept("mode", "Mode", "plan", "Plan")
+    }
+
+    fn sonnet() -> KeptValue {
+        kept("model", "Model", "sonnet", "Sonnet")
+    }
+
+    /// The sets sent, as `(option, value)`.
+    fn sets(agent: &Agent) -> Vec<(String, Value)> {
+        agent
+            .sent
+            .iter()
+            .filter_map(|line| match line["method"].as_str()? {
+                "session/set_config_option" => Some((
+                    line["params"]["configId"].as_str()?.to_owned(),
+                    line["params"]["value"].clone(),
+                )),
+                "session/set_mode" => Some(("mode".to_owned(), line["params"]["modeId"].clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn current(agent: &Agent, id: &str) -> String {
+        let option = agent.s.transcript.options().iter().find(|option| option.id == id).expect("an option");
+        match &option.kind {
+            OptionControl::Select { current, .. } => current.clone(),
+            OptionControl::Toggle { on } => on.to_string(),
+        }
+    }
+
+    fn ready(agent: &Agent) -> bool {
+        matches!(agent.agent_state(), AgentState::Ready { .. })
+    }
+
+    const BROUGHT_MODEL: &str = "the conversation's Model was set back to Sonnet, as Brindle last had it";
+    const BROUGHT_MODE: &str = "the conversation's Mode was set back to Plan, as Brindle last had it";
+
+    /// A `SPAWN_AGENT` continuing `s1` in a new session, bringing `kept`,
+    /// its agent offering resume alone: gives the `session/resume` id.
+    fn spawned_bringing(kept: Vec<KeptValue>) -> (Agent, u64) {
+        let mut agent = Agent::new();
+        agent.s = AgentSession::continuing(conversation_s1(Continuation::Resume), "0.3.0".into(), PathStyle::Posix)
+            .bringing("s1", kept);
+        agent.step(Input::Spawned);
+        agent.feed(&initialized(1, resume_only()));
+        let resume = agent.last("session/resume")["id"].as_u64().expect("an id");
+        (agent, resume)
+    }
+
+    /// A choosing session's choice of `s1`, bringing `kept`, its agent
+    /// offering load: gives the `session/load` id.
+    fn chosen_bringing(agent: &mut Agent, kept: Vec<KeptValue>) -> u64 {
+        assert_eq!(agent.choose_bringing(Some("s1"), kept).reply, Some(Ok(())));
+        agent.last("session/load")["id"].as_u64().expect("an id")
+    }
+
+    #[test]
+    fn a_resume_into_a_new_session_forgetting_both_sets_them_back_model_first_before_ready() {
+        let (mut agent, resume) = spawned_bringing(vec![plan(), sonnet()]);
+        agent.feed(&result(resume, answer("default", "opus")));
+        assert_eq!(*agent.agent_state(), AgentState::starting_in(StartStage::Applying));
+        assert_eq!(sets(&agent), [("model".to_owned(), json!("sonnet"))]);
+        agent.feed(&result(resume + 1, json!({"configOptions": config("sonnet")})));
+        assert_eq!(sets(&agent)[1], ("mode".to_owned(), json!("plan")));
+        assert!(!ready(&agent));
+        agent.feed(&result(resume + 2, json!({})));
+        assert!(ready(&agent));
+        assert_eq!((current(&agent, "model"), current(&agent, "mode")), ("sonnet".into(), "plan".into()));
+        let notices = agent.notices();
+        assert_eq!(notices[notices.len() - 2..], [BROUGHT_MODEL.to_owned(), BROUGHT_MODE.to_owned()]);
+        assert!(!notices.iter().any(|text| text.starts_with("Mode")), "no mode notice: {notices:?}");
+        // From here on the values are the conversation's as the server
+        // takes it, said as its own when a later continue sets them back.
+        assert_eq!(agent.s.brought, None);
+        assert_eq!(agent.s.kept, [sonnet(), plan()], "in the agent's order");
+        agent.exit();
+        let id = agent.restart();
+        agent.feed(&initialized(id, resume_only()));
+        let resume = agent.last("session/resume")["id"].as_u64().expect("an id");
+        agent.feed(&result(resume, answer("plan", "opus")));
+        agent.feed(&result(resume + 1, json!({"configOptions": config("sonnet")})));
+        assert!(ready(&agent));
+        assert!(agent.notices().contains(&"the agent didn't keep the conversation's Model; it was set back to Sonnet".to_owned()));
+    }
+
+    #[test]
+    fn a_choosing_sessions_choice_brings_its_values_to_the_load() {
+        let mut agent = Agent::choosing_offering(load_only());
+        let load = chosen_bringing(&mut agent, vec![sonnet()]);
+        assert_eq!(agent.s.brought.as_deref(), Some("s1"));
+        agent.feed(&result(load, answer("default", "opus")));
+        assert_eq!(sets(&agent), [("model".to_owned(), json!("sonnet"))]);
+        assert!(!ready(&agent));
+        agent.feed(&result(load + 1, json!({"configOptions": config("sonnet")})));
+        assert!(ready(&agent));
+        assert_eq!(agent.notices().last().map(String::as_str), Some(BROUGHT_MODEL));
+    }
+
+    #[test]
+    fn a_value_the_agent_kept_sends_nothing() {
+        let mut agent = Agent::choosing_offering(load_only());
+        let load = chosen_bringing(&mut agent, vec![plan()]);
+        agent.feed(&result(load, answer("plan", "opus")));
+        assert!(ready(&agent));
+        assert_eq!(sets(&agent), []);
+        assert!(!agent.notices().iter().any(|text| text.contains("set back")));
+    }
+
+    #[test]
+    fn a_brought_value_the_agent_no_longer_offers_is_said_as_a_kept_ones() {
+        let (mut agent, resume) = spawned_bringing(vec![kept("model", "Model", "haiku", "Haiku")]);
+        agent.feed(&result(resume, answer("default", "opus")));
+        assert!(ready(&agent));
+        assert_eq!(sets(&agent), []);
+        assert_eq!(
+            agent.notices().last().map(String::as_str),
+            Some("the conversation's Model was Haiku, but the agent no longer offers that choice")
+        );
+    }
+
+    #[test]
+    fn starting_values_still_dont_apply_to_a_continue_the_brought_ones_do() {
+        let mut agent = Agent::new();
+        agent.s = AgentSession::choosing("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix).with_starting(vec![
+            StartingOption {
+                option: "mode".into(),
+                value: StartingValue::Text { text: "plan".into() },
+            },
+        ]);
+        agent.step(Input::Spawned);
+        agent.feed(&initialized(1, load_only()));
+        let load = chosen_bringing(&mut agent, vec![sonnet()]);
+        agent.feed(&result(load, answer("default", "opus")));
+        assert!(agent.s.starting.is_empty());
+        agent.feed(&result(load + 1, json!({"configOptions": config("sonnet")})));
+        assert!(ready(&agent));
+        assert_eq!(sets(&agent), [("model".to_owned(), json!("sonnet"))]);
+    }
+
+    #[test]
+    fn a_continue_bringing_nothing_sets_nothing_back() {
+        let (mut agent, resume) = spawned_bringing(Vec::new());
+        assert_eq!(agent.s.brought, None);
+        agent.feed(&result(resume, answer("default", "opus")));
+        assert!(ready(&agent));
+        assert_eq!(agent.sent_methods(), ["initialize", "session/resume"]);
+    }
+
+    #[test]
+    fn a_choice_bringing_values_without_a_conversation_or_past_the_bounds_is_refused_and_keeps_choosing() {
+        let mut agent = Agent::choosing_offering(load_only());
+        assert_eq!(agent.choose_bringing(None, vec![sonnet()]).reply, Some(Err(Refused::KeptWithoutConversation)));
+        assert_eq!(
+            Refused::KeptWithoutConversation.to_string(),
+            "values belong to a continued conversation, and a new one was chosen"
+        );
+        let many: Vec<KeptValue> = (0..=32).map(|n| kept(&format!("o{n}"), "O", "v", "V")).collect();
+        let refused = agent.choose_bringing(Some("s1"), many).reply;
+        assert_eq!(refused, Some(Err(Refused::KeptTooLarge { why: "a conversation brings at most 32 values" })));
+        assert_eq!(
+            agent.choose_bringing(Some("s1"), vec![kept("", "Model", "sonnet", "Sonnet")]).reply,
+            Some(Err(Refused::KeptTooLarge { why: "a brought value needs an option id" }))
+        );
+        assert!(matches!(agent.s.phase(), Phase::Choosing { .. }));
+        assert!(agent.s.kept.is_empty() && agent.s.brought.is_none());
+        assert_eq!(agent.sent_methods(), ["initialize"]);
+        // A new conversation chosen without values starts.
+        assert_eq!(agent.choose(None).reply, Some(Ok(())));
+        assert_eq!(agent.sent_methods(), ["initialize", "session/new"]);
     }
 }

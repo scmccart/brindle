@@ -162,6 +162,10 @@ pub struct Absorbed {
     /// remembering profile keeps (OpenSpec change `agents-option-memory`,
     /// decision 2), in the order chosen.
     pub remembered: Vec<crate::agent_options::RememberedValue>,
+    /// The conversation's values changed while its agent is ready, as its
+    /// id and the values (OpenSpec change `agents-option-restore-fresh`,
+    /// decision 6): the entity records them for the zone's host.
+    pub conversation_values: Option<(String, Vec<brindle_remote_protocol::client::KeptOption>)>,
 }
 
 /// How much Markdown the zone rendered (OpenSpec change
@@ -299,6 +303,9 @@ pub struct ChatModel {
     /// The person's option choices waiting for the agent to show them
     /// current (OpenSpec change `agents-option-memory`, decision 2).
     chosen: options::Chosen,
+    /// The values the conversation last had while its agent was ready
+    /// (OpenSpec change `agents-option-restore-fresh`, decision 6).
+    conversation_values: options::ConversationValues,
 }
 
 /// How the agent's own turn ended (OpenSpec change
@@ -364,6 +371,7 @@ impl ChatModel {
             questions: question::Questions::default(),
             threads: children::Threads::default(),
             chosen: options::Chosen::default(),
+            conversation_values: options::ConversationValues::default(),
         }
     }
 
@@ -595,6 +603,8 @@ impl ChatModel {
         // launch's list waits for the session too (decision 2).
         let choosing = self.choosing.take_launch(&self.session, replayed, running);
         let remembered = self.settle_chosen();
+        let conversation_values =
+            self.conversation_values.settle(self.session.phase(), self.session.conversation(), &self.options);
         Absorbed {
             choosing,
             splices,
@@ -608,6 +618,7 @@ impl ChatModel {
             cleared: None,
             unwatch: false,
             remembered,
+            conversation_values,
         }
     }
 }

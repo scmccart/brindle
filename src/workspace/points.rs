@@ -167,11 +167,15 @@ impl Workspace {
                 };
                 self.dismiss_overlay(window, cx);
                 let ForkPlace { from, profile, host, conversation, cwd, .. } = *place;
+                // A fork is a new conversation, so it has no record yet
+                // (`agents-option-restore-fresh`); looked up all the same.
+                let kept = crate::session::AgentOptionsStore::brought(&host, &conversation, cx);
                 let request = NewAgent::Continuing {
                     profile: profile.clone(),
                     host: host.clone(),
                     cwd: Some(PathBuf::from(cwd)),
                     conversation,
+                    kept,
                 };
                 let agent = self.starts.agent(request, cx);
                 self.place_agent(profile, host, from, agent, chosen, window, cx);

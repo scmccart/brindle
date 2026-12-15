@@ -1003,7 +1003,7 @@ fn an_upgrade_mid_load_leaves_the_next_core_to_finish_it() {
         .step(stop("end_turn"));
     let cwd = dir.path.display().to_string();
     let spawn = client::SpawnAgent {
-        conversation: Some(client::AgentConversation { id: "s1".into(), cwd }),
+        conversation: Some(client::AgentConversation { id: "s1".into(), cwd, kept: Vec::new() }),
         ..client_agent(&script.write())
     };
     let (id, pid) = client.spawn_agent(spawn);
