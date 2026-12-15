@@ -33,7 +33,7 @@ impl ClipboardField {
     /// What the section says beside the switch, if anything.
     pub fn hint(self) -> Option<&'static str> {
         match self {
-            ClipboardField::CopyOnSelect => None,
+            ClipboardField::CopyOnSelect => Some("In terminals. An agent's conversation copies only on Copy."),
             ClipboardField::RightClick => {
                 Some("Clears any selection and pastes. Hold shift to paste where a program uses the mouse.")
             }
@@ -500,7 +500,10 @@ mod tests {
         assert_eq!(CLIPBOARD_FIELDS.map(ClipboardField::label), ["Copy on select", "Right-click pastes"]);
         assert_eq!(
             CLIPBOARD_FIELDS.map(ClipboardField::hint),
-            [None, Some("Clears any selection and pastes. Hold shift to paste where a program uses the mouse.")]
+            [
+                Some("In terminals. An agent's conversation copies only on Copy."),
+                Some("Clears any selection and pastes. Hold shift to paste where a program uses the mouse.")
+            ]
         );
         let on = values(true, RightClick::Paste);
         assert!(CLIPBOARD_FIELDS.iter().all(|&f| is_on(&on, f)));

@@ -175,6 +175,30 @@ fn a_plain_drag_over_a_link_opens_nothing() {
     assert!(asked.borrow().is_empty(), "the link did nothing: {:?}", asked.borrow());
 }
 
+/// Text streaming into the selected message mid-drag (a new paragraph
+/// after it, then more text in it) keeps the selection, and the drag goes
+/// on over the frame drawn since.
+#[test]
+fn a_drag_goes_on_while_the_message_streams() {
+    let mut f = Fixture::new();
+    let paragraph = long_paragraph();
+    f.feed(&[ready(), added(1, user("hello there")), working(), added(2, agent(&paragraph))]);
+    let bounds = text_bounds(&mut f, "text:2.0.0");
+    press_at(&mut f, on_first_row(bounds, px(1.)), 1, Modifiers::none());
+    f.cx.simulate_mouse_move(on_first_row(bounds, bounds.size.width / 4.), Some(MouseButton::Left), Modifiers::none());
+    f.settle();
+    let before = selected(&mut f).expect("a selection");
+    f.feed(&[Event::Appended { id: EntryId(2), text: "\n\nA second paragraph.".into() }]);
+    assert!(dragging(&mut f), "still dragging");
+    assert_eq!(selected(&mut f), Some(before.clone()), "the append keeps it");
+    let bounds = text_bounds(&mut f, "text:2.0.0");
+    f.cx.simulate_mouse_move(on_first_row(bounds, bounds.size.width / 2.), Some(MouseButton::Left), Modifiers::none());
+    f.settle();
+    release_at(&mut f, on_first_row(bounds, bounds.size.width / 2.));
+    let after = selected(&mut f).expect("a selection");
+    assert!(after.len() > before.len() && after.starts_with(&before), "{before:?} then {after:?}");
+}
+
 /// Focus stays in the prompt through a press and a drag on text.
 #[test]
 fn focus_stays_in_the_prompt() {

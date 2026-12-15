@@ -238,6 +238,30 @@ Asked in the order they block, and all answered by the user on 2026-12-14. The d
 7. **A selection while the conversation changes** (decision 8). **Answered (2026-12-14):** as recommended: kept and clamped as content changes; dropped when its entry leaves or a different conversation or subagent is shown. *As asked, recommended:* kept and clamped; dropped when its entry leaves. *Alternative:* cleared when a touched entry changes.
 8. **Scrolling during a drag** (decision 9). **Answered (2026-12-14):** as recommended: edge scrolling keeps going while the pointer rests past the edge, and the conversation never jumps to its end during a drag. *As asked, recommended:* edge scrolling that goes on while the pointer rests past the edge (a browser's), and no following while the drag is held. *Alternatives:* Zed's, scrolling only as the pointer moves; no edge scrolling.
 
+## Chosen in implementation
+
+Small choices the decisions above left open, made while implementing groups 1 to 3:
+
+- The app reuses `brindle_ui::Granularity` rather than an enum of its own: `model/selection.rs` re-exports it.
+- Text hit names come from a separate `Response::text_targets` (`text:N.P.K`), not a new `ResponseTarget` variant, so the existing targets keep their meaning.
+- A `CodeBlock` drawn by its lines (a tool's output) isn't selectable; only `CodeBlock::code_text`, a Markdown block's code as one text, is.
+- The selection's quads follow the text's alignment (a right-aligned table cell's quads start where its glyphs do).
+- `MessageScroller::hold_follow(true)` pins the scroller where it is, counts as away from the end and hides the scroll-to-bottom button until released.
+- `PromptInput` emits `PromptInputEvent::Selected` from an observer of its text area, when its selection becomes non-empty.
+- A numbered task item's copy reads `3. [x] text`, its number then its marker.
+- `edge_speed` starts within `EDGE_BAND` (8 pixels) of the scroller's edge and steps a quarter of the distance past the band's inner edge, at least a pixel and at most `EDGE_MAX_STEP` (48 pixels), a step (group 4 uses it).
+- A drag after a double click keeps the pressed word whole (`Dragging.word`), so dragging back across it never cuts it.
+- `copy_text` joins parts with a blank line, and with one line break when the next part continues the same table or list.
+- The `Agent` entity's selection methods don't notify the entity; `AgentView` notifies itself when the model reports a change, so a drag doesn't sync the agent's observers on each move.
+- A drag hit-tests only the anchor entry's drawn texts (`SelectionFrame::hit` with a filter), and the model clamps the head to the reach.
+- A pointer move with no button held while the model drags (the up was lost, such as outside the window) releases the drag.
+- `ctrl-c` is the last of the three `Copy` bindings in the `AgentZone` context, so the palette shows it as Copy's key.
+- The dump's `from` and `to` are in reading order, not the anchor and head.
+- A link's tooltip in a selectable response goes through the view, reusing `citation_hover` (made generic over its key) and `HoverCardState`.
+- `tests/architecture.rs`' `SEMANTICS_COMPOSED` no longer lists `response.rs`, which holds no interactive child once its links are drawn by `SelectableText`.
+- The main list's selection is cleared in `Children::show` when another conversation shows; a subagent's list keeps none across a switch.
+- The Clipboard section's Copy on select switch gains a hint, "In terminals. An agent's conversation copies only on Copy.", since nothing there said so.
+
 ## Risks / Trade-offs
 
 - [`TextLayout` reads panic outside their frame] → only `SelectableText`'s paint and the frame's record read them, and the frame is cleared at the start of each render (decision 4); a `TestAppContext` test drags across a frame where a text left the list.
