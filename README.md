@@ -1004,9 +1004,13 @@ Cancel focused (enter and escape cancel, as does a click outside it) and
 Open. Links Brindle wouldn't open in a terminal are refused the same way,
 the line under the tab strip saying why.
 
-Text in the conversation selects as on a page: drag across a paragraph,
-heading, list item, quote, table cell or code block (one of them at a time
-for now), double-click a word, or shift-click to move a selection's end. Copy
+Text in the conversation selects as on a page: drag across a message's or
+an open thought's paragraphs, headings, list items, quotes, table cells and
+code blocks (a selection stays within the message it started in), double-click
+a word, or shift-click to move a selection's end. Held past the
+conversation's top or bottom, a drag scrolls it, faster the farther the
+pointer is, until the message's start or end is in view; while a drag is held
+the conversation doesn't jump to new messages. Copy
 (ctrl-c, ctrl-shift-c or ctrl-insert, and Copy in the palette) copies the
 selected text, plain, without its Markdown; while the prompt input has a
 selection of its own the keys copy that instead, and selecting in one

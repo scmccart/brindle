@@ -88,8 +88,8 @@ pub(super) struct ChatList {
 }
 
 /// How far a drag reaches (OpenSpec change `agents-chat-selection`,
-/// decision 1): within one text, step 1.
-const SELECTION_REACH: Reach = Reach::Text;
+/// decision 1): across the texts of its message or open thought, step 2.
+const SELECTION_REACH: Reach = Reach::Entry;
 
 /// What the list reads of the rest of the zone as it draws: the session's
 /// facts, the start's steps and which notices are drawn. The chat model
@@ -540,6 +540,13 @@ impl ChatModel {
     /// Drops list `which`'s selection: whether there was one.
     pub fn clear_selection(&mut self, which: Which) -> bool {
         self.list_of_mut(which).is_some_and(ChatList::clear_selection)
+    }
+
+    /// While a drag is held in list `which`, the first and last points it
+    /// can reach ([`ChatSelection::reach_ends`]).
+    pub fn selection_reach(&self, which: Which) -> Option<(ChatPoint, ChatPoint)> {
+        let list = self.list_of(which);
+        list.selection.reach_ends(&list.blocks)
     }
 
     /// What `Copy` gives from list `which` (decision 6): its selection's

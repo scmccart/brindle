@@ -262,6 +262,14 @@ Small choices the decisions above left open, made while implementing groups 1 to
 - The main list's selection is cleared in `Children::show` when another conversation shows; a subagent's list keeps none across a switch.
 - The Clipboard section's Copy on select switch gains a hint, "In terminals. An agent's conversation copies only on Copy.", since nothing there said so.
 
+Made while implementing group 4:
+
+- "The entry's end (or start) is in view" is read from the frame: `SelectionFrame` keeps each text's whole bounds beside its clipped ones, and `shows_start` and `shows_end` say whether the end of the drag's reach (`ChatSelection::reach_ends`, through `ChatModel::selection_reach`) was drawn uncut. The step itself is pure, `text_selection::edge_scroll` (`edge_speed` filtered by those two), taken every `EDGE_STEP` (16 ms) by a task on gpui's executor; the task stops itself when the step is `None`, so a pointer resting in view, a release, or the reach's end ends it.
+- The edge scroll reads the view from a new `MessageScroller::viewport()`, where the last frame drew it.
+- `AgentView::follow_drag` keeps each scroller's `hold_follow` equal to whether its list's drag is held, after a press, a release, a clear and each `sync`, so a drag whose entry leaves the list (a trim, a rewind) lets the scroller follow again.
+- A message that arrived during a held drag leaves the view where it is after the release (the scroll button shows), as `hold_follow`'s release rule from group 2 says: it follows its end again once a frame shows the end.
+- `agent-select-copy`'s waits match the input line's last line (`… " cursor=`), since `--dump-when` turns a `\n` in its text into a line break that the dump's escaped line never holds.
+
 ## Risks / Trade-offs
 
 - [`TextLayout` reads panic outside their frame] → only `SelectableText`'s paint and the frame's record read them, and the frame is cleared at the start of each render (decision 4); a `TestAppContext` test drags across a frame where a text left the list.

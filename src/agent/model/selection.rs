@@ -236,6 +236,18 @@ impl ChatSelection {
         matches!(self, ChatSelection::Dragging { .. })
     }
 
+    /// While a drag is held, the first and last points it can reach (its
+    /// anchor's text's ends, or its entry's first text's start and last
+    /// text's end): the edge scroll stops once the one it goes toward is
+    /// in view (decision 9).
+    pub fn reach_ends(&self, blocks: &[Block]) -> Option<(ChatPoint, ChatPoint)> {
+        let ChatSelection::Dragging { reach, word, .. } = self else { return None };
+        match reach {
+            Reach::Text => text_of(blocks, &word.0).map(|text| (word.0.at(0), word.0.at(text.len()))),
+            Reach::Entry => entry_ends(blocks, word.0.entry),
+        }
+    }
+
     /// Whether the selection covers anything (a drag that hasn't moved
     /// doesn't).
     pub fn is_empty(&self) -> bool {
@@ -585,6 +597,97 @@ mod tests {
         let mut selection = ChatSelection::Made { anchor: point(1, 0, 0, 0), head: point(1, 0, 0, 5) };
         assert!(selection.clear());
         assert!(!selection.clear());
+    }
+
+    /// Entry `entry` of agent Markdown `source`, cut into parts as the list
+    /// cuts it.
+    fn message(entry: u64, source: &str) -> Vec<Block> {
+        crate::agent::markdown::render(source)
+            .into_iter()
+            .enumerate()
+            .map(|(part, rendered)| agent(entry, part, Arc::unwrap_or_clone(rendered.block), rendered.continues))
+            .collect()
+    }
+
+    /// The selection from `from` to `to`, made by a press, a drag and a
+    /// release reaching the entry (step 2).
+    fn dragged(blocks: &[Block], from: ChatPoint, to: ChatPoint) -> ChatSelection {
+        let mut selection = ChatSelection::None;
+        selection.press(from, 1, false, Reach::Entry, blocks);
+        selection.drag_to(to, blocks);
+        selection.release();
+        selection
+    }
+
+    /// Task 4.2, the spec's "A list keeps its markers": a bulleted list
+    /// copies each item after its marker, one a line.
+    #[test]
+    fn a_list_copies_with_its_markers() {
+        let blocks = message(2, "- one\n- two\n");
+        let selection = dragged(&blocks, point(2, 0, 0, 0), point(2, 0, 1, 3));
+        assert_eq!(selection.copy_text(&blocks).as_deref(), Some("\u{2022} one\n\u{2022} two"));
+    }
+
+    /// Task 4.2, the spec's "A table row": a row's cells are joined by a
+    /// tab; rows by a line break.
+    #[test]
+    fn a_table_copies_cells_by_tabs_and_rows_by_lines() {
+        let blocks = message(2, "| h | i |\n|---|---|\n| a | b |\n| c | d |\n");
+        // Texts in walk order: h, i, a, b, c, d.
+        let row = dragged(&blocks, point(2, 0, 2, 0), point(2, 0, 3, 1));
+        assert_eq!(row.copy_text(&blocks).as_deref(), Some("a\tb"));
+        let whole = dragged(&blocks, point(2, 0, 0, 0), point(2, 0, 5, 1));
+        assert_eq!(whole.copy_text(&blocks).as_deref(), Some("h\ti\na\tb\nc\td"));
+    }
+
+    /// Task 4.2, the spec's "A paragraph and a code block": a blank line
+    /// between them, the code as it is.
+    #[test]
+    fn a_paragraph_and_a_code_block_copy_with_a_blank_line_between() {
+        let blocks = message(2, "Run:\n\n```\ncargo test\n```\n");
+        assert_eq!(blocks.len(), 2, "two parts");
+        let selection = dragged(&blocks, point(2, 0, 0, 0), point(2, 1, 0, "cargo test".len()));
+        assert_eq!(selection.copy_text(&blocks).as_deref(), Some("Run:\n\ncargo test\n"));
+    }
+
+    /// Task 4.2: a selection that starts mid-item copies that item's rest
+    /// without its marker, and the items after it with theirs.
+    #[test]
+    fn a_selection_starting_mid_item_copies_no_marker_for_it() {
+        let blocks = message(2, "1. first item\n2. second item\n");
+        let selection = dragged(&blocks, point(2, 0, 0, 6), point(2, 0, 1, 6));
+        assert_eq!(selection.copy_text(&blocks).as_deref(), Some("item\n2. second"));
+    }
+
+    /// Task 4.2: a long table's continuing part follows the part before it
+    /// on the next line, as one table's rows.
+    #[test]
+    fn a_long_tables_parts_copy_as_one_table() {
+        let mut source = String::from("| h |\n|---|\n");
+        for n in 0..crate::agent::markdown::TABLE_ROWS + 1 {
+            source.push_str(&format!("| r{n} |\n"));
+        }
+        let blocks = message(2, &source);
+        assert_eq!(blocks.len(), 2, "the table in two parts");
+        let last = crate::agent::markdown::TABLE_ROWS;
+        let leaves = block_leaves(&blocks[0].body).len();
+        let selection = dragged(&blocks, point(2, 0, leaves - 1, 0), point(2, 1, 0, format!("r{last}").len()));
+        assert_eq!(selection.copy_text(&blocks), Some(format!("r{}\nr{last}", last - 1)));
+    }
+
+    /// Decision 9: the ends a held drag can reach, which its edge scroll
+    /// stops at; none once released.
+    #[test]
+    fn the_reach_ends_are_the_anchors_text_or_entry() {
+        let blocks = conversation();
+        let mut selection = ChatSelection::None;
+        selection.press(point(2, 1, 0, 2), 1, false, Reach::Entry, &blocks);
+        assert_eq!(selection.reach_ends(&blocks), Some((point(2, 0, 0, 0), point(2, 2, 0, "cargo build".len()))));
+        selection.press(point(2, 1, 0, 2), 1, false, Reach::Text, &blocks);
+        assert_eq!(selection.reach_ends(&blocks), Some((point(2, 1, 0, 0), point(2, 1, 0, "first item".len()))));
+        selection.drag_to(point(2, 1, 0, 5), &blocks);
+        selection.release();
+        assert_eq!(selection.reach_ends(&blocks), None);
     }
 
     #[test]

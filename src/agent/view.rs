@@ -872,6 +872,10 @@ pub struct AgentView {
     /// A text took the press going down now, so the zone's press rule
     /// keeps the selection it started.
     text_pressed: bool,
+    /// Where a held drag's pointer last was, and the edge scroll that
+    /// steps while it rests past the scroller's edge (decision 9).
+    drag_pointer: Option<gpui::Point<Pixels>>,
+    edge_scroll: Option<gpui::Task<()>>,
     /// A tool call's sheet's title and description, its parts taken out
     /// into `sheet_items`, so drawing it builds nothing.
     sheet_head: Option<model::ToolSheet>,
@@ -1092,6 +1096,8 @@ impl AgentView {
             link_tip_timer: None,
             selection_frame: SelectionFrame::new(),
             text_pressed: false,
+            drag_pointer: None,
+            edge_scroll: None,
             sheet_head: None,
             _subscriptions: subscriptions,
         };
@@ -1749,6 +1755,8 @@ impl AgentView {
             window.focus(&home, cx);
         }
         self.follow_shown(window, cx);
+        // A drag whose entry left lets the scroller follow again.
+        self.follow_drag(cx);
         cx.notify();
     }
 
@@ -2306,7 +2314,26 @@ impl AgentView {
         self.text_pressed = true;
         self.agent.update(cx, |agent, _| agent.select_press(which, at, press.clicks, press.shift));
         self.prompt.update(cx, |prompt, cx| prompt.collapse_selection(cx));
+        self.follow_drag(cx);
         cx.notify();
+    }
+
+    /// The scrollers follow the selection's drag (decision 9): each is held
+    /// from following its end while its list's drag is held, and the edge
+    /// scroll stops once no drag is held in the conversation shown.
+    fn follow_drag(&mut self, cx: &mut Context<Self>) {
+        let model = self.agent.read(cx).model();
+        let held = [Which::Main, Which::Subagent].map(|which| model.selection_of(which).dragging());
+        let shown = model.selection_of(model.shown_which()).dragging();
+        for (scroller, hold) in [(self.scroller.clone(), held[0]), (self.subagent_scroller.clone(), held[1])] {
+            if scroller.read(cx).follow_held() != hold {
+                scroller.update(cx, |scroller, cx| scroller.hold_follow(hold, cx));
+            }
+        }
+        if !shown {
+            self.drag_pointer = None;
+            self.edge_scroll = None;
+        }
     }
 
     /// The zone's press rule's half for the selection: a press that no
@@ -2323,12 +2350,71 @@ impl AgentView {
         if self.agent.update(cx, |agent, _| agent.clear_selection(which)) {
             cx.notify();
         }
+        self.follow_drag(cx);
     }
 
     /// The pointer moved to `position` while a drag is held (decision 4):
     /// the head goes to the point it lands on among the anchor entry's
     /// texts drawn in the last frame; the model holds it within its reach.
+    /// Past the scroller's edge, or within its band, the edge scroll starts
+    /// (decision 9).
     fn drag_selection(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        self.drag_pointer = Some(position);
+        self.drag_head(position, cx);
+        if self.edge_scroll.is_none() && self.edge_step_size(position, cx).is_some() {
+            self.edge_scroll = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(brindle_ui::primitives::text_selection::EDGE_STEP).await;
+                    let going = this.update(cx, |view, cx| view.edge_step(cx)).unwrap_or(false);
+                    if !going {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+
+    /// How far the edge scroll steps with the pointer at `position`: by
+    /// [`text_selection::edge_scroll`](brindle_ui::primitives::text_selection::edge_scroll)
+    /// over the shown scroller's view, stopped once the end of the drag's
+    /// reach it goes toward is drawn in view.
+    fn edge_step_size(&self, position: gpui::Point<Pixels>, cx: &App) -> Option<Pixels> {
+        let model = self.agent.read(cx).model();
+        let which = model.shown_which();
+        let (first, last) = model.selection_reach(which)?;
+        let viewport = self.shown_scroller(cx).read(cx).viewport()?;
+        let key = |point: ChatPoint| TextAt { which, entry: point.entry, part: point.part, text: point.text };
+        brindle_ui::primitives::text_selection::edge_scroll(
+            position.y,
+            viewport.top(),
+            viewport.bottom(),
+            self.selection_frame.shows_start(&key(first)),
+            self.selection_frame.shows_end(&key(last)),
+        )
+    }
+
+    /// One step of the edge scroll: the head goes to the text under the
+    /// resting pointer in the frame the last step drew, then the shown
+    /// scroller moves on; whether it goes on (it stops with the drag, with
+    /// the pointer back between the bands, and at the reach's end).
+    fn edge_step(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(position) = self.drag_pointer else {
+            self.edge_scroll = None;
+            return false;
+        };
+        self.drag_head(position, cx);
+        let Some(step) = self.edge_step_size(position, cx) else {
+            self.edge_scroll = None;
+            return false;
+        };
+        self.shown_scroller(cx).clone().update(cx, |scroller, cx| scroller.scroll_by(step, cx));
+        cx.notify();
+        true
+    }
+
+    /// The head of a held drag goes to where `position` lands among the
+    /// anchor entry's texts drawn in the last frame.
+    fn drag_head(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
         let model = self.agent.read(cx).model();
         let which = model.shown_which();
         let Some(anchor) = model.selection_of(which).anchor() else { return };
@@ -2347,6 +2433,7 @@ impl AgentView {
         if self.agent.update(cx, |agent, _| agent.select_release(which)) {
             cx.notify();
         }
+        self.follow_drag(cx);
     }
 
     /// `Copy` (decision 7): the conversation's selection's text, as
