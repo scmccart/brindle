@@ -2227,6 +2227,30 @@ impl Agent {
         cx.notify();
     }
 
+    // The conversation's selection (OpenSpec change `agents-chat-selection`):
+    // only the zone's view draws it, so these notify nothing; the view
+    // draws again when one says the selection changed.
+
+    /// A press on a text of list `which` at `at`.
+    pub fn select_press(&mut self, which: model::Which, at: model::ChatPoint, clicks: usize, shift: bool) {
+        self.model.select_press(which, at, clicks, shift);
+    }
+
+    /// The drag moved to `at`: whether the selection changed.
+    pub fn select_drag(&mut self, which: model::Which, at: model::ChatPoint) -> bool {
+        self.model.select_drag(which, at)
+    }
+
+    /// The drag ended: whether the selection changed.
+    pub fn select_release(&mut self, which: model::Which) -> bool {
+        self.model.select_release(which)
+    }
+
+    /// Drops list `which`'s selection: whether there was one.
+    pub fn clear_selection(&mut self, which: model::Which) -> bool {
+        self.model.clear_selection(which)
+    }
+
     /// A thought's trigger.
     pub fn toggle_thought(&mut self, entry: EntryId, cx: &mut Context<Self>) {
         let splices = self.model.toggle_thought(entry);

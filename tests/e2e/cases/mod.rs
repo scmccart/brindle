@@ -193,6 +193,7 @@ fn unix() -> Vec<Case> {
         display("agent-background-task-stop", agent_background::background_task_stop).needs_fake_agent(),
         display("agent-notices-hidden", agent::notices_hidden).needs_fake_agent(),
         display("agent-pointer-copy", agent::pointer_copy).needs_fake_agent(),
+        display("agent-select-copy", agent::select_copy).needs_fake_agent(),
         display("agent-pointer-links", agent::pointer_links).needs_fake_agent(),
         display("agent-pointer-turn", agent::pointer_turn).needs_fake_agent(),
         display("agent-question-answered", agent::question_answered).needs_fake_agent(),

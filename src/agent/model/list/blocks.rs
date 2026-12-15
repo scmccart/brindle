@@ -1122,6 +1122,7 @@ impl ChatList {
             self.steps_toggled.insert(key, !open);
             splices.extend(self.refresh_steps(context));
         }
+        self.follow_selection();
         splices
     }
 
@@ -1135,6 +1136,7 @@ impl ChatList {
             self.steps_toggled.insert(key, open);
         }
         splices.extend(self.refresh_steps(context));
+        self.follow_selection();
         splices
     }
 
@@ -1186,6 +1188,7 @@ impl ChatList {
         let open = !self.thought_open(id);
         self.toggled.insert(id, open);
         splices.extend(self.redraw_thought(id));
+        self.follow_selection();
         splices
     }
 
@@ -1200,6 +1203,7 @@ impl ChatList {
             self.toggled.insert(id, open);
             self.redraw_thought(id)
         }));
+        self.follow_selection();
         splices
     }
 

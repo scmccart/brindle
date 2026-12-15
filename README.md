@@ -785,7 +785,7 @@ a chosen family goes to the front of that table's `family` list, keeping the
 others after it as fallbacks, and "Default" removes the list. Cancel, escape
 or another section drop the changes.
 
-The Clipboard section has two switches, Copy on select (`copy_on_select`) and Right-click pastes (`right_click = "paste"`, which pastes over a selection too, clearing it; see [Clipboard](#clipboard)). Apply (or enter) writes the changed ones and closes the dialog, and open tabs follow at once; Cancel, escape or another section drop the changes.
+The Clipboard section has two switches, which apply to terminals: Copy on select (`copy_on_select`; an agent zone's conversation copies only on Copy, as its hint says) and Right-click pastes (`right_click = "paste"`, which pastes over a selection too, clearing it; see [Clipboard](#clipboard)). Apply (or enter) writes the changed ones and closes the dialog, and open tabs follow at once; Cancel, escape or another section drop the changes.
 
 Plain `ctrl-<letter>` always goes to the program, so a program's own keys (tmux's prefix, say) work as usual.
 
@@ -1004,9 +1004,27 @@ Cancel focused (enter and escape cancel, as does a click outside it) and
 Open. Links Brindle wouldn't open in a terminal are refused the same way,
 the line under the tab strip saying why.
 
+Text in the conversation selects as on a page: drag across a message's or
+an open thought's paragraphs, headings, list items, quotes, table cells and
+code blocks (a selection stays within the message it started in), double-click
+a word, or shift-click to move a selection's end. Held past the
+conversation's top or bottom, a drag scrolls it, faster the farther the
+pointer is, until the message's start or end is in view; while a drag is held
+the conversation doesn't jump to new messages. Copy
+(ctrl-c, ctrl-shift-c or ctrl-insert, and Copy in the palette) copies the
+selected text, plain, without its Markdown; while the prompt input has a
+selection of its own the keys copy that instead, and selecting in one
+clears the other. Copy with nothing selected leaves the clipboard alone.
+Finishing a selection copies nothing by itself: the Clipboard settings
+(`copy_on_select`, `right_click`) and the primary selection apply to
+terminals only. A press elsewhere clears the selection, and focus stays in
+the prompt input throughout. A link in a selection stays a link: a plain
+press or drag on it selects, and ctrl-click opens it.
+
 | Keys | Action |
 |---|---|
 | enter / shift-enter | send the prompt / add a line |
+| ctrl-c / ctrl-shift-c / ctrl-insert | copy the selected text (the prompt input's selection, else the conversation's) |
 | escape | stop the agent's turn |
 | tab / shift-tab | move between the prompt input, the queued prompt's buttons, a permission request's buttons and the stop button; enter or space presses the button |
 | shift-pageup/down | scroll the conversation |
@@ -1016,10 +1034,10 @@ sent when the turn ends normally; another one stays in the input. A turn that
 is stopped, fails or ends for a limit holds the waiting prompt instead (the
 row says why), which you can send again or discard. Commands in the palette
 while an agent zone has focus: Send Prompt, Stop Agent Turn, Remove Queued
-Prompt, Send Held Prompt Again, Copy Queued Prompt, Copy Last Agent Message,
+Prompt, Send Held Prompt Again, Copy, Copy Queued Prompt, Copy Last Agent Message,
 Copy Last Code Block, Toggle Agent Thoughts, Toggle Agent Steps, Previous
 Tool Call, Next Tool Call and Scroll Agent to Bottom (the actions
-`agent_submit`, `agent_cancel`, `agent_unqueue`, `agent_resend`,
+`agent_submit`, `agent_cancel`, `agent_unqueue`, `agent_resend`, `copy`,
 `copy_queued_prompt`, `copy_last_agent_message`, `copy_last_code_block`,
 `toggle_agent_thoughts`, `toggle_agent_steps`,
 `agent_previous_tool_call`, `agent_next_tool_call`, `toggle_detail_notices`,
@@ -1265,7 +1283,9 @@ config that an older Brindle also reads.
 
 Ctrl-shift-c copies the selection and ctrl-shift-v pastes the clipboard. With
 `copy_on_select = true`, finishing a drag-selection copies it too. Middle click
-pastes Brindle's own primary selection. With `right_click = "paste"`, a
+pastes Brindle's own primary selection. These settings apply to terminals
+only: an agent zone's conversation copies only on Copy, and sets no primary
+selection (see [Agent tabs](#agent-tabs)). With `right_click = "paste"`, a
 right-click pastes the clipboard, over a selection too, which clears the
 selection; with an empty clipboard nothing is pasted and the selection stays.
 

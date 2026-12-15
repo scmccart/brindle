@@ -238,6 +238,42 @@ Asked in the order they block, and all answered by the user on 2026-12-14. The d
 7. **A selection while the conversation changes** (decision 8). **Answered (2026-12-14):** as recommended: kept and clamped as content changes; dropped when its entry leaves or a different conversation or subagent is shown. *As asked, recommended:* kept and clamped; dropped when its entry leaves. *Alternative:* cleared when a touched entry changes.
 8. **Scrolling during a drag** (decision 9). **Answered (2026-12-14):** as recommended: edge scrolling keeps going while the pointer rests past the edge, and the conversation never jumps to its end during a drag. *As asked, recommended:* edge scrolling that goes on while the pointer rests past the edge (a browser's), and no following while the drag is held. *Alternatives:* Zed's, scrolling only as the pointer moves; no edge scrolling.
 
+## Chosen in implementation
+
+- **After a drag (the user's decision, 2026-12-15):** when a drag ends, the conversation stays where it is, even if messages arrived during the drag; it follows its end again only once the person scrolls back to it, and the scroll-to-bottom button shows meanwhile. This is `hold_follow`'s behaviour as built; the spec's "follow as before" now says so.
+
+Small choices the decisions above left open, made while implementing groups 1 to 3:
+
+- The app reuses `brindle_ui::Granularity` rather than an enum of its own: `model/selection.rs` re-exports it.
+- Text hit names come from a separate `Response::text_targets` (`text:N.P.K`), not a new `ResponseTarget` variant, so the existing targets keep their meaning.
+- A `CodeBlock` drawn by its lines (a tool's output) isn't selectable; only `CodeBlock::code_text`, a Markdown block's code as one text, is.
+- The selection's quads follow the text's alignment (a right-aligned table cell's quads start where its glyphs do).
+- `MessageScroller::hold_follow(true)` pins the scroller where it is, counts as away from the end and hides the scroll-to-bottom button until released.
+- `PromptInput` emits `PromptInputEvent::Selected` from an observer of its text area, when its selection becomes non-empty.
+- A numbered task item's copy reads `3. [x] text`, its number then its marker.
+- `edge_speed` starts within `EDGE_BAND` (8 pixels) of the scroller's edge and steps a quarter of the distance past the band's inner edge, at least a pixel and at most `EDGE_MAX_STEP` (48 pixels), a step (group 4 uses it).
+- A drag after a double click keeps the pressed word whole (`Dragging.word`), so dragging back across it never cuts it.
+- `copy_text` joins parts with a blank line, and with one line break when the next part continues the same table or list.
+- The `Agent` entity's selection methods don't notify the entity; `AgentView` notifies itself when the model reports a change, so a drag doesn't sync the agent's observers on each move.
+- A drag hit-tests only the anchor entry's drawn texts (`SelectionFrame::hit` with a filter), and the model clamps the head to the reach.
+- A pointer move with no button held while the model drags (the up was lost, such as outside the window) releases the drag.
+- `ctrl-c` is the last of the three `Copy` bindings in the `AgentZone` context, so the palette shows it as Copy's key.
+- The dump's `from` and `to` are in reading order, not the anchor and head.
+- A link's tooltip in a selectable response goes through the view, reusing `citation_hover` (made generic over its key) and `HoverCardState`.
+- `tests/architecture.rs`' `SEMANTICS_COMPOSED` no longer lists `response.rs`, which holds no interactive child once its links are drawn by `SelectableText`.
+- The main list's selection is cleared in `Children::show` when another conversation shows; a subagent's list keeps none across a switch.
+- The Clipboard section's Copy on select switch gains a hint, "In terminals. An agent's conversation copies only on Copy.", since nothing there said so.
+
+Made while implementing group 4:
+
+- "The entry's end (or start) is in view" is read from the frame: `SelectionFrame` keeps each text's whole bounds beside its clipped ones, and `shows_start` and `shows_end` say whether the end of the drag's reach (`ChatSelection::reach_ends`, through `ChatModel::selection_reach`) was drawn uncut. The step itself is pure, `text_selection::edge_scroll` (`edge_speed` filtered by those two), taken every `EDGE_STEP` (16 ms) by a task on gpui's executor; the task stops itself when the step is `None`, so a pointer resting in view, a release, or the reach's end ends it.
+- The edge scroll reads the view from a new `MessageScroller::viewport()`, where the last frame drew it.
+- `AgentView::follow_drag` keeps each scroller's `hold_follow` equal to whether its list's drag is held, after a press, a release, a clear and each `sync`, so a drag whose entry leaves the list (a trim, a rewind) lets the scroller follow again.
+- A message that arrived during a held drag leaves the view where it is after the release (the scroll button shows), as `hold_follow`'s release rule from group 2 says: it follows its end again once a frame shows the end.
+- The scroll button occludes what it is drawn over: gpui's hitboxes don't block each other by default, so a press on it also started a selection in the text under it, which now holds the scroller and kept it from going back to the end (found by `zone_view`'s `a_named_press_on_scroll_to_bottom…`). The zone's root also ends a drag on a left button's release, for a press and release inside one frame, before the drag's window listeners are drawn.
+- After the architecture review (task 5.1, `types R12`: an abstraction "MUST exist for a meaning the code has today"): `Reach` is gone, since with step 2 shipped only `Reach::Entry` was ever made; a drag always clamps to its anchor's entry, and the follow-up `agents-chat-selection-across-messages` brings a reach back when a second one exists. `text_selection::TextPoint` and `ordered`, which nothing used, are gone too. The review also found that a link's tooltip showed only in the main conversation (group 3 kept the zone's one tooltip to it, keyed by entry and part alone): its key now names the list too, so a subagent's conversation's links show theirs, as the `links` spec asks of "a link in an agent message or thought". A `Response` drawn outside the conversation (the Sheet, a tool's details, a question card) has no owner for the tooltip and shows none (decision 3).
+- `agent-select-copy`'s waits match the input line's last line (`… " cursor=`), since `--dump-when` turns a `\n` in its text into a line break that the dump's escaped line never holds.
+
 ## Risks / Trade-offs
 
 - [`TextLayout` reads panic outside their frame] → only `SelectableText`'s paint and the frame's record read them, and the frame is cleared at the start of each render (decision 4); a `TestAppContext` test drags across a frame where a text left the list.

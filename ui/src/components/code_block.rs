@@ -48,6 +48,7 @@ use crate::components::tooltip::TooltipFor;
 use crate::components::{Button, one_line};
 use crate::icon::Icon;
 use crate::primitives::hit_targets::HitTargetExt;
+use crate::primitives::selectable::SelectableText;
 use crate::style::{ButtonSize, ButtonVariant};
 use crate::theme::{ActiveTheme, Tokens};
 
@@ -165,6 +166,8 @@ pub struct CodeBlock {
     show_all: Option<OnShowAll>,
     joined: (bool, bool),
     copy_target: Option<SharedString>,
+    /// The code drawn as a selectable text, when its owner selects in it.
+    code_text: Option<SelectableText>,
 }
 
 impl CodeBlock {
@@ -193,7 +196,17 @@ impl CodeBlock {
             show_all: None,
             joined: (false, false),
             copy_target: None,
+            code_text: None,
         }
+    }
+
+    /// Draws a block of code ([`CodeBlock::new`]) as `text`, a
+    /// [`SelectableText`] of its shown code, so its owner can select in it:
+    /// the code alone is text, never the header, a line number or a sign
+    /// (Code Block's `select-none`). A block of lines ignores it.
+    pub fn code_text(mut self, text: SelectableText) -> Self {
+        self.code_text = Some(text);
+        self
     }
 
     /// The name the copy button is recorded under as a hit target
@@ -367,7 +380,10 @@ impl RenderOnce for CodeBlock {
                 .text_size(rems(size.text()))
                 .text_color(t.foreground)
                 .when_some(self.font, |d, family| d.font_family(family))
-                .child(code.shown().clone())
+                .map(|d| match self.code_text {
+                    Some(text) => d.child(text),
+                    None => d.child(code.shown().clone()),
+                })
                 .into_any_element(),
             Content::Lines(lines) => {
                 let line_height = whole_pixel_line_height(window.rem_size() * size.text(), window.scale_factor());
@@ -509,6 +525,53 @@ mod tests {
         let label = cx.debug_bounds("code-block-label").expect("the first block's header");
         assert!(label.bottom() <= second.top());
         assert!(second.size.height + label.size.height <= first.size.height, "{first:?} {second:?}");
+    }
+
+    /// A block of code selected whole and a numbered block of lines,
+    /// recorded in one frame.
+    struct Selected {
+        frame: crate::primitives::selectable::SelectionFrame<usize>,
+    }
+
+    impl Render for Selected {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.frame.clear();
+            let code = Code::new(Some("sh".into()), "cargo test\ncargo run\n".into());
+            let text = SelectableText::new("code", 0, code.shown().clone()).selected(Some(0..code.shown().len())).frame(&self.frame, 0);
+            let line = |number: u32, text: &'static str| CodeLine {
+                variant: CodeLineVariant::Added,
+                number: Some(number),
+                text: text.into(),
+                hunk_start: false,
+            };
+            div()
+                .w(px(400.))
+                .flex()
+                .flex_col()
+                .child(div().debug_selector(|| "text-block".into()).child(CodeBlock::new("text", code).code_text(text)))
+                .child(CodeBlock::lines("lines", [line(9, "added"), line(10, "more")]))
+        }
+    }
+
+    /// The spec's "Line numbers aren't text": the code alone is text, so a
+    /// whole selection covers its rows and nothing of its header, and a
+    /// numbered block of lines draws no text and no selection at all.
+    #[test]
+    fn a_selected_block_covers_its_code_alone() {
+        crate::primitives::selectable::passes::take();
+        let mut app = test_support::app();
+        let frame = crate::primitives::selectable::SelectionFrame::new();
+        let held = frame.clone();
+        let (_, cx) = app.add_window_view(move |_, _| Selected { frame: held });
+        cx.run_until_parked();
+        let selections = crate::primitives::selectable::passes::take().iter().filter(|pass| **pass == "selection").count();
+        assert_eq!(selections, 2, "a quad per code line, none for the numbered block");
+        let texts = frame.texts();
+        assert_eq!(texts.iter().map(|(key, _)| *key).collect::<Vec<_>>(), [0], "only the code is text");
+        // The header's one line sits above the code.
+        let block = cx.debug_bounds("text-block").expect("drawn");
+        let line = cx.update(|window, _| window.line_height());
+        assert!(texts[0].1.top() >= block.top() + line, "the header isn't text: {texts:?} {block:?}");
     }
 
     struct Host {

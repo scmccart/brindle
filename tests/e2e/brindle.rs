@@ -540,6 +540,11 @@ impl<'a> Run<'a> {
         self.click(&element_pos(name))
     }
 
+    /// [`Run::double_click`] on the element named `name`.
+    pub fn double_click_element(self, name: &str) -> Self {
+        self.double_click(&element_pos(name))
+    }
+
     /// [`Run::right_click`] on the element named `name`.
     pub fn right_click_element(self, name: &str) -> Self {
         self.right_click(&element_pos(name))
@@ -1017,8 +1022,11 @@ pub struct Grid {
 }
 
 /// The first words of an agent zone's dump lines ([`Dump::agent`]).
-const AGENT_LINES: [&str; 39] = [
+const AGENT_LINES: [&str; 40] = [
     "agent ",
+    // The conversation's selection (OpenSpec change
+    // `agents-chat-selection`).
+    "agent-selection ",
     // The session's background work (OpenSpec change
     // `agents-air-background-work`): the shown conversation, the
     // subagents, the tasks, the goal, and the menu (`background` and
@@ -1411,6 +1419,17 @@ impl Dump {
             .iter()
             .filter_map(|line| line.strip_prefix("entry ")?.split_once(' ').map(|(_, rest)| rest))
             .collect()
+    }
+
+    /// The conversation's selection (`--- agent-selection from=… to=…[
+    /// dragging] "TEXT"`) as `from=… to=…[ dragging]` and its text, while
+    /// there is one.
+    pub fn agent_selection(&self) -> Option<(&str, String)> {
+        self.agent.iter().find_map(|line| {
+            let rest = line.strip_prefix("agent-selection ")?;
+            let quote = rest.find(" \"")?;
+            Some((&rest[..quote], unquote(&rest[quote + 1..])?))
+        })
     }
 
     /// The working row's text (`--- working "TEXT"`), while it shows.
@@ -1886,6 +1905,17 @@ pub fn self_test_dump() -> Result {
         lists.completion_rows
     );
     ensure!(lists.focus.as_deref() == Some("agent"), "focus after the rows {:?}", lists.focus);
+    // The conversation's selection (OpenSpec change `agents-chat-selection`).
+    let selection = Dump::parse(
+        "--- agent zone=1 state=ready\n--- entry 2 agent \"a \\\"b\\\" c\"\n\
+         --- agent-selection from=2.0.0:2 to=2.0.0:5 dragging \"\\\"b\\\"\"\n--- prompt status=ready\n",
+    );
+    ensure!(
+        selection.agent_selection() == Some(("from=2.0.0:2 to=2.0.0:5 dragging", "\"b\"".to_string())),
+        "the selection {:?}",
+        selection.agent
+    );
+    ensure!(lists.agent_selection().is_none(), "no selection {:?}", lists.agent);
     // Brindle's `/clear` and `/rename` rows (OpenSpec change
     // `agents-clear-rename`), `/rename` with its hint.
     let zone_rows = Dump::parse(

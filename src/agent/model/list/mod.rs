@@ -20,7 +20,8 @@ use super::failure::ZoneNow;
 use super::notices::{Details, notice_hidden};
 use super::phase::Session;
 use super::startup::{Start, StepRow, startup_rows};
-use super::{Block, ChatModel, RenderStats, Splice, TailItem, ToolSheet, suggestion};
+use super::selection::{ChatPoint, ChatSelection};
+use super::{Block, ChatModel, RenderStats, Splice, TailItem, ToolSheet, Which, suggestion};
 use blocks::{Rich, StepDraw};
 use change::{Due, Mark, Undrawn};
 use facts::Facts;
@@ -80,6 +81,10 @@ pub(super) struct ChatList {
     rows: BTreeMap<(EntryId, usize), AttachedState>,
     /// The bytes of each row still loading, as its pieces arrive.
     fetched: BTreeMap<(EntryId, usize), Vec<u8>>,
+    /// The selection in this list's texts (OpenSpec change
+    /// `agents-chat-selection`, decision 5): it follows the blocks, and a
+    /// reset and a new log drop it.
+    selection: ChatSelection,
 }
 
 /// What the list reads of the rest of the zone as it draws: the session's
@@ -179,6 +184,26 @@ impl ChatList {
 
     pub(super) fn blocks(&self) -> &[Block] {
         &self.blocks
+    }
+
+    /// The selection in this list's texts.
+    pub(super) fn selection(&self) -> &ChatSelection {
+        &self.selection
+    }
+
+    /// A press on a text at `at` ([`ChatSelection::press`]).
+    fn select_press(&mut self, at: ChatPoint, clicks: usize, shift: bool) {
+        self.selection.press(at, clicks, shift, &self.blocks);
+    }
+
+    /// The drag moved to `at`: whether the selection changed.
+    fn select_drag(&mut self, at: ChatPoint) -> bool {
+        self.selection.drag_to(at, &self.blocks)
+    }
+
+    /// Drops the selection: whether there was one.
+    pub(super) fn clear_selection(&mut self) -> bool {
+        self.selection.clear()
     }
 
     /// The facts kept as copies are applied.
@@ -478,6 +503,54 @@ impl ChatModel {
     pub fn message_text(&self, id: EntryId) -> Option<&str> {
         self.list.message_text(id)
     }
+
+    // The conversation's selection (OpenSpec change `agents-chat-selection`,
+    // decision 5): each list holds its own, and the view's pointer goes to
+    // the list it draws.
+
+    /// The selection in list `which`.
+    pub fn selection_of(&self, which: Which) -> &ChatSelection {
+        self.list_of(which).selection()
+    }
+
+    /// A press on a text of list `which` at `at`, with `clicks` and
+    /// `shift`: a drag starts there, or a made selection's head moves.
+    pub fn select_press(&mut self, which: Which, at: ChatPoint, clicks: usize, shift: bool) {
+        if let Some(list) = self.list_of_mut(which) {
+            list.select_press(at, clicks, shift);
+        }
+    }
+
+    /// The drag in list `which` moved to `at`: whether its selection
+    /// changed, so the view draws again only then.
+    pub fn select_drag(&mut self, which: Which, at: ChatPoint) -> bool {
+        self.list_of_mut(which).is_some_and(|list| list.select_drag(at))
+    }
+
+    /// The drag in list `which` ended: whether its selection changed. It
+    /// writes nothing anywhere (decision 11).
+    pub fn select_release(&mut self, which: Which) -> bool {
+        self.list_of_mut(which).is_some_and(|list| list.selection.release())
+    }
+
+    /// Drops list `which`'s selection: whether there was one.
+    pub fn clear_selection(&mut self, which: Which) -> bool {
+        self.list_of_mut(which).is_some_and(ChatList::clear_selection)
+    }
+
+    /// While a drag is held in list `which`, the first and last points it
+    /// can reach ([`ChatSelection::reach_ends`]).
+    pub fn selection_reach(&self, which: Which) -> Option<(ChatPoint, ChatPoint)> {
+        let list = self.list_of(which);
+        list.selection.reach_ends(&list.blocks)
+    }
+
+    /// What `Copy` gives from list `which` (decision 6): its selection's
+    /// shown text, `None` with nothing selected.
+    pub fn selection_text(&self, which: Which) -> Option<String> {
+        let list = self.list_of(which);
+        list.selection.copy_text(&list.blocks)
+    }
 }
 
 #[cfg(test)]
@@ -564,6 +637,125 @@ mod tests {
         list.fetch(EntryId(1), 0, &[1]);
         list.close_rows();
         assert!(list.rows.is_empty() && list.fetched.is_empty());
+    }
+
+    /// A point in text 0 of entry `entry`'s part `part`.
+    fn at(entry: u64, part: usize, offset: usize) -> ChatPoint {
+        ChatPoint { entry: EntryId(entry), part, text: 0, offset }
+    }
+
+    /// Selects `from..to` in entry `entry`'s part `part`, through the
+    /// model's press, drag and release.
+    fn select(zone: &mut Zone, which: Which, (entry, part): (u64, usize), from: usize, to: usize) {
+        zone.model.select_press(which, at(entry, part, from), 1, false);
+        zone.model.select_drag(which, at(entry, part, to));
+        zone.model.select_release(which);
+    }
+
+    /// OpenSpec change `agents-chat-selection` task 3.2: text appended to a
+    /// streaming message keeps a selection in it, a part and a new part
+    /// after it alike.
+    #[test]
+    fn a_streaming_append_keeps_the_selection() {
+        use crate::agent::transcript::Event;
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("hi")), added(2, agent("The quick brown fox."))]);
+        select(&mut zone, Which::Main, (2, 0), 4, 9);
+        assert_eq!(zone.model.selection_text(Which::Main).as_deref(), Some("quick"));
+        zone.feed(&[Event::Appended { id: EntryId(2), text: " Jumps.".into() }]);
+        zone.feed(&[Event::Appended { id: EntryId(2), text: "\n\nA new part.".into() }]);
+        assert_eq!(zone.model.blocks().iter().filter(|block| block.entry == EntryId(2)).count(), 2);
+        assert_eq!(zone.model.selection_text(Which::Main).as_deref(), Some("quick"));
+    }
+
+    /// Task 3.2: a part re-rendered into fewer texts moves an end in a text
+    /// that went to the end of the entry's last text.
+    #[test]
+    fn a_rerender_into_fewer_texts_moves_the_end() {
+        let session = Session::new();
+        let context = quiet(&session);
+        let mut list = list_of(vec![(1, user("hi")), (2, agent("One two.\n\n| a | b |\n|---|---|\n| c | d |"))]);
+        list.draw(Due::All, &context);
+        list.selection = ChatSelection::Made {
+            anchor: at(2, 0, 4),
+            head: ChatPoint { entry: EntryId(2), part: 1, text: 3, offset: 1 },
+        };
+        let whole = Copied::Whole(agent("One two."));
+        list.absorb(&Changes::default(), vec![(EntryId(2), whole)]);
+        list.draw(Due::All, &context);
+        assert_eq!(list.selection.ends(), Some((at(2, 0, 4), at(2, 0, 8))));
+        assert_eq!(list.selection.copy_text(&list.blocks).as_deref(), Some("two."));
+    }
+
+    /// Task 3.2: a trim that takes the selected entry drops the selection;
+    /// one that takes only earlier entries keeps it.
+    #[test]
+    fn a_trim_drops_a_selection_in_an_entry_it_takes() {
+        use crate::agent::transcript::Event;
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("one")), added(2, agent("two words")), added(3, user("three words"))]);
+        select(&mut zone, Which::Main, (3, 0), 0, 5);
+        zone.feed(&[Event::Trimmed { through: EntryId(1), dropped: 1 }]);
+        assert_eq!(zone.model.selection_text(Which::Main).as_deref(), Some("three"), "an earlier entry went");
+        select(&mut zone, Which::Main, (2, 0), 0, 3);
+        zone.feed(&[Event::Trimmed { through: EntryId(2), dropped: 1 }]);
+        assert_eq!(*zone.model.selection_of(Which::Main), ChatSelection::None);
+    }
+
+    /// Task 3.2: a reset (a replay) and a new log drop the selection.
+    #[test]
+    fn a_reset_and_a_new_log_drop_the_selection() {
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("hello there"))]);
+        select(&mut zone, Which::Main, (1, 0), 0, 5);
+        zone.replay(&[ready(), added(1, user("hello there"))]);
+        assert_eq!(*zone.model.selection_of(Which::Main), ChatSelection::None, "a replay");
+        select(&mut zone, Which::Main, (1, 0), 0, 5);
+        let session = Session::new();
+        zone.model.list.new_log(&quiet(&session));
+        assert_eq!(*zone.model.selection_of(Which::Main), ChatSelection::None, "a new log");
+    }
+
+    /// Task 3.2: showing a subagent drops the main conversation's
+    /// selection; one made in the subagent's goes when main shows again,
+    /// and showing the subagent again starts with none.
+    #[test]
+    fn a_switch_to_a_subagent_and_back_drops_the_selection() {
+        use crate::agent::model::Shown;
+        use crate::agent::transcript::{Child, ChildLog, ChildState, Event, ThreadId};
+        let child = Child {
+            thread: ThreadId(3),
+            parent: None,
+            name: "Explore".into(),
+            task: String::new(),
+            call: None,
+            state: ChildState::Running,
+            log: ChildLog::Kept,
+        };
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go there")), Event::Child { child }]);
+        select(&mut zone, Which::Main, (1, 0), 0, 2);
+        let explore = Shown::Child(ThreadId(3));
+        zone.model.show(explore);
+        assert_eq!(*zone.model.selection_of(Which::Main), ChatSelection::None, "left main");
+        let fold = |zone: &mut Zone| {
+            let (thread, changes) = zone.shared.take_thread_changes().expect("the watched copy changed");
+            let (_, transcript) = zone.shared.thread().expect("watched");
+            let copy = zone.model.copy_thread_changes(thread, transcript, changes).expect("shown");
+            zone.model.absorb_thread(copy);
+            zone.model.draw_subagent(Due::All);
+        };
+        zone.shared.watch_page(ThreadId(3), &[added(1, agent("child says")).to_value()]).unwrap();
+        fold(&mut zone);
+        select(&mut zone, Which::Subagent, (1, 0), 0, 5);
+        assert_eq!(zone.model.selection_text(Which::Subagent).as_deref(), Some("child"));
+        assert_eq!(zone.model.selection_text(Which::Main), None, "each list its own");
+        zone.model.show(Shown::Main);
+        assert_eq!(*zone.model.selection_of(Which::Subagent), ChatSelection::None);
+        zone.model.show(explore);
+        zone.shared.watch_page(ThreadId(3), &[added(1, agent("child says")).to_value()]).unwrap();
+        fold(&mut zone);
+        assert_eq!(*zone.model.selection_of(Which::Subagent), ChatSelection::None, "shown again");
     }
 
     #[test]

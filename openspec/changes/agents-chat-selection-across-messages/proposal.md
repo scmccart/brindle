@@ -1,6 +1,6 @@
 # Proposal
 
-**Depends on:** `agents-chat-selection` (its `ChatSelection` model with `Reach::{Text, Entry}`, `SelectableText`, `SelectionFrame`, `MessageScroller::scroll_by` and `hold_follow`, edge scrolling, `Copy` in an agent zone, and the `--- agent-selection` dump line), implemented and archived.
+**Depends on:** `agents-chat-selection` (its `ChatSelection` model, whose drag clamps to the anchor's entry, `SelectableText`, `SelectionFrame`, `MessageScroller::scroll_by` and `hold_follow`, edge scrolling, `Copy` in an agent zone, and the `--- agent-selection` dump line), implemented and archived.
 **Next:** nothing depends on it.
 
 **Status: proposal stage (2026-12-14).** Split out of `agents-chat-selection` by the user's decision of 2026-12-14: that change selects within one text and within one message or open thought, and never across messages, as Zed's agent panel does. This is its design's step 3. It has no design, specs or tasks yet.
@@ -13,7 +13,7 @@ The user narrowed the first change to Zed's behaviour (a selection never leaves 
 
 ## What Changes (to design)
 
-- A third reach, `Reach::Conversation`, in `ChatSelection`: a drag's head no longer clamps to the anchor's entry, so a selection runs from one message, thought or text across the entries after or before it, in reading order. The points already name an `EntryId`, so the model widens rather than changes.
+- A reach in `ChatSelection` (`Reach::{Entry, Conversation}`, brought back now that there are two; `agents-chat-selection` dropped its one-valued `Reach` under `types R12`): with `Conversation` a drag's head no longer clamps to the anchor's entry, so a selection runs from one message, thought or text across the entries after or before it, in reading order. The points already name an `EntryId`, so the model widens rather than changes.
 - Hit testing over every drawn text in the zone, not just the anchor entry's, with the same nearest-text rule.
 - The unselectable items between messages (tool call lines, permissions, notices, failures, markers, the plan, closed thoughts): what a selection draws over them and what a copy gives for them (nothing, or a one-line label).
 - `copy_text` joining entries (a blank line between messages), and a selection whose ends are scrolled out of view still copying by identity, across entries the list hasn't laid out.

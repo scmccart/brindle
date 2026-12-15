@@ -294,6 +294,7 @@ impl ChatList {
                 }
             }
             self.auto_open = None;
+            self.selection.clear();
             self.rendered.clear();
             self.texts.clear();
             self.facts = Facts::read(&self.entries);
@@ -353,6 +354,7 @@ impl ChatList {
         self.undrawn.rows.extend(moved);
         let gone = self.blocks.partition_point(|block| block.entry <= through);
         self.blocks.drain(..gone);
+        self.follow_selection();
         (gone > 0).then_some(Splice { range: 0..gone, count: 0 })
     }
 
@@ -550,6 +552,12 @@ impl ChatList {
         splices
     }
 
+    /// The selection follows the blocks as they are now (OpenSpec change
+    /// `agents-chat-selection`, decision 8).
+    pub(in crate::agent::model) fn follow_selection(&mut self) {
+        self.selection.follow(&self.blocks);
+    }
+
     /// What a change from outside the transcript can move, after its
     /// draw: the tool rows (`rows`), the failure alerts' actions, the
     /// newest step group and, last, the working row's splice.
@@ -561,6 +569,7 @@ impl ChatList {
         // The newest step group follows the turn (`agents-tool-steps`).
         splices.extend(self.refresh_steps(context));
         splices.extend(self.working(context));
+        self.follow_selection();
         splices
     }
 
@@ -570,6 +579,7 @@ impl ChatList {
     /// finishes, the thoughts as the turn now says, the step groups and,
     /// last, the working row's splice.
     pub(in crate::agent::model) fn new_log(&mut self, context: &Context) -> Vec<Splice> {
+        self.selection.clear();
         self.toggled.clear();
         self.steps_toggled.clear();
         self.rows.clear();

@@ -11,6 +11,8 @@ pub mod layer;
 pub mod nav;
 pub mod overlay;
 pub mod placement;
+pub mod selectable;
+pub mod text_selection;
 pub mod theme_scope;
 
 pub use chat::{ChatInset, ChatSurface, PartSpace, RemScope, chat_inset, drop_frame};
@@ -26,6 +28,8 @@ pub use overlay::{
     BACKDROP_TARGET, DismissTarget, ENTER_DURATION, Overlay, OverlayKind, deferred_priority, dismiss_on_request, dismiss_target,
     enter_animation_id, initial_focus, restore_focus, wrap_in_deferred,
 };
+pub use selectable::{SELECTION_OPACITY, SelectableText, SelectionFrame, TextPress};
+pub use text_selection::{Granularity, Hit};
 pub use theme_scope::ThemeScope;
 pub use placement::{
     Align, Anchored, EDGE_MARGIN, Placement, SIDE_OFFSET, Side, anchor_trigger, available_height, place, place_within,

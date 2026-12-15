@@ -34,16 +34,29 @@
 //!   header row bold with a line under it, a line between body rows, each
 //!   column aligned from its [`ColumnAlign`], cells wrapping.
 //!
-//! **Links.** A text with links is an `InteractiveText`. A press released
-//! over the same link calls `.on_link` with the link and the modifiers held
-//! at the release; the owner decides what that means (its own gesture). The
-//! pointer is a pointing hand over a link only while the modifiers the
-//! owner named (`.link_modifiers`) are held ([`holds_modifiers`]); a
-//! pointer move that changes that redraws the window, and an owner whose
-//! focused ancestor sees a modifiers change redraws too
-//! (`on_modifiers_changed`), so a still pointer follows the keys. A link
-//! with a tooltip shows it on hover ([`tooltip_at`]); one without shows
-//! none.
+//! **Texts.** Every paragraph, heading, table cell and code block's code is
+//! a [`SelectableText`] (OpenSpec change `agents-chat-selection`), numbered
+//! in the walk [`text_leaves`] gives. A selectable response
+//! (`.selectable(frame, key)`) records each text in its owner's
+//! [`SelectionFrame`], draws the ranges its owner names (`.selected`), and
+//! reports a press on a text that no link took (`.on_select_press`); it
+//! keeps no selection of its own and writes no clipboard.
+//!
+//! **Links.** A press released over the same link calls `.on_link` with the
+//! link and the modifiers held at the release; the owner decides what that
+//! means (its own gesture). In a response that takes select presses a link
+//! takes a press only while the modifiers the owner named
+//! (`.link_modifiers`) are held, so a plain press on one starts a selection;
+//! otherwise it takes any. The pointer is a pointing hand over a link only
+//! while those modifiers are held ([`holds_modifiers`]); a pointer move that
+//! changes that redraws the window, and an owner whose focused ancestor sees
+//! a modifiers change redraws too (`on_modifiers_changed`), so a still
+//! pointer follows the keys. A link with a tooltip reports the pointer
+//! coming and going (`.on_link_hover`) to the owner, which holds its
+//! `HoverCardState` as for a citation's card and names the open one
+//! (`.open_link_tooltip`): its [`Tooltip`] is drawn above the link's start,
+//! on top of what follows. gpui keeps its own tooltip helpers to its
+//! elements, so a response without such an owner shows no link tooltip.
 //!
 //! **Citations** (Inline Citation, OpenSpec change
 //! `agents-ui-reference-gaps`). A citation is a run of its text
@@ -63,16 +76,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, CursorStyle, DispatchPhase, ElementId, Font, FontStyle, FontWeight, HitboxBehavior, Hsla,
-    InteractiveElement, InteractiveText, IntoElement, Modifiers, MouseMoveEvent, ParentElement, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement, StrikethroughStyle, StyledText, Styled, TextAlign, TextLayout, TextRun, UnderlineStyle, Window, canvas, div,
-    point, prelude::FluentBuilder, px, rems, size,
+    AnyElement, App, AvailableSpace, ElementId, Font, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement, Modifiers,
+    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, TextAlign, TextLayout,
+    TextRun, UnderlineStyle, Window, canvas, div, point, prelude::FluentBuilder, px, rems,
 };
 
 use crate::components::code_block::{CodeBlock, OnCopy};
 use crate::components::tooltip::Tooltip;
 use crate::icon::Icon;
-use crate::primitives::hit_targets::{hit_targets_enabled, record_hit_target};
+use crate::primitives::hit_targets::hit_targets_enabled;
+use crate::primitives::selectable::{SelectableText, SelectionFrame, TextPress};
 use crate::style::{CHECKBOX_RADIUS, CHECKBOX_TICK_SIZE, checkbox_style, popover_style};
 use crate::theme::{ActiveTheme, Tokens};
 
@@ -584,6 +597,190 @@ pub fn tooltip_at(links: &[InlineLink], index: usize) -> Option<&SharedString> {
     links.iter().find(|link| link.range.contains(&index)).and_then(|link| link.tooltip.as_ref())
 }
 
+// ---- the texts, for selecting and copying -----------------------------------------
+
+/// What kind of text a [`TextLeaf`] is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LeafKind {
+    Paragraph,
+    Heading,
+    /// A code block's code, and whether its text ended in a line break that
+    /// isn't drawn ([`Code::copy_text`] gives it back).
+    Code { ends_in_break: bool },
+    /// A table cell: the table's number among the response's tables, its
+    /// row as drawn (0 the head, body rows from 1) and its column.
+    Cell { table: usize, row: usize, column: usize },
+}
+
+/// Where a [`TextLeaf`] sits in a list: the outermost list's number among
+/// the response's lists, how deep it is nested (0 in an outermost list's
+/// item), and, on an item's first text, the item's marker as shown (`•`,
+/// `3.`, `[ ]`, `3. [x]`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemPlace {
+    pub list: usize,
+    pub depth: usize,
+    pub marker: Option<SharedString>,
+}
+
+/// One selectable text of a response, in the order [`Response`] draws
+/// them: its index in that walk (each paragraph, heading, table cell and
+/// code block one, as the element ids count them), the string it shows,
+/// its kind, its list item if it is in one, and how many quotes hold it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextLeaf {
+    pub index: usize,
+    pub text: SharedString,
+    pub kind: LeafKind,
+    pub item: Option<ItemPlace>,
+    pub quote: usize,
+}
+
+/// The texts `blocks` draw, in [`Response`]'s walk order. List markers,
+/// task marks, quote bars and rules are not texts; neither are a code
+/// block's line numbers.
+pub fn text_leaves<'a>(blocks: impl IntoIterator<Item = &'a RichBlock>) -> Vec<TextLeaf> {
+    let mut walk = LeafWalk::default();
+    for block in blocks {
+        walk.block(block);
+    }
+    walk.leaves
+}
+
+#[derive(Default)]
+struct LeafWalk {
+    leaves: Vec<TextLeaf>,
+    lists: usize,
+    tables: usize,
+    quote: usize,
+    /// The list item being walked: its outermost list, its depth, and the
+    /// marker its first text takes, until a text takes it.
+    item: Option<(usize, usize, Option<SharedString>)>,
+}
+
+impl LeafWalk {
+    fn push(&mut self, text: SharedString, kind: LeafKind) {
+        let item = self.item.as_mut().map(|(list, depth, marker)| ItemPlace { list: *list, depth: *depth, marker: marker.take() });
+        self.leaves.push(TextLeaf { index: self.leaves.len(), text, kind, item, quote: self.quote });
+    }
+
+    fn block(&mut self, block: &RichBlock) {
+        match block {
+            RichBlock::Paragraph(text) => self.push(text.text().clone(), LeafKind::Paragraph),
+            RichBlock::Heading { text, .. } => self.push(text.text().clone(), LeafKind::Heading),
+            RichBlock::Code(code) => self.push(code.shown().clone(), LeafKind::Code { ends_in_break: code.ends_in_break }),
+            RichBlock::List { kind, items } => {
+                let outer = self.item.clone();
+                let (list, depth) = match &outer {
+                    Some((list, depth, _)) => (*list, depth + 1),
+                    None => {
+                        self.lists += 1;
+                        (self.lists - 1, 0)
+                    }
+                };
+                for (index, item) in items.iter().enumerate() {
+                    let shown = list_marker(*kind, index, item.task);
+                    let mark = item.task.map(|task| match task {
+                        Task::Open => "[ ]",
+                        Task::Done => "[x]",
+                    });
+                    let own = match (shown, mark) {
+                        (Some(shown), Some(mark)) => Some(SharedString::from(format!("{shown} {mark}"))),
+                        (Some(shown), None) => Some(shown),
+                        (None, Some(mark)) => Some(SharedString::from(mark)),
+                        (None, None) => None,
+                    };
+                    // An item that opens with a nested list: the outer
+                    // item's marker, not yet taken, goes before its own.
+                    let pending = self.item.as_mut().and_then(|(_, _, marker)| marker.take());
+                    let marker = match (pending, own) {
+                        (Some(outer), Some(own)) => Some(SharedString::from(format!("{outer} {own}"))),
+                        (outer, own) => own.or(outer),
+                    };
+                    self.item = Some((list, depth, marker));
+                    for block in &item.blocks {
+                        self.block(block);
+                    }
+                }
+                self.item = outer.map(|(list, depth, _)| (list, depth, None));
+            }
+            RichBlock::Quote(blocks) => {
+                self.quote += 1;
+                for block in blocks {
+                    self.block(block);
+                }
+                self.quote -= 1;
+            }
+            RichBlock::Table(table) => {
+                let number = self.tables;
+                self.tables += 1;
+                let head = table.piece().edges().head.then(|| (0, table.head()));
+                let rows = head.into_iter().chain(table.rows().iter().enumerate().map(|(at, row)| (at + 1, row.as_slice())));
+                for (row, cells) in rows {
+                    for (column, cell) in cells.iter().enumerate() {
+                        self.push(cell.text().clone(), LeafKind::Cell { table: number, row, column });
+                    }
+                }
+            }
+            RichBlock::Rule => {}
+        }
+    }
+}
+
+/// What goes between two texts in a copy: a tab between a table row's
+/// cells and a line break between its rows, a line break between texts of
+/// one list, and a blank line between other blocks.
+fn leaf_separator(before: &TextLeaf, after: &TextLeaf) -> &'static str {
+    if let (LeafKind::Cell { table: a, row: ra, .. }, LeafKind::Cell { table: b, row: rb, .. }) = (&before.kind, &after.kind)
+        && a == b
+    {
+        return if ra == rb { "\t" } else { "\n" };
+    }
+    match (&before.item, &after.item) {
+        (Some(a), Some(b)) if a.list == b.list => "\n",
+        (Some(_) | None, Some(_) | None) => "\n\n",
+    }
+}
+
+/// The text a copy of `ranges` gives (OpenSpec change
+/// `agents-chat-selection`, decision 6), each a text's index in `leaves`
+/// and the bytes of it selected, in reading order: each selected slice; an
+/// item's marker and a space before its first text when the range covers
+/// that text from its start; a code block's line break back after its code
+/// when the range reaches the code's end; and [`leaf_separator`]'s
+/// separators between texts, less a line break already written. Indexes
+/// that name no text are skipped, and ranges are clamped to their text and
+/// floored to char boundaries.
+pub fn leaf_copy_text(leaves: &[TextLeaf], ranges: &[(usize, Range<usize>)]) -> String {
+    use crate::primitives::text_selection::floor_char;
+    let mut out = String::new();
+    let mut last: Option<&TextLeaf> = None;
+    for (index, range) in ranges {
+        let Some(leaf) = leaves.get(*index) else { continue };
+        let text = leaf.text.as_ref();
+        let (start, end) = (floor_char(text, range.start), floor_char(text, range.end));
+        if let Some(before) = last {
+            let separator = leaf_separator(before, leaf);
+            let written = out.ends_with('\n') && separator.starts_with('\n');
+            out.push_str(if written { &separator[1..] } else { separator });
+        }
+        if start == 0
+            && let Some(marker) = leaf.item.as_ref().and_then(|item| item.marker.as_ref())
+        {
+            out.push_str(marker);
+            out.push(' ');
+        }
+        out.push_str(&text[start..end.max(start)]);
+        if let LeafKind::Code { ends_in_break: true } = leaf.kind
+            && end == text.len()
+        {
+            out.push('\n');
+        }
+        last = Some(leaf);
+    }
+    out
+}
+
 /// A heading level's text size, when it isn't the size around it.
 fn heading_size(level: HeadingLevel) -> Option<gpui::Rems> {
     match level {
@@ -623,6 +820,24 @@ pub enum ResponseTarget {
 /// How the owner names a response's parts.
 type NameTarget = Rc<dyn Fn(ResponseTarget) -> SharedString + 'static>;
 
+/// How the owner names a response's texts, by their index in the walk.
+type NameText = Rc<dyn Fn(usize) -> SharedString + 'static>;
+
+/// Puts a text, by its index in the walk, in the owner's selection frame.
+pub(crate) type InFrame = Rc<dyn Fn(SelectableText, usize) -> SelectableText + 'static>;
+
+/// A link's place in a response, as a [`CitationKey`] is a citation's: the
+/// text that holds it, in the walk's order, and its index among that
+/// text's links.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LinkKey {
+    pub text: usize,
+    pub index: usize,
+}
+
+type OnLinkHover = Rc<dyn Fn(Option<LinkKey>, &mut Window, &mut App) + 'static>;
+pub(crate) type OnSelectPress = Rc<dyn Fn(&TextPress, &mut Window, &mut App) + 'static>;
+
 /// A response: rich-text blocks the owner gives as plain data. See the
 /// module doc.
 #[derive(IntoElement)]
@@ -637,6 +852,12 @@ pub struct Response {
     on_citation_hover: Option<OnCitationHover>,
     open_citation: Option<CitationKey>,
     hit_targets: Option<NameTarget>,
+    text_targets: Option<NameText>,
+    frame: Option<InFrame>,
+    selected: Rc<[(usize, Range<usize>)]>,
+    on_select_press: Option<OnSelectPress>,
+    on_link_hover: Option<OnLinkHover>,
+    open_link_tooltip: Option<LinkKey>,
 }
 
 impl Response {
@@ -653,7 +874,65 @@ impl Response {
             on_citation_hover: None,
             open_citation: None,
             hit_targets: None,
+            text_targets: None,
+            frame: None,
+            selected: Rc::from([]),
+            on_select_press: None,
+            on_link_hover: None,
+            open_link_tooltip: None,
         }
+    }
+
+    /// Records each text in `frame` as it paints, under `key` of its index
+    /// in the walk ([`text_leaves`]' index), so the owner can hit-test a
+    /// drag over them.
+    pub fn selectable<K: Clone + PartialEq + 'static>(
+        mut self,
+        frame: &SelectionFrame<K>,
+        key: impl Fn(usize) -> K + 'static,
+    ) -> Self {
+        let frame = frame.clone();
+        self.frame = Some(Rc::new(move |text: SelectableText, index| text.frame(&frame, key(index))));
+        self
+    }
+
+    /// The range of each text drawn selected, by its index in the walk, as
+    /// the owner holds the selection.
+    pub fn selected(mut self, ranges: impl IntoIterator<Item = (usize, Range<usize>)>) -> Self {
+        self.selected = ranges.into_iter().collect();
+        self
+    }
+
+    /// Called on a primary press on a text that no link or citation took
+    /// (one takes a press only with the link modifiers held): the text's
+    /// index in the walk, the offset nearest the pointer, the click count
+    /// and shift. With it the texts show the I-beam.
+    pub fn on_select_press(mut self, on_press: impl Fn(&TextPress, &mut Window, &mut App) + 'static) -> Self {
+        self.on_select_press = Some(Rc::new(on_press));
+        self
+    }
+
+    /// Names each text as a hit target by its index in the walk, recorded
+    /// over its bounds (test instrumentation).
+    pub fn text_targets(mut self, name: impl Fn(usize) -> SharedString + 'static) -> Self {
+        self.text_targets = Some(Rc::new(name));
+        self
+    }
+
+    /// Called as the pointer comes over a link that has a tooltip (`Some`)
+    /// or leaves it (`None`), for the owner's [`HoverCardState`].
+    ///
+    /// [`HoverCardState`]: crate::components::hover_card::HoverCardState
+    pub fn on_link_hover(mut self, on_hover: impl Fn(Option<LinkKey>, &mut Window, &mut App) + 'static) -> Self {
+        self.on_link_hover = Some(Rc::new(on_hover));
+        self
+    }
+
+    /// The link whose tooltip shows, as the owner's state says: drawn above
+    /// the link's start.
+    pub fn open_link_tooltip(mut self, key: Option<LinkKey>) -> Self {
+        self.open_link_tooltip = key;
+        self
     }
 
     /// Names the code blocks' copy buttons, the links and the citations as
@@ -727,9 +1006,13 @@ struct Draw<'a> {
     color: Hsla,
     code_family: Option<SharedString>,
     line_height: Pixels,
-    /// The link modifiers are held: links show the pointing hand.
-    armed: bool,
     link_modifiers: Modifiers,
+    frame: Option<InFrame>,
+    selected: Rc<[(usize, Range<usize>)]>,
+    on_select_press: Option<OnSelectPress>,
+    text_targets: Option<NameText>,
+    on_link_hover: Option<OnLinkHover>,
+    open_link_tooltip: Option<LinkKey>,
     on_link: Option<OnLink>,
     on_copy: Option<OnCopy>,
     on_citation: Option<OnCitation>,
@@ -765,7 +1048,9 @@ impl Draw<'_> {
                 let index = self.codes;
                 self.codes += 1;
                 let name = self.name_target.as_ref().map(|name| name(ResponseTarget::CopyCode { block: self.top, index }));
+                let text = self.selectable(n, code.shown().clone());
                 CodeBlock::new(("response-code", n), code.clone())
+                    .code_text(text)
                     .when_some(self.code_family.clone(), |block, family| block.font(family))
                     .on_copy_shared(self.on_copy.clone())
                     .hit_target_shared(name)
@@ -890,38 +1175,46 @@ impl Draw<'_> {
             .into_any_element()
     }
 
-    /// One text: styled runs, and links when it has any.
+    /// A selectable text numbered `n` in the walk, with what every text
+    /// takes from its owner: its selected range, its press, its place in
+    /// the owner's frame and its name.
+    fn selectable(&self, n: usize, text: SharedString) -> SelectableText {
+        let selected = self.selected.iter().find(|(at, _)| *at == n).map(|(_, range)| range.clone());
+        let text = SelectableText::new(("response-text", n), n, text)
+            .selected(selected)
+            .on_press_shared(self.on_select_press.clone())
+            .hit_target(self.text_targets.as_ref().map(|name| name(n)));
+        match &self.frame {
+            Some(frame) => frame(text, n),
+            None => text,
+        }
+    }
+
+    /// One text: styled runs, selectable, and links and citations when it
+    /// has any.
     fn inline(&mut self, inline: &Inline, bold: bool) -> AnyElement {
         let n = self.number();
         let base = RunBase { font: self.base.clone(), color: self.color, bold, code_family: self.code_family.clone() };
-        let styled = StyledText::new(inline.text().clone()).with_runs(text_runs(inline, &base, self.t));
-        let wrapper = div().debug_selector(move || format!("response-text {n}")).w_full().min_w_0();
-        let targets = self.part_targets(inline, &styled);
-        let has_tooltip = inline.links().iter().any(|link| link.tooltip.is_some());
-        let citations: Rc<[InlineCitation]> = inline.citations().into();
-        let cites = !citations.is_empty() && (self.on_citation.is_some() || self.on_citation_hover.is_some());
-        if !cites && (inline.links().is_empty() || (self.on_link.is_none() && !has_tooltip)) {
-            return wrapper
-                .child(styled)
-                .when_some(targets, |d, targets| d.relative().child(targets))
-                .into_any_element();
-        }
-        let layout = styled.layout().clone();
+        let firsts = self.part_targets(inline);
+        let mut text = self
+            .selectable(n, inline.text().clone())
+            .runs(text_runs(inline, &base, self.t))
+            .first_char_targets(firsts);
+        let layout = text.layout().clone();
+        let wrapper = div().debug_selector(move || format!("response-text {n}")).w_full().min_w_0().relative();
         let links: Rc<[InlineLink]> = inline.links().into();
-        let mut text = InteractiveText::new(("response-link", n), styled);
+        let citations: Rc<[InlineCitation]> = inline.citations().into();
         // Links' ranges, then citations': a press on either asks its owner.
         let on_link = self.on_link.clone().filter(|_| !links.is_empty());
         let on_citation = self.on_citation.clone().filter(|_| !citations.is_empty());
-        let guarded = on_link.is_some() || on_citation.is_some();
-        if guarded {
-            let ranges = links
+        if on_link.is_some() || on_citation.is_some() {
+            let ranges: Rc<[Range<usize>]> = links
                 .iter()
                 .map(|link| link.range.clone())
                 .chain(citations.iter().map(|citation| citation.range.clone()))
                 .collect();
             let (links, citations) = (links.clone(), citations.clone());
-            text = text.on_click(ranges, move |ix: usize, window: &mut Window, cx: &mut App| {
-                let modifiers = window.modifiers();
+            text = text.pressable(ranges, self.link_modifiers, move |ix, modifiers, window, cx| {
                 match (links.get(ix), ix.checked_sub(links.len()).and_then(|at| citations.get(at))) {
                     (Some(link), _) => {
                         if let Some(on_link) = &on_link {
@@ -937,58 +1230,62 @@ impl Draw<'_> {
                 }
             });
         }
-        if has_tooltip {
-            let scope = self.scope;
-            text = text.tooltip(move |ix, window, cx| {
-                tooltip_at(&links, ix).map(|tooltip| Tooltip::new(tooltip.clone()).in_scope(scope).build(window, cx))
+        // The pointer over a link with a tooltip, or a citation's run, or
+        // off them, for the owner's tooltip and card.
+        let link_hover = self.on_link_hover.clone().filter(|_| links.iter().any(|link| link.tooltip.is_some()));
+        let cite_hover = self.on_citation_hover.clone().filter(|_| !citations.is_empty());
+        if link_hover.is_some() || cite_hover.is_some() {
+            let (links, citations) = (links.clone(), citations.clone());
+            let (link_hover, cite_hover) = (link_hover.clone(), cite_hover.clone());
+            text = text.on_hover(move |index, window, cx| {
+                if let Some(on_hover) = &link_hover {
+                    let found = index.and_then(|index| {
+                        links.iter().position(|link| link.tooltip.is_some() && link.range.contains(&index))
+                    });
+                    on_hover(found.map(|index| LinkKey { text: n, index }), window, cx);
+                }
+                if let Some(on_hover) = &cite_hover {
+                    let found = index.and_then(|index| citations.iter().position(|c| c.range.contains(&index)));
+                    on_hover(found.map(|index| CitationKey { text: n, index }), window, cx);
+                }
             });
         }
-        // The pointer over a citation's run, or off them (the text left
-        // too), for the owner's card; the open one's card above its run.
-        if cites && let Some(on_hover) = self.on_citation_hover.clone() {
-            let at = citations.clone();
-            let over = on_hover.clone();
-            text = text.on_hover(move |index, _, window, cx| {
-                let found = index.and_then(|index| at.iter().position(|c| c.range.contains(&index)));
-                over(found.map(|index| CitationKey { text: n, index }), window, cx);
-            });
-            let open = self.open_citation.filter(|key| key.text == n);
-            let card = open.and_then(|key| {
-                let citation = citations.get(key.index)?.clone();
-                let label: SharedString = inline.text().get(citation.range.clone()).unwrap_or_default().to_string().into();
-                Some(citation_card(key, citation, label, layout.clone(), self.t, on_hover.clone()))
-            });
-            let left = on_hover;
-            return wrapper
-                .id(("response-cited", n))
-                .relative()
-                .on_hover(move |hovered, window, cx| {
-                    if !hovered {
-                        left(None, window, cx);
-                    }
-                })
-                .child(text)
-                .children(card)
-                .when(guarded, |d| d.child(pointer_guard(self.armed, self.link_modifiers)))
-                .children(targets)
-                .into_any_element();
-        }
+        let tooltip = self.open_link_tooltip.filter(|key| key.text == n).and_then(|key| {
+            let link = links.get(key.index)?;
+            let label = link.tooltip.clone()?;
+            Some(link_tooltip(key, label, link.range.start, layout.clone(), self.scope))
+        });
+        let Some(on_hover) = cite_hover else {
+            return wrapper.child(text).children(tooltip).into_any_element();
+        };
+        // The open citation's card above its run.
+        let open = self.open_citation.filter(|key| key.text == n);
+        let card = open.and_then(|key| {
+            let citation = citations.get(key.index)?.clone();
+            let label: SharedString = inline.text().get(citation.range.clone()).unwrap_or_default().to_string().into();
+            Some(citation_card(key, citation, label, layout.clone(), self.t, on_hover.clone()))
+        });
+        let left = on_hover;
         wrapper
-            .relative()
+            .id(("response-cited", n))
+            .on_hover(move |hovered, window, cx| {
+                if !hovered {
+                    left(None, window, cx);
+                }
+            })
             .child(text)
-            .when(guarded, |d| d.child(pointer_guard(self.armed, self.link_modifiers)))
-            .children(targets)
+            .children(card)
+            .children(tooltip)
             .into_any_element()
     }
 
-    /// The recorder of `inline`'s links and citations, under the owner's
-    /// names, when it names them and the text has any; it counts them
-    /// either way.
-    fn part_targets(&mut self, inline: &Inline, styled: &StyledText) -> Option<impl IntoElement + use<>> {
+    /// The first characters of `inline`'s links and citations under the
+    /// owner's names, when it names them; it counts them either way.
+    fn part_targets(&mut self, inline: &Inline) -> Vec<(Range<usize>, SharedString)> {
         let (links, cites) = (self.links, self.cites);
         self.links += inline.links().len();
         self.cites += inline.citations().len();
-        let name = self.name_target.as_ref()?;
+        let Some(name) = self.name_target.as_ref() else { return Vec::new() };
         let first_char = |range: &Range<usize>| {
             let width = inline.text().get(range.start..).and_then(|rest| rest.chars().next()).map_or(0, char::len_utf8);
             range.start..range.start + width
@@ -1000,30 +1297,27 @@ impl Draw<'_> {
         let cite_names = inline.citations().iter().enumerate().map(|(k, citation)| {
             (first_char(&citation.range), name(ResponseTarget::Citation { block, index: cites + k }))
         });
-        let firsts: Vec<(Range<usize>, SharedString)> = link_names.chain(cite_names).collect();
-        (!firsts.is_empty()).then(|| first_char_targets(styled.layout().clone(), firsts))
+        link_names.chain(cite_names).collect()
     }
 }
 
-/// Over a text: records each range of `firsts` (a link's or citation's
-/// first character) under its name, from the text's layout as it paints,
-/// one line tall. It takes no pointer and draws nothing.
-fn first_char_targets(layout: TextLayout, firsts: Vec<(Range<usize>, SharedString)>) -> impl IntoElement {
+/// The open link's tooltip, drawn above the link's start as a citation's
+/// card is, once the text has been laid out; in the scope's set when the
+/// response is drawn in one.
+fn link_tooltip(key: LinkKey, label: SharedString, start: usize, layout: TextLayout, scope: Option<Tokens>) -> impl IntoElement {
+    let tooltip = div()
+        .id(ElementId::Name(format!("response-link-tooltip-{}-{}", key.text, key.index).into()))
+        .child(Tooltip::new(label).in_scope(scope))
+        .into_any_element();
     canvas(
-        |_, _, _| {},
-        move |_, _, window, cx| {
-            let line_height = layout.line_height();
-            for (first, name) in &firsts {
-                let Some(start) = layout.position_for_index(first.start) else { continue };
-                // The next character's start, when it is on the same line;
-                // a sliver at the start otherwise.
-                let width = layout
-                    .position_for_index(first.end)
-                    .filter(|end| end.y == start.y && end.x > start.x)
-                    .map_or(px(1.), |end| end.x - start.x);
-                record_hit_target(name, Bounds::new(start, size(width, line_height)), window, cx);
-            }
+        move |_, window, cx| {
+            let Some(run) = layout.position_for_index(start) else { return };
+            let mut tooltip = tooltip;
+            let size = tooltip.layout_as_root(AvailableSpace::min_size(), window, cx);
+            let origin = point(run.x, run.y - size.height - px(4.));
+            window.defer_draw(tooltip, origin, 1, None);
         },
+        |_, _, _, _| {},
     )
     .absolute()
     .top_0()
@@ -1095,33 +1389,6 @@ fn citation_card(
     .size_full()
 }
 
-/// Over a text with links, after it: while the link modifiers aren't held
-/// it sets the plain pointer, which wins over the text's pointing hand (the
-/// later request on a hovered hitbox does), and a pointer move whose
-/// modifiers change that redraws the window. Its hitbox blocks nothing.
-fn pointer_guard(armed: bool, wanted: Modifiers) -> impl IntoElement {
-    canvas(
-        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-        move |_, hitbox, window, _| {
-            if !armed {
-                window.set_cursor_style(CursorStyle::Arrow, &hitbox);
-            }
-            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
-                if phase == DispatchPhase::Bubble
-                    && hitbox.is_hovered(window)
-                    && holds_modifiers(&event.modifiers, &wanted) != armed
-                {
-                    window.refresh();
-                }
-            });
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
-}
-
 impl RenderOnce for Response {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
@@ -1133,8 +1400,14 @@ impl RenderOnce for Response {
             color: style.color,
             code_family: self.code_font,
             line_height: window.line_height(),
-            armed: holds_modifiers(&window.modifiers(), &self.link_modifiers),
             link_modifiers: self.link_modifiers,
+            frame: self.frame,
+            selected: self.selected,
+            on_select_press: self.on_select_press,
+            // Nothing to name while nothing is recorded.
+            text_targets: self.text_targets.filter(|_| hit_targets_enabled(cx)),
+            on_link_hover: self.on_link_hover,
+            open_link_tooltip: self.open_link_tooltip,
             on_link: self.on_link,
             on_copy: self.on_copy_code,
             on_citation: self.on_citation,
@@ -1442,6 +1715,149 @@ mod tests {
         assert_eq!(tooltip_at(&links, 6), None);
     }
 
+    // ---- the texts, for selecting and copying -------------------------------------
+
+    fn para(text: &'static str) -> RichBlock {
+        RichBlock::Paragraph(Inline::plain(text))
+    }
+
+    fn item(task: Option<Task>, blocks: Vec<RichBlock>) -> ListItem {
+        ListItem { task, blocks }
+    }
+
+    fn shown(leaves: &[TextLeaf]) -> Vec<(usize, &str)> {
+        leaves.iter().map(|leaf| (leaf.index, leaf.text.as_ref())).collect()
+    }
+
+    /// Every text of `leaves` whole, in order.
+    fn copy_all(leaves: &[TextLeaf]) -> String {
+        let ranges: Vec<(usize, Range<usize>)> = leaves.iter().map(|leaf| (leaf.index, 0..leaf.text.len())).collect();
+        leaf_copy_text(leaves, &ranges)
+    }
+
+    #[test]
+    fn a_paragraph_and_a_heading_are_texts_a_rule_isnt() {
+        let blocks = [
+            RichBlock::Heading { level: HeadingLevel::H2, text: Inline::plain("Title") },
+            RichBlock::Rule,
+            para("Body text"),
+        ];
+        let leaves = text_leaves(&blocks);
+        assert_eq!(shown(&leaves), [(0, "Title"), (1, "Body text")]);
+        assert_eq!((&leaves[0].kind, &leaves[1].kind), (&LeafKind::Heading, &LeafKind::Paragraph));
+        assert_eq!(copy_all(&leaves), "Title\n\nBody text");
+        // Part of one text: its slice alone.
+        assert_eq!(leaf_copy_text(&leaves, &[(1, 5..9)]), "text");
+        // An empty range copies nothing; an index past the texts is skipped.
+        assert_eq!(leaf_copy_text(&leaves, &[(1, 3..3), (9, 0..1)]), "");
+    }
+
+    /// The spec's "A list keeps its markers", nested: a line break between
+    /// items, each item's marker before it, a nested list's too.
+    #[test]
+    fn a_nested_list_copies_its_markers_and_line_breaks() {
+        let nested = RichBlock::List { kind: ListKind::Bullet, items: vec![item(None, vec![para("inner")])] };
+        let blocks = [
+            RichBlock::List {
+                kind: ListKind::Numbered { start: 3 },
+                items: vec![item(None, vec![para("three")]), item(None, vec![para("four"), nested])],
+            },
+            para("after"),
+        ];
+        let leaves = text_leaves(&blocks);
+        assert_eq!(shown(&leaves), [(0, "three"), (1, "four"), (2, "inner"), (3, "after")]);
+        let place = |at: usize| leaves[at].item.clone().map(|item| (item.list, item.depth, item.marker.map(|m| m.to_string())));
+        assert_eq!(place(0), Some((0, 0, Some("3.".into()))));
+        assert_eq!(place(2), Some((0, 1, Some("•".into()))));
+        assert_eq!(place(3), None);
+        assert_eq!(copy_all(&leaves), "3. three\n4. four\n• inner\n\nafter");
+        let bullets = [RichBlock::List {
+            kind: ListKind::Bullet,
+            items: vec![item(None, vec![para("one")]), item(None, vec![para("two")])],
+        }];
+        assert_eq!(copy_all(&text_leaves(&bullets)), "• one\n• two");
+    }
+
+    #[test]
+    fn a_task_list_copies_its_marks() {
+        let blocks = [
+            RichBlock::List {
+                kind: ListKind::Bullet,
+                items: vec![item(Some(Task::Open), vec![para("todo")]), item(Some(Task::Done), vec![para("done")])],
+            },
+            RichBlock::List { kind: ListKind::Numbered { start: 1 }, items: vec![item(Some(Task::Done), vec![para("n")])] },
+        ];
+        let leaves = text_leaves(&blocks);
+        assert_eq!(leaves[2].item.as_ref().map(|item| item.list), Some(1), "a second list is its own");
+        assert_eq!(copy_all(&leaves), "[ ] todo\n[x] done\n\n1. [x] n");
+    }
+
+    /// A range that starts inside an item's text leaves its marker out; the
+    /// next item, covered from its start, keeps its own.
+    #[test]
+    fn a_range_starting_mid_item_has_no_marker() {
+        let blocks = [RichBlock::List {
+            kind: ListKind::Bullet,
+            items: vec![item(None, vec![para("first")]), item(None, vec![para("second")])],
+        }];
+        let leaves = text_leaves(&blocks);
+        assert_eq!(leaf_copy_text(&leaves, &[(0, 2..5), (1, 0..3)]), "rst\n• sec");
+    }
+
+    #[test]
+    fn a_quote_is_counted_and_copied_as_blocks() {
+        let blocks = [RichBlock::Quote(vec![para("said"), para("more")]), para("plain")];
+        let leaves = text_leaves(&blocks);
+        assert_eq!(leaves.iter().map(|leaf| leaf.quote).collect::<Vec<_>>(), [1, 1, 0]);
+        assert_eq!(copy_all(&leaves), "said\n\nmore\n\nplain");
+    }
+
+    /// The spec's "A table row": a tab between cells, a line break between
+    /// rows, the head counted as row 0.
+    #[test]
+    fn a_table_copies_tabs_between_cells_and_line_breaks_between_rows() {
+        let table = Table::new(
+            vec![ColumnAlign::Start, ColumnAlign::End],
+            vec![cell("name"), cell("value")],
+            vec![vec![cell("a"), cell("b")], vec![cell("c"), cell("d")]],
+        );
+        let leaves = text_leaves(&[RichBlock::Table(table), para("end")]);
+        assert_eq!(shown(&leaves), [(0, "name"), (1, "value"), (2, "a"), (3, "b"), (4, "c"), (5, "d"), (6, "end")]);
+        assert_eq!(leaves[3].kind, LeafKind::Cell { table: 0, row: 1, column: 1 });
+        assert_eq!(copy_all(&leaves), "name\tvalue\na\tb\nc\td\n\nend");
+        assert_eq!(leaf_copy_text(&leaves, &[(2, 0..1), (3, 0..1)]), "a\tb");
+    }
+
+    /// A continued table's piece draws no head: its texts are its body
+    /// rows, numbered from 1 as drawn.
+    #[test]
+    fn a_continued_table_piece_has_no_head_texts() {
+        let table = two_columns(&[("x", "1"), ("y", "2")]).with_piece(Piece::Middle);
+        let leaves = text_leaves(&[RichBlock::Table(table)]);
+        assert_eq!(shown(&leaves), [(0, "x"), (1, "1"), (2, "y"), (3, "2")]);
+        assert_eq!(leaves[0].kind, LeafKind::Cell { table: 0, row: 1, column: 0 });
+        assert_eq!(copy_all(&leaves), "x\t1\ny\t2");
+    }
+
+    /// The spec's "A paragraph and a code block": the code as it is, its
+    /// line break back when the range reaches its end, and no extra blank
+    /// line after it.
+    #[test]
+    fn a_code_block_copies_as_it_is() {
+        let blocks = [
+            para("Run:"),
+            RichBlock::Code(Code::new(Some("sh".into()), "cargo test\n".into())),
+            para("then"),
+        ];
+        let leaves = text_leaves(&blocks);
+        assert_eq!(shown(&leaves), [(0, "Run:"), (1, "cargo test"), (2, "then")]);
+        assert_eq!(leaves[1].kind, LeafKind::Code { ends_in_break: true });
+        assert_eq!(leaf_copy_text(&leaves, &[(0, 0..4), (1, 0..10)]), "Run:\n\ncargo test\n");
+        assert_eq!(copy_all(&leaves), "Run:\n\ncargo test\n\nthen");
+        // Short of its end: no line break.
+        assert_eq!(leaf_copy_text(&leaves, &[(1, 0..5)]), "cargo");
+    }
+
     // ---- drawing, in a window ----------------------------------------------------
 
     use std::cell::RefCell;
@@ -1463,16 +1879,27 @@ mod tests {
         log: Log,
         /// A theme scope the response is drawn in.
         scope: Option<Tokens>,
+        /// The link the pointer is over, whose tooltip it opens at once.
+        tooltip: Option<LinkKey>,
     }
 
     impl Render for Host {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let log = self.log.clone();
+            let host = cx.entity().downgrade();
             let response = div().w(px(400.)).child(
                 Response::new("response", self.blocks.iter().cloned())
                     .code_font("Mono")
                     .link_modifiers(Modifiers::control())
-                    .on_link(move |link, modifiers, _, _| log.borrow_mut().push((link.target.clone(), modifiers))),
+                    .on_link(move |link, modifiers, _, _| log.borrow_mut().push((link.target.clone(), modifiers)))
+                    .on_link_hover(move |key, _, cx| {
+                        host.update(cx, |this, cx| {
+                            this.tooltip = key;
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+                    .open_link_tooltip(self.tooltip),
             );
             match self.scope {
                 Some(tokens) => crate::ThemeScope::new(tokens, response).into_any_element(),
@@ -1489,7 +1916,7 @@ mod tests {
         let app: &'static mut TestAppContext = Box::leak(Box::new(test_support::app()));
         let log: Log = Rc::default();
         let held = log.clone();
-        let (_, cx) = app.add_window_view(move |_, _| Host { blocks, log: held, scope });
+        let (_, cx) = app.add_window_view(move |_, _| Host { blocks, log: held, scope, tooltip: None });
         cx.run_until_parked();
         (log, cx)
     }
@@ -1639,7 +2066,7 @@ mod tests {
         app.update(crate::primitives::hit_targets::enable_hit_targets);
         let code = Arc::new(RichBlock::Code(Code::new(None, "x\n".into())));
         let blocks = vec![linked(), code];
-        let (_, cx) = app.add_window_view(move |_, _| Host { blocks, log: Rc::default(), scope: None });
+        let (_, cx) = app.add_window_view(move |_, _| Host { blocks, log: Rc::default(), scope: None, tooltip: None });
         cx.run_until_parked();
         let records = cx.update(|window, cx| crate::primitives::hit_targets::hit_targets(window, cx));
         assert!(records.is_empty(), "{records:?}");
@@ -1690,7 +2117,99 @@ mod tests {
         cx.debug_bounds("tooltip").is_some()
     }
 
-    /// A link with a tooltip shows it on hover; one without builds none.
+    /// A selectable response: its owner takes presses on its texts and
+    /// names them `text:N` and records them in its frame.
+    struct Selecting {
+        blocks: Vec<Arc<RichBlock>>,
+        log: Log,
+        presses: Rc<RefCell<Vec<TextPress>>>,
+        frame: SelectionFrame<usize>,
+    }
+
+    impl Render for Selecting {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            crate::primitives::hit_targets::clear_hit_targets(window, cx);
+            self.frame.clear();
+            let (log, presses) = (self.log.clone(), self.presses.clone());
+            div().w(px(400.)).child(
+                Response::new("response", self.blocks.iter().cloned())
+                    .link_modifiers(Modifiers::control())
+                    .on_link(move |link, modifiers, _, _| log.borrow_mut().push((link.target.clone(), modifiers)))
+                    .selectable(&self.frame, |n| n)
+                    .on_select_press(move |press, _, _| presses.borrow_mut().push(*press))
+                    .text_targets(|n| format!("text:{n}").into()),
+            )
+        }
+    }
+
+    fn selecting(blocks: Vec<Arc<RichBlock>>) -> (gpui::Entity<Selecting>, &'static mut VisualTestContext) {
+        let app: &'static mut TestAppContext = Box::leak(Box::new(test_support::app()));
+        app.update(crate::primitives::hit_targets::enable_hit_targets);
+        let (host, cx) = app.add_window_view(move |_, _| Selecting {
+            blocks,
+            log: Rc::default(),
+            presses: Rc::default(),
+            frame: SelectionFrame::new(),
+        });
+        cx.run_until_parked();
+        (host, cx)
+    }
+
+    /// The spec's "A drag over a link" and "A link pressed with its
+    /// modifiers": in a selectable response a plain press on a link is a
+    /// press on the text, and opens nothing; with ctrl it is the link's,
+    /// and no press on the text.
+    #[test]
+    fn a_plain_press_on_a_link_selects_and_a_ctrl_press_acts() {
+        let (host, cx) = selecting(vec![linked()]);
+        let docs = over(cx, "response-text 0", LINKED, 7);
+        cx.simulate_click(docs, Modifiers::none());
+        cx.run_until_parked();
+        let (links, presses) = host.read_with(cx, |host, _| (host.log.borrow().clone(), host.presses.borrow().clone()));
+        assert!(links.is_empty(), "{links:?}");
+        assert_eq!(presses, [TextPress { text: 0, offset: 7, clicks: 1, shift: false }]);
+        cx.simulate_click(docs, Modifiers::control());
+        cx.run_until_parked();
+        let (links, presses) = host.read_with(cx, |host, _| (host.log.borrow().clone(), host.presses.borrow().clone()));
+        assert_eq!(links, [(SharedString::from("https://docs"), Modifiers::control())]);
+        assert_eq!(presses.len(), 1, "a ctrl press on a link is no press on the text");
+    }
+
+    /// Decision 2: each text the response draws is the one `text_leaves`
+    /// names at that index, recorded over its bounds, code blocks and
+    /// table cells included.
+    #[test]
+    fn each_recorded_text_is_the_one_text_leaves_names() {
+        let table = Table::new(vec![ColumnAlign::Start], vec![cell("head")], vec![vec![cell("body")]]);
+        let blocks: Vec<Arc<RichBlock>> = vec![
+            Arc::new(RichBlock::Heading { level: HeadingLevel::H1, text: Inline::plain("Title") }),
+            Arc::new(RichBlock::List {
+                kind: ListKind::Bullet,
+                items: vec![ListItem { task: None, blocks: vec![RichBlock::Paragraph(Inline::plain("an item"))] }],
+            }),
+            Arc::new(RichBlock::Code(Code::new(None, "let x = 1;\n".into()))),
+            Arc::new(RichBlock::Quote(vec![RichBlock::Paragraph(Inline::plain("quoted words"))])),
+            Arc::new(RichBlock::Table(table)),
+        ];
+        let leaves = text_leaves(blocks.iter().map(|block| block.as_ref()));
+        let (host, cx) = selecting(blocks);
+        let frame = host.read_with(cx, |host, _| host.frame.clone());
+        let records = cx.update(|window, cx| crate::primitives::hit_targets::hit_targets(window, cx));
+        let drawn: Vec<usize> = frame.texts().iter().map(|(key, _)| *key).collect();
+        assert_eq!(drawn, leaves.iter().map(|leaf| leaf.index).collect::<Vec<_>>());
+        for leaf in &leaves {
+            assert_eq!(frame.len_of(&leaf.index), Some(leaf.text.len()), "{leaf:?}");
+            let name = format!("text:{}", leaf.index);
+            let record = records.iter().find(|record| record.name.as_ref() == name).unwrap_or_else(|| panic!("no {name}"));
+            let (_, bounds) = frame.texts().into_iter().find(|(key, _)| *key == leaf.index).expect("in the frame");
+            assert_eq!(record.bounds, bounds, "{name}");
+            assert_eq!(frame.hit(record.bounds.center(), |_| true).map(|(key, _)| key), Some(leaf.index), "{name}");
+        }
+    }
+
+    /// The spec's "A link's tooltip": a link with a tooltip reports the
+    /// pointer to the owner, and shows the tooltip while the owner names it
+    /// open; one without reports nothing and shows none.
     #[test]
     fn only_a_link_with_a_tooltip_shows_one() {
         let (_, cx) = open(vec![linked()]);

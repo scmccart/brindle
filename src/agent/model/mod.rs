@@ -63,6 +63,7 @@ mod prompt;
 mod queue;
 mod question;
 mod recovery;
+mod selection;
 mod sheet;
 mod startup;
 mod suggestion;
@@ -112,6 +113,7 @@ pub use prompt::{ALREADY_QUEUED, UNSENT};
 pub use question::{FieldDraft, FieldEdit, Placement, QuestionDraft, QuestionReply, SingleChoice, placement};
 pub use queue::{QueueRow, Resend, Unqueue, attachment_count};
 pub use recovery::{NoOffer, Offer, ProfileFound};
+pub use selection::ChatPoint;
 pub use limits::EpochSeconds;
 // The settings dialog's Usage section reads a ledger's limits and figures
 // as the zone does (OpenSpec change `agents-usage-ledger`, decision 8).
