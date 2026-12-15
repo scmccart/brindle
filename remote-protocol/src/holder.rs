@@ -164,8 +164,12 @@ pub const MAX_CHUNK_LEN: usize = crate::MAX_FRAME_PAYLOAD_SIZE - wire::SESSION_P
 /// The most raw output a holder keeps per session between checkpoints; past
 /// it, the oldest bytes go and the session is marked `truncated`.
 pub const TAIL_LIMIT: u64 = 1024 * 1024;
-/// The largest checkpoint either side accepts.
-pub const MAX_CHECKPOINT_LEN: u64 = 64 * 1024 * 1024;
+/// The largest checkpoint either side accepts: 96 MiB, room over an agent
+/// session's largest checkpoint (`acp::limits::LARGEST_CHECKPOINT`, about
+/// 65 MiB) for fields still to come (OpenSpec change
+/// `agents-bounds-no-silent-loss`, decision 9; H1 unreleased, so amended in
+/// place).
+pub const MAX_CHECKPOINT_LEN: u64 = 96 * 1024 * 1024;
 /// The most blobs of one kind an [`Assembler`] keeps open at once: a
 /// `*_BEGIN` past it is refused. Every shipped sender has one open at a
 /// time; the bound keeps a peer from reserving memory per session id.

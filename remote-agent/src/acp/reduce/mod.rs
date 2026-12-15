@@ -125,6 +125,7 @@ pub(in crate::acp) use rewind::REWIND_LOST;
 pub use lifecycle::{Applied, ContinueOrigin, Greeting, Log, Phase, Replay, ReplayEnd, Start};
 pub use restore::{KeptValue, brought_refusal, kept_from_value, kept_to_value};
 pub use list::ListAnswer;
+pub use options::{MAX_OPTION_ID, MAX_OPTION_NAME};
 pub use login::{AfterLogin, Login};
 pub use terminals::{COMMAND_COLS, COMMAND_ROWS, CommandEvent, TerminalOp};
 pub(in crate::acp) use terminals::{Offer, Terminal, Terminals, env_len};

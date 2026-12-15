@@ -89,14 +89,17 @@
 //! [`encode`] writes the header and a base; [`encode_segment`] one segment
 //! record.
 //!
-//! **Bounds.** A checkpoint is at most [`MAX_CHECKPOINT_LEN`] (64 MiB, what a
+//! **Bounds.** A checkpoint is at most [`MAX_CHECKPOINT_LEN`] (96 MiB, what a
 //! holder keeps). That a whole one fits is `acp::limits`' invariant I2:
 //! the log's stored form is at most twice its 16 MiB measure, beside an
-//! 8 MiB partial line, the login methods, 64 open outputs, 4 MiB of plans
-//! (`PLANS_LIMIT`, held and dismissed) and the rest of the state,
-//! `LARGEST_CHECKPOINT` in all, with about 8.7 MiB to spare
-//! (`agents-event-bounds` decision 1). [`encode`] still refuses one past
-//! it rather than send what the holder drops.
+//! 8 MiB partial line (or an over-long line's scan, within `MAX_ID_LEN` +
+//! `MAX_METHOD` + 64), the login methods, 64 open outputs, 4 MiB of plans
+//! (`PLANS_LIMIT`, held and dismissed), the two lists (`LISTS_STATE`), the
+//! terminals, the anchors, the subagents, and the rest of the state
+//! (`STATE_PARTS`), `LARGEST_CHECKPOINT` (about 65 MiB) in all, with about
+//! 31 MiB to spare (`agents-event-bounds` decision 1,
+//! `agents-bounds-no-silent-loss` decision 9). [`encode`] still refuses
+//! one past it rather than send what the holder drops.
 //!
 //! **Reading one never panics** (`railway R5`). A checkpoint that isn't one,
 //! that a newer core wrote in a format this one doesn't know, or whose state
@@ -549,7 +552,7 @@ mod tests {
             Partial::Collecting(vec![b'"'; super::super::lines::MAX_LINE + 1]),
             0,
         );
-        let bytes = encode(&agent.s).expect("it fits in 64 MiB").bytes;
+        let bytes = encode(&agent.s).expect("it fits in 96 MiB").bytes;
         assert!(
             (bytes.len() as u64) < MAX_CHECKPOINT_LEN / 2,
             "{}",

@@ -396,7 +396,7 @@ mod tests {
         assert!(
             AppendRefusal::PastLimit { len: 5 }
                 .to_string()
-                .ends_with("would be 5 bytes, past the holder's 67108864")
+                .ends_with("would be 5 bytes, past the holder's 100663296")
         );
     }
 

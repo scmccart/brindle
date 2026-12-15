@@ -287,6 +287,26 @@ fn mode_values(options: &[SessionOption]) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// The modes last in effect after a list whose mode options hold `held`:
+/// those, and the ones `earlier` holds for other ids, within
+/// [`MAX_OPTIONS`] ids (OpenSpec change `agents-bounds-no-silent-loss`,
+/// decision 9), so an agent renaming its mode option at each list doesn't
+/// grow them without end. The held list is within `MAX_OPTIONS` itself;
+/// past the bound the earlier ids go, in id order, since the map keeps no
+/// age.
+fn bounded_modes(earlier: &BTreeMap<String, String>, held: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let room = MAX_OPTIONS.saturating_sub(held.len());
+    let others: Vec<(String, String)> = earlier
+        .iter()
+        .filter(|(id, _)| !held.contains_key(*id))
+        .take(room)
+        .map(|(id, value)| (id.clone(), value.clone()))
+        .collect();
+    let mut modes = held;
+    modes.extend(others);
+    modes
+}
+
 /// The name of the choice `value`, else the value itself.
 fn choice_name<'a>(choices: &'a [OptionChoice], value: &'a str) -> &'a str {
     choices
@@ -461,7 +481,7 @@ impl Step<'_> {
                 self.notice(NoticeLevel::Info, NoticeWeight::Normal, format!("Mode: {name}"));
             }
         }
-        self.s.modes.extend(mode_values(&options));
+        self.s.modes = bounded_modes(&self.s.modes, mode_values(&options));
         self.s.kept = kept_values(&options, &self.s.kept);
     }
 
@@ -1010,6 +1030,23 @@ mod tests {
              "options": [{"value": "default", "name": "Default"}, {"value": "plan", "name": "Plan"}]}]})));
         assert_eq!(shape(&out.events), ["options 1", "added notice"]);
         assert_eq!(agent.notices(), ["Mode: Plan"]);
+    }
+
+    /// `agents-bounds-no-silent-loss` task 3.6: the modes last in effect
+    /// stay within `MAX_OPTIONS` ids however often the agent renames its
+    /// mode option, the current one always among them.
+    #[test]
+    fn a_mode_option_renamed_at_each_of_40_lists_keeps_the_modes_within_their_bound() {
+        let mut agent = Agent::ready();
+        for n in 0..40 {
+            let id = format!("mode{n:02}");
+            agent.feed(&update(json!({"sessionUpdate": "config_option_update", "configOptions": [
+                {"id": id, "name": "Mode", "category": "mode", "type": "select", "currentValue": "plan",
+                 "options": [{"value": "default", "name": "Default"}, {"value": "plan", "name": "Plan"}]}]})));
+            assert!(agent.s.modes.len() <= MAX_OPTIONS, "list {n}: {}", agent.s.modes.len());
+            assert_eq!(agent.s.modes.get(&id).map(String::as_str), Some("plan"), "list {n}");
+        }
+        assert_eq!(agent.s.modes.len(), MAX_OPTIONS);
     }
 
     #[test]

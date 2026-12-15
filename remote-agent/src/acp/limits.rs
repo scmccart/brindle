@@ -66,9 +66,13 @@
 //! so the largest entry, [`LARGEST_ENTRY`], is.
 //! A stored log (its replay and the tools map) is at most twice its
 //! measure, since the measure counts `ENTRY_FRAMING` an entry; the rest of
-//! the state is the partial line, the login methods, the open outputs,
+//! the state is the partial line ([`MAX_LINE`], or an over-long line's
+//! scan, at most `MAX_ID_LEN` + `MAX_METHOD` + 64, escaped, counted in
+//! [`STATE_PARTS`]), the login methods, the open outputs,
 //! the plans held and dismissed (within `PLANS_LIMIT` together, counted
-//! encoded) and [`STATE_SLACK`] for everything else. The anchors and
+//! encoded), the held commands and options ([`LISTS_STATE`], each within
+//! `LIST_LIMIT`) and [`STATE_PARTS`] for everything else, the counted sum
+//! of `agents-bounds-no-silent-loss` decision 9's table. The anchors and
 //! cursors maps (`agents-air-session-management`, decision 3) hold at most
 //! one id per log entry plus 64 each (`acp::reduce::cursors::bound`), of
 //! at most [`MAX_CURSOR_ID`] bytes, and at most [`ANCHORS_LIMIT`] together
@@ -103,8 +107,9 @@
 //! module's property test.
 //!
 //! The `const` assertions write the linear sums from the constants, so
-//! raising a bound past them fails the build. The factor 2 and
-//! [`STATE_SLACK`] aren't constants of the code: the derivation test builds
+//! raising a bound past them fails the build. [`STATE_PARTS`] is a counted
+//! sum of the rows' bounds, pinned by a `const` assertion; the factor 2
+//! isn't a constant of the code: the derivation test builds
 //! each extreme, and the property test drives a session with adversarial
 //! agent output and checks both invariants after every step.
 //!
@@ -113,16 +118,21 @@
 use brindle_remote_protocol::MAX_FRAME_PAYLOAD_SIZE;
 use brindle_remote_protocol::client::{AGENT_PAGE_ENVELOPE, TRANSCRIPT_ENVELOPE};
 use brindle_remote_protocol::holder::MAX_CHECKPOINT_LEN;
+use brindle_remote_protocol::client::{MAX_STARTING_OPTIONS, MAX_STARTING_TEXT};
 use brindle_transcript::{
-    ENTRY_FRAMING, IMAGE_LIMIT, ITEM_LIMIT, MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, MAX_EVENT,
-    MAX_ITEMS, MAX_LOCATIONS, MAX_PATH, MAX_PLAN_ITEMS, PLAN_ITEM_TEXT, PLAN_TEXT, PLANS_LIMIT,
-    MAX_CITATIONS, PROMPT_IMAGES, RAW_LIMIT, SIGNAL_RESERVE, TEXT_CHUNK,
+    ENTRY_FRAMING, IMAGE_LIMIT, ITEM_LIMIT, LIST_LIMIT, MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, MAX_EVENT,
+    MAX_ITEMS, MAX_LIST_PAGES, MAX_LOCATIONS, MAX_OPTIONS, MAX_PATH, MAX_PLAN_ITEMS, PLAN_ITEM_TEXT,
+    PLAN_TEXT, PLANS_LIMIT, MAX_CITATIONS, PROMPT_IMAGES, RAW_LIMIT, SIGNAL_RESERVE, TEXT_CHUNK,
 };
 pub use brindle_transcript::form::{MAX_ANSWER_TEXT, MAX_FORM_PATTERN};
 
 use super::envelope::MAX_ID_LEN;
-use super::forms::MAX_LOGIN_METHODS_LEN;
+use super::forms::{MAX_LOGIN_ID, MAX_LOGIN_METHODS_LEN};
 use super::lines::MAX_LINE;
+use super::reduce::{MAX_OPTION_ID, MAX_OPTION_NAME};
+use super::rpc::MAX_WAITING;
+use super::scan::MAX_METHOD;
+use crate::usage::MAX_TEXT as USAGE_TEXT;
 use super::reduce::MAX_OPEN_OUTPUTS;
 use super::reduce::attach::EMBED_LIMIT;
 
@@ -269,13 +279,52 @@ pub const ANCHOR_OVERHEAD: usize = 32;
 /// most twice its bytes.
 pub const ANCHORS_LIMIT: usize = 1024 * 1024;
 
-/// What a whole checkpoint holds beside the log, the partial line, the
-/// login methods and the open outputs: the state events, the phase with its
-/// greeting, login and conversation, the waiting requests' ids, the run,
-/// the lines' state, the option keys and modes, the attachment store (three
-/// paths of at most `MAX_PATH` bytes, set at the spawn) and the prompt
-/// support, the headers.
-pub const STATE_SLACK: usize = 3 * 1024 * 1024;
+/// What the held commands and options take in a checkpoint (OpenSpec
+/// change `agents-bounds-no-silent-loss`, decision 9): each list once
+/// within [`LIST_LIMIT`], measured encoded, with a separator a page.
+pub const LISTS_STATE: usize = 2 * (LIST_LIMIT + MAX_LIST_PAGES);
+
+/// One kept option value in a checkpoint (`kept`, `restoring`, and a
+/// clear's kept values): its id and value of [`MAX_OPTION_ID`], its name and
+/// shown value of [`MAX_OPTION_NAME`], escaped, with its fields.
+const KEPT_VALUE: usize = 2 * (2 * MAX_OPTION_ID + 2 * MAX_OPTION_NAME) + 128;
+
+/// The largest `phase`: `logging_in` after a clear's restart, with a
+/// greeting's name and version (each a `TEXT_CHUNK`), the login message, the
+/// clear's old session id, its notice, and the method, escaped, and the
+/// clear's [`MAX_OPTIONS`] kept values, with the fields.
+const PHASE_STATE: usize =
+    2 * (2 * TEXT_CHUNK + TEXT_CHUNK + MAX_SESSION_ID + TEXT_CHUNK + MAX_LOGIN_ID) + MAX_OPTIONS * KEPT_VALUE + 768;
+
+/// What a whole checkpoint holds beside the log, the lists, the partial
+/// line, the login methods, the open outputs, the terminals, the anchors,
+/// the plans, and the children: design decision 9's table of
+/// `agents-bounds-no-silent-loss`, each row at its bound and each string
+/// escaped to twice its bytes. In order: the log's state events (`Queue`,
+/// `Conversation`, `Turn`, `Agent` with its login methods, `Suggested`, and
+/// four small ones), the phase, `kept` and `restoring`, `starting`,
+/// `option_keys`, `modes`, the directory (96 KiB, measured), the waiting ids
+/// with `next_id` and Brindle's eight checkpointed purposes, the store's and
+/// the files' homes (three [`MAX_PATH`] paths each), the small fields (a
+/// session id, two usage names, the version, the task ends), the keys,
+/// flags, and the record's header, and the over-long line's scan.
+pub const STATE_PARTS: usize = QUEUE_EVENT
+    + CONVERSATION_EVENT
+    + (2 * TEXT_CHUNK + EVENT_FIELDS)
+    + (2 * TEXT_CHUNK + MAX_LOGIN_METHODS_LEN + EVENT_FIELDS)
+    + SUGGESTED_EVENT
+    + 4 * EVENT_FIELDS
+    + PHASE_STATE
+    + 2 * MAX_OPTIONS * KEPT_VALUE
+    + MAX_STARTING_OPTIONS * (2 * 2 * MAX_STARTING_TEXT + 64)
+    + MAX_OPTIONS * (2 * MAX_OPTION_ID + 2 * MAX_OPTION_ID + 32)
+    + MAX_OPTIONS * (2 * MAX_OPTION_ID + 2 * MAX_OPTION_ID + 8)
+    + (2 * 96 * 1024 + 2)
+    + (MAX_WAITING * (2 * MAX_ID_LEN + 48) + 64 + 8 * 64)
+    + (2 * 3 * 2 * MAX_PATH + 224)
+    + (2 * MAX_SESSION_ID + 2 * 2 * USAGE_TEXT + MAX_TASKS * 10 + 40)
+    + 2_224
+    + (2 * (MAX_ID_LEN + MAX_METHOD) + 64);
 
 /// An event's tag, id and field names, at most.
 const EVENT_FIELDS: usize = 128;
@@ -622,7 +671,8 @@ pub const LARGEST_CHECKPOINT: u64 = (2 * LOG_LIMIT
     + TERMINALS_STATE
     + 2 * ANCHORS_LIMIT
     + CHILDREN_CHECKPOINT
-    + STATE_SLACK) as u64;
+    + LISTS_STATE
+    + STATE_PARTS) as u64;
 
 // I1: one event fits either frame with its envelope, and the largest of
 // each row is within `MAX_EVENT`.
@@ -677,6 +727,11 @@ const _: () = assert!(CHILD_LOG_TRIM_TO < CHILD_LOG_LIMIT);
 const _: () = assert!(CHILD_ENTRY_LIMIT <= ENTRY_LIMIT);
 const _: () = assert!(MAX_CHILD_LOGS <= MAX_CHILDREN);
 const _: () = assert!(LARGEST_CHECKPOINT <= MAX_CHECKPOINT_LEN);
+// The rest of the state at its parts' bounds is design decision 9's sum of
+// `agents-bounds-no-silent-loss`: a change to a part changes the figure
+// and the design with it.
+const _: () = assert!(STATE_PARTS == 3_227_226);
+const _: () = assert!(LISTS_STATE == 1_048_608);
 
 #[cfg(test)]
 mod tests {
@@ -939,17 +994,124 @@ mod tests {
         }
     }
 
+    /// `agents-bounds-no-silent-loss` task 3.6: `session` given both lists
+    /// at their budget ([`LISTS_STATE`]: descriptions of quotes filling
+    /// [`LIST_LIMIT`]) and every part of [`STATE_PARTS`] at its bound at
+    /// once: a `LoginRequired` agent state with the session's methods and a
+    /// full message, the largest suggestion, a clear's restart in
+    /// `logging_in` with a full greeting, message, notice, and kept values,
+    /// and full `kept`, `restoring`, `starting`, `option_keys`, and `modes`.
+    fn largest_parts(session: &mut AgentSession) {
+        use brindle_remote_protocol::client::{KeptOption, OptionValue, StartingOption, StartingValue};
+        use brindle_transcript::{
+            MAX_CHOICES, MAX_COMMANDS, OptionCategory, OptionChoice, OptionControl, SessionOption, SlashCommand,
+        };
+        use crate::acp::forms::OptionKey;
+        use crate::acp::reduce::{AfterLogin, Clearing, Greeting, Login, Phase, Start, Via};
+        // A list whose `n`th description is `len` quotes, filled to the
+        // budget from its encoding with empty ones.
+        fn filled<T>(make: impl Fn(usize) -> T, count: usize, event: impl Fn(Vec<T>) -> Event) -> Event {
+            let list = |len: usize| event((0..count).map(|_| make(len)).collect());
+            let room = LIST_LIMIT - list(0).encoded_len();
+            let full = list(room / (2 * count));
+            let len = full.encoded_len();
+            assert!(len <= LIST_LIMIT && len + 1024 > LIST_LIMIT, "{len}");
+            full
+        }
+        let commands = filled(
+            |len| SlashCommand {
+                name: "c".repeat(64),
+                description: quotes(len),
+                hint: None,
+                skill: None,
+                sets: None,
+                prefix: false,
+            },
+            MAX_COMMANDS,
+            |commands| Event::Commands { commands },
+        );
+        let choices = MAX_CHOICES / 8;
+        let options = filled(
+            |len| SessionOption {
+                id: "o".repeat(64),
+                name: "O".repeat(64),
+                description: None,
+                category: OptionCategory::Model,
+                kind: OptionControl::Select {
+                    current: "v".into(),
+                    choices: (0..choices)
+                        .map(|_| OptionChoice {
+                            value: "v".into(),
+                            name: "V".into(),
+                            description: Some(quotes(len / choices)),
+                            group: None,
+                            efforts: None,
+                            mode: None,
+                        })
+                        .collect(),
+                },
+                default: None,
+                recommended: None,
+            },
+            MAX_OPTIONS,
+            |options| Event::Options { options },
+        );
+        session.transcript.apply(&commands).expect("the commands");
+        session.transcript.apply(&options).expect("the options");
+        let login = AgentState::LoginRequired { message: quotes(FIELD_LIMIT), methods: session.methods.clone() };
+        session.transcript.apply(&Event::Agent { state: login }).expect("a login");
+        session.transcript.apply(&Event::Suggested { text: Some(quotes(MAX_SUGGESTION)) }).expect("a suggestion");
+        let id = |n: usize| format!("{n}{}", "\"".repeat(MAX_OPTION_ID - 2));
+        let kept: Vec<KeptOption> = (0..MAX_OPTIONS)
+            .map(|n| KeptOption {
+                id: id(n),
+                name: quotes(MAX_OPTION_NAME),
+                value: OptionValue::Choice { value: quotes(MAX_OPTION_ID) },
+                shown: quotes(MAX_OPTION_NAME),
+            })
+            .collect();
+        let greeting = Greeting {
+            name: Some(quotes(TEXT_CHUNK)),
+            version: Some(quotes(TEXT_CHUNK)),
+            continuation: Continuation::ResumeAndLoad,
+            retitle: true,
+        };
+        let clearing = Clearing {
+            old: quotes(MAX_SESSION_ID),
+            values: kept.clone(),
+            via: Via::Restart,
+            notice: Some(quotes(TEXT_CHUNK)),
+        };
+        session.phase = Phase::LoggingIn {
+            login: Login { greeting, message: quotes(TEXT_CHUNK), then: AfterLogin::Start(Start::Clear(clearing)) },
+            method: quotes(MAX_LOGIN_ID),
+        };
+        session.kept.clone_from(&kept);
+        session.restoring = kept;
+        session.starting = (0..MAX_STARTING_OPTIONS)
+            .map(|n| StartingOption {
+                option: format!("{n}{}", "\"".repeat(MAX_STARTING_TEXT - 2)),
+                value: StartingValue::Text { text: quotes(MAX_STARTING_TEXT) },
+            })
+            .collect();
+        session.keys = (0..MAX_OPTIONS).map(|n| (id(n), OptionKey::Config { id: id(n) })).collect();
+        session.modes = (0..MAX_OPTIONS).map(|n| (id(n), quotes(MAX_OPTION_ID))).collect();
+    }
+
     /// The sums design decision 4 states, pinned so a change to a bound
     /// changes the design's figures with it (the user's answer to open
-    /// question 8: four logs of about 640 KiB within H1's 64 MiB).
+    /// question 8: four logs of about 640 KiB), and the largest checkpoint
+    /// within H1's 96 MiB with the headroom `agents-bounds-no-silent-loss`
+    /// decision 9 states.
     #[test]
     fn the_children_fit_the_checkpoint_headroom_the_design_states() {
         assert_eq!(CHILD_STATE, 5_248);
         assert_eq!(CHILD_LOG_STATE, 149_632);
         assert_eq!(PLAN_FILES_STATE, 82_176);
         assert_eq!(CHILDREN_CHECKPOINT, 6_624_448);
-        assert_eq!(LARGEST_CHECKPOINT, 67_008_641);
-        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 100_223);
+        assert_eq!(MAX_CHECKPOINT_LEN, 100_663_296);
+        assert_eq!(LARGEST_CHECKPOINT, 68_138_747);
+        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 32_524_549);
     }
 
     /// The largest tool hint: an MCP call's two fields at their bound.
@@ -1479,6 +1641,7 @@ mod tests {
         }
         assert!(n > 8, "{n}");
         largest_background(&mut session);
+        largest_parts(&mut session);
         let bytes = checkpoint::encode(&session).expect("the largest session fits").bytes;
         assert!(bytes.len() as u64 <= LARGEST_CHECKPOINT, "{}", bytes.len());
 

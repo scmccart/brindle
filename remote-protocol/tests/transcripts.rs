@@ -4787,7 +4787,7 @@ fn paging_transcripts() -> Vec<Transcript> {
         Transcript {
             name: "holder-checkpoint-append-refused",
             protocol: Protocol::Holder,
-            about: "H1 with appended checkpoints refused: an append onto a session with no stored checkpoint, one announcing more than the 64 MiB limit, and on the next core's connection one from a core that negotiated version 2.",
+            about: "H1 with appended checkpoints refused: an append onto a session with no stored checkpoint, one announcing more than the 96 MiB limit, and on the next core's connection one from a core that negotiated version 2.",
             steps: [
                 vec![
                     ch(holder::ToHolder::Hello(holder::Hello {
@@ -4825,7 +4825,7 @@ fn paging_transcripts() -> Vec<Transcript> {
                     })),
                     h(holder::ToCore::Error(holder::ErrorMessage {
                         session: Some(2),
-                        message: "session 2's blob is 67108865 bytes; the limit is 67108864".into(),
+                        message: "session 2's blob is 100663297 bytes; the limit is 100663296".into(),
                     })),
                     ch(holder::ToHolder::Goodbye(holder::Goodbye { handover: false })),
                     ch(holder::ToHolder::Hello(holder::Hello {

@@ -2779,7 +2779,7 @@ fn an_append_onto_nothing_or_past_64_mib_is_refused_and_changes_nothing() {
         next_error(&mut core),
         (Some(1), "the checkpoint append was refused: nothing to append to".into())
     );
-    // Past the 64 MiB a checkpoint may be.
+    // Past the 96 MiB a checkpoint may be.
     core.spawn_pipes(pipe_programs::copies(2));
     core.input(2, b"y\n");
     let seen = core.output_until(2, b"y\n");
@@ -2791,7 +2791,7 @@ fn an_append_onto_nothing_or_past_64_mib_is_refused_and_changes_nothing() {
     let (session, message) = next_error(&mut core);
     assert_eq!(session, Some(2));
     assert!(
-        message.starts_with("the checkpoint append was refused: the checkpoint would be 67108865 bytes"),
+        message.starts_with("the checkpoint append was refused: the checkpoint would be 100663297 bytes"),
         "{message}"
     );
     drop(core);

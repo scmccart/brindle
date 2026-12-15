@@ -1947,6 +1947,14 @@ pub const MAX_OPTIONS: usize = 32;
 /// The most choices one option's [`OptionControl::Select`] holds.
 pub const MAX_CHOICES: usize = 256;
 
+/// The most one list of commands or options takes, the sum of its pages'
+/// encodings (OpenSpec change `agents-bounds-no-silent-loss`, decision 6):
+/// what a checkpoint pays for each list.
+pub const LIST_LIMIT: usize = 512 * 1024;
+
+/// The most pages one list goes out in.
+pub const MAX_LIST_PAGES: usize = 16;
+
 /// A slash command the agent offers (ACP's `available_commands_update`):
 /// typed as `/NAME` at the start of a prompt, and sent as one. `hint` says
 /// what to type after it, when the command takes input.
