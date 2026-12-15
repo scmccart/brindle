@@ -1678,34 +1678,46 @@ pub fn pointer_copy(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// `agent-select-copy`'s answer: one paragraph, part 0 of entry 2, its
+/// `agent-select-copy`'s answer's first paragraph, part 0 of entry 2, its
 /// first word long enough for a press near its start to land in it.
 const SELECTABLE: &str = "Selecting copies only what you chose.";
 
+/// The answer's second paragraph, part 1 of entry 2.
+const SELECTABLE_TOO: &str = "Across parts too.";
+
 /// Selecting in a conversation and copying it (OpenSpec change
-/// `agents-chat-selection`, task 3.6), through the system clipboard Brindle
-/// owns: after a reply of one paragraph, `--press @text:2.0.0` at its left
-/// edge and `--release` at its right select it all (`--- agent-selection
-/// from=2.0.0:0 to=2.0.0:LEN`, no longer dragging), and Copy then a paste
-/// puts it in the prompt; a `--double-click` near its start selects its
-/// first word, which Copy and a paste put there. Focus stays on the prompt
-/// throughout. (Partial drags, shift presses, the copy keys and the
-/// one-selection rule are `agent::view`'s tests'.)
+/// `agents-chat-selection`, tasks 3.6 and 4.4), through the system
+/// clipboard Brindle owns: after a reply of two paragraphs,
+/// `--press @text:2.0.0` at the first's left edge and `--release` at its
+/// right select it all (`--- agent-selection from=2.0.0:0 to=2.0.0:LEN`, no
+/// longer dragging), and Copy then a paste puts it in the prompt; a
+/// `--double-click` near its start selects its first word, which Copy and
+/// a paste put there; and a press on the first and a release on the second
+/// select across the message's two parts, copied with a blank line between
+/// them. Focus stays on the prompt throughout. (Partial drags, shift
+/// presses, the copy keys, edge scrolling and the one-selection rule are
+/// `agent::view`'s tests'.)
 pub fn select_copy(ctx: &Ctx) -> Result<Outcome> {
-    let profile = answering(ctx, "select", SELECTABLE)?;
+    let profile = answering(ctx, "select", &format!("{SELECTABLE}\n\n{SELECTABLE_TOO}"))?;
     let answered = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for(ENDED);
     let whole = format!("from=2.0.0:0 to=2.0.0:{}", SELECTABLE.len());
+    let across = format!("from=2.0.0:0 to=2.1.0:{}", SELECTABLE_TOO.len());
+    let both = format!("{SELECTABLE}\n\n{SELECTABLE_TOO}");
     // A run's label, its selecting steps, the selection's ends, and its text.
-    type Selects<'a> = (&'static str, fn(Run) -> Run, &'a str, &'static str);
-    let runs: [Selects; 2] = [
+    type Selects<'a> = (&'static str, fn(Run) -> Run, &'a str, &'a str);
+    let runs: [Selects; 3] = [
         ("drag", |run| run.press_element("text:2.0.0+0,0.5").release_element("text:2.0.0+1,0.5"), &whole, SELECTABLE),
         ("word", |run| run.double_click_element("text:2.0.0+0.02,0.5"), "from=2.0.0:0 to=2.0.0:9", "Selecting"),
+        ("parts", |run| run.press_element("text:2.0.0+0,0.5").release_element("text:2.1.0+1,0.5"), &across, &both),
     ];
     for (label, select, ends, want) in runs {
         let out = select(answered(label))
             .action("copy")
             .action("text_input_paste")
-            .dump_when(&format!("--- input text=\"{want}\""))
+            // The input line's end: `--dump-when` turns a `\n` in its text
+            // into a line break, which the dump's escaped line never holds,
+            // so a text of several lines is waited for by its last.
+            .dump_when(&format!("{}\" cursor=", want.rsplit('\n').next().unwrap_or(want)))
             .dump_at(6.0)
             .run()?;
         waited(&out)?;
