@@ -3,7 +3,7 @@
 **Depends on:** `agents-markdown` (the `Response` and `CodeBlock` that would draw selectable text, and the message parts with their source ranges), implemented and archived. Best taken after `agents-markdown-layout-fixes` (one bubble per message, with the same width for every part) and `agents-zone-theme-scope` (the selection's colour from the zone's tokens).
 **Next:** nothing depends on it.
 
-**Status: proposal stage.** This change has no design, specs or tasks yet. The user deferred it on 2026-11-25 as too complex for now; the copy buttons stay. It is taken further when the user asks for it. (`.openspec.yaml` sets `skip_specs` only so that the proposal validates on its own. The design stage removes it and writes the specs.)
+**Status: designed (2026-12-14), waiting on the user's answers.** The user deferred it on 2026-11-25 as too complex for now and moved it to the top of the queue on 2026-12-14. design.md, the delta specs and tasks.md are written; design.md's "Open questions (the user's)" are answered before task group 1 starts. The investigation below read gpui 0.2.2; design.md's Context reads gpui 0.3.0 and Zed's `markdown` crate again, and corrects one finding (`with_highlights` can't be combined with a response's runs).
 
 ## Why
 
