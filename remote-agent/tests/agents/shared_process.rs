@@ -654,6 +654,45 @@ fn a_terminal_logins_restart_moves_the_sessions_waiting_for_a_login() {
     assert_eq!(methods(&record), ["initialize", "session/new", "session/new"]);
 }
 
+/// Decision 6: a process killed from outside under three sessions tells
+/// each that two other zones stopped with it.
+#[test]
+fn a_kill_from_outside_under_three_sessions_tells_each_of_the_other_two() {
+    let (mut dir, mut client) = agent_core("share-kill-three", &[]);
+    let (mut script, _) = two_sessions(&dir, "kill-three", CLOSES);
+    script.step("expect session/new").step(r#"respond {"sessionId":"s3"}"#);
+    let script = script.write();
+    let [(a, pid), (b, _)] = both_ready(&mut client, &mut dir, &script);
+    let (c, c_pid) = spawned(&mut client, &mut dir, client_agent(&script));
+    client.transcript_until(c, "is ready", ready);
+    assert_eq!(c_pid, pid);
+    kill(pid);
+    const SHARED_END: &str = "2 other zones used this agent process and stopped with it";
+    for id in [a, b, c] {
+        client.transcript_until(id, "has exited, with the notice", |log| {
+            matches!(log.agent(), AgentState::Exited { .. }) && notices(log).iter().any(|notice| notice == SHARED_END)
+        });
+    }
+}
+
+/// Decision 7: the core's unused exit (no session, no client) hangs a warm
+/// process up rather than leaving it to the holder.
+#[test]
+fn the_cores_unused_exit_hangs_a_warm_process_up() {
+    let (mut dir, mut client) = agent_core("share-unused", &[]);
+    let (mut script, _) = initialized(&dir.path, "unused", CLOSES);
+    script.step("expect session/new").step(r#"respond {"sessionId":"s1"}"#).step("expect session/close").step("respond {}");
+    let (id, pid) = spawned(&mut client, &mut dir, client_agent(&script.write()));
+    client.transcript_until(id, "is ready", ready);
+    let core = client.core_pid();
+    client.send(client::ToCore::Close(client::SessionRef { session: id }));
+    exit_of(&mut client, id);
+    assert!(alive(pid), "warm");
+    drop(client);
+    assert!(gone(core), "the core exits unused though a process is warm");
+    assert!(gone(pid), "the warm process was hung up");
+}
+
 #[test]
 fn a_crash_tells_every_member_and_each_continue_shares_a_new_process() {
     let (mut dir, mut client) = agent_core("share-crash", &[]);
