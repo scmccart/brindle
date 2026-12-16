@@ -1110,7 +1110,10 @@ fn recorded(record: &Path, method: &str) -> Vec<serde_json::Value> {
 /// the core lists none.
 #[test]
 fn closing_a_working_agent_asks_first_and_a_closed_tab_ends_its_agents() {
-    let Some(mut real) = RealAgents::scripted("ws-confirm", FAKE_PROFILE, |_| vec![held()]) else { return };
+    // A script each: the split's agent runs a process of its own, as one
+    // fake script serves one session (OpenSpec change
+    // `agents-shared-process`).
+    let Some(mut real) = RealAgents::scripted("ws-confirm", FAKE_PROFILE, |_| vec![held(), held()]) else { return };
     real.w.launch_agent("Fake", "hi");
     real.until_agent("turn=working");
 
