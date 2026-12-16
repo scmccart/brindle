@@ -156,6 +156,7 @@ pub fn agent_spawn_request(
         keeping: Keeping::default(),
         options: starting_options(profile, &[], &[]),
         terminals: profile.terminals(),
+        alone: !profile.share_process(),
         cwd_required: false,
         // `[agent] prompt_suggestions` is the zone's to set
         // ([`AgentSpawnRequest::suggesting`]).
@@ -235,6 +236,23 @@ mod tests {
     fn request(profile: &Profile, host: &Host, asked: Option<&str>, opened: &OpenedBy) -> AgentSpawnRequest {
         let own = vars(&[("PATH", "/usr/bin"), ("TERM", "xterm-256color"), ("LANG", "C.UTF-8")]);
         agent_spawn_request(profile, host, asked.map(PathBuf::from), opened, own, Some(Path::new(HOME)), false, PathStyle::Posix)
+    }
+
+    /// `agents-shared-process` 5.2: `alone` is the profile's
+    /// `share_process` turned off, in a new zone's start, a continue (a
+    /// fork's continue among them, `continuing_listed`) and a restart.
+    #[test]
+    fn a_spawn_request_runs_alone_when_its_profile_doesnt_share() {
+        let shared = request(&agent(""), &Host::Local, None, &OpenedBy::Window);
+        assert!(!shared.alone, "sharing is the default");
+        assert!(!shared.clone().restart().alone);
+        let own = request(&agent("share_process = false\n"), &Host::Local, None, &OpenedBy::Window);
+        assert!(own.alone);
+        assert!(continuing(own.clone(), &conversation(), PathStyle::Posix, Vec::new()).alone);
+        assert!(own.clone().continuing_listed("fork-1", "/home/u/src", Vec::new()).alone, "a fork's continue");
+        assert!(own.restart().alone);
+        let fork = shared.continuing_listed("fork-1", "/home/u/src", Vec::new());
+        assert!(!fork.alone, "a sharing profile's fork joins its source's process");
     }
 
     #[test]
@@ -421,6 +439,7 @@ mod tests {
                     env: start.env.clone(),
                     terminals: true,
                     suggestions: crate::config::Suggestions::On,
+                    alone: false,
                 }
             );
             assert_eq!(restart.env.get("TERM"), None, "{host:?}");

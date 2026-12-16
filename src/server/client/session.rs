@@ -1769,6 +1769,7 @@ mod tests {
             terminals: true,
             cwd_required: false,
             suggestions: crate::config::Suggestions::On,
+            alone: false,
         }
     }
 
@@ -2202,6 +2203,9 @@ mod tests {
             // `[agent] prompt_suggestions = false` goes with it
             // (`agents-air-extensions` 4.7).
             suggestions: crate::config::Suggestions::Off,
+            // A profile with `share_process = false` (`agents-shared-process`
+            // 5.2).
+            alone: true,
         };
         let req = agent.session.restart(request.clone()).unwrap();
         let sent = client::AgentRestart {
@@ -2212,7 +2216,7 @@ mod tests {
             env: BTreeMap::from([("AGENT_KEY".to_string(), "2".to_string())]),
             terminals: true,
             suggestions: client::Suggestions::Off,
-            alone: false,
+            alone: true,
         };
         assert_eq!(recv(&agent.core), ToCore::AgentRestart(sent));
         let ready = |log: &Transcript| matches!(log.agent(), AgentState::Ready { .. }) && log.entries().count() == 1;

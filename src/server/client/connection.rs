@@ -1664,6 +1664,7 @@ impl Connection {
         let abandon = abandon.map(|abandon| (Arc::downgrade(self), abandon));
         let AgentSpawnRequest {
             command, args, cwd, env, profile, conversation, start, keeping, options, terminals, cwd_required, suggestions,
+            alone,
         } = request;
         let started = self.ask("start the agent session", abandon, None, |req, reply| {
             let spawn = SpawnAgent {
@@ -1682,7 +1683,7 @@ impl Connection {
                 terminals,
                 cwd_required,
                 suggestions: wire_suggestions(suggestions),
-                alone: false,
+                alone,
             };
             (Waiting::Spawn { sink, reply }, Some(ToCore::SpawnAgent(spawn)))
         })?;
@@ -3564,9 +3565,9 @@ impl Running {
     /// as transcript events.
     pub fn restart(&self, request: AgentRestartRequest) -> Result<RequestId, NotSent> {
         let session = self.id;
-        let AgentRestartRequest { command, args, env, terminals, suggestions } = request;
+        let AgentRestartRequest { command, args, env, terminals, suggestions, alone } = request;
         let suggestions = wire_suggestions(suggestions);
-        self.agent_request(|req| ToCore::AgentRestart(AgentRestart { req, session, command, args, env, terminals, suggestions, alone: false }))
+        self.agent_request(|req| ToCore::AgentRestart(AgentRestart { req, session, command, args, env, terminals, suggestions, alone }))
     }
 
     /// Starts a new conversation with the running agent (`AGENT_CLEAR`,
@@ -3589,7 +3590,9 @@ impl Running {
         let req = self.conn.req();
         state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never }));
         let clear = match restart {
-            Some(AgentRestartRequest { command, args, env, terminals, suggestions }) => client::AgentClear {
+            // A clear keeps its agent process's sharing: `AGENT_CLEAR` has
+            // no `alone` (`agents-shared-process`, decision 15).
+            Some(AgentRestartRequest { command, args, env, terminals, suggestions, alone: _ }) => client::AgentClear {
                 req,
                 session,
                 command,
