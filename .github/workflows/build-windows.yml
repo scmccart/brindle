@@ -15,6 +15,13 @@ on:
         description: The commit to build; empty for the caller's own.
         type: string
         default: ""
+      tests:
+        description: >-
+          Run the code's checks (cargo test, clippy, the harness self-tests and
+          the Start Menu shortcut test). Releases skip them: CI ran them at the
+          commit a release tags.
+        type: boolean
+        default: true
       winget-validate:
         description: Write the WinGet manifest for the zip and check it with winget validate.
         type: boolean
@@ -61,28 +68,33 @@ jobs:
       # Tests that skip for want of a capability record it in
       # target/tmp/skipped.log; start it empty, and print it after the run.
       - name: Clear the skipped-tests log
+        if: inputs.tests
         shell: pwsh
         run: Remove-Item -Force -ErrorAction SilentlyContinue target/tmp/skipped.log
       - run: cargo test --locked --workspace
+        if: inputs.tests
         env:
           # Debug test binaries list their fault switches, and --workspace
           # builds the helper and the fake agent beside the test executables;
           # remote-agent/build.rs copies the ConPTY fetched above beside them.
           BRINDLE_TEST_REQUIRE: fault-switches,built-helpers,packaged-conpty
       - name: Tests skipped for want of a capability
-        if: always()
+        if: always() && inputs.tests
         shell: pwsh
         run: |
           if (Test-Path target/tmp/skipped.log) { Get-Content target/tmp/skipped.log } else { "none" }
       # The Linux clippy job never sees cfg(windows) code (src/win.rs,
       # terminal/process.rs, the helper's conpty/ and platform/windows/).
       - name: Clippy
+        if: inputs.tests
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: e2e harness self-test
+        if: inputs.tests
         run: cargo test --locked -p brindle --test e2e -- --self-test
         env:
           BRINDLE_E2E: "1"
       - name: perf harness self-test
+        if: inputs.tests
         run: cargo test --locked -p brindle --test perf -- --self-test
         env:
           BRINDLE_PERF: "1"
@@ -128,6 +140,7 @@ jobs:
       # brindle.exe is a GUI program, so PowerShell waits for it only
       # through Start-Process -Wait.
       - name: Start Menu shortcut (--install-desktop / --uninstall-desktop)
+        if: inputs.tests
         shell: pwsh
         run: |
           $exe = (Resolve-Path target/release/brindle.exe).Path
