@@ -11,6 +11,7 @@ mod agent_directory;
 mod agent_exit;
 mod agent_clear_rename;
 mod agent_air_sessions;
+mod agent_shared;
 mod agent_start;
 mod agent_options;
 mod agent_plans;
@@ -226,6 +227,7 @@ fn unix() -> Vec<Case> {
         display("agent-rewind-refused", agent_air_sessions::rewind_refused).needs_fake_agent(),
         display("agent-fork-message", agent_air_sessions::fork_message).needs_fake_agent(),
         display("agent-fork-whole", agent_air_sessions::fork_whole).needs_fake_agent(),
+        display("agent-shared-process", agent_shared::shared_process).needs_fake_agent(),
         display("agent-conversations-archived", agent_air_sessions::conversations_archived).needs_fake_agent(),
         display("agent-conversations-archive-rename", agent_air_sessions::conversations_archive_rename).needs_fake_agent(),
         display("agent-attach-restore", attach::restore).needs_fake_agent(),

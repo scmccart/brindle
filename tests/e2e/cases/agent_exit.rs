@@ -115,7 +115,8 @@ pub fn completion(ctx: &Ctx) -> Result<Outcome> {
         .step("expect session/prompt")
         .step(says("Hello!"))
         .step(stop("end_turn"))
-        .profile(ctx, "completion")?;
+        // Each launch's agent is its own (`agents-shared-process`, task 6.3).
+        .alone_profile(ctx, "completion")?;
     let rows = Run::new(ctx, "rows")
         .config(&profile)
         .agent("Fake")

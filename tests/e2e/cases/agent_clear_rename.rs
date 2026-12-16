@@ -350,7 +350,8 @@ pub fn rename_command(ctx: &Ctx) -> Result<Outcome> {
 pub fn rename_none(ctx: &Ctx) -> Result<Outcome> {
     let record = ctx.dir.join("received.jsonl");
     std::fs::remove_file(&record).ok();
-    let profile = first_turn(&record, super::agent::NEITHER).profile(ctx, "none")?;
+    // Each launch's agent is its own (`agents-shared-process`, task 6.3).
+    let profile = first_turn(&record, super::agent::NEITHER).alone_profile(ctx, "none")?;
     let rows = Run::new(ctx, "rows")
         .config(&profile)
         .agent("Fake")

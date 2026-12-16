@@ -217,6 +217,16 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 4335f9113985
 
+### agent-shared-process
+- Asserts: a `Fake` agent tab and its split (Split Agent Right) are two ACP sessions of one fake agent process: a prompt in each is answered, the agent got one `initialize`, and `brindle-remote list --json` in the case's server lists both agent sessions with one pid; after a relaunch restores both zones, `/exit` in the split sends that conversation's `session/close` and the first zone still answers; once the last session is closed the process has ended.
+- Verdict: KEEP
+- Why: Added with OpenSpec change `agents-shared-process` (task 6.2), not audited by judges. The join is the composed path: the profile's `share_process` default carried by Brindle's spawn request, the real core routing two zones' lines through one process, the window's split, a restore reattaching both, and the helper's listing; the core's choice of process, routing, leaving, and warmth are `remote-agent/tests/agents/shared_process.rs`'s, and the request's `alone` is `src/agent/spawn.rs`'s.
+- Lower tier: none
+- Harness: n/a
+- Join held by: n/a
+- Confidence: medium
+- Hash: 1bec3963b618
+
 ### windows-agent-pointer
 - Holds the composed path: an agent zone's pointer steps, Windows (`testing R19`)
 - Asserts: on Windows, `--click @copy-code:2.1.0` and a paste put `echo one` in the prompt; a ctrl-click on `@link:2.2.0` gives `--- confirm link "mailto:dev@example.com"` and `--- focus confirm stop=cancel modality=pointer`, and `@confirm:cancel` closes it with focus on the prompt, nothing opened; the pasted code sent as a prompt has the agent ask, and `@permission:5:allow-once` answers it.

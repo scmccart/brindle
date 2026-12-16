@@ -39,6 +39,15 @@ fn fake_profile(ctx: &Ctx, script: &Path) -> String {
     )
 }
 
+/// [`fake_profile`] with `share_process = false` (OpenSpec change
+/// `agents-shared-process`, task 6.3): each zone, and each launch's,
+/// runs its own fake agent. A case about one zone whose one-session script
+/// a second zone or a following launch would find used up (a launch soon
+/// after another joins the agent process the first left warm) runs alone.
+pub(super) fn alone(profile: String) -> String {
+    profile + "share_process = false\n"
+}
+
 /// Writes [`hello_script`] into the case directory: the `Fake` profile's
 /// TOML, and where the agent records what it was sent.
 pub(super) fn hello_agent(ctx: &Ctx) -> Result<(String, PathBuf)> {
@@ -114,6 +123,11 @@ impl Script {
     pub(super) fn profile(self, ctx: &Ctx, name: &str) -> Result<String> {
         Ok(fake_profile(ctx, &self.write(ctx, name)?))
     }
+
+    /// [`Script::profile`] running [`alone`].
+    pub(super) fn alone_profile(self, ctx: &Ctx, name: &str) -> Result<String> {
+        self.profile(ctx, name).map(alone)
+    }
 }
 
 /// A file in the case directory a fake agent's `wait-file` waits for,
@@ -132,7 +146,9 @@ pub(super) const READY: &str = "state=ready";
 /// before any window: `tests/cli.rs`'s
 /// `a_prompt_from_standard_input_is_refused_when_long_empty_or_not_utf8`.)
 pub fn prompt_stdin(ctx: &Ctx) -> Result<Outcome> {
-    let (profile, _) = hello_agent(ctx)?;
+    // Each run's agent is its own: the second launch's would join the
+    // first's, left warm, whose script is used up.
+    let profile = alone(hello_agent(ctx)?.0);
     let file = ctx.dir.join("prompt.txt");
     std::fs::write(&file, "from a file\n").map_err(|e| format!("writing {}: {e}", file.display()))?;
     for (label, stdin, text) in [
@@ -161,7 +177,8 @@ pub fn prompt_stdin(ctx: &Ctx) -> Result<Outcome> {
 pub fn seen(ctx: &Ctx) -> Result<Outcome> {
     use super::tabs::{FACE_HEIGHT, FACE_LEFT, FACE_TOP, Strip};
     use crate::brindle::theme;
-    let (profile, _) = hello_agent(ctx)?;
+    // Each run's agent is its own, as in `prompt_stdin`.
+    let profile = alone(hello_agent(ctx)?.0);
     let green = theme::ANSI[2];
     for (label, typed) in [("done", false), ("seen", true)] {
         let mut run = Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for(&answered());
@@ -606,13 +623,14 @@ const ENDED: &str = "turn=ended:end_turn";
 
 /// An agent profile `Fake` whose agent answers the first prompt with
 /// `text`, in one chunk, and ends the turn; its script is `NAME.script`
-/// and its record `NAME.jsonl`.
+/// and its record `NAME.jsonl`. Each launch's agent is its own
+/// ([`alone`]): the cases that run it launch several times.
 pub(super) fn answering(ctx: &Ctx, name: &str, text: &str) -> Result<String> {
     Script::ready(&ctx.dir.join(format!("{name}.jsonl")))
         .step("expect session/prompt")
         .step(says(text))
         .step(stop("end_turn"))
-        .profile(ctx, name)
+        .alone_profile(ctx, name)
 }
 
 /// A part as [`Dump::agent_blocks`](crate::brindle::Dump::agent_blocks)
@@ -1844,7 +1862,9 @@ pub(super) fn pointer_windows(ctx: &Ctx) -> Result<Outcome> {
 /// `agent-pointer-turn`'s agent, in both zones (a split of an agent zone
 /// runs the zone's own profile): it asks to write a file, then works until
 /// it is cancelled, answers the cancel and stays running. Both agents
-/// record into `turn.jsonl`, which the case doesn't read.
+/// record into `turn.jsonl`, which the case doesn't read. The profile
+/// runs [`alone`], so each zone has an agent process and a script of its
+/// own.
 fn asks_then_works(ctx: &Ctx) -> Result<String> {
     Script::ready(&ctx.dir.join("turn.jsonl"))
         .step("expect session/prompt")
@@ -1854,7 +1874,7 @@ fn asks_then_works(ctx: &Ctx) -> Result<String> {
         .step("expect session/cancel")
         .step(stop("cancelled"))
         .step(format!("wait-file {}", gate(ctx, "never").display()))
-        .profile(ctx, "turn")
+        .alone_profile(ctx, "turn")
 }
 
 /// A turn's controls by a press with two agent zones (task 6.5): the first
