@@ -1047,6 +1047,12 @@ impl<L: EventLoop> Core<L> {
         self.send_holder(holder, ToHolder::Hangup(h1::SessionRef { session: process.session() }));
     }
 
+    /// Whether the core still holds an agent process, warm or hung up and
+    /// not yet ended (`policy::exit_waits`).
+    pub(super) fn processes_held(&self) -> bool {
+        !self.processes.is_empty()
+    }
+
     /// Whether any process runs with members, or is starting: the core
     /// isn't unused while one does. A warm process doesn't count
     /// (question 12).

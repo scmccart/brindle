@@ -689,8 +689,31 @@ fn the_cores_unused_exit_hangs_a_warm_process_up() {
     exit_of(&mut client, id);
     assert!(alive(pid), "warm");
     drop(client);
-    assert!(gone(core), "the core exits unused though a process is warm");
     assert!(gone(pid), "the warm process was hung up");
+    assert!(gone(core), "the core exits unused though a process was warm");
+    // It waited for the process's end, so its holder, left with nothing,
+    // exits too rather than starting a core for it.
+    assert!(eventually(Duration::from_secs(10), || server_processes(&dir.path, "hold").is_empty()));
+    assert!(server_processes(&dir.path, "serve").is_empty(), "no core started again");
+}
+
+/// `brindle-remote stop` with a warm process leaves nothing running.
+#[test]
+fn a_stop_with_a_warm_process_leaves_nothing_running() {
+    let (mut dir, mut client) = agent_core("share-stop", &[]);
+    let (mut script, _) = initialized(&dir.path, "stop", CLOSES);
+    script.step("expect session/new").step(r#"respond {"sessionId":"s1"}"#).step("expect session/close").step("respond {}");
+    let (id, pid) = spawned(&mut client, &mut dir, client_agent(&script.write()));
+    client.transcript_until(id, "is ready", ready);
+    let core = client.core_pid();
+    client.send(client::ToCore::Close(client::SessionRef { session: id }));
+    exit_of(&mut client, id);
+    assert!(alive(pid), "warm");
+    client.send(client::ToCore::Stop(client::Request { req: 900 }));
+    assert!(client.closes());
+    assert!(gone(pid) && gone(core));
+    assert!(eventually(Duration::from_secs(10), || server_processes(&dir.path, "hold").is_empty()));
+    assert!(server_processes(&dir.path, "serve").is_empty(), "no core started again");
 }
 
 #[test]

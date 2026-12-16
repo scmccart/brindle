@@ -401,7 +401,12 @@ impl<L: EventLoop> Core<L> {
         let mut events: Vec<Event> = Vec::new();
         loop {
             self.turn(&mut events, TICK)?;
-            if self.should_exit(Instant::now()) {
+            let now = Instant::now();
+            if self.should_exit(now) {
+                if policy::exit_waits(self.ending(), self.processes_held()) {
+                    self.end_warm_processes(now, true);
+                    continue;
+                }
                 break;
             }
         }

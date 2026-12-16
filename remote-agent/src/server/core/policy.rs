@@ -115,6 +115,19 @@ pub(super) enum Ending {
     SteppingDown,
 }
 
+/// Whether an exit that is due waits for the agent processes the core
+/// still holds (OpenSpec change `agents-shared-process`, question 12): a
+/// stop and an unused exit hang warm ones up and wait for their exits, or
+/// their holder, left with a session and no core, would start a core for
+/// them; a step-down hands them to the next core.
+pub(super) fn exit_waits(ending: Ending, processes_held: bool) -> bool {
+    processes_held
+        && match ending {
+            Ending::No | Ending::Stopping { .. } => true,
+            Ending::SteppingDown => false,
+        }
+}
+
 impl Lifecycle {
     /// A core that has just started: adopting, with no grace period, and
     /// not idle yet.
@@ -1832,6 +1845,15 @@ mod tests {
 
     fn secs(n: u64) -> Duration {
         Duration::from_secs(n)
+    }
+
+    #[test]
+    fn a_stop_or_an_unused_exit_waits_for_held_agent_processes_and_a_step_down_doesnt() {
+        for ending in [Ending::No, Ending::Stopping { sessions_left: false }] {
+            assert!(exit_waits(ending, true), "{ending:?}");
+            assert!(!exit_waits(ending, false), "{ending:?}");
+        }
+        assert!(!exit_waits(Ending::SteppingDown, true));
     }
 
     const QUIET: Seen = Seen {
