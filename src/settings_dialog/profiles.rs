@@ -1562,8 +1562,9 @@ use crate::actions::{
     SettingsSectionPrev,
 };
 use brindle_ui::{
-    ActiveTheme as _, Button, ButtonSize, ButtonVariant, Checkbox, FIELD_HEIGHT, Icon, Input, Select, SelectEvent,
-    SelectOption, Switch, TextInput, TextInputEvent, TooltipFor as _, option_keyed,
+    ActiveTheme as _, Button, ButtonSize, ButtonVariant, Checkbox, FIELD_HEIGHT, Field as UiField, FieldDescription,
+    FieldOrientation, Icon, Input, Select, SelectEvent, SelectOption, Switch, TextInput, TextInputEvent,
+    TooltipFor as _, option_keyed,
 };
 
 /// The fields shown as a select rather than text.
@@ -2177,72 +2178,26 @@ impl SettingsDialog {
 
     /// The "Run commands" switch (`terminals`) and its note.
     fn render_terminals_toggle(&self, editor: &ProfileEditor, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.ui_theme().muted_foreground;
-        let toggle = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            this.edit_profile(window, cx, |e| e.toggle_terminals());
-        };
-        div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .gap_2()
-            .child(
-                Switch::new("profile-terminals", Field::Terminals.label(), editor.terminals())
-                    .focus(&self.terminals_handle)
-                    .on_click(cx.listener(move |this, _: &bool, window, cx| toggle(this, window, cx)))
-                    .hit_target(field_name(Field::Terminals.label())),
-            )
-            .child(
-                div()
-                    .id("profile-terminals-note")
-                    .text_xs()
-                    .text_color(muted)
-                    // The note is the switch's label: a click on it toggles too.
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        window.focus(&this.terminals_handle, cx);
-                        toggle(this, window, cx)
-                    }))
-                    .child("Let the agent have commands run on its host as you, outside its own sandbox"),
-            )
-            .into_any_element()
+        const NOTE: &str = "Let the agent have commands run on its host as you, outside its own sandbox";
+        let switch = Switch::new("profile-terminals", Field::Terminals.label(), editor.terminals())
+            .description(Some(NOTE))
+            .focus(&self.terminals_handle)
+            .on_click(cx.listener(|this, _: &bool, window, cx| this.edit_profile(window, cx, |e| e.toggle_terminals())))
+            .hit_target(field_name(Field::Terminals.label()));
+        switch_row(switch, NOTE)
     }
 
     /// The "Share agent process" switch (`share_process`) and its note
     /// (OpenSpec change `agents-shared-process`, question 11), laid out as
     /// the "Run commands" row.
     fn render_share_process_toggle(&self, editor: &ProfileEditor, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.ui_theme().muted_foreground;
-        let toggle = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            this.edit_profile(window, cx, |e| e.toggle_share_process());
-        };
-        div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .gap_2()
-            .child(
-                Switch::new("profile-share-process", Field::ShareProcess.label(), editor.share_process())
-                    .focus(&self.share_process_handle)
-                    .on_click(cx.listener(move |this, _: &bool, window, cx| toggle(this, window, cx)))
-                    .hit_target(field_name(Field::ShareProcess.label())),
-            )
-            .child(
-                div()
-                    .id("profile-share-process-note")
-                    .text_xs()
-                    .text_color(muted)
-                    // The note is the switch's label: a click on it toggles too.
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        window.focus(&this.share_process_handle, cx);
-                        toggle(this, window, cx)
-                    }))
-                    .child("Zones of this profile use one agent process; a crash stops them all"),
-            )
-            .into_any_element()
+        const NOTE: &str = "Zones of this profile use one agent process; a crash stops them all";
+        let switch = Switch::new("profile-share-process", Field::ShareProcess.label(), editor.share_process())
+            .description(Some(NOTE))
+            .focus(&self.share_process_handle)
+            .on_click(cx.listener(|this, _: &bool, window, cx| this.edit_profile(window, cx, |e| e.toggle_share_process())))
+            .hit_target(field_name(Field::ShareProcess.label()));
+        switch_row(switch, NOTE)
     }
 
     /// The "Connect at launch" switch and its note.
@@ -2318,6 +2273,18 @@ impl SettingsDialog {
             )
             .into_any_element()
     }
+}
+
+/// A switch and its note in a row: shadcn's horizontal `Field`, the note
+/// its `FieldDescription` (and the switch's description, given by the
+/// caller, for assistive technology). The row sets no styling of its own
+/// (`design R5`).
+fn switch_row(switch: impl IntoElement, note: &'static str) -> AnyElement {
+    UiField::new()
+        .orientation(FieldOrientation::Horizontal)
+        .child(switch)
+        .child(FieldDescription::new(note))
+        .into_any_element()
 }
 
 #[cfg(test)]
