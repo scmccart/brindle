@@ -69,7 +69,7 @@ jobs:
   # re-zipped result, so attest and publish see only the signed files. It
   # signs in over OIDC as a managed identity that trusts this repository's
   # `release` environment (federated credential subject
-  # repo:scmccart/brindle:environment:release, defined in the
+  # repo:scmccart@83455/brindle@1403497186:environment:release, defined in the
   # shared-infrastructure repository); the environment holds secrets
   # AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID. Like attest,
   # it lives here because CI calls the build workflows too.
