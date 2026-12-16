@@ -188,6 +188,7 @@ Nothing new can fail. A refused append is today's: an `ERROR` naming the session
 
 - **Member records.** A member's lines are whole (its decision: the shell feeds each routed line as `Input::Stdout(line + b"\n")`), so a member's `Lines` never collects, every segment reports `LineWritten::None`, and its `live` stays 0. This change's size rule then reduces to today's for members, with nothing to merge.
 - **The process's partial line.** In that design as written, the process's `covers` drops only up to the lowest member `stream`, which is always a line's end. So while a long line arrives on a shared process, nothing checkpoints its bytes, and the holder's 1 MiB tail is the only place they live. A line over about 1 MiB truncates the tail, and a core restart then steps the members `OutputLost`. This is the problem this change solves for a solo session, in the place where the user rejected growing the tail. The fix there follows this design: the connection checkpoint carries the collecting line as a delta, in a record appended with `CHECKPOINT_APPEND` and accounted with this change's `live`, instead of staying always whole. Whichever of the two lands second should reconcile them. If `agents-shared-process` lands first without it, its follow-up gets a proposal-only change.
+- **As built.** `agents-shared-process` landed first, and this change carries the connection checkpoint's line as appended segments (decisions 18–21), so no follow-up is needed.
 - **Merge points.** Both changes edit `agent_checkpoint_form`'s call site in `core/agents.rs` and the `Checkpointing` harness. The signatures here (`SegmentSize`, `HolderAppends`) take values the member path also has.
 
 ## Risks / Trade-offs
@@ -273,3 +274,27 @@ The user chose option 1 (append the partial line's new bytes with `CHECKPOINT_AP
     - *Chosen:* a new `HolderAppends` for checkpoints only.
     - *Alternatives:* reuse `Adoption` with a changed meaning.
     - *Why:* `Adoption` still decides draining, placement, and `SERVER_STATUS`, which are unchanged. Two meanings in one type is what `types R1` and `R12` warn against.
+
+## Decisions made while building (2026-12-16)
+
+The user was away; each entry gives the choice, the alternatives, and the reason, for review.
+
+18. **`BACN`'s partial line is appended in this change.**
+    - *Chosen:* carry the connection checkpoint's line in progress as a delta now, with this change's accounting, rather than as a follow-up.
+    - *Alternatives:* a proposal-only follow-up change (the brief's fallback).
+    - *Why:* `agents-shared-process` landed first, and every agent session is now a member of a process. A member's lines are whole (its `LineWritten` is `Whole { len: 0 }` or `None`, never `Continued`), so a long line's bytes live only in the process's `BACN`, which was written whole at every checkpoint: about 62 MB for an 8 MiB line in the pure test. Without this, the requirement "A line still arriving is checkpointed once" doesn't hold for any session. It fit cleanly: the same size rule (`chain_form`, shared with `agent_checkpoint_form`) and the same `HolderAppends`.
+19. **`BACN` format 1 is amended in place, as length-framed records.**
+    - *Chosen:* a header, then records of `u32` state length, state, `u32` line length, and line bytes; the first is the base, the rest segments. Each segment carries the full state (it is small) and only the line's bytes past those stored, with `lines.from` in its state; `decode` joins them, the last state winning, and a `from` that doesn't continue the line is `Unreadable::PartialGap`.
+    - *Alternatives:* (a) a format 2 beside format 1; (b) a state patch per segment, as agent records have.
+    - *Why:* (a) format 1 is unreleased, so the project's rule is to amend it. (b) the state is a few KiB at most, and a patch would add a decode path per field for nothing (overnight decision 6's reasoning).
+20. **When the connection checkpoint is written whole.**
+    - *Chosen:* when nothing stored is known (a new process, after an adoption, after a holder `ERROR` naming the process), at a step-down, when a segment is too large, when the holder's H1 version is below 3, and when the chain would outgrow the base and the line still arriving or pass 96 MiB (`policy::processes::connection_checkpoint_form`, `ConnectionStored`).
+    - *Alternatives:* append at the step-down too.
+    - *Why:* the same as overnight decisions 7 and 8 for agent records.
+21. **A holder `ERROR` naming a process forgets its stored state** (`Core::forget_process_stored`), as one naming an agent session does, so the next connection checkpoint is whole.
+22. **The real-role tests read the process's log lines and blob.** The checkpoint log lines for a held line are the process's (`agent process N: checkpointed with H bytes of a line still arriving: appended of L bytes`), so 4.1–4.3 sum those, and 4.2 reads the stored `BACN` records (the base holding no line bytes, the segments joining to the line's first bytes once) and checks that the member's records hold none. `held_line_checkpoints`, which reads the session's lines, is unchanged (3.2) and still matches the over-long and log-heavy tests.
+23. **Pure-test shapes.**
+    - The trim test (2.4 c) injects an `Event::Trimmed` into `unsaved`, since the harness can't reach the log's trim through a reducer step without a 16 MiB log.
+    - The line-ended test (2.4 a) uses a 6 MiB base and a 1.5 MiB line. The applied line's event (its content) also counts as segment overhead, so a smaller base compacts at once and the test couldn't see the line's bytes counting as overhead.
+    - The holder test (2.4 d) expects two whole checkpoints for both builds, because the line's end compacts under the test's tiny base.
+24. **The draining-holder test (4.4) has a 16 KiB first reply.** With `two_turns`' tiny base, each turn's segment outgrows the base and every checkpoint is rightly whole, so the inverted test needed a base larger than a turn's segments to show appends.
