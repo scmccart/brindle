@@ -309,9 +309,12 @@ fn an_agent_without_close_is_sent_nothing_when_one_leaves() {
     assert_eq!(methods(&record), ["initialize", "session/new", "session/new", "session/prompt"]);
 }
 
+/// Decision 7: the last close leaves the process warm, and the next
+/// session joins it. The minute is the real one, so the join never races
+/// its end (`testing R7`); the end is the next test's.
 #[test]
-fn the_last_close_leaves_the_process_warm_for_the_next_session_until_it_ends() {
-    let (mut dir, mut client) = agent_core("share-warm", &[("BRINDLE_TEST_AGENT_WARM_MS", "3000")]);
+fn the_last_close_leaves_the_process_warm_for_the_next_session() {
+    let (mut dir, mut client) = agent_core("share-warm", &[]);
     let (mut script, record) = initialized(&dir.path, "warm", CLOSES);
     script
         .step("expect session/new")
@@ -334,9 +337,21 @@ fn the_last_close_leaves_the_process_warm_for_the_next_session_until_it_ends() {
     client.transcript_until(b, "is ready", ready);
     assert_eq!(b_pid, pid, "the next session joins the warm process");
     assert_eq!(methods(&record), ["initialize", "session/new", "session/close", "session/new"]);
+}
 
-    client.send(client::ToCore::Close(client::SessionRef { session: b }));
-    exit_of(&mut client, b);
+/// Decision 7: a warm process ends at its time, shortened here by
+/// `BRINDLE_TEST_AGENT_WARM_MS` (scaled by the run's wait factor), with
+/// nothing joining it.
+#[test]
+fn a_warm_process_ends_at_its_time() {
+    let warm = limit(Duration::from_millis(500)).as_millis().to_string();
+    let (mut dir, mut client) = agent_core("share-warm-end", &[("BRINDLE_TEST_AGENT_WARM_MS", warm.as_str())]);
+    let (mut script, _) = initialized(&dir.path, "warm-end", CLOSES);
+    script.step("expect session/new").step(r#"respond {"sessionId":"s1"}"#).step("expect session/close").step("respond {}");
+    let (a, pid) = spawned(&mut client, &mut dir, client_agent(&script.write()));
+    client.transcript_until(a, "is ready", ready);
+    client.send(client::ToCore::Close(client::SessionRef { session: a }));
+    exit_of(&mut client, a);
     assert!(eventually(TIMEOUT, || !alive(pid)), "the warm process ended at its time");
 }
 
