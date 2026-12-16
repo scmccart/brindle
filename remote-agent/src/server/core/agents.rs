@@ -1863,13 +1863,24 @@ impl<L: EventLoop> Core<L> {
                         (segment.bytes, h1::BlobForm::Append)
                     }
                 };
+                // With the record's form and length, so the real-role tests
+                // can sum what a line cost (`agents-checkpoint-partial-line`,
+                // decision 7).
+                let written = match form {
+                    h1::BlobForm::Whole => "whole",
+                    h1::BlobForm::Append => "appended",
+                };
+                let sent = bytes.len();
                 if held > 0 {
-                    log!("session {id}: checkpointed with {held} bytes of a line still arriving");
+                    log!("session {id}: checkpointed with {held} bytes of a line still arriving: {written} of {sent} bytes");
                 }
                 // An over-long line's scan is checkpointed in its place
                 // (`agents-bounds-no-silent-loss`, decision 9).
                 if let Some(len) = over {
-                    log!("session {id}: checkpointed past {len} bytes of an over-long line still arriving");
+                    log!(
+                        "session {id}: checkpointed past {len} bytes of an over-long line still arriving: \
+                         {written} of {sent} bytes"
+                    );
                 }
                 // Queued from slices of the one buffer it was encoded into.
                 self.send_holder_sliced(holder, h1::checkpoint_frames(id, &bytes, 0, form));
