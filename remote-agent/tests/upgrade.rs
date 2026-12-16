@@ -1206,6 +1206,20 @@ fn a_step_down_while_a_long_line_arrives_appends_the_rest_to_the_draining_holder
     client.transcript_until(id, "is ready", agent_ready);
     client.prompt(id, "go").unwrap();
     assert!(eventually(TIMEOUT, || sent.exists()), "the agent never sent half the line");
+    // The holder keeps only `h1::TAIL_LIMIT` bytes that no checkpoint
+    // covers. The agent having written the half line doesn't mean the old
+    // core has read it: step down before it checkpointed most of it, and
+    // the adoption finds the tail cut and the turn failed. So wait for a
+    // checkpoint of the old core's that leaves less than the tail uncovered
+    // (its checkpoints come every ~544 KiB of the line).
+    let half = (head.len() + 64 * 64 * 1024) as u64;
+    let old = client.core_pid();
+    let covered = || held_connection_checkpoints(&dir.logs(), old).iter().map(|c| c.held).max().unwrap_or(0);
+    assert!(
+        eventually(TIMEOUT, || covered() + h1::TAIL_LIMIT * 3 / 4 >= half),
+        "the old core checkpointed {} of the half line's {half} bytes",
+        covered()
+    );
 
     step_down(&mut client);
     start_core(&dir.path, &[]).unwrap();
