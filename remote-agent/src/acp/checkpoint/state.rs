@@ -16,7 +16,8 @@ use crate::acp::dialect::{Dialect, Unsupported};
 use crate::acp::envelope::Id;
 use crate::acp::forms::{OptionKey, PromptSupport};
 use crate::acp::lines::{Lines, Partial};
-use crate::acp::scan::{At, Field, Scan, ScanParts, Text};
+use crate::acp::envelope::MAX_ID_LEN;
+use crate::acp::scan::{At, Field, MAX_KEY, MAX_METHOD, MAX_VERSION, Scan, ScanParts, Text};
 use crate::acp::plain::{self, Mode};
 use crate::acp::limits::{
     MAX_CHILD_LOGS, MAX_CHILD_OPEN_OUTPUTS, MAX_CHILDREN, MAX_PLAN_FILES, MAX_SESSION_ID, MAX_TERMINAL_ENV, MAX_TERMINAL_ID_LEN, MAX_TERMINAL_REQUESTS, MAX_TERMINALS,
@@ -2184,19 +2185,19 @@ fn restore_scan(value: &Value) -> Option<Scan> {
     };
     let key = match scan.get("key")? {
         Value::Null => None,
-        Value::String(key) => Some(unhex(key)?),
+        Value::String(key) => Some(unhex(key, MAX_KEY)?),
         Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => return None,
     };
-    let bytes = |name: &str| unhex(scan.get(name)?.as_str()?);
+    let bytes = |name: &str, bound: usize| unhex(scan.get(name)?.as_str()?, bound);
     Scan::from_parts(ScanParts {
         depth: u32::try_from(scan.get("depth")?.as_u64()?).ok()?,
         text,
         at,
         key,
         field,
-        id: bytes("id")?,
-        method: bytes("method")?,
-        jsonrpc: bytes("jsonrpc")?,
+        id: bytes("id", MAX_ID_LEN)?,
+        method: bytes("method", MAX_METHOD)?,
+        jsonrpc: bytes("jsonrpc", MAX_VERSION)?,
         gave_up: scan.get("gave_up")?.as_bool()?,
     })
 }
@@ -2211,11 +2212,12 @@ fn hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// Hex back to bytes, when it is hex.
-fn unhex(text: &str) -> Option<Vec<u8>> {
+/// Hex back to at most `bound` bytes, when it is hex; longer text is
+/// refused before it is decoded.
+fn unhex(text: &str, bound: usize) -> Option<Vec<u8>> {
     let digit = |byte: u8| char::from(byte).to_digit(16).and_then(|digit| u8::try_from(digit).ok());
     let text = text.as_bytes();
-    if !text.len().is_multiple_of(2) {
+    if !text.len().is_multiple_of(2) || text.len() > bound.saturating_mul(2) {
         return None;
     }
     text.chunks(2).map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?)).collect()
