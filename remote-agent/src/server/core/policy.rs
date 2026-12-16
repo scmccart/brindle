@@ -286,7 +286,7 @@ impl HolderView<'_> {
     fn takes_spawns(&self, build: &str, mode: SpawnMode) -> bool {
         let runs = match mode {
             SpawnMode::Pty => true,
-            SpawnMode::Pipes => self
+            SpawnMode::Pipes | SpawnMode::Record => self
                 .protocol
                 .is_some_and(|protocol| protocol >= PIPES_PROTOCOL),
         };

@@ -822,7 +822,8 @@ impl<L: EventLoop> Holder<L> {
                         bytes: session.stderr.to_vec(),
                     }),
                 ),
-                (SpawnMode::Pipes, Life::Running | Life::Reaped { .. }) | (SpawnMode::Pty, _) => {}
+                (SpawnMode::Pipes, Life::Running | Life::Reaped { .. })
+                | (SpawnMode::Pty | SpawnMode::Record, _) => {}
             }
         }
         // The core now knows how these ended.
@@ -1102,7 +1103,7 @@ impl<L: EventLoop> Holder<L> {
                                 ),
                             );
                         }
-                        SpawnMode::Pty => {}
+                        SpawnMode::Pty | SpawnMode::Record => {}
                     }
                 }
                 let program = session.map(|session| &session.program);
@@ -1133,6 +1134,10 @@ impl<L: EventLoop> Holder<L> {
                 }
             }
             ToHolder::SpawnPipes(spawn) => self.spawn_pipes(spawn),
+            ToHolder::SpawnRecord(record) => self.send_error(
+                Some(record.session),
+                format!("session {}: this holder keeps no records yet", record.session),
+            ),
         }
     }
 
@@ -1370,7 +1375,7 @@ impl<L: EventLoop> Holder<L> {
             return false;
         };
         match session.held.mode {
-            SpawnMode::Pty => {}
+            SpawnMode::Pty | SpawnMode::Record => {}
             SpawnMode::Pipes => {
                 session.input.clear();
                 if !session.hung_up {
@@ -1539,7 +1544,7 @@ impl<L: EventLoop> Holder<L> {
         if failed {
             match session.held.mode {
                 SpawnMode::Pipes => self.close_input(id),
-                SpawnMode::Pty => {}
+                SpawnMode::Pty | SpawnMode::Record => {}
             }
         }
     }
@@ -1677,7 +1682,7 @@ impl<L: EventLoop> Holder<L> {
                         .unwrap_or_default();
                     self.send(ToCore::StderrTail(Data { session: id, bytes }));
                 }
-                SpawnMode::Pty => {}
+                SpawnMode::Pty | SpawnMode::Record => {}
             }
             self.send(ToCore::Exited(Exited { session: id, code }));
             self.remove_session(id);
@@ -1931,7 +1936,10 @@ fn reads(mode: SpawnMode, life: Life) -> Reads {
     match (mode, life) {
         (SpawnMode::Pipes, Life::Reaped { held, .. }) => Reads::Draining { held },
         (SpawnMode::Pipes, Life::Running | Life::Finished)
-        | (SpawnMode::Pty, Life::Running | Life::Reaped { .. } | Life::Finished) => Reads::Following,
+        | (
+            SpawnMode::Pty | SpawnMode::Record,
+            Life::Running | Life::Reaped { .. } | Life::Finished,
+        ) => Reads::Following,
     }
 }
 
@@ -1986,6 +1994,7 @@ fn unit_of(message: &ToHolder) -> Unit {
         ToHolder::Reparent(reparent) => Unit::Session(reparent.session),
         ToHolder::SetMeta(update) => Unit::Session(update.session),
         ToHolder::SpawnPipes(spawn) => Unit::Spawn(spawn.session),
+        ToHolder::SpawnRecord(record) => Unit::Session(record.session),
         ToHolder::CheckpointBegin(begin) | ToHolder::CheckpointAppend(begin) => {
             Unit::Checkpoint(begin.session)
         }
@@ -2014,6 +2023,7 @@ fn name_of(message: &ToHolder) -> &'static str {
         ToHolder::SetMeta(_) => "SET_META",
         ToHolder::SpawnPipes(_) => "SPAWN_PIPES",
         ToHolder::CheckpointAppend(_) => "CHECKPOINT_APPEND",
+        ToHolder::SpawnRecord(_) => "SPAWN_RECORD",
     }
 }
 

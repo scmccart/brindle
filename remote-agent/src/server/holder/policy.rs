@@ -98,7 +98,8 @@ pub(super) const PIPES_PROTOCOL: u32 = 3;
 pub(super) fn shown(protocol: u32, mode: SpawnMode) -> bool {
     match mode {
         SpawnMode::Pty => true,
-        SpawnMode::Pipes => protocol >= PIPES_PROTOCOL,
+        // A record is made only by `SPAWN_RECORD`, which only H1 3 has.
+        SpawnMode::Pipes | SpawnMode::Record => protocol >= PIPES_PROTOCOL,
     }
 }
 

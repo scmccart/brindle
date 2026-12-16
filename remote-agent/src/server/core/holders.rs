@@ -918,6 +918,7 @@ pub(super) fn unsent(message: &ToHolder, error: &io::Error) -> Unsent {
         ToHolder::Reparent(reparent) => session(reparent.session, "the window that owns its console"),
         ToHolder::Pause(target) => session(target.session, "a pause"),
         ToHolder::Resume(target) => session(target.session, "a resume"),
+        ToHolder::SpawnRecord(record) => session(record.session, "its record"),
         ToHolder::Hello(_) => holder("HELLO"),
         ToHolder::Drain(_) => holder("DRAIN"),
         ToHolder::Goodbye(_) => holder("GOODBYE"),

@@ -597,7 +597,12 @@ impl Session {
                 let screen = Screen::new(cols, rows, meta.scrollback);
                 (Content::Terminal(Box::new(screen)), (cols, rows))
             }
-            h1::SpawnMode::Pipes => (Content::Agent(Box::new(Agent::adopting())), (0, 0)),
+            // A record (`agents-shared-process`) is a member's agent
+            // session; it has no pid of its own, so it is refused above
+            // until the core adopts records with their agent processes.
+            h1::SpawnMode::Pipes | h1::SpawnMode::Record => {
+                (Content::Agent(Box::new(Agent::adopting())), (0, 0))
+            }
         };
         let session = Self {
             holder,
@@ -643,6 +648,7 @@ impl Session {
                     policy: spawn.policy,
                     profile: spawn.profile.clone(),
                     scrollback: spawn.scrollback,
+                    share: None,
                     started: unix_now(),
                 },
                 Content::Terminal(Box::new(Screen::new(spawn.cols, spawn.rows, spawn.scrollback))),
@@ -661,6 +667,7 @@ impl Session {
                     policy: spawn.policy,
                     profile: spawn.profile.clone(),
                     scrollback: 0,
+                    share: None,
                     started: unix_now(),
                 },
                 Content::Agent(Box::new(

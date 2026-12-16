@@ -421,6 +421,16 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             holder::MSG_WELCOME,
             format!(r#"{{"protocol":3,"pid":1,"sessions":[{{"session":1,"pid":2,"cols":0,"rows":0,"mode":{value}}}]}}"#),
         ));
+        // Records (`agents-shared-process`).
+        cases.push((holder::MSG_SPAWN_RECORD, format!(r#"{{"session":{value},"meta":{value}}}"#)));
+        cases.push((
+            holder::MSG_SPAWN_PIPES,
+            format!(r#"{{"session":1,"command":"a","meta":{{"share":{value}}}}}"#),
+        ));
+        cases.push((
+            holder::MSG_SPAWN_RECORD,
+            format!(r#"{{"session":1,"meta":{{"share":{{"kind":"member","process":{value}}}}}}}"#),
+        ));
         // An event of every wrong kind among objects.
         cases.push((
             client::MSG_TRANSCRIPT,
@@ -941,7 +951,7 @@ fn skip_preamble_finds_the_first_marker_or_fails_within_its_bound() {
 }
 
 /// `SessionMeta`'s field names, so random objects hit its parsers.
-const META_FIELDS: [&str; 9] = [
+const META_FIELDS: [&str; 10] = [
     "command",
     "cwd",
     "key",
@@ -950,6 +960,7 @@ const META_FIELDS: [&str; 9] = [
     "policy",
     "profile",
     "scrollback",
+    "share",
     "started",
 ];
 
