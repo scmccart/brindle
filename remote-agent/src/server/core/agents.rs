@@ -1038,6 +1038,9 @@ impl<L: EventLoop> Core<L> {
             let message = format!("session {id}: {}", Refused::CannotContinue);
             return self.send_client(client, error(Some(req), Some(id), message));
         };
+        // The members of its process still waiting for a login move with it
+        // (`agents-shared-process`, decision 9): read before it leaves.
+        let waiting = if needs_login { self.waiting_for_login(id) } else { Vec::new() };
         match self.agent_step(id, Input::Restart) {
             Some(Ok(())) => {}
             Some(Err(refused)) => {
@@ -1050,14 +1053,11 @@ impl<L: EventLoop> Core<L> {
             }
         }
         if needs_login {
-            // Hung up by the step: its exit starts the restart.
+            // It let its process go with the step: the restart starts now.
             log!(
                 "session {id}: its agent is hung up to start again after its login ({:?})",
                 restart.command
             );
-            // The members of its process still waiting for a login move with
-            // it (`agents-shared-process`, decision 9): read before it leaves.
-            let waiting = self.waiting_for_login(id);
             if let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) {
                 agent.login_restart = Some(LoginRestart { restart: restart.clone(), cwd });
             }

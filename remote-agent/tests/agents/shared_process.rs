@@ -1,0 +1,322 @@
+// OpenSpec change `agents-shared-process`, task group 4: agent sessions of
+// one key served by one agent process, through a real core and holder.
+
+use super::*;
+
+/// What a fake agent offers for these tests: resume, and `session/close`.
+const CLOSES: &str = r#"{"sessionCapabilities":{"resume":{},"close":{}}}"#;
+
+/// A `send` step of a `session/update` for `session` with `update`.
+fn update_in(session: &str, update: Value) -> String {
+    let message = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": update}});
+    format!("send {message}")
+}
+
+/// A `send` step of an agent message `text` in `session`.
+fn said_in(session: &str, text: &str) -> String {
+    update_in(session, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}))
+}
+
+/// A `respond-in` step ending `session`'s turn with `end_turn`.
+fn ends_in(session: &str) -> String {
+    format!(r#"respond-in {session} {{"stopReason":"end_turn"}}"#)
+}
+
+/// A `send` step of a permission request `id` in `session`.
+fn ask_in(session: &str, id: &str) -> String {
+    let options = json!([
+        {"optionId": "allow-once", "name": "Allow", "kind": "allow_once"},
+        {"optionId": "reject-once", "name": "Reject", "kind": "reject_once"},
+    ]);
+    let message = json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+        "sessionId": session,
+        "toolCall": {"toolCallId": "call_1", "title": "Write a file"},
+        "options": options,
+    }});
+    format!("send {message}")
+}
+
+/// A script greeted with `capabilities` that opens `s1` and then `s2`, one
+/// `session/new` each; the test adds the rest.
+fn two_sessions(dir: &TempDir, name: &str, capabilities: &str) -> (AgentScript, PathBuf) {
+    let (mut script, record) = initialized(&dir.path, name, capabilities);
+    script
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#)
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s2"}"#);
+    (script, record)
+}
+
+/// Starts two sessions of `script`, one after the other, each ready; gives
+/// their ids and pids.
+fn both_ready(client: &mut TestClient, dir: &mut TempDir, script: &Path) -> [(SessionId, u32); 2] {
+    let first = spawned(client, dir, client_agent(script));
+    client.transcript_until(first.0, "is ready", ready);
+    let second = spawned(client, dir, client_agent(script));
+    client.transcript_until(second.0, "is ready", ready);
+    [first, second]
+}
+
+/// The log's agent messages.
+fn agent_says(log: &Transcript) -> Vec<String> {
+    says(log).into_iter().filter(|line| line.starts_with("agent: ")).collect()
+}
+
+#[test]
+fn two_sessions_of_one_key_share_one_agent_process_greeted_once() {
+    let (mut dir, mut client) = agent_core("share-two", &[]);
+    let (mut script, record) = two_sessions(&dir, "two", CLOSES);
+    script
+        .step("expect-in s1 session/prompt")
+        .step(said_in("s1", "one"))
+        .step(ends_in("s1"))
+        .step("expect-in s2 session/prompt")
+        .step(said_in("s2", "two"))
+        .step(ends_in("s2"));
+    let [(a, a_pid), (b, b_pid)] = both_ready(&mut client, &mut dir, &script.write());
+    assert_eq!(a_pid, b_pid, "one agent process");
+    assert_eq!(listed(&mut client, a).expect("listed").pid, listed(&mut client, b).expect("listed").pid);
+    assert_eq!(client.list().len(), 2, "the process isn't listed");
+    assert_eq!(methods(&record), ["initialize", "session/new", "session/new"]);
+
+    client.prompt(a, "first").unwrap();
+    client.transcript_until(a, "has its turn", ended(1));
+    client.prompt(b, "second").unwrap();
+    client.transcript_until(b, "has its turn", ended(1));
+    assert_eq!(agent_says(&client.transcript(a)), ["agent: one"]);
+    assert_eq!(agent_says(&client.transcript(b)), ["agent: two"]);
+}
+
+#[test]
+fn alone_or_another_profile_starts_a_process_of_its_own() {
+    let (mut dir, mut client) = agent_core("share-alone", &[]);
+    let (script, record) = agent_script(&dir, "alone", &[]);
+    let (shared, shared_pid) = spawned(&mut client, &mut dir, client_agent(&script));
+    client.transcript_until(shared, "is ready", ready);
+    let alone = client::SpawnAgent { alone: true, ..client_agent(&script) };
+    let (alone, alone_pid) = spawned(&mut client, &mut dir, alone);
+    client.transcript_until(alone, "is ready", ready);
+    let other = client::SpawnAgent { profile: Some("other".into()), ..client_agent(&script) };
+    let (other, other_pid) = spawned(&mut client, &mut dir, other);
+    client.transcript_until(other, "is ready", ready);
+    assert_ne!(shared_pid, alone_pid);
+    assert_ne!(shared_pid, other_pid);
+    assert_ne!(alone_pid, other_pid);
+    // Each process ran the script from its start.
+    assert_eq!(methods(&record).iter().filter(|method| *method == "initialize").count(), 3);
+}
+
+#[test]
+fn turns_overlap_and_a_permission_and_a_cancel_stay_in_their_session() {
+    let (mut dir, mut client) = agent_core("share-overlap", &[]);
+    let (mut script, record) = two_sessions(&dir, "overlap", CLOSES);
+    script.step("expect-in s1 session/prompt").step(ask_in("s1", "perm-1"));
+    script
+        .step("expect-in s2 session/prompt")
+        .step(said_in("s2", "two"))
+        .step(ends_in("s2"))
+        .step(r#"expect-response "perm-1""#)
+        .step(said_in("s1", "one"))
+        .step(ends_in("s1"))
+        .step("expect-in s2 session/prompt")
+        .step("expect-in s2 session/cancel")
+        .step(r#"respond-in s2 {"stopReason":"cancelled"}"#);
+    let [(a, _), (b, _)] = both_ready(&mut client, &mut dir, &script.write());
+
+    client.prompt(a, "first").unwrap();
+    let log = client.transcript_until(a, "waits on the permission", blocked);
+    client.prompt(b, "second").unwrap();
+    // The other session's turn runs while the permission waits.
+    client.transcript_until(b, "has its turn", ended(1));
+    assert!(permissions(&client.transcript(b)).is_empty(), "the permission is the first session's alone");
+    client.answer(a, permissions(&log)[0].0, Some("allow-once")).unwrap();
+    client.transcript_until(a, "has its turn", ended(1));
+
+    client.prompt(b, "third").unwrap();
+    client.transcript_until(b, "is working", turn_is(TurnState::Working));
+    client.cancel(b);
+    client.transcript_until(b, "is cancelled", turn_is(end(StopReason::Cancelled)));
+    assert_eq!(*client.transcript(a).turn(), end(StopReason::EndTurn), "the first session's turn is untouched");
+    let cancels: Vec<Value> = recorded(&record).into_iter().filter(|value| value["method"] == "session/cancel").collect();
+    assert_eq!(cancels.len(), 1);
+    assert_eq!(cancels[0]["params"]["sessionId"], json!("s2"));
+}
+
+#[test]
+fn closing_one_of_two_closes_its_acp_session_and_leaves_the_other() {
+    let (mut dir, mut client) = agent_core("share-close", &[]);
+    let (mut script, record) = two_sessions(&dir, "close", CLOSES);
+    script
+        .step("expect session/close")
+        .step("respond {}")
+        .step("expect-in s2 session/prompt")
+        .step(said_in("s2", "still here"))
+        .step(ends_in("s2"));
+    let [(a, pid), (b, _)] = both_ready(&mut client, &mut dir, &script.write());
+
+    client.send(client::ToCore::Close(client::SessionRef { session: a }));
+    exit_of(&mut client, a);
+    assert!(listed(&mut client, a).is_none());
+    assert!(alive(pid), "the process runs on for the other");
+    assert_eq!(listed(&mut client, b).expect("listed").pid, pid);
+    client.prompt(b, "go").unwrap();
+    client.transcript_until(b, "has its turn", ended(1));
+    assert_eq!(sent(&record, "session/close", 0)["params"]["sessionId"], json!("s1"));
+}
+
+#[test]
+fn an_agent_without_close_is_sent_nothing_when_one_leaves() {
+    let (mut dir, mut client) = agent_core("share-no-close", &[]);
+    let (mut script, record) = two_sessions(&dir, "no-close", "{}");
+    script.step("expect-in s2 session/prompt").step(said_in("s2", "on")).step(ends_in("s2"));
+    let [(a, pid), (b, _)] = both_ready(&mut client, &mut dir, &script.write());
+
+    client.send(client::ToCore::Close(client::SessionRef { session: a }));
+    exit_of(&mut client, a);
+    client.prompt(b, "go").unwrap();
+    client.transcript_until(b, "has its turn", ended(1));
+    assert!(alive(pid));
+    assert_eq!(methods(&record), ["initialize", "session/new", "session/new", "session/prompt"]);
+}
+
+#[test]
+fn the_last_close_leaves_the_process_warm_for_the_next_session_until_it_ends() {
+    let (mut dir, mut client) = agent_core("share-warm", &[("BRINDLE_TEST_AGENT_WARM_MS", "3000")]);
+    let (mut script, record) = initialized(&dir.path, "warm", CLOSES);
+    script
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#)
+        .step("expect session/close")
+        .step("respond {}")
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s2"}"#)
+        .step("expect session/close")
+        .step("respond {}");
+    let script = script.write();
+    let (a, pid) = spawned(&mut client, &mut dir, client_agent(&script));
+    client.transcript_until(a, "is ready", ready);
+    client.send(client::ToCore::Close(client::SessionRef { session: a }));
+    exit_of(&mut client, a);
+    assert!(alive(pid), "the process stays warm");
+    assert!(client.list().is_empty(), "a warm process isn't listed");
+
+    let (b, b_pid) = spawned(&mut client, &mut dir, client_agent(&script));
+    client.transcript_until(b, "is ready", ready);
+    assert_eq!(b_pid, pid, "the next session joins the warm process");
+    assert_eq!(methods(&record), ["initialize", "session/new", "session/close", "session/new"]);
+
+    client.send(client::ToCore::Close(client::SessionRef { session: b }));
+    exit_of(&mut client, b);
+    assert!(eventually(TIMEOUT, || !alive(pid)), "the warm process ended at its time");
+}
+
+#[test]
+fn a_process_closed_mid_turn_ends_rather_than_warming() {
+    let (mut dir, mut client) = agent_core("share-mid-turn", &[]);
+    let (mut script, _) = started(&dir.path, "mid-turn");
+    script.step("expect session/prompt");
+    let _gate = script.gate();
+    let (id, pid) = spawned(&mut client, &mut dir, client_agent(&script.write()));
+    client.transcript_until(id, "is ready", ready);
+    client.prompt(id, "go").unwrap();
+    client.transcript_until(id, "is working", turn_is(TurnState::Working));
+    client.send(client::ToCore::Close(client::SessionRef { session: id }));
+    exit_of(&mut client, id);
+    assert!(eventually(Duration::from_secs(10), || !alive(pid)), "the process outlived its last member's close");
+}
+
+/// Decision 9: one account serves the process, so a login by one session
+/// starts the other waiting for one.
+#[test]
+fn a_login_in_one_session_starts_the_other_waiting_for_one() {
+    let (mut dir, mut client) = agent_core("share-login", &[]);
+    let (mut script, record) = login_at_start(&dir, "share-login");
+    script
+        .step("expect session/new")
+        .step(r#"respond-error -32000 "log in first""#)
+        .step("expect authenticate")
+        .step("respond {}")
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#)
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s2"}"#);
+    let script = script.write();
+    let (a, pid) = needing_login(&mut client, &mut dir, &script, "log in first");
+    let (b, b_pid) = needing_login(&mut client, &mut dir, &script, "log in first");
+    assert_eq!(pid, b_pid);
+
+    client.login(a, "oauth-personal").unwrap();
+    client.transcript_until(a, "is ready", ready);
+    client.transcript_until(b, "is ready without a login of its own", ready);
+    assert_eq!(
+        methods(&record),
+        ["initialize", "session/new", "session/new", "authenticate", "session/new", "session/new"]
+    );
+}
+
+/// Decision 9: a terminal login's restart retires the process; the session
+/// and the other waiting for a login move to a new process, together.
+#[test]
+fn a_terminal_logins_restart_moves_the_sessions_waiting_for_a_login() {
+    let (mut dir, mut client) = agent_core("share-terminal-login", &[]);
+    let (mut script, _) = offering_logins(&dir.path, "share-terminal-login", NEITHER, TERMINAL_LOGIN);
+    script
+        .step("expect session/new")
+        .step(r#"respond-error -32000 "log in first""#)
+        .step("expect session/new")
+        .step(r#"respond-error -32000 "log in first""#);
+    let script = script.write();
+    let (a, old) = spawned(&mut client, &mut dir, client_agent(&script));
+    client.transcript_until(a, "needs a login", needs_any_login);
+    let (b, _) = spawned(&mut client, &mut dir, client_agent(&script));
+    client.transcript_until(b, "needs a login", needs_any_login);
+
+    let (mut again, record) = offering_logins(&dir.path, "share-terminal-login-again", NEITHER, TERMINAL_LOGIN);
+    again
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#)
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s2"}"#);
+    client.restart(a, &again.write()).unwrap();
+    client.transcript_until(a, "is ready", ready);
+    client.transcript_until(b, "is ready", ready);
+    let (a_pid, b_pid) = (listed(&mut client, a).expect("listed").pid, listed(&mut client, b).expect("listed").pid);
+    assert_eq!(a_pid, b_pid, "they moved together");
+    assert_ne!(a_pid, old);
+    assert!(eventually(Duration::from_secs(10), || !alive(old)), "the retired process ended with its last member");
+    assert_eq!(methods(&record), ["initialize", "session/new", "session/new"]);
+}
+
+#[test]
+fn a_crash_tells_every_member_and_each_continue_shares_a_new_process() {
+    let (mut dir, mut client) = agent_core("share-crash", &[]);
+    let (mut script, _) = two_sessions(&dir, "crash", RESUME_ONLY);
+    let gate = script.gate();
+    script.step("stderr fatal: gone").step("exit 3");
+    let [(a, pid), (b, _)] = both_ready(&mut client, &mut dir, &script.write());
+    gate.open();
+    const SHARED_END: &str = "one other zone used this agent process and stopped with it";
+    for id in [a, b] {
+        let log = client.transcript_until(id, "has exited, with the notice", |log| {
+            matches!(log.agent(), AgentState::Exited { .. }) && notices(log).iter().any(|notice| notice == SHARED_END)
+        });
+        match log.agent() {
+            AgentState::Exited { code: Some(3), stderr } => assert!(stderr.contains("fatal: gone"), "{stderr:?}"),
+            other => panic!("session {id}'s agent is {other:?}"),
+        }
+    }
+    assert!(gone(pid));
+
+    let (mut again, record) = initialized(&dir.path, "crash-again", RESUME_ONLY);
+    again.step("expect session/resume").step("respond {}").step("expect session/resume").step("respond {}");
+    let again = again.write();
+    client.restart(a, &again).unwrap();
+    client.transcript_until(a, "is ready again", ready);
+    client.restart(b, &again).unwrap();
+    client.transcript_until(b, "is ready again", ready);
+    let (a_pid, b_pid) = (listed(&mut client, a).expect("listed").pid, listed(&mut client, b).expect("listed").pid);
+    assert_eq!(a_pid, b_pid, "the second continue joins the first's process");
+    assert_ne!(a_pid, pid);
+    assert_eq!(methods(&record), ["initialize", "session/resume", "session/resume"]);
+}
