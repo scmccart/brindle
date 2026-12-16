@@ -25,7 +25,7 @@ Written to the user's answers of 2026-12-15 (design.md, "Questions for the user"
 ## 3. The holder's record sessions
 
 - [ ] 3.1 Add record sessions to the holder: `SPAWN_RECORD` stores a meta and checkpoint with no program; `INPUT`, `RESIZE`, `REPARENT`, `PAUSE`, and `RESUME` get an `ERROR`; `HANGUP` forgets it and answers `EXITED { code: None }`; adoption returns it with `mode: record`; a draining holder takes it and still refuses program spawns; records keep the holder from exiting; verify new `remote-agent/tests/holder.rs` cases (`a_record_*`) on Linux, and on Windows through the brindle-windows session
-- [ ] 3.2 Document records in `docs/code-map.md`'s holder entry and `docs/architecture/process-architecture.md`'s holder row and R1 (storage only, no program, no policy); verify both name `SPAWN_RECORD` and the drain rule
+- [x] 3.2 Document records in `docs/code-map.md`'s holder entry and `docs/architecture/process-architecture.md`'s holder row and R1 (storage only, no program, no policy); verify both name `SPAWN_RECORD` and the drain rule
 
 ## 4. The core's agent processes (shell)
 

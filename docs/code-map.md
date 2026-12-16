@@ -243,6 +243,11 @@ Data flows **terminal server session → `Terminal` (model) → `TerminalView` (
     A core that negotiated H1 below 3 isn't shown them (`policy::shown`): not in `WELCOME`, no `OUTPUT` (their output only grows the tail), no `EXITED`, so a finished one waits for a core that speaks 3.
     A failed spawn is `SPAWN_FAILED` "cannot run <command>: <error>" (on Windows, a bare name that is a batch file gets `batch_hint`'s text).
     `tests/holder.rs` covers them on both platforms (`a_pipe_*`, `an_older_core_isnt_shown_a_pipe_session…`).
+    Records (H1 version 3's `SPAWN_RECORD`, OpenSpec change `agents-shared-process`, decision 3) are a shared agent process's members: storage only, in `Holder.records` beside `sessions` (no id in both), each a `Record { held, checkpoint }` with no program, no streams, and no tail.
+    Nothing answers a `SPAWN_RECORD`; an id in use is an `ERROR` (`policy::record_refusal`), and a draining holder still takes one, refusing only program spawns, so a fork's member joins an agent process on a holder of an older build.
+    A record takes `SET_META` and checkpoints, whole or appended (`covers` drops nothing, there being no tail); `INPUT`, `RESIZE`, `REPARENT`, `PAUSE`, and `RESUME` get an `ERROR`, "session N is a record and has no program" (`policy::no_program`); a `HANGUP` forgets it and answers `EXITED` with no code at once.
+    `WELCOME` lists it with `mode: record` and pid 0 (only to a core of H1 3, `policy::shown`), its checkpoint and an empty tail following; records keep the holder from exiting, and with no core they make it start one as sessions do.
+    `tests/holder.rs` covers them (`a_record_*`).
   - **ConPTY in the holder (Windows, `remote-agent/src/conpty/`, `platform/windows/pty.rs`):** the `Api` resolution, `Pseudoconsole` and the launch-line quoting (`cmdline::launch_line`) live in the agent, and `remote-agent/build.rs` embeds the packaged ConPTY (`scripts/fetch-conpty.ps1` fetches it; Brindle's own exe embeds none).
     `conpty.dll` is loaded by absolute path from beside the helper, else from a copy extracted to `%LOCALAPPDATA%\brindle\conpty\<version>`, and only when the bytes there match the embedded ones;
     otherwise the inbox kernel32 functions are used, with one log line.
