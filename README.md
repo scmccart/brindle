@@ -755,8 +755,9 @@ adds Starting options (a row of option and value per entry: an option's
 category, id or name, and one of its choices, or `true` or `false`; a row
 with a repeated key, or a key or value missing, is marked and Save waits),
 Run commands (the `terminals` key: whether the agent may have commands run on
-its host) and, on an ssh or container target, Attachments (where attached text
-is kept). A save writes only the settings you changed, so the rest of a
+its host), Share agent process (the `share_process` key: whether its zones
+share one agent process) and, on an ssh or container target, Attachments
+(where attached text is kept). A save writes only the settings you changed, so the rest of a
 hand-written table, its comments included, stays as it was. It reaches
 running zones no further than their theme and font size: a running agent keeps
 its settings, and new zones, continued conversations and splits take the
@@ -907,6 +908,32 @@ name = "Codex (sandboxed)"
 type = "agent"
 command = "codex-acp"
 terminals = false    # don't run commands for the agent
+```
+
+Zones of one agent profile share one agent process on each host: a second
+zone, a split or a fork of the profile opens its conversation in the agent
+already running there, rather than starting the agent again, as long as it
+would start the same way (the same command, arguments, environment and
+`terminals`; a profile edited since starts a new one, and running zones keep
+theirs). Closing a zone or `/exit` ends only that zone's conversation. After
+the last zone closes, the agent stays about a minute, so a zone opened soon
+after joins it; quitting Brindle doesn't wait for it. If the agent itself
+crashes or is killed, every zone it served shows the exit, adding "N other
+zones used this agent process and stopped with it", and each zone's
+Continue conversation starts the agent again, the first one starting it and
+the rest joining. Set `share_process = false` (the Settings dialog's "Share
+agent process" switch) to give each zone of a profile, a fork's included,
+an agent process of its own. The key is `true` by default, applies only to
+agent profiles, and is an error on a terminal profile. Codex can't continue
+a fork while the process that made it runs, so with sharing off a Codex
+fork's zone shows Codex's refusal until the source zone's agent has ended:
+
+```toml
+[[profiles]]
+name = "Codex (one process per zone)"
+type = "agent"
+command = "codex-acp"
+share_process = false    # each zone runs its own agent
 ```
 
 `brindle agent [PROFILE] [-d DIR] [-p PROMPT]` opens an agent tab of PROFILE
