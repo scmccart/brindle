@@ -1102,15 +1102,29 @@ fn a_step_down_writes_the_agent_checkpoint_whole_and_the_next_core_carries_the_t
     assert_eq!(says(&log), ["user: one", "agent: first", "user: two", "agent: before and after"]);
 }
 
+/// OpenSpec change `agents-checkpoint-partial-line`, task 4.4: a draining
+/// holder of another build that negotiated H1 3 is appended to, as one of
+/// the core's build is, after the core's first whole checkpoint.
 #[test]
-fn a_draining_holder_of_another_build_is_sent_only_whole_agent_checkpoints() {
+fn a_draining_holder_of_another_build_is_sent_appended_agent_checkpoints_after_the_first() {
     let mut dir = TempDir::new("agent-drain");
     let (old_bin, new_build) = other_build_copy(&dir);
     start(&old_bin, "serve", &dir.path, &[("BRINDLE_TEST_HOLDER_CORE_ARGS", "--version")]).unwrap();
     let mut client = TestClient::hello(&dir.path, "a");
     dir.track(client.core_pid());
-    let (script, gate) = two_turns(&dir.path, "drain");
-    let (id, pid) = client.spawn_agent(client_agent(&script));
+    // A first turn whose 16 KiB reply makes the base larger than a turn's
+    // segments; a second that says `before`, then waits at the gate.
+    let reply = "x".repeat(16 * 1024);
+    let (mut script, _) = started(&dir.path, "drain");
+    script
+        .step("expect session/prompt")
+        .step(said(&reply))
+        .step(stop("end_turn"))
+        .step("expect session/prompt")
+        .step(said("before"));
+    let gate = script.gate();
+    script.step(said(" and after")).step(stop("end_turn"));
+    let (id, pid) = client.spawn_agent(client_agent(&script.write()));
     dir.track(pid);
     dir.track(parent(pid).unwrap());
     client.transcript_until(id, "is ready", agent_ready);
@@ -1121,14 +1135,120 @@ fn a_draining_holder_of_another_build_is_sent_only_whole_agent_checkpoints() {
     dir.track(client.core_pid());
     assert_eq!(client.welcome.as_ref().unwrap().core_build, new_build);
     client.reconnect_replay();
-    // Each of the turns' checkpoints (the prompts, the first turn's end)
-    // is small beside the base, so a holder of the core's own build would
-    // have segments appended; this one is draining.
-    to_the_gate(&mut client, id);
+    client.prompt(id, "one").unwrap();
+    client.transcript_until(id, "has the first turn", |log| matches!(log.turn(), TurnState::Ended { .. }));
+    // The second prompt's checkpoint is small beside the base the first
+    // turn's end wrote, so it is appended to the draining holder; the agent
+    // reading the prompt, queued after it, means the holder has it.
+    client.prompt(id, "two").unwrap();
+    client.transcript_until(id, "has the second turn's start", |log| says(log).contains(&"agent: before".to_owned()));
     kill(client.core_pid());
     assert!(client.closes());
-    assert_eq!(stored_records(&dir, id), [('B', 0)]);
-    drop(gate);
+    let records = stored_records(&dir, id);
+    assert!(records.len() >= 2, "{records:?}");
+    assert_eq!(records[0], ('B', 0));
+    let segments: Vec<(char, u32)> = (1..records.len() as u32).map(|seq| ('S', seq)).collect();
+    assert_eq!(records[1..], segments[..], "{records:?}");
+
+    // A core restarted on it rebuilds the session from them.
+    start_core(&dir.path, &[]).unwrap();
+    let mut client = TestClient::hello(&dir.path, "a");
+    dir.track(client.core_pid());
+    client.reconnect_replay();
+    gate.open();
+    let log = client.transcript_until(id, "has the second turn's end", |log| {
+        says(log).len() == 4 && matches!(log.turn(), TurnState::Ended { stop: StopReason::EndTurn })
+    });
+    assert_eq!(says(&log), ["user: one".to_owned(), format!("agent: {reply}"), "user: two".to_owned(), "agent: before and after".to_owned()]);
+}
+
+/// A 64 KiB piece of a long line's text, numbered so no two are alike.
+fn line_piece(n: usize) -> String {
+    format!("{n:05}{}", "z".repeat(64 * 1024 - 5))
+}
+
+/// OpenSpec change `agents-checkpoint-partial-line`, task 4.3: an upgrade
+/// part-way through an 8 MiB line on a holder of the old build. The new
+/// core's first checkpoint of the line is whole, and the rest of the line
+/// is appended to the draining holder, so it is sent once more at most.
+#[test]
+fn a_step_down_while_a_long_line_arrives_appends_the_rest_to_the_draining_holder() {
+    let mut dir = TempDir::new("agent-drain-long-line");
+    let (old_bin, new_build) = other_build_copy(&dir);
+    start(&old_bin, "serve", &dir.path, &[("BRINDLE_TEST_HOLDER_CORE_ARGS", "--version")]).unwrap();
+    let mut client = TestClient::hello(&dir.path, "a");
+    dir.track(client.core_pid());
+    let line = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": {
+        "sessionUpdate": "tool_call_update", "toolCallId": "call_1", "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "@@"}}]}}})
+    .to_string();
+    let (head, tail) = line.split_once("@@").expect("the text's place");
+    // 127 pieces stay within the 8 MiB bound; 64 come before the step-down.
+    let pieces: Vec<String> = (0..127).map(line_piece).collect();
+    let (mut script, _) = started(&dir.path, "drain-long-line");
+    script
+        .step("expect session/prompt")
+        .step(update(json!({"sessionUpdate": "tool_call", "toolCallId": "call_1", "title": "Run",
+            "kind": "execute", "status": "in_progress"})))
+        .step(format!("send-part {head}"));
+    for piece in &pieces[..64] {
+        script.step(format!("send-part {piece}"));
+    }
+    let sent = script.reached();
+    let gate = script.gate();
+    for piece in &pieces[64..] {
+        script.step(format!("send-part {piece}"));
+    }
+    script.step(format!("send-raw {tail}")).step(said("after")).step(stop("end_turn"));
+    let (id, pid) = client.spawn_agent(client_agent(&script.write()));
+    dir.track(pid);
+    dir.track(parent(pid).unwrap());
+    client.transcript_until(id, "is ready", agent_ready);
+    client.prompt(id, "go").unwrap();
+    assert!(eventually(TIMEOUT, || sent.exists()), "the agent never sent half the line");
+
+    step_down(&mut client);
+    start_core(&dir.path, &[]).unwrap();
+    let mut client = TestClient::hello(&dir.path, "a");
+    dir.track(client.core_pid());
+    assert_eq!(client.welcome.as_ref().unwrap().core_build, new_build);
+    client.reconnect_replay();
+    gate.open();
+    let log = client.transcript_until(id, "has the turn's end", |log| {
+        says(log).last().map(String::as_str) == Some("agent: after")
+            && matches!(log.turn(), TurnState::Ended { stop: StopReason::EndTurn })
+    });
+    let calls: Vec<(String, Vec<ToolItem>)> = log
+        .entries()
+        .filter_map(|(_, entry)| match entry {
+            Entry::Tool { call, content, .. } => Some((call.clone(), content.clone())),
+            _ => None,
+        })
+        .collect();
+    match calls.as_slice() {
+        [(call, content)] if call == "call_1" => match content.as_slice() {
+            [ToolItem::Text { text, .. }] => assert!(text.starts_with(&pieces[0][..64]), "{}", &text[..text.len().min(64)]),
+            other => panic!("{} items, not the line's text", other.len()),
+        },
+        other => panic!("the line wasn't applied once: {} tool entries", other.len()),
+    }
+
+    // The new core's checkpoints of the line, the agent process's
+    // connection's (`agents-shared-process`, decision 14): the first whole,
+    // the rest appended to the draining holder.
+    let line = (head.len() + pieces.concat().len() + tail.len()) as u64;
+    let held = held_connection_checkpoints(&dir.logs(), client.core_pid());
+    assert!(held.len() >= 2, "{held:?}");
+    assert!(!held[0].appended, "the first after the adoption is whole: {held:?}");
+    assert!(held[1..].iter().all(|checkpoint| checkpoint.appended), "{held:?}");
+    let rest = line - held[0].held;
+    let sent: u64 = held.iter().map(|checkpoint| checkpoint.len).sum();
+    assert!(
+        sent < held[0].len + rest + 1024 * 1024,
+        "{sent} bytes sent, the first {} for {} of the line, the rest {rest}: {held:?}",
+        held[0].len,
+        held[0].held
+    );
 }
 
 // Shared agent processes (OpenSpec change `agents-shared-process`, task
