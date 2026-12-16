@@ -277,13 +277,16 @@ impl Scan {
     fn outside(&mut self, byte: u8) {
         let space = matches!(byte, b' ' | b'\t' | b'\n' | b'\r');
         match self.0.depth {
-            0 => match (self.0.at, byte) {
-                (_, _) if space => {}
-                (At::Start, b'{') => {
-                    self.0.depth = 1;
-                    self.0.at = At::Key;
-                }
-                _ => self.give_up(),
+            0 if space => {}
+            0 => match self.0.at {
+                At::Start => match byte {
+                    b'{' => {
+                        self.0.depth = 1;
+                        self.0.at = At::Key;
+                    }
+                    _ => self.give_up(),
+                },
+                At::Key | At::Colon | At::Value | At::InValue | At::Comma | At::End => self.give_up(),
             },
             1 => self.top_level(byte, space),
             _ => match byte {
