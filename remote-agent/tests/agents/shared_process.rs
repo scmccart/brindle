@@ -488,6 +488,52 @@ fn a_routing_fault_in_an_adopted_tail_reaches_every_member_and_the_core_runs_on(
     assert!(listed(&mut client, b.0).is_some());
 }
 
+/// `railway R1`: an adopted process whose connection checkpoint doesn't
+/// read is neither fed, written to, nor greeted again: each member is
+/// told it is lost, and the process is hung up.
+#[test]
+fn an_unreadable_connection_checkpoint_loses_the_members_and_stops_the_process() {
+    use brindle_remote_protocol::holder::ToHolder;
+    let token = "token-share-bad-bacn";
+    let (mut dir, mut client) = agent_core("share-bad-bacn", &[]);
+    let (script, record) = two_sessions(&dir, "bad-bacn", CLOSES);
+    let script = script.write();
+    let a = spawned(&mut client, &mut dir, detached(&script));
+    client.transcript_until(a.0, "is ready", ready);
+    let b = spawned(&mut client, &mut dir, detached(&script));
+    client.transcript_until(b.0, "is ready", ready);
+    assert_eq!(a.1, b.1, "one agent process");
+    listed(&mut client, a.0);
+
+    // A test core spoils the process's stored checkpoint in between.
+    kill(client.core_pid());
+    assert!(client.closes());
+    let mut core = TestCore::connect_to(&dir);
+    let process = core.hello(77).process_of(a.0);
+    for message in ToHolder::checkpoint(process, b"BACN\x00\x01 not a checkpoint", 0) {
+        core.send(message);
+    }
+    drop(core);
+    let mut core = TestCore::connect_to(&dir);
+    let adopted = core.hello(78);
+    assert_eq!(adopted.checkpoints.get(&process).map(Vec::as_slice), Some(&b"BACN\x00\x01 not a checkpoint"[..]));
+    drop(core);
+
+    start_core(&dir.path, &[]).unwrap();
+    let mut client = TestClient::hello(&dir.path, token);
+    dir.track(client.core_pid());
+    for _ in 0..2 {
+        client.reconnect_replay();
+    }
+    for (id, _) in [a, b] {
+        client.transcript_until(id, "is lost with why", |log| {
+            matches!(log.agent(), AgentState::Lost { message } if message.contains("checkpoint couldn't be read"))
+        });
+    }
+    assert!(eventually(Duration::from_secs(10), || !alive(a.1)), "the process was hung up");
+    assert_eq!(methods(&record).iter().filter(|method| *method == "initialize").count(), 1, "not greeted again");
+}
+
 /// What an agent that forks offers: load, fork, and close.
 const FORKS: &str = r#"{"loadSession":true,"sessionCapabilities":{"fork":{},"close":{}}}"#;
 

@@ -83,6 +83,10 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// What a routing fault tells each member (decision 13).
 const ROUTING_FAILED: &str = "the terminal server's handling of the shared agent process failed";
 
+/// What each member of an adopted process whose connection checkpoint
+/// doesn't read is told: the process is hung up.
+const CONNECTION_UNREADABLE: &str = "its agent process's checkpoint couldn't be read, so the process was stopped";
+
 /// Panics while routing stdout holding `BRINDLE_TEST_SHARE_PANIC`'s marker
 /// (debug builds only): a test's routing fault (decision 13).
 fn inject_share_fault(bytes: &[u8]) {
@@ -1219,6 +1223,29 @@ impl<L: EventLoop> Core<L> {
         }
     }
 
+    /// Adopted process `process`'s connection checkpoint doesn't read
+    /// (`railway R1`): nothing it says can be trusted, so it is neither
+    /// fed its tail, written to, nor greeted. Each of its `members` is
+    /// stepped [`Input::Lost`] with [`CONNECTION_UNREADABLE`], and the
+    /// process is hung up (or, ended already, ends once its stderr tail is
+    /// in); its exit then ends or keeps each member as a process's exit
+    /// does, so a conversation that can be continued can be.
+    fn process_unreadable(&mut self, process: ProcessId, members: &[SessionId]) {
+        for &member in members {
+            self.agent_step(member, Input::Lost { message: CONNECTION_UNREADABLE });
+        }
+        let Some(entry) = self.processes.get_mut(&process) else {
+            return;
+        };
+        if let Some(code) = entry.exit {
+            if entry.stderr.is_some() {
+                self.process_exited(process.session(), code);
+            }
+            return;
+        }
+        self.hang_up_process(process);
+    }
+
     fn finish_adoption(&mut self, process: ProcessId) {
         let Some(entry) = self.processes.get_mut(&process) else {
             return;
@@ -1234,11 +1261,11 @@ impl<L: EventLoop> Core<L> {
         } else {
             bacn::decode(&adopting.checkpoint)
         };
-        let mut connection = match connection {
-            Ok(connection) => connection,
+        let (mut connection, unreadable) = match connection {
+            Ok(connection) => (connection, false),
             Err(why) => {
                 log!("agent process {}: its connection checkpoint doesn't read ({why}); hung up", process.session());
-                Connection::new(Sharing::Shared)
+                (Connection::new(Sharing::Shared), true)
             }
         };
         connection.retire();
@@ -1284,6 +1311,9 @@ impl<L: EventLoop> Core<L> {
             process.session(),
             members.len()
         );
+        if unreadable {
+            return self.process_unreadable(process, &members);
+        }
         let Some(entry) = self.processes.get_mut(&process) else {
             return;
         };
