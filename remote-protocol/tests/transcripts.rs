@@ -204,6 +204,24 @@ const BACKGROUND_FORMS: &[&str] = &[
     "client::AgentPage.thread=Some",
 ];
 
+/// The forms `agents-bounds-no-silent-loss` adds inside a `TRANSCRIPT`'s
+/// events (decision 5): a list's page (`ListPage`) and a select's choices
+/// continued on the next page (`MoreChoices`). The events are
+/// `brindle-transcript`'s, carried unread, so they are read as JSON.
+fn list_page_forms(events: &[serde_json::Value]) -> Vec<&'static str> {
+    let mut forms = Vec::new();
+    for event in events {
+        if event.get("page").is_some() {
+            forms.push("transcript::ListPage");
+        }
+        if event.get("more").is_some() {
+            forms.push("transcript::MoreChoices");
+        }
+    }
+    forms
+}
+const LIST_PAGE_FORMS: &[&str] = &["transcript::ListPage", "transcript::MoreChoices"];
+
 /// Whether a `USAGE` asks since a day or for all time.
 fn usage_since_form(usage: &client::Usage) -> &'static str {
     match usage.since {
@@ -374,6 +392,7 @@ fn expected_forms() -> Vec<&'static str> {
         ROW_STATE_FORMS,
         BACKGROUND_FORMS,
         GOAL_ACTION_FORMS,
+        LIST_PAGE_FORMS,
     ]
     .concat()
 }
@@ -505,6 +524,7 @@ impl Step {
                 }
                 if let client::ToClient::Transcript(transcript) = message {
                     forms.extend(thread_form(transcript.thread, "client::Transcript.thread=Some"));
+                    forms.extend(list_page_forms(&transcript.events));
                 }
                 if let client::ToClient::AgentPage(page) = message {
                     forms.extend(thread_form(page.thread, "client::AgentPage.thread=Some"));
@@ -3891,6 +3911,59 @@ fn fake_options(mode: &str, model: &str, fast: bool) -> serde_json::Value {
 /// shipped (its design decisions 2 and 4).
 fn options_transcripts() -> Vec<Transcript> {
     vec![
+        // `agents-bounds-no-silent-loss` decision 11: protocol 4, amended
+        // in place before it shipped.
+        Transcript {
+            name: "client-agent-commands-paged",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 with lists in pages: an agent session's commands in two pages, then its options in two, the model option's choices continued on the second with more.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 1,
+                    command: "fake-acp-agent".into(),
+                    args: vec!["--script".into(), "/home/u/long.script".into()],
+                    cwd: Some("~/src".into()),
+                    env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+                    policy: Policy::Detach,
+                    profile: Some("Agent".into()),
+                    ..Default::default()
+                })),
+                s(client::ToClient::Spawned(client::Spawned {
+                    req: 1,
+                    session: 1,
+                    pid: 5000,
+                    key: KEY.into(),
+                })),
+                transcript(
+                    1,
+                    vec![
+                        json!({"event": "commands", "page": {"index": 0, "count": 2}, "commands": [
+                            {"name": "compact", "description": "Summarize the conversation", "hint": "<instructions>"},
+                        ]}),
+                        json!({"event": "commands", "page": {"index": 1, "count": 2}, "commands": [
+                            {"name": "review", "description": "Review the changes"},
+                        ]}),
+                        json!({"event": "options", "page": {"index": 0, "count": 2}, "options": [
+                            {"id": "model", "name": "Model", "category": {"category": "model"},
+                             "kind": {"control": "select", "current": "opus", "choices": [
+                                 {"value": "opus", "name": "Opus", "description": "The largest model"},
+                             ]}},
+                        ]}),
+                        json!({"event": "options", "page": {"index": 1, "count": 2},
+                               "more": {"option": "model", "choices": [
+                                   {"value": "sonnet", "name": "Sonnet", "description": "A balanced model"},
+                               ]},
+                               "options": [
+                                   {"id": "fast", "name": "Fast mode", "category": {"category": "other", "name": "speed"},
+                                    "kind": {"control": "toggle", "on": false}},
+                               ]}),
+                        ready(),
+                    ],
+                ),
+            ],
+        },
         Transcript {
             name: "client-agent-set-option",
             protocol: Protocol::Client4,
