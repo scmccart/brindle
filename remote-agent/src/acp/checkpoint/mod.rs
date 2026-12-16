@@ -1177,8 +1177,10 @@ mod tests {
     #[test]
     fn a_checkpoint_keeps_a_notices_weight() {
         let mut agent = Agent::ready();
-        let commands: Vec<Value> = (0..brindle_transcript::MAX_COMMANDS + 4)
-            .map(|n| json!({"name": format!("c{n}"), "description": "d"}))
+        // One that can't be typed: the `detail` count.
+        let commands: Vec<Value> = ["c0", "two words"]
+            .iter()
+            .map(|name| json!({"name": name, "description": "d"}))
             .collect();
         agent.feed(&update(json!({"sessionUpdate": "available_commands_update", "availableCommands": commands})));
         agent.feed(b"hello world\n");

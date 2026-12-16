@@ -43,7 +43,7 @@
 //! | `Turn` | a failure message or stop name | 2T + F |
 //! | `Agent` | `LoginRequired`'s message and `MAX_LOGIN_METHODS_LEN` of methods, or `refuse`'s 6T | 2T + `MAX_LOGIN_METHODS_LEN` + F |
 //! | `Conversation` | a [`MAX_SESSION_ID`] id, the directory the agent was started in (at most 96 KiB as UTF-8), a 256-character title, the usage's two integers and `retitle`, and its details: three maps of at most [`DETAILS_LIMIT`] encoded (`info`, `usage`, and `files`, each of whose entries is at most [`MAX_FILES_ENTRY`]: `agents-usage-codex`), a [`MAX_UPDATED_AT`] time, a cost of a number and a [`MAX_CURRENCY`] code, a count (`agents-session-info`) | [`CONVERSATION_EVENT`] |
-//! | `Commands`, `Options` | the whole list, kept within T encoded, a command's skill path, a command's option (three ids of `MAX_OPTION_ID`, `agents-air-codex`) and a choice's efforts (at most `MAX_CHOICES` values of [`FIELD_LIMIT`]) included | T + F |
+//! | `Commands`, `Options` | a page (`agents-bounds-no-silent-loss`, decision 5): entries in order within T encoded (`list_pages`), a command never split (its skill path and its option, three ids of `MAX_OPTION_ID`, `agents-air-codex`), a select's choices continued on the next page in `more`, a choice never split (its efforts at most `MAX_EFFORTS` values of `MAX_OPTION_ID`); the list's pages within `LIST_LIMIT` together and at most `MAX_LIST_PAGES` | a page: T + F |
 //! | `Plan` | a [`MAX_PLAN_ID`] id and [`MAX_PLAN_ITEMS`] items of a [`PLAN_ITEM_TEXT`] text and two [`MAX_PLAN_NAME`] names, or a [`PLAN_TEXT`] text and a [`MAX_PATH`] path (`agents-plans`) | [`PLAN_EVENT`] |
 //! | `PlanAppended` | a [`MAX_PLAN_ID`] id and one `chunks` piece of appended text (`agents-air-codex`) | [`PLAN_APPENDED_EVENT`] |
 //! | `PlanRemoved` | a [`MAX_PLAN_ID`] id | 2 × [`MAX_PLAN_ID`] + F |
@@ -94,12 +94,15 @@
 //! **Every other bound and its home**: `TEXT_CHUNK`, `ITEM_LIMIT`,
 //! `MAX_ITEMS`, `CALL_LIMIT`, `RAW_LIMIT`, `MAX_LOCATIONS`, `MAX_PATH`,
 //! `PAGE_BYTES`, `MAX_EVENT` and the framings (`brindle-transcript`);
-//! `MAX_COMMANDS`, `MAX_OPTIONS`, `MAX_CHOICES` (transcript) with
+//! `MAX_COMMANDS`, `MAX_OPTIONS`, `MAX_CHOICES`, `LIST_LIMIT` and
+//! `MAX_LIST_PAGES` (transcript; a list's pages within `LIST_LIMIT`
+//! together, `agents-bounds-no-silent-loss` decision 6) with
 //! `MAX_OPTION_ID`, `MAX_OPTION_NAME`, `MAX_OPTION_DESCRIPTION`,
-//! `MAX_SESSION_TITLE`, `MAX_LISTED*`, `MAX_CURSOR` and `MAX_OPEN_OUTPUTS`
-//! (`acp::reduce`); the login methods' bounds (`acp::forms`);
-//! `MAX_WAITING` (`acp::rpc`); `MAX_ID_LEN` (`acp::envelope`);
-//! `MAX_LINE` (`acp::lines`); `MAX_DIFF_LINES` (`acp::diff`);
+//! `MAX_EFFORTS`, `MAX_SESSION_TITLE`, `MAX_LISTED*`, `MAX_CURSOR` and
+//! `MAX_OPEN_OUTPUTS` (`acp::reduce`); the login methods' bounds
+//! (`acp::forms`); `MAX_WAITING` (`acp::rpc`); `MAX_ID_LEN`
+//! (`acp::envelope`); `MAX_METHOD` (`acp::scan`); `MAX_LINE`
+//! (`acp::lines`); `MAX_DIFF_LINES` (`acp::diff`);
 //! `MAX_PATCH` (`acp::patch`, which a line's `MAX_LINE` already bounds);
 //! `plain::MAX_STRING`; and the frame, envelopes, checkpoint and tails
 //! (`brindle-remote-protocol`). A new field an agent fills gets a bound
@@ -1005,17 +1008,27 @@ mod tests {
         use brindle_remote_protocol::client::{KeptOption, OptionValue, StartingOption, StartingValue};
         use brindle_transcript::{
             MAX_CHOICES, MAX_COMMANDS, OptionCategory, OptionChoice, OptionControl, SessionOption, SlashCommand,
+            command_pages, option_pages, pages_len,
         };
         use crate::acp::forms::OptionKey;
         use crate::acp::reduce::{AfterLogin, Clearing, Greeting, Login, Phase, Start, Via};
-        // A list whose `n`th description is `len` quotes, filled to the
-        // budget from its encoding with empty ones.
-        fn filled<T>(make: impl Fn(usize) -> T, count: usize, event: impl Fn(Vec<T>) -> Event) -> Event {
-            let list = |len: usize| event((0..count).map(|_| make(len)).collect());
-            let room = LIST_LIMIT - list(0).encoded_len();
-            let full = list(room / (2 * count));
-            let len = full.encoded_len();
-            assert!(len <= LIST_LIMIT && len + 1024 > LIST_LIMIT, "{len}");
+        // A list of `count` entries of `per` descriptions of `len` quotes
+        // each, in its pages, filled to the budget from its pages'
+        // encoding with empty ones.
+        fn filled<T>(
+            make: impl Fn(usize) -> T,
+            count: usize,
+            per: usize,
+            pages: impl Fn(&[T]) -> Vec<Event>,
+        ) -> Vec<Event> {
+            let list = |len: usize| pages(&(0..count).map(|_| make(len)).collect::<Vec<T>>());
+            let mut len = (LIST_LIMIT - pages_len(&list(0))) / (2 * count * per);
+            while pages_len(&list(len)) > LIST_LIMIT || list(len).len() > MAX_LIST_PAGES {
+                len -= 1;
+            }
+            let full = list(len);
+            let encoded = pages_len(&full);
+            assert!(full.len() > 1 && encoded + 2 * 2 * count * per > LIST_LIMIT, "{encoded}");
             full
         }
         let commands = filled(
@@ -1028,7 +1041,8 @@ mod tests {
                 prefix: false,
             },
             MAX_COMMANDS,
-            Event::commands,
+            1,
+            command_pages,
         );
         let choices = MAX_CHOICES / 8;
         let options = filled(
@@ -1043,7 +1057,7 @@ mod tests {
                         .map(|_| OptionChoice {
                             value: "v".into(),
                             name: "V".into(),
-                            description: Some(quotes(len / choices)),
+                            description: Some(quotes(len)),
                             group: None,
                             efforts: None,
                             mode: None,
@@ -1054,10 +1068,12 @@ mod tests {
                 recommended: None,
             },
             MAX_OPTIONS,
-            Event::options,
+            choices,
+            option_pages,
         );
-        session.transcript.apply(&commands).expect("the commands");
-        session.transcript.apply(&options).expect("the options");
+        for page in commands.iter().chain(&options) {
+            session.transcript.apply(page).expect("a list's page");
+        }
         let login = AgentState::LoginRequired { message: quotes(FIELD_LIMIT), methods: session.methods.clone() };
         session.transcript.apply(&Event::Agent { state: login }).expect("a login");
         session.transcript.apply(&Event::Suggested { text: Some(quotes(MAX_SUGGESTION)) }).expect("a suggestion");
@@ -1852,14 +1868,17 @@ mod tests {
     /// With `air`, one move in three is one of AIR's records, and a
     /// prompt's answer may carry a failure record
     /// (`agents-air-extensions`); without, the moves are as they were.
-    fn adversarial(rng: &mut XorShift, prompt: Option<u64>, asked: &mut u64, air: bool, forms: bool) -> Move {
+    fn adversarial(rng: &mut XorShift, prompt: Option<u64>, asked: &mut u64, moves: Moves) -> Move {
         rng.1 = rng.below(8) == 0;
         let call = format!("c{}", rng.below(8));
-        if forms && rng.below(3) == 0 {
+        if moves == Moves::Forms && rng.below(3) == 0 {
             return form_move(rng, &call, asked);
         }
-        if air && rng.below(3) == 0 {
+        if moves == Moves::Air && rng.below(3) == 0 {
             return air_move(rng, &call, asked);
+        }
+        if moves == Moves::Lists && rng.below(3) == 0 {
+            return list_move(rng);
         }
         match rng.below(14) {
             0..=2 => {
@@ -1919,7 +1938,7 @@ mod tests {
                     let stop = if rng.below(2) == 0 { "end_turn".to_owned() } else { "z".repeat(rng.size(100 * 1024)) };
                     let mut result = json!({"stopReason": stop});
                     // AIR's failure record on the answer.
-                    if air && rng.below(3) == 0 {
+                    if moves == Moves::Air && rng.below(3) == 0 {
                         result["_meta"] = air_keys(json!({"sessionFailure": failure_record(rng)}));
                     }
                     Move::Answer(json!({"jsonrpc": "2.0", "id": id, "result": result}))
@@ -2280,7 +2299,7 @@ mod tests {
     /// it ends the session.
     #[test]
     fn every_event_fits_a_frame_over_adversarial_agent_output() {
-        let kinds = adversarial_run(0xeb_0005_2000, STEPS, false, false);
+        let kinds = adversarial_run(0xeb_0005_2000, STEPS, Moves::Plain);
         for kind in ["trimmed", "tool_items", "tool_output", "answered", "turn", "queue", "plan", "plan_removed"] {
             assert!(kinds.get(kind).is_some_and(|n| *n > 0), "no {kind} event in {kinds:?}");
         }
@@ -2297,7 +2316,7 @@ mod tests {
     /// permission's presentation, at every size.
     #[test]
     fn every_air_event_fits_a_frame_over_adversarial_agent_output() {
-        let kinds = adversarial_run(0x5eed_0a1e_0003, AIR_STEPS, true, false);
+        let kinds = adversarial_run(0x5eed_0a1e_0003, AIR_STEPS, Moves::Air);
         for kind in ["added", "revised", "compacted", "suggested", "tool_changed", "answered", "plan_appended", "commands"] {
             assert!(kinds.get(kind).is_some_and(|n| *n > 0), "no {kind} event in {kinds:?}");
         }
@@ -2315,21 +2334,69 @@ mod tests {
     /// [`REPLIED_EVENT`], and at most [`MAX_WAITING`] waiting at once.
     #[test]
     fn every_form_event_fits_a_frame_over_adversarial_agent_output() {
-        let kinds = adversarial_run(0xf0_4a5e_0007, FORM_STEPS, false, true);
+        let kinds = adversarial_run(0xf0_4a5e_0007, FORM_STEPS, Moves::Forms);
         for kind in ["added", "replied", "replied answered", "answered", "agent_turn"] {
             assert!(kinds.get(kind).is_some_and(|n| *n > 0), "no {kind} event in {kinds:?}");
         }
     }
 
+    /// How many steps [`every_list_event_fits_a_frame_over_adversarial_agent_output`]
+    /// takes: each long list's bounding encodes it a few times.
+    const LIST_STEPS: usize = 60;
+
+    /// The same property with command and option lists past the list
+    /// budget among the moves (OpenSpec change
+    /// `agents-bounds-no-silent-loss`, task 4.4): every page within
+    /// `MAX_EVENT` (within `TEXT_CHUNK`, the reducer's own tests say), and
+    /// the checkpoint within `LARGEST_CHECKPOINT`.
+    #[test]
+    fn every_list_event_fits_a_frame_over_adversarial_agent_output() {
+        let kinds = adversarial_run(0x115f_0b0d_0001, LIST_STEPS, Moves::Lists);
+        for kind in ["commands", "options"] {
+            assert!(kinds.get(kind).is_some_and(|n| *n > 1), "no paged {kind} in {kinds:?}");
+        }
+    }
+
+    /// Which moves beside the plain ones a run makes.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Moves {
+        Plain,
+        Air,
+        Forms,
+        Lists,
+    }
+
+    /// A list past the budget: commands of any size, with option ids past
+    /// their bound, or selects of up to 270 choices with efforts past their
+    /// bound, each line within `MAX_LINE`.
+    fn list_move(rng: &mut XorShift) -> Move {
+        if rng.below(2) == 0 {
+            let commands: Vec<Value> = (0..rng.count(300))
+                .map(|n| json!({"name": format!("c{n}"), "description": rng.sized(4 * 1024),
+                    "input": {"hint": rng.sized(512)}}))
+                .collect();
+            return Move::Line(update(json!({"sessionUpdate": "available_commands_update", "availableCommands": commands})));
+        }
+        let options: Vec<Value> = (0..rng.count(34))
+            .map(|n| {
+                let choices: Vec<Value> = (0..rng.count(270))
+                    .map(|c| {
+                        let efforts: Vec<String> = (0..rng.count(20)).map(|e| format!("e{e}")).collect();
+                        json!({"value": format!("v{c}"), "name": rng.sized(64), "description": rng.sized(600),
+                            "_meta": air_keys(json!({"reasoningEfforts": {"values": efforts, "recommended": "e0"}}))})
+                    })
+                    .collect();
+                json!({"id": format!("o{n}"), "name": rng.sized(512), "description": rng.sized(4 * 1024),
+                    "category": "model", "type": "select", "currentValue": "v0", "options": choices})
+            })
+            .collect();
+        Move::Line(update(json!({"sessionUpdate": "config_option_update", "configOptions": options})))
+    }
+
     /// [`STEPS`]-like seeded steps from `seed`, checked as
     /// [`every_event_fits_a_frame_over_adversarial_agent_output`] says;
     /// the events by kind.
-    fn adversarial_run(
-        seed: u64,
-        steps: usize,
-        air: bool,
-        forms: bool,
-    ) -> std::collections::BTreeMap<&'static str, usize> {
+    fn adversarial_run(seed: u64, steps: usize, moves: Moves) -> std::collections::BTreeMap<&'static str, usize> {
         let now = Instant::now();
         let mut s = AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix);
         assert!(s.offer_terminals(Some(&BTreeMap::from([("HOME".to_owned(), "/h".to_owned())]))));
@@ -2347,7 +2414,7 @@ mod tests {
         // Events by kind, to show the run reached what it is for.
         let mut kinds = std::collections::BTreeMap::<&str, usize>::new();
         for at in 0..steps {
-            let out = match adversarial(&mut rng, prompt, &mut asked, air, forms) {
+            let out = match adversarial(&mut rng, prompt, &mut asked, moves) {
                 Move::Line(bytes) => step(&mut s, Input::Stdout(&bytes), now),
                 Move::Answer(answer) => {
                     prompt = None;
@@ -2425,6 +2492,9 @@ mod tests {
                 }
             }
             all_fit(&format!("step {at}"), &out.events);
+            // A step leaves no list pending (`agents-bounds-no-silent-loss`,
+            // decision 5).
+            assert!(!s.transcript().has_pending_list(), "step {at}");
             for event in &out.events {
                 *kinds.entry(event.kind()).or_default() += 1;
                 if let Event::Added { entry: entry @ Entry::Question { .. }, .. } = event {

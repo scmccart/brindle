@@ -4496,7 +4496,10 @@ mod tests {
 
     /// Task 6.1: declaring AIR and reading `_meta` changed nothing for an
     /// agent that sent no AIR record: each capture from before the change
-    /// emits the events it emitted then, one for one.
+    /// emits the events it emitted then, one for one. The Claude captures'
+    /// snapshots were written again by `agents-bounds-no-silent-loss`
+    /// (decisions 5 and 6): their long command lists now go out whole, in
+    /// pages, where the hidden notice said some were left out.
     #[test]
     fn the_captures_before_air_emit_the_events_they_did() {
         let mut differ = Vec::new();
