@@ -1640,10 +1640,9 @@ fn paged_lists_fold_whole_and_bad_pages_change_nothing() {
         let sent: Vec<Event> = pages
             .iter()
             // An empty list isn't replayed.
-            .filter(|page| match page {
-                Event::Commands { .. } => !server.commands().is_empty(),
-                Event::Options { .. } => !server.options().is_empty(),
-                _ => true,
+            .filter(|page| {
+                !(matches!(page, Event::Commands { .. }) && server.commands().is_empty()
+                    || matches!(page, Event::Options { .. }) && server.options().is_empty())
             })
             .cloned()
             .collect();
@@ -1654,16 +1653,14 @@ fn paged_lists_fold_whole_and_bad_pages_change_nothing() {
             continue;
         };
         let mut broken = pages[at].clone();
-        let renamed = match &mut broken {
-            Event::Options { more: Some(more), .. } => {
-                more.option.push('x');
-                true
-            }
-            Event::Commands { page, .. } | Event::Options { page, .. } => {
+        let renamed = if let Event::Options { more: Some(more), .. } = &mut broken {
+            more.option.push('x');
+            true
+        } else {
+            if let Event::Commands { page, .. } | Event::Options { page, .. } = &mut broken {
                 page.index = page.index.wrapping_add(1 + rng.below(3) as u16);
-                false
             }
-            _ => false,
+            false
         };
         let mut reader = Transcript::new();
         for page in &pages[..at] {
