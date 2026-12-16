@@ -2226,7 +2226,7 @@ mod tests {
     use brindle_remote_protocol::serde_json::{self, json};
     use brindle_transcript::{AgentState, Exit, HoldReason, Slot, StartStage};
 
-    use crate::acp::reduce::{BAD_RUN_QUIET, Command, FilesHome, Input, step};
+    use crate::acp::reduce::{BAD_RUN_QUIET, Command, FilesHome, Input, Output, step};
 
     use super::super::harness::*;
     use super::super::*;
@@ -3546,6 +3546,72 @@ mod tests {
         assert!(!adopted.session.rpc.setting());
         assert_eq!(adopted.session.rpc.next_id(), agent.s.rpc.next_id());
         assert_eq!(adopted.session.transcript.options(), agent.s.transcript.options());
+    }
+
+    // --- lists in pages (agents-bounds-no-silent-loss, task 3.7) ---------
+
+    /// `agent` offered 200 commands and a model option of 200 choices,
+    /// each with a 1 KiB description: both lists in several pages, the
+    /// model's choices continued with `more`.
+    fn offer_long_lists(agent: &mut Agent) -> Vec<Output> {
+        let commands: Vec<Value> = (0..200)
+            .map(|n| json!({"name": format!("c{n}"), "description": "d".repeat(1024)}))
+            .collect();
+        let choices: Vec<Value> = (0..200)
+            .map(|n| json!({"value": format!("m{n}"), "name": format!("M{n}"), "description": "d".repeat(1024)}))
+            .collect();
+        let commands = agent.feed(&update(json!({"sessionUpdate": "available_commands_update",
+            "availableCommands": commands})));
+        let options = agent.feed(&update(json!({"sessionUpdate": "config_option_update", "configOptions": [
+            {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "m0",
+             "options": choices},
+            {"id": "fast", "name": "Fast", "category": "speed", "type": "boolean", "currentValue": false}]})));
+        let pages = |out: &Output, kind: &str| out.events.iter().filter(|event| event.kind() == kind).count();
+        assert!(pages(&commands, "commands") > 1 && pages(&options, "options") > 1);
+        assert!(options.events.iter().any(|event| matches!(event, Event::Options { more: Some(_), .. })));
+        vec![commands, options]
+    }
+
+    #[test]
+    fn paged_lists_round_trip_and_adopt_whole() {
+        let mut agent = Agent::ready();
+        offer_long_lists(&mut agent);
+        assert_eq!(agent.s.transcript.commands().len(), 200);
+        let restored = agent.round_trip();
+        assert_eq!(restored, agent.s);
+        let bytes = encode(&agent.s).expect("it fits").bytes;
+        let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
+        assert_eq!(adopted.restored, Ok(()));
+        assert_eq!(adopted.session.transcript.commands(), agent.s.transcript.commands());
+        assert_eq!(adopted.session.transcript.options(), agent.s.transcript.options());
+        assert!(!adopted.session.transcript.has_pending_list());
+    }
+
+    #[test]
+    fn a_segment_after_a_new_paged_list_folds_onto_its_base() {
+        let mut agent = Agent::ready();
+        let mut stored = Stored::whole(&agent.s);
+        for out in offer_long_lists(&mut agent) {
+            stored.saw(out);
+        }
+        stored.append(&agent.s);
+        let decoded = stored.decode(agent.now);
+        assert_eq!(decoded, agent.s);
+        assert_eq!(decoded.transcript.commands().len(), 200);
+    }
+
+    #[test]
+    fn a_checkpoints_one_page_lists_encode_and_read_as_before_paging() {
+        let mut agent = with_options();
+        agent.feed(&update(json!({"sessionUpdate": "available_commands_update",
+            "availableCommands": [{"name": "compact", "description": "Free up context"}]})));
+        let bytes = encode(&agent.s).expect("it fits").bytes;
+        let text = String::from_utf8_lossy(&bytes);
+        // A one-page list has no `page` and no `more`, so a dev checkpoint
+        // written before paging holds the same bytes and reads unchanged.
+        assert!(text.contains("\"event\":\"commands\"") && text.contains("\"event\":\"options\""));
+        assert!(!text.contains("\"page\":") && !text.contains("\"more\":"), "{text}");
+        assert_eq!(agent.round_trip(), agent.s);
     }
 
     // --- usage, the title capability and renames (agents-session-info) --
