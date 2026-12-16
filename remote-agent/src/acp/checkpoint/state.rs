@@ -25,7 +25,7 @@ use crate::acp::limits::{
 use crate::acp::reduce::{Announced, Children, ThreadLog, keep_plan_file};
 use crate::acp::reduce::{
     AfterLogin, AgentSession, Applied, BadRun, Clearing, ContinueOrigin, Greeting, KeptValue, Log, Login, Offer, OpenOutput, Phase, Replay,
-    ReplayEnd, Run, Process, RunKind, StandardSeen, Start, Store, Terminal, Terminals, ToolBook, Via, env_len,
+    ReplayEnd, Restart, Run, Process, RunKind, StandardSeen, Start, Store, Terminal, Terminals, ToolBook, Via, env_len,
     kept_from_value, kept_to_value, tool_index,
 };
 use crate::acp::rpc::{Ask, Purpose, Rpc, Waiting};
@@ -555,7 +555,14 @@ fn restore_terminals(env: Option<&Value>, terminals: Option<&Value>) -> Result<T
 fn phase_value(phase: &Phase) -> Value {
     match phase {
         Phase::Spawning { start } => with_start(json!({ "phase": "spawning" }), start),
-        Phase::Restarting { start } => with_start(json!({ "phase": "restarting" }), start),
+        Phase::Restarting { start, restart } => {
+            let restart = match restart {
+                Restart::Login => "login",
+                Restart::Clear => "clear",
+                Restart::Alone => "alone",
+            };
+            with_start(json!({ "phase": "restarting", "restart": restart }), start)
+        }
         Phase::Creating { greeting, clearing } => {
             let mut value = greeting_value("creating", greeting);
             // Left out for a start (`agents-clear-rename`).
@@ -1466,7 +1473,6 @@ pub(super) fn restore(
         stream,
         room: EMPTY_ROOM,
         others: false,
-        alone_retry: false,
     })
 }
 
@@ -1710,9 +1716,24 @@ fn restore_phase(phase: &Map<String, Value>) -> Result<Phase, Unreadable> {
         "spawning" => Phase::Spawning {
             start: restore_start(phase)?,
         },
-        "restarting" => Phase::Restarting {
-            start: restore_start(phase)?,
-        },
+        "restarting" => {
+            let start = restore_start(phase)?;
+            // A state written before `agents-shared-process` has no
+            // `restart`: a clear's start was a clear's, any other a login's.
+            let restart = match phase.get("restart") {
+                None => match start {
+                    Start::Clear(_) => Restart::Clear,
+                    Start::New | Start::Continue { .. } | Start::Choose => Restart::Login,
+                },
+                Some(_) => match text(phase, "restart")? {
+                    "login" => Restart::Login,
+                    "clear" => Restart::Clear,
+                    "alone" => Restart::Alone,
+                    _ => return Err(Unreadable::Field { name: "restart" }),
+                },
+            };
+            Phase::Restarting { start, restart }
+        }
         "creating" => Phase::Creating {
             greeting: restore_greeting(phase)?,
             clearing: phase.get("clearing").map(restore_clearing).transpose()?,
@@ -2438,6 +2459,7 @@ mod tests {
             },
             Phase::Restarting {
                 start: Start::Clear(clearing(Via::Restart)),
+                restart: Restart::Clear,
             },
             Phase::LoginRequired(login(AfterLogin::Start(Start::Clear(clearing(Via::Session))))),
             Phase::LoggingIn {
@@ -2488,7 +2510,10 @@ mod tests {
             // A chosen continue, wherever it is out
             // (`agents-reducer-phase-flags`, decision 3).
             Phase::Spawning { start: chosen() },
-            Phase::Restarting { start: chosen() },
+            Phase::Restarting {
+                start: chosen(),
+                restart: Restart::Login,
+            },
             Phase::Resuming {
                 greeting: greeting(Some("fake"), Some("1.0"), Continuation::ResumeAndLoad),
                 conversation: "c7".into(),
@@ -2532,9 +2557,13 @@ mod tests {
                 }),
                 method: "chat-gpt".into(),
             },
-            Phase::Restarting { start: Start::New },
+            Phase::Restarting {
+                start: Start::New,
+                restart: Restart::Alone,
+            },
             Phase::Restarting {
                 start: continuing(Log::Kept),
+                restart: Restart::Login,
             },
             Phase::Refused,
             Phase::Broken,
@@ -2729,6 +2758,24 @@ mod tests {
         });
         resuming["chosen"] = json!("yes");
         assert_eq!(restore_phase(resuming.as_object().unwrap()), Err(Unreadable::Field { name: "chosen" }));
+    }
+
+    /// `agents-shared-process` (`types R1`): a restarting phase's reason.
+    /// One written before it has none and reads as its start says; an
+    /// unknown reason is refused.
+    #[test]
+    fn a_restarting_phase_keeps_its_reason_and_an_older_one_reads_from_its_start() {
+        let restarting = |start, restart| Phase::Restarting { start, restart };
+        let mut older = phase_value(&restarting(Start::New, Restart::Alone));
+        older.as_object_mut().unwrap().remove("restart");
+        assert_eq!(restore_phase(older.as_object().unwrap()), Ok(restarting(Start::New, Restart::Login)));
+        let clear = || Start::Clear(clearing(Via::Restart));
+        let mut older_clear = phase_value(&restarting(clear(), Restart::Login));
+        older_clear.as_object_mut().unwrap().remove("restart");
+        assert_eq!(restore_phase(older_clear.as_object().unwrap()), Ok(restarting(clear(), Restart::Clear)));
+        let mut odd = phase_value(&restarting(Start::New, Restart::Alone));
+        odd["restart"] = json!("sideways");
+        assert_eq!(restore_phase(odd.as_object().unwrap()), Err(Unreadable::Field { name: "restart" }));
     }
 
     /// `agents-reducer-phase-flags` decision 3: a development build's

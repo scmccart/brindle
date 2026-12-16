@@ -135,7 +135,7 @@ use crate::acp::lines::Partial;
 use crate::acp::reduce::{
     self, AgentSession, Command, Input, ListAnswer, Managed, Output, Refused, Release, Settled, Store, ThreadGone,
 };
-use super::policy::processes::ProcessId;
+use super::policy::processes::{self as plan, ProcessId, StartAgain};
 use super::processes::{Answers, Start};
 use crate::server::event_loop::{EventLoop, Token};
 use crate::server::fault;
@@ -395,21 +395,6 @@ impl Agent {
         if let Some(acp) = self.running() {
             acp.set_files_home(files_homes(env));
         }
-    }
-
-    /// Whether its agent is hung up to start again for a clear: the
-    /// reducer's `Restarting` with a clear's start.
-    fn restarting_for_clear(&self) -> bool {
-        match &self.acp {
-            Acp::Adopting { .. } => false,
-            Acp::Running(acp) => acp.restarting_for_clear(),
-        }
-    }
-
-    /// Whether it let its shared process go to retry its refused start on
-    /// its own: the reducer's [`AgentSession::restarting_alone`].
-    fn restarting_alone(&self) -> bool {
-        self.acp().is_some_and(AgentSession::restarting_alone)
     }
 
     /// Whether its agent is hung up after its start for a clear failed:
@@ -1707,22 +1692,14 @@ impl<L: EventLoop> Core<L> {
             // A joiner the agent refused (decision 10): it leaves the process,
             // which serves the others on, and starts alone with its start's
             // command.
-            Some(Release::Restart) => {
-                let (for_clear, alone) = self
-                    .sessions
-                    .get_mut(&id)
-                    .and_then(|session| session.agent())
-                    .map_or((false, false), |agent| (agent.restarting_for_clear(), agent.restarting_alone()));
-                let restart = self.sessions.get_mut(&id).and_then(|session| session.agent()).and_then(|agent| {
-                    if for_clear {
-                        agent.clear_restart.take()
-                    } else if alone {
-                        agent.start.clone()
-                    } else {
-                        None
-                    }
+            Some(Release::Restart(why)) => {
+                let plan = plan::restart_plan(why);
+                let restart = self.sessions.get_mut(&id).and_then(|session| session.agent()).and_then(|agent| match plan.start {
+                    StartAgain::AfterExit => None,
+                    StartAgain::NowWithClear => agent.clear_restart.take(),
+                    StartAgain::NowWithOwnStart => agent.start.clone(),
                 });
-                self.release_for_restart(id, !alone);
+                self.release_for_restart(id, plan.retire);
                 if let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) {
                     agent.released = true;
                     if let Some(mut restart) = restart {
@@ -1730,8 +1707,9 @@ impl<L: EventLoop> Core<L> {
                         agent.login_restart = Some(restart);
                     }
                 }
-                if for_clear || alone {
-                    self.start_released(id);
+                match plan.start {
+                    StartAgain::AfterExit => {}
+                    StartAgain::NowWithClear | StartAgain::NowWithOwnStart => self.start_released(id),
                 }
             }
         }

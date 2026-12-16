@@ -1354,6 +1354,7 @@ pub(super) mod processes {
     use brindle_remote_protocol::holder::SpawnPipes;
 
     use super::Mark;
+    use crate::acp::reduce::Restart;
     use crate::acp::share::Sharing;
 
     /// How long a shared process whose last member left stays for a start
@@ -1608,6 +1609,43 @@ pub(super) mod processes {
             0 => None,
             1 => Some("one other zone used this agent process and stopped with it".to_owned()),
             n => Some(format!("{n} other zones used this agent process and stopped with it")),
+        }
+    }
+
+    /// How a member that let its process go is started again.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(in crate::server::core) enum StartAgain {
+        /// Once its agent has exited, by the login's restart (`agents-login`
+        /// decision 8).
+        AfterExit,
+        /// At once, alone, with the restart its clear carried.
+        NowWithClear,
+        /// At once, alone, with its own start's command.
+        NowWithOwnStart,
+    }
+
+    /// What the core does when a member lets its process go to start
+    /// again (`types R1`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(in crate::server::core) struct RestartPlan {
+        /// Its process takes no new zone from then on (decision 2).
+        pub(in crate::server::core) retire: bool,
+        pub(in crate::server::core) start: StartAgain,
+    }
+
+    /// What a member's [`Restart`] does to its process and to it
+    /// (decisions 9 and 10; `agents-clear-rename` decision 3):
+    /// - a login's restart retires the process, one account serving it,
+    ///   and the member starts again once its agent has exited;
+    /// - a clear the agent refused retires it too, since the agent serves
+    ///   one conversation, and the member starts at once on its own;
+    /// - a refused joiner leaves the process as it was, serving the
+    ///   others, and starts at once on its own.
+    pub(in crate::server::core) fn restart_plan(restart: Restart) -> RestartPlan {
+        match restart {
+            Restart::Login => RestartPlan { retire: true, start: StartAgain::AfterExit },
+            Restart::Clear => RestartPlan { retire: true, start: StartAgain::NowWithClear },
+            Restart::Alone => RestartPlan { retire: false, start: StartAgain::NowWithOwnStart },
         }
     }
 
@@ -1903,6 +1941,14 @@ pub(super) mod processes {
             assert_eq!(process_paused(true, [false, false]), Some(Mark::Resume));
             assert_eq!(process_paused(false, [false, false]), None);
             assert_eq!(process_paused(true, []), Some(Mark::Resume), "no attached member");
+        }
+
+        /// Decisions 9 and 10: each restart's retirement and start.
+        #[test]
+        fn each_restart_retires_its_process_and_starts_again_as_its_reason_says() {
+            assert_eq!(restart_plan(Restart::Login), RestartPlan { retire: true, start: StartAgain::AfterExit });
+            assert_eq!(restart_plan(Restart::Clear), RestartPlan { retire: true, start: StartAgain::NowWithClear });
+            assert_eq!(restart_plan(Restart::Alone), RestartPlan { retire: false, start: StartAgain::NowWithOwnStart });
         }
 
         /// Decisions 11 and 14: the connection checkpoint's base.

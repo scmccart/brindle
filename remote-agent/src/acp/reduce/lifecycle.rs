@@ -16,7 +16,7 @@ use super::login::{AfterLogin, Login};
 use super::options::Compare;
 use super::restore::{KeptValue, brought_refusal};
 use super::text::{agent_name, bound};
-use super::{Answer, Moment, Process, Refused, Release, Step, muted_notice};
+use super::{Answer, Moment, Process, Refused, Release, Restart, Step, muted_notice};
 
 /// Where the agent's ACP conversation is: what the transcript's
 /// [`AgentState`] can't say (which start request is out, the ACP session
@@ -94,7 +94,7 @@ pub enum Phase {
     /// it anew with `start`. Should its exit be stepped instead (the
     /// restart was dropped: the session closed, or its client left), it
     /// ends as any agent does.
-    Restarting { start: Start },
+    Restarting { start: Start, restart: Restart },
     /// The start failed (another ACP version, or an error or unreadable
     /// answer to `initialize`, `session/new`, `session/resume` or
     /// `session/load`, or a continue the agent offers no way to make;
@@ -393,7 +393,7 @@ impl Step<'_> {
                 let login = login.clone();
                 return self.restart_for_login(login);
             }
-            Phase::Restarting { start } => {
+            Phase::Restarting { start, .. } => {
                 let start = start.clone();
                 self.respawn(start);
                 return Ok(());
@@ -481,14 +481,20 @@ impl Step<'_> {
                 }
             }
         };
-        self.s.phase = Phase::Restarting { start };
+        // A clear's start starts at once with the clear's restart, as its
+        // fallback does.
+        let restart = match start {
+            Start::Clear(_) => Restart::Clear,
+            Start::New | Start::Continue { .. } | Start::Choose => Restart::Login,
+        };
+        self.s.phase = Phase::Restarting { start, restart };
         // The turn is already failed (`prompt_needs_login`), or there is
         // none (a start's demand): nothing to unblock.
         self.close_process(Refused::Restarted.to_string(), Closing::Gone);
         self.clear_lists();
         self.notice(NoticeLevel::Info, NoticeWeight::Normal, RESTARTED_AFTER_LOGIN.to_owned());
         self.agent(AgentState::starting());
-        self.out.release = Some(Release::Restart);
+        self.out.release = Some(Release::Restart(restart));
         Ok(())
     }
 
@@ -861,20 +867,24 @@ impl Step<'_> {
     /// `agents-shared-process`, decision 10): when other sessions share its
     /// process, once.
     fn may_retry_alone(&self) -> bool {
-        self.s.others && !self.s.alone_retry
+        // The retry's process is exclusive, so no other session shares it
+        // and a second refusal there fails the start.
+        self.s.others
     }
 
     /// Lets the shared process go to start `start` again in one of its own,
     /// with [`RETRIED_ALONE`] (decision 10), as a clear's fallback does
     /// (`agents-clear-rename`, decision 3).
     fn retry_alone(&mut self, start: Start) {
-        self.s.alone_retry = true;
         self.notice(NoticeLevel::Info, NoticeWeight::Normal, RETRIED_ALONE.to_owned());
-        self.s.phase = Phase::Restarting { start };
+        self.s.phase = Phase::Restarting {
+            start,
+            restart: Restart::Alone,
+        };
         self.close_process(Refused::Restarted.to_string(), Closing::Gone);
         self.clear_lists();
         self.agent(AgentState::starting());
-        self.out.release = Some(Release::Restart);
+        self.out.release = Some(Release::Restart(Restart::Alone));
         self.mark(Moment::Stopped);
     }
 
@@ -898,11 +908,12 @@ impl Step<'_> {
                         notice: Some(notice),
                         ..clearing
                     }),
+                    restart: Restart::Clear,
                 };
                 self.close_process(Refused::Restarted.to_string(), Closing::Gone);
                 self.clear_lists();
                 self.agent(AgentState::starting());
-                self.out.release = Some(Release::Restart);
+                self.out.release = Some(Release::Restart(Restart::Clear));
                 self.mark(Moment::Stopped);
             }
             Some(_) | None => self.refuse(message),
@@ -1047,8 +1058,6 @@ impl Step<'_> {
         offered: Offered,
         opened: Opened,
     ) {
-        // A later refusal in a shared process may be retried alone again.
-        self.s.alone_retry = false;
         let restores = match opened {
             Opened::New => {
                 // The kept values are the new conversation's from here on.
@@ -1518,19 +1527,20 @@ mod tests {
         agent.spawned();
         agent.feed(&result(1, json!({"protocolVersion": 1})));
         let out = agent.feed(&error(2, -32603, "one session per process"));
-        assert_eq!(out.release, Some(Release::Restart));
-        assert!(agent.s.restarting_alone());
+        assert_eq!(out.release, Some(Release::Restart(Restart::Alone)));
+        assert_eq!(agent.s.restarting(), Some(Restart::Alone));
         assert_eq!(agent.notices().last().map(String::as_str), Some(RETRIED_ALONE));
         assert!(matches!(agent.agent_state(), AgentState::Starting { .. }), "{:?}", agent.agent_state());
 
-        // Started on its own, it refuses again: the start fails.
+        // Started on its own, in an exclusive process no other session
+        // shares, it refuses again: the start fails.
         agent.s.others = false;
         let id = agent.restart();
         agent.feed(&result(id, json!({"protocolVersion": 1})));
         let new = agent.last("session/new")["id"].as_u64().expect("an id");
         let out = agent.feed(&error(new, -32603, "one session per process"));
         assert_eq!(out.release, Some(Release::End));
-        assert!(!agent.s.restarting_alone());
+        assert_eq!(agent.s.restarting(), None);
         assert_eq!(
             *agent.agent_state(),
             AgentState::Failed { message: "the agent couldn't start a session: one session per process".into() }
@@ -2565,7 +2575,8 @@ mod tests {
                 start: Start::Continue {
                     origin: ContinueOrigin::Chosen,
                     ..
-                }
+                },
+                restart: Restart::Login,
             }
         ));
         // Its exit: the core steps the restart again.
@@ -2602,7 +2613,8 @@ mod tests {
                     log: Log::Kept,
                     origin: ContinueOrigin::Named,
                     ..
-                }
+                },
+                restart: Restart::Login,
             }
         ));
         agent.step(Input::Restart);

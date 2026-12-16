@@ -458,12 +458,10 @@ pub struct AgentSession {
     /// each step, as [`Self::texts`] is; never checkpointed.
     pub room: u64,
     /// Other sessions share its process (decision 10), set by the core's
-    /// shell before each step as [`Self::room`] is; never checkpointed.
+    /// shell before each step as [`Self::room`] is; never checkpointed. A
+    /// refused start is retried alone only while it is set, and the retry's
+    /// process is exclusive, so it is retried once.
     pub others: bool,
-    /// Its start was refused in a shared process and is being retried in
-    /// one of its own (decision 10): retried once, never again. Memory
-    /// only: a core that adopts it mid-retry starts it as its restart says.
-    pub(super) alone_retry: bool,
 }
 
 /// Where a source keeps its files for an agent
@@ -550,7 +548,6 @@ impl AgentSession {
             stream: 0,
             room: EMPTY_ROOM,
             others: false,
-            alone_retry: false,
         }
     }
 
@@ -835,12 +832,26 @@ impl AgentSession {
         matches!(self.phase, Phase::LoggingIn { .. })
     }
 
-    /// Whether it let its shared process go to retry its refused start in
-    /// a process of its own (OpenSpec change `agents-shared-process`,
-    /// decision 10): the core then starts it alone with its start's
-    /// command.
-    pub fn restarting_alone(&self) -> bool {
-        self.alone_retry && matches!(self.phase, Phase::Restarting { .. })
+    /// Why it is hung up to start again, while it is (the core reads it
+    /// from [`Release::Restart`]).
+    #[cfg(test)]
+    pub fn restarting(&self) -> Option<Restart> {
+        match &self.phase {
+            Phase::Restarting { restart, .. } => Some(*restart),
+            Phase::Spawning { .. }
+            | Phase::Creating { .. }
+            | Phase::Resuming { .. }
+            | Phase::Loading { .. }
+            | Phase::Applying { .. }
+            | Phase::Ready { .. }
+            | Phase::Choosing { .. }
+            | Phase::LoginRequired(_)
+            | Phase::LoggingIn { .. }
+            | Phase::Refused
+            | Phase::Broken
+            | Phase::Exited
+            | Phase::Lost => None,
+        }
     }
 
     /// The stdout line in progress and the bytes fed, for the checkpoint.
@@ -1411,10 +1422,27 @@ impl Moment {
 pub enum Release {
     /// Its start failed (`refuse`): it is done with the process.
     End,
-    /// It is to start again in a new process: a login's restart
-    /// (`agents-login` decision 8), or a clear the agent refused a second
-    /// conversation for (`agents-clear-rename` decision 3).
-    Restart,
+    /// It is to start again in a new process, for the reason given.
+    Restart(Restart),
+}
+
+/// Why an agent hung up to start again in a new process (`types R1`):
+/// carried by [`Phase::Restarting`] and [`Release::Restart`], and mapped to
+/// what the core does by `policy::processes::restart_plan`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Restart {
+    /// A login's restart (`agents-login` decision 8): its process retires
+    /// (`agents-shared-process` decision 9), and the core starts it again
+    /// once it has exited.
+    Login,
+    /// A clear the agent refused a second conversation for
+    /// (`agents-clear-rename` decision 3), or a login's restart whose start
+    /// was a clear: started at once, alone, with the clear's restart.
+    Clear,
+    /// A joiner the agent refused (`agents-shared-process` decision 10):
+    /// started at once, alone, with its own start, the process serving the
+    /// others on.
+    Alone,
 }
 
 /// What the core does after a step, in this order: send `events` to the
@@ -6575,9 +6603,9 @@ mod tests {
         assert_eq!(kept.reply, earlier.reply);
         // A later release wins (`agents-shared-process`, decision 5).
         let restart = Output {
-            release: Some(Release::Restart),
+            release: Some(Release::Restart(Restart::Login)),
             ..Output::default()
         };
-        assert_eq!(earlier.then(restart).release, Some(Release::Restart));
+        assert_eq!(earlier.then(restart).release, Some(Release::Restart(Restart::Login)));
     }
 }

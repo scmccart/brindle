@@ -709,7 +709,7 @@ mod tests {
         let mut agent = Agent::needing_login();
         let out = agent.step(Input::Restart);
         assert_eq!(out.reply, Some(Ok(())));
-        assert_eq!(out.release, Some(Release::Restart), "the running agent is let go, to start again");
+        assert_eq!(out.release, Some(Release::Restart(Restart::Login)), "the running agent is let go, to start again");
         assert!(out.stdin.is_empty());
         assert_eq!(out.checkpoint, None);
         assert_eq!(shape(&out.events), ["added notice", "agent starting"]);
@@ -717,7 +717,13 @@ mod tests {
             agent.notices().last().map(String::as_str),
             Some(RESTARTED_AFTER_LOGIN)
         );
-        assert_eq!(*agent.s.phase(), Phase::Restarting { start: Start::New });
+        assert_eq!(
+            *agent.s.phase(),
+            Phase::Restarting {
+                start: Start::New,
+                restart: Restart::Login
+            }
+        );
         assert!(!agent.s.continuable());
         // Nothing is read from the agent being hung up, and nothing taken.
         let n = agent.events.len();
@@ -776,7 +782,8 @@ mod tests {
                     conversation: conversation_s1(Continuation::ResumeAndLoad),
                     log: Log::Kept,
                     origin: ContinueOrigin::Named,
-                }
+                },
+                restart: Restart::Login,
             }
         );
         let id = agent.restart();

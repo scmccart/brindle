@@ -47,7 +47,7 @@ pub enum Via {
 /// conversation's values are set.
 pub(super) fn clearing(phase: &Phase) -> bool {
     match phase {
-        Phase::Spawning { start } | Phase::Restarting { start } => {
+        Phase::Spawning { start } | Phase::Restarting { start, .. } => {
             clears(start)
         }
         Phase::Creating { clearing, .. } => clearing.is_some(),
@@ -71,27 +71,6 @@ pub(super) fn clearing(phase: &Phase) -> bool {
 }
 
 impl super::AgentSession {
-    /// Whether the agent is hung up to be started again for a clear: the
-    /// core then starts it with the restart the clear carried.
-    pub fn restarting_for_clear(&self) -> bool {
-        match &self.phase {
-            Phase::Restarting { start } => clears(start),
-            Phase::Spawning { .. }
-            | Phase::Creating { .. }
-            | Phase::Resuming { .. }
-            | Phase::Loading { .. }
-            | Phase::Applying { .. }
-            | Phase::Ready { .. }
-            | Phase::Choosing { .. }
-            | Phase::LoginRequired(_)
-            | Phase::LoggingIn { .. }
-            | Phase::Refused
-            | Phase::Broken
-            | Phase::Exited
-            | Phase::Lost => false,
-        }
-    }
-
     /// Whether the agent is hung up after a start for a clear failed: its
     /// exit then leaves the conversation it was to clear to be continued,
     /// as an agent's own exit does, not ended as a hang-up's.
@@ -551,12 +530,16 @@ mod tests {
         let out = agent.feed(&error(id_of(&agent, "session/new"), -32603, "one session per process"));
         // To start again in a new process (`agents-shared-process`,
         // decision 5).
-        assert_eq!(out.release, Some(Release::Restart));
+        assert_eq!(out.release, Some(Release::Restart(Restart::Clear)));
         assert_eq!(
             agent.notices().last().map(String::as_str),
             Some("fake couldn't start a second conversation (one session per process), so Brindle restarted it")
         );
-        assert!(matches!(agent.s.phase(), Phase::Restarting { start: Start::Clear(Clearing { via: Via::Restart, .. }) }));
+        assert!(matches!(
+            agent.s.phase(),
+            Phase::Restarting { start: Start::Clear(Clearing { via: Via::Restart, .. }), restart: Restart::Clear }
+        ));
+        assert_eq!(agent.s.restarting(), Some(Restart::Clear));
         assert_eq!(*agent.agent_state(), AgentState::starting());
         // Nothing is cut yet.
         assert_eq!(conversation_id(&agent), Some("s1"));
@@ -653,7 +636,7 @@ mod tests {
         assert_eq!(agent.step(Input::Restart).reply, Some(Ok(())));
         assert!(matches!(
             agent.s.phase(),
-            Phase::Restarting { start: Start::Clear(Clearing { via: Via::Restart, .. }) }
+            Phase::Restarting { start: Start::Clear(Clearing { via: Via::Restart, .. }), restart: Restart::Clear }
         ));
     }
 
