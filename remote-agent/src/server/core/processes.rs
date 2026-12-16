@@ -260,37 +260,27 @@ impl<L: EventLoop> Core<L> {
             .is_some_and(|entry| entry.members.iter().any(|&member| member != id))
     }
 
-    /// What `process_for` reads of each process, oldest first.
+    /// What `process_for` reads of each process, oldest first: adopted
+    /// ones included, with no key (question 9).
     fn process_views(&self) -> Vec<ProcessView<'_>> {
         self.processes
             .iter()
-            .filter_map(|(&id, process)| {
-                let key = process.key.as_ref()?;
+            .map(|(&id, process)| {
                 let draining = self
                     .holders
                     .get(&process.holder)
                     .is_none_or(|holder| holder.adoption() == policy::Adoption::Drain);
-                Some(ProcessView {
+                ProcessView {
                     id,
-                    key,
+                    key: process.key.as_ref(),
                     sharing: process.connection.sharing(),
                     life: &process.life,
                     retired: process.connection.retired(),
                     draining,
                     forks: process.connection.forks().map(|fork| fork.conversation.as_str()).collect(),
-                })
+                }
             })
             .collect()
-    }
-
-    /// An adopted process (no key) still takes forks of its members
-    /// (question 9): the one whose connection recorded `fork`.
-    fn adopted_fork(&self, fork: &str) -> Option<ProcessId> {
-        self.processes.iter().find_map(|(&id, process)| {
-            let shared = process.connection.sharing() == Sharing::Shared;
-            let runs = process.runs() || process.starting();
-            (process.key.is_none() && shared && runs && process.connection.forked(fork)).then_some(id)
-        })
     }
 
     /// Member session `id`, just placed on `holder` (`Life::Starting`, or
@@ -300,11 +290,7 @@ impl<L: EventLoop> Core<L> {
     /// already, for the caller to report the member started once what it
     /// stores first is in the holder's connection.
     pub(super) fn admit(&mut self, holder: Token, id: SessionId, start: &Start<'_>) -> Option<u32> {
-        let placement = match start.fork.filter(|_| start.sharing == Sharing::Shared).and_then(|fork| self.adopted_fork(fork)) {
-            Some(process) => Placement::Join(process),
-            None => plan::process_for(&start.key, start.sharing, start.fork, self.process_views()),
-        };
-        let process = match placement {
+        let process = match plan::process_for(&start.key, start.sharing, start.fork, self.process_views()) {
             Placement::Join(process) => process,
             Placement::Start => self.start_process(holder, id, start),
         };

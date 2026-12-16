@@ -1469,7 +1469,9 @@ pub(super) mod processes {
     #[derive(Debug, Clone)]
     pub(in crate::server::core) struct ProcessView<'a> {
         pub(in crate::server::core) id: ProcessId,
-        pub(in crate::server::core) key: &'a ProcessKey,
+        /// What it was started with; none for a process a core adopted,
+        /// whose key was never stored (question 9).
+        pub(in crate::server::core) key: Option<&'a ProcessKey>,
         pub(in crate::server::core) sharing: Sharing,
         pub(in crate::server::core) life: &'a ProcessLife,
         /// Retired, an adopted process included.
@@ -1493,9 +1495,10 @@ pub(super) mod processes {
     /// - `Alone` joins nothing, a fork's continue included (question 3).
     /// - A shared continue of a conversation a process recorded a fork of
     ///   joins that process while it runs or is warm, even retired,
-    ///   adopted, or on a draining holder (decision 3).
+    ///   adopted (with no key), or on a draining holder (decisions 3 and 8,
+    ///   question 9).
     /// - Otherwise the oldest joinable shared process of an equal key,
-    ///   else a new one.
+    ///   else a new one. An adopted process has no key, so none matches.
     pub(in crate::server::core) fn process_for<'a>(
         key: &ProcessKey,
         sharing: Sharing,
@@ -1521,7 +1524,7 @@ pub(super) mod processes {
         }
         shared
             .iter()
-            .find(|process| process.key == key && joinable(process.life, process.retired, process.draining))
+            .find(|process| process.key == Some(key) && joinable(process.life, process.retired, process.draining))
             .map_or(Placement::Start, |process| Placement::Join(process.id))
     }
 
@@ -1645,7 +1648,7 @@ pub(super) mod processes {
         fn view<'a>(id: SessionId, key: &'a ProcessKey, life: &'a ProcessLife) -> ProcessView<'a> {
             ProcessView {
                 id: ProcessId::new(id),
-                key,
+                key: Some(key),
                 sharing: Sharing::Shared,
                 life,
                 retired: false,
@@ -1733,6 +1736,42 @@ pub(super) mod processes {
             let mut gone = view(5, &other, &hung);
             gone.forks = vec!["f1"];
             assert_eq!(process_for(&a, Sharing::Shared, Some("f1"), [gone]), Placement::Start);
+        }
+
+        /// Question 9: a process a core adopted has no key and is retired.
+        /// It takes the continue of a fork its members made, and nothing by
+        /// key, even a key equal to the one it was started with.
+        #[test]
+        fn an_adopted_process_takes_its_members_forks_and_nothing_by_key() {
+            let ready = ProcessLife::Ready;
+            let a = key("claude", &[]);
+            let adopted = |id, forks: Vec<&'static str>, life| ProcessView {
+                key: None,
+                retired: true,
+                forks,
+                ..view(id, &a, life)
+            };
+            // Its members' fork.
+            assert_eq!(
+                process_for(&a, Sharing::Shared, Some("f1"), [adopted(3, vec!["f1"], &ready)]),
+                Placement::Join(ProcessId::new(3))
+            );
+            // Not by key, though it was started with `a`.
+            assert_eq!(process_for(&a, Sharing::Shared, None, [adopted(3, vec!["f1"], &ready)]), Placement::Start);
+            assert_eq!(process_for(&a, Sharing::Shared, Some("f2"), [adopted(3, vec!["f1"], &ready)]), Placement::Start);
+            // A keyless process that isn't retired is still never matched
+            // by key.
+            let keyless = ProcessView { key: None, ..view(4, &a, &ready) };
+            assert_eq!(process_for(&a, Sharing::Shared, None, [keyless]), Placement::Start);
+            // Alone obeys the opt-out; one hung up takes nothing.
+            assert_eq!(process_for(&a, Sharing::Alone, Some("f1"), [adopted(3, vec!["f1"], &ready)]), Placement::Start);
+            let hung = ProcessLife::HungUp;
+            assert_eq!(process_for(&a, Sharing::Shared, Some("f1"), [adopted(3, vec!["f1"], &hung)]), Placement::Start);
+            // Beside a keyed process of `a`, the fork still goes to the
+            // adopted one, and a plain start to the keyed one.
+            let both = || vec![view(2, &a, &ready), adopted(3, vec!["f1"], &ready)];
+            assert_eq!(process_for(&a, Sharing::Shared, Some("f1"), both()), Placement::Join(ProcessId::new(3)));
+            assert_eq!(process_for(&a, Sharing::Shared, None, both()), Placement::Join(ProcessId::new(2)));
         }
 
         fn leaving<'a>(others: usize, life: &'a ProcessLife) -> Leaving<'a> {

@@ -520,7 +520,9 @@ impl Connection {
         });
     }
 
-    /// Whether the process made conversation `conversation`'s fork.
+    /// Whether the process made conversation `conversation`'s fork (the
+    /// core reads [`Self::forks`] through `policy::processes::process_for`).
+    #[cfg(test)]
     pub fn forked(&self, conversation: &str) -> bool {
         self.forks.iter().any(|fork| fork.conversation == conversation)
     }
