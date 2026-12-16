@@ -567,18 +567,32 @@ impl<L: EventLoop> Core<L> {
         }
         let room = entry.connection.room();
         let settled = !matches!(entry.connection.greeting(), Greeting::Unsent | Greeting::Sent { .. });
-        let connection = &mut entry.connection;
-        let routed = match panic::catch_unwind(AssertUnwindSafe(|| {
-            inject_share_fault(bytes);
-            connection.route(bytes)
-        })) {
-            Ok(routed) => routed,
-            Err(payload) => return self.routing_failed(process, &fault::describe(&*payload)),
+        let Some(routed) = self.guarded_route(process, bytes) else {
+            return;
         };
         for line in routed {
             self.deliver(process, line, settled, None);
         }
         self.after_output(process, room);
+    }
+
+    /// Process `process`'s stdout `bytes` through its connection, under
+    /// `catch_unwind` (`process R3`, decision 13): a panic is the
+    /// process's routing fault ([`Self::routing_failed`]), and gives none.
+    /// Live output and an adopted tail both come through here, so neither
+    /// can take the core down.
+    fn guarded_route(&mut self, process: ProcessId, bytes: &[u8]) -> Option<Vec<Routed>> {
+        let connection = &mut self.processes.get_mut(&process)?.connection;
+        match panic::catch_unwind(AssertUnwindSafe(|| {
+            inject_share_fault(bytes);
+            connection.route(bytes)
+        })) {
+            Ok(routed) => Some(routed),
+            Err(payload) => {
+                self.routing_failed(process, &fault::describe(&*payload));
+                None
+            }
+        }
     }
 
     /// Routing process `process`'s stdout panicked (decision 13): the fault
@@ -1302,12 +1316,13 @@ impl<L: EventLoop> Core<L> {
             };
             let room = entry.connection.room();
             let settled = !matches!(entry.connection.greeting(), Greeting::Unsent | Greeting::Sent { .. });
-            let routed = entry.connection.route(&tail);
-            let filter = (!adopting.truncated).then_some(&streams);
-            for line in routed {
-                self.deliver(process, line, settled, filter);
+            if let Some(routed) = self.guarded_route(process, &tail) {
+                let filter = (!adopting.truncated).then_some(&streams);
+                for line in routed {
+                    self.deliver(process, line, settled, filter);
+                }
+                self.after_output(process, room);
             }
-            self.after_output(process, room);
         }
         let Some(entry) = self.processes.get_mut(&process) else {
             return;
@@ -1321,6 +1336,11 @@ impl<L: EventLoop> Core<L> {
         if entry.members.is_empty() {
             log!("agent process {}: adopted with no member; hung up", process.session());
             return self.hang_up_process(process);
+        }
+        // Routing its tail failed: its members were told, and it reads
+        // nothing more, so nothing is sent to it.
+        if entry.faulted {
+            return;
         }
         // A process whose greeting never went out is greeted now; members
         // already greeted are stepped nothing.

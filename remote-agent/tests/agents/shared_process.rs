@@ -449,6 +449,45 @@ fn a_routing_fault_reaches_every_member() {
     assert!(alive(pid), "the process runs until its members leave");
 }
 
+/// `process R3`, decision 13: routing an adopted process's tail is guarded
+/// as live output is. A core started with the fault armed adopts a tail
+/// holding the marker: every member is told, and the core runs on rather
+/// than crashing on each start.
+#[test]
+fn a_routing_fault_in_an_adopted_tail_reaches_every_member_and_the_core_runs_on() {
+    const MARKER: &str = "route-me-not-adopted";
+    let token = "token-share-adopt-fault";
+    let (mut dir, mut client) = agent_core("share-adopt-fault", &[]);
+    let (mut script, _) = two_sessions(&dir, "adopt-fault", CLOSES);
+    script.step("expect-in s1 session/prompt").step(said_in("s1", MARKER));
+    let script = script.write();
+    let a = spawned(&mut client, &mut dir, detached(&script));
+    client.transcript_until(a.0, "is ready", ready);
+    let b = spawned(&mut client, &mut dir, detached(&script));
+    client.transcript_until(b.0, "is ready", ready);
+    client.prompt(a.0, "go").unwrap();
+    // Delivered by this core, which has no fault armed; the idle second
+    // member keeps the tail from before it.
+    client.transcript_until(a.0, "shows the marker", |log| says(log).iter().any(|line| line.contains(MARKER)));
+    listed(&mut client, a.0);
+
+    kill(client.core_pid());
+    assert!(client.closes());
+    start_core(&dir.path, &[("BRINDLE_TEST_SHARE_PANIC", MARKER)]).unwrap();
+    let mut client = TestClient::hello(&dir.path, token);
+    dir.track(client.core_pid());
+    for _ in 0..2 {
+        client.reconnect_replay();
+    }
+    for (id, _) in [a, b] {
+        client.transcript_until(id, "says the process's handling failed", |log| {
+            matches!(log.agent(), AgentState::Failed { message } if message.contains("handling of the shared agent process failed"))
+        });
+    }
+    // The core runs on: it answers a listing.
+    assert!(listed(&mut client, b.0).is_some());
+}
+
 /// What an agent that forks offers: load, fork, and close.
 const FORKS: &str = r#"{"loadSession":true,"sessionCapabilities":{"fork":{},"close":{}}}"#;
 
