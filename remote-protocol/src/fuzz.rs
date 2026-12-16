@@ -715,6 +715,12 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
                 r#"{{"req":1,"session":1,"conversation":"s","kept":[{{"id":"m","name":"M","value":{{"kind":"choice","value":{value}}},"shown":"S"}}]}}"#
             ),
         ));
+        // An agent run alone (`agents-shared-process`).
+        cases.push((client::MSG_SPAWN_AGENT, format!(r#"{{"req":1,"command":"a","alone":{value}}}"#)));
+        cases.push((
+            client::MSG_AGENT_RESTART,
+            format!(r#"{{"req":1,"session":1,"command":"a","alone":{value}}}"#),
+        ));
     }
     // A value of `suggestions` other than `on` and `off` is refused, as is
     // a reply with no action, an unknown one, or a submit without values.
@@ -729,6 +735,9 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
         // A goal action the protocol doesn't name, and a stop with no task.
         (client::MSG_AGENT_GOAL, r#"{"req":1,"session":1,"action":"set"}"#),
         (client::MSG_AGENT_STOP_TASK, r#"{"req":1,"session":1}"#),
+        // `alone` is a boolean, never a string or a number.
+        (client::MSG_SPAWN_AGENT, r#"{"req":1,"command":"a","alone":"yes"}"#),
+        (client::MSG_AGENT_RESTART, r#"{"req":1,"session":1,"command":"a","alone":1}"#),
     ] {
         let frame = Frame {
             msg_type,

@@ -268,6 +268,27 @@ fn cwd_required_form(spawn: &client::SpawnAgent) -> &'static str {
 const CWD_REQUIRED_FORMS: &[&str] =
     &["client::SpawnAgent.cwd_required=true", "client::SpawnAgent.cwd_required=false"];
 
+/// Whether a `SPAWN_AGENT` or an `AGENT_RESTART` runs its agent alone
+/// (`agents-shared-process`, decision 15).
+fn spawn_alone_form(spawn: &client::SpawnAgent) -> &'static str {
+    match spawn.alone {
+        true => "client::SpawnAgent.alone=true",
+        false => "client::SpawnAgent.alone=false",
+    }
+}
+fn restart_alone_form(restart: &client::AgentRestart) -> &'static str {
+    match restart.alone {
+        true => "client::AgentRestart.alone=true",
+        false => "client::AgentRestart.alone=false",
+    }
+}
+const ALONE_FORMS: &[&str] = &[
+    "client::SpawnAgent.alone=true",
+    "client::SpawnAgent.alone=false",
+    "client::AgentRestart.alone=true",
+    "client::AgentRestart.alone=false",
+];
+
 /// Whether a directory completion says a bound stopped its read.
 fn dirs_partial_form(completion: &client::DirCompletion) -> &'static str {
     match completion.partial {
@@ -380,6 +401,7 @@ fn expected_forms() -> Vec<&'static str> {
         FIND_DIRS_FORMS,
         CLEAR_FORMS,
         CWD_REQUIRED_FORMS,
+        ALONE_FORMS,
         DIRS_PARTIAL_FORMS,
         PARTIAL_FORMS,
         DISMISS_FORMS,
@@ -473,12 +495,14 @@ impl Step {
                 if let client::ToCore::SpawnAgent(spawn) = message {
                     forms.push(cwd_required_form(spawn));
                     forms.push(suggestions_form(&spawn.suggestions));
+                    forms.push(spawn_alone_form(spawn));
                 }
                 if let client::ToCore::AgentChoose(choose) = message {
                     forms.push(suggestions_form(&choose.suggestions));
                 }
                 if let client::ToCore::AgentRestart(restart) = message {
                     forms.push(suggestions_form(&restart.suggestions));
+                    forms.push(restart_alone_form(restart));
                 }
                 if let client::ToCore::AgentReply(reply) = message {
                     forms.push(reply_form(&reply.reply));
@@ -1886,7 +1910,79 @@ fn transcripts() -> Vec<Transcript> {
     .chain(usage_transcripts())
     .chain(manage_transcripts())
     .chain(background_transcripts())
+    .chain(shared_process_transcripts())
     .collect()
+}
+
+/// Added by `agents-shared-process`, within protocol 4 before it shipped
+/// (its design decision 15): `alone` on `SPAWN_AGENT` and `AGENT_RESTART`.
+fn shared_process_transcripts() -> Vec<Transcript> {
+    vec![
+        Transcript {
+            name: "client-spawn-agent-alone",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 SPAWN_AGENT with alone: the first session joins or starts a shared agent process, and a second of the same profile asking to run alone starts an agent process of its own, with its own pid.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 1,
+                    command: "fake-acp-agent".into(),
+                    cwd: Some("/home/u/src".into()),
+                    policy: Policy::Detach,
+                    profile: Some("Agent".into()),
+                    ..Default::default()
+                })),
+                spawned(1, 1, 5000),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 2,
+                    command: "fake-acp-agent".into(),
+                    cwd: Some("/home/u/src".into()),
+                    policy: Policy::Detach,
+                    profile: Some("Agent".into()),
+                    alone: true,
+                    ..Default::default()
+                })),
+                spawned(2, 2, 5001),
+            ],
+        },
+        Transcript {
+            name: "client-agent-restart-alone",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 AGENT_RESTART with alone: a session started alone whose agent exited is continued in a new agent process of its own.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 1,
+                    command: "fake-acp-agent".into(),
+                    cwd: Some("/home/u/src".into()),
+                    policy: Policy::Detach,
+                    profile: Some("Agent".into()),
+                    alone: true,
+                    ..Default::default()
+                })),
+                spawned(1, 1, 5000),
+                transcript(1, vec![conversation("resume"), ready()]),
+                transcript(
+                    1,
+                    vec![json!({"event": "agent", "state": {"agent": "exited", "code": 1, "stderr": ""}})],
+                ),
+                c(client::ToCore::AgentRestart(client::AgentRestart {
+                    req: 2,
+                    session: 1,
+                    command: "fake-acp-agent".into(),
+                    args: Vec::new(),
+                    env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+                    terminals: false,
+                    suggestions: client::Suggestions::On,
+                    alone: true,
+                })),
+                ok(2),
+                transcript(1, vec![ready()]),
+            ],
+        },
+    ]
 }
 
 fn usage(req: u64, since: Option<u32>) -> Step {
@@ -2875,6 +2971,7 @@ fn air_transcripts() -> Vec<Transcript> {
                     env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
                     terminals: false,
                     suggestions: client::Suggestions::Off,
+                    alone: false,
                 })),
                 ok(3),
                 transcript(1, vec![ready()]),
@@ -3057,6 +3154,7 @@ fn client_terminal_transcripts() -> Vec<Transcript> {
                     env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
                     terminals: true,
                     suggestions: client::Suggestions::On,
+                    alone: false,
                 })),
                 ok(2),
             ],
@@ -5102,6 +5200,7 @@ fn agent_transcripts() -> Vec<Transcript> {
                     ]),
                     terminals: false,
                     suggestions: client::Suggestions::On,
+                    alone: false,
                 })),
                 ok(12),
                 transcript(

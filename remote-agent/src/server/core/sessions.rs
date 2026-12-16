@@ -2325,6 +2325,7 @@ mod tests {
                     env: Default::default(),
                     terminals: false,
                     suggestions: Default::default(),
+                    alone: false,
                 },
                 cwd: "/w".into(),
             },

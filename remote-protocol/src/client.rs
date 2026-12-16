@@ -853,6 +853,13 @@ pub struct SpawnAgent {
     /// change `agents-air-extensions`, decision 8). Left out, it is.
     #[serde(default, skip_serializing_if = "Suggestions::is_on")]
     pub suggestions: Suggestions,
+    /// Whether the session runs in an agent process of its own, which no
+    /// other session joins (OpenSpec change `agents-shared-process`,
+    /// decision 15: the profile's `share_process = false`). Left out, the
+    /// session joins a running agent process started the same way, or
+    /// starts one others may join.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub alone: bool,
 }
 
 /// Whether an agent session keeps the agent's predicted next prompt
@@ -1061,6 +1068,10 @@ pub struct AgentRestart {
     /// As [`SpawnAgent::suggestions`] says, for the conversation continued.
     #[serde(default, skip_serializing_if = "Suggestions::is_on")]
     pub suggestions: Suggestions,
+    /// As [`SpawnAgent::alone`] says, for the agent process the
+    /// conversation continues in.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub alone: bool,
 }
 
 /// `AGENT_LOGIN` (protocol 4): log the agent in with the login method whose
@@ -1165,6 +1176,7 @@ impl AgentClear {
             env: self.env.clone(),
             terminals: self.terminals,
             suggestions: self.suggestions,
+            alone: false,
         }
     }
 }
@@ -2530,6 +2542,7 @@ pub(crate) mod samples {
                 terminals: false,
                 cwd_required: false,
                 suggestions: Suggestions::On,
+                alone: false,
             }),
             ToCore::SpawnAgent(SpawnAgent {
                 req: 15,
@@ -2556,6 +2569,7 @@ pub(crate) mod samples {
                 terminals: true,
                 cwd_required: true,
                 suggestions: Suggestions::Off,
+                alone: true,
             }),
             ToCore::AgentPrompt(AgentPrompt::text(10, 9, "Write notes.md\n")),
             ToCore::AgentUploadBegin(AgentUploadBegin {
@@ -2631,6 +2645,7 @@ pub(crate) mod samples {
                 env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
                 terminals: true,
                 suggestions: Suggestions::Off,
+                alone: true,
             }),
             ToCore::AgentLogin(AgentLogin {
                 req: 17,

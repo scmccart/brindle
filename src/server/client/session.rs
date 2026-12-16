@@ -2212,6 +2212,7 @@ mod tests {
             env: BTreeMap::from([("AGENT_KEY".to_string(), "2".to_string())]),
             terminals: true,
             suggestions: client::Suggestions::Off,
+            alone: false,
         };
         assert_eq!(recv(&agent.core), ToCore::AgentRestart(sent));
         let ready = |log: &Transcript| matches!(log.agent(), AgentState::Ready { .. }) && log.entries().count() == 1;

@@ -1682,6 +1682,7 @@ impl Connection {
                 terminals,
                 cwd_required,
                 suggestions: wire_suggestions(suggestions),
+                alone: false,
             };
             (Waiting::Spawn { sink, reply }, Some(ToCore::SpawnAgent(spawn)))
         })?;
@@ -3565,7 +3566,7 @@ impl Running {
         let session = self.id;
         let AgentRestartRequest { command, args, env, terminals, suggestions } = request;
         let suggestions = wire_suggestions(suggestions);
-        self.agent_request(|req| ToCore::AgentRestart(AgentRestart { req, session, command, args, env, terminals, suggestions }))
+        self.agent_request(|req| ToCore::AgentRestart(AgentRestart { req, session, command, args, env, terminals, suggestions, alone: false }))
     }
 
     /// Starts a new conversation with the running agent (`AGENT_CLEAR`,
@@ -4498,7 +4499,7 @@ mod tests {
             ..SpawnAgent::default()
         });
         let restart =
-            ToCore::AgentRestart(AgentRestart { req: 6, session: 9, command: "agy".into(), args: Vec::new(), env: own.clone(), terminals: true, suggestions: client::Suggestions::On });
+            ToCore::AgentRestart(AgentRestart { req: 6, session: 9, command: "agy".into(), args: Vec::new(), env: own.clone(), terminals: true, suggestions: client::Suggestions::On, alone: false });
         assert_eq!(env_of(frame(&restart, None)), own);
         let started = env_of(frame(&agent, Some(&endpoint)));
         assert_eq!((started["PATH"].as_str(), started["MODEL"].as_str()), ("/home/u/.local/bin:/usr/bin", "small"));

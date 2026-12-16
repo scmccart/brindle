@@ -1749,6 +1749,7 @@ impl TestClient {
             env,
             terminals: false,
             suggestions: client::Suggestions::On,
+            alone: false,
         }));
         self.agent_reply(req)
     }
@@ -2429,6 +2430,7 @@ pub fn client_agent(script: &Path) -> client::SpawnAgent {
         terminals: false,
         cwd_required: false,
         suggestions: client::Suggestions::On,
+        alone: false,
     }
 }
 

@@ -1652,6 +1652,7 @@ mod tests {
                     env: BTreeMap::new(),
                     terminals: false,
                     suggestions: Default::default(),
+                    alone: false,
                 },
                 cwd: "/w".into(),
             },
