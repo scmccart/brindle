@@ -43,7 +43,7 @@ use brindle_remote_protocol::client::{
     Hello, MAX_STARTING_OPTIONS, MAX_STARTING_TEXT, Policy, StartingOption, StartingValue, ToCore,
 };
 use brindle_remote_protocol::{RequestId, SessionId};
-use brindle_remote_protocol::holder::{MAX_CHECKPOINT_LEN, SpawnMode};
+use brindle_remote_protocol::holder::{APPEND_PROTOCOL, MAX_CHECKPOINT_LEN, SpawnMode};
 use brindle_transcript::PAGE_BYTES;
 
 use super::clients::ClientToken;
@@ -805,11 +805,6 @@ pub(super) enum CheckpointForm {
     Append,
 }
 
-/// The first H1 version with `CHECKPOINT_APPEND`: the holder's own
-/// `APPEND_PROTOCOL`, the same number, as [`PIPES_PROTOCOL`] is its
-/// `SPAWN_PIPES` version.
-pub(super) const APPEND_PROTOCOL: u32 = 3;
-
 /// Whether a holder takes appended agent checkpoints
 /// (`agents-checkpoint-partial-line` decision 3), whatever its build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1444,28 +1439,36 @@ pub(super) mod processes {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(in crate::server::core) enum ConnectionStored {
         Unknown,
-        /// A base of `base` bytes (header included), then `appended` bytes
-        /// of segments; `live` of them are the line still arriving, not
-        /// counting any of it in the base, so `live <= appended`, refreshed
-        /// on every append and 0 after a whole checkpoint; `held` is what
-        /// the records hold of that line, for the next segment's delta.
-        Known {
-            base: u64,
-            appended: u64,
-            live: u64,
-            held: Option<HeldLine>,
-        },
+        Known(StoredChain),
+    }
+
+    /// A stored connection checkpoint the core knows, built only by
+    /// [`ConnectionStored::whole`] and [`ConnectionStored::appended`], so
+    /// `live <= appended` holds.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(in crate::server::core) struct StoredChain {
+        /// The base's bytes, header included.
+        base: u64,
+        /// The segments' bytes after it.
+        appended: u64,
+        /// How many of them are the line still arriving, not counting any
+        /// of it in the base: refreshed on every append, 0 after a whole
+        /// checkpoint.
+        live: u64,
+        /// What the records hold of that line, for the next segment's
+        /// delta.
+        held: Option<HeldLine>,
     }
 
     impl ConnectionStored {
         /// After a whole checkpoint of `len` bytes, holding `held`.
         pub(in crate::server::core) fn whole(len: u64, held: Option<HeldLine>) -> Self {
-            Self::Known {
+            Self::Known(StoredChain {
                 base: len,
                 appended: 0,
                 live: 0,
                 held,
-            }
+            })
         }
 
         /// After `segment` is appended, its records then holding `held`;
@@ -1473,15 +1476,24 @@ pub(super) mod processes {
         pub(in crate::server::core) fn appended(self, segment: SegmentSize, held: Option<HeldLine>) -> Self {
             match self {
                 Self::Unknown => Self::Unknown,
-                Self::Known { base, appended, live, .. } => {
-                    let appended = appended.saturating_add(segment.len);
-                    Self::Known {
-                        base,
+                Self::Known(chain) => {
+                    let appended = chain.appended.saturating_add(segment.len);
+                    Self::Known(StoredChain {
+                        base: chain.base,
                         appended,
-                        live: live_after(live, segment.line).min(appended),
+                        live: live_after(chain.live, segment.line).min(appended),
                         held,
-                    }
+                    })
                 }
+            }
+        }
+
+        /// What the stored records hold of the line in progress, for the
+        /// next segment's delta; none when nothing stored is known.
+        pub(in crate::server::core) fn held(&self) -> Option<HeldLine> {
+            match self {
+                Self::Unknown => None,
+                Self::Known(chain) => chain.held,
             }
         }
     }
@@ -1496,7 +1508,7 @@ pub(super) mod processes {
     ) -> bool {
         let known = match stored {
             ConnectionStored::Unknown => false,
-            ConnectionStored::Known { .. } => true,
+            ConnectionStored::Known(_) => true,
         };
         let takes = match holder {
             HolderAppends::Takes => true,
@@ -1518,10 +1530,10 @@ pub(super) mod processes {
         if !connection_appendable(stored, stepping_down, holder) {
             return CheckpointForm::Whole;
         }
-        let (&ConnectionStored::Known { base, appended, live, .. }, Some(segment)) = (stored, segment) else {
+        let (ConnectionStored::Known(chain), Some(segment)) = (stored, segment) else {
             return CheckpointForm::Whole;
         };
-        chain_form(base, appended, live, segment)
+        chain_form(chain.base, chain.appended, chain.live, segment)
     }
     use crate::acp::reduce::Restart;
     use crate::acp::share::Sharing;
@@ -2176,12 +2188,12 @@ pub(super) mod processes {
         #[test]
         fn each_reason_to_write_a_connection_checkpoint_whole() {
             use crate::acp::checkpoint::LineWritten;
-            let known = ConnectionStored::Known {
+            let known = ConnectionStored::Known(StoredChain {
                 base: 1000,
                 appended: 400,
                 live: 0,
                 held: None,
-            };
+            });
             let events = |len| {
                 Some(SegmentSize {
                     len,
@@ -2211,21 +2223,21 @@ pub(super) mod processes {
             assert_eq!(ConnectionStored::Unknown.appended(line, None), ConnectionStored::Unknown);
             assert_eq!(
                 known.appended(line, None),
-                ConnectionStored::Known {
+                ConnectionStored::Known(StoredChain {
                     base: 1000,
                     appended: 2001,
                     live: 1500,
                     held: None
-                }
+                })
             );
             assert_eq!(
                 ConnectionStored::whole(77, None),
-                ConnectionStored::Known {
+                ConnectionStored::Known(StoredChain {
                     base: 77,
                     appended: 0,
                     live: 0,
                     held: None
-                }
+                })
             );
         }
 
@@ -2254,11 +2266,10 @@ pub(super) mod processes {
                 fn checkpoint(&mut self, holder: HolderAppends) {
                     let offset = self.connection.offset();
                     let base = connection_base(offset, self.connection.line_start(), None, self.base);
-                    let segment = match self.stored {
-                        ConnectionStored::Known { held, .. } if connection_appendable(&self.stored, false, holder) => {
-                            bacn::encode_segment(&self.connection, base, held).ok()
-                        }
-                        ConnectionStored::Known { .. } | ConnectionStored::Unknown => None,
+                    let segment = if connection_appendable(&self.stored, false, holder) {
+                        bacn::encode_segment(&self.connection, base, self.stored.held()).ok()
+                    } else {
+                        None
                     };
                     let size = |segment: &bacn::Segment| SegmentSize {
                         len: segment.bytes.len() as u64,

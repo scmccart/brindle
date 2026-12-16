@@ -22,7 +22,7 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use brindle_remote_protocol::holder::{MAX_CHECKPOINT_LEN, Spawn, SpawnMode, SpawnPipes};
+use brindle_remote_protocol::holder::{APPEND_PROTOCOL, MAX_CHECKPOINT_LEN, Spawn, SpawnMode, SpawnPipes};
 use brindle_remote_protocol::{SessionId, server_dir};
 
 use super::{CORE_BACKOFF_MAX, CORE_BACKOFF_START, CORE_GRACE};
@@ -156,9 +156,6 @@ impl fmt::Display for AppendRefusal {
         }
     }
 }
-
-/// The H1 version that has `CHECKPOINT_APPEND`.
-pub(super) const APPEND_PROTOCOL: u32 = 3;
 
 /// Whether a session's stored checkpoint can be appended to: a checkpoint
 /// for it failed (an append refused, or a blob that didn't hold together)

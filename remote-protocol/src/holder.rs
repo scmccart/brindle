@@ -207,6 +207,10 @@ pub const PIPE_INPUT_QUEUE_LIMIT: usize = 16 * 1024 * 1024;
 /// `agents-bounds-no-silent-loss`, decision 9; H1 unreleased, so amended in
 /// place).
 pub const MAX_CHECKPOINT_LEN: u64 = 96 * 1024 * 1024;
+/// The first H1 version with `CHECKPOINT_APPEND`: a holder refuses an
+/// append on a connection below it, and a core sends one only to a holder
+/// that negotiated it.
+pub const APPEND_PROTOCOL: u32 = 3;
 /// The most blobs of one kind an [`Assembler`] keeps open at once: a
 /// `*_BEGIN` past it is refused. Every shipped sender has one open at a
 /// time; the bound keeps a peer from reserving memory per session id.

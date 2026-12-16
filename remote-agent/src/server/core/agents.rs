@@ -1833,7 +1833,8 @@ impl<L: EventLoop> Core<L> {
             len: segment.bytes.len() as u64,
             line: segment.line,
         });
-        let form = policy::agent_checkpoint_form(&agent.stored, at, size, trimmed, appends);        let encoded = match (form, segment) {
+        let form = policy::agent_checkpoint_form(&agent.stored, at, size, trimmed, appends);
+        let encoded = match (form, segment) {
             (CheckpointForm::Append, Some(segment)) => Ok(ToStore::Append(segment)),
             (CheckpointForm::Append, None) | (CheckpointForm::Whole, _) => {
                 checkpoint::encode(acp).map(ToStore::Whole)

@@ -1060,13 +1060,10 @@ impl<L: EventLoop> Core<L> {
             .map(|agent| agent.checkpointed)
             .min();
         let base = plan::connection_base(offset, line_start, lowest, entry.base);
-        let segment = match entry.stored {
-            plan::ConnectionStored::Known { held, .. }
-                if plan::connection_appendable(&entry.stored, stepping_down, appends) =>
-            {
-                bacn::encode_segment(&entry.connection, base, held).ok()
-            }
-            plan::ConnectionStored::Known { .. } | plan::ConnectionStored::Unknown => None,
+        let segment = if plan::connection_appendable(&entry.stored, stepping_down, appends) {
+            bacn::encode_segment(&entry.connection, base, entry.stored.held()).ok()
+        } else {
+            None
         };
         let size = |segment: &bacn::Segment| policy::SegmentSize {
             len: segment.bytes.len() as u64,
