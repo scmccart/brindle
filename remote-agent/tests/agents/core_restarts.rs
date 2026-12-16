@@ -281,6 +281,15 @@ fn an_over_long_request_cut_by_a_core_kill_is_answered_by_the_next_core() {
             .then_some(())
     });
 
+    // The core logs a checkpoint as it queues it, behind the earlier ones,
+    // which hold the line whole (up to 8 MiB each), so the holder may store
+    // it well after. A spawn queued now goes to the same holder, which
+    // handles the core's messages in order: its `SPAWNED` means the holder
+    // has that checkpoint, and its tail is within 576 KiB of the line's end.
+    let (barrier, _) = client.spawn(programs::sleeps());
+    client.send(client::ToCore::Close(client::SessionRef { session: barrier }));
+    client.hung_up(barrier);
+
     let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {
         gate.open();
         reaches(&rest);
