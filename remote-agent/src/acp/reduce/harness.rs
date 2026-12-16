@@ -92,9 +92,10 @@ impl Agent {
     /// One step, then `Input::Joined` when the stdout fed answered the
     /// process's greeting.
     pub(super) fn step(&mut self, input: Input<'_>) -> Output {
-        let settled = match (&input, self.greeting.as_mut()) {
-            (Input::Stdout(bytes), Some(greeter)) => greeter.read(bytes),
-            _ => false,
+        let settled = if let (Input::Stdout(bytes), Some(greeter)) = (&input, self.greeting.as_mut()) {
+            greeter.read(bytes)
+        } else {
+            false
         };
         let out = self.step_once(input);
         let Some(greeter) = self.greeting.take_if(|_| settled) else {
