@@ -628,7 +628,7 @@ impl<L: EventLoop> Core<L> {
             .filter(|member| {
                 self.sessions.get(member).and_then(|session| session.agent_ref()).is_some_and(|agent| {
                     let stream = agent.acp().map_or(agent.checkpointed, AgentSession::stream);
-                    stream.saturating_sub(agent.checkpointed) > CHECKPOINT_AFTER
+                    plan::checkpoint_due(stream, agent.checkpointed, CHECKPOINT_AFTER)
                 })
             })
             .collect();
@@ -652,21 +652,16 @@ impl<L: EventLoop> Core<L> {
         let Some(entry) = self.processes.get(&process) else {
             return;
         };
-        let line_start = entry.connection.line_start();
-        if line_start == entry.connection.offset() || entry.connection.offset() - entry.base <= CHECKPOINT_AFTER {
+        let stored = entry.members.iter().filter_map(|&member| {
+            let agent = self.sessions.get(&member)?.agent_ref()?;
+            Some((member, agent.checkpointed))
+        });
+        let connection = &entry.connection;
+        let Some(behind) =
+            plan::long_line_checkpoint(connection.offset(), connection.line_start(), entry.base, CHECKPOINT_AFTER, stored)
+        else {
             return;
-        }
-        let behind: Vec<SessionId> = entry
-            .members
-            .iter()
-            .copied()
-            .filter(|member| {
-                self.sessions
-                    .get(member)
-                    .and_then(|session| session.agent_ref())
-                    .is_some_and(|agent| agent.checkpointed < line_start)
-            })
-            .collect();
+        };
         for member in behind {
             // Each writes the connection's checkpoint after its own, a
             // segment where what its holder stores allows.
@@ -1014,18 +1009,13 @@ impl<L: EventLoop> Core<L> {
         }
         let offset = entry.connection.offset();
         let line_start = entry.connection.line_start();
-        let low = entry
+        let lowest = entry
             .members
             .iter()
             .filter_map(|member| self.sessions.get(member).and_then(|session| session.agent_ref()))
             .map(|agent| agent.checkpointed)
-            .min()
-            .unwrap_or(offset);
-        let base = if low >= line_start || entry.base > line_start {
-            offset
-        } else {
-            low.max(entry.base)
-        };
+            .min();
+        let base = plan::connection_base(offset, line_start, lowest, entry.base);
         let bytes = match bacn::encode(&entry.connection, base) {
             Ok(bytes) => bytes,
             Err(too_large) => return log!("agent process {}: {too_large}", process.session()),

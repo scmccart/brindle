@@ -1342,8 +1342,9 @@ pub(super) mod processes {
     //! what a member's leaving does ([`leave`], decision 6), how long a
     //! process with no members stays and when it ends ([`WARM`],
     //! [`warm_ends`], decision 7), what its end tells each member
-    //! ([`process_end`]), and when its stream is paused
-    //! ([`process_paused`], decision 11).
+    //! ([`process_end`]), when its stream is paused ([`process_paused`],
+    //! decision 11), and what its checkpoints cover ([`connection_base`],
+    //! [`checkpoint_due`], [`long_line_checkpoint`]; decisions 11 and 14).
 
     use std::collections::BTreeMap;
     use std::fmt;
@@ -1610,6 +1611,47 @@ pub(super) mod processes {
         }
     }
 
+    /// The base of a process's connection checkpoint (decision 11; decision
+    /// 14, amended overnight): the tail before it is covered. `offset` is
+    /// the connection's, `line_start` where its line in progress starts
+    /// (`offset` when none is), `lowest` the lowest stream its members'
+    /// stored checkpoints hold (none with no member), and `stored` the
+    /// base of the checkpoint stored before. Once every member's stored
+    /// stream reaches the line in progress, or the stored checkpoint
+    /// already covered part of it, the base is `offset` and the checkpoint
+    /// holds the line; otherwise it is the lowest stream, never below what
+    /// was stored.
+    pub(in crate::server::core) fn connection_base(offset: u64, line_start: u64, lowest: Option<u64>, stored: u64) -> u64 {
+        let lowest = lowest.unwrap_or(offset);
+        if lowest >= line_start || stored > line_start { offset } else { lowest.max(stored) }
+    }
+
+    /// Whether a member's checkpoint is due (decision 11): its `stream` ran
+    /// more than `after` bytes past the stream its stored checkpoint holds,
+    /// so the holder's tail can drop what lies between.
+    pub(in crate::server::core) fn checkpoint_due(stream: u64, checkpointed: u64, after: u64) -> bool {
+        stream.saturating_sub(checkpointed) > after
+    }
+
+    /// The members to checkpoint before the connection while a long line
+    /// arrives (decision 14, amended overnight): none (`None`) unless a
+    /// line is in progress (`line_start` short of `offset`) and the tail
+    /// grew more than `after` bytes past the stored `base`; then each
+    /// member whose stored stream (`members`: id and stream) is short of
+    /// the line's start, so the connection's base can pass it.
+    pub(in crate::server::core) fn long_line_checkpoint(
+        offset: u64,
+        line_start: u64,
+        base: u64,
+        after: u64,
+        members: impl IntoIterator<Item = (SessionId, u64)>,
+    ) -> Option<Vec<SessionId>> {
+        if line_start >= offset || offset.saturating_sub(base) <= after {
+            return None;
+        }
+        Some(members.into_iter().filter(|&(_, checkpointed)| checkpointed < line_start).map(|(id, _)| id).collect())
+    }
+
     /// Whether a shared process's stream changes its pause (decision 11):
     /// paused while any attached member's client is over its marks
     /// ([`super::queue_mark`]), resumed once none is.
@@ -1861,6 +1903,49 @@ pub(super) mod processes {
             assert_eq!(process_paused(true, [false, false]), Some(Mark::Resume));
             assert_eq!(process_paused(false, [false, false]), None);
             assert_eq!(process_paused(true, []), Some(Mark::Resume), "no attached member");
+        }
+
+        /// Decisions 11 and 14: the connection checkpoint's base.
+        #[test]
+        fn a_connection_checkpoint_covers_up_to_its_lowest_member_or_holds_the_line() {
+            // No line in progress: the lowest member's stream, never below
+            // the stored base; with no member, the offset.
+            assert_eq!(connection_base(100, 100, Some(40), 0), 40);
+            assert_eq!(connection_base(100, 100, Some(40), 60), 60);
+            assert_eq!(connection_base(100, 100, None, 60), 100);
+            assert_eq!(connection_base(100, 100, Some(100), 0), 100);
+            // A line in progress from 70: a member short of it keeps the
+            // base below it.
+            assert_eq!(connection_base(100, 70, Some(40), 0), 40);
+            assert_eq!(connection_base(100, 70, Some(40), 70), 70, "the stored base at the line's start");
+            // Every member at or past its start: the checkpoint holds it.
+            assert_eq!(connection_base(100, 70, Some(70), 0), 100);
+            assert_eq!(connection_base(100, 70, None, 0), 100);
+            // A stored checkpoint already covered part of it: it stays held.
+            assert_eq!(connection_base(100, 70, Some(40), 80), 100);
+        }
+
+        /// Decision 11: a member's checkpoint is due past `after`.
+        #[test]
+        fn a_members_checkpoint_is_due_once_its_stream_runs_past_the_spacing() {
+            assert!(!checkpoint_due(100, 0, 100));
+            assert!(checkpoint_due(101, 0, 100));
+            assert!(!checkpoint_due(50, 80, 100), "a stream behind its checkpoint");
+        }
+
+        /// Decision 14, amended overnight: who is checkpointed while a long
+        /// line arrives.
+        #[test]
+        fn a_long_line_checkpoints_the_members_short_of_its_start() {
+            let members = || [(1, 10), (2, 70), (3, 90)];
+            // No line in progress, or the tail not past the spacing: none.
+            assert_eq!(long_line_checkpoint(200, 200, 0, 100, members()), None);
+            assert_eq!(long_line_checkpoint(200, 70, 100, 100, members()), None);
+            // Past it: the members short of the line's start at 70.
+            assert_eq!(long_line_checkpoint(200, 70, 0, 100, members()), Some(vec![1]));
+            assert_eq!(long_line_checkpoint(200, 95, 50, 100, members()), Some(vec![1, 2, 3]));
+            // Every member there: none, but the connection is still due.
+            assert_eq!(long_line_checkpoint(200, 5, 0, 100, members()), Some(Vec::new()));
         }
 
         #[test]
