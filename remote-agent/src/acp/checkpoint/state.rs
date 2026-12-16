@@ -221,16 +221,11 @@ pub(super) fn write_state(
     changes: &Changes<'_>,
     body: Body<'_>,
 ) -> io::Result<()> {
-    let mut lines = match session.process.lines.partial() {
-        Partial::Collecting(_) => json!({ "partial": "collecting" }),
-        Partial::TooLong { len, scan } => json!({ "partial": "too_long", "len": len, "scan": scan_value(scan) }),
-        Partial::Resyncing { len } => json!({ "partial": "resyncing", "len": len }),
-    };
-    if let Some(object) = lines.as_object_mut() {
-        object.insert("covers".into(), session.process.lines.covers().into());
-        if changes.from > 0 {
-            object.insert("from".into(), changes.from.into());
-        }
+    let mut lines = lines_value(&session.process.lines);
+    if let Some(object) = lines.as_object_mut()
+        && changes.from > 0
+    {
+        object.insert("from".into(), changes.from.into());
     }
     let mut state = ObjectOut::start(out)?;
     state.value("acp", &session.rpc.dialect().version().into())?;
@@ -2120,7 +2115,22 @@ fn restore_run(run: &Map<String, Value>) -> Result<Run, Unreadable> {
     Ok(Run { kind, entry })
 }
 
-fn restore_lines(lines: &Map<String, Value>, bytes: &[u8]) -> Result<Lines, Unreadable> {
+/// The `lines` state of `lines`: which partial it is, with an over-long
+/// line's length and scan, and `covers`. The collected bytes are stored
+/// beside the state, not in it.
+pub(super) fn lines_value(lines: &Lines) -> Value {
+    let mut value = match lines.partial() {
+        Partial::Collecting(_) => json!({ "partial": "collecting" }),
+        Partial::TooLong { len, scan } => json!({ "partial": "too_long", "len": len, "scan": scan_value(scan) }),
+        Partial::Resyncing { len } => json!({ "partial": "resyncing", "len": len }),
+    };
+    if let Some(object) = value.as_object_mut() {
+        object.insert("covers".into(), lines.covers().into());
+    }
+    value
+}
+
+pub(super) fn restore_lines(lines: &Map<String, Value>, bytes: &[u8]) -> Result<Lines, Unreadable> {
     let covers = number(lines, "covers")?;
     let partial = match text(lines, "partial")? {
         "collecting" => Partial::Collecting(bytes.to_vec()),

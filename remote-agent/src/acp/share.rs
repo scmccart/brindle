@@ -379,6 +379,22 @@ impl Connection {
         self.offset
     }
 
+    /// The process's stdout split into lines: the line in progress.
+    pub fn lines(&self) -> &Lines {
+        &self.lines
+    }
+
+    /// Where the line in progress started: [`Self::offset`] when none is.
+    pub fn line_start(&self) -> u64 {
+        self.offset.saturating_sub(self.lines.held())
+    }
+
+    /// The line in progress as a connection checkpoint stored it, its
+    /// bytes ending at [`Self::offset`].
+    pub(super) fn restore_lines(&mut self, lines: Lines) {
+        self.lines = lines;
+    }
+
     pub fn written(&self) -> u64 {
         self.written
     }

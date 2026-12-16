@@ -8,7 +8,9 @@
 //! | --- | --- |
 //! | 4 | [`MAGIC`], `BACN` |
 //! | 2 | the format, big-endian: [`FORMAT`] (1) |
-//! | the rest | the JSON state: one object |
+//! | 4 | the JSON state's length in bytes, big-endian |
+//! | that many | the JSON state: one object |
+//! | the rest | the partial line's collected bytes |
 //!
 //! The state holds the process's sharing (`"shared"` or `"alone"`), its
 //! greeting (`unsent`; `sent` with its id; `greeted` with the ACP version
@@ -16,9 +18,19 @@
 //! its words), the next id under slot 0 and the next slot handed out (the
 //! members' own slots are their records', so the slots aren't repeated
 //! here), the forks remembered oldest first, the bytes written to the
-//! process and those shown read, whether it is retired, and `base`, the
-//! absolute stdout offset of the tail's first byte: always a line's end, so
-//! no partial line is kept.
+//! process and those shown read, whether it is retired, `base`, the
+//! absolute stdout offset of the tail's first byte, and `lines`, the line
+//! in progress as a member's checkpoint writes its own (which partial it
+//! is, an over-long line's length and scan, and `covers`).
+//!
+//! **The partial line** (decision 14, amended overnight on 2026-12-15): a
+//! checkpoint whose `base` is the connection's offset holds the line in
+//! progress, its collected bytes after the state, so the tail the holder
+//! keeps can drop them and a line longer than that tail survives a core
+//! kill. One whose `base` is earlier, a line's end, holds none: the tail
+//! from `base` has the line's bytes. Always whole, so a long line's bytes
+//! are written again at each checkpoint (OpenSpec change
+//! `agents-checkpoint-partial-line` may append them instead).
 //!
 //! At most [`CONNECTION_CHECKPOINT`] bytes, far under what a holder stores
 //! (a `const` assertion in `acp::limits`). Reading one never panics
@@ -32,8 +44,10 @@ use std::collections::VecDeque;
 use brindle_remote_protocol::serde_json::{self, Map, Value, json};
 
 use super::format::{TooLarge, Unreadable};
+use super::state::{lines_value, restore_lines};
 use crate::acp::dialect::{Dialect, Unsupported};
 use crate::acp::limits::CONNECTION_CHECKPOINT;
+use crate::acp::lines::{Lines, Partial};
 use crate::acp::share::{Connection, Fork, Greeted, Greeting, MAX_FORKS, MAX_SLOTS, Sharing, Slot};
 
 /// The four bytes a connection checkpoint starts with.
@@ -45,10 +59,22 @@ pub const FORMAT: u16 = 1;
 /// The magic and the format.
 const PREFIX_LEN: usize = 4 + 2;
 
-/// `connection` at stdout offset `base` (the tail the holder keeps starts
-/// there, at a line's end), or how long it would be past
-/// [`CONNECTION_CHECKPOINT`].
+/// `connection` at stdout offset `base`, where the tail the holder keeps
+/// starts, or how long it would be past [`CONNECTION_CHECKPOINT`]. At the
+/// connection's offset the line in progress is stored with it; `base`
+/// earlier is a line's end at or before that line's start, and the tail
+/// holds the line.
 pub fn encode(connection: &Connection, base: u64) -> Result<Vec<u8>, TooLarge> {
+    let fresh = Lines::new();
+    let (lines, partial): (&Lines, &[u8]) = if base >= connection.offset() {
+        let partial = match connection.lines().partial() {
+            Partial::Collecting(bytes) => bytes.as_slice(),
+            Partial::TooLong { .. } | Partial::Resyncing { .. } => &[],
+        };
+        (connection.lines(), partial)
+    } else {
+        (&fresh, &[])
+    };
     let greeting = match connection.greeting() {
         Greeting::Unsent => json!({"state": "unsent"}),
         Greeting::Sent { id } => json!({"state": "sent", "id": id}),
@@ -71,16 +97,22 @@ pub fn encode(connection: &Connection, base: u64) -> Result<Vec<u8>, TooLarge> {
         "confirmed": connection.confirmed(),
         "retired": connection.retired(),
         "base": base,
+        "lines": lines_value(lines),
     });
-    let mut out = Vec::with_capacity(PREFIX_LEN + 256);
-    out.extend_from_slice(&MAGIC);
-    out.extend_from_slice(&FORMAT.to_be_bytes());
     // Writing a `Value` into a `Vec` fails only for a non-string map key,
     // which `json!` never makes.
-    serde_json::to_writer(&mut out, &state).map_err(|_| TooLarge { len: u64::MAX })?;
-    if out.len() > CONNECTION_CHECKPOINT {
-        return Err(TooLarge { len: out.len() as u64 });
-    }
+    let state = serde_json::to_vec(&state).map_err(|_| TooLarge { len: u64::MAX })?;
+    let len = PREFIX_LEN + 4 + state.len() + partial.len();
+    let state_len = u32::try_from(state.len()).ok().filter(|_| len <= CONNECTION_CHECKPOINT);
+    let Some(state_len) = state_len else {
+        return Err(TooLarge { len: len as u64 });
+    };
+    let mut out = Vec::with_capacity(len);
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&FORMAT.to_be_bytes());
+    out.extend_from_slice(&state_len.to_be_bytes());
+    out.extend_from_slice(&state);
+    out.extend_from_slice(partial);
     Ok(out)
 }
 
@@ -97,7 +129,14 @@ pub fn decode(bytes: &[u8]) -> Result<Connection, Unreadable> {
     if format != FORMAT {
         return Err(Unreadable::Format { format });
     }
-    let state: Value = serde_json::from_slice(&bytes[PREFIX_LEN..]).map_err(|error| Unreadable::NotJson {
+    let rest = &bytes[PREFIX_LEN..];
+    let (state_len, rest) = rest.split_first_chunk::<4>().ok_or(Unreadable::Truncated)?;
+    let state_len = usize::try_from(u32::from_be_bytes(*state_len)).map_err(|_| Unreadable::Truncated)?;
+    if rest.len() < state_len {
+        return Err(Unreadable::Truncated);
+    }
+    let (state, partial) = rest.split_at(state_len);
+    let state: Value = serde_json::from_slice(state).map_err(|error| Unreadable::NotJson {
         error: error.to_string(),
     })?;
     let Value::Object(state) = state else {
@@ -130,8 +169,17 @@ pub fn decode(bytes: &[u8]) -> Result<Connection, Unreadable> {
         .and_then(Value::as_bool)
         .ok_or(Unreadable::Field { name: "retired" })?;
     let base = number(&state, "base")?;
+    let Some(Value::Object(lines)) = state.get("lines") else {
+        return Err(Unreadable::Field { name: "lines" });
+    };
+    let lines = restore_lines(lines, partial)?;
+    // The line in progress ends at `base`, so it can't start before 0.
+    if lines.held() > base {
+        return Err(Unreadable::Field { name: "lines" });
+    }
     let mut connection =
         Connection::from_parts(sharing, greeting, next_id, next_slot, VecDeque::new(), written, confirmed, retired, base);
+    connection.restore_lines(lines);
     for fork in forks {
         connection.record_fork(&fork.conversation, &fork.cwd);
     }
@@ -201,6 +249,7 @@ fn forks_len(value: Option<&Value>) -> usize {
 mod tests {
     use super::*;
     use crate::acp::lines::MAX_LINE;
+    use crate::acp::share::RouteKey;
 
     fn greeted() -> Connection {
         let mut connection = Connection::new(Sharing::Shared);
@@ -248,23 +297,84 @@ mod tests {
         }
     }
 
+    /// Decision 14, amended overnight: a checkpoint at the connection's
+    /// offset keeps the line in progress, collected or scanned; one at an
+    /// earlier line end keeps none, the tail holding it.
+    #[test]
+    fn the_line_in_progress_is_kept_only_at_the_connections_offset() {
+        let mut connection = greeted();
+        let start = connection.offset();
+        let head = br#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","pad":""#;
+        assert!(connection.route(head).is_empty());
+        assert_eq!(connection.line_start(), start);
+        let bytes = encode(&connection, connection.offset()).unwrap_or_default();
+        let mut restored = decode(&bytes).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(restored.offset(), start + head.len() as u64);
+        assert_eq!(restored.line_start(), start);
+        assert_eq!(restored.lines().partial(), connection.lines().partial());
+        // The rest of the line, from the tail, completes it once.
+        let routed = restored.route(b"x\"}}\n");
+        assert_eq!(routed.len(), 1);
+        assert_eq!(routed[0].key, RouteKey::Session("s1".into()));
+        assert_eq!(routed[0].end, start + head.len() as u64 + 5);
+
+        // At the line's start the tail has it: nothing is kept.
+        let earlier = decode(&encode(&connection, start).unwrap_or_default()).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(earlier.offset(), start);
+        assert_eq!(earlier.lines().held(), 0);
+
+        // A line past the bound keeps its length and its scan, no bytes.
+        let mut long = greeted();
+        long.restore_lines(Lines::with_limit(64));
+        let request = br#"{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{"pad":""#;
+        assert!(long.route(request).is_empty());
+        assert!(long.route(&[b'x'; 100]).is_empty());
+        let bytes = encode(&long, long.offset()).unwrap_or_default();
+        let restored = decode(&bytes).unwrap_or_else(|error| panic!("{error}"));
+        let Partial::TooLong { len, .. } = restored.lines().partial() else {
+            panic!("{:?}", restored.lines().partial());
+        };
+        assert_eq!(*len, request.len() as u64 + 100);
+        assert_eq!(restored.lines().partial(), long.lines().partial());
+        assert!(bytes.len() < 2048, "{}", bytes.len());
+    }
+
     #[test]
     fn bytes_that_dont_hold_together_are_refused_naming_why() {
         let good = encode(&greeted(), 0).unwrap_or_default();
         assert_eq!(decode(b"BAC").err(), Some(Unreadable::Short { len: 3 }));
         assert_eq!(decode(b"BACP\x00\x01{}").err(), Some(Unreadable::NotACheckpoint));
         assert_eq!(decode(b"BACN\x00\x02{}").err(), Some(Unreadable::Format { format: 2 }));
-        assert!(matches!(decode(b"BACN\x00\x01not json"), Err(Unreadable::NotJson { .. })));
-        assert!(matches!(decode(b"BACN\x00\x01[1]"), Err(Unreadable::NotJson { .. })));
-        let state: Value = serde_json::from_slice(&good[6..]).unwrap_or_default();
+        assert_eq!(decode(b"BACN\x00\x01\x00\x00").err(), Some(Unreadable::Truncated));
+        assert_eq!(decode(b"BACN\x00\x01\x00\x00\x00\x09{}").err(), Some(Unreadable::Truncated));
+        assert!(matches!(decode(b"BACN\x00\x01\x00\x00\x00\x08not json"), Err(Unreadable::NotJson { .. })));
+        assert!(matches!(decode(b"BACN\x00\x01\x00\x00\x00\x03[1]"), Err(Unreadable::NotJson { .. })));
+        let state: Value = serde_json::from_slice(&good[10..]).unwrap_or_default();
+        let with = |state: &Value, partial: &[u8]| {
+            let state = serde_json::to_vec(state).unwrap_or_default();
+            let mut bytes = b"BACN\x00\x01".to_vec();
+            bytes.extend((state.len() as u32).to_be_bytes());
+            bytes.extend(state);
+            bytes.extend(partial);
+            decode(&bytes).err()
+        };
         let broken = |name: &str, value: Value| {
             let mut state = state.clone();
             state[name] = value;
-            let mut bytes = b"BACN\x00\x01".to_vec();
-            bytes.extend(serde_json::to_vec(&state).unwrap_or_default());
-            decode(&bytes).err()
+            with(&state, b"")
         };
         let field = |name| Some(Unreadable::Field { name });
+        assert_eq!(broken("lines", json!(null)), field("lines"));
+        assert_eq!(broken("lines", json!({"partial": "maybe", "covers": 0})), field("partial"));
+        // Bytes beside a line that isn't being collected, and a line in
+        // progress that would start before the stdout did.
+        let mut scanned = state.clone();
+        scanned["lines"] = json!({"partial": "resyncing", "len": 3, "covers": 3});
+        assert_eq!(with(&scanned, b"abc"), Some(Unreadable::StrayBytes { len: 3 }));
+        let mut early = state.clone();
+        early["lines"] = json!({"partial": "collecting", "covers": 3});
+        early["base"] = json!(2);
+        assert_eq!(with(&early, b"abc"), field("lines"));
         assert_eq!(broken("sharing", json!("both")), field("sharing"));
         assert_eq!(broken("greeting", json!({"state": "maybe"})), field("greeting"));
         assert_eq!(broken("greeting", json!({"state": "sent", "id": 1u64 << 32})), field("greeting"));
@@ -299,6 +409,9 @@ mod tests {
             connection.record_fork(&id, &"\\".repeat(brindle_transcript::MAX_PATH));
         }
         assert_eq!(connection.forks().count(), MAX_FORKS);
+        // A line in progress as long as one is collected.
+        connection.route(&vec![b'x'; MAX_LINE + 1]);
+        assert!(matches!(connection.lines().partial(), Partial::Collecting(bytes) if bytes.len() == MAX_LINE + 1));
         let bytes = encode(&connection, u64::MAX).unwrap_or_else(|error| panic!("{error}"));
         assert!(bytes.len() <= CONNECTION_CHECKPOINT, "{}", bytes.len());
         assert!(decode(&bytes).is_ok());
@@ -308,7 +421,9 @@ mod tests {
     /// checkpoint decodes or is refused, never a panic.
     #[test]
     fn mutated_checkpoints_never_panic() {
-        let good = encode(&greeted(), 77).unwrap_or_default();
+        let mut connection = greeted();
+        connection.route(b"{\"jsonrpc\":\"2.0\",\"method\":");
+        let good = encode(&connection, connection.offset()).unwrap_or_default();
         for cut in 0..good.len() {
             let _ = decode(&good[..cut]);
         }

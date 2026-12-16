@@ -243,10 +243,10 @@ The room is `PIPE_INPUT_QUEUE_LIMIT − (written − confirmed) − 1 MiB`. A pr
 ### 14. A core restart, a Brindle crash, an upgrade (`process R2`, `R12`)
 
 **What the holder keeps:**
-- The process's entry: its stdout tail, stderr ring, and the connection's checkpoint (`BACN`, format 1, always whole, small). That checkpoint holds the greeting, slots, forks, `written`, `confirmed`, `retired`, and `base`, the absolute offset of the tail's first byte.
+- The process's entry: its stdout tail, stderr ring, and the connection's checkpoint (`BACN`, format 1, always whole). That checkpoint holds the greeting, slots, forks, `written`, `confirmed`, `retired`, `base`, the absolute offset of the tail's first byte, and the line in progress when `base` is past that line's start.
 - Each member's record: its own checkpoint, with `slot` and `stream`.
 
-The process's `covers` drops only up to the lowest `stream` among its members. That point is always a line's end, so the connection checkpoint holds no partial line.
+The process's `covers` drops up to the lowest `stream` among its members, always a line's end. Once every member's stored stream reaches the line in progress, the connection checkpoint holds that line (its collected bytes, or an over-long line's length and scan) and `base` moves to the connection's offset, so the tail drops the line's bytes too. While a line in progress grows the tail past `CHECKPOINT_AFTER` since the last connection checkpoint, the members short of the line's start are checkpointed and then the connection with the line. So a line longer than the holder's 1 MiB tail survives a core kill, as it did when each agent was one zone's (amended overnight, 2026-12-15: "Decisions made overnight" 1).
 
 **A core restart** adopts each process entry and the records naming its key:
 1. The connection and each member are rebuilt from their checkpoints.
@@ -415,6 +415,12 @@ The answers raised two more questions, which the user also answered on 2026-12-1
 
 12. **A quit while a process is warm** (decision 7). *Recommended:* a warm process doesn't keep the core alive. The core still exits 5 s after its last session and client, hanging warm processes up, so a launch after a quit starts a new process. *Alternative:* the core waits out the warm minute before exiting. **Answered (2026-12-15): as recommended.** A warm process ends with the quit.
 13. **A hung process going warm** (decisions 6, 7). *Recommended:* a process whose last member left with a request to it unanswered (a turn running, or a cancel unanswered) ends at once instead of warming. *Alternative:* every joinable process warms. **Answered (2026-12-15): as recommended.**
+
+## Decisions made overnight (2026-12-15 to 16)
+
+The user was away and asked for decisions by best judgement, logged for review.
+
+1. **The line in progress goes in the connection checkpoint** (decision 14). Decision 14 first kept no partial line in `BACN`, so a line longer than the holder's 1 MiB tail that a core kill cut was lost, and two tests from `agents-bounds-no-silent-loss` and `agents-checkpoint-deltas` failed. Chosen: `BACN` (format 1, unreleased, amended in place) gains a state length after its header, `lines` in its state, and the collected bytes after the state, held only when `base` is the connection's offset. Rejected: accepting `OutputLost` for such a line and rewriting the tests, since no silent loss was a priority the user set in `agents-bounds-no-silent-loss`. The checkpoint stays whole, so each one during a long line writes the line again (about 4 MiB on average for an 8 MiB line, every 512 KiB); `agents-checkpoint-partial-line` may append those bytes instead. `CONNECTION_CHECKPOINT` grows by `MAX_LINE` + 1 and the scan, to about 25 MiB, and its assertion becomes a third of `MAX_CHECKPOINT_LEN` (a quarter no longer holds). The two tests now find the line's bytes in the process's checkpoint, not the member's.
 
 ## Open Questions
 

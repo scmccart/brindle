@@ -46,7 +46,8 @@
 //!   `stream`; the connection's is written whole with `base`, the lowest
 //!   stream any member's stored checkpoint holds, and covers the tail up to
 //!   it. A member lagging past `CHECKPOINT_AFTER` is checkpointed so the
-//!   tail can go.
+//!   tail can go, and a line in progress growing the tail past it puts the
+//!   line in the connection's checkpoint (decision 14, amended overnight).
 //! - **Adopting** (decision 14): a core rebuilds each process entry's
 //!   connection and the records naming its key, feeds the tail by each
 //!   member's stream, and retires the process; a process with no records
@@ -70,6 +71,7 @@ use super::policy::{self, AgentCheckpoint, Mark};
 use super::sessions::{CHECKPOINT_AFTER, command_line, session_key, unix_now};
 use super::{Core, log};
 use crate::acp::checkpoint::connection as bacn;
+use crate::acp::lines::Partial;
 use crate::acp::reduce::{AgentSession, Input};
 use crate::acp::share::{self, Connection, Delivery, Greeting, RouteKey, Routed, Sharing, Target};
 use crate::server::event_loop::{EventLoop, Token};
@@ -647,10 +649,45 @@ impl<L: EventLoop> Core<L> {
         for member in lagging {
             self.checkpoint_agent(member, AgentCheckpoint::StepDown);
         }
+        self.checkpoint_long_line(process);
         if grew {
             for member in members {
                 self.agent_step(member, Input::Tick);
             }
+        }
+    }
+
+    /// A line in progress has grown the tail past `CHECKPOINT_AFTER` since
+    /// the connection's last checkpoint (decision 14, amended overnight):
+    /// members whose stored stream is short of the line's start are
+    /// checkpointed, then the connection with the line, so the tail can
+    /// drop its bytes and a line longer than the tail outlives a core kill.
+    fn checkpoint_long_line(&mut self, process: ProcessId) {
+        let Some(entry) = self.processes.get(&process) else {
+            return;
+        };
+        let line_start = entry.connection.line_start();
+        if line_start == entry.connection.offset() || entry.connection.offset() - entry.base <= CHECKPOINT_AFTER {
+            return;
+        }
+        let behind: Vec<SessionId> = entry
+            .members
+            .iter()
+            .copied()
+            .filter(|member| {
+                self.sessions
+                    .get(member)
+                    .and_then(|session| session.agent_ref())
+                    .is_some_and(|agent| agent.checkpointed < line_start)
+            })
+            .collect();
+        for member in behind {
+            // Each writes the connection's checkpoint after its own, a
+            // segment where what its holder stores allows.
+            self.checkpoint_agent(member, AgentCheckpoint::Stepped(None));
+        }
+        if self.processes.get(&process).is_some_and(|entry| entry.base < entry.connection.offset()) {
+            self.checkpoint_process(process);
         }
     }
 
@@ -978,7 +1015,10 @@ impl<L: EventLoop> Core<L> {
 
     /// Writes process `process`'s connection checkpoint, whole, with its
     /// base the lowest stream its members' stored checkpoints hold
-    /// (decision 11): the tail up to it is covered.
+    /// (decision 11): the tail up to it is covered. Once every member's
+    /// stored stream reaches the line in progress, or an earlier checkpoint
+    /// already covered part of it, the base is the connection's offset and
+    /// the checkpoint holds the line (decision 14, amended overnight).
     pub(super) fn checkpoint_process(&mut self, process: ProcessId) {
         let Some(entry) = self.processes.get(&process) else {
             return;
@@ -987,6 +1027,7 @@ impl<L: EventLoop> Core<L> {
             return;
         }
         let offset = entry.connection.offset();
+        let line_start = entry.connection.line_start();
         let low = entry
             .members
             .iter()
@@ -994,11 +1035,31 @@ impl<L: EventLoop> Core<L> {
             .map(|agent| agent.checkpointed)
             .min()
             .unwrap_or(offset);
-        let base = low.min(offset).max(entry.base);
+        let base = if low >= line_start || entry.base > line_start {
+            offset
+        } else {
+            low.max(entry.base)
+        };
         let bytes = match bacn::encode(&entry.connection, base) {
             Ok(bytes) => bytes,
             Err(too_large) => return log!("agent process {}: {too_large}", process.session()),
         };
+        if base > line_start {
+            // Only a line longer than a checkpoint's spacing, or a member's
+            // moment met while one arrives, is held: rare enough to say.
+            match entry.connection.lines().partial() {
+                Partial::Collecting(line) => log!(
+                    "agent process {}: checkpointed with {} bytes of a line still arriving",
+                    process.session(),
+                    line.len()
+                ),
+                Partial::TooLong { len, .. } => log!(
+                    "agent process {}: checkpointed past {len} bytes of an over-long line still arriving",
+                    process.session()
+                ),
+                Partial::Resyncing { .. } => {}
+            }
+        }
         let covers = base - entry.base;
         let holder = entry.holder;
         if let Some(entry) = self.processes.get_mut(&process) {

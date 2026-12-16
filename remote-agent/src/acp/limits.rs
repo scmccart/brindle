@@ -337,10 +337,15 @@ pub const STATE_PARTS: usize = QUEUE_EVENT
 /// greeting's answer as it came (one line, at most `MAX_LINE`) written again
 /// at most twice its size, [`MAX_FORKS`](super::share::MAX_FORKS) forks each
 /// a [`MAX_SESSION_ID`] id and a [`MAX_PATH`] directory escaped to twice
-/// their bytes, and the counters, flags, keys, and header. Always written
-/// whole, and far under what a holder stores.
-pub const CONNECTION_CHECKPOINT: usize =
-    2 * super::lines::MAX_LINE + super::share::MAX_FORKS * (2 * (MAX_SESSION_ID + MAX_PATH) + 16) + 1024;
+/// their bytes, the line in progress (at most `MAX_LINE` + 1 bytes stored
+/// raw, or an over-long line's scan, its captures written as hex), and the
+/// counters, flags, keys, and header. Always written whole, and far under
+/// what a holder stores.
+pub const CONNECTION_CHECKPOINT: usize = 2 * super::lines::MAX_LINE
+    + super::share::MAX_FORKS * (2 * (MAX_SESSION_ID + MAX_PATH) + 16)
+    + (super::lines::MAX_LINE + 1)
+    + (2 * (MAX_ID_LEN + MAX_METHOD) + 64)
+    + 1024;
 
 /// A member's place in its agent process (OpenSpec change
 /// `agents-shared-process`, decisions 5 and 14): `"slot"` and `"stream"`
@@ -755,7 +760,7 @@ const _: () = assert!(LARGEST_CHECKPOINT <= MAX_CHECKPOINT_LEN);
 const _: () = assert!(STATE_PARTS == 3_227_290);
 // A shared process's connection checkpoint (`agents-shared-process`,
 // decision 14) is far under what a holder stores.
-const _: () = assert!(CONNECTION_CHECKPOINT as u64 <= MAX_CHECKPOINT_LEN / 4);
+const _: () = assert!(CONNECTION_CHECKPOINT as u64 <= MAX_CHECKPOINT_LEN / 3);
 const _: () = assert!(LISTS_STATE == 1_048_608);
 
 #[cfg(test)]

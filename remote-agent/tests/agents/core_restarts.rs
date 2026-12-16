@@ -246,7 +246,6 @@ fn a_truncated_tail_cancels_the_turn_it_failed() {
 /// reads the rest from the holder's tail, and answers `cancelled` for the
 /// request's id once the agent finishes the line.
 #[test]
-#[ignore = "open question for agents-shared-process: decision 14 keeps no partial line in the connection checkpoint, so a line past the holder's 1 MiB tail spanning a core kill is lost"]
 fn an_over_long_request_cut_by_a_core_kill_is_answered_by_the_next_core() {
     let token = "token-agent-long-request-kill";
     let (mut dir, mut client) = agent_core("agent-long-request-kill", &[]);
@@ -271,14 +270,16 @@ fn an_over_long_request_cut_by_a_core_kill_is_answered_by_the_next_core() {
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "go").unwrap();
     reaches(&sent);
-    // The core checkpoints each 512 KiB of the line past its bound; wait
+    // The core checkpoints the agent process's connection each 512 KiB of
+    // the line past its bound (`agents-shared-process`, decision 14); wait
     // for the one within 576 KiB of what the agent sent.
     let written = head.len() + BEFORE * PIECE;
-    let said = format!("session {id}: checkpointed past ");
+    let said = ": checkpointed past ";
     until("the core checkpoints the line's scan", TIMEOUT, || {
         dir.logs()
             .lines()
-            .filter_map(|line| line.split_once(&said))
+            .filter(|line| line.contains("agent process "))
+            .filter_map(|line| line.split_once(said))
             .filter_map(|(_, rest)| rest.split(' ').next()?.parse::<usize>().ok())
             .any(|len| len + 576 * 1024 >= written)
             .then_some(())

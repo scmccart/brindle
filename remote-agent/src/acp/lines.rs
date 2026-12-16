@@ -106,15 +106,20 @@ impl Lines {
         self.covers
     }
 
+    /// How many bytes of the line in progress were fed: collected, scanned,
+    /// or dropped after a cut.
+    pub fn held(&self) -> u64 {
+        match &self.partial {
+            Partial::Collecting(bytes) => len(bytes.len()),
+            Partial::TooLong { len, .. } | Partial::Resyncing { len } => *len,
+        }
+    }
+
     /// The bytes fed next follow a gap (the holder's tail was truncated):
     /// the partial line can't be finished, so it is dropped with the bytes
     /// up to the next newline, and reported as [`Piece::Lost`] there.
     pub fn cut_front(&mut self) {
-        let held = match &self.partial {
-            Partial::Collecting(bytes) => len(bytes.len()),
-            Partial::TooLong { len, .. } | Partial::Resyncing { len } => *len,
-        };
-        self.partial = Partial::Resyncing { len: held };
+        self.partial = Partial::Resyncing { len: self.held() };
     }
 
     /// Feeds a chunk of stdout and returns what it completed, in order.
