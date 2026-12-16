@@ -205,9 +205,10 @@ A client and the core SHALL agree on a protocol version when they connect, and s
 - **WHEN** a core that speaks holder protocols 1 to 3 starts an agent session
 - **THEN** it starts it on a holder that negotiated holder protocol 3, starting a holder of its own build if it has none
 
-#### Scenario: Appended checkpoints go only to a holder of the core's build
-- **WHEN** a core checkpoints an agent session that a draining holder of another build holds
-- **THEN** it writes the whole checkpoint, never a segment to append
+#### Scenario: Appended checkpoints go to a holder of another build
+- **WHEN** a core checkpoints an agent session that a draining holder of another build holds, after its first checkpoint since it adopted that holder
+- **THEN** it appends a segment, as it does to a holder of its own build that negotiated holder protocol 3
+- **AND** its first checkpoint since the adoption, and one at its step-down, are whole
 
 ### Requirement: Upgrades keep every session
 When a client whose server binary is newer than the running core connects, the core SHALL save each session's screen to its holder and exit, and the newer core SHALL take over. Every session SHALL keep running under its holder with the same program and pid. The new core SHALL rebuild each session's screen, scrollback, status and marks from what the holder kept.
@@ -633,3 +634,10 @@ A holder of an older build that is draining SHALL keep its shared agent processe
 #### Scenario: A fork on a draining holder
 - **WHEN** the core is upgraded while an agent session runs on a holder of the old build, and the client forks that session's conversation and continues the fork
 - **THEN** the fork's session runs in that holder's agent process, and the holder exits once both sessions have ended
+
+### Requirement: A refused checkpoint loses and repeats no output
+When a holder refuses a session's checkpoint, what it stores for the session SHALL still rebuild the session exactly: a core that adopts the holder before the next checkpoint is stored SHALL lose none of the session's output and replay none of it twice. The next checkpoint the holder stores SHALL leave it as exact as if the refused one had never been sent.
+
+#### Scenario: Core killed after a refused checkpoint
+- **WHEN** a holder refuses a checkpoint of a session whose program keeps writing, and the core is killed before the holder stores another checkpoint of it
+- **THEN** the next core rebuilds the session from what the holder stored, with every byte the program wrote since that checkpoint applied once, none missing and none repeated
