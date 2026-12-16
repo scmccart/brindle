@@ -90,6 +90,8 @@ mod compaction;
 mod cursors;
 #[cfg(test)]
 mod manage_captures;
+#[cfg(test)]
+mod shared_captures;
 mod failures;
 mod files;
 mod fork;
