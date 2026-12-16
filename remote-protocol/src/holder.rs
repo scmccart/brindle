@@ -25,6 +25,7 @@
 //! |   14 | `SET_META`         | core → holder | `session, meta` (version 2)                                      |
 //! |   15 | `SPAWN_PIPES`      | core → holder | `session, command, args, cwd, env, meta` (version 3)             |
 //! |   16 | `CHECKPOINT_APPEND`| core → holder | session, `len: u64 BE` (version 3)                               |
+//! |   17 | `SPAWN_RECORD`     | core → holder | `session, meta` (version 3)                                      |
 //! |   32 | `WELCOME`          | holder → core | `protocol, build, pid, previous, sessions: [{session, pid, cols, rows, exit, meta, truncated, mode?}]` |
 //! |   33 | `OUTPUT`           | holder → core | session, bytes                                                   |
 //! |   34 | `SPAWNED`          | holder → core | `session, pid`                                                   |
@@ -62,6 +63,22 @@
 //! checkpoint past its limit. Both are length checks: the holder still
 //! reads none of it. Adopting sends the stored checkpoint, whole and
 //! appended parts as one blob. A connection below version 3 is refused it.
+//!
+//! **Version 3: records** (OpenSpec change `agents-shared-process`, its
+//! design decision 3, amending version 3 before it shipped).
+//! `SPAWN_RECORD` makes a session with a meta and a checkpoint and no
+//! program: a member of a shared agent process, whose process is an
+//! ordinary pipe session. Nothing answers it; an id in use gets an `ERROR`
+//! for that session. A record takes `SET_META`, the `CHECKPOINT_*`
+//! messages (it has no tail, so `covers` drops nothing) and `HANGUP`,
+//! which forgets it and is answered `EXITED` with no code. `INPUT`,
+//! `RESIZE`, `REPARENT`, `PAUSE` and `RESUME` for one get an `ERROR`
+//! naming it a record. `WELCOME` lists a record with `mode: "record"` and
+//! pid 0, its checkpoint and an empty tail following, and only to a core
+//! that negotiated version 3. A draining holder still takes a record (it
+//! refuses only program spawns), and records keep a holder from exiting.
+//! The holder reads none of it: a meta's `share` ([`SessionMeta::share`])
+//! is the core's.
 //!
 //! The core may queue a checkpoint's frames from slices of its bytes
 //! ([`checkpoint_frames`], [`SlicedFrame`]; OpenSpec change
