@@ -2239,7 +2239,7 @@ A prompt that is a zone command alone on its line, after any whitespace, SHALL b
 
 #### Scenario: An idle agent
 - **WHEN** an agent zone's turn has ended and the user sends `/exit`
-- **THEN** the zone closes at once, and within a few seconds its agent is gone and no session is listed for it
+- **THEN** the zone closes at once and no session is listed for it, and its agent process ends as "A shared process stays warm after its last session" says: within about a minute when no other zone uses it
 
 #### Scenario: A working agent asks first
 - **WHEN** an agent zone's turn is running and the user sends `/exit`
@@ -2251,7 +2251,7 @@ A prompt that is a zone command alone on its line, after any whitespace, SHALL b
 
 #### Scenario: Confirmed
 - **WHEN** that confirmation is open and the user presses tab and then enter
-- **THEN** the zone closes, and its agent ends
+- **THEN** the zone closes, and its agent session ends
 
 #### Scenario: One of two zones
 - **WHEN** a tab has a terminal zone and an agent zone, and the user sends `/exit` in the idle agent zone
@@ -3348,6 +3348,14 @@ Fork SHALL ask the terminal server to fork before that message. The new conversa
 - **WHEN** the agent forks and the user presses escape at the question
 - **THEN** no zone opens, and the notice line says the fork is under Agent Conversations…
 
+#### Scenario: The fork's zone shares its source's agent
+- **WHEN** the user forks a conversation in a zone of a profile that shares its agent process and opens the fork in a split
+- **THEN** both zones' sessions are listed with the same agent pid
+
+#### Scenario: A fork with sharing off
+- **WHEN** the user forks a conversation in a zone of a profile with `share_process = false` and opens the fork in a split
+- **THEN** the new zone's session is listed with an agent pid of its own
+
 ### Requirement: Rewind and fork from the palette
 `Rewind Agent Conversation…` SHALL list the zone's user messages that offer Rewind, newest first, each by its first line, and choosing one SHALL open the rewind confirmation. `Fork Agent Conversation…` SHALL list `Whole conversation` first when the conversation can be forked, then the user messages that offer Fork, and choosing one SHALL fork there. Each SHALL be listed only in an agent zone, while it has something to offer.
 
@@ -3782,3 +3790,28 @@ Finishing a selection in the conversation (the release of a drag, or a double-cl
 #### Scenario: No primary selection
 - **WHEN** on Linux the primary selection holds `before`, the user selects `cargo test` in an agent message, and middle-clicks in a terminal tab of the same window
 - **THEN** `before` is pasted into the terminal, not `cargo test`
+
+### Requirement: Closing a zone ends only that zone's session
+Closing an agent zone, by Close Zone, `/exit` or closing its tab, SHALL end that zone's session and nothing else. Other zones whose sessions share its agent process SHALL keep their agent, conversation and turn, and SHALL show nothing about the close.
+
+#### Scenario: /exit in one of two zones
+- **WHEN** two agent zones of profile `Agent` share an agent process, and the user sends `/exit` in the idle one
+- **THEN** that zone closes, and the other zone's next prompt is answered by the same agent process
+
+#### Scenario: Close Zone while the other zone works
+- **WHEN** two agent zones share an agent process, one runs a turn, and the user closes the other with Close Zone
+- **THEN** the turn goes on to its end in the remaining zone, which shows no notice
+
+### Requirement: A shared agent's crash in each zone
+When an agent process that serves several zones crashes or is killed, each of those zones SHALL show the agent's exit as an agent's exit is shown today, with a notice saying how many other zones used the agent process and stopped with it, and SHALL offer to continue its own conversation. Nothing in a zone SHALL say its agent is shared while the agent runs.
+
+#### Scenario: Two zones of a crashed agent
+- **WHEN** two zones share an agent process that offered `session/resume`, and the process exits with status 1
+- **THEN** each zone says the agent exited with status 1, shows a notice that one other zone used the agent process and stopped with it, and shows a Continue conversation button
+
+### Requirement: A fork run alone that the agent refuses
+When the zone's profile doesn't share its agent process and the agent refuses to continue the fork in the fork's own process, the fork's zone SHALL show the refusal as a refused continue is shown today: the agent can't be used, with the agent's words after "the agent couldn't continue the conversation:". The zone that forked SHALL be unchanged.
+
+#### Scenario: Codex's fork with sharing off
+- **WHEN** a profile sets `share_process = false`, the user forks a Codex conversation into a split, and Codex refuses the load because another Codex client holds the session
+- **THEN** the new zone says the agent couldn't continue the conversation, followed by "Invalid request: This Codex session is in use by another Codex client", and the first zone's agent keeps running

@@ -583,15 +583,19 @@ No write the settings dialog makes (saving another profile, renaming one, changi
 - **THEN** the `Agent` table is unchanged, byte for byte
 
 ### Requirement: Agent profile fields
-For an agent profile the editor SHALL also edit its starting options, whether its agent may run commands, and, on a remote target, the remote's attachments directory. Its command field SHALL say that an agent profile needs a command, where a terminal profile's says that blank means the user's shell. A terminal profile's editor SHALL show none of the agent's fields.
+For an agent profile the editor SHALL also edit its starting options, whether its agent may run commands, whether its zones share an agent process, and, on a remote target, the remote's attachments directory. Its command field SHALL say that an agent profile needs a command, where a terminal profile's says that blank means the user's shell. A terminal profile's editor SHALL show none of the agent's fields.
 
 #### Scenario: Agent profile fields
 - **WHEN** the user edits a local agent profile
-- **THEN** the editor shows its name, remote, command, arguments, directory, environment, starting options, "Run commands", theme, font size and default, and no Type field
+- **THEN** the editor shows its name, remote, command, arguments, directory, environment, starting options, "Run commands", "Share agent process", theme, font size and default, and no Type field
 
 #### Scenario: Terminal profile fields
 - **WHEN** the user edits a terminal profile
-- **THEN** the editor shows no starting options, no "Run commands" switch and no Attachments field
+- **THEN** the editor shows no starting options, no "Run commands" switch, no "Share agent process" switch and no Attachments field
+
+#### Scenario: Sharing turned off
+- **WHEN** the user turns "Share agent process" off for agent profile `Codex` and saves
+- **THEN** the config file's `Codex` profile holds `share_process = false`, and turning it back on and saving removes the key
 
 ### Requirement: What the editor says an edit reaches
 For a terminal profile the editor SHALL say that command, arguments, directory and environment apply to new tabs only. For an agent profile it SHALL say that theme and font size show on the profile's zones now, that agents already running keep the rest while new zones and continued conversations take it, and that starting options apply to new conversations only.
