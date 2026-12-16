@@ -44,13 +44,18 @@ pub const SEARCH_GATE: &str = "BRINDLE_TEST_SEARCH_GATE";
 /// sees a warm process end without waiting one. It injects no panic, but
 /// like `SEARCH_GATE` exists only in debug builds.
 pub const AGENT_WARM_MS: &str = "BRINDLE_TEST_AGENT_WARM_MS";
+/// The core's switch for a routing fault in a shared agent process
+/// (OpenSpec change `agents-shared-process`, decision 13):
+/// `inject_share_fault` in `core/processes.rs` panics, inside the guarded
+/// call to `Connection::route`, on the process's stdout holding its marker.
+pub const SHARE_PANIC: &str = "BRINDLE_TEST_SHARE_PANIC";
 
 /// The switches this build honours, as `--list-fault-switches` prints
 /// them: all in a debug build, none in a release build, which never reads
 /// them (`process R20`).
 pub fn honoured() -> &'static [&'static str] {
     if cfg!(debug_assertions) {
-        &[HOLDER_PANIC, FEED_PANIC, ACP_PANIC, ACP_PANIC_LATE, HOLDER_EXIT, SEARCH_GATE, AGENT_WARM_MS]
+        &[HOLDER_PANIC, FEED_PANIC, ACP_PANIC, ACP_PANIC_LATE, HOLDER_EXIT, SEARCH_GATE, AGENT_WARM_MS, SHARE_PANIC]
     } else {
         &[]
     }
@@ -130,7 +135,8 @@ mod tests {
                     "BRINDLE_TEST_ACP_PANIC_LATE",
                     "BRINDLE_TEST_HOLDER_EXIT",
                     "BRINDLE_TEST_SEARCH_GATE",
-                    "BRINDLE_TEST_AGENT_WARM_MS"
+                    "BRINDLE_TEST_AGENT_WARM_MS",
+                    "BRINDLE_TEST_SHARE_PANIC"
                 ]
             );
         } else {

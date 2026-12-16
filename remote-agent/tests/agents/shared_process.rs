@@ -226,6 +226,205 @@ fn a_process_closed_mid_turn_ends_rather_than_warming() {
     assert!(eventually(Duration::from_secs(10), || !alive(pid)), "the process outlived its last member's close");
 }
 
+/// Decision 14: a core killed with two members mid-turn; the next core
+/// rebuilds the process's connection and both members, and both turns end.
+#[test]
+fn a_core_killed_with_two_members_mid_turn_lets_both_turns_end() {
+    let token = "token-share-kill";
+    let (mut dir, mut client) = agent_core("share-kill", &[]);
+    let (mut script, record) = two_sessions(&dir, "kill", CLOSES);
+    script.step("expect-in s1 session/prompt").step("expect-in s2 session/prompt");
+    let gate = script.gate();
+    script
+        .step(said_in("s1", "one"))
+        .step(ends_in("s1"))
+        .step(said_in("s2", "two"))
+        .step(ends_in("s2"))
+        .step("expect-in s2 session/prompt")
+        .step(said_in("s2", "after"))
+        .step(ends_in("s2"));
+    let script = script.write();
+    let a = spawned(&mut client, &mut dir, detached(&script));
+    client.transcript_until(a.0, "is ready", ready);
+    let b = spawned(&mut client, &mut dir, detached(&script));
+    client.transcript_until(b.0, "is ready", ready);
+    client.prompt(a.0, "first").unwrap();
+    client.prompt(b.0, "second").unwrap();
+    for (id, _) in [a, b] {
+        client.transcript_until(id, "is working", turn_is(TurnState::Working));
+    }
+    // A round trip: what the prompts stored is in the holder's connection.
+    listed(&mut client, a.0);
+
+    kill(client.core_pid());
+    assert!(client.closes());
+    start_core(&dir.path, &[]).unwrap();
+    let mut client = TestClient::hello(&dir.path, token);
+    dir.track(client.core_pid());
+    let replays: Vec<_> = (0..2).map(|_| client.reconnect_replay().0).collect();
+    for (id, pid) in [a, b] {
+        assert!(replays.iter().any(|start| (start.session, start.pid) == (id, pid)), "{replays:?}");
+    }
+    gate.open();
+    client.transcript_until(a.0, "has its turn", ended(1));
+    client.transcript_until(b.0, "has its turn", ended(1));
+    assert_eq!(agent_says(&client.transcript(a.0)), ["agent: one"]);
+    assert_eq!(agent_says(&client.transcript(b.0)), ["agent: two"]);
+    // The adopted process takes prompts still.
+    client.prompt(b.0, "third").unwrap();
+    client.transcript_until(b.0, "has the next turn", ended(2));
+    assert_eq!(methods(&record).iter().filter(|method| *method == "initialize").count(), 1);
+}
+
+/// Decision 7: a core killed while a process is warm; the next core adopts
+/// the process with no records and hangs it up, and the next session
+/// starts a new process.
+#[test]
+fn a_core_killed_while_a_process_is_warm_ends_it() {
+    let token = "token-share-kill-warm";
+    let (mut dir, mut client) = agent_core("share-kill-warm", &[]);
+    let (mut script, _) = initialized(&dir.path, "kill-warm", CLOSES);
+    script.step("expect session/new").step(r#"respond {"sessionId":"s1"}"#).step("expect session/close").step("respond {}");
+    let script = script.write();
+    let (id, pid) = spawned(&mut client, &mut dir, client_agent(&script));
+    client.transcript_until(id, "is ready", ready);
+    client.send(client::ToCore::Close(client::SessionRef { session: id }));
+    exit_of(&mut client, id);
+    assert!(alive(pid), "warm");
+
+    kill(client.core_pid());
+    assert!(client.closes());
+    start_core(&dir.path, &[]).unwrap();
+    let mut client = TestClient::hello(&dir.path, token);
+    dir.track(client.core_pid());
+    assert!(eventually(Duration::from_secs(10), || !alive(pid)), "the adopted warm process was hung up");
+    let (next, next_pid) = spawned(&mut client, &mut dir, client_agent(&script));
+    client.transcript_until(next, "is ready", ready);
+    assert_ne!(next_pid, pid);
+}
+
+/// Decision 13: a routing fault is the process's, and reaches every member.
+#[test]
+fn a_routing_fault_reaches_every_member() {
+    const MARKER: &str = "route-me-not";
+    let (mut dir, mut client) = agent_core("share-route-fault", &[("BRINDLE_TEST_SHARE_PANIC", MARKER)]);
+    let (mut script, _) = two_sessions(&dir, "route-fault", CLOSES);
+    script.step("expect-in s1 session/prompt").step(said_in("s1", MARKER));
+    let [(a, pid), (b, _)] = both_ready(&mut client, &mut dir, &script.write());
+    client.prompt(a, "go").unwrap();
+    for id in [a, b] {
+        client.transcript_until(id, "says the process's handling failed", |log| {
+            matches!(log.agent(), AgentState::Failed { message } if message.contains("handling of the shared agent process failed"))
+        });
+    }
+    assert!(alive(pid), "the process runs until its members leave");
+}
+
+/// What an agent that forks offers: load, fork, and close.
+const FORKS: &str = r#"{"loadSession":true,"sessionCapabilities":{"fork":{},"close":{}}}"#;
+
+/// A script whose agent forks: ready in `s1`, then a whole fork `f1`,
+/// closed. The test adds the rest.
+fn forking(dir: &TempDir, name: &str) -> (AgentScript, PathBuf) {
+    let (mut script, record) = initialized(&dir.path, name, FORKS);
+    script
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#)
+        .step("expect session/fork")
+        .step(r#"respond {"sessionId":"f1"}"#)
+        .step("expect session/close")
+        .step("respond {}");
+    (script, record)
+}
+
+/// `SPAWN_AGENT` continuing `fork` with `script`.
+fn continuing(script: &Path, fork: client::AgentConversation) -> client::SpawnAgent {
+    client::SpawnAgent { conversation: Some(fork), ..client_agent(script) }
+}
+
+/// Decision 8: a shared fork's continue joins its source's process and
+/// loads the fork there.
+#[test]
+fn a_forks_continue_joins_its_sources_process() {
+    let (mut dir, mut client) = agent_core("share-fork", &[]);
+    let (mut script, record) = forking(&dir, "fork");
+    script.step("expect session/load").step(said_in("f1", "replayed")).step("respond {}");
+    let script = script.write();
+    let (source, pid) = spawned(&mut client, &mut dir, client_agent(&script));
+    client.transcript_until(source, "is ready", ready);
+    let fork = client.fork(source, None).unwrap();
+
+    let (forked, forked_pid) = spawned(&mut client, &mut dir, continuing(&script, fork));
+    client.transcript_until(forked, "is ready in the fork", ready);
+    assert_eq!(forked_pid, pid, "the fork's zone joins its source's process");
+    assert_eq!(sent(&record, "session/load", 0)["params"]["sessionId"], json!("f1"));
+    assert_eq!(methods(&record).iter().filter(|method| *method == "initialize").count(), 1);
+}
+
+/// Decision 7 and 8: a fork continued after its source closed joins the
+/// warm process.
+#[test]
+fn a_fork_continued_after_its_source_closed_joins_the_warm_process() {
+    let (mut dir, mut client) = agent_core("share-fork-warm", &[]);
+    let (mut script, record) = forking(&dir, "fork-warm");
+    script
+        .step("expect session/close")
+        .step("respond {}")
+        .step("expect session/load")
+        .step("respond {}");
+    let script = script.write();
+    let (source, pid) = spawned(&mut client, &mut dir, client_agent(&script));
+    client.transcript_until(source, "is ready", ready);
+    let fork = client.fork(source, None).unwrap();
+    client.send(client::ToCore::Close(client::SessionRef { session: source }));
+    exit_of(&mut client, source);
+    assert!(alive(pid), "warm");
+
+    let (forked, forked_pid) = spawned(&mut client, &mut dir, continuing(&script, fork));
+    client.transcript_until(forked, "is ready in the fork", ready);
+    assert_eq!(forked_pid, pid);
+    assert_eq!(sent(&record, "session/load", 0)["params"]["sessionId"], json!("f1"));
+}
+
+/// Decision 8 with sharing off: the fork's zone starts its own process,
+/// which the agent refuses as Codex does while the source's process runs;
+/// the zone's start fails with the agent's words, and the source runs on.
+#[test]
+fn an_alone_forks_continue_starts_its_own_process_and_shows_a_refusal() {
+    let (mut dir, mut client) = agent_core("share-fork-alone", &[]);
+    // A second run (the fork's own process) refuses the load.
+    let (mut script, _) = initialized(&dir.path, "fork-alone", FORKS);
+    let ran = dir.path.join("fork-alone.ran");
+    script
+        .step(format!("once {}", ran.display()))
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#)
+        .step("expect session/fork")
+        .step(r#"respond {"sessionId":"f1"}"#)
+        .step("expect session/close")
+        .step("respond {}")
+        .step("expect session/prompt")
+        .step(said("still here"))
+        .step(stop("end_turn"))
+        .step("again")
+        .step("expect session/load")
+        .step(r#"respond-error -32600 "Invalid request" {"details":"This Codex session is in use by another Codex client"}"#);
+    let script = script.write();
+    let (source, pid) = spawned(&mut client, &mut dir, client_agent(&script));
+    client.transcript_until(source, "is ready", ready);
+    let fork = client.fork(source, None).unwrap();
+
+    let alone = client::SpawnAgent { alone: true, ..continuing(&script, fork) };
+    let (forked, forked_pid) = spawned(&mut client, &mut dir, alone);
+    assert_ne!(forked_pid, pid, "a process of its own");
+    let wanted = "the agent couldn't continue the conversation: Invalid request: This Codex session is in use by another Codex client";
+    client.transcript_until(forked, "failed its start", |log| {
+        matches!(log.agent(), AgentState::Failed { message } if message == wanted)
+    });
+    client.prompt(source, "go").unwrap();
+    client.transcript_until(source, "has its turn", ended(1));
+}
+
 /// Decision 9: one account serves the process, so a login by one session
 /// starts the other waiting for one.
 #[test]

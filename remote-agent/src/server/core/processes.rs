@@ -55,6 +55,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::num::NonZeroU32;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -79,6 +80,20 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The most lines a process keeps for a session no member holds yet.
 const HELD_LINES: usize = 64;
+
+/// What a routing fault tells each member (decision 13).
+const ROUTING_FAILED: &str = "the terminal server's handling of the shared agent process failed";
+
+/// Panics while routing stdout holding `BRINDLE_TEST_SHARE_PANIC`'s marker
+/// (debug builds only): a test's routing fault (decision 13).
+fn inject_share_fault(bytes: &[u8]) {
+    static MARKER: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+    if let Some(marker) = fault::marker(fault::SHARE_PANIC, &MARKER)
+        && fault::holds(bytes, marker)
+    {
+        panic!("{} matched", fault::SHARE_PANIC);
+    }
+}
 
 /// How long a shared process stays after its last member: [`plan::WARM`],
 /// or `BRINDLE_TEST_AGENT_WARM_MS`'s milliseconds in a debug build.
@@ -176,6 +191,9 @@ pub(super) struct AgentProcess {
     /// What its records wrote while it was adopted, written once its
     /// connection is rebuilt.
     early: Vec<u8>,
+    /// Routing its output panicked (decision 13): its output is dropped.
+    /// Memory only: a core that adopts it routes again.
+    faulted: bool,
 }
 
 impl AgentProcess {
@@ -374,6 +392,7 @@ impl<L: EventLoop> Core<L> {
                 held: VecDeque::new(),
                 tail: None,
                 early: Vec::new(),
+                faulted: false,
             },
         );
         self.send_holder(holder, ToHolder::SpawnPipes(spawn));
@@ -560,13 +579,42 @@ impl<L: EventLoop> Core<L> {
         let Some(entry) = self.processes.get_mut(&process) else {
             return;
         };
+        // A process whose routing failed reads nothing more (decision 13).
+        if entry.faulted {
+            return;
+        }
         let room = entry.connection.room();
         let settled = !matches!(entry.connection.greeting(), Greeting::Unsent | Greeting::Sent { .. });
-        let routed = entry.connection.route(bytes);
+        let connection = &mut entry.connection;
+        let routed = match panic::catch_unwind(AssertUnwindSafe(|| {
+            inject_share_fault(bytes);
+            connection.route(bytes)
+        })) {
+            Ok(routed) => routed,
+            Err(payload) => return self.routing_failed(process, &fault::describe(&*payload)),
+        };
         for line in routed {
             self.deliver(process, line, settled, None);
         }
         self.after_output(process, room);
+    }
+
+    /// Routing process `process`'s stdout panicked (decision 13): the fault
+    /// is the process's, so every member is stepped [`Input::Fault`] and its
+    /// output is dropped from then on; the process runs until its last
+    /// member leaves, as a broken agent does.
+    fn routing_failed(&mut self, process: ProcessId, why: &str) {
+        log!("agent process {}: routing its output panicked: {why}", process.session());
+        let Some(entry) = self.processes.get_mut(&process) else {
+            return;
+        };
+        entry.faulted = true;
+        // Nothing joins it any more.
+        entry.connection.retire();
+        let members: Vec<SessionId> = entry.members.iter().copied().collect();
+        for member in members {
+            self.agent_step(member, Input::Fault { reason: ROUTING_FAILED.to_owned() });
+        }
     }
 
     /// What follows a batch of lines: lagging members checkpointed, waiting
@@ -1052,6 +1100,7 @@ impl<L: EventLoop> Core<L> {
                         held: VecDeque::new(),
                         tail: None,
                         early: Vec::new(),
+                        faulted: false,
                     },
                 );
                 true
