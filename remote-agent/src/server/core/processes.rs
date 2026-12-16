@@ -212,13 +212,7 @@ impl AgentProcess {
     }
 }
 
-/// Whose answer a step's stdin is: written to the agent, or dropped (a
-/// line every member counts, which only the first answers).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Answers {
-    Write,
-    Drop,
-}
+pub(super) use crate::acp::share::Answers;
 
 /// How a member leaves its process: hung up (its session ends), or kept
 /// for its conversation (a clear's start that failed).
@@ -726,12 +720,8 @@ impl<L: EventLoop> Core<L> {
                 }
             }
             Target::Everyone => {
-                let mut answers = Answers::Write;
-                for member in members {
-                    if wanted(member) {
-                        self.feed_member(member, &line.delivery, answers);
-                        answers = Answers::Drop;
-                    }
+                for (member, answers) in share::answering(members.into_iter().filter(|&member| wanted(member))) {
+                    self.feed_member(member, &line.delivery, answers);
                 }
             }
             Target::Member(member) => {

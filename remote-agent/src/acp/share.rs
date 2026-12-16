@@ -272,7 +272,8 @@ pub enum Target<M> {
 
 /// Who `key` reaches among `members`, each with its session (decision 4):
 /// an answer the member of its slot; a session or a cancel the first member
-/// that owns it; a key no member owns no one.
+/// that owns it; a key no member owns no one. [`Target::Everyone`] is fed
+/// to the members [`answering`] gives, only the first answering.
 pub fn target<'a, M: Copy>(key: &RouteKey, members: impl IntoIterator<Item = (M, &'a AgentSession)>) -> Target<M> {
     match key {
         RouteKey::Response(slot) if *slot == Slot::CONNECTION => Target::Connection,
@@ -283,6 +284,26 @@ pub fn target<'a, M: Copy>(key: &RouteKey, members: impl IntoIterator<Item = (M,
             .find(|(_, session)| session.owns(key))
             .map_or(Target::Nobody, |(member, _)| Target::Member(member)),
     }
+}
+
+/// Whose answer a step's stdin is: written to the agent, or dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answers {
+    Write,
+    Drop,
+}
+
+/// The members a line every member counts ([`Target::Everyone`]) is fed
+/// to, in the order given, each with whether its answer is written: only
+/// the first's, so the agent gets one answer however many members count
+/// the line (decision 4). The shell passes the members the line is for
+/// (an adopted tail's skip those whose stored stream is past it).
+pub fn answering<M>(members: impl IntoIterator<Item = M>) -> Vec<(M, Answers)> {
+    members
+        .into_iter()
+        .enumerate()
+        .map(|(n, member)| (member, if n == 0 { Answers::Write } else { Answers::Drop }))
+        .collect()
 }
 
 /// A slot couldn't be handed out: the process gave out [`MAX_SLOTS`].
@@ -1185,6 +1206,13 @@ mod tests {
         let routed = connection.route(&line(json!({"jsonrpc": "2.0", "id": id, "result": {}})));
         assert_eq!(routed[0].key, RouteKey::Response(Slot::CONNECTION));
         assert_eq!(connection.room(), EMPTY_ROOM);
+    }
+
+    /// Decision 4: a line every member counts is answered by the first.
+    #[test]
+    fn only_the_first_member_answers_a_line_every_member_counts() {
+        assert_eq!(answering([3, 1, 2]), [(3, Answers::Write), (1, Answers::Drop), (2, Answers::Drop)]);
+        assert_eq!(answering(Vec::<u32>::new()), []);
     }
 
     fn held(session: &str, bytes: usize, end: u64) -> Routed {
