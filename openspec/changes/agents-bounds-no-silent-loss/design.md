@@ -244,7 +244,7 @@ Shortened descriptions add no notice: the entry is still listed and works. A lis
 | The scan (decision 9, `MAX_ID_LEN` + `MAX_METHOD` escaped, + 64) | | 2,624 |
 | **Sum with this change** | | **3,227,226** |
 
-Two findings. **Today's 3 MiB doesn't hold its parts at their bounds**: with today's lists (2 × (T + F) = 131,328) they sum to 3,355,930, 210,202 over `STATE_SLACK` and 109,979 past the 100,223 of headroom. I2 holds today only if some parts can't be full at once; the likeliest is that a clear's restart (the 697,088 phase) comes after the first ready, so `starting` is empty, and after the agent stopped, so `restoring` is too, which brings the sum with today's lists to 3,054,874, within 3 MiB by 90,854. Nothing checks that, and the derivation test can't see it. **`modes` has no bound**: `replace_options` extends it with each list's mode options (`options.rs`, `self.s.modes.extend(mode_values(..))`) and nothing removes an id, so an agent that renames its mode option at each list grows it without end; the table counts it at `MAX_OPTIONS`, which task 3.6 makes true.
+Two findings. **Today's 3 MiB doesn't hold its parts at their bounds**: with today's lists (2 × (T + F) = 131,328) they sum to 3,355,930, 210,202 over `STATE_SLACK` and 109,979 past the 100,223 of headroom. I2 holds today only if some parts can't be full at once; the likeliest is that a clear's restart (the 697,088 phase) comes after the first ready, so `starting` is empty, and after the agent stopped, so `restoring` is too, which brings the sum with today's lists to 3,054,874, within 3 MiB by 90,854. Nothing checks that, and the derivation test can't see it. **`modes` has no bound**: `replace_options` extends it with each list's mode options (`options.rs`, `self.s.modes.extend(mode_values(..))`) and nothing removes an id, so an agent that renames its mode option at each list grows it without end; the table counts it at `MAX_OPTIONS`, which task 3.6 makes true: past `MAX_OPTIONS` ids the current list's are always kept and the rest kept in id order ("Chosen in implementation").
 
 **How this change resolves the first finding**: the round `STATE_SLACK` goes. In its place `STATE_PARTS` is the named sum of the table's rows, each written from the constants that bound it (`QUEUE_EVENT`, `CONVERSATION_EVENT`, `MAX_OPTIONS`, `MAX_WAITING`, and so on), with a `const` assertion that it is 3,227,226 bytes, so a change to any part changes the figure and the design with it; the lists leave it for `LISTS_STATE`; and the derivation test fills every part at once (a clear's restart in `logging_in` beside full `kept`, `restoring`, `starting`, `option_keys`, and `modes`), so I2 no longer rests on parts never being full together. The larger maximum below pays for the difference.
 
@@ -380,3 +380,7 @@ None: format 2, protocol 4, and H1 are unreleased, and nothing else is stored. A
 ### Open
 
 None.
+
+## Chosen in implementation
+
+- **Which `modes` ids a bound keeps** (task 3.6; the user's choice of 2026-12-15). Past `MAX_OPTIONS` ids, `modes` keeps the current mode and the latest list's mode ids, and keeps the rest in id order, dropping those past the bound, rather than dropping the oldest first: the rest kept in id order, the current list's always kept.
