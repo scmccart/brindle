@@ -1461,6 +1461,10 @@ impl Agent {
             // attachments.
             Some(First::SendTyped(text)) => self.send_prompt(text, cx),
             Some(First::Draft(text)) => cx.emit(AgentUpdate::SetDraft(text)),
+            Some(First::Unqueue(text)) => {
+                self.send(Sent::Unqueue, |requests| requests.unqueue(), cx);
+                cx.emit(AgentUpdate::SetDraft(text));
+            }
             None => {}
         }
     }
