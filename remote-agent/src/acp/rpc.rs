@@ -64,8 +64,16 @@ pub enum Purpose {
     /// `agents-login`).
     Authenticate,
     /// A list of the agent's conversations, for the client's request `req`
-    /// (`agents-session-list` decision 2). Never checkpointed (flag 4).
-    List { req: RequestId },
+    /// (`agents-session-list` decision 2), asked with the agent's cursor
+    /// `agent` and to pass over its first `skip` rows: the parts of the
+    /// client's `ListCursor` (`agents-bounds-no-silent-loss`, decision
+    /// 10), which the answer's next cursor is made from. Never
+    /// checkpointed (flag 4).
+    List {
+        req: RequestId,
+        agent: Option<String>,
+        skip: u32,
+    },
     /// A set of the session option `id` to `value` (OpenSpec change
     /// `agents-commands`, flag 3): an answer's notice names them, and an
     /// empty answer sets the value. Never checkpointed, as a list isn't.
@@ -323,11 +331,22 @@ impl Rpc {
     }
 
     /// A page of the agent's conversations in `cwd` after `cursor`, for
-    /// the client's request `req`; of the stage `index` names when the
-    /// agent serves AIR's index (`agents-air-session-management`, decision
-    /// 8).
-    pub fn list(&mut self, req: RequestId, cwd: &str, cursor: Option<&str>, index: Option<ListStage>) -> Vec<u8> {
-        let id = self.request(Purpose::List { req });
+    /// the client's request `req`, whose first `skip` rows the answer
+    /// passes over; of the stage `index` names when the agent serves AIR's
+    /// index (`agents-air-session-management`, decision 8).
+    pub fn list(
+        &mut self,
+        req: RequestId,
+        cwd: &str,
+        cursor: Option<&str>,
+        skip: u32,
+        index: Option<ListStage>,
+    ) -> Vec<u8> {
+        let id = self.request(Purpose::List {
+            req,
+            agent: cursor.map(str::to_owned),
+            skip,
+        });
         self.dialect.encode(Request::List {
             id,
             cwd,
@@ -483,7 +502,7 @@ impl Rpc {
     /// The client request a list awaited by the agent answers, if one is.
     pub fn listing(&self) -> Option<RequestId> {
         self.outgoing.values().find_map(|purpose| match purpose {
-            Purpose::List { req } => Some(*req),
+            Purpose::List { req, .. } => Some(*req),
             Purpose::Initialize
             | Purpose::NewSession
             | Purpose::Prompt
@@ -582,7 +601,7 @@ impl Rpc {
     /// Stops awaiting the list, if one is out, giving its client request.
     pub fn forget_list(&mut self) -> Option<RequestId> {
         let req = self.listing()?;
-        self.forget(Purpose::List { req });
+        self.outgoing.retain(|_, purpose| !matches!(purpose, Purpose::List { .. }));
         Some(req)
     }
 

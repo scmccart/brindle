@@ -43,7 +43,9 @@ fn a_chooser_lists_pages_and_continues_a_conversation_in_the_same_agent() {
     assert_eq!(conversation_ids(&first), ["c1"]);
     assert_eq!(first.conversations[0].title.as_deref(), Some("First"));
     assert_eq!(first.conversations[0].updated.as_deref(), Some("2026-11-26T18:05:00Z"));
-    assert_eq!(first.next.as_deref(), Some("p2"));
+    // Brindle's cursor, wrapping the agent's (`agents-bounds-no-silent-loss`,
+    // decision 10).
+    assert_eq!(first.next.as_deref(), Some("b1:0:p2"));
     let second = client.list_conversations(id, first.next.as_deref()).unwrap();
     assert_eq!(conversation_ids(&second), ["c2"]);
     assert_eq!(second.next, None);
@@ -58,6 +60,42 @@ fn a_chooser_lists_pages_and_continues_a_conversation_in_the_same_agent() {
     assert_eq!(sent[3]["params"], json!({"sessionId": "c1", "cwd": cwd, "mcpServers": []}));
     // One agent, listed as the session's, all along.
     assert_eq!(listed(&mut client, id).map(|info| info.pid), Some(pid));
+}
+
+/// `agents-bounds-no-silent-loss` 5.5: an agent's page of 400 conversations
+/// is served as 256 and then the other 144, the agent asked again for the
+/// same page, before its next page is asked with its own cursor.
+#[test]
+fn a_long_page_is_read_on_before_the_agents_next_page() {
+    let (mut dir, mut client) = agent_core("agent-list-long-page", &[]);
+    let cwd = dir.path.display().to_string();
+    let rows: Vec<Value> = (0..400).map(|n| json!({"sessionId": format!("c{n:03}"), "cwd": cwd})).collect();
+    let (mut script, record) = initialized(&dir.path, "long-page", LISTS);
+    script
+        .step("expect session/list")
+        .step(list_answer(json!(rows), Some("p2")))
+        .step("expect session/list")
+        .step(list_answer(json!(rows), Some("p2")))
+        .step("expect session/list")
+        .step(list_answer(json!([]), None));
+    let (id, _) = spawned(&mut client, &mut dir, chooser(&script.write(), &cwd));
+    client.transcript_until(id, "is choosing", choosing);
+
+    let first = client.list_conversations(id, None).unwrap();
+    assert_eq!(first.conversations.len(), 256);
+    assert!(first.next.is_some());
+    let second = client.list_conversations(id, first.next.as_deref()).unwrap();
+    let want: Vec<String> = (256..400).map(|n| format!("c{n:03}")).collect();
+    assert_eq!(conversation_ids(&second), want);
+    assert!(second.next.is_some());
+    let third = client.list_conversations(id, second.next.as_deref()).unwrap();
+    assert!(third.conversations.is_empty() && third.next.is_none());
+
+    let sent = recorded(&record);
+    assert_eq!(methods(&record), ["initialize", "session/list", "session/list", "session/list"]);
+    assert_eq!(sent[1]["params"], json!({"cwd": cwd}));
+    assert_eq!(sent[2]["params"], json!({"cwd": cwd}), "the same page asked for again");
+    assert_eq!(sent[3]["params"], json!({"cwd": cwd, "cursor": "p2"}));
 }
 
 #[test]

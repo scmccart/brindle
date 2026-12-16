@@ -98,8 +98,10 @@
 //! `MAX_LIST_PAGES` (transcript; a list's pages within `LIST_LIMIT`
 //! together, `agents-bounds-no-silent-loss` decision 6) with
 //! `MAX_OPTION_ID`, `MAX_OPTION_NAME`, `MAX_OPTION_DESCRIPTION`,
-//! `MAX_EFFORTS`, `MAX_SESSION_TITLE`, `MAX_LISTED*`, `MAX_CURSOR` and
-//! `MAX_OPEN_OUTPUTS` (`acp::reduce`); the login methods' bounds
+//! `MAX_EFFORTS`, `MAX_SESSION_TITLE`, `MAX_LISTED*`, `MAX_CURSOR`,
+//! `MAX_LIST_CURSOR` (a client's list cursor wrapping a `MAX_CURSOR`
+//! agent cursor, decision 10) and `MAX_OPEN_OUTPUTS` (`acp::reduce`);
+//! the login methods' bounds
 //! (`acp::forms`); `MAX_WAITING` (`acp::rpc`); `MAX_ID_LEN`
 //! (`acp::envelope`); `MAX_METHOD` (`acp::scan`); `MAX_LINE`
 //! (`acp::lines`); `MAX_DIFF_LINES` (`acp::diff`);

@@ -1333,7 +1333,7 @@ impl<L: EventLoop> Core<L> {
                     req,
                     session: id,
                     conversations: page.conversations,
-                    next: page.next,
+                    next: page.next.as_ref().map(reduce::ListCursor::encode),
                     index: page.index,
                 };
                 self.send_client(client, ToClient::AgentConversations(listed));

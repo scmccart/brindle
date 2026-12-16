@@ -230,13 +230,38 @@ pub struct Initialized {
 
 /// A page of the agent's conversations, as its answer to a list gave them,
 /// in its order (`agents-session-list`, decision 2): each read on its own,
-/// so `unreadable` counts the ones that weren't.
+/// so a row that wasn't keeps its place as [`ListedRow::Unreadable`]. A
+/// row's place is what a `ListCursor`'s `skip` counts
+/// (`agents-bounds-no-silent-loss`, decision 10).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Listing {
-    pub conversations: Vec<Listed>,
+    pub rows: Vec<ListedRow>,
     /// The cursor for the next page, when the agent has more.
     pub next: Option<String>,
-    pub unreadable: usize,
+}
+
+#[cfg(test)]
+impl Listing {
+    /// The rows that were read, in order.
+    pub fn conversations(&self) -> impl Iterator<Item = &Listed> {
+        self.rows.iter().filter_map(|row| match row {
+            ListedRow::Read(listed) => Some(listed),
+            ListedRow::Unreadable => None,
+        })
+    }
+
+    /// How many rows weren't read.
+    pub fn unreadable(&self) -> usize {
+        self.rows.iter().filter(|row| matches!(row, ListedRow::Unreadable)).count()
+    }
+}
+
+/// One row of the agent's answer to a list, in its place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListedRow {
+    Read(Listed),
+    /// A row without a readable id or directory.
+    Unreadable,
 }
 
 /// One listed conversation, as sent (not yet bounded or cleaned).

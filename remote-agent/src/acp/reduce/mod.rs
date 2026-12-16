@@ -124,7 +124,7 @@ pub(in crate::acp) use cursors::{Anchors, bound as anchor_bound, weight as ancho
 pub(in crate::acp) use rewind::REWIND_LOST;
 pub use lifecycle::{Applied, ContinueOrigin, Greeting, Log, Phase, Replay, ReplayEnd, Start};
 pub use restore::{KeptValue, brought_refusal, kept_from_value, kept_to_value};
-pub use list::ListAnswer;
+pub use list::{ListAnswer, ListCursor};
 pub use options::{MAX_OPTION_ID, MAX_OPTION_NAME};
 pub use login::{AfterLogin, Login};
 pub use terminals::{COMMAND_COLS, COMMAND_ROWS, CommandEvent, TerminalOp};
@@ -959,6 +959,10 @@ pub enum Refused {
     /// An `AGENT_LIST` or `AGENT_CHOOSE` naming a cursor or conversation
     /// past its bound, in bytes.
     TooLongToList { what: &'static str, len: usize },
+    /// An `AGENT_LIST` whose cursor isn't a [`list::ListCursor`] this
+    /// session gave (OpenSpec change `agents-bounds-no-silent-loss`,
+    /// decision 10).
+    BadCursor,
     /// An `AGENT_CHOOSE` bringing values past the protocol's bounds, as
     /// `why` says ([`brought_refusal`]; OpenSpec change
     /// `agents-option-restore-fresh`, decision 7).
@@ -1102,6 +1106,7 @@ impl fmt::Display for Refused {
             Self::NotOffered => f.write_str(brindle_remote_protocol::client::LIST_NOT_OFFERED),
             Self::ListBusy => f.write_str("a list of conversations is already being answered"),
             Self::TooLongToList { what, len } => write!(f, "the {what} is {len} bytes, over the limit"),
+            Self::BadCursor => f.write_str("the cursor isn't one this session gave"),
             Self::KeptTooLarge { why } => f.write_str(why),
             Self::KeptWithoutConversation => {
                 f.write_str("values belong to a continued conversation, and a new one was chosen")
@@ -2393,7 +2398,7 @@ impl Step<'_> {
             Purpose::Prompt => self.prompted(result),
             Purpose::Resume | Purpose::Load => self.continued(result),
             Purpose::Authenticate => self.authenticated(result),
-            Purpose::List { req } => self.listed(req, result),
+            Purpose::List { req, agent, skip } => self.listed(req, ListCursor { agent, skip }, result),
             Purpose::SetOption { id, value } => self.option_set(&id, &value, result),
             Purpose::Starting => self.applying_answered(result),
             Purpose::SetTitle { title } => self.title_set(&title, result),

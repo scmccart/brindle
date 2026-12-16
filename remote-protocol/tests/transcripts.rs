@@ -4378,6 +4378,31 @@ fn session_list_transcripts() -> Vec<Transcript> {
                 transcript(1, vec![conversation("resume_and_load"), ready()]),
             ],
         },
+        // `agents-bounds-no-silent-loss` decision 10: protocol 4, amended
+        // in place before it shipped.
+        Transcript {
+            name: "client-agent-list-long-page",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 with Brindle's list cursor: a reply whose next reads on through the agent's long page (its first 256 rows shown here as two), the rest of that page with a next naming the agent's next page, and a cursor no reply gave refused.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                spawn_choosing(1),
+                spawned(1, 1, 5000),
+                transcript(1, vec![choosing(None)]),
+                list(2, 1, None),
+                conversations(
+                    2,
+                    1,
+                    vec![listed("sess-001", Some("Fix the upload test"), None), listed("sess-002", None, None)],
+                    Some("b1:256:"),
+                ),
+                list(3, 1, Some("b1:256:")),
+                conversations(3, 1, vec![listed("sess-257", None, Some("2026-11-20T09:00:00.125Z"))], Some("b1:0:page-2")),
+                list(4, 1, Some("page-2")),
+                error(Some(4), Some(1), "session 1: the cursor isn't one this session gave"),
+            ],
+        },
         Transcript {
             name: "client-agent-list-refused",
             protocol: Protocol::Client4,

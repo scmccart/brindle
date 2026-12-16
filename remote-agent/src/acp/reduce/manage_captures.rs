@@ -162,7 +162,11 @@ fn replay(log: &[u8]) -> Replayed {
                 },
                 "session/list" => {
                     let archived = params["_meta"]["jetbrains"]["air"]["list"]["archived"] == "archived";
-                    let cursor = params["cursor"].as_str().map(str::to_owned);
+                    // The client passes Brindle's cursor, which wraps the
+                    // agent's (`agents-bounds-no-silent-loss`, decision 10).
+                    let cursor = params["cursor"]
+                        .as_str()
+                        .map(|agent| ListCursor { agent: Some(agent.to_owned()), skip: 0 }.encode());
                     Some(agent.cmd(Command::List { req, cursor, archived }))
                 }
                 "_session/archive" | "_session/unarchive" => Some(agent.cmd(Command::Archive {
