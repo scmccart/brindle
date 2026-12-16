@@ -5185,9 +5185,12 @@ fn paging_transcripts() -> Vec<Transcript> {
                     })),
                     h(holder::ToCore::Spawned(holder::Spawned { session: 2, pid: 5002 })),
                 ],
+                // `covers` is an offset in the session's output
+                // (`agents-checkpoint-partial-line`): 120, then 64 and 30
+                // more.
                 checkpoint_to_holder(2, APPEND_BASE, 16, 120),
-                append_to_holder(2, APPEND_FIRST, 16, 64),
-                append_to_holder(2, APPEND_SECOND, 16, 30),
+                append_to_holder(2, APPEND_FIRST, 16, 184),
+                append_to_holder(2, APPEND_SECOND, 16, 214),
                 vec![
                     ch(holder::ToHolder::Goodbye(holder::Goodbye { handover: false })),
                     ch(holder::ToHolder::Hello(holder::Hello {

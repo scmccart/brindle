@@ -1,3 +1,12 @@
+## ADDED Requirements
+
+### Requirement: A refused checkpoint loses and repeats no output
+When a holder refuses a session's checkpoint, what it stores for the session SHALL still rebuild the session exactly: a core that adopts the holder before the next checkpoint is stored SHALL lose none of the session's output and replay none of it twice. The next checkpoint the holder stores SHALL leave it as exact as if the refused one had never been sent.
+
+#### Scenario: Core killed after a refused checkpoint
+- **WHEN** a holder refuses a checkpoint of a session whose program keeps writing, and the core is killed before the holder stores another checkpoint of it
+- **THEN** the next core rebuilds the session from what the holder stored, with every byte the program wrote since that checkpoint applied once, none missing and none repeated
+
 ## MODIFIED Requirements
 
 ### Requirement: Protocol versions

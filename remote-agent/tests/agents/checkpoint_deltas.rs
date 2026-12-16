@@ -101,13 +101,11 @@ fn a_core_killed_while_a_long_line_arrives_applies_the_line_once() {
     let records = checkpoint_parts(adopted.checkpoints.get(&id).expect("the member's checkpoint"));
     assert!(records.iter().all(|(_, _, partial)| partial.is_empty()), "a member's records hold part of the line");
     let blob = adopted.checkpoints.get(&process).expect("the process's checkpoint");
-    assert_eq!(&blob[..6], b"BACN\x00\x01");
-    let state_len = u32::from_be_bytes(blob[6..10].try_into().unwrap()) as usize;
-    let held = &blob[10 + state_len..];
+    let held = connection_line(blob);
     let whole_line = format!("{head}{}{tail}", pieces.concat());
     assert!(held.len() > 1024 * 1024, "the connection holds {} bytes of the line", held.len());
     assert!(
-        whole_line.as_bytes().starts_with(held),
+        whole_line.as_bytes().starts_with(&held),
         "the connection's {} bytes aren't the line's first bytes",
         held.len()
     );
@@ -132,6 +130,149 @@ fn a_core_killed_while_a_long_line_arrives_applies_the_line_once() {
     };
     assert!(text.starts_with(&pieces[0][..64]), "{}", &text[..text.len().min(64)]);
     assert_eq!(notices(&log), Vec::<String>::new());
+    assert!(!dir.logs().contains("truncated"), "{}", dir.logs());
+}
+
+// OpenSpec change `agents-checkpoint-partial-line`, tasks 4.1 and 4.2: a
+// long line in a session with no long log before it, its bytes sent to the
+// holder about once.
+
+/// 64 KiB pieces in a line that stays within the 8 MiB bound.
+const LINE_PIECES: usize = 127;
+
+/// A `tool_call_update` of `call_1`'s text, split where the text goes.
+fn long_line_ends() -> (String, String) {
+    let line = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": {
+        "sessionUpdate": "tool_call_update", "toolCallId": "call_1", "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "@@"}}]}}})
+    .to_string();
+    let (head, tail) = line.split_once("@@").expect("the text's place");
+    (head.to_owned(), tail.to_owned())
+}
+
+/// The turn's steps up to the long line: a tool call, then the line's head.
+fn to_the_long_line(script: &mut AgentScript, head: &str) {
+    script
+        .step("expect session/prompt")
+        .step(update(json!({"sessionUpdate": "tool_call", "toolCallId": "call_1", "title": "Run",
+            "kind": "execute", "status": "in_progress"})))
+        .step(format!("send-part {head}"));
+}
+
+/// The log has the long line applied once: one tool call, completed, its
+/// text the line's, and no notice.
+fn applied_once(log: &Transcript, first: &str) {
+    assert_eq!(tool_calls(log), [("call_1".to_owned(), ToolStatus::Completed)]);
+    let text = match tool_content(log).as_slice() {
+        [ToolItem::Text { text, .. }] => text.clone(),
+        other => panic!("{} items, not the line's text", other.len()),
+    };
+    assert!(text.starts_with(&first[..64]), "{}", &text[..text.len().min(64)]);
+    assert_eq!(notices(log), Vec::<String>::new());
+}
+
+fn after_the_turn(log: &Transcript) -> bool {
+    says(log).last().map(String::as_str) == Some("agent: after") && *log.turn() == end(StopReason::EndTurn)
+}
+
+#[test]
+fn a_long_line_in_a_new_session_is_sent_to_the_holder_about_once() {
+    let (mut dir, mut client) = agent_core("agent-long-line-new", &[]);
+    let (head, tail) = long_line_ends();
+    let pieces: Vec<String> = (0..LINE_PIECES).map(line_piece).collect();
+    let (mut script, _) = started(&dir.path, "long-line-new");
+    to_the_long_line(&mut script, &head);
+    for piece in &pieces {
+        script.step(format!("send-part {piece}"));
+    }
+    script.step(format!("send-raw {tail}")).step(said("after")).step(stop("end_turn"));
+    let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
+    client.transcript_until(id, "is ready", ready);
+    client.prompt(id, "go").unwrap();
+    let log = client.transcript_until(id, "has the turn's end", after_the_turn);
+    applied_once(&log, &pieces[0]);
+
+    // The line is the agent process's (`agents-shared-process`, decision
+    // 14): each of its connection's checkpoints while the line arrived
+    // appended only the line's new bytes.
+    let line = (head.len() + pieces.concat().len() + tail.len()) as u64;
+    let held = held_connection_checkpoints(&dir.logs(), client.core_pid());
+    assert!(held.len() >= 4, "{held:?}");
+    assert!(held.iter().all(|checkpoint| checkpoint.appended), "a whole checkpoint while the line arrived: {held:?}");
+    let sent: u64 = held.iter().map(|checkpoint| checkpoint.len).sum();
+    eprintln!("long line in a new session: line={line} sent={sent} checkpoints={}", held.len());
+    assert!(sent < line + 1024 * 1024, "{sent} bytes sent for a line of {line}: {held:?}");
+}
+
+#[test]
+fn a_core_killed_while_a_long_line_arrives_in_a_new_session_stores_the_line_once() {
+    let token = "token-agent-long-line-new-kill";
+    let (mut dir, mut client) = agent_core("agent-long-line-new-kill", &[]);
+    let (head, tail) = long_line_ends();
+    let pieces: Vec<String> = (0..LINE_PIECES).map(line_piece).collect();
+    const BEFORE: usize = 48;
+    let (mut script, _) = started(&dir.path, "long-line-new-kill");
+    to_the_long_line(&mut script, &head);
+    for piece in &pieces[..BEFORE] {
+        script.step(format!("send-part {piece}"));
+    }
+    let sent = script.reached();
+    let gate = script.gate();
+    for piece in &pieces[BEFORE..] {
+        script.step(format!("send-part {piece}"));
+    }
+    script.step(format!("send-raw {tail}")).step(said("after")).step(stop("end_turn"));
+    let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
+    client.transcript_until(id, "is ready", ready);
+    client.prompt(id, "go").unwrap();
+    reaches(&sent);
+    // At least four checkpoints of the line, the last within 576 KiB of
+    // what the agent sent; then a spawn to the same holder, which handles
+    // the core's messages in order, so its `SPAWNED` means the holder has
+    // every checkpoint queued before it.
+    let written = (head.len() + BEFORE * 64 * 1024) as u64;
+    let core = client.core_pid();
+    until("the core checkpoints the line", TIMEOUT, || {
+        let held = held_connection_checkpoints(&dir.logs(), core);
+        (held.len() >= 4 && held.last().is_some_and(|last| last.held + 576 * 1024 >= written)).then_some(())
+    });
+    let (barrier, _) = client.spawn(programs::sleeps());
+    client.send(client::ToCore::Close(client::SessionRef { session: barrier }));
+    client.hung_up(barrier);
+
+    kill(core);
+    assert!(client.closes());
+    let mut test_core = TestCore::connect_to(&dir);
+    let adopted = test_core.hello(77);
+    let member = checkpoint_parts(adopted.checkpoints.get(&id).expect("the member's checkpoint"));
+    assert!(member.iter().all(|(_, _, partial)| partial.is_empty()), "a member's records hold part of the line");
+    // The connection's: the one base written before the line, then
+    // segments holding the line's first bytes once, in order.
+    let blob = adopted.checkpoints.get(&adopted.process_of(id)).expect("the process's checkpoint");
+    let records = connection_records(blob);
+    assert!(records.len() >= 5, "{} records", records.len());
+    assert!(records[0].1.is_empty(), "the base holds {} bytes of the line", records[0].1.len());
+    let held = connection_line(blob);
+    let carried: usize = records.iter().map(|(_, bytes)| bytes.len()).sum();
+    assert_eq!(carried, held.len(), "each byte once");
+    let whole_line = format!("{head}{}{tail}", pieces.concat());
+    assert!(held.len() as u64 + 576 * 1024 >= written, "the connection holds {} bytes of the line", held.len());
+    assert!(whole_line.as_bytes().starts_with(&held), "the connection's bytes aren't the line's first bytes");
+    drop(test_core);
+
+    // The next core writes its first checkpoint of the line whole, then
+    // appends, and applies the line once.
+    start_core(&dir.path, &[]).unwrap();
+    let mut client = TestClient::hello(&dir.path, token);
+    dir.track(client.core_pid());
+    client.reconnect_replay();
+    gate.open();
+    let log = client.transcript_until(id, "has the turn's end", after_the_turn);
+    applied_once(&log, &pieces[0]);
+    let held = held_connection_checkpoints(&dir.logs(), client.core_pid());
+    assert!(held.len() >= 2, "{held:?}");
+    assert!(!held[0].appended, "the first after the adoption is whole: {held:?}");
+    assert!(held[1..].iter().all(|checkpoint| checkpoint.appended), "{held:?}");
     assert!(!dir.logs().contains("truncated"), "{}", dir.logs());
 }
 

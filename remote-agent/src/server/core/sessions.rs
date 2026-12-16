@@ -41,8 +41,8 @@
 //!   [`CHECKPOINT_AFTER`] of output since the last one (checked after each
 //!   read of the holder's output, and deferred while more is waiting: see
 //!   [`is_due`]), when it is detached, and before the core steps down.
-//!   Each says how much output it
-//!   covers, so the holder keeps what was still on its way. An adopted
+//!   Each says the offset in the output it covers (`Screen::fed`), so the
+//!   holder keeps what was still on its way. An adopted
 //!   session's emulator is rebuilt from the holder's checkpoint and tail
 //!   (the tail alone, after `ESC c`, when it was truncated).
 
@@ -1186,6 +1186,7 @@ impl<L: EventLoop> Core<L> {
                 }
                 screen.restore(id, bytes);
                 screen.since_checkpoint = bytes.len() as u64;
+                screen.fed = bytes.len() as u64;
             }
             None => self.agent_adopted(id, truncated, bytes),
         }
@@ -1232,7 +1233,8 @@ impl<L: EventLoop> Core<L> {
             return;
         };
         let bytes = screen.render(id);
-        let covers = std::mem::take(&mut screen.since_checkpoint);
+        screen.since_checkpoint = 0;
+        let covers = screen.fed;
         let holder = session.holder;
         for message in ToHolder::checkpoint(id, &bytes, covers) {
             self.send_holder(holder, message);

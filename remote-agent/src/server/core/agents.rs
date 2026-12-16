@@ -30,8 +30,9 @@
 //!   is in the holder's connection before its bytes. Each event is
 //!   encoded once ([`encoded_events`]) and packed as those bytes
 //!   ([`client::transcript_frames`]), then moved into `unsaved`.
-//! - **Checkpoints** are `acp::checkpoint`'s encoding; `covers` is the
-//!   stdout fed since the last one ([`crate::acp::lines::Lines::covers`]).
+//! - **Checkpoints** are `acp::checkpoint`'s encoding; `covers` is 0, a
+//!   member's record having no tail (its process's connection checkpoint
+//!   covers the process's, `processes.rs`).
 //!   With change `agents-log-paging` (decision 9) each [`Agent`] keeps
 //!   what its holder stores ([`Stored`]) and the events applied since its
 //!   last checkpoint (`unsaved`), and [`policy::agent_checkpoint_form`]
@@ -43,7 +44,12 @@
 //!   [`Stored`] keeps. Either is encoded into one buffer and queued to
 //!   the holder from slices of it ([`h1::checkpoint_frames`]). What is
 //!   stored starts again as unknown, so the next is whole, on an
-//!   adoption, a restart and any holder `ERROR` naming the session.
+//!   adoption, a restart and any holder `ERROR` naming the session. With
+//!   change `agents-checkpoint-partial-line`, a line still arriving counts
+//!   beside the base in the size rule ([`policy::SegmentSize`]), and any
+//!   holder that negotiated H1 3 is appended to, a draining one of another
+//!   build too ([`policy::holder_appends`]); a checkpoint holding part of a
+//!   line is logged with its form and length.
 //! - **Pages** (decision 5): a replay sends the newest page of the log
 //!   ([`Agent::replay`]), and the attached client's `AGENT_FETCH`es get
 //!   the entries before it as `AGENT_PAGE` frames
@@ -1794,10 +1800,7 @@ impl<L: EventLoop> Core<L> {
         let Some(holder) = self.sessions.get(&id).map(|session| session.holder) else {
             return;
         };
-        let adoption = self
-            .holders
-            .get(&holder)
-            .map_or(policy::Adoption::Drain, |holder| holder.adoption());
+        let appends = policy::holder_appends(self.holders.get(&holder).and_then(|holder| holder.protocol()));
         let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) else {
             return;
         };
@@ -1820,14 +1823,17 @@ impl<L: EventLoop> Core<L> {
         let threads = std::mem::take(&mut agent.unsaved_threads);
         let segment = match &agent.stored {
             Stored::Known { written, .. }
-                if policy::agent_appendable(&agent.stored, at, trimmed, adoption) =>
+                if policy::agent_appendable(&agent.stored, at, trimmed, appends) =>
             {
                 checkpoint::encode_segment(acp, unsaved, threads, agent.stored.next_seq(), written).ok()
             }
             Stored::Known { .. } | Stored::Unknown => None,
         };
-        let segment_len = segment.as_ref().map(|segment| segment.bytes.len() as u64);
-        let form = policy::agent_checkpoint_form(&agent.stored, at, segment_len, trimmed, adoption);
+        let size = segment.as_ref().map(|segment| policy::SegmentSize {
+            len: segment.bytes.len() as u64,
+            line: segment.line,
+        });
+        let form = policy::agent_checkpoint_form(&agent.stored, at, size, trimmed, appends);
         let encoded = match (form, segment) {
             (CheckpointForm::Append, Some(segment)) => Ok(ToStore::Append(segment)),
             (CheckpointForm::Append, None) | (CheckpointForm::Whole, _) => {
@@ -1855,18 +1861,32 @@ impl<L: EventLoop> Core<L> {
                         (encoded.bytes, h1::BlobForm::Whole)
                     }
                     ToStore::Append(segment) => {
-                        let len = segment.bytes.len() as u64;
-                        agent.stored = stored.appended(len, segment.changes);
+                        let size = policy::SegmentSize {
+                            len: segment.bytes.len() as u64,
+                            line: segment.line,
+                        };
+                        agent.stored = stored.appended(size, segment.changes);
                         (segment.bytes, h1::BlobForm::Append)
                     }
                 };
+                // With the record's form and length, so the real-role tests
+                // can sum what a line cost (`agents-checkpoint-partial-line`,
+                // decision 7).
+                let written = match form {
+                    h1::BlobForm::Whole => "whole",
+                    h1::BlobForm::Append => "appended",
+                };
+                let sent = bytes.len();
                 if held > 0 {
-                    log!("session {id}: checkpointed with {held} bytes of a line still arriving");
+                    log!("session {id}: checkpointed with {held} bytes of a line still arriving: {written} of {sent} bytes");
                 }
                 // An over-long line's scan is checkpointed in its place
                 // (`agents-bounds-no-silent-loss`, decision 9).
                 if let Some(len) = over {
-                    log!("session {id}: checkpointed past {len} bytes of an over-long line still arriving");
+                    log!(
+                        "session {id}: checkpointed past {len} bytes of an over-long line still arriving: \
+                         {written} of {sent} bytes"
+                    );
                 }
                 // Queued from slices of the one buffer it was encoded into.
                 self.send_holder_sliced(holder, h1::checkpoint_frames(id, &bytes, 0, form));
@@ -2324,9 +2344,9 @@ mod tests {
         agent.stored = Stored::whole(100, checkpoint::Written::default());
         agent.unsaved.push(Event::Agent { state: AgentState::starting() });
         let at = AgentCheckpoint::Stepped(Some(reduce::Moment::Stopped));
-        assert!(policy::agent_appendable(&agent.stored, at, false, policy::Adoption::Keep));
+        assert!(policy::agent_appendable(&agent.stored, at, false, policy::HolderAppends::Takes));
         agent.forget_stored();
-        assert!(!policy::agent_appendable(&agent.stored, at, false, policy::Adoption::Keep));
+        assert!(!policy::agent_appendable(&agent.stored, at, false, policy::HolderAppends::Takes));
         assert!(agent.unsaved.is_empty());
     }
 }

@@ -43,11 +43,17 @@
 //!   process's exit with its code and stderr, its record forgotten, and
 //!   kept or ended by `end_fate`.
 //! - **Checkpoints** (decision 11): a member's checkpoint records its
-//!   `stream`; the connection's is written whole with `base`, the lowest
-//!   stream any member's stored checkpoint holds, and covers the tail up to
-//!   it. A member lagging past `CHECKPOINT_AFTER` is checkpointed so the
-//!   tail can go, and a line in progress growing the tail past it puts the
-//!   line in the connection's checkpoint (decision 14, amended overnight).
+//!   `stream`; the connection's is written with `base`, the lowest stream
+//!   any member's stored checkpoint holds, and covers the tail up to it.
+//!   It is a segment appended to what the holder stores where
+//!   `policy::processes::connection_checkpoint_form` allows (OpenSpec
+//!   change `agents-checkpoint-partial-line`), so a long line's bytes are
+//!   sent once, and whole when nothing stored is known (a new or adopted
+//!   process, a holder `ERROR` naming it), at a step-down, and when the
+//!   segments would outgrow the base and the line still arriving. A
+//!   member lagging past `CHECKPOINT_AFTER` is checkpointed so the tail
+//!   can go, and a line in progress growing the tail past it puts the line
+//!   in the connection's checkpoint (decision 14, amended overnight).
 //! - **Adopting** (decision 14): a core rebuilds each process entry's
 //!   connection and the records naming its key, feeds the tail by each
 //!   member's stream, and retires the process; a process with no records
@@ -67,7 +73,7 @@ use brindle_remote_protocol::holder::{self as h1, HeldSession, SessionMeta, Shar
 use super::policy::processes::{
     self as plan, Leave, Leaving, Placement, ProcessId, ProcessKey, ProcessLife, ProcessView,
 };
-use super::policy::{self, AgentCheckpoint, Mark};
+use super::policy::{self, AgentCheckpoint, CheckpointForm, Mark};
 use super::sessions::{CHECKPOINT_AFTER, command_line, session_key, unix_now};
 use super::{Core, log};
 use crate::acp::checkpoint::connection as bacn;
@@ -182,6 +188,14 @@ pub(super) struct AgentProcess {
     /// Where the tail its holder keeps starts: the base of its stored
     /// connection checkpoint.
     base: u64,
+    /// Where the output this core counts H1's `covers` from starts, as a
+    /// connection offset: 0 for a process it started, and the adopted
+    /// checkpoint's base, where the tail it got starts, for one it adopted.
+    origin: u64,
+    /// What its holder stores of that checkpoint, as far as the core knows
+    /// (`agents-checkpoint-partial-line`): memory only, so a core that
+    /// adopts it writes the next whole.
+    stored: plan::ConnectionStored,
     adopting: Option<Adopting>,
     /// Adopted as exited while no core ran: its code, stepped once its
     /// stderr tail comes.
@@ -388,6 +402,8 @@ impl<L: EventLoop> Core<L> {
                 paused: false,
                 terminals: start.terminals,
                 base: 0,
+                origin: 0,
+                stored: plan::ConnectionStored::Unknown,
                 adopting: None,
                 exit: None,
                 tail: None,
@@ -1013,19 +1029,28 @@ impl<L: EventLoop> Core<L> {
         }
     }
 
-    /// Writes process `process`'s connection checkpoint, whole, with its
-    /// base the lowest stream its members' stored checkpoints hold
-    /// (decision 11): the tail up to it is covered. Once every member's
-    /// stored stream reaches the line in progress, or an earlier checkpoint
-    /// already covered part of it, the base is the connection's offset and
-    /// the checkpoint holds the line (decision 14, amended overnight).
+    /// Writes process `process`'s connection checkpoint, with its base the
+    /// lowest stream its members' stored checkpoints hold (decision 11):
+    /// the tail up to it is covered. Once every member's stored stream
+    /// reaches the line in progress, or an earlier checkpoint already
+    /// covered part of it, the base is the connection's offset and the
+    /// checkpoint holds the line (decision 14, amended overnight). It is a
+    /// segment appended to what the holder stores where
+    /// [`plan::connection_checkpoint_form`] allows, so a long line's bytes
+    /// are sent once (`agents-checkpoint-partial-line`), and whole otherwise.
     pub(super) fn checkpoint_process(&mut self, process: ProcessId) {
+        self.write_connection_checkpoint(process, false);
+    }
+
+    /// [`Core::checkpoint_process`]; `stepping_down` writes it whole.
+    fn write_connection_checkpoint(&mut self, process: ProcessId, stepping_down: bool) {
         let Some(entry) = self.processes.get(&process) else {
             return;
         };
         if entry.adopting.is_some() || matches!(entry.life, ProcessLife::Ended) {
             return;
         }
+        let appends = policy::holder_appends(self.holders.get(&entry.holder).and_then(|holder| holder.protocol()));
         let offset = entry.connection.offset();
         let line_start = entry.connection.line_start();
         let lowest = entry
@@ -1035,32 +1060,74 @@ impl<L: EventLoop> Core<L> {
             .map(|agent| agent.checkpointed)
             .min();
         let base = plan::connection_base(offset, line_start, lowest, entry.base);
-        let bytes = match bacn::encode(&entry.connection, base) {
-            Ok(bytes) => bytes,
-            Err(too_large) => return log!("agent process {}: {too_large}", process.session()),
+        let segment = if plan::connection_appendable(&entry.stored, stepping_down, appends) {
+            bacn::encode_segment(&entry.connection, base, entry.stored.held()).ok()
+        } else {
+            None
+        };
+        let size = |segment: &bacn::Segment| policy::SegmentSize {
+            len: segment.bytes.len() as u64,
+            line: segment.line,
+        };
+        let form = plan::connection_checkpoint_form(&entry.stored, stepping_down, segment.as_ref().map(size), appends);
+        let (bytes, stored, form) = match (form, segment) {
+            (CheckpointForm::Append, Some(segment)) => {
+                let stored = entry.stored.appended(size(&segment), segment.held);
+                (segment.bytes, stored, h1::BlobForm::Append)
+            }
+            (CheckpointForm::Append, None) | (CheckpointForm::Whole, _) => match bacn::encode(&entry.connection, base) {
+                Ok(encoded) => {
+                    let stored = plan::ConnectionStored::whole(encoded.bytes.len() as u64, encoded.held);
+                    (encoded.bytes, stored, h1::BlobForm::Whole)
+                }
+                Err(too_large) => return log!("agent process {}: {too_large}", process.session()),
+            },
         };
         if base > line_start {
             // Only a line longer than a checkpoint's spacing, or a member's
-            // moment met while one arrives, is held: rare enough to say.
+            // moment met while one arrives, is held: rare enough to say,
+            // with the record's form and length, so the real-role tests can
+            // sum what a line cost (`agents-checkpoint-partial-line`).
+            let written = match form {
+                h1::BlobForm::Whole => "whole",
+                h1::BlobForm::Append => "appended",
+            };
             match entry.connection.lines().partial() {
                 Partial::Collecting(line) => log!(
-                    "agent process {}: checkpointed with {} bytes of a line still arriving",
+                    "agent process {}: checkpointed with {} bytes of a line still arriving: {written} of {} bytes",
                     process.session(),
-                    line.len()
+                    line.len(),
+                    bytes.len()
                 ),
                 Partial::TooLong { len, .. } => log!(
-                    "agent process {}: checkpointed past {len} bytes of an over-long line still arriving",
-                    process.session()
+                    "agent process {}: checkpointed past {len} bytes of an over-long line still arriving: \
+                     {written} of {} bytes",
+                    process.session(),
+                    bytes.len()
                 ),
                 Partial::Resyncing { .. } => {}
             }
         }
-        let covers = base - entry.base;
+        // An offset, so one the holder refuses leaves nothing behind: the
+        // next it stores covers the tail up to its own (H1 3, amended).
+        let covers = base - entry.origin;
         let holder = entry.holder;
         if let Some(entry) = self.processes.get_mut(&process) {
             entry.base = base;
+            entry.stored = stored;
         }
-        self.send_holder_sliced(holder, h1::checkpoint_frames(process.session(), &bytes, covers, h1::BlobForm::Whole));
+        self.send_holder_sliced(holder, h1::checkpoint_frames(process.session(), &bytes, covers, form));
+    }
+
+    /// The holder sent an `ERROR` naming `session`: if it is one of its
+    /// processes, what it stores of the connection checkpoint is no longer
+    /// known, so the next is whole.
+    pub(super) fn forget_process_stored(&mut self, holder: Token, session: SessionId) {
+        if let Some(entry) = self.processes.get_mut(&ProcessId::new(session))
+            && entry.holder == holder
+        {
+            entry.stored = plan::ConnectionStored::Unknown;
+        }
     }
 
     /// Warm processes whose minute is over at `now`, or every warm process
@@ -1117,12 +1184,13 @@ impl<L: EventLoop> Core<L> {
     }
 
     /// Before a step-down: warm processes are hung up, and every other
-    /// process's connection checkpointed (decision 14).
+    /// process's connection checkpointed (decision 14), whole, so the next
+    /// core adopts one compact base.
     pub(super) fn checkpoint_processes(&mut self) {
         self.end_warm_processes(Instant::now(), true);
         let ids: Vec<ProcessId> = self.processes.keys().copied().collect();
         for process in ids {
-            self.checkpoint_process(process);
+            self.write_connection_checkpoint(process, true);
         }
     }
 
@@ -1163,6 +1231,8 @@ impl<L: EventLoop> Core<L> {
                         paused: false,
                         terminals: false,
                         base: 0,
+                        origin: 0,
+                        stored: plan::ConnectionStored::Unknown,
                         adopting: Some(Adopting {
                             checkpoint: Vec::new(),
                             truncated: held.truncated,
@@ -1293,6 +1363,8 @@ impl<L: EventLoop> Core<L> {
         connection.retire();
         let base = connection.offset();
         entry.base = base;
+        entry.origin = base;
+        entry.stored = plan::ConnectionStored::Unknown;
         entry.connection = connection;
         let members: Vec<SessionId> = self
             .sessions
