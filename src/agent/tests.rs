@@ -126,7 +126,7 @@ fn rename_goes_by_the_title_or_the_agents_command() {
     // An agent that renames by its own command.
     let untitled = Conversation { retitle: false, ..titled };
     let rename = crate::agent::transcript::SlashCommand { name: "rename".into(), description: String::new(), hint: None, skill: None, sets: None, prefix: false };
-    zone.feed(&[Event::Conversation { conversation: untitled }, Event::Commands { commands: vec![rename] }]);
+    zone.feed(&[Event::Conversation { conversation: untitled }, Event::commands(vec![rename])]);
     settle(&cx);
     zone.agent.update(&mut cx, |agent, cx| agent.prompt("/rename Build", false, cx));
     assert_eq!(drained(&mut asks), [AgentAsk::Rename("Build".into())]);

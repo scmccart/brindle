@@ -801,7 +801,7 @@ fn cut_in_place(text: &mut String, limit: usize) -> bool {
 
 /// How many bytes `value` encodes to, counted as serde_json writes them,
 /// with nothing allocated; one that can't encode counts as `usize::MAX`.
-fn counted<T: Serialize + ?Sized>(value: &T) -> usize {
+pub(crate) fn counted<T: Serialize + ?Sized>(value: &T) -> usize {
     struct Counter(usize);
     impl std::io::Write for Counter {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -1955,6 +1955,47 @@ pub const LIST_LIMIT: usize = 512 * 1024;
 /// The most pages one list goes out in.
 pub const MAX_LIST_PAGES: usize = 16;
 
+/// Where a page of [`Event::Commands`] or [`Event::Options`] stands in a
+/// list sent in several (OpenSpec change `agents-bounds-no-silent-loss`,
+/// decision 5): its place from 0, and how many pages the list has, at
+/// least 1 and at most [`MAX_LIST_PAGES`]. A whole list in one event is
+/// `{ index: 0, count: 1 }`, which its encoding leaves out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListPage {
+    pub index: u16,
+    pub count: u16,
+}
+
+impl ListPage {
+    /// A list of one page.
+    pub const WHOLE: Self = Self { index: 0, count: 1 };
+
+    /// Whether this is a list of one page.
+    pub fn is_whole(&self) -> bool {
+        *self == Self::WHOLE
+    }
+
+    /// Whether this is the list's last page.
+    pub fn is_last(&self) -> bool {
+        self.index.saturating_add(1) == self.count
+    }
+}
+
+impl Default for ListPage {
+    fn default() -> Self {
+        Self::WHOLE
+    }
+}
+
+/// The rest of the choices of a select option that began on the page
+/// before, whose id is `option` (decision 5): they follow the choices it
+/// already holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoreChoices {
+    pub option: String,
+    pub choices: Vec<OptionChoice>,
+}
+
 /// A slash command the agent offers (ACP's `available_commands_update`):
 /// typed as `/NAME` at the start of a prompt, and sent as one. `hint` says
 /// what to type after it, when the command takes input.
@@ -2324,11 +2365,29 @@ pub enum Event {
         earlier: u64,
     },
     /// The agent's slash commands, the whole list, replacing the last
-    /// (OpenSpec change `agents-commands`); an empty list clears them.
-    Commands { commands: Vec<SlashCommand> },
+    /// (OpenSpec change `agents-commands`); an empty list clears them. A
+    /// list that doesn't fit one event goes out in pages
+    /// ([`crate::command_pages`]; OpenSpec change
+    /// `agents-bounds-no-silent-loss`, decision 5), each saying its place
+    /// in `page`, which is left out for a list of one page; the fold takes
+    /// the list once its last page arrives.
+    Commands {
+        commands: Vec<SlashCommand>,
+        #[serde(default, skip_serializing_if = "ListPage::is_whole")]
+        page: ListPage,
+    },
     /// The session's options, the whole list, replacing the last; an empty
-    /// list clears them.
-    Options { options: Vec<SessionOption> },
+    /// list clears them. Paged as [`Event::Commands`] is
+    /// ([`crate::option_pages`]); `more` carries the rest of the choices
+    /// of the previous page's last option, left out when the page starts
+    /// with whole options.
+    Options {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        more: Option<MoreChoices>,
+        options: Vec<SessionOption>,
+        #[serde(default, skip_serializing_if = "ListPage::is_whole")]
+        page: ListPage,
+    },
     /// The plan with this id, whole: added after the others, or replacing
     /// the one held in its place (OpenSpec change `agents-plans`).
     Plan { plan: Plan },
@@ -2399,6 +2458,24 @@ impl Event {
     /// allocated.
     pub fn encoded_len(&self) -> usize {
         counted(self)
+    }
+
+    /// A list of commands as one event, with no `page`: what a list that
+    /// fits one page is, and what a test writes.
+    pub fn commands(commands: Vec<SlashCommand>) -> Self {
+        Self::Commands {
+            commands,
+            page: ListPage::WHOLE,
+        }
+    }
+
+    /// A list of options as one event, as [`Event::commands`].
+    pub fn options(options: Vec<SessionOption>) -> Self {
+        Self::Options {
+            more: None,
+            options,
+            page: ListPage::WHOLE,
+        }
     }
 
     /// The event's kind, as its encoding's `event` names it.
@@ -2987,18 +3064,14 @@ mod tests {
 
     #[test]
     fn commands_and_options_encode_tagged_and_round_trip() {
-        let commands = Event::Commands {
-            commands: vec![compact()],
-        };
+        let commands = Event::commands(vec![compact()]);
         assert_eq!(
             commands.to_value(),
             serde_json::json!({"event": "commands", "commands": [
                 {"name": "compact", "description": "Free up context", "hint": "<instructions>"}
             ]})
         );
-        let options = Event::Options {
-            options: vec![mode_option("ask"), fast_option()],
-        };
+        let options = Event::options(vec![mode_option("ask"), fast_option()]);
         assert_eq!(
             options.to_value(),
             serde_json::json!({"event": "options", "options": [
@@ -3015,11 +3088,36 @@ mod tests {
         for event in [
             commands,
             options,
-            Event::Commands { commands: vec![] },
-            Event::Options { options: vec![] },
+            Event::commands(vec![]),
+            Event::options(vec![]),
+            // A page and a continued option (OpenSpec change
+            // `agents-bounds-no-silent-loss`, decision 5).
+            Event::Commands {
+                commands: vec![compact()],
+                page: ListPage { index: 1, count: 3 },
+            },
+            Event::Options {
+                more: Some(MoreChoices {
+                    option: "mode".into(),
+                    choices: vec![],
+                }),
+                options: vec![fast_option()],
+                page: ListPage { index: 2, count: 3 },
+            },
         ] {
             assert_eq!(Event::from_value(&event.to_value()), Ok(event));
         }
+        // A page's fields are its own, and left out for a whole list.
+        assert_eq!(
+            Event::Options {
+                more: Some(MoreChoices { option: "mode".into(), choices: vec![] }),
+                options: vec![],
+                page: ListPage { index: 1, count: 2 },
+            }
+            .to_value(),
+            serde_json::json!({"event": "options", "more": {"option": "mode", "choices": []},
+                               "options": [], "page": {"index": 1, "count": 2}})
+        );
         // A missing list is a decode error, as any missing field is.
         assert!(Event::from_value(&serde_json::json!({"event": "options"})).is_err());
         assert!(

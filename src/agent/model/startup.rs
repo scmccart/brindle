@@ -681,7 +681,7 @@ mod tests {
             default: None,
             recommended: None,
         };
-        zone.feed(&[Event::Options { options: vec![fast] }]);
+        zone.feed(&[Event::options(vec![fast])]);
         assert!(zone.model.pending_options().is_empty());
     }
 

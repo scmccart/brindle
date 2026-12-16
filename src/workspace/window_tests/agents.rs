@@ -3853,12 +3853,10 @@ fn mode_and_model(mode: &str, model: &str) -> Event {
         default: None,
         recommended: None,
     };
-    Event::Options {
-        options: vec![
-            select("mode", OptionCategory::Mode, mode, &["default", "plan"]),
-            select("model", OptionCategory::Model, model, &["sonnet", "opus", "haiku"]),
-        ],
-    }
+    Event::options(vec![
+        select("mode", OptionCategory::Mode, mode, &["default", "plan"]),
+        select("model", OptionCategory::Model, model, &["sonnet", "opus", "haiku"]),
+    ])
 }
 
 fn text_option(key: &str, text: &str) -> brindle_remote_protocol::client::StartingOption {
@@ -3993,7 +3991,7 @@ fn a_continue_gets_no_remembered_value_and_a_new_conversation_does() {
 
     // The agent stopped: its options go with it, as the server's
     // transcript drops them.
-    f.feed(0, &[exited(), Event::Options { options: Vec::new() }]);
+    f.feed(0, &[exited(), Event::options(Vec::new())]);
     let agent = f.zones.borrow()[0].agent.clone();
     agent.update(f.w.cx, |agent, cx| agent.new_conversation(cx));
     f.w.settle_agents();

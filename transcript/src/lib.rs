@@ -68,6 +68,7 @@ mod background;
 mod event;
 mod fold;
 pub mod form;
+mod list_pages;
 mod output;
 mod page;
 
@@ -82,7 +83,7 @@ pub use event::{
     CALL_LIMIT, Citation, MAX_CITATIONS, OptionDefault, ContentBudget, ContextUsage, Continuation, Conversation, Cost, DecodeError, DiffLine,
     ENTRY_FRAMING, Entry, EntryId, Event, Exit, FileChange, FileOp, HUNK_FRAMING, HoldReason, Hunk,
     ITEM_LIMIT, ItemStatus, LINE_FRAMING, Location, LoginKind, LoginMethod, MAX_CHOICES,
-    LIST_LIMIT, MAX_COMMANDS, MAX_EVENT, MAX_ITEMS, MAX_LIST_PAGES, MAX_LOCATIONS, MAX_OPTIONS, MAX_PATH,
+    LIST_LIMIT, ListPage, MoreChoices, MAX_COMMANDS, MAX_EVENT, MAX_ITEMS, MAX_LIST_PAGES, MAX_LOCATIONS, MAX_OPTIONS, MAX_PATH,
     MAX_PLAN_ITEMS,
     NoticeLevel, NoticeWeight, OptionCategory, OptionChoice, OptionControl, PLAN_ITEM_TEXT, PLAN_TEXT,
     PLANS_LIMIT, PermissionKind, PermissionOption, PermissionOutcome, Plan, PlanBody, PlanItem,
@@ -99,7 +100,8 @@ pub use background::{
     BackgroundTask, Child, ChildEnd, ChildLog, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, Thread,
     ThreadId,
 };
-pub use fold::{Activity, FoldError, chunks, escaped_len};
+pub use fold::{Activity, FoldError, Folded, chunks, escaped_len};
+pub use list_pages::{LIST_PAGE_ROOM, command_pages, option_pages, pages_len};
 pub use output::{Output, OutputText};
 pub use page::{Fetched, PAGE_BYTES, ReplayRef, Window};
 
@@ -110,6 +112,15 @@ struct Kept {
     id: EntryId,
     entry: Entry,
     size: usize,
+}
+
+/// A list whose pages are arriving: the next page's place, the list's
+/// page count, and the entries so far.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Pending<T> {
+    next: u16,
+    count: u16,
+    list: Vec<T>,
 }
 
 /// The entries trimmed so far.
@@ -153,6 +164,12 @@ pub struct Transcript {
     commands: Vec<SlashCommand>,
     /// Set by [`Event::Options`]: the agent's latest list.
     options: Vec<SessionOption>,
+    /// The commands list whose pages are arriving, until its last one
+    /// makes it `commands` (OpenSpec change `agents-bounds-no-silent-loss`,
+    /// decision 5). Never left on the server's log after a step.
+    pending_commands: Option<Pending<SlashCommand>>,
+    /// The options list whose pages are arriving, as `pending_commands`.
+    pending_options: Option<Pending<SessionOption>>,
     /// Set by [`Event::Plan`] and [`Event::PlanRemoved`]: the agent's
     /// plans, in the order they were first set, ids unique.
     plans: Vec<Plan>,
@@ -186,6 +203,8 @@ impl Default for Transcript {
             window: None,
             commands: Vec::new(),
             options: Vec::new(),
+            pending_commands: None,
+            pending_options: None,
             plans: Vec::new(),
             suggestion: None,
             children: Vec::new(),

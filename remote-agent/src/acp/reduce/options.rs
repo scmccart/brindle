@@ -345,14 +345,10 @@ impl Step<'_> {
     /// values stay (`agents-option-restore` decision 11).
     pub(super) fn clear_lists(&mut self) {
         if !self.s.transcript.commands().is_empty() {
-            self.emit(Event::Commands {
-                commands: Vec::new(),
-            });
+            self.emit(Event::commands(Vec::new()));
         }
         if !self.s.transcript.options().is_empty() {
-            self.emit(Event::Options {
-                options: Vec::new(),
-            });
+            self.emit(Event::options(Vec::new()));
         }
         self.s.keys.clear();
         self.s.rpc.forget_sets();
@@ -419,7 +415,7 @@ impl Step<'_> {
             return;
         }
         let kept = commands.len();
-        self.emit(Event::Commands { commands });
+        self.emit(Event::commands(commands));
         if kept < total {
             self.notice(
                 NoticeLevel::Warning, NoticeWeight::Detail,
@@ -459,9 +455,7 @@ impl Step<'_> {
         let before: BTreeMap<String, String> = mode_values(self.s.transcript.options());
         self.s.keys = keys;
         if options.as_slice() != self.s.transcript.options() {
-            self.emit(Event::Options {
-                options: options.clone(),
-            });
+            self.emit(Event::options(options.clone()));
         }
         if compare == Compare::None {
             return;
@@ -847,10 +841,7 @@ mod tests {
             .collect();
         agent.feed(&update(json!({"sessionUpdate": "config_option_update", "configOptions": huge})));
         assert_eq!(option_ids(&agent), ["small"]);
-        let encoded = serde_json::to_vec(&Event::Options {
-            options: agent.s.transcript.options().to_vec(),
-        })
-        .unwrap_or_default();
+        let encoded = serde_json::to_vec(&Event::options(agent.s.transcript.options().to_vec())).unwrap_or_default();
         assert!(encoded.len() <= TEXT_CHUNK, "{}", encoded.len());
     }
 

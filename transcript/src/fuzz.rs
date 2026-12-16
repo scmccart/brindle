@@ -746,6 +746,18 @@ fn options(rng: &mut XorShift) -> Vec<SessionOption> {
     (0..rng.below(4)).map(|_| session_option(rng)).collect()
 }
 
+/// A list's page: whole half the time, else any place and count, some
+/// past their bounds.
+fn list_page(rng: &mut XorShift) -> ListPage {
+    if rng.chance(2) {
+        return ListPage::WHOLE;
+    }
+    ListPage {
+        index: rng.below(4) as u16,
+        count: rng.below(MAX_LIST_PAGES + 2) as u16,
+    }
+}
+
 /// One of a few plan ids, the unnamed one among them, so plans replace
 /// each other.
 fn plan_id(rng: &mut XorShift) -> String {
@@ -986,11 +998,19 @@ fn event(rng: &mut XorShift, near: u64) -> Event {
             through: id,
             dropped: rng.below(4) as u64,
         },
+        // Whole lists, and pages of any place and count, out of order or
+        // not, `more` naming a select or not (`agents-bounds-no-silent-loss`).
         12 => Event::Commands {
             commands: commands(rng),
+            page: list_page(rng),
         },
         13 => Event::Options {
+            more: rng.chance(3).then(|| MoreChoices {
+                option: short_text(rng),
+                choices: Vec::new(),
+            }),
             options: options(rng),
+            page: list_page(rng),
         },
         14 => Event::Plan { plan: plan(rng) },
         15 => Event::PlanRemoved { id: plan_id(rng) },
@@ -1165,12 +1185,8 @@ fn step(rng: &mut XorShift, transcript: &mut Transcript) -> Option<Event> {
             }
             0 => Event::Turn { state: turn(rng) },
             1 => Event::Agent { state: agent(rng) },
-            2 => Event::Commands {
-                commands: commands(rng),
-            },
-            3 => Event::Options {
-                options: options(rng),
-            },
+            2 => Event::commands(commands(rng)),
+            3 => Event::options(options(rng)),
             4 => appended_or_whole(plan(rng), transcript),
             5 => Event::PlanRemoved { id: plan_id(rng) },
             // The background work (`agents-air-background-work`) takes half
@@ -1537,6 +1553,7 @@ fn the_fold_never_panics_and_a_refused_event_changes_nothing() {
             }
             let _ = transcript.activity();
         }
+        // A replay holds the lists held, never one still pending.
         assert_eq!(
             {
                 let mut rebuilt = Transcript::new();
@@ -1545,13 +1562,123 @@ fn the_fold_never_panics_and_a_refused_event_changes_nothing() {
                 }
                 rebuilt
             },
-            transcript
+            transcript.without_pending_lists()
         );
     }
     assert!(
         applied > 0 && refused > 0,
         "{applied} applied, {refused} refused"
     );
+}
+
+/// A list of commands long enough to page now and then.
+fn long_commands(rng: &mut XorShift) -> Vec<SlashCommand> {
+    (0..rng.below(80))
+        .map(|n| SlashCommand {
+            name: format!("c{n}"),
+            description: long_text(rng, 0, 2048),
+            hint: rng.chance(2).then(|| short_text(rng)),
+            skill: None,
+            sets: None,
+            prefix: false,
+        })
+        .collect()
+}
+
+/// A list of options whose selects are long enough to split now and then.
+fn long_options(rng: &mut XorShift) -> Vec<SessionOption> {
+    (0..rng.below(5))
+        .map(|n| {
+            let mut option = session_option(rng);
+            option.id = format!("o{n}");
+            if let OptionControl::Select { choices, .. } = &mut option.kind {
+                *choices = (0..rng.below(120))
+                    .map(|c| OptionChoice {
+                        value: format!("v{c}"),
+                        name: short_text(rng),
+                        description: Some(long_text(rng, 0, 1500)),
+                        group: None,
+                        efforts: None,
+                        mode: None,
+                    })
+                    .collect();
+            }
+            option
+        })
+        .collect()
+}
+
+/// `agents-bounds-no-silent-loss`, decision 5: random long lists in their
+/// pages fold whole on a server and on a copy fed live, a replay and a page
+/// send them in the same pages, and pages dropped, repeated, swapped, or
+/// with `more` renamed are refused with nothing changed.
+#[test]
+fn paged_lists_fold_whole_and_bad_pages_change_nothing() {
+    let mut rng = XorShift::new(0x7e57_0b0d);
+    let mut split = 0usize;
+    for _ in 0..200 {
+        let commands = long_commands(&mut rng);
+        let options = long_options(&mut rng);
+        let pages: Vec<Event> = command_pages(&commands).into_iter().chain(option_pages(&options)).collect();
+        split += pages.iter().filter(|page| matches!(page, Event::Options { more: Some(_), .. })).count();
+        let mut server = random_transcript(&mut rng);
+        let mut copy = folded(&server.page(PAGE_BYTES));
+        for page in &pages {
+            assert_eq!(server.apply(page), Ok(()), "{page:?}");
+            assert_eq!(copy.apply(page), Ok(()), "{page:?}");
+        }
+        assert_eq!(server.commands(), commands.as_slice());
+        assert_eq!(server.options(), options.as_slice());
+        assert!(!server.has_pending_list());
+        assert_eq!(copy, server.suffix(held_from(&copy)));
+        let lists = |events: Vec<Event>| -> Vec<Event> {
+            events
+                .into_iter()
+                .filter(|event| matches!(event, Event::Commands { .. } | Event::Options { .. }))
+                .collect()
+        };
+        let sent: Vec<Event> = pages
+            .iter()
+            // An empty list isn't replayed.
+            .filter(|page| match page {
+                Event::Commands { .. } => !server.commands().is_empty(),
+                Event::Options { .. } => !server.options().is_empty(),
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        assert_eq!(lists(server.replay()), sent);
+        assert_eq!(lists(server.page(rng.below(PAGE_BYTES))), sent);
+        // A page out of order is refused and changes nothing.
+        let Some(at) = (!pages.is_empty()).then(|| rng.below(pages.len())) else {
+            continue;
+        };
+        let mut broken = pages[at].clone();
+        let renamed = match &mut broken {
+            Event::Options { more: Some(more), .. } => {
+                more.option.push('x');
+                true
+            }
+            Event::Commands { page, .. } | Event::Options { page, .. } => {
+                page.index = page.index.wrapping_add(1 + rng.below(3) as u16);
+                false
+            }
+            _ => false,
+        };
+        let mut reader = Transcript::new();
+        for page in &pages[..at] {
+            reader.apply(page).unwrap();
+        }
+        let before = reader.clone();
+        if reader.apply(&broken).is_err() {
+            assert_eq!(reader, before);
+        } else {
+            // A page moved to a place that's a fresh start (index 0 after
+            // wrapping) folds as a new list; a renamed `more` never does.
+            assert!(!renamed, "{broken:?}");
+        }
+    }
+    assert!(split > 0, "some selects split");
 }
 
 // The paging laws (OpenSpec change `agents-log-paging`, design decision 4),

@@ -1,0 +1,1 @@
+{"event":"options","more":{"choices":[{"name":"Haiku","value":"haiku"}],"option":"model"},"options":[{"category":{"category":"mode"},"description":"What the agent may do unasked","id":"mode","kind":{"choices":[{"name":"Default","value":"default"}],"control":"select","current":"default"},"name":"Mode"}],"page":{"count":2,"index":1}}

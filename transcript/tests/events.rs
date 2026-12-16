@@ -35,7 +35,7 @@ use brindle_transcript::{
     ChoiceEfforts, CompactionFacts, CompactionStatus, CompactionTrigger, Failure, FailureAction,
     FailureCategory, ModeKind, Severity, SkillMark, ToolHint,
 };
-use brindle_transcript::{MessagePhase, SetsOption};
+use brindle_transcript::{ListPage, MessagePhase, MoreChoices, SetsOption};
 use brindle_transcript::{
     Choice, Field, FieldKind, Form, FormValue, OtherAnswer, QuestionOutcome, TextFormat,
 };
@@ -359,7 +359,7 @@ fn forms(event: &Event) -> Vec<&'static str> {
         Event::Conversation { conversation } => {
             forms.push(continuation_form(&conversation.continuation));
         }
-        Event::Options { options } => {
+        Event::Options { options, .. } => {
             for option in options {
                 forms.push(category_form(&option.category));
                 forms.push(control_form(&option.kind));
@@ -1284,6 +1284,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
         (
             "commands",
             Event::Commands {
+                page: ListPage::WHOLE,
                 commands: vec![
                     SlashCommand {
                         name: "compact".into(),
@@ -1304,10 +1305,12 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                 ],
             },
         ),
-        ("commands-empty", Event::Commands { commands: vec![] }),
+        ("commands-empty", Event::commands(vec![])),
         (
             "options",
             Event::Options {
+                more: None,
+                page: ListPage::WHOLE,
                 options: vec![
                     select_option(
                         "mode",
@@ -1355,11 +1358,47 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                 ],
             },
         ),
-        ("options-empty", Event::Options { options: vec![] }),
+        ("options-empty", Event::options(vec![])),
+        // OpenSpec change `agents-bounds-no-silent-loss`, decision 5:
+        // protocol 4, amended. A page of a list in several, and a page
+        // continuing a select's choices.
+        (
+            "commands-page",
+            Event::Commands {
+                page: ListPage { index: 1, count: 3 },
+                commands: vec![SlashCommand {
+                    name: "context".into(),
+                    description: "Show current context usage".into(),
+                    hint: None,
+                    skill: None,
+                    sets: None,
+                    prefix: false,
+                }],
+            },
+        ),
+        (
+            "options-more",
+            Event::Options {
+                more: Some(MoreChoices {
+                    option: "model".into(),
+                    choices: vec![choice("haiku", "Haiku", None)],
+                }),
+                page: ListPage { index: 1, count: 2 },
+                options: vec![select_option(
+                    "mode",
+                    "Mode",
+                    OptionCategory::Mode,
+                    "default",
+                    vec![choice("default", "Default", None)],
+                )],
+            },
+        ),
         // OpenSpec change `agents-ui-reference-gaps`: protocol 4, amended.
         (
             "options-default",
             Event::Options {
+                more: None,
+                page: ListPage::WHOLE,
                 options: vec![SessionOption {
                     default: Some(OptionDefault {
                         choice: "default".into(),
@@ -1829,6 +1868,8 @@ fn fixtures() -> Vec<(&'static str, Event)> {
         (
             "options-recommended",
             Event::Options {
+                more: None,
+                page: ListPage::WHOLE,
                 options: vec![
                     SessionOption {
                         recommended: Some("sonnet".into()),
@@ -1867,6 +1908,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
         (
             "commands-skill",
             Event::Commands {
+                page: ListPage::WHOLE,
                 commands: vec![SlashCommand {
                     name: "review".into(),
                     description: "Review the change".into(),
@@ -1882,6 +1924,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
         (
             "commands-sets",
             Event::Commands {
+                page: ListPage::WHOLE,
                 commands: vec![SlashCommand {
                     name: "plan".into(),
                     description: "Switch to Plan mode".into(),

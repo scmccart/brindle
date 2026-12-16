@@ -1,4 +1,7 @@
-use crate::{Citation, Entry, EntryId, Event, FoldError, MessagePhase, Slot, Transcript, chunks, item_pieces};
+use crate::{
+    Citation, Entry, EntryId, Event, FoldError, MessagePhase, Slot, Transcript, chunks, command_pages, item_pieces,
+    option_pages,
+};
 
 /// The most a page or a fetched page holds, in entries' encoded length
 /// (OpenSpec change `agents-log-paging`, design decision 3).
@@ -313,15 +316,17 @@ impl Transcript {
         emit(Event::Agent {
             state: self.agent.clone(),
         })?;
+        // Each list in the pages the reducer sent it in (OpenSpec change
+        // `agents-bounds-no-silent-loss`, decision 5).
         if !self.commands.is_empty() {
-            emit(Event::Commands {
-                commands: self.commands.clone(),
-            })?;
+            for page in command_pages(&self.commands) {
+                emit(page)?;
+            }
         }
         if !self.options.is_empty() {
-            emit(Event::Options {
-                options: self.options.clone(),
-            })?;
+            for page in option_pages(&self.options) {
+                emit(page)?;
+            }
         }
         for plan in &self.plans {
             emit(Event::Plan { plan: plan.clone() })?;
@@ -1515,12 +1520,8 @@ mod tests {
                 .any(|event| matches!(event, Event::Commands { .. } | Event::Options { .. })),
             "empty lists are left out"
         );
-        let commands = Event::Commands {
-            commands: vec![compact()],
-        };
-        let options = Event::Options {
-            options: vec![mode_option("ask"), fast_option()],
-        };
+        let commands = Event::commands(vec![compact()]);
+        let options = Event::options(vec![mode_option("ask"), fast_option()]);
         server.apply(&commands).unwrap();
         server.apply(&options).unwrap();
         let replay = server.replay();
@@ -1550,9 +1551,7 @@ mod tests {
     #[test]
     fn a_replay_and_a_page_carry_the_plans_after_the_lists_and_a_fetch_none() {
         let mut server = long(10, 100);
-        let commands = Event::Commands {
-            commands: vec![compact()],
-        };
+        let commands = Event::commands(vec![compact()]);
         let first = Event::Plan {
             plan: checklist("", &[("a", ItemStatus::InProgress)]),
         };

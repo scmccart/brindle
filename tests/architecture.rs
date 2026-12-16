@@ -1467,6 +1467,7 @@ const PURE_MODULES: &[&str] = &[
     "term-core/src/kitty.rs",
     "term-core/src/directory.rs",
     "transcript/src/form.rs",
+    "transcript/src/list_pages.rs",
     "src/notify/kitty.rs",
     "src/grid_size.rs",
     "src/tab_note.rs",

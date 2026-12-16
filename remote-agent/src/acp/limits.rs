@@ -1028,7 +1028,7 @@ mod tests {
                 prefix: false,
             },
             MAX_COMMANDS,
-            |commands| Event::Commands { commands },
+            Event::commands,
         );
         let choices = MAX_CHOICES / 8;
         let options = filled(
@@ -1054,7 +1054,7 @@ mod tests {
                 recommended: None,
             },
             MAX_OPTIONS,
-            |options| Event::Options { options },
+            Event::options,
         );
         session.transcript.apply(&commands).expect("the commands");
         session.transcript.apply(&options).expect("the options");
@@ -1530,7 +1530,7 @@ mod tests {
             // Set, so its key is counted too.
             prefix: true,
         };
-        assert!(Event::Commands { commands: vec![plan_command] }.encoded_len() <= TEXT_CHUNK);
+        assert!(Event::commands(vec![plan_command]).encoded_len() <= TEXT_CHUNK);
         // The largest login state: methods at their encoded bound beside a
         // full message.
         let method = |n: usize| LoginMethod {

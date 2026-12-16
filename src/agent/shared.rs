@@ -800,7 +800,7 @@ mod tests {
             sets: None,
             prefix: false,
         };
-        Event::Commands { commands: vec![compact] }
+        Event::commands(vec![compact])
     }
 
     fn options() -> Event {
@@ -822,7 +822,7 @@ mod tests {
             default: None,
             recommended: None,
         };
-        Event::Options { options: vec![mode] }
+        Event::options(vec![mode])
     }
 
     /// `agents-commands` 4.1: each list event folds and says so, replacing
@@ -836,7 +836,7 @@ mod tests {
         shared.apply(&values(&[options()])).unwrap();
         assert_eq!(shared.take_changes(), Changes { lists_changed: true, ..Changes::default() });
         assert_eq!(shared.transcript().options().len(), 1);
-        shared.apply(&values(&[Event::Commands { commands: vec![] }])).unwrap();
+        shared.apply(&values(&[Event::commands(vec![])])).unwrap();
         assert!(shared.take_changes().lists_changed);
         assert!(shared.transcript().commands().is_empty(), "replaced whole");
 

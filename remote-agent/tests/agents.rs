@@ -378,11 +378,11 @@ fn shape(event: &Event) -> String {
         },
         Event::Rewound { from } => format!("rewound {from}"),
         Event::Window { from, earlier } => format!("window {from} {earlier}"),
-        Event::Commands { commands } => format!(
+        Event::Commands { commands, .. } => format!(
             "commands {}",
             commands.iter().map(|command| command.name.as_str()).collect::<Vec<_>>().join(" ")
         ),
-        Event::Options { options } => format!(
+        Event::Options { options, .. } => format!(
             "options {}",
             options.iter().map(|option| option.id.as_str()).collect::<Vec<_>>().join(" ")
         ),
