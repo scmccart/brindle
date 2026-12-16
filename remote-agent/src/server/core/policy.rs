@@ -30,8 +30,11 @@
 //!   ([`Stored`], [`agent_checkpoint_form`]), the budget of a replay's or
 //!   a fetch's page ([`page_budget`]), and which `AGENT_FETCH`es are
 //!   refused ([`agent_fetch_refusal`]). With change
-//!   `agents-shared-process`: the agent processes zones share
-//!   ([`processes`]).
+//!   `agents-checkpoint-partial-line`: a line still arriving counts beside
+//!   the base ([`SegmentSize`], [`live_after`]), and a holder that
+//!   negotiated H1 3 is appended to whatever its build
+//!   ([`holder_appends`]). With change `agents-shared-process`: the agent
+//!   processes zones share ([`processes`]).
 
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -45,7 +48,7 @@ use brindle_transcript::PAGE_BYTES;
 
 use super::clients::ClientToken;
 use super::sessions::{CHECKPOINT_AFTER, Life, Ownership, RestartStage};
-use crate::acp::checkpoint::{Written, WrittenChanges};
+use crate::acp::checkpoint::{LineWritten, Written, WrittenChanges};
 use crate::acp::reduce::{KeptValue, Moment, ThreadGone, brought_refusal};
 use super::{CLIENT_QUEUE_HIGH, CLIENT_QUEUE_LOW, MAX_LINGER, RECONNECT_GRACE, UNUSED_LIMIT};
 use crate::pty::Foreground;
@@ -712,12 +715,38 @@ pub(super) enum Stored {
     /// A base of `base` bytes (header included), then `appended` bytes of
     /// segments, the last numbered `seq`; `written` is what those records
     /// leave for the next segment (`agents-checkpoint-deltas` decision 5).
+    /// `live` is the bytes of the line still arriving that the segments
+    /// hold, not counting any of it in the base, so `live <= appended`
+    /// (`agents-checkpoint-partial-line` decision 2). It is refreshed on
+    /// every append ([`Stored::appended`], by [`live_after`]) and is 0
+    /// after a whole checkpoint ([`Stored::whole`]).
     Known {
         base: u64,
         appended: u64,
+        live: u64,
         seq: u32,
         written: Written,
     },
+}
+
+/// What [`agent_checkpoint_form`] and [`Stored::appended`] read of an
+/// encoded segment: its length, and what it wrote of the partial line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SegmentSize {
+    pub(super) len: u64,
+    pub(super) line: LineWritten,
+}
+
+/// The bytes of the line still arriving that the segments hold, after
+/// appending one that wrote `line` to segments holding `live` of it: a
+/// segment that doesn't continue the line leaves the old line's bytes
+/// dead (`agents-checkpoint-partial-line` decision 3).
+pub(super) fn live_after(live: u64, line: LineWritten) -> u64 {
+    match line {
+        LineWritten::None => 0,
+        LineWritten::Whole { len } => len,
+        LineWritten::Continued { added } => live.saturating_add(added),
+    }
 }
 
 impl Stored {
@@ -729,31 +758,36 @@ impl Stored {
         }
     }
 
-    /// After a whole checkpoint of `len` bytes, which left `written`.
+    /// After a whole checkpoint of `len` bytes, which left `written`: the
+    /// base holds the partial line, so no segment holds any of it.
     pub(super) fn whole(len: u64, written: Written) -> Self {
         Self::Known {
             base: len,
             appended: 0,
+            live: 0,
             seq: 0,
             written,
         }
     }
 
-    /// After a segment of `len` bytes, which wrote `changes`, is appended;
-    /// `Unknown` stays so.
-    pub(super) fn appended(self, len: u64, changes: WrittenChanges) -> Self {
+    /// After `segment`, which wrote `changes`, is appended; `Unknown` stays
+    /// so.
+    pub(super) fn appended(self, segment: SegmentSize, changes: WrittenChanges) -> Self {
         match self {
             Self::Unknown => Self::Unknown,
             Self::Known {
                 base,
                 appended,
+                live,
                 seq,
                 mut written,
             } => {
                 written.apply(changes);
+                let appended = appended.saturating_add(segment.len);
                 Self::Known {
                     base,
-                    appended: appended.saturating_add(len),
+                    appended,
+                    live: live_after(live, segment.line).min(appended),
                     seq: seq.saturating_add(1),
                     written,
                 }
@@ -771,15 +805,41 @@ pub(super) enum CheckpointForm {
     Append,
 }
 
+/// The first H1 version with `CHECKPOINT_APPEND`: the holder's own
+/// `APPEND_PROTOCOL`, the same number, as [`PIPES_PROTOCOL`] is its
+/// `SPAWN_PIPES` version.
+pub(super) const APPEND_PROTOCOL: u32 = 3;
+
+/// Whether a holder takes appended agent checkpoints
+/// (`agents-checkpoint-partial-line` decision 3), whatever its build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HolderAppends {
+    /// It negotiated H1 [`APPEND_PROTOCOL`] or later, which has
+    /// `CHECKPOINT_APPEND`.
+    Takes,
+    /// It hasn't welcomed the core, or negotiated below H1 3.
+    WholeOnly,
+}
+
+/// Whether a holder driven in H1 `protocol` (`None` before its
+/// `WELCOME`) takes appended checkpoints.
+pub(super) fn holder_appends(protocol: Option<u32>) -> HolderAppends {
+    if protocol.is_some_and(|protocol| protocol >= APPEND_PROTOCOL) {
+        HolderAppends::Takes
+    } else {
+        HolderAppends::WholeOnly
+    }
+}
+
 /// Whether a segment is worth encoding for a checkpoint due `at`: what is
 /// stored is known, it isn't a step-down, nothing was trimmed since, and
-/// the holder is of the core's build. Otherwise the checkpoint is whole
-/// whatever the segment's length.
+/// the holder takes appends (any build that negotiated H1 3). Otherwise
+/// the checkpoint is whole whatever the segment's length.
 pub(super) fn agent_appendable(
     stored: &Stored,
     at: AgentCheckpoint,
     trimmed: bool,
-    holder: Adoption,
+    holder: HolderAppends,
 ) -> bool {
     let known = match stored {
         Stored::Unknown => false,
@@ -789,33 +849,41 @@ pub(super) fn agent_appendable(
         AgentCheckpoint::StepDown => true,
         AgentCheckpoint::Stepped(_) | AgentCheckpoint::Detach => false,
     };
-    let own_build = match holder {
-        Adoption::Keep => true,
-        Adoption::Drain => false,
+    let takes = match holder {
+        HolderAppends::Takes => true,
+        HolderAppends::WholeOnly => false,
     };
-    known && !stepping_down && !trimmed && own_build
+    known && !stepping_down && !trimmed && takes
 }
 
-/// How an agent checkpoint due `at` is written (decision 9): appended
-/// when [`agent_appendable`] and the segment, `segment_len` bytes (`None`
-/// when none was encoded or it was too large), keeps the segments no
-/// larger than the base and the whole blob within
-/// [`MAX_CHECKPOINT_LEN`]; whole otherwise.
+/// How an agent checkpoint due `at` is written (`agents-log-paging`
+/// decision 9, `agents-checkpoint-partial-line` decision 2): appended when
+/// [`agent_appendable`] and the segment (`None` when none was encoded or
+/// it was too large) keeps both of these, whole otherwise:
+///
+/// - the segments' overhead, what they hold beyond the line still
+///   arriving, no larger than the base and that line together
+///   (`appended' - live' <= base + live'`), so the stored chain stays
+///   within about twice what a whole checkpoint written now would hold,
+///   and a line's own bytes never make it whole;
+/// - the whole blob within [`MAX_CHECKPOINT_LEN`].
 pub(super) fn agent_checkpoint_form(
     stored: &Stored,
     at: AgentCheckpoint,
-    segment_len: Option<u64>,
+    segment: Option<SegmentSize>,
     trimmed: bool,
-    holder: Adoption,
+    holder: HolderAppends,
 ) -> CheckpointForm {
     if !agent_appendable(stored, at, trimmed, holder) {
         return CheckpointForm::Whole;
     }
-    let (&Stored::Known { base, appended, .. }, Some(segment)) = (stored, segment_len) else {
+    let (&Stored::Known { base, appended, live, .. }, Some(segment)) = (stored, segment) else {
         return CheckpointForm::Whole;
     };
-    let segments = appended.saturating_add(segment);
-    if segments > base || base.saturating_add(segments) > MAX_CHECKPOINT_LEN {
+    let segments = appended.saturating_add(segment.len);
+    let live = live_after(live, segment.line).min(segments);
+    let overhead = segments.saturating_sub(live);
+    if overhead > base.saturating_add(live) || base.saturating_add(segments) > MAX_CHECKPOINT_LEN {
         CheckpointForm::Whole
     } else {
         CheckpointForm::Append
@@ -3311,20 +3379,27 @@ mod tests {
         Stored::Known {
             base: 1000,
             appended: 400,
+            live: 0,
             seq: 3,
             written: Written::default(),
         }
     }
     const STEPPED: AgentCheckpoint = AgentCheckpoint::Stepped(None);
+    const TAKES: HolderAppends = HolderAppends::Takes;
+
+    /// A segment of `len` bytes holding no partial line: events only.
+    fn events(len: u64) -> Option<SegmentSize> {
+        Some(SegmentSize {
+            len,
+            line: LineWritten::None,
+        })
+    }
 
     #[test]
-    fn a_checkpoint_is_appended_to_a_known_base_by_a_holder_of_the_cores_build() {
+    fn a_checkpoint_is_appended_to_a_known_base_by_a_holder_that_takes_appends() {
+        assert_eq!(agent_checkpoint_form(&known(), STEPPED, events(100), false, TAKES), CheckpointForm::Append);
         assert_eq!(
-            agent_checkpoint_form(&known(), STEPPED, Some(100), false, Adoption::Keep),
-            CheckpointForm::Append
-        );
-        assert_eq!(
-            agent_checkpoint_form(&known(), AgentCheckpoint::Detach, Some(600), false, Adoption::Keep),
+            agent_checkpoint_form(&known(), AgentCheckpoint::Detach, events(600), false, TAKES),
             CheckpointForm::Append,
             "segments as large as the base still append"
         );
@@ -3335,10 +3410,11 @@ mod tests {
                 .expect("it fits");
         let encoded = crate::acp::checkpoint::encode(&session).expect("it fits");
         assert_eq!(
-            known().appended(100, segment.changes.clone()),
+            known().appended(events(100).expect("a size"), segment.changes.clone()),
             Stored::Known {
                 base: 1000,
                 appended: 500,
+                live: 0,
                 seq: 4,
                 written: encoded.written.clone(),
             },
@@ -3349,21 +3425,22 @@ mod tests {
             Stored::Known {
                 base: 77,
                 appended: 0,
+                live: 0,
                 seq: 0,
                 written: encoded.written,
             }
         );
         assert_eq!(Stored::Unknown.next_seq(), 1);
-        assert_eq!(Stored::Unknown.appended(5, segment.changes), Stored::Unknown);
+        assert_eq!(Stored::Unknown.appended(events(5).expect("a size"), segment.changes), Stored::Unknown);
     }
 
     #[test]
     fn each_reason_to_write_a_checkpoint_whole() {
         let whole = |stored: &Stored,
                      at: AgentCheckpoint,
-                     segment: Option<u64>,
+                     segment: Option<SegmentSize>,
                      trimmed: bool,
-                     holder: Adoption| {
+                     holder: HolderAppends| {
             assert_eq!(
                 agent_checkpoint_form(stored, at, segment, trimmed, holder),
                 CheckpointForm::Whole,
@@ -3371,32 +3448,143 @@ mod tests {
             );
         };
         // Unknown: new, adopted, restarted, or after a holder's ERROR.
-        whole(&Stored::Unknown, STEPPED, Some(1), false, Adoption::Keep);
+        whole(&Stored::Unknown, STEPPED, events(1), false, TAKES);
         // A step-down: the next core adopts one compact base.
-        whole(&known(), AgentCheckpoint::StepDown, Some(1), false, Adoption::Keep);
+        whole(&known(), AgentCheckpoint::StepDown, events(1), false, TAKES);
         // A trim since the last checkpoint compacts it.
-        whole(&known(), STEPPED, Some(1), true, Adoption::Keep);
+        whole(&known(), STEPPED, events(1), true, TAKES);
         // The segments would outgrow the base.
-        whole(&known(), STEPPED, Some(601), false, Adoption::Keep);
+        whole(&known(), STEPPED, events(601), false, TAKES);
         // The blob would pass 96 MiB.
         let big = Stored::Known {
             base: MAX_CHECKPOINT_LEN / 2,
             appended: MAX_CHECKPOINT_LEN / 2 - 10,
+            live: 0,
             seq: 9,
             written: Written::default(),
         };
-        whole(&big, STEPPED, Some(11), false, Adoption::Keep);
+        whole(&big, STEPPED, events(11), false, TAKES);
         assert_eq!(
-            agent_checkpoint_form(&big, STEPPED, Some(10), false, Adoption::Keep),
+            agent_checkpoint_form(&big, STEPPED, events(10), false, TAKES),
             CheckpointForm::Append,
             "exactly 96 MiB still appends"
         );
         // A segment too large to encode, or none encoded.
-        whole(&known(), STEPPED, None, false, Adoption::Keep);
-        // A draining holder of another build.
-        whole(&known(), STEPPED, Some(1), false, Adoption::Drain);
-        assert!(!agent_appendable(&known(), STEPPED, false, Adoption::Drain));
-        assert!(agent_appendable(&known(), STEPPED, false, Adoption::Keep));
+        whole(&known(), STEPPED, None, false, TAKES);
+        // A holder that hasn't welcomed the core, or negotiated below H1 3.
+        whole(&known(), STEPPED, events(1), false, HolderAppends::WholeOnly);
+        assert!(!agent_appendable(&known(), STEPPED, false, HolderAppends::WholeOnly));
+        assert!(agent_appendable(&known(), STEPPED, false, TAKES));
+    }
+
+    /// `agents-checkpoint-partial-line` decision 2: the line still arriving
+    /// counts beside the base, and its bytes count as overhead once a
+    /// segment no longer continues it.
+    #[test]
+    fn a_line_still_arriving_counts_beside_the_base() {
+        const KIB: u64 = 1024;
+        const MIB: u64 = 1024 * KIB;
+        let form = |base: u64, appended: u64, live: u64, segment: SegmentSize| {
+            let stored = Stored::Known {
+                base,
+                appended,
+                live,
+                seq: 7,
+                written: Written::default(),
+            };
+            agent_checkpoint_form(&stored, STEPPED, Some(segment), false, TAKES)
+        };
+        let step = 512 * KIB;
+        // A line continued to 4 MiB under a 4 KiB base, about 1 KiB of
+        // other fields a record: appended.
+        let continued = SegmentSize {
+            len: step + KIB,
+            line: LineWritten::Continued { added: step },
+        };
+        assert_eq!(form(4 * KIB, 4 * MIB - step + 7 * KIB, 4 * MIB - step, continued), CheckpointForm::Append);
+        // The same bytes as events: whole.
+        let as_events = SegmentSize {
+            len: step + KIB,
+            line: LineWritten::None,
+        };
+        assert_eq!(form(4 * KIB, 4 * MIB - step + 7 * KIB, 0, as_events), CheckpointForm::Whole);
+        // The line ended after 8 MiB held in segments: its bytes are
+        // overhead now, and the next checkpoint is whole.
+        let small = SegmentSize {
+            len: KIB,
+            line: LineWritten::None,
+        };
+        assert_eq!(form(4 * KIB, 8 * MIB + 16 * KIB, 8 * MIB, small), CheckpointForm::Whole);
+        // A new line started: the old line's bytes are overhead, the new
+        // line's live.
+        let new_line = SegmentSize {
+            len: KIB + 100,
+            line: LineWritten::Whole { len: 100 },
+        };
+        assert_eq!(form(4 * KIB, 2 * MIB + 4 * KIB, 2 * MIB, new_line), CheckpointForm::Whole);
+        assert_eq!(
+            form(4 * MIB, 2 * MIB + 4 * KIB, 2 * MIB, new_line),
+            CheckpointForm::Append,
+            "under a base larger than the dead bytes it still appends"
+        );
+        // A long new line, written whole by its first segment, is live.
+        let long_new = SegmentSize {
+            len: 3 * MIB + KIB,
+            line: LineWritten::Whole { len: 3 * MIB },
+        };
+        assert_eq!(form(4 * KIB, 2 * KIB, 0, long_new), CheckpointForm::Append);
+        // The 96 MiB check still binds, however much of it is live.
+        let half = MAX_CHECKPOINT_LEN / 2;
+        let tail = |len: u64| SegmentSize {
+            len,
+            line: LineWritten::Continued { added: len },
+        };
+        assert_eq!(form(half, half - 10, half - 20, tail(11)), CheckpointForm::Whole);
+        assert_eq!(form(half, half - 10, half - 20, tail(10)), CheckpointForm::Append);
+        // What is live after each kind of segment.
+        assert_eq!(live_after(500, LineWritten::None), 0);
+        assert_eq!(live_after(500, LineWritten::Whole { len: 30 }), 30);
+        assert_eq!(live_after(500, LineWritten::Continued { added: 30 }), 530);
+        assert_eq!(live_after(u64::MAX, LineWritten::Continued { added: 30 }), u64::MAX);
+        // `Stored::appended` carries it, and never past the segments' bytes.
+        let stored = |appended, live| Stored::Known {
+            base: 4 * KIB,
+            appended,
+            live,
+            seq: 1,
+            written: Written::default(),
+        };
+        let session = crate::acp::reduce::AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix);
+        let changes = crate::acp::checkpoint::encode_segment(&session, Vec::new(), Vec::new(), 2, &Written::default())
+            .expect("it fits")
+            .changes;
+        let live_of = |stored: Stored| match stored {
+            Stored::Known { live, appended, .. } => (live, appended),
+            Stored::Unknown => panic!("known"),
+        };
+        assert_eq!(live_of(stored(KIB, 0).appended(continued, changes.clone())), (step, 2 * KIB + step));
+        assert_eq!(live_of(stored(KIB + step, step).appended(continued, changes.clone())), (2 * step, 2 * KIB + 2 * step));
+        assert_eq!(live_of(stored(KIB + step, step).appended(small, changes.clone())), (0, 2 * KIB + step));
+        assert_eq!(live_of(stored(0, 0).appended(tail(10), changes)), (10, 10));
+    }
+
+    /// `agents-checkpoint-partial-line` decision 3: appends go to any
+    /// holder that negotiated H1 3, its build aside.
+    #[test]
+    fn a_holder_that_negotiated_h1_3_takes_appends_whatever_its_build() {
+        assert_eq!(APPEND_PROTOCOL, 3);
+        assert_eq!(holder_appends(None), HolderAppends::WholeOnly, "not welcomed yet");
+        assert_eq!(holder_appends(Some(1)), HolderAppends::WholeOnly);
+        assert_eq!(holder_appends(Some(2)), HolderAppends::WholeOnly);
+        assert_eq!(holder_appends(Some(3)), HolderAppends::Takes);
+        assert_eq!(holder_appends(Some(4)), HolderAppends::Takes);
+        // A draining holder of another build that negotiated H1 3 appends,
+        // as one of the core's build does.
+        assert_eq!(adoption("b0", "b1"), Adoption::Drain);
+        assert_eq!(
+            agent_checkpoint_form(&known(), STEPPED, events(100), false, holder_appends(Some(3))),
+            CheckpointForm::Append
+        );
     }
 
     #[test]
@@ -3447,14 +3635,24 @@ mod tests {
     struct Checkpointing {
         session: crate::acp::reduce::AgentSession,
         stored: Stored,
+        /// Whether the holder takes appends (`agents-checkpoint-partial-line`
+        /// decision 3): a holder of another build that negotiated H1 3 does.
+        holder: HolderAppends,
         unsaved: Vec<brindle_transcript::Event>,
         threads: Vec<(brindle_transcript::ThreadId, brindle_transcript::Event)>,
         since: u64,
         written: u64,
         records: u64,
+        /// The whole checkpoints written, and the segments.
+        wholes: u64,
         wholes_after_trims: u64,
         /// The encoded length of every event the session applied.
         added: u64,
+        /// The encoded length of the events the appended segments carried,
+        /// before a segment merges them (so at least what they hold).
+        events: u64,
+        /// The form and length of the last checkpoint written.
+        last: Option<(CheckpointForm, u64)>,
         /// What the holder stores: the last base and its segments.
         blob: Vec<u8>,
         now: Instant,
@@ -3465,13 +3663,17 @@ mod tests {
             Self {
                 session,
                 stored: Stored::Unknown,
+                holder: HolderAppends::Takes,
                 unsaved: Vec::new(),
                 threads: Vec::new(),
                 since: 0,
                 written: 0,
                 records: 0,
+                wholes: 0,
                 wholes_after_trims: 0,
                 added: 0,
+                events: 0,
+                last: None,
                 blob: Vec::new(),
                 now: Instant::now(),
             }
@@ -3521,28 +3723,36 @@ mod tests {
             let gain = self.partial_gain();
             let unsaved = std::mem::take(&mut self.unsaved);
             let segment = match &self.stored {
-                Stored::Known { written, .. }
-                    if agent_appendable(&self.stored, at, trimmed, Adoption::Keep) =>
-                {
+                Stored::Known { written, .. } if agent_appendable(&self.stored, at, trimmed, self.holder) => {
                     encode_segment(&self.session, unsaved, threads, self.stored.next_seq(), written).ok()
                 }
                 Stored::Known { .. } | Stored::Unknown => None,
             };
-            let len = segment.as_ref().map(|segment| segment.bytes.len() as u64);
+            let size = segment.as_ref().map(|segment| SegmentSize {
+                len: segment.bytes.len() as u64,
+                line: segment.line,
+            });
             self.records += 1;
-            let form = agent_checkpoint_form(&self.stored, at, len, trimmed, Adoption::Keep);
+            let form = agent_checkpoint_form(&self.stored, at, size, trimmed, self.holder);
             match (form, segment) {
                 (CheckpointForm::Whole, _) | (CheckpointForm::Append, None) => {
                     let encoded = encode(&self.session).expect("it fits");
-                    self.written += encoded.bytes.len() as u64;
-                    self.stored = Stored::whole(encoded.bytes.len() as u64, encoded.written);
+                    let len = encoded.bytes.len() as u64;
+                    self.written += len;
+                    self.wholes += 1;
+                    self.last = Some((CheckpointForm::Whole, len));
+                    self.stored = Stored::whole(len, encoded.written);
                     self.blob = encoded.bytes;
                     if trimmed {
                         self.wholes_after_trims += 1;
                     }
                 }
                 (CheckpointForm::Append, Some(segment)) => {
-                    let len = segment.bytes.len() as u64;
+                    let size = SegmentSize {
+                        len: segment.bytes.len() as u64,
+                        line: segment.line,
+                    };
+                    let len = size.len;
                     assert!(
                         len <= events_len + gain + RECORD_ALLOWANCE,
                         "segment {} is {len} bytes for {events_len} of events and {gain} of \
@@ -3550,12 +3760,27 @@ mod tests {
                         self.stored.next_seq()
                     );
                     self.written += len;
+                    self.events += events_len;
+                    self.last = Some((CheckpointForm::Append, len));
                     let stored = std::mem::replace(&mut self.stored, Stored::Unknown);
-                    self.stored = stored.appended(len, segment.changes);
+                    self.stored = stored.appended(size, segment.changes);
                     self.blob.extend_from_slice(&segment.bytes);
                 }
             }
             self.since = 0;
+        }
+
+        /// What is stored, as `(base, appended, live)`.
+        fn known(&self) -> (u64, u64, u64) {
+            match self.stored {
+                Stored::Known { base, appended, live, .. } => (base, appended, live),
+                Stored::Unknown => panic!("nothing stored is known"),
+            }
+        }
+
+        /// Whether the holder's blob decodes to the live session.
+        fn decodes(&self) -> bool {
+            crate::acp::checkpoint::decode(&self.blob, self.now).is_ok_and(|decoded| decoded == self.session)
         }
     }
 
@@ -3603,6 +3828,10 @@ mod tests {
         assert!(core.session.transcript().dropped() > 0, "the log was trimmed");
         assert!(core.wholes_after_trims > 0);
         let bound = 4 * added + core.wholes_after_trims * LOG_LIMIT as u64;
+        eprintln!(
+            "64 MiB conversation: written={} added={added} records={} wholes_after_trims={}",
+            core.written, core.records, core.wholes_after_trims
+        );
         assert!(
             core.written < bound,
             "{} bytes written for {added} added and {} trims (bound {bound})",
@@ -3711,5 +3940,374 @@ mod tests {
             "written={} added={added} records={} wholes_after_trims={}",
             core.written, core.records, core.wholes_after_trims
         );
+    }
+
+    // agents-checkpoint-partial-line 2.3–2.5: a line still arriving.
+
+    const KIB: usize = 1024;
+    const MIB: usize = 1024 * KIB;
+
+    /// A session greeted and given its ACP session (`s1`), checkpointed
+    /// the way the core does.
+    fn ready_core() -> Checkpointing {
+        use brindle_remote_protocol::serde_json::json;
+        use crate::acp::reduce::{AgentSession, Input};
+        let mut session = AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix);
+        crate::acp::reduce::greeted(&mut session, json!({"protocolVersion": 1}), Instant::now());
+        let mut core = Checkpointing::new(session);
+        core.step(Input::Stdout(&json_line(json!({"jsonrpc": "2.0", "id": 2,
+            "result": {"sessionId": "s1"}}))));
+        core
+    }
+
+    /// Sends a prompt and returns its JSON-RPC id.
+    fn prompt(core: &mut Checkpointing) -> u64 {
+        use crate::acp::reduce::{Command, Input};
+        let out = core.step(Input::Command(Command::prompt("go on")));
+        assert_eq!(out.reply, Some(Ok(())));
+        let sent: brindle_remote_protocol::serde_json::Value =
+            brindle_remote_protocol::serde_json::from_slice(out.stdin.split(|b| *b == b'\n').next().expect("a line"))
+                .expect("JSON");
+        sent["id"].as_u64().expect("the prompt's id")
+    }
+
+    fn end_turn(core: &mut Checkpointing, id: u64) {
+        use brindle_remote_protocol::serde_json::json;
+        core.step(crate::acp::reduce::Input::Stdout(&json_line(
+            json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "end_turn"}}),
+        )));
+    }
+
+    fn message(text: &str) -> Vec<u8> {
+        use brindle_remote_protocol::serde_json::json;
+        json_line(json!({"jsonrpc": "2.0", "method": "session/update",
+            "params": {"sessionId": "s1", "update": {"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": text}}}}))
+    }
+
+    /// A `tool_call_update` line of `len` bytes, a text its content, with
+    /// its newline left off.
+    fn long_line(len: usize) -> Vec<u8> {
+        use brindle_remote_protocol::serde_json::json;
+        let line = |text: String| {
+            json_line(json!({"jsonrpc": "2.0", "method": "session/update",
+                "params": {"sessionId": "s1", "update": {"sessionUpdate": "tool_call_update",
+                "toolCallId": "toolu_long", "status": "completed",
+                "content": [{"type": "content", "content": {"type": "text", "text": text}}]}}}))
+        };
+        let envelope = line(String::new()).len() - 1;
+        let mut line = line("z".repeat(len - envelope));
+        assert_eq!(line.pop(), Some(b'\n'));
+        assert_eq!(line.len(), len);
+        line
+    }
+
+    /// Spec "A long line in a new session": an 8 MiB line in 64 KiB reads
+    /// under a base of a few KiB is checkpointed by appends alone, each of
+    /// its bytes sent once, and the holder's blob decodes to the session.
+    #[test]
+    fn checkpoints_of_a_long_line_in_a_new_session_carry_it_once() {
+        use crate::acp::lines::MAX_LINE;
+        use crate::acp::reduce::Input;
+        let mut core = ready_core();
+        prompt(&mut core);
+        let (base, ..) = core.known();
+        assert!(base < 16 * KIB as u64, "a base of a few KiB: {base}");
+        let (written, records, wholes, events) = (core.written, core.records, core.wholes, core.events);
+        for piece in long_line(MAX_LINE).chunks(64 * KIB) {
+            core.step(Input::Stdout(piece));
+        }
+        let sent = core.written - written;
+        let records = core.records - records;
+        let events = core.events - events;
+        let bound = MAX_LINE as u64 + RECORD_ALLOWANCE * records + events;
+        eprintln!("long line in a new session: written={sent} records={records} events={events} bound={bound}");
+        assert_eq!(core.wholes, wholes, "no whole checkpoint while the line arrives");
+        assert!(records >= 14, "{records} checkpoints");
+        assert!(
+            sent <= bound,
+            "{sent} bytes written for a line of {MAX_LINE} in {records} records and {events} of events \
+             (bound {bound})"
+        );
+        core.step(Input::Stdout(b"\n"));
+        core.checkpoint(AgentCheckpoint::Detach);
+        assert!(core.decodes(), "what the holder stores decodes to the live session");
+    }
+
+    /// Spec "The line ends": once a long line held in segments ends, its
+    /// bytes count as overhead, so the whole checkpoint comes once they and
+    /// the events after them outgrow the base. Were they still counted as
+    /// live, the segments would pass the base by them before it came.
+    #[test]
+    fn a_long_line_that_ended_counts_as_overhead_until_a_whole_checkpoint_drops_it() {
+        use crate::acp::reduce::Input;
+        let mut core = ready_core();
+        // A log of about 6 MiB, then a base of it, as after an adoption.
+        let text = "x".repeat(64 * KIB);
+        for _ in 0..6 {
+            let id = prompt(&mut core);
+            for _ in 0..16 {
+                core.step(Input::Stdout(&message(&text)));
+            }
+            end_turn(&mut core, id);
+        }
+        core.stored = Stored::Unknown;
+        let id = prompt(&mut core);
+        let (base, ..) = core.known();
+        assert!(base > 6 * MIB as u64, "a base of {base}");
+        let wholes = core.wholes;
+        for piece in long_line(3 * MIB / 2).chunks(64 * KIB) {
+            core.step(Input::Stdout(piece));
+        }
+        assert_eq!(core.wholes, wholes, "appended while it arrives");
+        let (_, _, dead) = core.known();
+        assert!(dead > MIB as u64, "{dead} bytes of the line in segments");
+        core.step(Input::Stdout(b"\n"));
+        end_turn(&mut core, id);
+        assert_eq!(core.wholes, wholes, "still appended under the large base");
+        let (_, appended, live) = core.known();
+        assert_eq!(live, 0, "the line ended");
+        assert!(appended > dead);
+        // Turns of one 64 KiB message each until the whole checkpoint: the
+        // segments, the line's bytes among them, never pass the base.
+        let mut after = 0;
+        while core.wholes == wholes {
+            let (base_now, appended, live) = core.known();
+            assert_eq!((base_now, live), (base, 0));
+            assert!(appended <= base, "{appended} appended under a base of {base}, {dead} of a line that ended");
+            let id = prompt(&mut core);
+            core.step(Input::Stdout(&message(&text)));
+            end_turn(&mut core, id);
+            after += text.len();
+            assert!(after < 2 * base as usize, "no whole checkpoint after {after} bytes of events");
+        }
+        assert!(after > 0);
+        assert!(core.decodes());
+    }
+
+    /// Spec "The line passes its bound": past `MAX_LINE` nothing of it is
+    /// live, its stored bytes are overhead, and the next whole checkpoint
+    /// holds only the scan, so it is small.
+    #[test]
+    fn a_line_past_its_bound_leaves_nothing_live_and_the_next_whole_checkpoint_is_small() {
+        use crate::acp::lines::MAX_LINE;
+        use crate::acp::reduce::Input;
+        let mut core = ready_core();
+        prompt(&mut core);
+        let wholes = core.wholes;
+        for piece in long_line(MAX_LINE).chunks(64 * KIB) {
+            core.step(Input::Stdout(piece));
+        }
+        assert_eq!(core.wholes, wholes);
+        let (_, _, live) = core.known();
+        assert!(live > 7 * MIB as u64, "{live} live");
+        let more = vec![b'z'; 64 * KIB];
+        for _ in 0..12 {
+            let before = core.wholes;
+            core.step(Input::Stdout(&more));
+            if core.wholes > before {
+                let Some((CheckpointForm::Whole, len)) = core.last else {
+                    panic!("a whole checkpoint");
+                };
+                assert!(len < 64 * KIB as u64, "a whole checkpoint of {len} bytes past the bound");
+            }
+        }
+        assert_eq!(core.wholes, wholes + 1, "one whole checkpoint, then appends");
+        let (_, _, live) = core.known();
+        assert_eq!(live, 0);
+        core.step(Input::Stdout(b"\n"));
+        core.checkpoint(AgentCheckpoint::Detach);
+        assert!(core.decodes());
+    }
+
+    /// Spec "A whole checkpoint for another reason": a trim among the
+    /// unsaved events while a line arrives makes one checkpoint whole,
+    /// holding the line so far, and the ones after it append.
+    #[test]
+    fn a_trim_while_a_line_arrives_writes_one_whole_checkpoint_then_appends() {
+        use crate::acp::lines::MAX_LINE;
+        use crate::acp::reduce::Input;
+        let mut core = ready_core();
+        prompt(&mut core);
+        let wholes = core.wholes;
+        let line = long_line(MAX_LINE);
+        let (first, rest) = line.split_at(3 * MIB);
+        for piece in first.chunks(64 * KIB) {
+            core.step(Input::Stdout(piece));
+        }
+        assert_eq!(core.wholes, wholes);
+        // As the core sees a trim of the log among the events since the
+        // last checkpoint.
+        core.unsaved.push(brindle_transcript::Event::Trimmed {
+            through: brindle_transcript::EntryId(1),
+            dropped: 0,
+        });
+        let mut whole_len = None;
+        for piece in rest.chunks(64 * KIB) {
+            let before = core.wholes;
+            core.step(Input::Stdout(piece));
+            if core.wholes > before {
+                let Some((CheckpointForm::Whole, len)) = core.last else {
+                    panic!("a whole checkpoint");
+                };
+                whole_len.get_or_insert(len);
+            }
+        }
+        assert_eq!(core.wholes, wholes + 1, "one whole checkpoint, then appends");
+        assert_eq!(core.wholes_after_trims, 1);
+        let whole_len = whole_len.expect("the trim's whole checkpoint");
+        assert!(whole_len > 3 * MIB as u64, "it holds the line so far: {whole_len}");
+        core.step(Input::Stdout(b"\n"));
+        core.checkpoint(AgentCheckpoint::Detach);
+        assert!(core.decodes());
+    }
+
+    /// Decision 3: a holder of another build that negotiated H1 3 gets the
+    /// records one of the core's build gets; one that takes no appends gets
+    /// only whole checkpoints.
+    #[test]
+    fn a_holder_of_another_build_that_negotiated_h1_3_gets_the_same_checkpoints() {
+        use crate::acp::reduce::Input;
+        let run = |holder: HolderAppends| {
+            let mut core = ready_core();
+            core.holder = holder;
+            let id = prompt(&mut core);
+            for piece in long_line(2 * MIB).chunks(64 * KIB) {
+                core.step(Input::Stdout(piece));
+            }
+            core.step(Input::Stdout(b"\n"));
+            end_turn(&mut core, id);
+            assert!(core.decodes());
+            (core.written, core.records, core.wholes)
+        };
+        // The holder's build reaches the policy only as whether it drains.
+        assert_eq!(adoption("b1", "b1"), Adoption::Keep);
+        assert_eq!(adoption("b0", "b1"), Adoption::Drain);
+        let own = run(holder_appends(Some(PIPES_PROTOCOL)));
+        let other = run(holder_appends(Some(3)));
+        assert_eq!(own, other);
+        // The first, and the one compacting the line once it ended under a
+        // base of a few KiB.
+        assert_eq!(own.2, 2, "{own:?}");
+        let (_, records, wholes) = run(HolderAppends::WholeOnly);
+        assert_eq!(wholes, records);
+    }
+
+    /// A fixed-seed xorshift, so the property run is the same every time.
+    struct XorShift(u64);
+
+    impl XorShift {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n.max(1) as u64) as usize
+        }
+    }
+
+    /// Decision 2's bounds over random long lines, reads, prompts, answers,
+    /// messages, line ends and adoptions: after every checkpoint the holder's
+    /// blob decodes to the session, `live <= appended`, an appended chain
+    /// stays within twice the base and the live line (plus the last
+    /// segment), and while a line that started after the last whole
+    /// checkpoint arrives, the segments hold its bytes so far (`live`, which
+    /// `LineWritten` reports and the checkpoint tests match to the bytes the
+    /// records carry).
+    #[test]
+    fn random_long_lines_keep_the_stored_chain_within_twice_a_whole_checkpoint() {
+        use crate::acp::lines::Partial;
+        use crate::acp::reduce::Input;
+        let mut rng = XorShift(0x5eed_9a27_1a1e_0001);
+        let (mut checkpoints, mut appends, mut held) = (0u64, 0u64, 0u64);
+        for _ in 0..10 {
+            let mut core = ready_core();
+            let mut prompt_id: Option<u64> = None;
+            // The line arriving, how much of it is fed, and the whole
+            // checkpoints written when it started.
+            let mut line: Option<(Vec<u8>, usize, u64)> = None;
+            for _ in 0..80 {
+                // Checks the checkpoint a step wrote, if it wrote one.
+                let mut checked = |core: &mut Checkpointing, records: u64, line: Option<u64>| {
+                    if core.records == records {
+                        return;
+                    }
+                    checkpoints += 1;
+                    assert!(core.decodes(), "what the holder stores decodes to the live session");
+                    let (base, appended, live) = core.known();
+                    assert!(live <= appended, "{live} live of {appended} appended");
+                    match core.last {
+                        Some((CheckpointForm::Append, len)) => {
+                            appends += 1;
+                            assert!(
+                                base + appended <= 2 * (base + live) + len,
+                                "a chain of {base} + {appended}, {live} of it live"
+                            );
+                        }
+                        Some((CheckpointForm::Whole, _)) | None => {}
+                    }
+                    if line == Some(core.wholes) {
+                        let Partial::Collecting(bytes) = core.session.lines().partial() else {
+                            panic!("the line is collected");
+                        };
+                        assert_eq!(live, bytes.len() as u64, "the segments hold the line so far");
+                        held += 1;
+                    }
+                };
+                let records = core.records;
+                let started = line.as_ref().map(|(_, _, started)| *started);
+                match rng.below(16) {
+                    0 => {
+                        if prompt_id.is_none() {
+                            prompt_id = Some(prompt(&mut core));
+                            checked(&mut core, records, started);
+                        }
+                    }
+                    1 => {
+                        if line.is_none()
+                            && let Some(id) = prompt_id.take()
+                        {
+                            end_turn(&mut core, id);
+                            checked(&mut core, records, None);
+                        }
+                    }
+                    2 => {
+                        // An adoption: nothing stored is known, nothing unsaved.
+                        core.stored = Stored::Unknown;
+                        core.unsaved.clear();
+                        core.threads.clear();
+                    }
+                    3 => {
+                        if line.is_none() {
+                            let text = "m".repeat(1 + rng.below(32 * KIB));
+                            core.step(Input::Stdout(&message(&text)));
+                            checked(&mut core, records, None);
+                        }
+                    }
+                    _ => {
+                        let wholes = core.wholes;
+                        let (bytes, fed, started) = line.get_or_insert_with(|| {
+                            (long_line(512 + rng.below(3 * MIB)), 0, wholes)
+                        });
+                        let started = *started;
+                        let to = (*fed + 1 + rng.below(256 * KIB)).min(bytes.len());
+                        let piece = bytes[*fed..to].to_vec();
+                        *fed = to;
+                        let done = to == bytes.len();
+                        core.step(Input::Stdout(&piece));
+                        checked(&mut core, records, Some(started));
+                        if done {
+                            line = None;
+                            let records = core.records;
+                            core.step(Input::Stdout(b"\n"));
+                            checked(&mut core, records, None);
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("random long lines: checkpoints={checkpoints} appends={appends} held={held}");
+        // The run reaches each case it checks.
+        assert!(appends > checkpoints / 3, "{appends} of {checkpoints} appended");
+        assert!(held > appends / 4, "a line's bytes checked held {held} times");
     }
 }

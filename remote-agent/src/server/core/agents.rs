@@ -1794,10 +1794,7 @@ impl<L: EventLoop> Core<L> {
         let Some(holder) = self.sessions.get(&id).map(|session| session.holder) else {
             return;
         };
-        let adoption = self
-            .holders
-            .get(&holder)
-            .map_or(policy::Adoption::Drain, |holder| holder.adoption());
+        let appends = policy::holder_appends(self.holders.get(&holder).and_then(|holder| holder.protocol()));
         let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) else {
             return;
         };
@@ -1820,14 +1817,17 @@ impl<L: EventLoop> Core<L> {
         let threads = std::mem::take(&mut agent.unsaved_threads);
         let segment = match &agent.stored {
             Stored::Known { written, .. }
-                if policy::agent_appendable(&agent.stored, at, trimmed, adoption) =>
+                if policy::agent_appendable(&agent.stored, at, trimmed, appends) =>
             {
                 checkpoint::encode_segment(acp, unsaved, threads, agent.stored.next_seq(), written).ok()
             }
             Stored::Known { .. } | Stored::Unknown => None,
         };
-        let segment_len = segment.as_ref().map(|segment| segment.bytes.len() as u64);
-        let form = policy::agent_checkpoint_form(&agent.stored, at, segment_len, trimmed, adoption);
+        let size = segment.as_ref().map(|segment| policy::SegmentSize {
+            len: segment.bytes.len() as u64,
+            line: segment.line,
+        });
+        let form = policy::agent_checkpoint_form(&agent.stored, at, size, trimmed, appends);
         let encoded = match (form, segment) {
             (CheckpointForm::Append, Some(segment)) => Ok(ToStore::Append(segment)),
             (CheckpointForm::Append, None) | (CheckpointForm::Whole, _) => {
@@ -1855,8 +1855,11 @@ impl<L: EventLoop> Core<L> {
                         (encoded.bytes, h1::BlobForm::Whole)
                     }
                     ToStore::Append(segment) => {
-                        let len = segment.bytes.len() as u64;
-                        agent.stored = stored.appended(len, segment.changes);
+                        let size = policy::SegmentSize {
+                            len: segment.bytes.len() as u64,
+                            line: segment.line,
+                        };
+                        agent.stored = stored.appended(size, segment.changes);
                         (segment.bytes, h1::BlobForm::Append)
                     }
                 };
@@ -2324,9 +2327,9 @@ mod tests {
         agent.stored = Stored::whole(100, checkpoint::Written::default());
         agent.unsaved.push(Event::Agent { state: AgentState::starting() });
         let at = AgentCheckpoint::Stepped(Some(reduce::Moment::Stopped));
-        assert!(policy::agent_appendable(&agent.stored, at, false, policy::Adoption::Keep));
+        assert!(policy::agent_appendable(&agent.stored, at, false, policy::HolderAppends::Takes));
         agent.forget_stored();
-        assert!(!policy::agent_appendable(&agent.stored, at, false, policy::Adoption::Keep));
+        assert!(!policy::agent_appendable(&agent.stored, at, false, policy::HolderAppends::Takes));
         assert!(agent.unsaved.is_empty());
     }
 }
