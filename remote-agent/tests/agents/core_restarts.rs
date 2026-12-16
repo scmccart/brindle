@@ -337,3 +337,21 @@ fn a_login_running_when_the_core_is_killed_is_carried_on_by_the_next_core() {
     assert_eq!(methods(&record), ["initialize", "session/new", "authenticate", "session/new"]);
     assert_eq!(sent(&record, "session/new", 1)["id"], json!(4), "the request ids go on");
 }
+
+/// `agents-bounds-no-silent-loss` 4.7: lists the core sent in pages are
+/// restored whole by the next core, which replays them in pages.
+#[test]
+fn long_lists_survive_a_core_restart() {
+    let token = "token-agent-long-lists-kill";
+    let (mut dir, mut client) = agent_core("agent-long-lists-kill", &[]);
+    let (script, _) = with_long_lists(&dir.path, "long-lists-kill", RESUME_AND_LOAD);
+    let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
+    let before = client.transcript_until(id, "holds both long lists", holds_long_lists);
+
+    let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {});
+    client.reconnect_replay();
+    let log = client.transcript(id);
+    assert_eq!(log.commands(), before.commands());
+    assert_eq!(log.options(), before.options());
+    assert!(holds_long_lists(&log));
+}
