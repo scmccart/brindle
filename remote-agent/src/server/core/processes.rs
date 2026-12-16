@@ -25,10 +25,10 @@
 //!   it (`share::target`), with every member's `stream` moved past it; a
 //!   line every member counts reaches them all, and only the first one's
 //!   answer is written, so the agent gets one. A line naming an ACP
-//!   session no member holds is kept while a member waits for its
-//!   `session/new` answer, and given to the member that then holds it
-//!   (Copilot sends a session's `available_commands_update` before the
-//!   answer). Members write through the connection, which counts what was
+//!   session no member holds is kept by the connection (`Connection::
+//!   hold`, bounded in bytes) while a member waits for its `session/new`
+//!   answer, and given to the member that then holds it (Copilot sends a
+//!   session's `available_commands_update` before the answer). Members write through the connection, which counts what was
 //!   written and what the agent showed it read; each step is given the
 //!   room, and waiting members are stepped `Tick` when it grows.
 //! - **Leaving** ([`Core::leave_process`]): a member's hang-up leaves its
@@ -54,7 +54,7 @@
 //!   is hung up, a record with no process is lost, and an agent pipe
 //!   session with no `share` (a dev build's) is hung up with a log line.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::NonZeroU32;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::OnceLock;
@@ -79,9 +79,6 @@ use crate::server::fault;
 
 /// The version an agent's `initialize` names as the client's: the core's.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// The most lines a process keeps for a session no member holds yet.
-const HELD_LINES: usize = 64;
 
 /// What a routing fault tells each member (decision 13).
 const ROUTING_FAILED: &str = "the terminal server's handling of the shared agent process failed";
@@ -185,9 +182,6 @@ pub(super) struct AgentProcess {
     /// Adopted as exited while no core ran: its code, stepped once its
     /// stderr tail comes.
     exit: Option<Option<i32>>,
-    /// Lines naming an ACP session no member holds yet, kept while a member
-    /// waits for its `session/new` answer.
-    held: VecDeque<Routed>,
     /// An adopted process's tail, until its holder's records are all in.
     tail: Option<Vec<u8>>,
     /// What its records wrote while it was adopted, written once its
@@ -384,7 +378,6 @@ impl<L: EventLoop> Core<L> {
                 base: 0,
                 adopting: None,
                 exit: None,
-                held: VecDeque::new(),
                 tail: None,
                 early: Vec::new(),
                 faulted: false,
@@ -723,10 +716,13 @@ impl<L: EventLoop> Core<L> {
                     && creating
                     && let Some(entry) = self.processes.get_mut(&process)
                 {
-                    if entry.held.len() == HELD_LINES {
-                        entry.held.pop_front();
+                    let dropped = entry.connection.hold(line);
+                    if dropped > 0 {
+                        log!(
+                            "agent process {}: let {dropped} line(s) for a session no member holds go",
+                            process.session()
+                        );
                     }
-                    entry.held.push_back(line);
                 }
             }
             Target::Everyone => {
@@ -775,17 +771,13 @@ impl<L: EventLoop> Core<L> {
             let Some(entry) = self.processes.get_mut(&process) else {
                 return;
             };
-            if entry.held.is_empty() {
+            if !entry.connection.holds_lines() {
                 return;
             }
-            let owns = {
-                let acp = self.sessions.get(&id).and_then(|session| session.agent_ref()).and_then(|agent| agent.acp());
-                let Some(acp) = acp else {
-                    return;
-                };
-                entry.held.iter().position(|line| acp.owns(&line.key))
+            let Some(acp) = self.sessions.get(&id).and_then(|session| session.agent_ref()).and_then(|agent| agent.acp()) else {
+                return;
             };
-            let Some(at) = owns else {
+            let Some(line) = entry.connection.take_held(|key| acp.owns(key)) else {
                 let creating = entry.members.iter().any(|member| {
                     self.sessions
                         .get(member)
@@ -794,11 +786,8 @@ impl<L: EventLoop> Core<L> {
                         .is_some_and(|acp| acp.creating())
                 });
                 if !creating {
-                    entry.held.clear();
+                    entry.connection.drop_held();
                 }
-                return;
-            };
-            let Some(line) = entry.held.remove(at) else {
                 return;
             };
             self.feed_member(id, &line.delivery, Answers::Write);
@@ -1149,7 +1138,6 @@ impl<L: EventLoop> Core<L> {
                             truncated: held.truncated,
                         }),
                         exit: held.exit.as_ref().map(|exit| exit.code),
-                        held: VecDeque::new(),
                         tail: None,
                         early: Vec::new(),
                         faulted: false,

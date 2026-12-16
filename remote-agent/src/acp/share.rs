@@ -317,6 +317,30 @@ pub struct Connection {
     /// Whether new zones start elsewhere (decision 2): a login restart
     /// moved a member away, a core adopted it, or its greeting failed.
     retired: bool,
+    /// Lines naming an ACP session no member holds yet, oldest first,
+    /// kept while a member waits for its `session/new` answer
+    /// ([`Self::hold`]); memory only.
+    held: VecDeque<Routed>,
+    /// What [`Self::held`] costs ([`held_cost`]), at most [`HELD_BYTES`].
+    held_bytes: u64,
+}
+
+/// The most a connection keeps of lines for sessions no member holds yet
+/// ([`Connection::hold`], decision 4), by [`held_cost`]. Such lines are a
+/// session's first updates sent before its `session/new` answer (Copilot
+/// sends `available_commands_update` first, a few KiB), so 1 MiB holds
+/// hundreds of them while bounding what a process can make the core keep
+/// to the size of the holder's tail (`process R9`).
+pub const HELD_BYTES: u64 = 1024 * 1024;
+
+/// What one held line costs against [`HELD_BYTES`]: its bytes, and a fixed
+/// 256 for the line itself, so many small lines are bounded too.
+pub fn held_cost(line: &Routed) -> u64 {
+    let bytes = match &line.delivery {
+        Delivery::Line(bytes) => bytes.len() as u64,
+        Delivery::TooLong { .. } => 0,
+    };
+    bytes + 256
 }
 
 impl Connection {
@@ -336,6 +360,8 @@ impl Connection {
             pending: BTreeMap::new(),
             prompts: BTreeMap::new(),
             retired: false,
+            held: VecDeque::new(),
+            held_bytes: 0,
         }
     }
 
@@ -582,6 +608,56 @@ impl Connection {
     /// progress is lost, up to the next line end.
     pub fn cut_front(&mut self) {
         self.lines.cut_front();
+    }
+
+    /// Keeps `line`, which names an ACP session no member holds yet, for
+    /// the member whose `session/new` answer will name it (decision 4). A
+    /// line naming no session isn't kept. The oldest lines go while what
+    /// is kept would cost more than [`HELD_BYTES`]; a line costing more
+    /// on its own isn't kept. Gives how many lines were let go, `line`
+    /// among them when it wasn't kept.
+    pub fn hold(&mut self, line: Routed) -> usize {
+        let RouteKey::Session(_) = line.key else {
+            return 1;
+        };
+        let cost = held_cost(&line);
+        if cost > HELD_BYTES {
+            return 1;
+        }
+        let mut dropped = 0;
+        while self.held_bytes + cost > HELD_BYTES {
+            let Some(oldest) = self.held.pop_front() else {
+                break;
+            };
+            self.held_bytes -= held_cost(&oldest);
+            dropped += 1;
+        }
+        self.held_bytes += cost;
+        self.held.push_back(line);
+        dropped
+    }
+
+    /// The oldest kept line whose key `owns` says a member now holds,
+    /// taken from what is kept.
+    pub fn take_held(&mut self, owns: impl Fn(&RouteKey) -> bool) -> Option<Routed> {
+        let at = self.held.iter().position(|line| owns(&line.key))?;
+        let line = self.held.remove(at)?;
+        self.held_bytes -= held_cost(&line);
+        Some(line)
+    }
+
+    /// Whether any line is kept.
+    pub fn holds_lines(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    /// No member waits for a `session/new` answer any more: what is kept
+    /// goes. Gives how many lines went.
+    pub fn drop_held(&mut self) -> usize {
+        let dropped = self.held.len();
+        self.held.clear();
+        self.held_bytes = 0;
+        dropped
     }
 
     /// The process's stdout `bytes`, as lines routed by decision 4's table.
@@ -1109,5 +1185,69 @@ mod tests {
         let routed = connection.route(&line(json!({"jsonrpc": "2.0", "id": id, "result": {}})));
         assert_eq!(routed[0].key, RouteKey::Response(Slot::CONNECTION));
         assert_eq!(connection.room(), EMPTY_ROOM);
+    }
+
+    fn held(session: &str, bytes: usize, end: u64) -> Routed {
+        Routed {
+            end,
+            delivery: Delivery::Line(vec![b'x'; bytes]),
+            key: RouteKey::Session(session.into()),
+        }
+    }
+
+    /// Decision 4: lines for a session no member holds yet are kept in
+    /// order and taken by the member that comes to own them.
+    #[test]
+    fn held_lines_are_taken_in_order_by_the_session_they_name() {
+        let mut connection = Connection::new(Sharing::Shared);
+        assert!(!connection.holds_lines());
+        assert_eq!(connection.hold(held("s1", 10, 1)), 0);
+        assert_eq!(connection.hold(held("s2", 10, 2)), 0);
+        assert_eq!(connection.hold(held("s1", 10, 3)), 0);
+        // A line naming no session isn't kept.
+        let everyone = Routed { key: RouteKey::Everyone, ..held("s1", 10, 4) };
+        assert_eq!(connection.hold(everyone), 1);
+        let s1 = |key: &RouteKey| *key == RouteKey::Session("s1".into());
+        assert_eq!(connection.take_held(s1).map(|line| line.end), Some(1));
+        assert_eq!(connection.take_held(s1).map(|line| line.end), Some(3));
+        assert_eq!(connection.take_held(s1), None);
+        assert!(connection.holds_lines());
+        assert_eq!(connection.drop_held(), 1);
+        assert!(!connection.holds_lines());
+        assert_eq!(connection.held_bytes, 0);
+    }
+
+    /// `process R9`: what is kept costs at most `HELD_BYTES`, the oldest
+    /// lines going first; a line costing more alone isn't kept.
+    #[test]
+    fn held_lines_are_bounded_in_bytes_and_the_oldest_go_first() {
+        let mut connection = Connection::new(Sharing::Shared);
+        let quarter = (HELD_BYTES / 4) as usize - 256;
+        for end in 1..=4 {
+            assert_eq!(connection.hold(held("s1", quarter, end)), 0);
+        }
+        assert_eq!(connection.held_bytes, HELD_BYTES);
+        // A fifth lets the oldest go.
+        assert_eq!(connection.hold(held("s2", quarter, 5)), 1);
+        assert_eq!(connection.held_bytes, HELD_BYTES);
+        let any = |_: &RouteKey| true;
+        assert_eq!(connection.take_held(any).map(|line| line.end), Some(2));
+        // Many small lines are bounded by their count too.
+        let mut small = Connection::new(Sharing::Shared);
+        let lines = HELD_BYTES / 256;
+        for end in 0..lines {
+            assert_eq!(small.hold(held("s1", 0, end)), 0);
+        }
+        assert_eq!(small.hold(held("s1", 0, lines)), 1);
+        // Too large on its own: not kept, and nothing else goes.
+        assert_eq!(connection.hold(held("s3", HELD_BYTES as usize, 6)), 1);
+        assert_eq!(connection.held_bytes, HELD_BYTES - held_cost(&held("s1", quarter, 0)));
+        // A line past MAX_LINE costs its fixed 256.
+        let too_long = Routed {
+            end: 7,
+            delivery: Delivery::TooLong { len: 1 << 30, head: Head::Unknown },
+            key: RouteKey::Session("s4".into()),
+        };
+        assert_eq!(held_cost(&too_long), 256);
     }
 }
