@@ -33,15 +33,29 @@ pub const MAX_LIST_CURSOR: usize = MAX_CURSOR + 32;
 /// produced a page (none for its first) and how many of that page's rows
 /// were already served. It lets a page past [`MAX_LISTED`] be read on
 /// from where the last reply stopped, the core keeping no list.
+///
+/// Its fields are private (`types R11`): an agent cursor it holds is never
+/// empty and within [`MAX_CURSOR`], so every cursor encodes to one that
+/// parses back to it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ListCursor {
-    pub agent: Option<String>,
-    pub skip: u32,
+    agent: Option<String>,
+    skip: u32,
 }
 
 impl ListCursor {
     /// The prefix of every encoded cursor, naming its shape.
     const PREFIX: &str = "b1:";
+
+    /// A cursor reading the agent's page asked with `agent` from its row
+    /// `skip`; an empty agent cursor or one past [`MAX_CURSOR`] is none,
+    /// as [`page`] keeps the agent's.
+    pub fn new(agent: Option<String>, skip: u32) -> Self {
+        Self {
+            agent: agent.filter(|cursor| !cursor.is_empty() && cursor.len() <= MAX_CURSOR),
+            skip,
+        }
+    }
 
     /// The cursor as the client gets it: `b1:<skip>:<agent cursor>`, the
     /// agent's cursor empty when there is none (a kept one never is).
@@ -70,10 +84,7 @@ impl ListCursor {
         if agent.len() > MAX_CURSOR {
             return Err(Refused::BadCursor);
         }
-        Ok(Self {
-            agent: (!agent.is_empty()).then(|| agent.to_owned()),
-            skip,
-        })
+        Ok(Self::new(Some(agent.to_owned()), skip))
     }
 }
 
@@ -714,7 +725,7 @@ mod tests {
         let out = agent.cmd(Command::List { req: 9, cursor: Some(wrapped), archived: false });
         assert_eq!(out.reply, Some(Ok(())));
         assert_eq!(agent.last("session/list")["params"]["cursor"], cursor.as_str());
-        let longer = ListCursor { agent: Some("c".repeat(MAX_CURSOR + 1)), skip: 0 }.encode();
+        let longer = format!("b1:0:{}", "c".repeat(MAX_CURSOR + 1));
         let mut agent = Agent::managing();
         let out = agent.cmd(Command::List { req: 9, cursor: Some(longer), archived: false });
         assert_eq!(out.reply, Some(Err(Refused::BadCursor)), "within the bound, but no reply gives it");
@@ -741,6 +752,24 @@ mod tests {
             ListCursor::parse(&long),
             Err(Refused::TooLongToList { what: "cursor", len: long.len() })
         );
+    }
+
+    /// `types R11`: however it is built, a cursor encodes to one that parses
+    /// back to it; an empty or over-long agent cursor is none.
+    #[test]
+    fn every_cursor_built_encodes_to_one_that_parses_back() {
+        for (agent, skip) in [
+            (None, 0),
+            (Some(String::new()), 3),
+            (Some("p2".to_owned()), 0),
+            (Some("c".repeat(MAX_CURSOR)), u32::MAX),
+            (Some("c".repeat(MAX_CURSOR + 1)), 7),
+        ] {
+            let cursor = ListCursor::new(agent, skip);
+            assert_eq!(ListCursor::parse(&cursor.encode()), Ok(cursor.clone()), "{cursor:?}");
+        }
+        assert_eq!(ListCursor::new(Some(String::new()), 3), ListCursor::new(None, 3));
+        assert_eq!(ListCursor::new(Some("c".repeat(MAX_CURSOR + 1)), 7), ListCursor::new(None, 7));
     }
 
     /// A client's cursor is bytes from outside the process (`railway R5`):

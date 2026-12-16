@@ -2398,7 +2398,7 @@ impl Step<'_> {
             Purpose::Prompt => self.prompted(result),
             Purpose::Resume | Purpose::Load => self.continued(result),
             Purpose::Authenticate => self.authenticated(result),
-            Purpose::List { req, agent, skip } => self.listed(req, ListCursor { agent, skip }, result),
+            Purpose::List { req, agent, skip } => self.listed(req, ListCursor::new(agent, skip), result),
             Purpose::SetOption { id, value } => self.option_set(&id, &value, result),
             Purpose::Starting => self.applying_answered(result),
             Purpose::SetTitle { title } => self.title_set(&title, result),

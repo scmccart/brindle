@@ -166,7 +166,7 @@ fn replay(log: &[u8]) -> Replayed {
                     // agent's (`agents-bounds-no-silent-loss`, decision 10).
                     let cursor = params["cursor"]
                         .as_str()
-                        .map(|agent| ListCursor { agent: Some(agent.to_owned()), skip: 0 }.encode());
+                        .map(|agent| ListCursor::new(Some(agent.to_owned()), 0).encode());
                     Some(agent.cmd(Command::List { req, cursor, archived }))
                 }
                 "_session/archive" | "_session/unarchive" => Some(agent.cmd(Command::Archive {
