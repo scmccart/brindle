@@ -183,6 +183,10 @@ pub(super) struct Agent {
     /// It let its process go for a restart (a login's, or a clear's
     /// fallback): [`Core::start_released`] starts it.
     released: bool,
+    /// How its agent was last started (its spawn's or restart's command,
+    /// and the directory): what a refused joiner is started alone with
+    /// (`agents-shared-process`, decision 10). Memory only.
+    pub(super) start: Option<LoginRestart>,
     /// When the reducer asked to be stepped with [`Input::Tick`].
     wake: Option<Instant>,
     /// Its checkpoint came out too large to store, so its handling failed
@@ -232,6 +236,7 @@ pub(super) struct Agent {
 
 /// An `AGENT_RESTART` waiting for its agent's exit, and the directory the
 /// new agent works in.
+#[derive(Clone)]
 pub(super) struct LoginRestart {
     pub(super) restart: client::AgentRestart,
     pub(super) cwd: String,
@@ -366,6 +371,7 @@ impl Agent {
             forgotten: Vec::new(),
             shared_end: None,
             released: false,
+            start: None,
         }
     }
 
@@ -398,6 +404,12 @@ impl Agent {
             Acp::Adopting { .. } => false,
             Acp::Running(acp) => acp.restarting_for_clear(),
         }
+    }
+
+    /// Whether it let its shared process go to retry its refused start on
+    /// its own: the reducer's [`AgentSession::restarting_alone`].
+    fn restarting_alone(&self) -> bool {
+        self.acp().is_some_and(AgentSession::restarting_alone)
     }
 
     /// Whether its agent is hung up after its start for a clear failed:
@@ -1498,6 +1510,7 @@ impl<L: EventLoop> Core<L> {
     ) -> Option<Result<(), Refused>> {
         let now = Instant::now();
         let room = self.room_of(id);
+        let others = self.shares_process(id);
         let agent = self.sessions.get_mut(&id)?.agent()?;
         let Acp::Running(acp) = &mut agent.acp else {
             return None;
@@ -1505,6 +1518,7 @@ impl<L: EventLoop> Core<L> {
         if let Some(room) = room {
             acp.room = room;
         }
+        acp.others = others;
         let logging_in = acp.logging_in();
         let reply = match guarded_step(id, acp, input, now) {
             Stepped::Clean(output) => self.agent_apply(id, output, Delivery::Events, answers),
@@ -1690,19 +1704,25 @@ impl<L: EventLoop> Core<L> {
             // A login's restart retires its process; a clear's fallback
             // starts its agent on its own, since the agent refused a second
             // conversation.
+            // A joiner the agent refused (decision 10): it leaves the process,
+            // which serves the others on, and starts alone with its start's
+            // command.
             Some(Release::Restart) => {
-                let for_clear = self
+                let (for_clear, alone) = self
                     .sessions
                     .get_mut(&id)
                     .and_then(|session| session.agent())
-                    .is_some_and(|agent| agent.restarting_for_clear());
-                let restart = self
-                    .sessions
-                    .get_mut(&id)
-                    .and_then(|session| session.agent())
-                    .filter(|_| for_clear)
-                    .and_then(|agent| agent.clear_restart.take());
-                self.release_for_restart(id);
+                    .map_or((false, false), |agent| (agent.restarting_for_clear(), agent.restarting_alone()));
+                let restart = self.sessions.get_mut(&id).and_then(|session| session.agent()).and_then(|agent| {
+                    if for_clear {
+                        agent.clear_restart.take()
+                    } else if alone {
+                        agent.start.clone()
+                    } else {
+                        None
+                    }
+                });
+                self.release_for_restart(id, !alone);
                 if let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) {
                     agent.released = true;
                     if let Some(mut restart) = restart {
@@ -1710,7 +1730,7 @@ impl<L: EventLoop> Core<L> {
                         agent.login_restart = Some(restart);
                     }
                 }
-                if for_clear {
+                if for_clear || alone {
                     self.start_released(id);
                 }
             }
@@ -2047,6 +2067,9 @@ impl<L: EventLoop> Core<L> {
         // (`agents-shared-process`, decision 2), under the same id.
         let start = Start::restart(&restart, &cwd, profile.as_deref());
         let running = self.admit(holder, id, &start);
+        if let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) {
+            agent.start = Some(LoginRestart { restart: restart.clone(), cwd: cwd.clone() });
+        }
         self.write_agent_checkpoint(id, AgentCheckpoint::Stepped(None)); // whole: restarted
         if let Some(pid) = running {
             let holder = self.sessions.get(&id).map_or(holder, |session| session.holder);

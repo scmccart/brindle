@@ -1470,6 +1470,8 @@ pub(super) fn restore(
         slot,
         stream,
         room: EMPTY_ROOM,
+        others: false,
+        alone_retry: false,
     })
 }
 

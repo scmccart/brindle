@@ -554,6 +554,44 @@ fn an_alone_forks_continue_starts_its_own_process_and_shows_a_refusal() {
     client.transcript_until(source, "has its turn", ended(1));
 }
 
+/// Decision 10: an agent that serves one session per process refuses the
+/// second `session/new`; that session starts on its own with the notice,
+/// and the first runs on in the first process.
+#[test]
+fn a_joiner_the_agent_refuses_is_started_on_its_own() {
+    let (mut dir, mut client) = agent_core("share-refuse", &[]);
+    let (mut script, _) = initialized(&dir.path, "refuse", CLOSES);
+    let ran = dir.path.join("refuse.ran");
+    script
+        .step(format!("once {}", ran.display()))
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#)
+        .step("expect session/new")
+        .step(r#"respond-error -32603 "one session per process""#)
+        .step("expect session/prompt")
+        .step(said("first"))
+        .step(stop("end_turn"))
+        .step("again")
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s9"}"#)
+        .step("expect-in s9 session/prompt")
+        .step(said_in("s9", "alone"))
+        .step(ends_in("s9"));
+    let script = script.write();
+    let (a, pid) = spawned(&mut client, &mut dir, client_agent(&script));
+    client.transcript_until(a, "is ready", ready);
+    let (b, _) = spawned(&mut client, &mut dir, client_agent(&script));
+    client.transcript_until(b, "is ready on its own", |log| {
+        ready(log) && notices(log).iter().any(|text| text.contains("it was started on its own"))
+    });
+    let pids: std::collections::BTreeSet<u32> = client.list().into_iter().map(|info| info.pid).collect();
+    assert_eq!(pids.len(), 2, "two processes, the first {pid}");
+    client.prompt(a, "go").unwrap();
+    client.prompt(b, "go").unwrap();
+    assert_eq!(agent_says(&client.transcript_until(a, "has its turn", ended(1))), ["agent: first"]);
+    assert_eq!(agent_says(&client.transcript_until(b, "has its turn", ended(1))), ["agent: alone"]);
+}
+
 /// Decision 9: one account serves the process, so a login by one session
 /// starts the other waiting for one.
 #[test]

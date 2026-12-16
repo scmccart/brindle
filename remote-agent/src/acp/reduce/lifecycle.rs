@@ -241,6 +241,12 @@ pub const RESTARTED: &str = "the agent was started again to continue the convers
 /// (`agents-login` decision 8).
 pub const RESTARTED_AFTER_LOGIN: &str = "the agent is started again after its login";
 
+/// The notice when the agent refused a session in its shared process and
+/// it is started on its own (OpenSpec change `agents-shared-process`,
+/// decision 10).
+pub const RETRIED_ALONE: &str =
+    "the agent couldn't start another conversation in its shared process; it was started on its own";
+
 /// The notice a fresh log's shown replay starts with.
 pub const REPLAY_SHOWN: &str =
     "this continues an earlier conversation; what follows is the agent's replay of it";
@@ -839,12 +845,37 @@ impl Step<'_> {
                 let start = clearing.map_or(Start::New, Start::Clear);
                 self.login_required(error, greeting, AfterLogin::Start(start));
             }
+            // A joiner the agent refuses runs alone (`agents-shared-process`,
+            // decision 10).
+            Answer::Error(_) if clearing.is_none() && self.may_retry_alone() => self.retry_alone(Start::New),
             Answer::Error(error) => self.not_created(
                 clearing,
                 greeting,
                 format!("the agent couldn't start a session: {}", clean(&error.message)),
             ),
         }
+    }
+
+    /// Whether a start refused with anything but a login's demand is
+    /// retried in a process of its own (OpenSpec change
+    /// `agents-shared-process`, decision 10): when other sessions share its
+    /// process, once.
+    fn may_retry_alone(&self) -> bool {
+        self.s.others && !self.s.alone_retry
+    }
+
+    /// Lets the shared process go to start `start` again in one of its own,
+    /// with [`RETRIED_ALONE`] (decision 10), as a clear's fallback does
+    /// (`agents-clear-rename`, decision 3).
+    fn retry_alone(&mut self, start: Start) {
+        self.s.alone_retry = true;
+        self.notice(NoticeLevel::Info, NoticeWeight::Normal, RETRIED_ALONE.to_owned());
+        self.s.phase = Phase::Restarting { start };
+        self.close_process(Refused::Restarted.to_string(), Closing::Gone);
+        self.clear_lists();
+        self.agent(AgentState::starting());
+        self.out.release = Some(Release::Restart);
+        self.mark(Moment::Stopped);
     }
 
     /// `session/new` failed with `message`: a start fails; a clear on the
@@ -957,6 +988,25 @@ impl Step<'_> {
                 };
                 return self.login_required(error, greeting, AfterLogin::Start(start));
             }
+            // A joiner the agent refuses runs alone (`agents-shared-process`,
+            // decision 10): the same continue, in a process of its own.
+            Answer::Error(_) if self.may_retry_alone() => {
+                let start = Start::Continue {
+                    conversation: Conversation {
+                        id: conversation,
+                        cwd: self.s.cwd.clone(),
+                        continuation: greeting.continuation,
+                        title: None,
+                        usage: None,
+                        retitle: false,
+                        fork: false,
+                        details: Box::default(),
+                    },
+                    log,
+                    origin,
+                };
+                return self.retry_alone(start);
+            }
             Answer::Error(error) => {
                 // With the error's details: codex-acp says there why an
                 // archived conversation won't load (OpenSpec change
@@ -997,6 +1047,8 @@ impl Step<'_> {
         offered: Offered,
         opened: Opened,
     ) {
+        // A later refusal in a shared process may be retried alone again.
+        self.s.alone_retry = false;
         let restores = match opened {
             Opened::New => {
                 // The kept values are the new conversation's from here on.
@@ -1454,6 +1506,52 @@ mod tests {
             }
         );
         assert!(out.release.is_some());
+    }
+
+    /// OpenSpec change `agents-shared-process`, decision 10: a start refused
+    /// in a process other sessions share lets it go to start again on its
+    /// own, once, with the notice; a refusal there fails it as today.
+    #[test]
+    fn a_joiner_refused_in_a_shared_process_is_retried_alone_once() {
+        let mut agent = Agent::new();
+        agent.s.others = true;
+        agent.spawned();
+        agent.feed(&result(1, json!({"protocolVersion": 1})));
+        let out = agent.feed(&error(2, -32603, "one session per process"));
+        assert_eq!(out.release, Some(Release::Restart));
+        assert!(agent.s.restarting_alone());
+        assert_eq!(agent.notices().last().map(String::as_str), Some(RETRIED_ALONE));
+        assert!(matches!(agent.agent_state(), AgentState::Starting { .. }), "{:?}", agent.agent_state());
+
+        // Started on its own, it refuses again: the start fails.
+        agent.s.others = false;
+        let id = agent.restart();
+        agent.feed(&result(id, json!({"protocolVersion": 1})));
+        let new = agent.last("session/new")["id"].as_u64().expect("an id");
+        let out = agent.feed(&error(new, -32603, "one session per process"));
+        assert_eq!(out.release, Some(Release::End));
+        assert!(!agent.s.restarting_alone());
+        assert_eq!(
+            *agent.agent_state(),
+            AgentState::Failed { message: "the agent couldn't start a session: one session per process".into() }
+        );
+    }
+
+    #[test]
+    fn a_refused_start_with_no_other_session_or_a_login_demand_isnt_retried() {
+        let mut agent = Agent::new();
+        agent.spawned();
+        agent.feed(&result(1, json!({"protocolVersion": 1})));
+        let out = agent.feed(&error(2, -32603, "no"));
+        assert_eq!(out.release, Some(Release::End));
+
+        let mut agent = Agent::new();
+        agent.s.others = true;
+        agent.spawned();
+        agent.feed(&result(1, json!({"protocolVersion": 1})));
+        let out = agent.feed(&error(2, -32000, "log in first"));
+        assert!(out.release.is_none());
+        assert!(agent.s.needs_login());
     }
 
     /// OpenSpec change `agents-fast-start`, decisions 1 and 2: a prompt

@@ -57,7 +57,7 @@ use brindle_remote_protocol::holder::{self as h1, HeldSession, MetaFault, Sessio
 use brindle_remote_protocol::{RequestId, SessionId};
 use brindle_term_core::emulator;
 
-use super::agents::Agent;
+use super::agents::{Agent, LoginRestart};
 use super::clients::{ClientToken, error};
 use super::holders::WaitingSpawn;
 use super::policy::{
@@ -907,6 +907,19 @@ impl<L: EventLoop> Core<L> {
             SpawnRequest::Agent { spawn, cwd } => {
                 let start = Start::spawn(&spawn, &cwd);
                 let running = self.admit(holder, id, &start);
+                if let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) {
+                    let restart = client::AgentRestart {
+                        req: spawn.req,
+                        session: id,
+                        command: spawn.command.clone(),
+                        args: spawn.args.clone(),
+                        env: spawn.env.clone(),
+                        terminals: spawn.terminals,
+                        suggestions: spawn.suggestions,
+                        alone: spawn.alone,
+                    };
+                    agent.start = Some(LoginRestart { restart, cwd: cwd.clone() });
+                }
                 if continues {
                     // Whole: nothing is stored yet.
                     self.write_agent_checkpoint(id, AgentCheckpoint::Stepped(None));

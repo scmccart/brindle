@@ -251,6 +251,13 @@ impl<L: EventLoop> Core<L> {
         self.processes.get(&process).map(|process| process.connection.room())
     }
 
+    /// Whether other sessions share member `id`'s process (decision 10).
+    pub(super) fn shares_process(&self, id: SessionId) -> bool {
+        self.process_of(id)
+            .and_then(|process| self.processes.get(&process))
+            .is_some_and(|entry| entry.members.iter().any(|&member| member != id))
+    }
+
     /// What `process_for` reads of each process, oldest first.
     fn process_views(&self) -> Vec<ProcessView<'_>> {
         self.processes
@@ -898,16 +905,18 @@ impl<L: EventLoop> Core<L> {
     }
 
     /// Member `id` lets its process go for a restart (a login's, or a
-    /// clear's fallback): it leaves, its record forgotten, and the process
-    /// is retired. A login's restart retires it by decision 9; an agent
-    /// that refused a clear's second conversation serves one session, so
-    /// its process takes no other zone either, and ends with its last
-    /// member as before sharing.
-    pub(super) fn release_for_restart(&mut self, id: SessionId) {
+    /// clear's fallback, or a refused joiner's retry): it leaves, its
+    /// record forgotten, and the process is retired when `retire`. A
+    /// login's restart retires it by decision 9; an agent that refused a
+    /// clear's second conversation serves one session, so its process takes
+    /// no other zone either, and ends with its last member as before
+    /// sharing. A refused joiner (decision 10) leaves the others' process
+    /// as it was.
+    pub(super) fn release_for_restart(&mut self, id: SessionId, retire: bool) {
         let Some(process) = self.process_of(id) else {
             return;
         };
-        if let Some(entry) = self.processes.get_mut(&process) {
+        if retire && let Some(entry) = self.processes.get_mut(&process) {
             entry.connection.retire();
         }
         let Some(holder) = self.processes.get(&process).map(|entry| entry.holder) else {

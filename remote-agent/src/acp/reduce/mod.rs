@@ -457,6 +457,13 @@ pub struct AgentSession {
     /// (decision 12), set by the core's shell from the connection before
     /// each step, as [`Self::texts`] is; never checkpointed.
     pub room: u64,
+    /// Other sessions share its process (decision 10), set by the core's
+    /// shell before each step as [`Self::room`] is; never checkpointed.
+    pub others: bool,
+    /// Its start was refused in a shared process and is being retried in
+    /// one of its own (decision 10): retried once, never again. Memory
+    /// only: a core that adopts it mid-retry starts it as its restart says.
+    pub(super) alone_retry: bool,
 }
 
 /// Where a source keeps its files for an agent
@@ -542,6 +549,8 @@ impl AgentSession {
             slot: None,
             stream: 0,
             room: EMPTY_ROOM,
+            others: false,
+            alone_retry: false,
         }
     }
 
@@ -824,6 +833,14 @@ impl AgentSession {
     /// login are told (OpenSpec change `agents-shared-process`, decision 9).
     pub fn logging_in(&self) -> bool {
         matches!(self.phase, Phase::LoggingIn { .. })
+    }
+
+    /// Whether it let its shared process go to retry its refused start in
+    /// a process of its own (OpenSpec change `agents-shared-process`,
+    /// decision 10): the core then starts it alone with its start's
+    /// command.
+    pub fn restarting_alone(&self) -> bool {
+        self.alone_retry && matches!(self.phase, Phase::Restarting { .. })
     }
 
     /// The stdout line in progress and the bytes fed, for the checkpoint.
