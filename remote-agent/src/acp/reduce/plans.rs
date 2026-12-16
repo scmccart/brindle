@@ -882,7 +882,7 @@ mod tests {
         // A choice of no conversation starts one with `session/new`.
         let mut agent = Agent::new();
         agent.s = AgentSession::choosing("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix);
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, json!({"sessionCapabilities": {"list": {}}})));
         // An agent of the session sent plans before (the log holds them
         // from an earlier conversation of the zone).
@@ -901,7 +901,7 @@ mod tests {
     fn a_fresh_logs_load_keeps_the_plans_its_replay_brought() {
         let mut agent = Agent::new();
         agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into(), PathStyle::Posix);
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, both()));
         agent.feed(&unnamed(&three()));
         let id = agent.last("session/load")["id"].as_u64().expect("an id");

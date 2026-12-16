@@ -360,6 +360,20 @@ pub fn terminal_request(method: TerminalMethod, params: Value) -> Result<Termina
     }
 }
 
+/// The ACP session a request's or notification's params name
+/// (`sessionId`), which a shared agent process's line is routed by
+/// (OpenSpec change `agents-shared-process`, decision 4); `None` when it is
+/// missing or not a string.
+pub fn session_of(params: &Value) -> Option<String> {
+    params.get("sessionId")?.as_str().map(str::to_owned)
+}
+
+/// Whether a request of `method` is a prompt, whose session's later update
+/// shows the agent read it (decision 12).
+pub fn is_prompt(method: &str) -> bool {
+    method == "session/prompt"
+}
+
 pub fn notification_kind(method: &str) -> NotificationKind {
     match method {
         "session/update" => NotificationKind::SessionUpdate,

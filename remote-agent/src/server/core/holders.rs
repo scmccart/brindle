@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use brindle_remote_protocol::endpoint::{self, Holder as Place};
 use brindle_remote_protocol::{SessionId, client};
-use brindle_remote_protocol::holder::{self as h1, Assembler, Hello, ToCore, ToHolder, Welcome};
+use brindle_remote_protocol::holder::{self as h1, Assembler, Hello, SessionMeta, Share, ToCore, ToHolder, Welcome};
 use brindle_remote_protocol::ready::ReadyRead;
 
 use super::clients::error;
@@ -354,6 +354,9 @@ impl<L: EventLoop> Core<L> {
             return true;
         };
         match unsent(&message, &failure) {
+            Unsent::Spawn { session, why } if self.is_process(token, session) => {
+                self.process_spawn_failed(token, session, &why);
+            }
             Unsent::Spawn { session, why } => self.session_spawn_failed(token, session, why),
             Unsent::Meta { session, why } => log!("session {session}: {why}"),
             Unsent::Session { session, why } => {
@@ -428,6 +431,22 @@ impl<L: EventLoop> Core<L> {
             ToCore::Exited(exited) if self.is_command(token, exited.session) => {
                 let event = CommandEvent::Exited { code: exited.code };
                 self.command_event(token, exited.session, event);
+            }
+            // An agent process is its members' (`agents-shared-process`).
+            ToCore::Output(data) if self.is_process(token, data.session) => {
+                self.process_output(data.session, &data.bytes);
+            }
+            ToCore::Spawned(spawned) if self.is_process(token, spawned.session) => {
+                self.process_spawned(token, spawned.session, spawned.pid);
+            }
+            ToCore::SpawnFailed(failed) if self.is_process(token, failed.session) => {
+                self.process_spawn_failed(token, failed.session, &failed.message);
+            }
+            ToCore::Exited(exited) if self.is_process(token, exited.session) => {
+                self.process_exited(exited.session, exited.code);
+            }
+            ToCore::StderrTail(tail) if self.is_process(token, tail.session) => {
+                self.process_stderr(tail.session, tail.bytes);
             }
             ToCore::Output(data) => self.session_output(token, data.session, data.bytes),
             ToCore::Spawned(spawned) => self.session_spawned(token, spawned.session, spawned.pid),
@@ -536,7 +555,11 @@ impl<L: EventLoop> Core<L> {
         }
         let mut adopted_any = false;
         let now = Instant::now();
-        for held in welcome.sessions {
+        // Each record is listed with its agent process's pid
+        // (`agents-shared-process`, decision 14); one whose process is gone
+        // is lost once the holder's sessions are in.
+        let pids = Self::process_pids(&welcome.sessions);
+        for mut held in welcome.sessions {
             let id = held.session;
             if self.sessions.contains_key(&id) {
                 log!("holder {token} reports session {id}, which another holder has; ignored");
@@ -545,6 +568,25 @@ impl<L: EventLoop> Core<L> {
             self.next_session = self.next_session.max(id.saturating_add(1));
             if self.commands.contains_key(&id) || self.adopt_command(token, &held) {
                 continue;
+            }
+            if self.adopt_process(token, &held) {
+                adopted_any = true;
+                continue;
+            }
+            if held.mode == h1::SpawnMode::Record {
+                let process = SessionMeta::from_value(&held.meta).ok().and_then(|meta| match meta.share {
+                    Some(Share::Member { process }) => Some(process),
+                    Some(Share::Process) | None => None,
+                });
+                // A record names no process the holder still has: it has
+                // no agent to serve it and no pid to list, so it is lost
+                // here, its record hung up (`types R7`).
+                let Some(pid) = process.and_then(|process| pids.get(&process).copied()) else {
+                    log!("session {id}: an agent session whose agent process is gone; lost, its record hung up");
+                    self.send_holder(token, ToHolder::Hangup(h1::SessionRef { session: id }));
+                    continue;
+                };
+                held.pid = pid;
             }
             let (session, repaired) = match Session::adopted(token, held, now) {
                 Ok(adopted) => adopted,
@@ -590,20 +632,28 @@ impl<L: EventLoop> Core<L> {
             Err(error) => return self.drop_holder(token, &format!("bad {kind:?}: {error}")),
         };
         match kind {
+            Blob::Checkpoint if self.is_process(token, id) => self.process_checkpoint(id, &bytes),
             Blob::Checkpoint => self.session_checkpoint(token, id, &bytes),
             Blob::Tail => {
-                if let Some(welcome) = &mut holder.welcome {
+                if let Some(welcome) = self.holders.get_mut(&token).and_then(|holder| holder.welcome.as_mut()) {
                     welcome.adopting.remove(&id);
                 }
-                self.session_tail(token, id, &bytes);
+                if self.is_process(token, id) {
+                    self.process_tail(id, &bytes);
+                } else {
+                    self.session_tail(token, id, &bytes);
+                }
                 self.holder_adopted(token);
             }
         }
     }
 
-    /// Once a holder's sessions are all adopted, waiting spawns may use it.
+    /// Once a holder's sessions are all adopted, its agent processes are
+    /// rebuilt with their records (`agents-shared-process`, decision 14),
+    /// and waiting spawns may use it.
     fn holder_adopted(&mut self, token: Token) {
         if self.holders.get(&token).is_some_and(Holder::is_adopted) {
+            self.finish_adoptions(token);
             self.place_waiting();
         }
     }
@@ -641,8 +691,10 @@ impl<L: EventLoop> Core<L> {
             );
         }
         // Its commands first: their agents are told before they are lost
-        // too, when they ran there.
+        // too, when they ran there. Its agent processes go with it, and
+        // their members are lost with their records.
         self.holder_commands_lost(token);
+        self.processes_lost(token);
         for id in lost {
             self.session_lost(token, id);
         }
@@ -918,6 +970,7 @@ pub(super) fn unsent(message: &ToHolder, error: &io::Error) -> Unsent {
         ToHolder::Reparent(reparent) => session(reparent.session, "the window that owns its console"),
         ToHolder::Pause(target) => session(target.session, "a pause"),
         ToHolder::Resume(target) => session(target.session, "a resume"),
+        ToHolder::SpawnRecord(record) => session(record.session, "its record"),
         ToHolder::Hello(_) => holder("HELLO"),
         ToHolder::Drain(_) => holder("DRAIN"),
         ToHolder::Goodbye(_) => holder("GOODBYE"),

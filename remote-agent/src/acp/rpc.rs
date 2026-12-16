@@ -16,6 +16,7 @@ use brindle_transcript::{EntryId, GoalAction, ThreadId};
 use super::dialect::Dialect;
 use super::envelope::Id;
 use super::forms::{Answer, Continued, ListStage, OptionKey, PromptPart, Request};
+use super::share::Slot;
 
 /// The most requests an agent may have waiting on a person at once,
 /// permission requests and forms together; one past it is answered
@@ -53,7 +54,6 @@ pub struct Cancelled {
 /// is read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Purpose {
-    Initialize,
     NewSession,
     Prompt,
     /// `session/resume`: continue a conversation with no replay.
@@ -130,8 +130,7 @@ impl Purpose {
             | Self::Rename { req }
             | Self::StopTask { req, .. }
             | Self::Goal { req, .. } => Some(*req),
-            Self::Initialize
-            | Self::NewSession
+            Self::NewSession
             | Self::Prompt
             | Self::Resume
             | Self::Load
@@ -220,6 +219,24 @@ impl Rpc {
         self.next_id
     }
 
+    /// The session's member joined a process under `slot` (OpenSpec change
+    /// `agents-shared-process`, decision 5): the next id moves into the
+    /// slot's range, `slot × 2^32 + n`, unless it is already there. A
+    /// continue into a new process runs it too; the old process's requests
+    /// were forgotten at its end.
+    pub fn rebase(&mut self, slot: Slot) {
+        if !slot.holds(self.next_id) {
+            self.next_id = slot.first_id();
+        }
+    }
+
+    /// Whether the agent's request `id` waits on a person here, in the main
+    /// log or a subagent's: a `$/cancel_request` naming it is this
+    /// session's (decision 4).
+    pub fn waits_on(&self, id: &Id) -> bool {
+        self.waiting.values().any(|waiting| waiting.id == *id) || self.children.values().any(|waiting| waiting == id)
+    }
+
     /// The core's requests awaiting a response, by id.
     pub fn outgoing(&self) -> &BTreeMap<u64, Purpose> {
         &self.outgoing
@@ -257,9 +274,20 @@ impl Rpc {
         id
     }
 
-    /// `initialize`, asking for the newest version Brindle speaks as
-    /// Brindle at `version` ([`Request::Initialize`]), offering no
-    /// terminals.
+    /// Takes the next id for no request: tests standing in for a process
+    /// whose greeting drew the id before the session's own requests, as a
+    /// session's `initialize` did before OpenSpec change
+    /// `agents-shared-process` (decision 4), so their ids stay as they were.
+    #[cfg(test)]
+    pub fn skip_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        id
+    }
+
+    /// `initialize` as the process's connection writes it
+    /// (`share::Connection::greet`), under an id [`Self::skip_id`] takes,
+    /// offering no terminals.
     #[cfg(test)]
     pub fn initialize(&mut self, version: &str) -> Vec<u8> {
         self.initialize_offering(version, false)
@@ -267,8 +295,9 @@ impl Rpc {
 
     /// The same, offering the terminal methods when `terminals` is set
     /// (OpenSpec change `agents-client-terminals`).
+    #[cfg(test)]
     pub fn initialize_offering(&mut self, version: &str, terminals: bool) -> Vec<u8> {
-        let id = self.request(Purpose::Initialize);
+        let id = self.skip_id();
         Dialect::newest().encode(Request::Initialize {
             id,
             version,
@@ -367,8 +396,7 @@ impl Rpc {
     pub fn rewinding(&self) -> Option<EntryId> {
         self.outgoing.values().find_map(|purpose| match purpose {
             Purpose::Rewind { entry, .. } => Some(*entry),
-            Purpose::Initialize
-            | Purpose::NewSession
+            Purpose::NewSession
             | Purpose::Prompt
             | Purpose::Resume
             | Purpose::Load
@@ -391,8 +419,7 @@ impl Rpc {
     pub fn forget_rewind(&mut self) -> Option<Option<RequestId>> {
         let (id, req) = self.outgoing.iter().find_map(|(id, purpose)| match purpose {
             Purpose::Rewind { req, .. } => Some((*id, *req)),
-            Purpose::Initialize
-            | Purpose::NewSession
+            Purpose::NewSession
             | Purpose::Prompt
             | Purpose::Resume
             | Purpose::Load
@@ -484,8 +511,7 @@ impl Rpc {
                 reqs.extend(purpose.managed());
                 false
             }
-            Purpose::Initialize
-            | Purpose::NewSession
+            Purpose::NewSession
             | Purpose::Prompt
             | Purpose::Resume
             | Purpose::Load
@@ -503,8 +529,7 @@ impl Rpc {
     pub fn listing(&self) -> Option<RequestId> {
         self.outgoing.values().find_map(|purpose| match purpose {
             Purpose::List { req, .. } => Some(*req),
-            Purpose::Initialize
-            | Purpose::NewSession
+            Purpose::NewSession
             | Purpose::Prompt
             | Purpose::Resume
             | Purpose::Load
@@ -605,10 +630,26 @@ impl Rpc {
         Some(req)
     }
 
-    /// A prompt of `parts`, the user's text first.
+    /// A prompt of `parts`, the user's text first, whatever its size: the
+    /// session sends one through [`Self::prompt_within`].
+    #[cfg(test)]
     pub fn prompt(&mut self, session: &str, parts: &[PromptPart<'_>]) -> Vec<u8> {
         let id = self.request(Purpose::Prompt);
         self.dialect.encode(Request::Prompt { id, session, parts })
+    }
+
+    /// The same, when its line is at most `room` bytes (OpenSpec change
+    /// `agents-shared-process`, decision 12); otherwise `None`, and no id
+    /// is taken, so the prompt waits for room.
+    pub fn prompt_within(&mut self, session: &str, parts: &[PromptPart<'_>], room: u64) -> Option<Vec<u8>> {
+        let id = self.next_id;
+        let line = self.dialect.encode(Request::Prompt { id, session, parts });
+        if line.len() as u64 > room {
+            return None;
+        }
+        let taken = self.request(Purpose::Prompt);
+        debug_assert_eq!(taken, id);
+        Some(line)
     }
 
     /// The request a response or error answers, which is then no longer
@@ -1015,14 +1056,14 @@ mod tests {
     #[test]
     fn a_forgotten_id_matches_no_later_answer_and_keeps_the_others() {
         let mut rpc = Rpc::new();
-        rpc.initialize("0.3.0");
+        rpc.new_session("/", &[], Suggestions::On);
         rpc.authenticate("chat-gpt");
         assert_eq!(rpc.forget_id(2), Some(Purpose::Authenticate));
         assert_eq!(rpc.forget_id(2), None);
         assert_eq!(rpc.answered(&Id::number(2)), None);
         assert_eq!(
             rpc.outgoing().values().cloned().collect::<Vec<_>>(),
-            [Purpose::Initialize]
+            [Purpose::NewSession]
         );
         // The ids go on past it.
         assert_eq!(rpc.next_id(), 3);
@@ -1185,28 +1226,68 @@ mod tests {
     #[test]
     fn requests_get_ids_from_1_up_each_with_its_purpose() {
         let mut rpc = Rpc::new();
-        rpc.initialize("0.3.0");
         rpc.new_session("/", &[], Suggestions::On);
         say(&mut rpc, "s", "hi");
-        assert_eq!(rpc.next_id(), 4);
+        assert_eq!(rpc.next_id(), 3);
         assert_eq!(
             rpc.outgoing()
                 .iter()
                 .map(|(id, p)| (*id, p.clone()))
                 .collect::<Vec<_>>(),
-            [
-                (1, Purpose::Initialize),
-                (2, Purpose::NewSession),
-                (3, Purpose::Prompt)
-            ]
+            [(1, Purpose::NewSession), (2, Purpose::Prompt)]
         );
+    }
+
+    /// A member joining a process under its slot (OpenSpec change
+    /// `agents-shared-process`, decision 5) draws `slot × 2^32 + n`, and a
+    /// rebase already in the slot's range changes nothing.
+    #[test]
+    fn a_rebase_moves_the_ids_into_the_slots_range_once() {
+        let mut rpc = Rpc::new();
+        let slot = Slot::new(3).unwrap_or(Slot::CONNECTION);
+        rpc.rebase(slot);
+        assert_eq!(rpc.next_id(), (3 << 32) + 1);
+        rpc.new_session("/", &[], Suggestions::On);
+        rpc.rebase(slot);
+        assert_eq!(rpc.next_id(), (3 << 32) + 2, "the ids go on in the slot");
+        assert_eq!(rpc.answered(&Id::number((3 << 32) + 1)), Some(Purpose::NewSession));
+        // A continue into a new process, under another slot.
+        rpc.rebase(Slot::new(4).unwrap_or(Slot::CONNECTION));
+        assert_eq!(rpc.next_id(), (4 << 32) + 1);
+    }
+
+    /// A prompt goes only when its line fits the process's room
+    /// (decision 12), and one that doesn't takes no id.
+    #[test]
+    fn a_prompt_within_its_room_takes_an_id_and_one_past_it_takes_none() {
+        let mut rpc = Rpc::new();
+        let parts = [PromptPart::Text("hi")];
+        let len = rpc.prompt_within("s", &parts, u64::MAX).map_or(0, |line| line.len() as u64);
+        assert_eq!(rpc.next_id(), 2);
+        assert_eq!(rpc.prompt_within("s", &parts, len - 1), None);
+        assert_eq!(rpc.next_id(), 2, "no id is taken");
+        assert!(rpc.prompt_within("s", &parts, len).is_some(), "a line exactly the room fits");
+        assert_eq!(rpc.outgoing().len(), 2);
+    }
+
+    /// `$/cancel_request` names a member's request when it waits on a
+    /// person there (decision 4).
+    #[test]
+    fn a_cancel_names_a_session_only_when_it_waits_on_the_request() {
+        let mut rpc = Rpc::new();
+        assert!(!rpc.waits_on(&Id::number(7)));
+        assert_eq!(rpc.hold(EntryId(3), Id::number(7), Ask::Permission), Ok(()));
+        assert!(rpc.waits_on(&Id::number(7)));
+        assert!(!rpc.waits_on(&Id::number(8)));
+        assert_eq!(rpc.hold_child(ThreadId(1), EntryId(2), Id::number(8)), Ok(()));
+        assert!(rpc.waits_on(&Id::number(8)), "a subagent's request is the session's too");
     }
 
     #[test]
     fn a_response_takes_its_request_once() {
         let mut rpc = Rpc::new();
-        rpc.initialize("0.3.0");
-        assert_eq!(rpc.answered(&Id::number(1)), Some(Purpose::Initialize));
+        rpc.new_session("/", &[], Suggestions::On);
+        assert_eq!(rpc.answered(&Id::number(1)), Some(Purpose::NewSession));
         assert_eq!(rpc.answered(&Id::number(1)), None);
         assert!(rpc.outgoing().is_empty());
     }
@@ -1214,7 +1295,7 @@ mod tests {
     #[test]
     fn a_response_to_an_id_never_sent_or_a_string_id_matches_nothing() {
         let mut rpc = Rpc::new();
-        rpc.initialize("0.3.0");
+        rpc.new_session("/", &[], Suggestions::On);
         let string = Id::parse(&json!("1")).unwrap_or_else(|| panic!("not an id"));
         assert_eq!(rpc.answered(&string), None);
         assert_eq!(rpc.answered(&Id::number(2)), None);
@@ -1359,14 +1440,14 @@ mod tests {
         assert!(rpc.close().is_empty(), "nothing is closed twice");
         assert_eq!(rpc.answered(&Id::number(2)), None);
         assert_eq!(rpc.next_id(), 3);
-        rpc.initialize("0.3.0");
+        rpc.new_session("/", &[], Suggestions::On);
         assert_eq!(rpc.outgoing().keys().copied().collect::<Vec<_>>(), [3]);
     }
 
     #[test]
     fn parts_round_trip_and_bad_parts_are_refused() {
         let mut rpc = Rpc::new();
-        rpc.initialize("0.3.0");
+        rpc.new_session("/", &[], Suggestions::On);
         assert_eq!(rpc.hold(EntryId(1), Id::number(0), Ask::Permission), Ok(()));
         assert_eq!(rpc.hold(EntryId(2), Id::number(1), Ask::Question), Ok(()));
         assert_eq!(rpc.hold_child(ThreadId(1), EntryId(1), Id::number(2)), Ok(()));

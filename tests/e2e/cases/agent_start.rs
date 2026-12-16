@@ -141,8 +141,11 @@ pub fn start_stages(ctx: &Ctx) -> Result<Outcome> {
         "respond {}".into(),
     ])
     .write(ctx, "stages")?;
+    // Each run's agent is its own (`agents-shared-process`, task 6.3): a
+    // launch would otherwise join the agent process the run before left.
+    let profile = |ctx: &Ctx, script: &Path| super::agent::alone(profile(ctx, script, r#"mode = "plan""#));
     let opening = Run::new(ctx, "opening")
-        .config(&profile(ctx, &script, r#"mode = "plan""#))
+        .config(&profile(ctx, &script))
         .agent("Fake")
         .dump_when("step=opening state=running")
         .dump_at(10.0)
@@ -157,7 +160,7 @@ pub fn start_stages(ctx: &Ctx) -> Result<Outcome> {
         opening.dump.agent_pending_options()
     );
     let applying = Run::new(ctx, "applying")
-        .config(&profile(ctx, &script, r#"mode = "plan""#))
+        .config(&profile(ctx, &script))
         .agent("Fake")
         .dump_when("step=applying state=running")
         .dump_at(10.0)
@@ -174,7 +177,7 @@ pub fn start_stages(ctx: &Ctx) -> Result<Outcome> {
         "the launching step is done: {steps:?}"
     );
     let ready = Run::new(ctx, "ready")
-        .config(&profile(ctx, &script, r#"mode = "plan""#))
+        .config(&profile(ctx, &script))
         .agent("Fake")
         .dump_when("state=ready")
         .dump_at(10.0)

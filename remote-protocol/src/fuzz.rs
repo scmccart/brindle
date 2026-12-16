@@ -421,6 +421,16 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             holder::MSG_WELCOME,
             format!(r#"{{"protocol":3,"pid":1,"sessions":[{{"session":1,"pid":2,"cols":0,"rows":0,"mode":{value}}}]}}"#),
         ));
+        // Records (`agents-shared-process`).
+        cases.push((holder::MSG_SPAWN_RECORD, format!(r#"{{"session":{value},"meta":{value}}}"#)));
+        cases.push((
+            holder::MSG_SPAWN_PIPES,
+            format!(r#"{{"session":1,"command":"a","meta":{{"share":{value}}}}}"#),
+        ));
+        cases.push((
+            holder::MSG_SPAWN_RECORD,
+            format!(r#"{{"session":1,"meta":{{"share":{{"kind":"member","process":{value}}}}}}}"#),
+        ));
         // An event of every wrong kind among objects.
         cases.push((
             client::MSG_TRANSCRIPT,
@@ -715,6 +725,12 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
                 r#"{{"req":1,"session":1,"conversation":"s","kept":[{{"id":"m","name":"M","value":{{"kind":"choice","value":{value}}},"shown":"S"}}]}}"#
             ),
         ));
+        // An agent run alone (`agents-shared-process`).
+        cases.push((client::MSG_SPAWN_AGENT, format!(r#"{{"req":1,"command":"a","alone":{value}}}"#)));
+        cases.push((
+            client::MSG_AGENT_RESTART,
+            format!(r#"{{"req":1,"session":1,"command":"a","alone":{value}}}"#),
+        ));
     }
     // A value of `suggestions` other than `on` and `off` is refused, as is
     // a reply with no action, an unknown one, or a submit without values.
@@ -729,6 +745,9 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
         // A goal action the protocol doesn't name, and a stop with no task.
         (client::MSG_AGENT_GOAL, r#"{"req":1,"session":1,"action":"set"}"#),
         (client::MSG_AGENT_STOP_TASK, r#"{"req":1,"session":1}"#),
+        // `alone` is a boolean, never a string or a number.
+        (client::MSG_SPAWN_AGENT, r#"{"req":1,"command":"a","alone":"yes"}"#),
+        (client::MSG_AGENT_RESTART, r#"{"req":1,"session":1,"command":"a","alone":1}"#),
     ] {
         let frame = Frame {
             msg_type,
@@ -932,7 +951,7 @@ fn skip_preamble_finds_the_first_marker_or_fails_within_its_bound() {
 }
 
 /// `SessionMeta`'s field names, so random objects hit its parsers.
-const META_FIELDS: [&str; 9] = [
+const META_FIELDS: [&str; 10] = [
     "command",
     "cwd",
     "key",
@@ -941,6 +960,7 @@ const META_FIELDS: [&str; 9] = [
     "policy",
     "profile",
     "scrollback",
+    "share",
     "started",
 ];
 

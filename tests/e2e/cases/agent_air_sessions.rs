@@ -139,7 +139,8 @@ pub fn rewind(ctx: &Ctx) -> Result<Outcome> {
         .step(cursor_after("c3", "m1", true))
         .step(said_as("m3", "Two again"))
         .step(stop("end_turn"))
-        .profile(ctx, "rewind")?;
+        // Each launch's agent is its own (`agents-shared-process`, task 6.3).
+        .alone_profile(ctx, "rewind")?;
     let asks = after_two_turns(ctx, "asks", &profile)
         .click_element(&format!("rewind:{TWO}"))
         .dump_when(&format!("confirm rewind target=zone:1 entry={TWO}"))
@@ -219,38 +220,44 @@ pub fn rewind_refused(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// The name the fork's agent gives itself, so its zone's agent line reads
-/// apart from the source zone's.
-const FORK_AGENT: &str = "Fork Agent";
+/// What the fork's conversation replays as its zone loads it, so the new
+/// zone's log reads apart from the source zone's.
+const FORKED: &str = "Forked here";
 
-/// The dump text of a ready zone running the fork's agent.
-fn fork_ready() -> String {
-    format!("state=ready name={FORK_AGENT:?}")
+/// The dump text of the fork's zone once its load replayed.
+fn fork_replayed() -> String {
+    format!("agent {FORKED:?}")
 }
 
-/// A script whose first run plays `first` after `initialize`'s answer and
-/// whose later runs (the fork's zone runs the same command) are ready to
-/// load a conversation, as a new zone continues one to show its replay:
-/// `initialize`, naming the agent [`FORK_AGENT`], then `session/load`.
-fn forking(ctx: &Ctx, record: &Path, first: Script) -> Result<String> {
-    let ran = ctx.dir.join("first.ran");
-    std::fs::remove_file(&ran).ok();
+/// A script that plays `first` after `initialize`'s answer, then serves
+/// the fork's zone in the same agent process (OpenSpec change
+/// `agents-shared-process`, decision 8: a sharing profile's fork continues
+/// in the process that made it): `session/load` of `fork`, replaying
+/// [`FORKED`] in it, with no second `initialize`.
+fn forking(ctx: &Ctx, record: &Path, first: Script, fork: &str) -> Result<String> {
+    let replay = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": fork,
+        "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": FORKED}}}});
     let mut script = declaring(record);
-    script.0.insert(1, format!("once {}", ran.display()));
     script.0.extend(first.0);
     script
-        .step("again")
-        .step("expect initialize")
-        .step(initialize_answer(FORK_AGENT))
-        .step("expect session/load")
-        .step("respond {}")
+        .step(format!("expect-in {fork} session/load"))
+        .step(format!("send {replay}"))
+        .step(format!("respond-in {fork} {{}}"))
         .profile(ctx, "fork")
+}
+
+/// The fork's zone joined the source's agent process: the agent was
+/// greeted once.
+fn one_process(record: &Path) -> Result<()> {
+    let greeted = methods(record)?.iter().filter(|method| *method == "initialize").count();
+    ensure!(greeted == 1, "one initialize for both zones: {greeted}");
+    Ok(())
 }
 
 /// `agent-fork-message`: a press on the second message's Fork sends
 /// `session/fork` at its cursor and closes the new conversation; the
 /// question where it opens comes up, and Split Right opens a zone that
-/// loads it.
+/// loads it in the source's agent process.
 pub fn fork_message(ctx: &Ctx) -> Result<Outcome> {
     let record = ctx.dir.join("received.jsonl");
     std::fs::remove_file(&record).ok();
@@ -259,13 +266,14 @@ pub fn fork_message(ctx: &Ctx) -> Result<Outcome> {
         .step(r#"respond {"sessionId":"f1"}"#)
         .step("expect session/close")
         .step("respond {}");
-    let profile = forking(ctx, &record, first)?;
+    let profile = forking(ctx, &record, first, "f1")?;
     let out = after_two_turns(ctx, "fork", &profile)
         .click_element(&format!("fork:{TWO}"))
         .wait_for_dump("Split Right")
         .key("enter")
         .dump_when("zones count=2")
-        .dump_when(&fork_ready())
+        .dump_when(&fork_replayed())
+        .dump_when(super::agent::READY)
         .dump_at(30.0)
         .run()?;
     waited(&out)?;
@@ -273,13 +281,14 @@ pub fn fork_message(ctx: &Ctx) -> Result<Outcome> {
     ensure!(fork["sessionId"] == "s1" && fork["cursorId"] == "c2", "forked at c2: {fork}");
     ensure!(sent(&record, "session/close", 0)?["sessionId"] == "f1", "the fork closed");
     ensure!(sent(&record, "session/load", 0)?["sessionId"] == "f1", "the new zone loads the fork");
+    one_process(&record)?;
     ensure!(out.dump.palette.is_empty(), "the question closed: {:?}", out.dump.palette);
     Ok(Outcome::Pass)
 }
 
 /// `agent-fork-whole`: Fork Agent Conversation… lists the whole
 /// conversation first, which forks with no cursor; New Tab opens a tab
-/// that loads the fork.
+/// that loads the fork in the source's agent process.
 pub fn fork_whole(ctx: &Ctx) -> Result<Outcome> {
     let record = ctx.dir.join("received.jsonl");
     std::fs::remove_file(&record).ok();
@@ -288,7 +297,7 @@ pub fn fork_whole(ctx: &Ctx) -> Result<Outcome> {
         .step(r#"respond {"sessionId":"f2"}"#)
         .step("expect session/close")
         .step("respond {}");
-    let profile = forking(ctx, &record, first)?;
+    let profile = forking(ctx, &record, first, "f2")?;
     let out = after_two_turns(ctx, "whole", &profile)
         // An element step, so the dump prints the `--- hit` line
         // `after_two_turns` waits for.
@@ -301,13 +310,15 @@ pub fn fork_whole(ctx: &Ctx) -> Result<Outcome> {
         .key("down")
         .key("enter")
         .dump_when("tab 2 \"Fake\" (active)")
-        .dump_when(&fork_ready())
+        .dump_when(&fork_replayed())
+        .dump_when(super::agent::READY)
         .dump_at(30.0)
         .run()?;
     waited(&out)?;
     let fork = sent(&record, "session/fork", 0)?;
     ensure!(fork["sessionId"] == "s1" && fork.get("cursorId").is_none(), "the whole conversation forked: {fork}");
     ensure!(sent(&record, "session/load", 0)?["sessionId"] == "f2", "the new tab loads the fork");
+    one_process(&record)?;
     ensure!(out.dump.tabs.len() == 2 && out.dump.tabs[1].1, "a new tab, active: {:?}", out.dump.tabs);
     Ok(Outcome::Pass)
 }

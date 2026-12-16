@@ -100,8 +100,9 @@ fn an_over_long_question_is_declined() {
     assert!(notices(&log).contains(&said), "{:?}", notices(&log));
 }
 
-/// The prompt's request id: after `initialize` (1) and `session/new` (2).
-const PROMPT_ID: u64 = 3;
+/// The prompt's request id: the session's second, after `session/new`
+/// (its process's connection sent `initialize`).
+const PROMPT_ID: u64 = member_id(2);
 
 #[test]
 fn an_over_long_prompt_answer_fails_the_turn_with_its_size() {
@@ -155,17 +156,18 @@ fn a_list_answered_in_an_over_long_line_gives_the_request_the_error() {
     let (mut script, record) = initialized(&dir.path, tag, LISTS);
     script.step("expect session/new").step(r#"respond {"sessionId":"s1"}"#).step("expect session/list");
     let head = r#"{"jsonrpc":"2.0","result":{"sessions":[],"pad":""#;
-    let tail = r#""},"id":3}"#;
-    long_line(&mut script, head, tail);
+    // The list is the session's second request.
+    let tail = format!(r#""}},"id":{}}}"#, member_id(2));
+    long_line(&mut script, head, &tail);
     let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
     client.transcript_until(id, "is ready", ready);
     let refusal = client.list_conversations(id, None).unwrap_err();
-    assert_eq!(recorded(&record).last().map(|sent| sent["id"].clone()), Some(json!(3)));
+    assert_eq!(recorded(&record).last().map(|sent| sent["id"].clone()), Some(json!(member_id(2))));
     assert_eq!(
         refusal.message,
         format!(
             "session {id}: the agent's answer to the list was {} bytes, over the 8 MiB limit",
-            long_len(head, tail)
+            long_len(head, &tail)
         )
     );
 }

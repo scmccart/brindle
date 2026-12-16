@@ -75,6 +75,7 @@ use super::limits::{CHILD_ENTRY_LIMIT, ENTRY_LIMIT, LOG_LIMIT, LOG_TRIM_TO, MAX_
 use super::lines::{Lines, Piece};
 use super::rpc::{Ask, Purpose, Rpc};
 use super::scan::Head;
+use super::share::{self, EMPTY_ROOM, Greeted, RouteKey};
 use crate::agent_files::Source;
 
 use text::bound;
@@ -89,6 +90,8 @@ mod compaction;
 mod cursors;
 #[cfg(test)]
 mod manage_captures;
+#[cfg(test)]
+mod shared_captures;
 mod failures;
 mod files;
 mod fork;
@@ -442,6 +445,23 @@ pub struct AgentSession {
     /// the agent's name and title, and whether the conversation was
     /// continued. Checkpointed.
     pub(super) usage: UsageFacts,
+    /// The slot the session's agent process gave it (OpenSpec change
+    /// `agents-shared-process`, decision 4), whose range its request ids
+    /// come from: none until it first joins one. Checkpointed.
+    pub(super) slot: Option<share::Slot>,
+    /// The process's stdout offset just past the last line routed to the
+    /// session (decision 4): a core that adopts it feeds it the tail's lines
+    /// from here on. Checkpointed.
+    pub(super) stream: u64,
+    /// The bytes its process takes before a prompt line must wait
+    /// (decision 12), set by the core's shell from the connection before
+    /// each step, as [`Self::texts`] is; never checkpointed.
+    pub room: u64,
+    /// Other sessions share its process (decision 10), set by the core's
+    /// shell before each step as [`Self::room`] is; never checkpointed. A
+    /// refused start is retried alone only while it is set, and the retry's
+    /// process is exclusive, so it is retried once.
+    pub others: bool,
 }
 
 /// Where a source keeps its files for an agent
@@ -524,6 +544,115 @@ impl AgentSession {
             files_home: None,
             files_omitted: BTreeMap::new(),
             usage: UsageFacts::default(),
+            slot: None,
+            stream: 0,
+            room: EMPTY_ROOM,
+            others: false,
+        }
+    }
+
+    /// The session joins an agent process under `slot` (OpenSpec change
+    /// `agents-shared-process`, decision 5): its request ids move into the
+    /// slot's range ([`Rpc::rebase`]). The core's shell calls it when it
+    /// places the session, before [`Input::Joined`].
+    pub fn join(&mut self, slot: share::Slot) {
+        self.slot = Some(slot);
+        self.rpc.rebase(slot);
+    }
+
+    /// Whether the session waits for its agent process (spawned, then
+    /// greeted), to be stepped [`Input::Joined`] once its greeting is
+    /// answered.
+    pub fn joining(&self) -> bool {
+        matches!(self.phase, Phase::Spawning { .. })
+    }
+
+    /// The slot of the process the session last joined.
+    pub fn slot(&self) -> Option<share::Slot> {
+        self.slot
+    }
+
+    /// The process's stdout offset just past the last line routed to the
+    /// session.
+    pub fn stream(&self) -> u64 {
+        self.stream
+    }
+
+    /// The process's stdout up to `end`, a line's end, was routed: lines
+    /// before it are never fed to the session again (decision 14).
+    pub fn advance_stream(&mut self, end: u64) {
+        self.stream = self.stream.max(end);
+    }
+
+    /// Whether a line routed by `key` is this session's (decision 4): an
+    /// answer under its slot; a message naming its conversation, an
+    /// announced subagent's session, or one a muted replay announced; a
+    /// cancel of a request waiting on a person here; and a line every
+    /// member counts.
+    pub fn owns(&self, key: &RouteKey) -> bool {
+        match key {
+            RouteKey::Response(slot) => self.slot == Some(*slot),
+            RouteKey::Session(id) => {
+                self.conversation_id() == Some(id.as_str())
+                    || self.children.thread(id).is_some()
+                    || self.children.muted.contains(id)
+            }
+            RouteKey::Cancel(id) => self.rpc.waits_on(id),
+            RouteKey::Everyone => true,
+            RouteKey::Nobody => false,
+        }
+    }
+
+    /// The ACP session the member holds, which a `session/close` names
+    /// when it leaves a process others stay on (OpenSpec change
+    /// `agents-shared-process`, decision 6).
+    pub fn acp_session(&self) -> Option<&str> {
+        self.conversation_id()
+    }
+
+    /// Whether its agent's greeting offered `session/close`.
+    pub fn closes(&self) -> bool {
+        self.closes
+    }
+
+    /// Whether a request to its agent waits for an answer that would end a
+    /// turn: a prompt running, or one whose cancel the agent hasn't
+    /// answered (decision 7, question 13).
+    pub fn unanswered(&self) -> bool {
+        self.rpc.outgoing().values().any(|purpose| *purpose == Purpose::Prompt)
+    }
+
+    /// Whether it waits for the agent's answer to the `session/new` that
+    /// names its conversation (a start, or a clear's): an update naming a
+    /// session no member holds yet may be that conversation's (Copilot
+    /// sends `available_commands_update` before its answer), so its
+    /// process keeps such lines until the answer comes.
+    pub fn creating(&self) -> bool {
+        matches!(self.phase, Phase::Creating { .. })
+    }
+
+    /// The ACP session of the conversation, once known: the one whose
+    /// updates are the log's own.
+    fn conversation_id(&self) -> Option<&str> {
+        match &self.phase {
+            Phase::Ready { session: id }
+            | Phase::Applying { session: id, .. }
+            | Phase::Resuming {
+                conversation: id, ..
+            }
+            | Phase::Loading {
+                conversation: id, ..
+            } => Some(id),
+            Phase::Spawning { .. }
+            | Phase::Creating { .. }
+            | Phase::Choosing { .. }
+            | Phase::LoginRequired(_)
+            | Phase::LoggingIn { .. }
+            | Phase::Restarting { .. }
+            | Phase::Refused
+            | Phase::Broken
+            | Phase::Exited
+            | Phase::Lost => None,
         }
     }
 
@@ -675,7 +804,6 @@ impl AgentSession {
         match self.phase {
             Phase::Exited | Phase::Lost => true,
             Phase::Spawning { .. }
-            | Phase::Initializing { .. }
             | Phase::Creating { .. }
             | Phase::Resuming { .. }
             | Phase::Loading { .. }
@@ -694,6 +822,36 @@ impl AgentSession {
     /// `AGENT_RESTART` is taken then, as well as once it has ended.
     pub fn needs_login(&self) -> bool {
         matches!(self.phase, Phase::LoginRequired(_))
+    }
+
+    /// Whether its `authenticate` is out (`agents-login`): a step that
+    /// leaves this phase other than for [`AgentSession::needs_login`]
+    /// logged in, which the other members of its process waiting for a
+    /// login are told (OpenSpec change `agents-shared-process`, decision 9).
+    pub fn logging_in(&self) -> bool {
+        matches!(self.phase, Phase::LoggingIn { .. })
+    }
+
+    /// Why it is hung up to start again, while it is (the core reads it
+    /// from [`Release::Restart`]).
+    #[cfg(test)]
+    pub fn restarting(&self) -> Option<Restart> {
+        match &self.phase {
+            Phase::Restarting { restart, .. } => Some(*restart),
+            Phase::Spawning { .. }
+            | Phase::Creating { .. }
+            | Phase::Resuming { .. }
+            | Phase::Loading { .. }
+            | Phase::Applying { .. }
+            | Phase::Ready { .. }
+            | Phase::Choosing { .. }
+            | Phase::LoginRequired(_)
+            | Phase::LoggingIn { .. }
+            | Phase::Refused
+            | Phase::Broken
+            | Phase::Exited
+            | Phase::Lost => None,
+        }
     }
 
     /// The stdout line in progress and the bytes fed, for the checkpoint.
@@ -723,16 +881,38 @@ impl AgentSession {
 /// What happened to an agent session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input<'a> {
-    /// The holder started the agent (`SPAWNED`): `initialize` goes out.
-    Spawned,
-    /// Bytes of the agent's stdout, as the holder sent them.
+    /// The session's agent process answered its greeting (OpenSpec change
+    /// `agents-shared-process`, decision 5): with what `initialize`
+    /// answered, the session goes on as that answer leads (`session/new`, a
+    /// continue by what the greeting offers, or choosing); with the failed
+    /// greeting's words, its start fails as a refused `initialize` did. A
+    /// session not waiting for its process ([`Phase::Spawning`]) ignores
+    /// it. No session sends `initialize`: its process's connection does
+    /// (`acp::share`).
+    Joined { greeted: Result<&'a Greeted, &'a str> },
+    /// Bytes of the agent's stdout, as the holder sent them, or whole lines
+    /// a shared process's connection routed to the session.
     Stdout(&'a [u8]),
+    /// A line past `MAX_LINE` that the session's process's connection
+    /// routed to it (decision 4), dropped as it came: its length, and what
+    /// the scan read of its top level, counted or settled as one the
+    /// session's own stdout held.
+    TooLong { len: u64, head: Head },
+    /// Another session of the same agent process logged in (decision 9):
+    /// one waiting for a login starts as its own login's success would, as
+    /// one account serves the process. Ignored unless the login is needed.
+    Authenticated,
     /// The holder's tail was truncated in an adoption (decision 11): the
     /// bytes fed next follow a gap.
     OutputLost,
     /// The agent's process ended (`EXITED`), with the stderr tail the
     /// holder sent before it (`STDERR_TAIL`, at most 16 KiB).
     Exited { code: Option<i32>, stderr: &'a [u8] },
+    /// The agent process this session shared ended without Brindle ending
+    /// it (OpenSpec change `agents-shared-process`, decision 6): stepped
+    /// right after its [`Input::Exited`], `message` names the other zones
+    /// that stopped with it, as a notice after the exit's.
+    SharedEnd { message: &'a str },
     /// The agent's holder ended while the core ran, and the agent with it:
     /// as [`Input::Exited`], but the agent is `Lost` with `message`.
     Lost { message: &'a str },
@@ -1234,9 +1414,40 @@ impl Moment {
     }
 }
 
+/// Why a session lets its agent process go (OpenSpec change
+/// `agents-shared-process`, decision 5). The core decides what each does
+/// to the process: a process alone with the session is hung up, and a
+/// shared one keeps serving its other members (decisions 6, 9, and 10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Release {
+    /// Its start failed (`refuse`): it is done with the process.
+    End,
+    /// It is to start again in a new process, for the reason given.
+    Restart(Restart),
+}
+
+/// Why an agent hung up to start again in a new process (`types R1`):
+/// carried by [`Phase::Restarting`] and [`Release::Restart`], and mapped to
+/// what the core does by `policy::processes::restart_plan`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Restart {
+    /// A login's restart (`agents-login` decision 8): its process retires
+    /// (`agents-shared-process` decision 9), and the core starts it again
+    /// once it has exited.
+    Login,
+    /// A clear the agent refused a second conversation for
+    /// (`agents-clear-rename` decision 3), or a login's restart whose start
+    /// was a clear: started at once, alone, with the clear's restart.
+    Clear,
+    /// A joiner the agent refused (`agents-shared-process` decision 10):
+    /// started at once, alone, with its own start, the process serving the
+    /// others on.
+    Alone,
+}
+
 /// What the core does after a step, in this order: send `events` to the
 /// attached client, checkpoint when `checkpoint` says so, then write
-/// `stdin` to the agent, then hang it up when `hang_up` says so.
+/// `stdin` to the agent, then let its process go when `release` says so.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Output {
     /// Already applied to the session's transcript.
@@ -1250,8 +1461,9 @@ pub struct Output {
     /// for other inputs and for a cancel, which is never refused here.
     pub reply: Option<Result<(), Refused>>,
     pub checkpoint: Option<Moment>,
-    /// Close the agent's stdin, then end it after the grace (decision 2).
-    pub hang_up: bool,
+    /// The session lets its agent process go, and why (OpenSpec change
+    /// `agents-shared-process`, decision 5).
+    pub release: Option<Release>,
     /// When to step [`Input::Tick`].
     pub wake: Option<Instant>,
     /// The answer to a client's list (`agents-session-list`), when the
@@ -1296,7 +1508,8 @@ impl Output {
     /// This output and then `later`'s, as one: the events, thread events, stdin,
     /// terminal operations, usage reports and managed answers appended, the later reply, wake, list answer and read (the earlier
     /// reply, list answer and read when the later has none), the
-    /// checkpoint by [`Moment::wins`], and a hang-up from either.
+    /// checkpoint by [`Moment::wins`], and a release from either, the
+    /// later's when both have one.
     pub fn then(self, later: Output) -> Output {
         let Output {
             events,
@@ -1304,7 +1517,7 @@ impl Output {
             stdin,
             reply,
             checkpoint,
-            hang_up,
+            release,
             wake,
             listed,
             terminals,
@@ -1322,7 +1535,7 @@ impl Output {
         Output {
             reply: reply.or(both.reply),
             checkpoint: Moment::wins(both.checkpoint, checkpoint),
-            hang_up: both.hang_up || hang_up,
+            release: release.or(both.release),
             wake,
             listed: listed.or(both.listed),
             read: read.or(both.read),
@@ -1336,6 +1549,22 @@ pub fn step(session: &mut AgentSession, input: Input<'_>, now: Instant) -> Outpu
     run(session, input, now, MAX_EVENT)
 }
 
+/// Stands in for a process's connection in tests outside the reducer's own
+/// harness (OpenSpec change `agents-shared-process`, decision 4): the
+/// greeting draws the session's next id, as its `initialize` did, so the
+/// ids after it stay as they were, and `result` is its answer, read as the
+/// connection reads it and stepped as [`Input::Joined`].
+#[cfg(test)]
+pub fn greeted(session: &mut AgentSession, result: Value, now: Instant) -> Output {
+    session.rpc.skip_id();
+    let read = Greeted::read(Answer::Result(result));
+    let greeted = match &read {
+        Ok(greeted) => Ok(greeted),
+        Err(message) => Err(message.as_str()),
+    };
+    step(session, Input::Joined { greeted }, now)
+}
+
 /// [`step`] with the most one event may encode to as an argument, which
 /// the tests lower to reach the emit guard (`testing R7`: no environment).
 fn run(session: &mut AgentSession, input: Input<'_>, now: Instant, event_limit: usize) -> Output {
@@ -1347,8 +1576,18 @@ fn run(session: &mut AgentSession, input: Input<'_>, now: Instant, event_limit: 
         event_limit,
     };
     match input {
-        Input::Spawned => step.spawned(),
+        Input::Joined { greeted } => step.joined(greeted),
         Input::Stdout(bytes) => step.stdout(bytes),
+        Input::TooLong { len, head } => {
+            if step.reading() {
+                step.flush_bad();
+                step.too_long(len, head);
+            }
+        }
+        Input::Authenticated => {
+            step.flush_bad();
+            step.logged_in_elsewhere();
+        }
         Input::OutputLost => {
             step.flush_bad();
             step.output_lost();
@@ -1356,6 +1595,9 @@ fn run(session: &mut AgentSession, input: Input<'_>, now: Instant, event_limit: 
         Input::Exited { code, stderr } => {
             step.flush_bad();
             step.exited(code, stderr);
+        }
+        Input::SharedEnd { message } => {
+            step.notice(NoticeLevel::Warning, NoticeWeight::Normal, bound(clean(message)));
         }
         Input::Lost { message } => {
             step.flush_bad();
@@ -1376,7 +1618,12 @@ fn run(session: &mut AgentSession, input: Input<'_>, now: Instant, event_limit: 
         }
         Input::Terminal { terminal, event } => step.command_event(terminal, event),
         Input::TerminalsLost => step.terminals_lost(),
-        Input::Tick => step.tick(),
+        Input::Tick => {
+            step.tick();
+            // A prompt waiting for its process's room goes once there is
+            // room (`agents-shared-process`, decision 12).
+            step.send_waiting();
+        }
         Input::Files { source, session, value } => {
             step.flush_bad();
             step.files_read(source, session, value);
@@ -1720,7 +1967,6 @@ impl Step<'_> {
     fn readiness(&self) -> Result<String, Refused> {
         match &self.s.phase {
             Phase::Spawning { .. }
-            | Phase::Initializing { .. }
             | Phase::Creating { .. }
             | Phase::Resuming { .. }
             | Phase::Loading { .. }
@@ -1753,11 +1999,14 @@ impl Step<'_> {
 
     /// Whether the agent's lines are still read: not after a failed start,
     /// a failed handling, an exit or a lost holder, nor from an agent hung
-    /// up to be started again.
+    /// up to be started again. A session waiting for its process reads
+    /// what reaches it, as one waiting for `initialize`'s answer did: a
+    /// line that isn't a JSON-RPC message is every member's (OpenSpec
+    /// change `agents-shared-process`, decision 4), and the greeting's
+    /// answer is no request of the session's.
     fn reading(&self) -> bool {
         match self.s.phase {
             Phase::Spawning { .. }
-            | Phase::Initializing { .. }
             | Phase::Creating { .. }
             | Phase::Resuming { .. }
             | Phase::Loading { .. }
@@ -1878,7 +2127,13 @@ impl Step<'_> {
     }
 
     fn output_lost(&mut self) {
-        self.s.process.lines.cut_front();
+        // A member of a process is fed whole lines, its process's connection
+        // having cut the lost line's rest (OpenSpec change
+        // `agents-shared-process`, decision 14): a cut here would drop the
+        // next whole line instead.
+        if self.s.slot().is_none() {
+            self.s.process.lines.cut_front();
+        }
         if self.ended() {
             return;
         }
@@ -1937,7 +2192,6 @@ impl Step<'_> {
             self.applying_lost();
         }
         let starting = match self.s.phase {
-            Phase::Initializing { .. } => self.s.rpc.forget(Purpose::Initialize),
             Phase::Creating { .. } => self.s.rpc.forget(Purpose::NewSession),
             Phase::Resuming { .. } => self.s.rpc.forget(Purpose::Resume),
             Phase::Loading { .. } => self.s.rpc.forget(Purpose::Load),
@@ -1959,7 +2213,6 @@ impl Step<'_> {
                     format!("the agent couldn't continue the conversation: {lost}")
                 }
                 Phase::Spawning { .. }
-                | Phase::Initializing { .. }
                 | Phase::Creating { .. }
                 | Phase::Applying { .. }
                 | Phase::Ready { .. }
@@ -2158,7 +2411,6 @@ impl Step<'_> {
                 ..
             }
             | Phase::Spawning { .. }
-            | Phase::Initializing { .. }
             | Phase::Creating { .. }
             | Phase::Resuming { .. }
             | Phase::Applying { .. }
@@ -2177,27 +2429,7 @@ impl Step<'_> {
     /// The ACP session of the conversation, once known: the one whose
     /// updates are the log's own.
     fn conversation_id(&self) -> Option<&str> {
-        match &self.s.phase {
-            Phase::Ready { session: id }
-            | Phase::Applying { session: id, .. }
-            | Phase::Resuming {
-                conversation: id, ..
-            }
-            | Phase::Loading {
-                conversation: id, ..
-            } => Some(id),
-            Phase::Spawning { .. }
-            | Phase::Initializing { .. }
-            | Phase::Creating { .. }
-            | Phase::Choosing { .. }
-            | Phase::LoginRequired(_)
-            | Phase::LoggingIn { .. }
-            | Phase::Restarting { .. }
-            | Phase::Refused
-            | Phase::Broken
-            | Phase::Exited
-            | Phase::Lost => None,
-        }
+        self.s.conversation_id()
     }
 
     fn update(&mut self, update: forms::SessionUpdate) {
@@ -2393,7 +2625,6 @@ impl Step<'_> {
     /// couldn't be taken (`agents-bounds-no-silent-loss`, decision 3).
     fn response(&mut self, purpose: Purpose, result: Answer<'_>) {
         match purpose {
-            Purpose::Initialize => self.initialized(result),
             Purpose::NewSession => self.created(result),
             Purpose::Prompt => self.prompted(result),
             Purpose::Resume | Purpose::Load => self.continued(result),
@@ -2555,7 +2786,6 @@ impl Step<'_> {
 pub(super) fn queues_early(phase: &Phase) -> bool {
     match phase {
         Phase::Spawning { .. }
-        | Phase::Initializing { .. }
         | Phase::Creating { .. }
         | Phase::Resuming { .. }
         | Phase::Loading { .. }
@@ -3037,7 +3267,7 @@ mod tests {
         let log: &[u8] = include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-load-phases-load.log");
         let mut agent = Agent::new();
         agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into(), PathStyle::Posix);
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, load_only()));
         for line in log.split(|b| *b == b'\n') {
             let Some(body) = line.strip_prefix(b"a>c\t") else { continue };
@@ -3365,7 +3595,7 @@ mod tests {
         // Terminals offered: refused as too large.
         let mut agent = Agent::new();
         assert!(agent.s.offer_terminals(Some(&std::collections::BTreeMap::new())));
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, both()));
         agent.feed(&result(2, json!({"sessionId": "s1"})));
         agent.small_lines();
@@ -3633,7 +3863,7 @@ mod tests {
     fn a_starting_agent_is_working() {
         let mut agent = Agent::new();
         assert_eq!(agent.activity(), Activity::Working);
-        agent.step(Input::Spawned);
+        agent.spawned();
         assert_eq!(agent.activity(), Activity::Working);
     }
 
@@ -3686,7 +3916,7 @@ mod tests {
         assert_eq!(failed.activity(), Activity::Error);
 
         let mut login = Agent::new();
-        login.step(Input::Spawned);
+        login.spawned();
         login.feed(&result(1, json!({"protocolVersion": 1})));
         login.feed(&error(2, -32000, "log in"));
         assert_eq!(login.activity(), Activity::Error);
@@ -3798,7 +4028,7 @@ mod tests {
     /// checking the line written against the captured one.
     fn replay(log: &[u8], after_prompt: impl FnMut(&mut Agent)) -> Agent {
         let mut agent = Agent::in_dir("/home/user/scratch");
-        agent.step(Input::Spawned);
+        agent.spawned();
         replay_into(agent, log, after_prompt)
     }
 
@@ -4209,7 +4439,7 @@ mod tests {
             if kept && let Phase::Spawning { start: Start::Continue { log, .. } } = &mut agent.s.phase {
                 *log = Log::Kept;
             }
-            agent.step(Input::Spawned);
+            agent.spawned();
             agent.feed(&initialized(1, load_only()));
             for line in log.split(|b| *b == b'\n') {
                 let Some(body) = line.strip_prefix(b"a>c\t") else { continue };
@@ -4495,7 +4725,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join(&b'\n');
         let mut agent = Agent::in_dir(&cwd);
-        agent.step(Input::Spawned);
+        agent.spawned();
         replay_into(agent, &log, |_| {})
     }
 
@@ -4788,7 +5018,7 @@ mod tests {
     fn every_plan_capture_holds_its_agents_plans_and_repeats_cost_nothing() {
         for (name, log, expected, events) in PLAN_CAPTURES {
             let mut agent = Agent::in_dir(&captured_cwd(log));
-            agent.step(Input::Spawned);
+            agent.spawned();
             let agent = replay_into(agent, log, |_| {});
             assert!(matches!(agent.s.phase(), Phase::Ready { .. }), "{name}: {:?}", agent.s.phase());
             assert!(matches!(agent.turn_state(), TurnState::Ended { .. }), "{name}: {:?}", agent.turn_state());
@@ -5041,7 +5271,7 @@ mod tests {
             .and_then(|line| line["params"]["cwd"].as_str().map(str::to_owned))
             .expect("a session/new");
         let mut agent = Agent::in_dir(&cwd);
-        agent.step(Input::Spawned);
+        agent.spawned();
         replay_into(agent, log, |_| {})
     }
 
@@ -5293,7 +5523,7 @@ mod tests {
                 .and_then(|line| line["params"]["cwd"].as_str().map(str::to_owned))
                 .expect("a session/new");
             let mut agent = Agent::in_dir(&cwd);
-            agent.step(Input::Spawned);
+            agent.spawned();
             replay_into(agent, log, |_| {})
         };
         let codex = replay(include_bytes!(
@@ -5417,7 +5647,7 @@ mod tests {
             .and_then(|line| line["params"]["cwd"].as_str().map(str::to_owned))
             .expect("a session/new");
         let mut agent = Agent::in_dir(&cwd);
-        agent.step(Input::Spawned);
+        agent.spawned();
         let agent = replay_into(agent, LOG, |_| {});
         let entries = agent.entries();
         let [Entry::User { text: asked, .. }, Entry::Agent { text, .. }] = entries.as_slice() else {
@@ -5686,7 +5916,7 @@ mod tests {
             let mut agent = Agent::in_dir("/home/user/scratch");
             let env = BTreeMap::from([("HOME".to_owned(), "/home/u".to_owned())]);
             assert!(agent.s.offer_terminals(Some(&env)));
-            agent.step(Input::Spawned);
+            agent.spawned();
             agent
         };
         for (name, log) in CLIENT_TERMINAL_CAPTURES {
@@ -5762,7 +5992,7 @@ mod tests {
     #[test]
     fn geminis_login_prompt_on_stdout_is_one_notice_of_bad_lines_and_the_agent_stays_starting() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         for line in GEMINI.split(|b| *b == b'\n') {
             if let Some(from_agent) = line.strip_prefix(b"a>c\t") {
                 agent.step(Input::Stdout(&[from_agent, b"\n"].concat()));
@@ -6047,7 +6277,7 @@ mod tests {
     fn a_session_id_past_its_bound_fails_the_start() {
         for id in ["s".repeat(2048), String::new(), "s\u{1b}1".into()] {
             let mut agent = Agent::new();
-            agent.step(Input::Spawned);
+            agent.spawned();
             agent.feed(&result(
                 1,
                 json!({"protocolVersion": 1, "agentInfo": {"name": "fake", "version": "1.0"}}),
@@ -6221,7 +6451,7 @@ mod tests {
     fn a_shown_replay_of_a_long_user_message_gives_two_user_entries() {
         let mut agent = Agent::new();
         agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into(), PathStyle::Posix);
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, both()));
         let message = lined(3 * 512 * 1024);
         for piece in message.as_bytes().chunks(32 * 1024) {
@@ -6259,6 +6489,46 @@ mod tests {
         })
     }
 
+    /// A line past `MAX_LINE` the process's connection routed to the
+    /// session (OpenSpec change `agents-shared-process`, decision 4) is
+    /// counted or settled as one the session's own stdout held: an answer
+    /// to its prompt settles it, anything else is only said.
+    #[test]
+    fn a_routed_line_too_long_settles_its_request_or_is_said() {
+        let mut agent = Agent::ready();
+        let id = agent.turn("hi");
+        let out = agent.step(Input::TooLong {
+            len: 9_000_000,
+            head: Head::Answer { id: envelope::Id::number(id) },
+        });
+        assert!(matches!(agent.s.transcript().turn(), TurnState::Failed { .. }), "{:?}", out.events);
+        assert!(agent.s.rpc().outgoing().is_empty(), "the prompt is settled");
+        agent.step(Input::TooLong { len: 9_000_001, head: Head::Unknown });
+        assert_eq!(
+            agent.notices().last().map(String::as_str),
+            Some("a line of 9000001 bytes from the agent was over the 8 MiB limit and was dropped")
+        );
+        // Not after the session is done with its process.
+        agent.step(Input::Exited { code: Some(0), stderr: b"" });
+        let out = agent.step(Input::TooLong { len: 9_000_002, head: Head::Unknown });
+        assert!(out.events.is_empty());
+    }
+
+    /// A member's place in its process (decision 5): the slot it joined,
+    /// with its ids moved into the slot's range, and the stream offset that
+    /// only grows.
+    #[test]
+    fn joining_moves_the_ids_into_the_slot_and_the_stream_only_grows() {
+        let mut agent = Agent::new();
+        let slot = share::Slot::new(5).unwrap_or(share::Slot::CONNECTION);
+        agent.s.join(slot);
+        assert_eq!(agent.s.slot(), Some(slot));
+        assert_eq!(agent.s.rpc().next_id(), (5 << 32) + 1);
+        agent.s.advance_stream(100);
+        agent.s.advance_stream(40);
+        assert_eq!(agent.s.stream(), 100);
+    }
+
     #[test]
     fn then_keeps_the_later_reply_and_wake() {
         let now = Instant::now();
@@ -6270,7 +6540,7 @@ mod tests {
             stdin: b"one\n".to_vec(),
             reply: Some(Err(Refused::NotReady)),
             checkpoint: Some(Moment::BeforeRequest),
-            hang_up: true,
+            release: Some(Release::End),
             wake: Some(now),
             listed: Some(ListAnswer {
                 req: 4,
@@ -6298,7 +6568,7 @@ mod tests {
             stdin: b"two\n".to_vec(),
             reply: Some(Ok(())),
             checkpoint: Some(Moment::Stopped),
-            hang_up: false,
+            release: None,
             wake: None,
             listed: None,
             terminals: vec![TerminalOp::End {
@@ -6325,11 +6595,17 @@ mod tests {
         assert_eq!(both.stdin, b"one\ntwo\n");
         assert_eq!(both.reply, Some(Ok(())));
         assert_eq!(both.checkpoint, Some(Moment::BeforeRequest));
-        assert!(both.hang_up);
+        assert_eq!(both.release, Some(Release::End), "the earlier release, the later having none");
         assert_eq!(both.wake, None, "the later wake, even none");
         assert_eq!(both.listed, earlier.listed, "the earlier answer, the later having none");
         // A later without a reply keeps the earlier's.
         let kept = earlier.clone().then(Output::default());
         assert_eq!(kept.reply, earlier.reply);
+        // A later release wins (`agents-shared-process`, decision 5).
+        let restart = Output {
+            release: Some(Release::Restart(Restart::Login)),
+            ..Output::default()
+        };
+        assert_eq!(earlier.then(restart).release, Some(Release::Restart(Restart::Login)));
     }
 }

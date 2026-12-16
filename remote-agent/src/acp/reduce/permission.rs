@@ -315,7 +315,6 @@ impl Step<'_> {
                 self.readiness()?;
             }
             Phase::Spawning { .. }
-            | Phase::Initializing { .. }
             | Phase::Creating { .. }
             | Phase::Resuming { .. }
             | Phase::Loading { .. }
@@ -375,7 +374,6 @@ impl Step<'_> {
                 self.readiness()?;
             }
             Phase::Spawning { .. }
-            | Phase::Initializing { .. }
             | Phase::Creating { .. }
             | Phase::Resuming { .. }
             | Phase::Loading { .. }

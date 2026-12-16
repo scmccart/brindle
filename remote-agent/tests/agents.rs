@@ -88,6 +88,8 @@ mod recovery;
 mod scenarios;
 #[path = "agents/session_list.rs"]
 mod session_list;
+#[path = "agents/shared_process.rs"]
+mod shared_process;
 #[path = "agents/session_management.rs"]
 mod session_management;
 #[path = "agents/terminal_login.rs"]

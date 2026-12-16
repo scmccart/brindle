@@ -1347,7 +1347,10 @@ fn cancel_login_sends_the_cancel_and_the_late_answer_starts_nothing() {
         steps.extend([
             "expect authenticate".into(),
             "expect $/cancel_request".into(),
-            "respond-to 3 {}".into(),
+            // The session's second request, under its slot (1 << 32): its
+            // process's connection sent `initialize` (OpenSpec change
+            // `agents-shared-process`, decision 4).
+            format!("respond-to {} {{}}", (1u64 << 32) + 2),
             "expect authenticate".into(),
             "respond {}".into(),
         ]);
@@ -1452,7 +1455,10 @@ fn a_cancelled_login_then_the_other_method_sends_the_first_prompt_once() {
         steps.extend([
             "expect authenticate".into(),
             "expect $/cancel_request".into(),
-            "respond-to 3 {}".into(),
+            // The session's second request, under its slot (1 << 32): its
+            // process's connection sent `initialize` (OpenSpec change
+            // `agents-shared-process`, decision 4).
+            format!("respond-to {} {{}}", (1u64 << 32) + 2),
             "expect authenticate".into(),
             "respond {}".into(),
         ]);

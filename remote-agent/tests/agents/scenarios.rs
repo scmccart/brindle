@@ -808,6 +808,9 @@ fn closing_ends_an_agent_that_ignores_the_end_of_its_input() {
     };
     #[cfg(windows)]
     let spawn = client_agent(&script);
+    // Its own process, which its close ends rather than keeping warm
+    // (OpenSpec change `agents-shared-process`, decision 7).
+    let spawn = client::SpawnAgent { alone: true, ..spawn };
     let (id, pid) = spawned(&mut client, &mut dir, spawn);
     client.transcript_until(id, "is ready", ready);
     // On Linux it started a process of its own; the holder tests check a

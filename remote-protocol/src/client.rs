@@ -25,13 +25,13 @@
 //! |   12 | `STEP_DOWN`     | client → core | `req`                                                          |
 //! |   13 | `REPARENT`      | client → core | `session, hwnd` (reserved; a Linux core refuses it)            |
 //! |   14 | `SET_LAYOUT`    | client → core | `session, layout?` (protocol 3 only)                           |
-//! |   15 | `SPAWN_AGENT`   | client → core | `req, command, args, cwd, env, policy, profile?, conversation?, start?, attachments_dir?, attachments_keep_days?, suggestions?` (protocol 4) |
+//! |   15 | `SPAWN_AGENT`   | client → core | `req, command, args, cwd, env, policy, profile?, conversation?, start?, attachments_dir?, attachments_keep_days?, suggestions?, alone?` (protocol 4) |
 //! |   16 | `AGENT_PROMPT`  | client → core | `req, session, text, attachments?` (protocol 4)                |
 //! |   17 | `AGENT_CANCEL`  | client → core | `session` (protocol 4)                                         |
 //! |   18 | `AGENT_PERMISSION` | client → core | `req, session, entry, option?, thread?` (protocol 4)        |
 //! |   19 | `AGENT_UNQUEUE` | client → core | `req, session` (protocol 4)                                    |
 //! |   20 | `AGENT_RESEND`  | client → core | `req, session` (protocol 4)                                    |
-//! |   21 | `AGENT_RESTART` | client → core | `req, session, command, args, env, suggestions?` (protocol 4)  |
+//! |   21 | `AGENT_RESTART` | client → core | `req, session, command, args, env, suggestions?, alone?` (protocol 4) |
 //! |   22 | `AGENT_LOGIN`   | client → core | `req, session, method` (protocol 4)                            |
 //! |   23 | `AGENT_FETCH`   | client → core | `req, session, before, max_bytes, thread?` (protocol 4)        |
 //! |   24 | `AGENT_SET_OPTION` | client → core | `req, session, option, value` (protocol 4)                  |
@@ -354,6 +354,15 @@
 //!   `child`, `task`, `task_removed` and `goal` events, a tool call's
 //!   `backgrounded` and the `subagent` hint, which this crate carries
 //!   without reading.
+//! - Shared agent processes (OpenSpec change `agents-shared-process`, its
+//!   design decision 15, amending protocol 4 in place before it shipped):
+//!   agent sessions started the same way (profile, command, arguments,
+//!   environment and terminals) on one core share one agent process, each
+//!   its own ACP session. `SPAWN_AGENT`'s and `AGENT_RESTART`'s `alone`
+//!   asks for an agent process of the session's own, which no other
+//!   session joins (a profile's `share_process = false`); left out, the
+//!   session shares, so an older client's requests do. A core from before
+//!   it ignores the field and never shares. `WELCOME` gains no flag.
 //!
 //! A client below 4 isn't shown agent sessions, and is refused an `ATTACH`
 //! of one with an `ERROR` naming the session. Nothing else differs from
@@ -853,6 +862,13 @@ pub struct SpawnAgent {
     /// change `agents-air-extensions`, decision 8). Left out, it is.
     #[serde(default, skip_serializing_if = "Suggestions::is_on")]
     pub suggestions: Suggestions,
+    /// Whether the session runs in an agent process of its own, which no
+    /// other session joins (OpenSpec change `agents-shared-process`,
+    /// decision 15: the profile's `share_process = false`). Left out, the
+    /// session joins a running agent process started the same way, or
+    /// starts one others may join.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub alone: bool,
 }
 
 /// Whether an agent session keeps the agent's predicted next prompt
@@ -1061,6 +1077,10 @@ pub struct AgentRestart {
     /// As [`SpawnAgent::suggestions`] says, for the conversation continued.
     #[serde(default, skip_serializing_if = "Suggestions::is_on")]
     pub suggestions: Suggestions,
+    /// As [`SpawnAgent::alone`] says, for the agent process the
+    /// conversation continues in.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub alone: bool,
 }
 
 /// `AGENT_LOGIN` (protocol 4): log the agent in with the login method whose
@@ -1165,6 +1185,7 @@ impl AgentClear {
             env: self.env.clone(),
             terminals: self.terminals,
             suggestions: self.suggestions,
+            alone: false,
         }
     }
 }
@@ -2530,6 +2551,7 @@ pub(crate) mod samples {
                 terminals: false,
                 cwd_required: false,
                 suggestions: Suggestions::On,
+                alone: false,
             }),
             ToCore::SpawnAgent(SpawnAgent {
                 req: 15,
@@ -2556,6 +2578,7 @@ pub(crate) mod samples {
                 terminals: true,
                 cwd_required: true,
                 suggestions: Suggestions::Off,
+                alone: true,
             }),
             ToCore::AgentPrompt(AgentPrompt::text(10, 9, "Write notes.md\n")),
             ToCore::AgentUploadBegin(AgentUploadBegin {
@@ -2631,6 +2654,7 @@ pub(crate) mod samples {
                 env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
                 terminals: true,
                 suggestions: Suggestions::Off,
+                alone: true,
             }),
             ToCore::AgentLogin(AgentLogin {
                 req: 17,

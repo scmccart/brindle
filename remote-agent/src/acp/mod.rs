@@ -24,6 +24,9 @@
 //! - [`plain`]: a command's output as plain text.
 //! - [`rpc`]: the request bookkeeping ([`rpc::Rpc`]), which keeps the
 //!   session's dialect and takes each line from it.
+//! - [`share`]: one agent process's connection, shared by its members (OpenSpec
+//!   change `agents-shared-process`): the greeting sent once, request id
+//!   slots, each line routed to its member, fork records and the input room.
 //! - [`reduce`]: the reducer ([`reduce::step`] over a [`reduce::AgentSession`]),
 //!   which turns the agent's stdout, the client's commands and the holder's
 //!   events into transcript events, stdin bytes, replies and checkpoints.
@@ -47,5 +50,6 @@ pub mod plain;
 pub mod reduce;
 pub mod rpc;
 pub mod scan;
+pub mod share;
 pub mod uri;
 pub mod v1;

@@ -153,9 +153,10 @@ fn a_truncated_tail_fails_the_turn_and_holds_the_waiting_prompt() {
     kill(client.core_pid());
     assert!(client.closes());
     let mut test_core = TestCore::connect_to(&dir);
-    test_core.hello(7);
+    // The agent's output is its process's (`agents-shared-process`).
+    let process = test_core.hello(7).process_of(id);
     gate.open();
-    test_core.output_until(id, br#""n":39,"#);
+    test_core.output_until(process, br#""n":39,"#);
     reaches(&finished);
     drop(test_core);
     start_core(&dir.path, &[]).unwrap();
@@ -212,9 +213,10 @@ fn a_truncated_tail_cancels_the_turn_it_failed() {
     kill(client.core_pid());
     assert!(client.closes());
     let mut test_core = TestCore::connect_to(&dir);
-    test_core.hello(7);
+    // The agent's output is its process's (`agents-shared-process`).
+    let process = test_core.hello(7).process_of(id);
     gate.open();
-    test_core.output_until(id, br#""n":39,"#);
+    test_core.output_until(process, br#""n":39,"#);
     reaches(&finished);
     drop(test_core);
     start_core(&dir.path, &[]).unwrap();
@@ -268,14 +270,16 @@ fn an_over_long_request_cut_by_a_core_kill_is_answered_by_the_next_core() {
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "go").unwrap();
     reaches(&sent);
-    // The core checkpoints each 512 KiB of the line past its bound; wait
+    // The core checkpoints the agent process's connection each 512 KiB of
+    // the line past its bound (`agents-shared-process`, decision 14); wait
     // for the one within 576 KiB of what the agent sent.
     let written = head.len() + BEFORE * PIECE;
-    let said = format!("session {id}: checkpointed past ");
+    let said = ": checkpointed past ";
     until("the core checkpoints the line's scan", TIMEOUT, || {
         dir.logs()
             .lines()
-            .filter_map(|line| line.split_once(&said))
+            .filter(|line| line.contains("agent process "))
+            .filter_map(|line| line.split_once(said))
             .filter_map(|(_, rest)| rest.split(' ').next()?.parse::<usize>().ok())
             .any(|len| len + 576 * 1024 >= written)
             .then_some(())
@@ -344,7 +348,7 @@ fn a_login_running_when_the_core_is_killed_is_carried_on_by_the_next_core() {
         ]
     );
     assert_eq!(methods(&record), ["initialize", "session/new", "authenticate", "session/new"]);
-    assert_eq!(sent(&record, "session/new", 1)["id"], json!(4), "the request ids go on");
+    assert_eq!(sent(&record, "session/new", 1)["id"], json!(member_id(3)), "the request ids go on");
 }
 
 /// `agents-bounds-no-silent-loss` 4.7: lists the core sent in pages are

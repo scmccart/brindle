@@ -641,7 +641,6 @@ impl Step<'_> {
                 ..
             } => Compare::None,
             Phase::Spawning { .. }
-            | Phase::Initializing { .. }
             | Phase::Creating { .. }
             | Phase::Resuming { .. }
             | Phase::Loading { .. }
@@ -989,7 +988,7 @@ mod tests {
         /// `session/new` answered with [`offering`] in mode `mode`.
         fn with_options(mode: &str) -> Self {
             let mut agent = Self::new();
-            agent.step(Input::Spawned);
+            agent.spawned();
             agent.feed(&initialized(1, both()));
             agent.feed(&result(2, offering("s1", mode)));
             agent
@@ -1006,7 +1005,7 @@ mod tests {
     #[test]
     fn a_starts_options_come_between_the_conversation_and_ready_with_no_notice() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, both()));
         let out = agent.feed(&result(2, offering("s1", "default")));
         assert_eq!(shape(&out.events), ["conversation", "options 3", "agent ready"]);
@@ -1022,7 +1021,7 @@ mod tests {
     #[test]
     fn commands_sent_before_the_starts_answer_are_kept_and_an_equal_list_sends_nothing() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, both()));
         // Copilot's, in `Phase::Creating`.
         let out = agent.feed(&commands_update(&["compact", "review"]));
@@ -1359,7 +1358,7 @@ mod tests {
     #[test]
     fn a_set_is_refused_with_its_reason_before_anything_is_sent() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         assert_eq!(agent.set("mode", choice("plan")).reply, Some(Err(Refused::NotReady)));
         let mut agent = Agent::with_options("default");
         let sent = agent.sent.len();
@@ -1478,7 +1477,7 @@ mod tests {
                     .unwrap_or_else(|| panic!("no answer to {method}"))
             };
             let mut agent = Agent::new();
-            agent.step(Input::Spawned);
+            agent.spawned();
             for method in ["initialize", "session/new"] {
                 let id = agent.last(method)["id"].as_u64().expect("an id");
                 agent.feed(&result(id, answer(method)["result"].clone()));
@@ -1517,7 +1516,7 @@ mod tests {
     #[test]
     fn a_mode_update_changes_nothing_when_a_config_option_is_the_mode() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, both()));
         agent.feed(&result(2, json!({"sessionId": "s1", "modes": modes_in("default"), "configOptions": [
             {"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default",
@@ -1636,14 +1635,14 @@ mod tests {
     fn a_refused_start_and_a_login_restart_empty_the_lists_and_a_login_keeps_them() {
         // A refused start: the commands sent while creating go.
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, both()));
         agent.feed(&commands_update(&["compact"]));
         agent.feed(&error(2, -32603, "no"));
         assert!(agent.s.transcript.commands().is_empty());
         // A login demanded mid-conversation keeps them, refusing sets.
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized_with_methods(1, both()));
         agent.feed(&result(2, offering("s1", "default")));
         let id = agent.turn("one");
@@ -1653,7 +1652,7 @@ mod tests {
         assert_eq!(agent.set("mode", choice("plan")).reply, Some(Err(Refused::NotReady)));
         // Its restart for a terminal login hangs the agent up: they go.
         let out = agent.step(Input::Restart);
-        assert!(out.hang_up);
+        assert!(out.release.is_some());
         assert!(agent.s.transcript.options().is_empty() && agent.s.keys.is_empty());
     }
 
@@ -1735,7 +1734,7 @@ mod tests {
     fn a_shown_loads_mode_updates_add_no_notice() {
         let mut agent = Agent::new();
         agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into(), PathStyle::Posix);
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, both()));
         agent.feed(&result(2, json!(null)));
         assert!(agent.notices().iter().all(|text| !text.starts_with("Mode")));
@@ -1891,7 +1890,7 @@ mod tests {
                 value: brindle_remote_protocol::client::StartingValue::Text { text: "default".into() },
             },
         ]);
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, both()));
         agent.feed(&result(2, json!({"sessionId": "s1", "configOptions": [
             {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "opus",
@@ -1908,7 +1907,7 @@ mod tests {
                 value: brindle_remote_protocol::client::StartingValue::Text { text: "default".into() },
             },
         ]);
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, both()));
         agent.feed(&result(2, json!({"sessionId": "s1", "configOptions": config_options("opus", false)})));
         assert_eq!(agent.notices().len(), 1, "{:?}", agent.notices());

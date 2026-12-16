@@ -412,8 +412,8 @@ impl<L: EventLoop> Core<L> {
     }
 
     /// The run of agent session `id`'s agent process, starting now: minted
-    /// at each [`Input::Spawned`](crate::acp::reduce::Input::Spawned), so a
-    /// spawn, a restart and a clear's new agent each get one.
+    /// at each `SPAWNED` (`Core::agent_spawned`), so a spawn, a restart and
+    /// a clear's new agent each get one.
     pub(super) fn mint_usage_run(&mut self, id: SessionId) {
         let usage = &mut self.usage;
         if let Some(acp) = self.sessions.get_mut(&id).and_then(|session| session.agent()).and_then(|agent| agent.running()) {

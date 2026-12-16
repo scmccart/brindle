@@ -4,6 +4,7 @@ change `agents-clear-rename`, design "Capture requests"), with no window,
 behind scripts/acp-log-wrapper.py, which writes the fixtures' log.
 
     capture-clear-rename.py --out DIR --mode two-sessions|rename -- AGENT [ARGS...]
+    capture-clear-rename.py --out DIR --mode shared --label NAME --only SCENARIO -- AGENT [ARGS...]
 
   --mode two-sessions  request 1: initialize, session/new (A), a prompt in A,
                        a second session/new (B) on the same connection, a
@@ -12,6 +13,13 @@ behind scripts/acp-log-wrapper.py, which writes the fixtures' log.
   --mode rename        request 2: initialize, session/new, `/rename Build`
                        sent as a prompt, then session/list. Writes
                        DIR/rename-command.log.
+
+  --mode shared        OpenSpec change `agents-shared-process`'s captures C1-C8:
+                       zones sharing one agent process, several sessions on
+                       one connection (scripts/capture_shared.py). Writes
+                       DIR/NAME-VERSION-shared-SCENARIO.log, NAME the agent's
+                       label (`claude-agent-acp`, `codex-acp`, `copilot`,
+                       `antigravity`) and VERSION from its `initialize`.
 
 It sends what Brindle sends in `initialize`, `session/new` and
 `session/list`. The facts are printed: each answer, the updates each
@@ -111,6 +119,10 @@ def main():
     opts, agent = args[:split], args[split + 1 :]
     out = opts[opts.index("--out") + 1]
     mode = opts[opts.index("--mode") + 1]
+    if mode == "shared":
+        import capture_shared
+
+        return capture_shared.main(out, opts[opts.index("--label") + 1], opts[opts.index("--only") + 1], agent)
     if mode not in ("two-sessions", "rename"):
         sys.exit(__doc__)
     os.makedirs(out, exist_ok=True)

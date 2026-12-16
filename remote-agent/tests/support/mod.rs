@@ -61,6 +61,15 @@ pub const FAKE_AGENT: &str = env!("CARGO_BIN_EXE_brindle-fake-acp-agent");
 /// Long enough for a loaded CI machine; tests poll, so passing ones are fast.
 pub const TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The id of an agent session's `n`th request to its agent (from 1): the
+/// process's connection sends `initialize` under slot 0, and the session's
+/// own requests go under the slot it joined, 1 for a process's first
+/// member, as `slot × 2^32 + n` (OpenSpec change `agents-shared-process`,
+/// decision 4).
+pub const fn member_id(n: u64) -> u64 {
+    (1 << 32) + n
+}
+
 /// How many of each log's last lines a failed wait shows.
 pub const FAILURE_LOG_LINES: usize = 200;
 
@@ -228,6 +237,26 @@ pub struct Adopted {
 impl Adopted {
     pub fn welcome(&self) -> &Welcome {
         self.welcome.as_ref().unwrap()
+    }
+
+    /// The agent process agent session `record` is a member of (OpenSpec
+    /// change `agents-shared-process`): the pipe session whose meta key the
+    /// record's meta names. Its output is the agent's.
+    pub fn process_of(&self, record: SessionId) -> SessionId {
+        let meta = |held: &h1::HeldSession| h1::SessionMeta::from_value(&held.meta).unwrap();
+        let sessions = &self.welcome().sessions;
+        let held = sessions.iter().find(|held| held.session == record).expect("the record is held");
+        let Some(h1::Share::Member { process }) = meta(held).share else {
+            panic!("session {record} isn't a member of an agent process: {held:?}");
+        };
+        sessions
+            .iter()
+            .find(|held| {
+                let meta = meta(held);
+                meta.share == Some(h1::Share::Process) && meta.key == process
+            })
+            .map(|held| held.session)
+            .expect("its agent process is held")
     }
 }
 
@@ -1749,6 +1778,7 @@ impl TestClient {
             env,
             terminals: false,
             suggestions: client::Suggestions::On,
+            alone: false,
         }));
         self.agent_reply(req)
     }
@@ -2429,6 +2459,7 @@ pub fn client_agent(script: &Path) -> client::SpawnAgent {
         terminals: false,
         cwd_required: false,
         suggestions: client::Suggestions::On,
+        alone: false,
     }
 }
 

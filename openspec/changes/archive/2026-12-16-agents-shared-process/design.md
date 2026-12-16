@@ -150,7 +150,7 @@ A retired process keeps its members and still takes forks of them. `ProcessKey` 
 | a connection-wide notification | `Nobody` | dropped (ignored today) |
 | a line that isn't a JSON-RPC message, or is past `MAX_LINE` | `Everyone` | every member, which counts it as today |
 
-The shell resolves a key against its members with the pure `share::target(&RouteKey, members)`. Each member answers through `AgentSession::owns(&RouteKey) -> bool`: `Session(id)` when the id is its conversation's, an announced subagent's, or a muted replay's subagent's; `Cancel(X)` when its `Rpc` waits on X. A `Session` key that no member owns is dropped. Claude's updates to a fork before any zone holds the fork are dropped, as today.
+The shell resolves a key against its members with the pure `share::target(&RouteKey, members)`. Each member answers through `AgentSession::owns(&RouteKey) -> bool`: `Session(id)` when the id is its conversation's, an announced subagent's, or a muted replay's subagent's; `Cancel(X)` when its `Rpc` waits on X. A `Session` key that no member owns is dropped, except while a member waits for its `session/new` answer: Copilot sends a new session's `available_commands_update` before the answer, so such lines are kept by the connection (`Connection::hold`, at most `HELD_BYTES`, 1 MiB, each line costing its bytes and 256, the oldest going first) and given to the member whose answer then names the session (`take_held`), or let go once no member waits (`drop_held`). They are memory only: a core restart in that window loses them, which costs the new zone its first commands list until the agent sends another. Claude's updates to a fork before any zone holds the fork are dropped, as today.
 
 **A member's lines are whole.** The shell feeds each routed line to its member as `Input::Stdout(line + b"\n")`, so a member's own `Lines` never holds a partial line. The member records the offset just past it (`AgentSession::stream`).
 
@@ -243,10 +243,10 @@ The room is `PIPE_INPUT_QUEUE_LIMIT − (written − confirmed) − 1 MiB`. A pr
 ### 14. A core restart, a Brindle crash, an upgrade (`process R2`, `R12`)
 
 **What the holder keeps:**
-- The process's entry: its stdout tail, stderr ring, and the connection's checkpoint (`BACN`, format 1, always whole, small). That checkpoint holds the greeting, slots, forks, `written`, `confirmed`, `retired`, and `base`, the absolute offset of the tail's first byte.
+- The process's entry: its stdout tail, stderr ring, and the connection's checkpoint (`BACN`, format 1, always whole). That checkpoint holds the greeting, slots, forks, `written`, `confirmed`, `retired`, `base`, the absolute offset of the tail's first byte, and the line in progress when `base` is past that line's start.
 - Each member's record: its own checkpoint, with `slot` and `stream`.
 
-The process's `covers` drops only up to the lowest `stream` among its members. That point is always a line's end, so the connection checkpoint holds no partial line.
+The process's `covers` drops up to the lowest `stream` among its members, always a line's end. Once every member's stored stream reaches the line in progress, the connection checkpoint holds that line (its collected bytes, or an over-long line's length and scan) and `base` moves to the connection's offset, so the tail drops the line's bytes too. While a line in progress grows the tail past `CHECKPOINT_AFTER` since the last connection checkpoint, the members short of the line's start are checkpointed and then the connection with the line. So a line longer than the holder's 1 MiB tail survives a core kill, as it did when each agent was one zone's (amended overnight, 2026-12-15: "Decisions made overnight" 1).
 
 **A core restart** adopts each process entry and the records naming its key:
 1. The connection and each member are rebuilt from their checkpoints.
@@ -415,6 +415,26 @@ The answers raised two more questions, which the user also answered on 2026-12-1
 
 12. **A quit while a process is warm** (decision 7). *Recommended:* a warm process doesn't keep the core alive. The core still exits 5 s after its last session and client, hanging warm processes up, so a launch after a quit starts a new process. *Alternative:* the core waits out the warm minute before exiting. **Answered (2026-12-15): as recommended.** A warm process ends with the quit.
 13. **A hung process going warm** (decisions 6, 7). *Recommended:* a process whose last member left with a request to it unanswered (a turn running, or a cancel unanswered) ends at once instead of warming. *Alternative:* every joinable process warms. **Answered (2026-12-15): as recommended.**
+
+## Decisions made overnight (2026-12-15 to 16)
+
+The user was away and asked for decisions by best judgement, logged for review.
+
+1. **The line in progress goes in the connection checkpoint** (decision 14). Decision 14 first kept no partial line in `BACN`, so a line longer than the holder's 1 MiB tail that a core kill cut was lost, and two tests from `agents-bounds-no-silent-loss` and `agents-checkpoint-deltas` failed. Chosen: `BACN` (format 1, unreleased, amended in place) gains a state length after its header, `lines` in its state, and the collected bytes after the state, held only when `base` is the connection's offset. Rejected: accepting `OutputLost` for such a line and rewriting the tests, since no silent loss was a priority the user set in `agents-bounds-no-silent-loss`. The checkpoint stays whole, so each one during a long line writes the line again (about 4 MiB on average for an 8 MiB line, every 512 KiB); `agents-checkpoint-partial-line` may append those bytes instead. `CONNECTION_CHECKPOINT` grows by `MAX_LINE` + 1 and the scan, to about 25 MiB, and its assertion becomes a third of `MAX_CHECKPOINT_LEN` (a quarter no longer holds). The two tests now find the line's bytes in the process's checkpoint, not the member's.
+2. **Members are checkpointed with a delta while a long line arrives.** For the connection's `base` to pass a line still arriving, each member whose checkpoint is behind the line's start is checkpointed first, with `AgentCheckpoint::Stepped(None)` (an appended segment), not `StepDown` (whole). Rejected: a whole checkpoint per member every 512 KiB of a long line, which `agents-checkpoint-deltas` exists to avoid.
+3. **Each zone's agent is its own in the e2e cases about one zone.** A case that launches Brindle several times in one server directory, or splits an agent zone, with a one-session fake agent script sets `share_process = false`, so a later launch within the warm minute doesn't join the earlier fake agent whose script is spent. The fork cases instead serve the fork in the source's process (`expect-in`, `respond-in`, and a replayed `Forked here` marker), and `agent-shared-process` runs two zones on one process. Rejected: shortening the warm minute in each case, which would leave the cases depending on timing.
+4. **The settings dump gains `share=on|off|-`** after a profile row's options, `-` for a terminal profile, so the e2e and window tests read the switch's value.
+
+After the architecture review (2026-12-16):
+
+5. **Early lines for a new session are bounded in bytes** (decision 4, `process R9`): `HELD_BYTES`, 1 MiB, each line costing its bytes and 256, the oldest going first, in place of 64 lines of up to 8 MiB each. Memory only: keeping them across a core restart would add up to 1 MiB to every connection checkpoint for a window of a fraction of a second, and losing them costs a new zone its first commands list.
+6. **An unreadable connection checkpoint stops the process** (`railway R1`): each member is stepped `Input::Lost` saying the process's checkpoint couldn't be read, and the process is hung up, not fed, written to, or greeted. Rejected: each member's own unreadable-checkpoint outcome (`Broken`, `NOT_RESTORED`), since the members' own checkpoints read and their conversations may still be continued.
+7. **A process with no slot left retires itself** (`Connection::join`), and the joiner starts a process of its own. Rejected: a placement fallback in `process_for`, which would need the slot count in every view for a case past 2^21 joins.
+8. **A record whose process is gone is lost before adoption** (`types R7`): its record is hung up with a log line, and it never becomes a session, so no pid is made up. Its owner isn't told it was lost, as it was through `session_lost` before; its next reattach finds it gone.
+9. **One `Restart::{Login, Clear, Alone}`** carried by `Phase::Restarting` (checkpointed as `restart`; a state with none reads as its start says) and `Release::Restart`, mapped by `policy::processes::restart_plan`. A login's restart whose start was a clear is `Clear`, as the shell treated it before. The `alone_retry` flag goes: the retry's process is exclusive, so no other session shares it and a second refusal fails the start.
+10. **The "first member answers" rule is `share::answering`**, which the shell calls for `Target::Everyone` after filtering an adopted tail's members, rather than part of `share::target`, so that filter applies first.
+11. **A member that leaves before its own adoption finishes** leaves closing nothing, counted as having a request unanswered, so a process it leaves last ends rather than warming.
+12. **The settings dialog's two switch rows** ("Run commands", "Share agent process") are brindle-ui's horizontal `Field` with a `FieldDescription`; a click on the note no longer toggles the switch. The rest of `src/settings_dialog/profiles.rs` still sets its own styling (28 calls), so the view stays on `design R5`'s exception list.
 
 ## Open Questions
 

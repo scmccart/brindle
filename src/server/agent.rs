@@ -180,6 +180,10 @@ pub struct AgentSpawnRequest {
     /// (`SPAWN_AGENT`'s `suggestions`, `[agent] prompt_suggestions`;
     /// OpenSpec change `agents-air-extensions`, decision 8).
     pub suggestions: Suggestions,
+    /// Whether the agent runs in an agent process of its own rather than
+    /// sharing one (`SPAWN_AGENT`'s `alone`: the profile's `share_process`
+    /// turned off; OpenSpec change `agents-shared-process`, decision 15).
+    pub alone: bool,
 }
 
 /// Codex's own switch for its predicted prompt (codex-acp's AIR doc,
@@ -249,6 +253,7 @@ impl AgentSpawnRequest {
             env: self.env,
             terminals: self.terminals,
             suggestions: self.suggestions,
+            alone: self.alone,
         }
     }
 }
@@ -265,6 +270,9 @@ pub struct AgentRestartRequest {
     /// `[agent] prompt_suggestions` (OpenSpec change
     /// `agents-air-extensions`, decision 8).
     pub suggestions: Suggestions,
+    /// `AGENT_RESTART`'s `alone`: the profile's `share_process` turned off
+    /// (OpenSpec change `agents-shared-process`, decision 15).
+    pub alone: bool,
 }
 
 /// One page of listed conversations delivered past [`crate::server::SessionSink`],
@@ -376,6 +384,7 @@ mod tests {
             terminals: true,
             cwd_required: false,
             suggestions: Suggestions::On,
+            alone: false,
         };
         let keeping = Keeping { dir: Some("/att".into()), keep_days: Some(7) };
         assert_eq!(base.clone().keeping(keeping.clone()).keeping, keeping);
@@ -406,6 +415,10 @@ mod tests {
         assert_eq!(listed.conversation, Some(AgentConversation { id: "s7".into(), cwd: "/home/u/api".into(), kept: Vec::new() }));
         assert!(listed.options.is_empty());
 
+        let alone = AgentSpawnRequest { alone: true, ..base.clone() };
+        assert!(alone.clone().continuing_listed("s7", "/home/u/api", Vec::new()).alone, "a continue keeps it");
+        assert!(alone.restart().alone, "a restart keeps it");
+
         let restart = base.clone().restart();
         assert_eq!(
             restart,
@@ -414,7 +427,8 @@ mod tests {
                 args: base.args,
                 env: base.env,
                 terminals: true,
-                suggestions: Suggestions::On
+                suggestions: Suggestions::On,
+                alone: false,
             }
         );
     }

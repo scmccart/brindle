@@ -678,6 +678,12 @@ pub struct Profile {
     /// on a terminal profile.
     #[serde(rename = "terminals")]
     pub(crate) terminals_key: Option<bool>,
+    /// Whether an agent profile's zones on one host share one agent process
+    /// (OpenSpec change `agents-shared-process`, decision 15): read through
+    /// [`Profile::share_process`], `true` when absent; a config error on a
+    /// terminal profile.
+    #[serde(rename = "share_process")]
+    pub(crate) share_process_key: Option<bool>,
     /// The removed `tmux`, `tmux_session` and `tmux_args` keys, still
     /// accepted (whatever their values) so old configs load. Parsing reports
     /// that each is ignored.
@@ -879,6 +885,20 @@ impl Profile {
         self.terminals_key.unwrap_or(true)
     }
 
+    /// Sets the `share_process` key as the settings dialog writes it
+    /// (`None`: absent, which reads as `true`).
+    pub(crate) fn set_share_process(&mut self, key: Option<bool>) {
+        self.share_process_key = key;
+    }
+
+    /// Whether the profile's zones share an agent process with others of
+    /// the profile that would start it the same way (`share_process`,
+    /// `true` when absent); with `false` each zone, a fork's included, runs
+    /// its own. Only an agent profile's is read.
+    pub fn share_process(&self) -> bool {
+        self.share_process_key.unwrap_or(true)
+    }
+
     /// Whether the profile names what its kind needs to run: a terminal
     /// profile always does (no command runs the default shell); an agent
     /// profile only with a command that isn't blank.
@@ -1000,6 +1020,12 @@ impl Config {
         });
         if let Some(profile) = terminal_with_key {
             bail!("profile {:?}: `terminals` applies only to agent profiles", profile.name);
+        }
+        let terminal_sharing = config.profiles.iter().find(|profile| {
+            profile.share_process_key.is_some() && profile.kind == ProfileKind::Terminal
+        });
+        if let Some(profile) = terminal_sharing {
+            bail!("profile {:?}: `share_process` applies only to agent profiles", profile.name);
         }
         findings.extend(clamped);
         // A terminal profile's starting values are ignored (decision 10),
@@ -1718,6 +1744,27 @@ mod tests {
         assert!(parsed("[[profiles]]\nname = \"A\"\ntype = \"agent\"\ncommand = \"x\"\nterminals = \"no\"").is_err());
         let error = parsed("[[profiles]]\nname = \"Shell\"\nterminals = false").unwrap_err();
         assert_eq!(format!("{error:#}"), "profile \"Shell\": `terminals` applies only to agent profiles");
+    }
+
+    /// `agents-shared-process` decision 15: an agent profile's zones share
+    /// an agent process unless it says not to; a terminal profile can't say.
+    #[test]
+    fn an_agent_profile_says_whether_its_zones_share_an_agent_process() {
+        let agent = |extra: &str| {
+            let text = format!("[[profiles]]\nname = \"A\"\ntype = \"agent\"\ncommand = \"x\"\n{extra}");
+            parsed(&text).unwrap().profiles.remove(0)
+        };
+        assert!(agent("").share_process());
+        assert!(agent("share_process = true").share_process());
+        assert!(!agent("share_process = false").share_process());
+        assert!(parsed("[[profiles]]\nname = \"A\"\ntype = \"agent\"\ncommand = \"x\"\nshare_process = 1").is_err());
+        let error = parsed("[[profiles]]\nname = \"Shell\"\nshare_process = false").unwrap_err();
+        assert_eq!(format!("{error:#}"), "profile \"Shell\": `share_process` applies only to agent profiles");
+        let mut profile = Profile::with_kind(ProfileKind::Agent, "Mine");
+        profile.set_share_process(Some(false));
+        assert!(!profile.share_process());
+        profile.set_share_process(None);
+        assert!(profile.share_process());
     }
 
     /// 1.1: the profile's `type` and its remote target's live apart: the

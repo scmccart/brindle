@@ -1130,3 +1130,85 @@ fn a_draining_holder_of_another_build_is_sent_only_whole_agent_checkpoints() {
     assert_eq!(stored_records(&dir, id), [('B', 0)]);
     drop(gate);
 }
+
+// Shared agent processes (OpenSpec change `agents-shared-process`, task
+// 4.10): what an upgrade does with them.
+
+/// What an agent that forks offers: load, fork, and close.
+const FORKS: &str = r#"{"loadSession":true,"sessionCapabilities":{"fork":{},"close":{}}}"#;
+
+/// An upgrade with two members: both come through on their process, a new
+/// session starts a new process (the adopted one is retired), and a fork
+/// of a member still joins the adopted process.
+#[test]
+fn an_upgrade_keeps_a_shared_process_and_sends_new_sessions_elsewhere_but_forks_to_it() {
+    let (mut dir, mut client) = agent_core("share-upgrade");
+    let (mut script, record) = initialized(&dir.path, "share-upgrade", FORKS);
+    script
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#)
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s2"}"#)
+        .step("expect session/fork")
+        .step(r#"respond {"sessionId":"f1"}"#)
+        .step("expect session/close")
+        .step("respond {}")
+        .step("expect session/load")
+        .step("respond {}");
+    let script = script.write();
+    let detach = |script: &Path| client::SpawnAgent { policy: client::Policy::Detach, ..client_agent(script) };
+    let (a, pid) = client.spawn_agent(detach(&script));
+    dir.track(pid);
+    client.transcript_until(a, "is ready", agent_ready);
+    let (b, b_pid) = client.spawn_agent(detach(&script));
+    client.transcript_until(b, "is ready", agent_ready);
+    assert_eq!(b_pid, pid);
+
+    step_down(&mut client);
+    start_core(&dir.path, &[]).unwrap();
+    let mut client = TestClient::hello(&dir.path, "a");
+    dir.track(client.core_pid());
+    let replays = replays(&mut client, 2);
+    assert_eq!(replays[&a].0.pid, pid);
+    assert_eq!(replays[&b].0.pid, pid);
+
+    let (fresh_script, _) = started(&dir.path, "share-upgrade-fresh");
+    let (fresh, fresh_pid) = client.spawn_agent(client_agent(&fresh_script.write()));
+    dir.track(fresh_pid);
+    client.transcript_until(fresh, "is ready", agent_ready);
+    assert_ne!(fresh_pid, pid, "an adopted process takes no new session");
+
+    let fork = client.fork(a, None).unwrap();
+    let (forked, forked_pid) = client.spawn_agent(client::SpawnAgent { conversation: Some(fork), ..client_agent(&script) });
+    client.transcript_until(forked, "is ready in the fork", agent_ready);
+    assert_eq!(forked_pid, pid, "a fork joins the adopted process that made it");
+    assert_eq!(methods(&record), [
+        "initialize", "session/new", "session/new", "session/fork", "session/close", "session/load"
+    ]);
+}
+
+/// Decision 7: an upgrade hangs up a warm process rather than handing it
+/// on, and the next session starts a new one.
+#[test]
+fn an_upgrade_while_a_process_is_warm_ends_it() {
+    let (mut dir, mut client) = agent_core("share-upgrade-warm");
+    let (mut script, _) = initialized(&dir.path, "share-upgrade-warm", FORKS);
+    script.step("expect session/new").step(r#"respond {"sessionId":"s1"}"#).step("expect session/close").step("respond {}");
+    let script = script.write();
+    let (id, pid) = client.spawn_agent(client_agent(&script));
+    dir.track(pid);
+    client.transcript_until(id, "is ready", agent_ready);
+    client.send(client::ToCore::Close(client::SessionRef { session: id }));
+    while !matches!(client.recv(), client::ToClient::Exit(exit) if exit.session == id) {}
+    assert!(alive(pid), "warm");
+
+    step_down(&mut client);
+    assert!(eventually(Duration::from_secs(10), || !alive(pid)), "the step-down hung up the warm process");
+    start_core(&dir.path, &[]).unwrap();
+    let mut client = TestClient::hello(&dir.path, "a");
+    dir.track(client.core_pid());
+    let (next, next_pid) = client.spawn_agent(client_agent(&script));
+    dir.track(next_pid);
+    client.transcript_until(next, "is ready", agent_ready);
+    assert_ne!(next_pid, pid);
+}

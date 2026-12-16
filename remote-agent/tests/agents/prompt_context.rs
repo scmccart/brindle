@@ -321,7 +321,9 @@ fn a_closed_sessions_store_keeps_its_marker_and_with_0_days_goes() {
     let (mut dir, mut client) = agent_core("attach-close", &[]);
     let (script, _) = agent_script(&dir, "close", &["kept", "gone"]);
     let (kept_id, _) = spawned(&mut client, &mut dir, client_agent(&script));
-    let zero = client::SpawnAgent { attachments_keep_days: Some(0), ..client_agent(&script) };
+    // A process of its own: the script serves one session per run
+    // (OpenSpec change `agents-shared-process`).
+    let zero = client::SpawnAgent { attachments_keep_days: Some(0), alone: true, ..client_agent(&script) };
     let (gone_id, _) = spawned(&mut client, &mut dir, zero);
     for id in [kept_id, gone_id] {
         client.transcript_until(id, "is ready", ready);

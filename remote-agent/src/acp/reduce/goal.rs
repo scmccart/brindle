@@ -110,7 +110,7 @@ mod tests {
     /// A session whose agent advertised `actions` through `_session/goal`.
     fn offering(actions: &[&str]) -> Agent {
         let mut agent = Agent::new();
-        agent.step(crate::acp::reduce::Input::Spawned);
+        agent.spawned();
         agent.feed(&result(1, json!({"protocolVersion": 1, "agentCapabilities": {},
             "agentInfo": {"name": "fake", "version": "2.0"},
             "_meta": {"jetbrains": {"air": {"version": 1, "capabilities": [],

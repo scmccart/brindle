@@ -120,6 +120,7 @@ use super::lines::Partial;
 use super::reduce::{AgentSession, OpenOutput};
 
 mod adopt;
+pub mod connection;
 mod format;
 mod state;
 
@@ -671,7 +672,7 @@ mod tests {
         );
         let out = step(&mut session, Input::Stdout(&chunk("ignored")), now);
         assert!(out.events.is_empty() && out.stdin.is_empty());
-        assert!(!out.hang_up, "the agent is left running");
+        assert!(out.release.is_none(), "the agent is left running");
     }
 
     #[test]
@@ -1051,7 +1052,7 @@ mod tests {
             adopted.session.children.log(ThreadId(1)).map(|log| &log.transcript),
             agent.s.children.log(ThreadId(1)).map(|log| &log.transcript)
         );
-        let mut restored = Agent { s: adopted.session, now: agent.now };
+        let mut restored = Agent::with(adopted.session, agent.now);
         let (entry, _) = restored.s.children.log(ThreadId(1)).expect("a log").transcript.entries()
             .find(|(_, entry)| matches!(entry, Entry::Permission { .. })).expect("the request");
         let out = restored.step(Input::Command(Command::AnswerSubagent { thread: ThreadId(1), entry,
@@ -1232,7 +1233,7 @@ mod tests {
         }));
         stored.append(&agent.s);
         stored.saw(agent.step(Input::Restart));
-        stored.saw(agent.step(Input::Spawned));
+        stored.saw(agent.spawned());
         stored.saw(agent.feed(&result(
             4,
             json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}),
@@ -1439,16 +1440,16 @@ mod tests {
     /// the delta-shaped state (`agents-checkpoint-deltas`), and no partial
     /// line.
     const PINNED: &str = concat!(
-        "42414350000242000000000000012a7b22616370223a312c22637764223a222f7722",
+        "4241435000024200000000000001417b22616370223a312c22637764223a222f7722",
         "2c2276657273696f6e223a22302e332e30222c227068617365223a7b227068617365",
         "223a22737061776e696e67227d2c22727063223a7b226e6578745f6964223a312c22",
         "6f7574676f696e67223a5b5d2c227065726d697373696f6e73223a5b5d7d2c227275",
         "6e223a6e756c6c2c22746f6f6c5f65706f6368223a312c226261645f6c696e657322",
         "3a302c226c696e6573223a7b227061727469616c223a22636f6c6c656374696e6722",
-        "2c22636f76657273223a307d2c226c6f67223a5b7b226576656e74223a227475726e",
-        "222c227374617465223a7b227475726e223a2269646c65227d7d2c7b226576656e74",
-        "223a226167656e74222c227374617465223a7b226167656e74223a22737461727469",
-        "6e67227d7d5d7d00000000",
+        "2c22636f76657273223a307d2c22736c6f74223a6e756c6c2c2273747265616d223a",
+        "302c226c6f67223a5b7b226576656e74223a227475726e222c227374617465223a7b",
+        "227475726e223a2269646c65227d7d2c7b226576656e74223a226167656e74222c22",
+        "7374617465223a7b226167656e74223a227374617274696e67227d7d5d7d00000000",
     );
 
     /// A base and two segments (`agents-checkpoint-deltas` decisions 3 and
@@ -1458,7 +1459,7 @@ mod tests {
     #[test]
     fn a_base_and_two_segments_are_pinned() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         let mut stored = Stored::whole(&agent.s);
         stored.saw(agent.feed(b"{\"jsonrpc\":\"2.0\","));
         stored.append(&agent.s);
@@ -1477,37 +1478,38 @@ mod tests {
     /// bytes whole, and one holding its next 7 from byte 17 and the
     /// methods.
     const PINNED_CHAIN: &str = concat!(
-        "4241435000024200000000000001477b22616370223a312c22637764223a222f686f",
+        "42414350000242000000000000014a7b22616370223a312c22637764223a222f686f",
         "6d652f752f737263222c2276657273696f6e223a22302e332e30222c227068617365",
-        "223a7b227068617365223a22696e697469616c697a696e67227d2c22727063223a7b",
-        "226e6578745f6964223a322c226f7574676f696e67223a5b5b312c22696e69746961",
-        "6c697a65225d5d2c227065726d697373696f6e73223a5b5d7d2c2272756e223a6e75",
-        "6c6c2c22746f6f6c5f65706f6368223a312c226261645f6c696e6573223a302c226c",
-        "696e6573223a7b227061727469616c223a22636f6c6c656374696e67222c22636f76",
-        "657273223a307d2c226c6f67223a5b7b226576656e74223a227475726e222c227374",
-        "617465223a7b227475726e223a2269646c65227d7d2c7b226576656e74223a226167",
-        "656e74222c227374617465223a7b226167656e74223a227374617274696e67227d7d",
-        "5d7d000000005300000001000000f47b22616370223a312c22637764223a222f686f",
-        "6d652f752f737263222c2276657273696f6e223a22302e332e30222c227068617365",
-        "223a7b227068617365223a22696e697469616c697a696e67227d2c22727063223a7b",
-        "226e6578745f6964223a322c226f7574676f696e67223a5b5b312c22696e69746961",
-        "6c697a65225d5d2c227065726d697373696f6e73223a5b5d7d2c2272756e223a6e75",
-        "6c6c2c22746f6f6c5f65706f6368223a312c226261645f6c696e6573223a302c226c",
-        "696e6573223a7b227061727469616c223a22636f6c6c656374696e67222c22636f76",
-        "657273223a31377d2c226576656e7473223a5b5d7d000000117b226a736f6e727063",
-        "223a22322e30222c53000000020000019c7b22616370223a312c22637764223a222f",
-        "686f6d652f752f737263222c2276657273696f6e223a22302e332e30222c22706861",
-        "7365223a7b227068617365223a22696e697469616c697a696e67227d2c2272706322",
-        "3a7b226e6578745f6964223a322c226f7574676f696e67223a5b5b312c22696e6974",
-        "69616c697a65225d5d2c227065726d697373696f6e73223a5b5d7d2c2272756e223a",
-        "6e756c6c2c22746f6f6c5f65706f6368223a312c226261645f6c696e6573223a302c",
-        "226c696e6573223a7b227061727469616c223a22636f6c6c656374696e67222c2263",
-        "6f76657273223a32342c2266726f6d223a31377d2c226d6574686f6473223a5b7b22",
-        "6964223a226f617574682d706572736f6e616c222c226e616d65223a224c6f672069",
-        "6e207769746820476f6f676c65222c226b696e64223a226167656e74227d2c7b2269",
-        "64223a22636c69222c226e616d65223a22434c49222c226b696e64223a227465726d",
-        "696e616c222c2261726773223a5b222d2d6c6f67696e225d2c22656e76223a7b2241",
-        "223a2231227d7d5d2c226576656e7473223a5b5d7d00000007226964223a312c",
+        "223a7b227068617365223a22737061776e696e67227d2c22727063223a7b226e6578",
+        "745f6964223a322c226f7574676f696e67223a5b5d2c227065726d697373696f6e73",
+        "223a5b5d7d2c2272756e223a6e756c6c2c22746f6f6c5f65706f6368223a312c2262",
+        "61645f6c696e6573223a302c226c696e6573223a7b227061727469616c223a22636f",
+        "6c6c656374696e67222c22636f76657273223a307d2c22736c6f74223a6e756c6c2c",
+        "2273747265616d223a302c226c6f67223a5b7b226576656e74223a227475726e222c",
+        "227374617465223a7b227475726e223a2269646c65227d7d2c7b226576656e74223a",
+        "226167656e74222c227374617465223a7b226167656e74223a227374617274696e67",
+        "227d7d5d7d000000005300000001000000f77b22616370223a312c22637764223a22",
+        "2f686f6d652f752f737263222c2276657273696f6e223a22302e332e30222c227068",
+        "617365223a7b227068617365223a22737061776e696e67227d2c22727063223a7b22",
+        "6e6578745f6964223a322c226f7574676f696e67223a5b5d2c227065726d69737369",
+        "6f6e73223a5b5d7d2c2272756e223a6e756c6c2c22746f6f6c5f65706f6368223a31",
+        "2c226261645f6c696e6573223a302c226c696e6573223a7b227061727469616c223a",
+        "22636f6c6c656374696e67222c22636f76657273223a31377d2c22736c6f74223a6e",
+        "756c6c2c2273747265616d223a302c226576656e7473223a5b5d7d000000117b226a",
+        "736f6e727063223a22322e30222c53000000020000019f7b22616370223a312c2263",
+        "7764223a222f686f6d652f752f737263222c2276657273696f6e223a22302e332e30",
+        "222c227068617365223a7b227068617365223a22737061776e696e67227d2c227270",
+        "63223a7b226e6578745f6964223a322c226f7574676f696e67223a5b5d2c22706572",
+        "6d697373696f6e73223a5b5d7d2c2272756e223a6e756c6c2c22746f6f6c5f65706f",
+        "6368223a312c226261645f6c696e6573223a302c226c696e6573223a7b2270617274",
+        "69616c223a22636f6c6c656374696e67222c22636f76657273223a32342c2266726f",
+        "6d223a31377d2c22736c6f74223a6e756c6c2c2273747265616d223a302c226d6574",
+        "686f6473223a5b7b226964223a226f617574682d706572736f6e616c222c226e616d",
+        "65223a224c6f6720696e207769746820476f6f676c65222c226b696e64223a226167",
+        "656e74227d2c7b226964223a22636c69222c226e616d65223a22434c49222c226b69",
+        "6e64223a227465726d696e616c222c2261726773223a5b222d2d6c6f67696e225d2c",
+        "22656e76223a7b2241223a2231227d7d5d2c226576656e7473223a5b5d7d00000007",
+        "226964223a312c",
     );
 
     /// The base record a build before `agents-checkpoint-deltas` wrote for
@@ -1716,7 +1718,7 @@ mod tests {
     /// it is made.
     fn managing() -> Agent {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&result(
             1,
             json!({"protocolVersion": 1,
@@ -1791,7 +1793,7 @@ mod tests {
     #[test]
     fn the_goal_control_round_trips_in_the_declaration() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&result(
             1,
             json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true},
@@ -1826,7 +1828,7 @@ mod tests {
         let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
         assert_eq!(state["rpc"]["outgoing"], json!([[id, "rewind", two.0]]));
         // Restored, the rewind is out with no client to answer.
-        let mut restored = Agent { s: stored.decode(agent.now), now: agent.now };
+        let mut restored = Agent::with(stored.decode(agent.now), agent.now);
         assert_eq!(restored.s.rpc.rewinding(), Some(two));
         let out = restored.feed(&result(id, json!({"rewound": true})));
         assert!(out.managed.is_empty(), "no client request waits");
@@ -1834,7 +1836,7 @@ mod tests {
         let texts: Vec<Entry> = entries(&restored.s);
         assert!(!texts.iter().any(|e| matches!(e, Entry::User { text, .. } if text == "two")));
         // A refusal after a restore is said in the log.
-        let mut restored = Agent { s: stored.decode(agent.now), now: agent.now };
+        let mut restored = Agent::with(stored.decode(agent.now), agent.now);
         restored.feed(&result(id, json!({"rewound": false, "reason": "busy"})));
         assert!(entries(&restored.s).iter().any(|e| matches!(e, Entry::Notice { text, .. } if text.contains("busy"))));
     }
@@ -2123,7 +2125,6 @@ mod tests {
         let closed = match session.phase {
             Phase::Restarting { .. } | Phase::Refused | Phase::Broken | Phase::Exited | Phase::Lost => true,
             Phase::Spawning { .. }
-            | Phase::Initializing { .. }
             | Phase::Creating { .. }
             | Phase::Resuming { .. }
             | Phase::Loading { .. }
@@ -2158,7 +2159,7 @@ mod tests {
             outs.push(agent.step(Input::Restart));
             invariant(&agent.s);
         }
-        outs.push(agent.step(Input::Spawned));
+        outs.push(agent.spawned());
         invariant(&agent.s);
         let request = |out: &Output| {
             sent(&out.stdin)

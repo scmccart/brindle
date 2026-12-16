@@ -29,7 +29,9 @@
 //!   a checkpoint is written, whole or appended to what the holder stores
 //!   ([`Stored`], [`agent_checkpoint_form`]), the budget of a replay's or
 //!   a fetch's page ([`page_budget`]), and which `AGENT_FETCH`es are
-//!   refused ([`agent_fetch_refusal`]).
+//!   refused ([`agent_fetch_refusal`]). With change
+//!   `agents-shared-process`: the agent processes zones share
+//!   ([`processes`]).
 
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -111,6 +113,19 @@ pub(super) enum Ending {
     Stopping { sessions_left: bool },
     /// A `STEP_DOWN`: it exits at once, for the next core.
     SteppingDown,
+}
+
+/// Whether an exit that is due waits for the agent processes the core
+/// still holds (OpenSpec change `agents-shared-process`, question 12): a
+/// stop and an unused exit hang warm ones up and wait for their exits, or
+/// their holder, left with a session and no core, would start a core for
+/// them; a step-down hands them to the next core.
+pub(super) fn exit_waits(ending: Ending, processes_held: bool) -> bool {
+    processes_held
+        && match ending {
+            Ending::No | Ending::Stopping { .. } => true,
+            Ending::SteppingDown => false,
+        }
 }
 
 impl Lifecycle {
@@ -286,7 +301,7 @@ impl HolderView<'_> {
     fn takes_spawns(&self, build: &str, mode: SpawnMode) -> bool {
         let runs = match mode {
             SpawnMode::Pty => true,
-            SpawnMode::Pipes => self
+            SpawnMode::Pipes | SpawnMode::Record => self
                 .protocol
                 .is_some_and(|protocol| protocol >= PIPES_PROTOCOL),
         };
@@ -1320,6 +1335,675 @@ pub(super) fn foreground_changed(last: Option<&Foreground>, seen: &Foreground) -
     last != Some(seen)
 }
 
+pub(super) mod processes {
+    //! Agent processes shared by the zones they serve (OpenSpec change
+    //! `agents-shared-process`): which process a start joins
+    //! ([`process_for`], decision 2), when one is joinable ([`joinable`]),
+    //! what a member's leaving does ([`leave`], decision 6), how long a
+    //! process with no members stays and when it ends ([`WARM`],
+    //! [`warm_ends`], decision 7), what its end tells each member
+    //! ([`process_end`]), when its stream is paused ([`process_paused`],
+    //! decision 11), and what its checkpoints cover ([`connection_base`],
+    //! [`checkpoint_due`], [`long_line_checkpoint`]; decisions 11 and 14).
+
+    use std::collections::BTreeMap;
+    use std::fmt;
+    use std::time::{Duration, Instant};
+
+    use brindle_remote_protocol::SessionId;
+    use brindle_remote_protocol::holder::SpawnPipes;
+
+    use super::Mark;
+    use crate::acp::reduce::Restart;
+    use crate::acp::share::Sharing;
+
+    /// How long a shared process whose last member left stays for a start
+    /// to join it (decision 7, question 6). `BRINDLE_TEST_AGENT_WARM_MS`
+    /// shortens it in debug builds; the shell passes the one in force.
+    pub(in crate::server::core) const WARM: Duration = Duration::from_secs(60);
+
+    /// An agent process, by its holder session's id (`types R3`, `R4`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub(in crate::server::core) struct ProcessId(SessionId);
+
+    impl ProcessId {
+        pub(in crate::server::core) fn new(session: SessionId) -> Self {
+            Self(session)
+        }
+
+        pub(in crate::server::core) fn session(self) -> SessionId {
+            self.0
+        }
+    }
+
+    /// Everything that reaches an agent process's spawn or `initialize`:
+    /// two starts share a process only when their keys are equal whole
+    /// (decision 2). The directory isn't in it (each ACP session has its
+    /// own `cwd`). It is compared in memory and never stored, so no
+    /// environment reaches a meta or a checkpoint.
+    #[derive(Clone, PartialEq, Eq)]
+    pub(in crate::server::core) struct ProcessKey {
+        profile: Option<String>,
+        command: String,
+        args: Vec<String>,
+        env: BTreeMap<String, String>,
+        terminals: bool,
+    }
+
+    impl ProcessKey {
+        pub(in crate::server::core) fn new(
+            profile: Option<&str>,
+            command: &str,
+            args: &[String],
+            env: &BTreeMap<String, String>,
+            terminals: bool,
+        ) -> Self {
+            Self {
+                profile: profile.map(str::to_owned),
+                command: command.to_owned(),
+                args: args.to_vec(),
+                env: env.clone(),
+                terminals,
+            }
+        }
+    }
+
+    /// The environment's values stay out of logs: only their count shows.
+    impl fmt::Debug for ProcessKey {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("ProcessKey")
+                .field("profile", &self.profile)
+                .field("command", &self.command)
+                .field("args", &self.args.len())
+                .field("env", &self.env.len())
+                .field("terminals", &self.terminals)
+                .finish()
+        }
+    }
+
+    /// Where an agent process is in its life (decision 7). Whether it is
+    /// retired is a separate fact, since a retired process still runs.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(in crate::server::core) enum ProcessLife {
+        /// Its `SPAWN_PIPES` is out, until the holder reports the program
+        /// (`SPAWNED`) or that it couldn't start it. A holder that goes away
+        /// first takes the process with it (`processes_lost`), its members
+        /// lost with their records; the spawn kept here isn't sent again.
+        Starting { spawn: SpawnPipes },
+        /// Running, its `initialize` not answered yet.
+        Greeting,
+        /// Running and greeted.
+        Ready,
+        /// Running with no member, joinable until `until`.
+        Warm { until: Instant },
+        /// The core told its holder to hang it up; its `EXITED` follows.
+        HungUp,
+        /// Its program exited, or its holder was lost.
+        Ended,
+    }
+
+    impl ProcessLife {
+        /// The program runs, or is about to: a fork's continue still joins
+        /// it.
+        fn runs(&self) -> bool {
+            match self {
+                Self::Starting { .. } | Self::Greeting | Self::Ready | Self::Warm { .. } => true,
+                Self::HungUp | Self::Ended => false,
+            }
+        }
+
+        /// When the loop should next look at a warm process.
+        pub(in crate::server::core) fn warm_until(&self) -> Option<Instant> {
+            match self {
+                Self::Warm { until } => Some(*until),
+                Self::Starting { .. } | Self::Greeting | Self::Ready | Self::HungUp | Self::Ended => None,
+            }
+        }
+    }
+
+    /// Whether a start may join a process by its key (decision 2): it runs
+    /// or is warm, isn't retired (a login restart moved a member away, a
+    /// core adopted it, or its greeting failed), and its holder isn't
+    /// draining.
+    pub(in crate::server::core) fn joinable(life: &ProcessLife, retired: bool, draining: bool) -> bool {
+        life.runs() && !retired && !draining
+    }
+
+    /// What [`process_for`] reads of a process.
+    #[derive(Debug, Clone)]
+    pub(in crate::server::core) struct ProcessView<'a> {
+        pub(in crate::server::core) id: ProcessId,
+        /// What it was started with; none for a process a core adopted,
+        /// whose key was never stored (question 9).
+        pub(in crate::server::core) key: Option<&'a ProcessKey>,
+        pub(in crate::server::core) sharing: Sharing,
+        pub(in crate::server::core) life: &'a ProcessLife,
+        /// Retired, an adopted process included.
+        pub(in crate::server::core) retired: bool,
+        /// Its holder drains.
+        pub(in crate::server::core) draining: bool,
+        /// The conversations its connection recorded forks of.
+        pub(in crate::server::core) forks: Vec<&'a str>,
+    }
+
+    /// Where a start goes.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(in crate::server::core) enum Placement {
+        Join(ProcessId),
+        /// A new process; [`Sharing::Alone`] makes it exclusive.
+        Start,
+    }
+
+    /// Which process a start of `key` joins (decision 2), `processes`
+    /// oldest first. There is no cap on members.
+    /// - `Alone` joins nothing, a fork's continue included (question 3).
+    /// - A shared continue of a conversation a process recorded a fork of
+    ///   joins that process while it runs or is warm, even retired,
+    ///   adopted (with no key), or on a draining holder (decisions 3 and 8,
+    ///   question 9).
+    /// - Otherwise the oldest joinable shared process of an equal key,
+    ///   else a new one. An adopted process has no key, so none matches.
+    pub(in crate::server::core) fn process_for<'a>(
+        key: &ProcessKey,
+        sharing: Sharing,
+        fork: Option<&str>,
+        processes: impl IntoIterator<Item = ProcessView<'a>>,
+    ) -> Placement {
+        match sharing {
+            Sharing::Alone => return Placement::Start,
+            Sharing::Shared => {}
+        }
+        let shared: Vec<ProcessView<'a>> = processes
+            .into_iter()
+            .filter(|process| match process.sharing {
+                Sharing::Shared => true,
+                Sharing::Alone => false,
+            })
+            .collect();
+        let forked = fork.and_then(|fork| {
+            shared.iter().find(|process| process.life.runs() && process.forks.contains(&fork))
+        });
+        if let Some(process) = forked {
+            return Placement::Join(process.id);
+        }
+        shared
+            .iter()
+            .find(|process| process.key == Some(key) && joinable(process.life, process.retired, process.draining))
+            .map_or(Placement::Start, |process| Placement::Join(process.id))
+    }
+
+    /// What [`leave`] reads of the leaving member and its process.
+    #[derive(Debug, Clone, Copy)]
+    pub(in crate::server::core) struct Leaving<'a> {
+        /// The members that stay.
+        pub(in crate::server::core) others: usize,
+        /// The ACP session the member holds, if any.
+        pub(in crate::server::core) session: Option<&'a str>,
+        /// The agent's greeting offered `session/close`.
+        pub(in crate::server::core) close_offered: bool,
+        /// A request to the agent is unanswered: a turn running, or a
+        /// cancel not answered (question 13).
+        pub(in crate::server::core) unanswered: bool,
+        pub(in crate::server::core) sharing: Sharing,
+        pub(in crate::server::core) life: &'a ProcessLife,
+        /// Retired, an adopted process included.
+        pub(in crate::server::core) retired: bool,
+        pub(in crate::server::core) draining: bool,
+    }
+
+    /// What a member's leaving does to its process (decision 6).
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(in crate::server::core) enum Leave {
+        /// Others stay: its ACP session is closed under slot 0.
+        Close { session: String },
+        /// Others stay, and there is nothing to close.
+        Forget,
+        /// The last member of a joinable shared process: the process stays
+        /// for a start to join until `until`, its ACP session closed as for
+        /// [`Leave::Close`] when there is one to close.
+        Warm { until: Instant, close: Option<String> },
+        /// The last member of a process nothing could join: it is hung up.
+        EndProcess,
+    }
+
+    /// What a member's leaving at `now` does (decisions 6 and 7), `warm`
+    /// the [`WARM`] in force. A process that is exclusive, retired
+    /// (adopted included), on a draining holder, or whose last member left
+    /// with a request unanswered ends at once.
+    pub(in crate::server::core) fn leave(leaving: Leaving<'_>, now: Instant, warm: Duration) -> Leave {
+        let close = leaving.session.filter(|_| leaving.close_offered).map(str::to_owned);
+        if leaving.others > 0 {
+            return close.map_or(Leave::Forget, |session| Leave::Close { session });
+        }
+        let shared = match leaving.sharing {
+            Sharing::Shared => true,
+            Sharing::Alone => false,
+        };
+        if shared && !leaving.unanswered && joinable(leaving.life, leaving.retired, leaving.draining) {
+            Leave::Warm { until: now + warm, close }
+        } else {
+            Leave::EndProcess
+        }
+    }
+
+    /// Whether a warm process is hung up at `now`: its minute is over, or
+    /// the core is exiting (unused, stopping, or stepping down), since a
+    /// warm process keeps no core alive (question 12).
+    pub(in crate::server::core) fn warm_ends(life: &ProcessLife, now: Instant, core_exiting: bool) -> bool {
+        life.warm_until().is_some_and(|until| core_exiting || now >= until)
+    }
+
+    /// The notice a process's end adds to each member's exit notice
+    /// (decision 6, question 7): only for an end the core didn't cause (a
+    /// crash, a kill from outside, a lost holder), naming the `others`
+    /// that stopped with it.
+    pub(in crate::server::core) fn process_end(life: &ProcessLife, others: usize) -> Option<String> {
+        let caused = match life {
+            ProcessLife::HungUp => true,
+            ProcessLife::Starting { .. }
+            | ProcessLife::Greeting
+            | ProcessLife::Ready
+            | ProcessLife::Warm { .. }
+            | ProcessLife::Ended => false,
+        };
+        match others {
+            _ if caused => None,
+            0 => None,
+            1 => Some("one other zone used this agent process and stopped with it".to_owned()),
+            n => Some(format!("{n} other zones used this agent process and stopped with it")),
+        }
+    }
+
+    /// How a member that let its process go is started again.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(in crate::server::core) enum StartAgain {
+        /// Once its agent has exited, by the login's restart (`agents-login`
+        /// decision 8).
+        AfterExit,
+        /// At once, alone, with the restart its clear carried.
+        NowWithClear,
+        /// At once, alone, with its own start's command.
+        NowWithOwnStart,
+    }
+
+    /// What the core does when a member lets its process go to start
+    /// again (`types R1`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(in crate::server::core) struct RestartPlan {
+        /// Its process takes no new zone from then on (decision 2).
+        pub(in crate::server::core) retire: bool,
+        pub(in crate::server::core) start: StartAgain,
+    }
+
+    /// What a member's [`Restart`] does to its process and to it
+    /// (decisions 9 and 10; `agents-clear-rename` decision 3):
+    /// - a login's restart retires the process, one account serving it,
+    ///   and the member starts again once its agent has exited;
+    /// - a clear the agent refused retires it too, since the agent serves
+    ///   one conversation, and the member starts at once on its own;
+    /// - a refused joiner leaves the process as it was, serving the
+    ///   others, and starts at once on its own.
+    pub(in crate::server::core) fn restart_plan(restart: Restart) -> RestartPlan {
+        match restart {
+            Restart::Login => RestartPlan { retire: true, start: StartAgain::AfterExit },
+            Restart::Clear => RestartPlan { retire: true, start: StartAgain::NowWithClear },
+            Restart::Alone => RestartPlan { retire: false, start: StartAgain::NowWithOwnStart },
+        }
+    }
+
+    /// The base of a process's connection checkpoint (decision 11; decision
+    /// 14, amended overnight): the tail before it is covered. `offset` is
+    /// the connection's, `line_start` where its line in progress starts
+    /// (`offset` when none is), `lowest` the lowest stream its members'
+    /// stored checkpoints hold (none with no member), and `stored` the
+    /// base of the checkpoint stored before. Once every member's stored
+    /// stream reaches the line in progress, or the stored checkpoint
+    /// already covered part of it, the base is `offset` and the checkpoint
+    /// holds the line; otherwise it is the lowest stream, never below what
+    /// was stored.
+    pub(in crate::server::core) fn connection_base(offset: u64, line_start: u64, lowest: Option<u64>, stored: u64) -> u64 {
+        let lowest = lowest.unwrap_or(offset);
+        if lowest >= line_start || stored > line_start { offset } else { lowest.max(stored) }
+    }
+
+    /// Whether a member's checkpoint is due (decision 11): its `stream` ran
+    /// more than `after` bytes past the stream its stored checkpoint holds,
+    /// so the holder's tail can drop what lies between.
+    pub(in crate::server::core) fn checkpoint_due(stream: u64, checkpointed: u64, after: u64) -> bool {
+        stream.saturating_sub(checkpointed) > after
+    }
+
+    /// The members to checkpoint before the connection while a long line
+    /// arrives (decision 14, amended overnight): none (`None`) unless a
+    /// line is in progress (`line_start` short of `offset`) and the tail
+    /// grew more than `after` bytes past the stored `base`; then each
+    /// member whose stored stream (`members`: id and stream) is short of
+    /// the line's start, so the connection's base can pass it.
+    pub(in crate::server::core) fn long_line_checkpoint(
+        offset: u64,
+        line_start: u64,
+        base: u64,
+        after: u64,
+        members: impl IntoIterator<Item = (SessionId, u64)>,
+    ) -> Option<Vec<SessionId>> {
+        if line_start >= offset || offset.saturating_sub(base) <= after {
+            return None;
+        }
+        Some(members.into_iter().filter(|&(_, checkpointed)| checkpointed < line_start).map(|(id, _)| id).collect())
+    }
+
+    /// Whether a shared process's stream changes its pause (decision 11):
+    /// paused while any attached member's client is over its marks
+    /// ([`super::queue_mark`]), resumed once none is.
+    pub(in crate::server::core) fn process_paused(
+        paused: bool,
+        members_over: impl IntoIterator<Item = bool>,
+    ) -> Option<Mark> {
+        let over = members_over.into_iter().any(|over| over);
+        match (paused, over) {
+            (false, true) => Some(Mark::Pause),
+            (true, false) => Some(Mark::Resume),
+            (false, false) | (true, true) => None,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn key(profile: &str, env: &[(&str, &str)]) -> ProcessKey {
+            let env = env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+            ProcessKey::new(Some(profile), "claude-agent-acp", &["--x".to_owned()], &env, false)
+        }
+
+        fn spawn() -> SpawnPipes {
+            SpawnPipes {
+                session: 7,
+                command: "agent".into(),
+                args: Vec::new(),
+                cwd: None,
+                env: BTreeMap::new(),
+                meta: brindle_remote_protocol::serde_json::Value::Null,
+            }
+        }
+
+        fn view<'a>(id: SessionId, key: &'a ProcessKey, life: &'a ProcessLife) -> ProcessView<'a> {
+            ProcessView {
+                id: ProcessId::new(id),
+                key: Some(key),
+                sharing: Sharing::Shared,
+                life,
+                retired: false,
+                draining: false,
+                forks: Vec::new(),
+            }
+        }
+
+        #[test]
+        fn a_process_is_joinable_while_it_runs_or_is_warm_and_isnt_retired_or_draining() {
+            assert_eq!(ProcessId::new(7).session(), 7);
+            let now = Instant::now();
+            for life in [
+                ProcessLife::Starting { spawn: spawn() },
+                ProcessLife::Greeting,
+                ProcessLife::Ready,
+                ProcessLife::Warm { until: now },
+            ] {
+                assert!(joinable(&life, false, false), "{life:?}");
+                assert!(!joinable(&life, true, false), "retired {life:?}");
+                assert!(!joinable(&life, false, true), "draining {life:?}");
+            }
+            assert!(!joinable(&ProcessLife::HungUp, false, false));
+            assert!(!joinable(&ProcessLife::Ended, false, false));
+        }
+
+        /// Decision 2's table, keys differing only in environment included.
+        #[test]
+        fn a_start_joins_the_oldest_joinable_shared_process_of_an_equal_key() {
+            let ready = ProcessLife::Ready;
+            let a = key("claude", &[("HOME", "/h")]);
+            let other_env = key("claude", &[("HOME", "/h"), ("TOKEN", "x")]);
+            let other_profile = key("codex", &[("HOME", "/h")]);
+            assert_ne!(a, other_env, "keys differing only in environment");
+            let terminals = ProcessKey::new(Some("claude"), "claude-agent-acp", &["--x".to_owned()], &BTreeMap::from([("HOME".to_owned(), "/h".to_owned())]), true);
+            assert_ne!(a, terminals);
+
+            // None yet: a new one.
+            assert_eq!(process_for(&a, Sharing::Shared, None, []), Placement::Start);
+            // The oldest of two equal keys; another key is never joined.
+            let processes = || vec![view(3, &other_env, &ready), view(4, &other_profile, &ready), view(5, &a, &ready), view(6, &a, &ready)];
+            assert_eq!(process_for(&a, Sharing::Shared, None, processes()), Placement::Join(ProcessId::new(5)));
+            assert_eq!(process_for(&other_env, Sharing::Shared, None, processes()), Placement::Join(ProcessId::new(3)));
+            // Alone joins nothing.
+            assert_eq!(process_for(&a, Sharing::Alone, None, processes()), Placement::Start);
+            // An exclusive process takes nothing; a retired one, one on a
+            // draining holder, and one hung up neither.
+            let hung = ProcessLife::HungUp;
+            let mut exclusive = view(5, &a, &ready);
+            exclusive.sharing = Sharing::Alone;
+            let mut retired = view(6, &a, &ready);
+            retired.retired = true;
+            let mut draining = view(7, &a, &ready);
+            draining.draining = true;
+            let ended = view(8, &a, &hung);
+            assert_eq!(process_for(&a, Sharing::Shared, None, [exclusive, retired, draining, ended]), Placement::Start);
+            // A warm process is joined.
+            let warm = ProcessLife::Warm { until: Instant::now() };
+            assert_eq!(process_for(&a, Sharing::Shared, None, [view(9, &a, &warm)]), Placement::Join(ProcessId::new(9)));
+        }
+
+        /// A fork's continue (decisions 2 and 8).
+        #[test]
+        fn a_forks_continue_joins_its_source_even_retired_or_draining_unless_alone() {
+            let ready = ProcessLife::Ready;
+            let a = key("claude", &[]);
+            let other = key("claude", &[("X", "1")]);
+            let mut source = view(3, &other, &ready);
+            source.forks = vec!["f1"];
+            source.retired = true;
+            source.draining = true;
+            let processes = || vec![view(2, &a, &ready), source.clone()];
+            // Its source, though retired, draining, and of another key.
+            assert_eq!(process_for(&a, Sharing::Shared, Some("f1"), processes()), Placement::Join(ProcessId::new(3)));
+            // Alone obeys the opt-out.
+            assert_eq!(process_for(&a, Sharing::Alone, Some("f1"), processes()), Placement::Start);
+            // A conversation no process forked goes by key.
+            assert_eq!(process_for(&a, Sharing::Shared, Some("f2"), processes()), Placement::Join(ProcessId::new(2)));
+            // A warm source is joined; an ended one isn't.
+            let warm = ProcessLife::Warm { until: Instant::now() };
+            let mut warm_source = view(4, &other, &warm);
+            warm_source.forks = vec!["f1"];
+            assert_eq!(process_for(&a, Sharing::Shared, Some("f1"), [warm_source]), Placement::Join(ProcessId::new(4)));
+            let hung = ProcessLife::HungUp;
+            let mut gone = view(5, &other, &hung);
+            gone.forks = vec!["f1"];
+            assert_eq!(process_for(&a, Sharing::Shared, Some("f1"), [gone]), Placement::Start);
+        }
+
+        /// Question 9: a process a core adopted has no key and is retired.
+        /// It takes the continue of a fork its members made, and nothing by
+        /// key, even a key equal to the one it was started with.
+        #[test]
+        fn an_adopted_process_takes_its_members_forks_and_nothing_by_key() {
+            let ready = ProcessLife::Ready;
+            let a = key("claude", &[]);
+            let adopted = |id, forks: Vec<&'static str>, life| ProcessView {
+                key: None,
+                retired: true,
+                forks,
+                ..view(id, &a, life)
+            };
+            // Its members' fork.
+            assert_eq!(
+                process_for(&a, Sharing::Shared, Some("f1"), [adopted(3, vec!["f1"], &ready)]),
+                Placement::Join(ProcessId::new(3))
+            );
+            // Not by key, though it was started with `a`.
+            assert_eq!(process_for(&a, Sharing::Shared, None, [adopted(3, vec!["f1"], &ready)]), Placement::Start);
+            assert_eq!(process_for(&a, Sharing::Shared, Some("f2"), [adopted(3, vec!["f1"], &ready)]), Placement::Start);
+            // A keyless process that isn't retired is still never matched
+            // by key.
+            let keyless = ProcessView { key: None, ..view(4, &a, &ready) };
+            assert_eq!(process_for(&a, Sharing::Shared, None, [keyless]), Placement::Start);
+            // Alone obeys the opt-out; one hung up takes nothing.
+            assert_eq!(process_for(&a, Sharing::Alone, Some("f1"), [adopted(3, vec!["f1"], &ready)]), Placement::Start);
+            let hung = ProcessLife::HungUp;
+            assert_eq!(process_for(&a, Sharing::Shared, Some("f1"), [adopted(3, vec!["f1"], &hung)]), Placement::Start);
+            // Beside a keyed process of `a`, the fork still goes to the
+            // adopted one, and a plain start to the keyed one.
+            let both = || vec![view(2, &a, &ready), adopted(3, vec!["f1"], &ready)];
+            assert_eq!(process_for(&a, Sharing::Shared, Some("f1"), both()), Placement::Join(ProcessId::new(3)));
+            assert_eq!(process_for(&a, Sharing::Shared, None, both()), Placement::Join(ProcessId::new(2)));
+        }
+
+        fn leaving<'a>(others: usize, life: &'a ProcessLife) -> Leaving<'a> {
+            Leaving {
+                others,
+                session: Some("s1"),
+                close_offered: true,
+                unanswered: false,
+                sharing: Sharing::Shared,
+                life,
+                retired: false,
+                draining: false,
+            }
+        }
+
+        /// Decision 6's leaves, and decision 7's warmth and its ends.
+        #[test]
+        fn a_leaving_member_closes_forgets_warms_or_ends_its_process() {
+            let now = Instant::now();
+            let ready = ProcessLife::Ready;
+            // Others stay: its session closed when the agent offers close.
+            assert_eq!(leave(leaving(1, &ready), now, WARM), Leave::Close { session: "s1".into() });
+            let no_close = Leaving { close_offered: false, ..leaving(2, &ready) };
+            assert_eq!(leave(no_close, now, WARM), Leave::Forget);
+            let no_session = Leaving { session: None, ..leaving(1, &ready) };
+            assert_eq!(leave(no_session, now, WARM), Leave::Forget);
+            // The last member of a joinable shared process: warm for the
+            // minute in force, its session closed as for Close.
+            assert_eq!(leave(leaving(0, &ready), now, WARM), Leave::Warm { until: now + WARM, close: Some("s1".into()) });
+            let short = Duration::from_millis(200);
+            assert_eq!(
+                leave(Leaving { close_offered: false, ..leaving(0, &ready) }, now, short),
+                Leave::Warm { until: now + short, close: None }
+            );
+            // No warmth for exclusive, retired (adopted), or draining
+            // processes, or after a last member left mid-turn or with a
+            // cancel unanswered.
+            for (what, gone) in [
+                ("exclusive", Leaving { sharing: Sharing::Alone, ..leaving(0, &ready) }),
+                ("retired or adopted", Leaving { retired: true, ..leaving(0, &ready) }),
+                ("draining", Leaving { draining: true, ..leaving(0, &ready) }),
+                ("unanswered", Leaving { unanswered: true, ..leaving(0, &ready) }),
+            ] {
+                assert_eq!(leave(gone, now, WARM), Leave::EndProcess, "{what}");
+            }
+            // A process still greeting, left by its only member, warms too.
+            let starting = ProcessLife::Greeting;
+            assert!(matches!(leave(leaving(0, &starting), now, WARM), Leave::Warm { .. }));
+        }
+
+        #[test]
+        fn a_warm_process_ends_at_its_minute_or_with_the_core() {
+            let now = Instant::now();
+            let warm = ProcessLife::Warm { until: now + WARM };
+            assert_eq!(warm.warm_until(), Some(now + WARM));
+            assert!(!warm_ends(&warm, now, false));
+            assert!(!warm_ends(&warm, now + WARM - Duration::from_millis(1), false));
+            assert!(warm_ends(&warm, now + WARM, false));
+            // The unused core's exit (or a stop, or a step-down) ends it.
+            assert!(warm_ends(&warm, now, true));
+            // Nothing else is warm.
+            assert!(!warm_ends(&ProcessLife::Ready, now + WARM, true));
+            assert_eq!(ProcessLife::Ready.warm_until(), None);
+        }
+
+        #[test]
+        fn only_an_end_the_core_didnt_cause_names_the_other_zones() {
+            for life in [ProcessLife::Greeting, ProcessLife::Ready, ProcessLife::Ended] {
+                assert_eq!(process_end(&life, 0), None, "no other zone");
+                assert_eq!(
+                    process_end(&life, 1).as_deref(),
+                    Some("one other zone used this agent process and stopped with it")
+                );
+                assert_eq!(
+                    process_end(&life, 2).as_deref(),
+                    Some("2 other zones used this agent process and stopped with it")
+                );
+            }
+            assert_eq!(process_end(&ProcessLife::HungUp, 3), None, "the core hung it up");
+        }
+
+        /// Decision 11: paused while any member's client is over its marks.
+        #[test]
+        fn a_shared_stream_pauses_while_any_members_client_is_over() {
+            assert_eq!(process_paused(false, [false, true]), Some(Mark::Pause));
+            assert_eq!(process_paused(true, [false, true]), None);
+            assert_eq!(process_paused(true, [false, false]), Some(Mark::Resume));
+            assert_eq!(process_paused(false, [false, false]), None);
+            assert_eq!(process_paused(true, []), Some(Mark::Resume), "no attached member");
+        }
+
+        /// Decisions 9 and 10: each restart's retirement and start.
+        #[test]
+        fn each_restart_retires_its_process_and_starts_again_as_its_reason_says() {
+            assert_eq!(restart_plan(Restart::Login), RestartPlan { retire: true, start: StartAgain::AfterExit });
+            assert_eq!(restart_plan(Restart::Clear), RestartPlan { retire: true, start: StartAgain::NowWithClear });
+            assert_eq!(restart_plan(Restart::Alone), RestartPlan { retire: false, start: StartAgain::NowWithOwnStart });
+        }
+
+        /// Decisions 11 and 14: the connection checkpoint's base.
+        #[test]
+        fn a_connection_checkpoint_covers_up_to_its_lowest_member_or_holds_the_line() {
+            // No line in progress: the lowest member's stream, never below
+            // the stored base; with no member, the offset.
+            assert_eq!(connection_base(100, 100, Some(40), 0), 40);
+            assert_eq!(connection_base(100, 100, Some(40), 60), 60);
+            assert_eq!(connection_base(100, 100, None, 60), 100);
+            assert_eq!(connection_base(100, 100, Some(100), 0), 100);
+            // A line in progress from 70: a member short of it keeps the
+            // base below it.
+            assert_eq!(connection_base(100, 70, Some(40), 0), 40);
+            assert_eq!(connection_base(100, 70, Some(40), 70), 70, "the stored base at the line's start");
+            // Every member at or past its start: the checkpoint holds it.
+            assert_eq!(connection_base(100, 70, Some(70), 0), 100);
+            assert_eq!(connection_base(100, 70, None, 0), 100);
+            // A stored checkpoint already covered part of it: it stays held.
+            assert_eq!(connection_base(100, 70, Some(40), 80), 100);
+        }
+
+        /// Decision 11: a member's checkpoint is due past `after`.
+        #[test]
+        fn a_members_checkpoint_is_due_once_its_stream_runs_past_the_spacing() {
+            assert!(!checkpoint_due(100, 0, 100));
+            assert!(checkpoint_due(101, 0, 100));
+            assert!(!checkpoint_due(50, 80, 100), "a stream behind its checkpoint");
+        }
+
+        /// Decision 14, amended overnight: who is checkpointed while a long
+        /// line arrives.
+        #[test]
+        fn a_long_line_checkpoints_the_members_short_of_its_start() {
+            let members = || [(1, 10), (2, 70), (3, 90)];
+            // No line in progress, or the tail not past the spacing: none.
+            assert_eq!(long_line_checkpoint(200, 200, 0, 100, members()), None);
+            assert_eq!(long_line_checkpoint(200, 70, 100, 100, members()), None);
+            // Past it: the members short of the line's start at 70.
+            assert_eq!(long_line_checkpoint(200, 70, 0, 100, members()), Some(vec![1]));
+            assert_eq!(long_line_checkpoint(200, 95, 50, 100, members()), Some(vec![1, 2, 3]));
+            // Every member there: none, but the connection is still due.
+            assert_eq!(long_line_checkpoint(200, 5, 0, 100, members()), Some(Vec::new()));
+        }
+
+        #[test]
+        fn a_keys_debug_shows_no_environment_value() {
+            let shown = format!("{:?}", key("claude", &[("TOKEN", "secret")]));
+            assert!(!shown.contains("secret") && !shown.contains("TOKEN"), "{shown}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -1333,6 +2017,15 @@ mod tests {
 
     fn secs(n: u64) -> Duration {
         Duration::from_secs(n)
+    }
+
+    #[test]
+    fn a_stop_or_an_unused_exit_waits_for_held_agent_processes_and_a_step_down_doesnt() {
+        for ending in [Ending::No, Ending::Stopping { sessions_left: false }] {
+            assert!(exit_waits(ending, true), "{ending:?}");
+            assert!(!exit_waits(ending, false), "{ending:?}");
+        }
+        assert!(!exit_waits(Ending::SteppingDown, true));
     }
 
     const QUIET: Seen = Seen {
@@ -1652,6 +2345,7 @@ mod tests {
                     env: BTreeMap::new(),
                     terminals: false,
                     suggestions: Default::default(),
+                    alone: false,
                 },
                 cwd: "/w".into(),
             },
@@ -2879,10 +3573,9 @@ mod tests {
         use brindle_remote_protocol::serde_json::json;
         use crate::acp::limits::LOG_LIMIT;
         use crate::acp::reduce::{AgentSession, Command, Input};
-        let mut core = Checkpointing::new(AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix));
-        core.step(Input::Spawned);
-        core.step(Input::Stdout(&json_line(json!({"jsonrpc": "2.0", "id": 1,
-            "result": {"protocolVersion": 1}}))));
+        let mut session = AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix);
+        crate::acp::reduce::greeted(&mut session, json!({"protocolVersion": 1}), Instant::now());
+        let mut core = Checkpointing::new(session);
         core.step(Input::Stdout(&json_line(json!({"jsonrpc": "2.0", "id": 2,
             "result": {"sessionId": "s1"}}))));
         let text = "x".repeat(64 * 1024);
@@ -2935,10 +3628,9 @@ mod tests {
             json_line(json!({"jsonrpc": "2.0", "method": "session/update",
                 "params": {"sessionId": "s1", "update": update}}))
         };
-        let mut core = Checkpointing::new(AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix));
-        core.step(Input::Spawned);
-        core.step(Input::Stdout(&json_line(json!({"jsonrpc": "2.0", "id": 1,
-            "result": {"protocolVersion": 1}}))));
+        let mut session = AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix);
+        crate::acp::reduce::greeted(&mut session, json!({"protocolVersion": 1}), Instant::now());
+        let mut core = Checkpointing::new(session);
         core.step(Input::Stdout(&json_line(json!({"jsonrpc": "2.0", "id": 2,
             "result": {"sessionId": "s1"}}))));
         let text = "y".repeat(200);

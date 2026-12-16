@@ -25,6 +25,7 @@
 //! |   14 | `SET_META`         | core → holder | `session, meta` (version 2)                                      |
 //! |   15 | `SPAWN_PIPES`      | core → holder | `session, command, args, cwd, env, meta` (version 3)             |
 //! |   16 | `CHECKPOINT_APPEND`| core → holder | session, `len: u64 BE` (version 3)                               |
+//! |   17 | `SPAWN_RECORD`     | core → holder | `session, meta` (version 3)                                      |
 //! |   32 | `WELCOME`          | holder → core | `protocol, build, pid, previous, sessions: [{session, pid, cols, rows, exit, meta, truncated, mode?}]` |
 //! |   33 | `OUTPUT`           | holder → core | session, bytes                                                   |
 //! |   34 | `SPAWNED`          | holder → core | `session, pid`                                                   |
@@ -62,6 +63,22 @@
 //! checkpoint past its limit. Both are length checks: the holder still
 //! reads none of it. Adopting sends the stored checkpoint, whole and
 //! appended parts as one blob. A connection below version 3 is refused it.
+//!
+//! **Version 3: records** (OpenSpec change `agents-shared-process`, its
+//! design decision 3, amending version 3 before it shipped).
+//! `SPAWN_RECORD` makes a session with a meta and a checkpoint and no
+//! program: a member of a shared agent process, whose process is an
+//! ordinary pipe session. Nothing answers it; an id in use gets an `ERROR`
+//! for that session. A record takes `SET_META`, the `CHECKPOINT_*`
+//! messages (it has no tail, so `covers` drops nothing) and `HANGUP`,
+//! which forgets it and is answered `EXITED` with no code. `INPUT`,
+//! `RESIZE`, `REPARENT`, `PAUSE` and `RESUME` for one get an `ERROR`
+//! naming it a record. `WELCOME` lists a record with `mode: "record"` and
+//! pid 0, its checkpoint and an empty tail following, and only to a core
+//! that negotiated version 3. A draining holder still takes a record (it
+//! refuses only program spawns), and records keep a holder from exiting.
+//! The holder reads none of it: a meta's `share` ([`SessionMeta::share`])
+//! is the core's.
 //!
 //! The core may queue a checkpoint's frames from slices of its bytes
 //! ([`checkpoint_frames`], [`SlicedFrame`]; OpenSpec change
@@ -140,6 +157,8 @@ pub const MSG_SET_META: u8 = 14;
 pub const MSG_SPAWN_PIPES: u8 = 15;
 /// H1 version 3.
 pub const MSG_CHECKPOINT_APPEND: u8 = 16;
+/// H1 version 3 (`agents-shared-process`).
+pub const MSG_SPAWN_RECORD: u8 = 17;
 pub const MSG_WELCOME: u8 = 32;
 pub const MSG_OUTPUT: u8 = 33;
 pub const MSG_SPAWNED: u8 = 34;
@@ -164,6 +183,14 @@ pub const MAX_CHUNK_LEN: usize = crate::MAX_FRAME_PAYLOAD_SIZE - wire::SESSION_P
 /// The most raw output a holder keeps per session between checkpoints; past
 /// it, the oldest bytes go and the session is marked `truncated`.
 pub const TAIL_LIMIT: u64 = 1024 * 1024;
+/// Input a holder queues for one pipe session (an agent's) past this is
+/// refused with an `ERROR`: large enough that a prompt line with its images
+/// (at most 13 MiB, OpenSpec change `agents-prompt-images`, decision 4) is
+/// never cut. A number, not a feature: the holder still parses nothing. The
+/// core keeps a shared agent process's writes within it (OpenSpec change
+/// `agents-shared-process`, decision 12), so it lives here, beside the
+/// other bounds both sides know.
+pub const PIPE_INPUT_QUEUE_LIMIT: usize = 16 * 1024 * 1024;
 /// The largest checkpoint either side accepts: 96 MiB, room over an agent
 /// session's largest checkpoint (`acp::limits::LARGEST_CHECKPOINT`, about
 /// 65 MiB) for fields still to come (OpenSpec change
@@ -272,6 +299,17 @@ pub struct SpawnPipes {
     pub meta: serde_json::Value,
 }
 
+/// `SPAWN_RECORD` (version 3, OpenSpec change `agents-shared-process`,
+/// decision 3): a session the holder stores a meta and a checkpoint for,
+/// with no program. Nothing answers it; a session id in use gets an
+/// `ERROR` for that session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpawnRecord {
+    pub session: SessionId,
+    #[serde(default)]
+    pub meta: serde_json::Value,
+}
+
 /// How a held session's program is connected.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -281,6 +319,9 @@ pub enum SpawnMode {
     Pty,
     /// Plain pipes (`SPAWN_PIPES`, version 3).
     Pipes,
+    /// No program: a record of a meta and a checkpoint (`SPAWN_RECORD`,
+    /// version 3, `agents-shared-process`).
+    Record,
 }
 
 impl SpawnMode {
@@ -433,6 +474,9 @@ pub enum ToHolder {
     /// Open a checkpoint blob that `CHECKPOINT_END` appends to the stored
     /// one (H1 version 3).
     CheckpointAppend(BlobBegin),
+    /// Store a meta and a checkpoint for a session with no program (H1
+    /// version 3, `agents-shared-process`).
+    SpawnRecord(SpawnRecord),
 }
 
 impl ToHolder {
@@ -456,6 +500,7 @@ impl ToHolder {
             Self::SetMeta(m) => wire::json(MSG_SET_META, m),
             Self::SpawnPipes(m) => wire::json(MSG_SPAWN_PIPES, m),
             Self::CheckpointAppend(m) => encode_begin(MSG_CHECKPOINT_APPEND, m),
+            Self::SpawnRecord(m) => wire::json(MSG_SPAWN_RECORD, m),
         }
     }
 
@@ -485,6 +530,7 @@ impl ToHolder {
             MSG_CHECKPOINT_APPEND => {
                 Self::CheckpointAppend(decode_begin("CHECKPOINT_APPEND", frame)?)
             }
+            MSG_SPAWN_RECORD => Self::SpawnRecord(wire::from_json("SPAWN_RECORD", frame)?),
             other => return Err(wire::unknown_type("core-to-holder", other)),
         })
     }
@@ -920,8 +966,26 @@ pub struct SessionMeta {
     pub profile: Option<String>,
     /// The emulator's scrollback limit, in lines.
     pub scrollback: u32,
+    /// For an agent session, its part in an agent process (OpenSpec change
+    /// `agents-shared-process`, decision 3): the process's own pipe
+    /// session, or a member's record naming the process's key. Left out
+    /// for every other session, so a meta without it encodes as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share: Option<Share>,
     /// Unix seconds; 0 when unknown.
     pub started: u64,
+}
+
+/// A held session's part in an agent process ([`SessionMeta::share`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Share {
+    /// The agent process: a pipe session that no client lists, attaches or
+    /// kills.
+    Process,
+    /// A member: a record session served by the agent process whose meta
+    /// key is `process`.
+    Member { process: String },
 }
 
 impl SessionMeta {
@@ -955,6 +1019,7 @@ impl SessionMeta {
             policy: meta_field(object, "policy", &mut malformed),
             profile: meta_field(object, "profile", &mut malformed),
             scrollback: meta_field(object, "scrollback", &mut malformed),
+            share: meta_field(object, "share", &mut malformed),
             started: meta_field(object, "started", &mut malformed),
         };
         if malformed.is_empty() {
@@ -1079,6 +1144,10 @@ pub(crate) mod samples {
                 meta: meta(),
             }),
             ToHolder::CheckpointAppend(BlobBegin { session: 2, len: 5 }),
+            ToHolder::SpawnRecord(SpawnRecord {
+                session: 3,
+                meta: meta(),
+            }),
         ]
     }
 
@@ -1109,6 +1178,16 @@ pub(crate) mod samples {
                         meta: meta(),
                         truncated: false,
                         mode: SpawnMode::Pipes,
+                    },
+                    HeldSession {
+                        session: 3,
+                        pid: 0,
+                        cols: 0,
+                        rows: 0,
+                        exit: None,
+                        meta: meta(),
+                        truncated: false,
+                        mode: SpawnMode::Record,
                     },
                 ],
             }),
@@ -1178,7 +1257,7 @@ mod tests {
             types.push(frame.msg_type);
             assert_eq!(&ToHolder::decode(&frame).unwrap(), message);
         }
-        for expected in MSG_HELLO..=MSG_CHECKPOINT_APPEND {
+        for expected in MSG_HELLO..=MSG_SPAWN_RECORD {
             assert!(types.contains(&expected), "no sample of type {expected}");
         }
     }
@@ -1292,6 +1371,7 @@ mod tests {
             policy: crate::client::Policy::Detach,
             profile: Some("Shell".into()),
             scrollback: 10_000,
+            share: None,
             started: 1_794_000_000,
         };
         assert_eq!(
@@ -1328,6 +1408,65 @@ mod tests {
             Err(vec!["agent"])
         );
         assert_eq!(SessionMeta::from_value(&samples::meta()).unwrap().owner, "4f1c9a");
+    }
+
+    /// `agents-shared-process` decision 3: an agent process's meta and a
+    /// member's carry `share`, in sorted order between `scrollback` and
+    /// `started`, and read back.
+    #[test]
+    fn a_shared_agents_meta_names_its_part_and_reads_back() {
+        let process = SessionMeta {
+            command: "npx claude-agent-acp".into(),
+            key: "p1".into(),
+            policy: crate::client::Policy::Detach,
+            share: Some(Share::Process),
+            ..SessionMeta::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&process.to_value()).unwrap(),
+            r#"{"command":"npx claude-agent-acp","cwd":null,"key":"p1","owner":"","policy":"detach","profile":null,"scrollback":0,"share":{"kind":"process"},"started":0}"#
+        );
+        assert_eq!(SessionMeta::from_value(&process.to_value()), Ok(process));
+        let member = SessionMeta {
+            key: "m1".into(),
+            owner: "4f1c9a".into(),
+            share: Some(Share::Member { process: "p1".into() }),
+            ..SessionMeta::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&member.share).unwrap(),
+            serde_json::json!({"kind": "member", "process": "p1"})
+        );
+        assert_eq!(SessionMeta::from_value(&member.to_value()), Ok(member));
+        // `null` is none, as for every optional field.
+        let none = serde_json::json!({"share": null, "owner": "o"});
+        assert_eq!(SessionMeta::from_value(&none).unwrap().share, None);
+    }
+
+    /// A malformed `share` is named and the rest of the meta kept.
+    #[test]
+    fn a_malformed_share_is_named() {
+        for share in [
+            serde_json::json!("process"),
+            serde_json::json!({"kind": "later"}),
+            serde_json::json!({"kind": "member"}),
+            serde_json::json!({"kind": "member", "process": 7}),
+            serde_json::json!({}),
+            serde_json::json!(true),
+        ] {
+            let meta = serde_json::json!({"key": "m1", "share": share});
+            assert_eq!(
+                SessionMeta::from_value(&meta),
+                Err(MetaFault {
+                    malformed: vec!["share"],
+                    read: SessionMeta {
+                        key: "m1".into(),
+                        ..SessionMeta::default()
+                    },
+                }),
+                "{share}"
+            );
+        }
     }
 
     #[test]

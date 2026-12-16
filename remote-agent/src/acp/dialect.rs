@@ -69,6 +69,22 @@ impl Dialect {
         }
     }
 
+    /// The ACP session a message's params name, which a shared agent
+    /// process's line is routed by (OpenSpec change `agents-shared-process`,
+    /// decision 4).
+    pub fn session_of(self, params: &Value) -> Option<String> {
+        match self {
+            Self::V1 => v1::decode::session_of(params),
+        }
+    }
+
+    /// Whether a request of `method` is a prompt (decision 12).
+    pub fn is_prompt(self, method: &str) -> bool {
+        match self {
+            Self::V1 => v1::decode::is_prompt(method),
+        }
+    }
+
     // The decoders that reach `serde_json::from_value` take their value by
     // value, so it moves into the schema crate's types (OpenSpec change
     // `agents-checkpoint-deltas`, decision 12); those that read by hand

@@ -75,13 +75,14 @@ forms!(to_client_form, TO_CLIENT_FORMS, client::ToClient, "client::ToClient::":
     AgentForked);
 forms!(to_holder_form, TO_HOLDER_FORMS, holder::ToHolder, "holder::ToHolder::":
     Hello, Spawn, Input, Resize, Hangup, CheckpointBegin, CheckpointChunk, CheckpointEnd, Drain,
-    Goodbye, Reparent, Pause, Resume, SetMeta, SpawnPipes, CheckpointAppend);
+    Goodbye, Reparent, Pause, Resume, SetMeta, SpawnPipes, CheckpointAppend, SpawnRecord);
 forms!(holder_to_core_form, HOLDER_TO_CORE_FORMS, holder::ToCore, "holder::ToCore::":
     Welcome, Output, Spawned, SpawnFailed, Exited, Error, CheckpointBegin, CheckpointChunk,
     CheckpointEnd, TailBegin, TailChunk, TailEnd, StderrTail);
 forms!(activity_form, ACTIVITY_FORMS, client::AgentActivity, "client::AgentActivity::":
     Idle, Working, Blocked, Done, Error);
-forms!(spawn_mode_form, SPAWN_MODE_FORMS, holder::SpawnMode, "holder::SpawnMode::": Pty, Pipes);
+forms!(spawn_mode_form, SPAWN_MODE_FORMS, holder::SpawnMode, "holder::SpawnMode::": Pty, Pipes, Record);
+forms!(share_form, SHARE_FORMS, holder::Share, "holder::Share::": Process, Member);
 
 /// Whether a permission answer chose an option or answered it cancelled.
 fn permission_option_form(answer: &client::AgentPermission) -> &'static str {
@@ -268,6 +269,32 @@ fn cwd_required_form(spawn: &client::SpawnAgent) -> &'static str {
 const CWD_REQUIRED_FORMS: &[&str] =
     &["client::SpawnAgent.cwd_required=true", "client::SpawnAgent.cwd_required=false"];
 
+/// A session meta's `share` (`agents-shared-process`), when it reads.
+fn meta_share(meta: &serde_json::Value) -> Option<holder::Share> {
+    holder::SessionMeta::from_value(meta).ok().and_then(|meta| meta.share)
+}
+
+/// Whether a `SPAWN_AGENT` or an `AGENT_RESTART` runs its agent alone
+/// (`agents-shared-process`, decision 15).
+fn spawn_alone_form(spawn: &client::SpawnAgent) -> &'static str {
+    match spawn.alone {
+        true => "client::SpawnAgent.alone=true",
+        false => "client::SpawnAgent.alone=false",
+    }
+}
+fn restart_alone_form(restart: &client::AgentRestart) -> &'static str {
+    match restart.alone {
+        true => "client::AgentRestart.alone=true",
+        false => "client::AgentRestart.alone=false",
+    }
+}
+const ALONE_FORMS: &[&str] = &[
+    "client::SpawnAgent.alone=true",
+    "client::SpawnAgent.alone=false",
+    "client::AgentRestart.alone=true",
+    "client::AgentRestart.alone=false",
+];
+
 /// Whether a directory completion says a bound stopped its read.
 fn dirs_partial_form(completion: &client::DirCompletion) -> &'static str {
     match completion.partial {
@@ -371,6 +398,7 @@ fn expected_forms() -> Vec<&'static str> {
         EXIT_STATUS_FORMS,
         ACTIVITY_FORMS,
         SPAWN_MODE_FORMS,
+        SHARE_FORMS,
         PERMISSION_OPTION_FORMS,
         PAGE_END_FORMS,
         OPTION_VALUE_FORMS,
@@ -380,6 +408,7 @@ fn expected_forms() -> Vec<&'static str> {
         FIND_DIRS_FORMS,
         CLEAR_FORMS,
         CWD_REQUIRED_FORMS,
+        ALONE_FORMS,
         DIRS_PARTIAL_FORMS,
         PARTIAL_FORMS,
         DISMISS_FORMS,
@@ -473,12 +502,14 @@ impl Step {
                 if let client::ToCore::SpawnAgent(spawn) = message {
                     forms.push(cwd_required_form(spawn));
                     forms.push(suggestions_form(&spawn.suggestions));
+                    forms.push(spawn_alone_form(spawn));
                 }
                 if let client::ToCore::AgentChoose(choose) = message {
                     forms.push(suggestions_form(&choose.suggestions));
                 }
                 if let client::ToCore::AgentRestart(restart) = message {
                     forms.push(suggestions_form(&restart.suggestions));
+                    forms.push(restart_alone_form(restart));
                 }
                 if let client::ToCore::AgentReply(reply) = message {
                     forms.push(reply_form(&reply.reply));
@@ -564,7 +595,18 @@ impl Step {
                 }
                 forms
             }
-            Self::CoreToHolder(message) => vec![to_holder_form(message)],
+            Self::CoreToHolder(message) => {
+                let mut forms = vec![to_holder_form(message)];
+                let meta = match message {
+                    holder::ToHolder::SpawnPipes(spawn) => Some(&spawn.meta),
+                    holder::ToHolder::SpawnRecord(record) => Some(&record.meta),
+                    holder::ToHolder::Spawn(spawn) => Some(&spawn.meta),
+                    holder::ToHolder::SetMeta(update) => Some(&update.meta),
+                    _ => None,
+                };
+                forms.extend(meta.and_then(meta_share).map(|share| share_form(&share)));
+                forms
+            }
             Self::Holder(message) => {
                 let mut forms = vec![holder_to_core_form(message)];
                 if let holder::ToCore::Welcome(welcome) = message {
@@ -577,6 +619,13 @@ impl Step {
                             .map(exit_status_form),
                     );
                     forms.extend(welcome.sessions.iter().map(|held| spawn_mode_form(&held.mode)));
+                    forms.extend(
+                        welcome
+                            .sessions
+                            .iter()
+                            .filter_map(|held| meta_share(&held.meta))
+                            .map(|share| share_form(&share)),
+                    );
                 }
                 forms
             }
@@ -857,6 +906,7 @@ fn every_meta_in_the_fixtures_is_read_whole() {
             let metas: Vec<serde_json::Value> = match step {
                 Step::CoreToHolder(holder::ToHolder::Spawn(spawn)) => vec![spawn.meta],
                 Step::CoreToHolder(holder::ToHolder::SpawnPipes(spawn)) => vec![spawn.meta],
+                Step::CoreToHolder(holder::ToHolder::SpawnRecord(record)) => vec![record.meta],
                 Step::CoreToHolder(holder::ToHolder::SetMeta(update)) => vec![update.meta],
                 Step::Holder(holder::ToCore::Welcome(welcome)) => {
                     welcome.sessions.into_iter().map(|held| held.meta).collect()
@@ -1886,7 +1936,290 @@ fn transcripts() -> Vec<Transcript> {
     .chain(usage_transcripts())
     .chain(manage_transcripts())
     .chain(background_transcripts())
+    .chain(shared_process_transcripts())
     .collect()
+}
+
+/// Added by `agents-shared-process`, within protocol 4 before it shipped
+/// (its design decision 15): `alone` on `SPAWN_AGENT` and `AGENT_RESTART`.
+fn shared_process_transcripts() -> Vec<Transcript> {
+    vec![
+        Transcript {
+            name: "client-spawn-agent-alone",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 SPAWN_AGENT with alone: the first session joins or starts a shared agent process, and a second of the same profile asking to run alone starts an agent process of its own, with its own pid.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 1,
+                    command: "fake-acp-agent".into(),
+                    cwd: Some("/home/u/src".into()),
+                    policy: Policy::Detach,
+                    profile: Some("Agent".into()),
+                    ..Default::default()
+                })),
+                spawned(1, 1, 5000),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 2,
+                    command: "fake-acp-agent".into(),
+                    cwd: Some("/home/u/src".into()),
+                    policy: Policy::Detach,
+                    profile: Some("Agent".into()),
+                    alone: true,
+                    ..Default::default()
+                })),
+                spawned(2, 2, 5001),
+            ],
+        },
+        Transcript {
+            name: "client-agent-restart-alone",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 AGENT_RESTART with alone: a session started alone whose agent exited is continued in a new agent process of its own.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 1,
+                    command: "fake-acp-agent".into(),
+                    cwd: Some("/home/u/src".into()),
+                    policy: Policy::Detach,
+                    profile: Some("Agent".into()),
+                    alone: true,
+                    ..Default::default()
+                })),
+                spawned(1, 1, 5000),
+                transcript(1, vec![conversation("resume"), ready()]),
+                transcript(
+                    1,
+                    vec![json!({"event": "agent", "state": {"agent": "exited", "code": 1, "stderr": ""}})],
+                ),
+                c(client::ToCore::AgentRestart(client::AgentRestart {
+                    req: 2,
+                    session: 1,
+                    command: "fake-acp-agent".into(),
+                    args: Vec::new(),
+                    env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+                    terminals: false,
+                    suggestions: client::Suggestions::On,
+                    alone: true,
+                })),
+                ok(2),
+                transcript(1, vec![ready()]),
+            ],
+        },
+        Transcript {
+            name: "holder-spawn-record",
+            protocol: Protocol::Holder,
+            about: "H1 version 3 records (agents-shared-process decision 3): an agent process as a pipe session whose meta says so, and two members' records with no program; a record takes a checkpoint and its meta, refuses input, a resize, a pause and a resume, and a hang-up forgets it with an exit of no code; a record with an id in use is refused.",
+            steps: [
+                vec![
+                    ch(holder::ToHolder::Hello(holder::Hello {
+                        min: 1,
+                        max: 3,
+                        core_build: "e4a3".into(),
+                        instance: 1,
+                    })),
+                    h(holder::ToCore::Welcome(holder::Welcome {
+                        protocol: 3,
+                        build: "e4a3".into(),
+                        pid: 4243,
+                        previous: Previous::None,
+                        sessions: Vec::new(),
+                    })),
+                    ch(holder::ToHolder::SpawnPipes(holder::SpawnPipes {
+                        session: 1,
+                        command: "fake-acp-agent".into(),
+                        args: vec!["--script".into(), "/home/u/turn.script".into()],
+                        cwd: Some("/home/u/src".into()),
+                        env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+                        meta: process_meta(),
+                    })),
+                    h(holder::ToCore::Spawned(holder::Spawned {
+                        session: 1,
+                        pid: 5000,
+                    })),
+                    ch(holder::ToHolder::SpawnRecord(holder::SpawnRecord {
+                        session: 2,
+                        meta: member_meta("m2"),
+                    })),
+                    ch(holder::ToHolder::SpawnRecord(holder::SpawnRecord {
+                        session: 3,
+                        meta: member_meta("m3"),
+                    })),
+                ],
+                checkpoint_to_holder(2, b"BACP member", 16, 0),
+                vec![
+                    ch(holder::ToHolder::SetMeta(holder::SetMeta {
+                        session: 2,
+                        meta: member_meta("m2"),
+                    })),
+                    ch(holder::ToHolder::Input(holder::Data {
+                        session: 2,
+                        bytes: b"{}\n".to_vec(),
+                    })),
+                    h(holder::ToCore::Error(holder::ErrorMessage {
+                        session: Some(2),
+                        message: "session 2 is a record and has no program".into(),
+                    })),
+                    ch(holder::ToHolder::Resize(holder::Resize {
+                        session: 2,
+                        cols: 80,
+                        rows: 24,
+                        cell_w: 9,
+                        cell_h: 18,
+                    })),
+                    h(holder::ToCore::Error(holder::ErrorMessage {
+                        session: Some(2),
+                        message: "session 2 is a record and has no program".into(),
+                    })),
+                    ch(holder::ToHolder::Pause(holder::SessionRef { session: 2 })),
+                    h(holder::ToCore::Error(holder::ErrorMessage {
+                        session: Some(2),
+                        message: "session 2 is a record and has no program".into(),
+                    })),
+                    ch(holder::ToHolder::Resume(holder::SessionRef { session: 2 })),
+                    h(holder::ToCore::Error(holder::ErrorMessage {
+                        session: Some(2),
+                        message: "session 2 is a record and has no program".into(),
+                    })),
+                    ch(holder::ToHolder::Hangup(holder::SessionRef { session: 3 })),
+                    h(holder::ToCore::Exited(holder::Exited {
+                        session: 3,
+                        code: None,
+                    })),
+                    ch(holder::ToHolder::SpawnRecord(holder::SpawnRecord {
+                        session: 1,
+                        meta: member_meta("m4"),
+                    })),
+                    h(holder::ToCore::Error(holder::ErrorMessage {
+                        session: Some(1),
+                        message: "session 1 already exists".into(),
+                    })),
+                ],
+            ]
+            .concat(),
+        },
+        Transcript {
+            name: "holder-record-adopt",
+            protocol: Protocol::Holder,
+            about: "H1 version 3: a core adopts a holder with an agent process and a member's record, listed with mode record and no pid; the record's checkpoint follows, with an empty tail.",
+            steps: [
+                vec![
+                    ch(holder::ToHolder::Hello(holder::Hello {
+                        min: 1,
+                        max: 3,
+                        core_build: "e4a3".into(),
+                        instance: 2,
+                    })),
+                    h(holder::ToCore::Welcome(holder::Welcome {
+                        protocol: 3,
+                        build: "e4a3".into(),
+                        pid: 4243,
+                        previous: Previous::Crash,
+                        sessions: vec![
+                            holder::HeldSession {
+                                session: 1,
+                                pid: 5000,
+                                cols: 0,
+                                rows: 0,
+                                exit: None,
+                                meta: process_meta(),
+                                truncated: false,
+                                mode: holder::SpawnMode::Pipes,
+                            },
+                            holder::HeldSession {
+                                session: 2,
+                                pid: 0,
+                                cols: 0,
+                                rows: 0,
+                                exit: None,
+                                meta: member_meta("m2"),
+                                truncated: false,
+                                mode: holder::SpawnMode::Record,
+                            },
+                        ],
+                    })),
+                ],
+                adopted(
+                    1,
+                    b"BACN connection",
+                    b"{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{}}\n",
+                    16,
+                ),
+                adopted(2, b"BACP member", b"", 16),
+            ]
+            .concat(),
+        },
+        Transcript {
+            name: "holder-record-draining",
+            protocol: Protocol::Holder,
+            about: "H1 version 3: a draining holder refuses a program's spawn and still takes a member's record, so a fork joins an agent process on a holder of an older build.",
+            steps: vec![
+                ch(holder::ToHolder::Hello(holder::Hello {
+                    min: 1,
+                    max: 3,
+                    core_build: "f5b4".into(),
+                    instance: 3,
+                })),
+                h(holder::ToCore::Welcome(holder::Welcome {
+                    protocol: 3,
+                    build: "e4a3".into(),
+                    pid: 4243,
+                    previous: Previous::Handover,
+                    sessions: Vec::new(),
+                })),
+                ch(holder::ToHolder::Drain(holder::Drain {})),
+                ch(holder::ToHolder::SpawnPipes(holder::SpawnPipes {
+                    session: 4,
+                    command: "fake-acp-agent".into(),
+                    args: Vec::new(),
+                    cwd: None,
+                    env: BTreeMap::new(),
+                    meta: process_meta(),
+                })),
+                h(holder::ToCore::SpawnFailed(holder::SpawnFailed {
+                    session: 4,
+                    message: "the holder is draining and takes no new sessions".into(),
+                })),
+                ch(holder::ToHolder::SpawnRecord(holder::SpawnRecord {
+                    session: 5,
+                    meta: member_meta("m5"),
+                })),
+            ],
+        },
+    ]
+}
+
+/// An agent process's meta (`agents-shared-process` decision 3): a
+/// `detach` pipe session with no owner, which says it is the process.
+fn process_meta() -> serde_json::Value {
+    json!({
+        "command": AGENT,
+        "cwd": "/home/u/src",
+        "key": "p1",
+        "owner": "",
+        "policy": "detach",
+        "profile": "Agent",
+        "scrollback": 0,
+        "share": {"kind": "process"},
+        "started": 1_794_000_000,
+    })
+}
+
+/// A member's record meta, key `key`, naming the process `p1`.
+fn member_meta(key: &str) -> serde_json::Value {
+    json!({
+        "command": AGENT,
+        "cwd": "/home/u/src",
+        "key": key,
+        "owner": TOKEN,
+        "policy": "kill",
+        "profile": "Agent",
+        "scrollback": 0,
+        "share": {"kind": "member", "process": "p1"},
+        "started": 1_794_000_000,
+    })
 }
 
 fn usage(req: u64, since: Option<u32>) -> Step {
@@ -2875,6 +3208,7 @@ fn air_transcripts() -> Vec<Transcript> {
                     env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
                     terminals: false,
                     suggestions: client::Suggestions::Off,
+                    alone: false,
                 })),
                 ok(3),
                 transcript(1, vec![ready()]),
@@ -3057,6 +3391,7 @@ fn client_terminal_transcripts() -> Vec<Transcript> {
                     env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
                     terminals: true,
                     suggestions: client::Suggestions::On,
+                    alone: false,
                 })),
                 ok(2),
             ],
@@ -5102,6 +5437,7 @@ fn agent_transcripts() -> Vec<Transcript> {
                     ]),
                     terminals: false,
                     suggestions: client::Suggestions::On,
+                    alone: false,
                 })),
                 ok(12),
                 transcript(

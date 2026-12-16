@@ -61,7 +61,6 @@ impl Step<'_> {
             Phase::Ready { session } => Some(session.clone()),
             Phase::Choosing { .. } => None,
             Phase::Spawning { .. }
-            | Phase::Initializing { .. }
             | Phase::Creating { .. }
             | Phase::Resuming { .. }
             | Phase::Loading { .. }
@@ -274,7 +273,7 @@ mod tests {
     #[test]
     fn usage_before_the_session_or_for_another_names_nothing() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, both()));
         // `session/new` not answered yet: no conversation to give it to.
         assert_eq!(agent.feed(&usage_update("s1", 5, 10)), Output::default());
@@ -331,7 +330,7 @@ mod tests {
         for transcript in [&mut fresh.s.transcript, &mut fresh.client] {
             transcript.apply(&old).expect("it folds");
         }
-        fresh.step(Input::Spawned);
+        fresh.spawned();
         fresh.feed(&initialized(1, both()));
         fresh.feed(&result(2, json!({"sessionId": "s2"})));
         let conversation = fresh.s.transcript().conversation().cloned().expect("one");
@@ -367,7 +366,7 @@ mod tests {
         for transcript in [&mut fresh.s.transcript, &mut fresh.client] {
             transcript.apply(&old).expect("it folds");
         }
-        fresh.step(Input::Spawned);
+        fresh.spawned();
         fresh.feed(&initialized(1, both()));
         fresh.feed(&result(2, json!({"sessionId": "s2"})));
         let conversation = fresh.s.transcript().conversation().cloned().expect("one");
@@ -463,7 +462,7 @@ mod tests {
     #[test]
     fn a_rename_is_refused_before_anything_is_sent() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         assert_eq!(rename(&mut agent, "Build").reply, Some(Err(Refused::NotReady)));
         let mut plain = Agent::ready_offering(both());
         let refused = rename(&mut plain, "Build").reply;
@@ -576,7 +575,7 @@ mod tests {
     fn choosing_managing() -> Agent {
         let mut agent = Agent::new();
         agent.s = AgentSession::choosing("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix);
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized_managing(1));
         agent
     }

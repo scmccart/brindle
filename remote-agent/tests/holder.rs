@@ -2828,3 +2828,148 @@ fn an_append_on_an_h1_2_connection_is_refused() {
     assert_eq!(adopted.checkpoints[&1], b"CP");
     core.hang_up(1);
 }
+
+// agents-shared-process 3.1: records (H1 3's `SPAWN_RECORD`), a shared
+// agent process's members, which hold a meta and a checkpoint and no
+// program.
+
+/// A `SPAWN_RECORD` of `session` whose meta names its `key`.
+fn record(session: SessionId, key: &str) -> ToHolder {
+    ToHolder::SpawnRecord(h1::SpawnRecord {
+        session,
+        meta: record_meta(key),
+    })
+}
+
+fn record_meta(key: &str) -> brindle_remote_protocol::serde_json::Value {
+    brindle_remote_protocol::serde_json::json!({
+        "key": key,
+        "policy": "kill",
+        "share": {"kind": "member", "process": "p1"},
+    })
+}
+
+/// A round trip: the holder has handled everything sent before it, and
+/// the reply to a hang-up of a session it never had is the next message.
+fn round_trip(core: &mut TestCore) {
+    core.hang_up(99);
+    assert_eq!(next_error(core), (Some(99), "no session 99".into()));
+}
+
+#[test]
+fn a_record_stores_its_meta_and_checkpoint_and_is_adopted_with_them() {
+    let (dir, mut core, holder_pid) = holder("record-adopt");
+    core.send(record(2, "m2"));
+    store(&mut core, 2, b"BASE", 0, false);
+    store(&mut core, 2, b"+S1", 0, true);
+    let updated = record_meta("m2-updated");
+    core.send(ToHolder::SetMeta(h1::SetMeta {
+        session: 2,
+        meta: updated.clone(),
+    }));
+    round_trip(&mut core);
+    drop(core);
+
+    let mut core = TestCore::connect_to(&dir);
+    let adopted = core.hello(2);
+    let held = &adopted.welcome().sessions;
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(
+        (held[0].session, held[0].pid, held[0].mode, held[0].exit, &held[0].meta),
+        (2, 0, h1::SpawnMode::Record, None, &updated)
+    );
+    assert_eq!(adopted.checkpoints[&2], b"BASE+S1");
+    assert_eq!(adopted.tails[&2], b"", "a record has no tail");
+    // A hang-up forgets it, with an exit of no code, and the empty holder
+    // exits.
+    core.hang_up(2);
+    assert_eq!(core.exit_code(2), None);
+    assert!(holder_exits(&dir, holder_pid));
+}
+
+#[test]
+fn a_record_refuses_its_programs_messages_and_an_id_in_use() {
+    let (_dir, mut core, holder_pid) = holder("record-refusals");
+    core.spawn_pipes(pipe_programs::copies(1));
+    core.send(record(2, "m2"));
+    let refused = |core: &mut TestCore, message: ToHolder| {
+        core.send(message);
+        assert_eq!(
+            next_error(core),
+            (Some(2), "session 2 is a record and has no program".into())
+        );
+    };
+    refused(&mut core, ToHolder::Input(h1::Data { session: 2, bytes: b"{}\n".to_vec() }));
+    refused(
+        &mut core,
+        ToHolder::Resize(h1::Resize { session: 2, cols: 80, rows: 24, cell_w: 9, cell_h: 18 }),
+    );
+    refused(&mut core, ToHolder::Reparent(h1::Reparent { session: 2, hwnd: 7 }));
+    refused(&mut core, ToHolder::Pause(h1::SessionRef { session: 2 }));
+    refused(&mut core, ToHolder::Resume(h1::SessionRef { session: 2 }));
+    // A record on a session's id, and a program on a record's.
+    core.send(record(1, "m1"));
+    assert_eq!(next_error(&mut core), (Some(1), "session 1 already exists".into()));
+    core.send(ToHolder::SpawnPipes(pipe_programs::copies(2)));
+    match core.recv_skipping_output() {
+        ToCore::SpawnFailed(failed) => {
+            assert_eq!((failed.session, failed.message.as_str()), (2, "session 2 already exists"));
+        }
+        other => panic!("{other:?}"),
+    }
+    // The pipe session still copies its input.
+    core.input(1, b"still\n");
+    core.output_until(1, b"still\n");
+    assert!(alive(holder_pid));
+    core.hang_up(1);
+    core.pipes_end(1);
+    core.hang_up(2);
+    assert_eq!(core.exit_code(2), None);
+}
+
+#[test]
+fn a_record_keeps_the_holder_until_it_is_hung_up() {
+    let (dir, mut core, holder_pid) = holder("record-keeps");
+    core.spawn_pipes(pipe_programs::copies(1));
+    core.send(record(2, "m2"));
+    // With the program gone, the record alone keeps the holder.
+    core.hang_up(1);
+    core.pipes_end(1);
+    round_trip(&mut core);
+    assert!(alive(holder_pid), "{}", dir.logs());
+    core.hang_up(2);
+    assert_eq!(core.exit_code(2), None);
+    assert!(holder_exits(&dir, holder_pid));
+}
+
+#[test]
+fn a_record_is_taken_by_a_draining_holder_that_refuses_a_programs_spawn() {
+    let (dir, mut core, holder_pid) = holder("record-draining");
+    // An agent process of an older build, whose holder drains.
+    core.spawn_pipes(pipe_programs::copies(1));
+    core.send(ToHolder::Drain(Drain {}));
+    core.send(ToHolder::SpawnPipes(pipe_programs::copies(3)));
+    match core.recv_skipping_output() {
+        ToCore::SpawnFailed(failed) => {
+            assert_eq!(failed.session, 3);
+            assert!(failed.message.contains("draining"), "{}", failed.message);
+        }
+        other => panic!("{other:?}"),
+    }
+    // A fork's member joins it.
+    core.send(record(2, "m2"));
+    store(&mut core, 2, b"CP", 0, false);
+    round_trip(&mut core);
+    // The process's end leaves the record, which keeps the holder.
+    core.hang_up(1);
+    core.pipes_end(1);
+    round_trip(&mut core);
+    assert!(alive(holder_pid), "{}", dir.logs());
+    drop(core);
+    let mut core = TestCore::connect_to(&dir);
+    let adopted = core.hello(2);
+    assert_eq!(adopted.checkpoints[&2], b"CP");
+    core.hang_up(2);
+    assert_eq!(core.exit_code(2), None);
+    assert!(holder_exits(&dir, holder_pid));
+}

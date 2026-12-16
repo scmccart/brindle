@@ -880,6 +880,7 @@ pub struct SettingsDialog {
     /// The inputs and remove button of each option row, by row id.
     profile_options: Vec<profiles::OptionInputs>,
     terminals_handle: FocusHandle,
+    share_process_handle: FocusHandle,
     add_option_handle: FocusHandle,
     /// The profile editor's default checkbox.
     default_handle: FocusHandle,
@@ -977,6 +978,7 @@ impl SettingsDialog {
             _profile_subscriptions: Vec::new(),
             profile_options: Vec::new(),
             terminals_handle: cx.focus_handle(),
+            share_process_handle: cx.focus_handle(),
             add_option_handle: cx.focus_handle(),
             default_handle: cx.focus_handle(),
             connect_handle: cx.focus_handle(),
@@ -1079,6 +1081,9 @@ impl SettingsDialog {
         }
         if self.terminals_handle.is_focused(window) {
             return Some(profiles::Field::Terminals.label());
+        }
+        if self.share_process_handle.is_focused(window) {
+            return Some(profiles::Field::ShareProcess.label());
         }
         if let Some((b, _)) = self.buttons.iter().find(|(_, h)| h.is_focused(window)) {
             return Some(b.label());

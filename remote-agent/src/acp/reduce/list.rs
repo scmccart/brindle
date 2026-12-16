@@ -130,7 +130,6 @@ impl Step<'_> {
         match &self.s.phase {
             Phase::Ready { .. } | Phase::Choosing { .. } => {}
             Phase::Spawning { .. }
-            | Phase::Initializing { .. }
             | Phase::Creating { .. }
             | Phase::Resuming { .. }
             | Phase::Loading { .. }
@@ -292,7 +291,7 @@ mod tests {
     fn a_choosing_agent_waits_after_initialize_and_queues_a_prompt_for_the_choice() {
         let mut agent = Agent::new();
         agent.s = AgentSession::choosing("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix);
-        agent.step(Input::Spawned);
+        agent.spawned();
         let out = agent.feed(&initialized(1, listing_offered()));
         assert!(out.stdin.is_empty(), "nothing after initialize");
         assert_eq!(out.checkpoint, Some(Moment::Started));
@@ -356,7 +355,7 @@ mod tests {
         agent.choose(Some("gone"));
         let id = agent.last("session/load")["id"].as_u64().unwrap();
         let out = agent.feed(&error(id, -32002, "no such session"));
-        assert!(!out.hang_up, "the agent stays to choose again");
+        assert!(out.release.is_none(), "the agent stays to choose again");
         assert_eq!(
             *agent.agent_state(),
             AgentState::Choosing {
@@ -525,7 +524,7 @@ mod tests {
         ready.turn("one");
         assert_eq!(ready.list(4, None).reply, Some(Ok(())));
         let mut starting = Agent::new();
-        starting.step(Input::Spawned);
+        starting.spawned();
         assert_eq!(starting.list(5, None).reply, Some(Err(Refused::NotReady)));
     }
 
@@ -574,7 +573,7 @@ mod tests {
     fn a_login_a_list_needs_returns_to_choosing_once_done() {
         let mut agent = Agent::new();
         agent.s = AgentSession::choosing("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix);
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized_with_methods(1, listing_offered()));
         agent.list(9, None);
         let id = agent.last("session/list")["id"].as_u64().unwrap();

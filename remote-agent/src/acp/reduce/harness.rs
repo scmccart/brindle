@@ -3,6 +3,7 @@ use brindle_transcript::{Activity, AgentTurn, Continuation, LoginKind, StopReaso
 
 use super::list::Page;
 use super::*;
+use crate::acp::share::Greeter;
 
 /// ACP v1's login demand, which the tests' agents answer with; the reducer
 /// reads it only through `Dialect::failure`.
@@ -21,6 +22,11 @@ pub(super) struct Agent {
     pub(super) event_limit: usize,
     /// Each subagent's log as its watcher folds it.
     pub(super) threads: std::collections::BTreeMap<brindle_transcript::ThreadId, Transcript>,
+    /// The process's connection standing in for the core's while it greets
+    /// the agent (OpenSpec change `agents-shared-process`, decision 4): the
+    /// stdout fed is read through it too, and its greeting's answer steps
+    /// `Input::Joined`.
+    pub(super) greeting: Option<Greeter>,
 }
 
 impl Agent {
@@ -37,6 +43,26 @@ impl Agent {
             sent: Vec::new(),
             event_limit: MAX_EVENT,
             threads: std::collections::BTreeMap::new(),
+            greeting: None,
+        }
+    }
+
+    /// The holder's `SPAWNED`, as the core's connection takes it: a session
+    /// waiting for its process has it greeted, `initialize` written (and
+    /// returned as the output's stdin) under the session's next id, as its
+    /// own `initialize` was before slots, so the ids after it stay as they
+    /// were. Nothing for a session not waiting.
+    pub(super) fn spawned(&mut self) -> Output {
+        let Some((greeter, line)) = Greeter::spawned(&mut self.s) else {
+            return Output::default();
+        };
+        self.greeting = Some(greeter);
+        for line in line.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+            self.sent.push(serde_json::from_slice(line).expect("a JSON line"));
+        }
+        Output {
+            stdin: line,
+            ..Output::default()
         }
     }
 
@@ -48,7 +74,7 @@ impl Agent {
 
     pub(super) fn ready_in(session: &str) -> Self {
         let mut agent = Self::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&result(
             1,
             json!({"protocolVersion": 1, "agentInfo": {"name": "fake", "version": "1.0"}}),
@@ -63,7 +89,26 @@ impl Agent {
         agent
     }
 
+    /// One step, then `Input::Joined` when the stdout fed answered the
+    /// process's greeting.
     pub(super) fn step(&mut self, input: Input<'_>) -> Output {
+        let settled = if let (Input::Stdout(bytes), Some(greeter)) = (&input, self.greeting.as_mut()) {
+            greeter.read(bytes)
+        } else {
+            false
+        };
+        let out = self.step_once(input);
+        let Some(greeter) = self.greeting.take_if(|_| settled) else {
+            return out;
+        };
+        let Some(greeted) = greeter.joined() else {
+            return out;
+        };
+        let joined = self.step_once(Input::Joined { greeted });
+        out.then(joined)
+    }
+
+    fn step_once(&mut self, input: Input<'_>) -> Output {
         let out = run(&mut self.s, input, self.now, self.event_limit);
         for event in &out.events {
             assert_eq!(Event::from_value(&event.to_value()).as_ref(), Ok(event));
@@ -262,6 +307,9 @@ impl Agent {
     /// Lines past [`SMALL_LINE`] are dropped as too long from here on.
     pub(super) fn small_lines(&mut self) {
         self.s.process.lines = Lines::with_limit(SMALL_LINE);
+        if let Some(greeter) = &mut self.greeting {
+            greeter.limit_lines(SMALL_LINE);
+        }
     }
 }
 
@@ -513,7 +561,7 @@ impl Agent {
     /// Ready in ACP session `s1`, its agent offering `capabilities`.
     pub(super) fn ready_offering(capabilities: Value) -> Self {
         let mut agent = Self::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, capabilities));
         agent.feed(&result(2, json!({"sessionId": "s1"})));
         agent
@@ -541,7 +589,7 @@ impl Agent {
     /// `initialize` id sent.
     pub(super) fn restart(&mut self) -> u64 {
         assert_eq!(self.step(Input::Restart).reply, Some(Ok(())));
-        self.step(Input::Spawned);
+        self.spawned();
         self.last("initialize")["id"].as_u64().expect("an id")
     }
 
@@ -568,7 +616,7 @@ impl Agent {
     pub(super) fn shown_load() -> Self {
         let mut agent = Self::new();
         agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into(), PathStyle::Posix);
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, load_only()));
         assert!(matches!(
             agent.s.phase(),
@@ -642,7 +690,7 @@ impl Agent {
     /// second prompt got cursor `c2`, fork and rewind.
     pub(super) fn managing() -> Self {
         let mut agent = Self::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized_managing(1));
         agent.feed(&result(2, json!({"sessionId": "s1"})));
         let id = agent.turn("one");
@@ -699,7 +747,7 @@ impl Agent {
     /// `session/new` (id 2) with `-32000`.
     pub(super) fn needing_login() -> Self {
         let mut agent = Self::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized_with_methods(1, both()));
         agent.feed(&error(2, AUTH_REQUIRED, "Authentication required"));
         agent
@@ -708,7 +756,7 @@ impl Agent {
     /// Ready in `s1`, its agent having advertised [`auth_methods`].
     pub(super) fn ready_with_methods() -> Self {
         let mut agent = Self::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized_with_methods(1, both()));
         agent.feed(&result(2, json!({"sessionId": "s1"})));
         agent
@@ -736,7 +784,7 @@ impl Agent {
     pub(super) fn choosing_offering(capabilities: Value) -> Self {
         let mut agent = Self::new();
         agent.s = AgentSession::choosing("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix);
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, capabilities));
         agent
     }

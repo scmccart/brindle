@@ -58,6 +58,13 @@
 //!   `TAIL_END` for one that ended with no core). A hang-up takes
 //!   `platform::piped::HangUp`'s steps. A core below version 3 isn't shown
 //!   them ([`policy::shown`]).
+//! - **Records** (H1 version 3's `SPAWN_RECORD`, OpenSpec change
+//!   `agents-shared-process`, decision 3): a meta and a checkpoint with no
+//!   program, a shared agent process's member ([`Record`]). Storage only:
+//!   it takes `SET_META` and checkpoints, refuses the program's messages
+//!   ([`policy::no_program`]), and a `HANGUP` forgets it with `EXITED` and
+//!   no code. A draining holder still takes one ([`policy::record_refusal`]),
+//!   and records keep the holder from exiting.
 //!
 //! Its decisions (spawn refusals, when an exited session is drained, when
 //! to start a core) are pure, in [`policy`].
@@ -111,10 +118,8 @@ pub const UNUSED_LIMIT: Duration = Duration::from_secs(10);
 /// `ERROR`.
 const INPUT_QUEUE_LIMIT: usize = 4 * 1024 * 1024;
 /// Input queued for one pipe session (an agent's) past this is refused:
-/// larger, so a prompt line with its images (at most 13 MiB, OpenSpec
-/// change `agents-prompt-images`, decision 4) is never cut. A number, not
-/// a feature: the holder still parses nothing.
-pub const PIPE_INPUT_QUEUE_LIMIT: usize = 16 * 1024 * 1024;
+/// the protocol crate's bound, which the core knows too.
+pub use h1::PIPE_INPUT_QUEUE_LIMIT;
 /// When a write to its core fails, or a newer `HELLO` takes over from it,
 /// the holder still reads what that core had sent, up to this much, before
 /// it drops the core.
@@ -374,6 +379,15 @@ struct Session {
     hung_up: bool,
 }
 
+/// A record session (H1 3's `SPAWN_RECORD`, OpenSpec change
+/// `agents-shared-process`, decision 3): a meta and a checkpoint the core
+/// stores, with no program, no streams and no tail. Its `held` is the entry
+/// `WELCOME` reports, `mode` record and pid 0.
+struct Record {
+    held: HeldSession,
+    checkpoint: Vec<u8>,
+}
+
 /// A session's streams (`types R1`): a PTY, or a pipe session's three
 /// pipes.
 enum Io {
@@ -525,6 +539,8 @@ struct Holder<L: EventLoop> {
     core: Option<Core>,
     pending: HashMap<Token, Pending>,
     sessions: BTreeMap<SessionId, Session>,
+    /// Record sessions, by id: no id is in both maps.
+    records: BTreeMap<SessionId, Record>,
     previous: Previous,
     draining: bool,
     had_session: bool,
@@ -568,6 +584,7 @@ impl<L: EventLoop> Holder<L> {
             core: None,
             pending: HashMap::new(),
             sessions: BTreeMap::new(),
+            records: BTreeMap::new(),
             previous: Previous::None,
             draining: false,
             had_session: false,
@@ -782,6 +799,7 @@ impl<L: EventLoop> Holder<L> {
             farewell: Farewell::Staying,
         };
         let shown = |session: &Session| policy::shown(protocol, session.held.mode);
+        let records_shown = policy::shown(protocol, SpawnMode::Record);
         let sessions = self
             .sessions
             .values()
@@ -790,6 +808,12 @@ impl<L: EventLoop> Holder<L> {
                 truncated: session.tail.truncated,
                 ..session.held.clone()
             })
+            .chain(
+                self.records
+                    .values()
+                    .filter(|_| records_shown)
+                    .map(|record| record.held.clone()),
+            )
             .collect();
         queue(
             &mut core.conn,
@@ -822,7 +846,17 @@ impl<L: EventLoop> Holder<L> {
                         bytes: session.stderr.to_vec(),
                     }),
                 ),
-                (SpawnMode::Pipes, Life::Running | Life::Reaped { .. }) | (SpawnMode::Pty, _) => {}
+                (SpawnMode::Pipes, Life::Running | Life::Reaped { .. })
+                | (SpawnMode::Pty | SpawnMode::Record, _) => {}
+            }
+        }
+        // A record has its checkpoint and no tail.
+        for (&id, record) in self.records.iter().filter(|_| records_shown) {
+            for message in ToCore::checkpoint(id, &record.checkpoint) {
+                queue(&mut core.conn, message);
+            }
+            for message in ToCore::tail(id, &[]) {
+                queue(&mut core.conn, message);
             }
         }
         // The core now knows how these ended.
@@ -860,7 +894,7 @@ impl<L: EventLoop> Holder<L> {
         log!(
             "core instance {} left ({reason}); {} session(s) held",
             core.instance,
-            self.sessions.len()
+            self.sessions.len() + self.records.len()
         );
         self.core_start.lost(Instant::now());
     }
@@ -990,6 +1024,9 @@ impl<L: EventLoop> Holder<L> {
             ToHolder::Spawn(spawn) => self.spawn(spawn),
             ToHolder::Input(data) => self.input(data),
             ToHolder::Resize(resize) => {
+                if self.records.contains_key(&resize.session) {
+                    return self.send_error(Some(resize.session), policy::no_program(resize.session));
+                }
                 if resize.cols == 0 || resize.rows == 0 {
                     return self.send_error(
                         Some(resize.session),
@@ -1017,6 +1054,15 @@ impl<L: EventLoop> Holder<L> {
                 }
             }
             ToHolder::Hangup(target) => {
+                // A record has no program to end: it is forgotten, and its
+                // exit is at once.
+                if self.records.remove(&target.session).is_some() {
+                    log!("session {}: its record was hung up", target.session);
+                    return self.send(ToCore::Exited(Exited {
+                        session: target.session,
+                        code: None,
+                    }));
+                }
                 if !self.hang_up(target.session) {
                     self.send_error(Some(target.session), no_session(target.session));
                 }
@@ -1053,6 +1099,20 @@ impl<L: EventLoop> Holder<L> {
                 let append = core.appends.remove(&end.session);
                 match core.checkpoints.end(end.blob_end()) {
                     Ok(bytes) => {
+                        // A record has no tail for `covers` to drop.
+                        if let Some(record) = self.records.get_mut(&end.session) {
+                            if !append {
+                                record.checkpoint = bytes;
+                            } else if let Some(refusal) = policy::append_refusal(
+                                record.checkpoint.len() as u64,
+                                bytes.len() as u64,
+                            ) {
+                                return self.send_error(Some(end.session), refusal.to_string());
+                            } else {
+                                record.checkpoint.extend_from_slice(&bytes);
+                            }
+                            return;
+                        }
                         let Some(session) = self.sessions.get_mut(&end.session) else {
                             return;
                         };
@@ -1089,7 +1149,11 @@ impl<L: EventLoop> Holder<L> {
             ToHolder::Reparent(reparent) => {
                 // Advisory: no reply, and a session that just ended is no
                 // error. What it came to is the log's. A pipe session has
-                // no console window to give an owner, which is an error.
+                // no console window to give an owner, which is an error,
+                // and a record no program at all.
+                if self.records.contains_key(&reparent.session) {
+                    return self.send_error(Some(reparent.session), policy::no_program(reparent.session));
+                }
                 let session = self.sessions.get(&reparent.session);
                 if let Some(session) = session {
                     match session.held.mode {
@@ -1102,7 +1166,7 @@ impl<L: EventLoop> Holder<L> {
                                 ),
                             );
                         }
-                        SpawnMode::Pty => {}
+                        SpawnMode::Pty | SpawnMode::Record => {}
                     }
                 }
                 let program = session.map(|session| &session.program);
@@ -1130,23 +1194,62 @@ impl<L: EventLoop> Holder<L> {
             ToHolder::SetMeta(update) => {
                 if let Some(session) = self.sessions.get_mut(&update.session) {
                     session.held.meta = update.meta;
+                } else if let Some(record) = self.records.get_mut(&update.session) {
+                    record.held.meta = update.meta;
                 }
             }
             ToHolder::SpawnPipes(spawn) => self.spawn_pipes(spawn),
+            ToHolder::SpawnRecord(record) => self.spawn_record(record),
         }
     }
 
     /// `PAUSE` and `RESUME`. An unknown session may just have ended, so it
-    /// is no error.
+    /// is no error; a record has no output to pause, which is.
     fn set_paused(&mut self, id: SessionId, paused: bool) {
+        if self.records.contains_key(&id) {
+            return self.send_error(Some(id), policy::no_program(id));
+        }
         if let Some(session) = self.sessions.get_mut(&id) {
             session.paused = paused;
         }
     }
 
+    /// Whether a session or a record has id `id`.
+    fn holds(&self, id: SessionId) -> bool {
+        self.sessions.contains_key(&id) || self.records.contains_key(&id)
+    }
+
+    /// `SPAWN_RECORD`: a meta and an empty checkpoint for a session with no
+    /// program. Nothing answers it; an id in use is refused with an
+    /// `ERROR`. A draining holder takes it ([`policy::record_refusal`]).
+    fn spawn_record(&mut self, record: h1::SpawnRecord) {
+        let id = record.session;
+        if let Some(refusal) = policy::record_refusal(self.holds(id), id) {
+            return self.send_error(Some(id), refusal.to_string());
+        }
+        log!("session {id}: holds a record");
+        self.records.insert(
+            id,
+            Record {
+                held: HeldSession {
+                    session: id,
+                    pid: 0,
+                    cols: 0,
+                    rows: 0,
+                    exit: None,
+                    meta: record.meta,
+                    truncated: false,
+                    mode: SpawnMode::Record,
+                },
+                checkpoint: Vec::new(),
+            },
+        );
+        self.had_session = true;
+    }
+
     fn spawn(&mut self, spawn: Spawn) {
         let id = spawn.session;
-        let exists = self.sessions.contains_key(&id);
+        let exists = self.holds(id);
         if let Some(refusal) = policy::spawn_refusal(self.draining, exists, &spawn) {
             return self.send(ToCore::SpawnFailed(SpawnFailed {
                 session: id,
@@ -1237,7 +1340,7 @@ impl<L: EventLoop> Holder<L> {
     /// stderr is read always, into [`Session::stderr`].
     fn spawn_pipes(&mut self, spawn: SpawnPipes) {
         let id = spawn.session;
-        let exists = self.sessions.contains_key(&id);
+        let exists = self.holds(id);
         if let Some(refusal) = policy::pipe_spawn_refusal(self.draining, exists, &spawn) {
             return self.send(ToCore::SpawnFailed(SpawnFailed {
                 session: id,
@@ -1337,6 +1440,9 @@ impl<L: EventLoop> Holder<L> {
 
     fn input(&mut self, data: Data) {
         inject_fault(&data.bytes);
+        if self.records.contains_key(&data.session) {
+            return self.send_error(Some(data.session), policy::no_program(data.session));
+        }
         let Some(session) = self.sessions.get_mut(&data.session) else {
             return self.send_error(Some(data.session), no_session(data.session));
         };
@@ -1370,7 +1476,7 @@ impl<L: EventLoop> Holder<L> {
             return false;
         };
         match session.held.mode {
-            SpawnMode::Pty => {}
+            SpawnMode::Pty | SpawnMode::Record => {}
             SpawnMode::Pipes => {
                 session.input.clear();
                 if !session.hung_up {
@@ -1539,7 +1645,7 @@ impl<L: EventLoop> Holder<L> {
         if failed {
             match session.held.mode {
                 SpawnMode::Pipes => self.close_input(id),
-                SpawnMode::Pty => {}
+                SpawnMode::Pty | SpawnMode::Record => {}
             }
         }
     }
@@ -1677,7 +1783,7 @@ impl<L: EventLoop> Holder<L> {
                         .unwrap_or_default();
                     self.send(ToCore::StderrTail(Data { session: id, bytes }));
                 }
-                SpawnMode::Pty => {}
+                SpawnMode::Pty | SpawnMode::Record => {}
             }
             self.send(ToCore::Exited(Exited { session: id, code }));
             self.remove_session(id);
@@ -1707,7 +1813,8 @@ impl<L: EventLoop> Holder<L> {
             self.drop_source(token);
         }
 
-        let needed = self.core.is_none() && !self.sessions.is_empty();
+        // A record needs a core as a session does: only a core adopts it.
+        let needed = self.core.is_none() && (!self.sessions.is_empty() || !self.records.is_empty());
         if self.core_start.step(now, needed) {
             self.start_core();
         }
@@ -1804,7 +1911,9 @@ impl<L: EventLoop> Holder<L> {
     }
 
     fn should_exit(&self, now: Instant) -> bool {
+        // Records count: they keep the holder as sessions do.
         self.sessions.is_empty()
+            && self.records.is_empty()
             && self.kills.is_empty()
             && self.hang_ups.is_empty()
             && (self.had_session
@@ -1837,10 +1946,11 @@ impl<L: EventLoop> Holder<L> {
                 ),
             }
         }
-        if self.sessions.is_empty() {
+        let held = self.sessions.len() + self.records.len();
+        if held == 0 {
             log!("no sessions left; exiting");
         } else {
-            log!("exiting with {} session(s)", self.sessions.len());
+            log!("exiting with {held} session(s)");
         }
     }
 }
@@ -1931,7 +2041,10 @@ fn reads(mode: SpawnMode, life: Life) -> Reads {
     match (mode, life) {
         (SpawnMode::Pipes, Life::Reaped { held, .. }) => Reads::Draining { held },
         (SpawnMode::Pipes, Life::Running | Life::Finished)
-        | (SpawnMode::Pty, Life::Running | Life::Reaped { .. } | Life::Finished) => Reads::Following,
+        | (
+            SpawnMode::Pty | SpawnMode::Record,
+            Life::Running | Life::Reaped { .. } | Life::Finished,
+        ) => Reads::Following,
     }
 }
 
@@ -1986,6 +2099,7 @@ fn unit_of(message: &ToHolder) -> Unit {
         ToHolder::Reparent(reparent) => Unit::Session(reparent.session),
         ToHolder::SetMeta(update) => Unit::Session(update.session),
         ToHolder::SpawnPipes(spawn) => Unit::Spawn(spawn.session),
+        ToHolder::SpawnRecord(record) => Unit::Session(record.session),
         ToHolder::CheckpointBegin(begin) | ToHolder::CheckpointAppend(begin) => {
             Unit::Checkpoint(begin.session)
         }
@@ -2014,6 +2128,7 @@ fn name_of(message: &ToHolder) -> &'static str {
         ToHolder::SetMeta(_) => "SET_META",
         ToHolder::SpawnPipes(_) => "SPAWN_PIPES",
         ToHolder::CheckpointAppend(_) => "CHECKPOINT_APPEND",
+        ToHolder::SpawnRecord(_) => "SPAWN_RECORD",
     }
 }
 

@@ -555,11 +555,42 @@ fn list_shows_an_agent_sessions_conversation_title() {
     );
 }
 
+/// OpenSpec change `agents-shared-process`, task 4.11: members of one agent
+/// process are listed with its pid, the process itself isn't, `STATUS`
+/// counts members, and `kill` of a member makes it leave.
+#[test]
+fn members_of_one_agent_process_list_its_pid_and_kill_makes_one_leave() {
+    let (mut dir, mut client) = core("cli-agent-share");
+    let (mut script, _) = started(&dir.path, "share");
+    script.step("expect session/new").step(r#"respond {"sessionId":"s2"}"#);
+    let spawn = client_agent(&script.write());
+    let (a, pid) = agent_session(&mut client, &mut dir, spawn.clone());
+    let (b, b_pid) = agent_session(&mut client, &mut dir, spawn);
+    assert_eq!(pid, b_pid);
+
+    let output = succeeded(cli(&dir.path, &["list", "--json"]));
+    let sessions: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(sessions.len(), 2, "{sessions:?}");
+    assert!(sessions.iter().all(|entry| entry["pid"] == pid), "{sessions:?}");
+    let status = |dir: &TempDir| -> Value {
+        serde_json::from_slice(&succeeded(cli(&dir.path, &["status", "--json"])).stdout).unwrap()
+    };
+    assert_eq!(status(&dir)["holders"][0]["sessions"], 2);
+
+    succeeded(cli(&dir.path, &["kill", &a.to_string()]));
+    exits(&mut client, &[a]);
+    assert!(alive(pid), "the process runs on for the other member");
+    assert_eq!(client.list().iter().map(|info| info.session).collect::<Vec<_>>(), [b]);
+    assert_eq!(status(&dir)["holders"][0]["sessions"], 1);
+}
+
 #[test]
 fn kill_ends_an_agent_session_mid_turn_without_asking() {
     let (mut dir, mut client) = core("cli-agent-kill");
     let (blocked, blocked_pid) = blocked_agent(&mut client, &mut dir, "kill-one");
-    let spawn = idles(&dir, "kill-other");
+    // Its own process, which its leaving ends rather than keeping warm
+    // (OpenSpec change `agents-shared-process`, decision 7).
+    let spawn = client::SpawnAgent { alone: true, ..idles(&dir, "kill-other") };
     let (idle, idle_pid) = agent_session(&mut client, &mut dir, spawn);
 
     // Mid-turn, with a permission request pending: nothing is asked.

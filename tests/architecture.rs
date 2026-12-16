@@ -1599,6 +1599,7 @@ const PURE_MODULES: &[&str] = &[
     "remote-agent/src/acp/lines.rs",
     "remote-agent/src/acp/scan.rs",
     "remote-agent/src/acp/rpc.rs",
+    "remote-agent/src/acp/share.rs",
     "remote-agent/src/acp/reduce/mod.rs",
     "remote-agent/src/acp/reduce/attach.rs",
     "remote-agent/src/acp/reduce/lifecycle.rs",
@@ -1625,6 +1626,7 @@ const PURE_MODULES: &[&str] = &[
     "remote-agent/src/acp/checkpoint/format.rs",
     "remote-agent/src/acp/checkpoint/state.rs",
     "remote-agent/src/acp/checkpoint/adopt.rs",
+    "remote-agent/src/acp/checkpoint/connection.rs",
     "remote-agent/src/fake_acp/script.rs",
 ];
 

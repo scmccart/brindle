@@ -2,8 +2,10 @@
 //! (`fcis R1`): the handlers in `holder.rs` read their state, call these,
 //! and apply what comes back. `now` is always an argument.
 //!
-//! - **Spawns:** which `SPAWN`s and `SPAWN_PIPES` are refused, and with
-//!   what text ([`spawn_refusal`], [`pipe_spawn_refusal`]).
+//! - **Spawns:** which `SPAWN`s, `SPAWN_PIPES` and `SPAWN_RECORD`s are
+//!   refused, and with what text ([`spawn_refusal`], [`pipe_spawn_refusal`],
+//!   [`record_refusal`]; a record's refused program messages,
+//!   [`no_program`]).
 //! - **Pipe sessions and older cores:** whether a core is shown a session
 //!   ([`shown`]: not a pipe session, below H1 version 3).
 //! - **Appended checkpoints:** which `CHECKPOINT_APPEND`s are refused
@@ -86,6 +88,21 @@ pub(super) fn pipe_spawn_refusal(
     }
 }
 
+/// Why a `SPAWN_RECORD` (H1 3, OpenSpec change `agents-shared-process`,
+/// decision 3) is refused by a holder that (`exists`) already has a
+/// session or a record with its id; its text is the `ERROR`'s. A draining
+/// holder takes a record, since it starts no program: a fork's session
+/// joins an agent process on a holder of an older build.
+pub(super) fn record_refusal(exists: bool, session: SessionId) -> Option<SpawnRefusal> {
+    exists.then_some(SpawnRefusal::Exists(session))
+}
+
+/// The `ERROR` for `INPUT`, `RESIZE`, `REPARENT`, `PAUSE` or `RESUME` of a
+/// record, which has no program.
+pub(super) fn no_program(session: SessionId) -> String {
+    format!("session {session} is a record and has no program")
+}
+
 /// The H1 version from which a core is shown pipe sessions (the core's
 /// `policy::PIPES_PROTOCOL` is the same number, for placing them).
 pub(super) const PIPES_PROTOCOL: u32 = 3;
@@ -98,7 +115,8 @@ pub(super) const PIPES_PROTOCOL: u32 = 3;
 pub(super) fn shown(protocol: u32, mode: SpawnMode) -> bool {
     match mode {
         SpawnMode::Pty => true,
-        SpawnMode::Pipes => protocol >= PIPES_PROTOCOL,
+        // A record is made only by `SPAWN_RECORD`, which only H1 3 has.
+        SpawnMode::Pipes | SpawnMode::Record => protocol >= PIPES_PROTOCOL,
     }
 }
 
@@ -455,15 +473,30 @@ mod tests {
         }
     }
 
+    /// `agents-shared-process` decision 3: a record is refused only for an
+    /// id in use, by a draining holder too, and its program messages are
+    /// refused naming it a record.
+    #[test]
+    fn a_record_is_refused_only_for_an_id_in_use() {
+        assert_eq!(record_refusal(false, 7), None);
+        assert_eq!(
+            record_refusal(true, 7).map(|refusal| refusal.to_string()).as_deref(),
+            Some("session 7 already exists")
+        );
+        assert_eq!(no_program(7), "session 7 is a record and has no program");
+    }
+
     #[test]
     fn a_core_below_h1_3_is_shown_only_pty_sessions() {
         for protocol in 1..PIPES_PROTOCOL {
             assert!(shown(protocol, SpawnMode::Pty));
             assert!(!shown(protocol, SpawnMode::Pipes), "H1 {protocol}");
+            assert!(!shown(protocol, SpawnMode::Record), "H1 {protocol}");
         }
         for protocol in [PIPES_PROTOCOL, PIPES_PROTOCOL + 1] {
             assert!(shown(protocol, SpawnMode::Pty));
             assert!(shown(protocol, SpawnMode::Pipes), "H1 {protocol}");
+            assert!(shown(protocol, SpawnMode::Record), "H1 {protocol}");
         }
     }
 

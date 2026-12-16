@@ -145,7 +145,9 @@ pub fn mixed_themes(ctx: &Ctx) -> Result<Outcome> {
     use super::agent::{parse_zone_rect, window_scale, zone_inner};
     use super::tabs::{STRIP_HEIGHT, Strip};
     use super::zones::{ZONE_ACCENT, expect_dominant};
-    let (profile, _) = fake(ctx, "Fake", "themed", "theme = \"e2e-agent\"\n")?;
+    // Each run's agent is its own (`agents-shared-process`, task 6.3): the
+    // second would otherwise join the first's spent agent, kept warm.
+    let (profile, _) = fake(ctx, "Fake", "themed", "theme = \"e2e-agent\"\nshare_process = false\n")?;
     let config = format!(
         "{profile}\n[themes.e2e-agent]\nforeground = \"{}\"\nbackground = \"{}\"\naccent = \"{}\"\n",
         theme::ALT_FOREGROUND.hex(),

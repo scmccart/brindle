@@ -8,13 +8,15 @@ fn line_piece(n: usize) -> String {
     format!("{n:05}{}", "z".repeat(64 * 1024 - 5))
 }
 
-/// How many checkpoints the cores' logs say held more than 512 KiB of a
-/// line.
-fn held_line_checkpoints(dir: &TempDir, id: SessionId) -> usize {
-    let said = format!("session {id}: checkpointed with ");
+/// How many connection checkpoints the cores' logs say held more than
+/// 512 KiB of a line (`agents-shared-process`, decision 14: the line in
+/// progress is the agent process's, not a member's).
+fn held_line_checkpoints(dir: &TempDir) -> usize {
+    let said = ": checkpointed with ";
     dir.logs()
         .lines()
-        .filter_map(|line| line.split_once(&said))
+        .filter(|line| line.contains("agent process "))
+        .filter_map(|line| line.split_once(said))
         .filter_map(|(_, rest)| rest.split(' ').next()?.parse::<usize>().ok())
         .filter(|&held| held > 512 * 1024)
         .count()
@@ -72,7 +74,7 @@ fn a_core_killed_while_a_long_line_arrives_applies_the_line_once() {
     client.prompt(id, "two").unwrap();
     reaches(&second);
     // The next core's first checkpoint is a base of the whole 5 MiB log,
-    // so the line's checkpoints are appended to it.
+    // so the member's checkpoints during the line are appended to it.
     let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {});
     client.reconnect_replay();
     reply.open();
@@ -82,27 +84,34 @@ fn a_core_killed_while_a_long_line_arrives_applies_the_line_once() {
     // is queued after those checkpoints and one of its own, so the agent
     // reading it says the holder has them all.
     until("the core checkpoints the line twice", TIMEOUT, || {
-        (held_line_checkpoints(&dir, id) >= 2).then_some(())
+        (held_line_checkpoints(&dir) >= 2).then_some(())
     });
     client.answer(id, entry, Some("allow-once")).unwrap();
     reaches(&answered);
 
-    // The records carry the line's bytes once each, in order: each
-    // segment only those that came since the record before it.
-    let blob = stored_blob(&dir, &mut client, id);
-    let records = checkpoint_parts(&blob);
-    let kinds: Vec<char> = records.iter().map(|(kind, _, _)| *kind).collect();
-    assert_eq!(kinds[0], 'B', "{kinds:?}");
-    let pieced = records.iter().filter(|(kind, _, partial)| *kind == 'S' && !partial.is_empty()).count();
-    assert!(pieced >= 2, "{pieced} segments hold part of the line: {kinds:?}");
-    let held: Vec<u8> = records.into_iter().flat_map(|(_, _, partial)| partial).collect();
+    // The line in progress is the agent process's (`agents-shared-process`,
+    // decision 14): its connection checkpoint holds the line's first
+    // bytes, more than the holder's 1 MiB tail, after its state; the
+    // member's records hold none of it.
+    kill(client.core_pid());
+    assert!(client.closes());
+    let mut core = TestCore::connect_to(&dir);
+    let adopted = core.hello(77);
+    let process = adopted.process_of(id);
+    let records = checkpoint_parts(adopted.checkpoints.get(&id).expect("the member's checkpoint"));
+    assert!(records.iter().all(|(_, _, partial)| partial.is_empty()), "a member's records hold part of the line");
+    let blob = adopted.checkpoints.get(&process).expect("the process's checkpoint");
+    assert_eq!(&blob[..6], b"BACN\x00\x01");
+    let state_len = u32::from_be_bytes(blob[6..10].try_into().unwrap()) as usize;
+    let held = &blob[10 + state_len..];
     let whole_line = format!("{head}{}{tail}", pieces.concat());
-    assert!(held.len() > 1024 * 1024, "the records hold {} bytes of the line", held.len());
+    assert!(held.len() > 1024 * 1024, "the connection holds {} bytes of the line", held.len());
     assert!(
-        whole_line.as_bytes().starts_with(&held),
-        "the records' {} bytes aren't the line's first bytes",
+        whole_line.as_bytes().starts_with(held),
+        "the connection's {} bytes aren't the line's first bytes",
         held.len()
     );
+    drop(core);
 
     // The agent finishes the line while no core runs; the next core
     // rebuilds the part checkpointed, reads the rest from the tail and

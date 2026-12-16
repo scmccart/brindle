@@ -13,7 +13,10 @@
 //!   agent's `session/new` gets ([`platform::agent_directory`]), which is
 //!   the spawn's and the listed `cwd`; it goes to a holder that speaks H1
 //!   3 as `SPAWN_PIPES`. Its `SPAWNED` reaches the client before any of
-//!   its events; then `initialize` goes out ([`Input::Spawned`]).
+//!   its events; then the session joins its process's connection
+//!   (`acp::share`, one member alone until the core shares processes)
+//!   under slot 1, the connection's `initialize` goes out, and its answer
+//!   steps [`Input::Joined`] (`agent_greet`, `agent_output`).
 //! - **Stepping:** the agent's stdout, the holder's exit and stderr tail,
 //!   the attached client's commands and the reducer's own wake-ups
 //!   ([`Output::wake`]) each step the reducer, under `catch_unwind`: a
@@ -114,7 +117,7 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use brindle_remote_protocol::client::{self, AgentActivity, AgentInfo, Exit, JsonObject, ToClient};
-use brindle_remote_protocol::holder::{self as h1, ToHolder};
+use brindle_remote_protocol::holder as h1;
 use brindle_remote_protocol::serde_json;
 use brindle_remote_protocol::{RequestId, SessionId};
 use brindle_term_core::directory::normal_dir;
@@ -130,8 +133,10 @@ use super::{Core, log};
 use crate::acp::checkpoint;
 use crate::acp::lines::Partial;
 use crate::acp::reduce::{
-    self, AgentSession, Command, Input, ListAnswer, Managed, Output, Refused, Settled, Store, ThreadGone,
+    self, AgentSession, Command, Input, ListAnswer, Managed, Output, Refused, Release, Settled, Store, ThreadGone,
 };
+use super::policy::processes::{self as plan, ProcessId, StartAgain};
+use super::processes::{Answers, Start};
 use crate::server::event_loop::{EventLoop, Token};
 use crate::server::fault;
 use crate::server::platform;
@@ -159,11 +164,29 @@ enum Acp {
 /// An agent session's state in the core.
 pub(super) struct Agent {
     acp: Acp,
-    /// [`Lines::covers`](crate::acp::lines::Lines::covers) at the last
-    /// checkpoint: what the next one covers starts there.
-    checkpointed: u64,
-    /// The holder's `STDERR_TAIL`, until its `EXITED`.
-    stderr: Option<Vec<u8>>,
+    /// The session's [`AgentSession::stream`] at its last checkpoint: its
+    /// process's tail must be kept from there (OpenSpec change
+    /// `agents-shared-process`, decision 11).
+    pub(super) checkpointed: u64,
+    /// Its process's `STDERR_TAIL`, set when the process exits.
+    pub(super) stderr: Option<Vec<u8>>,
+    /// The agent process it is a member of (`agents-shared-process`): none
+    /// while it waits for a holder, after it left, or once its process
+    /// ended.
+    pub(super) process: Option<ProcessId>,
+    /// The holders whose `EXITED` for its record the core ignores: a
+    /// record it left behind when its process ended or it moved.
+    pub(super) forgotten: Vec<Token>,
+    /// What its process's end adds to its exit notice (decision 6), set
+    /// with [`Agent::stderr`] when the process ends.
+    pub(super) shared_end: Option<String>,
+    /// It let its process go for a restart (a login's, or a clear's
+    /// fallback): [`Core::start_released`] starts it.
+    released: bool,
+    /// How its agent was last started (its spawn's or restart's command,
+    /// and the directory): what a refused joiner is started alone with
+    /// (`agents-shared-process`, decision 10). Memory only.
+    pub(super) start: Option<LoginRestart>,
     /// When the reducer asked to be stepped with [`Input::Tick`].
     wake: Option<Instant>,
     /// Its checkpoint came out too large to store, so its handling failed
@@ -213,6 +236,7 @@ pub(super) struct Agent {
 
 /// An `AGENT_RESTART` waiting for its agent's exit, and the directory the
 /// new agent works in.
+#[derive(Clone)]
 pub(super) struct LoginRestart {
     pub(super) restart: client::AgentRestart,
     pub(super) cwd: String,
@@ -269,9 +293,20 @@ impl Agent {
     pub(super) fn restarted(&mut self) {
         self.checkpointed = 0;
         self.stderr = None;
+        self.shared_end = None;
+        self.released = false;
+        self.process = None;
         self.wake = None;
         self.login_restart = None;
         self.forget_stored();
+    }
+
+    /// Its conversation, once it isn't being adopted, to read.
+    pub(super) fn acp(&self) -> Option<&AgentSession> {
+        match &self.acp {
+            Acp::Adopting { .. } => None,
+            Acp::Running(acp) => Some(acp),
+        }
     }
 
     /// What its holder stores is no longer known (a holder `ERROR` naming
@@ -332,6 +367,11 @@ impl Agent {
             reads: Reads::default(),
             asked: Vec::new(),
             watch: None,
+            process: None,
+            forgotten: Vec::new(),
+            shared_end: None,
+            released: false,
+            start: None,
         }
     }
 
@@ -354,15 +394,6 @@ impl Agent {
     pub(super) fn read_from(&mut self, env: &BTreeMap<String, String>) {
         if let Some(acp) = self.running() {
             acp.set_files_home(files_homes(env));
-        }
-    }
-
-    /// Whether its agent is hung up to start again for a clear: the
-    /// reducer's `Restarting` with a clear's start.
-    fn restarting_for_clear(&self) -> bool {
-        match &self.acp {
-            Acp::Adopting { .. } => false,
-            Acp::Running(acp) => acp.restarting_for_clear(),
         }
     }
 
@@ -626,9 +657,12 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
     let bytes: &[u8] = match input {
         Input::Stdout(bytes) => bytes,
         Input::Command(Command::Prompt { text, .. }) => text.as_bytes(),
-        Input::Spawned
+        Input::Joined { .. }
+        | Input::TooLong { .. }
+        | Input::Authenticated
         | Input::OutputLost
         | Input::Exited { .. }
+        | Input::SharedEnd { .. }
         | Input::Lost { .. }
         | Input::Restart
         | Input::Command(
@@ -1001,6 +1035,9 @@ impl<L: EventLoop> Core<L> {
             let message = format!("session {id}: {}", Refused::CannotContinue);
             return self.send_client(client, error(Some(req), Some(id), message));
         };
+        // The members of its process still waiting for a login move with it
+        // (`agents-shared-process`, decision 9): read before it leaves.
+        let waiting = if needs_login { self.waiting_for_login(id) } else { Vec::new() };
         match self.agent_step(id, Input::Restart) {
             Some(Ok(())) => {}
             Some(Err(refused)) => {
@@ -1013,15 +1050,20 @@ impl<L: EventLoop> Core<L> {
             }
         }
         if needs_login {
-            // Hung up by the step: its exit starts the restart.
+            // It let its process go with the step: the restart starts now.
             log!(
                 "session {id}: its agent is hung up to start again after its login ({:?})",
                 restart.command
             );
             if let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) {
-                agent.login_restart = Some(LoginRestart { restart, cwd });
+                agent.login_restart = Some(LoginRestart { restart: restart.clone(), cwd });
             }
-            return self.send_client(client, ToClient::Ok(client::Request { req }));
+            self.send_client(client, ToClient::Ok(client::Request { req }));
+            self.start_released(id);
+            for member in waiting {
+                self.move_with_login(member, &restart);
+            }
+            return;
         }
         log!(
             "session {id}: its agent starts again to continue its conversation ({:?})",
@@ -1047,6 +1089,77 @@ impl<L: EventLoop> Core<L> {
             Some(_) | None => {
                 log!("session {id}: its restart after a login is dropped: no client to start it for");
                 None
+            }
+        }
+    }
+
+    /// The other members of agent session `id`'s process that wait for a
+    /// login (OpenSpec change `agents-shared-process`, decision 9).
+    pub(super) fn waiting_for_login(&self, id: SessionId) -> Vec<SessionId> {
+        let Some(process) = self.process_of(id) else {
+            return Vec::new();
+        };
+        self.sessions
+            .iter()
+            .filter(|&(&member, _)| member != id)
+            .filter(|(_, session)| session.life.is_live())
+            .filter_map(|(&member, session)| {
+                let agent = session.agent_ref()?;
+                let waits = agent.process == Some(process) && agent.acp().is_some_and(AgentSession::needs_login);
+                waits.then_some(member)
+            })
+            .collect()
+    }
+
+    /// Member `id`, waiting for a login on a process another member's
+    /// terminal login retired, moves to a new process with the same
+    /// `restart`, working where its conversation does (decision 9).
+    fn move_with_login(&mut self, id: SessionId, restart: &client::AgentRestart) {
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        let session_cwd = session.meta.cwd.clone();
+        let Some(agent) = session.agent() else {
+            return;
+        };
+        let cwd = agent.acp().and_then(|acp| acp.transcript().conversation().map(|c| c.cwd.clone()));
+        let Some(cwd) = cwd.or(session_cwd) else {
+            return;
+        };
+        agent.login_restart = Some(LoginRestart { restart: restart.clone(), cwd });
+        match self.agent_step(id, Input::Restart) {
+            Some(Ok(())) => {
+                log!("session {id}: moves with a login to a new agent process");
+                self.start_released(id);
+            }
+            Some(Err(refused)) => {
+                log!("session {id}: couldn't move with a login ({refused})");
+                if let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) {
+                    agent.login_restart = None;
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Agent session `id` let its process go for a restart (OpenSpec change
+    /// `agents-shared-process`, decision 9): the restart it keeps starts,
+    /// as one waiting for an exit did; with none (no client to start it
+    /// for), its agent ends as an exit with no code would end it.
+    pub(super) fn start_released(&mut self, id: SessionId) {
+        let released = self
+            .sessions
+            .get_mut(&id)
+            .and_then(|session| session.agent())
+            .is_some_and(|agent| std::mem::take(&mut agent.released));
+        if !released {
+            return;
+        }
+        match self.login_restart_due(id) {
+            Some(restart) => self.restart_after_login(id, None, restart),
+            None => {
+                self.agent_exited(id, None);
+                self.ended(id, None);
             }
         }
     }
@@ -1367,21 +1480,61 @@ impl<L: EventLoop> Core<L> {
         id: SessionId,
         input: Input<'_>,
     ) -> Option<Result<(), Refused>> {
+        self.agent_step_answering(id, input, Answers::Write)
+    }
+
+    /// [`Core::agent_step`], whose stdin is written or dropped as `answers`
+    /// says (a line every member of its process counts is answered by one).
+    /// The step is given its process's room (OpenSpec change
+    /// `agents-shared-process`, decision 12).
+    pub(super) fn agent_step_answering(
+        &mut self,
+        id: SessionId,
+        input: Input<'_>,
+        answers: Answers,
+    ) -> Option<Result<(), Refused>> {
         let now = Instant::now();
-        // Each agent process is a run of its conversation, for the usage
-        // ledger (`agents-usage-ledger`, decision 4): a spawn, a restart
-        // and a clear's new agent all start with `Spawned`.
-        if matches!(input, Input::Spawned) {
-            self.mint_usage_run(id);
-        }
+        let room = self.room_of(id);
+        let others = self.shares_process(id);
         let agent = self.sessions.get_mut(&id)?.agent()?;
         let Acp::Running(acp) = &mut agent.acp else {
             return None;
         };
-        match guarded_step(id, acp, input, now) {
-            Stepped::Clean(output) => self.agent_apply(id, output, Delivery::Events),
-            Stepped::Faulted(output) => self.agent_faulted(id, output),
+        if let Some(room) = room {
+            acp.room = room;
         }
+        acp.others = others;
+        let logging_in = acp.logging_in();
+        let reply = match guarded_step(id, acp, input, now) {
+            Stepped::Clean(output) => self.agent_apply(id, output, Delivery::Events, answers),
+            Stepped::Faulted(output) => self.agent_faulted(id, output, answers),
+        };
+        // Its login succeeded: one account serves its process, so the other
+        // members waiting for a login go on (`agents-shared-process`,
+        // decision 9).
+        let logged_in = logging_in
+            && self
+                .sessions
+                .get(&id)
+                .and_then(|session| session.agent_ref())
+                .and_then(Agent::acp)
+                .is_some_and(|acp| !acp.logging_in() && !acp.needs_login() && !acp.has_ended());
+        if logged_in {
+            for member in self.waiting_for_login(id) {
+                self.agent_step(member, Input::Authenticated);
+            }
+        }
+        reply
+    }
+
+    /// Agent session `id`'s agent process started (its `SPAWNED`, after its
+    /// client has it): a new run of its conversation for the usage ledger
+    /// (`agents-usage-ledger`, decision 4: a spawn, a restart and a clear's
+    /// new agent each start one), then it joins the process's greeting
+    /// once there is one (OpenSpec change `agents-shared-process`).
+    pub(super) fn agent_spawned(&mut self, id: SessionId) {
+        self.mint_usage_run(id);
+        self.join_greeted(id);
     }
 
     /// A step of agent session `id` panicked, and `output` is its fault
@@ -1389,11 +1542,11 @@ impl<L: EventLoop> Core<L> {
     /// log, so the next checkpoint is whole; the output is applied without
     /// its events, and an attached client not waiting for a replay is sent
     /// a fresh one, the log as the server holds it.
-    fn agent_faulted(&mut self, id: SessionId, output: Output) -> Option<Result<(), Refused>> {
+    fn agent_faulted(&mut self, id: SessionId, output: Output, answers: Answers) -> Option<Result<(), Refused>> {
         if let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) {
             agent.forget_stored();
         }
-        let reply = self.agent_apply(id, output, Delivery::Replay);
+        let reply = self.agent_apply(id, output, Delivery::Replay, answers);
         let client = self
             .sessions
             .get(&id)
@@ -1415,6 +1568,7 @@ impl<L: EventLoop> Core<L> {
         id: SessionId,
         output: Output,
         delivery: Delivery,
+        answers: Answers,
     ) -> Option<Result<(), Refused>> {
         let Output {
             events,
@@ -1425,7 +1579,7 @@ impl<L: EventLoop> Core<L> {
             stdin,
             reply,
             checkpoint,
-            hang_up,
+            release,
             wake,
             listed,
             terminals,
@@ -1456,7 +1610,6 @@ impl<L: EventLoop> Core<L> {
             .client()
             .filter(|_| session.pending_replay.is_none() && delivered);
         let live = session.life.is_live();
-        let holder = session.holder;
         let agent = session.agent()?;
         agent.wake = wake;
         // Each event is encoded once, for the client, then moved into what
@@ -1484,7 +1637,7 @@ impl<L: EventLoop> Core<L> {
             agent.unsaved_threads.extend(threads);
         }
         let since = match &agent.acp {
-            Acp::Running(acp) => acp.lines().covers().saturating_sub(agent.checkpointed),
+            Acp::Running(acp) => acp.stream().saturating_sub(agent.checkpointed),
             Acp::Adopting { .. } => 0,
         };
         // A step's thread events before its main ones, so a subagent's
@@ -1495,8 +1648,13 @@ impl<L: EventLoop> Core<L> {
         if let Some((client, events)) = sent {
             self.send_transcript(client, id, events);
         }
-        // After the events, so a rewind's `OK` follows its cut.
+        // After the events, so a rewind's `OK` follows its cut. A fork is
+        // recorded by the member's process, so a zone continuing it joins
+        // the process that made it (`agents-shared-process`, decision 8).
         for answer in managed {
+            if let Ok(Settled::Forked { id: conversation, cwd }) = &answer.result {
+                self.record_fork(id, conversation, cwd);
+            }
             self.send_managed(id, answer);
         }
         let at = AgentCheckpoint::Stepped(checkpoint);
@@ -1504,39 +1662,55 @@ impl<L: EventLoop> Core<L> {
             self.checkpoint_agent(id, at);
         }
         // Nothing reaches an agent being hung up, or gone. A line longer
-        // than a frame (a prompt with its images) goes in pieces.
-        if live {
-            for message in h1::input_messages(id, stdin) {
-                self.send_holder(holder, message);
-            }
+        // than a frame (a prompt with its images) goes in pieces, to the
+        // member's process (`agents-shared-process`).
+        if live && answers == Answers::Write {
+            self.member_wrote(id, stdin);
         }
-        if hang_up {
-            // An agent that refused a clear's second conversation is hung
-            // up to start again with the restart the clear carried
-            // (`agents-clear-rename`, decision 3); the hang-up asked for
-            // here doesn't drop it.
-            let restart = self
-                .sessions
-                .get_mut(&id)
-                .and_then(|session| session.agent())
-                .filter(|agent| agent.restarting_for_clear())
-                .and_then(|agent| agent.clear_restart.take());
+        match release {
+            None => {}
+            // A refused start lets the process go: the member leaves it.
             // One whose start for a clear failed ends as its own exit
             // would: kept for its conversation to be continued.
-            let keeping = self
-                .sessions
-                .get_mut(&id)
-                .and_then(|session| session.agent())
-                .is_some_and(|agent| agent.failed_clear());
-            if keeping {
-                self.end_agent_keeping(id);
-            } else {
-                self.hang_up(id);
+            Some(Release::End) => {
+                let keeping = self
+                    .sessions
+                    .get_mut(&id)
+                    .and_then(|session| session.agent())
+                    .is_some_and(|agent| agent.failed_clear());
+                if keeping {
+                    self.end_agent_keeping(id);
+                } else {
+                    self.hang_up(id);
+                }
             }
-            if let Some(restart) = restart
-                && let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent())
-            {
-                agent.login_restart = Some(restart);
+            // A login's restart, or a clear's fallback (`agents-clear-rename`,
+            // decision 3): the member moves to a new process (decision 9).
+            // A login's restart retires its process; a clear's fallback
+            // starts its agent on its own, since the agent refused a second
+            // conversation.
+            // A joiner the agent refused (decision 10): it leaves the process,
+            // which serves the others on, and starts alone with its start's
+            // command.
+            Some(Release::Restart(why)) => {
+                let plan = plan::restart_plan(why);
+                let restart = self.sessions.get_mut(&id).and_then(|session| session.agent()).and_then(|agent| match plan.start {
+                    StartAgain::AfterExit => None,
+                    StartAgain::NowWithClear => agent.clear_restart.take(),
+                    StartAgain::NowWithOwnStart => agent.start.clone(),
+                });
+                self.release_for_restart(id, plan.retire);
+                if let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) {
+                    agent.released = true;
+                    if let Some(mut restart) = restart {
+                        restart.restart.alone = true;
+                        agent.login_restart = Some(restart);
+                    }
+                }
+                match plan.start {
+                    StartAgain::AfterExit => {}
+                    StartAgain::NowWithClear | StartAgain::NowWithOwnStart => self.start_released(id),
+                }
             }
         }
         // After the checkpoint that keeps their requests (`agents-client-
@@ -1662,9 +1836,11 @@ impl<L: EventLoop> Core<L> {
         };
         match encoded {
             Ok(to_store) => {
-                let covers = acp.lines().covers();
-                let since = covers.saturating_sub(agent.checkpointed);
-                agent.checkpointed = covers;
+                // A member's record holds no output: its checkpoint covers
+                // none, and the stream it holds lets its process's tail go
+                // up to there (`agents-shared-process`, decision 11).
+                agent.checkpointed = acp.stream();
+                let process = agent.process;
                 // Only a line longer than a checkpoint's spacing, or a
                 // moment met while one arrives, is held: rare enough to say.
                 let (held, over) = match acp.lines().partial() {
@@ -1693,7 +1869,10 @@ impl<L: EventLoop> Core<L> {
                     log!("session {id}: checkpointed past {len} bytes of an over-long line still arriving");
                 }
                 // Queued from slices of the one buffer it was encoded into.
-                self.send_holder_sliced(holder, h1::checkpoint_frames(id, &bytes, since, form));
+                self.send_holder_sliced(holder, h1::checkpoint_frames(id, &bytes, 0, form));
+                if let Some(process) = process {
+                    self.checkpoint_process(process);
+                }
             }
             Err(too_large) => {
                 log!("session {id}: {too_large}; failing its ACP handling");
@@ -1747,6 +1926,7 @@ impl<L: EventLoop> Core<L> {
             return;
         };
         let stderr = agent.stderr.take().unwrap_or_default();
+        let shared = agent.shared_end.take();
         self.agent_step(
             id,
             Input::Exited {
@@ -1754,6 +1934,11 @@ impl<L: EventLoop> Core<L> {
                 stderr: &stderr,
             },
         );
+        // The other zones that stopped with its process (`agents-shared-process`,
+        // decision 6), after the exit.
+        if let Some(message) = shared {
+            self.agent_step(id, Input::SharedEnd { message: &message });
+        }
     }
 
     /// An adopted agent session's tail came after its checkpoint: the
@@ -1799,7 +1984,7 @@ impl<L: EventLoop> Core<L> {
                 tail.len()
             );
         }
-        agent.checkpointed = acp.lines().covers();
+        agent.checkpointed = acp.stream();
         agent.acp = Acp::Running(Box::new(acp));
         // Its run for the usage ledger, kept or minted (`agents-usage-ledger`).
         self.adopt_usage_run(id);
@@ -1807,11 +1992,15 @@ impl<L: EventLoop> Core<L> {
         // before the tail can send that prompt (`agents-prompt-context`).
         self.store_adopted(id);
         match stepped {
-            Stepped::Clean(output) => self.agent_apply(id, output, Delivery::Events),
-            Stepped::Faulted(output) => self.agent_faulted(id, output),
+            Stepped::Clean(output) => self.agent_apply(id, output, Delivery::Events, Answers::Write),
+            Stepped::Faulted(output) => self.agent_faulted(id, output, Answers::Write),
         };
+        // A member's record holds no output: its process's tail is fed once
+        // the holder's records are all in (`agents-shared-process`,
+        // decision 14), and one stored before its agent was greeted joins
+        // the process's greeting then.
         if !tail.is_empty() {
-            self.agent_step(id, Input::Stdout(tail));
+            log!("session {id}: its record had {} bytes of output; ignored", tail.len());
         }
     }
 
@@ -1851,17 +2040,18 @@ impl<L: EventLoop> Core<L> {
         let Restart { restart, cwd } = restart.clone();
         session.holder = holder;
         session.paused = false;
-        let meta = session.stored_meta().to_value();
-        let message = ToHolder::SpawnPipes(h1::SpawnPipes {
-            session: id,
-            command: restart.command,
-            args: restart.args,
-            cwd: Some(cwd),
-            env: restart.env,
-            meta,
-        });
-        if self.send_holder(holder, message) {
-            self.write_agent_checkpoint(id, AgentCheckpoint::Stepped(None)); // whole: restarted
+        let profile = session.meta.profile.clone();
+        // Its agent runs in a process its restart joins or starts
+        // (`agents-shared-process`, decision 2), under the same id.
+        let start = Start::restart(&restart, &cwd, profile.as_deref());
+        let running = self.admit(holder, id, &start);
+        if let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) {
+            agent.start = Some(LoginRestart { restart: restart.clone(), cwd: cwd.clone() });
+        }
+        self.write_agent_checkpoint(id, AgentCheckpoint::Stepped(None)); // whole: restarted
+        if let Some(pid) = running {
+            let holder = self.sessions.get(&id).map_or(holder, |session| session.holder);
+            self.session_spawned(holder, id, pid);
         }
     }
 
@@ -2083,11 +2273,10 @@ mod tests {
         let mut acp = AgentSession::new("/home/u".into(), "test".into(), PathStyle::Posix);
         let now = Instant::now();
         let lines = [
-            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"fake","version":"1"}}}"#,
             r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}"#,
             r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"session_info_update","title":"Hello.txt file creation","updatedAt":"2026-11-28T19:05:19.463Z"}}}"#,
         ];
-        reduce::step(&mut acp, Input::Spawned, now);
+        reduce::greeted(&mut acp, serde_json::json!({"protocolVersion": 1, "agentInfo": {"name": "fake", "version": "1"}}), now);
         for line in lines {
             reduce::step(&mut acp, Input::Stdout(format!("{line}\n").as_bytes()), now);
         }
@@ -2114,10 +2303,9 @@ mod tests {
     fn a_fault_fails_the_agent_with_its_reason_and_leaves_it_running() {
         let mut acp = AgentSession::new("/home/u".into(), "test".into(), PathStyle::Posix);
         let now = Instant::now();
-        let Stepped::Clean(output) = guarded_step(1, &mut acp, Input::Spawned, now) else {
-            panic!("the start faulted");
+        let Stepped::Clean(_) = guarded_step(1, &mut acp, Input::Tick, now) else {
+            panic!("a step with no fault faulted");
         };
-        assert!(!output.stdin.is_empty(), "initialize goes out");
         // What `guarded_step` steps when the reducer panics: the agent
         // fails with the panic's text.
         let caught = panic::catch_unwind(|| panic!("boom")).unwrap_err();
@@ -2127,7 +2315,7 @@ mod tests {
             acp.transcript().agent(),
             AgentState::Failed { message } if message.contains("boom")
         ));
-        assert!(!output.hang_up, "the agent runs on");
+        assert_eq!(output.release, None, "the agent runs on");
 
         // What a faulted step does to the core's agent (decision 6): what
         // its holder stores is forgotten, so the checkpoint after the fault
