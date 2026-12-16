@@ -1425,8 +1425,10 @@ pub(super) mod processes {
     /// retired is a separate fact, since a retired process still runs.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(in crate::server::core) enum ProcessLife {
-        /// Its `SPAWN_PIPES`, until the holder reports the program: sent
-        /// again if the holder goes away first.
+        /// Its `SPAWN_PIPES` is out, until the holder reports the program
+        /// (`SPAWNED`) or that it couldn't start it. A holder that goes away
+        /// first takes the process with it (`processes_lost`), its members
+        /// lost with their records; the spawn kept here isn't sent again.
         Starting { spawn: SpawnPipes },
         /// Running, its `initialize` not answered yet.
         Greeting,

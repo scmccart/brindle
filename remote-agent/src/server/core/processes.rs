@@ -868,15 +868,23 @@ impl<L: EventLoop> Core<L> {
                 .holders
                 .get(&entry.holder)
                 .is_none_or(|holder| holder.adoption() == policy::Adoption::Drain);
-        let Some(acp) = self.sessions.get(&id).and_then(|session| session.agent_ref()).and_then(|agent| agent.acp()) else {
-            return;
+        // A member whose own adoption hasn't finished has no reducer to
+        // ask: it still leaves, closing nothing, and counts as having a
+        // request unanswered, so a process it leaves last ends rather than
+        // warming (question 13).
+        let acp = self.sessions.get(&id).and_then(|session| session.agent_ref()).and_then(|agent| agent.acp());
+        let (session, close_offered, unanswered) = match acp {
+            Some(acp) => (acp.acp_session().map(str::to_owned), acp.closes(), acp.unanswered()),
+            None => {
+                log!("session {id}: leaves agent process {} before its own adoption finished", process.session());
+                (None, false, true)
+            }
         };
-        let session = acp.acp_session().map(str::to_owned);
         let leaving = Leaving {
             others: entry.members.len().saturating_sub(1),
             session: session.as_deref(),
-            close_offered: acp.closes(),
-            unanswered: acp.unanswered(),
+            close_offered,
+            unanswered,
             sharing: entry.connection.sharing(),
             life: &entry.life,
             retired: entry.connection.retired() || entry.key.is_none(),
