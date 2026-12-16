@@ -621,7 +621,6 @@ impl Step<'_> {
                 self.readiness()?;
             }
             Phase::Spawning { .. }
-            | Phase::Initializing { .. }
             | Phase::Creating { .. }
             | Phase::Resuming { .. }
             | Phase::Loading { .. }
@@ -1410,7 +1409,7 @@ mod tests {
         let entry = ask_form(&mut agent, json!("h"), fruit());
         agent.feed(&error(id, AUTH_REQUIRED, "expired"));
         let out = agent.step(Input::Restart);
-        assert!(out.hang_up);
+        assert!(out.release.is_some());
         assert!(out.stdin.is_empty(), "nothing goes to an agent being hung up");
         assert_eq!(outcome(&agent, entry), Some(QuestionOutcome::Cancelled));
         // The agent is starting again, which takes no answers.
@@ -1472,7 +1471,7 @@ mod tests {
     /// `after` sees the agent after each line.
     fn play(log: &[u8], mut after: impl FnMut(&Agent, &Value)) -> (Agent, Played) {
         let mut agent = Agent::in_dir("/home/user/scratch");
-        agent.step(Input::Spawned);
+        agent.spawned();
         let mut played = Played::default();
         let mut methods: Vec<(Value, String)> = Vec::new();
         for line in log.split(|b| *b == b'\n') {

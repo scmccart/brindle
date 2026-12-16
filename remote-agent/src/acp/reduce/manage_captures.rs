@@ -102,7 +102,7 @@ fn start(log: &[u8]) -> Agent {
         "session/list" => AgentSession::choosing(cwd, version(), PathStyle::Windows),
         _ => AgentSession::new(cwd, version(), PathStyle::Windows),
     };
-    agent.step(Input::Spawned);
+    agent.spawned();
     agent
 }
 

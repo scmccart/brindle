@@ -578,7 +578,7 @@ mod applying {
     fn creating(values: Vec<StartingOption>) -> Agent {
         let mut agent = Agent::new();
         agent.s = AgentSession::new("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix).with_starting(values);
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, both()));
         agent
     }
@@ -655,7 +655,7 @@ mod applying {
         let mut agent = Agent::new();
         agent.s = AgentSession::new("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix)
             .with_starting(vec![text("mode", "plan"), text("model", "Sonnet")]);
-        agent.step(Input::Spawned);
+        agent.spawned();
         assert_eq!(agent.prompt("early").reply, Some(Ok(())));
         assert_eq!(*agent.agent_state(), AgentState::starting());
         agent.feed(&initialized(1, both()));
@@ -742,7 +742,7 @@ mod applying {
         let mut agent = Agent::new();
         agent.s = AgentSession::continuing(conversation_s1(Continuation::Resume), "0.3.0".into(), PathStyle::Posix)
             .with_starting(vec![text("mode", "plan")]);
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, resume_only()));
         assert_eq!(agent.last("session/resume")["id"], json!(2));
         agent.feed(&result(2, json!({"modes": modes_in("default")})));
@@ -769,7 +769,7 @@ mod applying {
     fn a_choosing_sessions_new_conversation_sets_them() {
         let mut agent = Agent::new();
         agent.s = AgentSession::choosing("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix).with_starting(vec![text("mode", "plan")]);
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, listing_offered()));
         agent.choose(None);
         agent.feed(&result(2, offering("s1")));

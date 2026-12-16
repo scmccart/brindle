@@ -2880,10 +2880,9 @@ mod tests {
         use brindle_remote_protocol::serde_json::json;
         use crate::acp::limits::LOG_LIMIT;
         use crate::acp::reduce::{AgentSession, Command, Input};
-        let mut core = Checkpointing::new(AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix));
-        core.step(Input::Spawned);
-        core.step(Input::Stdout(&json_line(json!({"jsonrpc": "2.0", "id": 1,
-            "result": {"protocolVersion": 1}}))));
+        let mut session = AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix);
+        crate::acp::reduce::greeted(&mut session, json!({"protocolVersion": 1}), Instant::now());
+        let mut core = Checkpointing::new(session);
         core.step(Input::Stdout(&json_line(json!({"jsonrpc": "2.0", "id": 2,
             "result": {"sessionId": "s1"}}))));
         let text = "x".repeat(64 * 1024);
@@ -2936,10 +2935,9 @@ mod tests {
             json_line(json!({"jsonrpc": "2.0", "method": "session/update",
                 "params": {"sessionId": "s1", "update": update}}))
         };
-        let mut core = Checkpointing::new(AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix));
-        core.step(Input::Spawned);
-        core.step(Input::Stdout(&json_line(json!({"jsonrpc": "2.0", "id": 1,
-            "result": {"protocolVersion": 1}}))));
+        let mut session = AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix);
+        crate::acp::reduce::greeted(&mut session, json!({"protocolVersion": 1}), Instant::now());
+        let mut core = Checkpointing::new(session);
         core.step(Input::Stdout(&json_line(json!({"jsonrpc": "2.0", "id": 2,
             "result": {"sessionId": "s1"}}))));
         let text = "y".repeat(200);

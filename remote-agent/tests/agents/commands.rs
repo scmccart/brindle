@@ -17,12 +17,13 @@ fn a_set_reaches_the_agent_and_its_answer_every_client_that_attaches() {
         .step("expect session/prompt")
         .step(said("working"));
     let mid_turn = script.gate();
-    // The prompt is the core's request 6 (`initialize`, `session/new` and
-    // the three sets before it; a refused set takes no id).
+    // The prompt is the session's request 5 (`session/new` and the three
+    // sets before it; a refused set takes no id), under its slot: its
+    // process's connection sent `initialize`.
     script
         .step("expect session/set_mode")
         .step("respond {}")
-        .step(r#"respond-to 6 {"stopReason":"end_turn"}"#);
+        .step(format!(r#"respond-to {} {{"stopReason":"end_turn"}}"#, member_id(5)));
     let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
     let log = client.transcript_until(id, "offers its options and commands", offers);
     assert_eq!(current(&log, "mode").as_deref(), Some("default"));

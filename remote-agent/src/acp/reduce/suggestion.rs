@@ -165,7 +165,7 @@ mod tests {
     fn off_drops_both_forms_and_asks_for_none() {
         let mut agent = Agent::new();
         agent.s.set_suggestions(Suggestions::Off);
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&result(1, json!({"protocolVersion": 1})));
         assert_eq!(
             agent.last("session/new")["params"]["_meta"]["claudeCode"]["options"]["promptSuggestions"],

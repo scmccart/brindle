@@ -707,6 +707,37 @@ mod tests {
         &agent.s.children.log(ThreadId(thread)).expect("a kept log").transcript
     }
 
+    /// Which routed lines are a member's (OpenSpec change
+    /// `agents-shared-process`, decision 4): answers under its slot, its
+    /// conversation's messages, an announced subagent's, a muted replay's,
+    /// and cancels of a request waiting on a person here.
+    #[test]
+    fn a_session_owns_its_slot_its_conversation_its_subagents_and_its_waiting_requests() {
+        use crate::acp::envelope::Id;
+        use crate::acp::share::{RouteKey, Slot};
+        let slot = |n| Slot::new(n).unwrap_or(Slot::CONNECTION);
+        let mut agent = Agent::ready();
+        assert!(!agent.s.owns(&RouteKey::Response(slot(1))), "no slot before it joins");
+        agent.s.join(slot(1));
+        assert_eq!(agent.s.slot(), Some(slot(1)));
+        assert!(agent.s.owns(&RouteKey::Response(slot(1))));
+        assert!(!agent.s.owns(&RouteKey::Response(slot(2))));
+        assert!(agent.s.owns(&RouteKey::Session("s1".into())));
+        assert!(!agent.s.owns(&RouteKey::Session("s2".into())));
+        agent.turn("look around");
+        agent.feed(&on("s1", spawned("c1", "Explore", None)));
+        assert!(agent.s.owns(&RouteKey::Session("c1".into())), "an announced subagent's");
+        agent.s.children.muted.insert("m1".into());
+        assert!(agent.s.owns(&RouteKey::Session("m1".into())), "a muted replay's subagent's");
+        assert!(!agent.s.owns(&RouteKey::Cancel(Id::number(9))));
+        agent.feed(&json!({"jsonrpc": "2.0", "id": 9, "method": "session/request_permission",
+            "params": {"sessionId": "s1", "toolCall": {"toolCallId": "t1"},
+                "options": [{"optionId": "a", "name": "Allow", "kind": "allow_once"}]}}).to_string());
+        assert!(agent.s.owns(&RouteKey::Cancel(Id::number(9))), "a request waiting on a person here");
+        assert!(agent.s.owns(&RouteKey::Everyone));
+        assert!(!agent.s.owns(&RouteKey::Nobody));
+    }
+
     #[test]
     fn a_childs_text_goes_to_its_log_and_not_the_main_one() {
         let mut agent = Agent::ready();

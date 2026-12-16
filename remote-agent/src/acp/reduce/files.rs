@@ -123,7 +123,7 @@ mod tests {
     /// `session/new` answered: the agent and the last step's output.
     fn ready_named(name: &str, capabilities: Value) -> (Agent, Output) {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&result(
             1,
             json!({"protocolVersion": 1, "agentCapabilities": capabilities,
@@ -233,7 +233,7 @@ mod tests {
         let id = agent.turn("hi");
         assert_eq!(agent.end(id, "end_turn").read, claude);
         let mut elsewhere = Agent::in_dir("/w/my project.v2");
-        elsewhere.step(Input::Spawned);
+        elsewhere.spawned();
         elsewhere.feed(&result(1, json!({"protocolVersion": 1, "agentCapabilities": {},
             "agentInfo": {"name": "@zed-industries/claude-code-acp", "version": "0.5.0"}})));
         let ready = elsewhere.feed(&result(2, json!({"sessionId": "s2"})));

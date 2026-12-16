@@ -86,8 +86,11 @@ fn a_login_at_the_start_sends_authenticate_then_session_new_and_takes_prompts() 
     assert_in_order(&client.events(id), &["state LoggingIn", "state Starting", "conversation s1", "state Ready"]);
     assert_eq!(methods(&record), ["initialize", "session/new", "authenticate", "session/new"]);
     let authenticate = sent(&record, "authenticate", 0);
-    assert_eq!((authenticate["id"].clone(), authenticate["params"].clone()), (json!(3), json!({"methodId": "oauth-personal"})));
-    assert_eq!(sent(&record, "session/new", 1)["id"], json!(4));
+    assert_eq!(
+        (authenticate["id"].clone(), authenticate["params"].clone()),
+        (json!(member_id(2)), json!({"methodId": "oauth-personal"}))
+    );
+    assert_eq!(sent(&record, "session/new", 1)["id"], json!(member_id(3)));
 
     client.prompt(id, "hi").unwrap();
     let log = client.transcript_until(id, "has the turn's end", ended(1));
@@ -133,14 +136,14 @@ fn a_failed_login_offers_the_methods_again() {
 fn a_cancelled_login_sends_cancel_request_and_ignores_the_late_answer() {
     let (mut dir, mut client) = agent_core("agent-login-cancel", &[]);
     let (mut script, record) = login_at_start(&dir, "login-cancel");
-    // The late answer to the cancelled `authenticate` (id 3), then a
-    // request of the agent's own: its answer, recorded, says the core has
-    // read the late one.
+    // The late answer to the cancelled `authenticate` (the session's
+    // second request), then a request of the agent's own: its answer,
+    // recorded, says the core has read the late one.
     let ping = json!({"jsonrpc": "2.0", "id": "ping", "method": "_vendor/ping", "params": {}});
     script
         .step("expect authenticate")
         .step("expect $/cancel_request")
-        .step("respond-to 3 {}")
+        .step(format!("respond-to {} {{}}", member_id(2)))
         .step(format!("send {ping}"))
         .step(r#"expect-response "ping""#)
         .step("expect authenticate")

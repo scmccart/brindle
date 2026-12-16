@@ -535,7 +535,7 @@ mod restoring {
     /// exited.
     fn exited_in(capabilities: Value, model: &str) -> Agent {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, capabilities));
         let mut start = answer("default", "opus");
         start["sessionId"] = json!("s1");
@@ -713,7 +713,7 @@ mod restoring {
         let mut agent = exited_in(load_only(), "sonnet");
         assert_eq!(agent.s.kept.iter().find(|kept| kept.id == "mode").map(|kept| kept.shown.as_str()), Some("Plan"));
         let mut ready_agent = Agent::new();
-        ready_agent.step(Input::Spawned);
+        ready_agent.spawned();
         ready_agent.feed(&initialized(1, load_only()));
         let mut start = answer("plan", "opus");
         start["sessionId"] = json!("s1");
@@ -768,7 +768,7 @@ mod restoring {
     fn a_continue_into_a_new_session_sets_nothing_back() {
         let mut agent = Agent::new();
         agent.s = AgentSession::continuing(conversation_s1(Continuation::Resume), "0.3.0".into(), PathStyle::Posix);
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, resume_only()));
         agent.feed(&result(2, answer("default", "opus")));
         assert!(ready(&agent));
@@ -915,13 +915,13 @@ mod restoring {
         let runs = processes(log);
         assert_eq!(runs.len(), 2);
         let mut agent = Agent::in_dir("/home/user/scratch");
-        agent.step(Input::Spawned);
+        agent.spawned();
         play(&mut agent, &runs[0]);
         assert!(ready(&agent));
         agent.exit();
         let sent = agent.sent.len();
         assert_eq!(agent.step(Input::Restart).reply, Some(Ok(())));
-        agent.step(Input::Spawned);
+        agent.spawned();
         play(&mut agent, &runs[1]);
         (agent, sent)
     }
@@ -1105,13 +1105,13 @@ mod restoring {
         let runs = processes(log);
         assert_eq!(runs.len(), 2);
         let mut agent = Agent::in_dir("/home/user/scratch");
-        agent.step(Input::Spawned);
+        agent.spawned();
         play(&mut agent, &runs[0]);
         assert!(ready(&agent));
         agent.exit();
         let notices = agent.notices().len();
         assert_eq!(agent.step(Input::Restart).reply, Some(Ok(())));
-        agent.step(Input::Spawned);
+        agent.spawned();
         let sets = respond(&mut agent, &runs[1]);
         let said = agent.notices()[notices..].to_vec();
         (agent, sets, said)
@@ -1170,7 +1170,7 @@ mod restoring {
         let runs = processes(COPILOT_WHILE_READY);
         assert_eq!(runs.len(), 1);
         let mut agent = Agent::in_dir("/home/user/scratch");
-        agent.step(Input::Spawned);
+        agent.spawned();
         let mut after = Vec::new();
         for exchange in exchanges(&runs[0]) {
             play(&mut agent, &exchange);
@@ -1272,7 +1272,7 @@ mod bringing {
         let mut agent = Agent::new();
         agent.s = AgentSession::continuing(conversation_s1(Continuation::Resume), "0.3.0".into(), PathStyle::Posix)
             .bringing("s1", kept);
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, resume_only()));
         let resume = agent.last("session/resume")["id"].as_u64().expect("an id");
         (agent, resume)
@@ -1358,7 +1358,7 @@ mod bringing {
                 value: StartingValue::Text { text: "plan".into() },
             },
         ]);
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, load_only()));
         let load = chosen_bringing(&mut agent, vec![sonnet()]);
         agent.feed(&result(load, answer("default", "opus")));

@@ -519,14 +519,14 @@ mod tests {
 
     use super::super::harness::{Agent, result};
     use crate::acp::limits::MAX_PROMPT;
-    use super::super::{Command, Input, Refused};
+    use super::super::{Command, Refused};
 
     /// Ready in `s1` with `capabilities`, its store set at the spawn as the
     /// core's shell sets it.
     fn ready_with(capabilities: Value) -> Agent {
         let mut agent = Agent::in_dir("/w");
         agent.s.store = store();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&result(1, json!({"protocolVersion": 1, "agentCapabilities": capabilities})));
         agent.feed(&result(2, json!({"sessionId": "s1"})));
         agent
@@ -859,7 +859,7 @@ mod tests {
         let agent = embeds();
         assert!(agent.last("session/new")["params"].get("additionalDirectories").is_none());
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&result(1, json!({"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"additionalDirectories": {}}}})));
         assert!(agent.last("session/new")["params"].get("additionalDirectories").is_none());
     }

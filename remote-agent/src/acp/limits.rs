@@ -329,7 +329,23 @@ pub const STATE_PARTS: usize = QUEUE_EVENT
     + (2 * 3 * 2 * MAX_PATH + 224)
     + (2 * MAX_SESSION_ID + 2 * 2 * USAGE_TEXT + MAX_TASKS * 10 + 40)
     + 2_224
-    + (2 * (MAX_ID_LEN + MAX_METHOD) + 64);
+    + (2 * (MAX_ID_LEN + MAX_METHOD) + 64)
+    + MEMBER_STATE;
+
+/// The most a shared agent process's connection checkpoint (`BACN`,
+/// OpenSpec change `agents-shared-process`, decision 14) encodes to: the
+/// greeting's answer as it came (one line, at most `MAX_LINE`) written again
+/// at most twice its size, [`MAX_FORKS`](super::share::MAX_FORKS) forks each
+/// a [`MAX_SESSION_ID`] id and a [`MAX_PATH`] directory escaped to twice
+/// their bytes, and the counters, flags, keys, and header. Always written
+/// whole, and far under what a holder stores.
+pub const CONNECTION_CHECKPOINT: usize =
+    2 * super::lines::MAX_LINE + super::share::MAX_FORKS * (2 * (MAX_SESSION_ID + MAX_PATH) + 16) + 1024;
+
+/// A member's place in its agent process (OpenSpec change
+/// `agents-shared-process`, decisions 5 and 14): `"slot"` and `"stream"`
+/// with their keys, a slot under 2^21 and a 20-digit offset.
+const MEMBER_STATE: usize = 64;
 
 /// An event's tag, id and field names, at most.
 const EVENT_FIELDS: usize = 128;
@@ -735,7 +751,11 @@ const _: () = assert!(LARGEST_CHECKPOINT <= MAX_CHECKPOINT_LEN);
 // The rest of the state at its parts' bounds is design decision 9's sum of
 // `agents-bounds-no-silent-loss`: a change to a part changes the figure
 // and the design with it.
-const _: () = assert!(STATE_PARTS == 3_227_226);
+// With a member's slot and stream (`agents-shared-process`).
+const _: () = assert!(STATE_PARTS == 3_227_290);
+// A shared process's connection checkpoint (`agents-shared-process`,
+// decision 14) is far under what a holder stores.
+const _: () = assert!(CONNECTION_CHECKPOINT as u64 <= MAX_CHECKPOINT_LEN / 4);
 const _: () = assert!(LISTS_STATE == 1_048_608);
 
 #[cfg(test)]
@@ -760,7 +780,7 @@ mod tests {
     use super::super::plain;
     use super::super::envelope::Id;
     use super::super::reduce::{
-        AgentSession, Command, CommandEvent, Input, OpenOutput, Terminal, step,
+        AgentSession, Command, CommandEvent, Input, OpenOutput, Terminal, greeted, step,
     };
     use super::*;
     use brindle_term_core::shell_integration::PathStyle;
@@ -1128,8 +1148,9 @@ mod tests {
         assert_eq!(PLAN_FILES_STATE, 82_176);
         assert_eq!(CHILDREN_CHECKPOINT, 6_624_448);
         assert_eq!(MAX_CHECKPOINT_LEN, 100_663_296);
-        assert_eq!(LARGEST_CHECKPOINT, 68_138_747);
-        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 32_524_549);
+        // With a member's slot and stream (`agents-shared-process`).
+        assert_eq!(LARGEST_CHECKPOINT, 68_138_811);
+        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 32_524_485);
     }
 
     /// The largest tool hint: an MCP call's two fields at their bound.
@@ -2402,13 +2423,7 @@ mod tests {
         let now = Instant::now();
         let mut s = AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix);
         assert!(s.offer_terminals(Some(&BTreeMap::from([("HOME".to_owned(), "/h".to_owned())]))));
-        step(&mut s, Input::Spawned, now);
-        step(
-            &mut s,
-            Input::Stdout(&line(json!({"jsonrpc": "2.0", "id": 1,
-                "result": {"protocolVersion": 1, "agentInfo": {"name": "fake", "version": "1.0"}}}))),
-            now,
-        );
+        greeted(&mut s, json!({"protocolVersion": 1, "agentInfo": {"name": "fake", "version": "1.0"}}), now);
         step(&mut s, Input::Stdout(&line(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1"}}))), now);
         let mut rng = XorShift(seed, false);
         let mut prompt: Option<u64> = None;
@@ -2596,13 +2611,7 @@ mod tests {
         let now = Instant::now();
         let mut s = AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix);
         assert!(s.offer_terminals(Some(&BTreeMap::from([("HOME".to_owned(), "/h".to_owned())]))));
-        step(&mut s, Input::Spawned, now);
-        step(
-            &mut s,
-            Input::Stdout(&line(json!({"jsonrpc": "2.0", "id": 1,
-                "result": {"protocolVersion": 1, "agentInfo": {"name": "fake", "version": "1.0"}}}))),
-            now,
-        );
+        greeted(&mut s, json!({"protocolVersion": 1, "agentInfo": {"name": "fake", "version": "1.0"}}), now);
         step(&mut s, Input::Stdout(&line(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1"}}))), now);
         s.process.lines = Lines::with_limit(LINE_BOUND);
         let mut rng = XorShift(0xb0d5_2025, false);

@@ -1,13 +1,12 @@
 use brindle_remote_protocol::client::{OptionValue, Suggestions};
-use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
     AgentState, Continuation, Conversation, Event, HoldReason, NoticeLevel, NoticeWeight, QuestionOutcome, Slot,
     StartStage, StopReason, TurnState, clean,
 };
 
-use crate::acp::dialect::{self, Dialect, Unsupported};
 use crate::acp::forms::{Continued, Failure, Offered};
 use crate::acp::limits::MAX_SESSION_ID;
+use crate::acp::share::Greeted;
 use crate::agent_files::Source;
 use crate::usage::{Origin, bounded};
 
@@ -17,17 +16,18 @@ use super::login::{AfterLogin, Login};
 use super::options::Compare;
 use super::restore::{KeptValue, brought_refusal};
 use super::text::{agent_name, bound};
-use super::{Answer, Moment, Process, Refused, Step, muted_notice};
+use super::{Answer, Moment, Process, Refused, Release, Step, muted_notice};
 
 /// Where the agent's ACP conversation is: what the transcript's
 /// [`AgentState`] can't say (which start request is out, the ACP session
 /// id, why the agent failed).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
-    /// The holder hasn't said the agent started; what it starts.
+    /// Waiting for its agent process: for the holder to start it, or for
+    /// its greeting's answer (OpenSpec change `agents-shared-process`,
+    /// decision 5); what the session starts once it has joined. No line of
+    /// the process is the session's yet.
     Spawning { start: Start },
-    /// `initialize` is sent and not answered.
-    Initializing { start: Start },
     /// `session/new` is sent and not answered: for a clear, with what it
     /// carries (OpenSpec change `agents-clear-rename`, decision 3), the log
     /// still the old conversation's until the answer.
@@ -294,16 +294,20 @@ enum Closing {
 impl Step<'_> {
     // --- holder events --------------------------------------------------
 
-    pub(super) fn spawned(&mut self) {
+    /// The session's agent process answered its greeting (OpenSpec change
+    /// `agents-shared-process`, decision 5): with what `initialize`
+    /// answered, the session goes on as that answer leads; with the failed
+    /// greeting's words, its start is refused. Only a session waiting for
+    /// its process takes it.
+    pub(super) fn joined(&mut self, greeted: Result<&Greeted, &str>) {
         let Phase::Spawning { start } = &self.s.phase else {
             return;
         };
         let start = start.clone();
-        let offered = self.s.offers_terminals();
-        let line = self.s.rpc.initialize_offering(&self.s.version, offered);
-        self.s.phase = Phase::Initializing { start };
-        self.out.stdin.extend(line);
-        self.mark(Moment::BeforeRequest);
+        match greeted {
+            Ok(greeted) => self.speaking(greeted, start),
+            Err(message) => self.refuse(message.to_owned()),
+        }
     }
 
     pub(super) fn exited(&mut self, code: Option<i32>, stderr: &[u8]) {
@@ -375,7 +379,8 @@ impl Step<'_> {
     /// requests are dead with it, its stdout's line is gone (the new
     /// agent's holder session counts from 0), and the request ids go on.
     /// No checkpoint: the session has no holder until the spawn is placed,
-    /// and [`Input::Spawned`] checkpoints before `initialize`.
+    /// and the new process's connection sends `initialize` before
+    /// [`Input::Joined`].
     pub(super) fn restart(&mut self) -> Result<(), Refused> {
         match &self.s.phase {
             Phase::LoginRequired(login) => {
@@ -388,7 +393,6 @@ impl Step<'_> {
                 return Ok(());
             }
             Phase::Spawning { .. }
-            | Phase::Initializing { .. }
             | Phase::Creating { .. }
             | Phase::Resuming { .. }
             | Phase::Loading { .. }
@@ -478,7 +482,7 @@ impl Step<'_> {
         self.clear_lists();
         self.notice(NoticeLevel::Info, NoticeWeight::Normal, RESTARTED_AFTER_LOGIN.to_owned());
         self.agent(AgentState::starting());
-        self.out.hang_up = true;
+        self.out.release = Some(Release::Restart);
         Ok(())
     }
 
@@ -504,7 +508,7 @@ impl Step<'_> {
                 message: bound(message),
             });
         }
-        self.out.hang_up = true;
+        self.out.release = Some(Release::End);
         self.mark(Moment::Stopped);
     }
 
@@ -577,52 +581,6 @@ impl Step<'_> {
         self.mark(Moment::Stopped);
     }
 
-    pub(super) fn initialized(&mut self, result: Answer<'_>) {
-        let Phase::Initializing { start } = &self.s.phase else {
-            return;
-        };
-        let start = start.clone();
-        // `initialize` asked for the newest version; the answer names the
-        // one the session speaks.
-        let newest = Dialect::newest().version();
-        match result {
-            Answer::Unread(unread) => {
-                self.refuse(format!("the agent couldn't start: its answer to initialize {}", unread.cause()));
-            }
-            Answer::Result(result) => match dialect::spoken(&result).map(Dialect::from_version) {
-                None => self.refuse(
-                    "the agent's answer to initialize isn't one Brindle can read".to_owned(),
-                ),
-                Some(Err(Unsupported { version })) => self.refuse(format!(
-                    "the agent speaks ACP version {version}; Brindle speaks {newest}"
-                )),
-                Some(Ok(dialect)) => self.speaking(dialect, start, result),
-            },
-            Answer::Error(error) => {
-                let message = match Dialect::newest().failure(error) {
-                    Failure::VersionRefused {
-                        supported: Some(versions),
-                    } => format!(
-                        "the agent supports ACP version{} {}; Brindle speaks {newest}",
-                        if versions.len() == 1 { "" } else { "s" },
-                        versions
-                            .iter()
-                            .map(u16::to_string)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                    Failure::VersionRefused { supported: None } => {
-                        format!("the agent supports no ACP version Brindle speaks ({newest})")
-                    }
-                    Failure::AuthRequired | Failure::InvalidParams | Failure::Other => {
-                        format!("the agent couldn't start: {}", clean(&error.message))
-                    }
-                };
-                self.refuse(message);
-            }
-        }
-    }
-
     /// The directories a session's start names beside its own (OpenSpec
     /// change `agents-prompt-context`, decision 6, by its conservative
     /// reading until task 1.1's captures say which agents need it): the
@@ -634,47 +592,41 @@ impl Step<'_> {
         }
     }
 
-    /// `initialize`'s answer, read in the version it names.
-    fn speaking(&mut self, dialect: Dialect, start: Start, result: Value) {
-        self.s.rpc.speak(dialect);
-        // Read by hand first, so the answer then moves into the decoder.
-        let methods = dialect.auth_methods(&result, true);
-        match dialect.initialize_result(result) {
-            Ok(initialized) => {
-                // Whose files are read is the agent's own name's
-                // (`agents-usage-codex`, decision 2), not its readable one.
-                self.s.files_source = initialized.agent.as_ref().and_then(|agent| Source::of(&agent.name));
-                // The ledger's agent is the name too, its title beside it
-                // (`agents-usage-ledger`, decision 3): empty when none,
-                // each cut as the ledger keeps it.
-                self.s.usage.agent = initialized.agent.as_ref().map_or_else(String::new, |agent| bounded(&agent.name));
-                self.s.usage.title = initialized
-                    .agent
-                    .as_ref()
-                    .and_then(|agent| agent.title.as_deref())
-                    .map(bounded)
-                    .filter(|title| !title.trim().is_empty());
-                let (name, version) = initialized.agent.map_or((None, None), |agent| {
-                    (Some(agent_name(&agent)), Some(bound(clean(&agent.version))))
-                });
-                let greeting = Greeting {
-                    name,
-                    version,
-                    continuation: initialized.continuation,
-                    retitle: initialized.retitle,
-                };
-                self.s.lists = initialized.lists;
-                self.s.prompts = initialized.prompts;
-                self.s.directories = initialized.directories;
-                self.s.closes = initialized.closes;
-                self.s.air = initialized.air;
-                self.s.forks = initialized.forks;
-                self.keep_methods(methods);
-                self.start(start, greeting);
-            }
-            Err(_) => self
-                .refuse("the agent's answer to initialize isn't one Brindle can read".to_owned()),
-        }
+    /// The process's greeting, as the session reads it: the version it
+    /// speaks, what it offers, and its name, then the start.
+    fn speaking(&mut self, greeted: &Greeted, start: Start) {
+        self.s.rpc.speak(greeted.dialect);
+        let initialized = &greeted.initialized;
+        // Whose files are read is the agent's own name's
+        // (`agents-usage-codex`, decision 2), not its readable one.
+        self.s.files_source = initialized.agent.as_ref().and_then(|agent| Source::of(&agent.name));
+        // The ledger's agent is the name too, its title beside it
+        // (`agents-usage-ledger`, decision 3): empty when none, each cut as
+        // the ledger keeps it.
+        self.s.usage.agent = initialized.agent.as_ref().map_or_else(String::new, |agent| bounded(&agent.name));
+        self.s.usage.title = initialized
+            .agent
+            .as_ref()
+            .and_then(|agent| agent.title.as_deref())
+            .map(bounded)
+            .filter(|title| !title.trim().is_empty());
+        let (name, version) = initialized.agent.as_ref().map_or((None, None), |agent| {
+            (Some(agent_name(agent)), Some(bound(clean(&agent.version))))
+        });
+        let greeting = Greeting {
+            name,
+            version,
+            continuation: initialized.continuation,
+            retitle: initialized.retitle,
+        };
+        self.s.lists = initialized.lists;
+        self.s.prompts = initialized.prompts;
+        self.s.directories = initialized.directories;
+        self.s.closes = initialized.closes;
+        self.s.air = initialized.air;
+        self.s.forks = initialized.forks;
+        self.keep_methods(greeted.methods.clone());
+        self.start(start, greeting);
     }
 
     /// After `initialize`: `session/new` for a new conversation, else
@@ -919,7 +871,7 @@ impl Step<'_> {
                 self.close_process(Refused::Restarted.to_string(), Closing::Gone);
                 self.clear_lists();
                 self.agent(AgentState::starting());
-                self.out.hang_up = true;
+                self.out.release = Some(Release::Restart);
                 self.mark(Moment::Stopped);
             }
             Some(_) | None => self.refuse(message),
@@ -960,7 +912,6 @@ impl Step<'_> {
                 (greeting, conversation, log, *origin, notice, Continued::Load)
             }
             Phase::Spawning { .. }
-            | Phase::Initializing { .. }
             | Phase::Creating { .. }
             | Phase::Applying { .. }
             | Phase::Ready { .. }
@@ -1190,22 +1141,55 @@ mod tests {
     // --- the start sequence (decision 4) --------------------------------
 
     #[test]
-    fn spawning_sends_initialize_for_version_1_advertising_auth_terminal_and_boolean_options() {
+    fn spawning_greets_the_process_for_version_1_advertising_auth_terminal_and_boolean_options() {
         let mut agent = Agent::new();
-        let out = agent.step(Input::Spawned);
+        // The connection's `initialize`, which the harness stands in for.
+        let out = agent.spawned();
         assert_eq!(
             out.stdin,
             b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"auth\":{\"terminal\":true},\"session\":{\"configOptions\":{\"boolean\":{}},\"compaction\":{},\"promptSuggestions\":{},\"cursors\":{}},\"plan\":{},\"elicitation\":{\"form\":{}},\"_meta\":{\"jetbrains\":{\"air\":{\"version\":1,\"capabilities\":[\"diffPatch\",\"sessionFailure\",\"recommendedValue\",\"loadReplayEnd\",\"planContentDelta\",\"sessionIndex\",\"sessionRewind\",\"asyncTasks\",\"nativeSubagentSessions\",\"backgroundSubagents\"]}}}},\"clientInfo\":{\"name\":\"brindle\",\"version\":\"0.3.0\"}}}\n"
         );
-        assert_eq!(out.checkpoint, Some(Moment::BeforeRequest));
-        assert_eq!(*agent.s.phase(), Phase::Initializing { start: Start::New });
-        assert!(agent.step(Input::Spawned).stdin.is_empty(), "spawned twice");
+        // The session waits for the greeting's answer, which is no request
+        // of its own.
+        assert_eq!(*agent.s.phase(), Phase::Spawning { start: Start::New });
+        assert!(agent.s.joining());
+        assert!(agent.s.rpc().outgoing().is_empty());
+    }
+
+    /// `Input::Joined` (OpenSpec change `agents-shared-process`, decision
+    /// 5): a session waiting for its process starts once it is greeted, and
+    /// one past that ignores it; a failed greeting refuses the start with
+    /// its words, releasing the process as `End`.
+    #[test]
+    fn joining_a_greeted_process_starts_and_a_failed_greeting_refuses() {
+        let greeted = crate::acp::share::Greeted::read(Answer::Result(json!({"protocolVersion": 1})))
+            .unwrap_or_else(|message| panic!("{message}"));
+        let mut agent = Agent::new();
+        let out = agent.step(Input::Joined { greeted: Ok(&greeted) });
+        assert_eq!(agent.sent_methods(), ["session/new"]);
+        assert_eq!(out.release, None);
+        assert!(matches!(agent.s.phase(), Phase::Creating { .. }));
+        // Joined again: nothing.
+        let again = agent.step(Input::Joined { greeted: Ok(&greeted) });
+        assert!(again.stdin.is_empty() && again.events.is_empty());
+
+        let mut refused = Agent::new();
+        let out = refused.step(Input::Joined {
+            greeted: Err("the agent speaks ACP version 2; Brindle speaks 1"),
+        });
+        assert_eq!(out.release, Some(Release::End));
+        assert_eq!(*refused.s.phase(), Phase::Refused);
+        assert!(matches!(
+            refused.s.transcript.agent(),
+            AgentState::Failed { message } if message == "the agent speaks ACP version 2; Brindle speaks 1"
+        ));
+        assert!(refused.sent.is_empty());
     }
 
     #[test]
     fn an_answered_initialize_sends_session_new_in_the_absolute_directory() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         let out = agent.feed(&result(1, json!({"protocolVersion": 1})));
         assert_eq!(
             out.stdin,
@@ -1218,7 +1202,7 @@ mod tests {
     #[test]
     fn an_answered_session_new_makes_the_agent_ready_with_the_name_initialize_gave() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&result(1, json!({"protocolVersion": 1, "agentInfo": {"name": "fake", "title": "Fake", "version": "1.0"}})));
         let out = agent.feed(&result(2, json!({"sessionId": "s1"})));
         assert_eq!(
@@ -1235,7 +1219,7 @@ mod tests {
     #[test]
     fn a_32022_with_its_supported_versions_fails_the_agent_naming_them() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         let out = agent.feed(&fixture_line("initialize-32022", 0));
         assert_eq!(
             *agent.agent_state(),
@@ -1243,7 +1227,7 @@ mod tests {
                 message: "the agent supports ACP version 2; Brindle speaks 1".into()
             }
         );
-        assert!(out.hang_up);
+        assert!(out.release.is_some());
         assert!(out.stdin.is_empty(), "no session/new");
         assert_eq!(*agent.s.phase(), Phase::Refused);
     }
@@ -1251,7 +1235,7 @@ mod tests {
     #[test]
     fn several_supported_versions_are_all_named() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32022, "message": "no", "data": {"requested": 1, "supported": [2, 3]}}}).to_string());
         assert_eq!(
             *agent.agent_state(),
@@ -1264,7 +1248,7 @@ mod tests {
     #[test]
     fn a_32022_without_well_formed_data_fails_naming_brindles_version() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         let out = agent.feed(&fixture_line("initialize-32022", 1));
         assert_eq!(
             *agent.agent_state(),
@@ -1272,13 +1256,13 @@ mod tests {
                 message: "the agent supports no ACP version Brindle speaks (1)".into()
             }
         );
-        assert!(out.hang_up);
+        assert!(out.release.is_some());
     }
 
     #[test]
     fn a_success_with_another_protocol_version_fails_the_agent_naming_it() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         let out = agent.feed(&fixture_line("initialize-v2-reply", 0));
         assert_eq!(
             *agent.agent_state(),
@@ -1286,14 +1270,14 @@ mod tests {
                 message: "the agent speaks ACP version 2; Brindle speaks 1".into()
             }
         );
-        assert!(out.hang_up);
+        assert!(out.release.is_some());
         assert!(!agent.sent_methods().contains(&"session/new"));
     }
 
     #[test]
     fn another_initialize_error_fails_the_agent_with_its_message() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         let out = agent.feed(&error(1, -32603, "internal error"));
         assert_eq!(
             *agent.agent_state(),
@@ -1301,7 +1285,7 @@ mod tests {
                 message: "the agent couldn't start: internal error".into()
             }
         );
-        assert!(out.hang_up);
+        assert!(out.release.is_some());
     }
 
     /// `agents-bounds-no-silent-loss` task 2.1: a start's answers too long
@@ -1309,10 +1293,10 @@ mod tests {
     #[test]
     fn an_initialize_or_new_session_answer_too_long_or_unreadable_refuses_the_start() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.small_lines();
         let out = agent.feed(&long_answer(1));
-        assert!(out.hang_up);
+        assert!(out.release.is_some());
         assert_eq!(
             *agent.agent_state(),
             AgentState::Failed {
@@ -1320,10 +1304,10 @@ mod tests {
             }
         );
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&result(1, json!({"protocolVersion": 1})));
         let out = agent.feed(&bad_answer(2));
-        assert!(out.hang_up);
+        assert!(out.release.is_some());
         assert_eq!(
             *agent.agent_state(),
             AgentState::Failed {
@@ -1340,7 +1324,7 @@ mod tests {
         agent.small_lines();
         agent.feed(&initialized(id, both()));
         let out = agent.feed(&long_answer(id + 1));
-        assert!(out.hang_up);
+        assert!(out.release.is_some());
         assert_eq!(
             *agent.agent_state(),
             AgentState::Failed {
@@ -1355,16 +1339,16 @@ mod tests {
     #[test]
     fn an_unreadable_initialize_answer_fails_the_agent() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         let out = agent.feed(&result(1, json!({"nothing": true})));
         assert!(matches!(agent.agent_state(), AgentState::Failed { .. }));
-        assert!(out.hang_up);
+        assert!(out.release.is_some());
     }
 
     #[test]
     fn a_refused_agent_is_sent_nothing_more() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&fixture_line("initialize-v2-reply", 0));
         let out =
             agent.feed(r#"{"jsonrpc":"2.0","id":9,"method":"fs/read_text_file","params":{}}"#);
@@ -1375,7 +1359,7 @@ mod tests {
     #[test]
     fn a_refused_agents_exit_leaves_the_failed_state_and_adds_its_stderr_as_a_notice() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&fixture_line("initialize-32022", 0));
         let out = agent.step(Input::Exited {
             code: Some(1),
@@ -1429,7 +1413,7 @@ mod tests {
     #[test]
     fn a_refused_agents_exit_with_empty_stderr_adds_nothing() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&fixture_line("initialize-32022", 0));
         let out = agent.step(Input::Exited {
             code: Some(1),
@@ -1441,7 +1425,7 @@ mod tests {
     #[test]
     fn auth_required_from_session_new_needs_a_login_and_keeps_the_agent_running() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&result(1, json!({"protocolVersion": 1})));
         let out = agent.feed(&error(2, -32000, "run agent login"));
         assert_eq!(
@@ -1451,7 +1435,7 @@ mod tests {
                 methods: Vec::new(),
             }
         );
-        assert!(!out.hang_up);
+        assert!(out.release.is_none());
         assert_eq!(agent.activity(), Activity::Error);
         assert_eq!(agent.prompt("hi").reply, Some(Err(Refused::LoginRequired)));
         assert!(!agent.sent_methods().contains(&"authenticate"));
@@ -1460,7 +1444,7 @@ mod tests {
     #[test]
     fn another_session_new_error_fails_the_start() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&result(1, json!({"protocolVersion": 1})));
         let out = agent.feed(&error(2, -32603, "no such directory"));
         assert_eq!(
@@ -1469,7 +1453,7 @@ mod tests {
                 message: "the agent couldn't start a session: no such directory".into()
             }
         );
-        assert!(out.hang_up);
+        assert!(out.release.is_some());
     }
 
     /// OpenSpec change `agents-fast-start`, decisions 1 and 2: a prompt
@@ -1478,7 +1462,7 @@ mod tests {
     #[test]
     fn a_prompt_before_ready_is_queued_and_sent_once_at_ready() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         let out = agent.prompt("hi");
         assert_eq!(out.reply, Some(Ok(())));
         assert_eq!(shape(&out.events), ["queue waiting"]);
@@ -1500,7 +1484,7 @@ mod tests {
     #[test]
     fn an_oversized_prompt_while_starting_keeps_nothing() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         let big = "x".repeat(MAX_PROMPT + 1);
         assert!(matches!(agent.prompt(&big).reply, Some(Err(Refused::TooLong { .. }))));
         assert_eq!(*agent.slot(), Slot::Empty);
@@ -1510,7 +1494,7 @@ mod tests {
     #[test]
     fn a_prompt_at_a_login_demand_is_still_refused() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&result(1, json!({"protocolVersion": 1, "authMethods": [{"id": "k", "name": "K"}]})));
         agent.feed(&error(2, AUTH_REQUIRED, "Authentication required"));
         assert_eq!(agent.prompt("hi").reply, Some(Err(Refused::LoginRequired)));
@@ -1522,13 +1506,13 @@ mod tests {
     #[test]
     fn a_start_that_ends_holds_the_waiting_prompt() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         assert_eq!(agent.prompt("hi").reply, Some(Ok(())));
         agent.step(Input::Exited { code: Some(1), stderr: b"" });
         assert!(matches!(agent.slot(), Slot::Held { reason: HoldReason::AgentStopped, .. }), "{:?}", agent.slot());
 
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         assert_eq!(agent.prompt("hi").reply, Some(Ok(())));
         agent.feed(&result(1, json!({"protocolVersion": 99})));
         assert!(matches!(agent.slot(), Slot::Held { reason: HoldReason::AgentStopped, .. }), "{:?}", agent.slot());
@@ -1598,7 +1582,7 @@ mod tests {
         let out = agent.step(Input::Fault {
             reason: "panicked at reduce.rs".into(),
         });
-        assert!(!out.hang_up);
+        assert!(out.release.is_none());
         assert_eq!(
             *agent.agent_state(),
             AgentState::Failed {
@@ -1679,7 +1663,7 @@ mod tests {
     #[test]
     fn a_new_session_names_its_conversation_before_the_ready_state() {
         let mut agent = Agent::in_dir("/home/u/src");
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, both()));
         let out = agent.feed(&result(2, json!({"sessionId": "s1"})));
         assert_eq!(shape(&out.events), ["conversation", "agent ready"]);
@@ -1722,7 +1706,7 @@ mod tests {
         neither.exit();
         assert!(!neither.s.continuable(), "neither offered");
         let mut never = Agent::new();
-        never.step(Input::Spawned);
+        never.spawned();
         never.feed(&initialized(1, both()));
         never.exit();
         assert!(!never.s.continuable(), "no ACP session was given");
@@ -1796,7 +1780,7 @@ mod tests {
             PathStyle::Posix,
         );
         assert_eq!(agent.s.cwd(), "/home/u/src", "the conversation's directory");
-        agent.step(Input::Spawned);
+        agent.spawned();
         let out = agent.feed(&initialized(1, both()));
         assert_eq!(shape(&out.events), ["added notice", "agent starting"]);
         assert_eq!(*agent.agent_state(), AgentState::starting_in(StartStage::Continuing));
@@ -1809,7 +1793,7 @@ mod tests {
     fn a_fresh_log_resumes_with_a_warning_when_the_agent_offers_only_resume() {
         let mut agent = Agent::new();
         agent.s = AgentSession::continuing(conversation_s1(Continuation::Resume), "0.3.0".into(), PathStyle::Posix);
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, resume_only()));
         assert_eq!(agent.last("session/resume")["params"]["sessionId"], "s1");
         let out = agent.feed(&result(2, json!({})));
@@ -1833,7 +1817,7 @@ mod tests {
         let before = agent.sent.len();
         let id = agent.restart();
         let out = agent.feed(&initialized(id, json!({})));
-        assert!(out.hang_up);
+        assert!(out.release.is_some());
         assert_eq!(
             *agent.agent_state(),
             AgentState::Failed {
@@ -2001,7 +1985,7 @@ mod tests {
     fn a_new_server_session_starts_untitled_until_the_agent_names_it() {
         let mut agent = Agent::new();
         agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into(), PathStyle::Posix);
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, both()));
         // The shown replay's title names no conversation the log has yet.
         assert_eq!(agent.feed(&titled(json!("Before"))), Output::default());
@@ -2024,7 +2008,7 @@ mod tests {
     fn a_shown_replay_of_a_user_and_an_agent_message_gives_two_entries() {
         let mut agent = Agent::new();
         agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into(), PathStyle::Posix);
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, both()));
         agent.feed(&chunk("user_message_chunk", "hi"));
         agent.feed(&said("hel"));
@@ -2084,7 +2068,7 @@ mod tests {
             let id = agent.restart();
             agent.feed(&initialized(id, capabilities));
             let out = agent.feed(&error(id + 1, AUTH_REQUIRED, "log in first"));
-            assert!(!out.hang_up);
+            assert!(out.release.is_none());
             assert_eq!(
                 *agent.agent_state(),
                 AgentState::LoginRequired {
@@ -2136,7 +2120,7 @@ mod tests {
         let id = agent.restart();
         agent.feed(&initialized(id, both()));
         let out = agent.feed(&error(id + 1, -32603, "no such session"));
-        assert!(out.hang_up);
+        assert!(out.release.is_some());
         let failed = AgentState::Failed {
             message: "the agent couldn't continue the conversation: no such session".into(),
         };
@@ -2157,7 +2141,7 @@ mod tests {
             let id = agent.restart();
             agent.feed(&initialized(id, capabilities));
             let out = agent.feed(&result(id + 1, json!("done")));
-            assert!(out.hang_up);
+            assert!(out.release.is_some());
             assert_eq!(
                 *agent.agent_state(),
                 AgentState::Failed {
@@ -2175,7 +2159,7 @@ mod tests {
         let id = agent.restart();
         agent.feed(&initialized(id, both()));
         let out = agent.step(Input::OutputLost);
-        assert!(out.hang_up);
+        assert!(out.release.is_some());
         assert_eq!(
             *agent.agent_state(),
             AgentState::Failed {
@@ -2194,7 +2178,7 @@ mod tests {
         assert_eq!(shape(&out.events), ["added notice", "agent starting"]);
         assert_eq!(agent.notices().last().map(String::as_str), Some(RESTARTED));
         assert_eq!(out.checkpoint, None);
-        assert!(out.stdin.is_empty() && !out.hang_up);
+        assert!(out.stdin.is_empty() && out.release.is_none());
         assert!(matches!(
             agent.s.phase(),
             Phase::Spawning {
@@ -2202,8 +2186,10 @@ mod tests {
             }
         ));
         assert_eq!(agent.s.lines().covers(), 0, "the new holder session's");
-        let out = agent.step(Input::Spawned);
-        assert_eq!(out.checkpoint, Some(Moment::BeforeRequest));
+        // The new process is greeted by its connection, not the session.
+        let out = agent.spawned();
+        assert_eq!(agent.sent.last().map(|line| line["method"].clone()), Some(json!("initialize")));
+        assert!(!out.stdin.is_empty());
     }
 
     #[test]
@@ -2338,7 +2324,7 @@ mod tests {
             Some(Err(Refused::CannotContinue))
         );
         let mut refused = Agent::new();
-        refused.step(Input::Spawned);
+        refused.spawned();
         refused.feed(&result(1, json!({"protocolVersion": 2})));
         refused.exit();
         assert_eq!(
@@ -2486,11 +2472,11 @@ mod tests {
         ));
         // Its exit: the core steps the restart again.
         agent.step(Input::Restart);
-        agent.step(Input::Spawned);
+        agent.spawned();
         let id = agent.last("initialize")["id"].as_u64().expect("an id");
         // The new agent offers neither resume nor load.
         let out = agent.feed(&initialized(id, json!({"sessionCapabilities": {"list": {}}})));
-        assert!(!out.hang_up, "the agent stays to choose again");
+        assert!(out.release.is_none(), "the agent stays to choose again");
         assert!(matches!(agent.s.phase(), Phase::Choosing { .. }));
         assert_eq!(
             *agent.agent_state(),
@@ -2522,10 +2508,10 @@ mod tests {
             }
         ));
         agent.step(Input::Restart);
-        agent.step(Input::Spawned);
+        agent.spawned();
         let id = agent.last("initialize")["id"].as_u64().expect("an id");
         let out = agent.feed(&initialized(id, json!({})));
-        assert!(out.hang_up, "the agent is hung up");
+        assert!(out.release.is_some(), "the agent is hung up");
         assert_eq!(*agent.s.phase(), Phase::Refused);
         assert_eq!(
             *agent.agent_state(),
@@ -2558,7 +2544,7 @@ mod tests {
             })
         );
         assert!(out.stdin.is_empty(), "nothing goes to an agent being hung up");
-        assert!(out.hang_up);
+        assert!(out.release.is_some());
 
         // The new agent takes up the session, is sent nothing for the
         // request, and a late answer to it is refused naming it.
@@ -2637,7 +2623,7 @@ mod tests {
         let out = agent.step(Input::Fault {
             reason: "panicked at reduce.rs".into(),
         });
-        assert!(!out.hang_up);
+        assert!(out.release.is_none());
         assert_eq!(shape(&out.events), ["answered", "turn failed", "agent failed"]);
         assert_eq!(
             agent.s.transcript.entry(entry).and_then(|entry| match entry {
@@ -2664,7 +2650,7 @@ mod tests {
         assert_eq!(*agent.turn_state(), TurnState::Blocked);
         let sent = agent.sent.len();
         let out = agent.feed(&error(id + 1, -32603, "no such session"));
-        assert!(out.hang_up);
+        assert!(out.release.is_some());
         assert_eq!(shape(&out.events)[..2], ["answered", "turn idle"]);
         assert!(matches!(
             agent.s.transcript.entry(entry),
@@ -2721,7 +2707,7 @@ mod tests {
         agent.feed(&replay_end());
         let id = agent.load_id();
         let out = agent.feed(&error(id, -32603, "no such session"));
-        assert!(out.hang_up);
+        assert!(out.release.is_some());
         assert!(matches!(agent.agent_state(), AgentState::Failed { .. }));
     }
 
@@ -2749,7 +2735,7 @@ mod tests {
         assert_eq!(out.reply, Some(Ok(())));
         assert_eq!(shape(&out.events), ["added notice", "agent starting"]);
         let sent = agent.sent.len();
-        agent.step(Input::Spawned);
+        agent.spawned();
         assert_eq!(
             agent
                 .sent_since(sent)

@@ -118,10 +118,8 @@ pub const UNUSED_LIMIT: Duration = Duration::from_secs(10);
 /// `ERROR`.
 const INPUT_QUEUE_LIMIT: usize = 4 * 1024 * 1024;
 /// Input queued for one pipe session (an agent's) past this is refused:
-/// larger, so a prompt line with its images (at most 13 MiB, OpenSpec
-/// change `agents-prompt-images`, decision 4) is never cut. A number, not
-/// a feature: the holder still parses nothing.
-pub const PIPE_INPUT_QUEUE_LIMIT: usize = 16 * 1024 * 1024;
+/// the protocol crate's bound, which the core knows too.
+pub use h1::PIPE_INPUT_QUEUE_LIMIT;
 /// When a write to its core fails, or a newer `HELLO` takes over from it,
 /// the holder still reads what that core had sent, up to this much, before
 /// it drops the core.

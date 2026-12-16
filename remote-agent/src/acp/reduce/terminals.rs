@@ -716,7 +716,7 @@ mod tests {
             ("TERM".to_owned(), "xterm-256color".to_owned()),
         ]);
         assert!(agent.s.offer_terminals(Some(&env)));
-        agent.step(Input::Spawned);
+        agent.spawned();
         assert_eq!(
             agent.last("initialize")["params"]["clientCapabilities"]["terminal"],
             json!(true)

@@ -2,6 +2,7 @@ use brindle_remote_protocol::serde_json::{self, Value, json};
 use brindle_transcript::{AgentState, Entry, NoticeLevel, ThreadId};
 
 use crate::acp::reduce::{Command, Input, Output, Phase, step};
+use crate::acp::share::Greeter;
 
 use super::adopt::Adopted;
 use super::*;
@@ -73,6 +74,9 @@ pub(super) fn sent(stdin: &[u8]) -> Vec<Value> {
 pub(super) struct Agent {
     pub(super) s: AgentSession,
     pub(super) now: Instant,
+    /// The connection standing in for the core's while it greets the
+    /// agent (`agents-shared-process`, decision 4).
+    greeting: Option<Greeter>,
 }
 
 impl Agent {
@@ -80,6 +84,27 @@ impl Agent {
         Self {
             s: AgentSession::new("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix),
             now: Instant::now(),
+            greeting: None,
+        }
+    }
+
+    /// An agent session `s` under test.
+    pub(super) fn with(s: AgentSession, now: Instant) -> Self {
+        Self { s, now, greeting: None }
+    }
+
+    /// The holder's `SPAWNED`, as the core's connection takes it: a session
+    /// waiting for its process has it greeted under the session's next id
+    /// (`initialize` returned as the output's stdin). Nothing for a session
+    /// not waiting.
+    pub(super) fn spawned(&mut self) -> Output {
+        let Some((greeter, line)) = Greeter::spawned(&mut self.s) else {
+            return Output::default();
+        };
+        self.greeting = Some(greeter);
+        Output {
+            stdin: line,
+            ..Output::default()
         }
     }
 
@@ -87,7 +112,7 @@ impl Agent {
     /// `session/new` (id 2) answered.
     pub(super) fn ready() -> Self {
         let mut agent = Self::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&result(
             1,
             json!({"protocolVersion": 1,
@@ -104,8 +129,21 @@ impl Agent {
         agent
     }
 
+    /// One step, then `Input::Joined` when the stdout fed answered the
+    /// process's greeting.
     pub(super) fn step(&mut self, input: Input<'_>) -> Output {
-        step(&mut self.s, input, self.now)
+        let settled = match (&input, self.greeting.as_mut()) {
+            (Input::Stdout(bytes), Some(greeter)) => greeter.read(bytes),
+            _ => false,
+        };
+        let out = step(&mut self.s, input, self.now);
+        let Some(greeter) = self.greeting.take_if(|_| settled) else {
+            return out;
+        };
+        let Some(greeted) = greeter.joined() else {
+            return out;
+        };
+        out.then(step(&mut self.s, Input::Joined { greeted }, self.now))
     }
 
     pub(super) fn feed(&mut self, bytes: &[u8]) -> Output {
@@ -152,7 +190,7 @@ pub(super) fn entries(session: &AgentSession) -> Vec<Entry> {
 /// two login methods) answered; `session/new` (id 2) is out.
 pub(super) fn creating() -> Agent {
     let mut agent = Agent::new();
-    agent.step(Input::Spawned);
+    agent.spawned();
     agent.feed(&result(
         1,
         json!({"protocolVersion": 1,

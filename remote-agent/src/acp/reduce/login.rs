@@ -109,6 +109,23 @@ impl Step<'_> {
         }
     }
 
+    /// Another session of its agent process logged in (OpenSpec change
+    /// `agents-shared-process`, decision 9): a session waiting for a login
+    /// goes on as its own login's success would, since one account serves
+    /// the process. Any other phase, a login of its own running included,
+    /// ignores it.
+    pub(super) fn logged_in_elsewhere(&mut self) {
+        let Phase::LoginRequired(login) = &self.s.phase else {
+            return;
+        };
+        let login = login.clone();
+        self.mark(Moment::Login);
+        match login.then {
+            AfterLogin::Start(start) => self.start(start, login.greeting),
+            AfterLogin::Ready { session } => self.become_ready(session, login.greeting),
+        }
+    }
+
     /// Decision 17: the turn fails, a waiting prompt is held, then the
     /// agent needs a login (the queue's change first, as decision 10's
     /// table says), after which it is ready again in the same ACP session.
@@ -148,7 +165,6 @@ impl Step<'_> {
             Phase::LoginRequired(login) => login.clone(),
             Phase::LoggingIn { .. } => return Err(Refused::AlreadyLoggingIn),
             Phase::Spawning { .. }
-            | Phase::Initializing { .. }
             | Phase::Creating { .. }
             | Phase::Resuming { .. }
             | Phase::Loading { .. }
@@ -236,7 +252,7 @@ mod tests {
     #[test]
     fn methods_left_out_or_cut_add_one_warning() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         let long = "d".repeat(forms::MAX_LOGIN_DESCRIPTION + 1);
         let out = agent.feed(&result(
             1,
@@ -271,7 +287,7 @@ mod tests {
     #[test]
     fn a_prompt_queued_at_a_start_survives_its_login_and_is_sent_once() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         assert_eq!(agent.prompt("hi").reply, Some(Ok(())));
         agent.feed(&initialized_with_methods(1, both()));
         agent.feed(&error(2, AUTH_REQUIRED, "Authentication required"));
@@ -291,12 +307,12 @@ mod tests {
     #[test]
     fn session_new_answered_32000_needs_a_login_offering_the_methods() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized_with_methods(1, both()));
         let out = agent.feed(&error(2, AUTH_REQUIRED, "Authentication required"));
         assert_eq!(*agent.agent_state(), login_required("Authentication required"));
         assert_eq!(out.checkpoint, Some(Moment::Started));
-        assert!(!out.hang_up && out.stdin.is_empty());
+        assert!(out.release.is_none() && out.stdin.is_empty());
         assert_eq!(
             *agent.s.phase(),
             Phase::LoginRequired(Login {
@@ -423,6 +439,43 @@ mod tests {
         assert_eq!(agent.turn("hi"), 5);
     }
 
+    /// Another member of the process logged in (OpenSpec change
+    /// `agents-shared-process`, decision 9): a session waiting for a login
+    /// starts as its own login's success would, with no `authenticate` of
+    /// its own; a prompt's demand is ready again in its session.
+    #[test]
+    fn a_login_elsewhere_in_the_process_starts_a_session_waiting_for_one() {
+        let mut agent = Agent::needing_login();
+        let out = agent.step(Input::Authenticated);
+        assert_eq!(shape(&out.events), ["agent starting"]);
+        assert_eq!(out.checkpoint, Some(Moment::BeforeRequest));
+        assert_eq!(agent.sent_methods(), ["initialize", "session/new", "session/new"]);
+        assert!(matches!(agent.s.phase(), Phase::Creating { .. }));
+
+        let mut agent = Agent::ready_with_methods();
+        agent.turn("hi");
+        agent.feed(&error(agent.prompt_id(), AUTH_REQUIRED, "expired"));
+        assert!(agent.s.needs_login());
+        let sent = agent.sent.len();
+        agent.step(Input::Authenticated);
+        assert_eq!(*agent.s.phase(), Phase::Ready { session: "s1".into() });
+        assert_eq!(agent.sent.len(), sent, "nothing is sent for a ready session");
+    }
+
+    /// Any other phase ignores it: a ready session, and one whose own login
+    /// is out.
+    #[test]
+    fn a_login_elsewhere_changes_nothing_unless_a_login_is_needed() {
+        let mut agent = Agent::ready();
+        let out = agent.step(Input::Authenticated);
+        assert!(out.events.is_empty() && out.stdin.is_empty());
+        let mut agent = Agent::needing_login();
+        agent.login("oauth-personal");
+        let out = agent.step(Input::Authenticated);
+        assert!(out.events.is_empty() && out.stdin.is_empty());
+        assert!(matches!(agent.s.phase(), Phase::LoggingIn { .. }));
+    }
+
     #[test]
     fn session_new_answering_32000_again_after_a_login_needs_one_again() {
         let mut agent = Agent::needing_login();
@@ -526,7 +579,7 @@ mod tests {
         let out = agent.feed(&error(3, -32603, "the browser was closed"));
         assert_eq!(*agent.agent_state(), login_required("the browser was closed"));
         assert_eq!(out.checkpoint, Some(Moment::Login));
-        assert!(out.stdin.is_empty() && !out.hang_up);
+        assert!(out.stdin.is_empty() && out.release.is_none());
         // `-32000` from authenticate itself is just an error.
         agent.login("api-key");
         agent.feed(&error(4, AUTH_REQUIRED, "bad key"));
@@ -656,7 +709,7 @@ mod tests {
         let mut agent = Agent::needing_login();
         let out = agent.step(Input::Restart);
         assert_eq!(out.reply, Some(Ok(())));
-        assert!(out.hang_up, "the running agent is hung up");
+        assert_eq!(out.release, Some(Release::Restart), "the running agent is let go, to start again");
         assert!(out.stdin.is_empty());
         assert_eq!(out.checkpoint, None);
         assert_eq!(shape(&out.events), ["added notice", "agent starting"]);
@@ -680,9 +733,9 @@ mod tests {
         // starts as a new conversation, the request ids going on.
         let out = agent.step(Input::Restart);
         assert_eq!(out.reply, Some(Ok(())));
-        assert!(out.events.is_empty() && !out.hang_up);
+        assert!(out.events.is_empty() && out.release.is_none());
         assert_eq!(*agent.s.phase(), Phase::Spawning { start: Start::New });
-        agent.step(Input::Spawned);
+        agent.spawned();
         let init = agent.last("initialize");
         assert_eq!(init["id"], json!(3));
         assert_eq!(
@@ -747,7 +800,7 @@ mod tests {
     #[test]
     fn a_restart_at_a_prompts_demand_is_refused_when_the_agent_cant_continue() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized_with_methods(1, json!({})));
         agent.feed(&result(2, json!({"sessionId": "s1"})));
         let id = agent.turn("one");
@@ -755,7 +808,7 @@ mod tests {
         let phase = agent.s.phase().clone();
         let out = agent.step(Input::Restart);
         assert_eq!(out.reply, Some(Err(Refused::CannotContinue)));
-        assert!(!out.hang_up && out.events.is_empty());
+        assert!(out.release.is_none() && out.events.is_empty());
         assert_eq!(*agent.s.phase(), phase);
     }
 

@@ -61,6 +61,15 @@ pub const FAKE_AGENT: &str = env!("CARGO_BIN_EXE_brindle-fake-acp-agent");
 /// Long enough for a loaded CI machine; tests poll, so passing ones are fast.
 pub const TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The id of an agent session's `n`th request to its agent (from 1): the
+/// process's connection sends `initialize` under slot 0, and the session's
+/// own requests go under the slot it joined, 1 for a process's first
+/// member, as `slot × 2^32 + n` (OpenSpec change `agents-shared-process`,
+/// decision 4).
+pub const fn member_id(n: u64) -> u64 {
+    (1 << 32) + n
+}
+
 /// How many of each log's last lines a failed wait shows.
 pub const FAILURE_LOG_LINES: usize = 200;
 

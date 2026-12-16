@@ -29,6 +29,7 @@ use crate::acp::reduce::{
     kept_from_value, kept_to_value, tool_index,
 };
 use crate::acp::rpc::{Ask, Purpose, Rpc, Waiting};
+use crate::acp::share::{EMPTY_ROOM, Slot};
 use crate::acp::limits::ANCHORS_LIMIT;
 use crate::acp::reduce::{Anchors, UsageFacts, anchor_bound, anchor_weight};
 use crate::acp::air::{AgentAir, GoalControl};
@@ -263,6 +264,11 @@ pub(super) fn write_state(
         &session.process.bad.map_or(0, |bad| bad.lines).into(),
     )?;
     state.value("lines", &lines)?;
+    // The session's slot in its agent process and the process's stdout
+    // offset past its last line (OpenSpec change `agents-shared-process`,
+    // decisions 5 and 14): small, so whole in every record.
+    state.value("slot", &session.slot.map_or(Value::Null, |slot| slot.get().into()))?;
+    state.value("stream", &session.stream.into())?;
     if let Some(methods) = changes.methods {
         serde_json::to_writer(state.key("methods")?, methods).map_err(io::Error::from)?;
     }
@@ -554,7 +560,6 @@ fn restore_terminals(env: Option<&Value>, terminals: Option<&Value>) -> Result<T
 fn phase_value(phase: &Phase) -> Value {
     match phase {
         Phase::Spawning { start } => with_start(json!({ "phase": "spawning" }), start),
-        Phase::Initializing { start } => with_start(json!({ "phase": "initializing" }), start),
         Phase::Restarting { start } => with_start(json!({ "phase": "restarting" }), start),
         Phase::Creating { greeting, clearing } => {
             let mut value = greeting_value("creating", greeting);
@@ -775,7 +780,6 @@ fn log_name(log: Log) -> &'static str {
 /// (`agents-session-info` decision 8).
 fn purpose_name(purpose: &Purpose) -> Option<&'static str> {
     Some(match purpose {
-        Purpose::Initialize => "initialize",
         Purpose::NewSession => "new_session",
         Purpose::Prompt => "prompt",
         Purpose::Resume => "resume",
@@ -821,8 +825,7 @@ fn rpc_value(rpc: &Rpc) -> Value {
             let name = purpose_name(purpose)?;
             Some(match purpose {
                 Purpose::Rewind { entry, .. } => json!([id, name, entry.0]),
-                Purpose::Initialize
-                | Purpose::NewSession
+                Purpose::NewSession
                 | Purpose::Prompt
                 | Purpose::Resume
                 | Purpose::Load
@@ -1148,6 +1151,10 @@ pub(super) fn restore(
         outputs.insert(terminal.clone(), restore_open_output(open)?);
     }
     let bad_lines = number(state, "bad_lines")?;
+    // Where the session stands in its agent process (OpenSpec change
+    // `agents-shared-process`, decision 14).
+    let slot = restore_slot(state)?;
+    let stream = number(state, "stream")?;
     let lines = restore_lines(object(field(state, "lines")?, "lines")?, &folded.partial)?;
     let methods: Vec<LoginMethod> = match folded.methods {
         None => Vec::new(),
@@ -1460,7 +1467,27 @@ pub(super) fn restore(
         plan_files,
         goal_updated,
         usage,
+        slot,
+        stream,
+        room: EMPTY_ROOM,
     })
+}
+
+/// The state's `slot` (OpenSpec change `agents-shared-process`, decision
+/// 5): `null` before the session joined a process, else a member's slot,
+/// from 1 and under `MAX_SLOTS`. A state without it is unreadable, as one
+/// written before the change has no reader.
+fn restore_slot(state: &Map<String, Value>) -> Result<Option<Slot>, Unreadable> {
+    match field(state, "slot")? {
+        Value::Null => Ok(None),
+        value @ (Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) | Value::Object(_)) => value
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .and_then(Slot::new)
+            .map(Some)
+            .ok_or(Unreadable::Field { name: "slot" }),
+    }
 }
 
 /// The state's `plan_files`, a list of `[call, path]` pairs oldest first;
@@ -1684,9 +1711,6 @@ fn restore_phase(phase: &Map<String, Value>) -> Result<Phase, Unreadable> {
     let name = "phase";
     Ok(match text(phase, name)? {
         "spawning" => Phase::Spawning {
-            start: restore_start(phase)?,
-        },
-        "initializing" => Phase::Initializing {
             start: restore_start(phase)?,
         },
         "restarting" => Phase::Restarting {
@@ -2029,7 +2053,6 @@ fn restore_rpc(parts: &Map<String, Value>) -> Result<Rpc, Unreadable> {
         };
         let id = id.as_u64().ok_or(Unreadable::Field { name })?;
         let purpose = match (purpose.as_str(), entry) {
-            (Some("initialize"), None) => Purpose::Initialize,
             (Some("new_session"), None) => Purpose::NewSession,
             (Some("prompt"), None) => Purpose::Prompt,
             (Some("resume"), None) => Purpose::Resume,
@@ -2331,6 +2354,43 @@ mod tests {
         }
     }
 
+    /// A member's place in its process (OpenSpec change
+    /// `agents-shared-process`, decision 14, format 2 amended in place):
+    /// its slot and stream round trip, and a record without either, or
+    /// with a slot no process hands out, doesn't read.
+    #[test]
+    fn a_members_slot_and_stream_round_trip_and_a_record_without_them_is_unreadable() {
+        use crate::acp::share::{MAX_SLOTS, Slot as ProcessSlot};
+        let mut agent = Agent::ready();
+        let slot = ProcessSlot::new(3).unwrap_or(ProcessSlot::CONNECTION);
+        agent.s.join(slot);
+        agent.s.advance_stream(4096);
+        let restored = agent.round_trip();
+        assert_eq!((restored.slot(), restored.stream()), (Some(slot), 4096));
+        assert_eq!(restored, agent.s);
+        // A session that never joined writes `null`.
+        let fresh = Agent::new();
+        assert_eq!(fresh.round_trip().slot(), None);
+
+        let (state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert_eq!((state["slot"].clone(), state["stream"].clone()), (json!(3), json!(4096)));
+        for name in ["slot", "stream"] {
+            let mut without = state.clone();
+            without.as_object_mut().map(|state| state.remove(name));
+            assert_eq!(decode(&rebuild(&without, &partial), agent.now), Err(Unreadable::Field { name }), "{name}");
+        }
+        for (name, value) in [
+            ("slot", json!(0)),
+            ("slot", json!(MAX_SLOTS)),
+            ("slot", json!("3")),
+            ("stream", json!(-1)),
+        ] {
+            let mut bad = state.clone();
+            bad[name] = value.clone();
+            assert_eq!(decode(&rebuild(&bad, &partial), agent.now), Err(Unreadable::Field { name }), "{name}: {value}");
+        }
+    }
+
     #[test]
     fn every_phase_round_trips() {
         let phases = [
@@ -2338,8 +2398,7 @@ mod tests {
             Phase::Spawning {
                 start: continuing(Log::Kept),
             },
-            Phase::Initializing { start: Start::New },
-            Phase::Initializing {
+            Phase::Spawning {
                 start: continuing(Log::Fresh),
             },
             Phase::Creating {
@@ -2363,9 +2422,6 @@ mod tests {
                 }),
             },
             Phase::Spawning {
-                start: Start::Clear(clearing(Via::Restart)),
-            },
-            Phase::Initializing {
                 start: Start::Clear(clearing(Via::Restart)),
             },
             Phase::Restarting {
@@ -2420,7 +2476,6 @@ mod tests {
             // A chosen continue, wherever it is out
             // (`agents-reducer-phase-flags`, decision 3).
             Phase::Spawning { start: chosen() },
-            Phase::Initializing { start: chosen() },
             Phase::Restarting { start: chosen() },
             Phase::Resuming {
                 greeting: greeting(Some("fake"), Some("1.0"), Continuation::ResumeAndLoad),
@@ -2444,9 +2499,6 @@ mod tests {
                 session: "s1".into(),
             },
             Phase::Spawning {
-                start: Start::Choose,
-            },
-            Phase::Initializing {
                 start: Start::Choose,
             },
             Phase::Choosing {
@@ -2494,10 +2546,6 @@ mod tests {
         for (phase, expected) in [
             (json!({"phase": "spawning"}), Phase::Spawning { start: Start::New }),
             (
-                json!({"phase": "initializing"}),
-                Phase::Initializing { start: Start::New },
-            ),
-            (
                 json!({"phase": "creating", "name": "fake", "version": null}),
                 Phase::Creating {
                     greeting: greeting(Some("fake"), None, Continuation::Neither),
@@ -2527,7 +2575,7 @@ mod tests {
                 "log",
             ),
             (
-                json!({"phase": "initializing", "start": {"log": "kept",
+                json!({"phase": "spawning", "start": {"log": "kept",
                     "conversation": {"id": "s1", "cwd": "/", "continuation": "maybe"}}}),
                 "continuation",
             ),
@@ -2569,11 +2617,11 @@ mod tests {
     /// answer is ignored (flag 4).
     #[test]
     fn a_choosing_session_round_trips_without_its_list() {
-        let mut agent = Agent {
-            s: AgentSession::choosing("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix),
-            now: Instant::now(),
-        };
-        agent.step(Input::Spawned);
+        let mut agent = Agent::with(
+            AgentSession::choosing("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix),
+            Instant::now(),
+        );
+        agent.spawned();
         agent.feed(&result(
             1,
             json!({"protocolVersion": 1,
@@ -2586,10 +2634,7 @@ mod tests {
         assert_eq!(state["lists"], json!(true));
         let listed = agent.step(Input::Command(Command::List { req: 9, cursor: None, archived: false }));
         assert_eq!(listed.reply, Some(Ok(())));
-        let mut restored = Agent {
-            s: agent.round_trip(),
-            now: agent.now,
-        };
+        let mut restored = Agent::with(agent.round_trip(), agent.now);
         assert_eq!(restored.s.rpc.listing(), None, "a list isn't checkpointed");
         let late = restored.feed(&result(2, json!({"sessions": []})));
         assert_eq!(late.listed, None);
@@ -2778,10 +2823,7 @@ mod tests {
     /// a state from before reads as no store and text alone.
     #[test]
     fn the_store_and_prompt_support_round_trip_and_kept_texts_do_not() {
-        let mut agent = Agent {
-            s: AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix),
-            now: Instant::now(),
-        };
+        let mut agent = Agent::with(AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix), Instant::now());
         *agent.s.store_mut() = Store {
             root: "/home/u/.cache/brindle/attachments".into(),
             name: "20261128-ab12".into(),
@@ -2790,7 +2832,7 @@ mod tests {
             home: Some("/home/u".into()),
             windows: false,
         };
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&result(
             1,
             json!({"protocolVersion": 1, "agentCapabilities": {
@@ -2880,10 +2922,7 @@ mod tests {
             json!({"phase": "login_required", "name": "fake", "version": "1.0",
                    "continuation": "resume_and_load", "message": "Authentication required"})
         );
-        let mut restored = Agent {
-            s: agent.round_trip(),
-            now: agent.now,
-        };
+        let mut restored = Agent::with(agent.round_trip(), agent.now);
         assert_eq!(restored.s, agent.s);
         let out = login_cmd(&mut restored, "oauth-personal");
         assert_eq!(out.reply, Some(Ok(())));
@@ -2915,10 +2954,7 @@ mod tests {
         assert_eq!(state["phase"]["phase"], json!("logging_in"));
         assert_eq!(state["phase"]["method"], json!("oauth-personal"));
         assert_eq!(state["rpc"]["outgoing"], json!([[3, "authenticate"]]));
-        let mut restored = Agent {
-            s: agent.round_trip(),
-            now: agent.now,
-        };
+        let mut restored = Agent::with(agent.round_trip(), agent.now);
         assert_eq!(restored.s, agent.s);
         let out = restored.feed(&result(id, json!({})));
         assert_eq!(
@@ -2949,10 +2985,7 @@ mod tests {
         let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
         assert_eq!(state["phase"]["phase"], json!("login_required"));
         assert_eq!(state["rpc"]["outgoing"], json!([]));
-        let mut restored = Agent {
-            s: agent.round_trip(),
-            now: agent.now,
-        };
+        let mut restored = Agent::with(agent.round_trip(), agent.now);
         let out = restored.feed(&result(3, json!({})));
         assert!(out.stdin.is_empty() && out.events.is_empty(), "{out:?}");
         assert!(matches!(restored.s.phase, Phase::LoginRequired(_)));
@@ -2971,7 +3004,7 @@ mod tests {
             stderr: b"",
         });
         assert_eq!(agent.step(Input::Restart).reply, Some(Ok(())));
-        agent.step(Input::Spawned);
+        agent.spawned();
         let out = agent.feed(&result(
             4,
             json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}),
@@ -3044,10 +3077,7 @@ mod tests {
         );
         // A restored session goes on from the title it kept: the same one
         // again sends nothing.
-        let mut restored = Agent {
-            s: restored,
-            now: agent.now,
-        };
+        let mut restored = Agent::with(restored, agent.now);
         let out = restored.feed(&update(json!({"sessionUpdate": "session_info_update",
             "title": "Hello.txt file creation"})));
         assert!(out.events.is_empty());
@@ -3360,10 +3390,7 @@ mod tests {
             Value::Null,
         ));
         assert_eq!(agent.s.process.book.outputs["t1"].filter.mode, Mode::Csi);
-        let mut restored = Agent {
-            s: agent.round_trip(),
-            now: agent.now,
-        };
+        let mut restored = Agent::with(agent.round_trip(), agent.now);
         assert_eq!(restored.s, agent.s);
         restored.feed(&tool_update(
             json!({"terminal_output_delta": {"terminal_id": "t1", "data": "2mtail\n"},
@@ -3486,7 +3513,7 @@ mod tests {
     /// (keys the reducer can't name) beside a config option.
     fn with_options() -> Agent {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&result(
             1,
             json!({"protocolVersion": 1,
@@ -3511,10 +3538,7 @@ mod tests {
         assert_eq!(restored.keys.len(), 2);
         assert_eq!(restored.modes.get("mode").map(String::as_str), Some("default"));
         // A restored session sets its options by their keys.
-        let mut again = Agent {
-            s: restored,
-            now: agent.now,
-        };
+        let mut again = Agent::with(restored, agent.now);
         let out = again.step(Input::Command(Command::SetOption {
             option: "mode".into(),
             value: brindle_remote_protocol::client::OptionValue::Choice {
@@ -3621,7 +3645,7 @@ mod tests {
     /// Ready in `s1` with an agent that takes a title, its usage said.
     fn titled_with_usage() -> Agent {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&result(
             1,
             json!({"protocolVersion": 1,
@@ -3676,10 +3700,7 @@ mod tests {
         let bytes = encode(&agent.s).expect("it fits").bytes;
         let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
         assert_eq!(adopted.restored, Ok(()));
-        let mut again = Agent {
-            s: adopted.session,
-            now: agent.now,
-        };
+        let mut again = Agent::with(adopted.session, agent.now);
         assert!(!again.s.rpc.renaming());
         assert_eq!(again.s.rpc.next_id(), agent.s.rpc.next_id());
         assert_eq!(again.s.transcript.conversation(), agent.s.transcript.conversation());
@@ -3696,7 +3717,7 @@ mod tests {
     fn a_greeting_that_takes_a_title_is_kept_in_its_phase() {
         // A login needed at the start keeps the greeting in the phase.
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&result(
             1,
             json!({"protocolVersion": 1,
@@ -3726,7 +3747,7 @@ mod tests {
         let mut agent = creating();
         assert_eq!(agent.prompt("early").reply, Some(Ok(())));
         assert_eq!(*agent.s.transcript.agent(), AgentState::starting_in(StartStage::Opening));
-        let mut restored = Agent { s: agent.round_trip(), now: agent.now };
+        let mut restored = Agent::with(agent.round_trip(), agent.now);
         assert_eq!(restored.s, agent.s);
         assert!(matches!(restored.s.transcript.slot(), Slot::Waiting { text, .. } if text == "early"));
         let out = restored.feed(&result(2, json!({"sessionId": "s9"})));
@@ -3745,7 +3766,12 @@ mod tests {
         // wrote (no stage): it reads as launching (OpenSpec change
         // `agents-fast-start`, decision 4). This build's own record of the
         // same session adds the stage, so the bytes differ by it alone.
-        let before = unhex(PINNED_CREATING);
+        // With the member's slot and stream, which every record carries
+        // since `agents-shared-process` (format 2, amended in place).
+        let (mut state, partial) = state_of(&unhex(PINNED_CREATING));
+        state["slot"] = Value::Null;
+        state["stream"] = json!(0);
+        let before = rebuild(&state, &partial);
         let session = decode(&before, Instant::now()).expect("it reads");
         assert_eq!(*session.transcript.agent(), AgentState::starting());
         assert_eq!(*creating().s.transcript.agent(), AgentState::starting_in(StartStage::Opening));
@@ -3873,10 +3899,7 @@ mod tests {
         let bytes = encode(&agent.s).expect("it fits").bytes;
         let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
         assert_eq!(adopted.restored, Ok(()));
-        let mut again = Agent {
-            s: adopted.session,
-            now: agent.now,
-        };
+        let mut again = Agent::with(adopted.session, agent.now);
         let out = again.feed(&result(3, json!({"configOptions": [{"id": "model", "name": "Model",
             "category": "model", "type": "select", "currentValue": "sonnet",
             "options": [{"value": "opus", "name": "Opus"}, {"value": "sonnet", "name": "Sonnet"}]}]})));
@@ -3969,7 +3992,7 @@ mod tests {
             "configOptions": options_answer("plan", "sonnet")["configOptions"].clone()})));
         agent.step(Input::Exited { code: Some(1), stderr: b"" });
         assert_eq!(agent.step(Input::Restart).reply, Some(Ok(())));
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&result(3, json!({"protocolVersion": 1,
             "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"resume": {}}}})));
         let out = agent.feed(&result(4, options_answer("default", "opus")));
@@ -4018,10 +4041,7 @@ mod tests {
         let bytes = encode(&agent.s).expect("it fits").bytes;
         let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
         assert_eq!(adopted.restored, Ok(()));
-        let mut again = Agent {
-            s: adopted.session,
-            now: agent.now,
-        };
+        let mut again = Agent::with(adopted.session, agent.now);
         let out = again.feed(&result(5, json!({"configOptions": options_answer("plan", "sonnet")["configOptions"].clone()})));
         let set = &sent(&out.stdin)[0];
         assert_eq!((set["method"].clone(), set["params"]["modeId"].clone()), (json!("session/set_mode"), json!("plan")));
@@ -4040,7 +4060,7 @@ mod tests {
     /// cleared: `session/new` (id 4) out.
     fn clearing_agent() -> Agent {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&result(1, json!({"protocolVersion": 1,
             "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"resume": {}, "close": {}}},
             "agentInfo": {"name": "fake", "version": "1.0"}})));
@@ -4114,10 +4134,7 @@ mod tests {
         let agent = clearing_agent();
         let bytes = encode(&agent.s).expect("it fits").bytes;
         let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
-        let mut again = Agent {
-            s: adopted.session,
-            now: agent.now,
-        };
+        let mut again = Agent::with(adopted.session, agent.now);
         again.feed(&result(4, json!({"sessionId": "s2"})));
         assert!(again.s.transcript.cleared_through().is_some());
         assert_eq!(again.s.transcript.conversation().map(|c| c.id.as_str()), Some("s2"));
@@ -4183,7 +4200,7 @@ mod tests {
         };
         agent.s = AgentSession::continuing(conversation, "0.3.0".into(), PathStyle::Posix)
             .bringing("s1", vec![brought("mode", "Mode", "plan", "Plan"), brought("model", "Model", "sonnet", "Sonnet")]);
-        agent.step(Input::Spawned);
+        agent.spawned();
         let out = agent.feed(&result(1, json!({"protocolVersion": 1,
             "agentCapabilities": {"sessionCapabilities": {"resume": {}}}})));
         assert_eq!(sent(&out.stdin)[0]["method"], json!("session/resume"));
@@ -4220,10 +4237,7 @@ mod tests {
         let bytes = encode(&agent.s).expect("it fits").bytes;
         let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
         assert_eq!(adopted.restored, Ok(()));
-        let mut again = Agent {
-            s: adopted.session,
-            now: agent.now,
-        };
+        let mut again = Agent::with(adopted.session, agent.now);
         let out = again.feed(&result(2, options_answer("default", "opus")));
         let set = &sent(&out.stdin)[0];
         assert_eq!((set["method"].clone(), set["params"]["value"].clone()), (json!("session/set_config_option"), json!("sonnet")));
@@ -4247,7 +4261,7 @@ mod tests {
     fn codex_agent() -> Agent {
         let mut agent = Agent::new();
         agent.s.set_files_home([(Source::Codex, "/home/u/.codex/sessions".to_owned())].into());
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&result(1, json!({"protocolVersion": 1,
             "agentInfo": {"name": "@agentclientprotocol/codex-acp", "title": "Codex", "version": "2.13.0"}})));
         agent.feed(&result(2, json!({"sessionId": "s1"})));
@@ -4324,7 +4338,7 @@ mod tests {
         agent.s.set_files_home(
             [(Source::Codex, "/home/u/.codex/sessions".to_owned()), (Source::Copilot, "/home/u/.copilot".to_owned())].into(),
         );
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&result(1, json!({"protocolVersion": 1,
             "agentInfo": {"name": "Copilot", "title": "Copilot", "version": "1.0.124"}})));
         agent.feed(&result(2, json!({"sessionId": "00000000-0000-4000-8000-000000000001"})));

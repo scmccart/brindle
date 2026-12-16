@@ -344,7 +344,7 @@ fn a_login_running_when_the_core_is_killed_is_carried_on_by_the_next_core() {
         ]
     );
     assert_eq!(methods(&record), ["initialize", "session/new", "authenticate", "session/new"]);
-    assert_eq!(sent(&record, "session/new", 1)["id"], json!(4), "the request ids go on");
+    assert_eq!(sent(&record, "session/new", 1)["id"], json!(member_id(3)), "the request ids go on");
 }
 
 /// `agents-bounds-no-silent-loss` 4.7: lists the core sent in pages are

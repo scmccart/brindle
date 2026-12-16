@@ -978,7 +978,7 @@ impl<L: EventLoop> Core<L> {
             }
         }
         if agent_started {
-            self.agent_step(id, Input::Spawned);
+            self.agent_spawned(id);
         }
     }
 
@@ -1095,7 +1095,7 @@ impl<L: EventLoop> Core<L> {
         // An agent's stdout goes to its reducer, whose events its client
         // gets instead.
         let Some(screen) = session.screen() else {
-            self.agent_step(id, Input::Stdout(&bytes));
+            self.agent_output(id, &bytes);
             return;
         };
         // Attached or not, so a detached session's screen stays current.

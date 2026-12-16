@@ -245,7 +245,7 @@ mod tests {
         ];
         for (info, name) in rows {
             let mut agent = Agent::new();
-            agent.step(Input::Spawned);
+            agent.spawned();
             agent.feed(&result(1, json!({"protocolVersion": 1, "agentInfo": info})));
             agent.feed(&result(2, json!({"sessionId": "s1"})));
             assert!(
@@ -271,7 +271,7 @@ mod tests {
     #[test]
     fn a_title_before_the_session_is_given_names_nothing() {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&result(
             1,
             json!({"protocolVersion": 1, "agentInfo": {"name": "fake", "version": "1.0"}}),

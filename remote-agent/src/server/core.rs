@@ -1108,11 +1108,12 @@ mod tests {
         fn continuable_checkpoint() -> Vec<u8> {
             let now = Instant::now();
             let mut acp = AgentSession::new("/w".into(), "test".into(), PathStyle::Posix);
-            reduce::step(&mut acp, Input::Spawned, now);
-            let lines = [
-                r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}"#,
-                r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}"#,
-            ];
+            reduce::greeted(
+                &mut acp,
+                brindle_remote_protocol::serde_json::json!({"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}}}}),
+                now,
+            );
+            let lines = [r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}"#];
             for line in lines {
                 reduce::step(&mut acp, Input::Stdout(format!("{line}\n").as_bytes()), now);
             }

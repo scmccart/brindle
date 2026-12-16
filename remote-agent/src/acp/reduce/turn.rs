@@ -113,6 +113,17 @@ impl Step<'_> {
             &self.s.cwd,
             self.s.prompts,
         );
+        // A prompt whose line wouldn't fit what its process has room for
+        // waits in the slot, its turn not running, until a later step has
+        // room (OpenSpec change `agents-shared-process`, decision 12).
+        let forms: Vec<_> = parts.iter().map(attach::Part::form).collect();
+        let Some(line) = self.s.rpc.prompt_within(&session, &forms, self.s.room) else {
+            self.emit(Event::Queue {
+                slot: Slot::Waiting { text, attachments },
+            });
+            self.mark(Moment::QueueChanged);
+            return;
+        };
         self.add_prompt(&text, attachments);
         for what in missing {
             self.notice(
@@ -123,8 +134,6 @@ impl Step<'_> {
         // A prompt is no run the agent's chunks extend.
         self.s.process.run = None;
         self.turn(TurnState::Working);
-        let forms: Vec<_> = parts.iter().map(attach::Part::form).collect();
-        let line = self.s.rpc.prompt(&session, &forms);
         self.out.stdin.extend(line);
         self.mark(Moment::BeforeRequest);
     }
@@ -388,6 +397,36 @@ mod tests {
     use super::*;
 
     // --- prompts --------------------------------------------------------
+
+    /// A prompt whose line wouldn't fit its process's room waits in the
+    /// slot, its turn not running and no id taken (OpenSpec change
+    /// `agents-shared-process`, decision 12); a tick with room sends it.
+    #[test]
+    fn a_prompt_past_the_room_waits_in_the_slot_until_a_tick_with_room() {
+        let mut agent = Agent::ready();
+        let next = agent.s.rpc().next_id();
+        agent.s.room = 64;
+        let out = agent.prompt("a prompt longer than the room left for it");
+        assert_eq!(out.reply, Some(Ok(())));
+        assert!(out.stdin.is_empty(), "nothing is written");
+        assert!(matches!(agent.slot(), Slot::Waiting { text, .. } if text == "a prompt longer than the room left for it"));
+        assert_eq!(*agent.s.transcript().turn(), TurnState::Idle);
+        assert_eq!(agent.s.rpc().next_id(), next, "no id is taken");
+        let users = |agent: &Agent| {
+            agent.s.transcript().entries().filter(|(_, entry)| matches!(entry, Entry::User { .. })).count()
+        };
+        assert_eq!(users(&agent), 0, "no user entry yet");
+        // Still no room: it waits on.
+        assert!(agent.step(Input::Tick).stdin.is_empty());
+        agent.s.room = crate::acp::share::EMPTY_ROOM;
+        let out = agent.step(Input::Tick);
+        assert!(!out.stdin.is_empty());
+        assert_eq!(agent.sent_methods().last(), Some(&"session/prompt"));
+        assert_eq!(users(&agent), 1);
+        assert_eq!(*agent.slot(), Slot::Empty);
+        assert_eq!(*agent.s.transcript().turn(), TurnState::Working);
+        assert_eq!(agent.prompt_id(), next);
+    }
 
     #[test]
     fn a_prompt_when_idle_is_sent_as_a_turn() {
@@ -862,7 +901,7 @@ mod tests {
     fn resend_while_the_agent_isnt_ready_is_refused_and_keeps_it_held() {
         // A held prompt while starting comes only from a restored session.
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent
             .s
             .transcript
@@ -1166,7 +1205,7 @@ mod tests {
         agent.feed(&active());
         assert_eq!(agent.s.transcript.agent_turn(), AgentTurn::Running);
         let out = agent.step(Input::Restart);
-        assert!(out.hang_up);
+        assert!(out.release.is_some());
         assert!(moved(&out.events).contains(&"agent turn idle".to_owned()), "{:?}", moved(&out.events));
     }
 }

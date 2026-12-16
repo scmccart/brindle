@@ -289,7 +289,7 @@ mod tests {
     /// `model`, in agent process run 1.
     fn named(name: &str, capabilities: Value) -> Agent {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.s.set_usage_run(RunId(1));
         agent.feed(&result(
             1,

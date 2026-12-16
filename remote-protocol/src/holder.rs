@@ -183,6 +183,14 @@ pub const MAX_CHUNK_LEN: usize = crate::MAX_FRAME_PAYLOAD_SIZE - wire::SESSION_P
 /// The most raw output a holder keeps per session between checkpoints; past
 /// it, the oldest bytes go and the session is marked `truncated`.
 pub const TAIL_LIMIT: u64 = 1024 * 1024;
+/// Input a holder queues for one pipe session (an agent's) past this is
+/// refused with an `ERROR`: large enough that a prompt line with its images
+/// (at most 13 MiB, OpenSpec change `agents-prompt-images`, decision 4) is
+/// never cut. A number, not a feature: the holder still parses nothing. The
+/// core keeps a shared agent process's writes within it (OpenSpec change
+/// `agents-shared-process`, decision 12), so it lives here, beside the
+/// other bounds both sides know.
+pub const PIPE_INPUT_QUEUE_LIMIT: usize = 16 * 1024 * 1024;
 /// The largest checkpoint either side accepts: 96 MiB, room over an agent
 /// session's largest checkpoint (`acp::limits::LARGEST_CHECKPOINT`, about
 /// 65 MiB) for fields still to come (OpenSpec change

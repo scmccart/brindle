@@ -47,7 +47,7 @@ pub enum Via {
 /// conversation's values are set.
 pub(super) fn clearing(phase: &Phase) -> bool {
     match phase {
-        Phase::Spawning { start } | Phase::Initializing { start } | Phase::Restarting { start } => {
+        Phase::Spawning { start } | Phase::Restarting { start } => {
             clears(start)
         }
         Phase::Creating { clearing, .. } => clearing.is_some(),
@@ -77,7 +77,6 @@ impl super::AgentSession {
         match &self.phase {
             Phase::Restarting { start } => clears(start),
             Phase::Spawning { .. }
-            | Phase::Initializing { .. }
             | Phase::Creating { .. }
             | Phase::Resuming { .. }
             | Phase::Loading { .. }
@@ -296,7 +295,7 @@ mod tests {
     /// there by the agent), one turn done ("first" → "Done.").
     fn talked(capabilities: Value) -> Agent {
         let mut agent = Agent::new();
-        agent.step(Input::Spawned);
+        agent.spawned();
         agent.feed(&initialized(1, capabilities));
         agent.feed(&result(2, answer("s1", "default", "opus")));
         agent.feed(&update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"})));
@@ -526,7 +525,7 @@ mod tests {
     fn a_clear_is_refused_by_name_where_the_agent_cant_take_one() {
         let mut starting = Agent::new();
         assert_eq!(starting.cmd(Command::Clear).reply, Some(Err(Refused::ClearNotReady)));
-        starting.step(Input::Spawned);
+        starting.spawned();
         assert_eq!(starting.cmd(Command::Clear).reply, Some(Err(Refused::ClearNotReady)));
         let mut ended = Agent::ended();
         assert_eq!(ended.cmd(Command::Clear).reply, Some(Err(Refused::Exited)));
@@ -536,7 +535,7 @@ mod tests {
         lost.step(Input::Lost { message: "gone" });
         assert_eq!(lost.cmd(Command::Clear).reply, Some(Err(Refused::Lost)));
         let mut refused = Agent::new();
-        refused.step(Input::Spawned);
+        refused.spawned();
         refused.feed(&error(1, -32603, "no"));
         assert!(matches!(refused.cmd(Command::Clear).reply, Some(Err(Refused::Failed { .. }))));
         assert_eq!(Refused::ClearBusy.to_string(), "a clear is under way");
@@ -550,7 +549,9 @@ mod tests {
         let mut agent = talked(closing());
         agent.cmd(Command::Clear);
         let out = agent.feed(&error(id_of(&agent, "session/new"), -32603, "one session per process"));
-        assert!(out.hang_up);
+        // To start again in a new process (`agents-shared-process`,
+        // decision 5).
+        assert_eq!(out.release, Some(Release::Restart));
         assert_eq!(
             agent.notices().last().map(String::as_str),
             Some("fake couldn't start a second conversation (one session per process), so Brindle restarted it")
@@ -590,7 +591,7 @@ mod tests {
         let id = agent.restart();
         assert!(!agent.s.failed_clear());
         let out = agent.feed(&error(id, -32603, "broken install"));
-        assert!(out.hang_up);
+        assert_eq!(out.release, Some(Release::End), "a refused start");
         assert!(agent.s.failed_clear(), "the hang-up keeps the conversation");
         assert_eq!(
             agent.notices().last().map(String::as_str),
@@ -818,7 +819,7 @@ mod tests {
         for (name, log) in CAPTURES {
             let [first, second] = <[String; 2]>::try_from(opened(log)).expect("two conversations");
             let mut agent = Agent::in_dir("/home/user/scratch");
-            agent.step(Input::Spawned);
+            agent.spawned();
             play(&mut agent, log);
             assert_eq!(*agent.s.phase(), Phase::Ready { session: second.clone() }, "{name}");
             assert!(agent.s.transcript.cleared_through().is_some(), "{name}");
@@ -860,7 +861,7 @@ mod tests {
     fn copilots_rename_command_titles_the_conversation() {
         let log = include_bytes!("../../../tests/fixtures/acp/copilot-1.0.124-rename-command.log");
         let mut agent = Agent::in_dir("/home/user/scratch");
-        agent.step(Input::Spawned);
+        agent.spawned();
         play(&mut agent, log);
         assert!(matches!(agent.s.phase(), Phase::Ready { .. }));
         let title = agent.s.transcript.conversation().and_then(|conversation| conversation.title.clone());
@@ -891,7 +892,7 @@ mod tests {
     #[test]
     fn the_scripted_clear_replays_into_a_new_conversation_with_its_model() {
         let mut agent = Agent::in_dir("/home/user/scratch");
-        agent.step(Input::Spawned);
+        agent.spawned();
         play(&mut agent, SCRIPTED);
         assert_eq!(
             *agent.s.phase(),

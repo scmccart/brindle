@@ -13,7 +13,10 @@
 //!   agent's `session/new` gets ([`platform::agent_directory`]), which is
 //!   the spawn's and the listed `cwd`; it goes to a holder that speaks H1
 //!   3 as `SPAWN_PIPES`. Its `SPAWNED` reaches the client before any of
-//!   its events; then `initialize` goes out ([`Input::Spawned`]).
+//!   its events; then the session joins its process's connection
+//!   (`acp::share`, one member alone until the core shares processes)
+//!   under slot 1, the connection's `initialize` goes out, and its answer
+//!   steps [`Input::Joined`] (`agent_greet`, `agent_output`).
 //! - **Stepping:** the agent's stdout, the holder's exit and stderr tail,
 //!   the attached client's commands and the reducer's own wake-ups
 //!   ([`Output::wake`]) each step the reducer, under `catch_unwind`: a
@@ -130,8 +133,9 @@ use super::{Core, log};
 use crate::acp::checkpoint;
 use crate::acp::lines::Partial;
 use crate::acp::reduce::{
-    self, AgentSession, Command, Input, ListAnswer, Managed, Output, Refused, Settled, Store, ThreadGone,
+    self, AgentSession, Command, Input, ListAnswer, Managed, Output, Refused, Release, Settled, Store, ThreadGone,
 };
+use crate::acp::share::{Connection, Greeting, Sharing};
 use crate::server::event_loop::{EventLoop, Token};
 use crate::server::fault;
 use crate::server::platform;
@@ -209,6 +213,14 @@ pub(super) struct Agent {
     /// still has the session. Memory only, as a watch is its connection's:
     /// a core restart or a reattach drops it, and the client watches again.
     watch: Option<(Token, ThreadId)>,
+    /// Its agent process's connection while the process is greeted
+    /// (OpenSpec change `agents-shared-process`, decision 4): until the
+    /// core keeps agent processes of their own (task group 4), each agent
+    /// session's process has this one member, and the connection only
+    /// sends `initialize` and reads its answer, which steps
+    /// [`Input::Joined`]. Memory only: an adopted session still waiting for
+    /// its process is greeted again.
+    greeting: Option<Connection>,
 }
 
 /// An `AGENT_RESTART` waiting for its agent's exit, and the directory the
@@ -271,6 +283,7 @@ impl Agent {
         self.stderr = None;
         self.wake = None;
         self.login_restart = None;
+        self.greeting = None;
         self.forget_stored();
     }
 
@@ -332,6 +345,7 @@ impl Agent {
             reads: Reads::default(),
             asked: Vec::new(),
             watch: None,
+            greeting: None,
         }
     }
 
@@ -626,7 +640,9 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
     let bytes: &[u8] = match input {
         Input::Stdout(bytes) => bytes,
         Input::Command(Command::Prompt { text, .. }) => text.as_bytes(),
-        Input::Spawned
+        Input::Joined { .. }
+        | Input::TooLong { .. }
+        | Input::Authenticated
         | Input::OutputLost
         | Input::Exited { .. }
         | Input::Lost { .. }
@@ -1368,12 +1384,6 @@ impl<L: EventLoop> Core<L> {
         input: Input<'_>,
     ) -> Option<Result<(), Refused>> {
         let now = Instant::now();
-        // Each agent process is a run of its conversation, for the usage
-        // ledger (`agents-usage-ledger`, decision 4): a spawn, a restart
-        // and a clear's new agent all start with `Spawned`.
-        if matches!(input, Input::Spawned) {
-            self.mint_usage_run(id);
-        }
         let agent = self.sessions.get_mut(&id)?.agent()?;
         let Acp::Running(acp) = &mut agent.acp else {
             return None;
@@ -1381,6 +1391,80 @@ impl<L: EventLoop> Core<L> {
         match guarded_step(id, acp, input, now) {
             Stepped::Clean(output) => self.agent_apply(id, output, Delivery::Events),
             Stepped::Faulted(output) => self.agent_faulted(id, output),
+        }
+    }
+
+    /// Agent session `id`'s agent process started (its `SPAWNED`, after its
+    /// client has it): a new run of its conversation for the usage ledger
+    /// (`agents-usage-ledger`, decision 4: a spawn, a restart and a clear's
+    /// new agent each start one), then the process is greeted.
+    pub(super) fn agent_spawned(&mut self, id: SessionId) {
+        self.mint_usage_run(id);
+        self.agent_greet(id);
+    }
+
+    /// Greets the agent process of session `id` when the session waits for
+    /// it (OpenSpec change `agents-shared-process`, decision 4): a
+    /// connection of one member, the session joined under its slot, and
+    /// `initialize` written under slot 0. Its answer steps
+    /// [`Input::Joined`] ([`Core::agent_output`]).
+    fn agent_greet(&mut self, id: SessionId) {
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        let live = session.life.is_live();
+        let holder = session.holder;
+        let Some(agent) = session.agent() else {
+            return;
+        };
+        let Acp::Running(acp) = &mut agent.acp else {
+            return;
+        };
+        if !live || !acp.joining() {
+            return;
+        }
+        let mut connection = Connection::new(Sharing::Alone);
+        // A new connection's first slot is always free.
+        if let Ok(slot) = connection.join(id) {
+            acp.join(slot);
+        }
+        let line = connection.greet(VERSION, acp.offers_terminals());
+        agent.greeting = Some(connection);
+        for message in h1::input_messages(id, line) {
+            self.send_holder(holder, message);
+        }
+    }
+
+    /// Bytes of agent session `id`'s stdout: read by its process's
+    /// connection while the greeting is out, then stepped as stdout, and
+    /// the greeting's answer, once read, steps [`Input::Joined`]. The
+    /// session reads no line before it has joined, so the greeting's answer
+    /// is the connection's alone.
+    pub(super) fn agent_output(&mut self, id: SessionId, bytes: &[u8]) {
+        let settled = self
+            .sessions
+            .get_mut(&id)
+            .and_then(|session| session.agent())
+            .and_then(|agent| {
+                let connection = agent.greeting.as_mut()?;
+                // Routing reads the lines only for the greeting's answer:
+                // the session takes the bytes as they came.
+                let _routed = connection.route(bytes);
+                let settled = match connection.greeting() {
+                    Greeting::Greeted(_) | Greeting::Failed { .. } => true,
+                    Greeting::Unsent | Greeting::Sent { .. } => false,
+                };
+                agent.greeting.take_if(|_| settled)
+            });
+        self.agent_step(id, Input::Stdout(bytes));
+        if let Some(connection) = settled {
+            let greeted = match connection.greeting() {
+                Greeting::Greeted(greeted) => Ok(greeted),
+                Greeting::Failed { message } => Err(message.as_str()),
+                // Settled above.
+                Greeting::Unsent | Greeting::Sent { .. } => return,
+            };
+            self.agent_step(id, Input::Joined { greeted });
         }
     }
 
@@ -1425,7 +1509,7 @@ impl<L: EventLoop> Core<L> {
             stdin,
             reply,
             checkpoint,
-            hang_up,
+            release,
             wake,
             listed,
             terminals,
@@ -1510,6 +1594,12 @@ impl<L: EventLoop> Core<L> {
                 self.send_holder(holder, message);
             }
         }
+        // Until the core keeps agent processes of their own (task group 4),
+        // each session's process is its own: either release hangs it up.
+        let hang_up = match release {
+            Some(Release::End | Release::Restart) => true,
+            None => false,
+        };
         if hang_up {
             // An agent that refused a clear's second conversation is hung
             // up to start again with the restart the clear carried
@@ -1810,8 +1900,12 @@ impl<L: EventLoop> Core<L> {
             Stepped::Clean(output) => self.agent_apply(id, output, Delivery::Events),
             Stepped::Faulted(output) => self.agent_faulted(id, output),
         };
+        // One stored before its agent was greeted (a never-checkpointed
+        // session, or a continue stored with its spawn) is greeted now: its
+        // agent was sent nothing it answered, so it starts as at a spawn.
+        self.agent_greet(id);
         if !tail.is_empty() {
-            self.agent_step(id, Input::Stdout(tail));
+            self.agent_output(id, tail);
         }
     }
 
@@ -2083,11 +2177,10 @@ mod tests {
         let mut acp = AgentSession::new("/home/u".into(), "test".into(), PathStyle::Posix);
         let now = Instant::now();
         let lines = [
-            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"fake","version":"1"}}}"#,
             r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}"#,
             r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"session_info_update","title":"Hello.txt file creation","updatedAt":"2026-11-28T19:05:19.463Z"}}}"#,
         ];
-        reduce::step(&mut acp, Input::Spawned, now);
+        reduce::greeted(&mut acp, serde_json::json!({"protocolVersion": 1, "agentInfo": {"name": "fake", "version": "1"}}), now);
         for line in lines {
             reduce::step(&mut acp, Input::Stdout(format!("{line}\n").as_bytes()), now);
         }
@@ -2114,10 +2207,9 @@ mod tests {
     fn a_fault_fails_the_agent_with_its_reason_and_leaves_it_running() {
         let mut acp = AgentSession::new("/home/u".into(), "test".into(), PathStyle::Posix);
         let now = Instant::now();
-        let Stepped::Clean(output) = guarded_step(1, &mut acp, Input::Spawned, now) else {
-            panic!("the start faulted");
+        let Stepped::Clean(_) = guarded_step(1, &mut acp, Input::Tick, now) else {
+            panic!("a step with no fault faulted");
         };
-        assert!(!output.stdin.is_empty(), "initialize goes out");
         // What `guarded_step` steps when the reducer panics: the agent
         // fails with the panic's text.
         let caught = panic::catch_unwind(|| panic!("boom")).unwrap_err();
@@ -2127,7 +2219,7 @@ mod tests {
             acp.transcript().agent(),
             AgentState::Failed { message } if message.contains("boom")
         ));
-        assert!(!output.hang_up, "the agent runs on");
+        assert_eq!(output.release, None, "the agent runs on");
 
         // What a faulted step does to the core's agent (decision 6): what
         // its holder stores is forgotten, so the checkpoint after the fault
