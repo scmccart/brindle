@@ -58,23 +58,23 @@ Written to the user's answers of 2026-12-15 (design.md, "Questions for the user"
 
 ## 5. Brindle: config, requests, and the settings switch
 
-- [ ] 5.1 Add `share_process` to agent profiles (`true` by default), a config error naming a terminal profile that sets it; verify `src/config.rs` unit tests for the default, `false`, and the terminal profile's finding
-- [ ] 5.2 Carry `alone` from `share_process` in `agent_spawn_request` and the restart request (`src/agent/spawn.rs`, `src/server/agent.rs`); verify unit tests for both values and that a fork's continue sends the profile's value
-- [ ] 5.3 Add the "Share agent process" switch with its note to the agent profile editor beside "Run commands", built with `brindle-ui`'s `Switch` (shadcn/ui Switch, design R1), `Values.share_process` writing `share_process = false` or removing the key; verify `src/settings_dialog/profiles.rs` model tests and a GPUI test-window test that toggles and saves it, and that a terminal profile's editor shows no switch
-- [ ] 5.4 Document `share_process` and sharing in README.md (agent profiles, what a crash does, the warm minute, the opt-out and what it does to a Codex fork) and `docs/code-map.md`'s settings entry; verify both name the key and its default
+- [x] 5.1 Add `share_process` to agent profiles (`true` by default), a config error naming a terminal profile that sets it; verify `src/config.rs` unit tests for the default, `false`, and the terminal profile's finding
+- [x] 5.2 Carry `alone` from `share_process` in `agent_spawn_request` and the restart request (`src/agent/spawn.rs`, `src/server/agent.rs`); verify unit tests for both values and that a fork's continue sends the profile's value
+- [x] 5.3 Add the "Share agent process" switch with its note to the agent profile editor beside "Run commands", built with `brindle-ui`'s `Switch` (shadcn/ui Switch, design R1), `Values.share_process` writing `share_process = false` or removing the key; verify `src/settings_dialog/profiles.rs` model tests and a GPUI test-window test that toggles and saves it, and that a terminal profile's editor shows no switch
+- [x] 5.4 Document `share_process` and sharing in README.md (agent profiles, what a crash does, the warm minute, the opt-out and what it does to a Codex fork) and `docs/code-map.md`'s settings entry; verify both name the key and its default
 
 ## 6. End-to-end and manual checks
 
-- [ ] 6.1 Update `agent-fork-message` and `agent-fork-whole` (`tests/e2e/cases/agent_air_sessions.rs`) so the fork's zone runs in the source's fake agent process and its script serves both sessions with the multi-session steps; verify `BRINDLE_E2E=1 cargo test --test e2e -- agent-fork` under `scripts/with-xvfb` in a `systemd-run --user --scope`
-- [ ] 6.2 Add `agent-shared-process`: two zones of one profile list one pid in `brindle-remote list --json` (the case's own server directory), a prompt in each is answered, `/exit` in one leaves the other answering, and the last close leaves no agent; record it in `docs/reference/e2e-audit-ledger.md`; verify the case passes under `scripts/with-xvfb`
-- [ ] 6.3 Audit the e2e cases that open two agent zones of one profile for scripts that assumed two processes, setting `share_process = false` in their configs where they need two, and the cases that expect an agent gone soon after its zone closes (`agent-exit-*` among them), passing `BRINDLE_TEST_AGENT_WARM_MS` to their core or expecting the warm minute; verify the whole e2e suite passes under `scripts/with-xvfb`
-- [ ] 6.4 Add the manual checks to `docs/manual-checks/README.md`: real Claude and Codex with two zones and overlapping turns, a Codex fork continued in a split, the same fork with `share_process = false` showing Codex's refusal in the new zone, a zone opened within a minute of closing the last one joining the warm process, and two zones of a killed adapter each continuing; verify the entries name the steps and the expected result
+- [x] 6.1 Update `agent-fork-message` and `agent-fork-whole` (`tests/e2e/cases/agent_air_sessions.rs`) so the fork's zone runs in the source's fake agent process and its script serves both sessions with the multi-session steps; verify `BRINDLE_E2E=1 cargo test --test e2e -- agent-fork` under `scripts/with-xvfb` in a `systemd-run --user --scope`
+- [x] 6.2 Add `agent-shared-process`: two zones of one profile list one pid in `brindle-remote list --json` (the case's own server directory), a prompt in each is answered, `/exit` in one leaves the other answering, and the last close leaves no agent; record it in `docs/reference/e2e-audit-ledger.md`; verify the case passes under `scripts/with-xvfb`
+- [x] 6.3 Audit the e2e cases that open two agent zones of one profile for scripts that assumed two processes, setting `share_process = false` in their configs where they need two, and the cases that expect an agent gone soon after its zone closes (`agent-exit-*` among them), passing `BRINDLE_TEST_AGENT_WARM_MS` to their core or expecting the warm minute; verify the whole e2e suite passes under `scripts/with-xvfb`
+- [x] 6.4 Add the manual checks to `docs/manual-checks/README.md`: real Claude and Codex with two zones and overlapping turns, a Codex fork continued in a split, the same fork with `share_process = false` showing Codex's refusal in the new zone, a zone opened within a minute of closing the last one joining the warm process, and two zones of a killed adapter each continuing; verify the entries name the steps and the expected result
 
 ## 7. Integration
 
-- [ ] 7.1 Run `cargo test --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `cargo test -p brindle --test architecture`; verify all pass on Linux
+- [x] 7.1 Run `cargo test --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `cargo test -p brindle --test architecture`; verify all pass on Linux
 - [ ] 7.2 Have the brindle-windows session run the agents and holder real-role tests and the Windows agent e2e cases (`windows-agent-prompt-stdin`, `windows-agent-attach`) on Windows; verify its report, labelled as its own (`testing R11`, `R17`)
-- [ ] 7.3 Run `openspec validate agents-shared-process --strict`; verify it reports the change valid
+- [x] 7.3 Run `openspec validate agents-shared-process --strict`; verify it reports the change valid
 
 ## Workflow follow-up
 
