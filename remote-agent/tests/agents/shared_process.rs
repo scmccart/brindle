@@ -143,6 +143,135 @@ fn turns_overlap_and_a_permission_and_a_cancel_stay_in_their_session() {
     assert_eq!(cancels[0]["params"]["sessionId"], json!("s2"));
 }
 
+/// Decision 12: two prompts of about 11 MiB each, together past the
+/// holder's 16 MiB of stdin, both reach an agent that reads late, whole:
+/// the second waits in its slot until the agent has shown it read the
+/// first.
+#[test]
+fn two_large_image_prompts_both_reach_the_agent_whole() {
+    use support::fake_agent::{hash, png_bytes, prompt_summaries};
+    const SEES: &str = r#"{"promptCapabilities":{"embeddedContext":true,"image":true}}"#;
+    const MIB: usize = 1024 * 1024;
+    let (mut dir, mut client) = agent_core("share-images", &[]);
+    let (mut script, _) = two_sessions(&dir, "images", SEES);
+    let summaries = script.record_prompts();
+    // It reads nothing more until both prompts have been asked for.
+    let gate = script.gate();
+    script
+        .step("expect-in s1 session/prompt")
+        .step(said_in("s1", "one"))
+        .step(ends_in("s1"))
+        .step("expect-in s2 session/prompt")
+        .step(said_in("s2", "two"))
+        .step(ends_in("s2"));
+    let [(a, _), (b, _)] = both_ready(&mut client, &mut dir, &script.write());
+    let images: Vec<Vec<u8>> = (0..4).map(|n| png_bytes(4 * MIB, 10 + n)).collect();
+    for (n, image) in images.iter().enumerate() {
+        let id = if n < 2 { a } else { b };
+        client.upload(id, n as u64 + 1, client::UploadKind::Png, &format!("{n}.png"), image).unwrap();
+    }
+    let upload = |upload: u64| client::PromptAttachment::Upload { upload };
+    client.prompt_with(a, "first", vec![upload(1), upload(2)]).unwrap();
+    client.prompt_with(b, "second", vec![upload(3), upload(4)]).unwrap();
+    gate.open();
+    client.transcript_until(a, "has its turn", ended(1));
+    client.transcript_until(b, "has its turn", ended(1));
+    let summed = prompt_summaries(&summaries);
+    assert_eq!(summed.len(), 2);
+    for (parts, pair) in summed.iter().zip(images.chunks(2)) {
+        assert_eq!(parts.len(), 3, "{parts:?}");
+        for (part, image) in parts[1..].iter().zip(pair) {
+            assert_eq!((part["bytes"].clone(), part["hash"].clone()), (json!(image.len()), json!(hash(image))));
+        }
+    }
+}
+
+/// Lines every member counts (a request naming no session) are answered
+/// once, and a session's updates sent before its `session/new` answer
+/// (as Copilot sends its commands) reach the session that opens it.
+#[test]
+fn a_line_for_everyone_is_answered_once_and_early_updates_reach_their_session() {
+    let (mut dir, mut client) = agent_core("share-everyone", &[]);
+    let (mut script, record) = initialized(&dir.path, "everyone", CLOSES);
+    let all = dir.path.join("everyone.all.jsonl");
+    script.step(format!("record-all {}", all.display()));
+    let commands = json!({"sessionUpdate": "available_commands_update",
+        "availableCommands": [{"name": "compact", "description": "Compacts", "input": null}]});
+    script
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#)
+        .step("expect session/new")
+        .step(update_in("s2", commands))
+        .step(r#"respond {"sessionId":"s2"}"#)
+        .step(r#"send {"jsonrpc":"2.0","id":"v1","method":"_vendor/ask","params":{}}"#)
+        .step(r#"expect-response "v1""#)
+        .step("expect-in s1 session/prompt")
+        .step(said_in("s1", "after"))
+        .step(ends_in("s1"));
+    let [(a, _), (b, _)] = both_ready(&mut client, &mut dir, &script.write());
+    client.transcript_until(b, "has the early commands", |log| log.commands().len() == 1);
+    assert!(client.transcript(a).commands().is_empty(), "the commands are the second session's");
+    client.prompt(a, "go").unwrap();
+    client.transcript_until(a, "has its turn", ended(1));
+    assert_eq!(responses(&record).iter().filter(|value| value["id"] == "v1").count(), 1);
+    // Everything the agent read: the answer came once.
+    let read = recorded(&all);
+    assert_eq!(read.iter().filter(|value| value["id"] == "v1").count(), 1, "{read:?}");
+}
+
+/// Decision 11: the process's stream pauses while one member's client is
+/// behind; once it reads again, both members' logs are whole.
+#[test]
+fn a_slow_client_of_one_member_loses_neither_log() {
+    const COUNT: usize = 60;
+    let (mut dir, mut fast) = agent_core("share-slow", &[]);
+    let mut slow = TestClient::hello(&dir.path, "token-share-slow-other");
+    let (mut script, _) = two_sessions(&dir, "slow", CLOSES);
+    script.step("expect-in s1 session/prompt").step("expect-in s2 session/prompt");
+    for n in 0..COUNT {
+        for session in ["s1", "s2"] {
+            script.step(said_in(session, &format!("{session}-{n:03}:{}", "x".repeat(128 * 1024))));
+            script.step(update_in(session, json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "next"}})));
+        }
+    }
+    script.step(ends_in("s1")).step(ends_in("s2"));
+    let script = script.write();
+    let (a, pid) = spawned(&mut fast, &mut dir, client_agent(&script));
+    fast.transcript_until(a, "is ready", ready);
+    let (b, b_pid) = spawned(&mut slow, &mut dir, client_agent(&script));
+    slow.transcript_until(b, "is ready", ready);
+    assert_eq!(pid, b_pid);
+    fast.prompt(a, "first").unwrap();
+    // The slow client sends its prompt, then reads nothing for a while as
+    // the flood passes its marks, then reads with pauses; the fast one
+    // reads as it comes.
+    let req = 9_000;
+    slow.send(client::ToCore::AgentPrompt(client::AgentPrompt::text(req, b, "second")));
+    let (log, log_b) = std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            throttle(Duration::from_secs(1));
+            let mut seen = 0;
+            slow.transcript_until(b, "has its whole turn", |log| {
+                let now = agent_says(log).len();
+                if now >= seen + 8 {
+                    seen = now;
+                    throttle(Duration::from_millis(50));
+                }
+                ended(COUNT)(log)
+            })
+        });
+        let log = fast.transcript_until(a, "has its whole turn", ended(COUNT));
+        (log, reader.join().expect("the slow reader"))
+    });
+    for (log, session) in [(log, "s1"), (log_b, "s2")] {
+        let said = agent_says(&log);
+        assert_eq!(said.len(), COUNT);
+        for (n, line) in said.iter().enumerate() {
+            assert!(line.starts_with(&format!("agent: {session}-{n:03}:")), "{n}: {}", &line[..20]);
+        }
+    }
+}
+
 #[test]
 fn closing_one_of_two_closes_its_acp_session_and_leaves_the_other() {
     let (mut dir, mut client) = agent_core("share-close", &[]);
