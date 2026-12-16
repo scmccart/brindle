@@ -108,9 +108,11 @@ pub enum Field {
     Options,
     /// An agent's run commands (`terminals`) switch.
     Terminals,
+    /// An agent's "Share agent process" (`share_process`) switch.
+    ShareProcess,
 }
 
-pub const FIELDS: [Field; 22] = [
+pub const FIELDS: [Field; 23] = [
     Field::Name,
     Field::Type,
     Field::Remote,
@@ -130,6 +132,7 @@ pub const FIELDS: [Field; 22] = [
     Field::Env,
     Field::Options,
     Field::Terminals,
+    Field::ShareProcess,
     Field::Theme,
     Field::FontSize,
     Field::Default,
@@ -208,6 +211,7 @@ impl Field {
             Field::AttachmentsDir => "Attachments",
             Field::Options => "Starting options",
             Field::Terminals => "Run commands",
+            Field::ShareProcess => "Share agent process",
         }
     }
 
@@ -234,7 +238,8 @@ impl Field {
             | Field::Engine
             | Field::ConnectAtLaunch
             | Field::Options
-            | Field::Terminals => "",
+            | Field::Terminals
+            | Field::ShareProcess => "",
         }
     }
 
@@ -365,6 +370,9 @@ struct Values {
     options: Vec<OptionRow>,
     /// An agent's `terminals`: kept while a terminal profile is edited.
     terminals: bool,
+    /// An agent's `share_process` (OpenSpec change `agents-shared-process`,
+    /// decision 15): kept while a terminal profile is edited.
+    share_process: bool,
     texts: [String; TEXT_FIELDS.len()],
     /// `None` follows the global theme.
     theme: Option<String>,
@@ -450,6 +458,7 @@ impl Values {
             kind: p.kind(),
             options,
             terminals: p.terminals(),
+            share_process: p.share_process(),
             texts,
             theme: p.theme.clone(),
             remote: kind,
@@ -594,7 +603,8 @@ impl ProfileEditor {
             | Field::ConnectAtLaunch
             | Field::AttachmentsDir
             | Field::Options
-            | Field::Terminals => Vec::new(),
+            | Field::Terminals
+            | Field::ShareProcess => Vec::new(),
         }
     }
 
@@ -642,7 +652,7 @@ impl ProfileEditor {
             .filter(|f| !f.container_only() || self.values.remote == RemoteKind::Container)
             .filter(|f| !f.remote_only() || self.values.remote != RemoteKind::Local)
             .filter(|f| *f != Field::Type || new)
-            .filter(|f| !matches!(f, Field::Options | Field::Terminals) || agent)
+            .filter(|f| !matches!(f, Field::Options | Field::Terminals | Field::ShareProcess) || agent)
             .filter(|f| *f != Field::AttachmentsDir || (agent && self.values.remote != RemoteKind::Local))
             .collect()
     }
@@ -686,7 +696,8 @@ impl ProfileEditor {
             | Field::ConnectAtLaunch
             | Field::AttachmentsDir
             | Field::Options
-            | Field::Terminals => 0,
+            | Field::Terminals
+            | Field::ShareProcess => 0,
         }
     }
 
@@ -715,7 +726,8 @@ impl ProfileEditor {
             | Field::ConnectAtLaunch
             | Field::AttachmentsDir
             | Field::Options
-            | Field::Terminals => None,
+            | Field::Terminals
+            | Field::ShareProcess => None,
         }
     }
 
@@ -760,7 +772,8 @@ impl ProfileEditor {
             | Field::ConnectAtLaunch
             | Field::AttachmentsDir
             | Field::Options
-            | Field::Terminals => {}
+            | Field::Terminals
+            | Field::ShareProcess => {}
         }
     }
 
@@ -779,6 +792,15 @@ impl ProfileEditor {
 
     pub fn toggle_terminals(&mut self) {
         self.values.terminals = !self.values.terminals;
+    }
+
+    /// The Share agent process switch (`share_process`).
+    pub fn share_process(&self) -> bool {
+        self.values.share_process
+    }
+
+    pub fn toggle_share_process(&mut self) {
+        self.values.share_process = !self.values.share_process;
     }
 
     /// The option rows as `(id, key, value)`, in the order shown.
@@ -962,6 +984,7 @@ impl ProfileEditor {
         profile.options = options;
         if agent {
             profile.set_terminals((!self.values.terminals).then_some(false));
+            profile.set_share_process((!self.values.share_process).then_some(false));
         }
         Ok(profile)
     }
@@ -1486,6 +1509,11 @@ impl ProfilesState {
                     (true, true) => "on",
                     (true, false) => "off",
                 };
+                let share = match (agent, editor.share_process()) {
+                    (false, _) => "-",
+                    (true, true) => "on",
+                    (true, false) => "off",
+                };
                 let options = if agent {
                     let rows: Vec<String> = editor.option_rows().map(|(_, key, value)| format!("{key}={value}")).collect();
                     format!("[{}]", rows.join(", "))
@@ -1493,7 +1521,7 @@ impl ProfilesState {
                     "-".to_string()
                 };
                 format!(
-                    "--- settings section={section} mode=editor name={:?} field={:?} theme={:?} default={} remote={} connect_at_launch={} kind={} terminals={} options={} invalid={:?} can_save={} error={:?}\n",
+                    "--- settings section={section} mode=editor name={:?} field={:?} theme={:?} default={} remote={} connect_at_launch={} kind={} terminals={} options={} share={} invalid={:?} can_save={} error={:?}\n",
                     editor.text(Field::Name),
                     field,
                     editor.theme().unwrap_or("follow global"),
@@ -1504,6 +1532,7 @@ impl ProfilesState {
                     kind_label(editor.kind()),
                     terminals,
                     options,
+                    share,
                     invalid,
                     invalid.is_empty(),
                     error
@@ -1690,6 +1719,7 @@ impl SettingsDialog {
             Field::Default => (!editor.default_locked()).then(|| self.default_handle.clone()),
             Field::ConnectAtLaunch => Some(self.connect_handle.clone()),
             Field::Terminals => Some(self.terminals_handle.clone()),
+            Field::ShareProcess => Some(self.share_process_handle.clone()),
             Field::Theme | Field::Type | Field::Remote | Field::Engine => {
                 self.profile_select(field).map(|s| s.focus_handle(cx))
             }
@@ -1754,7 +1784,8 @@ impl SettingsDialog {
                 | Field::ContainerUser
                 | Field::ConnectAtLaunch
                 | Field::AttachmentsDir
-                | Field::Terminals => stops.extend(self.profile_field_handle(editor, field, cx)),
+                | Field::Terminals
+                | Field::ShareProcess => stops.extend(self.profile_field_handle(editor, field, cx)),
             }
         }
         stops
@@ -1982,6 +2013,7 @@ impl SettingsDialog {
                 Field::Default => this.render_default_toggle(editor, cx),
                 Field::ConnectAtLaunch => this.render_connect_toggle(editor, cx),
                 Field::Terminals => this.render_terminals_toggle(editor, cx),
+                Field::ShareProcess => this.render_share_process_toggle(editor, cx),
                 Field::Options => this.render_options(editor, &errors, cx),
                 Field::AttachmentsDir
                 | Field::Name
@@ -2173,6 +2205,42 @@ impl SettingsDialog {
                         toggle(this, window, cx)
                     }))
                     .child("Let the agent have commands run on its host as you, outside its own sandbox"),
+            )
+            .into_any_element()
+    }
+
+    /// The "Share agent process" switch (`share_process`) and its note
+    /// (OpenSpec change `agents-shared-process`, question 11), laid out as
+    /// the "Run commands" row.
+    fn render_share_process_toggle(&self, editor: &ProfileEditor, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.ui_theme().muted_foreground;
+        let toggle = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.edit_profile(window, cx, |e| e.toggle_share_process());
+        };
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .child(
+                Switch::new("profile-share-process", Field::ShareProcess.label(), editor.share_process())
+                    .focus(&self.share_process_handle)
+                    .on_click(cx.listener(move |this, _: &bool, window, cx| toggle(this, window, cx)))
+                    .hit_target(field_name(Field::ShareProcess.label())),
+            )
+            .child(
+                div()
+                    .id("profile-share-process-note")
+                    .text_xs()
+                    .text_color(muted)
+                    // The note is the switch's label: a click on it toggles too.
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        window.focus(&this.share_process_handle, cx);
+                        toggle(this, window, cx)
+                    }))
+                    .child("Zones of this profile use one agent process; a crash stops them all"),
             )
             .into_any_element()
     }
@@ -3148,9 +3216,13 @@ quoted = "true"
         let shows = |editor: &ProfileEditor, field| editor.visible_fields().contains(&field);
         assert!(shows(editor, Field::Type));
         assert!(!shows(editor, Field::Options) && !shows(editor, Field::Terminals) && !shows(editor, Field::AttachmentsDir));
+        assert!(!shows(editor, Field::ShareProcess), "a terminal profile has no Share agent process switch");
         editor.choose(Field::Type, 1);
         assert_eq!((editor.kind(), editor.title().as_str()), (ProfileKind::Agent, "New agent profile"));
         assert!(shows(editor, Field::Options) && shows(editor, Field::Terminals) && !shows(editor, Field::AttachmentsDir));
+        let fields = editor.visible_fields();
+        let at = |field| fields.iter().position(|f| *f == field);
+        assert_eq!(at(Field::ShareProcess), at(Field::Terminals).map(|n| n + 1), "beside Run commands: {fields:?}");
         assert_eq!(editor.choice_index(Field::Type), Some(1));
         assert_eq!(editor.choice_labels(Field::Type, &[]), ["terminal", "agent"]);
         for remote in [RemoteKind::Ssh, RemoteKind::Container] {
@@ -3238,10 +3310,15 @@ quoted = "true"
         editor.toggle_terminals();
         assert!(!state.editor_result().unwrap().unwrap().terminals());
         let editor = state.editor_mut().unwrap();
+        assert!(editor.share_process(), "sharing is the default");
+        editor.toggle_share_process();
+        assert!(!state.editor_result().unwrap().unwrap().share_process());
+        let editor = state.editor_mut().unwrap();
         editor.choose(Field::Type, 0);
         let terminal = state.editor_result().unwrap().unwrap();
         assert_eq!(terminal.kind(), ProfileKind::Terminal);
         assert!(terminal.options.is_empty() && terminal.terminals());
+        assert!(terminal.share_process_key.is_none(), "a terminal profile writes no share_process");
         let editor = state.editor_mut().unwrap();
         editor.choose(Field::Type, 1);
         assert_eq!(editor.option_rows().count(), 1, "kept while open");
@@ -3353,19 +3430,20 @@ quoted = "true"
         let mut state = agent_editor(&f);
         let line = state.describe(&None, "option 1 key");
         assert!(
-            line.contains("connect_at_launch=- kind=agent terminals=on options=[Fast mode=true, model=fast, quoted=true] invalid=[]"),
+            line.contains("connect_at_launch=- kind=agent terminals=on options=[Fast mode=true, model=fast, quoted=true] share=on invalid=[]"),
             "{line}"
         );
         let editor = state.editor_mut().unwrap();
         editor.toggle_terminals();
+        editor.toggle_share_process();
         let id = editor.add_option().unwrap();
         editor.set_option_value(id, "x");
         let line = state.describe(&None, "");
-        assert!(line.contains("terminals=off") && line.contains("invalid=[\"option 4 key\"]"), "{line}");
+        assert!(line.contains("terminals=off") && line.contains("share=off") && line.contains("invalid=[\"option 4 key\"]"), "{line}");
         state.discard();
         state.select(0);
         state.start_edit(&themes()).unwrap();
         let line = state.describe(&None, "");
-        assert!(line.contains("kind=terminal terminals=- options=- invalid=[]"), "{line}");
+        assert!(line.contains("kind=terminal terminals=- options=- share=- invalid=[]"), "{line}");
     }
 }

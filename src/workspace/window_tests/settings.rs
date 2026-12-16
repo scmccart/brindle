@@ -813,7 +813,7 @@ fn option_rows_with_problems_are_marked_and_block_save() {
         w.action("settings_next_field");
     }
     let shown = w.shown();
-    assert!(shown.contains("options=[mode=plan, mode=plan] invalid=[\"option 2 key\"] can_save=false"), "{shown}");
+    assert!(shown.contains("options=[mode=plan, mode=plan] share=on invalid=[\"option 2 key\"] can_save=false"), "{shown}");
     w.keys("enter");
     w.send("fast");
     let shown = w.shown();
@@ -881,6 +881,42 @@ fn an_agent_profiles_type_options_and_run_commands_by_presses() {
     w.press("settings-field:Run commands");
     assert!(w.shown().contains("terminals=on"), "the switch again: {}", w.shown());
     assert_eq!(w.config_text(), CONFIG, "the presses wrote");
+}
+
+/// `agents-shared-process` 5.3: the agent editor's "Share agent process"
+/// switch, beside "Run commands", toggles by a press and by space; a save
+/// writes `share_process = false`, and turning it back on and saving
+/// removes the key. A terminal profile's editor shows no such switch.
+#[test]
+fn the_share_agent_process_switch_toggles_and_saves() {
+    let config = format!("{CONFIG}\n{AGENT_TABLE}");
+    let mut w = opened(&config);
+    w.actions(&["settings_last", "settings_edit"]);
+    assert!(w.shown().contains("options=[] share=on"), "{}", w.shown());
+    let over = w.hit_or_panic("settings-field:Directory");
+    wheel_to(&mut w, "settings-field:Share agent process", over);
+    w.press("settings-field:Share agent process");
+    assert_eq!(w.stop().as_deref(), Some("Share agent process"));
+    assert!(w.shown().contains("share=off"), "the press: {}", w.shown());
+    w.keys("space");
+    assert!(w.shown().contains("share=on"), "space: {}", w.shown());
+    w.keys("space");
+    w.action("settings_confirm");
+    let written = w.config_text();
+    let want = config.replace("env = { AGENT_LOG = \"debug\" }\n", "env = { AGENT_LOG = \"debug\" }\nshare_process = false\n");
+    assert_eq!(written, want, "the saved config");
+
+    w.action("settings_edit");
+    assert!(w.shown().contains("share=off"), "reopened: {}", w.shown());
+    // The same point of the editor's scrolling part as before.
+    wheel_to(&mut w, "settings-field:Share agent process", over);
+    w.press("settings-field:Share agent process");
+    w.action("settings_confirm");
+    assert_eq!(w.config_text(), config, "turned back on, the key goes");
+
+    let mut w = editing_shell(&config);
+    assert!(w.shown().contains("kind=terminal") && w.shown().contains("share=-"), "{}", w.shown());
+    assert_eq!(w.hit("settings-field:Share agent process"), Err(crate::pointer_hook::Miss::Absent), "no switch for a terminal profile");
 }
 
 /// `--double-click @settings-row:Agent`: a double click on an agent

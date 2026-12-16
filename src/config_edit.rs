@@ -639,6 +639,9 @@ fn write_profile(table: &mut dyn TableLike, opened: Option<&Profile>, p: &Profil
         if changed(&|o| o.terminals() == p.terminals()) {
             set_or_remove(table, "terminals", (!p.terminals()).then(|| Value::from(false)));
         }
+        if changed(&|o| o.share_process() == p.share_process()) {
+            set_or_remove(table, "share_process", (!p.share_process()).then(|| Value::from(false)));
+        }
     }
     // The removed tmux settings: saving a profile cleans them out of it.
     for key in ["tmux", "tmux_session", "tmux_args"] {
