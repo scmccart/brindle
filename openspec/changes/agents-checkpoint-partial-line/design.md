@@ -275,6 +275,16 @@ The user chose option 1 (append the partial line's new bytes with `CHECKPOINT_AP
     - *Alternatives:* reuse `Adoption` with a changed meaning.
     - *Why:* `Adoption` still decides draining, placement, and `SERVER_STATUS`, which are unchanged. Two meanings in one type is what `types R1` and `R12` warn against.
 
+## As built
+
+Measured on Linux (x86_64), 2026-12-16. "Before" is `58860cc4` (`main` with `agents-shared-process` archived); "after" is this branch.
+
+- **2.3, the pure long-line test** (`checkpoints_of_a_long_line_in_a_new_session_carry_it_once`, an 8 MiB line in 64 KiB reads under a base of a few KiB): 8,261,649 bytes written in 14 records, no whole checkpoint, within the bound of 8,402,944. Run once with `live` forced to 0 (the old rule), it wrote 18,879,404 bytes, with 4 whole checkpoints while the line arrived, and failed.
+- **The connection checkpoint** (decision 18; `a_connection_checkpoints_a_long_line_by_appending_its_bytes_once`, the same line on a shared process): 8,260,556 bytes in 14 records, none whole; written whole every time, as before, 61,934,430.
+- **2.6:** the tool-heavy conversation and long line wrote 29,220,305 bytes for 13,072,007 added (41,430,334 before); the 64 MiB conversation wrote 191,580,972 for 67,108,864 added, with 10 whole checkpoints after trims, the same as before (it has no partial lines).
+- **4.1, real role:** an 8,323,299-byte line, 14 appended checkpoints of the process's connection totalling 7,802,877 bytes while it arrived (the last one before the line ends).
+- **5.3, perf `agent-tool-heavy`** (release builds, `scripts/with-xvfb`, in a `systemd-run --user` scope; reported, not passed or failed, `testing R14`): gate to shown 2,266.04 ms before, 2,272.32 ms after, 3,000 calls and an 8 MiB line each. The case times what Brindle shows, which the holder's traffic doesn't gate on this machine, so the two are the same within noise.
+
 ## Decisions made while building (2026-12-16)
 
 The user was away; each entry gives the choice, the alternatives, and the reason, for review.
