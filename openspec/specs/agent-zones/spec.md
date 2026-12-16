@@ -25,7 +25,7 @@ Opening an agent profile (from a shortcut, the picker, the profile menu, `brindl
 - **THEN** the agent runs with `MODEL=small` and without the variables Brindle sets only for terminals, such as `TERM`
 
 ### Requirement: A launch's first prompt
-A tab opened by `brindle agent … -p PROMPT` SHALL hand PROMPT to the terminal server as the zone's first prompt once its session is set up, whether or not the agent is ready, and SHALL send it only once; the server queues it until the agent is ready (see `agent-sessions`' "Prompts while the agent starts"), and the queue row SHALL show it as queued meanwhile. When the session is never set up (the agent session can't start, is lost, or Brindle can't show it), PROMPT SHALL be left in the prompt input as a draft, unsent. When the agent needs a login before it is ready, PROMPT SHALL stay queued and SHALL be sent once the agent is ready after a login in that zone. When the agent fails or exits before it is ready, the queue row SHALL show PROMPT as not sent. A prompt not yet handed to the server when Brindle quits SHALL be dropped; one the server has queued SHALL be sent when the agent is ready, whether or not Brindle is attached, and restoring or attaching the session SHALL NOT send it again.
+A tab opened by `brindle agent … -p PROMPT` SHALL hand PROMPT to the terminal server as the zone's first prompt once its session is set up, whether or not the agent is ready, and SHALL send it only once; the server queues it until the agent is ready (see `agent-sessions`' "Prompts while the agent starts"), and the queue row SHALL show it as queued meanwhile. When the session is never set up (the agent session can't start, is lost, or Brindle can't show it), PROMPT SHALL be left in the prompt input as a draft, unsent. When the agent needs a login before it is ready and offers a method Brindle can run, PROMPT SHALL stay queued and SHALL be sent once the agent is ready after a login in that zone. When it offers no method Brindle can run, PROMPT SHALL be left in the prompt input as a draft, unsent, with no queue row, whether the login demand came before or after PROMPT was handed to the server; one the server had queued SHALL be taken out of its queue. When the agent fails or exits before it is ready, the queue row SHALL show PROMPT as not sent. A prompt not yet handed to the server when Brindle quits SHALL be dropped; one the server has queued SHALL be sent when the agent is ready, whether or not Brindle is attached, and restoring or attaching the session SHALL NOT send it again.
 
 #### Scenario: Sent when ready
 - **WHEN** the user runs `brindle agent Agent -p hi` and the agent takes a second to become ready
@@ -57,7 +57,11 @@ A tab opened by `brindle agent … -p PROMPT` SHALL hand PROMPT to the terminal 
 
 #### Scenario: Login demanded
 - **WHEN** the user runs `brindle agent Agent -p hi` and the agent needs a login and offers no method
-- **THEN** the zone says the agent needs a login, and the queue row shows `hi` as queued, unsent
+- **THEN** the zone says the agent needs a login, `hi` is in the prompt input, unsent, and there is no queue row
+
+#### Scenario: Login demanded after the prompt was queued
+- **WHEN** the user runs `brindle agent Agent -p hi`, the session is set up while the agent starts so that the server queues `hi`, and the agent then needs a login and offers no method
+- **THEN** the zone says the agent needs a login, `hi` is in the prompt input, unsent, there is no queue row, and the agent never receives `hi`
 
 #### Scenario: Sent after a login
 - **WHEN** the user runs `brindle agent Agent -p hi`, the agent needs a login, and the user logs in with one of its methods
