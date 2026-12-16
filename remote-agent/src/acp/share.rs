@@ -521,9 +521,14 @@ impl Connection {
     }
 
     /// Member `session` joins: its slot, from 1 and never handed out
-    /// again, or none once the process gave out [`MAX_SLOTS`].
+    /// again, or none once the process gave out [`MAX_SLOTS`]. A connection
+    /// with no slot left retires (decision 2), so no start picks it again
+    /// by key; the joiner starts a process of its own.
     pub fn join(&mut self, session: SessionId) -> Result<Slot, SlotsSpent> {
-        let slot = Slot::new(self.next_slot).ok_or(SlotsSpent)?;
+        let Some(slot) = Slot::new(self.next_slot) else {
+            self.retired = true;
+            return Err(SlotsSpent);
+        };
         self.next_slot += 1;
         self.slots.insert(slot, session);
         Ok(slot)
@@ -959,7 +964,12 @@ mod tests {
         assert_eq!(connection.members().values().copied().collect::<Vec<_>>(), [8, 9]);
         connection.next_slot = MAX_SLOTS - 1;
         assert_eq!(connection.join(10), Ok(Slot(MAX_SLOTS - 1)));
+        assert!(!connection.retired());
         assert_eq!(connection.join(11), Err(SlotsSpent));
+        // Spent, it retires: no start picks it by key again, and the
+        // joiner wasn't counted.
+        assert!(connection.retired(), "a connection with no slot left retires");
+        assert!(!connection.members().values().any(|&member| member == 11));
         assert_eq!(Slot::new(MAX_SLOTS), None);
         connection.rejoin(Slot(4), 12);
         assert_eq!(connection.next_slot, MAX_SLOTS, "a rejoin never moves the next slot back");

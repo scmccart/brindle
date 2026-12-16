@@ -282,25 +282,23 @@ impl<L: EventLoop> Core<L> {
     /// already, for the caller to report the member started once what it
     /// stores first is in the holder's connection.
     pub(super) fn admit(&mut self, holder: Token, id: SessionId, start: &Start<'_>) -> Option<u32> {
-        let process = match plan::process_for(&start.key, start.sharing, start.fork, self.process_views()) {
+        let mut process = match plan::process_for(&start.key, start.sharing, start.fork, self.process_views()) {
             Placement::Join(process) => process,
             Placement::Start => self.start_process(holder, id, start),
         };
-        let mut joined = None;
-        if let Some(entry) = self.processes.get_mut(&process) {
-            if let Some(fork) = start.fork {
-                entry.connection.take_fork(fork);
-            }
-            match entry.connection.join(id) {
-                Ok(slot) => joined = Some(slot),
-                Err(share::SlotsSpent) => log!("session {id}: process {} gave out every slot", process.session()),
-            }
-            entry.members.insert(id);
-            if matches!(entry.life, ProcessLife::Warm { .. }) {
-                log!("session {id}: joins warm agent process {}", process.session());
-                entry.life = ProcessLife::Ready;
-            }
+        let mut joined = self.take_slot(process, id, start.fork);
+        if joined.is_none() {
+            // It gave out every slot, and its connection retired itself:
+            // the member starts a process of its own (`railway R1`).
+            log!("session {id}: agent process {} gave out every slot; starting another", process.session());
+            process = self.start_process(holder, id, start);
+            joined = self.take_slot(process, id, start.fork);
         }
+        let Some(joined) = joined else {
+            // A new process's connection always has a slot to give.
+            log!("session {id}: agent process {} gave it no slot", process.session());
+            return None;
+        };
         let entry = self.processes.get(&process)?;
         let (holder, meta_key, offset) = (entry.holder, entry.meta_key.clone(), entry.connection.offset());
         let running = entry.pid.filter(|_| entry.runs()).map(NonZeroU32::get);
@@ -314,9 +312,7 @@ impl<L: EventLoop> Core<L> {
             agent.checkpointed = offset;
             if let Some(acp) = agent.running() {
                 acp.advance_stream(offset);
-                if let Some(slot) = joined {
-                    acp.join(slot);
-                }
+                acp.join(joined);
             }
         }
         log!(
@@ -327,6 +323,24 @@ impl<L: EventLoop> Core<L> {
         self.send_holder(holder, ToHolder::SpawnRecord(h1::SpawnRecord { session: id, meta }));
         self.checkpoint_process(process);
         running
+    }
+
+    /// Member `id` takes a slot of process `process`, which then counts
+    /// it among its members (a warm process is ready again), and the
+    /// record of the fork it continues goes. None when the process has
+    /// none left to give or is gone; it is then left as it was.
+    fn take_slot(&mut self, process: ProcessId, id: SessionId, fork: Option<&str>) -> Option<share::Slot> {
+        let entry = self.processes.get_mut(&process)?;
+        let slot = entry.connection.join(id).ok()?;
+        if let Some(fork) = fork {
+            entry.connection.take_fork(fork);
+        }
+        entry.members.insert(id);
+        if matches!(entry.life, ProcessLife::Warm { .. }) {
+            log!("session {id}: joins warm agent process {}", process.session());
+            entry.life = ProcessLife::Ready;
+        }
+        Some(slot)
     }
 
     /// A new agent process for `start`, on `holder`, first served to
