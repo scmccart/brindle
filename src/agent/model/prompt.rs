@@ -69,6 +69,10 @@ pub(super) enum Early {
     Typed(String),
     /// Sent to the server and not answered yet: never handed again.
     Handed(Origin),
+    /// The launch's prompt, taken by the server, which may hold it as
+    /// waiting while the agent starts: put back as the draft if a login the
+    /// zone can't run strands it.
+    Queued(String),
 }
 
 /// Where a handed prompt came from.
@@ -84,7 +88,7 @@ impl Early {
     pub(super) fn launch_text(&self) -> Option<&str> {
         match self {
             Self::Launch(first) => Some(first.text()),
-            Self::None | Self::Typed(_) | Self::Handed(_) => None,
+            Self::None | Self::Typed(_) | Self::Handed(_) | Self::Queued(_) => None,
         }
     }
 
@@ -92,7 +96,8 @@ impl Early {
     /// ready: another can't be sent beside it.
     pub(super) fn occupied(&self) -> bool {
         match self {
-            Self::None => false,
+            // The server's slot holds it, and refuses a second.
+            Self::None | Self::Queued(_) => false,
             Self::Launch(_) | Self::Typed(_) | Self::Handed(_) => true,
         }
     }
@@ -140,7 +145,7 @@ pub(super) fn hand_early(early: &Early, at: Handover<'_>) -> Option<Hand> {
     match early {
         Early::Launch(first) if goes => Some(Hand::Launch(first.text().to_string())),
         Early::Typed(text) if goes => Some(Hand::Typed(text.clone())),
-        Early::None | Early::Launch(_) | Early::Typed(_) | Early::Handed(_) => None,
+        Early::None | Early::Launch(_) | Early::Typed(_) | Early::Handed(_) | Early::Queued(_) => None,
     }
 }
 
@@ -179,6 +184,10 @@ pub enum First {
     /// The launch's prompt can't be sent: it becomes the prompt input's
     /// draft, unsent.
     Draft(String),
+    /// The launch's prompt the server holds as waiting can't go (a login
+    /// the zone can't run): taken out of the queue (`AGENT_UNQUEUE`) and
+    /// made the draft.
+    Unqueue(String),
 }
 
 impl ChatModel {
@@ -189,6 +198,10 @@ impl ChatModel {
     pub(super) fn settle_early(&mut self, status_from: StatusFrom) -> Option<First> {
         let (text, launch) = match &self.early {
             Early::None | Early::Handed(_) => return None,
+            Early::Queued(text) => {
+                let text = text.clone();
+                return self.settle_queued(text);
+            }
             Early::Launch(first) => (first.text().to_string(), true),
             Early::Typed(text) => (text.clone(), false),
         };
@@ -225,6 +238,45 @@ impl ChatModel {
             Hand::Typed(text) => {
                 self.early = Early::Handed(Origin::Typed);
                 Some(First::SendTyped(text))
+            }
+        }
+    }
+
+    /// The launch's prompt the server took: while the agent needs a login
+    /// the zone can't run and the server still holds it as waiting, it
+    /// comes back as the draft, whichever of the handover and the login
+    /// demand came first (the user's decision of 2026-12-15). Forgotten
+    /// once the agent is past starting and logging in.
+    fn settle_queued(&mut self, text: String) -> Option<First> {
+        let waiting = matches!(self.session.slot(), Slot::Waiting { text: queued, .. } if queued.as_str() == text);
+        let open = self.session.life() == SessionLife::Open;
+        match self.session.phase() {
+            AgentPhase::Live(AgentState::LoginRequired { .. }) if open && waiting && !self.logins_usable() => {
+                self.early = Early::None;
+                Some(First::Unqueue(text))
+            }
+            AgentPhase::Live(
+                AgentState::Starting { .. }
+                | AgentState::Choosing { .. }
+                | AgentState::LoggingIn { .. }
+                | AgentState::LoginRequired { .. },
+            ) if open => None,
+            AgentPhase::Connecting
+            | AgentPhase::NotStarted(_)
+            | AgentPhase::Lost { .. }
+            | AgentPhase::Broken { .. }
+            | AgentPhase::Live(
+                AgentState::Starting { .. }
+                | AgentState::Choosing { .. }
+                | AgentState::LoggingIn { .. }
+                | AgentState::LoginRequired { .. }
+                | AgentState::Ready { .. }
+                | AgentState::Failed { .. }
+                | AgentState::Exited { .. }
+                | AgentState::Lost { .. },
+            ) => {
+                self.early = Early::None;
+                None
             }
         }
     }
