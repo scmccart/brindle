@@ -666,11 +666,16 @@ impl ConversationsModel {
     }
 
     /// A page came: its conversations go below those held, up to
-    /// [`HELD_LIMIT`].
+    /// [`HELD_LIMIT`]. A row whose id is already held is skipped: a long
+    /// page read on after the agent's list changed can repeat one
+    /// (OpenSpec change `agents-bounds-no-silent-loss`, decision 10).
     pub fn page(&mut self, page: Page) {
+        let mut held: std::collections::HashSet<String> =
+            self.conversations.iter().map(|listed| listed.id.clone()).collect();
+        let fresh: Vec<_> = page.conversations.into_iter().filter(|listed| held.insert(listed.id.clone())).collect();
         let room = HELD_LIMIT.saturating_sub(self.conversations.len());
-        let over = page.conversations.len() > room;
-        self.conversations.extend(page.conversations.into_iter().take(room));
+        let over = fresh.len() > room;
+        self.conversations.extend(fresh.into_iter().take(room));
         let full = self.conversations.len() >= HELD_LIMIT;
         self.more = match page.next {
             Some(_) if full => More::Capped,
@@ -1200,16 +1205,28 @@ mod tests {
         assert_eq!(model.confirm(9), Pick::Nothing);
     }
 
+    /// `agents-bounds-no-silent-loss` 5.4: a page repeating a held id adds
+    /// the others only, and More… still follows its `next`.
+    #[test]
+    fn a_page_repeating_a_held_id_adds_the_others_only() {
+        let mut model = ConversationsModel::new("Claude", "~", false);
+        model.page(page(&["a", "b"], Some("b1:2:")));
+        assert_eq!(model.confirm(2), Pick::More("b1:2:".into()));
+        model.page(page(&["b", "c", "c"], Some("b1:0:p2")));
+        assert_eq!(labels(&model.rows(0)), ["a", "b", "c", "More…"]);
+        assert_eq!(model.confirm(3), Pick::More("b1:0:p2".into()));
+    }
+
     /// At most 1,024 are held; past that the last row says so.
     #[test]
     fn the_palette_holds_at_most_1024() {
         let mut model = ConversationsModel::new("Claude", "~", false);
-        let ids: Vec<String> = (0..1000).map(|n| format!("c{n}")).collect();
-        let first: Vec<&str> = ids.iter().map(String::as_str).collect();
-        model.page(page(&first, Some("next")));
+        let ids: Vec<String> = (0..1100).map(|n| format!("c{n}")).collect();
+        let all: Vec<&str> = ids.iter().map(String::as_str).collect();
+        model.page(page(&all[..1000], Some("next")));
         assert_eq!(model.rows(0).len(), 1001);
         assert_eq!(model.confirm(1000), Pick::More("next".into()));
-        model.page(page(&first[..100], Some("again")));
+        model.page(page(&all[1000..], Some("again")));
         let rows = model.rows(0);
         assert_eq!(rows.len(), HELD_LIMIT + 1);
         assert_eq!(labels(&rows[HELD_LIMIT..]), ["Only the first 1,024 conversations are shown [off]"]);
