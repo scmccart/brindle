@@ -1205,11 +1205,32 @@ fn a_login_demanded_at_the_start_shows_the_agents_words_and_no_row() {
 #[test]
 fn a_first_prompt_to_an_agent_needing_a_login_is_left_as_the_draft() {
     let Some(mut real) = Real::new("first-login", Some("hi"), None, |files| login_at_start(files, "[]")) else { return };
-    let dump = real.until(&[NEEDS_LOGIN]);
+    // Whether the session ran before the demand or after, nothing stays
+    // queued (`a_first_prompt_queued_before_a_login_demand_is_left_as_the_draft`).
+    let dump = real.until_that("the login demand with nothing queued", |dump| dump.contains(NEEDS_LOGIN) && !dump.contains("--- queued"));
     assert_eq!(real.draft(), "hi");
     assert!(login_lines(&dump).is_empty(), "a login row: {dump}");
-    assert!(!dump.contains("--- queued"), "a waiting first prompt: {dump}");
     assert_eq!(real.prompts_sent(), Vec::<String>::new());
+    real.stop();
+}
+
+/// The race behind the flake on PR #280's Windows build: the session runs
+/// while the agent starts, so the launch's prompt is handed over and the
+/// server holds it as waiting; only then does `session/new` ask for a login
+/// the zone can't run. The user's decision of 2026-12-15: it is taken out of
+/// the queue and left as the draft, as when the login demand comes first.
+#[test]
+fn a_first_prompt_queued_before_a_login_demand_is_left_as_the_draft() {
+    let Some(mut real) = Real::new("first-login-queued", Some("hi"), None, |files| {
+        let mut steps = offering_logins(files, "[]");
+        steps.extend(["expect session/new".into(), wait_file(&files.gate("new")), r#"respond-error -32000 "run fake login""#.into()]);
+        steps
+    }) else { return };
+    real.until(&["--- queued waiting \"hi\"\n"]);
+    real.open("new");
+    let dump = real.until_that("the login demand with nothing queued", |dump| dump.contains(NEEDS_LOGIN) && !dump.contains("--- queued"));
+    assert_eq!(real.draft(), "hi", "{dump}");
+    assert!(real.prompts_sent().is_empty());
     real.stop();
 }
 

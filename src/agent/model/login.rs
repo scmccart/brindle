@@ -311,7 +311,7 @@ impl ChatModel {
 #[cfg(test)]
 mod tests {
     use crate::agent::close::AgentBusy;
-    use crate::agent::transcript::{Event, HoldReason};
+    use crate::agent::transcript::{Event, HoldReason, Slot};
 
     use super::super::harness::*;
     use super::super::*;
@@ -655,5 +655,44 @@ mod tests {
         // No login: sent as ever.
         let mut zone = Zone::new(Some("hi"));
         assert_eq!(zone.feed(&[ready()]).first, Some(First::Send("hi".into())));
+    }
+
+    /// The user's decision of 2026-12-15: a launch's prompt handed while the
+    /// agent starts, which the server holds as waiting, is taken out of the
+    /// queue and made the draft when the agent then needs a login the zone
+    /// can't run, as when the login demand came first.
+    #[test]
+    fn a_queued_first_prompt_stranded_by_a_login_becomes_the_draft() {
+        let handed = || {
+            let mut zone = Zone::new(Some("hi"));
+            assert_eq!(zone.feed(&[agent_state(AgentState::starting())]).first, Some(First::Send("hi".into())));
+            let sent = zone.model.sent_prompt("hi", true);
+            zone.model.sent(1, sent);
+            assert_eq!(zone.model.replied(1, Ok(())), Replied::Nothing);
+            zone
+        };
+        let mut zone = handed();
+        assert_eq!(zone.feed(&[queue(Slot::waiting("hi"))]).first, None, "held by the server");
+        let absorbed = zone.feed(&[login_required(Vec::new())]);
+        assert_eq!(absorbed.first, Some(First::Unqueue("hi".into())));
+        assert_eq!(zone.feed(&[queue(Slot::Empty)]).first, None, "once");
+        assert_eq!(zone.model.queue(), &QueueRow::None);
+
+        // The queue's change and the login demand in one batch: the same.
+        let mut zone = handed();
+        assert_eq!(zone.feed(&[queue(Slot::waiting("hi")), login_required(Vec::new())]).first, Some(First::Unqueue("hi".into())));
+
+        // A login the zone can run keeps it queued, to go after the login.
+        let mut zone = handed();
+        zone.feed(&[queue(Slot::waiting("hi"))]);
+        assert_eq!(zone.feed(&[login_required(two_methods())]).first, None);
+        assert!(matches!(zone.model.queue(), QueueRow::Waiting { .. }));
+
+        // Sent at ready, then a later login demand with a prompt of the
+        // user's waiting: never touched.
+        let mut zone = handed();
+        zone.feed(&[queue(Slot::waiting("hi"))]);
+        assert_eq!(zone.feed(&[queue(Slot::Empty), ready()]).first, None);
+        assert_eq!(zone.feed(&[queue(Slot::waiting("hi")), login_required(Vec::new())]).first, None);
     }
 }

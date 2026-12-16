@@ -620,8 +620,12 @@ impl ChatModel {
                 self.row_refused(entry, index);
                 Replied::Nothing
             }
-            (Sent::FirstPrompt(_), Ok(())) => {
-                self.handed_answered();
+            // Taken: the server may hold it while the agent starts, which
+            // a login the zone can't run would strand.
+            (Sent::FirstPrompt(PromptSent { text, .. }), Ok(())) => {
+                if self.early == Early::Handed(Origin::Launch) {
+                    self.early = Early::Queued(text);
+                }
                 Replied::Nothing
             }
             (Sent::Resend | Sent::Unqueue | Sent::Answer(_) | Sent::Reply(_) | Sent::Restart { .. } | Sent::Login, Ok(())) => {
