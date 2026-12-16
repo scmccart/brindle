@@ -1220,9 +1220,11 @@ fn a_step_down_while_a_long_line_arrives_appends_the_rest_to_the_draining_holder
     });
     let calls: Vec<(String, Vec<ToolItem>)> = log
         .entries()
-        .filter_map(|(_, entry)| match entry {
-            Entry::Tool { call, content, .. } => Some((call.clone(), content.clone())),
-            _ => None,
+        .filter_map(|(_, entry)| {
+            let Entry::Tool { call, content, .. } = entry else {
+                return None;
+            };
+            Some((call.clone(), content.clone()))
         })
         .collect();
     match calls.as_slice() {
