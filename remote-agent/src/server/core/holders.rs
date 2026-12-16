@@ -578,7 +578,15 @@ impl<L: EventLoop> Core<L> {
                     Some(Share::Member { process }) => Some(process),
                     Some(Share::Process) | None => None,
                 });
-                held.pid = process.and_then(|process| pids.get(&process).copied()).unwrap_or(u32::MAX);
+                // A record names no process the holder still has: it has
+                // no agent to serve it and no pid to list, so it is lost
+                // here, its record hung up (`types R7`).
+                let Some(pid) = process.and_then(|process| pids.get(&process).copied()) else {
+                    log!("session {id}: an agent session whose agent process is gone; lost, its record hung up");
+                    self.send_holder(token, ToHolder::Hangup(h1::SessionRef { session: id }));
+                    continue;
+                };
+                held.pid = pid;
             }
             let (session, repaired) = match Session::adopted(token, held, now) {
                 Ok(adopted) => adopted,

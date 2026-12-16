@@ -534,6 +534,42 @@ fn an_unreadable_connection_checkpoint_loses_the_members_and_stops_the_process()
     assert_eq!(methods(&record).iter().filter(|method| *method == "initialize").count(), 1, "not greeted again");
 }
 
+/// `types R7`: a member record whose agent process the holder no longer
+/// has is lost at adoption, its record hung up, and isn't listed with a
+/// made-up pid.
+#[test]
+fn a_record_whose_process_is_gone_is_lost_at_adoption() {
+    use brindle_remote_protocol::holder::{SessionRef, ToCore, ToHolder};
+    let token = "token-share-orphan";
+    let (mut dir, mut client) = agent_core("share-orphan", &[]);
+    let (script, _) = agent_script(&dir, "orphan", &[]);
+    let (id, pid) = spawned(&mut client, &mut dir, detached(&script));
+    client.transcript_until(id, "is ready", ready);
+    listed(&mut client, id);
+
+    // A test core hangs the process up behind the record's back.
+    kill(client.core_pid());
+    assert!(client.closes());
+    let mut core = TestCore::connect_to(&dir);
+    let process = core.hello(77).process_of(id);
+    core.send(ToHolder::Hangup(SessionRef { session: process }));
+    loop {
+        if let ToCore::Exited(exited) = core.recv()
+            && exited.session == process
+        {
+            break;
+        }
+    }
+    drop(core);
+    assert!(eventually(Duration::from_secs(10), || !alive(pid)));
+
+    start_core(&dir.path, &[]).unwrap();
+    let mut client = TestClient::hello(&dir.path, token);
+    dir.track(client.core_pid());
+    assert!(client.list().iter().all(|session| session.session != id), "{:?}", client.list());
+    assert!(listed(&mut client, id).is_none());
+}
+
 /// What an agent that forks offers: load, fork, and close.
 const FORKS: &str = r#"{"loadSession":true,"sessionCapabilities":{"fork":{},"close":{}}}"#;
 
