@@ -24,7 +24,7 @@ Written to the user's answers of 2026-12-15 (design.md, "Questions for the user"
 
 ## 3. The holder's record sessions
 
-- [ ] 3.1 Add record sessions to the holder: `SPAWN_RECORD` stores a meta and checkpoint with no program; `INPUT`, `RESIZE`, `REPARENT`, `PAUSE`, and `RESUME` get an `ERROR`; `HANGUP` forgets it and answers `EXITED { code: None }`; adoption returns it with `mode: record`; a draining holder takes it and still refuses program spawns; records keep the holder from exiting; verify new `remote-agent/tests/holder.rs` cases (`a_record_*`) on Linux, and on Windows through the brindle-windows session
+- [x] 3.1 Add record sessions to the holder: `SPAWN_RECORD` stores a meta and checkpoint with no program; `INPUT`, `RESIZE`, `REPARENT`, `PAUSE`, and `RESUME` get an `ERROR`; `HANGUP` forgets it and answers `EXITED { code: None }`; adoption returns it with `mode: record`; a draining holder takes it and still refuses program spawns; records keep the holder from exiting; verify new `remote-agent/tests/holder.rs` cases (`a_record_*`) on Linux, and on Windows through the brindle-windows session (Windows run by the brindle-windows session at d53fdb81, 2026-12-16)
 - [x] 3.2 Document records in `docs/code-map.md`'s holder entry and `docs/architecture/process-architecture.md`'s holder row and R1 (storage only, no program, no policy); verify both name `SPAWN_RECORD` and the drain rule
 
 ## 4. The core's agent processes (shell)
@@ -53,7 +53,7 @@ Written to the user's answers of 2026-12-15 (design.md, "Questions for the user"
   - a core SIGKILLed while a process is warm, and an upgrade while warm, each ending it so the next session starts a new process;
   - the routing fault reaching every member
 - [x] 4.11 List members with their process's pid, leave the process unlisted, make `kill` of a member leave, and count members in `STATUS`; verify `remote-agent/tests/manage.rs` cases
-- [ ] 4.12 Audit `remote-agent/tests/agents/` for tests that start two agent sessions of one key and assumed two processes, setting `alone` where a test needs two; verify `cargo test -p brindle-remote-agent` passes on Linux, and on Windows through the brindle-windows session
+- [x] 4.12 Audit `remote-agent/tests/agents/` for tests that start two agent sessions of one key and assumed two processes, setting `alone` where a test needs two; verify `cargo test -p brindle-remote-agent` passes on Linux, and on Windows through the brindle-windows session (Windows run by the brindle-windows session at d53fdb81, 2026-12-16)
 - [x] 4.13 Document agent processes in `docs/code-map.md`'s core, checkpoints, and upgrade entries, and in `docs/architecture/process-architecture.md` (the core's row, R3's routing fault, R9's shared pause and input room, R20's new switches); verify each entry names `AgentProcess`, the records, `stream`, the room, and the warm minute with its ends
 
 ## 5. Brindle: config, requests, and the settings switch
@@ -73,7 +73,7 @@ Written to the user's answers of 2026-12-15 (design.md, "Questions for the user"
 ## 7. Integration
 
 - [x] 7.1 Run `cargo test --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `cargo test -p brindle --test architecture`; verify all pass on Linux
-- [ ] 7.2 Have the brindle-windows session run the agents and holder real-role tests and the Windows agent e2e cases (`windows-agent-prompt-stdin`, `windows-agent-attach`) on Windows; verify its report, labelled as its own (`testing R11`, `R17`)
+- [x] 7.2 Have the brindle-windows session run the agents and holder real-role tests and the Windows agent e2e cases (`windows-agent-prompt-stdin`, `windows-agent-attach`) on Windows; verify its report, labelled as its own (`testing R11`, `R17`) (Windows run by the brindle-windows session at d53fdb81, 2026-12-16)
 - [x] 7.3 Run `openspec validate agents-shared-process --strict`; verify it reports the change valid
 
 ## Workflow follow-up

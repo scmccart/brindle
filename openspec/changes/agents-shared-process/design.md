@@ -425,6 +425,17 @@ The user was away and asked for decisions by best judgement, logged for review.
 3. **Each zone's agent is its own in the e2e cases about one zone.** A case that launches Brindle several times in one server directory, or splits an agent zone, with a one-session fake agent script sets `share_process = false`, so a later launch within the warm minute doesn't join the earlier fake agent whose script is spent. The fork cases instead serve the fork in the source's process (`expect-in`, `respond-in`, and a replayed `Forked here` marker), and `agent-shared-process` runs two zones on one process. Rejected: shortening the warm minute in each case, which would leave the cases depending on timing.
 4. **The settings dump gains `share=on|off|-`** after a profile row's options, `-` for a terminal profile, so the e2e and window tests read the switch's value.
 
+After the architecture review (2026-12-16):
+
+5. **Early lines for a new session are bounded in bytes** (decision 4, `process R9`): `HELD_BYTES`, 1 MiB, each line costing its bytes and 256, the oldest going first, in place of 64 lines of up to 8 MiB each. Memory only: keeping them across a core restart would add up to 1 MiB to every connection checkpoint for a window of a fraction of a second, and losing them costs a new zone its first commands list.
+6. **An unreadable connection checkpoint stops the process** (`railway R1`): each member is stepped `Input::Lost` saying the process's checkpoint couldn't be read, and the process is hung up, not fed, written to, or greeted. Rejected: each member's own unreadable-checkpoint outcome (`Broken`, `NOT_RESTORED`), since the members' own checkpoints read and their conversations may still be continued.
+7. **A process with no slot left retires itself** (`Connection::join`), and the joiner starts a process of its own. Rejected: a placement fallback in `process_for`, which would need the slot count in every view for a case past 2^21 joins.
+8. **A record whose process is gone is lost before adoption** (`types R7`): its record is hung up with a log line, and it never becomes a session, so no pid is made up. Its owner isn't told it was lost, as it was through `session_lost` before; its next reattach finds it gone.
+9. **One `Restart::{Login, Clear, Alone}`** carried by `Phase::Restarting` (checkpointed as `restart`; a state with none reads as its start says) and `Release::Restart`, mapped by `policy::processes::restart_plan`. A login's restart whose start was a clear is `Clear`, as the shell treated it before. The `alone_retry` flag goes: the retry's process is exclusive, so no other session shares it and a second refusal fails the start.
+10. **The "first member answers" rule is `share::answering`**, which the shell calls for `Target::Everyone` after filtering an adopted tail's members, rather than part of `share::target`, so that filter applies first.
+11. **A member that leaves before its own adoption finishes** leaves closing nothing, counted as having a request unanswered, so a process it leaves last ends rather than warming.
+12. **The settings dialog's two switch rows** ("Run commands", "Share agent process") are brindle-ui's horizontal `Field` with a `FieldDescription`; a click on the note no longer toggles the switch. The rest of `src/settings_dialog/profiles.rs` still sets its own styling (28 calls), so the view stays on `design R5`'s exception list.
+
 ## Open Questions
 
 None.
