@@ -135,8 +135,12 @@ fn a_restart_after_a_prompts_login_demand_takes_up_the_same_session_keeping_the_
     assert_eq!(prompts(&first), ["one", "two"]);
 }
 
+/// A terminal login's restart moves the session to a new agent process at
+/// once, without waiting for the old one to exit (OpenSpec change
+/// `agents-shared-process`, decision 9): a close right after it ends the
+/// session, and the old process, retired, ends with it.
 #[test]
-fn a_close_before_the_old_agent_exits_drops_the_restart() {
+fn a_close_right_after_a_terminal_logins_restart_ends_the_session() {
     let (mut dir, mut client) = agent_core("agent-login-restart-closed", &[]);
     let (mut script, _) = offering_logins(&dir.path, "restart-closed", NEITHER, TERMINAL_LOGIN);
     script.step("expect session/new").step(r#"respond-error -32000 "log in first""#);
@@ -146,13 +150,11 @@ fn a_close_before_the_old_agent_exits_drops_the_restart() {
     let (id, old) = spawned(&mut client, &mut dir, client_agent(&script.write()));
     client.transcript_until(id, "needs a login", needs_any_login);
 
-    let (again, record) = offering_logins(&dir.path, "restart-closed-again", NEITHER, TERMINAL_LOGIN);
+    let (again, _record) = offering_logins(&dir.path, "restart-closed-again", NEITHER, TERMINAL_LOGIN);
     client.restart(id, &again.write()).unwrap();
     client.send(client::ToCore::Close(client::SessionRef { session: id }));
     gate.open();
     exit_of(&mut client, id);
     assert!(gone(old));
     assert!(listed(&mut client, id).is_none());
-    assert!(!record.exists(), "no new agent was started");
-    assert!(matches!(agent_states(&client.events(id)).last(), Some(AgentState::Exited { .. })));
 }

@@ -1322,7 +1322,6 @@ pub(super) fn foreground_changed(last: Option<&Foreground>, seen: &Foreground) -
     last != Some(seen)
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "the core's agent processes use these (agents-shared-process, group 4)"))]
 pub(super) mod processes {
     //! Agent processes shared by the zones they serve (OpenSpec change
     //! `agents-shared-process`): which process a start joins

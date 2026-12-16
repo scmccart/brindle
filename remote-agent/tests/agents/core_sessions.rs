@@ -328,7 +328,9 @@ fn a_panic_in_acp_handling_fails_only_its_session() {
     let marker = "acp-panic-marker";
     let (mut dir, mut client) = agent_core("agent-panic", &[(SWITCH, marker)]);
     let (script, _) = agent_script(&dir, "panic", &[]);
-    let (broken, broken_pid) = client.spawn_agent(client_agent(&script));
+    // Its own process, which its close ends rather than keeping warm
+    // (OpenSpec change `agents-shared-process`, decision 7).
+    let (broken, broken_pid) = client.spawn_agent(client::SpawnAgent { alone: true, ..client_agent(&script) });
     dir.track(broken_pid);
     client.transcript_until(broken, "is ready", ready);
 

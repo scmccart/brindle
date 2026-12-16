@@ -233,7 +233,6 @@ impl Rpc {
     /// Whether the agent's request `id` waits on a person here, in the main
     /// log or a subagent's: a `$/cancel_request` naming it is this
     /// session's (decision 4).
-    #[cfg_attr(not(test), allow(dead_code, reason = "the core's agent processes route cancels in agents-shared-process task group 4"))]
     pub fn waits_on(&self, id: &Id) -> bool {
         self.waiting.values().any(|waiting| waiting.id == *id) || self.children.values().any(|waiting| waiting == id)
     }

@@ -76,6 +76,7 @@ mod holders;
 mod manage;
 mod policy;
 mod process;
+mod processes;
 mod screen;
 mod sessions;
 mod usage;
@@ -309,6 +310,10 @@ pub(super) struct Core<L: EventLoop> {
     /// Spawns waiting for a holder of this build to be ready.
     waiting: Vec<WaitingSpawn>,
     sessions: BTreeMap<SessionId, Session>,
+    /// The agent processes its agent sessions are members of (OpenSpec
+    /// change `agents-shared-process`): holder sessions under ids shared
+    /// with `sessions`, never listed, attached or killed.
+    processes: BTreeMap<policy::processes::ProcessId, processes::AgentProcess>,
     /// The commands the core runs for its agents (OpenSpec change
     /// `agents-client-terminals`): holder sessions under ids shared with
     /// `sessions`, never listed, attached or checkpointed.
@@ -376,6 +381,7 @@ impl<L: EventLoop> Core<L> {
             starters: Vec::new(),
             waiting: Vec::new(),
             sessions: BTreeMap::new(),
+            processes: BTreeMap::new(),
             commands: BTreeMap::new(),
             next_session: 1,
             next_look: Instant::now() + process::PROCESS_LOOK,
@@ -513,6 +519,7 @@ impl<L: EventLoop> Core<L> {
         self.expire_pending(now);
         self.end_lingering(now);
         self.tick_agents(now);
+        self.end_warm_processes(now, false);
         if now >= self.next_look {
             self.next_look = now + process::PROCESS_LOOK;
             self.look_at_processes(now);
@@ -533,7 +540,8 @@ impl<L: EventLoop> Core<L> {
                 && self.clients.is_empty()
                 && self.pending.is_empty()
                 && self.waiting.is_empty()
-                && self.holder_start.is_none()),
+                && self.holder_start.is_none()
+                && !self.processes_busy()),
         };
         let tick = self.lifecycle.tick(now, seen);
         match tick.accept {
@@ -669,6 +677,9 @@ impl<L: EventLoop> Core<L> {
         if let Some(answer) = stopped.as_ref().or(stepped_down.as_ref()) {
             self.send_client(answer.client, ToClient::Ok(Request { req: answer.req }));
         }
+        // A warm agent process keeps no core alive: it ends with the core
+        // (`agents-shared-process`, question 12).
+        self.end_warm_processes(Instant::now(), true);
         let peers: Vec<Peer> = (self.holders.keys().copied().map(Peer::Holder))
             .chain(self.clients.keys().copied().map(Peer::Client))
             .collect();
@@ -1197,13 +1208,23 @@ mod tests {
             test.turn_until("the core's HELLO", |_| holder.frame().is_some());
 
             // The holder welcomes the core with A's `kill` agent session, its
-            // conversation one that can be continued.
+            // conversation one that can be continued, a member of its agent
+            // process (OpenSpec change `agents-shared-process`).
+            const PROCESS: SessionId = 2;
+            let process_meta = SessionMeta {
+                command: "agent".into(),
+                cwd: Some("/w".into()),
+                key: "process".into(),
+                share: Some(h1::Share::Process),
+                ..SessionMeta::default()
+            };
             let meta = SessionMeta {
                 command: "agent".into(),
                 cwd: Some("/w".into()),
                 key: "key".into(),
                 owner: "a".into(),
                 policy: c1::Policy::Kill,
+                share: Some(h1::Share::Member { process: "process".into() }),
                 ..SessionMeta::default()
             };
             holder.send(
@@ -1212,21 +1233,34 @@ mod tests {
                     build: "test".into(),
                     pid: std::process::id(),
                     previous: h1::Previous::Crash,
-                    sessions: vec![h1::HeldSession {
-                        session: SESSION,
-                        pid: 4242,
-                        cols: 0,
-                        rows: 0,
-                        exit: None,
-                        meta: meta.to_value(),
-                        truncated: false,
-                        mode: h1::SpawnMode::Pipes,
-                    }],
+                    sessions: vec![
+                        h1::HeldSession {
+                            session: PROCESS,
+                            pid: 4242,
+                            cols: 0,
+                            rows: 0,
+                            exit: None,
+                            meta: process_meta.to_value(),
+                            truncated: false,
+                            mode: h1::SpawnMode::Pipes,
+                        },
+                        h1::HeldSession {
+                            session: SESSION,
+                            pid: 0,
+                            cols: 0,
+                            rows: 0,
+                            exit: None,
+                            meta: meta.to_value(),
+                            truncated: false,
+                            mode: h1::SpawnMode::Record,
+                        },
+                    ],
                 })
                 .encode(),
             );
-            let blobs = h1::ToCore::checkpoint(SESSION, &continuable_checkpoint())
+            let blobs = h1::ToCore::tail(PROCESS, b"")
                 .into_iter()
+                .chain(h1::ToCore::checkpoint(SESSION, &continuable_checkpoint()))
                 .chain(h1::ToCore::tail(SESSION, b""));
             for message in blobs {
                 holder.send(message.encode());

@@ -50,10 +50,6 @@ pub mod plain;
 pub mod reduce;
 pub mod rpc;
 pub mod scan;
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "the core's agent processes take up routing, forks, and the room in agents-shared-process task group 4")
-)]
 pub mod share;
 pub mod uri;
 pub mod v1;

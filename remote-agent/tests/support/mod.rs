@@ -238,6 +238,26 @@ impl Adopted {
     pub fn welcome(&self) -> &Welcome {
         self.welcome.as_ref().unwrap()
     }
+
+    /// The agent process agent session `record` is a member of (OpenSpec
+    /// change `agents-shared-process`): the pipe session whose meta key the
+    /// record's meta names. Its output is the agent's.
+    pub fn process_of(&self, record: SessionId) -> SessionId {
+        let meta = |held: &h1::HeldSession| h1::SessionMeta::from_value(&held.meta).unwrap();
+        let sessions = &self.welcome().sessions;
+        let held = sessions.iter().find(|held| held.session == record).expect("the record is held");
+        let Some(h1::Share::Member { process }) = meta(held).share else {
+            panic!("session {record} isn't a member of an agent process: {held:?}");
+        };
+        sessions
+            .iter()
+            .find(|held| {
+                let meta = meta(held);
+                meta.share == Some(h1::Share::Process) && meta.key == process
+            })
+            .map(|held| held.session)
+            .expect("its agent process is held")
+    }
 }
 
 /// A core for tests: H1 over a holder's endpoint, read on a thread.

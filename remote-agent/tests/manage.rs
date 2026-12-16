@@ -559,7 +559,9 @@ fn list_shows_an_agent_sessions_conversation_title() {
 fn kill_ends_an_agent_session_mid_turn_without_asking() {
     let (mut dir, mut client) = core("cli-agent-kill");
     let (blocked, blocked_pid) = blocked_agent(&mut client, &mut dir, "kill-one");
-    let spawn = idles(&dir, "kill-other");
+    // Its own process, which its leaving ends rather than keeping warm
+    // (OpenSpec change `agents-shared-process`, decision 7).
+    let spawn = client::SpawnAgent { alone: true, ..idles(&dir, "kill-other") };
     let (idle, idle_pid) = agent_session(&mut client, &mut dir, spawn);
 
     // Mid-turn, with a permission request pending: nothing is asked.

@@ -562,21 +562,18 @@ impl AgentSession {
     }
 
     /// The slot of the process the session last joined.
-    #[cfg_attr(not(test), allow(dead_code, reason = "the core's agent processes read it in agents-shared-process task group 4"))]
     pub fn slot(&self) -> Option<share::Slot> {
         self.slot
     }
 
     /// The process's stdout offset just past the last line routed to the
     /// session.
-    #[cfg_attr(not(test), allow(dead_code, reason = "the core's agent processes read it in agents-shared-process task group 4"))]
     pub fn stream(&self) -> u64 {
         self.stream
     }
 
     /// The process's stdout up to `end`, a line's end, was routed: lines
     /// before it are never fed to the session again (decision 14).
-    #[cfg_attr(not(test), allow(dead_code, reason = "the core's agent processes route lines in agents-shared-process task group 4"))]
     pub fn advance_stream(&mut self, end: u64) {
         self.stream = self.stream.max(end);
     }
@@ -586,7 +583,6 @@ impl AgentSession {
     /// announced subagent's session, or one a muted replay announced; a
     /// cancel of a request waiting on a person here; and a line every
     /// member counts.
-    #[cfg_attr(not(test), allow(dead_code, reason = "the core's agent processes route lines in agents-shared-process task group 4"))]
     pub fn owns(&self, key: &RouteKey) -> bool {
         match key {
             RouteKey::Response(slot) => self.slot == Some(*slot),
@@ -599,6 +595,34 @@ impl AgentSession {
             RouteKey::Everyone => true,
             RouteKey::Nobody => false,
         }
+    }
+
+    /// The ACP session the member holds, which a `session/close` names
+    /// when it leaves a process others stay on (OpenSpec change
+    /// `agents-shared-process`, decision 6).
+    pub fn acp_session(&self) -> Option<&str> {
+        self.conversation_id()
+    }
+
+    /// Whether its agent's greeting offered `session/close`.
+    pub fn closes(&self) -> bool {
+        self.closes
+    }
+
+    /// Whether a request to its agent waits for an answer that would end a
+    /// turn: a prompt running, or one whose cancel the agent hasn't
+    /// answered (decision 7, question 13).
+    pub fn unanswered(&self) -> bool {
+        self.rpc.outgoing().values().any(|purpose| *purpose == Purpose::Prompt)
+    }
+
+    /// Whether it waits for the agent's answer to the `session/new` that
+    /// names its conversation (a start, or a clear's): an update naming a
+    /// session no member holds yet may be that conversation's (Copilot
+    /// sends `available_commands_update` before its answer), so its
+    /// process keeps such lines until the answer comes.
+    pub fn creating(&self) -> bool {
+        matches!(self.phase, Phase::Creating { .. })
     }
 
     /// The ACP session of the conversation, once known: the one whose
@@ -794,6 +818,14 @@ impl AgentSession {
         matches!(self.phase, Phase::LoginRequired(_))
     }
 
+    /// Whether its `authenticate` is out (`agents-login`): a step that
+    /// leaves this phase other than for [`AgentSession::needs_login`]
+    /// logged in, which the other members of its process waiting for a
+    /// login are told (OpenSpec change `agents-shared-process`, decision 9).
+    pub fn logging_in(&self) -> bool {
+        matches!(self.phase, Phase::LoggingIn { .. })
+    }
+
     /// The stdout line in progress and the bytes fed, for the checkpoint.
     pub fn lines(&self) -> &Lines {
         &self.process.lines
@@ -837,12 +869,10 @@ pub enum Input<'a> {
     /// routed to it (decision 4), dropped as it came: its length, and what
     /// the scan read of its top level, counted or settled as one the
     /// session's own stdout held.
-    #[cfg_attr(not(test), allow(dead_code, reason = "the core's agent processes route lines in agents-shared-process task group 4"))]
     TooLong { len: u64, head: Head },
     /// Another session of the same agent process logged in (decision 9):
     /// one waiting for a login starts as its own login's success would, as
     /// one account serves the process. Ignored unless the login is needed.
-    #[cfg_attr(not(test), allow(dead_code, reason = "the core's agent processes step it in agents-shared-process task group 4"))]
     Authenticated,
     /// The holder's tail was truncated in an adoption (decision 11): the
     /// bytes fed next follow a gap.
@@ -850,6 +880,11 @@ pub enum Input<'a> {
     /// The agent's process ended (`EXITED`), with the stderr tail the
     /// holder sent before it (`STDERR_TAIL`, at most 16 KiB).
     Exited { code: Option<i32>, stderr: &'a [u8] },
+    /// The agent process this session shared ended without Brindle ending
+    /// it (OpenSpec change `agents-shared-process`, decision 6): stepped
+    /// right after its [`Input::Exited`], `message` names the other zones
+    /// that stopped with it, as a notice after the exit's.
+    SharedEnd { message: &'a str },
     /// The agent's holder ended while the core ran, and the agent with it:
     /// as [`Input::Exited`], but the agent is `Lost` with `message`.
     Lost { message: &'a str },
@@ -1516,6 +1551,9 @@ fn run(session: &mut AgentSession, input: Input<'_>, now: Instant, event_limit: 
             step.flush_bad();
             step.exited(code, stderr);
         }
+        Input::SharedEnd { message } => {
+            step.notice(NoticeLevel::Warning, NoticeWeight::Normal, bound(clean(message)));
+        }
         Input::Lost { message } => {
             step.flush_bad();
             step.lost(message);
@@ -2044,7 +2082,13 @@ impl Step<'_> {
     }
 
     fn output_lost(&mut self) {
-        self.s.process.lines.cut_front();
+        // A member of a process is fed whole lines, its process's connection
+        // having cut the lost line's rest (OpenSpec change
+        // `agents-shared-process`, decision 14): a cut here would drop the
+        // next whole line instead.
+        if self.s.slot().is_none() {
+            self.s.process.lines.cut_front();
+        }
         if self.ended() {
             return;
         }

@@ -64,6 +64,8 @@ use super::policy::{
     self, AfterLoss, AgentCheckpoint, EndFate, ExitFate, Fate, GraceFate, LostFate, SessionKind,
     SessionView,
 };
+use super::policy::processes::ProcessId;
+use super::processes::{Hang, Start};
 use super::screen::Screen;
 use super::{Core, log};
 use crate::acp::reduce::Input;
@@ -290,6 +292,13 @@ impl Life {
             | Self::HungUp { .. }
             | Self::ExitedAwaitingOwner { .. } => true,
         }
+    }
+
+    /// Marks it hung up (as [`Life::hang_up`]) when its holder is told
+    /// otherwise: an agent member leaving its process (OpenSpec change
+    /// `agents-shared-process`), whose record or process is hung up for it.
+    pub(super) fn mark_hung_up(&mut self) {
+        let _told = self.hang_up();
     }
 
     /// Its program exited with `code`: the exit is kept for its owner.
@@ -545,6 +554,14 @@ impl Session {
         }
     }
 
+    /// An agent session's state, to read.
+    pub(super) fn agent_ref(&self) -> Option<&Agent> {
+        match &self.content {
+            Content::Terminal(_) => None,
+            Content::Agent(agent) => Some(&**agent),
+        }
+    }
+
     /// Output or input at `now`: the next look at its foreground program
     /// includes it.
     fn mark_active(&mut self, now: Instant) {
@@ -598,8 +615,8 @@ impl Session {
                 (Content::Terminal(Box::new(screen)), (cols, rows))
             }
             // A record (`agents-shared-process`) is a member's agent
-            // session; it has no pid of its own, so it is refused above
-            // until the core adopts records with their agent processes.
+            // session, listed with its process's pid, which the core gives
+            // it before it is adopted.
             h1::SpawnMode::Pipes | h1::SpawnMode::Record => {
                 (Content::Agent(Box::new(Agent::adopting())), (0, 0))
             }
@@ -851,6 +868,7 @@ impl<L: EventLoop> Core<L> {
         let (id, next) = free_id(self.next_session, |id| {
             self.sessions.contains_key(&id)
                 || self.commands.contains_key(&id)
+                || self.processes.contains_key(&ProcessId::new(id))
                 || self.waiting.iter().any(|waiting| waiting.id == id)
         });
         self.next_session = next;
@@ -863,35 +881,41 @@ impl<L: EventLoop> Core<L> {
         let owner = self.client_token(client).cloned();
         let session = Session::spawning(holder, client, owner, spawn.clone(), Instant::now());
         let meta = session.stored_meta().to_value();
-        let message = match spawn {
-            SpawnRequest::Terminal(spawn) => ToHolder::Spawn(h1::Spawn {
-                session: id,
-                command: spawn.command,
-                args: spawn.args,
-                cwd: spawn.cwd,
-                env: spawn.env,
-                cols: spawn.cols,
-                rows: spawn.rows,
-                cell_w: spawn.cell_w,
-                cell_h: spawn.cell_h,
-                meta,
-            }),
-            // The agent starts in the directory its `session/new` names.
-            SpawnRequest::Agent { spawn, cwd } => ToHolder::SpawnPipes(h1::SpawnPipes {
-                session: id,
-                command: spawn.command,
-                args: spawn.args,
-                cwd: Some(cwd),
-                env: spawn.env,
-                meta,
-            }),
-        };
         // The session first: a `SPAWN` that can't be sent fails it, to its
         // client, as the holder's `SPAWN_FAILED` would.
         self.sessions.insert(id, session);
-        if self.send_holder(holder, message) && continues {
-            // Whole: nothing is stored yet.
-            self.write_agent_checkpoint(id, AgentCheckpoint::Stepped(None));
+        match spawn {
+            SpawnRequest::Terminal(spawn) => {
+                let message = ToHolder::Spawn(h1::Spawn {
+                    session: id,
+                    command: spawn.command,
+                    args: spawn.args,
+                    cwd: spawn.cwd,
+                    env: spawn.env,
+                    cols: spawn.cols,
+                    rows: spawn.rows,
+                    cell_w: spawn.cell_w,
+                    cell_h: spawn.cell_h,
+                    meta,
+                });
+                self.send_holder(holder, message);
+            }
+            // The agent session joins the agent process its start names, or
+            // starts one in the directory its `session/new` names (OpenSpec
+            // change `agents-shared-process`, decision 2); a continue's state
+            // is stored before its process can be told of it.
+            SpawnRequest::Agent { spawn, cwd } => {
+                let start = Start::spawn(&spawn, &cwd);
+                let running = self.admit(holder, id, &start);
+                if continues {
+                    // Whole: nothing is stored yet.
+                    self.write_agent_checkpoint(id, AgentCheckpoint::Stepped(None));
+                }
+                if let Some(pid) = running {
+                    let holder = self.sessions.get(&id).map_or(holder, |session| session.holder);
+                    self.session_spawned(holder, id, pid);
+                }
+            }
         }
     }
 
@@ -1092,11 +1116,11 @@ impl<L: EventLoop> Core<L> {
         let Some(session) = self.holder_session(holder, id) else {
             return;
         };
-        // An agent's stdout goes to its reducer, whose events its client
-        // gets instead.
+        // An agent session is a record, which has no output: its agent's
+        // stdout comes from its process (OpenSpec change
+        // `agents-shared-process`).
         let Some(screen) = session.screen() else {
-            self.agent_output(id, &bytes);
-            return;
+            return log!("session {id}: {} bytes of output for a record; ignored", bytes.len());
         };
         // Attached or not, so a detached session's screen stays current.
         // Checkpoints wait for the end of the read (`checkpoint_due`).
@@ -1233,6 +1257,9 @@ impl<L: EventLoop> Core<L> {
         for id in ids {
             self.checkpoint_at(id, AgentCheckpoint::StepDown);
         }
+        // Then each agent process's connection, warm ones hung up instead
+        // (`agents-shared-process`, decision 14).
+        self.checkpoint_processes();
     }
 
     /// The checkpoint a step-down or a detach takes: a terminal's always,
@@ -1253,6 +1280,14 @@ impl<L: EventLoop> Core<L> {
     /// the owner. An agent session whose conversation can be continued is
     /// kept ([`policy::end_fate`]).
     pub(super) fn session_exited(&mut self, holder: Token, id: SessionId, code: Option<i32>) {
+        // A record the session left behind (`agents-shared-process`): its
+        // `EXITED` is no end of the session.
+        if let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent())
+            && let Some(at) = agent.forgotten.iter().position(|&forgotten| forgotten == holder)
+        {
+            agent.forgotten.remove(at);
+            return;
+        }
         if self.holder_session(holder, id).is_none() {
             return;
         }
@@ -1546,6 +1581,9 @@ impl<L: EventLoop> Core<L> {
         // Their agents' exits would end them; a hang-up now ends them as
         // soon (`agents-client-terminals` decision 9).
         self.hang_up_commands();
+        // Warm agent processes, and any its members left running
+        // (`agents-shared-process`, decision 7).
+        self.hang_up_processes();
     }
 
     /// Hangs a session up, or forgets one that already exited.
@@ -1590,6 +1628,12 @@ impl<L: EventLoop> Core<L> {
         {
             return self.abandon_restart(id);
         }
+        // A member leaves its agent process (`agents-shared-process`,
+        // decision 6), which hangs up its record or the process.
+        let member = session.agent_ref().is_some_and(|agent| agent.process.is_some());
+        if member && !session.life.is_hung_up() {
+            return self.leave_process(id, Hang::Up);
+        }
         if !session.life.hang_up() {
             return;
         }
@@ -1607,6 +1651,9 @@ impl<L: EventLoop> Core<L> {
             return;
         };
         match session.life {
+            Life::Running { .. } if session.agent_ref().is_some_and(|agent| agent.process.is_some()) => {
+                self.leave_process(id, Hang::Keep);
+            }
             Life::Running { .. } => {
                 let holder = session.holder;
                 self.send_holder(holder, ToHolder::Hangup(h1::SessionRef { session: id }));
@@ -1651,9 +1698,17 @@ impl<L: EventLoop> Core<L> {
         }
         session.paused = paused;
         let holder = session.holder;
+        // A member's process pauses while any member's client is behind
+        // (`agents-shared-process`, decision 11); a record has nothing to
+        // pause.
+        let process = session.agent_ref().and_then(|agent| agent.process);
+        if let Some(process) = process {
+            self.repause_process(process);
+        }
+        let own = process.is_none().then_some(id);
         // Its commands' output reaches its client as its log's events
         // (`agents-client-terminals` decision 9), so they pause with it.
-        let targets = std::iter::once(id).chain(self.commands_of(id));
+        let targets = own.into_iter().chain(self.commands_of(id));
         for session in targets.collect::<Vec<_>>() {
             let target = h1::SessionRef { session };
             self.send_holder(

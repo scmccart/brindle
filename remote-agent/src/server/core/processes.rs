@@ -1,0 +1,1256 @@
+//! The core's agent processes (OpenSpec change `agents-shared-process`,
+//! decisions 1–14): one running ACP adapter serving the zones' agent
+//! sessions that would start it the same way. What a start joins, what a
+//! member's leaving does, and when a process ends are decided in
+//! `policy::processes`; the connection (the greeting, routing, slots,
+//! forks, the room) is `acp::share`'s. This shell gathers, calls, and
+//! applies (`fcis R1`, `R9`).
+//!
+//! - **On the holder** (decision 3): the process is an unlisted pipe
+//!   session (`SPAWN_PIPES`) under an id from the core's session space,
+//!   its meta saying `share: process`; it keeps the stdout tail, the
+//!   stderr ring, and the connection's checkpoint (`BACN`). Each member is
+//!   a record (`SPAWN_RECORD`) on the process's holder under the zone's
+//!   session id, its meta naming the process's key, holding the member's
+//!   own checkpoint.
+//! - **Starting and joining** ([`Core::admit`]): a start joins the process
+//!   `policy::process_for` names or starts one. A member waits (`Life::
+//!   Starting`, or a placed restart) until its process's `SPAWNED`, which
+//!   greets the agent once (`initialize` under slot 0, its connection
+//!   checkpointed first) and answers each waiting member's request; the
+//!   greeting's answer steps every waiting member `Input::Joined`, and a
+//!   later joiner is stepped so at once.
+//! - **Routing** ([`Core::process_output`]): the process's stdout goes
+//!   through `Connection::route`, each whole line to the member that owns
+//!   it (`share::target`), with every member's `stream` moved past it; a
+//!   line every member counts reaches them all, and only the first one's
+//!   answer is written, so the agent gets one. A line naming an ACP
+//!   session no member holds is kept while a member waits for its
+//!   `session/new` answer, and given to the member that then holds it
+//!   (Copilot sends a session's `available_commands_update` before the
+//!   answer). Members write through the connection, which counts what was
+//!   written and what the agent showed it read; each step is given the
+//!   room, and waiting members are stepped `Tick` when it grows.
+//! - **Leaving** ([`Core::leave_process`]): a member's hang-up leaves its
+//!   process as `policy::leave` says: `session/close` under slot 0 when
+//!   others stay, the process warm for [`policy::processes::WARM`] (or
+//!   `BRINDLE_TEST_AGENT_WARM_MS`) after the last member, or hung up. A
+//!   member that leaves a process that stays has its record hung up, whose
+//!   `EXITED` ends the session; the last member of a process that ends
+//!   waits for the process's own exit, which it is told with the code and
+//!   stderr, as an agent's own exit is.
+//! - **Ending** ([`Core::process_exited`]): every member is stepped the
+//!   process's exit with its code and stderr, its record forgotten, and
+//!   kept or ended by `end_fate`.
+//! - **Checkpoints** (decision 11): a member's checkpoint records its
+//!   `stream`; the connection's is written whole with `base`, the lowest
+//!   stream any member's stored checkpoint holds, and covers the tail up to
+//!   it. A member lagging past `CHECKPOINT_AFTER` is checkpointed so the
+//!   tail can go.
+//! - **Adopting** (decision 14): a core rebuilds each process entry's
+//!   connection and the records naming its key, feeds the tail by each
+//!   member's stream, and retires the process; a process with no records
+//!   is hung up, a record with no process is lost, and an agent pipe
+//!   session with no `share` (a dev build's) is hung up with a log line.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::num::NonZeroU32;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use brindle_remote_protocol::SessionId;
+use brindle_remote_protocol::client;
+use brindle_remote_protocol::holder::{self as h1, HeldSession, SessionMeta, Share, ToHolder};
+
+use super::policy::processes::{
+    self as plan, Leave, Leaving, Placement, ProcessId, ProcessKey, ProcessLife, ProcessView,
+};
+use super::policy::{self, AgentCheckpoint, Mark};
+use super::sessions::{CHECKPOINT_AFTER, command_line, session_key, unix_now};
+use super::{Core, log};
+use crate::acp::checkpoint::connection as bacn;
+use crate::acp::reduce::{AgentSession, Input};
+use crate::acp::share::{self, Connection, Delivery, Greeting, RouteKey, Routed, Sharing, Target};
+use crate::server::event_loop::{EventLoop, Token};
+use crate::server::fault;
+
+/// The version an agent's `initialize` names as the client's: the core's.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The most lines a process keeps for a session no member holds yet.
+const HELD_LINES: usize = 64;
+
+/// How long a shared process stays after its last member: [`plan::WARM`],
+/// or `BRINDLE_TEST_AGENT_WARM_MS`'s milliseconds in a debug build.
+pub(super) fn warm() -> Duration {
+    static MARKER: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+    fault::marker(fault::AGENT_WARM_MS, &MARKER)
+        .and_then(|bytes| std::str::from_utf8(bytes).ok()?.trim().parse().ok())
+        .map_or(plan::WARM, Duration::from_millis)
+}
+
+/// What a start asks of its agent process: its key, whether it shares,
+/// the forked conversation it continues, and how a new process is spawned.
+pub(super) struct Start<'a> {
+    pub(super) key: ProcessKey,
+    pub(super) sharing: Sharing,
+    pub(super) fork: Option<&'a str>,
+    pub(super) command: &'a str,
+    pub(super) args: &'a [String],
+    pub(super) cwd: &'a str,
+    pub(super) env: &'a BTreeMap<String, String>,
+    pub(super) profile: Option<&'a str>,
+    pub(super) terminals: bool,
+}
+
+impl<'a> Start<'a> {
+    /// A `SPAWN_AGENT`'s, its agent working in `cwd`.
+    pub(super) fn spawn(spawn: &'a client::SpawnAgent, cwd: &'a str) -> Self {
+        Self {
+            key: ProcessKey::new(spawn.profile.as_deref(), &spawn.command, &spawn.args, &spawn.env, spawn.terminals),
+            sharing: if spawn.alone { Sharing::Alone } else { Sharing::Shared },
+            fork: spawn.conversation.as_ref().map(|conversation| conversation.id.as_str()),
+            command: &spawn.command,
+            args: &spawn.args,
+            cwd,
+            env: &spawn.env,
+            profile: spawn.profile.as_deref(),
+            terminals: spawn.terminals,
+        }
+    }
+
+    /// An `AGENT_RESTART`'s, for a session of `profile`, in `cwd`.
+    pub(super) fn restart(restart: &'a client::AgentRestart, cwd: &'a str, profile: Option<&'a str>) -> Self {
+        Self {
+            key: ProcessKey::new(profile, &restart.command, &restart.args, &restart.env, restart.terminals),
+            sharing: if restart.alone { Sharing::Alone } else { Sharing::Shared },
+            fork: None,
+            command: &restart.command,
+            args: &restart.args,
+            cwd,
+            env: &restart.env,
+            profile,
+            terminals: restart.terminals,
+        }
+    }
+}
+
+/// A process entry adopted from a holder, until its tail comes.
+struct Adopting {
+    checkpoint: Vec<u8>,
+    truncated: bool,
+}
+
+/// One agent process (decision 3).
+pub(super) struct AgentProcess {
+    /// The holder it runs under, and its members' records with it.
+    pub(super) holder: Token,
+    /// What it was started with; `None` once adopted (never stored).
+    key: Option<ProcessKey>,
+    /// Its meta's key, which its members' records name.
+    meta_key: String,
+    life: ProcessLife,
+    pid: Option<NonZeroU32>,
+    connection: Connection,
+    /// Its members, by session id: those on its connection, and the last
+    /// one of a process being hung up, waiting for its exit.
+    members: BTreeSet<SessionId>,
+    /// The holder's `STDERR_TAIL`, until its `EXITED`.
+    stderr: Option<Vec<u8>>,
+    /// Its stdout is paused at its holder (decision 11).
+    paused: bool,
+    /// It was offered the terminal methods.
+    terminals: bool,
+    /// Where the tail its holder keeps starts: the base of its stored
+    /// connection checkpoint.
+    base: u64,
+    adopting: Option<Adopting>,
+    /// Adopted as exited while no core ran: its code, stepped once its
+    /// stderr tail comes.
+    exit: Option<Option<i32>>,
+    /// Lines naming an ACP session no member holds yet, kept while a member
+    /// waits for its `session/new` answer.
+    held: VecDeque<Routed>,
+    /// An adopted process's tail, until its holder's records are all in.
+    tail: Option<Vec<u8>>,
+    /// What its records wrote while it was adopted, written once its
+    /// connection is rebuilt.
+    early: Vec<u8>,
+}
+
+impl AgentProcess {
+    /// Whether its program runs and may still take input.
+    fn runs(&self) -> bool {
+        match self.life {
+            ProcessLife::Greeting | ProcessLife::Ready | ProcessLife::Warm { .. } => true,
+            ProcessLife::Starting { .. } | ProcessLife::HungUp | ProcessLife::Ended => false,
+        }
+    }
+
+    /// Whether it is starting (its `SPAWNED` not come yet).
+    fn starting(&self) -> bool {
+        matches!(self.life, ProcessLife::Starting { .. })
+    }
+
+    /// The members on its connection in slot order: who a line reaches.
+    fn routed_members(&self) -> Vec<SessionId> {
+        self.connection.members().values().copied().collect()
+    }
+}
+
+/// Whose answer a step's stdin is: written to the agent, or dropped (a
+/// line every member counts, which only the first answers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Answers {
+    Write,
+    Drop,
+}
+
+/// How a member leaves its process: hung up (its session ends), or kept
+/// for its conversation (a clear's start that failed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Hang {
+    Up,
+    Keep,
+}
+
+impl<L: EventLoop> Core<L> {
+    /// Whether `id` is one of `holder`'s agent processes.
+    pub(super) fn is_process(&self, holder: Token, id: SessionId) -> bool {
+        self.processes
+            .get(&ProcessId::new(id))
+            .is_some_and(|process| process.holder == holder)
+    }
+
+    /// The process `id` is a member of, if any.
+    pub(super) fn process_of(&self, id: SessionId) -> Option<ProcessId> {
+        self.sessions.get(&id).and_then(|session| session.agent_ref()).and_then(|agent| agent.process)
+    }
+
+    /// The room member `id`'s process has for its next line (decision 12).
+    pub(super) fn room_of(&self, id: SessionId) -> Option<u64> {
+        let process = self.process_of(id)?;
+        self.processes.get(&process).map(|process| process.connection.room())
+    }
+
+    /// What `process_for` reads of each process, oldest first.
+    fn process_views(&self) -> Vec<ProcessView<'_>> {
+        self.processes
+            .iter()
+            .filter_map(|(&id, process)| {
+                let key = process.key.as_ref()?;
+                let draining = self
+                    .holders
+                    .get(&process.holder)
+                    .is_none_or(|holder| holder.adoption() == policy::Adoption::Drain);
+                Some(ProcessView {
+                    id,
+                    key,
+                    sharing: process.connection.sharing(),
+                    life: &process.life,
+                    retired: process.connection.retired(),
+                    draining,
+                    forks: process.connection.forks().map(|fork| fork.conversation.as_str()).collect(),
+                })
+            })
+            .collect()
+    }
+
+    /// An adopted process (no key) still takes forks of its members
+    /// (question 9): the one whose connection recorded `fork`.
+    fn adopted_fork(&self, fork: &str) -> Option<ProcessId> {
+        self.processes.iter().find_map(|(&id, process)| {
+            let shared = process.connection.sharing() == Sharing::Shared;
+            let runs = process.runs() || process.starting();
+            (process.key.is_none() && shared && runs && process.connection.forked(fork)).then_some(id)
+        })
+    }
+
+    /// Member session `id`, just placed on `holder` (`Life::Starting`, or
+    /// a placed restart), joins the process its `start` names or starts
+    /// one there (decision 2): its record is spawned on the process's
+    /// holder, and its slot taken. Gives the process's pid when it runs
+    /// already, for the caller to report the member started once what it
+    /// stores first is in the holder's connection.
+    pub(super) fn admit(&mut self, holder: Token, id: SessionId, start: &Start<'_>) -> Option<u32> {
+        let placement = match start.fork.filter(|_| start.sharing == Sharing::Shared).and_then(|fork| self.adopted_fork(fork)) {
+            Some(process) => Placement::Join(process),
+            None => plan::process_for(&start.key, start.sharing, start.fork, self.process_views()),
+        };
+        let process = match placement {
+            Placement::Join(process) => process,
+            Placement::Start => self.start_process(holder, id, start),
+        };
+        let mut joined = None;
+        if let Some(entry) = self.processes.get_mut(&process) {
+            if let Some(fork) = start.fork {
+                entry.connection.take_fork(fork);
+            }
+            match entry.connection.join(id) {
+                Ok(slot) => joined = Some(slot),
+                Err(share::SlotsSpent) => log!("session {id}: process {} gave out every slot", process.session()),
+            }
+            entry.members.insert(id);
+            if matches!(entry.life, ProcessLife::Warm { .. }) {
+                log!("session {id}: joins warm agent process {}", process.session());
+                entry.life = ProcessLife::Ready;
+            }
+        }
+        let entry = self.processes.get(&process)?;
+        let (holder, meta_key, offset) = (entry.holder, entry.meta_key.clone(), entry.connection.offset());
+        let running = entry.pid.filter(|_| entry.runs()).map(NonZeroU32::get);
+        let session = self.sessions.get_mut(&id)?;
+        session.holder = holder;
+        session.meta.share = Some(Share::Member { process: meta_key });
+        let meta = session.stored_meta().to_value();
+        if let Some(agent) = session.agent() {
+            agent.process = Some(process);
+            // Lines before it joined are never its own.
+            agent.checkpointed = offset;
+            if let Some(acp) = agent.running() {
+                acp.advance_stream(offset);
+                if let Some(slot) = joined {
+                    acp.join(slot);
+                }
+            }
+        }
+        log!(
+            "session {id}: member of agent process {} ({:?})",
+            process.session(),
+            start.key
+        );
+        self.send_holder(holder, ToHolder::SpawnRecord(h1::SpawnRecord { session: id, meta }));
+        self.checkpoint_process(process);
+        running
+    }
+
+    /// A new agent process for `start`, on `holder`, first served to
+    /// member `id`: its `SPAWN_PIPES` sent.
+    fn start_process(&mut self, holder: Token, id: SessionId, start: &Start<'_>) -> ProcessId {
+        let process = ProcessId::new(self.allocate_id());
+        let meta = SessionMeta {
+            agent: None,
+            command: command_line(Some(start.command), start.args),
+            cwd: Some(start.cwd.to_owned()),
+            key: session_key(),
+            layout: None,
+            owner: String::new(),
+            policy: client::Policy::Detach,
+            profile: start.profile.map(str::to_owned),
+            scrollback: 0,
+            share: Some(Share::Process),
+            started: unix_now(),
+        };
+        let spawn = h1::SpawnPipes {
+            session: process.session(),
+            command: start.command.to_owned(),
+            args: start.args.to_vec(),
+            cwd: Some(start.cwd.to_owned()),
+            env: start.env.clone(),
+            meta: meta.to_value(),
+        };
+        log!(
+            "agent process {}: starting for session {id} ({:?}, {:?})",
+            process.session(),
+            meta.command,
+            start.sharing
+        );
+        self.processes.insert(
+            process,
+            AgentProcess {
+                holder,
+                key: Some(start.key.clone()),
+                meta_key: meta.key,
+                life: ProcessLife::Starting { spawn: spawn.clone() },
+                pid: None,
+                connection: Connection::new(start.sharing),
+                members: BTreeSet::new(),
+                stderr: None,
+                paused: false,
+                terminals: start.terminals,
+                base: 0,
+                adopting: None,
+                exit: None,
+                held: VecDeque::new(),
+                tail: None,
+                early: Vec::new(),
+            },
+        );
+        self.send_holder(holder, ToHolder::SpawnPipes(spawn));
+        process
+    }
+
+    /// The holder reports agent process `id` as `pid`: it is greeted, its
+    /// connection checkpointed before the `initialize` goes, and each
+    /// member waiting for it starts.
+    pub(super) fn process_spawned(&mut self, holder: Token, id: SessionId, pid: u32) {
+        let process = ProcessId::new(id);
+        let Some(reported) = NonZeroU32::new(pid) else {
+            return log!("holder {holder} reported agent process {id} as pid 0; ignored");
+        };
+        let Some(entry) = self.processes.get_mut(&process) else {
+            return;
+        };
+        entry.pid = Some(reported);
+        log!("agent process {id}: pid {pid}");
+        let hung_up = match entry.life {
+            ProcessLife::Starting { .. } => {
+                entry.life = ProcessLife::Greeting;
+                false
+            }
+            ProcessLife::HungUp => true,
+            ProcessLife::Greeting | ProcessLife::Ready | ProcessLife::Warm { .. } | ProcessLife::Ended => false,
+        };
+        let line = if hung_up { Vec::new() } else { entry.connection.greet(VERSION, entry.terminals) };
+        let members: Vec<SessionId> = entry.members.iter().copied().collect();
+        self.checkpoint_process(process);
+        if !line.is_empty() {
+            self.write_process(process, line);
+        }
+        for member in members {
+            self.session_spawned(holder, member, pid);
+        }
+    }
+
+    /// The holder couldn't start agent process `id`: each member's start
+    /// fails with `message`, as its own spawn's would.
+    pub(super) fn process_spawn_failed(&mut self, holder: Token, id: SessionId, message: &str) {
+        let Some(entry) = self.processes.remove(&ProcessId::new(id)) else {
+            return;
+        };
+        log!("agent process {id}: {message}");
+        for member in entry.members {
+            self.forget_record(holder, member);
+            self.session_spawn_failed(holder, member, message.to_owned());
+        }
+    }
+
+    /// Agent process `id`'s stderr tail, kept for its exit; an adopted
+    /// process that exited while no core ran ends now.
+    pub(super) fn process_stderr(&mut self, id: SessionId, bytes: Vec<u8>) {
+        let process = ProcessId::new(id);
+        let Some(entry) = self.processes.get_mut(&process) else {
+            return;
+        };
+        entry.stderr = Some(bytes);
+        if let Some(code) = entry.exit.filter(|_| entry.adopting.is_none()) {
+            self.process_exited(id, code);
+        }
+    }
+
+    /// Agent process `id` ended with `code`: every member is told, with
+    /// the same code and stderr (decision 6), its record forgotten, and
+    /// kept or ended as an agent's own exit would.
+    pub(super) fn process_exited(&mut self, id: SessionId, code: Option<i32>) {
+        let process = ProcessId::new(id);
+        let Some(entry) = self.processes.remove(&process) else {
+            return;
+        };
+        let others = entry.members.len().saturating_sub(1);
+        let notice = plan::process_end(&entry.life, others);
+        log!("agent process {id}: exited ({code:?}) with {} member(s)", entry.members.len());
+        let stderr = entry.stderr.unwrap_or_default();
+        for member in entry.members {
+            self.forget_record(entry.holder, member);
+            let Some(agent) = self.sessions.get_mut(&member).and_then(|session| session.agent()) else {
+                continue;
+            };
+            agent.process = None;
+            agent.stderr = Some(stderr.clone());
+            agent.shared_end = notice.clone();
+            self.member_ended(member, code);
+        }
+    }
+
+    /// Member `id`'s process ended with `code`, its stderr on its agent.
+    fn member_ended(&mut self, id: SessionId, code: Option<i32>) {
+        log!("session {id}: exited ({code:?})");
+        if let Some(restart) = self.login_restart_due(id) {
+            return self.restart_after_login(id, code, restart);
+        }
+        self.agent_exited(id, code);
+        self.ended(id, code);
+    }
+
+    /// Hangs up member `id`'s record, whose `EXITED` the core then ignores:
+    /// the member leaves it behind (its process ended, or it moved).
+    pub(super) fn forget_record(&mut self, holder: Token, id: SessionId) {
+        if let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) {
+            agent.forgotten.push(holder);
+        }
+        self.send_holder(holder, ToHolder::Hangup(h1::SessionRef { session: id }));
+    }
+
+    /// Writes `bytes` to process `process`'s stdin, counted by its
+    /// connection; nothing once it is hung up.
+    fn write_process(&mut self, process: ProcessId, bytes: Vec<u8>) {
+        let Some(entry) = self.processes.get_mut(&process) else {
+            return;
+        };
+        if bytes.is_empty() || !entry.runs() {
+            return;
+        }
+        entry.connection.wrote(&bytes);
+        let holder = entry.holder;
+        for message in h1::input_messages(process.session(), bytes) {
+            self.send_holder(holder, message);
+        }
+    }
+
+    /// What member `id`'s step wrote, for its process's stdin. A record
+    /// adopted before its process is rebuilt (its adoption's answers, such
+    /// as its commands' ends) writes to the process its meta names, kept
+    /// until the connection is rebuilt, so its counts hold them.
+    pub(super) fn member_wrote(&mut self, id: SessionId, bytes: Vec<u8>) {
+        if bytes.is_empty() {
+            return;
+        }
+        if let Some(process) = self.process_of(id) {
+            return self.write_process(process, bytes);
+        }
+        let Some(session) = self.sessions.get(&id) else {
+            return;
+        };
+        let Some(Share::Member { process: key }) = &session.meta.share else {
+            return;
+        };
+        let holder = session.holder;
+        let adopting = self
+            .processes
+            .values_mut()
+            .find(|entry| entry.holder == holder && entry.meta_key == *key && entry.adopting.is_some());
+        if let Some(entry) = adopting {
+            entry.early.extend_from_slice(&bytes);
+        }
+    }
+
+    /// Member `id`, waiting for its process's greeting, is stepped with its
+    /// answer once there is one.
+    pub(super) fn join_greeted(&mut self, id: SessionId) {
+        let Some(process) = self.process_of(id) else {
+            return;
+        };
+        let Some(greeting) = self.processes.get(&process).map(|entry| entry.connection.greeting().clone()) else {
+            return;
+        };
+        let waiting = self.sessions.get_mut(&id).is_some_and(|session| {
+            let live = session.life.is_live();
+            live && session.agent().and_then(|agent| agent.running()).is_some_and(|acp| acp.joining())
+        });
+        if !waiting {
+            return;
+        }
+        match &greeting {
+            Greeting::Greeted(greeted) => {
+                self.agent_step(id, Input::Joined { greeted: Ok(greeted) });
+            }
+            Greeting::Failed { message } => {
+                self.agent_step(id, Input::Joined { greeted: Err(message) });
+            }
+            Greeting::Unsent | Greeting::Sent { .. } => {}
+        }
+    }
+
+    /// Bytes of agent process `id`'s stdout, routed line by line to its
+    /// members (decision 4); a routing fault is every member's (decision
+    /// 13). Then members lagging past `CHECKPOINT_AFTER` are checkpointed,
+    /// and those waiting for room stepped once there is more.
+    pub(super) fn process_output(&mut self, id: SessionId, bytes: &[u8]) {
+        let process = ProcessId::new(id);
+        let Some(entry) = self.processes.get_mut(&process) else {
+            return;
+        };
+        let room = entry.connection.room();
+        let settled = !matches!(entry.connection.greeting(), Greeting::Unsent | Greeting::Sent { .. });
+        let routed = entry.connection.route(bytes);
+        for line in routed {
+            self.deliver(process, line, settled, None);
+        }
+        self.after_output(process, room);
+    }
+
+    /// What follows a batch of lines: lagging members checkpointed, waiting
+    /// members stepped when the room grew.
+    fn after_output(&mut self, process: ProcessId, room: u64) {
+        let Some(entry) = self.processes.get(&process) else {
+            return;
+        };
+        let grew = entry.connection.room() > room;
+        let members: Vec<SessionId> = entry.members.iter().copied().collect();
+        // Counted to each member's stream, which stops at a line's end: a
+        // long line in progress checkpoints no one until it ends.
+        let lagging: Vec<SessionId> = members
+            .iter()
+            .copied()
+            .filter(|member| {
+                self.sessions.get(member).and_then(|session| session.agent_ref()).is_some_and(|agent| {
+                    let stream = agent.acp().map_or(agent.checkpointed, AgentSession::stream);
+                    stream.saturating_sub(agent.checkpointed) > CHECKPOINT_AFTER
+                })
+            })
+            .collect();
+        for member in lagging {
+            self.checkpoint_agent(member, AgentCheckpoint::StepDown);
+        }
+        if grew {
+            for member in members {
+                self.agent_step(member, Input::Tick);
+            }
+        }
+    }
+
+    /// Routes one line of process `process`: to the connection (the
+    /// greeting's answer, which steps every waiting member), a member,
+    /// every member, or no one. `settled` says whether the greeting was
+    /// answered before; `adopted` filters a tail's lines by each member's
+    /// stored stream (decision 14).
+    fn deliver(&mut self, process: ProcessId, line: Routed, settled: bool, adopted: Option<&BTreeMap<SessionId, u64>>) {
+        let Some(entry) = self.processes.get(&process) else {
+            return;
+        };
+        let members = entry.routed_members();
+        let target = {
+            let sessions = &self.sessions;
+            share::target(
+                &line.key,
+                members.iter().filter_map(|&member| {
+                    let acp = sessions.get(&member)?.agent_ref()?.acp()?;
+                    Some((member, acp))
+                }),
+            )
+        };
+        // Every member has seen past it: none of the lines before it is
+        // fed to it again.
+        for &member in &members {
+            if let Some(acp) = self.sessions.get_mut(&member).and_then(|session| session.agent()).and_then(|agent| agent.running()) {
+                acp.advance_stream(line.end);
+            }
+        }
+        let end = line.end;
+        let wanted = |member: SessionId| adopted.is_none_or(|streams| streams.get(&member).is_none_or(|&from| end > from));
+        match target {
+            Target::Connection => {
+                let now_settled = self
+                    .processes
+                    .get(&process)
+                    .is_some_and(|entry| !matches!(entry.connection.greeting(), Greeting::Unsent | Greeting::Sent { .. }));
+                if now_settled && !settled {
+                    self.greeting_settled(process);
+                }
+            }
+            Target::Nobody => {
+                let creating = members.iter().any(|member| {
+                    self.sessions
+                        .get(member)
+                        .and_then(|session| session.agent_ref())
+                        .and_then(|agent| agent.acp())
+                        .is_some_and(|acp| acp.creating())
+                });
+                if let RouteKey::Session(_) = line.key
+                    && creating
+                    && let Some(entry) = self.processes.get_mut(&process)
+                {
+                    if entry.held.len() == HELD_LINES {
+                        entry.held.pop_front();
+                    }
+                    entry.held.push_back(line);
+                }
+            }
+            Target::Everyone => {
+                let mut answers = Answers::Write;
+                for member in members {
+                    if wanted(member) {
+                        self.feed_member(member, &line.delivery, answers);
+                        answers = Answers::Drop;
+                    }
+                }
+            }
+            Target::Member(member) => {
+                if let (RouteKey::Session(_), Some(entry)) = (&line.key, self.processes.get_mut(&process))
+                    && let Some(slot) = entry.connection.members().iter().find_map(|(&slot, &id)| (id == member).then_some(slot))
+                {
+                    entry.connection.updated(slot);
+                }
+                if wanted(member) {
+                    self.feed_member(member, &line.delivery, Answers::Write);
+                    self.give_held(process, member);
+                }
+            }
+        }
+    }
+
+    /// Feeds one routed line to member `id`.
+    fn feed_member(&mut self, id: SessionId, delivery: &Delivery, answers: Answers) {
+        match delivery {
+            Delivery::Line(bytes) => {
+                let mut line = Vec::with_capacity(bytes.len() + 1);
+                line.extend_from_slice(bytes);
+                line.push(b'\n');
+                self.agent_step_answering(id, Input::Stdout(&line), answers);
+            }
+            Delivery::TooLong { len, head } => {
+                self.agent_step_answering(id, Input::TooLong { len: *len, head: head.clone() }, answers);
+            }
+        }
+    }
+
+    /// The lines process `process` kept for a session member `id` now
+    /// holds go to it; none are kept once no member waits for a
+    /// `session/new` answer.
+    fn give_held(&mut self, process: ProcessId, id: SessionId) {
+        loop {
+            let Some(entry) = self.processes.get_mut(&process) else {
+                return;
+            };
+            if entry.held.is_empty() {
+                return;
+            }
+            let owns = {
+                let acp = self.sessions.get(&id).and_then(|session| session.agent_ref()).and_then(|agent| agent.acp());
+                let Some(acp) = acp else {
+                    return;
+                };
+                entry.held.iter().position(|line| acp.owns(&line.key))
+            };
+            let Some(at) = owns else {
+                let creating = entry.members.iter().any(|member| {
+                    self.sessions
+                        .get(member)
+                        .and_then(|session| session.agent_ref())
+                        .and_then(|agent| agent.acp())
+                        .is_some_and(|acp| acp.creating())
+                });
+                if !creating {
+                    entry.held.clear();
+                }
+                return;
+            };
+            let Some(line) = entry.held.remove(at) else {
+                return;
+            };
+            self.feed_member(id, &line.delivery, Answers::Write);
+        }
+    }
+
+    /// Process `process`'s greeting was answered: its connection is
+    /// checkpointed, and every member waiting for it is stepped
+    /// `Input::Joined`.
+    fn greeting_settled(&mut self, process: ProcessId) {
+        let Some(entry) = self.processes.get_mut(&process) else {
+            return;
+        };
+        if matches!(entry.life, ProcessLife::Greeting) {
+            entry.life = ProcessLife::Ready;
+        }
+        if let Greeting::Failed { message } = entry.connection.greeting() {
+            log!("agent process {}: its greeting failed: {message}", process.session());
+        }
+        let members: Vec<SessionId> = entry.members.iter().copied().collect();
+        self.checkpoint_process(process);
+        for member in members {
+            self.join_greeted(member);
+        }
+    }
+
+    /// Member `id`'s fork of conversation `conversation` in `cwd` is
+    /// recorded by its process (decision 8), and checkpointed.
+    pub(super) fn record_fork(&mut self, id: SessionId, conversation: &str, cwd: &str) {
+        let Some(process) = self.process_of(id) else {
+            return;
+        };
+        if let Some(entry) = self.processes.get_mut(&process) {
+            entry.connection.record_fork(conversation, cwd);
+        }
+        self.checkpoint_process(process);
+    }
+
+    /// Member `id` leaves its process (decision 6), as `policy::leave`
+    /// says. Gives whether the member waits for the process's exit (it was
+    /// the last member of a process now hung up); otherwise its record is
+    /// hung up, whose `EXITED` ends or keeps the session. With
+    /// [`Hang::Up`] the session is marked hung up.
+    pub(super) fn leave_process(&mut self, id: SessionId, hang: Hang) {
+        let Some(process) = self.process_of(id) else {
+            return;
+        };
+        let now = Instant::now();
+        let warm = warm();
+        let ending = self.stopping.is_some() || self.stepping_down.is_some();
+        let Some(entry) = self.processes.get(&process) else {
+            return;
+        };
+        let draining = ending
+            || self
+                .holders
+                .get(&entry.holder)
+                .is_none_or(|holder| holder.adoption() == policy::Adoption::Drain);
+        let Some(acp) = self.sessions.get(&id).and_then(|session| session.agent_ref()).and_then(|agent| agent.acp()) else {
+            return;
+        };
+        let session = acp.acp_session().map(str::to_owned);
+        let leaving = Leaving {
+            others: entry.members.len().saturating_sub(1),
+            session: session.as_deref(),
+            close_offered: acp.closes(),
+            unanswered: acp.unanswered(),
+            sharing: entry.connection.sharing(),
+            life: &entry.life,
+            retired: entry.connection.retired() || entry.key.is_none(),
+            draining,
+        };
+        let leave = plan::leave(leaving, now, warm);
+        let holder = entry.holder;
+        let slot = entry.connection.members().iter().find_map(|(&slot, &member)| (member == id).then_some(slot));
+        log!("session {id}: leaves agent process {}: {leave:?}", process.session());
+        let close = match &leave {
+            Leave::EndProcess => {
+                if let Some(entry) = self.processes.get_mut(&process) {
+                    entry.life = ProcessLife::HungUp;
+                }
+                if let Some(session) = self.sessions.get_mut(&id)
+                    && hang == Hang::Up
+                {
+                    session.life.mark_hung_up();
+                }
+                self.send_holder(holder, ToHolder::Hangup(h1::SessionRef { session: process.session() }));
+                return;
+            }
+            Leave::Close { session } => Some(session.clone()),
+            Leave::Warm { close, .. } => close.clone(),
+            Leave::Forget => None,
+        };
+        if let Some(entry) = self.processes.get_mut(&process) {
+            if let Some(slot) = slot {
+                entry.connection.leave(slot);
+            }
+            entry.members.remove(&id);
+            if let Leave::Warm { until, .. } = leave {
+                entry.life = ProcessLife::Warm { until };
+            }
+        }
+        if let Some(session) = close {
+            let line = self
+                .processes
+                .get_mut(&process)
+                .map(|entry| entry.connection.close(&session))
+                .unwrap_or_default();
+            self.write_process(process, line);
+        }
+        if let Some(session) = self.sessions.get_mut(&id) {
+            if hang == Hang::Up {
+                session.life.mark_hung_up();
+            }
+            if let Some(agent) = session.agent() {
+                agent.process = None;
+            }
+        }
+        self.send_holder(holder, ToHolder::Hangup(h1::SessionRef { session: id }));
+        self.checkpoint_process(process);
+        self.repause_process(process);
+    }
+
+    /// Member `id` lets its process go for a restart (a login's, or a
+    /// clear's fallback): it leaves, its record forgotten, and the process
+    /// is retired. A login's restart retires it by decision 9; an agent
+    /// that refused a clear's second conversation serves one session, so
+    /// its process takes no other zone either, and ends with its last
+    /// member as before sharing.
+    pub(super) fn release_for_restart(&mut self, id: SessionId) {
+        let Some(process) = self.process_of(id) else {
+            return;
+        };
+        if let Some(entry) = self.processes.get_mut(&process) {
+            entry.connection.retire();
+        }
+        let Some(holder) = self.processes.get(&process).map(|entry| entry.holder) else {
+            return;
+        };
+        self.leave_process(id, Hang::Keep);
+        // A member that would wait for the process's exit doesn't: it moves,
+        // its record forgotten. One whose record was hung up as it left has
+        // that record's `EXITED` ignored.
+        let waits = self.processes.get_mut(&process).is_some_and(|entry| {
+            let slot = entry.connection.members().iter().find_map(|(&slot, &member)| (member == id).then_some(slot));
+            if let Some(slot) = slot {
+                entry.connection.leave(slot);
+            }
+            entry.members.remove(&id)
+        });
+        if waits {
+            self.forget_record(holder, id);
+        } else if let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) {
+            agent.forgotten.push(holder);
+        }
+        if let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) {
+            agent.process = None;
+        }
+    }
+
+    /// Whether process `process`'s stream should be paused (decision 11):
+    /// while any member's client is over its marks.
+    pub(super) fn repause_process(&mut self, process: ProcessId) {
+        let Some(entry) = self.processes.get(&process) else {
+            return;
+        };
+        let over = entry
+            .members
+            .iter()
+            .map(|member| self.sessions.get(member).is_some_and(|session| session.paused));
+        let Some(mark) = plan::process_paused(entry.paused, over) else {
+            return;
+        };
+        if !entry.runs() {
+            return;
+        }
+        let holder = entry.holder;
+        let target = h1::SessionRef { session: process.session() };
+        let paused = match mark {
+            Mark::Pause => {
+                self.send_holder(holder, ToHolder::Pause(target));
+                true
+            }
+            Mark::Resume => {
+                self.send_holder(holder, ToHolder::Resume(target));
+                false
+            }
+        };
+        if let Some(entry) = self.processes.get_mut(&process) {
+            entry.paused = paused;
+        }
+    }
+
+    /// Writes process `process`'s connection checkpoint, whole, with its
+    /// base the lowest stream its members' stored checkpoints hold
+    /// (decision 11): the tail up to it is covered.
+    pub(super) fn checkpoint_process(&mut self, process: ProcessId) {
+        let Some(entry) = self.processes.get(&process) else {
+            return;
+        };
+        if entry.adopting.is_some() || matches!(entry.life, ProcessLife::Ended) {
+            return;
+        }
+        let offset = entry.connection.offset();
+        let low = entry
+            .members
+            .iter()
+            .filter_map(|member| self.sessions.get(member).and_then(|session| session.agent_ref()))
+            .map(|agent| agent.checkpointed)
+            .min()
+            .unwrap_or(offset);
+        let base = low.min(offset).max(entry.base);
+        let bytes = match bacn::encode(&entry.connection, base) {
+            Ok(bytes) => bytes,
+            Err(too_large) => return log!("agent process {}: {too_large}", process.session()),
+        };
+        let covers = base - entry.base;
+        let holder = entry.holder;
+        if let Some(entry) = self.processes.get_mut(&process) {
+            entry.base = base;
+        }
+        self.send_holder_sliced(holder, h1::checkpoint_frames(process.session(), &bytes, covers, h1::BlobForm::Whole));
+    }
+
+    /// Warm processes whose minute is over at `now`, or every warm process
+    /// when the core is exiting (question 12), are hung up.
+    pub(super) fn end_warm_processes(&mut self, now: Instant, exiting: bool) {
+        let ended: Vec<ProcessId> = self
+            .processes
+            .iter()
+            .filter(|(_, entry)| plan::warm_ends(&entry.life, now, exiting))
+            .map(|(&id, _)| id)
+            .collect();
+        for process in ended {
+            log!("agent process {}: its warm minute is over; hanging up", process.session());
+            self.hang_up_process(process);
+        }
+    }
+
+    /// Hangs up every process that still runs (`STOP`).
+    pub(super) fn hang_up_processes(&mut self) {
+        let running: Vec<ProcessId> = self
+            .processes
+            .iter()
+            .filter(|(_, entry)| entry.runs() || entry.starting())
+            .map(|(&id, _)| id)
+            .collect();
+        for process in running {
+            self.hang_up_process(process);
+        }
+    }
+
+    fn hang_up_process(&mut self, process: ProcessId) {
+        let Some(entry) = self.processes.get_mut(&process) else {
+            return;
+        };
+        if matches!(entry.life, ProcessLife::HungUp | ProcessLife::Ended) {
+            return;
+        }
+        entry.life = ProcessLife::HungUp;
+        let holder = entry.holder;
+        self.send_holder(holder, ToHolder::Hangup(h1::SessionRef { session: process.session() }));
+    }
+
+    /// Whether any process runs with members, or is starting: the core
+    /// isn't unused while one does. A warm process doesn't count
+    /// (question 12).
+    pub(super) fn processes_busy(&self) -> bool {
+        self.processes.values().any(|entry| !entry.members.is_empty())
+    }
+
+    /// Before a step-down: warm processes are hung up, and every other
+    /// process's connection checkpointed (decision 14).
+    pub(super) fn checkpoint_processes(&mut self) {
+        self.end_warm_processes(Instant::now(), true);
+        let ids: Vec<ProcessId> = self.processes.keys().copied().collect();
+        for process in ids {
+            self.checkpoint_process(process);
+        }
+    }
+
+    /// The holder `holder` is gone: its processes go with it (their
+    /// members are lost with their records).
+    pub(super) fn processes_lost(&mut self, holder: Token) {
+        self.processes.retain(|_, entry| entry.holder != holder);
+    }
+
+    // --- adoption (decision 14) ---------------------------------------------
+
+    /// A session a holder's `WELCOME` reports that is an agent process, or
+    /// a dev build's agent pipe session: adopted as a process entry, or
+    /// hung up. Gives whether it was one of these (and so not a session).
+    pub(super) fn adopt_process(&mut self, holder: Token, held: &HeldSession) -> bool {
+        let meta = SessionMeta::from_value(&held.meta).ok();
+        let share = meta.as_ref().and_then(|meta| meta.share.clone());
+        match (held.mode, share) {
+            (h1::SpawnMode::Pipes, Some(Share::Process)) => {
+                let Some(meta) = meta else {
+                    return true;
+                };
+                let process = ProcessId::new(held.session);
+                log!("agent process {}: adopted (pid {})", held.session, held.pid);
+                let mut connection = Connection::new(Sharing::Shared);
+                connection.retire();
+                self.processes.insert(
+                    process,
+                    AgentProcess {
+                        holder,
+                        key: None,
+                        meta_key: meta.key,
+                        life: if held.exit.is_some() { ProcessLife::Ended } else { ProcessLife::Ready },
+                        pid: NonZeroU32::new(held.pid),
+                        connection,
+                        members: BTreeSet::new(),
+                        stderr: None,
+                        paused: false,
+                        terminals: false,
+                        base: 0,
+                        adopting: Some(Adopting {
+                            checkpoint: Vec::new(),
+                            truncated: held.truncated,
+                        }),
+                        exit: held.exit.as_ref().map(|exit| exit.code),
+                        held: VecDeque::new(),
+                        tail: None,
+                        early: Vec::new(),
+                    },
+                );
+                true
+            }
+            (h1::SpawnMode::Pipes, None) if held.exit.is_none() => {
+                log!(
+                    "session {}: an agent session of a build before shared agent processes; hung up",
+                    held.session
+                );
+                self.send_holder(holder, ToHolder::Hangup(h1::SessionRef { session: held.session }));
+                true
+            }
+            (h1::SpawnMode::Pipes, None) => true,
+            (h1::SpawnMode::Pipes | h1::SpawnMode::Pty | h1::SpawnMode::Record, Some(Share::Member { .. }))
+            | (h1::SpawnMode::Pty | h1::SpawnMode::Record, None | Some(Share::Process)) => false,
+        }
+    }
+
+    /// The pids of the agent processes a `WELCOME` reports, by meta key:
+    /// each record is listed with its process's.
+    pub(super) fn process_pids(sessions: &[HeldSession]) -> HashMap<String, u32> {
+        sessions
+            .iter()
+            .filter_map(|held| {
+                let meta = SessionMeta::from_value(&held.meta).ok()?;
+                (meta.share == Some(Share::Process)).then_some((meta.key, held.pid))
+            })
+            .collect()
+    }
+
+    /// An adopted process's stored connection checkpoint.
+    pub(super) fn process_checkpoint(&mut self, id: SessionId, bytes: &[u8]) {
+        if let Some(adopting) = self.processes.get_mut(&ProcessId::new(id)).and_then(|entry| entry.adopting.as_mut()) {
+            adopting.checkpoint = bytes.to_vec();
+        }
+    }
+
+    /// An adopted process's tail: kept until every record of its holder is
+    /// in ([`Core::finish_adoptions`]).
+    pub(super) fn process_tail(&mut self, id: SessionId, bytes: &[u8]) {
+        if let Some(entry) = self.processes.get_mut(&ProcessId::new(id)) {
+            entry.tail = Some(bytes.to_vec());
+        }
+    }
+
+    /// `holder`'s sessions are all in: each process it holds is rebuilt
+    /// with its records, and the records naming no process are lost.
+    pub(super) fn finish_adoptions(&mut self, holder: Token) {
+        let adopting: Vec<ProcessId> = self
+            .processes
+            .iter()
+            .filter(|(_, entry)| entry.holder == holder && entry.adopting.is_some())
+            .map(|(&id, _)| id)
+            .collect();
+        for process in adopting {
+            self.finish_adoption(process);
+        }
+        // Records whose process entry is gone.
+        let orphans: Vec<SessionId> = self
+            .sessions
+            .iter()
+            .filter(|(_, session)| session.holder == holder)
+            .filter(|(_, session)| matches!(session.meta.share, Some(Share::Member { .. })))
+            .filter(|(_, session)| session.agent_ref().is_some_and(|agent| agent.process.is_none() && agent.acp().is_some()))
+            .filter(|(_, session)| session.life.is_live())
+            .map(|(&id, _)| id)
+            .collect();
+        for id in orphans {
+            log!("session {id}: its agent process is gone");
+            self.forget_record(holder, id);
+            self.session_lost(holder, id);
+        }
+    }
+
+    fn finish_adoption(&mut self, process: ProcessId) {
+        let Some(entry) = self.processes.get_mut(&process) else {
+            return;
+        };
+        let Some(adopting) = entry.adopting.take() else {
+            return;
+        };
+        let tail = entry.tail.take().unwrap_or_default();
+        let holder = entry.holder;
+        let meta_key = entry.meta_key.clone();
+        let connection = if adopting.checkpoint.is_empty() {
+            Ok(Connection::new(Sharing::Shared))
+        } else {
+            bacn::decode(&adopting.checkpoint)
+        };
+        let mut connection = match connection {
+            Ok(connection) => connection,
+            Err(why) => {
+                log!("agent process {}: its connection checkpoint doesn't read ({why}); hung up", process.session());
+                Connection::new(Sharing::Shared)
+            }
+        };
+        connection.retire();
+        let base = connection.offset();
+        entry.base = base;
+        entry.connection = connection;
+        let members: Vec<SessionId> = self
+            .sessions
+            .iter()
+            .filter(|(_, session)| session.holder == holder)
+            .filter(|(_, session)| session.meta.share == Some(Share::Member { process: meta_key.clone() }))
+            .map(|(&id, _)| id)
+            .collect();
+        let mut streams = BTreeMap::new();
+        for &member in &members {
+            let Some(agent) = self.sessions.get_mut(&member).and_then(|session| session.agent()) else {
+                continue;
+            };
+            agent.process = Some(process);
+            let Some(acp) = agent.running() else {
+                continue;
+            };
+            let slot = acp.slot();
+            streams.insert(member, acp.stream());
+            agent.checkpointed = agent.checkpointed.max(base);
+            let Some(entry) = self.processes.get_mut(&process) else {
+                return;
+            };
+            entry.members.insert(member);
+            match slot {
+                Some(slot) => entry.connection.rejoin(slot, member),
+                None => {
+                    if let Ok(slot) = entry.connection.join(member)
+                        && let Some(acp) = self.sessions.get_mut(&member).and_then(|session| session.agent()).and_then(|agent| agent.running())
+                    {
+                        acp.join(slot);
+                    }
+                }
+            }
+        }
+        log!(
+            "agent process {}: adopted with {} member(s), retired",
+            process.session(),
+            members.len()
+        );
+        let Some(entry) = self.processes.get_mut(&process) else {
+            return;
+        };
+        if entry.exit.is_none() {
+            entry.life = match entry.connection.greeting() {
+                Greeting::Greeted(_) => ProcessLife::Ready,
+                Greeting::Unsent | Greeting::Sent { .. } | Greeting::Failed { .. } => ProcessLife::Greeting,
+            };
+        }
+        // What its records wrote as they were adopted, now counted.
+        let early = std::mem::take(&mut entry.early);
+        self.write_process(process, early);
+        let Some(entry) = self.processes.get_mut(&process) else {
+            return;
+        };
+        if adopting.truncated {
+            log!(
+                "agent process {}: its stdout was truncated; adopted from its checkpoint and the last {} bytes",
+                process.session(),
+                tail.len()
+            );
+            entry.connection.cut_front();
+            for &member in &members {
+                self.agent_step(member, Input::OutputLost);
+            }
+        }
+        if !tail.is_empty() {
+            let Some(entry) = self.processes.get_mut(&process) else {
+                return;
+            };
+            let room = entry.connection.room();
+            let settled = !matches!(entry.connection.greeting(), Greeting::Unsent | Greeting::Sent { .. });
+            let routed = entry.connection.route(&tail);
+            let filter = (!adopting.truncated).then_some(&streams);
+            for line in routed {
+                self.deliver(process, line, settled, filter);
+            }
+            self.after_output(process, room);
+        }
+        let Some(entry) = self.processes.get_mut(&process) else {
+            return;
+        };
+        if let Some(code) = entry.exit {
+            if entry.stderr.is_some() {
+                self.process_exited(process.session(), code);
+            }
+            return;
+        }
+        if entry.members.is_empty() {
+            log!("agent process {}: adopted with no member; hung up", process.session());
+            return self.hang_up_process(process);
+        }
+        // A process whose greeting never went out is greeted now; members
+        // already greeted are stepped nothing.
+        let line = entry.connection.greet(VERSION, entry.terminals);
+        let members: Vec<SessionId> = entry.members.iter().copied().collect();
+        self.checkpoint_process(process);
+        self.write_process(process, line);
+        for member in members {
+            self.join_greeted(member);
+        }
+    }
+}

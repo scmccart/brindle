@@ -120,10 +120,6 @@ use super::lines::Partial;
 use super::reduce::{AgentSession, OpenOutput};
 
 mod adopt;
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "the core checkpoints its agent processes in agents-shared-process task group 4")
-)]
 pub mod connection;
 mod format;
 mod state;

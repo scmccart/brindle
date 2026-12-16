@@ -158,7 +158,10 @@ fn a_chooser_closed_without_a_choice_leaves_no_session() {
     let (mut dir, mut client) = agent_core("agent-choose-close", &[]);
     let cwd = dir.path.display().to_string();
     let (script, record) = initialized(&dir.path, "closed", LISTS);
-    let (id, pid) = spawned(&mut client, &mut dir, chooser(&script.write(), &cwd));
+    // Its own process, which its close ends rather than keeping warm
+    // (OpenSpec change `agents-shared-process`, decision 7).
+    let spawn = client::SpawnAgent { alone: true, ..chooser(&script.write(), &cwd) };
+    let (id, pid) = spawned(&mut client, &mut dir, spawn);
     client.transcript_until(id, "is choosing", choosing);
     client.send(client::ToCore::Close(client::SessionRef { session: id }));
     exit_of(&mut client, id);
