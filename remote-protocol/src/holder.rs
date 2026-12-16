@@ -61,8 +61,13 @@
 //! an `ERROR` for the session and the stored checkpoint and tail kept, an
 //! append onto an empty checkpoint and one that would take the stored
 //! checkpoint past its limit. Both are length checks: the holder still
-//! reads none of it. Adopting sends the stored checkpoint, whole and
-//! appended parts as one blob. A connection below version 3 is refused it.
+//! reads none of it. Once any checkpoint blob for a session fails (an
+//! append refused, or a blob that doesn't hold together), it refuses that
+//! session's appends until a whole checkpoint is stored, so a segment is
+//! never appended after a gap (OpenSpec change
+//! `agents-checkpoint-partial-line`). Adopting sends the stored
+//! checkpoint, whole and appended parts as one blob. A connection below
+//! version 3 is refused it.
 //!
 //! **Version 3: records** (OpenSpec change `agents-shared-process`, its
 //! design decision 3, amending version 3 before it shipped).
@@ -100,11 +105,16 @@
 //!
 //! **What a checkpoint covers.** Output the holder read may still be on its
 //! way to the core when the core renders a checkpoint, so the core's
-//! `CHECKPOINT_END` says how much of the tail the checkpoint covers
-//! (`covers`: bytes read since the previous checkpoint, or for a core that
-//! adopted the session, since the start of the tail it got). The holder
-//! drops that much of the tail and keeps the rest, so the next core's
-//! rebuild from the checkpoint and the tail is exact.
+//! `CHECKPOINT_END` says how much of the output the checkpoint covers
+//! (`covers`: an offset in the output the holder read since the session
+//! started, or for a core that adopted the session, since the start of the
+//! tail it got; OpenSpec change `agents-checkpoint-partial-line`, amending
+//! version 3 before it shipped). The holder drops the tail up to there and
+//! keeps the rest, so the next core's rebuild from the checkpoint and the
+//! tail is exact. An offset, not a count since the previous checkpoint, so
+//! a checkpoint the holder refused leaves nothing behind: the next one it
+//! stores covers the tail up to its own offset. One at or behind what an
+//! earlier checkpoint covered drops nothing.
 //!
 //! **Flow control.** `PAUSE` makes the holder stop reading a session's PTY,
 //! so its program blocks, and `RESUME` reads it again. The core pauses the
@@ -223,11 +233,11 @@ pub struct BlobEnd {
     pub session: SessionId,
 }
 
-/// The core's `CHECKPOINT_END`. The checkpoint covers the first `covers`
-/// bytes of output the holder read since the previous checkpoint (for a
-/// core that adopted the session, since the start of the tail it got).
-/// The holder drops those from the tail and keeps the rest, which the core
-/// hadn't fed when it rendered the checkpoint.
+/// The core's `CHECKPOINT_END`. The checkpoint covers the output the
+/// holder read up to offset `covers`, counted from the session's start
+/// (for a core that adopted the session, from the start of the tail it
+/// got). The holder drops the tail up to there and keeps the rest, which
+/// the core hadn't fed when it rendered the checkpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CheckpointEnd {
     pub session: SessionId,
@@ -535,7 +545,7 @@ impl ToHolder {
         })
     }
 
-    /// A checkpoint covering `covers` bytes of the tail, as
+    /// A checkpoint covering the output up to offset `covers`, as
     /// `CHECKPOINT_BEGIN`, chunks of [`CHUNK_LEN`] and `CHECKPOINT_END`.
     pub fn checkpoint(session: SessionId, bytes: &[u8], covers: u64) -> Vec<Self> {
         let (begin, chunks, end) = split(session, bytes, CHUNK_LEN);
@@ -548,8 +558,8 @@ impl ToHolder {
             .collect()
     }
 
-    /// Bytes to append to the stored checkpoint, covering `covers` bytes
-    /// of the tail: `CHECKPOINT_APPEND`, chunks of [`CHUNK_LEN`] and
+    /// Bytes to append to the stored checkpoint, covering the output up to
+    /// offset `covers`: `CHECKPOINT_APPEND`, chunks of [`CHUNK_LEN`] and
     /// `CHECKPOINT_END` (H1 version 3).
     pub fn checkpoint_append(session: SessionId, bytes: &[u8], covers: u64) -> Vec<Self> {
         let mut messages = Self::checkpoint(session, bytes, covers);
@@ -747,7 +757,7 @@ fn sliced(msg_type: u8, session: SessionId, extra: Option<u64>, body: &[u8]) -> 
 
 /// The frames of [`ToHolder::checkpoint`] (`form` [`BlobForm::Whole`]) or
 /// [`ToHolder::checkpoint_append`] ([`BlobForm::Append`]) for `bytes`,
-/// covering `covers` bytes of the tail, each borrowing its chunk: the same
+/// covering the output up to offset `covers`, each borrowing its chunk: the same
 /// bytes as those messages' `encode()`, which H1 3 keeps.
 pub fn checkpoint_frames(
     session: SessionId,

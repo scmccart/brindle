@@ -131,6 +131,9 @@ pub(super) enum AppendRefusal {
     NothingToAppendTo,
     /// The stored checkpoint and the append would pass the limit.
     PastLimit { len: u64 },
+    /// A checkpoint for the session failed since its last whole one was
+    /// stored: an append now would follow a gap.
+    AfterAFailure,
 }
 
 impl fmt::Display for AppendRefusal {
@@ -147,6 +150,9 @@ impl fmt::Display for AppendRefusal {
                 "the checkpoint append was refused: the checkpoint would be {len} bytes, past the holder's {}",
                 MAX_CHECKPOINT_LEN
             ),
+            Self::AfterAFailure => f.write_str(
+                "the checkpoint append was refused: an earlier checkpoint failed, so a whole one must come first",
+            ),
         }
     }
 }
@@ -154,9 +160,27 @@ impl fmt::Display for AppendRefusal {
 /// The H1 version that has `CHECKPOINT_APPEND`.
 pub(super) const APPEND_PROTOCOL: u32 = 3;
 
-/// Why a core that negotiated H1 `protocol` may not open an append.
-pub(super) fn append_open_refusal(protocol: u32) -> Option<AppendRefusal> {
-    (protocol < APPEND_PROTOCOL).then_some(AppendRefusal::NeedsVersion)
+/// Whether a session's stored checkpoint can be appended to: a checkpoint
+/// for it failed (an append refused, or a blob that didn't hold together)
+/// since the last whole one was stored, so the core's next segments would
+/// follow a gap until it writes whole (OpenSpec change
+/// `agents-checkpoint-partial-line`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Chain {
+    Whole,
+    Broken,
+}
+
+/// Why a core that negotiated H1 `protocol` may not open an append to a
+/// session whose stored checkpoint is `chain`.
+pub(super) fn append_open_refusal(protocol: u32, chain: Chain) -> Option<AppendRefusal> {
+    if protocol < APPEND_PROTOCOL {
+        return Some(AppendRefusal::NeedsVersion);
+    }
+    match chain {
+        Chain::Broken => Some(AppendRefusal::AfterAFailure),
+        Chain::Whole => None,
+    }
 }
 
 /// Why `adding` bytes can't be appended to a stored checkpoint of
@@ -390,9 +414,11 @@ mod tests {
 
     #[test]
     fn an_append_is_refused_onto_nothing_past_the_limit_and_below_version_3() {
-        assert_eq!(append_open_refusal(2), Some(AppendRefusal::NeedsVersion));
-        assert_eq!(append_open_refusal(1), Some(AppendRefusal::NeedsVersion));
-        assert_eq!(append_open_refusal(3), None);
+        assert_eq!(append_open_refusal(2, Chain::Whole), Some(AppendRefusal::NeedsVersion));
+        assert_eq!(append_open_refusal(1, Chain::Broken), Some(AppendRefusal::NeedsVersion));
+        assert_eq!(append_open_refusal(3, Chain::Whole), None);
+        assert_eq!(append_open_refusal(3, Chain::Broken), Some(AppendRefusal::AfterAFailure));
+        assert!(AppendRefusal::AfterAFailure.to_string().ends_with("so a whole one must come first"));
         assert_eq!(append_refusal(0, 10), Some(AppendRefusal::NothingToAppendTo));
         assert_eq!(append_refusal(0, 0), Some(AppendRefusal::NothingToAppendTo));
         assert_eq!(append_refusal(10, 0), None);

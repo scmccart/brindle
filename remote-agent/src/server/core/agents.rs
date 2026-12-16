@@ -30,8 +30,9 @@
 //!   is in the holder's connection before its bytes. Each event is
 //!   encoded once ([`encoded_events`]) and packed as those bytes
 //!   ([`client::transcript_frames`]), then moved into `unsaved`.
-//! - **Checkpoints** are `acp::checkpoint`'s encoding; `covers` is the
-//!   stdout fed since the last one ([`crate::acp::lines::Lines::covers`]).
+//! - **Checkpoints** are `acp::checkpoint`'s encoding; `covers` is 0, a
+//!   member's record having no tail (its process's connection checkpoint
+//!   covers the process's, `processes.rs`).
 //!   With change `agents-log-paging` (decision 9) each [`Agent`] keeps
 //!   what its holder stores ([`Stored`]) and the events applied since its
 //!   last checkpoint (`unsaved`), and [`policy::agent_checkpoint_form`]

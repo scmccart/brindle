@@ -188,6 +188,10 @@ pub(super) struct AgentProcess {
     /// Where the tail its holder keeps starts: the base of its stored
     /// connection checkpoint.
     base: u64,
+    /// Where the output this core counts H1's `covers` from starts, as a
+    /// connection offset: 0 for a process it started, and the adopted
+    /// checkpoint's base, where the tail it got starts, for one it adopted.
+    origin: u64,
     /// What its holder stores of that checkpoint, as far as the core knows
     /// (`agents-checkpoint-partial-line`): memory only, so a core that
     /// adopts it writes the next whole.
@@ -398,6 +402,7 @@ impl<L: EventLoop> Core<L> {
                 paused: false,
                 terminals: start.terminals,
                 base: 0,
+                origin: 0,
                 stored: plan::ConnectionStored::Unknown,
                 adopting: None,
                 exit: None,
@@ -1106,7 +1111,9 @@ impl<L: EventLoop> Core<L> {
                 Partial::Resyncing { .. } => {}
             }
         }
-        let covers = base - entry.base;
+        // An offset, so one the holder refuses leaves nothing behind: the
+        // next it stores covers the tail up to its own (H1 3, amended).
+        let covers = base - entry.origin;
         let holder = entry.holder;
         if let Some(entry) = self.processes.get_mut(&process) {
             entry.base = base;
@@ -1227,6 +1234,7 @@ impl<L: EventLoop> Core<L> {
                         paused: false,
                         terminals: false,
                         base: 0,
+                        origin: 0,
                         stored: plan::ConnectionStored::Unknown,
                         adopting: Some(Adopting {
                             checkpoint: Vec::new(),
@@ -1358,6 +1366,7 @@ impl<L: EventLoop> Core<L> {
         connection.retire();
         let base = connection.offset();
         entry.base = base;
+        entry.origin = base;
         entry.stored = plan::ConnectionStored::Unknown;
         entry.connection = connection;
         let members: Vec<SessionId> = self

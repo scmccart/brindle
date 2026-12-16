@@ -265,10 +265,13 @@ impl Slot {
 struct Tail {
     bytes: VecDeque<u8>,
     truncated: bool,
-    /// Output read that no checkpoint covers yet, counted as the core
-    /// counts `covers`: since the last checkpoint, or since the start of
-    /// the tail last sent to a core. Truncated bytes count too.
-    uncovered: u64,
+    /// Output read, counted as the core counts `covers`: since the session
+    /// started, or since the start of the tail last sent to a core.
+    /// Truncated bytes count too.
+    read: u64,
+    /// How far into `read` the stored checkpoint covers: the highest
+    /// `covers` of a checkpoint stored, at most `read`.
+    covered: u64,
 }
 
 impl Tail {
@@ -276,7 +279,7 @@ impl Tail {
 
     fn push(&mut self, data: &[u8]) {
         self.bytes.extend(data);
-        self.uncovered += data.len() as u64;
+        self.read += data.len() as u64;
         let excess = self.bytes.len().saturating_sub(Self::LIMIT);
         if excess > 0 {
             self.bytes.drain(..excess);
@@ -288,19 +291,23 @@ impl Tail {
         Self::LIMIT.saturating_sub(self.bytes.len())
     }
 
-    /// A checkpoint covers the first `covers` uncovered bytes: they go, and
-    /// the rest (read after the core rendered it) stay. It is truncated
-    /// only if some of the rest were lost.
+    /// A checkpoint covers the output up to offset `covers`: what is
+    /// before it goes, and the rest (read after the core rendered it)
+    /// stays. One behind an earlier checkpoint's offset drops nothing more,
+    /// and one past what was read covers all of it. It is truncated only if
+    /// some of the rest were lost.
     fn cover(&mut self, covers: u64) {
-        self.uncovered = self.uncovered.saturating_sub(covers);
-        let keep = self.uncovered.min(self.bytes.len() as u64) as usize;
+        self.covered = self.covered.max(covers.min(self.read));
+        let uncovered = self.read - self.covered;
+        let keep = uncovered.min(self.bytes.len() as u64) as usize;
         self.bytes.drain(..self.bytes.len() - keep);
-        self.truncated = self.uncovered > keep as u64;
+        self.truncated = uncovered > keep as u64;
     }
 
     /// The tail goes to a new core, which counts from its start.
     fn sent(&mut self) {
-        self.uncovered = self.bytes.len() as u64;
+        self.read = self.bytes.len() as u64;
+        self.covered = 0;
     }
 
     fn to_vec(&self) -> Vec<u8> {
@@ -499,6 +506,10 @@ struct Core {
     /// (`CHECKPOINT_APPEND`): its `CHECKPOINT_END` appends to the stored
     /// checkpoint instead of replacing it.
     appends: HashSet<SessionId>,
+    /// The sessions a checkpoint failed for since their last whole one was
+    /// stored ([`policy::Chain::Broken`]): appends are refused until one
+    /// is. A new core starts empty, its first checkpoint whole.
+    broken: HashSet<SessionId>,
     farewell: Farewell,
 }
 
@@ -796,6 +807,7 @@ impl<L: EventLoop> Holder<L> {
             over: false,
             checkpoints: Assembler::new(h1::MAX_CHECKPOINT_LEN),
             appends: HashSet::new(),
+            broken: HashSet::new(),
             farewell: Farewell::Staying,
         };
         let shown = |session: &Session| policy::shown(protocol, session.held.mode);
@@ -1018,6 +1030,16 @@ impl<L: EventLoop> Holder<L> {
         }));
     }
 
+    /// A checkpoint blob for `session` failed: the core is told, and the
+    /// session's appends are refused until a whole checkpoint is stored
+    /// ([`policy::Chain::Broken`]).
+    fn checkpoint_failed(&mut self, session: SessionId, message: String) {
+        if let Some(core) = self.core.as_mut() {
+            core.broken.insert(session);
+        }
+        self.send_error(Some(session), message);
+    }
+
     fn handle(&mut self, message: ToHolder) {
         match message {
             ToHolder::Hello(_) => self.send_error(None, "this connection already sent HELLO"),
@@ -1073,63 +1095,70 @@ impl<L: EventLoop> Holder<L> {
                     Ok(()) => {
                         core.appends.remove(&begin.session);
                     }
-                    Err(error) => self.send_error(Some(begin.session), error.to_string()),
+                    Err(error) => self.checkpoint_failed(begin.session, error.to_string()),
                 }
             }
             ToHolder::CheckpointAppend(begin) => {
                 let core = self.core.as_mut().expect("a core sent this");
-                if let Some(refusal) = policy::append_open_refusal(core.protocol) {
-                    return self.send_error(Some(begin.session), refusal.to_string());
+                let chain = if core.broken.contains(&begin.session) {
+                    policy::Chain::Broken
+                } else {
+                    policy::Chain::Whole
+                };
+                if let Some(refusal) = policy::append_open_refusal(core.protocol, chain) {
+                    return self.checkpoint_failed(begin.session, refusal.to_string());
                 }
                 match core.checkpoints.begin(begin) {
                     Ok(()) => {
                         core.appends.insert(begin.session);
                     }
-                    Err(error) => self.send_error(Some(begin.session), error.to_string()),
+                    Err(error) => self.checkpoint_failed(begin.session, error.to_string()),
                 }
             }
             ToHolder::CheckpointChunk(chunk) => {
                 let core = self.core.as_mut().expect("a core sent this");
                 if let Err(error) = core.checkpoints.chunk(&chunk) {
-                    self.send_error(Some(chunk.session), error.to_string());
+                    self.checkpoint_failed(chunk.session, error.to_string());
                 }
             }
             ToHolder::CheckpointEnd(end) => {
                 let core = self.core.as_mut().expect("a core sent this");
                 let append = core.appends.remove(&end.session);
-                match core.checkpoints.end(end.blob_end()) {
-                    Ok(bytes) => {
-                        // A record has no tail for `covers` to drop.
-                        if let Some(record) = self.records.get_mut(&end.session) {
-                            if !append {
-                                record.checkpoint = bytes;
-                            } else if let Some(refusal) = policy::append_refusal(
-                                record.checkpoint.len() as u64,
-                                bytes.len() as u64,
-                            ) {
-                                return self.send_error(Some(end.session), refusal.to_string());
-                            } else {
-                                record.checkpoint.extend_from_slice(&bytes);
-                            }
-                            return;
-                        }
-                        let Some(session) = self.sessions.get_mut(&end.session) else {
-                            return;
-                        };
-                        if !append {
-                            session.checkpoint = bytes;
-                        } else if let Some(refusal) = policy::append_refusal(
-                            session.checkpoint.len() as u64,
-                            bytes.len() as u64,
-                        ) {
-                            return self.send_error(Some(end.session), refusal.to_string());
-                        } else {
-                            session.checkpoint.extend_from_slice(&bytes);
-                        }
-                        session.tail.cover(end.covers);
-                    }
-                    Err(error) => self.send_error(Some(end.session), error.to_string()),
+                let bytes = match core.checkpoints.end(end.blob_end()) {
+                    Ok(bytes) => bytes,
+                    Err(error) => return self.checkpoint_failed(end.session, error.to_string()),
+                };
+                if !append {
+                    core.broken.remove(&end.session);
                 }
+                // A record has no tail for `covers` to drop.
+                if let Some(record) = self.records.get_mut(&end.session) {
+                    if !append {
+                        record.checkpoint = bytes;
+                    } else if let Some(refusal) =
+                        policy::append_refusal(record.checkpoint.len() as u64, bytes.len() as u64)
+                    {
+                        return self.checkpoint_failed(end.session, refusal.to_string());
+                    } else {
+                        record.checkpoint.extend_from_slice(&bytes);
+                    }
+                    return;
+                }
+                let Some(session) = self.sessions.get_mut(&end.session) else {
+                    return;
+                };
+                if !append {
+                    session.checkpoint = bytes;
+                } else if let Some(refusal) =
+                    policy::append_refusal(session.checkpoint.len() as u64, bytes.len() as u64)
+                {
+                    // Nothing is covered: the next checkpoint stored covers
+                    // the tail up to its own offset.
+                    return self.checkpoint_failed(end.session, refusal.to_string());
+                } else {
+                    session.checkpoint.extend_from_slice(&bytes);
+                }
+                session.tail.cover(end.covers);
             }
             ToHolder::Drain(_) => {
                 if !self.draining {
@@ -2184,13 +2213,15 @@ mod tests {
         tail.cover(18);
         assert_eq!(tail.to_vec(), b"!");
 
-        // Uncovered output that overflowed the tail is lost.
+        // Uncovered output that overflowed the tail is lost. Offsets count
+        // from the start of the tail sent, 19 bytes before.
         tail.push(&vec![b'x'; Tail::LIMIT + 10]);
-        tail.cover(1);
+        tail.cover(20);
         assert_eq!(tail.to_vec().len(), Tail::LIMIT);
         assert!(tail.truncated);
-        tail.cover(10);
+        tail.cover(29);
         assert!(!tail.truncated, "what is left follows the checkpoint");
+        assert_eq!(tail.to_vec().len(), Tail::LIMIT);
         // Once a new core got a truncated tail, the next checkpoint
         // clears the flag.
         tail.push(&vec![b'y'; Tail::LIMIT]);
@@ -2200,6 +2231,30 @@ mod tests {
         tail.cover(5);
         assert!(!tail.truncated);
         assert_eq!(tail.to_vec().len(), Tail::LIMIT - 5);
+    }
+
+    /// `covers` is an offset (`agents-checkpoint-partial-line`): a
+    /// checkpoint the holder never stored leaves the tail as it was, and
+    /// the next one it stores drops the tail up to its own offset; one
+    /// behind what is covered drops nothing.
+    #[test]
+    fn the_next_checkpoint_covers_what_a_refused_one_left() {
+        let mut tail = Tail::default();
+        tail.push(b"aaaa");
+        tail.cover(4);
+        tail.push(b"bbbb");
+        // The checkpoint covering the b's was refused: no cover.
+        tail.push(b"cccc");
+        assert_eq!(tail.to_vec(), b"bbbbcccc");
+        tail.cover(12);
+        assert_eq!(tail.to_vec(), b"");
+        tail.push(b"dd");
+        tail.cover(8);
+        assert_eq!(tail.to_vec(), b"dd", "an older offset drops nothing");
+        tail.cover(u64::MAX);
+        assert_eq!(tail.to_vec(), b"");
+        tail.push(b"e");
+        assert_eq!(tail.to_vec(), b"e", "past what was read covers only that");
     }
 
     #[test]

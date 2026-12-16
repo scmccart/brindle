@@ -2715,7 +2715,7 @@ fn a_bare_name_that_is_a_batch_file_fails_with_how_to_run_it() {
 // agents-log-paging 3.1: appended checkpoints (H1 3's `CHECKPOINT_APPEND`).
 
 /// Sends `bytes` as a whole checkpoint (`append` false) or appended to
-/// what is stored, covering `covers` bytes of the tail.
+/// what is stored, covering the output up to offset `covers`.
 fn store(core: &mut TestCore, session: SessionId, bytes: &[u8], covers: u64, append: bool) {
     let messages = if append {
         ToHolder::checkpoint_append(session, bytes, covers)
@@ -2739,14 +2739,16 @@ fn next_error(core: &mut TestCore) -> (Option<SessionId>, String) {
 fn a_whole_checkpoint_and_two_appends_are_adopted_as_their_concatenation() {
     let (dir, mut core, _) = holder("append");
     core.spawn_pipes(pipe_programs::copies(1));
+    // `covers` is an offset in the session's output.
+    let mut seen = Vec::new();
     core.input(1, b"a\n");
-    let seen = core.output_until(1, b"a\n");
+    seen.extend(core.output_until(1, b"a\n"));
     store(&mut core, 1, b"BASE", seen.len() as u64, false);
     core.input(1, b"b\n");
-    let seen = core.output_until(1, b"b\n");
+    seen.extend(core.output_until(1, b"b\n"));
     store(&mut core, 1, b"+S1", seen.len() as u64, true);
     core.input(1, b"c\n");
-    let seen = core.output_until(1, b"c\n");
+    seen.extend(core.output_until(1, b"c\n"));
     store(&mut core, 1, b"+S2", seen.len() as u64, true);
     core.input(1, b"d\n");
     core.output_until(1, b"d\n");
@@ -2806,6 +2808,107 @@ fn an_append_onto_nothing_or_past_64_mib_is_refused_and_changes_nothing() {
         core.hang_up(session);
         core.pipes_end(session);
     }
+}
+
+/// OpenSpec change `agents-checkpoint-partial-line`: `covers` is an
+/// offset, so an append the holder fails leaves the tail as it was, the
+/// session's appends are refused until a whole checkpoint is stored (no
+/// segment follows a gap), and that whole one covers the tail up to its
+/// own offset.
+#[test]
+fn a_failed_append_is_repaired_by_the_next_whole_checkpoint() {
+    let (dir, mut core, _) = holder("append-repair");
+    core.spawn_pipes(pipe_programs::copies(1));
+    let mut seen = Vec::new();
+    let mut say = |core: &mut TestCore, line: &[u8]| {
+        core.input(1, line);
+        seen.extend(core.output_until(1, line));
+        seen.len() as u64
+    };
+    let covers = say(&mut core, b"a\n");
+    store(&mut core, 1, b"BASE", covers, false);
+    let covers = say(&mut core, b"b\n");
+    store(&mut core, 1, b"+S1", covers, true);
+    // An append whose blob doesn't hold together: it ends short.
+    say(&mut core, b"c\n");
+    core.send(ToHolder::CheckpointAppend(h1::BlobBegin { session: 1, len: 10 }));
+    core.send(ToHolder::CheckpointEnd(h1::CheckpointEnd { session: 1, covers: 6 }));
+    let (session, message) = next_error(&mut core);
+    assert_eq!(session, Some(1));
+    assert!(message.contains("ended after 0 of 10 bytes"), "{message}");
+    // The next append, which would follow the gap, is refused, and so are
+    // its chunk and end, which have no blob open.
+    let covers = say(&mut core, b"d\n");
+    store(&mut core, 1, b"+S3", covers, true);
+    assert_eq!(
+        next_error(&mut core),
+        (
+            Some(1),
+            "the checkpoint append was refused: an earlier checkpoint failed, so a whole one must come first".into()
+        )
+    );
+    for _ in 0..2 {
+        assert_eq!(next_error(&mut core).0, Some(1));
+    }
+    drop(core);
+    let mut core = TestCore::connect_to(&dir);
+    let adopted = core.hello(2);
+    assert_eq!(adopted.checkpoints[&1], b"BASE+S1");
+    assert_eq!(adopted.tails[&1], b"c\nd\n", "what the failed ones would have covered is kept");
+
+    // The next core's whole checkpoint, then an append to it: each covers
+    // the tail up to its offset, counted from the tail this core got.
+    let mut seen = adopted.tails[&1].clone();
+    let mut say = |core: &mut TestCore, line: &[u8]| {
+        core.input(1, line);
+        seen.extend(core.output_until(1, line));
+        seen.len() as u64
+    };
+    let covers = say(&mut core, b"e\n");
+    store(&mut core, 1, b"WHOLE", covers, false);
+    let covers = say(&mut core, b"f\n");
+    store(&mut core, 1, b"+S4", covers, true);
+    say(&mut core, b"g\n");
+    drop(core);
+    let mut core = TestCore::connect_to(&dir);
+    let adopted = core.hello(3);
+    assert_eq!(adopted.checkpoints[&1], b"WHOLE+S4");
+    assert_eq!(adopted.tails[&1], b"g\n");
+    core.hang_up(1);
+    core.pipes_end(1);
+}
+
+/// The same, on the core's own connection: a whole checkpoint after a
+/// failed append covers the tail the failed one left, and appends are
+/// taken again after it.
+#[test]
+fn a_whole_checkpoint_after_a_failed_append_covers_its_tail_and_appends_resume() {
+    let (dir, mut core, _) = holder("append-resume");
+    core.spawn_pipes(pipe_programs::copies(1));
+    let mut seen = Vec::new();
+    let mut say = |core: &mut TestCore, line: &[u8]| {
+        core.input(1, line);
+        seen.extend(core.output_until(1, line));
+        seen.len() as u64
+    };
+    let covers = say(&mut core, b"a\n");
+    store(&mut core, 1, b"BASE", covers, false);
+    let covers = say(&mut core, b"b\n");
+    core.send(ToHolder::CheckpointAppend(h1::BlobBegin { session: 1, len: 10 }));
+    core.send(ToHolder::CheckpointEnd(h1::CheckpointEnd { session: 1, covers }));
+    assert_eq!(next_error(&mut core).0, Some(1));
+    let covers = say(&mut core, b"c\n");
+    store(&mut core, 1, b"WHOLE", covers, false);
+    let covers = say(&mut core, b"d\n");
+    store(&mut core, 1, b"+S1", covers, true);
+    say(&mut core, b"e\n");
+    drop(core);
+    let mut core = TestCore::connect_to(&dir);
+    let adopted = core.hello(2);
+    assert_eq!(adopted.checkpoints[&1], b"WHOLE+S1");
+    assert_eq!(adopted.tails[&1], b"e\n");
+    core.hang_up(1);
+    core.pipes_end(1);
 }
 
 #[test]

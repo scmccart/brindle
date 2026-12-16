@@ -36,8 +36,12 @@ pub(super) struct Screen {
     /// `None` once it panicked.
     emulator: Option<Emulator>,
     /// Output fed since the last checkpoint (or, once rebuilt from a
-    /// holder, since the start of its tail): what the next one covers.
+    /// holder, since the start of its tail): whether one is due.
     pub(super) since_checkpoint: u64,
+    /// Output fed since the session started (or, once rebuilt from a
+    /// holder, since the start of its tail): the offset the next checkpoint
+    /// covers (H1's `covers`).
+    pub(super) fed: u64,
 }
 
 impl Screen {
@@ -46,6 +50,7 @@ impl Screen {
         Self {
             emulator: Some(emulator),
             since_checkpoint: 0,
+            fed: 0,
         }
     }
 
@@ -57,6 +62,7 @@ impl Screen {
     /// Feeds the session's output.
     pub(super) fn feed(&mut self, id: SessionId, bytes: &[u8]) {
         self.since_checkpoint += bytes.len() as u64;
+        self.fed += bytes.len() as u64;
         self.restore(id, bytes);
     }
 
