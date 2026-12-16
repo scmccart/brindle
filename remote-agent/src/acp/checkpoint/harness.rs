@@ -305,6 +305,9 @@ pub(super) struct Stored {
     /// them (`agents-air-background-work`, decision 14).
     pub(super) threads: Vec<(ThreadId, Event)>,
     pub(super) written: Written,
+    /// The partial line's bytes the segments since the base say they wrote
+    /// ([`Segment::line`]).
+    pub(super) line_reported: u64,
 }
 
 impl Stored {
@@ -316,6 +319,7 @@ impl Stored {
             unsaved: Vec::new(),
             threads: Vec::new(),
             written,
+            line_reported: 0,
         }
     }
 
@@ -326,13 +330,24 @@ impl Stored {
         out
     }
 
-    pub(super) fn append(&mut self, session: &AgentSession) {
+    /// Appends a segment of `session` and returns what it wrote of the
+    /// partial line, checked against the line bytes its record carries.
+    pub(super) fn append(&mut self, session: &AgentSession) -> LineWritten {
         self.seq += 1;
         let unsaved = std::mem::take(&mut self.unsaved);
         let threads = std::mem::take(&mut self.threads);
         let segment = encode_segment(session, unsaved, threads, self.seq, &self.written).expect("it fits");
+        let (_, carried) = record_at(&segment.bytes);
+        let reported = match segment.line {
+            LineWritten::None => 0,
+            LineWritten::Whole { len } => len,
+            LineWritten::Continued { added } => added,
+        };
+        assert_eq!(reported, carried.len() as u64, "{:?} for {} line bytes", segment.line, carried.len());
+        self.line_reported += reported;
         self.bytes.extend_from_slice(&segment.bytes);
         self.written.apply(segment.changes);
+        segment.line
     }
 
     pub(super) fn decode(&self, now: Instant) -> AgentSession {

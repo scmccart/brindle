@@ -76,7 +76,11 @@
 //! `lines.from`, how many of its bytes are stored already, and only the
 //! bytes past them; otherwise `from` is left out and the bytes are whole.
 //! A base always writes them whole. [`Written`] is what the core keeps of
-//! the last record to tell.
+//! the last record to tell. [`Segment::line`] says which a segment wrote
+//! ([`LineWritten`]: none, the line whole, or the bytes it added), so the
+//! core counts a line still arriving beside the base rather than as the
+//! segments' growth over it (OpenSpec change
+//! `agents-checkpoint-partial-line`, decision 2).
 //!
 //! [`decode`] folds the base's log, then each segment's events; joins the
 //! partial line's bytes; takes the last `methods` and `dismissed` written
@@ -99,7 +103,10 @@
 //! (`STATE_PARTS`), `LARGEST_CHECKPOINT` (about 65 MiB) in all, with about
 //! 31 MiB to spare (`agents-event-bounds` decision 1,
 //! `agents-bounds-no-silent-loss` decision 9). [`encode`] still refuses
-//! one past it rather than send what the holder drops.
+//! one past it rather than send what the holder drops. A base and its
+//! segments can be longer than a whole checkpoint of the same session; the
+//! core's `agent_checkpoint_form` keeps the chain within the same 96 MiB,
+//! which the holder also enforces on an append.
 //!
 //! **Reading one never panics** (`railway R5`). A checkpoint that isn't one,
 //! that a newer core wrote in a format this one doesn't know, or whose state
@@ -250,11 +257,38 @@ pub struct Encoded {
     pub written: Written,
 }
 
-/// One segment record, and what it changes of [`Written`] once appended.
+/// One segment record, what it changes of [`Written`] once appended, and
+/// what it wrote of the partial line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
     pub bytes: Vec<u8>,
     pub changes: WrittenChanges,
+    pub line: LineWritten,
+}
+
+/// What one segment wrote of the partial line (OpenSpec change
+/// `agents-checkpoint-partial-line`, decision 1): the core counts a line
+/// still arriving beside the base by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineWritten {
+    /// No collected partial: none, an over-long line's scan, or resyncing.
+    None,
+    /// The partial from its first byte (`from` left out): a new line, a new
+    /// process, or a line that didn't continue the last record's.
+    Whole { len: u64 },
+    /// Only the bytes past those already stored (`lines.from` > 0).
+    Continued { added: u64 },
+}
+
+/// What a segment wrote of the partial line `line`, its bytes from `from`.
+fn line_written(line: Option<LineMark>, from: u64) -> LineWritten {
+    match line {
+        None => LineWritten::None,
+        Some(mark) if from == 0 => LineWritten::Whole { len: mark.len },
+        Some(mark) => LineWritten::Continued {
+            added: mark.len.saturating_sub(from),
+        },
+    }
 }
 
 /// The partial line `session` collects, as a record of it leaves it.
@@ -397,7 +431,11 @@ pub fn encode_segment(
         messages: owned_ids(&changes.messages),
         cursors: owned_ids(&changes.cursors),
     };
-    Ok(Segment { bytes, changes })
+    Ok(Segment {
+        bytes,
+        changes,
+        line: line_written(line, from),
+    })
 }
 
 /// `threads`, the subagents' events since the last record, with each
@@ -1708,6 +1746,60 @@ mod tests {
         assert_eq!((&lines["from"], &bytes[..]), (&json!(3), &b"\""[..]));
     }
 
+    /// `agents-checkpoint-partial-line` decision 1: what each segment says
+    /// it wrote of the partial line, beside the bytes its record carries
+    /// (which `Stored::append` checks are the same).
+    #[test]
+    fn a_segment_says_what_it_wrote_of_the_partial_line() {
+        let mut agent = Agent::ready();
+        let mut stored = Stored::whole(&agent.s);
+        // The base collected nothing: the first segment writes the line whole.
+        stored.saw(agent.feed(b"{\"jsonrpc\""));
+        assert_eq!(stored.append(&agent.s), LineWritten::Whole { len: 10 });
+        // Grown in the same process: only the bytes past those stored.
+        stored.saw(agent.feed(b":\"2.0\""));
+        assert_eq!(stored.append(&agent.s), LineWritten::Continued { added: 6 });
+        // Not grown since: a continuation that added nothing.
+        assert_eq!(stored.append(&agent.s), LineWritten::Continued { added: 0 });
+        // It ends and another starts: the new line whole.
+        stored.saw(agent.feed(b",\"method\":\"x\"}\n{\"a"));
+        assert_eq!(stored.append(&agent.s), LineWritten::Whole { len: 3 });
+        // Over long: only its scan, no bytes.
+        let covers = agent.s.process.lines.covers();
+        let scan = crate::acp::scan::Scan::new();
+        agent.s.process.lines = Lines::restore(Partial::TooLong { len: 9 << 20, scan }, covers + (9 << 20));
+        assert_eq!(stored.append(&agent.s), LineWritten::None);
+        // Resyncing: none.
+        let covers = agent.s.process.lines.covers();
+        agent.s.process.lines = Lines::restore(Partial::Resyncing { len: 3 }, covers);
+        assert_eq!(stored.append(&agent.s), LineWritten::None);
+        // A line after it: whole, then continued.
+        stored.saw(agent.feed(b"zz\n{\"q"));
+        assert_eq!(stored.append(&agent.s), LineWritten::Whole { len: 3 });
+        stored.saw(agent.feed(b"\""));
+        assert_eq!(stored.append(&agent.s), LineWritten::Continued { added: 1 });
+        // The line ended and nothing of the next came: an empty line whole.
+        stored.saw(agent.feed(b"}\n"));
+        assert_eq!(stored.append(&agent.s), LineWritten::Whole { len: 0 });
+        assert_eq!(stored.decode(agent.now), agent.s);
+
+        // A new agent process (`tool_epoch`), or a line that started
+        // elsewhere, is written whole even at the same length.
+        let last = LineMark { epoch: EntryId(4), start: 100, len: 50 };
+        let grown = LineMark { len: 80, ..last };
+        assert_eq!(line_written(Some(grown), line_from(Some(grown), Some(last))), LineWritten::Continued { added: 30 });
+        let other_process = LineMark { epoch: EntryId(9), ..grown };
+        assert_eq!(
+            line_written(Some(other_process), line_from(Some(other_process), Some(last))),
+            LineWritten::Whole { len: 80 }
+        );
+        let elsewhere = LineMark { start: 120, ..grown };
+        assert_eq!(line_written(Some(elsewhere), line_from(Some(elsewhere), Some(last))), LineWritten::Whole { len: 80 });
+        let shorter = LineMark { len: 20, ..last };
+        assert_eq!(line_written(Some(shorter), line_from(Some(shorter), Some(last))), LineWritten::Whole { len: 20 });
+        assert_eq!(line_written(None, line_from(None, Some(last))), LineWritten::None);
+    }
+
     // agents-air-session-management 3.4: what the agent declares, the
     // anchors and cursors as patches, and a rewind out kept without its
     // client request.
@@ -2314,7 +2406,18 @@ mod tests {
                 invariant(&agent.s);
                 match rng.below(5) {
                     0 => stored = Stored::whole(&agent.s),
-                    1 | 2 => stored.append(&agent.s),
+                    1 | 2 => {
+                        stored.append(&agent.s);
+                        // What the segments say they wrote of the partial
+                        // line is what they carry
+                        // (`agents-checkpoint-partial-line` decision 1).
+                        let carried: usize = records(&stored.bytes)
+                            .iter()
+                            .filter(|(kind, _, _)| *kind == SEGMENT)
+                            .map(|(_, _, partial)| partial.len())
+                            .sum();
+                        assert_eq!(stored.line_reported, carried as u64);
+                    }
                     _ => {}
                 }
             }
