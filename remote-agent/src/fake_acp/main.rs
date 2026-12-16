@@ -12,7 +12,10 @@
 //! `record` file, writes its environment for `record-env`, and waits for
 //! `wait-file` gates. A `respond` answers the last request an `expect`
 //! matched: a notification matched since doesn't change which; a
-//! `respond-to` answers the request its id names.
+//! `respond-to` answers the request its id names, and a `respond-in` the
+//! last request an `expect-in` of its session matched. The lines an
+//! `expect-in` skips are kept, and every later expect looks through them
+//! before it reads on.
 //!
 //! - **When the script runs out** without an `exit`, the agent idles as a
 //!   real one would: it reads (and drops) stdin until it closes, then exits
@@ -35,6 +38,7 @@
 
 mod script;
 
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
@@ -174,6 +178,10 @@ fn play(steps: &[Step]) -> Result<End, Fault> {
     let mut all: Option<File> = None;
     let mut prompts: Option<File> = None;
     let mut last: Option<Last> = None;
+    // The last request each session's `expect-in` matched.
+    let mut last_in: HashMap<String, Last> = HashMap::new();
+    // The lines an `expect-in` skipped, oldest first, for later expects.
+    let mut kept: VecDeque<(Vec<u8>, Received)> = VecDeque::new();
     let mut line = Vec::new();
     let mut pacing = Pacing::Off;
     let mut at = 0;
@@ -203,7 +211,13 @@ fn play(steps: &[Step]) -> Result<End, Fault> {
                     all: all.as_mut(),
                     prompts: prompts.as_mut(),
                 };
-                let id = expect(&mut input, &mut line, method, wanted, records)?;
+                let reading = Reading {
+                    input: &mut input,
+                    line: &mut line,
+                    kept: &mut kept,
+                    keep: false,
+                };
+                let id = expect(reading, method, wanted, records)?;
                 // A notification leaves the request a response answers.
                 if id.is_some() || last.is_none() {
                     last = Some(Last {
@@ -211,6 +225,41 @@ fn play(steps: &[Step]) -> Result<End, Fault> {
                         id,
                     });
                 }
+            }
+            Step::ExpectIn { session, method } => {
+                let wanted = |received: &Received| received.is_in(session, method);
+                let records = Records {
+                    matched: record.as_mut(),
+                    all: all.as_mut(),
+                    prompts: prompts.as_mut(),
+                };
+                let reading = Reading {
+                    input: &mut input,
+                    line: &mut line,
+                    kept: &mut kept,
+                    keep: true,
+                };
+                let what = format!("{method} in {session}");
+                let id = expect(reading, &what, wanted, records)?;
+                if id.is_some() || last.is_none() {
+                    last = Some(Last {
+                        method: method.clone(),
+                        id: id.clone(),
+                    });
+                }
+                if id.is_some() || !last_in.contains_key(session) {
+                    last_in.insert(
+                        session.clone(),
+                        Last {
+                            method: method.clone(),
+                            id,
+                        },
+                    );
+                }
+            }
+            Step::RespondIn { session, result } => {
+                let id = answering(last_in.get(session))?;
+                write_text(&mut output, &script::result_line(id, result))?;
             }
             Step::ExpectResponse { id } => {
                 let what = format!("the response to {id}");
@@ -220,7 +269,13 @@ fn play(steps: &[Step]) -> Result<End, Fault> {
                     all: all.as_mut(),
                     prompts: None,
                 };
-                expect(&mut input, &mut line, &what, wanted, records)?;
+                let reading = Reading {
+                    input: &mut input,
+                    line: &mut line,
+                    kept: &mut kept,
+                    keep: false,
+                };
+                expect(reading, &what, wanted, records)?;
             }
             Step::Send { line } => {
                 pacing.wait();
@@ -287,55 +342,80 @@ fn play(steps: &[Step]) -> Result<End, Fault> {
     }
 }
 
-/// Reads lines until a message `wanted` comes (`method` names it for the
-/// fault), appending it to `record`; gives its `id`. Lines before it are
-/// skipped.
+/// Where an `expect` reads from: stdin, its line buffer, and the lines an
+/// `expect-in` kept; with `keep`, the lines this one skips are kept too.
+struct Reading<'a, R> {
+    input: &'a mut R,
+    line: &'a mut Vec<u8>,
+    kept: &'a mut VecDeque<(Vec<u8>, Received)>,
+    keep: bool,
+}
+
+/// The first kept line `wanted`, oldest first, else lines read until a
+/// message `wanted` comes (`method` names it for the fault), appending it
+/// to `record`; gives its `id`. Lines read before it are skipped, or kept
+/// for later expects when the reading says so.
 fn expect(
-    input: &mut impl BufRead,
-    line: &mut Vec<u8>,
+    reading: Reading<'_, impl BufRead>,
     method: &str,
     wanted: impl Fn(&Received) -> bool,
     records: Records<'_>,
 ) -> Result<Option<Value>, Fault> {
+    let Reading {
+        input,
+        line,
+        kept,
+        keep,
+    } = reading;
     let Records {
         matched,
         mut all,
         prompts,
     } = records;
-    loop {
-        line.clear();
-        let read = input
-            .read_until(b'\n', line)
-            .map_err(Fault::io("reading stdin"))?;
-        if read == 0 {
-            return Err(Fault::Closed {
-                method: method.to_owned(),
-            });
-        }
-        let Some(received) = Received::parse(line) else {
-            continue;
-        };
-        // One write per message, so a reader sees whole lines.
-        if line.last() != Some(&b'\n') {
-            line.push(b'\n');
-        }
-        if let Some(file) = all.as_deref_mut() {
-            file.write_all(line)
-                .map_err(Fault::io("writing the record of every message"))?;
-        }
-        if !wanted(&received) {
-            continue;
-        }
-        if let Some(file) = matched {
-            file.write_all(line)
-                .map_err(Fault::io("writing the record"))?;
-        }
-        if let (Some(file), Some(summary)) = (prompts, script::prompt_summary(line)) {
-            file.write_all(summary.as_bytes())
-                .map_err(Fault::io("writing the record of prompts"))?;
-        }
-        return Ok(received.id);
+    let found = match kept.iter().position(|(_, received)| wanted(received)) {
+        Some(at) => kept.remove(at),
+        None => None,
+    };
+    let (bytes, received) = match found {
+        Some(found) => found,
+        None => loop {
+            line.clear();
+            let read = input
+                .read_until(b'\n', line)
+                .map_err(Fault::io("reading stdin"))?;
+            if read == 0 {
+                return Err(Fault::Closed {
+                    method: method.to_owned(),
+                });
+            }
+            let Some(received) = Received::parse(line) else {
+                continue;
+            };
+            // One write per message, so a reader sees whole lines.
+            if line.last() != Some(&b'\n') {
+                line.push(b'\n');
+            }
+            if let Some(file) = all.as_deref_mut() {
+                file.write_all(line)
+                    .map_err(Fault::io("writing the record of every message"))?;
+            }
+            if wanted(&received) {
+                break (std::mem::take(line), received);
+            }
+            if keep {
+                kept.push_back((line.clone(), received));
+            }
+        },
+    };
+    if let Some(file) = matched {
+        file.write_all(&bytes)
+            .map_err(Fault::io("writing the record"))?;
     }
+    if let (Some(file), Some(summary)) = (prompts, script::prompt_summary(&bytes)) {
+        file.write_all(summary.as_bytes())
+            .map_err(Fault::io("writing the record of prompts"))?;
+    }
+    Ok(received.id)
 }
 
 /// The files an `expect` appends to: the message it matched (`record`'s),

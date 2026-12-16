@@ -31,6 +31,13 @@
 //!   test checks a large prompt without the agent recording all of it.
 //! - `expect <method>`: read lines from stdin until a message with that
 //!   method comes (lines before it are skipped).
+//! - `expect-in <session> <method>`: read until a message with that method
+//!   naming ACP session `session` in its `params.sessionId` comes (OpenSpec
+//!   change `agents-shared-process`: one agent process serving several
+//!   zones). The lines it skips are kept, and every later `expect`,
+//!   `expect-in` or `expect-response` looks through them first, oldest
+//!   first, before reading on; so a script serves two sessions whose lines
+//!   interleave in any order.
 //! - `expect-response <id>`: read lines from stdin until the response to
 //!   the agent's own request `id` (a JSON value: `"p1"`, `7`) comes, and
 //!   record it as `expect` does, so a test reads what the agent was
@@ -51,6 +58,9 @@
 //!   the message is one word, or a JSON string for one with spaces, and the
 //!   optional JSON after it is the error's `data` (a `-32022`'s
 //!   `{ requested, supported }`).
+//! - `respond-in <session> <json>`: answer the last request an `expect-in`
+//!   of `session` matched with that `result`, whichever request any
+//!   `expect` matched since.
 //! - `respond-to <id> <json>`: answer the agent's earlier request `id` (a
 //!   JSON value: `3`, `"p1"`) with that `result`, whichever request an
 //!   `expect` matched last (OpenSpec change `agents-login`: a late answer
@@ -107,6 +117,17 @@ pub enum Step {
     },
     Expect {
         method: String,
+    },
+    /// A message with `method` naming ACP session `session`; the lines read
+    /// before it are kept for later expects.
+    ExpectIn {
+        session: String,
+        method: String,
+    },
+    /// The answer to the last request an `expect-in` of `session` matched.
+    RespondIn {
+        session: String,
+        result: Value,
     },
     /// The response to the agent's request `id`.
     ExpectResponse {
@@ -216,6 +237,8 @@ pub enum Problem {
     /// A `respond` or `respond-error` before any `expect` of its section:
     /// there is no request to answer.
     NoRequest { step: &'static str },
+    /// A `respond-in` before any `expect-in` of its session in its section.
+    NoRequestIn { session: String },
     /// A second `args` section for the same words.
     RepeatedSection { words: Vec<String> },
 }
@@ -244,6 +267,10 @@ impl fmt::Display for BadScript {
                     "{step} comes before any expect, so there is no request to answer"
                 )
             }
+            Problem::NoRequestIn { session } => write!(
+                f,
+                "respond-in {session} comes before any expect-in {session}, so there is no request to answer"
+            ),
             Problem::RepeatedSection { words } => {
                 write!(f, "a second args section for {:?}", words.join(" "))
             }
@@ -257,8 +284,10 @@ pub fn parse(text: &str) -> Result<Script, BadScript> {
         args: Vec::new(),
         steps: Vec::new(),
     }];
-    // Whether the section so far has an `expect` a response can answer.
+    // Whether the section so far has an `expect` a response can answer,
+    // and the sessions an `expect-in` matched in it.
     let mut expected = false;
+    let mut expected_in: Vec<String> = Vec::new();
     for (index, raw) in text.lines().enumerate() {
         let line = raw.trim_start();
         if line.is_empty() || line.starts_with('#') {
@@ -288,13 +317,26 @@ pub fn parse(text: &str) -> Result<Script, BadScript> {
                 steps: Vec::new(),
             });
             expected = false;
+            expected_in.clear();
             continue;
         }
         let step = step(word, rest).map_err(bad)?;
         match &step {
             Step::Expect { .. } => expected = true,
+            Step::ExpectIn { session, .. } => {
+                expected = true;
+                expected_in.push(session.clone());
+            }
+            Step::RespondIn { session, .. } if !expected_in.contains(session) => {
+                return Err(bad(Problem::NoRequestIn {
+                    session: session.clone(),
+                }));
+            }
             // A later run starts here, with no request yet.
-            Step::Again => expected = false,
+            Step::Again => {
+                expected = false;
+                expected_in.clear();
+            }
             Step::Respond { .. } if !expected => {
                 return Err(bad(Problem::NoRequest { step: "respond" }));
             }
@@ -307,6 +349,7 @@ pub fn parse(text: &str) -> Result<Script, BadScript> {
             | Step::RecordAll { .. }
             | Step::RecordPrompts { .. }
             | Step::ExpectResponse { .. }
+            | Step::RespondIn { .. }
             | Step::Send { .. }
             | Step::SendRaw { .. }
             | Step::SendPart { .. }
@@ -350,6 +393,32 @@ fn step(word: &str, rest: &str) -> Result<Step, Problem> {
         "expect" => Step::Expect {
             method: needed("expect", "a method")?,
         },
+        "expect-in" => {
+            let (session, method) = session_word("expect-in", rest)?;
+            if method.is_empty() {
+                return Err(Problem::Missing {
+                    step: "expect-in",
+                    what: "a method",
+                });
+            }
+            Step::ExpectIn {
+                session,
+                method: method.to_owned(),
+            }
+        }
+        "respond-in" => {
+            let (session, result) = session_word("respond-in", rest)?;
+            if result.is_empty() {
+                return Err(Problem::Missing {
+                    step: "respond-in",
+                    what: "a JSON result",
+                });
+            }
+            Step::RespondIn {
+                session,
+                result: json_value("respond-in", result)?,
+            }
+        }
         "expect-response" => Step::ExpectResponse {
             id: json_value(
                 "expect-response",
@@ -444,6 +513,21 @@ fn json_value(step: &'static str, text: &str) -> Result<Value, Problem> {
         step,
         error: error.to_string(),
     })
+}
+
+/// The ACP session an `expect-in` or `respond-in` starts with (one word),
+/// and the text after it, trimmed.
+fn session_word<'a>(step: &'static str, rest: &'a str) -> Result<(String, &'a str), Problem> {
+    let (session, after) = rest
+        .split_once(char::is_whitespace)
+        .map_or((rest, ""), |(session, after)| (session, after.trim()));
+    if session.is_empty() {
+        return Err(Problem::Missing {
+            step,
+            what: "a session",
+        });
+    }
+    Ok((session.to_owned(), after))
 }
 
 /// The request id a `respond-to` or `respond-error-to` starts with (one
@@ -542,6 +626,8 @@ pub struct Received {
     pub method: Option<String>,
     /// Its `id`, for a request (or a response).
     pub id: Option<Value>,
+    /// The ACP session its `params.sessionId` names, if any.
+    pub session: Option<String>,
 }
 
 impl Received {
@@ -555,7 +641,17 @@ impl Received {
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             id: value.get("id").filter(|id| !id.is_null()).cloned(),
+            session: value
+                .get("params")
+                .and_then(|params| params.get("sessionId"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
         })
+    }
+
+    /// Whether it is a message with `method` naming ACP session `session`.
+    pub fn is_in(&self, session: &str, method: &str) -> bool {
+        self.method.as_deref() == Some(method) && self.session.as_deref() == Some(session)
     }
 
     /// Whether it is the response to request `id`: no method, that id.
@@ -1650,15 +1746,17 @@ mod tests {
             Received::parse(request),
             Some(Received {
                 method: Some("session/prompt".into()),
-                id: Some(json!(3))
+                id: Some(json!(3)),
+                session: None,
             })
         );
-        let notification = br#"{"jsonrpc":"2.0","method":"session/cancel","params":{}}"#;
+        let notification = br#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"b"}}"#;
         assert_eq!(
             Received::parse(notification),
             Some(Received {
                 method: Some("session/cancel".into()),
-                id: None
+                id: None,
+                session: Some("b".into()),
             })
         );
         let answer = br#"{"jsonrpc":"2.0","id":"p1","result":{}}"#;
@@ -1666,11 +1764,90 @@ mod tests {
             Received::parse(answer),
             Some(Received {
                 method: None,
-                id: Some(json!("p1"))
+                id: Some(json!("p1")),
+                session: None,
             })
         );
         assert_eq!(Received::parse(b"not json"), None);
         assert_eq!(Received::parse(b"[1,2]"), None);
+    }
+
+    /// OpenSpec change `agents-shared-process`, task 4.1: a message is in a
+    /// session when its method and its `params.sessionId` both match.
+    #[test]
+    fn a_received_message_is_in_the_session_its_params_name() {
+        let parsed = |line: &[u8]| Received::parse(line).expect("a message");
+        let prompt = parsed(br#"{"jsonrpc":"2.0","id":4294967298,"method":"session/prompt","params":{"sessionId":"a","prompt":[]}}"#);
+        assert!(prompt.is_in("a", "session/prompt"));
+        assert!(!prompt.is_in("b", "session/prompt"));
+        assert!(!prompt.is_in("a", "session/cancel"));
+        let new = parsed(br#"{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"/w"}}"#);
+        assert!(!new.is_in("a", "session/new"));
+        let odd = parsed(br#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":7}}"#);
+        assert_eq!(odd.session, None);
+    }
+
+    /// Task 4.1: `expect-in` names a session and a method, `respond-in` a
+    /// session and a result; a `respond-in` needs an `expect-in` of its
+    /// session before it in its section.
+    #[test]
+    fn expect_in_and_respond_in_name_their_session() {
+        let steps = steps("expect-in a session/prompt\nrespond-in a {\"stopReason\":\"end_turn\"}")
+            .unwrap_or_else(|bad| panic!("{bad}"));
+        assert_eq!(
+            steps,
+            vec![
+                Step::ExpectIn {
+                    session: "a".into(),
+                    method: "session/prompt".into(),
+                },
+                Step::RespondIn {
+                    session: "a".into(),
+                    result: json!({"stopReason": "end_turn"}),
+                },
+            ]
+        );
+        // An `expect-in` lets a plain `respond` answer it too.
+        assert!(steps_ok("expect-in a session/prompt\nrespond {}"));
+        assert_eq!(
+            problem("expect-in a session/prompt\nrespond-in b {}"),
+            BadScript {
+                line: 2,
+                problem: Problem::NoRequestIn { session: "b".into() },
+            }
+        );
+        assert_eq!(
+            problem("expect-in a session/prompt\nargs login\nrespond-in a {}").problem,
+            Problem::NoRequestIn { session: "a".into() }
+        );
+        assert_eq!(
+            problem("expect-in a session/prompt\nagain\nrespond-in a {}").problem,
+            Problem::NoRequestIn { session: "a".into() }
+        );
+        assert_eq!(
+            problem("expect-in a").problem,
+            Problem::Missing { step: "expect-in", what: "a method" }
+        );
+        assert_eq!(
+            problem("expect-in").problem,
+            Problem::Missing { step: "expect-in", what: "a session" }
+        );
+        assert_eq!(
+            problem("expect-in a session/new\nrespond-in a").problem,
+            Problem::Missing { step: "respond-in", what: "a JSON result" }
+        );
+        assert!(matches!(
+            problem("expect-in a session/new\nrespond-in a {oops").problem,
+            Problem::BadJson { step: "respond-in", .. }
+        ));
+        assert_eq!(
+            problem("respond-in a {}").to_string(),
+            "line 1: respond-in a comes before any expect-in a, so there is no request to answer"
+        );
+    }
+
+    fn steps_ok(text: &str) -> bool {
+        steps(text).is_ok()
     }
 
     #[test]
