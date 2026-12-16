@@ -2523,6 +2523,43 @@ fn two_commands() -> Event {
     Event::commands(vec![command("compact"), command("context")])
 }
 
+/// `agents-bounds-no-silent-loss` 4.5: the command list shows the list it
+/// held while a paged one arrives, and every command of the paged list
+/// once its last page is folded.
+#[test]
+fn the_command_list_shows_a_paged_list_once_it_is_whole() {
+    use crate::agent::transcript::{ListPage, SlashCommand, command_pages};
+    let mut f = Fixture::new();
+    f.feed(&[ready(), two_commands()]);
+    let paged: Vec<SlashCommand> = (0..200)
+        .map(|n| SlashCommand {
+            name: format!("long{n:03}"),
+            description: "d".repeat(1024),
+            hint: None,
+            skill: None,
+            sets: None,
+            prefix: false,
+        })
+        .collect();
+    let pages = command_pages(&paged);
+    assert!(pages.len() > 2, "{}", pages.len());
+    let (last, before) = pages.split_last().expect("pages");
+    assert!(matches!(last, Event::Commands { page: ListPage { .. }, .. }));
+    f.feed(before);
+    f.cx.simulate_input("/");
+    f.settle();
+    let (rows, _) = completion_rows(&mut f).expect("a list on /");
+    assert_eq!(&rows[..2], ["/compact".to_string(), "/context".to_string()], "the old list until the last page");
+    assert!(!rows.iter().any(|row| row.starts_with("/long")), "{rows:?}");
+    f.feed(std::slice::from_ref(last));
+    f.view.update(f.cx, |view, cx| view.prompt.update(cx, |prompt, cx| prompt.set_text("", cx)));
+    f.cx.simulate_input("/long");
+    f.settle();
+    let (rows, _) = completion_rows(&mut f).expect("a list on /long");
+    let want: Vec<String> = paged.iter().map(|command| format!("/{}", command.name)).collect();
+    assert_eq!(rows, want, "every command of the paged list");
+}
+
 /// The completion list's rows and highlighted row, if it shows.
 fn completion_rows(f: &mut Fixture) -> Option<(Vec<String>, usize)> {
     f.zone.agent.read_with(f.cx, |agent, _| {

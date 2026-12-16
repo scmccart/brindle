@@ -374,8 +374,9 @@ impl Fold {
             | Event::TaskRemoved { .. }
             | Event::Goal { .. } => None,
         };
-        self.transcript
-            .apply(event)
+        let folded = self
+            .transcript
+            .apply_noting(event)
             .map_err(|why| Broken(format!("an event from the terminal server couldn't be applied: {why}")))?;
         let changes = &mut self.changes;
         // The agent's own turn notifies as a turn does, never from a replay
@@ -421,8 +422,11 @@ impl Fold {
             Event::Turn { .. } | Event::Agent { .. } | Event::Conversation { .. } => changes.turn_or_agent = true,
             // The agent's own turn (`agents-form-elicitation`, decision 14).
             Event::AgentTurn { .. } => changes.turn_or_agent = true,
-            // The agent's commands and options (`agents-commands`).
-            Event::Commands { .. } | Event::Options { .. } => changes.lists_changed = true,
+            // The agent's commands and options (`agents-commands`), once a
+            // list is whole: a page before a paged list's last changes
+            // nothing the zone shows (`agents-bounds-no-silent-loss`,
+            // decision 5).
+            Event::Commands { .. } | Event::Options { .. } => changes.lists_changed |= folded.lists,
             // The agent's plans (`agents-plans`), grown by appended text
             // too (`agents-air-codex`).
             Event::Plan { .. } | Event::PlanAppended { .. } | Event::PlanRemoved { .. } => {
@@ -857,6 +861,45 @@ mod tests {
         assert!(changes.reset && changes.lists_changed);
         assert_eq!(shared.transcript(), &source);
         assert_eq!((shared.transcript().commands().len(), shared.transcript().options().len()), (1, 1));
+    }
+
+    /// `agents-bounds-no-silent-loss` 4.5: a paged list changes nothing
+    /// the zone shows until its last page, which shows it whole; a page out
+    /// of order breaks the session and leaves the list shown.
+    #[test]
+    fn a_paged_list_changes_the_zone_once_it_is_whole() {
+        use crate::agent::transcript::{ListPage, SlashCommand};
+        let page = |names: &[&str], index: u16| Event::Commands {
+            commands: names
+                .iter()
+                .map(|name| SlashCommand {
+                    name: (*name).into(),
+                    description: String::new(),
+                    hint: None,
+                    skill: None,
+                    sets: None,
+                    prefix: false,
+                })
+                .collect(),
+            page: ListPage { index, count: 3 },
+        };
+        let names = |shared: &AgentShared| -> Vec<String> {
+            shared.transcript().commands().iter().map(|command| command.name.clone()).collect()
+        };
+        let mut shared = AgentShared::new();
+        shared.apply(&values(&[commands()])).unwrap();
+        shared.take_changes();
+        shared.apply(&values(&[page(&["a"], 0)])).unwrap();
+        assert!(!shared.take_changes().lists_changed, "the first of three pages changes nothing");
+        assert_eq!(names(&shared), ["compact"]);
+        shared.apply(&values(&[page(&["b"], 1)])).unwrap();
+        assert!(!shared.take_changes().lists_changed);
+        shared.apply(&values(&[page(&["c"], 2)])).unwrap();
+        assert!(shared.take_changes().lists_changed, "the last shows the whole list");
+        assert_eq!(names(&shared), ["a", "b", "c"]);
+        // A page without its first: the session breaks, the list stays.
+        assert!(shared.apply(&values(&[page(&["x"], 1)])).is_err());
+        assert_eq!(names(&shared), ["a", "b", "c"]);
     }
 
     /// `agents-plans` 4.2: a plan and its removal fold and say so; a

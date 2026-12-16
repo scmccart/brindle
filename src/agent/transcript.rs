@@ -39,6 +39,11 @@ pub use brindle_transcript::{
 /// The tests' points; the app reads them inside an [`Entry`].
 #[cfg(test)]
 pub use brindle_transcript::Point;
+/// What the tests page lists with (OpenSpec change
+/// `agents-bounds-no-silent-loss`); the app folds pages through
+/// [`Transcript`].
+#[cfg(test)]
+pub use brindle_transcript::{ListPage, command_pages};
 /// What the zone's tests build forms with; the app reads them inside a
 /// [`Form`].
 #[cfg(test)]
