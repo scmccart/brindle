@@ -664,6 +664,112 @@ mod tests {
         assert_eq!(restored.lines().partial(), long.lines().partial());
     }
 
+    fn unhex(hex: &str) -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("hex"))
+            .collect()
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// A greeted connection with a line in progress, at its offset.
+    fn collecting() -> Connection {
+        let mut connection = greeted();
+        assert!(connection.route(br#"{"jsonrpc":"2.0","#).is_empty());
+        connection
+    }
+
+    /// `process R6`: a whole checkpoint's bytes are pinned, and read back.
+    #[test]
+    fn a_greeted_connections_whole_checkpoint_with_a_line_in_progress_is_pinned() {
+        let connection = collecting();
+        let bytes = encode(&connection, connection.offset()).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(hex(&bytes), PINNED);
+        assert_eq!(decode(&unhex(PINNED)), Ok(connection));
+    }
+
+    /// `BACN`, format 1, one record: the state's length, the state (shared,
+    /// greeted with its answer, the next id and slot, no forks, `written`,
+    /// `confirmed`, not retired, `base` at the offset, and `lines`
+    /// collecting), then the 17 bytes of the line in progress.
+    const PINNED: &str = concat!(
+        "4241434e0001000001617b2273686172696e67223a22736861726564222c22677265",
+        "6574696e67223a7b227374617465223a2267726565746564222c22616370223a312c",
+        "22616e73776572223a7b2270726f746f636f6c56657273696f6e223a312c22616765",
+        "6e74496e666f223a7b226e616d65223a2266616b65222c2276657273696f6e223a22",
+        "312e30227d2c226167656e744361706162696c6974696573223a7b226c6f61645365",
+        "7373696f6e223a747275657d2c22617574684d6574686f6473223a5b7b226964223a",
+        "2261222c226e616d65223a2241227d5d7d7d2c226e6578745f6964223a322c226e65",
+        "78745f736c6f74223a312c22666f726b73223a5b5d2c227772697474656e223a3535",
+        "382c22636f6e6669726d6564223a3535382c2272657469726564223a66616c73652c",
+        "2262617365223a3139362c226c696e6573223a7b227061727469616c223a22636f6c",
+        "6c656374696e67222c22636f76657273223a3139367d7d000000117b226a736f6e72",
+        "7063223a22322e30222c",
+    );
+
+    /// `process R6`: a base and two segments are pinned, and read back: the
+    /// first segment continues the line in progress, and the second holds a
+    /// new line whole after the first ended.
+    #[test]
+    fn a_connection_base_and_two_segments_are_pinned() {
+        let mut connection = collecting();
+        let base = super::encode(&connection, connection.offset()).unwrap_or_else(|error| panic!("{error}"));
+        connection.route(br#""id":1,"#);
+        let continued =
+            encode_segment(&connection, connection.offset(), base.held).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(continued.line, LineWritten::Continued { added: 7 });
+        connection.route(b"\"result\":{}}\n{\"jsonrpc\"");
+        let whole =
+            encode_segment(&connection, connection.offset(), continued.held).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(whole.line, LineWritten::Whole { len: 10 });
+        let chain = [base.bytes, continued.bytes, whole.bytes].concat();
+        assert_eq!(hex(&chain), PINNED_CHAIN);
+        assert_eq!(decode(&unhex(PINNED_CHAIN)), Ok(connection));
+    }
+
+    /// The base holding the line's first 17 bytes, a segment holding its
+    /// next 7 from byte 17 (`lines.from`), and one holding a new line's 10
+    /// bytes whole.
+    const PINNED_CHAIN: &str = concat!(
+        "4241434e0001000001617b2273686172696e67223a22736861726564222c22677265",
+        "6574696e67223a7b227374617465223a2267726565746564222c22616370223a312c",
+        "22616e73776572223a7b2270726f746f636f6c56657273696f6e223a312c22616765",
+        "6e74496e666f223a7b226e616d65223a2266616b65222c2276657273696f6e223a22",
+        "312e30227d2c226167656e744361706162696c6974696573223a7b226c6f61645365",
+        "7373696f6e223a747275657d2c22617574684d6574686f6473223a5b7b226964223a",
+        "2261222c226e616d65223a2241227d5d7d7d2c226e6578745f6964223a322c226e65",
+        "78745f736c6f74223a312c22666f726b73223a5b5d2c227772697474656e223a3535",
+        "382c22636f6e6669726d6564223a3535382c2272657469726564223a66616c73652c",
+        "2262617365223a3139362c226c696e6573223a7b227061727469616c223a22636f6c",
+        "6c656374696e67222c22636f76657273223a3139367d7d000000117b226a736f6e72",
+        "7063223a22322e30222c0000016b7b2273686172696e67223a22736861726564222c",
+        "226772656574696e67223a7b227374617465223a2267726565746564222c22616370",
+        "223a312c22616e73776572223a7b2270726f746f636f6c56657273696f6e223a312c",
+        "226167656e74496e666f223a7b226e616d65223a2266616b65222c2276657273696f",
+        "6e223a22312e30227d2c226167656e744361706162696c6974696573223a7b226c6f",
+        "616453657373696f6e223a747275657d2c22617574684d6574686f6473223a5b7b22",
+        "6964223a2261222c226e616d65223a2241227d5d7d7d2c226e6578745f6964223a32",
+        "2c226e6578745f736c6f74223a312c22666f726b73223a5b5d2c227772697474656e",
+        "223a3535382c22636f6e6669726d6564223a3535382c2272657469726564223a6661",
+        "6c73652c2262617365223a3230332c226c696e6573223a7b227061727469616c223a",
+        "22636f6c6c656374696e67222c22636f76657273223a3230332c2266726f6d223a31",
+        "377d7d00000007226964223a312c000001617b2273686172696e67223a2273686172",
+        "6564222c226772656574696e67223a7b227374617465223a2267726565746564222c",
+        "22616370223a312c22616e73776572223a7b2270726f746f636f6c56657273696f6e",
+        "223a312c226167656e74496e666f223a7b226e616d65223a2266616b65222c227665",
+        "7273696f6e223a22312e30227d2c226167656e744361706162696c6974696573223a",
+        "7b226c6f616453657373696f6e223a747275657d2c22617574684d6574686f647322",
+        "3a5b7b226964223a2261222c226e616d65223a2241227d5d7d7d2c226e6578745f69",
+        "64223a322c226e6578745f736c6f74223a312c22666f726b73223a5b5d2c22777269",
+        "7474656e223a3535382c22636f6e6669726d6564223a3535382c2272657469726564",
+        "223a66616c73652c2262617365223a3232362c226c696e6573223a7b227061727469",
+        "616c223a22636f6c6c656374696e67222c22636f76657273223a3232367d7d000000",
+        "0a7b226a736f6e72706322",
+    );
+
     /// A fuzz run (`railway R5`): every cut and every flipped byte of a
     /// checkpoint decodes or is refused, never a panic.
     #[test]
