@@ -339,8 +339,10 @@ pub const STATE_PARTS: usize = QUEUE_EVENT
 /// a [`MAX_SESSION_ID`] id and a [`MAX_PATH`] directory escaped to twice
 /// their bytes, the line in progress (at most `MAX_LINE` + 1 bytes stored
 /// raw, or an over-long line's scan, its captures written as hex), and the
-/// counters, flags, keys, and header. Always written whole, and far under
-/// what a holder stores.
+/// counters, flags, keys, and header. A whole one is far under what a
+/// holder stores, and so is each segment appended to it (OpenSpec change
+/// `agents-checkpoint-partial-line`); the core keeps a base and its
+/// segments within what a holder stores.
 pub const CONNECTION_CHECKPOINT: usize = 2 * super::lines::MAX_LINE
     + super::share::MAX_FORKS * (2 * (MAX_SESSION_ID + MAX_PATH) + 16)
     + (super::lines::MAX_LINE + 1)

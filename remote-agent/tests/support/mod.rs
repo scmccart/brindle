@@ -708,6 +708,85 @@ pub fn checkpoint_records(blob: &[u8]) -> Vec<(char, u32)> {
     records
 }
 
+/// The records of a shared process's connection checkpoint (`BACN`, `u16`
+/// 1, then each record's JSON state and the line bytes it carries; see
+/// `acp/checkpoint/connection.rs`), the base first: what a holder stores of
+/// a base and the segments appended to it.
+#[track_caller]
+pub fn connection_records(blob: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let (header, mut rest) = blob.split_at(6);
+    assert_eq!(header, b"BACN\x00\x01", "not a connection checkpoint");
+    let take = |rest: &mut &[u8]| -> Vec<u8> {
+        assert!(rest.len() >= 4, "a record runs past the end");
+        let (len, left) = rest.split_at(4);
+        let len = u32::from_be_bytes(len.try_into().unwrap()) as usize;
+        assert!(left.len() >= len, "a record runs past the end");
+        let (taken, left) = left.split_at(len);
+        *rest = left;
+        taken.to_vec()
+    };
+    let mut records = Vec::new();
+    while !rest.is_empty() {
+        let state = take(&mut rest);
+        records.push((state, take(&mut rest)));
+    }
+    records
+}
+
+/// The line in progress a connection checkpoint's records hold, joined: a
+/// record whose state's `lines` has no `from` starts it again, one with
+/// `from` continues it.
+#[track_caller]
+pub fn connection_line(blob: &[u8]) -> Vec<u8> {
+    let mut line = Vec::new();
+    for (state, bytes) in connection_records(blob) {
+        let state: brindle_remote_protocol::serde_json::Value =
+            brindle_remote_protocol::serde_json::from_slice(&state).expect("a JSON state");
+        match state["lines"]["from"].as_u64() {
+            Some(from) => assert_eq!(from, line.len() as u64, "a record that doesn't continue the line"),
+            None => line.clear(),
+        }
+        line.extend_from_slice(&bytes);
+    }
+    line
+}
+
+/// A checkpoint the core logged while a line arrived
+/// (`agents-checkpoint-partial-line`): how many of the line's bytes it held,
+/// whether it was appended or whole, and its length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldCheckpoint {
+    pub held: u64,
+    pub appended: bool,
+    pub len: u64,
+}
+
+/// Each checkpoint of a shared process's connection that the core whose
+/// pid is `core` logged in `logs` as holding part of a line still
+/// arriving, in order: `agent process N: checkpointed with H bytes of a
+/// line still arriving: appended of L bytes`.
+pub fn held_connection_checkpoints(logs: &str, core: u32) -> Vec<HeldCheckpoint> {
+    let by = format!(" core[{core}]: agent process ");
+    logs.lines()
+        .filter(|line| line.contains(&by))
+        .filter_map(|line| line.split_once(": checkpointed with ").map(|(_, rest)| rest))
+        .filter_map(|rest| {
+            let (held, rest) = rest.split_once(" bytes of a line still arriving: ")?;
+            let (form, rest) = rest.split_once(" of ")?;
+            let len = rest.strip_suffix(" bytes")?;
+            Some(HeldCheckpoint {
+                held: held.parse().ok()?,
+                appended: match form {
+                    "appended" => true,
+                    "whole" => false,
+                    _ => return None,
+                },
+                len: len.parse().ok()?,
+            })
+        })
+        .collect()
+}
+
 pub fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     needle.is_empty()
         || haystack

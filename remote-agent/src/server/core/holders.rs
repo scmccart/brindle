@@ -93,8 +93,9 @@ impl Holder {
     }
 
     /// Whether it is of the core's build ([`policy::adoption`]); one that
-    /// hasn't welcomed the core yet counts as another build's, so an agent
-    /// checkpoint for it is written whole.
+    /// hasn't welcomed the core yet counts as another build's. Whether an
+    /// agent checkpoint is appended to it goes by its H1 version instead
+    /// ([`policy::holder_appends`]).
     pub(super) fn adoption(&self) -> Adoption {
         self.welcome
             .as_ref()
@@ -464,6 +465,11 @@ impl<L: EventLoop> Core<L> {
                     .and_then(|session| session.agent())
                 {
                     agent.forget_stored();
+                }
+                // So is a process's connection checkpoint
+                // (agents-checkpoint-partial-line).
+                if let Some(session) = holder_error.session {
+                    self.forget_process_stored(token, session);
                 }
                 let client = holder_error
                     .session

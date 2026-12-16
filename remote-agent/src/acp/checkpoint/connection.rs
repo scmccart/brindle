@@ -1,16 +1,19 @@
 //! A shared agent process's connection checkpoint (OpenSpec change
 //! `agents-shared-process`, decision 14): what the core stores in the
 //! process's holder entry so the next core rebuilds its
-//! [`Connection`](crate::acp::share::Connection). Always written whole, and
-//! small: format 1.
+//! [`Connection`](crate::acp::share::Connection). Format 1: a header, a
+//! base record ([`encode`], `CHECKPOINT_BEGIN`), and the segment records
+//! appended after it ([`encode_segment`], `CHECKPOINT_APPEND`).
 //!
 //! | bytes | what |
 //! | --- | --- |
 //! | 4 | [`MAGIC`], `BACN` |
 //! | 2 | the format, big-endian: [`FORMAT`] (1) |
+//! | then, for each record, the base first: | |
 //! | 4 | the JSON state's length in bytes, big-endian |
 //! | that many | the JSON state: one object |
-//! | the rest | the partial line's collected bytes |
+//! | 4 | the partial line's bytes in this record, big-endian |
+//! | that many | those bytes |
 //!
 //! The state holds the process's sharing (`"shared"` or `"alone"`), its
 //! greeting (`unsent`; `sent` with its id; `greeted` with the ACP version
@@ -28,14 +31,29 @@
 //! progress, its collected bytes after the state, so the tail the holder
 //! keeps can drop them and a line longer than that tail survives a core
 //! kill. One whose `base` is earlier, a line's end, holds none: the tail
-//! from `base` has the line's bytes. Always whole, so a long line's bytes
-//! are written again at each checkpoint (OpenSpec change
-//! `agents-checkpoint-partial-line` may append them instead).
+//! from `base` has the line's bytes.
 //!
-//! At most [`CONNECTION_CHECKPOINT`] bytes, far under what a holder stores
-//! (a `const` assertion in `acp::limits`). Reading one never panics
-//! (`railway R5`): bytes that aren't one, another format, or a state that
-//! doesn't hold together are [`Unreadable`].
+//! **Segments** (OpenSpec change `agents-checkpoint-partial-line`): each
+//! segment holds the connection's state whole, which is small, and the
+//! line's bytes as a delta, as an agent session's segment does: when the
+//! line held is the one the stored records hold (it starts at the same
+//! offset) and grown, the state's `lines.from` says how many of its bytes
+//! are stored already, and only the bytes past them follow; otherwise
+//! `from` is left out and the bytes are the line whole (none when the
+//! record holds no line). [`HeldLine`] is what the core keeps of the
+//! stored records to tell, and [`Segment::line`] says what a segment wrote
+//! ([`LineWritten`]), so the core counts the line beside the base. So a
+//! long line's bytes are sent to the holder once, not again at each
+//! checkpoint. [`decode`] takes the last record's state and joins the line's
+//! bytes; a delta that doesn't continue the bytes before it is
+//! [`Unreadable::PartialGap`].
+//!
+//! A whole one is at most [`CONNECTION_CHECKPOINT`] bytes, far under what a
+//! holder stores (a `const` assertion in `acp::limits`), and so is each
+//! segment on its own; the core keeps a base and its segments within what a
+//! holder stores. Reading one never panics (`railway R5`): bytes that
+//! aren't one, another format, or a state that doesn't hold together are
+//! [`Unreadable`].
 //!
 //! A whole pure module (`fcis` R2, R3; `PURE_MODULES`).
 
@@ -43,6 +61,7 @@ use std::collections::VecDeque;
 
 use brindle_remote_protocol::serde_json::{self, Map, Value, json};
 
+use super::LineWritten;
 use super::format::{TooLarge, Unreadable};
 use super::state::{lines_value, restore_lines};
 use crate::acp::dialect::{Dialect, Unsupported};
@@ -59,22 +78,136 @@ pub const FORMAT: u16 = 1;
 /// The magic and the format.
 const PREFIX_LEN: usize = 4 + 2;
 
+/// What the stored records hold of the connection's line in progress: the
+/// stdout offset it starts at, and how many of its bytes. The core keeps
+/// it beside what the holder stores, and the next segment is written
+/// against it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldLine {
+    start: u64,
+    len: u64,
+}
+
+/// A whole connection checkpoint, and what it leaves for the next segment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Encoded {
+    pub bytes: Vec<u8>,
+    pub held: Option<HeldLine>,
+}
+
+/// One segment record, what the stored records hold of the line once it is
+/// appended, and what it wrote of the line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Segment {
+    pub bytes: Vec<u8>,
+    pub held: Option<HeldLine>,
+    pub line: LineWritten,
+}
+
+/// The line in progress a record of `connection` at `base` holds, and its
+/// collected bytes: at the connection's offset, the line it collects.
+fn held_line(connection: &Connection, base: u64) -> Option<(HeldLine, &[u8])> {
+    if base < connection.offset() {
+        return None;
+    }
+    match connection.lines().partial() {
+        Partial::Collecting(bytes) => Some((
+            HeldLine {
+                start: connection.line_start(),
+                len: bytes.len() as u64,
+            },
+            bytes.as_slice(),
+        )),
+        Partial::TooLong { .. } | Partial::Resyncing { .. } => None,
+    }
+}
+
 /// `connection` at stdout offset `base`, where the tail the holder keeps
-/// starts, or how long it would be past [`CONNECTION_CHECKPOINT`]. At the
-/// connection's offset the line in progress is stored with it; `base`
-/// earlier is a line's end at or before that line's start, and the tail
-/// holds the line.
-pub fn encode(connection: &Connection, base: u64) -> Result<Vec<u8>, TooLarge> {
-    let fresh = Lines::new();
-    let (lines, partial): (&Lines, &[u8]) = if base >= connection.offset() {
-        let partial = match connection.lines().partial() {
-            Partial::Collecting(bytes) => bytes.as_slice(),
-            Partial::TooLong { .. } | Partial::Resyncing { .. } => &[],
-        };
-        (connection.lines(), partial)
-    } else {
-        (&fresh, &[])
+/// starts, as a header and a base record, or how long it would be past
+/// [`CONNECTION_CHECKPOINT`]. At the connection's offset the line in
+/// progress is stored with it; `base` earlier is a line's end at or before
+/// that line's start, and the tail holds the line.
+pub fn encode(connection: &Connection, base: u64) -> Result<Encoded, TooLarge> {
+    let held = held_line(connection, base);
+    let partial = held.map_or(&[][..], |(_, bytes)| bytes);
+    let state = state(connection, base, 0)?;
+    let len = PREFIX_LEN + RECORD_HEADER + state.len() + partial.len();
+    if len > CONNECTION_CHECKPOINT {
+        return Err(TooLarge { len: len as u64 });
+    }
+    let mut out = Vec::with_capacity(len);
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&FORMAT.to_be_bytes());
+    push_record(&mut out, &state, partial)?;
+    Ok(Encoded {
+        bytes: out,
+        held: held.map(|(held, _)| held),
+    })
+}
+
+/// `connection` at `base` as one segment record, to append to stored
+/// records that hold `last` of its line: the state whole, and the line's
+/// bytes past those stored when it is the same line grown, else whole.
+/// Refused past [`CONNECTION_CHECKPOINT`] on its own; whether it fits
+/// beside what is stored is the core's to judge.
+pub fn encode_segment(connection: &Connection, base: u64, last: Option<HeldLine>) -> Result<Segment, TooLarge> {
+    let held = held_line(connection, base);
+    let from = match (held, last) {
+        (Some((now, _)), Some(last)) if now.start == last.start && now.len >= last.len => last.len,
+        (Some(_) | None, _) => 0,
     };
+    let partial = held.map_or(&[][..], |(_, bytes)| bytes);
+    let delta = partial.get(from as usize..).unwrap_or_default();
+    let state = state(connection, base, from)?;
+    let len = RECORD_HEADER + state.len() + delta.len();
+    if len > CONNECTION_CHECKPOINT {
+        return Err(TooLarge { len: len as u64 });
+    }
+    let mut out = Vec::with_capacity(len);
+    push_record(&mut out, &state, delta)?;
+    let line = match held {
+        None => LineWritten::None,
+        Some((now, _)) if from == 0 => LineWritten::Whole { len: now.len },
+        Some((now, _)) => LineWritten::Continued {
+            added: now.len.saturating_sub(from),
+        },
+    };
+    Ok(Segment {
+        bytes: out,
+        held: held.map(|(held, _)| held),
+        line,
+    })
+}
+
+/// A record's two length fields.
+const RECORD_HEADER: usize = 4 + 4;
+
+/// Appends a record: the state's length, the state, the line bytes'
+/// length, the bytes.
+fn push_record(out: &mut Vec<u8>, state: &[u8], bytes: &[u8]) -> Result<(), TooLarge> {
+    let too_large = || TooLarge {
+        len: (RECORD_HEADER + state.len() + bytes.len()) as u64,
+    };
+    let state_len = u32::try_from(state.len()).map_err(|_| too_large())?;
+    let bytes_len = u32::try_from(bytes.len()).map_err(|_| too_large())?;
+    out.extend_from_slice(&state_len.to_be_bytes());
+    out.extend_from_slice(state);
+    out.extend_from_slice(&bytes_len.to_be_bytes());
+    out.extend_from_slice(bytes);
+    Ok(())
+}
+
+/// The JSON state of `connection` at `base`; `from` > 0 is how many of
+/// the line's bytes the stored records hold already.
+fn state(connection: &Connection, base: u64, from: u64) -> Result<Vec<u8>, TooLarge> {
+    let fresh = Lines::new();
+    let lines = if base >= connection.offset() { connection.lines() } else { &fresh };
+    let mut lines = lines_value(lines);
+    if from > 0
+        && let Some(object) = lines.as_object_mut()
+    {
+        object.insert("from".into(), from.into());
+    }
     let greeting = match connection.greeting() {
         Greeting::Unsent => json!({"state": "unsent"}),
         Greeting::Sent { id } => json!({"state": "sent", "id": id}),
@@ -97,27 +230,41 @@ pub fn encode(connection: &Connection, base: u64) -> Result<Vec<u8>, TooLarge> {
         "confirmed": connection.confirmed(),
         "retired": connection.retired(),
         "base": base,
-        "lines": lines_value(lines),
+        "lines": lines,
     });
     // Writing a `Value` into a `Vec` fails only for a non-string map key,
     // which `json!` never makes.
-    let state = serde_json::to_vec(&state).map_err(|_| TooLarge { len: u64::MAX })?;
-    let len = PREFIX_LEN + 4 + state.len() + partial.len();
-    let state_len = u32::try_from(state.len()).ok().filter(|_| len <= CONNECTION_CHECKPOINT);
-    let Some(state_len) = state_len else {
-        return Err(TooLarge { len: len as u64 });
-    };
-    let mut out = Vec::with_capacity(len);
-    out.extend_from_slice(&MAGIC);
-    out.extend_from_slice(&FORMAT.to_be_bytes());
-    out.extend_from_slice(&state_len.to_be_bytes());
-    out.extend_from_slice(&state);
-    out.extend_from_slice(partial);
-    Ok(out)
+    serde_json::to_vec(&state).map_err(|_| TooLarge { len: u64::MAX })
 }
 
-/// The connection `bytes` hold, at the stdout offset its `base` names, or
-/// why they don't read.
+/// The next record of `rest`, its state parsed, and its line bytes.
+fn next_record<'a>(rest: &mut &'a [u8]) -> Result<(Map<String, Value>, &'a [u8]), Unreadable> {
+    let length = |bytes: &'a [u8]| -> Result<(usize, &'a [u8]), Unreadable> {
+        let (len, after) = bytes.split_first_chunk::<4>().ok_or(Unreadable::Truncated)?;
+        let len = usize::try_from(u32::from_be_bytes(*len)).map_err(|_| Unreadable::Truncated)?;
+        if after.len() < len {
+            return Err(Unreadable::Truncated);
+        }
+        Ok((len, after))
+    };
+    let (state_len, after) = length(rest)?;
+    let (state, after) = after.split_at(state_len);
+    let (line_len, after) = length(after)?;
+    let (line, after) = after.split_at(line_len);
+    *rest = after;
+    let state: Value = serde_json::from_slice(state).map_err(|error| Unreadable::NotJson {
+        error: error.to_string(),
+    })?;
+    let Value::Object(state) = state else {
+        return Err(Unreadable::NotJson {
+            error: "not an object".to_owned(),
+        });
+    };
+    Ok((state, line))
+}
+
+/// The connection `bytes` hold, at the stdout offset the last record's
+/// `base` names, or why they don't read.
 pub fn decode(bytes: &[u8]) -> Result<Connection, Unreadable> {
     if bytes.len() < PREFIX_LEN {
         return Err(Unreadable::Short { len: bytes.len() });
@@ -129,21 +276,34 @@ pub fn decode(bytes: &[u8]) -> Result<Connection, Unreadable> {
     if format != FORMAT {
         return Err(Unreadable::Format { format });
     }
-    let rest = &bytes[PREFIX_LEN..];
-    let (state_len, rest) = rest.split_first_chunk::<4>().ok_or(Unreadable::Truncated)?;
-    let state_len = usize::try_from(u32::from_be_bytes(*state_len)).map_err(|_| Unreadable::Truncated)?;
-    if rest.len() < state_len {
-        return Err(Unreadable::Truncated);
+    let mut rest = &bytes[PREFIX_LEN..];
+    // The base, then each segment: the last state wins, and the line's
+    // bytes are joined, a record without `from` starting them again.
+    let (mut state, mut line) = next_record(&mut rest)?;
+    let mut partial = Vec::new();
+    loop {
+        let from = match state.get("lines").and_then(|lines| lines.get("from")) {
+            None => None,
+            Some(from) => Some(from.as_u64().ok_or(Unreadable::Field { name: "lines" })?),
+        };
+        match from {
+            None => partial.clear(),
+            Some(from) if from == partial.len() as u64 => {}
+            Some(from) => {
+                return Err(Unreadable::PartialGap {
+                    from,
+                    held: partial.len() as u64,
+                });
+            }
+        }
+        partial.extend_from_slice(line);
+        if rest.is_empty() {
+            break;
+        }
+        let (next, line_next) = next_record(&mut rest)?;
+        state = next;
+        line = line_next;
     }
-    let (state, partial) = rest.split_at(state_len);
-    let state: Value = serde_json::from_slice(state).map_err(|error| Unreadable::NotJson {
-        error: error.to_string(),
-    })?;
-    let Value::Object(state) = state else {
-        return Err(Unreadable::NotJson {
-            error: "not an object".to_owned(),
-        });
-    };
     let sharing = match state.get("sharing").and_then(Value::as_str) {
         Some("shared") => Sharing::Shared,
         Some("alone") => Sharing::Alone,
@@ -172,7 +332,7 @@ pub fn decode(bytes: &[u8]) -> Result<Connection, Unreadable> {
     let Some(Value::Object(lines)) = state.get("lines") else {
         return Err(Unreadable::Field { name: "lines" });
     };
-    let lines = restore_lines(lines, partial)?;
+    let lines = restore_lines(lines, &partial)?;
     // The line in progress ends at `base`, so it can't start before 0.
     if lines.held() > base {
         return Err(Unreadable::Field { name: "lines" });
@@ -250,6 +410,11 @@ mod tests {
     use super::*;
     use crate::acp::lines::MAX_LINE;
     use crate::acp::share::RouteKey;
+
+    /// A whole checkpoint's bytes.
+    fn encode(connection: &Connection, base: u64) -> Result<Vec<u8>, TooLarge> {
+        super::encode(connection, base).map(|encoded| encoded.bytes)
+    }
 
     fn greeted() -> Connection {
         let mut connection = Connection::new(Sharing::Shared);
@@ -347,14 +512,18 @@ mod tests {
         assert_eq!(decode(b"BACN\x00\x02{}").err(), Some(Unreadable::Format { format: 2 }));
         assert_eq!(decode(b"BACN\x00\x01\x00\x00").err(), Some(Unreadable::Truncated));
         assert_eq!(decode(b"BACN\x00\x01\x00\x00\x00\x09{}").err(), Some(Unreadable::Truncated));
-        assert!(matches!(decode(b"BACN\x00\x01\x00\x00\x00\x08not json"), Err(Unreadable::NotJson { .. })));
-        assert!(matches!(decode(b"BACN\x00\x01\x00\x00\x00\x03[1]"), Err(Unreadable::NotJson { .. })));
-        let state: Value = serde_json::from_slice(&good[10..]).unwrap_or_default();
+        assert_eq!(decode(b"BACN\x00\x01\x00\x00\x00\x02{}").err(), Some(Unreadable::Truncated), "no line length");
+        assert_eq!(decode(b"BACN\x00\x01\x00\x00\x00\x02{}\x00\x00\x00\x01").err(), Some(Unreadable::Truncated));
+        assert!(matches!(decode(b"BACN\x00\x01\x00\x00\x00\x08not json\x00\x00\x00\x00"), Err(Unreadable::NotJson { .. })));
+        assert!(matches!(decode(b"BACN\x00\x01\x00\x00\x00\x03[1]\x00\x00\x00\x00"), Err(Unreadable::NotJson { .. })));
+        let state_len = u32::from_be_bytes([good[6], good[7], good[8], good[9]]) as usize;
+        let state: Value = serde_json::from_slice(&good[10..10 + state_len]).unwrap_or_default();
         let with = |state: &Value, partial: &[u8]| {
             let state = serde_json::to_vec(state).unwrap_or_default();
             let mut bytes = b"BACN\x00\x01".to_vec();
             bytes.extend((state.len() as u32).to_be_bytes());
             bytes.extend(state);
+            bytes.extend((partial.len() as u32).to_be_bytes());
             bytes.extend(partial);
             decode(&bytes).err()
         };
@@ -417,13 +586,96 @@ mod tests {
         assert!(decode(&bytes).is_ok());
     }
 
+    /// `agents-checkpoint-partial-line`: segments carry the line in progress
+    /// as a delta, each byte once, and decode to the connection; a line
+    /// that doesn't continue the stored one, or none held, is written
+    /// whole or not at all.
+    #[test]
+    fn segments_carry_the_line_in_progress_once_and_decode_joined() {
+        let mut connection = greeted();
+        let start = connection.offset();
+        let head = br#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","pad":""#;
+        assert!(connection.route(head).is_empty());
+        let base = super::encode(&connection, connection.offset()).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(base.held, Some(HeldLine { start, len: head.len() as u64 }));
+        let mut stored = base.bytes;
+        let mut held = base.held;
+        let restores = |stored: &[u8], connection: &Connection| {
+            let restored = decode(stored).unwrap_or_else(|error| panic!("{error}"));
+            assert_eq!(restored.lines().partial(), connection.lines().partial());
+            assert_eq!(restored.offset(), connection.offset());
+            assert_eq!(restored.written(), connection.written());
+        };
+        let mut chain = vec![stored.clone()];
+        for n in 0..4u8 {
+            connection.route(&[b'a' + n; 1000]);
+            connection.wrote(b"{}\n");
+            let segment =
+                encode_segment(&connection, connection.offset(), held).unwrap_or_else(|error| panic!("{error}"));
+            assert_eq!(segment.line, LineWritten::Continued { added: 1000 });
+            let state_len = u32::from_be_bytes([segment.bytes[0], segment.bytes[1], segment.bytes[2], segment.bytes[3]]);
+            assert_eq!(segment.bytes.len(), 8 + state_len as usize + 1000, "only the new bytes");
+            stored.extend_from_slice(&segment.bytes);
+            chain.push(segment.bytes);
+            held = segment.held;
+            restores(&stored, &connection);
+        }
+        // Not grown since: nothing of it again.
+        let segment = encode_segment(&connection, connection.offset(), held).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(segment.line, LineWritten::Continued { added: 0 });
+        // A segment missing from the chain leaves a gap.
+        let gapped: Vec<u8> = [&chain[0][..], &chain[2][..]].concat();
+        assert_eq!(
+            decode(&gapped).err(),
+            Some(Unreadable::PartialGap {
+                from: head.len() as u64 + 1000,
+                held: head.len() as u64
+            })
+        );
+        // The line ends and another starts: the new one whole.
+        let routed = connection.route(b"\"}}\n{\"jsonrpc\"");
+        assert_eq!(routed.len(), 1);
+        let segment = encode_segment(&connection, connection.offset(), held).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(segment.line, LineWritten::Whole { len: 10 });
+        stored.extend_from_slice(&segment.bytes);
+        held = segment.held;
+        restores(&stored, &connection);
+        // At the line's start, a member short of it: no line held.
+        let line_start = connection.line_start();
+        let segment = encode_segment(&connection, line_start, held).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!((segment.line, segment.held), (LineWritten::None, None));
+        stored.extend_from_slice(&segment.bytes);
+        let restored = decode(&stored).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!((restored.offset(), restored.lines().held()), (line_start, 0));
+        // Then at the offset again: the line whole.
+        let segment = encode_segment(&connection, connection.offset(), None).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(segment.line, LineWritten::Whole { len: 10 });
+        stored.extend_from_slice(&segment.bytes);
+        restores(&stored, &connection);
+        // Past the bound: its scan, no bytes.
+        let mut long = greeted();
+        long.restore_lines(Lines::with_limit(64));
+        long.route(&[b'{'; 100]);
+        let base = super::encode(&long, long.offset()).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(base.held, None);
+        let segment = encode_segment(&long, long.offset(), base.held).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(segment.line, LineWritten::None);
+        let restored = decode(&[base.bytes, segment.bytes].concat()).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(restored.lines().partial(), long.lines().partial());
+    }
+
     /// A fuzz run (`railway R5`): every cut and every flipped byte of a
     /// checkpoint decodes or is refused, never a panic.
     #[test]
     fn mutated_checkpoints_never_panic() {
         let mut connection = greeted();
         connection.route(b"{\"jsonrpc\":\"2.0\",\"method\":");
-        let good = encode(&connection, connection.offset()).unwrap_or_default();
+        let base = super::encode(&connection, connection.offset()).unwrap_or_else(|error| panic!("{error}"));
+        connection.route(b"\"session/update\",");
+        let segment = encode_segment(&connection, connection.offset(), base.held).unwrap_or_else(|error| panic!("{error}"));
+        // A base and a segment appended to it.
+        let good = [base.bytes, segment.bytes].concat();
+        assert!(decode(&good).is_ok());
         for cut in 0..good.len() {
             let _ = decode(&good[..cut]);
         }

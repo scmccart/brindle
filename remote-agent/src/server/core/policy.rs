@@ -880,6 +880,16 @@ pub(super) fn agent_checkpoint_form(
     let (&Stored::Known { base, appended, live, .. }, Some(segment)) = (stored, segment) else {
         return CheckpointForm::Whole;
     };
+    chain_form(base, appended, live, segment)
+}
+
+/// The size rule a stored base of `base` bytes and `appended` bytes of
+/// segments, `live` of them a line still arriving, keeps when `segment`
+/// is appended (`agents-checkpoint-partial-line` decision 2): an append
+/// while the segments' overhead stays within the base and the live line,
+/// and the whole chain within [`MAX_CHECKPOINT_LEN`]. An agent session's
+/// checkpoint and a process's connection checkpoint both follow it.
+pub(super) fn chain_form(base: u64, appended: u64, live: u64, segment: SegmentSize) -> CheckpointForm {
     let segments = appended.saturating_add(segment.len);
     let live = live_after(live, segment.line).min(segments);
     let overhead = segments.saturating_sub(live);
@@ -1413,6 +1423,9 @@ pub(super) mod processes {
     //! ([`process_end`]), when its stream is paused ([`process_paused`],
     //! decision 11), and what its checkpoints cover ([`connection_base`],
     //! [`checkpoint_due`], [`long_line_checkpoint`]; decisions 11 and 14).
+    //! With change `agents-checkpoint-partial-line`: whether the connection
+    //! checkpoint is appended ([`ConnectionStored`],
+    //! [`connection_checkpoint_form`]).
 
     use std::collections::BTreeMap;
     use std::fmt;
@@ -1421,7 +1434,95 @@ pub(super) mod processes {
     use brindle_remote_protocol::SessionId;
     use brindle_remote_protocol::holder::SpawnPipes;
 
-    use super::Mark;
+    use super::{CheckpointForm, HolderAppends, Mark, SegmentSize, chain_form, live_after};
+    use crate::acp::checkpoint::connection::HeldLine;
+
+    /// What a process's holder stores of its connection checkpoint, as far
+    /// as the core knows (`agents-checkpoint-partial-line`). Kept on the
+    /// process entry only: a new process, an adopted one, and a holder
+    /// `ERROR` naming the process start at `Unknown`, so the next is whole.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(in crate::server::core) enum ConnectionStored {
+        Unknown,
+        /// A base of `base` bytes (header included), then `appended` bytes
+        /// of segments; `live` of them are the line still arriving, not
+        /// counting any of it in the base, so `live <= appended`, refreshed
+        /// on every append and 0 after a whole checkpoint; `held` is what
+        /// the records hold of that line, for the next segment's delta.
+        Known {
+            base: u64,
+            appended: u64,
+            live: u64,
+            held: Option<HeldLine>,
+        },
+    }
+
+    impl ConnectionStored {
+        /// After a whole checkpoint of `len` bytes, holding `held`.
+        pub(in crate::server::core) fn whole(len: u64, held: Option<HeldLine>) -> Self {
+            Self::Known {
+                base: len,
+                appended: 0,
+                live: 0,
+                held,
+            }
+        }
+
+        /// After `segment` is appended, its records then holding `held`;
+        /// `Unknown` stays so.
+        pub(in crate::server::core) fn appended(self, segment: SegmentSize, held: Option<HeldLine>) -> Self {
+            match self {
+                Self::Unknown => Self::Unknown,
+                Self::Known { base, appended, live, .. } => {
+                    let appended = appended.saturating_add(segment.len);
+                    Self::Known {
+                        base,
+                        appended,
+                        live: live_after(live, segment.line).min(appended),
+                        held,
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether a segment is worth encoding for a connection checkpoint: what
+    /// is stored is known, it isn't a step-down (the next core adopts one
+    /// compact base), and the holder takes appends.
+    pub(in crate::server::core) fn connection_appendable(
+        stored: &ConnectionStored,
+        stepping_down: bool,
+        holder: HolderAppends,
+    ) -> bool {
+        let known = match stored {
+            ConnectionStored::Unknown => false,
+            ConnectionStored::Known { .. } => true,
+        };
+        let takes = match holder {
+            HolderAppends::Takes => true,
+            HolderAppends::WholeOnly => false,
+        };
+        known && !stepping_down && takes
+    }
+
+    /// How a connection checkpoint is written: appended when
+    /// [`connection_appendable`] and the segment (`None` when none was
+    /// encoded) keeps the size rule an agent session's checkpoint keeps
+    /// ([`chain_form`]); whole otherwise.
+    pub(in crate::server::core) fn connection_checkpoint_form(
+        stored: &ConnectionStored,
+        stepping_down: bool,
+        segment: Option<SegmentSize>,
+        holder: HolderAppends,
+    ) -> CheckpointForm {
+        if !connection_appendable(stored, stepping_down, holder) {
+            return CheckpointForm::Whole;
+        }
+        let (&ConnectionStored::Known { base, appended, live, .. }, Some(segment)) = (stored, segment) else {
+            return CheckpointForm::Whole;
+        };
+        chain_form(base, appended, live, segment)
+    }
     use crate::acp::reduce::Restart;
     use crate::acp::share::Sharing;
 
@@ -2068,6 +2169,170 @@ pub(super) mod processes {
         fn a_keys_debug_shows_no_environment_value() {
             let shown = format!("{:?}", key("claude", &[("TOKEN", "secret")]));
             assert!(!shown.contains("secret") && !shown.contains("TOKEN"), "{shown}");
+        }
+
+        // agents-checkpoint-partial-line: the connection checkpoint's form.
+
+        #[test]
+        fn each_reason_to_write_a_connection_checkpoint_whole() {
+            use crate::acp::checkpoint::LineWritten;
+            let known = ConnectionStored::Known {
+                base: 1000,
+                appended: 400,
+                live: 0,
+                held: None,
+            };
+            let events = |len| {
+                Some(SegmentSize {
+                    len,
+                    line: LineWritten::None,
+                })
+            };
+            let takes = HolderAppends::Takes;
+            assert_eq!(connection_checkpoint_form(&known, false, events(100), takes), CheckpointForm::Append);
+            // Nothing stored known: new, adopted, or after a holder's ERROR.
+            let unknown = ConnectionStored::Unknown;
+            assert_eq!(connection_checkpoint_form(&unknown, false, events(1), takes), CheckpointForm::Whole);
+            // A step-down: the next core adopts one compact base.
+            assert_eq!(connection_checkpoint_form(&known, true, events(1), takes), CheckpointForm::Whole);
+            // A holder that takes no appends, or no segment encoded.
+            let whole_only = HolderAppends::WholeOnly;
+            assert_eq!(connection_checkpoint_form(&known, false, events(1), whole_only), CheckpointForm::Whole);
+            assert_eq!(connection_checkpoint_form(&known, false, None, takes), CheckpointForm::Whole);
+            // The segments would outgrow the base, unless it is a line
+            // still arriving.
+            assert_eq!(connection_checkpoint_form(&known, false, events(601), takes), CheckpointForm::Whole);
+            let line = SegmentSize {
+                len: 1601,
+                line: LineWritten::Whole { len: 1500 },
+            };
+            assert_eq!(connection_checkpoint_form(&known, false, Some(line), takes), CheckpointForm::Append);
+            // What is stored after each.
+            assert_eq!(ConnectionStored::Unknown.appended(line, None), ConnectionStored::Unknown);
+            assert_eq!(
+                known.appended(line, None),
+                ConnectionStored::Known {
+                    base: 1000,
+                    appended: 2001,
+                    live: 1500,
+                    held: None
+                }
+            );
+            assert_eq!(
+                ConnectionStored::whole(77, None),
+                ConnectionStored::Known {
+                    base: 77,
+                    appended: 0,
+                    live: 0,
+                    held: None
+                }
+            );
+        }
+
+        /// A connection's checkpoints while an 8 MiB line arrives in 64 KiB
+        /// reads, every member at the line's start: after the first, each
+        /// is a segment carrying only the line's new bytes, so the line is
+        /// sent once; once it ends, the dead bytes make the next whole and
+        /// small. A holder that takes no appends gets only whole ones.
+        #[test]
+        fn a_connection_checkpoints_a_long_line_by_appending_its_bytes_once() {
+            use crate::acp::checkpoint::connection as bacn;
+            use crate::acp::lines::{MAX_LINE, Partial};
+            use crate::acp::share::Connection;
+            use super::super::super::sessions::CHECKPOINT_AFTER;
+            struct Run {
+                connection: Connection,
+                stored: ConnectionStored,
+                base: u64,
+                blob: Vec<u8>,
+                written: u64,
+                records: u64,
+                wholes: u64,
+                last: Option<(CheckpointForm, u64)>,
+            }
+            impl Run {
+                fn checkpoint(&mut self, holder: HolderAppends) {
+                    let offset = self.connection.offset();
+                    let base = connection_base(offset, self.connection.line_start(), None, self.base);
+                    let segment = match self.stored {
+                        ConnectionStored::Known { held, .. } if connection_appendable(&self.stored, false, holder) => {
+                            bacn::encode_segment(&self.connection, base, held).ok()
+                        }
+                        ConnectionStored::Known { .. } | ConnectionStored::Unknown => None,
+                    };
+                    let size = |segment: &bacn::Segment| SegmentSize {
+                        len: segment.bytes.len() as u64,
+                        line: segment.line,
+                    };
+                    let form = connection_checkpoint_form(&self.stored, false, segment.as_ref().map(size), holder);
+                    self.records += 1;
+                    match (form, segment) {
+                        (CheckpointForm::Append, Some(segment)) => {
+                            self.stored = self.stored.appended(size(&segment), segment.held);
+                            self.written += segment.bytes.len() as u64;
+                            self.last = Some((CheckpointForm::Append, segment.bytes.len() as u64));
+                            self.blob.extend_from_slice(&segment.bytes);
+                        }
+                        (CheckpointForm::Append, None) | (CheckpointForm::Whole, _) => {
+                            let encoded = bacn::encode(&self.connection, base).unwrap_or_else(|error| panic!("{error}"));
+                            let len = encoded.bytes.len() as u64;
+                            self.stored = ConnectionStored::whole(len, encoded.held);
+                            self.written += len;
+                            self.wholes += 1;
+                            self.last = Some((CheckpointForm::Whole, len));
+                            self.blob = encoded.bytes;
+                        }
+                    }
+                    self.base = base;
+                    let restored = bacn::decode(&self.blob).unwrap_or_else(|error| panic!("{error}"));
+                    assert_eq!(restored.lines().partial(), self.connection.lines().partial());
+                    assert_eq!(restored.offset(), self.connection.offset());
+                }
+            }
+            let run = |holder: HolderAppends| {
+                let mut run = Run {
+                    connection: Connection::new(Sharing::Shared),
+                    stored: ConnectionStored::Unknown,
+                    base: 0,
+                    blob: Vec::new(),
+                    written: 0,
+                    records: 0,
+                    wholes: 0,
+                    last: None,
+                };
+                run.checkpoint(holder);
+                let first = run.written;
+                let mut line = br#"{"jsonrpc":"2.0","method":"session/update","params":{"pad":""#.to_vec();
+                line.resize(MAX_LINE - 3, b'z');
+                line.extend_from_slice(b"\"}}");
+                let mut since = 0;
+                for piece in line.chunks(64 * 1024) {
+                    assert!(run.connection.route(piece).is_empty());
+                    since += piece.len() as u64;
+                    if since > CHECKPOINT_AFTER {
+                        run.checkpoint(holder);
+                        since = 0;
+                    }
+                }
+                assert!(matches!(run.connection.lines().partial(), Partial::Collecting(bytes) if bytes.len() == MAX_LINE));
+                let during = (run.written - first, run.records - 1, run.wholes - 1);
+                assert_eq!(run.connection.route(b"\n").len(), 1);
+                run.checkpoint(holder);
+                (during, run.last)
+            };
+            let ((written, records, wholes), last) = run(HolderAppends::Takes);
+            eprintln!("connection long line: written={written} records={records} wholes={wholes}");
+            assert_eq!(wholes, 0, "no whole checkpoint while the line arrives");
+            assert!(records >= 14, "{records} checkpoints");
+            assert!(written <= MAX_LINE as u64 + 1024 * records, "{written} bytes in {records} records");
+            let Some((CheckpointForm::Whole, len)) = last else {
+                panic!("the line's end compacts it: {last:?}");
+            };
+            assert!(len < 1024, "a whole checkpoint of {len} bytes once the line ended");
+            let ((written, records, wholes), _) = run(HolderAppends::WholeOnly);
+            eprintln!("connection long line, whole only: written={written} records={records}");
+            assert_eq!(wholes, records);
+            assert!(written > 4 * MAX_LINE as u64, "whole, the line is written again each time: {written}");
         }
     }
 }

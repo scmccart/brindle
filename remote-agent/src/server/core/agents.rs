@@ -43,7 +43,12 @@
 //!   [`Stored`] keeps. Either is encoded into one buffer and queued to
 //!   the holder from slices of it ([`h1::checkpoint_frames`]). What is
 //!   stored starts again as unknown, so the next is whole, on an
-//!   adoption, a restart and any holder `ERROR` naming the session.
+//!   adoption, a restart and any holder `ERROR` naming the session. With
+//!   change `agents-checkpoint-partial-line`, a line still arriving counts
+//!   beside the base in the size rule ([`policy::SegmentSize`]), and any
+//!   holder that negotiated H1 3 is appended to, a draining one of another
+//!   build too ([`policy::holder_appends`]); a checkpoint holding part of a
+//!   line is logged with its form and length.
 //! - **Pages** (decision 5): a replay sends the newest page of the log
 //!   ([`Agent::replay`]), and the attached client's `AGENT_FETCH`es get
 //!   the entries before it as `AGENT_PAGE` frames
@@ -1827,8 +1832,7 @@ impl<L: EventLoop> Core<L> {
             len: segment.bytes.len() as u64,
             line: segment.line,
         });
-        let form = policy::agent_checkpoint_form(&agent.stored, at, size, trimmed, appends);
-        let encoded = match (form, segment) {
+        let form = policy::agent_checkpoint_form(&agent.stored, at, size, trimmed, appends);        let encoded = match (form, segment) {
             (CheckpointForm::Append, Some(segment)) => Ok(ToStore::Append(segment)),
             (CheckpointForm::Append, None) | (CheckpointForm::Whole, _) => {
                 checkpoint::encode(acp).map(ToStore::Whole)
