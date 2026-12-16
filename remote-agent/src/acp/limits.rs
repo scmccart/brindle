@@ -43,7 +43,7 @@
 //! | `Turn` | a failure message or stop name | 2T + F |
 //! | `Agent` | `LoginRequired`'s message and `MAX_LOGIN_METHODS_LEN` of methods, or `refuse`'s 6T | 2T + `MAX_LOGIN_METHODS_LEN` + F |
 //! | `Conversation` | a [`MAX_SESSION_ID`] id, the directory the agent was started in (at most 96 KiB as UTF-8), a 256-character title, the usage's two integers and `retitle`, and its details: three maps of at most [`DETAILS_LIMIT`] encoded (`info`, `usage`, and `files`, each of whose entries is at most [`MAX_FILES_ENTRY`]: `agents-usage-codex`), a [`MAX_UPDATED_AT`] time, a cost of a number and a [`MAX_CURRENCY`] code, a count (`agents-session-info`) | [`CONVERSATION_EVENT`] |
-//! | `Commands`, `Options` | the whole list, kept within T encoded, a command's skill path, a command's option (three ids of `MAX_OPTION_ID`, `agents-air-codex`) and a choice's efforts (at most `MAX_CHOICES` values of [`FIELD_LIMIT`]) included | T + F |
+//! | `Commands`, `Options` | a page (`agents-bounds-no-silent-loss`, decision 5): entries in order within T encoded (`list_pages`), a command never split (its skill path and its option, three ids of `MAX_OPTION_ID`, `agents-air-codex`), a select's choices continued on the next page in `more`, a choice never split (its efforts at most `MAX_EFFORTS` values of `MAX_OPTION_ID`); the list's pages within `LIST_LIMIT` together and at most `MAX_LIST_PAGES` | a page: T + F |
 //! | `Plan` | a [`MAX_PLAN_ID`] id and [`MAX_PLAN_ITEMS`] items of a [`PLAN_ITEM_TEXT`] text and two [`MAX_PLAN_NAME`] names, or a [`PLAN_TEXT`] text and a [`MAX_PATH`] path (`agents-plans`) | [`PLAN_EVENT`] |
 //! | `PlanAppended` | a [`MAX_PLAN_ID`] id and one `chunks` piece of appended text (`agents-air-codex`) | [`PLAN_APPENDED_EVENT`] |
 //! | `PlanRemoved` | a [`MAX_PLAN_ID`] id | 2 × [`MAX_PLAN_ID`] + F |
@@ -66,9 +66,13 @@
 //! so the largest entry, [`LARGEST_ENTRY`], is.
 //! A stored log (its replay and the tools map) is at most twice its
 //! measure, since the measure counts `ENTRY_FRAMING` an entry; the rest of
-//! the state is the partial line, the login methods, the open outputs,
+//! the state is the partial line ([`MAX_LINE`], or an over-long line's
+//! scan, at most `MAX_ID_LEN` + `MAX_METHOD` + 64, escaped, counted in
+//! [`STATE_PARTS`]), the login methods, the open outputs,
 //! the plans held and dismissed (within `PLANS_LIMIT` together, counted
-//! encoded) and [`STATE_SLACK`] for everything else. The anchors and
+//! encoded), the held commands and options ([`LISTS_STATE`], each within
+//! `LIST_LIMIT`) and [`STATE_PARTS`] for everything else, the counted sum
+//! of `agents-bounds-no-silent-loss` decision 9's table. The anchors and
 //! cursors maps (`agents-air-session-management`, decision 3) hold at most
 //! one id per log entry plus 64 each (`acp::reduce::cursors::bound`), of
 //! at most [`MAX_CURSOR_ID`] bytes, and at most [`ANCHORS_LIMIT`] together
@@ -90,12 +94,17 @@
 //! **Every other bound and its home**: `TEXT_CHUNK`, `ITEM_LIMIT`,
 //! `MAX_ITEMS`, `CALL_LIMIT`, `RAW_LIMIT`, `MAX_LOCATIONS`, `MAX_PATH`,
 //! `PAGE_BYTES`, `MAX_EVENT` and the framings (`brindle-transcript`);
-//! `MAX_COMMANDS`, `MAX_OPTIONS`, `MAX_CHOICES` (transcript) with
+//! `MAX_COMMANDS`, `MAX_OPTIONS`, `MAX_CHOICES`, `LIST_LIMIT` and
+//! `MAX_LIST_PAGES` (transcript; a list's pages within `LIST_LIMIT`
+//! together, `agents-bounds-no-silent-loss` decision 6) with
 //! `MAX_OPTION_ID`, `MAX_OPTION_NAME`, `MAX_OPTION_DESCRIPTION`,
-//! `MAX_SESSION_TITLE`, `MAX_LISTED*`, `MAX_CURSOR` and `MAX_OPEN_OUTPUTS`
-//! (`acp::reduce`); the login methods' bounds (`acp::forms`);
-//! `MAX_WAITING` (`acp::rpc`); `MAX_ID_LEN` (`acp::envelope`);
-//! `MAX_LINE` (`acp::lines`); `MAX_DIFF_LINES` (`acp::diff`);
+//! `MAX_EFFORTS`, `MAX_SESSION_TITLE`, `MAX_LISTED*`, `MAX_CURSOR`,
+//! `MAX_LIST_CURSOR` (a client's list cursor wrapping a `MAX_CURSOR`
+//! agent cursor, decision 10) and `MAX_OPEN_OUTPUTS` (`acp::reduce`);
+//! the login methods' bounds
+//! (`acp::forms`); `MAX_WAITING` (`acp::rpc`); `MAX_ID_LEN`
+//! (`acp::envelope`); `MAX_METHOD` (`acp::scan`); `MAX_LINE`
+//! (`acp::lines`); `MAX_DIFF_LINES` (`acp::diff`);
 //! `MAX_PATCH` (`acp::patch`, which a line's `MAX_LINE` already bounds);
 //! `plain::MAX_STRING`; and the frame, envelopes, checkpoint and tails
 //! (`brindle-remote-protocol`). A new field an agent fills gets a bound
@@ -103,8 +112,9 @@
 //! module's property test.
 //!
 //! The `const` assertions write the linear sums from the constants, so
-//! raising a bound past them fails the build. The factor 2 and
-//! [`STATE_SLACK`] aren't constants of the code: the derivation test builds
+//! raising a bound past them fails the build. [`STATE_PARTS`] is a counted
+//! sum of the rows' bounds, pinned by a `const` assertion; the factor 2
+//! isn't a constant of the code: the derivation test builds
 //! each extreme, and the property test drives a session with adversarial
 //! agent output and checks both invariants after every step.
 //!
@@ -113,16 +123,21 @@
 use brindle_remote_protocol::MAX_FRAME_PAYLOAD_SIZE;
 use brindle_remote_protocol::client::{AGENT_PAGE_ENVELOPE, TRANSCRIPT_ENVELOPE};
 use brindle_remote_protocol::holder::MAX_CHECKPOINT_LEN;
+use brindle_remote_protocol::client::{MAX_STARTING_OPTIONS, MAX_STARTING_TEXT};
 use brindle_transcript::{
-    ENTRY_FRAMING, IMAGE_LIMIT, ITEM_LIMIT, MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, MAX_EVENT,
-    MAX_ITEMS, MAX_LOCATIONS, MAX_PATH, MAX_PLAN_ITEMS, PLAN_ITEM_TEXT, PLAN_TEXT, PLANS_LIMIT,
-    MAX_CITATIONS, PROMPT_IMAGES, RAW_LIMIT, SIGNAL_RESERVE, TEXT_CHUNK,
+    ENTRY_FRAMING, IMAGE_LIMIT, ITEM_LIMIT, LIST_LIMIT, MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, MAX_EVENT,
+    MAX_ITEMS, MAX_LIST_PAGES, MAX_LOCATIONS, MAX_OPTIONS, MAX_PATH, MAX_PLAN_ITEMS, PLAN_ITEM_TEXT,
+    PLAN_TEXT, PLANS_LIMIT, MAX_CITATIONS, PROMPT_IMAGES, RAW_LIMIT, SIGNAL_RESERVE, TEXT_CHUNK,
 };
 pub use brindle_transcript::form::{MAX_ANSWER_TEXT, MAX_FORM_PATTERN};
 
 use super::envelope::MAX_ID_LEN;
-use super::forms::MAX_LOGIN_METHODS_LEN;
+use super::forms::{MAX_LOGIN_ID, MAX_LOGIN_METHODS_LEN};
 use super::lines::MAX_LINE;
+use super::reduce::{MAX_OPTION_ID, MAX_OPTION_NAME};
+use super::rpc::MAX_WAITING;
+use super::scan::MAX_METHOD;
+use crate::usage::MAX_TEXT as USAGE_TEXT;
 use super::reduce::MAX_OPEN_OUTPUTS;
 use super::reduce::attach::EMBED_LIMIT;
 
@@ -269,13 +284,52 @@ pub const ANCHOR_OVERHEAD: usize = 32;
 /// most twice its bytes.
 pub const ANCHORS_LIMIT: usize = 1024 * 1024;
 
-/// What a whole checkpoint holds beside the log, the partial line, the
-/// login methods and the open outputs: the state events, the phase with its
-/// greeting, login and conversation, the waiting requests' ids, the run,
-/// the lines' state, the option keys and modes, the attachment store (three
-/// paths of at most `MAX_PATH` bytes, set at the spawn) and the prompt
-/// support, the headers.
-pub const STATE_SLACK: usize = 3 * 1024 * 1024;
+/// What the held commands and options take in a checkpoint (OpenSpec
+/// change `agents-bounds-no-silent-loss`, decision 9): each list once
+/// within [`LIST_LIMIT`], measured encoded, with a separator a page.
+pub const LISTS_STATE: usize = 2 * (LIST_LIMIT + MAX_LIST_PAGES);
+
+/// One kept option value in a checkpoint (`kept`, `restoring`, and a
+/// clear's kept values): its id and value of [`MAX_OPTION_ID`], its name and
+/// shown value of [`MAX_OPTION_NAME`], escaped, with its fields.
+const KEPT_VALUE: usize = 2 * (2 * MAX_OPTION_ID + 2 * MAX_OPTION_NAME) + 128;
+
+/// The largest `phase`: `logging_in` after a clear's restart, with a
+/// greeting's name and version (each a `TEXT_CHUNK`), the login message, the
+/// clear's old session id, its notice, and the method, escaped, and the
+/// clear's [`MAX_OPTIONS`] kept values, with the fields.
+const PHASE_STATE: usize =
+    2 * (2 * TEXT_CHUNK + TEXT_CHUNK + MAX_SESSION_ID + TEXT_CHUNK + MAX_LOGIN_ID) + MAX_OPTIONS * KEPT_VALUE + 768;
+
+/// What a whole checkpoint holds beside the log, the lists, the partial
+/// line, the login methods, the open outputs, the terminals, the anchors,
+/// the plans, and the children: design decision 9's table of
+/// `agents-bounds-no-silent-loss`, each row at its bound and each string
+/// escaped to twice its bytes. In order: the log's state events (`Queue`,
+/// `Conversation`, `Turn`, `Agent` with its login methods, `Suggested`, and
+/// four small ones), the phase, `kept` and `restoring`, `starting`,
+/// `option_keys`, `modes`, the directory (96 KiB, measured), the waiting ids
+/// with `next_id` and Brindle's eight checkpointed purposes, the store's and
+/// the files' homes (three [`MAX_PATH`] paths each), the small fields (a
+/// session id, two usage names, the version, the task ends), the keys,
+/// flags, and the record's header, and the over-long line's scan.
+pub const STATE_PARTS: usize = QUEUE_EVENT
+    + CONVERSATION_EVENT
+    + (2 * TEXT_CHUNK + EVENT_FIELDS)
+    + (2 * TEXT_CHUNK + MAX_LOGIN_METHODS_LEN + EVENT_FIELDS)
+    + SUGGESTED_EVENT
+    + 4 * EVENT_FIELDS
+    + PHASE_STATE
+    + 2 * MAX_OPTIONS * KEPT_VALUE
+    + MAX_STARTING_OPTIONS * (2 * 2 * MAX_STARTING_TEXT + 64)
+    + MAX_OPTIONS * (2 * MAX_OPTION_ID + 2 * MAX_OPTION_ID + 32)
+    + MAX_OPTIONS * (2 * MAX_OPTION_ID + 2 * MAX_OPTION_ID + 8)
+    + (2 * 96 * 1024 + 2)
+    + (MAX_WAITING * (2 * MAX_ID_LEN + 48) + 64 + 8 * 64)
+    + (2 * 3 * 2 * MAX_PATH + 224)
+    + (2 * MAX_SESSION_ID + 2 * 2 * USAGE_TEXT + MAX_TASKS * 10 + 40)
+    + 2_224
+    + (2 * (MAX_ID_LEN + MAX_METHOD) + 64);
 
 /// An event's tag, id and field names, at most.
 const EVENT_FIELDS: usize = 128;
@@ -622,7 +676,8 @@ pub const LARGEST_CHECKPOINT: u64 = (2 * LOG_LIMIT
     + TERMINALS_STATE
     + 2 * ANCHORS_LIMIT
     + CHILDREN_CHECKPOINT
-    + STATE_SLACK) as u64;
+    + LISTS_STATE
+    + STATE_PARTS) as u64;
 
 // I1: one event fits either frame with its envelope, and the largest of
 // each row is within `MAX_EVENT`.
@@ -677,6 +732,11 @@ const _: () = assert!(CHILD_LOG_TRIM_TO < CHILD_LOG_LIMIT);
 const _: () = assert!(CHILD_ENTRY_LIMIT <= ENTRY_LIMIT);
 const _: () = assert!(MAX_CHILD_LOGS <= MAX_CHILDREN);
 const _: () = assert!(LARGEST_CHECKPOINT <= MAX_CHECKPOINT_LEN);
+// The rest of the state at its parts' bounds is design decision 9's sum of
+// `agents-bounds-no-silent-loss`: a change to a part changes the figure
+// and the design with it.
+const _: () = assert!(STATE_PARTS == 3_227_226);
+const _: () = assert!(LISTS_STATE == 1_048_608);
 
 #[cfg(test)]
 mod tests {
@@ -939,17 +999,137 @@ mod tests {
         }
     }
 
+    /// `agents-bounds-no-silent-loss` task 3.6: `session` given both lists
+    /// at their budget ([`LISTS_STATE`]: descriptions of quotes filling
+    /// [`LIST_LIMIT`]) and every part of [`STATE_PARTS`] at its bound at
+    /// once: a `LoginRequired` agent state with the session's methods and a
+    /// full message, the largest suggestion, a clear's restart in
+    /// `logging_in` with a full greeting, message, notice, and kept values,
+    /// and full `kept`, `restoring`, `starting`, `option_keys`, and `modes`.
+    fn largest_parts(session: &mut AgentSession) {
+        use brindle_remote_protocol::client::{KeptOption, OptionValue, StartingOption, StartingValue};
+        use brindle_transcript::{
+            MAX_CHOICES, MAX_COMMANDS, OptionCategory, OptionChoice, OptionControl, SessionOption, SlashCommand,
+            command_pages, option_pages, pages_len,
+        };
+        use crate::acp::forms::OptionKey;
+        use crate::acp::reduce::{AfterLogin, Clearing, Greeting, Login, Phase, Start, Via};
+        // A list of `count` entries of `per` descriptions of `len` quotes
+        // each, in its pages, filled to the budget from its pages'
+        // encoding with empty ones.
+        fn filled<T>(
+            make: impl Fn(usize) -> T,
+            count: usize,
+            per: usize,
+            pages: impl Fn(&[T]) -> Vec<Event>,
+        ) -> Vec<Event> {
+            let list = |len: usize| pages(&(0..count).map(|_| make(len)).collect::<Vec<T>>());
+            let mut len = (LIST_LIMIT - pages_len(&list(0))) / (2 * count * per);
+            while pages_len(&list(len)) > LIST_LIMIT || list(len).len() > MAX_LIST_PAGES {
+                len -= 1;
+            }
+            let full = list(len);
+            let encoded = pages_len(&full);
+            assert!(full.len() > 1 && encoded + 2 * 2 * count * per > LIST_LIMIT, "{encoded}");
+            full
+        }
+        let commands = filled(
+            |len| SlashCommand {
+                name: "c".repeat(64),
+                description: quotes(len),
+                hint: None,
+                skill: None,
+                sets: None,
+                prefix: false,
+            },
+            MAX_COMMANDS,
+            1,
+            command_pages,
+        );
+        let choices = MAX_CHOICES / 8;
+        let options = filled(
+            |len| SessionOption {
+                id: "o".repeat(64),
+                name: "O".repeat(64),
+                description: None,
+                category: OptionCategory::Model,
+                kind: OptionControl::Select {
+                    current: "v".into(),
+                    choices: (0..choices)
+                        .map(|_| OptionChoice {
+                            value: "v".into(),
+                            name: "V".into(),
+                            description: Some(quotes(len)),
+                            group: None,
+                            efforts: None,
+                            mode: None,
+                        })
+                        .collect(),
+                },
+                default: None,
+                recommended: None,
+            },
+            MAX_OPTIONS,
+            choices,
+            option_pages,
+        );
+        for page in commands.iter().chain(&options) {
+            session.transcript.apply(page).expect("a list's page");
+        }
+        let login = AgentState::LoginRequired { message: quotes(FIELD_LIMIT), methods: session.methods.clone() };
+        session.transcript.apply(&Event::Agent { state: login }).expect("a login");
+        session.transcript.apply(&Event::Suggested { text: Some(quotes(MAX_SUGGESTION)) }).expect("a suggestion");
+        let id = |n: usize| format!("{n}{}", "\"".repeat(MAX_OPTION_ID - 2));
+        let kept: Vec<KeptOption> = (0..MAX_OPTIONS)
+            .map(|n| KeptOption {
+                id: id(n),
+                name: quotes(MAX_OPTION_NAME),
+                value: OptionValue::Choice { value: quotes(MAX_OPTION_ID) },
+                shown: quotes(MAX_OPTION_NAME),
+            })
+            .collect();
+        let greeting = Greeting {
+            name: Some(quotes(TEXT_CHUNK)),
+            version: Some(quotes(TEXT_CHUNK)),
+            continuation: Continuation::ResumeAndLoad,
+            retitle: true,
+        };
+        let clearing = Clearing {
+            old: quotes(MAX_SESSION_ID),
+            values: kept.clone(),
+            via: Via::Restart,
+            notice: Some(quotes(TEXT_CHUNK)),
+        };
+        session.phase = Phase::LoggingIn {
+            login: Login { greeting, message: quotes(TEXT_CHUNK), then: AfterLogin::Start(Start::Clear(clearing)) },
+            method: quotes(MAX_LOGIN_ID),
+        };
+        session.kept.clone_from(&kept);
+        session.restoring = kept;
+        session.starting = (0..MAX_STARTING_OPTIONS)
+            .map(|n| StartingOption {
+                option: format!("{n}{}", "\"".repeat(MAX_STARTING_TEXT - 2)),
+                value: StartingValue::Text { text: quotes(MAX_STARTING_TEXT) },
+            })
+            .collect();
+        session.keys = (0..MAX_OPTIONS).map(|n| (id(n), OptionKey::Config { id: id(n) })).collect();
+        session.modes = (0..MAX_OPTIONS).map(|n| (id(n), quotes(MAX_OPTION_ID))).collect();
+    }
+
     /// The sums design decision 4 states, pinned so a change to a bound
     /// changes the design's figures with it (the user's answer to open
-    /// question 8: four logs of about 640 KiB within H1's 64 MiB).
+    /// question 8: four logs of about 640 KiB), and the largest checkpoint
+    /// within H1's 96 MiB with the headroom `agents-bounds-no-silent-loss`
+    /// decision 9 states.
     #[test]
     fn the_children_fit_the_checkpoint_headroom_the_design_states() {
         assert_eq!(CHILD_STATE, 5_248);
         assert_eq!(CHILD_LOG_STATE, 149_632);
         assert_eq!(PLAN_FILES_STATE, 82_176);
         assert_eq!(CHILDREN_CHECKPOINT, 6_624_448);
-        assert_eq!(LARGEST_CHECKPOINT, 67_008_641);
-        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 100_223);
+        assert_eq!(MAX_CHECKPOINT_LEN, 100_663_296);
+        assert_eq!(LARGEST_CHECKPOINT, 68_138_747);
+        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 32_524_549);
     }
 
     /// The largest tool hint: an MCP call's two fields at their bound.
@@ -1368,7 +1548,7 @@ mod tests {
             // Set, so its key is counted too.
             prefix: true,
         };
-        assert!(Event::Commands { commands: vec![plan_command] }.encoded_len() <= TEXT_CHUNK);
+        assert!(Event::commands(vec![plan_command]).encoded_len() <= TEXT_CHUNK);
         // The largest login state: methods at their encoded bound beside a
         // full message.
         let method = |n: usize| LoginMethod {
@@ -1479,6 +1659,7 @@ mod tests {
         }
         assert!(n > 8, "{n}");
         largest_background(&mut session);
+        largest_parts(&mut session);
         let bytes = checkpoint::encode(&session).expect("the largest session fits").bytes;
         assert!(bytes.len() as u64 <= LARGEST_CHECKPOINT, "{}", bytes.len());
 
@@ -1689,14 +1870,17 @@ mod tests {
     /// With `air`, one move in three is one of AIR's records, and a
     /// prompt's answer may carry a failure record
     /// (`agents-air-extensions`); without, the moves are as they were.
-    fn adversarial(rng: &mut XorShift, prompt: Option<u64>, asked: &mut u64, air: bool, forms: bool) -> Move {
+    fn adversarial(rng: &mut XorShift, prompt: Option<u64>, asked: &mut u64, moves: Moves) -> Move {
         rng.1 = rng.below(8) == 0;
         let call = format!("c{}", rng.below(8));
-        if forms && rng.below(3) == 0 {
+        if moves == Moves::Forms && rng.below(3) == 0 {
             return form_move(rng, &call, asked);
         }
-        if air && rng.below(3) == 0 {
+        if moves == Moves::Air && rng.below(3) == 0 {
             return air_move(rng, &call, asked);
+        }
+        if moves == Moves::Lists && rng.below(3) == 0 {
+            return list_move(rng);
         }
         match rng.below(14) {
             0..=2 => {
@@ -1756,7 +1940,7 @@ mod tests {
                     let stop = if rng.below(2) == 0 { "end_turn".to_owned() } else { "z".repeat(rng.size(100 * 1024)) };
                     let mut result = json!({"stopReason": stop});
                     // AIR's failure record on the answer.
-                    if air && rng.below(3) == 0 {
+                    if moves == Moves::Air && rng.below(3) == 0 {
                         result["_meta"] = air_keys(json!({"sessionFailure": failure_record(rng)}));
                     }
                     Move::Answer(json!({"jsonrpc": "2.0", "id": id, "result": result}))
@@ -2117,7 +2301,7 @@ mod tests {
     /// it ends the session.
     #[test]
     fn every_event_fits_a_frame_over_adversarial_agent_output() {
-        let kinds = adversarial_run(0xeb_0005_2000, STEPS, false, false);
+        let kinds = adversarial_run(0xeb_0005_2000, STEPS, Moves::Plain);
         for kind in ["trimmed", "tool_items", "tool_output", "answered", "turn", "queue", "plan", "plan_removed"] {
             assert!(kinds.get(kind).is_some_and(|n| *n > 0), "no {kind} event in {kinds:?}");
         }
@@ -2134,7 +2318,7 @@ mod tests {
     /// permission's presentation, at every size.
     #[test]
     fn every_air_event_fits_a_frame_over_adversarial_agent_output() {
-        let kinds = adversarial_run(0x5eed_0a1e_0003, AIR_STEPS, true, false);
+        let kinds = adversarial_run(0x5eed_0a1e_0003, AIR_STEPS, Moves::Air);
         for kind in ["added", "revised", "compacted", "suggested", "tool_changed", "answered", "plan_appended", "commands"] {
             assert!(kinds.get(kind).is_some_and(|n| *n > 0), "no {kind} event in {kinds:?}");
         }
@@ -2152,21 +2336,69 @@ mod tests {
     /// [`REPLIED_EVENT`], and at most [`MAX_WAITING`] waiting at once.
     #[test]
     fn every_form_event_fits_a_frame_over_adversarial_agent_output() {
-        let kinds = adversarial_run(0xf0_4a5e_0007, FORM_STEPS, false, true);
+        let kinds = adversarial_run(0xf0_4a5e_0007, FORM_STEPS, Moves::Forms);
         for kind in ["added", "replied", "replied answered", "answered", "agent_turn"] {
             assert!(kinds.get(kind).is_some_and(|n| *n > 0), "no {kind} event in {kinds:?}");
         }
     }
 
+    /// How many steps [`every_list_event_fits_a_frame_over_adversarial_agent_output`]
+    /// takes: each long list's bounding encodes it a few times.
+    const LIST_STEPS: usize = 60;
+
+    /// The same property with command and option lists past the list
+    /// budget among the moves (OpenSpec change
+    /// `agents-bounds-no-silent-loss`, task 4.4): every page within
+    /// `MAX_EVENT` (within `TEXT_CHUNK`, the reducer's own tests say), and
+    /// the checkpoint within `LARGEST_CHECKPOINT`.
+    #[test]
+    fn every_list_event_fits_a_frame_over_adversarial_agent_output() {
+        let kinds = adversarial_run(0x115f_0b0d_0001, LIST_STEPS, Moves::Lists);
+        for kind in ["commands", "options"] {
+            assert!(kinds.get(kind).is_some_and(|n| *n > 1), "no paged {kind} in {kinds:?}");
+        }
+    }
+
+    /// Which moves beside the plain ones a run makes.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Moves {
+        Plain,
+        Air,
+        Forms,
+        Lists,
+    }
+
+    /// A list past the budget: commands of any size, with option ids past
+    /// their bound, or selects of up to 270 choices with efforts past their
+    /// bound, each line within `MAX_LINE`.
+    fn list_move(rng: &mut XorShift) -> Move {
+        if rng.below(2) == 0 {
+            let commands: Vec<Value> = (0..rng.count(300))
+                .map(|n| json!({"name": format!("c{n}"), "description": rng.sized(4 * 1024),
+                    "input": {"hint": rng.sized(512)}}))
+                .collect();
+            return Move::Line(update(json!({"sessionUpdate": "available_commands_update", "availableCommands": commands})));
+        }
+        let options: Vec<Value> = (0..rng.count(34))
+            .map(|n| {
+                let choices: Vec<Value> = (0..rng.count(270))
+                    .map(|c| {
+                        let efforts: Vec<String> = (0..rng.count(20)).map(|e| format!("e{e}")).collect();
+                        json!({"value": format!("v{c}"), "name": rng.sized(64), "description": rng.sized(600),
+                            "_meta": air_keys(json!({"reasoningEfforts": {"values": efforts, "recommended": "e0"}}))})
+                    })
+                    .collect();
+                json!({"id": format!("o{n}"), "name": rng.sized(512), "description": rng.sized(4 * 1024),
+                    "category": "model", "type": "select", "currentValue": "v0", "options": choices})
+            })
+            .collect();
+        Move::Line(update(json!({"sessionUpdate": "config_option_update", "configOptions": options})))
+    }
+
     /// [`STEPS`]-like seeded steps from `seed`, checked as
     /// [`every_event_fits_a_frame_over_adversarial_agent_output`] says;
     /// the events by kind.
-    fn adversarial_run(
-        seed: u64,
-        steps: usize,
-        air: bool,
-        forms: bool,
-    ) -> std::collections::BTreeMap<&'static str, usize> {
+    fn adversarial_run(seed: u64, steps: usize, moves: Moves) -> std::collections::BTreeMap<&'static str, usize> {
         let now = Instant::now();
         let mut s = AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix);
         assert!(s.offer_terminals(Some(&BTreeMap::from([("HOME".to_owned(), "/h".to_owned())]))));
@@ -2184,7 +2416,7 @@ mod tests {
         // Events by kind, to show the run reached what it is for.
         let mut kinds = std::collections::BTreeMap::<&str, usize>::new();
         for at in 0..steps {
-            let out = match adversarial(&mut rng, prompt, &mut asked, air, forms) {
+            let out = match adversarial(&mut rng, prompt, &mut asked, moves) {
                 Move::Line(bytes) => step(&mut s, Input::Stdout(&bytes), now),
                 Move::Answer(answer) => {
                     prompt = None;
@@ -2262,6 +2494,9 @@ mod tests {
                 }
             }
             all_fit(&format!("step {at}"), &out.events);
+            // A step leaves no list pending (`agents-bounds-no-silent-loss`,
+            // decision 5).
+            assert!(!s.transcript().has_pending_list(), "step {at}");
             for event in &out.events {
                 *kinds.entry(event.kind()).or_default() += 1;
                 if let Event::Added { entry: entry @ Entry::Question { .. }, .. } = event {
@@ -2326,5 +2561,162 @@ mod tests {
             }
         }
         kinds
+    }
+
+    /// The line bound of [`every_request_is_answered_once_over_over_long_and_bad_lines`].
+    const LINE_BOUND: usize = 4 * 1024;
+
+    /// A line of `value` with `pad` bytes of quotes in its params (or
+    /// result), its `id` moved last when `id_last`.
+    fn padded(mut value: Value, pad: usize, id_last: bool) -> Vec<u8> {
+        let body = if value.get("result").is_some() { "result" } else { "params" };
+        value[body]["pad"] = json!("\"".repeat(pad));
+        let id = value.as_object_mut().and_then(|object| object.remove("id"));
+        let mut text = value.to_string();
+        if let Some(id) = id {
+            text.pop();
+            let field = format!(r#""id":{id}"#);
+            text = if id_last {
+                format!("{text},{field}}}")
+            } else {
+                format!("{{{field},{}}}", &text[1..])
+            };
+        }
+        let mut line = text.into_bytes();
+        line.push(b'\n');
+        line
+    }
+
+    /// `agents-bounds-no-silent-loss` task 2.5: over-long and bad-shaped
+    /// lines among requests and answers, with lines bounded at
+    /// [`LINE_BOUND`]: both invariants after every step, every request the
+    /// generator wrote answered exactly once, and every prompt settled.
+    #[test]
+    fn every_request_is_answered_once_over_over_long_and_bad_lines() {
+        let now = Instant::now();
+        let mut s = AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix);
+        assert!(s.offer_terminals(Some(&BTreeMap::from([("HOME".to_owned(), "/h".to_owned())]))));
+        step(&mut s, Input::Spawned, now);
+        step(
+            &mut s,
+            Input::Stdout(&line(json!({"jsonrpc": "2.0", "id": 1,
+                "result": {"protocolVersion": 1, "agentInfo": {"name": "fake", "version": "1.0"}}}))),
+            now,
+        );
+        step(&mut s, Input::Stdout(&line(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1"}}))), now);
+        s.process.lines = Lines::with_limit(LINE_BOUND);
+        let mut rng = XorShift(0xb0d5_2025, false);
+        let mut prompt: Option<u64> = None;
+        let mut asked: Vec<String> = Vec::new();
+        let mut answers = BTreeMap::<String, usize>::new();
+        let (mut long, mut bad) = (0, 0);
+        let count = |stdin: &[u8], answers: &mut BTreeMap<String, usize>, prompt: &mut Option<u64>| {
+            for sent in stdin.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+                let sent: Value = brindle_remote_protocol::serde_json::from_slice(sent).expect("a JSON line");
+                if sent["method"] == "session/prompt" {
+                    *prompt = sent["id"].as_u64();
+                }
+                if sent.get("method").is_none()
+                    && let Some(id) = sent["id"].as_str()
+                {
+                    *answers.entry(id.to_owned()).or_default() += 1;
+                }
+            }
+        };
+        for at in 0..300 {
+            let pad = if rng.below(3) == 0 { LINE_BOUND + rng.below(LINE_BOUND) } else { rng.below(LINE_BOUND / 2) };
+            let id_last = rng.below(2) == 0;
+            let id = format!("r{at}");
+            let request = |method: &str, params: Value| {
+                json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+            };
+            let bytes = match rng.below(9) {
+                0 => {
+                    asked.push(id.clone());
+                    let options = json!([{"optionId": "a", "name": "Allow", "kind": "allow_once"}]);
+                    padded(request("session/request_permission", json!({"sessionId": "s1",
+                        "toolCall": {"toolCallId": "c1", "title": "Write"}, "options": options})), pad, id_last)
+                }
+                1 => {
+                    asked.push(id.clone());
+                    padded(request("elicitation/create", json!({"sessionId": "s1", "mode": "url",
+                        "message": "m", "url": "https://x", "elicitationId": "e"})), pad, id_last)
+                }
+                2 => {
+                    asked.push(id.clone());
+                    padded(request("terminal/output", json!({"sessionId": "s1", "terminalId": "brindle-9"})), pad, id_last)
+                }
+                3 => {
+                    asked.push(id.clone());
+                    padded(request("fs/read_text_file", json!({"sessionId": "s1", "path": "/x"})), pad, id_last)
+                }
+                4 => match prompt.take() {
+                    Some(id) => match rng.below(3) {
+                        0 => padded(json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "end_turn"}}), pad, id_last),
+                        1 => line(json!({"jsonrpc": "2.0", "id": id, "result": {}, "error": {"code": 1, "message": "m"}})),
+                        _ => line(json!({"jsonrpc": "2.0", "id": id, "error": {"message": "no code"}})),
+                    },
+                    None => line(json!({"jsonrpc": "2.0", "id": 999_999, "result": {}, "error": {}})),
+                },
+                5 | 6 => padded(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1",
+                    "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}}}}), pad, false),
+                _ => Vec::new(),
+            };
+            let out = if bytes.is_empty() {
+                // A waiting permission answered, a held prompt let go, or
+                // a prompt sent, so turns keep coming.
+                let waiting = s.transcript().entries().find_map(|(entry, held)| match held {
+                    Entry::Permission { options, outcome: None, .. } => {
+                        Some((entry, options.first().map(|option| option.id.clone())))
+                    }
+                    Entry::User { .. }
+                    | Entry::Agent { .. }
+                    | Entry::Thought { .. } | Entry::Relayed { .. }
+                    | Entry::Tool { .. }
+                    | Entry::Permission { .. }
+                    | Entry::Question { .. }
+                    | Entry::Notice { .. }
+                    | Entry::Failure(_)
+                    | Entry::Compaction { .. } => None,
+                });
+                let command = match (waiting, s.transcript().slot()) {
+                    (Some((entry, option)), _) => Command::Answer { entry, option },
+                    (None, Slot::Held { .. }) => Command::Unqueue,
+                    (None, Slot::Empty | Slot::Waiting { .. }) => Command::prompt(format!("p{at}")),
+                };
+                step(&mut s, Input::Command(command), now)
+            } else {
+                if bytes.len() > LINE_BOUND + 1 {
+                    long += 1;
+                } else if bytes.windows(8).any(|w| w == b"\"error\":") {
+                    bad += 1;
+                }
+                step(&mut s, Input::Stdout(&bytes), now)
+            };
+            count(&out.stdin, &mut answers, &mut prompt);
+            all_fit(&format!("step {at}"), &out.events);
+            assert!(s.rpc().waiting().len() <= super::super::rpc::MAX_WAITING, "step {at}");
+            assert!(s.transcript().encoded_len() <= LOG_LIMIT, "step {at}");
+            assert!(!matches!(s.transcript().agent(), AgentState::Failed { .. }), "step {at}");
+            // Every answer to the prompt settles it, read or not.
+            assert_eq!(s.rpc().awaited(super::super::rpc::Purpose::Prompt), prompt, "step {at}");
+            if at % 50 == 49 {
+                assert!(checkpoint::encode(&s).is_ok(), "step {at}");
+            }
+        }
+        // The permissions still waiting are answered.
+        loop {
+            let waiting = s.transcript().entries().find_map(|(entry, held)| {
+                matches!(held, Entry::Permission { outcome: None, .. }).then_some(entry)
+            });
+            let Some(entry) = waiting else { break };
+            let out = step(&mut s, Input::Command(Command::Answer { entry, option: Some("a".into()) }), now);
+            count(&out.stdin, &mut answers, &mut prompt);
+        }
+        assert!(long > 20 && bad > 5, "{long} over-long, {bad} bad lines");
+        for id in &asked {
+            assert_eq!(answers.get(id), Some(&1), "request {id}: {answers:?}");
+        }
+        assert_eq!(answers.len(), asked.len(), "nothing answered that wasn't asked");
     }
 }

@@ -74,6 +74,7 @@ use super::forms::{
 use super::limits::{CHILD_ENTRY_LIMIT, ENTRY_LIMIT, LOG_LIMIT, LOG_TRIM_TO, MAX_PROMPT};
 use super::lines::{Lines, Piece};
 use super::rpc::{Ask, Purpose, Rpc};
+use super::scan::Head;
 use crate::agent_files::Source;
 
 use text::bound;
@@ -123,7 +124,8 @@ pub(in crate::acp) use cursors::{Anchors, bound as anchor_bound, weight as ancho
 pub(in crate::acp) use rewind::REWIND_LOST;
 pub use lifecycle::{Applied, ContinueOrigin, Greeting, Log, Phase, Replay, ReplayEnd, Start};
 pub use restore::{KeptValue, brought_refusal, kept_from_value, kept_to_value};
-pub use list::ListAnswer;
+pub use list::{ListAnswer, ListCursor};
+pub use options::{MAX_OPTION_ID, MAX_OPTION_NAME};
 pub use login::{AfterLogin, Login};
 pub use terminals::{COMMAND_COLS, COMMAND_ROWS, CommandEvent, TerminalOp};
 pub(in crate::acp) use terminals::{Offer, Terminal, Terminals, env_len};
@@ -137,6 +139,42 @@ pub(super) use permission::pending_permissions;
 /// How long a run of lines that aren't ACP messages may go without another
 /// before its notice is written.
 pub const BAD_RUN_QUIET: Duration = Duration::from_secs(1);
+
+/// `MAX_LINE` in MiB, as the notices name it.
+const MAX_LINE_MIB: usize = super::lines::MAX_LINE / (1024 * 1024);
+
+/// An answer to one of Brindle's requests, as [`Step::response`] routes it
+/// to its purpose's handler (OpenSpec change `agents-bounds-no-silent-loss`,
+/// decision 3).
+pub(super) enum Answer<'a> {
+    /// A result, owned, so a decoder moves it.
+    Result(Value),
+    /// The agent's error.
+    Error(&'a RpcError),
+    /// An answer to this request arrived and couldn't be taken. It is never
+    /// the agent's refusal (`railway R8`): each handler says the answer
+    /// couldn't be read, and why.
+    Unread(Unread),
+}
+
+/// Why an answer couldn't be taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Unread {
+    /// Over `MAX_LINE`: its length.
+    TooLong { len: u64 },
+    /// An envelope with this id whose `result` and `error` don't read.
+    BadShape,
+}
+
+impl Unread {
+    /// What was wrong with the answer, after "its answer to …".
+    pub(super) fn cause(self) -> String {
+        match self {
+            Self::TooLong { len } => format!("was {len} bytes, over the {MAX_LINE_MIB} MiB limit"),
+            Self::BadShape => "isn't one Brindle can read".to_owned(),
+        }
+    }
+}
 
 /// The notice after a muted replay of `updates` updates.
 fn muted_notice(updates: u64) -> String {
@@ -921,6 +959,10 @@ pub enum Refused {
     /// An `AGENT_LIST` or `AGENT_CHOOSE` naming a cursor or conversation
     /// past its bound, in bytes.
     TooLongToList { what: &'static str, len: usize },
+    /// An `AGENT_LIST` whose cursor isn't a [`list::ListCursor`] this
+    /// session gave (OpenSpec change `agents-bounds-no-silent-loss`,
+    /// decision 10).
+    BadCursor,
     /// An `AGENT_CHOOSE` bringing values past the protocol's bounds, as
     /// `why` says ([`brought_refusal`]; OpenSpec change
     /// `agents-option-restore-fresh`, decision 7).
@@ -1064,6 +1106,7 @@ impl fmt::Display for Refused {
             Self::NotOffered => f.write_str(brindle_remote_protocol::client::LIST_NOT_OFFERED),
             Self::ListBusy => f.write_str("a list of conversations is already being answered"),
             Self::TooLongToList { what, len } => write!(f, "the {what} is {len} bytes, over the limit"),
+            Self::BadCursor => f.write_str("the cursor isn't one this session gave"),
             Self::KeptTooLarge { why } => f.write_str(why),
             Self::KeptWithoutConversation => {
                 f.write_str("values belong to a continued conversation, and a new one was chosen")
@@ -1744,20 +1787,94 @@ impl Step<'_> {
             }
             match piece {
                 Piece::Line(line) => self.line(&line),
-                Piece::TooLong { len } => {
+                Piece::TooLong { len, head } => {
                     self.flush_bad();
-                    self.notice(
-                        NoticeLevel::Warning, NoticeWeight::Normal,
-                        format!(
-                            "a line of {len} bytes from the agent was over the {} MiB limit and was dropped",
-                            super::lines::MAX_LINE / (1024 * 1024)
-                        ),
-                    );
+                    self.too_long(len, head);
                 }
                 // `OutputLost` wrote the notice for the gap.
                 Piece::Lost { .. } => {}
             }
         }
+    }
+
+    /// A line over `MAX_LINE`, dropped, whose top level the scan read as
+    /// `head` (OpenSpec change `agents-bounds-no-silent-loss`, decisions 2
+    /// and 3): a request is answered as an unreadable one of its kind, an
+    /// answer Brindle awaits settles its request, and anything else is
+    /// only said.
+    fn too_long(&mut self, len: u64, head: Head) {
+        match head {
+            Head::Request { id, method } => {
+                let kind = self.s.rpc.dialect().request_kind(&method);
+                self.oversized_request(kind, &id, len);
+            }
+            Head::Answer { id } => match self.s.rpc.answered(&id) {
+                Some(purpose) => self.response(purpose, Answer::Unread(Unread::TooLong { len })),
+                None => self.dropped_line(len),
+            },
+            Head::Notification { .. } | Head::Unknown => self.dropped_line(len),
+        }
+    }
+
+    /// The notice for a line over `MAX_LINE` that nothing answers or
+    /// settles.
+    fn dropped_line(&mut self, len: u64) {
+        self.notice(
+            NoticeLevel::Warning, NoticeWeight::Normal,
+            format!(
+                "a line of {len} bytes from the agent was over the {MAX_LINE_MIB} MiB limit and was dropped"
+            ),
+        );
+    }
+
+    /// A request in a line of `len` bytes over `MAX_LINE`, of `kind`:
+    /// answered as one of its kind Brindle can't read is, with a warning
+    /// naming the size, and never held, so no entry is recorded (decision
+    /// 2, the user's answer to Q4). A subagent's is answered the same way,
+    /// its notice in the main log, since its session id was in the dropped
+    /// params.
+    fn oversized_request(&mut self, kind: RequestKind, id: &envelope::Id, len: u64) {
+        let dialect = self.s.rpc.dialect();
+        let (line, words) = match kind {
+            RequestKind::Permission => (
+                dialect.encode(Request::PermissionAnswer { id, option: None }),
+                Some(format!(
+                    "the agent asked for a permission in a message of {len} bytes, over the {MAX_LINE_MIB} MiB limit, which was answered cancelled"
+                )),
+            ),
+            RequestKind::Elicitation => (
+                dialect.encode(Request::ElicitationAnswer {
+                    id,
+                    answer: forms::Answer::Decline,
+                }),
+                Some(format!(
+                    "the agent asked a question in a message of {len} bytes, over the {MAX_LINE_MIB} MiB limit, which was declined"
+                )),
+            ),
+            RequestKind::Terminal(_) if self.s.offers_terminals() => (
+                dialect.encode(Request::Error {
+                    id: Some(id),
+                    refusal: Refusal::TooLarge,
+                }),
+                Some(format!(
+                    "the agent's terminal request of {len} bytes was over the {MAX_LINE_MIB} MiB limit and was refused"
+                )),
+            ),
+            // Not offered: as an unoffered method, with the drop notice.
+            RequestKind::Terminal(_) | RequestKind::Unoffered => (
+                dialect.encode(Request::Error {
+                    id: Some(id),
+                    refusal: Refusal::MethodNotFound,
+                }),
+                None,
+            ),
+        };
+        self.out.stdin.extend(line);
+        match words {
+            Some(words) => self.notice(NoticeLevel::Warning, NoticeWeight::Normal, words),
+            None => self.dropped_line(len),
+        }
+        self.mark(Moment::Answered);
     }
 
     fn output_lost(&mut self) {
@@ -1772,6 +1889,7 @@ impl Step<'_> {
         let lost = "output was lost while the terminal server restarted";
         if self.s.rpc.forget(Purpose::Prompt) {
             self.hold_waiting(HoldReason::OutputLost);
+            self.cancel_lost_turn();
             self.s.process.run = None;
             self.turn(TurnState::Failed {
                 message: lost.to_owned(),
@@ -1858,6 +1976,25 @@ impl Step<'_> {
         }
     }
 
+    /// A turn whose prompt the lost output forgot (OpenSpec change
+    /// `agents-bounds-no-silent-loss`, decision 4): `session/cancel` for
+    /// the conversation, and every request waiting on a person, in the main
+    /// log and the subagents', answered as [`Step::cancel`] answers them
+    /// after its cancel, since the agent may wait on something it asked in
+    /// the lost bytes.
+    fn cancel_lost_turn(&mut self) {
+        let Phase::Ready { session } = &self.s.phase else {
+            return;
+        };
+        let session = session.clone();
+        self.out.stdin.extend(self.s.rpc.dialect().encode(Request::Cancel { session: &session }));
+        for cancelled in self.s.rpc.cancel_waiting() {
+            self.out.stdin.extend(cancelled.answer);
+            let _moment = self.record_cancelled(cancelled.entry, cancelled.ask, brindle_transcript::QuestionOutcome::Cancelled);
+        }
+        self.cancel_children_waiting(true);
+    }
+
     fn tick(&mut self) {
         if let Some(bad) = self.s.process.bad
             && self.now >= bad.last + BAD_RUN_QUIET
@@ -1903,6 +2040,16 @@ impl Step<'_> {
                     }));
                 self.mark(Moment::Answered);
             }
+            // An answer Brindle awaits whose body doesn't read settles its
+            // request (`agents-bounds-no-silent-loss`, decision 3); one to
+            // no request of Brindle's is a bad line.
+            Err(Malformed::BadAnswer { id }) => match self.s.rpc.answered(&id) {
+                Some(purpose) => {
+                    self.flush_bad();
+                    self.response(purpose, Answer::Unread(Unread::BadShape));
+                }
+                None => self.bad_line(),
+            },
             // A batch is skipped and counted, never answered.
             Err(
                 Malformed::NotJson
@@ -1962,7 +2109,7 @@ impl Step<'_> {
             Message::Response { id, result } => {
                 self.flush_bad();
                 if let Some(purpose) = self.s.rpc.answered(&id) {
-                    self.response(purpose, Ok(result));
+                    self.response(purpose, Answer::Result(result));
                 }
             }
             Message::Error { id, error } => {
@@ -1970,7 +2117,7 @@ impl Step<'_> {
                 if let Some(id) = id
                     && let Some(purpose) = self.s.rpc.answered(&id)
                 {
-                    self.response(purpose, Err(&error));
+                    self.response(purpose, Answer::Error(&error));
                 }
             }
         }
@@ -2242,15 +2389,16 @@ impl Step<'_> {
     // --- answers to the core's requests ---------------------------------
 
     /// An answer to a request of ours, owned, so a decoder moves it
-    /// (`agents-checkpoint-deltas` decision 12).
-    fn response(&mut self, purpose: Purpose, result: Result<Value, &RpcError>) {
+    /// (`agents-checkpoint-deltas` decision 12), or one that arrived and
+    /// couldn't be taken (`agents-bounds-no-silent-loss`, decision 3).
+    fn response(&mut self, purpose: Purpose, result: Answer<'_>) {
         match purpose {
             Purpose::Initialize => self.initialized(result),
             Purpose::NewSession => self.created(result),
             Purpose::Prompt => self.prompted(result),
             Purpose::Resume | Purpose::Load => self.continued(result),
             Purpose::Authenticate => self.authenticated(result),
-            Purpose::List { req } => self.listed(req, result),
+            Purpose::List { req, agent, skip } => self.listed(req, ListCursor::new(agent, skip), result),
             Purpose::SetOption { id, value } => self.option_set(&id, &value, result),
             Purpose::Starting => self.applying_answered(result),
             Purpose::SetTitle { title } => self.title_set(&title, result),
@@ -3145,6 +3293,129 @@ mod tests {
         let out = agent.step(Input::Stdout(&line));
         assert_eq!(shape(&out.events), ["added notice"]);
         assert!(agent.notices()[0].contains("8 MiB"));
+    }
+
+    // --- over-long requests (agents-bounds-no-silent-loss, task 2.3) -----
+
+    /// A request line of `method` for session `session` whose params pass
+    /// `SMALL_LINE`, its id first or last (as Antigravity writes it).
+    fn long_request(id: Value, method: &str, session: &str, id_last: bool) -> String {
+        let params = json!({"sessionId": session, "pad": "x".repeat(SMALL_LINE)});
+        if id_last {
+            format!(r#"{{"jsonrpc":"2.0","method":{},"params":{params},"id":{id}}}"#, json!(method))
+        } else {
+            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string()
+        }
+    }
+
+    fn dropped(line: &str) -> String {
+        format!("a line of {} bytes from the agent was over the 8 MiB limit and was dropped", line.len())
+    }
+
+    #[test]
+    fn an_over_long_permission_request_is_answered_cancelled_and_the_turn_goes_on() {
+        for id_last in [false, true] {
+            let mut agent = Agent::ready();
+            agent.turn("go");
+            agent.small_lines();
+            let line = long_request(json!(7), "session/request_permission", "s1", id_last);
+            let out = agent.feed(&line);
+            assert_eq!(
+                agent.sent.last(),
+                Some(&json!({"jsonrpc": "2.0", "id": 7, "result": {"outcome": {"outcome": "cancelled"}}}))
+            );
+            assert_eq!(shape(&out.events), ["added notice"], "no entry");
+            assert_eq!(
+                agent.notices(),
+                [format!(
+                    "the agent asked for a permission in a message of {} bytes, over the 8 MiB limit, which was answered cancelled",
+                    line.len()
+                )]
+            );
+            assert_eq!(out.checkpoint, Some(Moment::Answered));
+            assert_eq!(*agent.turn_state(), TurnState::Working);
+            assert!(agent.s.rpc().waiting().is_empty(), "never held");
+        }
+    }
+
+    #[test]
+    fn an_over_long_form_is_declined_and_a_terminal_request_refused() {
+        let mut agent = Agent::ready();
+        agent.small_lines();
+        let line = long_request(json!("q1"), "elicitation/create", "s1", true);
+        let out = agent.feed(&line);
+        assert_eq!(agent.sent.last(), Some(&json!({"jsonrpc": "2.0", "id": "q1", "result": {"action": "decline"}})));
+        assert_eq!(out.checkpoint, Some(Moment::Answered));
+        assert_eq!(
+            agent.notices().last().cloned(),
+            Some(format!(
+                "the agent asked a question in a message of {} bytes, over the 8 MiB limit, which was declined",
+                line.len()
+            ))
+        );
+        // Terminals not offered: as an unoffered method, with the drop notice.
+        let line = long_request(json!(8), "terminal/create", "s1", false);
+        agent.feed(&line);
+        assert_eq!(agent.sent.last().map(|answer| answer["error"]["code"].clone()), Some(json!(-32601)));
+        assert_eq!(agent.notices().last(), Some(&dropped(&line)));
+        let line = long_request(json!(9), "fs/read_text_file", "s1", false);
+        agent.feed(&line);
+        assert_eq!(agent.sent.last().map(|answer| answer["error"]["code"].clone()), Some(json!(-32601)));
+        assert_eq!(agent.notices().last(), Some(&dropped(&line)));
+        // Terminals offered: refused as too large.
+        let mut agent = Agent::new();
+        assert!(agent.s.offer_terminals(Some(&std::collections::BTreeMap::new())));
+        agent.step(Input::Spawned);
+        agent.feed(&initialized(1, both()));
+        agent.feed(&result(2, json!({"sessionId": "s1"})));
+        agent.small_lines();
+        let line = long_request(json!(10), "terminal/create", "s1", true);
+        let out = agent.feed(&line);
+        assert_eq!(
+            agent.sent.last(),
+            Some(&json!({"jsonrpc": "2.0", "id": 10,
+                "error": {"code": -32600, "message": "the request was over the 8 MiB limit"}}))
+        );
+        assert_eq!(out.checkpoint, Some(Moment::Answered));
+        assert_eq!(
+            agent.notices(),
+            [format!("the agent's terminal request of {} bytes was over the 8 MiB limit and was refused", line.len())]
+        );
+    }
+
+    #[test]
+    fn an_over_long_subagent_permission_is_answered_with_its_notice_in_the_main_log() {
+        let mut agent = Agent::ready();
+        agent.turn("go");
+        agent.feed(&json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1",
+            "update": {"sessionUpdate": "subagent_spawned", "subagentSessionId": "c1", "name": "Worker", "task": "t"}}})
+            .to_string());
+        agent.ask(json!(3), &ALLOW_REJECT);
+        let waiting = agent.s.rpc().waiting().len();
+        agent.small_lines();
+        let line = long_request(json!(11), "session/request_permission", "c1", true);
+        agent.feed(&line);
+        assert_eq!(
+            agent.sent.last(),
+            Some(&json!({"jsonrpc": "2.0", "id": 11, "result": {"outcome": {"outcome": "cancelled"}}}))
+        );
+        assert!(agent.notices().last().is_some_and(|notice| notice.contains("answered cancelled")));
+        assert_eq!(agent.s.rpc().waiting().len(), waiting, "the waiting count is unchanged");
+    }
+
+    #[test]
+    fn an_over_long_notification_unknown_line_or_answer_to_nothing_keeps_the_drop_notice() {
+        let mut agent = Agent::ready();
+        agent.small_lines();
+        let notification = format!(r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"pad":"{}"}}}}"#, "x".repeat(SMALL_LINE));
+        let unknown = format!(r#"{{"id":1,"method":"m","params":"{}"}}"#, "x".repeat(SMALL_LINE));
+        let stray = long_answer(99);
+        for line in [&notification, &unknown, &stray] {
+            let out = agent.feed(line);
+            assert_eq!(shape(&out.events), ["added notice"]);
+            assert_eq!(agent.notices().last(), Some(&dropped(line)));
+            assert!(out.stdin.is_empty());
+        }
     }
 
     #[test]
@@ -4230,7 +4501,10 @@ mod tests {
 
     /// Task 6.1: declaring AIR and reading `_meta` changed nothing for an
     /// agent that sent no AIR record: each capture from before the change
-    /// emits the events it emitted then, one for one.
+    /// emits the events it emitted then, one for one. The Claude captures'
+    /// snapshots were written again by `agents-bounds-no-silent-loss`
+    /// (decisions 5 and 6): their long command lists now go out whole, in
+    /// pages, where the hidden notice said some were left out.
     #[test]
     fn the_captures_before_air_emit_the_events_they_did() {
         let mut differ = Vec::new();

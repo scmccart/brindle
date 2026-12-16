@@ -2684,7 +2684,7 @@ mod tests {
         whole(&known(), STEPPED, Some(1), true, Adoption::Keep);
         // The segments would outgrow the base.
         whole(&known(), STEPPED, Some(601), false, Adoption::Keep);
-        // The blob would pass 64 MiB.
+        // The blob would pass 96 MiB.
         let big = Stored::Known {
             base: MAX_CHECKPOINT_LEN / 2,
             appended: MAX_CHECKPOINT_LEN / 2 - 10,
@@ -2695,7 +2695,7 @@ mod tests {
         assert_eq!(
             agent_checkpoint_form(&big, STEPPED, Some(10), false, Adoption::Keep),
             CheckpointForm::Append,
-            "exactly 64 MiB still appends"
+            "exactly 96 MiB still appends"
         );
         // A segment too large to encode, or none encoded.
         whole(&known(), STEPPED, None, false, Adoption::Keep);

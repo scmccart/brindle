@@ -40,7 +40,7 @@
 //! |   27 | `AGENT_UPLOAD_BEGIN` | client → core | `req, session, upload, kind, name, bytes` (protocol 4)    |
 //! |   28 | `AGENT_UPLOAD_CHUNK` | client → core | session, upload, bytes (binary; protocol 4)               |
 //! |   29 | `AGENT_UPLOAD_END` | client → core | `req, session, upload` (protocol 4)                         |
-//! |   31 | `AGENT_LIST`    | client → core | `req, session, cursor?, archived?` (protocol 4)                |
+//! |   31 | `AGENT_LIST`    | client → core | `req, session, cursor? (a reply's next), archived?` (protocol 4) |
 //! |   64 | `AGENT_CHOOSE`  | client → core | `req, session, conversation?, suggestions?` (protocol 4)       |
 //! |   65 | `AGENT_FIND_FILES` | client → core | `req, session, query` (protocol 4)                          |
 //! |   66 | `AGENT_DISMISS_PLAN` | client → core | `req, session, plan?` (protocol 4)                        |
@@ -69,7 +69,7 @@
 //! |   42 | `TRANSCRIPT`    | core → client | `session, thread?, events: [object]` (protocol 4)              |
 //! |   43 | `AGENT_PAGE`    | core → client | `req, session, thread?, events: [object], last?: {more}` (protocol 4) |
 //! |   44 | `ATTACHMENT`    | core → client | session, req, id, offset, total, bytes (binary; protocol 4)    |
-//! |   45 | `AGENT_CONVERSATIONS` | core → client | `req, session, conversations: [{id, title?, updated?, archived?, state?, prompted?}], next?, index?` (protocol 4) |
+//! |   45 | `AGENT_CONVERSATIONS` | core → client | `req, session, conversations: [{id, title?, updated?, archived?, state?, prompted?}], next? (Brindle's cursor), index?` (protocol 4) |
 //! |   46 | `AGENT_FILES`   | core → client | `req, session, query, paths, partial?` (protocol 4)            |
 //! |   48 | `AGENT_FORKED`  | core → client | `req, session, conversation: {id, cwd}` (protocol 4)           |
 //! |   49 | `USAGE_LEDGER`  | core → client | `req, rows, limits, conversations, more?, kept_aside?, unsaved?` (protocol 4) |
@@ -186,7 +186,12 @@
 //!   `AGENT_CONVERSATIONS` or `ERROR` asks a ready or choosing agent for a
 //!   page of its conversations in the session's directory, `cursor` being
 //!   an earlier reply's `next`; the core keeps no list. Only the client
-//!   that has the session attached may send either.
+//!   that has the session attached may send either. `next` is Brindle's
+//!   own cursor, which the client passes back unread (OpenSpec change
+//!   `agents-bounds-no-silent-loss`, decision 10, amending protocol 4 in
+//!   place): it reads on through an agent's page of more than one reply's
+//!   conversations before the agent's next page, and a `cursor` no reply
+//!   gave is refused with an `ERROR` saying so.
 //! - Options (OpenSpec change `agents-commands`, amending protocol 4
 //!   before it shipped): the agent's slash commands and session options
 //!   travel as transcript events. `AGENT_SET_OPTION` → `OK` or `ERROR`
@@ -912,8 +917,11 @@ pub enum SpawnStart {
 pub const LIST_NOT_OFFERED: &str = "the agent can't list conversations";
 
 /// `AGENT_LIST` (protocol 4): a page of the agent's earlier conversations
-/// in the session's directory, after `cursor` (an earlier reply's `next`),
-/// answered by `AGENT_CONVERSATIONS`.
+/// in the session's directory, after `cursor` (an earlier reply's `next`,
+/// passed back unread), answered by `AGENT_CONVERSATIONS`. A `cursor` no
+/// reply gave is refused with an `ERROR`, "the cursor isn't one this
+/// session gave" (OpenSpec change `agents-bounds-no-silent-loss`, decision
+/// 10).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentList {
     pub req: RequestId,
@@ -946,7 +954,11 @@ pub struct AgentChoose {
 }
 
 /// `AGENT_CONVERSATIONS` (protocol 4): the answer to an `AGENT_LIST`, in the
-/// agent's order, with `next` to ask for the page after it.
+/// agent's order, with `next` to ask for the page after it. `next` is
+/// Brindle's own cursor, not the agent's (OpenSpec change
+/// `agents-bounds-no-silent-loss`, decision 10): when the agent's page held
+/// more conversations than one reply keeps, it asks for the rest of that
+/// page, then the agent's next page. The client passes it back unread.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentConversations {
     pub req: RequestId,

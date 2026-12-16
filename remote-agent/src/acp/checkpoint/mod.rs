@@ -39,7 +39,10 @@
 //! or character included; left out when there are none), the count of a
 //! bad-line run not yet written as a notice, the [`Lines`] state (which
 //! partial it is and `covers`, every stdout byte fed, the partial line's
-//! included), the login methods the agent advertised (`methods`, left out
+//! included; a line already past `MAX_LINE` writes its length and its
+//! `scan`, the bounded state that finds its top-level `id` and `method`,
+//! its captures as hex: OpenSpec change `agents-bounds-no-silent-loss`,
+//! decision 9), the login methods the agent advertised (`methods`, left out
 //! when there are none), `lists` (left out when false), and
 //! each held option's key by its id (`option_keys`) and the mode values
 //! last in effect (`modes`), each left out when empty; the commands and
@@ -86,14 +89,17 @@
 //! [`encode`] writes the header and a base; [`encode_segment`] one segment
 //! record.
 //!
-//! **Bounds.** A checkpoint is at most [`MAX_CHECKPOINT_LEN`] (64 MiB, what a
+//! **Bounds.** A checkpoint is at most [`MAX_CHECKPOINT_LEN`] (96 MiB, what a
 //! holder keeps). That a whole one fits is `acp::limits`' invariant I2:
 //! the log's stored form is at most twice its 16 MiB measure, beside an
-//! 8 MiB partial line, the login methods, 64 open outputs, 4 MiB of plans
-//! (`PLANS_LIMIT`, held and dismissed) and the rest of the state,
-//! `LARGEST_CHECKPOINT` in all, with about 8.7 MiB to spare
-//! (`agents-event-bounds` decision 1). [`encode`] still refuses one past
-//! it rather than send what the holder drops.
+//! 8 MiB partial line (or an over-long line's scan, within `MAX_ID_LEN` +
+//! `MAX_METHOD` + 64), the login methods, 64 open outputs, 4 MiB of plans
+//! (`PLANS_LIMIT`, held and dismissed), the two lists (`LISTS_STATE`), the
+//! terminals, the anchors, the subagents, and the rest of the state
+//! (`STATE_PARTS`), `LARGEST_CHECKPOINT` (about 65 MiB) in all, with about
+//! 31 MiB to spare (`agents-event-bounds` decision 1,
+//! `agents-bounds-no-silent-loss` decision 9). [`encode`] still refuses
+//! one past it rather than send what the holder drops.
 //!
 //! **Reading one never panics** (`railway R5`). A checkpoint that isn't one,
 //! that a newer core wrote in a format this one doesn't know, or whose state
@@ -546,7 +552,7 @@ mod tests {
             Partial::Collecting(vec![b'"'; super::super::lines::MAX_LINE + 1]),
             0,
         );
-        let bytes = encode(&agent.s).expect("it fits in 64 MiB").bytes;
+        let bytes = encode(&agent.s).expect("it fits in 96 MiB").bytes;
         assert!(
             (bytes.len() as u64) < MAX_CHECKPOINT_LEN / 2,
             "{}",
@@ -1171,8 +1177,10 @@ mod tests {
     #[test]
     fn a_checkpoint_keeps_a_notices_weight() {
         let mut agent = Agent::ready();
-        let commands: Vec<Value> = (0..brindle_transcript::MAX_COMMANDS + 4)
-            .map(|n| json!({"name": format!("c{n}"), "description": "d"}))
+        // One that can't be typed: the `detail` count.
+        let commands: Vec<Value> = ["c0", "two words"]
+            .iter()
+            .map(|name| json!({"name": name, "description": "d"}))
             .collect();
         agent.feed(&update(json!({"sessionUpdate": "available_commands_update", "availableCommands": commands})));
         agent.feed(b"hello world\n");
@@ -1684,7 +1692,8 @@ mod tests {
         assert_eq!((lines.get("from"), &bytes[..]), (None, &b"{\"a"[..]));
         // Cut, then resyncing: no bytes, and the next line is whole.
         let covers = agent.s.process.lines.covers();
-        agent.s.process.lines = Lines::restore(Partial::TooLong { len: 9 << 20 }, covers + (9 << 20));
+        let scan = crate::acp::scan::Scan::new();
+        agent.s.process.lines = Lines::restore(Partial::TooLong { len: 9 << 20, scan }, covers + (9 << 20));
         let (lines, bytes) = append_lines(&mut agent, &mut stored, b"");
         assert_eq!((&lines["partial"], lines.get("from"), bytes.len()), (&json!("too_long"), None, 0));
         let covers = agent.s.process.lines.covers();

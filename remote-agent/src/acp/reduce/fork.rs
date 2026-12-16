@@ -12,14 +12,12 @@
 //! reducer.
 
 use brindle_remote_protocol::RequestId;
-use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{Entry, EntryId};
 
-use crate::acp::envelope::RpcError;
 use crate::acp::limits::MAX_SESSION_ID;
 
 use super::failures::error_words;
-use super::{Managed, Moment, Refused, Settled, Step};
+use super::{Answer, Managed, Moment, Refused, Settled, Step};
 
 /// The words of a fork's, an archive's or a rename's answer Brindle can't
 /// read.
@@ -69,9 +67,9 @@ impl Step<'_> {
     /// The agent's answer to the fork for `req`: with a usable id, the new
     /// conversation is closed on this agent and the client gets it; an
     /// error or an answer Brindle can't read is refused in words.
-    pub(super) fn forked(&mut self, req: RequestId, result: Result<Value, &RpcError>) {
+    pub(super) fn forked(&mut self, req: RequestId, result: Answer<'_>) {
         let result = match result {
-            Ok(value) => match self.s.rpc.dialect().fork_result(&value) {
+            Answer::Result(value) => match self.s.rpc.dialect().fork_result(&value) {
                 Ok(id) if usable_id(&id) => {
                     // This agent stops holding it: the fork's own zone
                     // continues it in an agent of its own.
@@ -86,7 +84,8 @@ impl Step<'_> {
                 }
                 Ok(_) | Err(_) => Err(UNREAD_ANSWER.to_owned()),
             },
-            Err(error) => Err(error_words(error)),
+            Answer::Error(error) => Err(error_words(error)),
+            Answer::Unread(unread) => Err(format!("the agent's answer to the fork {}", unread.cause())),
         };
         self.out.managed.push(Managed { req, result });
     }
@@ -167,6 +166,43 @@ mod tests {
             let out = agent.feed(&answer(id));
             assert_eq!(out.managed, [Managed { req: 3, result: Err(said.to_owned()) }], "{what}");
             assert!(!agent.sent_methods().contains(&"session/close"), "{what}");
+        }
+    }
+
+    /// `agents-bounds-no-silent-loss` task 2.1: never the agent's refusal.
+    #[test]
+    fn an_answer_too_long_or_unreadable_refuses_the_fork_saying_so() {
+        let mut agent = Agent::managing();
+        agent.small_lines();
+        agent.cmd(Command::Fork { req: 3, entry: None });
+        let id = agent.last("session/fork")["id"].as_u64().unwrap();
+        let out = agent.feed(&long_answer(id));
+        let said = format!("the agent's answer to the fork {}", long_cause(id));
+        assert_eq!(out.managed, [Managed { req: 3, result: Err(said) }]);
+        agent.cmd(Command::Fork { req: 4, entry: None });
+        let id = agent.last("session/fork")["id"].as_u64().unwrap();
+        let out = agent.feed(&bad_answer(id));
+        let said = "the agent's answer to the fork isn't one Brindle can read".to_owned();
+        assert_eq!(out.managed, [Managed { req: 4, result: Err(said) }]);
+        assert!(!agent.sent_methods().contains(&"session/close"));
+        assert!(agent.notices().is_empty(), "{:?}", agent.notices());
+    }
+
+    /// `agents-bounds-no-silent-loss` task 2.1: a close's answer changes
+    /// nothing, however it came.
+    #[test]
+    fn a_close_answer_too_long_or_unreadable_changes_nothing() {
+        for answer in [long_answer, bad_answer] {
+            let mut agent = Agent::managing();
+            agent.cmd(Command::Fork { req: 3, entry: None });
+            let id = agent.last("session/fork")["id"].as_u64().unwrap();
+            agent.feed(&result(id, json!({"sessionId": "f1"})));
+            let close = agent.last("session/close")["id"].as_u64().unwrap();
+            agent.small_lines();
+            let out = agent.feed(&answer(close));
+            assert!(out.events.is_empty() && out.managed.is_empty() && out.stdin.is_empty());
+            assert!(agent.s.rpc().outgoing().is_empty(), "the close is settled");
+            assert!(agent.s.process.bad.is_none());
         }
     }
 

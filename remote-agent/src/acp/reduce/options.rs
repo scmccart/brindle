@@ -1,20 +1,18 @@
 use std::collections::BTreeMap;
 
 use brindle_remote_protocol::client::OptionValue;
-use brindle_remote_protocol::serde_json::{self, Value};
 use brindle_transcript::{
-    ChoiceEfforts, Event, MAX_CHOICES, MAX_COMMANDS, MAX_OPTIONS, NoticeLevel, NoticeWeight, OptionCategory,
-    OptionChoice, OptionControl, OptionDefault, SessionOption, SkillMark, SlashCommand, TEXT_CHUNK, clean,
+    ChoiceEfforts, Event, LIST_LIMIT, LIST_PAGE_ROOM, MAX_CHOICES, MAX_COMMANDS, MAX_LIST_PAGES, MAX_OPTIONS, MAX_PATH,
+    NoticeLevel, NoticeWeight, OptionCategory, OptionChoice, OptionControl, OptionDefault, SessionOption, SkillMark,
+    SlashCommand, TEXT_CHUNK, clean, command_pages, option_pages, pages_len,
 };
 
-use crate::acp::envelope::RpcError;
 use crate::acp::forms::{Offered, OfferedOption, OptionKey};
-use crate::acp::limits::FIELD_LIMIT;
 
 use super::lifecycle::{Applied, Phase};
 use super::restore::kept_values;
 use super::text::{cut_at, path_text};
-use super::{Moment, Refused, Step};
+use super::{Answer, Moment, Refused, Step};
 
 /// The longest option id or choice value kept (`agents-commands` flag 6):
 /// a set names it, so a longer one leaves its item out rather than be cut.
@@ -28,8 +26,52 @@ pub const MAX_OPTION_NAME: usize = 256;
 /// Descriptions are cut at this many bytes.
 pub const MAX_OPTION_DESCRIPTION: usize = 1024;
 
-/// Room kept in a [`TEXT_CHUNK`] for an event's own fields around its list.
-const LIST_EVENT_ROOM: usize = 64;
+/// The most efforts a model choice keeps, each kept whole (OpenSpec change
+/// `agents-bounds-no-silent-loss`, decision 7, answered 2026-12-15), so a
+/// choice always fits one page.
+pub const MAX_EFFORTS: usize = 16;
+
+/// A text of `bytes` bytes at most as JSON writes it once cleaned: every
+/// byte escaped to two (a quote or a backslash; `clean` leaves no control
+/// character), and its quotes.
+const fn escaped(bytes: usize) -> usize {
+    2 * bytes + 2
+}
+
+/// The largest command as a page holds it (decision 5): a name and a hint
+/// of [`MAX_OPTION_NAME`], a description of [`MAX_OPTION_DESCRIPTION`], a
+/// skill path of [`MAX_PATH`], and the option it sets (three ids of
+/// [`MAX_OPTION_ID`]), escaped, with 128 bytes for its keys.
+const LARGEST_COMMAND: usize = 2 * escaped(MAX_OPTION_NAME)
+    + escaped(MAX_OPTION_DESCRIPTION)
+    + escaped(MAX_PATH)
+    + 3 * escaped(MAX_OPTION_ID)
+    + 128;
+
+/// The largest option's fields with no choice: an id, a current value, a
+/// recommendation and a default's two values of [`MAX_OPTION_ID`], a name
+/// and a category name of [`MAX_OPTION_NAME`], a description of
+/// [`MAX_OPTION_DESCRIPTION`], escaped, with 256 bytes for its keys.
+const LARGEST_OPTION_FIELDS: usize = 5 * escaped(MAX_OPTION_ID)
+    + 2 * escaped(MAX_OPTION_NAME)
+    + escaped(MAX_OPTION_DESCRIPTION)
+    + 256;
+
+/// The largest choice: a value of [`MAX_OPTION_ID`], a name and a group of
+/// [`MAX_OPTION_NAME`], a description of [`MAX_OPTION_DESCRIPTION`], and
+/// [`MAX_EFFORTS`] efforts and their recommendation of `MAX_OPTION_ID`,
+/// escaped, with 128 bytes for its keys and the efforts' separators.
+const LARGEST_CHOICE: usize = escaped(MAX_OPTION_ID)
+    + 2 * escaped(MAX_OPTION_NAME)
+    + escaped(MAX_OPTION_DESCRIPTION)
+    + (MAX_EFFORTS + 1) * (escaped(MAX_OPTION_ID) + 1)
+    + 128;
+
+// A command is never split, and a choice never is: the largest of each
+// fits one page with the page's own fields, and the option's continuation
+// (`more`, the option's id) besides (decision 5).
+const _: () = assert!(LIST_PAGE_ROOM + LARGEST_COMMAND <= TEXT_CHUNK);
+const _: () = assert!(LIST_PAGE_ROOM + LARGEST_OPTION_FIELDS + LARGEST_CHOICE <= TEXT_CHUNK);
 
 /// What a mode option's value is compared with for its notice (decision
 /// 5 and 12).
@@ -59,21 +101,103 @@ pub(super) fn trimmed(text: &str, limit: usize) -> String {
     cut_at(clean(text), limit).0
 }
 
-/// How many bytes an encoding took; one that failed takes them all.
-fn encoded_len(encoded: Result<Vec<u8>, serde_json::Error>) -> usize {
-    encoded.map_or(usize::MAX, |bytes| bytes.len())
+/// `text` shortened to at most `cap` bytes, at a character boundary and
+/// ending in `…` (OpenSpec change `agents-bounds-no-silent-loss`, decision
+/// 6); empty when `cap` leaves no room beside the `…`.
+fn capped(text: &str, cap: usize) -> String {
+    const ELLIPSIS: &str = "…";
+    if text.len() <= cap {
+        return text.to_owned();
+    }
+    let room = cap.saturating_sub(ELLIPSIS.len());
+    if room == 0 {
+        return String::new();
+    }
+    let (mut cut, _) = cut_at(text.to_owned(), room);
+    cut.push_str(ELLIPSIS);
+    cut
 }
 
-/// The commands kept of those offered (decision 2): typeable ones, at most
-/// [`MAX_COMMANDS`], their texts cleaned and cut, within one event.
-fn bounded_commands(offered: Vec<SlashCommand>) -> Vec<SlashCommand> {
-    let mut commands = Vec::new();
-    let mut len = LIST_EVENT_ROOM;
-    for command in offered {
-        if commands.len() == MAX_COMMANDS {
-            break;
+/// Whether a list's pages fit its budget: [`LIST_LIMIT`] together and at
+/// most [`MAX_LIST_PAGES`] pages (decision 6).
+fn within_budget(pages: &[Event]) -> bool {
+    pages.len() <= MAX_LIST_PAGES && pages_len(pages) <= LIST_LIMIT
+}
+
+/// The largest cap in `0..=MAX_OPTION_DESCRIPTION` at which `fits` holds,
+/// found by halving (a list's encoding grows with its cap); `None` when
+/// even a cap of 0 doesn't fit.
+fn largest_cap(fits: impl Fn(usize) -> bool) -> Option<usize> {
+    if !fits(0) {
+        return None;
+    }
+    let (mut low, mut high) = (0, MAX_OPTION_DESCRIPTION);
+    while low < high {
+        let mid = low + (high - low).div_ceil(2);
+        if fits(mid) {
+            low = mid;
+        } else {
+            high = mid - 1;
         }
+    }
+    Some(low)
+}
+
+/// The largest `n` in `0..=len` at which `fits` holds, by halving (fewer
+/// entries always fit when more do); 0 when none does.
+fn most_that_fit(len: usize, fits: impl Fn(usize) -> bool) -> usize {
+    let (mut low, mut high) = (0, len);
+    while low < high {
+        let mid = low + (high - low).div_ceil(2);
+        if fits(mid) {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    low
+}
+
+/// The commands kept of those offered (decisions 6 and 8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct KeptCommands {
+    pub commands: Vec<SlashCommand>,
+    /// Descriptions shortened to fit the budget.
+    pub shortened: usize,
+    /// Typeable commands left out: past [`MAX_COMMANDS`], or for the
+    /// budget.
+    pub left_out: usize,
+    /// Commands that can't be typed.
+    pub untypeable: usize,
+}
+
+/// `commands` with every description capped at `cap`.
+fn commands_capped(commands: &[SlashCommand], cap: usize) -> Vec<SlashCommand> {
+    commands
+        .iter()
+        .map(|command| SlashCommand {
+            description: capped(&command.description, cap),
+            ..command.clone()
+        })
+        .collect()
+}
+
+/// The commands kept of those offered (`agents-commands` decision 2;
+/// `agents-bounds-no-silent-loss` decision 6): typeable ones, at most
+/// [`MAX_COMMANDS`], their texts cleaned and cut; then, when their pages
+/// pass the budget, every description shortened to the largest shared cap
+/// that fits, so the longest are shortened first; and only when even empty
+/// descriptions don't fit, commands left out from the end.
+fn bounded_commands(offered: Vec<SlashCommand>) -> KeptCommands {
+    let mut commands = Vec::new();
+    let (mut left_out, mut untypeable) = (0, 0);
+    for command in offered {
         if !typeable(&command.name) {
+            untypeable += 1;
+            continue;
+        }
+        if commands.len() == MAX_COMMANDS {
+            left_out += 1;
             continue;
         }
         let command = SlashCommand {
@@ -95,14 +219,25 @@ fn bounded_commands(offered: Vec<SlashCommand>) -> Vec<SlashCommand> {
             // 12): a flag, nothing to bound.
             prefix: command.prefix,
         };
-        let grown = len.saturating_add(encoded_len(serde_json::to_vec(&command)).saturating_add(1));
-        if grown > TEXT_CHUNK {
-            continue;
-        }
-        len = grown;
         commands.push(command);
     }
-    commands
+    let fits = |commands: &[SlashCommand], cap: usize| within_budget(&command_pages(&commands_capped(commands, cap)));
+    if within_budget(&command_pages(&commands)) {
+        return KeptCommands { commands, shortened: 0, left_out, untypeable };
+    }
+    // Names, hints, skill paths and option ids alone too large: the last
+    // commands go until the rest fit with empty descriptions.
+    let n = most_that_fit(commands.len(), |n| fits(&commands[..n], 0));
+    left_out += commands.len() - n;
+    commands.truncate(n);
+    let cap = largest_cap(|cap| fits(&commands, cap)).unwrap_or(0);
+    let shortened = commands.iter().filter(|command| command.description.len() > cap).count();
+    KeptCommands {
+        commands: commands_capped(&commands, cap),
+        shortened,
+        left_out,
+        untypeable,
+    }
 }
 
 /// Whether an option id or choice value can be kept whole.
@@ -110,30 +245,99 @@ fn settable(value: &str) -> bool {
     value.len() <= MAX_OPTION_ID && !value.chars().any(char::is_control)
 }
 
-/// The options kept of those offered and their keys by id (decision 2):
-/// at most [`MAX_OPTIONS`] with unique, settable ids, each with at most
-/// [`MAX_CHOICES`] settable choices, their texts cleaned and cut, within
-/// one event.
-fn bounded_options(offered: Vec<OfferedOption>) -> (Vec<SessionOption>, BTreeMap<String, OptionKey>) {
+/// What [`bounded_options`] kept and left out (decisions 7 and 8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct KeptOptions {
+    pub options: Vec<SessionOption>,
+    pub keys: BTreeMap<String, OptionKey>,
+    /// Descriptions shortened to fit the budget.
+    pub shortened: usize,
+    /// Settable options left out: past [`MAX_OPTIONS`], or for the budget.
+    pub left_out: usize,
+    /// Options that couldn't be kept: an id or current value Brindle
+    /// can't send back, or an id already kept.
+    pub unsettable: usize,
+    /// Choices whose value Brindle can't send back.
+    pub unsettable_choices: usize,
+    /// Each kept option that left settable choices out past
+    /// [`MAX_CHOICES`]: its id, its name, and how many.
+    pub choices_left_out: Vec<(String, String, usize)>,
+    /// Each kept option one of whose choices left settable efforts out
+    /// past [`MAX_EFFORTS`]: its id and name.
+    pub efforts_left_out: Vec<(String, String)>,
+}
+
+/// `options` with every option's and choice's description capped at `cap`.
+fn options_capped(options: &[SessionOption], cap: usize) -> Vec<SessionOption> {
+    options
+        .iter()
+        .map(|option| {
+            let mut option = option.clone();
+            option.description = option.description.as_deref().map(|text| capped(text, cap));
+            if let OptionControl::Select { choices, .. } = &mut option.kind {
+                for choice in choices {
+                    choice.description = choice.description.as_deref().map(|text| capped(text, cap));
+                }
+            }
+            option
+        })
+        .collect()
+}
+
+/// Whether `options` fit the budget as they go out: their defaults
+/// resolved, in pages.
+fn options_fit(options: &[SessionOption]) -> bool {
+    within_budget(&option_pages(&resolve_defaults(options.to_vec())))
+}
+
+/// The options kept of those offered and their keys by id
+/// (`agents-commands` decision 2; `agents-bounds-no-silent-loss` decisions
+/// 6 and 7): at most [`MAX_OPTIONS`] with unique, settable ids, each with
+/// at most [`MAX_CHOICES`] settable choices, the current one always among
+/// them, their texts cleaned and cut; then, past the budget, every
+/// description shortened to the largest shared cap that fits, and only
+/// when even empty descriptions don't fit, whole options left out from
+/// the end.
+fn bounded_options(offered: Vec<OfferedOption>) -> KeptOptions {
     let mut options: Vec<SessionOption> = Vec::new();
     let mut keys = BTreeMap::new();
-    let mut len = LIST_EVENT_ROOM;
+    let (mut left_out, mut unsettable, mut unsettable_choices) = (0, 0, 0);
+    let mut choices_left_out = Vec::new();
+    let mut efforts_left_out = Vec::new();
     for OfferedOption { option, key } in offered {
-        if options.len() == MAX_OPTIONS {
-            break;
-        }
         if !settable(&option.id) || keys.contains_key(&option.id) {
+            unsettable += 1;
             continue;
         }
+        if options.len() == MAX_OPTIONS {
+            left_out += 1;
+            continue;
+        }
+        let name = trimmed(&option.name, MAX_OPTION_NAME);
         let kind = match option.kind {
             OptionControl::Select { current, choices } => {
                 if !settable(&current) {
+                    unsettable += 1;
                     continue;
                 }
+                let offered = choices.len();
+                let mut choices: Vec<OptionChoice> =
+                    choices.into_iter().filter(|choice| settable(&choice.value)).collect();
+                unsettable_choices += offered - choices.len();
+                if choices.len() > MAX_CHOICES {
+                    choices_left_out.push((option.id.clone(), name.clone(), choices.len() - MAX_CHOICES));
+                    // The current choice is always kept: in the last place
+                    // when it falls past it.
+                    if let Some(at) = choices.iter().position(|choice| choice.value == current)
+                        && at >= MAX_CHOICES
+                    {
+                        choices.swap(at, MAX_CHOICES - 1);
+                    }
+                    choices.truncate(MAX_CHOICES);
+                }
+                let mut efforts_cut = false;
                 let choices = choices
                     .into_iter()
-                    .filter(|choice| settable(&choice.value))
-                    .take(MAX_CHOICES)
                     .map(|choice| OptionChoice {
                         value: choice.value,
                         name: trimmed(&choice.name, MAX_OPTION_NAME),
@@ -141,10 +345,17 @@ fn bounded_options(offered: Vec<OfferedOption>) -> (Vec<SessionOption>, BTreeMap
                             .description
                             .map(|text| trimmed(&text, MAX_OPTION_DESCRIPTION)),
                         group: choice.group.map(|group| trimmed(&group, MAX_OPTION_NAME)),
-                        efforts: choice.efforts.and_then(bounded_efforts),
+                        efforts: choice.efforts.and_then(|efforts| {
+                            let (kept, cut) = bounded_efforts(efforts);
+                            efforts_cut |= cut;
+                            kept
+                        }),
                         mode: choice.mode,
                     })
                     .collect();
+                if efforts_cut {
+                    efforts_left_out.push((option.id.clone(), name.clone()));
+                }
                 OptionControl::Select { current, choices }
             }
             OptionControl::Toggle { on } => OptionControl::Toggle { on },
@@ -166,7 +377,7 @@ fn bounded_options(offered: Vec<OfferedOption>) -> (Vec<SessionOption>, BTreeMap
         };
         let option = SessionOption {
             id: option.id,
-            name: trimmed(&option.name, MAX_OPTION_NAME),
+            name,
             description: option
                 .description
                 .map(|text| trimmed(&text, MAX_OPTION_DESCRIPTION)),
@@ -175,30 +386,69 @@ fn bounded_options(offered: Vec<OfferedOption>) -> (Vec<SessionOption>, BTreeMap
             default: None,
             recommended,
         };
-        // One that doesn't fit is left out; a smaller one after it may.
-        let grown = len.saturating_add(encoded_len(serde_json::to_vec(&option)).saturating_add(1));
-        if grown > TEXT_CHUNK {
-            continue;
-        }
-        len = grown;
         keys.insert(option.id.clone(), key);
         options.push(option);
     }
-    (options, keys)
+    let mut shortened = 0;
+    if !options_fit(&options) {
+        // The last options go until the rest fit with empty descriptions,
+        // then every description takes the largest cap that fits.
+        let n = most_that_fit(options.len(), |n| options_fit(&options_capped(&options[..n], 0)));
+        left_out += options.len() - n;
+        for gone in options.drain(n..) {
+            keys.remove(&gone.id);
+            choices_left_out.retain(|(id, _, _)| *id != gone.id);
+            efforts_left_out.retain(|(id, _)| *id != gone.id);
+        }
+        let cap = largest_cap(|cap| options_fit(&options_capped(&options, cap))).unwrap_or(0);
+        shortened = descriptions_past(&options, cap);
+        options = options_capped(&options, cap);
+    }
+    KeptOptions {
+        options,
+        keys,
+        shortened,
+        left_out,
+        unsettable,
+        unsettable_choices,
+        choices_left_out,
+        efforts_left_out,
+    }
 }
 
-/// A choice's efforts, kept only when its recommendation is one of its
-/// values (`agents-air-extensions`, decision 4): at most [`MAX_CHOICES`]
-/// values, each cleaned and cut at [`FIELD_LIMIT`].
-fn bounded_efforts(efforts: ChoiceEfforts) -> Option<ChoiceEfforts> {
-    let values: Vec<String> = efforts
-        .values
+/// How many of the options' and their choices' descriptions pass `cap`.
+fn descriptions_past(options: &[SessionOption], cap: usize) -> usize {
+    options
         .iter()
-        .take(MAX_CHOICES)
-        .map(|value| trimmed(value, FIELD_LIMIT))
-        .collect();
-    let recommended = trimmed(&efforts.recommended, FIELD_LIMIT);
-    values.contains(&recommended).then_some(ChoiceEfforts { values, recommended })
+        .map(|option| {
+            let own = usize::from(option.description.as_ref().is_some_and(|text| text.len() > cap));
+            let choices = match &option.kind {
+                OptionControl::Select { choices, .. } => choices
+                    .iter()
+                    .filter(|choice| choice.description.as_ref().is_some_and(|text| text.len() > cap))
+                    .count(),
+                OptionControl::Toggle { .. } => 0,
+            };
+            own + choices
+        })
+        .sum()
+}
+
+/// A choice's efforts (`agents-air-extensions`, decision 4;
+/// `agents-bounds-no-silent-loss`, decision 7): at most [`MAX_EFFORTS`]
+/// values Brindle could send back, each kept whole, since the
+/// recommendation and a thought level's `default` are matched by value;
+/// kept only when the recommendation is one of them. Says too whether a
+/// settable effort was left out past the bound.
+fn bounded_efforts(efforts: ChoiceEfforts) -> (Option<ChoiceEfforts>, bool) {
+    let settable_values: Vec<String> = efforts.values.into_iter().filter(|value| settable(value)).collect();
+    let cut = settable_values.len() > MAX_EFFORTS;
+    let values: Vec<String> = settable_values.into_iter().take(MAX_EFFORTS).collect();
+    let kept = values.contains(&efforts.recommended).then_some(ChoiceEfforts {
+        values,
+        recommended: efforts.recommended,
+    });
+    (kept, cut)
 }
 
 /// The value a choice that stands for the agent's default has.
@@ -288,6 +538,26 @@ fn mode_values(options: &[SessionOption]) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// The modes last in effect after a list whose mode options hold `held`:
+/// those, and the ones `earlier` holds for other ids, within
+/// [`MAX_OPTIONS`] ids (OpenSpec change `agents-bounds-no-silent-loss`,
+/// decision 9), so an agent renaming its mode option at each list doesn't
+/// grow them without end. The held list is within `MAX_OPTIONS` itself;
+/// past the bound the earlier ids go, in id order, since the map keeps no
+/// age.
+fn bounded_modes(earlier: &BTreeMap<String, String>, held: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let room = MAX_OPTIONS.saturating_sub(held.len());
+    let others: Vec<(String, String)> = earlier
+        .iter()
+        .filter(|(id, _)| !held.contains_key(*id))
+        .take(room)
+        .map(|(id, value)| (id.clone(), value.clone()))
+        .collect();
+    let mut modes = held;
+    modes.extend(others);
+    modes
+}
+
 /// The name of the choice `value`, else the value itself.
 fn choice_name<'a>(choices: &'a [OptionChoice], value: &'a str) -> &'a str {
     choices
@@ -326,14 +596,10 @@ impl Step<'_> {
     /// values stay (`agents-option-restore` decision 11).
     pub(super) fn clear_lists(&mut self) {
         if !self.s.transcript.commands().is_empty() {
-            self.emit(Event::Commands {
-                commands: Vec::new(),
-            });
+            self.emit(Event::commands(Vec::new()));
         }
         if !self.s.transcript.options().is_empty() {
-            self.emit(Event::Options {
-                options: Vec::new(),
-            });
+            self.emit(Event::options(Vec::new()));
         }
         self.s.keys.clear();
         self.s.rpc.forget_sets();
@@ -390,18 +656,33 @@ impl Step<'_> {
         }
     }
 
-    /// The agent's commands, bounded and cleaned (decision 2): an event
-    /// when they differ from the held ones, with one notice for what was
-    /// left out.
+    /// The agent's commands, bounded and cleaned (`agents-commands`
+    /// decision 2): when they differ from the held ones, their pages
+    /// (`agents-bounds-no-silent-loss` decision 5), a `normal` warning for
+    /// typeable commands left out, and a `detail` notice for those that
+    /// can't be typed or read (decision 8); shortening says nothing.
     pub(super) fn offer_commands(&mut self, offered: Vec<SlashCommand>, unreadable: usize) {
         let total = offered.len().saturating_add(unreadable);
-        let commands = bounded_commands(offered);
+        let KeptCommands {
+            commands,
+            shortened: _,
+            left_out,
+            untypeable,
+        } = bounded_commands(offered);
         if commands.as_slice() == self.s.transcript.commands() {
             return;
         }
         let kept = commands.len();
-        self.emit(Event::Commands { commands });
-        if kept < total {
+        for page in command_pages(&commands) {
+            self.emit(page);
+        }
+        if left_out > 0 {
+            self.notice(
+                NoticeLevel::Warning, NoticeWeight::Normal,
+                format!("the agent offered {total} commands; the last {left_out} aren't listed, and can still be typed"),
+            );
+        }
+        if untypeable + unreadable > 0 {
             self.notice(
                 NoticeLevel::Warning, NoticeWeight::Detail,
                 format!("the agent offered {total} commands; {kept} are kept"),
@@ -409,43 +690,80 @@ impl Step<'_> {
         }
     }
 
-    /// The agent's options with their keys, bounded and cleaned (decision
-    /// 2): an event when they differ from the held ones, with one notice
-    /// for what was left out, and a notice for each mode option whose
-    /// value differs from the one `compare` names (decision 5).
+    /// The agent's options with their keys, bounded and cleaned
+    /// (`agents-commands` decision 2): their pages when they differ from
+    /// the held ones, a notice for each mode option whose value differs
+    /// from the one `compare` names (decision 5), a `normal` warning for
+    /// settable options, choices, and efforts left out, and a `detail`
+    /// notice for those that can't be read or set
+    /// (`agents-bounds-no-silent-loss` decision 8).
     pub(super) fn offer_options(&mut self, offered: Offered, compare: Compare) {
         let total = offered.options.len().saturating_add(offered.unreadable);
-        let (options, keys) = bounded_options(offered.options);
+        let KeptOptions {
+            options,
+            keys,
+            shortened: _,
+            left_out,
+            unsettable,
+            unsettable_choices,
+            choices_left_out,
+            efforts_left_out,
+        } = bounded_options(offered.options);
         let kept = options.len();
-        self.replace_options(options, keys, compare);
-        if kept < total {
+        if !self.replace_options(options, keys, compare) {
+            // A list the same as the held one adds nothing.
+            return;
+        }
+        let mut parts = Vec::new();
+        if left_out > 0 {
+            parts.push(format!("the agent offered {total} options; {left_out} aren't listed"));
+        }
+        for (_, name, count) in &choices_left_out {
+            parts.push(format!("{name}: the last {count} of its choices aren't listed"));
+        }
+        for (_, name) in &efforts_left_out {
+            parts.push(format!("{name}: some choices' efforts aren't listed"));
+        }
+        if !parts.is_empty() {
+            self.notice(NoticeLevel::Warning, NoticeWeight::Normal, parts.join("; "));
+        }
+        if offered.unreadable + unsettable > 0 {
             self.notice(
                 NoticeLevel::Warning, NoticeWeight::Detail,
                 format!("the agent offered {total} options; {kept} are kept"),
+            );
+        }
+        if unsettable_choices > 0 {
+            self.notice(
+                NoticeLevel::Warning, NoticeWeight::Detail,
+                format!("the agent offered {unsettable_choices} choices Brindle can't set, which aren't listed"),
             );
         }
     }
 
     /// Holds `options` and their `keys`: an event when the list differs,
     /// then the mode notices; and, as the conversation's values are in
-    /// effect, they are kept (`agents-option-restore` decision 5).
+    /// effect, they are kept (`agents-option-restore` decision 5). Says
+    /// whether the list differed, its pages sent
+    /// (`agents-bounds-no-silent-loss` decision 5).
     pub(super) fn replace_options(
         &mut self,
         options: Vec<SessionOption>,
         keys: BTreeMap<String, OptionKey>,
         compare: Compare,
-    ) {
+    ) -> bool {
         // Each time, so a model switch resolves the effort's default anew.
         let options = resolve_defaults(options);
         let before: BTreeMap<String, String> = mode_values(self.s.transcript.options());
         self.s.keys = keys;
-        if options.as_slice() != self.s.transcript.options() {
-            self.emit(Event::Options {
-                options: options.clone(),
-            });
+        let changed = options.as_slice() != self.s.transcript.options();
+        if changed {
+            for page in option_pages(&options) {
+                self.emit(page);
+            }
         }
         if compare == Compare::None {
-            return;
+            return changed;
         }
         for option in &options {
             let (OptionCategory::Mode, OptionControl::Select { current, choices }) =
@@ -462,8 +780,9 @@ impl Step<'_> {
                 self.notice(NoticeLevel::Info, NoticeWeight::Normal, format!("Mode: {name}"));
             }
         }
-        self.s.modes.extend(mode_values(&options));
+        self.s.modes = bounded_modes(&self.s.modes, mode_values(&options));
         self.s.kept = kept_values(&options, &self.s.kept);
+        changed
     }
 
     /// The current value of the option set by `key` changed (v1's
@@ -549,13 +868,13 @@ impl Step<'_> {
     /// The answer to a set of option `id` to `value`: the agent's list, or
     /// for an empty answer by design the value set; the agent's error, or
     /// an answer Brindle can't read, is a notice and changes nothing.
-    pub(super) fn option_set(&mut self, id: &str, value: &OptionValue, result: Result<Value, &RpcError>) {
+    pub(super) fn option_set(&mut self, id: &str, value: &OptionValue, result: Answer<'_>) {
         // The options went with the agent that was asked.
         let Some(key) = self.s.keys.get(id).cloned() else {
             return;
         };
         let why = match result {
-            Ok(result) => match self.s.rpc.dialect().set_option_result(&key, &result) {
+            Answer::Result(result) => match self.s.rpc.dialect().set_option_result(&key, &result) {
                 Ok(Some(offered)) => {
                     let merged = self.s.rpc.dialect().merge_options(&self.held_options(), offered);
                     return self.offer_options(merged, self.comparing());
@@ -563,7 +882,8 @@ impl Step<'_> {
                 Ok(None) => return self.set_value(id, value),
                 Err(_) => "its answer isn't one Brindle can read".to_owned(),
             },
-            Err(error) => clean(&error.message),
+            Answer::Error(error) => clean(&error.message),
+            Answer::Unread(unread) => format!("its answer {}", unread.cause()),
         };
         self.not_changed(id, value, &why);
     }
@@ -715,8 +1035,10 @@ mod tests {
         assert!(agent.notices().is_empty());
     }
 
+    /// `agents-bounds-no-silent-loss` 4.4: typeable commands past the
+    /// bound are a `normal` warning, untypeable ones the `detail` count.
     #[test]
-    fn untypeable_commands_and_those_past_the_bound_are_left_out_with_one_notice() {
+    fn untypeable_commands_and_those_past_the_bound_are_left_out_each_said() {
         let mut agent = Agent::ready();
         let mut names: Vec<String> = ["", "two words", "a/b", "brindle:mode", "tab\tbed"]
             .iter()
@@ -731,7 +1053,10 @@ mod tests {
         assert_eq!(commands[0].name, "c0");
         assert_eq!(
             agent.notices(),
-            [format!("the agent offered {} commands; {MAX_COMMANDS} are kept", refs.len())]
+            [
+                format!("the agent offered {} commands; the last 4 aren't listed, and can still be typed", refs.len()),
+                format!("the agent offered {} commands; {MAX_COMMANDS} are kept", refs.len()),
+            ]
         );
         // An unreadable entry counts, a hint is cut and cleaned, and a
         // description is cut.
@@ -747,10 +1072,12 @@ mod tests {
         assert_eq!(agent.notices(), ["the agent offered 2 commands; 1 are kept"]);
     }
 
-    /// `agents-transcript-verbosity` 2.1: the commands bound's notice is
-    /// `detail` and a dropped line's is `normal`.
+    /// `agents-transcript-verbosity` 2.1: the untypeable count is `detail`
+    /// and a dropped line's notice is `normal`; and
+    /// `agents-bounds-no-silent-loss` 4.4: typeable commands left out are a
+    /// `normal` warning.
     #[test]
-    fn the_commands_bound_is_a_detail_notice_and_a_dropped_line_is_normal() {
+    fn the_untypeable_count_is_a_detail_notice_and_commands_left_out_and_a_dropped_line_normal() {
         let weights = |agent: &Agent| -> Vec<NoticeWeight> {
             agent
                 .entries()
@@ -769,13 +1096,14 @@ mod tests {
                 .collect()
         };
         let mut agent = Agent::ready();
-        let names: Vec<String> = (0..MAX_COMMANDS + 4).map(|n| format!("c{n}")).collect();
+        let mut names: Vec<String> = (0..MAX_COMMANDS + 4).map(|n| format!("c{n}")).collect();
+        names.push("two words".into());
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         agent.feed(&commands_update(&refs));
-        assert_eq!(weights(&agent), [NoticeWeight::Detail]);
+        assert_eq!(weights(&agent), [NoticeWeight::Normal, NoticeWeight::Detail]);
         agent.feed("hello world");
         agent.feed(&said("hi"));
-        assert_eq!(weights(&agent), [NoticeWeight::Detail, NoticeWeight::Normal]);
+        assert_eq!(weights(&agent), [NoticeWeight::Normal, NoticeWeight::Detail, NoticeWeight::Normal]);
     }
 
     #[test]
@@ -810,11 +1138,17 @@ mod tests {
         assert_eq!(choices.len(), MAX_CHOICES);
         assert_eq!(choices[0].name.len(), MAX_OPTION_NAME);
         assert_eq!(agent.s.keys.len(), MAX_OPTIONS);
+        // The settable ones left out, and the choices past the bound, are
+        // a `normal` warning; the unsettable id the `detail` count.
         assert_eq!(
             agent.notices(),
-            [format!("the agent offered {} options; {MAX_OPTIONS} are kept", MAX_OPTIONS + 4)]
+            [
+                format!("the agent offered {} options; 3 aren't listed; Many: the last 3 of its choices aren't listed", MAX_OPTIONS + 4),
+                format!("the agent offered {} options; {MAX_OPTIONS} are kept", MAX_OPTIONS + 4),
+            ]
         );
-        // A list too big for one event keeps what fits.
+        // A list past the budget even with no descriptions keeps the
+        // options that fit, from the start, in pages within one event.
         let mut agent = Agent::ready();
         let huge: Vec<Value> = (0..MAX_OPTIONS)
             .map(|n| {
@@ -825,13 +1159,201 @@ mod tests {
             })
             .chain([json!({"id": "small", "name": "S", "type": "boolean", "currentValue": true})])
             .collect();
-        agent.feed(&update(json!({"sessionUpdate": "config_option_update", "configOptions": huge})));
-        assert_eq!(option_ids(&agent), ["small"]);
-        let encoded = serde_json::to_vec(&Event::Options {
-            options: agent.s.transcript.options().to_vec(),
-        })
-        .unwrap_or_default();
-        assert!(encoded.len() <= TEXT_CHUNK, "{}", encoded.len());
+        let out = agent.feed(&update(json!({"sessionUpdate": "config_option_update", "configOptions": huge})));
+        let kept = option_ids(&agent).len();
+        assert!(kept > 1 && kept < MAX_OPTIONS, "{kept}");
+        assert_eq!(option_ids(&agent)[kept - 1], format!("o{}", kept - 1));
+        let pages = option_pages(agent.s.transcript.options());
+        assert!(within_budget(&pages) && pages.len() > 1);
+        assert!(out.events.iter().all(|event| event.encoded_len() <= TEXT_CHUNK));
+        assert_eq!(
+            agent.notices(),
+            [format!("the agent offered {} options; {} aren't listed", MAX_OPTIONS + 1, MAX_OPTIONS + 1 - kept)]
+        );
+    }
+
+    // --- the list budget (agents-bounds-no-silent-loss, decisions 6-8) ---
+
+    /// An `available_commands_update` of `commands` as JSON.
+    fn commands_json(commands: Vec<Value>) -> String {
+        update(json!({"sessionUpdate": "available_commands_update", "availableCommands": commands}))
+    }
+
+    /// `count` commands `c0`… whose descriptions are `description`.
+    fn described(count: usize, description: &str) -> Vec<Value> {
+        (0..count).map(|n| json!({"name": format!("c{n}"), "description": description})).collect()
+    }
+
+    #[test]
+    fn claudes_captured_commands_are_kept_whole() {
+        let capture = include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-mcp-skill.log");
+        let commands = capture
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line.split_once('\t')?.1).ok())
+            .filter_map(|line| {
+                let update = &line["params"]["update"];
+                (update["sessionUpdate"] == "available_commands_update").then(|| update["availableCommands"].clone())
+            })
+            .max_by_key(|commands| commands.as_array().map_or(0, Vec::len))
+            .expect("the capture's commands");
+        let offered = commands.as_array().map_or(0, Vec::len);
+        let mut agent = Agent::ready();
+        let out = agent.feed(&update(json!({"sessionUpdate": "available_commands_update", "availableCommands": commands})));
+        assert_eq!(agent.s.transcript.commands().len(), offered);
+        assert!(agent.s.transcript.commands().iter().all(|command| !command.description.ends_with('…')));
+        assert!(shape(&out.events).len() > 1, "in pages: {:?}", shape(&out.events));
+        assert!(agent.notices().is_empty(), "{:?}", agent.notices());
+    }
+
+    #[test]
+    fn many_long_commands_are_kept_whole_in_several_pages() {
+        let mut agent = Agent::ready();
+        let out = agent.feed(&commands_json(described(MAX_COMMANDS, &"d".repeat(1024))));
+        let commands = agent.s.transcript.commands();
+        assert_eq!(commands.len(), MAX_COMMANDS);
+        assert!(commands.iter().all(|command| command.description.len() == 1024));
+        let pages = shape(&out.events);
+        assert!(pages.len() > 1 && pages.iter().all(|page| page.starts_with("commands ")), "{pages:?}");
+        assert!(out.events.iter().all(|event| event.encoded_len() <= TEXT_CHUNK));
+        assert!(agent.notices().is_empty());
+        assert!(!agent.s.transcript.has_pending_list(), "a step leaves no list pending");
+    }
+
+    #[test]
+    fn descriptions_that_escape_past_the_budget_are_shortened_with_no_notice() {
+        let mut agent = Agent::ready();
+        let mut offered = described(MAX_COMMANDS - 1, &"\"".repeat(1024));
+        offered.push(json!({"name": "short", "description": "a short description!"}));
+        agent.feed(&commands_json(offered));
+        let commands = agent.s.transcript.commands();
+        assert_eq!(commands.len(), MAX_COMMANDS);
+        assert!(commands[..MAX_COMMANDS - 1].iter().all(|command| command.description.ends_with('…')));
+        assert_eq!(commands[MAX_COMMANDS - 1].description, "a short description!", "kept whole");
+        assert!(within_budget(&command_pages(commands)));
+        assert!(agent.notices().is_empty(), "{:?}", agent.notices());
+        assert!(!agent.s.transcript.has_pending_list());
+    }
+
+    #[test]
+    fn the_cap_is_the_largest_that_fits() {
+        let offered: Vec<SlashCommand> = (0..MAX_COMMANDS)
+            .map(|n| SlashCommand {
+                name: format!("c{n}"),
+                description: "\"".repeat(1024),
+                hint: None,
+                skill: None,
+                sets: None,
+                prefix: false,
+            })
+            .collect();
+        let kept = bounded_commands(offered.clone());
+        assert_eq!((kept.shortened, kept.left_out), (MAX_COMMANDS, 0));
+        let cap = kept.commands[0].description.len();
+        assert!(within_budget(&command_pages(&kept.commands)));
+        // One byte more doesn't fit.
+        assert!(!within_budget(&command_pages(&commands_capped(&offered, cap + 1))), "{cap}");
+    }
+
+    #[test]
+    fn commands_whose_names_alone_pass_the_budget_leave_the_last_out() {
+        let mut agent = Agent::ready();
+        // Hints and skill paths of quotes, at their bounds, pass 2 KiB a
+        // command alone.
+        let offered: Vec<Value> = (0..MAX_COMMANDS)
+            .map(|n| {
+                json!({"name": format!("c{n}"), "description": "d", "input": {"hint": "\"".repeat(MAX_OPTION_NAME)},
+                       "_meta": {"jetbrains": {"air": {"version": 1, "kind": "skill",
+                                 "skillPath": "\"".repeat(MAX_PATH)}}}})
+            })
+            .collect();
+        agent.feed(&commands_json(offered));
+        let kept = agent.s.transcript.commands().len();
+        assert!(kept < MAX_COMMANDS && kept > 0, "{kept}");
+        assert_eq!(agent.s.transcript.commands()[kept - 1].name, format!("c{}", kept - 1));
+        assert!(within_budget(&command_pages(agent.s.transcript.commands())));
+        assert_eq!(
+            agent.notices(),
+            [format!(
+                "the agent offered {MAX_COMMANDS} commands; the last {} aren't listed, and can still be typed",
+                MAX_COMMANDS - kept
+            )]
+        );
+    }
+
+    /// A model option of `count` choices `m0`… with 1 KiB descriptions,
+    /// current `current`.
+    fn long_model(count: usize, current: &str) -> Value {
+        let choices: Vec<Value> = (0..count)
+            .map(|n| json!({"value": format!("m{n}"), "name": format!("M{n}"), "description": "d".repeat(1024)}))
+            .collect();
+        json!({"id": "model", "name": "Model", "category": "model", "type": "select",
+               "currentValue": current, "options": choices})
+    }
+
+    #[test]
+    fn a_long_model_option_is_kept_whole_in_pages() {
+        let mut agent = Agent::ready();
+        let out = agent.feed(&update(json!({"sessionUpdate": "config_option_update",
+                                            "configOptions": [long_model(200, "m0")]})));
+        let OptionControl::Select { choices, .. } = current_of(&agent, "model") else {
+            panic!("not a select");
+        };
+        assert_eq!(choices.len(), 200);
+        assert!(choices.iter().all(|choice| choice.description.as_deref().map(str::len) == Some(1024)));
+        let pages = shape(&out.events);
+        assert!(pages.len() > 1, "{pages:?}");
+        assert!(out.events.iter().any(|event| matches!(event, Event::Options { more: Some(_), .. })));
+        assert!(agent.notices().is_empty(), "{:?}", agent.notices());
+        assert!(!agent.s.transcript.has_pending_list());
+    }
+
+    /// The spec's "Too many choices".
+    #[test]
+    fn a_current_choice_past_the_bound_is_kept_in_the_last_place() {
+        let mut agent = Agent::ready();
+        agent.feed(&update(json!({"sessionUpdate": "config_option_update",
+                                  "configOptions": [long_model(300, "m279")]})));
+        let OptionControl::Select { choices, current } = current_of(&agent, "model") else {
+            panic!("not a select");
+        };
+        assert_eq!(current, "m279");
+        assert_eq!(choices.len(), MAX_CHOICES);
+        assert_eq!(choices[MAX_CHOICES - 1].value, "m279");
+        assert_eq!(choices[MAX_CHOICES - 2].value, format!("m{}", MAX_CHOICES - 2));
+        assert_eq!(agent.notices(), ["Model: the last 44 of its choices aren't listed"]);
+    }
+
+    #[test]
+    fn efforts_past_their_bound_are_said_and_unsettable_ones_left_out() {
+        let mut agent = Agent::ready();
+        let efforts: Vec<String> = (0..MAX_EFFORTS + 2).map(|n| format!("e{n}")).collect();
+        let options = json!([{"id": "model", "name": "Model", "category": "model", "type": "select",
+            "currentValue": "opus", "options": [{"value": "opus", "name": "Opus",
+            "_meta": {"jetbrains": {"air": {"version": 1, "reasoningEfforts": {"values": efforts, "recommended": "e0"}}}}}]}]);
+        agent.feed(&update(json!({"sessionUpdate": "config_option_update", "configOptions": options})));
+        let OptionControl::Select { choices, .. } = current_of(&agent, "model") else {
+            panic!("not a select");
+        };
+        assert_eq!(choices[0].efforts.as_ref().map(|efforts| efforts.values.len()), Some(MAX_EFFORTS));
+        assert_eq!(agent.notices(), ["Model: some choices' efforts aren't listed"]);
+    }
+
+    #[test]
+    fn a_list_the_same_as_the_held_one_adds_nothing() {
+        let mut agent = Agent::ready();
+        let names: Vec<String> = (0..MAX_COMMANDS + 44).map(|n| format!("c{n}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        agent.feed(&commands_update(&refs));
+        assert_eq!(
+            agent.notices(),
+            [format!("the agent offered {} commands; the last 44 aren't listed, and can still be typed", MAX_COMMANDS + 44)]
+        );
+        assert_eq!(agent.feed(&commands_update(&refs)).events, []);
+        let model = json!({"sessionUpdate": "config_option_update", "configOptions": [long_model(300, "m0")]});
+        let notices = agent.notices().len();
+        agent.feed(&update(model.clone()));
+        assert_eq!(agent.notices().len(), notices + 1);
+        assert_eq!(agent.feed(&update(model)).events, []);
     }
 
     #[test]
@@ -1012,6 +1534,23 @@ mod tests {
         assert_eq!(agent.notices(), ["Mode: Plan"]);
     }
 
+    /// `agents-bounds-no-silent-loss` task 3.6: the modes last in effect
+    /// stay within `MAX_OPTIONS` ids however often the agent renames its
+    /// mode option, the current one always among them.
+    #[test]
+    fn a_mode_option_renamed_at_each_of_40_lists_keeps_the_modes_within_their_bound() {
+        let mut agent = Agent::ready();
+        for n in 0..40 {
+            let id = format!("mode{n:02}");
+            agent.feed(&update(json!({"sessionUpdate": "config_option_update", "configOptions": [
+                {"id": id, "name": "Mode", "category": "mode", "type": "select", "currentValue": "plan",
+                 "options": [{"value": "default", "name": "Default"}, {"value": "plan", "name": "Plan"}]}]})));
+            assert!(agent.s.modes.len() <= MAX_OPTIONS, "list {n}: {}", agent.s.modes.len());
+            assert_eq!(agent.s.modes.get(&id).map(String::as_str), Some("plan"), "list {n}");
+        }
+        assert_eq!(agent.s.modes.len(), MAX_OPTIONS);
+    }
+
     #[test]
     fn the_agents_refusal_of_a_set_is_a_notice_and_the_options_stay() {
         let mut agent = Agent::with_options("default");
@@ -1030,6 +1569,29 @@ mod tests {
             agent.notices().last().map(String::as_str),
             Some("the agent didn't change Fast to on: its answer isn't one Brindle can read")
         );
+    }
+
+    /// `agents-bounds-no-silent-loss` task 2.1.
+    #[test]
+    fn a_set_answer_too_long_or_unreadable_is_a_notice_saying_so() {
+        let mut agent = Agent::with_options("default");
+        agent.small_lines();
+        let before = agent.s.transcript.options().to_vec();
+        agent.set("model", choice("sonnet"));
+        let id = agent.last("session/set_config_option")["id"].as_u64().expect("an id");
+        agent.feed(&long_answer(id));
+        assert_eq!(
+            agent.notices(),
+            [format!("the agent didn't change Model to Sonnet: its answer {}", long_cause(id))]
+        );
+        agent.set("fast", OptionValue::Toggle { on: true });
+        let id = agent.last("session/set_config_option")["id"].as_u64().expect("an id");
+        agent.feed(&bad_answer(id));
+        assert_eq!(
+            agent.notices().last().map(String::as_str),
+            Some("the agent didn't change Fast to on: its answer isn't one Brindle can read")
+        );
+        assert_eq!(agent.s.transcript.options(), before.as_slice());
     }
 
     #[test]
@@ -1228,23 +1790,32 @@ mod tests {
         let mut gone = model.clone();
         gone.id = "other".into();
         gone.recommended = Some("haiku".into());
-        let (options, _) = bounded_options(vec![offered(model), offered(gone)]);
+        let options = bounded_options(vec![offered(model), offered(gone)]).options;
         assert_eq!(options[0].recommended.as_deref(), Some("opus"));
         assert_eq!(options[1].recommended, None);
     }
 
     #[test]
     fn efforts_are_kept_only_when_their_recommendation_is_one_of_them() {
-        assert_eq!(bounded_efforts(efforts(&["low", "high"], "high")), Some(efforts(&["low", "high"], "high")));
-        assert_eq!(bounded_efforts(efforts(&["low", "high"], "max")), None);
-        let many: Vec<String> = (0..MAX_CHOICES + 5).map(|n| format!("e{n}")).collect();
+        assert_eq!(
+            bounded_efforts(efforts(&["low", "high"], "high")),
+            (Some(efforts(&["low", "high"], "high")), false)
+        );
+        assert_eq!(bounded_efforts(efforts(&["low", "high"], "max")), (None, false));
+        // At most `MAX_EFFORTS`, each whole; those past them are said.
+        let many: Vec<String> = (0..MAX_EFFORTS + 5).map(|n| format!("e{n}")).collect();
         let refs: Vec<&str> = many.iter().map(String::as_str).collect();
-        let kept = bounded_efforts(efforts(&refs, "e0")).expect("kept");
-        assert_eq!(kept.values.len(), MAX_CHOICES);
-        // Cut and cleaned alike, the recommendation still matches.
-        let long = format!("\u{1b}{}", "x".repeat(FIELD_LIMIT));
-        let kept = bounded_efforts(efforts(&[&long], &long)).expect("kept");
-        assert!(kept.recommended.len() <= FIELD_LIMIT && kept.values == [kept.recommended.clone()]);
+        let (kept, cut) = bounded_efforts(efforts(&refs, "e0"));
+        assert_eq!(kept.map(|kept| kept.values.len()), Some(MAX_EFFORTS));
+        assert!(cut);
+        // A recommendation past the bound leaves the efforts out.
+        assert_eq!(bounded_efforts(efforts(&refs, &many[MAX_EFFORTS])), (None, true));
+        // One Brindle couldn't send back is left out, not cut, and not
+        // counted as one left out past the bound.
+        let long = "x".repeat(MAX_OPTION_ID + 1);
+        assert_eq!(bounded_efforts(efforts(&["low", &long, "lo\u{1b}w"], "low")), (Some(efforts(&["low"], "low")), false));
+        let whole = "x".repeat(MAX_OPTION_ID);
+        assert_eq!(bounded_efforts(efforts(&[&whole], &whole)), (Some(efforts(&[&whole], &whole)), false));
     }
 
     #[test]
@@ -1368,7 +1939,8 @@ mod tests {
             skill: Some(SkillMark { path: format!("/s/\u{1b}{}", "p".repeat(MAX_PATH)) }),
             sets: None,
             prefix: false,
-        }]);
+        }])
+        .commands;
         let path = &commands[0].skill.as_ref().expect("a mark").path;
         assert!(path.len() <= MAX_PATH && path.contains('\u{fffd}'), "{}", path.len());
     }
@@ -1390,14 +1962,14 @@ mod tests {
             }),
             prefix: false,
         };
-        let kept = bounded_commands(vec![plan("collaboration_mode".into(), "plan", Some("default"))]);
+        let kept = bounded_commands(vec![plan("collaboration_mode".into(), "plan", Some("default"))]).commands;
         assert_eq!(kept[0].sets.as_ref().map(|sets| sets.option.as_str()), Some("collaboration_mode"));
         for command in [
             plan("x".repeat(MAX_OPTION_ID + 1), "plan", None),
             plan("c".into(), "pl\u{7}an", None),
             plan("c".into(), "plan", Some(&"d".repeat(MAX_OPTION_ID + 1))),
         ] {
-            let kept = bounded_commands(vec![command]);
+            let kept = bounded_commands(vec![command]).commands;
             assert_eq!(kept.len(), 1, "the command is kept");
             assert_eq!(kept[0].sets, None);
         }

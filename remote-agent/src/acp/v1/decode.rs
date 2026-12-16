@@ -82,7 +82,7 @@ use crate::acp::patch::MAX_PATCH;
 use crate::acp::forms::{
     Answered, CompactionForm, SuggestionForm,
     AgentInfo, Content, ContentKind, Continued, CostForm, InfoUpdate, Initialized, Listed,
-    Listing, MAX_LOGIN_ARG, UsageUpdate,
+    Listing, ListedRow, MAX_LOGIN_ARG, UsageUpdate,
     MAX_LOGIN_ARGS,
     MAX_LOGIN_DESCRIPTION, MAX_LOGIN_ID, MAX_LOGIN_METHODS, MAX_LOGIN_METHODS_LEN, Methods,
     NewSession, NotificationKind, Offered, OfferedOption, OptionKey, OptionKind, OutputForm, Patch, PermissionRequest, PromptSupport, RequestKind,
@@ -612,7 +612,7 @@ pub fn list_result(result: &Value) -> Result<Listing, BadParams> {
     };
     for entry in sessions {
         match (text(entry, "sessionId"), text(entry, "cwd")) {
-            (Some(id), Some(cwd)) => listing.conversations.push(Listed {
+            (Some(id), Some(cwd)) => listing.rows.push(ListedRow::Read(Listed {
                 id,
                 cwd,
                 title: text(entry, "title"),
@@ -620,8 +620,8 @@ pub fn list_result(result: &Value) -> Result<Listing, BadParams> {
                 // The row's AIR record (`agents-air-session-management`,
                 // decision 8): one that can't be read costs only itself.
                 air: entry.get("_meta").and_then(|meta| air::list_row(meta).read()).unwrap_or_default(),
-            }),
-            (None, _) | (_, None) => listing.unreadable += 1,
+            })),
+            (None, _) | (_, None) => listing.rows.push(ListedRow::Unreadable),
         }
     }
     Ok(listing)
@@ -3140,9 +3140,9 @@ pub(crate) mod tests {
                     let result = &value["result"];
                     let listing = list_result(result).unwrap();
                     let sent = result["sessions"].as_array().unwrap();
-                    assert_eq!(listing.unreadable, 0, "{name}");
-                    assert_eq!(listing.conversations.len(), sent.len(), "{name}");
-                    for (listed, sent) in listing.conversations.iter().zip(sent) {
+                    assert_eq!(listing.unreadable(), 0, "{name}");
+                    assert_eq!(listing.conversations().count(), sent.len(), "{name}");
+                    for (listed, sent) in listing.conversations().zip(sent) {
                         assert_eq!(listed.id, sent["sessionId"].as_str().unwrap(), "{name}");
                         assert_eq!(listed.cwd, sent["cwd"].as_str().unwrap(), "{name}");
                         assert_eq!(listed.title.as_deref(), sent["title"].as_str(), "{name}");
@@ -3169,11 +3169,14 @@ pub(crate) mod tests {
             "nextCursor": "p2"
         }))
         .unwrap();
-        let ids: Vec<&str> = listing.conversations.iter().map(|c| c.id.as_str()).collect();
+        let ids: Vec<&str> = listing.conversations().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["a", "c"]);
-        assert_eq!(listing.unreadable, 3);
-        assert_eq!(listing.conversations[1].title, None);
-        assert_eq!(listing.conversations[1].updated, None);
+        assert_eq!(listing.unreadable(), 3);
+        let places: Vec<bool> = listing.rows.iter().map(|row| matches!(row, ListedRow::Read(_))).collect();
+        assert_eq!(places, [true, false, true, false, false], "each row in its place");
+        let second = listing.conversations().nth(1).expect("c");
+        assert_eq!(second.title, None);
+        assert_eq!(second.updated, None);
         assert_eq!(listing.next.as_deref(), Some("p2"));
         assert_eq!(list_result(&json!({"sessions": []})).unwrap(), Listing::default());
         assert!(list_result(&json!({"sessions": {}})).is_err());
@@ -6015,9 +6018,9 @@ pub(crate) mod tests {
                     continue;
                 }
                 let listing = list_result(&answer["result"]).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-                assert_eq!(listing.unreadable, 0, "{name}");
+                assert_eq!(listing.unreadable(), 0, "{name}");
                 let asked_archived = params.pointer("/_meta/jetbrains/air/list/archived") == Some(&json!("archived"));
-                for row in &listing.conversations {
+                for row in listing.conversations() {
                     if name.starts_with("claude") {
                         assert!(row.air.state.is_some(), "{name}: {row:?}");
                         running |= row.air.state == Some(brindle_remote_protocol::client::RowState::Running);

@@ -92,6 +92,38 @@ fn a_set_reaches_the_agent_and_its_answer_every_client_that_attaches() {
     assert_eq!(replayed.commands(), live.commands());
 }
 
+/// `agents-bounds-no-silent-loss` 4.7: lists past one event's room reach
+/// the client whole in pages, a select past its bound keeps its current
+/// choice with one warning for the rest, and a reattach replays the same.
+#[test]
+fn long_lists_reach_the_client_in_pages_and_a_reattach_replays_them() {
+    let (mut dir, mut client) = agent_core("agent-long-lists", &[]);
+    let (script, _) = with_long_lists(&dir.path, "long-lists", RESUME_AND_LOAD);
+    let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
+    let live = client.transcript_until(id, "holds both long lists", holds_long_lists);
+    let pages = |kind: &str| {
+        client
+            .events(id)
+            .iter()
+            .filter(|event| match (event, kind) {
+                (Event::Commands { page, .. }, "commands") | (Event::Options { page, .. }, "options") => !page.is_whole(),
+                _ => false,
+            })
+            .count()
+    };
+    assert!(pages("commands") > 1 && pages("options") > 1, "{} {}", pages("commands"), pages("options"));
+    let warnings: Vec<String> = notices(&live).into_iter().filter(|text| text.contains("aren't listed")).collect();
+    assert_eq!(warnings, [LONG_MODEL_WARNING]);
+
+    client.detach(id);
+    let mut later = TestClient::hello(&dir.path, "later");
+    later.attach_agent(id).unwrap();
+    let replayed = later.transcript(id);
+    assert_eq!(replayed.commands(), live.commands());
+    assert_eq!(replayed.options(), live.options());
+    assert!(holds_long_lists(&replayed));
+}
+
 #[test]
 fn a_set_needs_protocol_4_and_an_attached_ready_agent() {
     let (mut dir, mut client) = agent_core("agent-set-refused", &[]);

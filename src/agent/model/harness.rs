@@ -429,8 +429,8 @@ pub(super) fn with_lists() -> Zone {
         },
     ];
     zone.feed(&[
-        Event::Commands { commands: vec![command("compact", Some("<how>")), command("context", None)] },
-        Event::Options { options },
+        Event::commands(vec![command("compact", Some("<how>")), command("context", None)]),
+        Event::options(options),
     ]);
     zone
 }

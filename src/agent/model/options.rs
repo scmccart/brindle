@@ -661,7 +661,7 @@ mod tests {
 
         // By the agent's command: a prompt, which a full queue keeps.
         let rename = SlashCommand { name: "rename".into(), description: "Rename".into(), hint: Some("new name".into()), skill: None, sets: None, prefix: false };
-        zone.feed(&[session_info(None, None, false), Event::Commands { commands: vec![rename] }]);
+        zone.feed(&[session_info(None, None, false), Event::commands(vec![rename])]);
         assert_eq!(zone.model.zone_offers().rename, Some(crate::agent::commands::RenameRoute::AgentCommand));
         assert_eq!(zone.model.submit("/rename Build", false), Submit::Nothing(Why::AlreadyQueued));
         assert_eq!(zone.model.refusal(), Some(super::super::prompt::ALREADY_QUEUED));
@@ -695,7 +695,7 @@ mod tests {
             Some(("mode".into(), "Mode".into(), OptionValue::Choice { value: "plan".into() }))
         );
         // The agent stopped: both lists go.
-        zone.feed(&[Event::Commands { commands: vec![] }, Event::Options { options: vec![] }]);
+        zone.feed(&[Event::commands(vec![]), Event::options(vec![])]);
         assert_eq!(zone.model.has_options(), (false, false));
         assert!(zone.model.option_items().is_empty());
     }
@@ -758,7 +758,7 @@ mod tests {
                 OptionControl::Select { .. } => {}
             }
         }
-        Event::Options { options }
+        Event::options(options)
     }
 
     fn remembered(key: &str, value: OptionSetting) -> RememberedValue {
@@ -897,9 +897,9 @@ mod tests {
         if let OptionControl::Select { current, .. } = &mut passing[0].kind {
             *current = String::new();
         }
-        assert_eq!(zone.feed(&[Event::Options { options: passing }]).conversation_values, None);
+        assert_eq!(zone.feed(&[Event::options(passing)]).conversation_values, None);
         // The agent stops: its empty list records nothing.
-        assert_eq!(zone.feed(&[Event::Options { options: Vec::new() }]).conversation_values, None);
+        assert_eq!(zone.feed(&[Event::options(Vec::new())]).conversation_values, None);
 
         // Nothing while the agent starts (a continue's values set back).
         let shown = with_lists().model.options().to_vec();
@@ -907,7 +907,7 @@ mod tests {
         let absorbed = starting.feed(&[
             Event::Conversation { conversation: super::super::harness::conversation(Continuation::Resume) },
             agent_state(AgentState::starting()),
-            Event::Options { options: shown },
+            Event::options(shown),
         ]);
         assert_eq!(absorbed.conversation_values, None);
     }

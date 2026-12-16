@@ -1498,7 +1498,7 @@ mod tests {
             prefix: false,
         };
         let compact = SlashCommand { name: "compact".into(), description: "Free up context".into(), hint: None, skill: None, sets: None, prefix: false };
-        zone.feed(&[Event::Commands { commands: vec![plan, compact] }]);
+        zone.feed(&[Event::commands(vec![plan, compact])]);
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(wait.contains("--- commands count=2 sets=1\n"), "{wait}");
         zone.model.typed("/pl", 3, false);
@@ -1508,7 +1508,7 @@ mod tests {
         if let OptionControl::Select { current, .. } = &mut options[0].kind {
             *current = "plan".into();
         }
-        zone.feed(&[Event::Options { options }]);
+        zone.feed(&[Event::options(options)]);
         zone.model.typed("/pl", 3, false);
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(wait.contains("/plan    Plan first  (On)\n"), "{wait}");
@@ -1669,7 +1669,7 @@ mod tests {
             recommended: None,
         };
         effort.default = Some(crate::agent::transcript::OptionDefault { choice: "default".into(), resolves_to: "high".into() });
-        zone.feed(&[Event::Options { options: vec![effort] }]);
+        zone.feed(&[Event::options(vec![effort])]);
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(
             wait.contains("--- option id=\"effort\" category=thought_level kind=select current=\"default\" name=\"Effort\" choices=1 default=\"default\" resolves=\"high\"\n"),
@@ -2099,8 +2099,8 @@ mod tests {
             recommended: Some("default".into()),
         };
         zone.feed(&[
-            Event::Commands { commands },
-            Event::Options { options: vec![mode] },
+            Event::commands(commands),
+            Event::options(vec![mode]),
             added(1, user("go")),
             turn(TurnState::Working),
             added(2, command_call("c1", "cargo test", Some("Run the tests"))),

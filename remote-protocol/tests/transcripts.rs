@@ -204,6 +204,24 @@ const BACKGROUND_FORMS: &[&str] = &[
     "client::AgentPage.thread=Some",
 ];
 
+/// The forms `agents-bounds-no-silent-loss` adds inside a `TRANSCRIPT`'s
+/// events (decision 5): a list's page (`ListPage`) and a select's choices
+/// continued on the next page (`MoreChoices`). The events are
+/// `brindle-transcript`'s, carried unread, so they are read as JSON.
+fn list_page_forms(events: &[serde_json::Value]) -> Vec<&'static str> {
+    let mut forms = Vec::new();
+    for event in events {
+        if event.get("page").is_some() {
+            forms.push("transcript::ListPage");
+        }
+        if event.get("more").is_some() {
+            forms.push("transcript::MoreChoices");
+        }
+    }
+    forms
+}
+const LIST_PAGE_FORMS: &[&str] = &["transcript::ListPage", "transcript::MoreChoices"];
+
 /// Whether a `USAGE` asks since a day or for all time.
 fn usage_since_form(usage: &client::Usage) -> &'static str {
     match usage.since {
@@ -374,6 +392,7 @@ fn expected_forms() -> Vec<&'static str> {
         ROW_STATE_FORMS,
         BACKGROUND_FORMS,
         GOAL_ACTION_FORMS,
+        LIST_PAGE_FORMS,
     ]
     .concat()
 }
@@ -505,6 +524,7 @@ impl Step {
                 }
                 if let client::ToClient::Transcript(transcript) = message {
                     forms.extend(thread_form(transcript.thread, "client::Transcript.thread=Some"));
+                    forms.extend(list_page_forms(&transcript.events));
                 }
                 if let client::ToClient::AgentPage(page) = message {
                     forms.extend(thread_form(page.thread, "client::AgentPage.thread=Some"));
@@ -3891,6 +3911,59 @@ fn fake_options(mode: &str, model: &str, fast: bool) -> serde_json::Value {
 /// shipped (its design decisions 2 and 4).
 fn options_transcripts() -> Vec<Transcript> {
     vec![
+        // `agents-bounds-no-silent-loss` decision 11: protocol 4, amended
+        // in place before it shipped.
+        Transcript {
+            name: "client-agent-commands-paged",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 with lists in pages: an agent session's commands in two pages, then its options in two, the model option's choices continued on the second with more.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 1,
+                    command: "fake-acp-agent".into(),
+                    args: vec!["--script".into(), "/home/u/long.script".into()],
+                    cwd: Some("~/src".into()),
+                    env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+                    policy: Policy::Detach,
+                    profile: Some("Agent".into()),
+                    ..Default::default()
+                })),
+                s(client::ToClient::Spawned(client::Spawned {
+                    req: 1,
+                    session: 1,
+                    pid: 5000,
+                    key: KEY.into(),
+                })),
+                transcript(
+                    1,
+                    vec![
+                        json!({"event": "commands", "page": {"index": 0, "count": 2}, "commands": [
+                            {"name": "compact", "description": "Summarize the conversation", "hint": "<instructions>"},
+                        ]}),
+                        json!({"event": "commands", "page": {"index": 1, "count": 2}, "commands": [
+                            {"name": "review", "description": "Review the changes"},
+                        ]}),
+                        json!({"event": "options", "page": {"index": 0, "count": 2}, "options": [
+                            {"id": "model", "name": "Model", "category": {"category": "model"},
+                             "kind": {"control": "select", "current": "opus", "choices": [
+                                 {"value": "opus", "name": "Opus", "description": "The largest model"},
+                             ]}},
+                        ]}),
+                        json!({"event": "options", "page": {"index": 1, "count": 2},
+                               "more": {"option": "model", "choices": [
+                                   {"value": "sonnet", "name": "Sonnet", "description": "A balanced model"},
+                               ]},
+                               "options": [
+                                   {"id": "fast", "name": "Fast mode", "category": {"category": "other", "name": "speed"},
+                                    "kind": {"control": "toggle", "on": false}},
+                               ]}),
+                        ready(),
+                    ],
+                ),
+            ],
+        },
         Transcript {
             name: "client-agent-set-option",
             protocol: Protocol::Client4,
@@ -4303,6 +4376,31 @@ fn session_list_transcripts() -> Vec<Transcript> {
                 choose(3, 1, None),
                 ok(3),
                 transcript(1, vec![conversation("resume_and_load"), ready()]),
+            ],
+        },
+        // `agents-bounds-no-silent-loss` decision 10: protocol 4, amended
+        // in place before it shipped.
+        Transcript {
+            name: "client-agent-list-long-page",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 with Brindle's list cursor: a reply whose next reads on through the agent's long page (its first 256 rows shown here as two), the rest of that page with a next naming the agent's next page, and a cursor no reply gave refused.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                spawn_choosing(1),
+                spawned(1, 1, 5000),
+                transcript(1, vec![choosing(None)]),
+                list(2, 1, None),
+                conversations(
+                    2,
+                    1,
+                    vec![listed("sess-001", Some("Fix the upload test"), None), listed("sess-002", None, None)],
+                    Some("b1:256:"),
+                ),
+                list(3, 1, Some("b1:256:")),
+                conversations(3, 1, vec![listed("sess-257", None, Some("2026-11-20T09:00:00.125Z"))], Some("b1:0:page-2")),
+                list(4, 1, Some("page-2")),
+                error(Some(4), Some(1), "session 1: the cursor isn't one this session gave"),
             ],
         },
         Transcript {
@@ -4787,7 +4885,7 @@ fn paging_transcripts() -> Vec<Transcript> {
         Transcript {
             name: "holder-checkpoint-append-refused",
             protocol: Protocol::Holder,
-            about: "H1 with appended checkpoints refused: an append onto a session with no stored checkpoint, one announcing more than the 64 MiB limit, and on the next core's connection one from a core that negotiated version 2.",
+            about: "H1 with appended checkpoints refused: an append onto a session with no stored checkpoint, one announcing more than the 96 MiB limit, and on the next core's connection one from a core that negotiated version 2.",
             steps: [
                 vec![
                     ch(holder::ToHolder::Hello(holder::Hello {
@@ -4825,7 +4923,7 @@ fn paging_transcripts() -> Vec<Transcript> {
                     })),
                     h(holder::ToCore::Error(holder::ErrorMessage {
                         session: Some(2),
-                        message: "session 2's blob is 67108865 bytes; the limit is 67108864".into(),
+                        message: "session 2's blob is 100663297 bytes; the limit is 100663296".into(),
                     })),
                     ch(holder::ToHolder::Goodbye(holder::Goodbye { handover: false })),
                     ch(holder::ToHolder::Hello(holder::Hello {

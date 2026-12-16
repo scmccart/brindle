@@ -1,17 +1,15 @@
 use brindle_remote_protocol::RequestId;
 use brindle_remote_protocol::client::ListedConversation;
-use brindle_remote_protocol::serde_json::Value;
 use brindle_term_core::directory::same_dir;
 use brindle_term_core::shell_integration::PathStyle;
 use brindle_transcript::clean;
 
-use crate::acp::envelope::RpcError;
-use crate::acp::forms::{Failure, ListStage, Listing};
+use crate::acp::forms::{Failure, ListStage, ListedRow, Listing};
 
 use super::lifecycle::{Phase, Start};
 use super::login::AfterLogin;
 use super::text::session_title;
-use super::{Moment, Refused, Step};
+use super::{Answer, Moment, Refused, Step};
 
 /// The most conversations a list's answer gives (`agents-session-list`
 /// decision 2); the rest are dropped, the agent's cursor kept.
@@ -25,15 +23,80 @@ pub const MAX_LISTED_TIME: usize = 64;
 /// codex-acp's cursors carry the whole index position (OpenSpec change
 /// `agents-air-session-management`, decision 13).
 pub const MAX_CURSOR: usize = 16 * 1024;
+/// The longest cursor a client may pass, in bytes: a [`ListCursor`] holding
+/// a [`MAX_CURSOR`] agent cursor, with room for its prefix and skip
+/// (OpenSpec change `agents-bounds-no-silent-loss`, decision 10).
+pub const MAX_LIST_CURSOR: usize = MAX_CURSOR + 32;
+
+/// Brindle's own list cursor, which a client passes back unread
+/// (`agents-bounds-no-silent-loss`, decision 10): the agent's cursor that
+/// produced a page (none for its first) and how many of that page's rows
+/// were already served. It lets a page past [`MAX_LISTED`] be read on
+/// from where the last reply stopped, the core keeping no list.
+///
+/// Its fields are private (`types R11`): an agent cursor it holds is never
+/// empty and within [`MAX_CURSOR`], so every cursor encodes to one that
+/// parses back to it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListCursor {
+    agent: Option<String>,
+    skip: u32,
+}
+
+impl ListCursor {
+    /// The prefix of every encoded cursor, naming its shape.
+    const PREFIX: &str = "b1:";
+
+    /// A cursor reading the agent's page asked with `agent` from its row
+    /// `skip`; an empty agent cursor or one past [`MAX_CURSOR`] is none,
+    /// as [`page`] keeps the agent's.
+    pub fn new(agent: Option<String>, skip: u32) -> Self {
+        Self {
+            agent: agent.filter(|cursor| !cursor.is_empty() && cursor.len() <= MAX_CURSOR),
+            skip,
+        }
+    }
+
+    /// The cursor as the client gets it: `b1:<skip>:<agent cursor>`, the
+    /// agent's cursor empty when there is none (a kept one never is).
+    pub fn encode(&self) -> String {
+        format!("{}{}:{}", Self::PREFIX, self.skip, self.agent.as_deref().unwrap_or(""))
+    }
+
+    /// A client's cursor, read back: one this session's replies give, or
+    /// [`Refused::BadCursor`]; past [`MAX_LIST_CURSOR`] bytes it is refused
+    /// by its length first.
+    pub fn parse(text: &str) -> Result<Self, Refused> {
+        if text.len() > MAX_LIST_CURSOR {
+            return Err(Refused::TooLongToList {
+                what: "cursor",
+                len: text.len(),
+            });
+        }
+        let (skip, agent) = text
+            .strip_prefix(Self::PREFIX)
+            .and_then(|rest| rest.split_once(':'))
+            .ok_or(Refused::BadCursor)?;
+        if skip.is_empty() || !skip.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(Refused::BadCursor);
+        }
+        let skip = skip.parse::<u32>().map_err(|_| Refused::BadCursor)?;
+        if agent.len() > MAX_CURSOR {
+            return Err(Refused::BadCursor);
+        }
+        Ok(Self::new(Some(agent.to_owned()), skip))
+    }
+}
 
 /// A page of the agent's conversations for a client's list, bounded and
 /// cleaned, in the agent's order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Page {
     pub conversations: Vec<ListedConversation>,
-    pub next: Option<String>,
-    /// The agent's entries in this directory left out as unreadable, for
-    /// the core's log.
+    /// Where the next page starts, which the client gets encoded.
+    pub next: Option<ListCursor>,
+    /// The agent's entries left out as unreadable, from the page's `skip`
+    /// on, for the core's log.
     pub unreadable: usize,
     /// Whether the page came from the agent's AIR index, which says each
     /// row's archive, state and last prompt (decision 8).
@@ -92,18 +155,14 @@ impl Step<'_> {
         if self.s.rpc.listing().is_some() {
             return Err(Refused::ListBusy);
         }
-        if let Some(cursor) = cursor.as_ref().filter(|cursor| cursor.len() > MAX_CURSOR) {
-            return Err(Refused::TooLongToList {
-                what: "cursor",
-                len: cursor.len(),
-            });
-        }
+        // Parsed at the boundary (`types R6`): only a cursor a reply gave.
+        let cursor = cursor.as_deref().map(ListCursor::parse).transpose()?.unwrap_or_default();
         let index = self.s.air.index.then_some(if archived {
             ListStage::Archived
         } else {
             ListStage::Unarchived
         });
-        let line = self.s.rpc.list(req, &self.s.cwd, cursor.as_deref(), index);
+        let line = self.s.rpc.list(req, &self.s.cwd, cursor.agent.as_deref(), cursor.skip, index);
         self.out.stdin.extend(line);
         // The list itself isn't kept (flag 4), but the id it took is: a
         // restored session never sends another request under it, so the
@@ -112,32 +171,34 @@ impl Step<'_> {
         Ok(())
     }
 
-    /// The agent's answer to the list for `req`: the session's directory's
-    /// conversations, bounded; or its error, a login it needs included,
-    /// which a choosing or ready agent then waits for as for any request.
-    pub(super) fn listed(&mut self, req: RequestId, result: Result<Value, &RpcError>) {
+    /// The agent's answer to the list for `req`, asked with `asked`: the
+    /// session's directory's conversations from its `skip` on, bounded; or
+    /// its error, a login it needs included, which a choosing or ready
+    /// agent then waits for as for any request.
+    pub(super) fn listed(&mut self, req: RequestId, asked: ListCursor, result: Answer<'_>) {
         let result = match result {
-            Ok(value) => match self.s.rpc.dialect().list_result(&value) {
+            Answer::Result(value) => match self.s.rpc.dialect().list_result(&value) {
                 Ok(listing) => Ok(Page {
                     index: self.s.air.index,
-                    ..page(listing, &self.s.cwd, self.s.style)
+                    ..page(listing, &asked, &self.s.cwd, self.s.style)
                 }),
                 Err(_) => Err("the agent's answer to the list isn't one Brindle can read".to_owned()),
             },
             // A choosing agent waits for the login, then chooses again
             // (decision 1); a ready one keeps its conversation, and its
             // next prompt finds the login needed as any prompt would.
-            Err(error) if self.s.rpc.dialect().failure(error) == Failure::AuthRequired => {
+            Answer::Error(error) if self.s.rpc.dialect().failure(error) == Failure::AuthRequired => {
                 if let Phase::Choosing { greeting } = &self.s.phase {
                     let greeting = greeting.clone();
                     self.login_required(error, greeting, AfterLogin::Start(Start::Choose));
                 }
                 Err(Refused::LoginRequired.to_string())
             }
-            Err(error) => Err(format!(
+            Answer::Error(error) => Err(format!(
                 "the agent couldn't list its conversations: {}",
                 clean(&error.message)
             )),
+            Answer::Unread(unread) => Err(format!("the agent's answer to the list {}", unread.cause())),
         };
         self.out.listed = Some(ListAnswer { req, result });
     }
@@ -151,24 +212,34 @@ impl Step<'_> {
 /// titles as [`session_title`] keeps them; a time past
 /// [`MAX_LISTED_TIME`] bytes, or holding a control character, left out;
 /// and the agent's cursor kept only within [`MAX_CURSOR`] bytes.
-pub fn page(listing: Listing, cwd: &str, style: PathStyle) -> Page {
-    let mut page = Page {
-        next: listing
-            .next
-            .filter(|cursor| !cursor.is_empty() && cursor.len() <= MAX_CURSOR),
-        unreadable: listing.unreadable,
-        ..Page::default()
-    };
-    for listed in listing.conversations {
+///
+/// The page reads the agent's rows from `asked.skip` on, each counted
+/// whether it is kept or not, and its `next` (`agents-bounds-no-silent-loss`,
+/// decision 10) reads on from the row it stopped at while the agent's
+/// page has rows left, then from the agent's next page.
+pub fn page(listing: Listing, asked: &ListCursor, cwd: &str, style: PathStyle) -> Page {
+    let total = listing.rows.len();
+    let from = usize::try_from(asked.skip).unwrap_or(usize::MAX).min(total);
+    let mut page = Page::default();
+    let mut read = from;
+    for row in listing.rows.into_iter().skip(from) {
+        if page.conversations.len() == MAX_LISTED {
+            break;
+        }
+        read += 1;
+        let listed = match row {
+            ListedRow::Read(listed) => listed,
+            ListedRow::Unreadable => {
+                page.unreadable += 1;
+                continue;
+            }
+        };
         if !same_dir(&listed.cwd, cwd, style) {
             continue;
         }
         if listed.id.is_empty() || listed.id.len() > MAX_LISTED_ID || listed.id.chars().any(char::is_control) {
             page.unreadable += 1;
             continue;
-        }
-        if page.conversations.len() == MAX_LISTED {
-            break;
         }
         page.conversations.push(ListedConversation {
             id: listed.id,
@@ -179,6 +250,19 @@ pub fn page(listing: Listing, cwd: &str, style: PathStyle) -> Page {
             prompted: listed.air.prompted.filter(|time| usable_time(time)),
         });
     }
+    let agent_next = listing.next.filter(|cursor| !cursor.is_empty() && cursor.len() <= MAX_CURSOR);
+    page.next = if read < total {
+        // A line holds far fewer than `u32::MAX` rows.
+        u32::try_from(read).ok().map(|skip| ListCursor {
+            agent: asked.agent.clone(),
+            skip,
+        })
+    } else {
+        agent_next.map(|agent| ListCursor {
+            agent: Some(agent),
+            skip: 0,
+        })
+    };
     page
 }
 
@@ -325,7 +409,7 @@ mod tests {
             .expect("the list's answer");
         // Read here as the decoder reads it, which the reducer never names
         // (ports R14): each entry's id, cwd, title and time.
-        let conversations = answer["result"]["sessions"]
+        let rows = answer["result"]["sessions"]
             .as_array()
             .unwrap()
             .iter()
@@ -336,12 +420,16 @@ mod tests {
                 updated: sent["updatedAt"].as_str().map(str::to_owned),
                 ..Listed::default()
             })
+            .map(ListedRow::Read)
             .collect();
-        let listing = Listing { conversations, next: None, unreadable: 0 };
-        assert!(listing.conversations.len() > 2, "every directory's");
+        let listing = Listing { rows, next: None };
+        assert!(listing.rows.len() > 2, "every directory's");
         let cwd = r"C:\Users\user\AppData\Local\Temp\brindle-capture-zf6b87z3";
-        let ids: Vec<String> =
-            page(listing, cwd, PathStyle::Windows).conversations.into_iter().map(|listed| listed.id).collect();
+        let ids: Vec<String> = page(listing, &ListCursor::default(), cwd, PathStyle::Windows)
+            .conversations
+            .into_iter()
+            .map(|listed| listed.id)
+            .collect();
         assert_eq!(ids, ["798fc560-2af7-4dc7-95e4-913860810fb4", "08e028ca-6e67-4c12-baae-4f1a10c5b94c"]);
         assert!(same_dir("/C:/Users/u/", r"c:\users\U", PathStyle::Windows));
         assert!(!same_dir("/home/U", "/home/u", PathStyle::Posix), "a Unix path keeps its case");
@@ -353,9 +441,9 @@ mod tests {
     }
 
     fn kept(cwds: &[&str], cwd: &str, style: PathStyle) -> Vec<String> {
-        let conversations = cwds.iter().enumerate().map(|(n, dir)| listed_in(&format!("c{n}"), dir)).collect();
-        let listing = Listing { conversations, next: None, unreadable: 0 };
-        page(listing, cwd, style).conversations.into_iter().map(|listed| listed.id).collect()
+        let rows = cwds.iter().enumerate().map(|(n, dir)| ListedRow::Read(listed_in(&format!("c{n}"), dir))).collect();
+        let listing = Listing { rows, next: None };
+        page(listing, &ListCursor::default(), cwd, style).conversations.into_iter().map(|listed| listed.id).collect()
     }
 
     /// OpenSpec change `directory-normalization`, decision 5: the session's
@@ -373,7 +461,7 @@ mod tests {
     #[test]
     fn a_list_asks_for_the_sessions_directory_and_answers_with_its_conversations_only() {
         let mut agent = Agent::choosing_offering(listing_offered());
-        let out = agent.list(9, Some("p1"));
+        let out = agent.list(9, Some("b1:0:p1"));
         assert_eq!(out.reply, Some(Ok(())));
         // Its id is kept before it goes, though the list isn't (flag 4).
         assert_eq!(out.checkpoint, Some(Moment::BeforeRequest));
@@ -407,7 +495,7 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(page.next.as_deref(), Some("p2"));
+        assert_eq!(page.next, Some(ListCursor { agent: Some("p2".into()), skip: 0 }));
         assert_eq!(page.unreadable, 1);
         // The answer changes nothing in the log.
         assert!(out.events.is_empty());
@@ -422,14 +510,17 @@ mod tests {
         assert_eq!(agent.list(1, None).reply, Some(Ok(())));
         assert_eq!(agent.list(2, None).reply, Some(Err(Refused::ListBusy)));
         let mut ready = Agent::ready_offering(listing_offered());
-        let long = "c".repeat(MAX_CURSOR + 1);
+        let long = "c".repeat(MAX_LIST_CURSOR + 1);
         assert_eq!(
             ready.list(3, Some(&long)).reply,
             Some(Err(Refused::TooLongToList {
                 what: "cursor",
-                len: MAX_CURSOR + 1
+                len: MAX_LIST_CURSOR + 1
             }))
         );
+        // A cursor no reply gave sends the agent nothing.
+        assert_eq!(ready.list(3, Some("p1")).reply, Some(Err(Refused::BadCursor)));
+        assert!(!ready.sent_methods().contains(&"session/list"));
         // A ready agent lists too, during a turn included (flag 8).
         ready.turn("one");
         assert_eq!(ready.list(4, None).reply, Some(Ok(())));
@@ -457,6 +548,26 @@ mod tests {
         let id = agent.last("session/list")["id"].as_u64().unwrap();
         let out = agent.feed(&result(id, json!({"sessions": "none"})));
         assert!(matches!(out.listed, Some(ListAnswer { req: 10, result: Err(_) })));
+    }
+
+    /// `agents-bounds-no-silent-loss` task 2.1 and the scenario "A list's
+    /// answer too long".
+    #[test]
+    fn a_list_answer_too_long_or_unreadable_is_an_error_saying_so() {
+        let mut agent = Agent::choosing_offering(listing_offered());
+        agent.small_lines();
+        agent.list(9, None);
+        let id = agent.last("session/list")["id"].as_u64().unwrap();
+        let out = agent.feed(&long_answer(id));
+        let said = format!("the agent's answer to the list {}", long_cause(id));
+        assert_eq!(out.listed, Some(ListAnswer { req: 9, result: Err(said) }));
+        agent.list(10, None);
+        let id = agent.last("session/list")["id"].as_u64().unwrap();
+        let out = agent.feed(&bad_answer(id));
+        let said = "the agent's answer to the list isn't one Brindle can read".to_owned();
+        assert_eq!(out.listed, Some(ListAnswer { req: 10, result: Err(said) }));
+        assert!(matches!(agent.s.phase(), Phase::Choosing { .. }));
+        assert!(agent.notices().is_empty(), "{:?}", agent.notices());
     }
 
     #[test]
@@ -507,7 +618,7 @@ mod tests {
 
     #[test]
     fn a_page_is_bounded_and_keeps_the_agents_order_and_cursor() {
-        let conversations = (0..MAX_LISTED + 10)
+        let rows = (0..MAX_LISTED + 10)
             .map(|n| Listed {
                 id: format!("s{n}"),
                 cwd: "/w".into(),
@@ -519,32 +630,34 @@ mod tests {
                 cwd: "/w".into(),
                 ..Listed::default()
             }])
+            .map(ListedRow::Read)
             .collect();
         let listing = Listing {
-            conversations,
+            rows,
             next: Some("more".into()),
-            unreadable: 2,
         };
-        let page = page(listing, "/w", PathStyle::Posix);
+        let first = ListCursor::default();
+        let page = page(listing, &first, "/w", PathStyle::Posix);
         assert_eq!(page.conversations.len(), MAX_LISTED);
         assert_eq!(page.conversations[0].id, "s0");
         assert_eq!(page.conversations[MAX_LISTED - 1].id, format!("s{}", MAX_LISTED - 1));
-        assert_eq!(page.next.as_deref(), Some("more"));
+        // Rows remain, so the next page reads on from them.
+        assert_eq!(page.next, Some(ListCursor { agent: None, skip: MAX_LISTED as u32 }));
         let long_cursor = Listing {
             next: Some("c".repeat(MAX_CURSOR + 1)),
             ..Listing::default()
         };
-        assert_eq!(super::page(long_cursor, "/w", PathStyle::Posix).next, None);
+        assert_eq!(super::page(long_cursor, &first, "/w", PathStyle::Posix).next, None);
         let long_title = Listing {
-            conversations: vec![Listed {
+            rows: vec![ListedRow::Read(Listed {
                 id: "a".into(),
                 cwd: "/".into(),
                 title: Some("t".repeat(MAX_SESSION_TITLE * 2)),
                 ..Listed::default()
-            }],
+            })],
             ..Listing::default()
         };
-        let title = super::page(long_title, "/", PathStyle::Posix).conversations[0].title.clone().unwrap();
+        let title = super::page(long_title, &first, "/", PathStyle::Posix).conversations[0].title.clone().unwrap();
         assert_eq!(title.chars().count(), MAX_SESSION_TITLE);
         assert!(title.ends_with('…'));
     }
@@ -607,12 +720,158 @@ mod tests {
         assert_eq!(MAX_CURSOR, 16 * 1024);
         let mut agent = Agent::managing();
         let cursor = "c".repeat(MAX_CURSOR);
-        let out = agent.cmd(Command::List { req: 9, cursor: Some(cursor.clone()), archived: false });
+        let wrapped = ListCursor { agent: Some(cursor.clone()), skip: u32::MAX }.encode();
+        assert!(wrapped.len() <= MAX_LIST_CURSOR);
+        let out = agent.cmd(Command::List { req: 9, cursor: Some(wrapped), archived: false });
         assert_eq!(out.reply, Some(Ok(())));
         assert_eq!(agent.last("session/list")["params"]["cursor"], cursor.as_str());
-        let longer = "c".repeat(MAX_CURSOR + 1);
+        let longer = format!("b1:0:{}", "c".repeat(MAX_CURSOR + 1));
         let mut agent = Agent::managing();
         let out = agent.cmd(Command::List { req: 9, cursor: Some(longer), archived: false });
-        assert!(matches!(out.reply, Some(Err(Refused::TooLongToList { .. }))));
+        assert_eq!(out.reply, Some(Err(Refused::BadCursor)), "within the bound, but no reply gives it");
+    }
+
+    // --- a long page read on (agents-bounds-no-silent-loss, decision 10) --
+
+    #[test]
+    fn a_list_cursor_parses_back_and_one_no_reply_gave_is_refused() {
+        for cursor in [
+            ListCursor::default(),
+            ListCursor { agent: None, skip: 256 },
+            ListCursor { agent: Some("p:2".into()), skip: 0 },
+            ListCursor { agent: Some("c".repeat(MAX_CURSOR)), skip: u32::MAX },
+        ] {
+            assert_eq!(ListCursor::parse(&cursor.encode()), Ok(cursor.clone()), "{cursor:?}");
+        }
+        assert_eq!(ListCursor::default().encode(), "b1:0:");
+        for bad in ["", "p1", "b2:0:p1", "b1:", "b1:p1", "b1::p1", "b1:x:p1", "b1:+1:p1", "b1:4294967296:p1"] {
+            assert_eq!(ListCursor::parse(bad), Err(Refused::BadCursor), "{bad:?}");
+        }
+        let long = format!("b1:0:{}", "c".repeat(MAX_LIST_CURSOR));
+        assert_eq!(
+            ListCursor::parse(&long),
+            Err(Refused::TooLongToList { what: "cursor", len: long.len() })
+        );
+    }
+
+    /// `types R11`: however it is built, a cursor encodes to one that parses
+    /// back to it; an empty or over-long agent cursor is none.
+    #[test]
+    fn every_cursor_built_encodes_to_one_that_parses_back() {
+        for (agent, skip) in [
+            (None, 0),
+            (Some(String::new()), 3),
+            (Some("p2".to_owned()), 0),
+            (Some("c".repeat(MAX_CURSOR)), u32::MAX),
+            (Some("c".repeat(MAX_CURSOR + 1)), 7),
+        ] {
+            let cursor = ListCursor::new(agent, skip);
+            assert_eq!(ListCursor::parse(&cursor.encode()), Ok(cursor.clone()), "{cursor:?}");
+        }
+        assert_eq!(ListCursor::new(Some(String::new()), 3), ListCursor::new(None, 3));
+        assert_eq!(ListCursor::new(Some("c".repeat(MAX_CURSOR + 1)), 7), ListCursor::new(None, 7));
+    }
+
+    /// A client's cursor is bytes from outside the process (`railway R5`):
+    /// mutated encodings never panic, and what parses encodes back the same.
+    #[test]
+    fn mutated_list_cursors_never_panic_and_what_parses_round_trips() {
+        let mut state: u64 = 0x115f_c0de_0010;
+        let mut below = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n.max(1) as u64) as usize
+        };
+        let alphabet = b"b1:0123456789x\xc3\xa9 +-";
+        for round in 0..5000 {
+            let seed = ListCursor { agent: (round % 3 != 0).then(|| format!("p{round}")), skip: round };
+            let mut bytes = seed.encode().into_bytes();
+            for _ in 0..1 + below(4) {
+                let at = below(bytes.len() + 1);
+                match below(3) {
+                    0 if at < bytes.len() => {
+                        bytes.remove(at);
+                    }
+                    1 if at < bytes.len() => bytes[at] = alphabet[below(alphabet.len())],
+                    _ => bytes.insert(at, alphabet[below(alphabet.len())]),
+                }
+            }
+            let text = String::from_utf8_lossy(&bytes);
+            if let Ok(cursor) = ListCursor::parse(&text) {
+                assert_eq!(ListCursor::parse(&cursor.encode()), Ok(cursor.clone()), "{text:?}");
+            }
+        }
+    }
+
+    /// `rows` conversations `r0`… in `/home/u/src`, answering a list.
+    fn rows_answer(rows: usize, next: Option<&str>) -> Value {
+        let sessions: Vec<Value> =
+            (0..rows).map(|n| json!({"sessionId": format!("r{n}"), "cwd": "/home/u/src"})).collect();
+        json!({"sessions": sessions, "nextCursor": next})
+    }
+
+    /// Lists with `cursor`, answers with `answer`, and gives the page and
+    /// the cursor the agent was asked with.
+    fn list_once(agent: &mut Agent, req: RequestId, cursor: Option<&str>, answer: Value) -> (Page, Value) {
+        assert_eq!(agent.list(req, cursor).reply, Some(Ok(())));
+        let list = agent.last("session/list").clone();
+        let out = agent.feed(&result(list["id"].as_u64().unwrap(), answer));
+        (listed_ok(&out).clone(), list["params"]["cursor"].clone())
+    }
+
+    fn ids(page: &Page) -> Vec<String> {
+        page.conversations.iter().map(|listed| listed.id.clone()).collect()
+    }
+
+    #[test]
+    fn a_long_page_with_a_cursor_gives_256_then_the_rest_then_the_agents_next_page() {
+        let mut agent = Agent::ready_offering(listing_offered());
+        let (first, asked) = list_once(&mut agent, 1, None, rows_answer(400, Some("p2")));
+        assert_eq!(asked, Value::Null);
+        assert_eq!(first.conversations.len(), MAX_LISTED);
+        assert_eq!(first.next, Some(ListCursor { agent: None, skip: 256 }));
+        let next = first.next.as_ref().map(ListCursor::encode);
+        let (second, asked) = list_once(&mut agent, 2, next.as_deref(), rows_answer(400, Some("p2")));
+        assert_eq!(asked, Value::Null, "the same page asked for again");
+        let want: Vec<String> = (256..400).map(|n| format!("r{n}")).collect();
+        assert_eq!(ids(&second), want);
+        assert_eq!(second.next, Some(ListCursor { agent: Some("p2".into()), skip: 0 }));
+        let next = second.next.as_ref().map(ListCursor::encode);
+        let (_, asked) = list_once(&mut agent, 3, next.as_deref(), rows_answer(1, None));
+        assert_eq!(asked, "p2", "the agent's next page asked with its cursor");
+    }
+
+    #[test]
+    fn a_long_page_without_a_cursor_gives_256_then_the_rest_and_no_next() {
+        let mut agent = Agent::ready_offering(listing_offered());
+        let (first, _) = list_once(&mut agent, 1, None, rows_answer(400, None));
+        assert_eq!(first.conversations.len(), MAX_LISTED);
+        let next = first.next.as_ref().map(ListCursor::encode);
+        assert_eq!(next.as_deref(), Some("b1:256:"));
+        let (second, _) = list_once(&mut agent, 2, next.as_deref(), rows_answer(400, None));
+        assert_eq!(second.conversations.len(), 144);
+        assert_eq!(second.next, None);
+    }
+
+    #[test]
+    fn rows_of_another_directory_and_unreadable_ones_count_toward_skip() {
+        // 10 of another directory, 2 unreadable, 1 with a bad id, then 300.
+        let mut sessions: Vec<Value> =
+            (0..10).map(|n| json!({"sessionId": format!("o{n}"), "cwd": "/elsewhere"})).collect();
+        sessions.extend([json!({"cwd": "/home/u/src"}), json!("not a row"), json!({"sessionId": "", "cwd": "/home/u/src"})]);
+        sessions.extend((0..300).map(|n| json!({"sessionId": format!("r{n}"), "cwd": "/home/u/src"})));
+        let answer = json!({"sessions": sessions});
+        let mut agent = Agent::ready_offering(listing_offered());
+        let (first, _) = list_once(&mut agent, 1, None, answer.clone());
+        assert_eq!(first.conversations.len(), MAX_LISTED);
+        assert_eq!(first.unreadable, 3);
+        assert_eq!(first.next, Some(ListCursor { agent: None, skip: 13 + 256 }));
+        let next = first.next.as_ref().map(ListCursor::encode);
+        let (second, _) = list_once(&mut agent, 2, next.as_deref(), answer);
+        let want: Vec<String> = (256..300).map(|n| format!("r{n}")).collect();
+        assert_eq!(ids(&second), want);
+        assert_eq!(second.unreadable, 0, "rows before skip aren't counted again");
+        assert_eq!(second.next, None);
     }
 }

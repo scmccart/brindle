@@ -40,6 +40,8 @@ mod agent_turn;
 mod air_extensions;
 #[path = "agents/background_work.rs"]
 mod background_work;
+#[path = "agents/bounds.rs"]
+mod bounds;
 #[path = "agents/checkpoint_deltas.rs"]
 mod checkpoint_deltas;
 #[path = "agents/clear_rename.rs"]
@@ -376,11 +378,11 @@ fn shape(event: &Event) -> String {
         },
         Event::Rewound { from } => format!("rewound {from}"),
         Event::Window { from, earlier } => format!("window {from} {earlier}"),
-        Event::Commands { commands } => format!(
+        Event::Commands { commands, .. } => format!(
             "commands {}",
             commands.iter().map(|command| command.name.as_str()).collect::<Vec<_>>().join(" ")
         ),
-        Event::Options { options } => format!(
+        Event::Options { options, .. } => format!(
             "options {}",
             options.iter().map(|option| option.id.as_str()).collect::<Vec<_>>().join(" ")
         ),
@@ -875,6 +877,50 @@ fn with_options(dir: &Path, name: &str, capabilities: &str) -> (AgentScript, Pat
         .step(options_answer("default", true))
         .step(commands_step(&["compact", "review"]));
     (script, record)
+}
+
+/// `agents-bounds-no-silent-loss` task 4.7: a script whose agent answers
+/// `session/new` with a model option of 300 choices at `m280`, each with a
+/// 1 KiB description of quotes (which escape to past the 512 KiB budget at
+/// 256 choices), and then sends 200 commands with 1 KiB descriptions; the
+/// test adds the rest.
+fn with_long_lists(dir: &Path, name: &str, capabilities: &str) -> (AgentScript, PathBuf) {
+    let (mut script, record) = initialized(dir, name, capabilities);
+    let choices: Vec<Value> = (0..300)
+        .map(|n| json!({"value": format!("m{n}"), "name": format!("M{n}"), "description": "\"".repeat(1024)}))
+        .collect();
+    let options = json!([{"id": "model", "name": "Model", "category": "model", "type": "select",
+        "currentValue": "m280", "options": choices}]);
+    let commands: Vec<Value> = (0..200)
+        .map(|n| json!({"name": format!("c{n:03}"), "description": "d".repeat(1024)}))
+        .collect();
+    script
+        .step("expect session/new")
+        .step(format!("respond {}", json!({"sessionId": "s1", "configOptions": options})))
+        .step(update(json!({"sessionUpdate": "available_commands_update", "availableCommands": commands})));
+    (script, record)
+}
+
+/// The warning [`with_long_lists`]' model option gives.
+const LONG_MODEL_WARNING: &str = "Model: the last 44 of its choices aren't listed";
+
+/// Whether `log` holds [`with_long_lists`]' lists as the client should:
+/// every command whole, and 256 choices with `m280` the current among
+/// them, their descriptions shortened.
+fn holds_long_lists(log: &Transcript) -> bool {
+    let commands_whole = log.commands().len() == 200
+        && log.commands().iter().all(|command| command.description.len() == 1024);
+    let model = log.options().iter().find(|option| option.id == "model");
+    let choices_kept = model.is_some_and(|option| match &option.kind {
+        OptionControl::Select { current, choices } => {
+            choices.len() == 256
+                && current == "m280"
+                && choices.iter().any(|choice| &choice.value == current)
+                && choices.iter().all(|choice| choice.description.as_ref().is_some_and(|text| text.ends_with('…')))
+        }
+        OptionControl::Toggle { .. } => false,
+    });
+    commands_whole && choices_kept
 }
 
 fn choice(value: &str) -> client::OptionValue {

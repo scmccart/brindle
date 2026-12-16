@@ -182,6 +182,134 @@ fn a_truncated_tail_fails_the_turn_and_holds_the_waiting_prompt() {
     assert_eq!(prompts(&record), ["one", "three"]);
 }
 
+/// OpenSpec change `agents-bounds-no-silent-loss`, task 3.4 (decision 4):
+/// the agent asks a permission in output the truncated tail loses, then
+/// waits on it; the next core, failing the turn, cancels it, so the agent
+/// isn't left waiting.
+#[test]
+fn a_truncated_tail_cancels_the_turn_it_failed() {
+    let token = "token-agent-truncated-cancel";
+    let (mut dir, mut client) = agent_core("agent-truncated-cancel", &[]);
+    let filler: Vec<String> = (0..40)
+        .map(|n| {
+            let ping = json!({"jsonrpc": "2.0", "method": "_vendor/ping", "params": {"n": n, "pad": "p".repeat(64 * 1024)}});
+            format!("send {ping}")
+        })
+        .collect();
+    let (mut script, record) = started(&dir.path, "truncated-cancel");
+    script.step("expect session/prompt").step(ask("perm-1")).step(r#"expect-response "perm-1""#);
+    let gate = script.gate();
+    script.step(ask("lost-1"));
+    for step in filler {
+        script.step(step);
+    }
+    let finished = script.reached();
+    script.step("expect session/cancel");
+    let cancelled = script.reached();
+    script.step(stop("cancelled")).step("expect session/prompt").step(said("next turn")).step(stop("end_turn"));
+    let (id, pid) = queued_behind_a_permission(&mut client, &mut dir, &script.write(), &record);
+
+    kill(client.core_pid());
+    assert!(client.closes());
+    let mut test_core = TestCore::connect_to(&dir);
+    test_core.hello(7);
+    gate.open();
+    test_core.output_until(id, br#""n":39,"#);
+    reaches(&finished);
+    drop(test_core);
+    start_core(&dir.path, &[]).unwrap();
+    let mut client = TestClient::hello(&dir.path, token);
+    dir.track(client.core_pid());
+    let (start, _) = client.reconnect_replay();
+    assert_eq!((start.session, start.pid), (id, pid));
+    reaches(&cancelled);
+    let log = client.transcript_until(id, "has the prompt held", slot_is(held("two", HoldReason::OutputLost)));
+    assert_eq!(
+        *log.turn(),
+        TurnState::Failed { message: "output was lost while the terminal server restarted".into() }
+    );
+    assert!(permissions(&log).iter().all(|(_, entry)| !matches!(entry, Entry::Permission { outcome: None, .. })));
+
+    // The agent ended its turn, and the next prompt works.
+    client.prompt(id, "three").unwrap();
+    client.transcript_until(id, "has the next turn's end", |log| {
+        says(log).contains(&"agent: next turn".to_owned()) && *log.turn() == end(StopReason::EndTurn)
+    });
+    assert_eq!(prompts(&record), ["one", "three"]);
+}
+
+/// OpenSpec change `agents-bounds-no-silent-loss`, task 3.5: the core is
+/// killed part-way through a permission request of about 9.6 MiB, after it
+/// has checkpointed past the line's bound; the next core adopts the scan,
+/// reads the rest from the holder's tail, and answers `cancelled` for the
+/// request's id once the agent finishes the line.
+#[test]
+fn an_over_long_request_cut_by_a_core_kill_is_answered_by_the_next_core() {
+    let token = "token-agent-long-request-kill";
+    let (mut dir, mut client) = agent_core("agent-long-request-kill", &[]);
+    const PIECE: usize = 960 * 1024;
+    const BEFORE: usize = 10;
+    let head = r#"{"jsonrpc":"2.0","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"call_1","title":"Write a file"},"options":[{"optionId":"allow-once","name":"Allow","kind":"allow_once"}],"pad":""#;
+    let tail = r#""},"id":"p1"}"#;
+    let (mut script, record) = started(&dir.path, "long-request-kill");
+    script.step("expect session/prompt").step(format!("send-part {head}"));
+    let piece = "x".repeat(PIECE);
+    for _ in 0..BEFORE {
+        script.step(format!("send-part {piece}"));
+    }
+    let sent = script.reached();
+    let gate = script.gate();
+    // The rest, with what the last checkpoint left, within the holder's
+    // 1 MiB tail.
+    script.step(format!("send-part {}", "x".repeat(256 * 1024))).step(format!("send-raw {tail}"));
+    let rest = script.reached();
+    script.step(r#"expect-response "p1""#).step(said("went on")).step(stop("end_turn"));
+    let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
+    client.transcript_until(id, "is ready", ready);
+    client.prompt(id, "go").unwrap();
+    reaches(&sent);
+    // The core checkpoints each 512 KiB of the line past its bound; wait
+    // for the one within 576 KiB of what the agent sent.
+    let written = head.len() + BEFORE * PIECE;
+    let said = format!("session {id}: checkpointed past ");
+    until("the core checkpoints the line's scan", TIMEOUT, || {
+        dir.logs()
+            .lines()
+            .filter_map(|line| line.split_once(&said))
+            .filter_map(|(_, rest)| rest.split(' ').next()?.parse::<usize>().ok())
+            .any(|len| len + 576 * 1024 >= written)
+            .then_some(())
+    });
+
+    // The core logs a checkpoint as it queues it, behind the earlier ones,
+    // which hold the line whole (up to 8 MiB each), so the holder may store
+    // it well after. A spawn queued now goes to the same holder, which
+    // handles the core's messages in order: its `SPAWNED` means the holder
+    // has that checkpoint, and its tail is within 576 KiB of the line's end.
+    let (barrier, _) = client.spawn(programs::sleeps());
+    client.send(client::ToCore::Close(client::SessionRef { session: barrier }));
+    client.hung_up(barrier);
+
+    let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {
+        gate.open();
+        reaches(&rest);
+    });
+    client.reconnect_replay();
+    let log = client.transcript_until(id, "has the turn's end", |log| {
+        says(log).contains(&"agent: went on".to_owned()) && *log.turn() == end(StopReason::EndTurn)
+    });
+    assert_eq!(
+        responses(&record),
+        [json!({"jsonrpc": "2.0", "id": "p1", "result": {"outcome": {"outcome": "cancelled"}}})]
+    );
+    assert!(
+        notices(&log).iter().any(|notice| notice.contains("over the 8 MiB limit, which was answered cancelled")),
+        "{:?}",
+        notices(&log)
+    );
+    assert!(!dir.logs().contains("its stdout was truncated"), "{}", dir.logs());
+}
+
 /// OpenSpec change `agents-login`, task 5.2: the core is killed while the
 /// agent logs in, and the agent answers `authenticate` only once the next
 /// core has adopted it; that core carries the login on.
@@ -217,4 +345,22 @@ fn a_login_running_when_the_core_is_killed_is_carried_on_by_the_next_core() {
     );
     assert_eq!(methods(&record), ["initialize", "session/new", "authenticate", "session/new"]);
     assert_eq!(sent(&record, "session/new", 1)["id"], json!(4), "the request ids go on");
+}
+
+/// `agents-bounds-no-silent-loss` 4.7: lists the core sent in pages are
+/// restored whole by the next core, which replays them in pages.
+#[test]
+fn long_lists_survive_a_core_restart() {
+    let token = "token-agent-long-lists-kill";
+    let (mut dir, mut client) = agent_core("agent-long-lists-kill", &[]);
+    let (script, _) = with_long_lists(&dir.path, "long-lists-kill", RESUME_AND_LOAD);
+    let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
+    let before = client.transcript_until(id, "holds both long lists", holds_long_lists);
+
+    let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {});
+    client.reconnect_replay();
+    let log = client.transcript(id);
+    assert_eq!(log.commands(), before.commands());
+    assert_eq!(log.options(), before.options());
+    assert!(holds_long_lists(&log));
 }

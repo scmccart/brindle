@@ -16,6 +16,8 @@ use crate::acp::dialect::{Dialect, Unsupported};
 use crate::acp::envelope::Id;
 use crate::acp::forms::{OptionKey, PromptSupport};
 use crate::acp::lines::{Lines, Partial};
+use crate::acp::envelope::MAX_ID_LEN;
+use crate::acp::scan::{At, Field, MAX_KEY, MAX_METHOD, MAX_VERSION, Scan, ScanParts, Text};
 use crate::acp::plain::{self, Mode};
 use crate::acp::limits::{
     MAX_CHILD_LOGS, MAX_CHILD_OPEN_OUTPUTS, MAX_CHILDREN, MAX_PLAN_FILES, MAX_SESSION_ID, MAX_TERMINAL_ENV, MAX_TERMINAL_ID_LEN, MAX_TERMINAL_REQUESTS, MAX_TERMINALS,
@@ -220,7 +222,7 @@ pub(super) fn write_state(
 ) -> io::Result<()> {
     let mut lines = match session.process.lines.partial() {
         Partial::Collecting(_) => json!({ "partial": "collecting" }),
-        Partial::TooLong { len } => json!({ "partial": "too_long", "len": len }),
+        Partial::TooLong { len, scan } => json!({ "partial": "too_long", "len": len, "scan": scan_value(scan) }),
         Partial::Resyncing { len } => json!({ "partial": "resyncing", "len": len }),
     };
     if let Some(object) = lines.as_object_mut() {
@@ -2103,7 +2105,10 @@ fn restore_lines(lines: &Map<String, Value>, bytes: &[u8]) -> Result<Lines, Unre
             }
             let len = number(lines, "len")?;
             if kind == "too_long" {
-                Partial::TooLong { len }
+                Partial::TooLong {
+                    len,
+                    scan: restore_scan(field(lines, "scan")?).ok_or(Unreadable::Field { name: "scan" })?,
+                }
             } else {
                 Partial::Resyncing { len }
             }
@@ -2113,12 +2118,117 @@ fn restore_lines(lines: &Map<String, Value>, bytes: &[u8]) -> Result<Lines, Unre
     Ok(Lines::restore(partial, covers))
 }
 
+/// An over-long line's scan (OpenSpec change `agents-bounds-no-silent-loss`,
+/// decision 9): its depth, string state, place, the key being read and the
+/// field being read, the captured values as hex (they are raw bytes, cut
+/// anywhere), and whether it gave up. At most `MAX_ID_LEN` + `MAX_METHOD`
+/// bytes of captures, each written as two, and its small fields.
+fn scan_value(scan: &Scan) -> Value {
+    let parts = scan.parts();
+    let text = match parts.text {
+        Text::Out => "out",
+        Text::In => "in",
+        Text::Escaped => "escaped",
+    };
+    let at = match parts.at {
+        At::Start => "start",
+        At::Key => "key",
+        At::Colon => "colon",
+        At::Value => "value",
+        At::InValue => "in_value",
+        At::Comma => "comma",
+        At::End => "end",
+    };
+    let field = match parts.field {
+        Field::Id => "id",
+        Field::Method => "method",
+        Field::Jsonrpc => "jsonrpc",
+        Field::Other => "other",
+    };
+    json!({
+        "depth": parts.depth,
+        "text": text,
+        "at": at,
+        "key": parts.key.as_deref().map(hex),
+        "field": field,
+        "id": hex(&parts.id),
+        "method": hex(&parts.method),
+        "jsonrpc": hex(&parts.jsonrpc),
+        "gave_up": parts.gave_up,
+    })
+}
+
+fn restore_scan(value: &Value) -> Option<Scan> {
+    let scan = value.as_object()?;
+    let text = match scan.get("text")?.as_str()? {
+        "out" => Text::Out,
+        "in" => Text::In,
+        "escaped" => Text::Escaped,
+        _ => return None,
+    };
+    let at = match scan.get("at")?.as_str()? {
+        "start" => At::Start,
+        "key" => At::Key,
+        "colon" => At::Colon,
+        "value" => At::Value,
+        "in_value" => At::InValue,
+        "comma" => At::Comma,
+        "end" => At::End,
+        _ => return None,
+    };
+    let field = match scan.get("field")?.as_str()? {
+        "id" => Field::Id,
+        "method" => Field::Method,
+        "jsonrpc" => Field::Jsonrpc,
+        "other" => Field::Other,
+        _ => return None,
+    };
+    let key = match scan.get("key")? {
+        Value::Null => None,
+        Value::String(key) => Some(unhex(key, MAX_KEY)?),
+        Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => return None,
+    };
+    let bytes = |name: &str, bound: usize| unhex(scan.get(name)?.as_str()?, bound);
+    Scan::from_parts(ScanParts {
+        depth: u32::try_from(scan.get("depth")?.as_u64()?).ok()?,
+        text,
+        at,
+        key,
+        field,
+        id: bytes("id", MAX_ID_LEN)?,
+        method: bytes("method", MAX_METHOD)?,
+        jsonrpc: bytes("jsonrpc", MAX_VERSION)?,
+        gave_up: scan.get("gave_up")?.as_bool()?,
+    })
+}
+
+/// Bytes as lower-case hex.
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    bytes
+        .iter()
+        .flat_map(|byte| [DIGITS[usize::from(byte >> 4)], DIGITS[usize::from(byte & 0xf)]])
+        .map(char::from)
+        .collect()
+}
+
+/// Hex back to at most `bound` bytes, when it is hex; longer text is
+/// refused before it is decoded.
+fn unhex(text: &str, bound: usize) -> Option<Vec<u8>> {
+    let digit = |byte: u8| char::from(byte).to_digit(16).and_then(|digit| u8::try_from(digit).ok());
+    let text = text.as_bytes();
+    if !text.len().is_multiple_of(2) || text.len() > bound.saturating_mul(2) {
+        return None;
+    }
+    text.chunks(2).map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use brindle_remote_protocol::serde_json::{self, json};
     use brindle_transcript::{AgentState, Exit, HoldReason, Slot, StartStage};
 
-    use crate::acp::reduce::{BAD_RUN_QUIET, Command, FilesHome, Input, step};
+    use crate::acp::reduce::{BAD_RUN_QUIET, Command, FilesHome, Input, Output, step};
 
     use super::super::harness::*;
     use super::super::*;
@@ -3071,7 +3181,10 @@ mod tests {
     #[test]
     fn an_overlong_or_resyncing_partial_round_trips_without_bytes() {
         for partial in [
-            Partial::TooLong { len: 9_000_000 },
+            Partial::TooLong {
+                len: 9_000_000,
+                scan: Scan::new(),
+            },
             Partial::Resyncing { len: 12 },
         ] {
             let mut agent = Agent::ready();
@@ -3081,6 +3194,69 @@ mod tests {
             assert!(state_of(&bytes).1.is_empty());
             assert_eq!(decode(&bytes, agent.now).expect("it reads"), agent.s);
         }
+    }
+
+    /// `agents-bounds-no-silent-loss` task 3.1: an over-long line's scan
+    /// round-trips wherever it stands, and the restored scan finishes the
+    /// line as the first would have.
+    #[test]
+    fn an_overlong_lines_scan_round_trips_before_and_after_its_id() {
+        let line: &[u8] = br#"{"jsonrpc":"2.0","method":"session/request_permission","params":{"t":"a\"\\b"},"id":"q\u00e9\"1"}"#;
+        for cut in [0, 30, 60, 75, 78, line.len() - 4, line.len()] {
+            let scan = Scan::of(&line[..cut]);
+            let want = {
+                let mut whole = scan.clone();
+                whole.feed(&line[cut..]);
+                whole.finish()
+            };
+            let mut agent = Agent::ready();
+            agent.s.process.lines = Lines::restore(Partial::TooLong { len: 9 << 20, scan }, 9 << 20);
+            let restored = decode(&encode(&agent.s).expect("it fits").bytes, agent.now).expect("it reads");
+            assert_eq!(restored, agent.s, "cut at {cut}");
+            let Partial::TooLong { scan, .. } = restored.process.lines.partial() else {
+                panic!("not too long");
+            };
+            let mut scan = scan.clone();
+            scan.feed(&line[cut..]);
+            assert_eq!(scan.finish(), want, "cut at {cut}");
+        }
+        let gave_up = Scan::of(b"[");
+        assert!(gave_up.parts().gave_up);
+        let mut agent = Agent::ready();
+        agent.s.process.lines = Lines::restore(Partial::TooLong { len: 9 << 20, scan: gave_up }, 9 << 20);
+        assert_eq!(decode(&encode(&agent.s).expect("it fits").bytes, agent.now).expect("it reads"), agent.s);
+    }
+
+    #[test]
+    fn an_unreadable_scan_is_unreadable_naming_it() {
+        let mut agent = Agent::ready();
+        let scan = Scan::of(br#"{"jsonrpc":"2.0","id":7"#);
+        agent.s.process.lines = Lines::restore(Partial::TooLong { len: 9 << 20, scan }, 9 << 20);
+        let (state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert!(decode(&rebuild(&state, &partial), agent.now).is_ok());
+        for (name, bad) in [
+            ("scan", Value::Null),
+            ("id", json!("xyz")),
+            ("id", json!("7")),
+            ("method", json!("6d".repeat(crate::acp::scan::MAX_METHOD + 1))),
+            ("at", json!("elsewhere")),
+            ("depth", json!(-1)),
+        ] {
+            let mut state = state.clone();
+            if name == "scan" {
+                state["lines"]["scan"] = bad;
+            } else {
+                state["lines"]["scan"][name] = bad;
+            }
+            assert_eq!(
+                decode(&rebuild(&state, &partial), agent.now),
+                Err(Unreadable::Field { name: "scan" }),
+                "{name}"
+            );
+        }
+        let mut state = state;
+        state["lines"].as_object_mut().map(|lines| lines.remove("scan"));
+        assert_eq!(decode(&rebuild(&state, &partial), agent.now), Err(Unreadable::Field { name: "scan" }));
     }
 
     #[test]
@@ -3372,6 +3548,72 @@ mod tests {
         assert!(!adopted.session.rpc.setting());
         assert_eq!(adopted.session.rpc.next_id(), agent.s.rpc.next_id());
         assert_eq!(adopted.session.transcript.options(), agent.s.transcript.options());
+    }
+
+    // --- lists in pages (agents-bounds-no-silent-loss, task 3.7) ---------
+
+    /// `agent` offered 200 commands and a model option of 200 choices,
+    /// each with a 1 KiB description: both lists in several pages, the
+    /// model's choices continued with `more`.
+    fn offer_long_lists(agent: &mut Agent) -> Vec<Output> {
+        let commands: Vec<Value> = (0..200)
+            .map(|n| json!({"name": format!("c{n}"), "description": "d".repeat(1024)}))
+            .collect();
+        let choices: Vec<Value> = (0..200)
+            .map(|n| json!({"value": format!("m{n}"), "name": format!("M{n}"), "description": "d".repeat(1024)}))
+            .collect();
+        let commands = agent.feed(&update(json!({"sessionUpdate": "available_commands_update",
+            "availableCommands": commands})));
+        let options = agent.feed(&update(json!({"sessionUpdate": "config_option_update", "configOptions": [
+            {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "m0",
+             "options": choices},
+            {"id": "fast", "name": "Fast", "category": "speed", "type": "boolean", "currentValue": false}]})));
+        let pages = |out: &Output, kind: &str| out.events.iter().filter(|event| event.kind() == kind).count();
+        assert!(pages(&commands, "commands") > 1 && pages(&options, "options") > 1);
+        assert!(options.events.iter().any(|event| matches!(event, Event::Options { more: Some(_), .. })));
+        vec![commands, options]
+    }
+
+    #[test]
+    fn paged_lists_round_trip_and_adopt_whole() {
+        let mut agent = Agent::ready();
+        offer_long_lists(&mut agent);
+        assert_eq!(agent.s.transcript.commands().len(), 200);
+        let restored = agent.round_trip();
+        assert_eq!(restored, agent.s);
+        let bytes = encode(&agent.s).expect("it fits").bytes;
+        let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
+        assert_eq!(adopted.restored, Ok(()));
+        assert_eq!(adopted.session.transcript.commands(), agent.s.transcript.commands());
+        assert_eq!(adopted.session.transcript.options(), agent.s.transcript.options());
+        assert!(!adopted.session.transcript.has_pending_list());
+    }
+
+    #[test]
+    fn a_segment_after_a_new_paged_list_folds_onto_its_base() {
+        let mut agent = Agent::ready();
+        let mut stored = Stored::whole(&agent.s);
+        for out in offer_long_lists(&mut agent) {
+            stored.saw(out);
+        }
+        stored.append(&agent.s);
+        let decoded = stored.decode(agent.now);
+        assert_eq!(decoded, agent.s);
+        assert_eq!(decoded.transcript.commands().len(), 200);
+    }
+
+    #[test]
+    fn a_checkpoints_one_page_lists_encode_and_read_as_before_paging() {
+        let mut agent = with_options();
+        agent.feed(&update(json!({"sessionUpdate": "available_commands_update",
+            "availableCommands": [{"name": "compact", "description": "Free up context"}]})));
+        let bytes = encode(&agent.s).expect("it fits").bytes;
+        let text = String::from_utf8_lossy(&bytes);
+        // A one-page list has no `page` and no `more`, so a dev checkpoint
+        // written before paging holds the same bytes and reads unchanged.
+        assert!(text.contains("\"event\":\"commands\"") && text.contains("\"event\":\"options\""));
+        assert!(!text.contains("\"page\":") && !text.contains("\"more\":"), "{text}");
+        assert_eq!(agent.round_trip(), agent.s);
     }
 
     // --- usage, the title capability and renames (agents-session-info) --

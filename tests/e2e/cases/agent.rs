@@ -1603,14 +1603,17 @@ pub fn tool_theme(ctx: &Ctx) -> Result<Outcome> {
 // (`src/agent/view/tests/real_core/sessions.rs`), which hold it with a
 // delay passed to the session's thread (OpenSpec change `e2e-move-down`).
 
-/// `agents-transcript-verbosity` 4.3: an agent that offers more slash
-/// commands than the server keeps leaves Brindle's own "N are kept" notice
-/// out of the conversation at the default `transcript`, and the dump counts
-/// it as hidden.
+/// `agents-transcript-verbosity` 4.3: an agent that offers a slash command
+/// that can't be typed leaves Brindle's own "N are kept" notice, a `detail`
+/// one (`agents-bounds-no-silent-loss` decision 8), out of the conversation
+/// at the default `transcript`, and the dump counts it as hidden. (Commands
+/// past the count are a `normal` warning since that change.)
 pub fn notices_hidden(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
-    let commands: Vec<serde_json::Value> =
-        (0..300).map(|n| serde_json::json!({"name": format!("c{n}"), "description": "d"})).collect();
+    let commands: Vec<serde_json::Value> = ["c0", "c1", "two words"]
+        .into_iter()
+        .map(|name| serde_json::json!({"name": name, "description": "d"}))
+        .collect();
     let offered = update(&serde_json::json!({"sessionUpdate": "available_commands_update", "availableCommands": commands}).to_string());
     let profile = Script::initialized(&received, "{}")
         .step("expect session/new")

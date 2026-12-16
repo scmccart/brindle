@@ -2,8 +2,8 @@ use std::fmt;
 
 use crate::output::output_fields_len;
 use crate::{
-    AgentState, AgentTurn, BackgroundTask, Child, Conversation, Entry, EntryId, Event, Goal, Kept, MAX_CITATIONS, Plan, PlanBody,
-    SessionOption, SlashCommand, Slot, StopReason, TEXT_CHUNK, ThreadId, ToolItem, Transcript, Trim, TurnState, Window,
+    AgentState, AgentTurn, BackgroundTask, Child, Conversation, Entry, EntryId, Event, Goal, Kept, ListPage, MAX_CITATIONS,
+    MAX_LIST_PAGES, MoreChoices, OptionControl, Pending, Plan, PlanBody, SessionOption, SlashCommand, Slot, StopReason, TEXT_CHUNK, ThreadId, ToolItem, Transcript, Trim, TurnState, Window,
 };
 
 /// An event [`Transcript::apply`] couldn't apply. The log is unchanged.
@@ -97,6 +97,15 @@ pub enum FoldError {
     UnknownPlan { id: String },
     /// A `PlanAppended` for a checklist plan, which has no text to grow.
     NotAMarkdownPlan { id: String },
+    /// A page of a list (`commands` or `options`) whose count is 0 or past
+    /// [`crate::MAX_LIST_PAGES`], or whose index isn't below its count.
+    BadListPage { list: &'static str, index: u16, count: u16 },
+    /// A page of a list that doesn't follow the page before it: no list is
+    /// pending, or the pending one expects another page or count.
+    ListPageOutOfOrder { list: &'static str, index: u16, count: u16 },
+    /// A page of options whose `more` doesn't name the select the page
+    /// before ended with, or comes on a list's first page.
+    MoreUnmatched { option: String },
 }
 
 impl fmt::Display for FoldError {
@@ -210,11 +219,73 @@ impl fmt::Display for FoldError {
             Self::NotAMarkdownPlan { id } => {
                 write!(f, "text was appended to plan {id:?}, which is a checklist")
             }
+            Self::BadListPage { list, index, count } => {
+                write!(f, "a page of {list} is page {index} of {count}, which no list has")
+            }
+            Self::ListPageOutOfOrder { list, index, count } => write!(
+                f,
+                "page {index} of {count} of {list} doesn't follow the page before it"
+            ),
+            Self::MoreUnmatched { option } => write!(
+                f,
+                "a page of options continues option {option:?}, which the page before didn't end with"
+            ),
         }
     }
 }
 
 impl std::error::Error for FoldError {}
+
+/// What a fold changed beside the log ([`Transcript::apply_noting`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Folded {
+    /// A held list of commands or options was replaced: a whole list, or
+    /// a paged list's last page.
+    pub lists: bool,
+}
+
+/// Where a checked page of a list goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Paged {
+    /// A list's first page (or its only one): a new list, dropping one
+    /// still pending.
+    Starts,
+    /// The page after the pending list's last.
+    Follows,
+}
+
+/// Checks `page` of the list named `list` against the pending one
+/// (decision 5): a count of 1 to [`MAX_LIST_PAGES`] and an index below it;
+/// page 0 starts a list, and page `k` follows page `k − 1` of the same
+/// count.
+fn check_page<T>(list: &'static str, pending: Option<&Pending<T>>, page: ListPage) -> Result<Paged, FoldError> {
+    let ListPage { index, count } = page;
+    if count == 0 || usize::from(count) > MAX_LIST_PAGES || index >= count {
+        return Err(FoldError::BadListPage { list, index, count });
+    }
+    if index == 0 {
+        return Ok(Paged::Starts);
+    }
+    match pending {
+        Some(pending) if pending.next == index && pending.count == count => Ok(Paged::Follows),
+        Some(_) | None => Err(FoldError::ListPageOutOfOrder { list, index, count }),
+    }
+}
+
+/// The pending list a checked page goes into: the one it follows, else a
+/// new one of the page's count; its next page is the one after this.
+fn started<T>(list: Paged, pending: Option<Pending<T>>, page: ListPage) -> Pending<T> {
+    let mut pending = match (list, pending) {
+        (Paged::Follows, Some(pending)) => pending,
+        (Paged::Starts, _) | (Paged::Follows, None) => Pending {
+            next: 0,
+            count: page.count,
+            list: Vec::new(),
+        },
+    };
+    pending.next = page.index.saturating_add(1);
+    pending
+}
 
 /// What the session list says an agent session is doing, in program
 /// status's names (design decision 15).
@@ -236,12 +307,117 @@ impl Transcript {
 
     /// Applies one event, or says why it can't and leaves the log as it was.
     pub fn apply(&mut self, event: &Event) -> Result<(), FoldError> {
+        self.apply_noting(event).map(|_| ())
+    }
+
+    /// [`Transcript::apply`], saying what changed that a reader redraws
+    /// apart from the log: whether a held list was replaced (OpenSpec
+    /// change `agents-bounds-no-silent-loss`, decision 5), which a page
+    /// before a list's last doesn't do.
+    pub fn apply_noting(&mut self, event: &Event) -> Result<Folded, FoldError> {
         if let Some(id) = entry_change(event)
             && self.window.is_some_and(|window| id < window.from)
         {
             // Not held: a later fetch brings the entry as it is then.
-            return Ok(());
+            return Ok(Folded::default());
         }
+        match event {
+            Event::Commands { commands, page } => {
+                let list = check_page("commands", self.pending_commands.as_ref(), *page)?;
+                return Ok(self.take_commands(commands, *page, list));
+            }
+            Event::Options { more, options, page } => {
+                let list = check_page("options", self.pending_options.as_ref(), *page)?;
+                if let Some(more) = more {
+                    let ends_with_it = match (&list, &self.pending_options) {
+                        (Paged::Follows, Some(pending)) => pending.list.last().is_some_and(|option| {
+                            option.id == more.option && matches!(option.kind, OptionControl::Select { .. })
+                        }),
+                        (Paged::Follows, None) | (Paged::Starts, _) => false,
+                    };
+                    if !ends_with_it {
+                        return Err(FoldError::MoreUnmatched {
+                            option: more.option.clone(),
+                        });
+                    }
+                }
+                return Ok(self.take_options(more.as_ref(), options, *page, list));
+            }
+            Event::Added { .. }
+            | Event::Appended { .. }
+            | Event::Cited { .. }
+            | Event::ToolChanged { .. }
+            | Event::ToolItems { .. }
+            | Event::ToolOutput { .. }
+            | Event::Answered { .. }
+            | Event::Replied { .. }
+            | Event::Queue { .. }
+            | Event::Turn { .. }
+            | Event::AgentTurn { .. }
+            | Event::Agent { .. }
+            | Event::Conversation { .. }
+            | Event::Trimmed { .. }
+            | Event::Cleared { .. }
+            | Event::Pointed { .. }
+            | Event::Rewound { .. }
+            | Event::Window { .. }
+            | Event::Plan { .. }
+            | Event::PlanAppended { .. }
+            | Event::PlanRemoved { .. }
+            | Event::Revised { .. }
+            | Event::Compacted { .. }
+            | Event::Suggested { .. }
+            | Event::Child { .. }
+            | Event::Task { .. }
+            | Event::TaskRemoved { .. }
+            | Event::Goal { .. } => {}
+        }
+        self.apply_other(event)?;
+        Ok(Folded::default())
+    }
+
+    /// A checked page of commands folded: the list started, grown, or,
+    /// at its last page, held.
+    fn take_commands(&mut self, commands: &[SlashCommand], page: ListPage, list: Paged) -> Folded {
+        let mut pending = started(list, self.pending_commands.take(), page);
+        pending.list.extend(commands.iter().cloned());
+        if page.is_last() {
+            self.commands = pending.list;
+            return Folded { lists: true };
+        }
+        self.pending_commands = Some(pending);
+        Folded::default()
+    }
+
+    /// A checked page of options folded, as [`Self::take_commands`],
+    /// `more`'s choices added to the select the list ends with.
+    fn take_options(
+        &mut self,
+        more: Option<&MoreChoices>,
+        options: &[SessionOption],
+        page: ListPage,
+        list: Paged,
+    ) -> Folded {
+        let mut pending = started(list, self.pending_options.take(), page);
+        if let Some(more) = more
+            && let Some(SessionOption {
+                kind: OptionControl::Select { choices, .. },
+                ..
+            }) = pending.list.last_mut()
+        {
+            choices.extend(more.choices.iter().cloned());
+        }
+        pending.list.extend(options.iter().cloned());
+        if page.is_last() {
+            self.options = pending.list;
+            return Folded { lists: true };
+        }
+        self.pending_options = Some(pending);
+        Folded::default()
+    }
+
+    /// Applies an event that isn't a list's page.
+    fn apply_other(&mut self, event: &Event) -> Result<(), FoldError> {
         match event {
             Event::Added { id, entry } => {
                 if *id != self.next {
@@ -444,8 +620,8 @@ impl Transcript {
                 self.resize_entry(*id);
             }
             Event::Rewound { from } => self.rewind(*from)?,
-            Event::Commands { commands } => self.commands.clone_from(commands),
-            Event::Options { options } => self.options.clone_from(options),
+            // Folded by `apply_noting` before this.
+            Event::Commands { .. } | Event::Options { .. } => {}
             Event::Plan { plan } => match self.plans.iter_mut().find(|held| held.id == plan.id) {
                 Some(held) => held.clone_from(plan),
                 None => self.plans.push(plan.clone()),
@@ -762,6 +938,23 @@ impl Transcript {
     /// agent offers none or isn't running.
     pub fn commands(&self) -> &[SlashCommand] {
         &self.commands
+    }
+
+    /// This transcript with no list pending, as a replay rebuilds it.
+    #[cfg(test)]
+    pub(crate) fn without_pending_lists(&self) -> Self {
+        Self {
+            pending_commands: None,
+            pending_options: None,
+            ..self.clone()
+        }
+    }
+
+    /// Whether a list's pages are arriving and its last hasn't yet
+    /// (OpenSpec change `agents-bounds-no-silent-loss`, decision 5); never
+    /// on the server's log after a step.
+    pub fn has_pending_list(&self) -> bool {
+        self.pending_commands.is_some() || self.pending_options.is_some()
     }
 
     /// The session's options, as the agent last listed them; empty while
@@ -1733,36 +1926,201 @@ mod tests {
     fn commands_and_options_replace_whole_and_an_empty_list_clears() {
         let mut transcript = Transcript::new();
         let set = |transcript: &mut Transcript, event: Event| transcript.apply(&event).unwrap();
-        set(
-            &mut transcript,
-            Event::Commands {
-                commands: vec![compact(), compact()],
-            },
-        );
-        set(
-            &mut transcript,
-            Event::Commands {
-                commands: vec![compact()],
-            },
-        );
+        set(&mut transcript, Event::commands(vec![compact(), compact()]));
+        set(&mut transcript, Event::commands(vec![compact()]));
         assert_eq!(transcript.commands(), [compact()]);
-        set(
-            &mut transcript,
-            Event::Options {
-                options: vec![mode_option("ask"), fast_option()],
-            },
-        );
-        set(
-            &mut transcript,
-            Event::Options {
-                options: vec![mode_option("code")],
-            },
-        );
+        set(&mut transcript, Event::options(vec![mode_option("ask"), fast_option()]));
+        set(&mut transcript, Event::options(vec![mode_option("code")]));
         assert_eq!(transcript.options(), [mode_option("code")]);
-        set(&mut transcript, Event::Commands { commands: vec![] });
-        set(&mut transcript, Event::Options { options: vec![] });
+        set(&mut transcript, Event::commands(vec![]));
+        set(&mut transcript, Event::options(vec![]));
         assert!(transcript.commands().is_empty() && transcript.options().is_empty());
         assert_eq!(transcript, Transcript::new());
+    }
+
+    // --- lists in pages (agents-bounds-no-silent-loss, decision 5) -------
+
+    fn named(name: &str) -> SlashCommand {
+        SlashCommand {
+            name: name.into(),
+            ..compact()
+        }
+    }
+
+    fn commands_page(names: &[&str], index: u16, count: u16) -> Event {
+        Event::Commands {
+            commands: names.iter().map(|name| named(name)).collect(),
+            page: ListPage { index, count },
+        }
+    }
+
+    fn command_names(transcript: &Transcript) -> Vec<&str> {
+        transcript.commands().iter().map(|command| command.name.as_str()).collect()
+    }
+
+    #[test]
+    fn a_paged_list_is_held_whole_once_its_last_page_folds() {
+        let mut transcript = Transcript::new();
+        transcript.apply(&Event::commands(vec![named("old")])).unwrap();
+        let first = transcript.apply_noting(&commands_page(&["a", "b"], 0, 3));
+        assert_eq!(first, Ok(Folded { lists: false }));
+        assert_eq!(command_names(&transcript), ["old"], "the held list stays until the last page");
+        assert!(transcript.has_pending_list());
+        assert_eq!(transcript.apply_noting(&commands_page(&["c"], 1, 3)), Ok(Folded { lists: false }));
+        assert_eq!(command_names(&transcript), ["old"]);
+        assert_eq!(transcript.apply_noting(&commands_page(&["d"], 2, 3)), Ok(Folded { lists: true }));
+        assert_eq!(command_names(&transcript), ["a", "b", "c", "d"]);
+        assert!(!transcript.has_pending_list());
+        // A whole list says so too, and anything else doesn't.
+        assert_eq!(transcript.apply_noting(&Event::commands(vec![])), Ok(Folded { lists: true }));
+        assert_eq!(
+            transcript.apply_noting(&Event::Turn { state: TurnState::Idle }),
+            Ok(Folded { lists: false })
+        );
+    }
+
+    #[test]
+    fn a_page_out_of_order_or_past_its_count_is_refused_and_changes_nothing() {
+        let mut transcript = Transcript::new();
+        transcript.apply(&Event::commands(vec![named("old")])).unwrap();
+        let refused = [
+            // No first page.
+            (
+                commands_page(&["b"], 1, 2),
+                FoldError::ListPageOutOfOrder { list: "commands", index: 1, count: 2 },
+            ),
+            (commands_page(&["a"], 0, 0), FoldError::BadListPage { list: "commands", index: 0, count: 0 }),
+            (
+                commands_page(&["a"], 0, MAX_LIST_PAGES as u16 + 1),
+                FoldError::BadListPage { list: "commands", index: 0, count: MAX_LIST_PAGES as u16 + 1 },
+            ),
+            (commands_page(&["a"], 2, 2), FoldError::BadListPage { list: "commands", index: 2, count: 2 }),
+        ];
+        for (event, error) in refused {
+            let before = transcript.clone();
+            assert_eq!(transcript.apply(&event), Err(error.clone()), "{event:?}");
+            assert_eq!(transcript, before);
+            assert!(!error.to_string().is_empty());
+        }
+        // A page skipped, or one of another count, after a first page.
+        transcript.apply(&commands_page(&["a"], 0, 3)).unwrap();
+        let before = transcript.clone();
+        assert_eq!(
+            transcript.apply(&commands_page(&["c"], 2, 3)),
+            Err(FoldError::ListPageOutOfOrder { list: "commands", index: 2, count: 3 })
+        );
+        assert_eq!(
+            transcript.apply(&commands_page(&["b"], 1, 4)),
+            Err(FoldError::ListPageOutOfOrder { list: "commands", index: 1, count: 4 })
+        );
+        assert_eq!(transcript, before);
+        assert_eq!(command_names(&transcript), ["old"]);
+    }
+
+    #[test]
+    fn a_list_replaced_mid_paging_never_mixes_with_the_next() {
+        let mut transcript = Transcript::new();
+        transcript.apply(&commands_page(&["a"], 0, 3)).unwrap();
+        transcript.apply(&commands_page(&["b"], 1, 3)).unwrap();
+        // A new first page drops the pending list.
+        transcript.apply(&commands_page(&["x"], 0, 2)).unwrap();
+        transcript.apply(&commands_page(&["y"], 1, 2)).unwrap();
+        assert_eq!(command_names(&transcript), ["x", "y"]);
+        // And so does a whole list.
+        transcript.apply(&commands_page(&["a"], 0, 2)).unwrap();
+        transcript.apply(&Event::commands(vec![named("z")])).unwrap();
+        assert_eq!(command_names(&transcript), ["z"]);
+        assert!(!transcript.has_pending_list());
+        assert_eq!(
+            transcript.apply(&commands_page(&["b"], 1, 2)),
+            Err(FoldError::ListPageOutOfOrder { list: "commands", index: 1, count: 2 })
+        );
+    }
+
+    #[test]
+    fn more_continues_the_select_its_page_before_ended_with() {
+        let choice = |value: &str| OptionChoice {
+            value: value.into(),
+            name: value.into(),
+            description: None,
+            group: None,
+            efforts: None,
+            mode: None,
+        };
+        let more = |option: &str, values: &[&str]| MoreChoices {
+            option: option.into(),
+            choices: values.iter().map(|value| choice(value)).collect(),
+        };
+        let mut transcript = Transcript::new();
+        let mut model = mode_option("ask");
+        model.id = "model".into();
+        transcript
+            .apply(&Event::Options { more: None, options: vec![fast_option(), model.clone()], page: ListPage { index: 0, count: 3 } })
+            .unwrap();
+        // `more` naming another option, or a toggle, is refused.
+        for option in ["mode", "fast"] {
+            assert_eq!(
+                transcript.apply(&Event::Options {
+                    more: Some(more(option, &["x"])),
+                    options: vec![],
+                    page: ListPage { index: 1, count: 3 },
+                }),
+                Err(FoldError::MoreUnmatched { option: option.into() })
+            );
+        }
+        transcript
+            .apply(&Event::Options {
+                more: Some(more("model", &["x", "y"])),
+                options: vec![],
+                page: ListPage { index: 1, count: 3 },
+            })
+            .unwrap();
+        transcript
+            .apply(&Event::Options {
+                more: Some(more("model", &["z"])),
+                options: vec![mode_option("code")],
+                page: ListPage { index: 2, count: 3 },
+            })
+            .unwrap();
+        let OptionControl::Select { choices, .. } = &transcript.options()[1].kind else {
+            panic!("{:?}", transcript.options());
+        };
+        let values: Vec<&str> = choices.iter().map(|choice| choice.value.as_str()).collect();
+        assert_eq!(values, ["ask", "code", "x", "y", "z"]);
+        assert_eq!(transcript.options()[2], mode_option("code"));
+        // `more` on a first page, or on a whole list, has nothing to continue.
+        assert_eq!(
+            transcript.apply(&Event::Options { more: Some(more("model", &[])), options: vec![], page: ListPage::WHOLE }),
+            Err(FoldError::MoreUnmatched { option: "model".into() })
+        );
+    }
+
+    #[test]
+    fn a_replay_sends_each_list_in_the_pages_it_came_in() {
+        let commands: Vec<SlashCommand> = (0..200)
+            .map(|n| SlashCommand {
+                name: format!("c{n}"),
+                description: "d".repeat(1024),
+                ..compact()
+            })
+            .collect();
+        let pages = crate::command_pages(&commands);
+        assert!(pages.len() > 1);
+        let mut server = Transcript::new();
+        for page in &pages {
+            server.apply(page).unwrap();
+        }
+        let replayed: Vec<Event> = server
+            .replay()
+            .into_iter()
+            .filter(|event| matches!(event, Event::Commands { .. }))
+            .collect();
+        assert_eq!(replayed, pages);
+        assert_eq!(fold(&server.replay()), Ok(server.clone()));
+        // A page of the log within its budget is the replay; its lists too.
+        let paged: Vec<Event> =
+            server.page(1024).into_iter().filter(|event| matches!(event, Event::Commands { .. })).collect();
+        assert_eq!(paged, pages);
     }
 
     #[test]
@@ -2461,7 +2819,7 @@ mod tests {
             Event::Plan { plan },
             Event::Queue { slot: Slot::Held { text: "next".into(), reason: HoldReason::Cancelled, attachments: Vec::new() } },
             Event::Suggested { text: Some("Run the tests".into()) },
-            Event::Commands { commands: vec![SlashCommand { name: "web".into(), description: String::new(), hint: None, skill: None, sets: None, prefix: false }] },
+            Event::commands(vec![SlashCommand { name: "web".into(), description: String::new(), hint: None, skill: None, sets: None, prefix: false }]),
         ])
         .unwrap();
         transcript.apply(&Event::Cleared { through: EntryId(3), listed: false }).unwrap();
@@ -2582,7 +2940,7 @@ mod tests {
             Event::Turn { state: ended(StopReason::EndTurn) },
             Event::Plan { plan: plan.clone() },
             Event::Suggested { text: Some("Say four".into()) },
-            Event::Commands { commands: vec![compact()] },
+            Event::commands(vec![compact()]),
         ])
         .unwrap();
         transcript.apply(&Event::Rewound { from: EntryId(3) }).unwrap();

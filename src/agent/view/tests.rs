@@ -2146,7 +2146,7 @@ fn model_options() -> Event {
         default: None,
         recommended: None,
     };
-    Event::Options { options: vec![model] }
+    Event::options(vec![model])
 }
 
 /// 4.2: a press on `Opus` opens its dropdown below it, the current choice
@@ -2213,7 +2213,7 @@ fn option_buttons_are_labelled_and_show_a_resolved_default() {
         select("model", "Model", OptionCategory::Model, "opus", vec![choice("opus", "Opus")], None),
         select("mode", "Mode", OptionCategory::Mode, "auto", vec![choice("auto", "Auto")], None),
     ];
-    f.feed(&[ready(), Event::Options { options: first }]);
+    f.feed(&[ready(), Event::options(first)]);
     let want = [("Mode", "Auto"), ("Model", "Opus"), ("Effort", "Medium")];
     assert_eq!(shown(&mut f), want.map(|(a, b)| (a.to_string(), b.to_string())));
     assert!(f.cx.debug_bounds("button-lead Model").is_some(), "labelled");
@@ -2221,12 +2221,12 @@ fn option_buttons_are_labelled_and_show_a_resolved_default() {
         select("effort", "Effort", OptionCategory::ThoughtLevel, "default", efforts(), None),
         select("agent", "Agent", OptionCategory::ModelConfig, "default", vec![choice("default", "Default")], None),
     ];
-    f.feed(&[Event::Options { options: two }]);
+    f.feed(&[Event::options(two)]);
     let want = [("Effort", "Default"), ("Agent", "Default")];
     assert_eq!(shown(&mut f), want.map(|(a, b)| (a.to_string(), b.to_string())));
     let resolves = Some(OptionDefault { choice: "default".into(), resolves_to: "high".into() });
     let resolved = vec![select("effort", "Effort", OptionCategory::ThoughtLevel, "default", efforts(), resolves)];
-    f.feed(&[Event::Options { options: resolved }]);
+    f.feed(&[Event::options(resolved)]);
     assert_eq!(shown(&mut f), [("Effort".to_string(), "High".to_string())]);
     let menu = f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).footer_menu("effort").cloned()).expect("a dropdown");
     let entries = menu.read_with(f.cx, |menu, _| menu.entries().to_vec());
@@ -2243,8 +2243,8 @@ fn option_buttons_are_labelled_and_show_a_resolved_default() {
 #[test]
 fn an_on_off_option_is_a_menu_of_on_and_off() {
     use crate::agent::transcript::{OptionCategory, OptionControl, SessionOption};
-    let fast = |on| Event::Options {
-        options: vec![SessionOption {
+    let fast = |on| {
+        Event::options(vec![SessionOption {
             id: "fast".into(),
             name: "Fast mode".into(),
             description: None,
@@ -2252,7 +2252,7 @@ fn an_on_off_option_is_a_menu_of_on_and_off() {
             kind: OptionControl::Toggle { on },
             default: None,
             recommended: None,
-        }],
+        }])
     };
     let mut f = Fixture::new();
     f.feed(&[ready(), fast(false)]);
@@ -2520,7 +2520,44 @@ fn two_commands() -> Event {
         sets: None,
         prefix: false,
     };
-    Event::Commands { commands: vec![command("compact"), command("context")] }
+    Event::commands(vec![command("compact"), command("context")])
+}
+
+/// `agents-bounds-no-silent-loss` 4.5: the command list shows the list it
+/// held while a paged one arrives, and every command of the paged list
+/// once its last page is folded.
+#[test]
+fn the_command_list_shows_a_paged_list_once_it_is_whole() {
+    use crate::agent::transcript::{ListPage, SlashCommand, command_pages};
+    let mut f = Fixture::new();
+    f.feed(&[ready(), two_commands()]);
+    let paged: Vec<SlashCommand> = (0..200)
+        .map(|n| SlashCommand {
+            name: format!("long{n:03}"),
+            description: "d".repeat(1024),
+            hint: None,
+            skill: None,
+            sets: None,
+            prefix: false,
+        })
+        .collect();
+    let pages = command_pages(&paged);
+    assert!(pages.len() > 2, "{}", pages.len());
+    let (last, before) = pages.split_last().expect("pages");
+    assert!(matches!(last, Event::Commands { page: ListPage { .. }, .. }));
+    f.feed(before);
+    f.cx.simulate_input("/");
+    f.settle();
+    let (rows, _) = completion_rows(&mut f).expect("a list on /");
+    assert_eq!(&rows[..2], ["/compact".to_string(), "/context".to_string()], "the old list until the last page");
+    assert!(!rows.iter().any(|row| row.starts_with("/long")), "{rows:?}");
+    f.feed(std::slice::from_ref(last));
+    f.view.update(f.cx, |view, cx| view.prompt.update(cx, |prompt, cx| prompt.set_text("", cx)));
+    f.cx.simulate_input("/long");
+    f.settle();
+    let (rows, _) = completion_rows(&mut f).expect("a list on /long");
+    let want: Vec<String> = paged.iter().map(|command| format!("/{}", command.name)).collect();
+    assert_eq!(rows, want, "every command of the paged list");
 }
 
 /// The completion list's rows and highlighted row, if it shows.
@@ -3400,7 +3437,7 @@ fn air_options(mode: crate::agent::transcript::ModeKind) -> Event {
         default: None,
         recommended: None,
     };
-    Event::Options { options: vec![model, modes] }
+    Event::options(vec![model, modes])
 }
 
 /// The spec's "Recommended" and "Full access": the model menu's

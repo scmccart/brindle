@@ -254,6 +254,34 @@ pub(super) fn error(id: u64, code: i64, message: &str) -> String {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string()
 }
 
+/// The line bound [`Agent::small_lines`] sets, so a test drops a line of a
+/// few hundred bytes as one over `MAX_LINE` is (`agents-bounds-no-silent-loss`).
+pub(super) const SMALL_LINE: usize = 256;
+
+impl Agent {
+    /// Lines past [`SMALL_LINE`] are dropped as too long from here on.
+    pub(super) fn small_lines(&mut self) {
+        self.s.process.lines = Lines::with_limit(SMALL_LINE);
+    }
+}
+
+/// An answer to `id` with both `result` and `error`: its id reads, its
+/// body doesn't.
+pub(super) fn bad_answer(id: u64) -> String {
+    json!({"jsonrpc": "2.0", "id": id, "result": {}, "error": {"code": 1, "message": "m"}}).to_string()
+}
+
+/// A result for `id` past [`SMALL_LINE`], its id last as Antigravity
+/// writes it.
+pub(super) fn long_answer(id: u64) -> String {
+    format!(r#"{{"jsonrpc":"2.0","result":{{"pad":"{}"}},"id":{id}}}"#, "x".repeat(SMALL_LINE))
+}
+
+/// What an answer from [`long_answer`] says of itself in a message.
+pub(super) fn long_cause(id: u64) -> String {
+    format!("was {} bytes, over the 8 MiB limit", long_answer(id).len())
+}
+
 pub(super) fn update(update: Value) -> String {
     json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": update}})
         .to_string()
@@ -330,8 +358,8 @@ pub(super) fn shape(events: &[Event]) -> Vec<String> {
             Event::Pointed { point: None, .. } => "point cleared".into(),
             Event::Rewound { .. } => "rewound".into(),
             Event::Window { .. } => "window".into(),
-            Event::Commands { commands } => format!("commands {}", commands.len()),
-            Event::Options { options } => format!("options {}", options.len()),
+            Event::Commands { commands, .. } => format!("commands {}", commands.len()),
+            Event::Options { options, .. } => format!("options {}", options.len()),
             Event::Plan { .. } => "plan".into(),
             Event::PlanAppended { .. } => "plan appended".into(),
             Event::PlanRemoved { .. } => "plan removed".into(),

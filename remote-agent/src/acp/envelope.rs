@@ -18,7 +18,7 @@ pub const MAX_ID_LEN: usize = 1024;
 
 /// A JSON-RPC request id: a number or a string, at most [`MAX_ID_LEN`]
 /// bytes encoded, kept as sent so an answer echoes it verbatim.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Id(Value);
 
 impl Id {
@@ -79,8 +79,9 @@ pub enum Message {
 }
 
 /// Why a line isn't a message. Every kind is skipped and counted (decision
-/// 13); only [`Malformed::InvalidRequest`] is also answered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 13); only [`Malformed::InvalidRequest`] is also answered, and a
+/// [`Malformed::BadAnswer`] settles the request it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Malformed {
     /// Empty, or only whitespace.
     Blank,
@@ -96,9 +97,14 @@ pub enum Malformed {
     /// whose id isn't a number or string within [`MAX_ID_LEN`]: answered
     /// `-32600` with a null id.
     InvalidRequest,
+    /// A message with no method and a readable id whose body doesn't read:
+    /// both or neither of `result` and `error`, or an `error` that isn't
+    /// `{ code, message }` (OpenSpec change `agents-bounds-no-silent-loss`,
+    /// decision 3). The request it answers settles as unread.
+    BadAnswer { id: Id },
     /// Anything else that isn't a message: a notification whose method isn't
-    /// a string, a response without a usable id, with both or neither of
-    /// `result` and `error`, or with an error that isn't `{ code, message }`.
+    /// a string, a response without a usable id, or an answer whose body
+    /// doesn't read and whose id doesn't either.
     BadShape,
 }
 
@@ -140,22 +146,25 @@ pub fn decode(line: &[u8]) -> Result<Message, Malformed> {
     }
 }
 
-/// A message with no method: a response or an error.
+/// A message with no method: a response or an error, or, when its body
+/// doesn't read, a bad answer naming its id when that reads.
 fn answer(mut object: Map<String, Value>, id: Option<Value>) -> Result<Message, Malformed> {
+    let readable = id.as_ref().and_then(Id::parse);
+    let bad = |readable: Option<Id>| readable.map_or(Malformed::BadShape, |id| Malformed::BadAnswer { id });
     match (object.remove("result"), object.remove("error")) {
         (Some(result), None) => {
-            let id = id.as_ref().and_then(Id::parse).ok_or(Malformed::BadShape)?;
+            let id = readable.ok_or(Malformed::BadShape)?;
             Ok(Message::Response { id, result })
         }
         (None, Some(error)) => {
             let id = match id {
                 None | Some(Value::Null) => None,
-                Some(id) => Some(Id::parse(&id).ok_or(Malformed::BadShape)?),
+                Some(_) => Some(readable.clone().ok_or(Malformed::BadShape)?),
             };
-            let error = rpc_error(&error).ok_or(Malformed::BadShape)?;
+            let error = rpc_error(&error).ok_or_else(|| bad(readable))?;
             Ok(Message::Error { id, error })
         }
-        (Some(_), Some(_)) | (None, None) => Err(Malformed::BadShape),
+        (Some(_), Some(_)) | (None, None) => Err(bad(readable)),
     }
 }
 
@@ -268,22 +277,49 @@ mod tests {
     }
 
     #[test]
-    fn an_error_without_a_code_or_message_is_bad_shape() {
+    fn an_error_without_a_code_or_message_is_a_bad_answer_naming_its_id() {
         for line in [
             r#"{"jsonrpc":"2.0","id":1,"error":{"message":"no"}}"#,
             r#"{"jsonrpc":"2.0","id":1,"error":{"code":1}}"#,
             r#"{"jsonrpc":"2.0","id":1,"error":"no"}"#,
         ] {
-            assert_eq!(decode(line.as_bytes()), Err(Malformed::BadShape), "{line}");
+            assert_eq!(
+                decode(line.as_bytes()),
+                Err(Malformed::BadAnswer { id: Id::number(1) }),
+                "{line}"
+            );
         }
     }
 
     #[test]
-    fn a_response_with_both_or_neither_result_and_error_is_bad_shape() {
+    fn a_response_with_both_or_neither_result_and_error_is_a_bad_answer_naming_its_id() {
         for line in [
             r#"{"jsonrpc":"2.0","id":1,"result":{},"error":{"code":1,"message":"m"}}"#,
             r#"{"jsonrpc":"2.0","id":1}"#,
-            r#"{"jsonrpc":"2.0","result":{}}"#,
+            r#"{"jsonrpc":"2.0","error":{"code":1},"id":1}"#,
+        ] {
+            assert_eq!(
+                decode(line.as_bytes()),
+                Err(Malformed::BadAnswer { id: Id::number(1) }),
+                "{line}"
+            );
+        }
+        let string = Id::parse(&json!("a")).unwrap_or_else(|| panic!("not an id"));
+        assert_eq!(
+            decode(br#"{"jsonrpc":"2.0","id":"a","result":1,"error":{}}"#),
+            Err(Malformed::BadAnswer { id: string })
+        );
+    }
+
+    #[test]
+    fn a_bad_body_with_no_readable_id_is_bad_shape() {
+        let long = "a".repeat(MAX_ID_LEN);
+        for line in [
+            r#"{"jsonrpc":"2.0","result":{}}"#.to_owned(),
+            r#"{"jsonrpc":"2.0","result":{},"error":{"code":1,"message":"m"}}"#.to_owned(),
+            r#"{"jsonrpc":"2.0","id":null,"error":{"code":1}}"#.to_owned(),
+            r#"{"jsonrpc":"2.0","id":{},"result":{},"error":{}}"#.to_owned(),
+            format!(r#"{{"jsonrpc":"2.0","id":"{long}"}}"#),
         ] {
             assert_eq!(decode(line.as_bytes()), Err(Malformed::BadShape), "{line}");
         }

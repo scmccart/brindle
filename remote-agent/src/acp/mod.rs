@@ -19,6 +19,8 @@
 //!   invariants they add up to (every event fits a frame, every
 //!   checkpoint fits a holder).
 //! - [`lines`]: stdout split into bounded lines ([`lines::Lines`]).
+//! - [`scan`]: the top level of a line too long to keep, read in bounded
+//!   state ([`scan::Scan`]), so its request is answered.
 //! - [`plain`]: a command's output as plain text.
 //! - [`rpc`]: the request bookkeeping ([`rpc::Rpc`]), which keeps the
 //!   session's dialect and takes each line from it.
@@ -44,5 +46,6 @@ pub mod lines;
 pub mod plain;
 pub mod reduce;
 pub mod rpc;
+pub mod scan;
 pub mod uri;
 pub mod v1;
