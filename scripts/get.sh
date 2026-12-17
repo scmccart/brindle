@@ -11,7 +11,10 @@
 #   curl -fsSL .../install.sh | sh -s -- --uninstall           # remove it again
 #
 # Re-run it to update; a Brindle that is running keeps its old build until it
-# quits. Uninstalling keeps your config in ~/.config/brindle. A copy that was
+# quits. The install includes $PREFIX/share/brindle/uninstall.sh, which removes
+# it without downloading anything. Uninstalling stops the terminal server,
+# asking first if it has sessions: --force doesn't ask, and --keep-server
+# leaves it running. It keeps your config in ~/.config/brindle. A copy that was
 # never stamped (this file in a checkout) installs the latest release.
 # BRINDLE_DOWNLOAD_BASE replaces the release's download URL, for testing
 # against a directory of built assets (file:///DIR).
@@ -23,10 +26,12 @@
 
 usage() {
     cat <<'EOF'
-usage: install.sh [--uninstall]
+usage: install.sh [--uninstall [--force] [--keep-server]]
 
 Installs Brindle in $PREFIX/bin (default ~/.local/bin), with the launcher
-entry and icon, or with --uninstall removes them again.
+entry and icon, or with --uninstall removes them again. Uninstalling stops
+the terminal server, asking first if it has sessions: --force doesn't ask,
+and --keep-server leaves the server running.
 
   BRINDLE_VERSION        the release to install (default: this script's)
   PREFIX                 where to install (default: ~/.local)
@@ -180,6 +185,15 @@ install_release() {
     as_owner install -Dm755 "$tmp/$name/brindle" "$PREFIX/bin/brindle"
     as_owner install -Dm755 "$tmp/$name/brindle-remote-linux-x86_64" "$PREFIX/bin/brindle-remote-linux-x86_64"
     said=$("$PREFIX/bin/brindle" --version 2>&1) || not_runnable "$said"
+    # Releases up to 0.4.0 have no uninstall.sh; one left by a newer release
+    # goes with them.
+    uninstaller=$PREFIX/share/brindle/uninstall.sh
+    if [ -f "$tmp/$name/uninstall.sh" ]; then
+        as_owner install -Dm755 "$tmp/$name/uninstall.sh" "$uninstaller"
+    else
+        as_owner rm -f "$uninstaller"
+        uninstaller=
+    fi
     # Run the installed copy, so the desktop entry's Exec points at it.
     as_owner "$PREFIX/bin/brindle" --install-desktop --prefix "$PREFIX"
 
@@ -188,11 +202,94 @@ install_release() {
         *) say "note: $PREFIX/bin is not on your PATH; the launcher entry works regardless" ;;
     esac
     say "installed $said in $PREFIX/bin"
+    if [ -n "$uninstaller" ]; then say "to uninstall it: sh '$uninstaller'"; fi
+}
+
+# The checks and the server stop of scripts/uninstall.sh.
+
+# Whether process directory $1 is a tray (the tray runs brindle too).
+is_tray() {
+    tr '\0' '\n' 2>/dev/null < "$1/cmdline" | grep -qx -e --tray
+}
+
+brindle_running() {
+    [ -d "$PREFIX/bin" ] || return 1
+    real=$(cd "$PREFIX/bin" && pwd -P)/brindle
+    for p in /proc/[0-9]*; do
+        exe=$(readlink "$p/exe" 2>/dev/null) || continue
+        case $exe in
+            "$real" | "$real (deleted)") is_tray "$p" || return 0 ;;
+        esac
+    done
+    return 1
+}
+
+# Whether a tray for this server directory runs.
+tray_running() {
+    for p in /proc/[0-9]*; do
+        case $(readlink "$p/exe" 2>/dev/null) in
+            */brindle | */"brindle (deleted)") ;;
+            *) continue ;;
+        esac
+        is_tray "$p" || continue
+        dir=$(tr '\0' '\n' 2>/dev/null < "$p/environ" | sed -n 's/^BRINDLE_SERVER_DIR=//p') || continue
+        [ "$dir" = "${BRINDLE_SERVER_DIR:-}" ] && return 0
+    done
+    return 1
+}
+
+confirm() {
+    [ -n "$force" ] && return 0
+    if [ "$1" -eq 1 ]; then what='1 session'; else what="$1 sessions"; fi
+    # Standard input is this script under `curl | sh`, so ask on the terminal.
+    if ! (: < /dev/tty) 2>/dev/null; then
+        die "$what still running, and there is no terminal to ask on; nothing was removed. --force ends them, --keep-server leaves them running"
+    fi
+    printf 'Uninstalling stops the terminal server and ends %s running in it. Continue? [y/N] ' "$what" > /dev/tty
+    answer=
+    read -r answer < /dev/tty || true
+    case $answer in
+        y | Y | yes | YES | Yes) ;;
+        *) die "cancelled; nothing was removed" ;;
+    esac
+}
+
+stop_server() {
+    helper=
+    for name in brindle-remote-linux-x86_64 brindle-remote; do
+        if [ -x "$PREFIX/bin/$name" ]; then
+            helper=$PREFIX/bin/$name
+            break
+        fi
+    done
+    if [ -z "$helper" ]; then
+        say "no helper in $PREFIX/bin, so a terminal server that is running wasn't stopped"
+        return 0
+    fi
+    listed=$("$helper" list) || die "can't ask the terminal server for its sessions; nothing was removed. --keep-server uninstalls without stopping it"
+    if [ -n "$listed" ]; then
+        confirm "$(printf '%s\n' "$listed" | wc -l)"
+    fi
+    "$helper" stop || die "brindle-remote stop failed; nothing was removed. --keep-server uninstalls without stopping the server"
+    # The tray exits by itself once it has found no server for 15 s.
+    waited=0
+    while tray_running; do
+        if [ "$waited" -ge 25 ]; then
+            say "the tray is still running; it exits once it finds no server"
+            break
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
 }
 
 # The steps of scripts/uninstall.sh.
 uninstall_release() {
     bin=$PREFIX/bin/brindle
+    if brindle_running; then
+        die "Brindle is running from $PREFIX. Quit it, then run this again; nothing was removed"
+    fi
+    [ -n "$keep" ] || stop_server
     choose_sudo
     if [ -x "$bin" ]; then
         as_owner "$bin" --uninstall-desktop --prefix "$PREFIX"
@@ -201,16 +298,24 @@ uninstall_release() {
         as_owner rm -f "$PREFIX/share/applications/brindle.desktop" \
             "$PREFIX/share/icons/hicolor/scalable/apps/brindle.svg"
     fi
-    as_owner rm -f "$bin" "$PREFIX/bin/brindle-remote" "$PREFIX/bin/brindle-remote-linux-x86_64"
+    as_owner rm -f "$bin" "$PREFIX/bin/brindle-remote" "$PREFIX/bin/brindle-remote-linux-x86_64" \
+        "$PREFIX/share/brindle/uninstall.sh"
+    if [ -d "$PREFIX/share/brindle" ] && [ -z "$(ls -A "$PREFIX/share/brindle")" ]; then
+        as_owner rmdir "$PREFIX/share/brindle"
+    fi
     say "uninstalled Brindle from $PREFIX; your config in ~/.config/brindle is kept"
 }
 
 main() {
     set -eu
     action=install
+    force=
+    keep=
     for arg in "$@"; do
         case $arg in
             --uninstall) action=uninstall ;;
+            --force) force=1 ;;
+            --keep-server) keep=1 ;;
             -h | --help)
                 usage
                 exit 0

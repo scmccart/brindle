@@ -539,8 +539,23 @@ in Brindle's state directory, except for an elevated install, which keeps the
 executable's icon. A taskbar pin made before this release keeps the shipped
 icon until you pin Brindle again from its shortcut.
 
-To uninstall, run `scripts/uninstall.sh` (with the same `PREFIX`), which also
-removes a one-command install, or `brindle --uninstall-desktop` followed by
+To uninstall, quit Brindle and run the script the install left behind, which
+finds its own `PREFIX`:
+
+```sh
+sh ~/.local/share/brindle/uninstall.sh
+```
+
+In a checkout, `scripts/uninstall.sh` (with the same `PREFIX`) does the same,
+as does the one-command installer's `--uninstall`, also for releases up to
+0.4.0, which came without the script. All three stop your terminal server
+first. If it has sessions they ask before ending them: `--force` doesn't ask,
+and `--keep-server` leaves the server and its sessions running. The server is
+per user, so this includes sessions another Brindle install of yours started,
+and not those of other users of a system-wide install. Run it from a terminal
+other than Brindle.
+
+After `cargo install`, run `brindle --uninstall-desktop` and then
 `cargo uninstall brindle`. Your config in `~/.config/brindle` is kept either
 way.
 
@@ -589,6 +604,10 @@ winget install scmccart.brindle
 winget upgrade scmccart.brindle
 ```
 
+`--location DIR` installs it in another directory. Each release run uploads
+the manifest for its signed zip as the `brindle-winget-manifest` workflow
+artifact, which is what to submit to `microsoft/winget-pkgs`.
+
 WinGet doesn't add Start Menu entries for programs like this, so add one
 yourself, and remove it before uninstalling (WinGet doesn't know about it):
 
@@ -604,14 +623,29 @@ Linux remote helper in Docker (Linux containers; `-RemoteAgent PATH` uses a
 helper you already have, which must be this version), and installs the three
 together in `%LOCALAPPDATA%\Programs\brindle` (`-Prefix DIR` picks another
 directory). It then adds that directory to your user `PATH` and creates the
-Start Menu shortcut. Re-run it to update. `scripts/uninstall.ps1` (with the
-same `-Prefix`) removes it all, as it does a one-command install. Prefer it
-to `cargo install`, which leaves out the Linux helper, so remote profiles
-would upload a stale one or none.
+Start Menu shortcut. Re-run it to update. Prefer it to `cargo install`, which
+leaves out the Linux helper, so remote profiles would upload a stale one or
+none.
 
-Releases aren't code-signed yet, so SmartScreen may stop the first start of a
-downloaded `brindle.exe` ("Windows protected your PC"): choose More info, then
-Run anyway. Uninstalling any of these ways keeps your config in
+To uninstall a script or one-command install, quit Brindle and run the
+`uninstall.ps1` it left beside `brindle.exe`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\brindle\uninstall.ps1"
+```
+
+In a checkout, `scripts/uninstall.ps1` (with the same `-Prefix`) does the same,
+as does the one-command installer's uninstall option, also for releases up to
+0.4.0, which came without the script. They stop your terminal server first. If
+it has sessions they ask before ending them: `-Force` doesn't ask, and
+`-KeepServer` leaves the server and its sessions running (with `iex`,
+`$env:BRINDLE_FORCE` and `$env:BRINDLE_KEEP_SERVER`). The server is per user,
+so this includes sessions another Brindle install of yours started, and not an
+elevated Brindle's. Run it from a terminal other than Brindle. The
+`uninstall.ps1` in an unpacked zip or a WinGet install removes nothing unless
+given `-Prefix`: use `winget uninstall` for the latter.
+
+Uninstalling any of these ways keeps your config in
 `%APPDATA%\brindle` and session state in `%LOCALAPPDATA%\brindle`. `scripts/package-windows.ps1`
 builds the release zip from a release build, and `scripts/winget-manifest.ps1`
 writes its WinGet manifest.

@@ -1,8 +1,8 @@
 # Packs the release build into the Windows release zip,
 # target/dist/brindle-<version>-x86_64-pc-windows-msvc.zip: brindle.exe, the
 # terminal server helper brindle-remote.exe (which must sit beside it), the
-# Linux x86-64 remote helper, Brindle's licences and the notice for the
-# packaged ConPTY.
+# Linux x86-64 remote helper, uninstall.ps1, Brindle's licences and the
+# notice for the packaged ConPTY.
 #
 #   scripts/fetch-conpty.ps1
 #   cargo build --release --locked
@@ -64,7 +64,7 @@ public static class Embedded {
     $stage = Join-Path $dist $name
     Remove-Item -Recurse -Force $stage, "$stage.zip" -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force $stage | Out-Null
-    Copy-Item $Exe, $RemoteAgent, LICENSE-MIT, LICENSE-APACHE, packaging\windows\THIRD-PARTY-NOTICES.txt $stage
+    Copy-Item $Exe, $RemoteAgent, scripts\uninstall.ps1, LICENSE-MIT, LICENSE-APACHE, packaging\windows\THIRD-PARTY-NOTICES.txt $stage
     # Brindle looks for the helper by this name beside brindle.exe.
     Copy-Item $Helper (Join-Path $stage 'brindle-remote.exe')
     Compress-Archive -Path "$stage\*" -DestinationPath "$stage.zip"

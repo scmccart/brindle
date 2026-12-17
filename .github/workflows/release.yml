@@ -6,11 +6,12 @@
 # CHANGELOG.md. Merging it makes release-please tag vX.Y.Z and create a draft
 # release with that version's notes. This run then builds both platforms at
 # the tag with the same reusable workflows CI uses, signs the Windows
-# executables, attests the binaries' build provenance, attaches the Linux
-# archive, the Windows zip, the one-command installers (install.sh and
-# install.ps1, stamped with the version) and SHA256SUMS, and publishes the
-# release. A failed build, signing or attestation leaves the draft;
-# rerunning the failed jobs completes it.
+# executables, writes and validates the WinGet manifest for the signed zip
+# (a workflow artifact, not a release asset), attests the binaries' build
+# provenance, attaches the Linux archive, the Windows zip, the one-command
+# installers (install.sh and install.ps1, stamped with the version) and
+# SHA256SUMS, and publishes the release. A failed build, signing, manifest or
+# attestation leaves the draft; rerunning the failed jobs completes it.
 #
 # release-please runs as a GitHub App (secrets RELEASE_APP_ID and
 # RELEASE_APP_PRIVATE_KEY): pull requests opened with GITHUB_TOKEN trigger no
@@ -137,6 +138,45 @@ jobs:
           # Replaces the unsigned zip that build-windows.yml uploaded.
           overwrite: true
 
+  # The WinGet manifest to submit to microsoft/winget-pkgs. It is written here
+  # and not by the build, because signing changes the zip's hash. It is a
+  # workflow artifact: a release carries no manifest.
+  winget:
+    needs: [release-please, sign]
+    if: needs.release-please.outputs.created == 'true'
+    runs-on: windows-latest
+    steps:
+      # For the manifest script and its templates, at the tag.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-please.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: brindle-windows-x64
+          path: dist
+      - name: Write and check the manifest
+        shell: pwsh
+        env:
+          TAG: ${{ needs.release-please.outputs.tag }}
+        run: |
+          $zips = @(Get-ChildItem dist -Filter *.zip)
+          if ($zips.Count -ne 1) { throw "expected one zip in dist/, found $($zips.Count)" }
+          $expected = "brindle-$($env:TAG -replace '^v')-x86_64-pc-windows-msvc.zip"
+          if ($zips[0].Name -ne $expected) { throw "the zip is $($zips[0].Name), expected $expected" }
+          $manifest = scripts/winget-manifest.ps1 -Zip $zips[0].FullName
+          $hash = (Get-FileHash -Algorithm SHA256 $zips[0].FullName).Hash
+          if (-not (Select-String -Path (Join-Path $manifest '*.installer.yaml') -SimpleMatch "InstallerSha256: `"$hash`"" -Quiet)) {
+            throw "the manifest's InstallerSha256 isn't the signed zip's ($hash)"
+          }
+          winget validate --disable-interactivity --manifest $manifest
+          if ($LASTEXITCODE -ne 0) { throw "winget validate failed for $manifest" }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: brindle-winget-manifest
+          path: target/dist/winget
+          retention-days: 90
+
   # Build provenance for every binary the release ships, and for the archives
   # that carry them, so `gh attestation verify FILE -R scmccart/brindle`
   # checks a download, or a binary unpacked from one, against this run. It
@@ -176,7 +216,7 @@ jobs:
             bin/windows/brindle-remote.exe
 
   publish:
-    needs: [release-please, linux, windows, sign, attest]
+    needs: [release-please, linux, windows, sign, winget, attest]
     if: needs.release-please.outputs.created == 'true'
     runs-on: ubuntu-26.04
     permissions:

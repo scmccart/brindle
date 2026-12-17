@@ -75,6 +75,9 @@ try {
     Install-File 'target\release\brindle.exe' 'brindle.exe'
     Install-File 'target\release\brindle-remote.exe' 'brindle-remote.exe'
     Install-File $RemoteAgent 'brindle-remote-linux-x86_64'
+    Install-File 'scripts\uninstall.ps1' 'uninstall.ps1'
+    # Tells uninstall.ps1 that the brindle.exe beside it is this install's.
+    [IO.File]::WriteAllText($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath((Join-Path $Prefix '.brindle-install')), '')
 
     # Run the installed copy, so the shortcut points at it. brindle.exe is a
     # GUI program, so PowerShell waits for it, and sets $LASTEXITCODE, only
@@ -89,6 +92,7 @@ try {
         Write-Output "added $Prefix to your user PATH (new terminals pick it up)"
     }
     Write-Output "installed Brindle $version in $Prefix"
+    Write-Output "to uninstall it: powershell -ExecutionPolicy Bypass -File `"$(Join-Path $Prefix 'uninstall.ps1')`""
 } finally {
     Pop-Location
 }

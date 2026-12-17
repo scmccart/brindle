@@ -33,8 +33,11 @@ if writable "$PREFIX/bin" && writable "$PREFIX/share"; then sudo=; else sudo=sud
 # Brindle is unaffected.
 $sudo install -Dm755 target/release/brindle "$PREFIX/bin/brindle"
 $sudo install -Dm755 target/release/brindle-remote "$PREFIX/bin/brindle-remote"
+$sudo install -Dm755 scripts/uninstall.sh "$PREFIX/share/brindle/uninstall.sh"
 # Run the installed copy, so the desktop entry's Exec points at it.
 $sudo "$PREFIX/bin/brindle" --install-desktop --prefix "$PREFIX"
+
+echo "to uninstall it: sh '$PREFIX/share/brindle/uninstall.sh'"
 
 case ":$PATH:" in
     *":$PREFIX/bin:"*) ;;

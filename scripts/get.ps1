@@ -16,8 +16,11 @@
 # checkout) installs the latest release. BRINDLE_DOWNLOAD_BASE replaces the
 # release's download URL, for testing against a directory of built assets
 # (file:///C:/DIR). Re-run it to update: a Brindle that is running keeps its
-# old build until it quits. Uninstalling keeps your config in %APPDATA%\brindle
-# and session state in %LOCALAPPDATA%\brindle.
+# old build until it quits. The install includes uninstall.ps1, which removes
+# it without downloading anything. Uninstalling stops the terminal server,
+# asking first if it has sessions: BRINDLE_FORCE (-Force) doesn't ask, and
+# BRINDLE_KEEP_SERVER (-KeepServer) leaves it running. It keeps your config in
+# %APPDATA%\brindle and session state in %LOCALAPPDATA%\brindle.
 #
 # scripts/install.ps1 and scripts/uninstall.ps1 do the same from a checkout.
 # They keep their own copies of these steps, since this script must run on its
@@ -31,7 +34,9 @@
     param(
         [string]$Version = $env:BRINDLE_VERSION,
         [string]$Prefix = $env:BRINDLE_PREFIX,
-        [switch]$Uninstall
+        [switch]$Uninstall,
+        [switch]$Force,
+        [switch]$KeepServer
     )
 
     Set-StrictMode -Version 2.0
@@ -42,10 +47,15 @@
     if ($PSVersionTable.PSVersion.Major -ge 6 -and -not $IsWindows) {
         throw 'install.ps1: this installs the Windows release; on Linux, use install.sh'
     }
-    $remove = $Uninstall -or ($env:BRINDLE_UNINSTALL -and $env:BRINDLE_UNINSTALL -notin '0', 'false', 'no')
+    function Test-Flag([string]$Value) { [bool]($Value -and $Value -notin '0', 'false', 'no') }
+    $remove = $Uninstall -or (Test-Flag $env:BRINDLE_UNINSTALL)
+    $Force = $Force -or (Test-Flag $env:BRINDLE_FORCE)
+    $KeepServer = $KeepServer -or (Test-Flag $env:BRINDLE_KEEP_SERVER)
     if (-not $Prefix) { $Prefix = Join-Path $env:LOCALAPPDATA 'Programs\brindle' }
     $Prefix = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Prefix)
-    $files = 'brindle.exe', 'brindle-remote.exe', 'brindle-remote-linux-x86_64'
+    $files = 'brindle.exe', 'brindle-remote.exe', 'brindle-remote-linux-x86_64', 'uninstall.ps1'
+    # Tells uninstall.ps1 that the brindle.exe beside it is this install's.
+    $marker = Join-Path $Prefix '.brindle-install'
     $exe = Join-Path $Prefix 'brindle.exe'
 
     # brindle.exe is a GUI program, so PowerShell waits for it, and sets
@@ -74,15 +84,56 @@
         }
     }
 
+    # As in scripts/uninstall.ps1.
+    function Stop-Server {
+        $helper = Join-Path $Prefix 'brindle-remote.exe'
+        if (-not (Test-Path -LiteralPath $helper)) {
+            Write-Warning "install.ps1: no brindle-remote.exe in $Prefix, so a terminal server that is running wasn't stopped"
+            return
+        }
+        $sessions = @(& $helper list | Where-Object { $_ })
+        if ($LASTEXITCODE) { throw "install.ps1: can't ask the terminal server for its sessions; nothing was removed. -KeepServer uninstalls without stopping it" }
+        if ($sessions.Count -and -not $Force) {
+            $what = if ($sessions.Count -eq 1) { '1 session' } else { "$($sessions.Count) sessions" }
+            $answer = $null
+            if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
+                try { $answer = Read-Host "Uninstalling stops the terminal server and ends $what running in it. Continue? [y/N]" } catch {}
+            }
+            if ($null -eq $answer) {
+                throw "install.ps1: $what still running, and there is no one to ask; nothing was removed. -Force or `$env:BRINDLE_FORCE = 1 ends them, -KeepServer or `$env:BRINDLE_KEEP_SERVER = 1 leaves them running"
+            }
+            if ($answer -notmatch '^\s*(y|yes)\s*$') { throw 'install.ps1: cancelled; nothing was removed' }
+        }
+        & $helper stop
+        if ($LASTEXITCODE) { throw 'install.ps1: brindle-remote stop failed; nothing was removed. -KeepServer uninstalls without stopping the server' }
+        $trayDir = if ($env:BRINDLE_SERVER_DIR) { Join-Path $env:BRINDLE_SERVER_DIR 'tray' } else { Join-Path $env:LOCALAPPDATA 'brindle\tray' }
+        $tray = Join-Path $trayDir 'brindle.exe'
+        $deadline = (Get-Date).AddSeconds(20)
+        while ($true) {
+            $trays = @(Get-Process brindle -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $tray })
+            if (-not $trays.Count) { break }
+            if ((Get-Date) -gt $deadline) {
+                $trays | Stop-Process -Force -Confirm:$false -ErrorAction SilentlyContinue
+                $trays | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
+                break
+            }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+
     if ($remove) {
         # The steps of scripts/uninstall.ps1.
+        if (Get-Process brindle -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }) {
+            throw "install.ps1: Brindle is running from $Prefix. Quit it, then run this again; nothing was removed"
+        }
+        if (-not $KeepServer) { Stop-Server }
         if (Test-Path -LiteralPath $exe) {
             Invoke-Brindle '--uninstall-desktop'
         } else {
             # Without the binary, remove the shortcut it would have (see src/desktop.rs).
             Remove-Item (Join-Path ([Environment]::GetFolderPath('Programs')) 'Brindle.lnk') -Force -ErrorAction SilentlyContinue
         }
-        foreach ($name in $files) {
+        foreach ($name in $files + '.brindle-install') {
             foreach ($file in (Join-Path $Prefix $name), (Join-Path $Prefix "$name.old")) {
                 if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
             }
@@ -180,12 +231,18 @@
             Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
         }
 
+        [IO.File]::WriteAllText($marker, '')
+
         # Run the installed copy, so the shortcut points at it.
         Invoke-Brindle '--install-desktop'
         Set-PathEntry $true
         $said = (& $exe --version | Out-String).Trim()
         if ($LASTEXITCODE) { throw "install.ps1: brindle --version failed (exit $LASTEXITCODE)" }
         Write-Host "installed $said in $Prefix"
+        # Releases up to 0.4.0 have no uninstall.ps1.
+        if ($have -contains 'uninstall.ps1') {
+            Write-Host "to uninstall it: powershell -ExecutionPolicy Bypass -File `"$(Join-Path $Prefix 'uninstall.ps1')`""
+        }
     } finally {
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
