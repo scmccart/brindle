@@ -54,7 +54,7 @@ Merging the release pull request SHALL create the tag `v<version>` on the merge 
 
 ### Requirement: Release assets
 Each release SHALL carry these assets, built from the tagged commit:
-- `brindle-<version>-x86_64-unknown-linux-gnu.tar.gz`, holding `brindle`, `brindle-remote-linux-x86_64`, `LICENSE-MIT` and `LICENSE-APACHE` in a top-level `brindle-<version>-x86_64-unknown-linux-gnu/` directory;
+- `brindle-<version>-x86_64-unknown-linux-gnu.tar.gz`, holding `brindle`, `brindle-remote-linux-x86_64`, `uninstall.sh`, `LICENSE-MIT` and `LICENSE-APACHE` in a top-level `brindle-<version>-x86_64-unknown-linux-gnu/` directory;
 - `brindle-<version>-x86_64-pc-windows-msvc.zip`, as the desktop-integration capability describes it;
 - `SHA256SUMS`, with the SHA-256 of each other asset, in the format `sha256sum -c` reads.
 
@@ -143,3 +143,14 @@ Each release archive SHALL, unpacked alone with no other download, build, Docker
 #### Scenario: One-command install keeps it
 - **WHEN** a user installs with `install.sh` or `install.ps1`
 - **THEN** the same local and remote tabs open from the installed copy
+
+### Requirement: WinGet manifest for the signed zip
+A release run SHALL write the WinGet manifest from the Windows zip it publishes, after its executables are signed, validate it with `winget validate`, and upload it as a workflow artifact of the run. It SHALL NOT attach the manifest to the release.
+
+#### Scenario: Manifest matches the published zip
+- **WHEN** release 0.5.0 is published and a maintainer downloads the run's WinGet manifest
+- **THEN** its `PackageVersion` is 0.5.0, its `InstallerUrl` is the release's zip asset, and its `InstallerSha256` equals the SHA-256 `SHA256SUMS` lists for that zip
+
+#### Scenario: Manifest fails validation
+- **WHEN** `winget validate` rejects the manifest, or its hash isn't the signed zip's
+- **THEN** the release run fails and the release stays a draft
