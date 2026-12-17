@@ -171,7 +171,7 @@ jobs:
         env:
           ZIP: ${{ steps.zip.outputs.path }}
         run: |
-          $expected = @('brindle.exe', 'brindle-remote.exe', 'brindle-remote-linux-x86_64', 'LICENSE-APACHE', 'LICENSE-MIT', 'THIRD-PARTY-NOTICES.txt')
+          $expected = @('brindle.exe', 'brindle-remote.exe', 'brindle-remote-linux-x86_64', 'LICENSE-APACHE', 'LICENSE-MIT', 'THIRD-PARTY-NOTICES.txt', 'uninstall.ps1')
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $archive = [IO.Compression.ZipFile]::OpenRead($env:ZIP)
           try { $actual = @($archive.Entries | ForEach-Object { $_.FullName }) } finally { $archive.Dispose() }
@@ -189,7 +189,9 @@ jobs:
       # 5.1), a tampered SHA256SUMS that must fail and change nothing, and an
       # uninstall (pwsh). A line the shell runs after the installer shows it
       # didn't exit. The Start Menu shortcut has no prefix, so the uninstall
-      # must remove it again.
+      # must remove it again. Then an install removed by the uninstall.ps1 it
+      # left behind, run with no arguments. Both use a server directory of
+      # their own, where no server runs.
       - name: One-command install and uninstall
         shell: pwsh
         env:
@@ -209,6 +211,7 @@ jobs:
           [IO.File]::WriteAllText($sums, "$hash  $zip`n")
           $env:BRINDLE_DOWNLOAD_BASE = ([Uri]$release).AbsoluteUri
           $env:BRINDLE_PREFIX = $prefix
+          $env:BRINDLE_SERVER_DIR = Join-Path $env:RUNNER_TEMP 'brindle-server'
           function Invoke-Installer([string]$Shell, [string]$Line) {
             $out = @("$Line`n'shell still open'`n" | & $Shell -NoProfile -Command - 2>&1 | ForEach-Object { "$_" })
             $out | Write-Host
@@ -223,7 +226,7 @@ jobs:
           Invoke-Installer powershell.exe "Get-Content -Raw '$script' | Invoke-Expression" | Out-Null
           $said = (& (Join-Path $prefix 'brindle.exe') --version | Out-String).Trim()
           if ($said -ne "brindle $version") { throw "brindle --version printed '$said'" }
-          foreach ($name in 'brindle-remote.exe', 'brindle-remote-linux-x86_64') {
+          foreach ($name in 'brindle-remote.exe', 'brindle-remote-linux-x86_64', 'uninstall.ps1', '.brindle-install') {
             if (-not (Test-Path -LiteralPath (Join-Path $prefix $name))) { throw "no $name in $prefix" }
           }
           $target = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath
@@ -242,6 +245,16 @@ jobs:
           if (Test-Path -LiteralPath $prefix) { throw "$prefix is left" }
           if (Test-Path $lnk) { throw 'the Start Menu shortcut is left' }
           if (Test-OnPath) { throw "$prefix is left on the user PATH" }
+
+          [IO.File]::WriteAllText($sums, "$hash  $zip`n")
+          $env:BRINDLE_PREFIX = $prefix
+          Invoke-Installer pwsh "Get-Content -Raw '$script' | Invoke-Expression" | Out-Null
+          Remove-Item env:BRINDLE_PREFIX
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $prefix 'uninstall.ps1')
+          if ($LASTEXITCODE) { throw "the installed uninstall.ps1 exited $LASTEXITCODE" }
+          if (Test-Path -LiteralPath $prefix) { throw "$prefix is left by the installed uninstall.ps1" }
+          if (Test-Path $lnk) { throw 'the Start Menu shortcut is left by the installed uninstall.ps1' }
+          if (Test-OnPath) { throw "$prefix is left on the user PATH by the installed uninstall.ps1" }
       - name: WinGet manifest
         if: inputs.winget-validate
         shell: pwsh

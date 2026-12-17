@@ -43,6 +43,7 @@ mod shell;
 mod status;
 mod tabs;
 mod tray;
+mod uninstall;
 mod zones;
 
 use std::sync::{Arc, Mutex};
@@ -168,6 +169,7 @@ fn unix() -> Vec<Case> {
         display("tray-off", tray::off),
         display("tray-turned-off-live", tray::turned_off_live),
         display("tray-one-process", tray::one_process),
+        display("uninstall-stops-server", uninstall::stops_server),
         display("agent-first-prompt", agent::first_prompt).needs_fake_agent(),
         display("agent-handoff", agent::handoff).needs_fake_agent(),
         display("agent-prompt-stdin", agent::prompt_stdin).needs_fake_agent(),

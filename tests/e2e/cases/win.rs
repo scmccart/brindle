@@ -45,6 +45,7 @@ pub fn all() -> Vec<Case> {
         // Brindle's process tree (`server-tray-indicator`).
         display("windows-tray-quit-shows-sessions", super::tray::quit_shows_sessions_windows),
         display("windows-tray-process-tree", super::tray::process_tree),
+        display("uninstall-stops-server", super::uninstall::stops_server),
         // The window's icon and the shortcut's follow the global theme
         // (`themed-app-icon`).
         display("windows-app-icon", app_icon),

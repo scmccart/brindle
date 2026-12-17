@@ -62,7 +62,7 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
           name=brindle-$version-x86_64-unknown-linux-gnu
-          expected=$(printf '%s\n' "$name/" "$name/LICENSE-APACHE" "$name/LICENSE-MIT" "$name/brindle" "$name/brindle-remote-linux-x86_64" | LC_ALL=C sort)
+          expected=$(printf '%s\n' "$name/" "$name/LICENSE-APACHE" "$name/LICENSE-MIT" "$name/brindle" "$name/brindle-remote-linux-x86_64" "$name/uninstall.sh" | LC_ALL=C sort)
           actual=$(tar -tzf "target/dist/$name.tar.gz" | LC_ALL=C sort)
           echo "$actual"
           if [ "$actual" != "$expected" ]; then
@@ -74,7 +74,9 @@ jobs:
       # stamps scripts/get.sh as install.sh), read from stdin as `curl | sh`
       # runs it, against this archive in a local release directory and into
       # a private prefix: an install, a tampered SHA256SUMS that must fail and
-      # change nothing, and --uninstall.
+      # change nothing, and --uninstall. Then an install removed by the
+      # uninstall.sh it left behind, run with PREFIX unset. Both use a server
+      # directory of their own, where no server runs.
       - name: One-command install and uninstall
         run: |
           fail() { echo "one-command install: $*" >&2; exit 1; }
@@ -83,6 +85,7 @@ jobs:
           name=brindle-$version-x86_64-unknown-linux-gnu
           release=$RUNNER_TEMP/release
           export PREFIX=$RUNNER_TEMP/prefix XDG_DATA_HOME=$RUNNER_TEMP/data BRINDLE_DOWNLOAD_BASE=file://$RUNNER_TEMP/release
+          export BRINDLE_SERVER_DIR=$RUNNER_TEMP/brindle-server
           mkdir -p "$release"
           cp "target/dist/$name.tar.gz" "$release/"
           sed "s/@VERSION@/$version/" scripts/get.sh > "$release/install.sh"
@@ -105,6 +108,14 @@ jobs:
           [ -z "$(ls -A "$PREFIX/bin")" ] || fail "left in bin: $(ls -A "$PREFIX/bin")"
           [ ! -e "$PREFIX/share/applications/brindle.desktop" ] || fail "desktop entry left"
           [ ! -e "$PREFIX/share/icons/hicolor/scalable/apps/brindle.svg" ] || fail "icon left"
+          [ ! -e "$PREFIX/share/brindle" ] || fail "share/brindle left"
+
+          (cd "$release" && sha256sum -- "$name.tar.gz" > SHA256SUMS)
+          sh < "$release/install.sh"
+          env -u PREFIX sh "$PREFIX/share/brindle/uninstall.sh"
+          [ -z "$(ls -A "$PREFIX/bin")" ] || fail "uninstall.sh left in bin: $(ls -A "$PREFIX/bin")"
+          [ ! -e "$PREFIX/share/applications/brindle.desktop" ] || fail "uninstall.sh left the desktop entry"
+          [ ! -e "$PREFIX/share/brindle" ] || fail "uninstall.sh left share/brindle"
       # The built-in themes' UI tokens as CSS, for the website (released
       # beside the archives).
       - name: UI tokens
