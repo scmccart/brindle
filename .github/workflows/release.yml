@@ -63,14 +63,16 @@ jobs:
     uses: ./.github/workflows/build-windows.yml
     with:
       ref: ${{ needs.release-please.outputs.tag }}
-      winget-validate: false
+      # CI ran the code's checks at the tagged commit; the release keeps only
+      # the checks of what it builds and ships.
+      tests: false
 
   # Signs brindle.exe and brindle-remote.exe in the Windows zip with Azure
   # Artifact Signing and replaces the brindle-windows-x64 artifact with the
   # re-zipped result, so attest and publish see only the signed files. It
   # signs in over OIDC as a managed identity that trusts this repository's
   # `release` environment (federated credential subject
-  # repo:scmccart/brindle:environment:release, defined in the
+  # repo:scmccart@83455/brindle@1403497186:environment:release, defined in the
   # shared-infrastructure repository); the environment holds secrets
   # AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID. Like attest,
   # it lives here because CI calls the build workflows too.
