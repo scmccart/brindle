@@ -121,8 +121,10 @@ impl StandIn {
             copy(&Path::new(&root).join("System32").join("PING.EXE"), &install.brindle)?;
             command.args(["-n", "600", "127.0.0.1"]);
         } else {
-            copy(Path::new("/bin/sleep"), &install.brindle)?;
-            command.arg("600");
+            // bash, waiting on a pipe this holds: `sleep` can be a multicall
+            // binary, which refuses to run under another name.
+            copy(Path::new("/bin/bash"), &install.brindle)?;
+            command.args(["-c", "read _"]).stdin(Stdio::piped());
         }
         let child = command.stdout(Stdio::null()).stderr(Stdio::null()).spawn();
         child.map(Self).map_err(|e| format!("starting the stand-in: {e}"))
