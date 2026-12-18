@@ -57,7 +57,7 @@ When the agent resumes a held subagent, the server SHALL add a subagent message 
 
 #### Scenario: Resumed with a task
 - **WHEN** subagent `a1` named `lister` has ended, and the agent sends `subagent_spawned` for `a1:generation:2` named `List files in directory` with the task `Now count them`
-- **THEN** subagent 1 runs again named `lister` with the task `Now count them`, the main log gains a message entry naming subagent 1 with the name `List files in directory` and the task `Now count them`, and no subagent entry
+- **THEN** subagent 1 runs again named `lister` with the task `Now count them`, the main log gains a message entry naming subagent 1 with the name `List files in directory`, the task `Now count them` and no call, and no subagent entry
 
 #### Scenario: Resumed without a task
 - **WHEN** the agent sends `subagent_spawned` for `a1:generation:2` with an empty task
@@ -67,8 +67,39 @@ When the agent resumes a held subagent, the server SHALL add a subagent message 
 - **WHEN** the agent resumes `a1` as `a1:generation:2`, writes `again`, then resumes it as `a1:generation:3`
 - **THEN** the main log holds a message entry, the agent message `again`, then a second message entry, each naming subagent 1
 
+### Requirement: A resume names the SendMessage call that sent it
+At a resume under a generation id on the conversation, the message entry SHALL name the oldest unnamed, unfailed `SendMessage` call (by `_meta.claudeCode.toolName`) of the conversation's turn whose input's `to`, else `recipient`, equals the subagent's first name and whose `message` equals the resume's task. It SHALL name none while such a call's input hasn't come, nor when two held subagents share that name.
+
+#### Scenario: Claude's SendMessage
+- **WHEN** subagent `a1` named `lister` completed, the agent reports call `toolu_01` with tool name `SendMessage`, its input `to` `lister` and `message` `Now count them`, then resumes `a1` as `a1:generation:2` with the task `Now count them`
+- **THEN** the message entry names subagent 1 and the call `toolu_01`
+
+#### Scenario: Two different messages
+- **WHEN** the agent sends SendMessage calls to `lister` with `Count them` and then `Sort them`, then resumes `a1` with the task `Sort them`, then with `Count them`
+- **THEN** the first message entry names the second call and the second names the first
+
+#### Scenario: Two identical messages
+- **WHEN** the agent sends two SendMessage calls to `lister` with `Again`, then resumes `a1` twice with the task `Again`
+- **THEN** the first message entry names the first call and the second names the second
+
+#### Scenario: A failed SendMessage
+- **WHEN** a SendMessage call to `lister` with `Again` fails, the agent sends another with `Again`, and then resumes `a1` with the task `Again`
+- **THEN** the message entry names the second call, and the failed one stays a plain call
+
+#### Scenario: The input comes after the resume
+- **WHEN** the agent reports a SendMessage call, resumes `a1` before the call's input, then sends the input naming `lister`
+- **THEN** the message entry names no call, and no later resume names that call
+
+#### Scenario: A shared name
+- **WHEN** two held subagents are named `lister`, and a SendMessage call to `lister` comes before a resume of one of them with its message as the task
+- **THEN** the message entry names no call
+
+#### Scenario: Another agent
+- **WHEN** an agent that sends no `_meta.claudeCode` resumes a held subagent
+- **THEN** the message entry names no call
+
 ### Requirement: Subagent entries are protocol 4 forms
-A subagent entry SHALL be an entry kind of client protocol 4 carrying the subagent's number and nothing else, so its encoding never grows with the subagent's name, task or state. A subagent message entry SHALL be another kind carrying the subagent's number, the name its resume sent, and its task, left out when there is none.
+A subagent entry SHALL be an entry kind of client protocol 4 carrying the subagent's number and nothing else, so its encoding never grows with the subagent's name, task or state. A subagent message entry SHALL be another kind carrying the subagent's number, the name its resume sent, its task, and the call that sent it, the task and the call each left out when there is none.
 
 #### Scenario: It decodes
 - **WHEN** a protocol 4 client decodes the event adding a subagent entry naming subagent 3
@@ -77,6 +108,10 @@ A subagent entry SHALL be an entry kind of client protocol 4 carrying the subage
 #### Scenario: A message entry decodes
 - **WHEN** a protocol 4 client decodes the event adding a subagent message entry naming subagent 3 with the name `List files in directory` and the task `Now count them`
 - **THEN** it decodes as that entry, and encodes back to the same bytes
+
+#### Scenario: A message entry naming its call
+- **WHEN** a protocol 4 client decodes the event adding a subagent message entry naming subagent 3 and call entry 7
+- **THEN** it decodes as that entry with call 7, and encodes back to the same bytes
 
 ## MODIFIED Requirements
 
