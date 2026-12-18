@@ -27,27 +27,36 @@ The pinned reference (shadcn-ui/ui `c1ead5c92572ce6e95dc7bb3221feaf2b3aa59a7`, `
 
 **Non-Goals:**
 - Math and diagrams (decision 11, `agents-markdown-math-diagrams`).
-- Command output's ANSI colours (gap H2).
+- Command output's ANSI colours (gap H2, approved 2026-12-18: the proposal-only change `agents-tool-output-ansi`).
 - Highlighting in terminal zones, inline code, tool titles, raw values and reviews.
 - A config key for token colours, a theme file's own code colours, or a choice of highlighting theme.
 - Any wire message, transcript event, checkpoint or terminal server change: highlighting is a drawing of what Brindle already holds, so a core restart, a Brindle crash and an upgrade do to it only what they do to the blocks (`process R1`–`R3`, `R12`). After any of them a block draws plain until its highlight is computed again.
 
 ## Decisions
 
-### 1. The dependency: `two-face` on `syntect`, fancy-regex, no themes
+### 1. The dependency: `two-face` on `syntect`, Oniguruma, no themes
 
-`two-face` 0.5.3 (bat's syntax set for `syntect` 5.3.0), with `default-features = false` and `syntect-fancy`, and `syntect` with `default-features = false` and `parsing` and `regex-fancy`. Brindle uses only parsing (`SyntaxSet`, `ParseState`, `ScopeStack`); it maps scopes to its own token roles (decision 6), so no theme data is built in.
+`two-face` 0.5.3 (bat's syntax set for `syntect` 5.3.0), with `default-features = false` and `syntect-onig`, and `syntect` with `default-features = false` and `parsing` and `regex-onig`. Brindle uses only parsing (`SyntaxSet`, `ParseState`, `ScopeStack`); it maps scopes to its own token roles (decision 6), so no theme data is built in.
+
+The engine is Oniguruma, not fancy-regex (the user's decision, 2026-12-18). Its reasons:
+
+- It enables PowerShell and the JavaScript (Babel) grammar, which give JSX its proper grammar; two-face's fancy build excludes both (decision 9). One engine and one token model cover them, rather than a second engine beside syntect for two languages.
+- Oniguruma is bundled C, built through `cc` by `onig_sys`. The build already compiles C on both platforms (`freetype-sys` and `wayland-backend` on Linux, `embed-resource` on Windows), so it adds a C source, not a new kind of step. bat ships its Windows builds on onig.
+- It is faster than fancy-regex on these grammars, and its licence is BSD-2-Clause.
+
+Why TextMate grammars and not tree-sitter (asked and accepted, 2026-12-18): they are what the reference's Shiki uses, so the same grammars colour the same code; one crate carries every language, against ~35 grammar crates; about 1.5 MiB against 8–15 MiB; and no grammar ABI to keep in step across crates. Tree-sitter would be the base if Brindle ever needs structure (an editor, an outline), not colour alone.
 
 | Candidate | Licence | Size added | Build | Languages | Fit |
 | --- | --- | --- | --- | --- | --- |
-| **`two-face` + `syntect` (fancy)** (chosen) | two-face MIT OR Apache-2.0; syntect MIT; fancy-regex MIT; bincode MIT; bit-set, bit-vec MIT OR Apache-2.0; grammars: Sublime's Packages licence, MIT, Apache-2.0, ISC, Unlicense (two-face's `acknowledgements_full.md`, no copyleft) | grammar dump 937 KiB (two-face's README, fancy build); code est. 0.4–0.6 MiB; about +1.5 MiB on a 31.8 MiB release binary, ~5% (measured in task 1.1) | pure Rust; six new lock entries (`syntect`, `two-face`, `fancy-regex` 0.16, `bit-set` 0.8, `bit-vec` 0.8, `bincode` 1.3.3), the rest already locked | ~150, all the reference's (jsx through the TSX grammar) | TextMate grammars like the reference's Shiki, and the same line-by-line state model |
-| `syntect` alone, its default syntaxes | MIT; Sublime's Packages licence | dump 360 KiB | as above, minus two-face | ~75, no TypeScript, TSX, TOML, Dockerfile, Kotlin, Swift | misses the reference's `typescript` and `tsx`, which agents write most |
-| `two-face` with onig | adds `onig` (MIT) and Oniguruma (BSD-2-Clause) | about the same | a C build of Oniguruma on every platform | adds PowerShell, Babel JSX | the C build for two grammars; kept as a feature switch for later |
-| `tree-sitter` 0.27 + a grammar crate per language | MIT (runtime); grammars mostly MIT, each to check | est. 8–15 MiB for ~25 grammars (their parse tables) | a C build per grammar; each grammar crate pins a runtime ABI, so ~25 crates move together | what the crates exist for | precise and incremental, but highlight queries are per grammar, and the build, size and version churn are the largest |
+| **`two-face` + `syntect` (onig)** (chosen) | two-face MIT OR Apache-2.0; syntect MIT; `onig`, `onig_sys` MIT; Oniguruma BSD-2-Clause; bincode MIT; grammars: Sublime's Packages licence, MIT, Apache-2.0, ISC, Unlicense (two-face's `acknowledgements_full.md`, no copyleft) | grammar dump about 1 MiB (the fancy build's 937 KiB, two-face's README, plus the grammars it drops); code est. 0.4–0.6 MiB with Oniguruma; about +1.5 MiB on a 31.8 MiB release binary, ~5% (measured in task 1.1) | Rust plus Oniguruma's bundled C, built by `onig_sys` through `cc`; new lock entries est. `syntect`, `two-face`, `onig`, `onig_sys`, `bincode` 1.3.3, the rest already locked (the exact set is confirmed when added with `cargo update -p two-face`, task 1.1) | ~150, all the reference's, PowerShell, and JSX on the Babel grammar | TextMate grammars like the reference's Shiki, and the same line-by-line state model |
+| `two-face` + `syntect` (fancy) | as chosen, with fancy-regex MIT and bit-set, bit-vec MIT OR Apache-2.0 in place of onig and Oniguruma | grammar dump 937 KiB | pure Rust; `fancy-regex` 0.16 brings `bit-set` 0.8 and `bit-vec` 0.8 beside the 0.11 and 0.10 already locked | ~150, without PowerShell and Babel JSX (jsx would use the TSX grammar) | the same model, but slower, and two languages the user needs are missing |
+| `syntect` alone, its default syntaxes | MIT; Sublime's Packages licence | dump 360 KiB | as chosen, minus two-face | ~75, no TypeScript, TSX, TOML, Dockerfile, Kotlin, Swift | misses the reference's `typescript` and `tsx`, which agents write most |
+| `tree-sitter` 0.27 + a grammar crate per language | MIT (runtime); grammars mostly MIT, each to check | est. 8–15 MiB for ~35 grammars (their parse tables) | a C build per grammar; each grammar crate pins a runtime ABI, so ~35 crates move together | what the crates exist for | precise and incremental, but highlight queries are per grammar, and the build, size and version churn are the largest; the base for structure, not for colour |
+| A second engine for PowerShell and JSX beside fancy | — | — | two engines | — | two token models and two state models for two languages: rejected for Oniguruma's one |
 | A hand-written lexer set | Brindle's | small | none | what is written | est. 3–5k lines for the reference's list, weak on heredocs, template literals and nested comments; every language a maintenance item |
 | `giallo` 0.6 | EUPL-1.2 | — | — | — | copyleft: rejected on licence |
 
-The lock rule (`AGENTS.md`): the dependency is added to the root `Cargo.toml` and resolved with `cargo update -p two-face` alone; no existing entry moves. `fancy-regex` 0.16 brings `bit-set` 0.8 and `bit-vec` 0.8 beside the 0.11 and 0.10 already locked: duplicates, small, accepted.
+The lock rule (`AGENTS.md`): the dependency is added to the root `Cargo.toml` and resolved with `cargo update -p two-face` alone; no existing entry moves. The new entries are confirmed then (task 1.1); a duplicate of an already locked crate at another version is accepted if small, and named in this decision.
 
 `bincode` 1.3.3 is RUSTSEC-2025-0141 ("unmaintained", informational: its team ended development and calls 1.3.3 complete). Brindle has no advisory job in CI. It decodes only the dump compiled into the binary, never bytes from outside the process, so the advisory's risk doesn't reach a decoder of untrusted input (`railway R5`). A later `two-face`/`syntect` release that drops it is taken by a change of its own.
 
@@ -99,7 +108,7 @@ Agents send what they like, so every cost has a ceiling (`railway R5`; the zone'
 
 The reference colours tokens with the `github-light` and `github-dark` themes. Their token rules fall into seven colour groups, which become `CodeToken`'s variants and seven `Tokens` fields (`code_comment`, `code_keyword`, `code_string`, `code_constant`, `code_entity`, `code_variable`, `code_tag`). Anything else is the code's foreground.
 
-| Role | TextMate scopes (most specific rule wins) | github-light | github-dark | From a terminal theme (gap H1) |
+| Role | TextMate scopes (most specific rule wins) | github-light | github-dark | From a terminal theme (gap H1, approved 2026-12-18) |
 | --- | --- | --- | --- | --- |
 | comment | `comment`, `punctuation.definition.comment`, `string.comment` | `#6a737d` | `#6a737d` | the muted foreground |
 | keyword | `keyword`, `storage`, `storage.type`, `storage.modifier`, `markup.deleted` | `#d73a49` | `#f97583` | red (`ansi[1]`) |
@@ -112,11 +121,8 @@ The reference colours tokens with the `github-light` and `github-dark` themes. T
 The table is the starting map, not yet checked scope by scope (the colours are the themes'; which scopes each theme puts in which group is to verify); task 1.2 checks each row against the two themes' `tokenColors` (Shiki's bundled `github-light.json` and `github-dark.json`, MIT, read only for the mapping, nothing copied into the binary) and fixes the scope lists before the unit tests pin them.
 
 - **Neutral sets** (`Tokens::neutral_light`, `neutral_dark`): the github colours, so the gallery and any un-themed window match the reference exactly.
-- **Derived sets, until H1 is answered and if it is declined:** the github colours of the set's kind (light or dark), pushed as below. This follows the reference, so it is built without waiting.
-- **Derived sets, once H1 is approved** (`Theme::tokens_over`, both the window's and a zone's): the ANSI colours in the last column, each pushed with `legible_on` to 4.5:1 against every background a code line can have in that set: the block's own (the card in a light set, `input` at 30% over it in a dark one), an added line's `muted` and a removed line's `destructive_tint`. So a profile's theme scope recolours its code, `Theme` changes and previews follow (`ui-theme-tokens`'s existing requirements), and every built-in stays legible (`ui_tokens_are_legible_for_every_builtin` gains the seven pairs per background).
+- **Derived sets** (`Theme::tokens_over`, both the window's and a zone's; gap H1, approved 2026-12-18): the ANSI colours in the last column, each pushed with `legible_on` to 4.5:1 against every background a code line can have in that set: the block's own (the card in a light set, `input` at 30% over it in a dark one), an added line's `muted` and a removed line's `destructive_tint`. So a profile's theme scope recolours its code, `Theme` changes and previews follow (`ui-theme-tokens`'s existing requirements), and every built-in stays legible (`ui_tokens_are_legible_for_every_builtin` gains the seven pairs per background).
 - Colour is never the only cue: the text reads the same plain, and the copy text is unchanged.
-
-Either way only `tokens_over`'s seven lines differ, and the legibility test is the same.
 
 ### 7. What is highlighted
 
@@ -127,7 +133,7 @@ Either way only `tokens_over`'s seven lines differ, and the legibility test is t
 | A file change's lines | the change's path (decision 10) | yes |
 | An opened text attachment in the sheet | the attachment's name | yes |
 | Indented code, a fence with no word, an unknown word | — | plain (the reference's `text`) |
-| Command output | — | plain (gap H2: the reference renders ANSI colours there) |
+| Command output | — | plain (gap H2, approved 2026-12-18: the reference renders ANSI colours there; `agents-tool-output-ansi` holds that) |
 | Tool titles, raw input and result, reviews, locations | — | plain |
 | Inline code | — | plain (Streamdown doesn't highlight it either) |
 | A table too wide to draw (shown as its source) | — | plain |
@@ -136,16 +142,18 @@ The proposal's "a `cat` of a path" is dropped: a command's output isn't reliably
 
 ### 8. Language detection
 
-- **Fence:** the label `markdown.rs` already takes (the info string's first word), lowercased, matched against each `Language`'s names and aliases. Aliases are the reference's (js, md, py, sh, shell, shellscript, ts, yml, zsh) plus common ones (`rs`, `golang`, `c++`, `cs`, `kt`, `rb`, `jsonc`, `htm`, `patch`). `console` and `terminal` (a session transcript of prompts and output) are not aliases of bash: they stay plain.
-- **Path:** the extension, lowercased (`.rs`, `.tsx`, `.yml`), then the whole file name (`Dockerfile`, `Makefile`, `GNUmakefile`, `.bashrc`, `Cargo.lock` as TOML), on the last component of a Unix or Windows path.
+- **Fence:** the label `markdown.rs` already takes (the info string's first word), lowercased, matched against each `Language`'s names and aliases. Aliases are the reference's (js, md, py, sh, shell, shellscript, ts, yml, zsh) plus common ones (`rs`, `golang`, `c++`, `cs`, `kt`, `rb`, `jsonc`, `htm`, `patch`, `terraform`, `tf`, `gql`, `ps1`, `pwsh`, `ps`). `console` and `terminal` (a session transcript of prompts and output) are not aliases of bash: they stay plain.
+- **Path:** the extension, lowercased (`.rs`, `.tsx`, `.yml`, `.jsx`, `.tf`, `.tfvars`, `.hcl`, `.dart`, `.graphql`, `.gql`, `.ps1`, `.psm1`, `.psd1`), then the whole file name (`Dockerfile`, `Makefile`, `GNUmakefile`, `.bashrc`, `Cargo.lock` as TOML), on the last component of a Unix or Windows path.
 - **No guessing from content.** `syntect` can sniff a first line (`#!/bin/sh`), but a wrong guess colours prose as code; a fence with no language stays plain, as in the reference.
 
 ### 9. The first language list
 
-The reference's 13 (bash, css, diff, html, javascript, json, jsx, markdown, python, sql, tsx, typescript, yaml) plus the languages agents most often write in a coding conversation: c, cpp, csharp, go, java, kotlin, lua, php, ruby, rust, swift, toml, xml, ini, dockerfile, makefile, latex (`latex` also takes `tex` and `math`, so a math fence reads as source in colour until `agents-markdown-math-diagrams`). 30 in all. `Language` is a closed enum, each variant naming its `two-face` syntax; a unit test finds every variant's syntax in the set, so a `two-face` update that renames one fails at `cargo test`, not at run time.
+The reference's 13 (bash, css, diff, html, javascript, json, jsx, markdown, python, sql, tsx, typescript, yaml) plus the languages agents most often write in a coding conversation: c, cpp, csharp, go, java, kotlin, lua, php, ruby, rust, swift, toml, xml, ini, dockerfile, makefile, latex (`latex` also takes `tex` and `math`, so a math fence reads as source in colour until `agents-markdown-math-diagrams`), and the user's four (2026-12-18): hcl, dart, graphql and powershell. 34 in all. `Language` is a closed enum, each variant naming its `two-face` syntax; a unit test finds every variant's syntax in the set, so a `two-face` update that renames one fails at `cargo test`, not at run time.
 
-- `jsx` uses the TypeScriptReact grammar: two-face's Babel JSX grammar needs onig.
-- PowerShell is left out: its grammar needs onig. Windows users see it plain; onig is the remedy if it matters (decision 1's table).
+- `jsx` uses the JavaScript (Babel) grammar, which Oniguruma enables (decision 1); it also takes `.jsx`.
+- `javascript` and `js` (and `.js`, `.mjs`, `.cjs`) use the JavaScript (Babel) grammar too: it is the better JavaScript grammar (modern syntax, JSX inside `.js` files, which React code often has), and one grammar for both keeps them alike. Recommended, and taken; if task 1.4's snippets show a regression, `javascript` goes back to bat's plain JavaScript syntax with no other change.
+- `hcl` uses bat's **Terraform** syntax: bat has no HCL grammar, and Terraform's is HCL with Terraform's blocks. Names and aliases `hcl`, `terraform`, `tf`; paths `.tf`, `.tfvars`, `.hcl`. Task 1.4 checks that a plain HCL snippet (no Terraform block, such as a Nomad job or a Packer file) reads well.
+- `dart` (`.dart`), `graphql` (alias `gql`; `.graphql`, `.gql`) and `powershell` (aliases `ps1`, `pwsh`, `ps`; `.ps1`, `.psm1`, `.psd1`) use bat's syntaxes of those names; PowerShell's needs Oniguruma (decision 1).
 - Adding a language later is a variant and its names, with no other change.
 
 ### 10. Diffs
@@ -177,7 +185,7 @@ After each code block's `--- block` line, and after each `--- item … kind=diff
 
 ### 14. Licences and notices
 
-Brindle is MIT OR Apache-2.0; each new crate is MIT or MIT OR Apache-2.0 (decision 1). The grammars are data compiled into the binary under their own permissive licences, which ask for their notices: `packaging/grammar-notices.txt` holds two-face's acknowledgements at the pinned version, the Windows zip's `THIRD-PARTY-NOTICES.txt` appends it after ConPTY's, and the Linux archive gains a `THIRD-PARTY-NOTICES.txt` of it (both packaging checks list the file). A unit test (`two-face`'s `acknowledgement` feature, a dev-dependency) fails when the file no longer matches the locked version's listing, so a `two-face` update can't ship stale notices.
+Brindle is MIT OR Apache-2.0; each new crate is MIT or MIT OR Apache-2.0 (decision 1). Oniguruma, compiled into the binary from `onig_sys`'s bundled source, is BSD-2-Clause, whose notice must ship with binaries: `packaging/grammar-notices.txt` begins with Oniguruma's copyright and licence text (from the locked `onig_sys`'s bundled `COPYING`). The grammars are data compiled into the binary under their own permissive licences, which ask for their notices: the same file then holds two-face's acknowledgements at the pinned version, the Windows zip's `THIRD-PARTY-NOTICES.txt` appends it after ConPTY's, and the Linux archive gains a `THIRD-PARTY-NOTICES.txt` of it (both packaging checks list the file). A unit test (`two-face`'s `acknowledgement` feature, a dev-dependency) fails when the file no longer matches the locked version's listing, so a `two-face` update can't ship stale notices; Oniguruma's part is checked by hand when `onig_sys` moves.
 
 ### Architecture
 
@@ -196,30 +204,32 @@ Brindle is MIT OR Apache-2.0; each new crate is MIT or MIT OR Apache-2.0 (decisi
 | --- | --- | --- |
 | A highlighted code block in a message | Code Block, "Syntax Highlighting" (https://ui.shadcn.com/docs/components/code-block, the Radix page), `useHighlightedCode` | Spans drawn as one `StyledText`, not per-line nodes: constraint, none visible (gpui draws runs in one text). Drawn plain until its job returns: constraint (`process R13`: no tokenizing on the UI thread). TextMate grammars from bat's set through `syntect`, not Shiki's: constraint (no JavaScript engine in gpui; the same grammar format and state model) |
 | Its colours, neutral sets | `github-light` / `github-dark` (the reference's `themes`) | None: the same colours, grouped in seven roles (anything the themes colour outside the seven, such as a bold heading's weight or an inserted line's background, is drawn in the foreground: constraint, `brindle-ui`'s tokens are colours only) |
-| Its colours, sets derived from a terminal theme | as above | **Gap H1, to approve:** taken from the theme's ANSI colours, pushed legible, so a profile's theme scope (`agents-zone-theme-scope`) recolours code with the rest of the zone. Recommended: approve |
+| Its colours, sets derived from a terminal theme | as above | **Gap H1, approved 2026-12-18:** taken from the theme's ANSI colours, pushed legible, so a profile's theme scope (`agents-zone-theme-scope`) recolours code with the rest of the zone |
 | A highlighted diff | Code Block "Diff" with `useHighlightedCode` (the streaming example's diff block) | Each side tokenized on its own (decision 10): none visible beyond better colours |
 | A highlighted attachment in the sheet | Code Block in a Sheet (G15, approved 2026-12-03) | None |
-| Languages | the reference's 13 and aliases | 17 more (decision 9): the reference says "add the languages you need", so within it. PowerShell plain: constraint (decision 1's engine) |
-| Command output | Code Block's `ansi` language (Terminal) | **Gap H2, to approve:** stays plain; ANSI colours are a change of their own. Recommended: approve |
+| Languages | the reference's 13 and aliases | 21 more (decision 9), the user's choice of 2026-12-18 included (hcl, dart, graphql, powershell; JSX and JavaScript on the Babel grammar; the engine Oniguruma, decision 1): the reference says "add the languages you need", so within it. HCL through bat's Terraform grammar: constraint (bat has no HCL grammar) |
+| Command output | Code Block's `ansi` language (Terminal) | **Gap H2, approved 2026-12-18:** stays plain; ANSI colours are the proposal-only change `agents-tool-output-ansi` |
 | Math and diagram fences | Message's Markdown (Streamdown) | Source code blocks: approved gap G12 (2026-12-03), carried to `agents-markdown-math-diagrams` |
 | Inline code, tool titles, raw values | Message's Markdown, Tool | None: the reference doesn't highlight them |
 
-Gaps H1 and H2 are listed for the user; the parts they cover (derived colours; command output's look) are built only after the answers (`design R3`). Everything else follows the reference or is a named constraint.
+The user answered gaps H1 and H2 on 2026-12-18 (both approved, task 0.1), and chose the engine and the languages the same day. No gap is open; everything else follows the reference or is a named constraint.
 
 ## Risks / Trade-offs
 
-- [fancy-regex is slower than Oniguruma, and some grammars' patterns are slow on long lines] → off the UI thread, one job per zone, the 4,096-byte line bound and the block bounds; the perf suite's agent stream case is run before and after (task 5.4).
+- [Oniguruma is C, built by `onig_sys` through `cc` on every platform; a toolchain or flag difference can fail one platform's build] → task 1.1 builds it on Linux and through the Windows MSVC CI job before anything else is written on it; both already compile C (`freetype-sys`, `wayland-backend`, `embed-resource`), and bat ships Windows builds on onig.
+- [Some grammars' patterns are slow on long lines] → off the UI thread, one job per zone, the 4,096-byte line bound and the block bounds; the perf suite's agent stream case is run before and after (task 5.4).
 - [The grammar set's first decode delays the first highlight] → lazy, on the background thread; measured and logged; blocks are readable plain meanwhile.
-- [~1.5 MiB more binary] → measured in task 1.1 and reported; the onig and syntect-only rows stay the alternatives.
+- [~1.5 MiB more binary] → measured in task 1.1 and reported; the fancy and syntect-only rows stay the alternatives.
 - [`bincode` 1.3.3 is unmaintained] → decodes only the embedded dump; a future `syntect` without it is taken in its own change.
-- [Derived ANSI colours can sit close to each other in some themes (cyan strings, blue constants)] → roles stay readable without colour; H1's alternative is the github colours.
+- [Derived ANSI colours can sit close to each other in some themes (cyan strings, blue constants)] → roles stay readable without colour, and the manual check in task 5.5 looks at each built-in theme.
+- [HCL drawn through the Terraform grammar] → task 1.4's plain HCL snippet; if it reads badly, `hcl` and `.hcl` go plain and `terraform`, `tf`, `.tf` and `.tfvars` stay.
 - [Mapping drift: a two-face update renames a syntax or changes scopes] → the unit test resolving every `Language`, and the scope-map tests on fixed snippets per language.
 - [A streaming fence briefly shows its tail plain] → at most one job behind; the same as a slow first highlight.
 
 ## Migration Plan
 
-Additive: no config, wire, checkpoint or state file changes. Rolling back is removing the dependency and the module; blocks draw plain as today. The two gaps can be answered after the rest lands: until H1 is answered the derived sets use the github colours of their kind (decision 6), and command output is plain either way.
+Additive: no config, wire, checkpoint or state file changes. Rolling back is removing the dependency and the module; blocks draw plain as today.
 
 ## Open Questions
 
-- None that change the specs or tasks. The user's answers to H1 and H2 are recorded in task 0.1.
+- None. The user's answers of 2026-12-18 (H1 and H2 approved, Oniguruma as the engine, the 34 languages) are recorded above and in task 0.1.
