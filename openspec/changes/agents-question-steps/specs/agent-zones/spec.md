@@ -22,15 +22,15 @@ An agent zone SHALL be operable from the keyboard alone. Tab and shift-tab SHALL
 - **THEN** focus is on the prompt input
 
 ### Requirement: Question cards
-A waiting question SHALL be shown as a card in the chat: the agent's message as its title, its fields one step at a time, and `Skip` and `Submit` buttons (see "A question is asked one field at a time"); a question of one field SHALL be its single step. When the question names a tool call, the card SHALL stand in that call's place and the call's line SHALL NOT be shown; otherwise the card SHALL come at the chat's end.
+A waiting question SHALL be shown as a card in the conversation: the agent's message as its title, its fields one step at a time, and `Skip` and `Submit` buttons (see "A question is asked one field at a time"); a question of one field SHALL be its single step. When the question names a tool call, the card SHALL stand in that call's place and the call's line SHALL NOT be shown; otherwise the card SHALL come at the conversation's end.
 
 #### Scenario: In its tool call's place
 - **WHEN** the agent reports tool call `AskUserQuestion` and asks a question naming it
-- **THEN** the chat shows the question card where the call's line was, and no line for the call
+- **THEN** the conversation shows the question card where the call's line was, and no line for the call
 
 #### Scenario: Naming no tool call
 - **WHEN** the agent asks a question naming no tool call
-- **THEN** the card ends the chat
+- **THEN** the card ends the conversation
 
 #### Scenario: One field
 - **WHEN** the agent asks a question of one field `Name`
@@ -56,11 +56,11 @@ A field whose value breaks its rules (a required field left empty, a number out 
 - **THEN** `Name` shows an error saying it is required, the card still shows `1 of 3`, and focus stays in `Name`
 
 ### Requirement: A focused question control is in view
-When keyboard focus moves with tab or shift-tab onto a control of a question card that isn't wholly in view, the chat SHALL scroll the least distance that shows the control's field. When a question control has focus and the user scrolls its card wholly out of view, focus SHALL go back to the prompt input and the question SHALL stay waiting, its typed values and its step kept.
+When keyboard focus moves with tab or shift-tab onto a control of a question card that isn't wholly in view, the conversation SHALL scroll the least distance that shows the control's field. When a question control has focus and the user scrolls its card wholly out of view, focus SHALL go back to the prompt input and the question SHALL stay waiting, its typed values and its step kept.
 
 #### Scenario: Tab to a question below the view
 - **WHEN** the user has scrolled up, a question of three fields arrives below the view, and the user presses tab in the prompt input
-- **THEN** the chat scrolls to show the card's step tabs, focused on the first step's tab
+- **THEN** the conversation scrolls to show the card's step tabs, focused on the first step's tab
 
 #### Scenario: Scrolled away
 - **WHEN** a question's text field holding `Ada` has focus and the user scrolls the card out of view with the wheel

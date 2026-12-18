@@ -90,7 +90,7 @@ A failure keeps the last `Read` and is kept beside it in memory, `(profile, agen
 
 ### 6. The zone (spec "Antigravity's limits in the zone"; D9.5)
 
-`PoolScope` gains `Group(String)`: every pool from `AgyCli`. A group's pools show while the session's current model option contains one of the group's words (its label's words, lower case, `models` and `and` dropped: `gemini`; `claude`, `gpt`), or while one of its windows is marked. Windows read `<group label> <window> N% · resets …`. A window with no reset isn't shown in the zone (the existing rule, "Which window is nearest its limit"); the section shows it. The zone shows nothing of a failure: it keeps the last read with its age (`agents-quota-status`, "A limit read long ago is marked"); the failure is shown on the profile in Settings › Usage and in the dump's limit line (`failed=`).
+`PoolScope` gains `Group(String)`: every pool from `AgyCli`. A group's pools show while the conversation's current model option contains one of the group's words (its label's words, lower case, `models` and `and` dropped: `gemini`; `claude`, `gpt`), or while one of its windows is marked. Windows read `<group label> <window> N% · resets …`. A window with no reset isn't shown in the zone (the existing rule, "Which window is nearest its limit"); the section shows it. The zone shows nothing of a failure: it keeps the last read with its age (`agents-quota-status`, "A limit read long ago is marked"); the failure is shown on the profile in Settings › Usage and in the dump's limit line (`failed=`).
 
 ### 7. The wire (`process R4`–`R6`)
 

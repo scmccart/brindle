@@ -1,13 +1,13 @@
 # Proposal
 
-**Depends on:** nothing unbuilt. It reshapes the question card of `agents-form-elicitation` (archived 2026-12-12) as it is on main. It is written in the words of `agents-session-wording` ("the chat" for the list of messages), which should land first.
+**Depends on:** nothing unbuilt. It reshapes the question card of `agents-form-elicitation` (archived 2026-12-12) as it is on main.
 **Next:** `agents-url-elicitation` (proposal only) shows its URL request in the same card frame as a card of its own buttons; this change keeps the frame generic for it.
 
 **Status: proposal, design, specs and tasks written; D1.2/D1.3/D1.6 replaced by the user's decisions of 2026-12-18; G32 approved; no open question.** The overnight decisions of 2026-12-17 that stand are D1.1 (one field per step from two fields up), D1.4 (`Next` checks the step's field; a one-field form shows no steps and no `Review`) and D1.5 (`Skip` declines the whole form from every step). The design's Open Question (a `Review` for a one-field form) was answered by the user on 2026-12-18: no `Review`, and no second form either: a one-field form is the stepped card's single-step case, one model and one drawing path, with the step tabs, the counter, `Back`, `Next` and `Review` absent and `Submit` on the field's step. The user's decisions of 2026-12-18 replace D1.2 (a last `Review` step now holds the only `Submit`), D1.3 (the step labels are a tab list a person can jump with, by pointer and keyboard) and D1.6 (keys for moving between steps and choosing options, with full keyboard navigation as a first-class part of the spec). G32, the step header, is approved as option (a), a row of badges, with the review tab (design, "Design system").
 
 ## Why
 
-An agent's `ask_questions` form (Claude's `AskUserQuestion`, Codex's `request_user_input`) is drawn today as one card holding every question at once. Every other agent interface (the Claude CLI, Codex, the editors) shows a form of several questions as a stepped wizard, one question at a time with its header, and the long card reads poorly in a narrow zone: a person scrolls inside the chat to reach the third question, and the option previews of one question push the next out of view. A person must also be able to answer the whole form from the keyboard, as quickly as in the Claude CLI.
+An agent's `ask_questions` form (Claude's `AskUserQuestion`, Codex's `request_user_input`) is drawn today as one card holding every question at once. Every other agent interface (the Claude CLI, Codex, the editors) shows a form of several questions as a stepped wizard, one question at a time with its header, and the long card reads poorly in a narrow zone: a person scrolls inside the conversation to reach the third question, and the option previews of one question push the next out of view. A person must also be able to answer the whole form from the keyboard, as quickly as in the Claude CLI.
 
 ## What Changes
 

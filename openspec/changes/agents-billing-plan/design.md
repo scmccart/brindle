@@ -14,7 +14,7 @@ See `proposal.md` for why. Facts this design rests on (research-usage.md §C, ca
 **Goals:**
 
 - Know, per agent process and without guessing, whether its cost is billed or a subscription's list-price figure, and keep every cost under that answer.
-- Totals that match how money is counted: calendar months, per session, billed apart from notional.
+- Totals that match how money is counted: calendar months, per conversation, billed apart from notional.
 - Never hold an account's email or organization.
 
 **Non-Goals:**
@@ -29,7 +29,7 @@ See `proposal.md` for why. Facts this design rests on (research-usage.md §C, ca
 | Part | Kind | Crate and module |
 | --- | --- | --- |
 | `LoginKind`, `Login`, `Billing`, `SpentCost`; `SessionDetails.login`, `.spent` | shared types (`types R1`) | `brindle-transcript`, `transcript/src/event.rs` |
-| `USAGE.until?`, `USAGE.sessions?`, `UsageFigures.billed`/`.subscription`, `USAGE_LEDGER.sessions`/`.more_sessions`/`.plans`, `SPAWN_AGENT.billing?`, `AGENT_RESTART.billing?` | codec (`process R6`) | `brindle-remote-protocol`, `remote-protocol/src/client.rs` |
+| `USAGE.until?`, `USAGE.conversations?`, `UsageFigures.billed`/`.subscription`, `USAGE_LEDGER.conversations`/`.more_conversations`/`.plans`, `SPAWN_AGENT.billing?`, `AGENT_RESTART.billing?` | codec (`process R6`) | `brindle-remote-protocol`, `remote-protocol/src/client.rs` |
 | Reading both auth status messages, dropping email and organization | pure, ACP v1 only (`ports R14`) | `remote-agent/src/acp/v1/decode.rs` |
 | `NotificationKind::AuthStatus`, the dialect item | forms and seam | `acp/forms.rs`, `acp/dialect.rs` |
 | The process's login, handed to members | pure | `acp/share.rs` (`RouteKey::Connection`, shared with `agents-quota-status`) |
@@ -73,17 +73,17 @@ pub fn billing_of(setting: BillingSetting, login: Option<&Login>) -> Billing;
 The profile's setting reaches the core on `SPAWN_AGENT.billing?` and `AGENT_RESTART.billing?` (`"subscription"` or `"api"`, omitted for `auto`), kept on the `AgentSession` and in its checkpoint's `usage` object beside the run, so a core restart keeps it. A shared process's members may differ: each member's reports use its own setting with the process's login.
 ### 3. The ledger's cost buckets (`agents-usage-ledger` decisions 3–5)
 
-`Figures.cost` becomes three maps, one per `Billing`: `billed`, `subscription`, `unknown` (`cost` in the file and on the wire keeps meaning `unknown`, so an older ledger's costs load as unknown). Ownership and last values stay per `Figure::Cost(Currency)`, so a `RunTotal` keeps its continuity across a login change; what changes is where a delta lands: each `FiguresReport` carries the `Billing` at report time (the shell computes it with `billing_of` as it sets the profile and time), and the fold adds the delta to that bucket of today's row and records the bucket in the contribution, so a takeback or a fall comes out of the bucket it went into (spec "A login changed mid-session": 0.10 subscription, then 0.25 total billed adds 0.15 billed). Tokens, requests and turns are not split. Ruled out by the types: a cost without its currency or its bucket; a sum across buckets.
+`Figures.cost` becomes three maps, one per `Billing`: `billed`, `subscription`, `unknown` (`cost` in the file and on the wire keeps meaning `unknown`, so an older ledger's costs load as unknown). Ownership and last values stay per `Figure::Cost(Currency)`, so a `RunTotal` keeps its continuity across a login change; what changes is where a delta lands: each `FiguresReport` carries the `Billing` at report time (the shell computes it with `billing_of` as it sets the profile and time), and the fold adds the delta to that bucket of today's row and records the bucket in the contribution, so a takeback or a fall comes out of the bucket it went into (spec "A login changed mid-conversation": 0.10 subscription, then 0.25 total billed adds 0.15 billed). Tokens, requests and turns are not split. Ruled out by the types: a cost without its currency or its bucket; a sum across buckets.
 
 ### 4. Months (D10.3)
 
 `DayKey` gains `Month(YearMonth)` (UTC). Pruning merges rows of days before the last 90 into their month's row per profile, agent and model, oldest first, until under `MAX_ROWS`; existing `Before` rows are kept as they are (no split is possible) and still count in all-time totals (spec "Rows merged before months"). "This month" is from the 1st of the client's UTC month to today; "Last month" its previous month, wholly within the last 90 days, so always day-exact. `USAGE` gains `until?: u32`; a `Month` row counts in a span only when the span holds its whole month, a `Before` row only for all time.
 
-### 5. Sessions (D10.3)
+### 5. Conversations (D10.3)
 
-`USAGE.sessions?: true` asks for the sessions the ledger follows (its conversation entries, `agents-usage-ledger` decision 9) whose last report falls in the span: newest first, at most `MAX_USAGE_SESSIONS` (50), each `{agent, title?, session, profile?, model?, first_day, last_day, figures}` where `figures` is the session's whole total (the sum of its contributions, buckets kept apart), and `more_sessions` the count left out. Whole totals rather than the span's share: a session's contributions are merged past 64 per figure, so a span's share of a long session would be approximate; the section says "with their totals" (spec "Usage section lists the period's sessions"). Retired sessions (idle 90 days) aren't listed, which only matters for "All time". The list fits the reply's 640 KiB budget (50 entries of 256-byte texts).
+`USAGE.conversations?: true` asks for the conversations the ledger follows (its conversation entries, `agents-usage-ledger` decision 9) whose last report falls in the span: newest first, at most `MAX_USAGE_CONVERSATIONS` (50), each `{agent, title?, session, profile?, model?, first_day, last_day, figures}` where `figures` is the conversation's whole total (the sum of its contributions, buckets kept apart), and `more_conversations` the count left out. Whole totals rather than the span's share: a conversation's contributions are merged past 64 per figure, so a span's share of a long conversation would be approximate; the section says "with their totals" (spec "Usage section lists the period's conversations"). Retired conversations (idle 90 days) aren't listed, which only matters for "All time". The list fits the reply's 640 KiB budget (50 entries of 256-byte texts).
 
-### 6. The session's total in the zone (D10.3)
+### 6. The conversation's total in the zone (D10.3)
 
 After each fold that changes a conversation's cost, the core stamps the conversation's total, `Ledger::conversation_cost(key) -> Vec<SpentCost { billing, currency, nano }>`, onto that session's conversation as `details.spent` and sends it. The zone's `Cost` row reads `details.spent` when present, else `details.cost` (an older core, or no ledger): each billed amount, then each subscription amount followed by `list price`, then each unknown one, joined by commas, formatted as today (`cost_label`). The agent process's own figure stays in `details.cost` and in the dump (`cost=` and the new `spent=`), so nothing is reconciled silently. The ledger's save cadence is unchanged; stamping is a pure read of the ledger after `apply`.
 
@@ -93,9 +93,9 @@ The ledger keeps per `(profile, agent)` the last `{billing, label?, plan?, at}` 
 
 ### 8. The wire and the files (`process R4`–`R6`, `R15`)
 
-All fields are optional and omitted when unset, so every existing encoding stays byte for byte (`process R5`); they amend client protocol 4 in place by the user's rule. Versions meeting: an older core ignores `billing`, `until` and `sessions` (it answers a 7-day-style span from `since` and no sessions; the section shows "this host can't list sessions" and labels its cost unknown); an older client ignores `billed`, `subscription`, `sessions`, `plans`, `login` and `spent`, reading `cost` as before (then only unknown cost: acceptable while the user is the only consumer). The ledger file format 1 gains `billed`/`subscription` maps, month day keys (`"m:2026-07"`), `plans`, and the bucket in each contribution; an older build ignores the unknown fields, but a month day key is a row it can't read, so it keeps the whole file aside (renamed, never overwritten, `agents-usage-ledger` decision 9) and starts a new ledger: a downgrade past this change loses the ledger's view, never its file. The agent checkpoint gains `billing` and the conversation's `login` and `spent`.
+All fields are optional and omitted when unset, so every existing encoding stays byte for byte (`process R5`); they amend client protocol 4 in place by the user's rule. Versions meeting: an older core ignores `billing`, `until` and `conversations` (it answers a 7-day-style span from `since` and no sessions; the section shows "this host can't list conversations" and labels its cost unknown); an older client ignores `billed`, `subscription`, `conversations`, `plans`, `login` and `spent`, reading `cost` as before (then only unknown cost: acceptable while the user is the only consumer). The ledger file format 1 gains `billed`/`subscription` maps, month day keys (`"m:2026-07"`), `plans`, and the bucket in each contribution; an older build ignores the unknown fields, but a month day key is a row it can't read, so it keeps the whole file aside (renamed, never overwritten, `agents-usage-ledger` decision 9) and starts a new ledger: a downgrade past this change loses the ledger's view, never its file. The agent checkpoint gains `billing` and the conversation's `login` and `spent`.
 
-Transcripts: `client-usage-until`, `client-usage-sessions`, `client-usage-ledger-billing` (rows with all three buckets, sessions, `more_sessions`, plans), `client-spawn-agent-billing`, `client-agent-restart-billing`; a conversation with `login` and `spent` in `brindle-transcript`; existing ones unchanged. Decoders fuzzed. ACP fixtures for both auth status shapes derived from the JOB C logs with the email and organization replaced by placeholders, then asserted absent from the decoded form.
+Transcripts: `client-usage-until`, `client-usage-conversations`, `client-usage-ledger-billing` (rows with all three buckets, sessions, `more_conversations`, plans), `client-spawn-agent-billing`, `client-agent-restart-billing`; a conversation with `login` and `spent` in `brindle-transcript`; existing ones unchanged. Decoders fuzzed. ACP fixtures for both auth status shapes derived from the JOB C logs with the email and organization replaced by placeholders, then asserted absent from the decoded form.
 
 ### 9. Restarts, crashes and upgrades (`process R1`–`R3`, `R12`)
 
@@ -103,7 +103,7 @@ The login and total ride in each conversation's checkpoint and survive a core re
 
 ### 10. How the Usage section composes with `agents-quota-status`
 
-Top to bottom, per the section's layout today: the period Select (this change adds two options); each host's Card holding, first, the limits per profile (`agents-quota-status` adds every pool, the old mark and the fresh read; this change adds the plan label to each profile's group header), then the totals Table (this change splits cost into three columns), then the sessions Table (this change). Each change owns its rows and requirements: `agents-quota-status` only adds requirements to `settings-dialog`, and this change alone modifies "Usage section keeps Brindle's count apart from the agents' figures", so the two deltas never touch one requirement. Whichever lands second places its part in the order above; no shared code but `UsageModel`, whose fields each adds.
+Top to bottom, per the section's layout today: the period Select (this change adds two options); each host's Card holding, first, the limits per profile (`agents-quota-status` adds every pool, the old mark and the fresh read; this change adds the plan label to each profile's group header), then the totals Table (this change splits cost into three columns), then the conversations Table (this change). Each change owns its rows and requirements: `agents-quota-status` only adds requirements to `settings-dialog`, and this change alone modifies "Usage section keeps Brindle's count apart from the agents' figures", so the two deltas never touch one requirement. Whichever lands second places its part in the order above; no shared code but `UsageModel`, whose fields each adds.
 
 ### Design system
 
@@ -111,8 +111,8 @@ Top to bottom, per the section's layout today: the period Select (this change ad
 | --- | --- | --- |
 | The two new periods | Select, https://ui.shadcn.com/docs/components/select (the section's existing period choice) | none |
 | Billed, list-price and unknown cost columns, with a caption saying what each means | Table, https://ui.shadcn.com/docs/components/table (TableHead per column, TableCaption) | approved gap G30, unchanged: new columns |
-| The sessions list per host | Table (G30) under its own CardDescription-headed block in the host's Card, https://ui.shadcn.com/docs/components/card | approved gap G30 |
-| "N more sessions" | a last TableRow, as the totals' "N more rows" | none |
+| The conversations list per host | Table (G30) under its own CardDescription-headed block in the host's Card, https://ui.shadcn.com/docs/components/card | approved gap G30 |
+| "N more conversations" | a last TableRow, as the totals' "N more rows" | none |
 | A profile's plan label | Badge (`outline`), https://ui.shadcn.com/docs/components/badge, in the profile's ItemGroup header | none |
 | The "Billing" choice in the profile editor | Select, as the editor's other choices, with a FieldDescription note (https://ui.shadcn.com/docs/components/field) | none |
 | The zone's `Cost` row with `list price` | AI Elements Context's cost row (`ContextValues::cost`, approved gap G10) | none: the owner's text |
@@ -124,7 +124,7 @@ No new gap.
 - [An agent that reports no login (Copilot, Antigravity)] → its costs are `Unknown` unless the profile sets `billing`; Copilot reports credits, not currency, so nothing changes for it today.
 - [Claude's figure under an API key is a list-price estimate; Bedrock and gateways may bill differently] → the section says the invoice is the record; no correction is attempted (D10.4).
 - [A login switch between a cost report and the next auth status] → Claude sends its auth status at each prompt's start, before the turn's costs; a switch mid-turn lands at the next report.
-- [Sessions listed with whole totals, not the period's share] → labelled; exact per-period shares would need per-day contributions without the 64 cap.
+- [Conversations listed with whole totals, not the period's share] → labelled; exact per-period shares would need per-day contributions without the 64 cap.
 - [An older client against a newer core shows only unknown cost] → in-place amendment by the user's rule; Brindle upgrades remote cores from the newer client.
 
 ## Migration Plan
@@ -134,4 +134,4 @@ Old ledgers load with every cost unknown and their `Before` rows kept; new costs
 ## Open Questions
 
 - Antigravity's `_meta.antigravity.tier.name` ("Google AI Pro") and Copilot's `auth.getStatus` `authType` as plan labels for agents that send no auth status: small additions to decision 7 once the user wants them.
-- Whether the zone should also show the current agent process's cost beside the session's total; recommended no (the dump has it).
+- Whether the zone should also show the current agent process's cost beside the conversation's total; recommended no (the dump has it).

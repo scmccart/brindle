@@ -3,19 +3,19 @@
 ## MODIFIED Requirements
 
 ### Requirement: An agent message has no bubble
-An agent message SHALL be drawn with no bubble around it: its text starts at the chat's start and wraps at the chat's width, however many Markdown blocks it holds. A user message SHALL be one bubble whatever its size, in the muted colours at the chat's end, as wide as its widest line up to four fifths of the chat's width, holding its blank lines as blank lines; its start (inner) edge SHALL be at one x beside every line.
+An agent message SHALL be drawn with no bubble around it: its text starts at the conversation's start and wraps at the conversation's width, however many Markdown blocks it holds. A user message SHALL be one bubble whatever its size, in the muted colours at the conversation's end, as wide as its widest line up to four fifths of the conversation's width, holding its blank lines as blank lines; its start (inner) edge SHALL be at one x beside every line.
 
 #### Scenario: A short paragraph above a long one
 - **WHEN** the agent's message is `Hi.`, a blank line, and a paragraph longer than the zone is wide
-- **THEN** `Hi.` and the paragraph start at the same left edge with no surface or border around them, and the paragraph wraps at the chat's width
+- **THEN** `Hi.` and the paragraph start at the same left edge with no surface or border around them, and the paragraph wraps at the conversation's width
 
 #### Scenario: A code block in a message
 - **WHEN** the agent's message is a sentence followed by a fenced code block labelled `rust`
-- **THEN** the sentence is plain text at the chat's start, the code block below it is framed as a code block, and the label `rust` shows on one line in its header
+- **THEN** the sentence is plain text at the conversation's start, the code block below it is framed as a code block, and the label `rust` shows on one line in its header
 
 #### Scenario: A long line, a blank line and a short line
 - **WHEN** the user sends a line longer than the zone is wide, a blank line, and `ok`
-- **THEN** one bubble four fifths of the chat's width holds the wrapped line, the blank line and `ok`, its left edge at the same x beside all three with no step, and all four corners rounded
+- **THEN** one bubble four fifths of the conversation's width holds the wrapped line, the blank line and `ok`, its left edge at the same x beside all three with no step, and all four corners rounded
 
 #### Scenario: Two short lines of different lengths
 - **WHEN** the user sends `a short line`, a blank line, and `ok`
@@ -23,7 +23,7 @@ An agent message SHALL be drawn with no bubble around it: its text starts at the
 
 #### Scenario: A short user message
 - **WHEN** the user sends `hi`
-- **THEN** the user's bubble is as wide as `hi` and its padding, at the chat's end, on the muted colour
+- **THEN** the user's bubble is as wide as `hi` and its padding, at the conversation's end, on the muted colour
 
 ### Requirement: Attachments in the conversation
 A user message SHALL list its attachments under its text, inside its bubble, each as an attachment: a link with its name and its path, a text attachment with its name and size, an image with its name, type and size. They SHALL add no keyboard stop. A waiting or held prompt's row SHALL say how many attachments it has.
@@ -63,7 +63,7 @@ A user message past 200 lines or 16 KiB SHALL be shown in its one bubble up to t
 
 #### Scenario: Selecting and copying in the sheet
 - **WHEN** the user drags over three lines of the message in its sheet and copies
-- **THEN** the clipboard holds those three lines, and a selection in the chat was cleared by the press
+- **THEN** the clipboard holds those three lines, and a selection in the conversation was cleared by the press
 
 #### Scenario: Copying the whole message
 - **WHEN** the user presses the sheet's `Copy` button

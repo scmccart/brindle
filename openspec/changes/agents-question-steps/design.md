@@ -273,7 +273,7 @@ Considered and not taken: `Progress` (https://ui.shadcn.com/docs/components/prog
 
 ## Risks / Trade-offs
 
-- [The card's height changes from step to step, so the chat's bottom moves under the person] → one item is re-measured and nothing above moves; the focused control is kept in view by the existing rule.
+- [The card's height changes from step to step, so the conversation's bottom moves under the person] → one item is re-measured and nothing above moves; the focused control is kept in view by the existing rule.
 - [Ctrl-pagedown/ctrl-pageup in the card no longer switch the window's tabs] → only while focus is in the card; ctrl-tab, ctrl-shift-tab and alt-1…9 still do, and the settings dialog already shadows the same keys the same way.
 - [Escape no longer declines, so a person used to it finds the question still waiting] → focus is on the prompt input and the card still shows; `Skip` is one tab stop away. Two escapes stop the turn, as two escapes always could.
 - [Jumping past an invalid field lets a person reach `Review` with errors] → each shows on its tab and its row, and `Submit` takes focus to the first.

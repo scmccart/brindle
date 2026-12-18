@@ -3,15 +3,15 @@
 ## MODIFIED Requirements
 
 ### Requirement: The prompt input
-An agent zone SHALL have a multi-line prompt input under the chat, taking typing from the moment the zone opens. Enter SHALL send its text except on a list item (see "Continuing a list in the prompt input"), ctrl-enter SHALL always send it, and shift-enter SHALL add a line. A sent prompt SHALL leave the input empty once the server accepts it; a refused one SHALL stay in the input, with the reason shown beside it. Blank text SHALL NOT be sent.
+An agent zone SHALL have a multi-line prompt input under the conversation, taking typing from the moment the zone opens. Enter SHALL send its text except on a list item (see "Continuing a list in the prompt input"), ctrl-enter SHALL always send it, and shift-enter SHALL add a line. A sent prompt SHALL leave the input empty once the server accepts it; a refused one SHALL stay in the input, with the reason shown beside it. Blank text SHALL NOT be sent.
 
 #### Scenario: Send
 - **WHEN** the agent is ready, the user types `hi` and presses enter
-- **THEN** the input is empty, and the chat shows the user message `hi`
+- **THEN** the input is empty, and the conversation shows the user message `hi`
 
 #### Scenario: Two lines
 - **WHEN** the user types `one`, presses shift-enter, types `two` and presses enter
-- **THEN** the chat shows one user message of two lines, `one` and `two`
+- **THEN** the conversation shows one user message of two lines, `one` and `two`
 
 #### Scenario: Refused prompt
 - **WHEN** the user sends a prompt the server refuses

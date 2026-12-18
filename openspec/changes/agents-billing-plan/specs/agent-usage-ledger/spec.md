@@ -24,15 +24,15 @@ The ledger SHALL keep each cost under how the agent process that reported it was
 
 #### Scenario: An API key
 - **WHEN** a Claude agent reports its login as an Anthropic API key, and then a cost of 0.25 USD
-- **THEN** the ledger holds 0.25 USD billed for that session
+- **THEN** the ledger holds 0.25 USD billed for that conversation
 
 #### Scenario: A subscription
 - **WHEN** a Claude agent reports its login as account plan `max`, and then a cost of 0.25 USD
-- **THEN** the ledger holds 0.25 USD of subscription cost for that session, and no billed cost
+- **THEN** the ledger holds 0.25 USD of subscription cost for that conversation, and no billed cost
 
-#### Scenario: A login changed mid-session
+#### Scenario: A login changed mid-conversation
 - **WHEN** an agent process under a subscription reported 0.10 USD, then reports an API key login, then a cost of 0.25 USD
-- **THEN** the ledger holds 0.10 USD of subscription cost and 0.15 USD billed for the session
+- **THEN** the ledger holds 0.10 USD of subscription cost and 0.15 USD billed for the conversation
 
 #### Scenario: Nothing reported
 - **WHEN** an agent that reports no login reports a cost of 0.05 USD, and its profile sets no `billing`
@@ -53,13 +53,13 @@ A client SHALL be able to ask for the ledger's totals from one UTC day to anothe
 - **WHEN** the ledger holds a row merged for July 2026, and a client asks from 2026-07-15 to 2026-08-15
 - **THEN** the July row isn't counted
 
-### Requirement: A client reads the sessions of a span
-A client SHALL be able to ask a host for the sessions active in a span of days, or all time, that the ledger still follows: newest first, at most 50, each with its title, profile, agent, main model, first and last day and its whole totals, cost per currency and by how it was paid for, and how many more there were.
+### Requirement: A client reads the conversations of a span
+A client SHALL be able to ask a host for the conversations active in a span of days, or all time, that the ledger still follows: newest first, at most 50, each with its title, profile, agent, main model, first and last day and its whole totals, cost per currency and by how it was paid for, and how many more there were.
 
-#### Scenario: Two sessions
-- **WHEN** the ledger follows a session with 0.42 USD billed last active today and one with 0.10 USD of subscription cost last active yesterday, and a client asks for this month's sessions
-- **THEN** the answer lists today's session first with 0.42 USD billed, then yesterday's with 0.10 USD of subscription cost
+#### Scenario: Two conversations
+- **WHEN** the ledger follows a conversation with 0.42 USD billed last active today and one with 0.10 USD of subscription cost last active yesterday, and a client asks for this month's conversations
+- **THEN** the answer lists today's conversation first with 0.42 USD billed, then yesterday's with 0.10 USD of subscription cost
 
-#### Scenario: Many sessions
-- **WHEN** 60 sessions were active in the span
+#### Scenario: Many conversations
+- **WHEN** 60 conversations were active in the span
 - **THEN** the answer lists the 50 newest and says 10 more were left out

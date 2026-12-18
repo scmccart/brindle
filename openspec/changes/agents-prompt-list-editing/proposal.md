@@ -1,6 +1,6 @@
 # Proposal
 
-**Depends on:** nothing unbuilt. It builds on the prompt input of `agents-ui-ai-elements` and the suggestion lists of `agents-commands` and `agents-file-mentions`, as they are on main. It is written in the words of `agents-session-wording`, which should land first.
+**Depends on:** nothing unbuilt. It builds on the prompt input of `agents-ui-ai-elements` and the suggestion lists of `agents-commands` and `agents-file-mentions`, as they are on main.
 **Next:** nothing depends on it.
 
 **Status: proposal, design, specs and tasks written; D4.1 to D4.4 confirmed and G33 approved by the user on 2026-12-18.** Decisions D4.1 to D4.4 of the feedback batch are the design: **enter continues a list** (enter on a non-empty item inserts the next marker, on an empty item ends the list, anywhere else sends), and **ctrl-enter always sends**; tab and shift-tab indent and outdent list lines without trapping focus; the markers `-`, `*`, `+`, `1.`, `1)` and task boxes, renumbered after each list edit; the prompt input only, with the keys left alone while an input method composes or a suggestion list shows. The alternative the research preferred (list keys on shift-enter, enter always sends) is recorded in the design. List authoring has no counterpart in shadcn/ui, so it is a gap, G33, which the user approved on 2026-12-18 (design, "Design system").

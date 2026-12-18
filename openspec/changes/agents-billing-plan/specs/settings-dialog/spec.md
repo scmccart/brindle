@@ -22,14 +22,14 @@ The Usage section SHALL show, for a period chosen from "This month", "Last month
 - **THEN** the totals hold the turn of 2026-11-30 and not the other
 
 ### Requirement: Usage section keeps Brindle's count apart from the agents' figures
-The section SHALL label its totals as Brindle's count of the sessions it started. It SHALL show each profile's last reported limits apart from them, as the agent reported them and with the time of the report in UTC (with its date when it isn't today's), and SHALL NOT reconcile the two: where an agent's own figure and Brindle's count differ, each is shown as it is.
+The section SHALL label its totals as Brindle's count of the conversations it started. It SHALL show each profile's last reported limits apart from them, as the agent reported them and with the time of the report in UTC (with its date when it isn't today's), and SHALL NOT reconcile the two: where an agent's own figure and Brindle's count differ, each is shown as it is.
 
 #### Scenario: Limits as reported
 - **WHEN** a Claude profile's last report put its five-hour window at 42%, reported today at 13:02 UTC
 - **THEN** the section shows that window at 42% as reported at "13:02 UTC", apart from the totals
 
 #### Scenario: A conversation's cost in its zone
-- **WHEN** a Claude session was continued once, its current agent process reports 0.12 USD, and the ledger holds 0.42 USD for both processes
+- **WHEN** a Claude conversation was continued once, its current agent process reports 0.12 USD, and the ledger holds 0.42 USD for both processes
 - **THEN** the zone and the section both show the ledger's 0.42 USD, and the dump keeps the agent process's own 0.12 USD
 
 ### Requirement: Agent profile fields
@@ -67,12 +67,12 @@ The section SHALL show cost in separate columns, billed, a subscription's list p
 - **WHEN** a host's ledger holds 0.42 USD billed for profile `Claude API` and 1.10 USD of subscription cost for profile `Claude`
 - **THEN** the section shows 0.42 USD in the billed column of `Claude API`'s row, 1.10 USD in the list price column of `Claude`'s row, and a sum of 0.42 USD billed and 1.10 USD list price, never 1.52 USD
 
-### Requirement: Usage section lists the period's sessions
-Below the totals the section SHALL list each host's sessions active in the period, newest first: title, profile, main model, last day, tokens, and cost in the same columns as the totals, at most 50 per host, then how many more there were. A session's figures SHALL be its whole totals, said as such.
+### Requirement: Usage section lists the period's conversations
+Below the totals the section SHALL list each host's conversations active in the period, newest first: title, profile, main model, last day, tokens, and cost in the same columns as the totals, at most 50 per host, then how many more there were. A conversation's figures SHALL be its whole totals, said as such.
 
-#### Scenario: A session's row
-- **WHEN** this machine's ledger follows a session titled `Fix the parser` of profile `Claude`, last active today, with 0.42 USD billed, and the user opens "Usage" on "This month"
-- **THEN** the sessions list shows `Fix the parser`, `Claude`, today's date and 0.42 USD in the billed column
+#### Scenario: A conversation's row
+- **WHEN** this machine's ledger follows a conversation titled `Fix the parser` of profile `Claude`, last active today, with 0.42 USD billed, and the user opens "Usage" on "This month"
+- **THEN** the conversations list shows `Fix the parser`, `Claude`, today's date and 0.42 USD in the billed column
 
 ### Requirement: Usage section shows how each profile is paid for
 Beside a profile's limits, or alone when it has none, the section SHALL show how its agent was last paid for: the plan's label as the agent last reported it (as `Claude Max` or `Anthropic API key`), or the profile's own `billing` when it sets one, and nothing when neither is known.

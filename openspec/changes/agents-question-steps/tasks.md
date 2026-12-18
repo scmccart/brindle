@@ -2,7 +2,7 @@
 
 Before starting:
 - G32 is approved (the user, 2026-12-18: option (a) with the review tab and the keys; design, "Design system"). Re-check that G32 is still free in `ui/README.md`'s gap list and in the open changes' designs.
-- `agents-session-wording` is meant to land first: the delta spec here says "the chat" for the list of messages. If it hasn't landed, re-copy the four MODIFIED requirements from `openspec/specs/agent-zones/spec.md` at archive time and keep this change's edits only. "Submitting and skipping a question" is REMOVED and replaced by the ADDED "Answering or skipping a question" (the validator refuses a MODIFIED block that drops the `Escape skips` scenario).
+- "Submitting and skipping a question" is REMOVED and replaced by the ADDED "Answering or skipping a question" (the validator refuses a MODIFIED block that drops the `Escape skips` scenario).
 - No wire, transcript, server or config change belongs in this change. If a task seems to need one, stop and raise it as a design issue.
 - Never run `cargo fmt`: the repository isn't rustfmt-formatted.
 

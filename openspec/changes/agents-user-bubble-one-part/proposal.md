@@ -1,6 +1,6 @@
 # Proposal
 
-**Depends on:** nothing unbuilt. It changes how `agents-markdown` (archived 2026-11-25, decision 8) cuts a user message into list items. It is written in the words of `agents-session-wording` ("the chat"), which should land first.
+**Depends on:** nothing unbuilt. It changes how `agents-markdown` (archived 2026-11-25, decision 8) cuts a user message into list items.
 **Next:** `agents-chat-selection-across-messages` keys its ranges by part: it should be designed against this change's parts (a user message is always one part), so this change lands before it.
 
 **Status: proposal, design, specs and tasks written; revised 2026-12-18 to the user's decision, which replaces D2.1 and D2.2 of the feedback batch: "The whole prompt input should result in one bubble no matter the size — attachments can be within the bubble. One message should read as one block."** And, on very large messages: "huge messages are rare, but we could always trim the bubble at a fixed length and allow the user to view the whole message in a sheet if they need." No gap is opened and no constraint is listed: the fix brings the bubble back to its reference, and the trim uses the existing Button and Sheet.

@@ -63,7 +63,7 @@ What the 4 KiB cut protected, and how one item answers it:
 - **Appending.** Only a replay appends to a user message; it replaces the one item, and rule 4 keeps its index and offset.
 - **Selection.** A message is one `SelectableText`, so a selection inside it is one text's byte range; selecting across messages is `agents-chat-selection-across-messages`'s, keyed by part, and a user message's part is always 0.
 
-What it doesn't answer alone is a very large paste in view: a 1 MiB message is about 13,000 80-column lines laid out and painted while any of it shows, and its first measure shapes them all on the UI thread. The bubble is trimmed (decision 6), so what the chat lays out for one message is bounded at 16 KiB whatever was sent; a perf case measures the trimmed message in view and the sheet that shows it whole (decision 5).
+What it doesn't answer alone is a very large paste in view: a 1 MiB message is about 13,000 80-column lines laid out and painted while any of it shows, and its first measure shapes them all on the UI thread. The bubble is trimmed (decision 6), so what the conversation lays out for one message is bounded at 16 KiB whatever was sent; a perf case measures the trimmed message in view and the sheet that shows it whole (decision 5).
 
 ### 6. A message past 200 lines or 16 KiB is trimmed in its bubble, whole in a sheet (user, 2026-12-18; `fcis R1`, `types R1`, `process R13`)
 
@@ -76,7 +76,7 @@ The user's decision: "huge messages are rare, but we could always trim the bubbl
 - **The sheet.** `ZoneSheet::Message { entry }` (`src/agent/model/sheet.rs`) opens the zone's `Sheet` (`ui/src/components/sheet.rs`, https://ui.shadcn.com/docs/components/sheet) titled `Your message`, its description the message's size (`1,024 lines · 64 KiB`), its content the whole text as one `SelectableText` in the bubble's font, which scrolls within the sheet, and a `SheetFooter` holding a `Copy` button (lucide `copy`) that copies the whole text. Focus moves into the sheet on opening; escape, the close button or a press outside closes it and gives focus back to `show-message:N`, as an attachment's sheet gives it back to its row (G15). Opening another sheet (an attachment, a tool call) replaces it, as sheets do today. The text is the model's own copy of the entry; nothing is fetched.
 - **Selecting in the sheet.** The sheet's text joins the zone's one selection ("Focus and one selection in an agent zone"): `ChatPoint` gains where it is, `Place::{Chat, Sheet}`, a press in the sheet's text starts a selection there and clears the chat's, and copy gives the selected text by the same keys and menu as in the chat. Closing the sheet clears a selection in it. The dump's selection line names a sheet point `sheet:N.0.0:B`.
 
-Considered and not taken: a "Show more" that grows the bubble in place, which would bring the whole cost back into the chat's list; fetching the text from the server as a 256 KiB-capped attachment does, which isn't needed since the model holds the message.
+Considered and not taken: a "Show more" that grows the bubble in place, which would bring the whole cost back into the conversation's list; fetching the text from the server as a 256 KiB-capped attachment does, which isn't needed since the model holds the message.
 
 ### 4. The part numbers a user message's names carry
 
@@ -112,8 +112,8 @@ A selection inside a user message replaced by a replayed append is kept or dropp
 
 ## Risks / Trade-offs
 
-- [A 1 MiB paste's sheet lays out the whole text when opened] → only on the user's request, once per opening; the perf case measures it, and a slow opening is a follow-up change. The chat's own cost is bounded by the trim.
-- [A trimmed message hides text a person may want to select in the chat] → the sheet shows it whole and selectable, and the copy button copies it whole.
+- [A 1 MiB paste's sheet lays out the whole text when opened] → only on the user's request, once per opening; the perf case measures it, and a slow opening is a follow-up change. The conversation's own cost is bounded by the trim.
+- [A trimmed message hides text a person may want to select in the conversation] → the sheet shows it whole and selectable, and the copy button copies it whole.
 - [`agents-chat-selection-across-messages` (open) keys ranges by part] → this change lands first, and that change's design names a user message's one part.
 - [Removing `BlockBody::Attached` touches every `match` on `BlockBody`] → the compiler lists each (`types R2`); no `_ =>` arm hides one.
 

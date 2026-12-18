@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: The server keeps how the agent's login is paid for
-When an agent sends `auth/status_update` or `_auth/status_update`, the server SHALL keep for its agent process the active login's kind (a subscription account, an API key, an external cloud, a gateway, or none), its plan and its label, and send it with the conversation of every session the process serves. An update it can't read SHALL change nothing, and a later one SHALL replace it.
+When an agent sends `auth/status_update` or `_auth/status_update`, the server SHALL keep for its agent process the active login's kind (a subscription account, an API key, an external cloud, a gateway, or none), its plan and its label, and send it with the conversation of every agent session the process serves. An update it can't read SHALL change nothing, and a later one SHALL replace it.
 
 #### Scenario: A subscription
 - **WHEN** a fake ACP agent sends `_auth/status_update` with `authStatus` kind `account`, label `Claude Max` and account plan `max`
@@ -24,11 +24,11 @@ The server SHALL drop a login's email and organization, and any key so named wit
 - **WHEN** the agent sends `_auth/status_update` whose account has plan `max`, email `a@example.com` and organization `Acme`
 - **THEN** the conversation holds the plan, and nothing the client receives, the checkpoint or the ledger holds the email or the organization
 
-### Requirement: The server sends the session's total cost
-The server SHALL send with each session's conversation the session's cost as its host's ledger counts it, every agent process of the session included, per currency and by how it was paid for, and send it again when the ledger's count of it changes.
+### Requirement: The server sends the conversation's total cost
+The server SHALL send with each conversation its cost as its host's ledger counts it, every agent process of the conversation included, per currency and by how it was paid for, and send it again when the ledger's count of it changes.
 
-#### Scenario: A continued session
-- **WHEN** a session's first agent process reported 0.30 USD billed, and the session is continued in a new process that reports 0.12 USD billed
+#### Scenario: A continued conversation
+- **WHEN** a conversation's first agent process reported 0.30 USD billed, and the conversation is continued in a new process that reports 0.12 USD billed
 - **THEN** the client receives the conversation holding a total of 0.42 USD billed
 
 #### Scenario: A host without a ledger

@@ -1,7 +1,6 @@
 # Tasks
 
 Before starting:
-- `agents-session-wording` is meant to land first: the agent-zones delta says "the chat" for the list of messages. If it hasn't landed, re-copy the two MODIFIED requirements from `openspec/specs/agent-zones/spec.md` at archive time and keep this change's edits only.
 - `agents-chat-selection-across-messages` should not land before this change (design, risks). If it has, re-check its part keys against design decision 4 first.
 - Never run `cargo fmt`: the repository isn't rustfmt-formatted.
 

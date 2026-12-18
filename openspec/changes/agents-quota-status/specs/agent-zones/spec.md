@@ -100,14 +100,14 @@ A limit window that says its length, in minutes or as the quota's ISO 8601 durat
 ## ADDED Requirements
 
 ### Requirement: Which of the agent's quota windows show
-From the agent's quota, the zone SHALL show the windows of every pool but those for one model, a pool for one model (as Claude's `seven_day_fable`) only while that model is the session's current model or one of its windows is marked, and nothing of a pool without windows. It SHALL NOT mix a quota's windows with Claude's or Codex's other reports.
+From the agent's quota, the zone SHALL show the windows of every pool but those for one model, a pool for one model (as Claude's `seven_day_fable`) only while that model is the conversation's current model or one of its windows is marked, and nothing of a pool without windows. It SHALL NOT mix a quota's windows with Claude's or Codex's other reports.
 
 #### Scenario: Another model's window
-- **WHEN** the session's current model is `claude-sonnet-5-5`, and the quota holds pool `plan` with `PT5H` at 10 and pool `seven_day_fable` with `P7D` at 12
+- **WHEN** the conversation's current model is `claude-sonnet-5-5`, and the quota holds pool `plan` with `PT5H` at 10 and pool `seven_day_fable` with `P7D` at 12
 - **THEN** the card shows the `5h` section and not the Fable one
 
 #### Scenario: The current model's window
-- **WHEN** the session's current model is `claude-fable-5`
+- **WHEN** the conversation's current model is `claude-fable-5`
 - **THEN** the card also shows `Fable weekly 12% · resets …`
 
 #### Scenario: Another model's window warns
@@ -141,7 +141,7 @@ A window from a quota read more than 6 hours before SHALL add how long ago it wa
 - **THEN** its sections say nothing of when it was read
 
 ### Requirement: A turn refused at a limit says so
-When the agent answers a prompt with ACP's quota-exceeded error, the turn SHALL end with a failure saying the usage limit was reached, naming the window and the time to its reset when the error gives them, as `Usage limit reached (5h) · resets 2h`, and the session SHALL take a later prompt.
+When the agent answers a prompt with ACP's quota-exceeded error, the turn SHALL end with a failure saying the usage limit was reached, naming the window and the time to its reset when the error gives them, as `Usage limit reached (5h) · resets 2h`, and the conversation SHALL take a later prompt.
 
 #### Scenario: Refused
 - **WHEN** the agent answers a prompt with error `-32003` naming meter `five_hour` of pool `plan`, resetting in 2 hours 10 minutes, and the quota names that meter `PT5H`
