@@ -79,13 +79,16 @@ pub use attach::{
 pub use attention::WorkingRow;
 #[cfg(test)]
 pub use attention::{PROMPT_PLACEHOLDER, QUESTION_PLACEHOLDER, QUEUED_UNTIL_ANSWERED};
-pub use sheet::{Direction, ZoneSheet};
+pub use sheet::{Direction, ZoneSheet, opened_line};
 pub use children::{Crumb, LinePress, ShowStep, Shown, Step, ToolLine, Which};
 pub use background::{
     BackgroundChoice, MAIN_CONVERSATION, STOP_TASK_PALETTE_TITLE, background_menu, background_trigger, stop_task_rows,
 };
 pub use goal::{goal_actions, goal_line, goal_on};
-pub use list::blocks::{Block, BlockBody, CompactionTone, Inset, ShownPart, Splice, TailItem, ToolSheet, line_summary};
+pub use list::blocks::{
+    Block, BlockBody, CompactionTone, Inset, ShownPart, Splice, TailItem, ToolSheet, UserShown, line_summary,
+    message_size_words, more_lines_words,
+};
 pub use list::steps::SummaryTone;
 pub use failure::{ShownAction, ZoneNow, shown_actions};
 pub use suggestion::{shown_suggestion, suggestion_label};
@@ -113,7 +116,7 @@ pub use prompt::{ALREADY_QUEUED, UNSENT};
 pub use question::{FieldDraft, FieldEdit, Placement, QuestionDraft, QuestionReply, SingleChoice, placement};
 pub use queue::{QueueRow, Resend, Unqueue, attachment_count};
 pub use recovery::{NoOffer, Offer, ProfileFound};
-pub use selection::ChatPoint;
+pub use selection::{ChatPoint, Place};
 pub use limits::EpochSeconds;
 // The settings dialog's Usage section reads a ledger's limits and figures
 // as the zone does (OpenSpec change `agents-usage-ledger`, decision 8).
@@ -127,11 +130,6 @@ pub use usage::{ContextShown, Spend, UsageLevel, cost_label, spend_label};
 /// A request's id on the session's connection (the client protocol's
 /// `req`), which its `OK` or `ERROR` names.
 pub type RequestId = u64;
-
-/// How long a user message's block grows before it is cut at the next
-/// line break, so a long pasted prompt lays out in pieces. Agent messages
-/// are cut at their top-level Markdown blocks instead.
-pub const BLOCK_LIMIT: usize = 4 * 1024;
 
 /// What a change to the model asks of the view.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

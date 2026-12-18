@@ -284,6 +284,11 @@ impl ChatList {
 
     fn take_entries(&mut self, changes: &Changes, entries: Vec<(EntryId, Copied)>) -> Vec<Splice> {
         let mut splices = Vec::new();
+        // The message a sheet shows whole is held as one shared string, so
+        // it is taken again when its entry changes, a reset replaces all
+        // entries or a trim may have dropped it.
+        let whole = self.whole.as_ref().map(|(held, _)| *held);
+        let whole_moved = whole.is_some_and(|held| changes.reset || changes.trimmed_through.is_some() || entries.iter().any(|(id, _)| *id == held));
         if changes.reset {
             self.entries.clear();
             for (id, copied) in entries {
@@ -328,6 +333,9 @@ impl ChatList {
                 self.facts = Facts::read(&self.entries);
                 self.undrawn.rows = Rows::All;
             }
+        }
+        if whole_moved {
+            self.hold_whole(whole);
         }
         splices
     }
@@ -541,7 +549,7 @@ impl ChatList {
                     Mark::Grown | Mark::Changed => {
                         splices.extend(self.flush(run.take()));
                         let output = undrawn.outputs.get(&id).copied();
-                        splices.extend(self.redraw_changed(id, index, mark, output, context));
+                        splices.extend(self.redraw_changed(id, index, output, context));
                     }
                 }
             }
@@ -683,7 +691,6 @@ impl ChatList {
         &mut self,
         id: EntryId,
         index: usize,
-        mark: Mark,
         output: Option<GrownOutput>,
         context: &Context,
     ) -> Vec<Splice> {
@@ -691,12 +698,6 @@ impl ChatList {
         let open = self.thought_open(id);
         let entry = &self.entries[index].1;
         let (range, fresh) = match entry {
-            // A grown user message's earlier parts don't change: only its
-            // last and new ones are drawn again.
-            Entry::User { text, attachments, .. } if mark == Mark::Grown && !range.is_empty() && attachments.is_empty() => {
-                let last = &self.blocks[range.end - 1];
-                (range.end - 1..range.end, super::blocks::user_blocks(id, text, last.part, last.start))
-            }
             // An agent message's items from the first that differs: a
             // changed part, or the end of its bubble moving.
             Entry::Agent { .. } => {

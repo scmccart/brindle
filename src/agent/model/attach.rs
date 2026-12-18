@@ -18,7 +18,7 @@ use crate::agent::transcript::{
 use brindle_remote_protocol::client::{PromptAttachment, UploadKind};
 
 use super::sheet::{self, Direction, ZoneSheet};
-use super::{ChatModel, RequestId};
+use super::{ChatModel, RequestId, Which};
 
 /// An attachment's bytes, shared between the draft, the send and an open
 /// row without copying; its `Debug` says only how many there are.
@@ -851,12 +851,12 @@ impl ChatModel {
         };
         if self.row_state(entry, index).open() {
             self.list.close_row(entry, index);
-            self.sheet = ZoneSheet::Closed;
+            self.set_sheet(ZoneSheet::Closed);
             RowPress::Nothing
         } else {
             self.list.close_rows();
             self.list.set_row(entry, index, AttachedState::Loading { got: 0, total });
-            self.sheet = ZoneSheet::Attachment { entry, index };
+            self.set_sheet(ZoneSheet::Attachment { entry, index });
             RowPress::Read { id, offset: 0 }
         }
     }
@@ -869,6 +869,7 @@ impl ChatModel {
             ZoneSheet::Closed
             | ZoneSheet::Tool { .. }
             | ZoneSheet::Relayed { .. }
+            | ZoneSheet::Message { .. }
             | ZoneSheet::Commentary { .. }
             | ZoneSheet::Compaction { .. }
             | ZoneSheet::Task { .. } => None,
@@ -887,7 +888,35 @@ impl ChatModel {
         self.sheet.clone()
     }
 
-    /// Opens tool call `entry`'s or relayed text `entry`'s sheet in place of
+    /// Makes `sheet` the zone's. A selection in the sheet's text goes when
+    /// the sheet changes: it belongs to the sheet it was made in (OpenSpec
+    /// change `agents-user-bubble-one-part`, decision 6).
+    pub(super) fn set_sheet(&mut self, sheet: ZoneSheet) {
+        if sheet != self.sheet {
+            // A message's sheet holds its text once, shared by the sheet,
+            // a selection in it and its Copy (`sheet_message`).
+            let message = match &sheet {
+                ZoneSheet::Message { entry } => Some((*entry, self.shown_which())),
+                ZoneSheet::Relayed { .. }
+                | ZoneSheet::Commentary { .. }
+                | ZoneSheet::Compaction { .. }
+                | ZoneSheet::Tool { .. }
+                | ZoneSheet::Task { .. }
+                | ZoneSheet::Attachment { .. }
+                | ZoneSheet::Closed => None,
+            };
+            for which in [Which::Main, Which::Subagent] {
+                if let Some(list) = self.list_of_mut(which) {
+                    list.clear_sheet_selection();
+                    list.hold_whole(message.filter(|(_, shown)| *shown == which).map(|(entry, _)| entry));
+                }
+            }
+        }
+        self.sheet = sheet;
+    }
+
+    /// Opens tool call `entry`'s, relayed text `entry`'s or user message
+    /// `entry`'s sheet in place of
     /// whichever was open; an attachment's open row closes. `false` for an
     /// entry the zone doesn't hold as that kind. A tool call is one of the
     /// shown conversation's (OpenSpec change `agents-air-background-work`,
@@ -897,6 +926,9 @@ impl ChatModel {
             ZoneSheet::Tool { entry } => matches!(self.shown_held(*entry), Some(Entry::Tool { .. })),
             ZoneSheet::Task { id } => self.threads.task(id).is_some(),
             ZoneSheet::Relayed { entry } => matches!(self.held(*entry), Some(Entry::Relayed { .. })),
+            // A user message of the conversation shown, trimmed in its
+            // bubble (`agents-user-bubble-one-part`).
+            ZoneSheet::Message { entry } => matches!(self.shown_held(*entry), Some(Entry::User { .. })),
             // A commentary message (`agents-air-codex`, decision 4).
             ZoneSheet::Commentary { entry } => {
                 matches!(self.held(*entry), Some(Entry::Agent { phase: Some(MessagePhase::Commentary), .. }))
@@ -908,7 +940,7 @@ impl ChatModel {
         };
         if fits {
             self.list.close_rows();
-            self.sheet = sheet;
+            self.set_sheet(sheet);
         }
         fits
     }
@@ -916,7 +948,7 @@ impl ChatModel {
     /// Closes the zone's sheet, whichever it is.
     pub fn close_sheet(&mut self) {
         self.list.close_rows();
-        self.sheet = ZoneSheet::Closed;
+        self.set_sheet(ZoneSheet::Closed);
     }
 
     /// Previous or Next Tool Call ([`sheet::step`]): opens the call it
@@ -947,7 +979,7 @@ impl ChatModel {
     pub(super) fn row_closed(&mut self, entry: EntryId, index: usize) {
         self.list.close_row(entry, index);
         if self.sheet == (ZoneSheet::Attachment { entry, index }) {
-            self.sheet = ZoneSheet::Closed;
+            self.set_sheet(ZoneSheet::Closed);
         }
     }
 
@@ -1042,7 +1074,8 @@ mod tests {
     use crate::agent::transcript::{AttachmentId, Event, ToolItem, ToolStatus};
 
     use super::super::harness::*;
-    use super::super::{BlockBody, Due, Replied, ReplyError, Sent, TurnState};
+    use super::super::list::blocks::AttachedRow;
+    use super::super::{Block, BlockBody, Due, Replied, ReplyError, Sent, TurnState};
     use super::*;
 
     const MIB: usize = 1024 * 1024;
@@ -1542,54 +1575,45 @@ mod tests {
         assert_eq!(taken(&sent, &[], None, &waiting), Taken::Yes);
     }
 
-    /// What the zone draws of entry 1, as (part, last, what).
-    fn drawn(zone: &Zone) -> Vec<(usize, bool, String)> {
-        zone.model
-            .blocks()
-            .iter()
-            .filter(|block| block.entry == EntryId(1))
-            .map(|block| {
-                let what = match &block.body {
-                    BlockBody::UserText { text } => format!("text {text}"),
-                    BlockBody::Attached { index, attachment, state } => {
-                        format!("attached {index} {} {}", attachment.name(), state.name())
-                    }
-                    other => format!("{other:?}"),
-                };
-                (block.part, block.last, what)
-            })
+    /// What the zone draws of entry 1: one block (OpenSpec change
+    /// `agents-user-bubble-one-part`), as its text and then each of its
+    /// attachments' rows.
+    fn drawn(zone: &Zone) -> Vec<String> {
+        let blocks: Vec<&Block> = zone.model.blocks().iter().filter(|block| block.entry == EntryId(1)).collect();
+        let [Block { part: 0, last: true, body: BlockBody::UserText { text, attached, .. }, .. }] = blocks.as_slice() else {
+            panic!("one block: {blocks:?}")
+        };
+        std::iter::once(format!("text {text}"))
+            .chain(attached.iter().map(|AttachedRow { index, attachment, state }| {
+                format!("attached {index} {} {}", attachment.name(), state.name())
+            }))
             .collect()
     }
 
     /// Tasks 4.1 and 4.4: a user message with attachments folds with its
-    /// references and draws them in its bubble under its text, the last
-    /// one ending it; an opened row is drawn again; a replay draws the
-    /// same message again with its rows closed only when they were.
+    /// references and draws them in its one block under its text; an
+    /// opened row is drawn again; a replay draws the same message again
+    /// with its rows closed only when they were.
     #[test]
     fn a_user_message_draws_its_attachments_under_its_text() {
         let mut zone = Zone::ready();
         let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into() };
         let message = user_with("why?", vec![kept(5, "cargo test", 3), link, kept_image(6, "shot.png", 20)]);
         zone.feed(&[added(1, message.clone())]);
-        let closed = [
-            (0, false, "text why?".to_string()),
-            (1, false, "attached 0 cargo test closed".to_string()),
-            (2, false, "attached 1 a.rs closed".to_string()),
-            (3, true, "attached 2 shot.png closed".to_string()),
-        ];
+        let closed = ["text why?", "attached 0 cargo test closed", "attached 1 a.rs closed", "attached 2 shot.png closed"];
         assert_eq!(drawn(&zone), closed);
 
         assert_eq!(zone.model.press_row(EntryId(1), 0), RowPress::Read { id: 5, offset: 0 });
         zone.model.sent(3, Sent::Read { entry: EntryId(1), index: 0 });
         let splices = zone.model.draw(Due::All);
         assert!(!splices.is_empty(), "the row is drawn again");
-        assert_eq!(drawn(&zone)[1].2, "attached 0 cargo test loading");
+        assert_eq!(drawn(&zone)[1], "attached 0 cargo test loading");
         assert_eq!(zone.model.attachment_piece(3, 0, 3, b"ok\n"), RowPress::Nothing);
         zone.model.draw(Due::All);
-        assert_eq!(drawn(&zone)[1].2, "attached 0 cargo test shown");
+        assert_eq!(drawn(&zone)[1], "attached 0 cargo test shown");
 
         zone.replay(&[ready(), added(1, message)]);
-        assert_eq!(drawn(&zone)[1].2, "attached 0 cargo test shown", "the same conversation: the row stays open");
+        assert_eq!(drawn(&zone)[1], "attached 0 cargo test shown", "the same conversation: the row stays open");
         assert_eq!(drawn(&zone).len(), 4);
     }
 
@@ -1680,6 +1704,65 @@ mod tests {
         zone.model.open_sheet(ZoneSheet::Tool { entry: first });
         zone.feed(&[Event::Trimmed { through: first, dropped: 2 }]);
         assert_eq!(zone.model.sheet(), ZoneSheet::Closed, "its entry left");
+    }
+
+    /// `agents-user-bubble-one-part` 1.5: a user message's sheet opens for a
+    /// user entry only, closes an open row, holds a selection of its own
+    /// that its closing drops, and copies from the whole text.
+    #[test]
+    fn a_messages_sheet_holds_its_own_selection() {
+        use crate::agent::model::{ChatPoint, Place};
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user_with("the whole message", vec![kept(5, "one", 3)])), added(2, Entry::agent("reply"))]);
+        let (message, reply) = (EntryId(1), EntryId(2));
+        assert!(!zone.model.open_sheet(ZoneSheet::Message { entry: reply }), "not a user message");
+        zone.model.press_row(message, 0);
+        assert!(zone.model.open_sheet(ZoneSheet::Message { entry: message }));
+        assert_eq!(zone.model.open_row(), None, "the row closed");
+        let at = |offset| ChatPoint { place: Place::Sheet, entry: message, part: 0, text: 0, offset };
+        zone.model.select_press(Which::Main, at(4), 1, false);
+        zone.model.select_drag(Which::Main, at(9));
+        zone.model.select_release(Which::Main);
+        assert_eq!(zone.model.sheet_selection(Which::Main, message, 17), Some(4..9));
+        assert_eq!(zone.model.selection_text(Which::Main).as_deref(), Some("whole"));
+        zone.model.close_sheet();
+        assert_eq!(zone.model.sheet_selection(Which::Main, message, 17), None, "it went with the sheet");
+        assert_eq!(zone.model.selection_text(Which::Main), None);
+    }
+
+    /// `agents-user-bubble-one-part` (review S1): a message's sheet holds its
+    /// text once, and a press, a drag, a copy and a refresh share that
+    /// allocation, not copy a pasted megabyte; an appended chunk, a
+    /// replacement and the sheet's closing take or drop it.
+    #[test]
+    fn a_messages_sheet_shares_one_copy_of_its_text() {
+        use crate::agent::model::{ChatPoint, Place};
+        let mut zone = Zone::ready();
+        // Past 23 bytes, where a `SharedString` is one allocation, not inline.
+        zone.feed(&[added(1, user("the whole message of a long paste")), added(2, Entry::agent("reply"))]);
+        let message = EntryId(1);
+        assert_eq!(zone.model.sheet_message(Which::Main, message), None, "nothing is held while the sheet is closed");
+        assert!(zone.model.open_sheet(ZoneSheet::Message { entry: message }));
+        let held = zone.model.sheet_message(Which::Main, message).expect("held");
+        assert_eq!(&*held, "the whole message of a long paste");
+        let same = |now: &Option<gpui::SharedString>| now.as_ref().is_some_and(|now| now.as_ptr() == held.as_ptr() && now.len() == held.len());
+        // A press, a drag and a copy read it without taking another.
+        let at = |offset| ChatPoint { place: Place::Sheet, entry: message, part: 0, text: 0, offset };
+        zone.model.select_press(Which::Main, at(4), 1, false);
+        zone.model.select_drag(Which::Main, at(9));
+        zone.model.select_release(Which::Main);
+        assert_eq!(zone.model.selection_text(Which::Main).as_deref(), Some("whole"));
+assert!(same(&zone.model.sheet_message(Which::Main, message)), "the selection's steps copied nothing");
+        // An unrelated entry's change leaves it alone.
+        zone.feed(&[Event::Appended { id: EntryId(2), text: " more".into() }]);
+        assert!(same(&zone.model.sheet_message(Which::Main, message)), "another entry's chunk left it");
+        // Its own chunk takes the grown text, and the selection still reads it.
+        zone.feed(&[Event::Appended { id: message, text: " and more".into() }]);
+        assert_eq!(zone.model.sheet_message(Which::Main, message).as_deref(), Some("the whole message of a long paste and more"));
+        assert_eq!(zone.model.selection_text(Which::Main).as_deref(), Some("whole"));
+        // Another sheet, or none, drops it.
+        zone.model.close_sheet();
+        assert_eq!(zone.model.sheet_message(Which::Main, message), None);
     }
 
     /// Task 4.4: an image row fetches piece by piece, loading with what

@@ -227,7 +227,7 @@ pub(super) fn texts(model: &ChatModel) -> Vec<String> {
         .blocks()
         .iter()
         .map(|block| match &block.body {
-            BlockBody::UserText { text }
+            BlockBody::UserText { text, .. }
             | BlockBody::Notice { text, .. }
             | BlockBody::Relayed { line: text, .. }
             | BlockBody::Commentary { line: text }
@@ -242,7 +242,6 @@ pub(super) fn texts(model: &ChatModel) -> Vec<String> {
             BlockBody::Tool { title, .. } | BlockBody::Permission { title, .. } | BlockBody::Steps { title, .. } => {
                 title.to_string()
             }
-            BlockBody::Attached { attachment, state, .. } => format!("{attachment:?} {}", state.name()),
         })
         .collect()
 }

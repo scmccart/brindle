@@ -499,7 +499,7 @@ impl ChatModel {
             model.ledger.forget();
             model.refusal = None;
             model.early = super::prompt::Early::None;
-            model.sheet = super::ZoneSheet::Closed;
+            model.set_sheet(super::ZoneSheet::Closed);
             // A send in progress went with the old session's connection.
             model.outbox.end_send();
             // A choice made in the old conversation isn't the new one's

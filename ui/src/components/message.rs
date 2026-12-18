@@ -12,13 +12,15 @@
 //! filling the row. The owner passes the text (or any element) as
 //! children; a text keeps its line breaks and wraps long lines.
 //!
-//! A long message can be drawn as several items of a list (a
-//! [`MessageScroller`](crate::components::MessageScroller) re-lays out only
-//! the item that changed), each a [`BubblePart`]: a muted bubble's first
-//! part rounds and pads only its top, the last only its bottom, the middle
-//! ones neither, so the parts read as one bubble. A ghost bubble has no
-//! edges to draw, and fills its row, so its parts line up whatever each
-//! part's text.
+//! The other side's long message can be drawn as several items of a list
+//! (a [`MessageScroller`](crate::components::MessageScroller) re-lays out
+//! only the item that changed), each a [`BubblePart`]: a ghost bubble has
+//! no edges to draw, and fills its row, so its parts line up whatever each
+//! part's text. A person's message is one [`BubblePart::Whole`] bubble
+//! whatever its size, so it fits its text as one (a muted bubble's parts
+//! would each fit their own, and the bubble would change width at a
+//! blank line); a muted bubble's first part still rounds and pads only
+//! its top, the last only its bottom, the middle ones neither.
 //!
 //! Actions (a copy button, say) go in the message's footer, under the
 //! bubble of a whole message or its last part, always shown, as the
@@ -375,6 +377,27 @@ mod tests {
         assert_eq!((agent.left(), agent.size.width), (px(0.), px(ROW)), "no padding: {agent:?}");
         assert!(user.size.width < px(ROW / 2.), "{user:?}");
         assert_eq!(user.right(), px(ROW - 12.), "inside px-3: {user:?}");
+    }
+
+    /// `agents-user-bubble-one-part` 2.1: the person's one whole bubble
+    /// holding a paragraph wider than the row, a blank line and `ok` is as
+    /// wide as the bubble goes, four fifths of the row (480 px of 600),
+    /// and ends where a short message's does, at the row's end.
+    #[test]
+    fn a_long_message_of_the_person_is_one_bubble_four_fifths_wide() {
+        let long = "a paragraph much wider than the row it sits in, which has to wrap inside the bubble \
+                    rather than widen it, and goes on for a good while longer than that, past one row of \
+                    text and onto the next, with room to spare for the blank line below it\n\nok";
+        let cx = draw(
+            vec![("long", From::User, BubblePart::Whole, long), ("short", From::User, BubblePart::Whole, "ok")],
+            false,
+        );
+        let long = cx.debug_bounds("long").expect("drawn");
+        let short = cx.debug_bounds("short").expect("drawn");
+        assert_eq!(long.right(), short.right(), "ends at the row's end: {long:?} {short:?}");
+        let bubble = long.size.width + px(24.);
+        assert_eq!(bubble, px(ROW * 0.8), "the bubble is four fifths of the row: {long:?}");
+        assert!(long.size.height > short.size.height * 4., "the text wraps and keeps its blank line: {long:?}");
     }
 
     /// The spec's "Actions in the footer": shown under the content with
