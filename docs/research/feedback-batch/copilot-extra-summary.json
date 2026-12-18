@@ -1,0 +1,93 @@
+{
+ "agent": "copilot",
+ "p1": {
+  "stop": {
+   "stopReason": "end_turn",
+   "usage": {
+    "inputTokens": 63502,
+    "outputTokens": 488,
+    "totalTokens": 63990,
+    "thoughtTokens": 305,
+    "cachedReadTokens": 47464,
+    "cachedWriteTokens": 16026
+   }
+  },
+  "reply": "- First working-directory output: `C:\\bcap\\A`\n- `cd ..` call: no output\n- Third working-directory output: `C:\\bcap\\A`\n\nThe third call started in the original working directory. I\u2019ll remember **PELICAN-7** for this conversation."
+ },
+ "fresh_process_load_B": {
+  "answer": "{'models': {'availableModels': [{'modelId': 'auto', 'name': 'Auto', 'description': 'Let Copilot pick the best model'}, {'modelId': 'auto', 'name': 'Auto', 'description': 'Auto', '_meta': {'copilotUsage': '1x', 'copilotEnablement': 'enabled'}}], 'currentModelId': 'auto'}, 'configOptions': [{'type': '",
+  "replayed": 13
+ },
+ "fresh_p2": {
+  "stop": {
+   "stopReason": "end_turn",
+   "usage": {
+    "inputTokens": 32503,
+    "outputTokens": 248,
+    "totalTokens": 32751,
+    "thoughtTokens": 128,
+    "cachedReadTokens": 31799,
+    "cachedWriteTokens": 698
+   }
+  },
+  "reply": "The codeword was **PELICAN-7**.\n\nWorking directory: `C:\\bcap\\B`  \nNames present before creating the file: `.claude`, `where-B.txt`  \nCreated `written.txt` containing `hi`."
+ },
+ "fresh_files_B": [
+  ".claude",
+  "where-B.txt",
+  "written.txt"
+ ],
+ "slash_cwd": {
+  "stop": {
+   "stopReason": "end_turn"
+  },
+  "reply": "Changed working directory to: C:\\bcap\\B"
+ },
+ "after_slash_cwd": {
+  "stop": {
+   "stopReason": "end_turn",
+   "usage": {
+    "inputTokens": 35103,
+    "outputTokens": 85,
+    "totalTokens": 35188,
+    "thoughtTokens": 41,
+    "cachedReadTokens": 9728,
+    "cachedWriteTokens": 0
+   }
+  },
+  "reply": "C:\\bcap\\B"
+ },
+ "slash_adddir": {
+  "stop": {
+   "stopReason": "end_turn",
+   "usage": {
+    "inputTokens": 35103,
+    "outputTokens": 85,
+    "totalTokens": 35188,
+    "thoughtTokens": 41,
+    "cachedReadTokens": 9728,
+    "cachedWriteTokens": 0
+   }
+  },
+  "reply": "Added directory to allowed list: C:\\bcap\\C"
+ },
+ "after_adddir": {
+  "stop": {
+   "stopReason": "end_turn",
+   "usage": {
+    "inputTokens": 70840,
+    "outputTokens": 159,
+    "totalTokens": 70999,
+    "thoughtTokens": 41,
+    "cachedReadTokens": 43520,
+    "cachedWriteTokens": 0
+   }
+  },
+  "reply": "Created `C:\\bcap\\C\\adddir.txt` with `hi`."
+ },
+ "adddir_files_C": [
+  ".claude",
+  "adddir.txt",
+  "where-C.txt"
+ ]
+}

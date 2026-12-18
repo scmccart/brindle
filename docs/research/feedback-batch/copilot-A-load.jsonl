@@ -1,0 +1,2 @@
+{"dir": "->", "msg": {"jsonrpc": "2.0", "id": 5, "method": "session/load", "params": {"sessionId": "cf83afbc-3eef-4d15-a494-856d5fd9251a", "cwd": "C:\\bcap\\B", "mcpServers": []}}}
+{"dir": "<-", "msg": {"jsonrpc": "2.0", "id": 5, "error": {"code": -32602, "message": "Session cf83afbc-3eef-4d15-a494-856d5fd9251a is already loaded"}}}

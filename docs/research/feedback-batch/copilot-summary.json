@@ -1,0 +1,425 @@
+{
+ "agent": "copilot",
+ "initialize": {
+  "protocolVersion": 1,
+  "agentCapabilities": {
+   "auth": {
+    "logout": {}
+   },
+   "loadSession": true,
+   "mcpCapabilities": {
+    "http": true,
+    "sse": true
+   },
+   "promptCapabilities": {
+    "image": true,
+    "audio": false,
+    "embeddedContext": true
+   },
+   "sessionCapabilities": {
+    "close": {},
+    "list": {}
+   }
+  },
+  "agentInfo": {
+   "name": "Copilot",
+   "title": "Copilot",
+   "version": "1.0.127"
+  },
+  "authMethods": [
+   {
+    "id": "copilot-login",
+    "name": "Log in with Copilot CLI",
+    "description": "Run `copilot login` in the terminal",
+    "_meta": {
+     "terminal-auth": {
+      "command": "<home>\\AppData\\Local\\Microsoft\\WinGet\\Links\\copilot.exe",
+      "args": [
+       "login"
+      ],
+      "label": "Copilot Login"
+     }
+    }
+   }
+  ],
+  "_meta": {
+   "steering": {
+    "supported": true
+   },
+   "github.com/copilot": {
+    "approveReadOnlyShellCommands": false
+   }
+  }
+ },
+ "session_new_result_keys": [
+  "models",
+  "configOptions",
+  "modes",
+  "sessionId"
+ ],
+ "session_new_cwd_fields": {
+  "modes": {
+   "availableModes": [
+    {
+     "id": "https://agentclientprotocol.com/protocol/session-modes#agent",
+     "name": "Agent",
+     "description": "Default agent mode for conversational interactions"
+    },
+    {
+     "id": "https://agentclientprotocol.com/protocol/session-modes#plan",
+     "name": "Plan",
+     "description": "Plan mode for creating and executing multi-step plans"
+    },
+    {
+     "id": "https://agentclientprotocol.com/protocol/session-modes#autopilot",
+     "name": "Autopilot",
+     "description": "Autonomous mode that enables allow-all and runs until task completion without user interaction (experimental)"
+    }
+   ],
+   "currentModeId": "https://agentclientprotocol.com/protocol/session-modes#agent"
+  }
+ },
+ "slash_commands": [
+  "add-dir",
+  "allow-all",
+  "permissions",
+  "autopilot",
+  "compact",
+  "blame",
+  "chronicle",
+  "context",
+  "cwd",
+  "env",
+  "every",
+  "after",
+  "fleet",
+  "index",
+  "init",
+  "list-dirs",
+  "mcp",
+  "memory",
+  "model",
+  "plan",
+  "plugin",
+  "rename",
+  "research",
+  "remote",
+  "reset-allowed-tools",
+  "review",
+  "rubber-duck",
+  "sandbox",
+  "security-review",
+  "session",
+  "share",
+  "skills",
+  "subconscious",
+  "usage",
+  "difit",
+  "difit-review",
+  "orchestration",
+  "add-dir",
+  "allow-all",
+  "permissions",
+  "autopilot",
+  "compact",
+  "blame",
+  "chronicle",
+  "context",
+  "cwd",
+  "env",
+  "every",
+  "after",
+  "fleet",
+  "index",
+  "init",
+  "list-dirs",
+  "mcp",
+  "memory",
+  "model",
+  "plan",
+  "plugin",
+  "rename",
+  "research",
+  "remote",
+  "reset-allowed-tools",
+  "review",
+  "sandbox",
+  "security-review",
+  "session",
+  "share",
+  "skills",
+  "subconscious",
+  "usage",
+  "difit",
+  "difit-review",
+  "orchestration",
+  "add-dir",
+  "allow-all",
+  "permissions",
+  "autopilot",
+  "compact",
+  "blame",
+  "chronicle",
+  "context",
+  "cwd",
+  "env",
+  "every",
+  "after",
+  "fleet",
+  "index",
+  "init",
+  "list-dirs",
+  "mcp",
+  "memory",
+  "model",
+  "plan",
+  "plugin",
+  "rename",
+  "research",
+  "remote",
+  "reset-allowed-tools",
+  "review",
+  "sandbox",
+  "security-review",
+  "session",
+  "share",
+  "skills",
+  "subconscious",
+  "usage",
+  "difit",
+  "difit-review",
+  "orchestration"
+ ],
+ "p1": {
+  "stop": {
+   "stopReason": "end_turn",
+   "usage": {
+    "inputTokens": 62055,
+    "outputTokens": 492,
+    "totalTokens": 62547,
+    "thoughtTokens": 336,
+    "cachedReadTokens": 46262,
+    "cachedWriteTokens": 15781
+   }
+  },
+  "reply": "- `Get-Location` \u2192 `C:\\bcap\\A`\n- `cd ..` \u2192 completed successfully (no output)\n- `Get-Location` \u2192 `C:\\bcap\\A`\n\nEach shell call starts in the workspace directory, so the `cd ..` change did not carry over.",
+  "tools": [
+   {
+    "title": "Get-Location",
+    "kind": "execute",
+    "status": "pending",
+    "rawInput": {
+     "command": "Get-Location",
+     "description": "Show current working directory"
+    },
+    "locations": null
+   },
+   {
+    "title": "cd ..",
+    "kind": "execute",
+    "status": "pending",
+    "rawInput": {
+     "command": "cd ..",
+     "description": "Change to parent directory"
+    },
+    "locations": null
+   },
+   {
+    "title": "Get-Location",
+    "kind": "execute",
+    "status": "pending",
+    "rawInput": {
+     "command": "Get-Location",
+     "description": "Show working directory again"
+    },
+    "locations": null
+   }
+  ]
+ },
+ "files_after_p1": {
+  "A": [
+   ".claude",
+   "where-A.txt"
+  ],
+  "B": [
+   ".claude",
+   "where-B.txt"
+  ]
+ },
+ "probe_set_cwd": {
+  "jsonrpc": "2.0",
+  "id": 4,
+  "error": {
+   "code": -32601,
+   "message": "\"Method not found\": session/set_cwd",
+   "data": {
+    "method": "session/set_cwd"
+   }
+  }
+ },
+ "load_B": {
+  "answer": {
+   "code": -32602,
+   "message": "Session cf83afbc-3eef-4d15-a494-856d5fd9251a is already loaded"
+  },
+  "replayed_updates": 0
+ },
+ "resume": "not advertised",
+ "fork": "not advertised",
+ "B_new_meta": {},
+ "B_prompt": {
+  "stop": {
+   "stopReason": "end_turn",
+   "usage": {
+    "inputTokens": 17516,
+    "outputTokens": 5,
+    "totalTokens": 17521,
+    "thoughtTokens": 0,
+    "cachedReadTokens": 0,
+    "cachedWriteTokens": 0
+   }
+  },
+  "reply": "OK",
+  "tools": []
+ },
+ "B_inband": [
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "0a8ad229-8b5a-4f9b-8cbe-3c2e93cece8f",
+    "update": {
+     "sessionUpdate": "session_info_update",
+     "title": "Reply with the single word OK.",
+     "updatedAt": "2026-12-18T04:15:23.165Z"
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "0a8ad229-8b5a-4f9b-8cbe-3c2e93cece8f",
+    "update": {
+     "sessionUpdate": "usage_update",
+     "used": 18758,
+     "size": 922000
+    }
+   }
+  }
+ ],
+ "B_prompt_result_meta": [
+  {
+   "stopReason": "end_turn",
+   "usage": {
+    "inputTokens": 17516,
+    "outputTokens": 5,
+    "totalTokens": 17521,
+    "thoughtTokens": 0,
+    "cachedReadTokens": 0,
+    "cachedWriteTokens": 0
+   }
+  }
+ ],
+ "B_slash": {
+  "/usage": {
+   "advertised": true,
+   "stop": {
+    "stopReason": "end_turn",
+    "usage": {
+     "inputTokens": 17516,
+     "outputTokens": 5,
+     "totalTokens": 17521,
+     "thoughtTokens": 0,
+     "cachedReadTokens": 0,
+     "cachedWriteTokens": 0
+    }
+   },
+   "reply": "Session Usage\n\nChanges: +0 -0\nRequests: 0.18 AI Credits (10s)\nTokens: input 17.5k, output 5, cached 0",
+   "tools": []
+  },
+  "/status": {
+   "advertised": false,
+   "stop": {
+    "stopReason": "end_turn",
+    "usage": {
+     "inputTokens": 53107,
+     "outputTokens": 66,
+     "totalTokens": 53173,
+     "thoughtTokens": 24,
+     "cachedReadTokens": 33792,
+     "cachedWriteTokens": 0
+    }
+   },
+   "reply": "Context: 903,789 tokens left (98%). No tasks in progress.",
+   "tools": [
+    {
+     "title": "get_context_remaining",
+     "kind": "read",
+     "status": "pending",
+     "rawInput": {},
+     "locations": null
+    }
+   ]
+  },
+  "/cost": {
+   "advertised": false,
+   "stop": {
+    "stopReason": "end_turn",
+    "usage": {
+     "inputTokens": 89503,
+     "outputTokens": 234,
+     "totalTokens": 89737,
+     "thoughtTokens": 52,
+     "cachedReadTokens": 68608,
+     "cachedWriteTokens": 0
+    }
+   },
+   "reply": "Cost: $0.00 (no usage recorded).",
+   "tools": [
+    {
+     "title": "Check session usage cost",
+     "kind": "other",
+     "status": "pending",
+     "rawInput": {
+      "description": "Check session usage cost",
+      "query": "SELECT COALESCE(SUM(cost), 0) AS total_cost, COALESCE(SUM(api_call_count), 0) AS api_calls, COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens FROM session_usage WHERE session_id = '0a8ad229-8b5a-4f9b-8cbe-3c2e93cece8f'"
+     },
+     "locations": null
+    }
+   ]
+  },
+  "/quota": {
+   "advertised": false,
+   "stop": {
+    "stopReason": "end_turn",
+    "usage": {
+     "inputTokens": 107958,
+     "outputTokens": 247,
+     "totalTokens": 108205,
+     "thoughtTokens": 52,
+     "cachedReadTokens": 86528,
+     "cachedWriteTokens": 0
+    }
+   },
+   "reply": "No quota limit is exposed in this session.",
+   "tools": []
+  },
+  "/stats": {
+   "advertised": false,
+   "stop": {
+    "stopReason": "end_turn",
+    "usage": {
+     "inputTokens": 126564,
+     "outputTokens": 272,
+     "totalTokens": 126836,
+     "thoughtTokens": 52,
+     "cachedReadTokens": 104448,
+     "cachedWriteTokens": 0
+    }
+   },
+   "reply": "**Session:** 903,789 tokens remaining (98.0%), 18,211 tokens used.",
+   "tools": []
+  }
+ }
+}

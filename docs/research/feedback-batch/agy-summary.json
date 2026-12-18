@@ -1,0 +1,1377 @@
+{
+ "agent": "agy",
+ "initialize": {
+  "protocolVersion": 1,
+  "agentCapabilities": {
+   "loadSession": true,
+   "load_session": true,
+   "promptCapabilities": {
+    "image": true,
+    "audio": true,
+    "embeddedContext": true
+   },
+   "sessionCapabilities": {
+    "resume": {},
+    "close": {},
+    "load": {},
+    "list": {},
+    "additionalDirectories": {},
+    "fork": {}
+   },
+   "session_capabilities": {
+    "resume": {},
+    "close": {},
+    "load": {},
+    "list": {},
+    "additionalDirectories": {},
+    "fork": {}
+   },
+   "mcpCapabilities": {
+    "http": true
+   },
+   "mcp_capabilities": {
+    "http": true
+   },
+   "auth": {
+    "logout": {}
+   },
+   "_meta": {
+    "antigravity": {
+     "tier": true,
+     "systemPrompt": {
+      "append": true
+     },
+     "autoReview": true
+    }
+   }
+  },
+  "agentInfo": {
+   "name": "Antigravity ACP Server",
+   "version": "1.5.27"
+  },
+  "authMethods": [
+   {
+    "id": "oauth-personal",
+    "name": "Log in with Google",
+    "description": "Log in with your Google account"
+   },
+   {
+    "id": "oauth-business",
+    "name": "Log in with Gemini Enterprise",
+    "description": "Log in with your Gemini Enterprise account"
+   },
+   {
+    "id": "gemini-api-key",
+    "name": "Gemini API key",
+    "description": "Use an API key with Gemini Developer API"
+   },
+   {
+    "id": "agent-platform",
+    "name": "Gemini Enterprise Agent Platform",
+    "description": "Use Gemini Enterprise Agent Platform (formerly Vertex AI) with Application Default Credentials"
+   }
+  ]
+ },
+ "session_new_result_keys": [
+  "sessionId",
+  "models",
+  "modes",
+  "configOptions",
+  "_meta"
+ ],
+ "session_new_cwd_fields": {
+  "modes": {
+   "currentModeId": "default",
+   "availableModes": [
+    {
+     "id": "default",
+     "name": "Default",
+     "description": "Ask before edits and commands, per your permission settings."
+    },
+    {
+     "id": "accept-edits",
+     "name": "Accept edits",
+     "description": "Approve file edits in the workspace without asking."
+    },
+    {
+     "id": "auto",
+     "name": "Auto",
+     "description": "Approve edits and safe commands; ask before irreversible actions."
+    },
+    {
+     "id": "plan",
+     "name": "Plan",
+     "description": "Plan carefully before executing a task."
+    }
+   ]
+  },
+  "_meta": {
+   "antigravity": {
+    "tier": {
+     "name": "Google AI Pro",
+     "id": "g1-pro-tier",
+     "upgradeUri": "https://antigravity.google/g1-upgrade"
+    }
+   }
+  }
+ },
+ "set_model": {
+  "jsonrpc": "2.0",
+  "result": {
+   "configOptions": [
+    {
+     "id": "model",
+     "name": "Model",
+     "category": "model",
+     "type": "select",
+     "currentValue": "gemini-4-neon",
+     "options": [
+      {
+       "value": "gemini-4-neon",
+       "name": "Gemini 4 Neon"
+      },
+      {
+       "value": "gemini-4-carbon",
+       "name": "Gemini 4 Carbon"
+      },
+      {
+       "value": "gemini-4-hydrogen",
+       "name": "Gemini 4 Hydrogen"
+      },
+      {
+       "value": "gemini-pro-orchestrator-neon",
+       "name": "Orchestrator (Neon)"
+      },
+      {
+       "value": "gemini-pro-orchestrator",
+       "name": "Orchestrator (Carbon)"
+      },
+      {
+       "value": "claude-opus-5-5",
+       "name": "Claude Opus 5.5"
+      },
+      {
+       "value": "claude-sonnet-5-5",
+       "name": "Claude Sonnet 5.5"
+      }
+     ]
+    },
+    {
+     "id": "thought_level",
+     "name": "Thinking Level",
+     "category": "thought_level",
+     "type": "select",
+     "currentValue": "high",
+     "options": [
+      {
+       "value": "low",
+       "name": "Low"
+      },
+      {
+       "value": "medium",
+       "name": "Medium"
+      },
+      {
+       "value": "high",
+       "name": "High"
+      },
+      {
+       "value": "xhigh",
+       "name": "Extra"
+      }
+     ]
+    },
+    {
+     "id": "mode",
+     "name": "Mode",
+     "category": "mode",
+     "type": "select",
+     "currentValue": "default",
+     "options": [
+      {
+       "value": "default",
+       "name": "Default",
+       "description": "Ask before edits and commands, per your permission settings."
+      },
+      {
+       "value": "accept-edits",
+       "name": "Accept edits",
+       "description": "Approve file edits in the workspace without asking."
+      },
+      {
+       "value": "auto",
+       "name": "Auto",
+       "description": "Approve edits and safe commands; ask before irreversible actions."
+      },
+      {
+       "value": "plan",
+       "name": "Plan",
+       "description": "Plan carefully before executing a task."
+      }
+     ]
+    }
+   ]
+  },
+  "id": 3
+ },
+ "slash_commands": [
+  "goal",
+  "compact",
+  "schedule",
+  "browser",
+  "plan",
+  "grill-me",
+  "teamwork",
+  "learn",
+  "boost",
+  "agy-customizations",
+  "antigravity-guide",
+  "difit",
+  "difit-review",
+  "orchestration",
+  "run-workflow",
+  "swarm",
+  "goal",
+  "compact",
+  "schedule",
+  "browser",
+  "plan",
+  "grill-me",
+  "teamwork",
+  "learn",
+  "boost",
+  "agy-customizations",
+  "antigravity-guide",
+  "difit",
+  "difit-review",
+  "orchestration",
+  "run-workflow",
+  "swarm"
+ ],
+ "p1": {
+  "stop": {
+   "stopReason": "end_turn",
+   "usage": {
+    "inputTokens": 16434,
+    "outputTokens": 535,
+    "cachedReadTokens": 23101,
+    "cachedWriteTokens": 0,
+    "thoughtTokens": 268,
+    "totalTokens": 40070
+   }
+  },
+  "reply": "Noted \u2014 I'll remember the codeword **PELICAN-7**.\n\nHere are the outputs from the three separate shell calls:\n\n1. **`Get-Location`** (exit code 0):\n   ```\n   Path\n   ----\n   C:\\bcap\\A\n   ```\n\n2. **`cd ..`** (exit code 0):\n   *(No output)*\n\n3. **`Get-Location`** (exit code 0):\n   ```\n   Path\n   ----\n   C:\\bcap\\A\n   ```\n\nEach shell call runs in a fresh session, so the `cd ..` in the second call did not persist to the third call.",
+  "tools": [
+   {
+    "title": "Get-Location",
+    "kind": "execute",
+    "status": "in_progress",
+    "rawInput": {
+     "CommandLine": "Get-Location",
+     "WaitMsBeforeAsync": 5000,
+     "toolSummary": "Check working directory"
+    },
+    "locations": null
+   },
+   {
+    "title": "cd ..",
+    "kind": "execute",
+    "status": "in_progress",
+    "rawInput": {
+     "CommandLine": "cd ..",
+     "WaitMsBeforeAsync": 5000,
+     "toolSummary": "Change to parent directory"
+    },
+    "locations": null
+   },
+   {
+    "title": "Get-Location",
+    "kind": "execute",
+    "status": "in_progress",
+    "rawInput": {
+     "CommandLine": "Get-Location",
+     "WaitMsBeforeAsync": 5000,
+     "toolSummary": "Check working directory again"
+    },
+    "locations": null
+   }
+  ]
+ },
+ "files_after_p1": {
+  "A": [
+   ".claude",
+   "where-A.txt"
+  ],
+  "B": [
+   ".claude",
+   "where-B.txt"
+  ]
+ },
+ "probe_set_cwd": {
+  "jsonrpc": "2.0",
+  "error": {
+   "code": -32601,
+   "message": "Method not found: session/set_cwd"
+  },
+  "id": 5
+ },
+ "load_B": {
+  "answer": {
+   "sessionId": "5cd048eb-c88a-4075-b842-4ad8b9fcefed",
+   "models": {
+    "availableModels": [
+     {
+      "modelId": "gemini-4-neon-high",
+      "name": "Gemini 4 Neon (High)"
+     },
+     {
+      "modelId": "gemini-4-neon-xhigh",
+      "name": "Gemini 4 Neon (XHigh)"
+     },
+     {
+      "modelId": "gemini-4-neon-medium",
+      "name": "Gemini 4 Neon (Medium)"
+     },
+     {
+      "modelId": "gemini-4-neon-low",
+      "name": "Gemini 4 Neon (Low)"
+     },
+     {
+      "modelId": "gemini-4-carbon-medium",
+      "name": "Gemini 4 Carbon (Medium)"
+     },
+     {
+      "modelId": "gemini-4-carbon-high",
+      "name": "Gemini 4 Carbon (High)"
+     },
+     {
+      "modelId": "gemini-4-carbon-low",
+      "name": "Gemini 4 Carbon (Low)"
+     },
+     {
+      "modelId": "gemini-4-hydrogen-high",
+      "name": "Gemini 4 Hydrogen (High)"
+     },
+     {
+      "modelId": "gemini-4-hydrogen-xhigh",
+      "name": "Gemini 4 Hydrogen (XHigh)"
+     },
+     {
+      "modelId": "gemini-4-hydrogen-medium",
+      "name": "Gemini 4 Hydrogen (Medium)"
+     },
+     {
+      "modelId": "gemini-4-hydrogen-low",
+      "name": "Gemini 4 Hydrogen (Low)"
+     },
+     {
+      "modelId": "gemini-pro-orchestrator-neon",
+      "name": "Orchestrator (Neon)"
+     },
+     {
+      "modelId": "gemini-pro-orchestrator",
+      "name": "Orchestrator (Carbon)"
+     },
+     {
+      "modelId": "claude-opus-5-5-low",
+      "name": "Claude Opus 5.5 (Low)"
+     },
+     {
+      "modelId": "claude-opus-5-5-medium",
+      "name": "Claude Opus 5.5 (Medium)"
+     },
+     {
+      "modelId": "claude-opus-5-5-high",
+      "name": "Claude Opus 5.5 (High)"
+     },
+     {
+      "modelId": "claude-sonnet-5-5-low",
+      "name": "Claude Sonnet 5.5 (Low)"
+     },
+     {
+      "modelId": "claude-sonnet-5-5-medium",
+      "name": "Claude Sonnet 5.5 (Medium)"
+     },
+     {
+      "modelId": "claude-sonnet-5-5-high",
+      "name": "Claude Sonnet 5.5 (High)"
+     }
+    ],
+    "currentModelId": "gemini-4-neon-high"
+   },
+   "modes": {
+    "currentModeId": "default",
+    "availableModes": [
+     {
+      "id": "default",
+      "name": "Default",
+      "description": "Ask before edits and commands, per your permission settings."
+     },
+     {
+      "id": "accept-edits",
+      "name": "Accept edits",
+      "description": "Approve file edits in the workspace without asking."
+     },
+     {
+      "id": "auto",
+      "name": "Auto",
+      "description": "Approve edits and safe commands; ask before irreversible actions."
+     },
+     {
+      "id": "plan",
+      "name": "Plan",
+      "description": "Plan carefully before executing a task."
+     }
+    ]
+   },
+   "configOptions": [
+    {
+     "id": "model",
+     "name": "Model",
+     "category": "model",
+     "type": "select",
+     "currentValue": "gemini-4-neon",
+     "options": [
+      {
+       "value": "gemini-4-neon",
+       "name": "Gemini 4 Neon"
+      },
+      {
+       "value": "gemini-4-carbon",
+       "name": "Gemini 4 Carbon"
+      },
+      {
+       "value": "gemini-4-hydrogen",
+       "name": "Gemini 4 Hydrogen"
+      },
+      {
+       "value": "gemini-pro-orchestrator-neon",
+       "name": "Orchestrator (Neon)"
+      },
+      {
+       "value": "gemini-pro-orchestrator",
+       "name": "Orchestrator (Carbon)"
+      },
+      {
+       "value": "claude-opus-5-5",
+       "name": "Claude Opus 5.5"
+      },
+      {
+       "value": "claude-sonnet-5-5",
+       "name": "Claude Sonnet 5.5"
+      }
+     ]
+    },
+    {
+     "id": "thought_level",
+     "name": "Thinking Level",
+     "category": "thought_level",
+     "type": "select",
+     "currentValue": "high",
+     "options": [
+      {
+       "value": "low",
+       "name": "Low"
+      },
+      {
+       "value": "medium",
+       "name": "Medium"
+      },
+      {
+       "value": "high",
+       "name": "High"
+      },
+      {
+       "value": "xhigh",
+       "name": "Extra"
+      }
+     ]
+    },
+    {
+     "id": "mode",
+     "name": "Mode",
+     "category": "mode",
+     "type": "select",
+     "currentValue": "default",
+     "options": [
+      {
+       "value": "default",
+       "name": "Default",
+       "description": "Ask before edits and commands, per your permission settings."
+      },
+      {
+       "value": "accept-edits",
+       "name": "Accept edits",
+       "description": "Approve file edits in the workspace without asking."
+      },
+      {
+       "value": "auto",
+       "name": "Auto",
+       "description": "Approve edits and safe commands; ask before irreversible actions."
+      },
+      {
+       "value": "plan",
+       "name": "Plan",
+       "description": "Plan carefully before executing a task."
+      }
+     ]
+    }
+   ],
+   "_meta": {
+    "antigravity": {
+     "tier": {
+      "name": "Google AI Pro",
+      "id": "g1-pro-tier",
+      "upgradeUri": "https://antigravity.google/g1-upgrade"
+     }
+    }
+   }
+  },
+  "replayed_updates": 9
+ },
+ "p2_after_load": {
+  "stop": {
+   "stopReason": "end_turn",
+   "usage": {
+    "inputTokens": 14976,
+    "outputTokens": 650,
+    "cachedReadTokens": 17074,
+    "cachedWriteTokens": 0,
+    "thoughtTokens": 449,
+    "totalTokens": 32700
+   }
+  },
+  "reply": "- **Codeword:** `PELICAN-7`\n- **Working directory (`Get-Location`):** `C:\\bcap\\A`\n- **Directory entries (`Get-ChildItem -Force`):**\n  - `.claude`\n  - [where-A.txt](file:///C:/bcap/A/where-A.txt)\n- **Created file:** [written.txt](file:///C:/bcap/A/written.txt) with content `hi`",
+  "tools": [
+   {
+    "title": "Get-Location; Get-ChildItem -Force | Select-Object -ExpandProperty Name",
+    "kind": "execute",
+    "status": "in_progress",
+    "rawInput": {
+     "CommandLine": "Get-Location; Get-ChildItem -Force | Select-Object -ExpandProperty Name",
+     "WaitMsBeforeAsync": 5000,
+     "toolSummary": "Check directory and list files"
+    },
+    "locations": null
+   },
+   {
+    "title": "File written.txt",
+    "kind": "edit",
+    "status": "in_progress",
+    "rawInput": {
+     "Content": "hi",
+     "Overwrite": true,
+     "Path": "C:\\bcap\\A\\written.txt"
+    },
+    "locations": [
+     {
+      "path": "C:\\bcap\\A\\written.txt"
+     }
+    ]
+   }
+  ]
+ },
+ "files_after_load": {
+  "A": [
+   ".claude",
+   "where-A.txt",
+   "written.txt"
+  ],
+  "B": [
+   ".claude",
+   "where-B.txt"
+  ]
+ },
+ "resume": {
+  "answer": {
+   "sessionId": "5cd048eb-c88a-4075-b842-4ad8b9fcefed",
+   "models": {
+    "availableModels": [
+     {
+      "modelId": "gemini-4-neon-high",
+      "name": "Gemini 4 Neon (High)"
+     },
+     {
+      "modelId": "gemini-4-neon-xhigh",
+      "name": "Gemini 4 Neon (XHigh)"
+     },
+     {
+      "modelId": "gemini-4-neon-medium",
+      "name": "Gemini 4 Neon (Medium)"
+     },
+     {
+      "modelId": "gemini-4-neon-low",
+      "name": "Gemini 4 Neon (Low)"
+     },
+     {
+      "modelId": "gemini-4-carbon-medium",
+      "name": "Gemini 4 Carbon (Medium)"
+     },
+     {
+      "modelId": "gemini-4-carbon-high",
+      "name": "Gemini 4 Carbon (High)"
+     },
+     {
+      "modelId": "gemini-4-carbon-low",
+      "name": "Gemini 4 Carbon (Low)"
+     },
+     {
+      "modelId": "gemini-4-hydrogen-high",
+      "name": "Gemini 4 Hydrogen (High)"
+     },
+     {
+      "modelId": "gemini-4-hydrogen-xhigh",
+      "name": "Gemini 4 Hydrogen (XHigh)"
+     },
+     {
+      "modelId": "gemini-4-hydrogen-medium",
+      "name": "Gemini 4 Hydrogen (Medium)"
+     },
+     {
+      "modelId": "gemini-4-hydrogen-low",
+      "name": "Gemini 4 Hydrogen (Low)"
+     },
+     {
+      "modelId": "gemini-pro-orchestrator-neon",
+      "name": "Orchestrator (Neon)"
+     },
+     {
+      "modelId": "gemini-pro-orchestrator",
+      "name": "Orchestrator (Carbon)"
+     },
+     {
+      "modelId": "claude-opus-5-5-low",
+      "name": "Claude Opus 5.5 (Low)"
+     },
+     {
+      "modelId": "claude-opus-5-5-medium",
+      "name": "Claude Opus 5.5 (Medium)"
+     },
+     {
+      "modelId": "claude-opus-5-5-high",
+      "name": "Claude Opus 5.5 (High)"
+     },
+     {
+      "modelId": "claude-sonnet-5-5-low",
+      "name": "Claude Sonnet 5.5 (Low)"
+     },
+     {
+      "modelId": "claude-sonnet-5-5-medium",
+      "name": "Claude Sonnet 5.5 (Medium)"
+     },
+     {
+      "modelId": "claude-sonnet-5-5-high",
+      "name": "Claude Sonnet 5.5 (High)"
+     }
+    ],
+    "currentModelId": "gemini-4-neon-high"
+   },
+   "modes": {
+    "currentModeId": "default",
+    "availableModes": [
+     {
+      "id": "default",
+      "name": "Default",
+      "description": "Ask before edits and commands, per your permission settings."
+     },
+     {
+      "id": "accept-edits",
+      "name": "Accept edits",
+      "description": "Approve file edits in the workspace without asking."
+     },
+     {
+      "id": "auto",
+      "name": "Auto",
+      "description": "Approve edits and safe commands; ask before irreversible actions."
+     },
+     {
+      "id": "plan",
+      "name": "Plan",
+      "description": "Plan carefully before executing a task."
+     }
+    ]
+   },
+   "configOptions": [
+    {
+     "id": "model",
+     "name": "Model",
+     "category": "model",
+     "type": "select",
+     "currentValue": "gemini-4-neon",
+     "options": [
+      {
+       "value": "gemini-4-neon",
+       "name": "Gemini 4 Neon"
+      },
+      {
+       "value": "gemini-4-carbon",
+       "name": "Gemini 4 Carbon"
+      },
+      {
+       "value": "gemini-4-hydrogen",
+       "name": "Gemini 4 Hydrogen"
+      },
+      {
+       "value": "gemini-pro-orchestrator-neon",
+       "name": "Orchestrator (Neon)"
+      },
+      {
+       "value": "gemini-pro-orchestrator",
+       "name": "Orchestrator (Carbon)"
+      },
+      {
+       "value": "claude-opus-5-5",
+       "name": "Claude Opus 5.5"
+      },
+      {
+       "value": "claude-sonnet-5-5",
+       "name": "Claude Sonnet 5.5"
+      }
+     ]
+    },
+    {
+     "id": "thought_level",
+     "name": "Thinking Level",
+     "category": "thought_level",
+     "type": "select",
+     "currentValue": "high",
+     "options": [
+      {
+       "value": "low",
+       "name": "Low"
+      },
+      {
+       "value": "medium",
+       "name": "Medium"
+      },
+      {
+       "value": "high",
+       "name": "High"
+      },
+      {
+       "value": "xhigh",
+       "name": "Extra"
+      }
+     ]
+    },
+    {
+     "id": "mode",
+     "name": "Mode",
+     "category": "mode",
+     "type": "select",
+     "currentValue": "default",
+     "options": [
+      {
+       "value": "default",
+       "name": "Default",
+       "description": "Ask before edits and commands, per your permission settings."
+      },
+      {
+       "value": "accept-edits",
+       "name": "Accept edits",
+       "description": "Approve file edits in the workspace without asking."
+      },
+      {
+       "value": "auto",
+       "name": "Auto",
+       "description": "Approve edits and safe commands; ask before irreversible actions."
+      },
+      {
+       "value": "plan",
+       "name": "Plan",
+       "description": "Plan carefully before executing a task."
+      }
+     ]
+    }
+   ],
+   "_meta": {
+    "antigravity": {
+     "tier": {
+      "name": "Google AI Pro",
+      "id": "g1-pro-tier",
+      "upgradeUri": "https://antigravity.google/g1-upgrade"
+     }
+    }
+   }
+  },
+  "p2": {
+   "stop": {
+    "stopReason": "end_turn",
+    "usage": {
+     "inputTokens": 15864,
+     "outputTokens": 409,
+     "cachedReadTokens": 18792,
+     "cachedWriteTokens": 0,
+     "thoughtTokens": 183,
+     "totalTokens": 35065
+    }
+   },
+   "reply": "- **Codeword:** `PELICAN-7`\n- **Working directory (`Get-Location`):** `C:\\bcap\\A`\n- **Directory entries (`Get-ChildItem -Force`):**\n  - `.claude`\n  - [where-A.txt](file:///C:/bcap/A/where-A.txt)\n  - [written.txt](file:///C:/bcap/A/written.txt)\n- **Written file:** [written.txt](file:///C:/bcap/A/written.txt) with content `hi` (overwritten)",
+   "tools": [
+    {
+     "title": "Get-Location; Get-ChildItem -Force | Select-Object -ExpandProperty Name",
+     "kind": "execute",
+     "status": "in_progress",
+     "rawInput": {
+      "CommandLine": "Get-Location; Get-ChildItem -Force | Select-Object -ExpandProperty Name",
+      "WaitMsBeforeAsync": 5000,
+      "toolSummary": "Check directory and list files"
+     },
+     "locations": null
+    },
+    {
+     "title": "File written.txt",
+     "kind": "edit",
+     "status": "in_progress",
+     "rawInput": {
+      "Content": "hi",
+      "Overwrite": true,
+      "Path": "C:\\bcap\\A\\written.txt"
+     },
+     "locations": [
+      {
+       "path": "C:\\bcap\\A\\written.txt"
+      }
+     ]
+    }
+   ]
+  },
+  "files": [
+   ".claude",
+   "where-C.txt"
+  ]
+ },
+ "fork": {
+  "answer": {
+   "sessionId": "a8e7d527-5da1-4f64-bbd8-784c6bc9390a",
+   "models": {
+    "availableModels": [
+     {
+      "modelId": "gemini-4-neon-high",
+      "name": "Gemini 4 Neon (High)"
+     },
+     {
+      "modelId": "gemini-4-neon-xhigh",
+      "name": "Gemini 4 Neon (XHigh)"
+     },
+     {
+      "modelId": "gemini-4-neon-medium",
+      "name": "Gemini 4 Neon (Medium)"
+     },
+     {
+      "modelId": "gemini-4-neon-low",
+      "name": "Gemini 4 Neon (Low)"
+     },
+     {
+      "modelId": "gemini-4-carbon-medium",
+      "name": "Gemini 4 Carbon (Medium)"
+     },
+     {
+      "modelId": "gemini-4-carbon-high",
+      "name": "Gemini 4 Carbon (High)"
+     },
+     {
+      "modelId": "gemini-4-carbon-low",
+      "name": "Gemini 4 Carbon (Low)"
+     },
+     {
+      "modelId": "gemini-4-hydrogen-high",
+      "name": "Gemini 4 Hydrogen (High)"
+     },
+     {
+      "modelId": "gemini-4-hydrogen-xhigh",
+      "name": "Gemini 4 Hydrogen (XHigh)"
+     },
+     {
+      "modelId": "gemini-4-hydrogen-medium",
+      "name": "Gemini 4 Hydrogen (Medium)"
+     },
+     {
+      "modelId": "gemini-4-hydrogen-low",
+      "name": "Gemini 4 Hydrogen (Low)"
+     },
+     {
+      "modelId": "gemini-pro-orchestrator-neon",
+      "name": "Orchestrator (Neon)"
+     },
+     {
+      "modelId": "gemini-pro-orchestrator",
+      "name": "Orchestrator (Carbon)"
+     },
+     {
+      "modelId": "claude-opus-5-5-low",
+      "name": "Claude Opus 5.5 (Low)"
+     },
+     {
+      "modelId": "claude-opus-5-5-medium",
+      "name": "Claude Opus 5.5 (Medium)"
+     },
+     {
+      "modelId": "claude-opus-5-5-high",
+      "name": "Claude Opus 5.5 (High)"
+     },
+     {
+      "modelId": "claude-sonnet-5-5-low",
+      "name": "Claude Sonnet 5.5 (Low)"
+     },
+     {
+      "modelId": "claude-sonnet-5-5-medium",
+      "name": "Claude Sonnet 5.5 (Medium)"
+     },
+     {
+      "modelId": "claude-sonnet-5-5-high",
+      "name": "Claude Sonnet 5.5 (High)"
+     }
+    ],
+    "currentModelId": "gemini-4-neon-high"
+   },
+   "modes": {
+    "currentModeId": "default",
+    "availableModes": [
+     {
+      "id": "default",
+      "name": "Default",
+      "description": "Ask before edits and commands, per your permission settings."
+     },
+     {
+      "id": "accept-edits",
+      "name": "Accept edits",
+      "description": "Approve file edits in the workspace without asking."
+     },
+     {
+      "id": "auto",
+      "name": "Auto",
+      "description": "Approve edits and safe commands; ask before irreversible actions."
+     },
+     {
+      "id": "plan",
+      "name": "Plan",
+      "description": "Plan carefully before executing a task."
+     }
+    ]
+   },
+   "configOptions": [
+    {
+     "id": "model",
+     "name": "Model",
+     "category": "model",
+     "type": "select",
+     "currentValue": "gemini-4-neon",
+     "options": [
+      {
+       "value": "gemini-4-neon",
+       "name": "Gemini 4 Neon"
+      },
+      {
+       "value": "gemini-4-carbon",
+       "name": "Gemini 4 Carbon"
+      },
+      {
+       "value": "gemini-4-hydrogen",
+       "name": "Gemini 4 Hydrogen"
+      },
+      {
+       "value": "gemini-pro-orchestrator-neon",
+       "name": "Orchestrator (Neon)"
+      },
+      {
+       "value": "gemini-pro-orchestrator",
+       "name": "Orchestrator (Carbon)"
+      },
+      {
+       "value": "claude-opus-5-5",
+       "name": "Claude Opus 5.5"
+      },
+      {
+       "value": "claude-sonnet-5-5",
+       "name": "Claude Sonnet 5.5"
+      }
+     ]
+    },
+    {
+     "id": "thought_level",
+     "name": "Thinking Level",
+     "category": "thought_level",
+     "type": "select",
+     "currentValue": "high",
+     "options": [
+      {
+       "value": "low",
+       "name": "Low"
+      },
+      {
+       "value": "medium",
+       "name": "Medium"
+      },
+      {
+       "value": "high",
+       "name": "High"
+      },
+      {
+       "value": "xhigh",
+       "name": "Extra"
+      }
+     ]
+    },
+    {
+     "id": "mode",
+     "name": "Mode",
+     "category": "mode",
+     "type": "select",
+     "currentValue": "default",
+     "options": [
+      {
+       "value": "default",
+       "name": "Default",
+       "description": "Ask before edits and commands, per your permission settings."
+      },
+      {
+       "value": "accept-edits",
+       "name": "Accept edits",
+       "description": "Approve file edits in the workspace without asking."
+      },
+      {
+       "value": "auto",
+       "name": "Auto",
+       "description": "Approve edits and safe commands; ask before irreversible actions."
+      },
+      {
+       "value": "plan",
+       "name": "Plan",
+       "description": "Plan carefully before executing a task."
+      }
+     ]
+    }
+   ],
+   "_meta": {
+    "antigravity": {
+     "tier": {
+      "name": "Google AI Pro",
+      "id": "g1-pro-tier",
+      "upgradeUri": "https://antigravity.google/g1-upgrade"
+     }
+    }
+   }
+  },
+  "p2": {
+   "stop": {
+    "stopReason": "end_turn",
+    "usage": {
+     "inputTokens": 16353,
+     "outputTokens": 325,
+     "cachedReadTokens": 20008,
+     "cachedWriteTokens": 0,
+     "thoughtTokens": 124,
+     "totalTokens": 36686
+    }
+   },
+   "reply": "- **Codeword:** `PELICAN-7`\n- **Working directory (`Get-Location`):** `C:\\bcap\\D`\n- **Directory entries (`Get-ChildItem -Force`):**\n  - `.claude`\n  - [where-D.txt](file:///C:/bcap/D/where-D.txt)\n- **Created file:** [written.txt](file:///C:/bcap/D/written.txt) with content `hi`",
+   "tools": [
+    {
+     "title": "Get-Location; Get-ChildItem -Force | Select-Object -ExpandProperty Name",
+     "kind": "execute",
+     "status": "in_progress",
+     "rawInput": {
+      "CommandLine": "Get-Location; Get-ChildItem -Force | Select-Object -ExpandProperty Name",
+      "WaitMsBeforeAsync": 5000,
+      "toolSummary": "Check directory and list files"
+     },
+     "locations": null
+    },
+    {
+     "title": "File ../D/written.txt",
+     "kind": "edit",
+     "status": "in_progress",
+     "rawInput": {
+      "Content": "hi",
+      "Overwrite": true,
+      "Path": "C:\\bcap\\D\\written.txt"
+     },
+     "locations": [
+      {
+       "path": "C:\\bcap\\D\\written.txt"
+      }
+     ]
+    }
+   ]
+  },
+  "files": [
+   ".claude",
+   "where-D.txt",
+   "written.txt"
+  ]
+ },
+ "B_new_meta": {
+  "_meta": {
+   "antigravity": {
+    "tier": {
+     "name": "Google AI Pro",
+     "id": "g1-pro-tier",
+     "upgradeUri": "https://antigravity.google/g1-upgrade"
+    }
+   }
+  }
+ },
+ "B_prompt": {
+  "stop": {
+   "stopReason": "end_turn",
+   "usage": {
+    "inputTokens": 9544,
+    "outputTokens": 23,
+    "cachedReadTokens": 0,
+    "cachedWriteTokens": 0,
+    "thoughtTokens": 21,
+    "totalTokens": 9567
+   }
+  },
+  "reply": "OK",
+  "tools": []
+ },
+ "B_inband": [
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "194a2d25-8d15-449d-930f-954ad10d8fcd",
+    "update": {
+     "sessionUpdate": "usage_update",
+     "used": 0,
+     "size": 1048576
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "194a2d25-8d15-449d-930f-954ad10d8fcd",
+    "update": {
+     "sessionUpdate": "session_info_update",
+     "title": "Acknowledging System Instructions"
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "194a2d25-8d15-449d-930f-954ad10d8fcd",
+    "update": {
+     "sessionUpdate": "usage_update",
+     "used": 9567,
+     "size": 1048576
+    }
+   }
+  }
+ ],
+ "B_prompt_result_meta": [
+  {
+   "stopReason": "end_turn",
+   "usage": {
+    "inputTokens": 9544,
+    "outputTokens": 23,
+    "cachedReadTokens": 0,
+    "cachedWriteTokens": 0,
+    "thoughtTokens": 21,
+    "totalTokens": 9567
+   }
+  }
+ ],
+ "B_slash": {
+  "/usage": {
+   "advertised": false,
+   "stop": {
+    "stopReason": "end_turn",
+    "usage": {
+     "inputTokens": 14447,
+     "outputTokens": 1023,
+     "cachedReadTokens": 44226,
+     "cachedWriteTokens": 0,
+     "thoughtTokens": 668,
+     "totalTokens": 59696
+    }
+   },
+   "reply": "`/usage` was passed through as a prompt rather than handled by the CLI, so here is the output from `agy usage`:\n\n| Model Group | Limit | Remaining | Resets (UTC) |\n| --- | --- | --- | --- |\n| Gemini Models | Five Hour | 79% | `2026-12-18T05:30:33Z` |\n| Gemini Models | Weekly | 27% | `2026-12-22T17:43:09Z` |\n| Claude and GPT models | Five Hour | 100% | \u2014 |\n| Claude and GPT models | Weekly | 50% | `2026-12-18T15:47:02Z` |",
+   "tools": [
+    {
+     "title": "File ../../Users/<user>/.gemini/antigravity-cli/builtin/skills/antigravity_guide/SKILL.md",
+     "kind": "read",
+     "status": "in_progress",
+     "rawInput": {
+      "Path": "<home>\\.gemini\\antigravity-cli\\builtin\\skills\\antigravity_guide\\SKILL.md"
+     },
+     "locations": [
+      {
+       "path": "<home>\\.gemini\\antigravity-cli\\builtin\\skills\\antigravity_guide\\SKILL.md"
+      }
+     ]
+    },
+    {
+     "title": "File ../../Users/<user>/.gemini/antigravity-cli/builtin/skills/antigravity_guide/references/cli.md",
+     "kind": "read",
+     "status": "in_progress",
+     "rawInput": {
+      "Path": "<home>\\.gemini\\antigravity-cli\\builtin\\skills\\antigravity_guide\\references\\cli.md"
+     },
+     "locations": [
+      {
+       "path": "<home>\\.gemini\\antigravity-cli\\builtin\\skills\\antigravity_guide\\references\\cli.md"
+      }
+     ]
+    },
+    {
+     "title": "\"\\\"slash commands\\\" usage quota status agy cli reference\" on Web",
+     "kind": "search",
+     "status": "in_progress",
+     "rawInput": {
+      "domain": "antigravity.google",
+      "query": "\"slash commands\" usage quota status agy cli reference"
+     },
+     "locations": null
+    },
+    {
+     "title": "agy usage",
+     "kind": "execute",
+     "status": "in_progress",
+     "rawInput": {
+      "CommandLine": "agy usage",
+      "WaitMsBeforeAsync": 10000,
+      "toolSummary": "Check Antigravity usage quota"
+     },
+     "locations": null
+    }
+   ]
+  },
+  "/status": {
+   "advertised": false,
+   "stop": {
+    "stopReason": "end_turn",
+    "usage": {
+     "inputTokens": 6527,
+     "outputTokens": 758,
+     "cachedReadTokens": 22899,
+     "cachedWriteTokens": 0,
+     "thoughtTokens": 466,
+     "totalTokens": 30184
+    }
+   },
+   "reply": "`/status` is not a built-in Antigravity CLI slash command (and slash commands aren't intercepted in this mode). Here is the current session status:\n\n- **Model:** Gemini 4 Neon (High)\n- **Workspace:** `C:\\bcap\\A`\n- **Conversation ID:** `194a2d25-8d15-449d-930f-954ad10d8fcd`\n- **OS / Shell:** Windows (`pwsh`)\n- **Quota (`agy usage`):** Gemini 79% (5h) / 27% (weekly); Claude & GPT 100% (5h) / 50% (weekly)\n\nIf you're looking for built-in CLI commands in interactive `agy`, the closest equivalents are `/usage`, `/context`, `/credits`, and `/statusline` (or `agy usage` and `agy remote-control status` from your shell).",
+   "tools": [
+    {
+     "title": "agy --help",
+     "kind": "execute",
+     "status": "in_progress",
+     "rawInput": {
+      "CommandLine": "agy --help",
+      "WaitMsBeforeAsync": 10000,
+      "toolSummary": "Check agy CLI help"
+     },
+     "locations": null
+    },
+    {
+     "title": "\"\\\"/status\\\" agy cli reference slash command\" on Web",
+     "kind": "search",
+     "status": "in_progress",
+     "rawInput": {
+      "domain": "antigravity.google",
+      "query": "\"/status\" agy cli reference slash command"
+     },
+     "locations": null
+    }
+   ]
+  },
+  "/cost": {
+   "advertised": false,
+   "stop": {
+    "stopReason": "end_turn",
+    "usage": {
+     "inputTokens": 8423,
+     "outputTokens": 549,
+     "cachedReadTokens": 43614,
+     "cachedWriteTokens": 0,
+     "thoughtTokens": 278,
+     "totalTokens": 52586
+    }
+   },
+   "reply": "`/cost` is not a built-in Antigravity CLI slash command, and I don't have access to live per-session token/dollar cost totals from inside the conversation.\n\nClosest ways to check usage, credits, or tokens in `agy`:\n- **Interactive TUI:** `/credits` (AI credit balance), `/usage` (model quota limits), `/context` (context window usage), or `/statusline` (custom status line receives session token/cost JSON)\n- **Shell / non-interactive:** `agy usage` / `agy usage --json` (account quota), or pass `--output-format json` / `--output-format stream-json` with `agy --print` to get `usage` token counts (`input_tokens`, `output_tokens`, `thinking_tokens`, `cache_read_tokens`, `total_tokens`)",
+   "tools": [
+    {
+     "title": "\"\\\"/cost\\\" OR \\\"/credits\\\" OR \\\"token\\\" agy cli reference\" on Web",
+     "kind": "search",
+     "status": "in_progress",
+     "rawInput": {
+      "domain": "antigravity.google",
+      "query": "\"/cost\" OR \"/credits\" OR \"token\" agy cli reference"
+     },
+     "locations": null
+    },
+    {
+     "title": "agy usage --json",
+     "kind": "execute",
+     "status": "in_progress",
+     "rawInput": {
+      "CommandLine": "agy usage --json",
+      "WaitMsBeforeAsync": 10000,
+      "toolSummary": "Check agy usage JSON output"
+     },
+     "locations": null
+    }
+   ]
+  },
+  "/quota": {
+   "advertised": false,
+   "stop": {
+    "stopReason": "end_turn",
+    "usage": {
+     "inputTokens": 4697,
+     "outputTokens": 257,
+     "cachedReadTokens": 32714,
+     "cachedWriteTokens": 0,
+     "thoughtTokens": 54,
+     "totalTokens": 37668
+    }
+   },
+   "reply": "Current quota from `agy usage`:\n\n| Model Group | Limit | Remaining | Resets (UTC) |\n| --- | --- | --- | --- |\n| Gemini Models | Five Hour | 79% | `2026-12-18T05:30:33Z` |\n| Gemini Models | Weekly | 27% | `2026-12-22T17:43:09Z` |\n| Claude and GPT models | Five Hour | 100% | \u2014 |\n| Claude and GPT models | Weekly | 50% | `2026-12-18T15:47:02Z` |",
+   "tools": [
+    {
+     "title": "agy usage",
+     "kind": "execute",
+     "status": "in_progress",
+     "rawInput": {
+      "CommandLine": "agy usage",
+      "WaitMsBeforeAsync": 10000,
+      "toolSummary": "Check Antigravity quota usage"
+     },
+     "locations": null
+    }
+   ]
+  },
+  "/stats": {
+   "advertised": false,
+   "stop": {
+    "stopReason": "end_turn",
+    "usage": {
+     "inputTokens": 5839,
+     "outputTokens": 271,
+     "cachedReadTokens": 33790,
+     "cachedWriteTokens": 0,
+     "thoughtTokens": 115,
+     "totalTokens": 39900
+    }
+   },
+   "reply": "`/stats` is not a built-in Antigravity CLI slash command.\n\nIn interactive `agy`, stats and usage are split across:\n- `/usage` (or `/quota`) \u2014 model quota limits and reset times (also `agy usage` from the shell)\n- `/context` \u2014 conversation token usage breakdown\n- `/credits` \u2014 AI credit balance and consumption history\n\nNote: slash commands are currently being forwarded as plain prompts rather than intercepted by the CLI (which happens in `--print` / ACP mode or when `--disable-slash-commands` is set).",
+   "tools": [
+    {
+     "title": "\"\\\"/stats\\\" agy cli reference slash command\" on Web",
+     "kind": "search",
+     "status": "in_progress",
+     "rawInput": {
+      "domain": "antigravity.google",
+      "query": "\"/stats\" agy cli reference slash command"
+     },
+     "locations": null
+    }
+   ]
+  }
+ }
+}

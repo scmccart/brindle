@@ -1,0 +1,3 @@
+{"dir": "->", "msg": {"jsonrpc": "2.0", "id": 4, "method": "session/prompt", "params": {"sessionId": "0a8ad229-8b5a-4f9b-8cbe-3c2e93cece8f", "prompt": "<prompt>"}}}
+{"dir": "<-", "msg": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "0a8ad229-8b5a-4f9b-8cbe-3c2e93cece8f", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Session Usage\n\nChanges: +0 -0\nRequests: 0.18 AI Credits (10s)\nTokens: input 17.5k, output 5, cached 0"}}}}}
+{"dir": "<-", "msg": {"jsonrpc": "2.0", "id": 4, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 17516, "outputTokens": 5, "totalTokens": 17521, "thoughtTokens": 0, "cachedReadTokens": 0, "cachedWriteTokens": 0}}}}

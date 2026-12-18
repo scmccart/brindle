@@ -1,0 +1,5 @@
+{"dir": "->", "msg": {"jsonrpc": "2.0", "id": 4, "method": "session/prompt", "params": {"sessionId": "194a2d25-8d15-449d-930f-954ad10d8fcd", "prompt": "<prompt>"}}}
+{"dir": "<-", "msg": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "194a2d25-8d15-449d-930f-954ad10d8fcd", "update": {"sessionUpdate": "session_info_update", "title": "Acknowledging System Instructions"}}}}
+{"dir": "<-", "msg": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "194a2d25-8d15-449d-930f-954ad10d8fcd", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "OK"}}}}}
+{"dir": "<-", "msg": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "194a2d25-8d15-449d-930f-954ad10d8fcd", "update": {"sessionUpdate": "usage_update", "used": 9567, "size": 1048576}}}}
+{"dir": "<-", "msg": {"jsonrpc": "2.0", "result": {"stopReason": "end_turn", "usage": {"inputTokens": 9544, "outputTokens": 23, "cachedReadTokens": 0, "cachedWriteTokens": 0, "thoughtTokens": 21, "totalTokens": 9567}}, "id": 4}}
