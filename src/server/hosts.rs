@@ -145,14 +145,10 @@ mod tests {
     use crate::config::RemoteTarget;
 
     fn ssh(host: &str) -> Host {
-        Host::Remote(RemoteTarget::Ssh {
-            host: host.into(),
-            user: None,
-            port: None,
-            identity_file: None,
-            ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
-        })
+        Host::named(
+            host,
+            RemoteTarget::Ssh { host: host.into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() },
+        )
     }
 
     fn offline(why: &str) -> HostState {

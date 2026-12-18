@@ -38,6 +38,12 @@ pub enum ConfigFinding {
     /// A key only an agent profile takes, set on a terminal profile
     /// `profile`: ignored (OpenSpec change `agents-option-defaults`).
     AgentOnly { key: &'static str, profile: String },
+    /// A profile with an inline `remote = { … }` table, which is no longer
+    /// read: the profile's launches are refused (`RemoteProblem::InlineTable`).
+    InlineRemote { profile: String },
+    /// A profile naming a remote that no `[remotes.<name>]` defines: its
+    /// launches are refused (`RemoteProblem::Unknown`).
+    UnknownRemote { name: String, profile: String },
 }
 
 impl fmt::Display for ConfigFinding {
@@ -71,12 +77,22 @@ impl fmt::Display for ConfigFinding {
             Self::AgentOnly { key, profile } => {
                 write!(f, "profile {profile:?}: {key} is ignored: only an agent profile takes it")
             }
+            Self::InlineRemote { profile } => write!(
+                f,
+                "profile {profile:?}: an inline remote table is no longer read; move its keys under `[remotes.<name>]` and set `remote = \"<name>\"`; its tabs won't open until then"
+            ),
+            Self::UnknownRemote { name, profile } => {
+                write!(f, "profile {profile:?}: remote {name:?} isn't defined under `[remotes]`; its tabs won't open")
+            }
         }
     }
 }
 
 /// The theme an unknown name falls back to.
 const DEFAULT_THEME: &str = "brindle-dark";
+
+/// What the lists show for a profile whose `remote` is an inline table.
+pub const INLINE_REMOTE_TEXT: &str = "inline table (not read)";
 
 /// A parsed config and what was used in place of the file's own values.
 #[derive(Debug, Clone)]
@@ -155,6 +171,8 @@ pub struct Config {
     /// `server-tray-indicator`).
     pub server: ServerConfig,
     pub profiles: Vec<Profile>,
+    /// `[remotes.<name>]`: the remotes profiles name with `remote = "<name>"`.
+    pub remotes: BTreeMap<RemoteName, Remote>,
     pub themes: BTreeMap<String, Theme>,
     /// Extra keybindings: `"ctrl-shift-x" = "action_name"`.
     pub keybindings: BTreeMap<String, String>,
@@ -180,6 +198,7 @@ impl Default for Config {
             agent: AgentConfig::default(),
             server: ServerConfig::default(),
             profiles: Vec::new(),
+            remotes: BTreeMap::new(),
             themes: BTreeMap::new(),
             keybindings: BTreeMap::new(),
         }
@@ -509,16 +528,11 @@ impl AgentConfig {
     }
 }
 
-/// A remote Linux host or container endpoint.
-///
-/// `connect_at_launch` (either kind, default false) makes Brindle connect to
-/// the endpoint at launch and keep that connection for as long as it runs.
-/// It isn't part of the endpoint: [`RemoteTarget::endpoint`] drops it, and it
-/// is serialized only when set, so the session state never records it.
-/// `attachments_dir` (either kind) is where an agent on the remote keeps
-/// attached text; it isn't part of the endpoint either, and is never
-/// serialized.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Hash, serde::Serialize)]
+/// How to reach a remote Linux host or container: the kind's keys. It sits
+/// in a [`Remote`], beside the keys that aren't about reaching it
+/// (`connect_at_launch`, `attachments_dir`); the remote's name, not these
+/// keys, is the endpoint's identity ([`crate::server::Host`]).
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Hash)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum RemoteTarget {
     Ssh {
@@ -531,10 +545,6 @@ pub enum RemoteTarget {
         identity_file: Option<String>,
         #[serde(default)]
         ssh_args: Vec<String>,
-        #[serde(default, skip_serializing_if = "is_false")]
-        connect_at_launch: bool,
-        #[serde(default, skip_serializing)]
-        attachments_dir: Option<String>,
     },
     Container {
         #[serde(default = "default_container_engine")]
@@ -542,44 +552,17 @@ pub enum RemoteTarget {
         container: String,
         #[serde(default)]
         user: Option<String>,
-        #[serde(default, skip_serializing_if = "is_false")]
-        connect_at_launch: bool,
-        #[serde(default, skip_serializing)]
-        attachments_dir: Option<String>,
     },
 }
 
 impl RemoteTarget {
-    /// Whether Brindle connects to the endpoint at launch and keeps the
-    /// connection (`remote-connections`' "Connecting at launch").
-    pub fn connects_at_launch(&self) -> bool {
+    /// The target as the Remotes section and the profile list show it:
+    /// `ssh:A8`, `container:devbox`.
+    pub fn text(&self) -> String {
         match self {
-            Self::Ssh { connect_at_launch, .. } | Self::Container { connect_at_launch, .. } => *connect_at_launch,
+            Self::Ssh { host, .. } => format!("ssh:{host}"),
+            Self::Container { container, .. } => format!("container:{container}"),
         }
-    }
-
-    /// Where an agent on this remote keeps attached text (OpenSpec change
-    /// `agents-prompt-context`): the remote's `attachments_dir`, else the
-    /// remote user's cache directory (`None`).
-    pub fn attachments_dir(&self) -> Option<&str> {
-        match self {
-            Self::Ssh { attachments_dir, .. } | Self::Container { attachments_dir, .. } => attachments_dir.as_deref(),
-        }
-    }
-
-    /// The target as an endpoint, without `connect_at_launch` and
-    /// `attachments_dir`: what a tab on it keeps and the session state
-    /// records.
-    pub fn endpoint(&self) -> Self {
-        let mut target = self.clone();
-        match &mut target {
-            Self::Ssh { connect_at_launch, attachments_dir, .. }
-            | Self::Container { connect_at_launch, attachments_dir, .. } => {
-                *connect_at_launch = false;
-                *attachments_dir = None;
-            }
-        }
-        target
     }
 }
 
@@ -587,8 +570,143 @@ fn default_container_engine() -> String {
     "docker".into()
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
+/// A `[remotes.<name>]` table: how to reach a remote, and what belongs to the
+/// remote rather than to a profile.
+///
+/// `connect_at_launch` (default false) makes Brindle connect to the remote at
+/// launch and keep that connection for as long as it runs, whether or not a
+/// profile names it. `attachments_dir` is where an agent on the remote keeps
+/// attached text. Neither is part of how it is reached.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct Remote {
+    #[serde(flatten)]
+    pub target: RemoteTarget,
+    #[serde(default)]
+    pub connect_at_launch: bool,
+    #[serde(default)]
+    pub attachments_dir: Option<String>,
+}
+
+impl Remote {
+    /// A remote that reaches `target` and has no other key set.
+    pub fn new(target: RemoteTarget) -> Self {
+        Self { target, connect_at_launch: false, attachments_dir: None }
+    }
+
+    /// Whether Brindle connects to the remote at launch and keeps the
+    /// connection (`remote-connections`' "Connecting at launch").
+    pub fn connects_at_launch(&self) -> bool {
+        self.connect_at_launch
+    }
+
+    /// Where an agent on this remote keeps attached text (OpenSpec change
+    /// `agents-prompt-context`): the remote's `attachments_dir`, else the
+    /// remote user's cache directory (`None`).
+    pub fn attachments_dir(&self) -> Option<&str> {
+        self.attachments_dir.as_deref()
+    }
+}
+
+/// A `[remotes.<name>]` key: non-empty. It is the identity of a remote
+/// endpoint ([`crate::server::Host`]), recorded in the state files.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RemoteName(String);
+
+impl RemoteName {
+    /// The name `text` is, or `None` when it is empty.
+    pub fn new(text: impl Into<String>) -> Option<Self> {
+        let text = text.into();
+        (!text.is_empty()).then_some(Self(text))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for RemoteName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::borrow::Borrow<str> for RemoteName {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for RemoteName {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::new(text).ok_or_else(|| serde::de::Error::custom("a remote's name is not empty"))
+    }
+}
+
+impl serde::Serialize for RemoteName {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+/// A profile's `remote` key: the name of a `[remotes.<name>]` table. The
+/// old inline `remote = { … }` table isn't read; it only records that the
+/// profile has one, so the profile can say why it can't run
+/// ([`RemoteProblem::InlineTable`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteRef {
+    Named(String),
+    /// `remote = { … }`: its keys are not parsed.
+    Table,
+}
+
+impl<'de> Deserialize<'de> for RemoteRef {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct Reference;
+        impl<'de> serde::de::Visitor<'de> for Reference {
+            type Value = RemoteRef;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("the name of a remote")
+            }
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> std::result::Result<RemoteRef, E> {
+                Ok(RemoteRef::Named(name.to_owned()))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> std::result::Result<RemoteRef, A::Error> {
+                while map.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?.is_some() {}
+                Ok(RemoteRef::Table)
+            }
+        }
+        deserializer.deserialize_any(Reference)
+    }
+}
+
+/// Why a profile, or a recorded remote name, has no remote to run on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteProblem {
+    /// `remote = "gone"`, or a recorded name no remote has.
+    Unknown(String),
+    /// `remote = { … }` (no longer read).
+    InlineTable,
+}
+
+impl fmt::Display for RemoteProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unknown(name) => write!(f, "remote `{name}` isn't defined in the config"),
+            Self::InlineTable => f.write_str(
+                "this profile's inline remote table is no longer read: move it under `[remotes.<name>]` and set `remote = \"<name>\"`",
+            ),
+        }
+    }
+}
+
+/// Where a profile runs, resolved against the config's remotes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileRemote<'a> {
+    Local,
+    Remote(&'a RemoteName, &'a Remote),
+    /// The profile can't be launched.
+    Unusable(RemoteProblem),
 }
 
 /// A profile's identity across a reload, where its index may name another
@@ -645,8 +763,10 @@ pub struct Profile {
     /// `..Default::default()`; nothing outside this module sets it.
     #[serde(rename = "type")]
     pub(crate) kind: ProfileKind,
+    /// The remote the profile runs on: the name of a `[remotes.<name>]`
+    /// table, resolved by [`Config::profile_remote`].
     #[serde(default)]
-    pub remote: Option<RemoteTarget>,
+    pub remote: Option<RemoteRef>,
     pub name: String,
     /// Program to run. Defaults to `$SHELL`, then `/bin/sh`; on Windows to
     /// `pwsh.exe` on `PATH`, then `powershell.exe`, then `%COMSPEC%`, then
@@ -910,12 +1030,18 @@ impl Profile {
     }
 
     /// A short description of what the profile runs:
-    /// `[<target> · ]<command>` for a terminal profile (`default shell`
-    /// without one), `[<target> · ]agent · <command>` for an agent profile.
+    /// `[<remote> · ]<command>` for a terminal profile (`default shell`
+    /// without one), `[<remote> · ]agent · <command>` for an agent profile.
     pub fn description(&self) -> String {
+        self.description_with(&|name| name.to_string())
+    }
+
+    /// [`Profile::description`], with `shown` giving how a named remote is
+    /// worded (the settings dialog marks one the config doesn't define).
+    pub fn description_with(&self, shown: &dyn Fn(&str) -> String) -> String {
         let target_prefix = match &self.remote {
-            Some(RemoteTarget::Ssh { host, .. }) => format!("ssh:{host} · "),
-            Some(RemoteTarget::Container { container, .. }) => format!("container:{container} · "),
+            Some(RemoteRef::Named(name)) => format!("{} · ", shown(name)),
+            Some(RemoteRef::Table) => format!("{INLINE_REMOTE_TEXT} · "),
             None => String::new(),
         };
         let base = match self.kind {
@@ -1090,8 +1216,11 @@ impl Config {
         found
     }
 
-    /// The unknown themes the config names: the global one, and each
-    /// profile's. Their tabs use the default theme ([`Config::theme`]).
+    /// The unknown themes the config names (the global one, and each
+    /// profile's; their tabs use the default theme, [`Config::theme`]), and
+    /// each profile whose remote can't be used: an inline table, or a name no
+    /// `[remotes.<name>]` defines. Those profiles' launches are refused
+    /// ([`Config::profile_remote`]).
     pub fn findings(&self) -> Vec<ConfigFinding> {
         let known = |name: &str| self.themes.contains_key(name) || builtin_theme(name).is_some();
         let mut found = Vec::new();
@@ -1103,7 +1232,37 @@ impl Config {
                 found.push(ConfigFinding::UnknownTheme { name: name.into(), profile: Some(profile.name.clone()) });
             }
         }
+        for profile in &self.profiles {
+            match self.profile_remote(profile) {
+                ProfileRemote::Local | ProfileRemote::Remote(..) => {}
+                ProfileRemote::Unusable(RemoteProblem::InlineTable) => {
+                    found.push(ConfigFinding::InlineRemote { profile: profile.name.clone() });
+                }
+                ProfileRemote::Unusable(RemoteProblem::Unknown(name)) => {
+                    found.push(ConfigFinding::UnknownRemote { name, profile: profile.name.clone() });
+                }
+            }
+        }
         found
+    }
+
+    /// Where `profile` runs: this machine, a remote of the config, or
+    /// nowhere because its `remote` names no remote or is an inline table.
+    /// The one place a profile's `remote` becomes a remote.
+    pub fn profile_remote(&self, profile: &Profile) -> ProfileRemote<'_> {
+        match &profile.remote {
+            None => ProfileRemote::Local,
+            Some(RemoteRef::Table) => ProfileRemote::Unusable(RemoteProblem::InlineTable),
+            Some(RemoteRef::Named(name)) => match self.remotes.get_key_value(name.as_str()) {
+                Some((name, remote)) => ProfileRemote::Remote(name, remote),
+                None => ProfileRemote::Unusable(RemoteProblem::Unknown(name.clone())),
+            },
+        }
+    }
+
+    /// The remote called `name`, as recorded by a state file.
+    pub fn remote(&self, name: &RemoteName) -> Option<&Remote> {
+        self.remotes.get(name)
     }
 
     /// Ensures there is at least one profile and that names are usable, and
@@ -1409,98 +1568,178 @@ mod tests {
     }
 
     #[test]
-    fn remote_profiles() {
+    fn named_remotes_parse_and_profiles_name_them() {
         let config = parsed(
             r##"
+            [remotes.A8]
+            type = "ssh"
+            host = "A8"
+            user = "ubuntu"
+            port = 2222
+            ssh_args = ["-v"]
+            connect_at_launch = true
+            attachments_dir = "/data/brindle"
+
+            [remotes.rust-box]
+            type = "container"
+            container = "rust-box"
+
             [[profiles]]
             name = "A8"
-            remote = { type = "ssh", host = "A8", user = "ubuntu", port = 2222, ssh_args = ["-v"] }
+            remote = "A8"
             cwd = "~/src"
 
             [[profiles]]
             name = "DevContainer"
-            remote = { type = "container", engine = "docker", container = "rust-box" }
+            remote = "rust-box"
             "##,
         )
         .unwrap();
-        assert_eq!(config.profiles.len(), 2);
-        match &config.profiles[0].remote {
-            Some(RemoteTarget::Ssh { host, user, port, identity_file, ssh_args, connect_at_launch, attachments_dir: None }) => {
-                assert_eq!(host, "A8");
-                assert_eq!(user.as_deref(), Some("ubuntu"));
-                assert_eq!(*port, Some(2222));
-                assert_eq!(identity_file, &None);
-                assert_eq!(ssh_args, &["-v"]);
-                assert!(!connect_at_launch);
-            }
-            _ => panic!("expected ssh remote"),
-        }
-        match &config.profiles[1].remote {
-            Some(RemoteTarget::Container { engine, container, user, connect_at_launch, attachments_dir: None }) => {
-                assert_eq!(engine, "docker");
-                assert_eq!(container, "rust-box");
-                assert_eq!(user, &None);
-                assert!(!connect_at_launch);
-            }
-            _ => panic!("expected container remote"),
-        }
-        assert_eq!(config.profiles[0].description(), "ssh:A8 · default shell");
-        assert_eq!(config.profiles[1].description(), "container:rust-box · default shell");
-        assert_eq!(config.profiles[0].working_directory(Some(Path::new("/home/u"))), Some(PathBuf::from("~/src")));
-        assert!(parsed(
-            "[[profiles]]\nname = \"bad\"\nremote = { type = \"ssh\", host = \"A8\", password = \"secret\" }"
-        )
-        .is_err());
-    }
-
-    /// 8.1: either kind takes `connect_at_launch`, false when absent; it
-    /// isn't part of the endpoint.
-    #[test]
-    fn remote_targets_may_connect_at_launch() {
-        let config = parsed(
-            r##"
-            [[profiles]]
-            name = "A8"
-            remote = { type = "ssh", host = "A8", connect_at_launch = true }
-
-            [[profiles]]
-            name = "devbox"
-            remote = { type = "container", container = "devbox", connect_at_launch = true }
-
-            [[profiles]]
-            name = "B9"
-            remote = { type = "ssh", host = "B9", connect_at_launch = false }
-
-            [[profiles]]
-            name = "box"
-            remote = { type = "container", container = "box" }
-            "##,
-        )
-        .unwrap();
-        let eager: Vec<bool> =
-            config.profiles.iter().map(|p| p.remote.as_ref().is_some_and(RemoteTarget::connects_at_launch)).collect();
-        assert_eq!(eager, [true, true, false, false]);
-        for profile in &config.profiles {
-            let target = profile.remote.as_ref().unwrap();
-            assert!(!target.endpoint().connects_at_launch(), "{}", profile.name);
-        }
-        let ssh = config.profiles[0].remote.as_ref().unwrap();
+        let names: Vec<&str> = config.remotes.keys().map(RemoteName::as_str).collect();
+        assert_eq!(names, ["A8", "rust-box"]);
+        let a8 = &config.remotes["A8"];
         assert_eq!(
-            ssh.endpoint(),
+            a8.target,
             RemoteTarget::Ssh {
                 host: "A8".into(),
-                user: None,
-                port: None,
+                user: Some("ubuntu".into()),
+                port: Some(2222),
                 identity_file: None,
-                ssh_args: Vec::new(),
-                connect_at_launch: false,
-                attachments_dir: None,
+                ssh_args: vec!["-v".into()],
             }
         );
-        assert!(parsed(
-            "[[profiles]]\nname = \"bad\"\nremote = { type = \"container\", container = \"c\", connect_at_launch = 1 }"
+        assert!(a8.connects_at_launch());
+        assert_eq!(a8.attachments_dir(), Some("/data/brindle"));
+        let rust_box = &config.remotes["rust-box"];
+        assert_eq!(
+            rust_box.target,
+            RemoteTarget::Container { engine: "docker".into(), container: "rust-box".into(), user: None }
+        );
+        assert!(!rust_box.connects_at_launch());
+        assert_eq!(rust_box.attachments_dir(), None);
+        assert_eq!(config.profiles[0].remote, Some(RemoteRef::Named("A8".into())));
+        assert_eq!(config.profiles[0].description(), "A8 · default shell");
+        assert_eq!(config.profiles[1].description(), "rust-box · default shell");
+        assert_eq!(config.profiles[0].working_directory(Some(Path::new("/home/u"))), Some(PathBuf::from("~/src")));
+        assert!(config.findings().is_empty());
+    }
+
+    #[test]
+    fn a_remotes_keys_are_checked() {
+        for bad in [
+            "[remotes.A8]\ntype = \"ssh\"\nhost = \"A8\"\npassword = \"secret\"",
+            "[remotes.A8]\ntype = \"ssh\"",
+            "[remotes.A8]\nhost = \"A8\"",
+            "[remotes.A8]\ntype = \"container\"\ncontainer = \"c\"\nconnect_at_launch = 1",
+            "[remotes.\"\"]\ntype = \"ssh\"\nhost = \"A8\"",
+        ] {
+            assert!(parsed(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// A profile's `remote` is a name; an inline table reads as `Table`,
+    /// whatever it holds, and the rest of the file loads; anything else is
+    /// a type error.
+    #[test]
+    fn a_profiles_remote_is_a_name_or_an_unread_table() {
+        let config = parsed(
+            r##"
+            [remotes.A8]
+            type = "ssh"
+            host = "A8"
+
+            [[profiles]]
+            name = "Named"
+            remote = "A8"
+
+            [[profiles]]
+            name = "Inline"
+            remote = { type = "ssh", host = "A8", user = "ubuntu", connect_at_launch = true }
+
+            [[profiles]]
+            name = "Odd"
+            remote = { type = "telnet", password = "x", ssh_args = [1, 2] }
+
+            [[profiles]]
+            name = "Local"
+            "##,
         )
-        .is_err());
+        .unwrap();
+        let reads: Vec<Option<RemoteRef>> = config.profiles.iter().map(|p| p.remote.clone()).collect();
+        assert_eq!(reads, [Some(RemoteRef::Named("A8".into())), Some(RemoteRef::Table), Some(RemoteRef::Table), None]);
+        assert!(parsed("[[profiles]]\nname = \"x\"\nremote = 3").is_err());
+        assert!(parsed("[[profiles]]\nname = \"x\"\nremote = true").is_err());
+    }
+
+    #[test]
+    fn a_profile_resolves_to_local_a_remote_or_a_problem() {
+        let config = parsed(
+            r##"
+            [remotes.A8]
+            type = "ssh"
+            host = "A8"
+
+            [[profiles]]
+            name = "Named"
+            remote = "A8"
+            [[profiles]]
+            name = "Local"
+            [[profiles]]
+            name = "Gone"
+            remote = "gone"
+            [[profiles]]
+            name = "Inline"
+            remote = { type = "ssh", host = "A8" }
+            "##,
+        )
+        .unwrap();
+        let a8 = RemoteName::new("A8").unwrap();
+        assert_eq!(config.profile_remote(&config.profiles[0]), ProfileRemote::Remote(&a8, &config.remotes["A8"]));
+        assert_eq!(config.profile_remote(&config.profiles[1]), ProfileRemote::Local);
+        assert_eq!(
+            config.profile_remote(&config.profiles[2]),
+            ProfileRemote::Unusable(RemoteProblem::Unknown("gone".into()))
+        );
+        assert_eq!(config.profile_remote(&config.profiles[3]), ProfileRemote::Unusable(RemoteProblem::InlineTable));
+        assert_eq!(config.remote(&a8), Some(&config.remotes["A8"]));
+        assert_eq!(config.remote(&RemoteName::new("gone").unwrap()), None);
+    }
+
+    /// One finding for each profile that can't run, not a parse error: the
+    /// rest of the file loads.
+    #[test]
+    fn an_unusable_remote_is_a_finding() {
+        let text = r##"
+            [[profiles]]
+            name = "Gone"
+            remote = "gone"
+            [[profiles]]
+            name = "Inline"
+            remote = { type = "ssh", host = "A8", frobnicate = true }
+            [[profiles]]
+            name = "Fine"
+            "##;
+        let findings = findings_of(text);
+        assert_eq!(
+            findings,
+            [
+                ConfigFinding::UnknownRemote { name: "gone".into(), profile: "Gone".into() },
+                ConfigFinding::InlineRemote { profile: "Inline".into() },
+            ]
+        );
+        assert_eq!(
+            config_line(None, &findings, &[]).unwrap(),
+            "Config: profile \"Gone\": remote \"gone\" isn't defined under `[remotes]`; its tabs won't open; \
+             profile \"Inline\": an inline remote table is no longer read; move its keys under `[remotes.<name>]` \
+             and set `remote = \"<name>\"`; its tabs won't open until then"
+        );
+        assert_eq!(parsed(text).unwrap().profiles.len(), 3);
+    }
+
+    #[test]
+    fn remote_problems_are_worded_for_a_tab() {
+        assert_eq!(RemoteProblem::Unknown("gone".into()).to_string(), "remote `gone` isn't defined in the config");
+        assert!(RemoteProblem::InlineTable.to_string().contains("no longer read"));
     }
 
     /// agents-profiles 6.10: the README's agent profile examples load as
@@ -1540,6 +1779,50 @@ mod tests {
         assert_eq!(keys, ["bell", "osc9", "osc777", "osc99", "osc7501", "agent", "when"]);
     }
 
+    /// The toml blocks of `section`, in order.
+    fn toml_blocks(section: &str) -> Vec<String> {
+        let mut blocks = Vec::new();
+        let mut in_block = false;
+        for line in section.lines() {
+            match (in_block, line) {
+                (false, "```toml") => {
+                    in_block = true;
+                    blocks.push(String::new());
+                }
+                (true, "```") => in_block = false,
+                (true, line) => {
+                    let block = blocks.last_mut().expect("a block");
+                    block.push_str(line);
+                    block.push('\n');
+                }
+                _ => {}
+            }
+        }
+        blocks
+    }
+
+    /// `remotes-named` 6.2: the README's before and after of the inline
+    /// remote table. The before is reported and refused, the after loads
+    /// with no finding as the remote it names.
+    #[test]
+    fn the_readme_moves_an_inline_remote_table_to_a_named_one() {
+        let readme = include_str!("../README.md");
+        let start = readme.find("\n#### Moving an inline remote table\n").expect("the move section");
+        let section = &readme[start + 1..];
+        let section = &section[..section.find("\n### Remote tabs persist\n").expect("the section's end")];
+        let [before, after] = toml_blocks(section).try_into().expect("a before and an after");
+        let config = parsed(&before).unwrap();
+        assert_eq!(config.findings(), [ConfigFinding::InlineRemote { profile: "A8 shell".into() }]);
+        let config = parsed(&after).unwrap();
+        assert!(config.findings().is_empty(), "{:?}", config.findings());
+        let ProfileRemote::Remote(name, remote) = config.profile_remote(&config.profiles[0]) else {
+            panic!("the profile has no remote")
+        };
+        assert_eq!(name.as_str(), "A8");
+        assert!(remote.connects_at_launch());
+        assert_eq!(remote.attachments_dir(), Some("/data/brindle"));
+    }
+
     /// 8.5: the config examples in the README's remote section, together,
     /// load as the profiles they describe.
     #[test]
@@ -1548,30 +1831,25 @@ mod tests {
         let start = readme.find("\n## Remote hosts and containers\n").expect("the remote section");
         let section = &readme[start + 1..];
         let section = &section[..section.find("\n### Terminal server\n").expect("the section's end")];
-        let mut toml = String::new();
-        let mut in_block = false;
-        for line in section.lines() {
-            match (in_block, line) {
-                (false, "```toml") => in_block = true,
-                (true, "```") => in_block = false,
-                (true, line) => {
-                    toml.push_str(line);
-                    toml.push('\n');
-                }
-                _ => {}
-            }
-        }
+        // The inline table's before and after have a test of their own.
+        let moved = section.find("\n#### Moving an inline remote table\n").expect("the move section");
+        let after = moved + section[moved..].find("\n### Remote tabs persist\n").expect("the move section's end");
+        let section = format!("{}{}", &section[..moved], &section[after..]);
+        let toml: String = toml_blocks(&section).concat();
         let config = parsed(&toml).unwrap();
+        assert!(config.findings().is_empty(), "{:?}", config.findings());
         let remotes: Vec<(&str, &str, bool)> = config
             .profiles
             .iter()
             .map(|p| {
-                let target = p.remote.as_ref().unwrap_or_else(|| panic!("{} has no remote", p.name));
-                let kind = match target {
+                let ProfileRemote::Remote(_, remote) = config.profile_remote(p) else {
+                    panic!("{} has no remote", p.name)
+                };
+                let kind = match remote.target {
                     RemoteTarget::Ssh { .. } => "ssh",
                     RemoteTarget::Container { .. } => "container",
                 };
-                (p.name.as_str(), kind, target.connects_at_launch())
+                (p.name.as_str(), kind, remote.connects_at_launch())
             })
             .collect();
         assert_eq!(
@@ -1768,25 +2046,30 @@ mod tests {
     }
 
     /// 1.1: the profile's `type` and its remote target's live apart: the
-    /// target's `type` is inside its inline table.
+    /// target's `type` is inside the remote's table.
     #[test]
     fn an_agent_profile_takes_a_remote_target() {
         let config = parsed(
             r#"
+            [remotes.A8]
+            type = "ssh"
+            host = "A8"
+
             [[profiles]]
             name = "A8 agent"
             type = "agent"
             command = "agent-acp"
-            remote = { type = "ssh", host = "A8" }
+            remote = "A8"
             "#,
         )
         .unwrap();
         let profile = &config.profiles[0];
         assert_eq!(profile.kind(), ProfileKind::Agent);
-        assert!(matches!(&profile.remote, Some(RemoteTarget::Ssh { host, .. }) if host == "A8"));
+        assert!(matches!(config.profile_remote(profile), ProfileRemote::Remote(_, remote)
+            if matches!(&remote.target, RemoteTarget::Ssh { host, .. } if host == "A8")));
     }
 
-    /// 1.2: an agent profile reads `[<target> · ]agent · <command>`; a
+    /// 1.2: an agent profile reads `[<remote> · ]agent · <command>`; a
     /// terminal profile's description is unchanged.
     #[test]
     fn an_agent_profile_describes_its_command() {
@@ -1802,13 +2085,13 @@ mod tests {
             name = "Remote"
             type = "agent"
             command = "agent-acp"
-            remote = { type = "ssh", host = "A8" }
+            remote = "A8"
 
             [[profiles]]
             name = "Box"
             type = "agent"
             command = "agent-acp"
-            remote = { type = "container", engine = "docker", container = "rust-box" }
+            remote = "rust-box"
 
             [[profiles]]
             name = "Shell"
@@ -1816,7 +2099,7 @@ mod tests {
             [[profiles]]
             name = "Top"
             command = "htop"
-            remote = { type = "ssh", host = "A8" }
+            remote = "A8"
             "#,
         )
         .unwrap();
@@ -1825,10 +2108,10 @@ mod tests {
             descriptions,
             [
                 "agent · agent-acp",
-                "ssh:A8 · agent · agent-acp",
-                "container:rust-box · agent · agent-acp",
+                "A8 · agent · agent-acp",
+                "rust-box · agent · agent-acp",
                 "default shell",
-                "ssh:A8 · htop",
+                "A8 · htop",
             ]
         );
     }
@@ -1870,6 +2153,34 @@ mod tests {
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].starts_with("restore_session is ignored: "), "{lines:?}");
         assert!(lines[1].starts_with("profile \"w\": tmux is ignored: "), "{lines:?}");
+    }
+
+    /// `remotes-named` 6.2: the default config's commented remote examples,
+    /// uncommented, load with no finding as the remotes and profiles they
+    /// describe.
+    #[test]
+    fn the_default_configs_remote_examples_load_when_uncommented() {
+        let start = DEFAULT_CONFIG.find("# Remotes are named tables").expect("the remote examples");
+        let end = start + DEFAULT_CONFIG[start..].find("# ----").expect("the examples' end");
+        let toml: String = DEFAULT_CONFIG[start..end]
+            .lines()
+            .map(|line| line.strip_prefix("# ").or_else(|| line.strip_prefix('#')).unwrap_or(line))
+            .filter(|line| {
+                line.starts_with('[')
+                    || line.split_once(" = ").is_some_and(|(key, _)| key.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+            })
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let config = parsed(&toml).unwrap();
+        assert!(config.findings().is_empty(), "{:?}", config.findings());
+        let names: Vec<&str> = config.remotes.keys().map(RemoteName::as_str).collect();
+        assert_eq!(names, ["devbox", "server"]);
+        let remote_of = |profile: &Profile| match config.profile_remote(profile) {
+            ProfileRemote::Remote(name, _) => Some(name.as_str().to_string()),
+            ProfileRemote::Local | ProfileRemote::Unusable(_) => None,
+        };
+        let on: Vec<(&str, Option<String>)> = config.profiles.iter().map(|p| (p.name.as_str(), remote_of(p))).collect();
+        assert_eq!(on, [("remote shell", Some("server".into())), ("dev container", Some("devbox".into()))]);
     }
 
     #[test]
@@ -2230,21 +2541,18 @@ mod tests {
     }
 
     #[test]
-    fn a_remotes_attachments_dir_is_no_part_of_its_endpoint_or_the_session_state() {
+    fn a_remotes_attachments_dir_belongs_to_the_remote() {
         let config = parsed(
-            "[[profiles]]\nname = \"a\"\nremote = { type = \"ssh\", host = \"A8\", attachments_dir = \"/srv/att\" }\n\
-             [[profiles]]\nname = \"b\"\nremote = { type = \"ssh\", host = \"A8\" }\n\
-             [[profiles]]\nname = \"c\"\nremote = { type = \"container\", container = \"d\", attachments_dir = \"~/a\" }",
+            "[remotes.a]\ntype = \"ssh\"\nhost = \"A8\"\nattachments_dir = \"/srv/att\"\n\
+             [remotes.b]\ntype = \"ssh\"\nhost = \"A8\"\n\
+             [remotes.c]\ntype = \"container\"\ncontainer = \"d\"\nattachments_dir = \"~/a\"",
         )
         .unwrap();
-        let [a, b, c] = [0, 1, 2].map(|i| config.profiles[i].remote.clone().unwrap());
-        assert_eq!(a.attachments_dir(), Some("/srv/att"));
-        assert_eq!((b.attachments_dir(), c.attachments_dir()), (None, Some("~/a")));
-        assert_ne!(a, b);
-        assert_eq!(a.endpoint(), b.endpoint());
-        assert_eq!(c.endpoint().attachments_dir(), None);
-        let saved = serde_json::to_string(&a).unwrap();
-        assert!(!saved.contains("attachments_dir"), "{saved}");
+        let dirs: Vec<Option<&str>> = config.remotes.values().map(Remote::attachments_dir).collect();
+        assert_eq!(dirs, [Some("/srv/att"), None, Some("~/a")]);
+        // The same target under two names is two remotes.
+        assert_ne!(config.remotes["a"], config.remotes["b"]);
+        assert_eq!(config.remotes["a"].target, config.remotes["b"].target);
     }
 
     #[test]

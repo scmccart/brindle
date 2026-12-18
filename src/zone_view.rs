@@ -30,7 +30,7 @@ use crate::agent::transcript::EntryId;
 use crate::agent::view::{AgentView, ConfirmLink};
 use brindle_ui::FocusStops as _;
 use gpui::Focusable as _;
-use crate::config::{Config, Profile, ProfileKey, ProfileKind};
+use crate::config::{Config, Profile, ProfileKey, ProfileKind, RemoteProblem};
 use crate::ids::TabId;
 use crate::server::Host;
 use crate::settings::Settings;
@@ -114,18 +114,21 @@ pub enum SplitChoice {
 }
 
 /// Why a split runs no profile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SplitRefusal {
     /// The config has no profile of the kind asked for.
     NoProfileOfKind(ProfileKind),
+    /// The profile's remote can't be used: not defined, or an inline table.
+    Remote(RemoteProblem),
 }
 
 impl SplitRefusal {
     /// What the window's notice line says.
-    pub fn text(self) -> &'static str {
+    pub fn text(&self) -> String {
         match self {
-            Self::NoProfileOfKind(ProfileKind::Terminal) => "no terminal profile to split with",
-            Self::NoProfileOfKind(ProfileKind::Agent) => "no agent profile to split with",
+            Self::NoProfileOfKind(ProfileKind::Terminal) => "no terminal profile to split with".to_string(),
+            Self::NoProfileOfKind(ProfileKind::Agent) => "no agent profile to split with".to_string(),
+            Self::Remote(problem) => format!("not split: {problem}"),
         }
     }
 }
@@ -291,7 +294,7 @@ impl ZoneLine<'_> {
         };
         let host = match self.host {
             Host::Local => String::new(),
-            Host::Remote(target) => {
+            Host::Remote { target, .. } => {
                 let scheme = match target {
                     crate::config::RemoteTarget::Ssh { .. } => "ssh",
                     crate::config::RemoteTarget::Container { engine, .. } => engine.as_str(),
@@ -725,7 +728,7 @@ pub struct DirectoryAsk {
 }
 
 /// A split ran no profile, which the window's notice line says.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct SplitRefused(pub SplitRefusal);
 
 /// Agent zone `zone` asks for the conversations palette on it (OpenSpec
@@ -877,7 +880,7 @@ impl ZoneTreeView {
         // the background indicator's process runs from now on.
         match &host {
             Host::Local => crate::tray::ensure_soon(Settings::get(cx).config.server.tray, cx),
-            Host::Remote(_) => {}
+            Host::Remote { .. } => {}
         }
         let zone_tokens = theme.zone_tokens();
         let zone_theme = theme.clone();
@@ -1129,7 +1132,7 @@ impl ZoneTreeView {
                     session: self.zone_server_session(id, cx),
                     profile: zone.profile.name.clone(),
                     // Where it runs, which its profile may no longer name.
-                    remote: zone.host.target().cloned(),
+                    remote: zone.host.remote_name().cloned(),
                 };
                 Some((id, record))
             })
@@ -1529,7 +1532,15 @@ impl ZoneTreeView {
         // session started in) when the new zone runs on its endpoint; else
         // the spawn takes the profile's directory, or home there.
         let dir = self.zone_working_directory(target, cx);
-        let host = split_host(&split.profile, &split.host, &profile);
+        let host = match split_host(&config, &split.profile, &split.host, &profile) {
+            Ok(host) => host,
+            // The new zone's profile has no usable remote: nothing is split,
+            // and the notice says why.
+            Err(problem) => {
+                cx.emit(SplitRefused(SplitRefusal::Remote(problem)));
+                return;
+            }
+        };
         let pins = profile.cwd.as_deref().is_some_and(|dir| !dir.is_empty());
         let cwd = match split_dir(dir, split.host == host, pins, profile.kind()) {
             SplitDir::In(dir) => Some(dir),
@@ -2384,20 +2395,14 @@ mod tests {
         let mut tree = ZoneTree::new(z1);
         tree.split(z1, SplitAxis::Horizontal, z2);
         tree.split(z2, SplitAxis::Vertical, z3);
-        let a8 = Host::Remote(RemoteTarget::Ssh {
-            host: "A8".into(),
-            user: Some("me".into()),
-            port: None,
-            identity_file: None,
-            ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
-        });
-        let devbox = Host::Remote(RemoteTarget::Container {
-            engine: "docker".into(),
-            container: "devbox".into(),
-            user: None,
-            connect_at_launch: false, attachments_dir: None,
-        });
+        let a8 = Host::named(
+            "A8",
+            RemoteTarget::Ssh { host: "A8".into(), user: Some("me".into()), port: None, identity_file: None, ssh_args: Vec::new() },
+        );
+        let devbox = Host::named(
+            "devbox",
+            RemoteTarget::Container { engine: "docker".into(), container: "devbox".into(), user: None },
+        );
         let lines = |id: ZoneId| {
             Some(match id.0 {
                 1 => ZoneLine { kind: ProfileKind::Terminal, profile: "Shell \"main\"", host: &Host::Local },
@@ -2633,7 +2638,7 @@ mod tests {
         let refused = Rc::<RefCell<Vec<SplitRefusal>>>::default();
         let _refused = tab.cx.update(|_, cx| {
             let refused = refused.clone();
-            cx.subscribe(&tab.view, move |_, SplitRefused(why): &SplitRefused, _| refused.borrow_mut().push(*why))
+            cx.subscribe(&tab.view, move |_, SplitRefused(why): &SplitRefused, _| refused.borrow_mut().push(why.clone()))
         });
         tab.view.update_in(tab.cx, |view, window, cx| view.split_agent_right(&SplitAgentRight, window, cx));
         assert_eq!(*refused.borrow(), [SplitRefusal::NoProfileOfKind(ProfileKind::Agent)]);
@@ -2693,7 +2698,7 @@ mod tests {
             let (asked, refused) = (asked.clone(), refused.clone());
             vec![
                 cx.subscribe(&tab.view, move |_, ask: &SplitAsk, _| asked.borrow_mut().push(ask.zone)),
-                cx.subscribe(&tab.view, move |_, SplitRefused(why): &SplitRefused, _| refused.borrow_mut().push(*why)),
+                cx.subscribe(&tab.view, move |_, SplitRefused(why): &SplitRefused, _| refused.borrow_mut().push(why.clone())),
             ]
         });
         let focused = |tab: &mut Tab, id: ZoneId| {
@@ -3030,14 +3035,10 @@ mod tests {
         let light = crate::theme::builtin_theme("brindle-light").unwrap();
         let dark = crate::theme::builtin_theme("tokyo-night").unwrap();
         let window_tokens = app.update(|cx| cx.window_theme());
-        let remote = Host::Remote(RemoteTarget::Ssh {
-            host: "box".into(),
-            user: None,
-            port: None,
-            identity_file: None,
-            ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
-        });
+        let remote = Host::named(
+            "box",
+            RemoteTarget::Ssh { host: "box".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() },
+        );
         let shell = Profile { name: "Shell".into(), ..Profile::default_shell() };
         let fake = Profile { name: "Fake".into(), ..Profile::default_shell() };
         let zone = Zone::new(None, &mut app);

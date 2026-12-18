@@ -1545,6 +1545,7 @@ const PURE_MODULES: &[&str] = &[
     "src/workspace/targets.rs",
     "src/palette_rows.rs",
     "src/picker/sessions.rs",
+    "src/settings_dialog/remotes.rs",
     "src/settings_dialog/themes.rs",
     "src/settings_dialog/usage_model.rs",
     "ui/src/filter.rs",
@@ -4391,10 +4392,11 @@ fn styling_lines(text: &str) -> Vec<usize> {
 
 /// The views `design R5` binds; the rest are on the exceptions table in
 /// `docs/architecture/README.md` until they are next changed.
-const COMPOSING_VIEWS: [&str; 2] = ["src/agent/view.rs", "src/settings_dialog/usage.rs"];
+const COMPOSING_VIEWS: [&str; 3] =
+    ["src/agent/view.rs", "src/settings_dialog/remotes_view.rs", "src/settings_dialog/usage.rs"];
 
-/// design R5: the agent view and the settings dialog's Usage section
-/// compose `brindle-ui` components and set no styling of their own.
+/// design R5: the agent view and the settings dialog's Remotes and Usage
+/// sections compose `brindle-ui` components and set no styling of their own.
 #[test]
 fn agent_views_compose_only() {
     let mut files: Vec<PathBuf> = COMPOSING_VIEWS.iter().map(PathBuf::from).collect();

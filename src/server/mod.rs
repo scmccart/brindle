@@ -754,8 +754,6 @@ pub fn remote_command(target: &RemoteTarget, program: &str, args: &[String]) -> 
             port,
             identity_file,
             ssh_args,
-            connect_at_launch: _,
-            attachments_dir: _,
         } => {
             let mut command = Command::new("ssh");
             command.args([
@@ -789,8 +787,6 @@ pub fn remote_command(target: &RemoteTarget, program: &str, args: &[String]) -> 
             engine,
             container,
             user,
-            connect_at_launch: _,
-            attachments_dir: _,
         } => {
             if engine != "docker" && engine != "podman" {
                 bail!("unsupported container engine {engine:?}; use docker or podman");
@@ -845,8 +841,7 @@ mod tests {
             user: Some("dev".into()),
             port: Some(2222),
             identity_file: Some("key file".into()),
-            ssh_args: vec!["-o".into(), "BatchMode=yes".into()],
-            connect_at_launch: false, attachments_dir: None,
+            ssh_args: vec!["-o".into(), "BatchMode=yes".into()]
         };
         let command = remote_command(
             &target,
@@ -886,8 +881,7 @@ mod tests {
         let target = RemoteTarget::Container {
             engine: "docker".into(),
             container: "devbox".into(),
-            user: Some("1000".into()),
-            connect_at_launch: false, attachments_dir: None,
+            user: Some("1000".into())
         };
         let command =
             remote_command(&target, "/bin/sh", &["-lc".into(), "echo hi".into()]).unwrap();

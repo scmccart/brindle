@@ -29,7 +29,7 @@ mod window_tests;
 
 use self::conversations::ConversationsPalette;
 pub use self::launch::LaunchWith;
-use self::launch::{AgentStart, LaunchPlan, NewTabCwd, agent_cwd, agent_start, launch_plan, new_tab_cwd, recorded_dir};
+use self::launch::{AgentStart, LaunchPlan, NewTabCwd, agent_cwd, agent_start, launch_plan, new_tab_cwd, recorded_dir, refused_text};
 use self::notices::Notices;
 use self::overlays::{Opens, OverlayKind, PaletteRole, Toggle, toggle};
 use self::previews::Previews;
@@ -570,8 +570,8 @@ fn palette_endpoints(states: Vec<(Host, HostState)>) -> Vec<(Host, HostState)> {
 /// (a connecting or offline one says so instead).
 fn asks(host: &Host, state: &HostState) -> bool {
     match (host, state) {
-        (Host::Local, _) | (Host::Remote(_), HostState::Connected) => true,
-        (Host::Remote(_), HostState::Connecting | HostState::Offline(_)) => false,
+        (Host::Local, _) | (Host::Remote { .. }, HostState::Connected) => true,
+        (Host::Remote { .. }, HostState::Connecting | HostState::Offline(_)) => false,
     }
 }
 
@@ -583,14 +583,14 @@ fn asks(host: &Host, state: &HostState) -> bool {
 /// the text naming what failed. Sessions attached to a client are left out.
 fn listing_from(host: &Host, state: &HostState, listed: Result<Vec<SessionInfo>, String>) -> Listing {
     match (host, state, listed) {
-        (Host::Remote(_), HostState::Connecting, _) => Listing::Connecting,
-        (Host::Remote(_), HostState::Offline(why), _) => Listing::Offline(why.clone()),
-        (Host::Local | Host::Remote(_), HostState::Connected, Ok(sessions))
+        (Host::Remote { .. }, HostState::Connecting, _) => Listing::Connecting,
+        (Host::Remote { .. }, HostState::Offline(why), _) => Listing::Offline(why.clone()),
+        (Host::Local | Host::Remote { .. }, HostState::Connected, Ok(sessions))
         | (Host::Local, HostState::Connecting | HostState::Offline(_), Ok(sessions)) => {
             Listing::Sessions(sessions.into_iter().filter(|s| !s.attached).collect())
         }
         (Host::Local, HostState::Connecting | HostState::Connected | HostState::Offline(_), Err(why)) => Listing::Unlisted(why),
-        (Host::Remote(_), HostState::Connected, Err(why)) => {
+        (Host::Remote { .. }, HostState::Connected, Err(why)) => {
             Listing::Offline(format!("listing sessions on {}: {why}", host.name()))
         }
     }
@@ -636,7 +636,7 @@ fn list_sessions(host: &Host, local: &LocalServer, kill: Option<&SessionRef>) ->
 
         let connection = match host {
             Host::Local => client::shared(host, local).map_err(|why| format!("{why:#}")),
-            Host::Remote(_) => client::existing(host).ok_or_else(|| format!("the connection to {} ended", host.name())),
+            Host::Remote { .. } => client::existing(host).ok_or_else(|| format!("the connection to {} ended", host.name())),
         };
         let connection = match connection {
             Ok(connection) => connection,
@@ -940,15 +940,28 @@ impl Workspace {
                             self.restore_zones(zones, window, cx);
                         }
                         (None, Some(recorded)) => {
-                            self.note_restored_host(&host);
                             let profile = config.profiles[profile].clone();
-                            let (profile, start) =
-                                self.restored_zone(&profile, &host, cwd, Some(&recorded), gone.as_deref(), &config, cx);
-                            self.insert_zone_tab(profile, host, start, true, window, cx);
+                            match host {
+                                Ok(host) => {
+                                    self.note_restored_host(&host);
+                                    let (profile, start) =
+                                        self.restored_zone(&profile, &host, cwd, Some(&recorded), gone.as_deref(), &config, cx);
+                                    self.insert_zone_tab(profile, host, start, true, window, cx);
+                                }
+                                // Its remote is gone: the tab says so, starts
+                                // nothing and isn't recorded again.
+                                Err(problem) => {
+                                    let text = refused_text(&problem);
+                                    self.open_message_tab(profile, &text, window, cx);
+                                }
+                            }
                         }
-                        // No record: the tab follows its profile.
+                        // No record: the tab follows its profile (and is
+                        // refused with the reason when that can't run).
                         (None, None) => {
-                            self.note_restored_host(&host);
+                            if let Ok(host) = &host {
+                                self.note_restored_host(host);
+                            }
                             self.launch(LaunchRequest { profile, with: LaunchWith::Profile, cwd: Some(cwd) }, window, cx)
                         }
                     }
@@ -988,15 +1001,27 @@ impl Workspace {
         let mut started = Vec::new();
         let mut notes = Vec::new();
         for (id, zone) in leaves {
-            self.note_restored_host(&zone.host);
             let profile = config.profiles[zone.profile].clone();
             if let Some(name) = &zone.missing {
                 log::warn!("session restore: no profile named {name:?}, using the default profile");
                 notes.push((id, missing_profile_text(name, &profile.name)));
             }
             let gone = zone.missing.as_deref();
-            let (profile, start) = self.restored_zone(&profile, &zone.host, zone.cwd, zone.session.as_ref(), gone, &config, cx);
-            started.push((id, ZoneSpec::of(profile, zone.host, &config), start));
+            match zone.host {
+                Ok(host) => {
+                    self.note_restored_host(&host);
+                    let (profile, start) = self.restored_zone(&profile, &host, zone.cwd, zone.session.as_ref(), gone, &config, cx);
+                    started.push((id, ZoneSpec::of(profile, host, &config), start));
+                }
+                // The zone's remote is gone, or its profile's can't be
+                // used: it says why and starts nothing, and isn't recorded
+                // again (a message zone has no record).
+                Err(problem) => {
+                    let theme = config.profile_theme(&profile);
+                    let message = cx.new(|cx| Terminal::message(&refused_text(&problem), theme, &config, cx));
+                    started.push((id, ZoneSpec::of(profile, Host::Local, &config), ZoneStart::Terminal(message)));
+                }
+            }
         }
         let starts = self.starts.clone();
         let view = cx.new(|cx| {
@@ -1150,17 +1175,26 @@ impl Workspace {
 
     /// Opens a tab for the request on its profile's endpoint.
     pub fn launch(&mut self, request: LaunchRequest, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(host) = Self::settings(cx).profiles.get(request.profile).map(Host::of) else {
+        let config = Self::settings(cx);
+        let Some(profile) = config.profiles.get(request.profile).cloned() else {
             // A shortcut past the last profile, or a menu choice a reload
             // made stale: a message tab says so.
-            let config = Self::settings(cx);
             let text = no_such_profile_text(request.profile, config.profiles.len());
             log::warn!("{}", text.trim_end());
             let profile = config.profiles[config.default_profile_index()].clone();
             self.open_message_tab(profile, &text, window, cx);
             return;
         };
-        self.launch_on(request, host, window, cx);
+        match Host::of(config, &profile) {
+            Ok(host) => self.launch_on(request, host, window, cx),
+            // The profile's remote isn't defined, or is an unread inline
+            // table: the tab says so and starts nothing, here or there.
+            Err(problem) => {
+                let text = refused_text(&problem);
+                log::warn!("{}", text.trim_end());
+                self.open_message_tab(profile, &text, window, cx);
+            }
+        }
     }
 
     /// Opens a tab for the request on `host`, which runs its session and,
@@ -1560,7 +1594,7 @@ impl Workspace {
                 this.ask_directory(ask.profile.clone(), ask.host.clone(), then, window, cx);
             }),
             cx.subscribe(view, |this, _, SplitRefused(refusal): &SplitRefused, cx| {
-                this.show_notice(refusal.text().to_string(), cx);
+                this.show_notice(refusal.text(), cx);
             }),
             cx.subscribe_in(view, window, |this, view, ask: &ConversationsAsk, window, cx| {
                 let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id) else { return };
@@ -1973,7 +2007,9 @@ impl Workspace {
         let config = Self::settings(cx).clone();
         let theme = config.profile_theme(&profile);
         let terminal = cx.new(|cx| Terminal::message(text, theme, &config, cx));
-        let host = Host::of(&profile);
+        // A profile with no usable remote shows its message on this machine:
+        // nothing runs there (a split of the zone is refused the same way).
+        let host = Host::of(&config, &profile).unwrap_or(Host::Local);
         let start = ZoneStart::Terminal(terminal);
         let spec = ZoneSpec::of(profile, host, &config);
         let starts = self.starts.clone();
@@ -3816,7 +3852,7 @@ fn config_editor_launch(config: &Config, editor: (String, Vec<String>)) -> (Laun
     // A terminal profile: an agent tab runs no editor.
     let local = |index: &usize| {
         config.profiles.get(*index).is_some_and(|profile| {
-            Host::of(profile).is_local() && profile.kind() == ProfileKind::Terminal
+            Host::of(config, profile).is_ok_and(|host| host.is_local()) && profile.kind() == ProfileKind::Terminal
         })
     };
     let profile = Some(default).filter(local).or_else(|| (0..config.profiles.len()).find(local)).unwrap_or(default);
@@ -4372,25 +4408,31 @@ mod tests {
             user: None,
             port: None,
             identity_file: None,
-            ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
+            ssh_args: Vec::new()
         }
     }
 
+    /// The endpoint of the remote called `host`, an SSH host of that name.
     fn ssh_host(host: &str) -> Host {
-        Host::Remote(ssh_target(host))
+        Host::named(host, ssh_target(host))
     }
 
     /// A profile on SSH host `remote`, or on this machine without one,
     /// whose directory exists on no machine.
     #[cfg(any(target_os = "linux", windows))]
     fn profile_on(name: &str, remote: Option<&str>) -> Profile {
-        Profile { name: name.into(), remote: remote.map(ssh_target), cwd: Some("/brindle-nowhere".into()), ..Default::default() }
+        Profile { name: name.into(), remote: remote.map(|name| crate::config::RemoteRef::Named(name.into())), cwd: Some("/brindle-nowhere".into()), ..Default::default() }
     }
 
     #[cfg(any(target_os = "linux", windows))]
     fn config_with(profiles: Vec<Profile>, default: &str) -> Config {
         let mut config = Config::default();
+        for profile in &profiles {
+            if let Some(crate::config::RemoteRef::Named(name)) = &profile.remote {
+                let key = crate::config::RemoteName::new(name.as_str()).expect("a name");
+                config.remotes.insert(key, crate::config::Remote::new(ssh_target(name)));
+            }
+        }
         config.profiles = profiles;
         config.default_profile = Some(default.into());
         config
@@ -4699,33 +4741,26 @@ mod tests {
         );
     }
 
-    /// 6.2: a tab stays on the host it was made on. Once its profile moves
-    /// to another endpoint, a reload gives the tab the moved profile, but a
+    /// 6.2: a tab stays on the host it was made on. Once its profile names
+    /// another remote, a reload gives the tab the moved profile, but a
     /// split (the profile on the tab's host) still starts on the old host,
     /// and the tab's directories mean nothing to a new tab of the profile.
+    /// A remote edited under its name is the same endpoint: the keys it is
+    /// reached with are not part of it.
     #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn a_tab_keeps_its_host_when_its_profile_moves() {
-        use crate::config::RemoteTarget;
-
-        let ssh = |host: &str| RemoteTarget::Ssh {
-            host: host.into(),
-            user: None,
-            port: None,
-            identity_file: None,
-            ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
-        };
         let before = Profile {
             name: "logs".into(),
             command: Some("htop".into()),
-            remote: Some(ssh("old-host")),
+            remote: Some(crate::config::RemoteRef::Named("old-host".into())),
             ..Default::default()
         };
-        let tab_host = Host::of(&before);
-        let moved = Profile { remote: Some(ssh("new-host")), ..before.clone() };
-        let mut config = Config::default();
-        config.profiles = vec![moved.clone()];
+        let config_before = config_with(vec![before.clone()], "logs");
+        let tab_host = Host::of(&config_before, &before).unwrap();
+        assert_eq!(tab_host, ssh_host("old-host"));
+        let moved = Profile { remote: Some(crate::config::RemoteRef::Named("new-host".into())), ..before.clone() };
+        let config = config_with(vec![moved.clone()], "logs");
 
         let reloaded = followed_profile(&before, &[], &config).expect("the profile is still there");
         assert_eq!(reloaded.remote, moved.remote);
@@ -4736,21 +4771,30 @@ mod tests {
             // this machine finds. A remote host's directory isn't checked.
             let request = match host {
                 Host::Local => crate::terminal::with_checked_dir(request, false),
-                Host::Remote(_) => request,
+                Host::Remote { .. } => request,
             };
             (request, doing)
         };
         let (request, doing) = split(&reloaded, &tab_host);
         assert_eq!(doing, "start \"htop\" on old-host");
         assert_eq!(request.cwd.as_deref(), Some("/var/log/brindle-nowhere"), "the old host's directory, unchecked");
-        assert!(same_endpoint(&tab_host, &Host::of(&before)));
-        assert!(!same_endpoint(&tab_host, &Host::of(&reloaded)));
+        let new_host = Host::of(&config, &reloaded).unwrap();
+        assert!(same_endpoint(&tab_host, &Host::of(&config_before, &before).unwrap()));
+        assert!(!same_endpoint(&tab_host, &new_host));
 
         // A local tab whose profile now names a remote still splits here.
         let (request, doing) = split(&reloaded, &Host::Local);
         assert_eq!(doing, "start \"htop\"");
         assert_eq!(request.cwd, None, "no such directory on this machine");
-        assert!(!same_endpoint(&Host::Local, &Host::of(&reloaded)));
+        assert!(!same_endpoint(&Host::Local, &new_host));
+
+        // The remote `old-host` edited to reach another machine stays the
+        // tab's endpoint: its directories carry over.
+        let mut edited = config_before.clone();
+        edited.remotes.values_mut().for_each(|remote| *remote = crate::config::Remote::new(ssh_target("elsewhere")));
+        let now = Host::of(&edited, &before).unwrap();
+        assert!(same_endpoint(&tab_host, &now));
+        assert_eq!(now.target(), Some(&ssh_target("elsewhere")), "the keys are the current ones");
 
         // A profile the config dropped leaves the zone its own.
         assert!(followed_profile(&before, &[], &Config::default()).is_none());

@@ -142,7 +142,7 @@ pub fn session_palette(
 ) -> SessionPalette {
     let rank = |host: &Host| match host {
         Host::Local => (0, String::new()),
-        Host::Remote(_) => match config.profiles.iter().position(|profile| Host::of(profile) == *host) {
+        Host::Remote { .. } => match config.profiles.iter().position(|profile| Host::of(config, profile).is_ok_and(|on| on == *host)) {
             Some(ix) => (ix + 1, String::new()),
             None => (usize::MAX, host.name()),
         },
@@ -198,7 +198,7 @@ pub fn session_palette(
                 groups.push(match (headings, host) {
                     (false, _) => PaletteGroup::unnamed(shown),
                     (true, Host::Local) => PaletteGroup::named("This machine", shown),
-                    (true, Host::Remote(_)) => PaletteGroup::named(host.name(), shown),
+                    (true, Host::Remote { .. }) => PaletteGroup::named(host.name(), shown),
                 });
                 rows.extend(sessions.into_iter().map(|info| SessionRow::Session { host: host.clone(), info }));
             }
@@ -430,33 +430,26 @@ mod tests {
 
     use super::super::command_groups;
     use super::*;
-    use crate::config::{Profile, RemoteTarget};
+    use crate::config::RemoteTarget;
 
-    fn ssh(host: &str) -> RemoteTarget {
-        RemoteTarget::Ssh {
-            host: host.into(),
-            user: None,
-            port: None,
-            identity_file: None,
-            ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
-        }
-    }
-
-    fn profile(name: &str, remote: Option<RemoteTarget>) -> Profile {
-        Profile { name: name.into(), remote, ..Default::default() }
+    fn ssh(host: &str) -> Host {
+        Host::named(
+            host,
+            RemoteTarget::Ssh { host: host.into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() },
+        )
     }
 
     /// B9's profile comes before A8's, so B9 is listed first.
     fn config() -> Config {
-        let mut config = Config::default();
-        config.profiles = vec![
-            profile("Shell", None),
-            profile("B9", Some(ssh("B9"))),
-            profile("htop on A8", Some(ssh("A8"))),
-            profile("A8", Some(ssh("A8"))),
-        ];
-        config
+        Config::parse(
+            "[remotes.A8]\ntype = \"ssh\"\nhost = \"A8\"\n[remotes.B9]\ntype = \"ssh\"\nhost = \"B9\"\n\
+             [[profiles]]\nname = \"Shell\"\n\
+             [[profiles]]\nname = \"B9\"\nremote = \"B9\"\n\
+             [[profiles]]\nname = \"htop on A8\"\nremote = \"A8\"\n\
+             [[profiles]]\nname = \"A8\"\nremote = \"A8\"\n",
+        )
+        .unwrap()
+        .config
     }
 
     fn info(session: u32, title: &str, started: u64) -> SessionInfo {
@@ -476,11 +469,11 @@ mod tests {
     }
 
     fn a8() -> Host {
-        Host::Remote(ssh("A8"))
+        ssh("A8")
     }
 
     fn b9() -> Host {
-        Host::Remote(ssh("B9"))
+        ssh("B9")
     }
 
     /// 8.3: this machine's sessions first, then each endpoint's in profile
@@ -489,7 +482,7 @@ mod tests {
     /// endpoints: each row keeps its own, which its actions target.
     #[test]
     fn sessions_are_grouped_by_endpoint_in_profile_order() {
-        let stray = Host::Remote(ssh("C7"));
+        let stray = ssh("C7");
         let mut attached = info(3, "attached", 300);
         attached.attached = true;
         let listed = [
@@ -672,7 +665,7 @@ mod tests {
         let mut model = SessionsModel::new(1, hosts());
         model.start_round(2, hosts());
         assert!(!model.answer(1, &Host::Local, Listing::Sessions(vec![info(1, "old", 0)]), None));
-        assert!(!model.answer(2, &Host::Remote(ssh("C7")), Listing::Connecting, None));
+        assert!(!model.answer(2, &ssh("C7"), Listing::Connecting, None));
         assert!(!model.complete());
         assert!(model.answer(2, &Host::Local, Listing::Sessions(vec![info(1, "new", 0)]), None));
         assert_eq!(shown(&mut model).0, ["new", "B9", "A8"]);

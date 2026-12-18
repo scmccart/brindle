@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use brindle_remote_protocol::client::KeptOption;
 use brindle_term_core::shell_integration::{PathStyle, is_absolute_path};
 
-use crate::config::{Config, Profile};
+use crate::config::{Config, Profile, RemoteName, RemoteProblem};
 use crate::recent_dirs::{self, RecentDirs, RecentLoad};
 use crate::agent_options::{self, AgentOptionsLoad, Remembered, RememberedValue};
 use crate::server::Host;
@@ -96,28 +96,37 @@ pub struct ZoneNodeState {
     pub second: Option<Box<ZoneNodeState>>,
 }
 
-/// A leaf's recorded remote endpoint, read apart from the rest of the
-/// file: one that doesn't parse (a newer or broken target) is `Unread`, and
-/// its zone restores where its profile says, the rest of the file kept
-/// (`railway R5`).
-#[derive(Debug, Clone, PartialEq)]
+/// A recorded remote endpoint, read apart from the rest of the file: the
+/// name of the remote it ran on. Anything else (the target table an earlier
+/// build wrote, or a newer build's form) is `Unread`, and its zone restores
+/// where its profile says, the rest of the file kept (`railway R5`,
+/// `process R15`).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordedRemote {
-    Target(crate::config::RemoteTarget),
+    Named(RemoteName),
     Unread,
 }
 
 impl RecordedRemote {
-    /// Whether a leaf's `remote` is left out of the file: none, or one
-    /// that wasn't read (never written back as anything).
-    fn skipped(remote: &Option<Self>) -> bool {
-        !matches!(remote, Some(Self::Target(_)))
+    /// Whether a `remote` is left out of the file: none, or one that wasn't
+    /// read (never written back as anything).
+    pub(crate) fn skipped(remote: &Option<Self>) -> bool {
+        !matches!(remote, Some(Self::Named(_)))
+    }
+
+    /// The remote's name, when one was read.
+    pub fn name(&self) -> Option<&RemoteName> {
+        match self {
+            Self::Named(name) => Some(name),
+            Self::Unread => None,
+        }
     }
 }
 
 impl Serialize for RecordedRemote {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
-            Self::Target(target) => target.serialize(serializer),
+            Self::Named(name) => name.serialize(serializer),
             Self::Unread => serializer.serialize_none(),
         }
     }
@@ -126,10 +135,10 @@ impl Serialize for RecordedRemote {
 impl<'de> Deserialize<'de> for RecordedRemote {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = toml::Value::deserialize(deserializer)?;
-        match crate::config::RemoteTarget::deserialize(value) {
-            Ok(target) => Ok(Self::Target(target)),
+        match RemoteName::deserialize(value) {
+            Ok(name) => Ok(Self::Named(name)),
             Err(error) => {
-                log::warn!("session restore: a zone's remote target doesn't parse ({error}); it restores as its profile says");
+                log::warn!("state file: a recorded remote isn't a remote's name ({error}); it is read as none");
                 Ok(Self::Unread)
             }
         }
@@ -172,7 +181,7 @@ impl ZoneNodeState {
         match tree {
             ZoneTree::Leaf(id) => {
                 let ZoneRecord { cwd, session, profile, remote } = leaves.get(id)?.clone();
-                let remote = remote.map(RecordedRemote::Target);
+                let remote = remote.map(RecordedRemote::Named);
                 Some(Self { session, profile: Some(profile), remote, ..Self::leaf(cwd, *id == active) })
             }
             ZoneTree::Split { axis, first, second } => {
@@ -221,7 +230,7 @@ pub struct ZoneRecord {
     pub cwd: Option<PathBuf>,
     pub session: Option<ServerSession>,
     pub profile: String,
-    pub remote: Option<crate::config::RemoteTarget>,
+    pub remote: Option<RemoteName>,
 }
 
 /// What a tab records of its zones ([`record_zones`]).
@@ -230,7 +239,7 @@ pub struct RecordedZones {
     /// The active zone's profile and remote endpoint: the tab's own, which
     /// an earlier Brindle restores every zone with.
     pub profile: String,
-    pub remote: Option<crate::config::RemoteTarget>,
+    pub remote: Option<RemoteName>,
     /// The active zone's directory.
     pub cwd: Option<PathBuf>,
     /// The split tree, when two or more zones are recorded.
@@ -247,10 +256,7 @@ pub struct RecordedZones {
 /// recorded (`None`).
 pub fn record_zones(tree: &ZoneTree, active: ZoneId, leaves: &HashMap<ZoneId, ZoneRecord>) -> Option<RecordedZones> {
     let mut node = ZoneNodeState::record_node(tree, active, leaves)?;
-    let remote_of = |leaf: &ZoneNodeState| match &leaf.remote {
-        Some(RecordedRemote::Target(target)) => Some(target.clone()),
-        Some(RecordedRemote::Unread) | None => None,
-    };
+    let remote_of = |leaf: &ZoneNodeState| leaf.remote.as_ref().and_then(RecordedRemote::name).cloned();
     if node.split.is_none() {
         // A single zone is recorded in the tab's own fields.
         let (profile, remote) = (node.profile.clone().unwrap_or_default(), remote_of(&node));
@@ -275,8 +281,8 @@ pub enum TabState {
     /// `zones` when split into 2+ zones).
     Local {
         profile: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        remote: Option<crate::config::RemoteTarget>,
+        #[serde(default, skip_serializing_if = "RecordedRemote::skipped")]
+        remote: Option<RecordedRemote>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<PathBuf>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -575,9 +581,12 @@ pub struct ResolvedZone {
     /// The index of the profile it runs: its recorded one, else the
     /// default profile.
     pub profile: usize,
-    /// Where it runs: the endpoint it recorded a session on, else its
-    /// profile's.
-    pub host: Host,
+    /// Where it runs: the remote it recorded a session on (by name, with
+    /// that remote's current keys), else its profile's endpoint. The
+    /// problem when there is none to run on: the recorded remote no longer
+    /// exists, or the profile's remote can't be used. The zone then says why
+    /// and starts nothing.
+    pub host: Result<Host, RemoteProblem>,
     pub cwd: PathBuf,
     pub session: Option<ServerSession>,
     /// Its recorded profile's name when the config has no such profile any
@@ -632,8 +641,9 @@ pub enum RestoredTab {
     Local {
         profile: usize,
         /// Where the tab's zones run: the endpoint they recorded sessions
-        /// on, else the profile's.
-        host: Host,
+        /// on, else the profile's; the problem when there is none
+        /// ([`ResolvedZone::host`]).
+        host: Result<Host, RemoteProblem>,
         cwd: PathBuf,
         title: Option<String>,
         zones: Option<RestoredZoneNode>,
@@ -660,12 +670,13 @@ fn resolve_cwd(
     cwd: Option<&Path>,
     host: &Host,
     profile: &Profile,
+    config: &Config,
     home: &Path,
     style: PathStyle,
     is_dir: &dyn Fn(&Path) -> bool,
 ) -> PathBuf {
     // The profile's directory is a path on its own endpoint.
-    let own = (Host::of(profile) == *host).then_some(profile);
+    let own = Host::of(config, profile).is_ok_and(|own| own == *host).then_some(profile);
     if !host.is_local() {
         return cwd
             .map(Path::to_path_buf)
@@ -679,12 +690,61 @@ fn resolve_cwd(
         .unwrap_or_else(|| home.to_path_buf())
 }
 
+/// What a leaf or a tab recorded as where it ran.
+#[derive(Clone, Copy)]
+enum Recorded<'a> {
+    /// This machine.
+    Local,
+    /// The remote with this name.
+    Remote(&'a RemoteName),
+    /// A remote an earlier or later build wrote in a form this one doesn't
+    /// read: as good as nothing.
+    Unread,
+}
+
+impl<'a> Recorded<'a> {
+    fn of(remote: Option<&'a RecordedRemote>) -> Self {
+        match remote {
+            None => Self::Local,
+            Some(RecordedRemote::Named(name)) => Self::Remote(name),
+            Some(RecordedRemote::Unread) => Self::Unread,
+        }
+    }
+}
+
+/// Where a restored zone of `profile` runs, and whether that is where it
+/// was recorded (so its recorded directory means something there). A zone
+/// with a session record runs on the endpoint it recorded, whatever its
+/// profile names now, a remote by its name with the keys it has now; one
+/// without follows its profile. The recorded endpoint is compared by name,
+/// so a remote whose keys changed is the same one, and one that no longer
+/// exists or was unread is none.
+fn restored_host(
+    config: &Config,
+    profile: &Profile,
+    recorded: Recorded<'_>,
+    has_session: bool,
+) -> (Result<Host, RemoteProblem>, bool) {
+    let recorded_host = match recorded {
+        Recorded::Local => Some(Host::Local),
+        Recorded::Remote(name) => Host::recorded(config, name).ok(),
+        Recorded::Unread => None,
+    };
+    let host = match (has_session, recorded) {
+        (true, Recorded::Local) => Ok(Host::Local),
+        (true, Recorded::Remote(name)) => Host::recorded(config, name),
+        (true, Recorded::Unread) | (false, _) => Host::of(config, profile),
+    };
+    let same = matches!((&host, &recorded_host), (Ok(host), Some(recorded)) if host == recorded);
+    (host, same)
+}
+
 /// What a recorded tab gives the zones that recorded no profile of their
 /// own (an earlier version's), and the probes [`resolve_zone`] needs.
 pub struct TabDefaults<'a> {
     /// The tab's recorded profile's name and remote endpoint.
     pub profile: &'a str,
-    pub remote: Option<&'a crate::config::RemoteTarget>,
+    pub remote: Option<&'a RecordedRemote>,
     /// Whether any of the tab's zones recorded a session, which keeps
     /// every zone of an earlier version's tab on the recorded endpoint.
     pub has_session: bool,
@@ -697,10 +757,12 @@ pub struct TabDefaults<'a> {
 /// `zones-mixed-tabs`, decision 7): the profile it recorded, else its
 /// tab's (a leaf from an earlier version), by name, else the default
 /// profile with the missing name kept; the endpoint it recorded when it
-/// has a session record there, else its profile's; its directory when that
-/// is still the same endpoint, else its profile's or home there. A
-/// recorded remote that didn't parse leaves the zone where its profile
-/// says.
+/// has a session record there, else its profile's ([`restored_host`]); its
+/// directory when that is still the same endpoint, else its profile's or
+/// home there. A recorded remote that wasn't read leaves the zone where its
+/// profile says. A zone with a session on a remote no remote has the name of
+/// is refused, as is one whose profile's remote can't be used when it has no
+/// session record ([`ResolvedZone::host`]).
 pub fn resolve_zone(leaf: &ZoneNodeState, tab: &TabDefaults<'_>, config: &Config) -> ResolvedZone {
     let own = leaf.profile.is_some();
     let name = leaf.profile.as_deref().unwrap_or(tab.profile);
@@ -708,22 +770,21 @@ pub fn resolve_zone(leaf: &ZoneNodeState, tab: &TabDefaults<'_>, config: &Config
     let missing = found.is_none().then(|| name.to_string());
     let index = found.unwrap_or_else(|| config.default_profile_index());
     let profile = &config.profiles[index];
-    let recorded = if own {
-        match &leaf.remote {
-            None => Some(Host::Local),
-            Some(RecordedRemote::Target(target)) => Some(Host::Remote(target.clone())),
-            Some(RecordedRemote::Unread) => None,
-        }
-    } else {
-        Some(tab.remote.cloned().map_or(Host::Local, Host::Remote))
-    };
+    let recorded = Recorded::of(if own { leaf.remote.as_ref() } else { tab.remote });
     let has_session = if own { leaf.session.is_some() } else { tab.has_session };
-    let host = match recorded.clone() {
-        Some(recorded) if has_session => recorded,
-        Some(_) | None => Host::of(profile),
+    let (host, same_endpoint) = restored_host(config, profile, recorded, has_session);
+    let cwd = match &host {
+        Ok(host) => resolve_cwd(
+            leaf.cwd.as_deref().filter(|_| same_endpoint),
+            host,
+            profile,
+            config,
+            tab.home,
+            tab.style,
+            tab.is_dir,
+        ),
+        Err(_) => PathBuf::new(),
     };
-    let same_endpoint = recorded.as_ref() == Some(&host);
-    let cwd = resolve_cwd(leaf.cwd.as_deref().filter(|_| same_endpoint), &host, profile, tab.home, tab.style, tab.is_dir);
     ResolvedZone { profile: index, host, cwd, session: leaf.session.clone(), missing }
 }
 
@@ -778,11 +839,12 @@ pub fn resolve_tab(
     let missing_profile = found.is_none().then(|| name.clone());
     let index = found.unwrap_or_else(|| config.default_profile_index());
     let profile = &config.profiles[index];
-    let recorded = recorded_remote.cloned().map_or(Host::Local, Host::Remote);
     let has_session = session.is_some() || zones.is_some_and(ZoneNodeState::has_session);
-    let host = if has_session { recorded.clone() } else { Host::of(profile) };
-    let same_endpoint = host == recorded;
-    let cwd = resolve_cwd(cwd.filter(|_| same_endpoint), &host, profile, home, style, is_dir);
+    let (host, same_endpoint) = restored_host(config, profile, Recorded::of(recorded_remote), has_session);
+    let cwd = match &host {
+        Ok(host) => resolve_cwd(cwd.filter(|_| same_endpoint), host, profile, config, home, style, is_dir),
+        Err(_) => PathBuf::new(),
+    };
     let defaults = TabDefaults { profile: name, remote: recorded_remote, has_session, home, style, is_dir };
     // An earlier version's split, whose zones have no profile of their own,
     // restores only on the endpoint it recorded, as it did; a split whose
@@ -835,7 +897,7 @@ pub fn drop_lost_zones(mut window: WindowState, alive: impl Fn(&ServerSession) -
                     // its own profile and endpoint when it recorded them.
                     Some(leaf) if leaf.split.is_none() => {
                         let (profile, remote) = match (leaf.profile, leaf.remote) {
-                            (Some(own), Some(RecordedRemote::Target(target))) => (own, Some(target)),
+                            (Some(own), remote @ Some(RecordedRemote::Named(_))) => (own, remote),
                             (Some(own), Some(RecordedRemote::Unread) | None) => (own, None),
                             (None, _) => (profile, remote),
                         };
@@ -906,7 +968,7 @@ impl ZoneNodeState {
 pub enum SnapshotTab {
     Local {
         profile: String,
-        remote: Option<crate::config::RemoteTarget>,
+        remote: Option<RemoteName>,
         cwd: Option<PathBuf>,
         title: Option<String>,
         zones: Option<ZoneNodeState>,
@@ -926,7 +988,7 @@ pub fn collapse(tabs: &[SnapshotTab], active: usize) -> (Vec<TabState>, usize) {
             SnapshotTab::Local { profile, remote, cwd, title, zones, session } => {
                 entries.push(TabState::Local {
                     profile: profile.clone(),
-                    remote: remote.clone(),
+                    remote: remote.clone().map(RecordedRemote::Named),
                     cwd: cwd.clone(),
                     title: title.clone(),
                     zones: zones.clone(),
@@ -1707,7 +1769,7 @@ mod tests {
         let restored = |profile, cwd: &str, title: Option<&str>| {
             Some(RestoredTab::Local {
                 profile,
-                host: Host::Local,
+                host: Ok(Host::Local),
                 cwd: cwd.into(),
                 title: title.map(Into::into),
                 zones: None,
@@ -1811,7 +1873,7 @@ mod tests {
         // Restoring keeps it for a local profile, and (7.1) for a remote
         // one, on the endpoint it was recorded on.
         let config = Config::parse(
-            "[[profiles]]\nname = \"Shell\"\n[[profiles]]\nname = \"R\"\nremote = { type = \"ssh\", host = \"h\" }\n",
+            "[remotes.h]\ntype = \"ssh\"\nhost = \"h\"\n[[profiles]]\nname = \"Shell\"\n[[profiles]]\nname = \"R\"\nremote = \"h\"\n",
         )
         .unwrap().config;
         let home = Path::new("/home/u");
@@ -1820,11 +1882,11 @@ mod tests {
         else {
             panic!("not local")
         };
-        assert_eq!((kept, host), (Some(session.clone()), Host::Local));
-        let target = config.profiles[1].remote.clone().unwrap();
+        assert_eq!((kept, host), (Some(session.clone()), Ok(Host::Local)));
+        let on_h = Host::of(&config, &config.profiles[1]).unwrap();
         let remote = TabState::Local {
             profile: "R".into(),
-            remote: Some(target.clone()),
+            remote: Some(ran_on("h")),
             cwd: None,
             title: None,
             zones: None,
@@ -1833,11 +1895,26 @@ mod tests {
         let Some(RestoredTab::Local { session: kept, host, .. }) = resolve_tab(&remote, &config, home, PathStyle::Posix, &none_exist) else {
             panic!("not local")
         };
-        assert_eq!((kept, host), (Some(session), Host::Remote(target)));
+        assert_eq!((kept, host), (Some(session), Ok(on_h)));
     }
 
     fn ssh(host: &str) -> crate::config::RemoteTarget {
-        crate::config::RemoteTarget::Ssh { host: host.into(), user: None, port: None, identity_file: None, ssh_args: Vec::new(), connect_at_launch: false, attachments_dir: None }
+        crate::config::RemoteTarget::Ssh { host: host.into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() }
+    }
+
+    /// A recorded remote: the name of the remote a zone ran on.
+    fn ran_on(name: &str) -> RecordedRemote {
+        RecordedRemote::Named(RemoteName::new(name).unwrap())
+    }
+
+    /// The remote `name`, as the config of `remotes` gives it.
+    fn named(name: &str) -> RemoteName {
+        RemoteName::new(name).unwrap()
+    }
+
+    /// `[remotes.<name>]` tables for SSH hosts named like themselves.
+    fn remotes(names: &[&str]) -> String {
+        names.iter().map(|name| format!("[remotes.{name}]\ntype = \"ssh\"\nhost = \"{name}\"\n")).collect()
     }
 
     /// 7.1: a remote zone that recorded a session is attached on the host
@@ -1853,18 +1930,20 @@ mod tests {
         let split = ZoneNodeState::split(SplitAxis::Vertical, leaf("/srv/a", s(3), true), leaf("/srv/b", None, false));
         let tab = |profile: &str, zones: Option<ZoneNodeState>, session| TabState::Local {
             profile: profile.into(),
-            remote: Some(ssh("old-host")),
+            remote: Some(ran_on("old-host")),
             cwd: Some("/srv/a".into()),
             title: None,
             zones,
             session,
         };
-        let moved = Config::parse(
-            "default_profile = \"Local\"\n[[profiles]]\nname = \"Local\"\n\
-             [[profiles]]\nname = \"Remote\"\ncwd = \"/home/new\"\nremote = { type = \"ssh\", host = \"new-host\" }\n",
-        )
+        // `old-host` is still defined; the profile now names `new-host`.
+        let moved = Config::parse(&format!(
+            "default_profile = \"Local\"\n{}[[profiles]]\nname = \"Local\"\n\
+             [[profiles]]\nname = \"Remote\"\ncwd = \"/home/new\"\nremote = \"new-host\"\n",
+            remotes(&["old-host", "new-host"])
+        ))
         .unwrap().config;
-        let old = Host::Remote(ssh("old-host"));
+        let old = Host::named("old-host", ssh("old-host"));
 
         // A single zone: the profile now points to new-host.
         let Some(RestoredTab::Local { profile, host, cwd, session, .. }) =
@@ -1872,7 +1951,7 @@ mod tests {
         else {
             panic!("not local")
         };
-        assert_eq!((profile, host, cwd, session), (1, old.clone(), PathBuf::from("/srv/a"), s(7)));
+        assert_eq!((profile, host, cwd, session), (1, Ok(old.clone()), PathBuf::from("/srv/a"), s(7)));
 
         // A split, under a profile that is gone (the default is local).
         let Some(RestoredTab::Local { profile, host, zones, .. }) =
@@ -1880,7 +1959,7 @@ mod tests {
         else {
             panic!("not local")
         };
-        assert_eq!((profile, host), (0, old));
+        assert_eq!((profile, host), (0, Ok(old)));
         let (_, leaves, _) = zones.expect("the split is kept").into_tree();
         let leaves: Vec<_> = leaves.into_iter().map(|(_, zone)| (zone.cwd, zone.session, zone.profile)).collect();
         assert_eq!(leaves, [(PathBuf::from("/srv/a"), s(3), 0), (PathBuf::from("/srv/b"), None, 0)]);
@@ -1892,16 +1971,17 @@ mod tests {
         else {
             panic!("not local")
         };
-        assert_eq!((host, cwd, zones, session), (Host::Remote(ssh("new-host")), PathBuf::from("/home/new"), None, None));
+        assert_eq!((host, cwd, zones, session), (Ok(Host::named("new-host", ssh("new-host"))), PathBuf::from("/home/new"), None, None));
     }
 
     /// The profiles of a mixed tab's test config: a local shell, an agent
     /// and a shell on `box`.
     fn mixed_config() -> Config {
         Config::parse(
-            "default_profile = \"Shell\"\n[[profiles]]\nname = \"Shell\"\n\
+            "default_profile = \"Shell\"\n[remotes.box]\ntype = \"ssh\"\nhost = \"box\"\n\
+             [[profiles]]\nname = \"Shell\"\n\
              [[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"fake\"\n\
-             [[profiles]]\nname = \"Box\"\nremote = { type = \"ssh\", host = \"box\" }\n",
+             [[profiles]]\nname = \"Box\"\nremote = \"box\"\n",
         )
         .unwrap()
         .config
@@ -1920,20 +2000,20 @@ mod tests {
         let s = |id: u32| Some(ServerSession { id, key: format!("k{id}") });
         let leaves: HashMap<ZoneId, ZoneRecord> = [
             (z1, ZoneRecord { cwd: Some("/srv/a".into()), session: s(1), profile: "Shell".into(), remote: None }),
-            (z2, ZoneRecord { cwd: Some("/home/me".into()), session: s(2), profile: "Box".into(), remote: Some(ssh("box")) }),
+            (z2, ZoneRecord { cwd: Some("/home/me".into()), session: s(2), profile: "Box".into(), remote: Some(named("box")) }),
         ]
         .into();
         let recorded = record_zones(&tree, z2, &leaves).unwrap();
-        assert_eq!((recorded.profile.as_str(), recorded.remote.clone()), ("Box", Some(ssh("box"))), "the active zone's");
+        assert_eq!((recorded.profile.as_str(), recorded.remote.clone()), ("Box", Some(named("box"))), "the active zone's");
         let zones = recorded.zones.clone().expect("a split");
         let first = zones.first.as_deref().unwrap();
         let second = zones.second.as_deref().unwrap();
         assert_eq!((first.profile.as_deref(), &first.remote), (Some("Shell"), &None));
-        assert_eq!((second.profile.as_deref(), &second.remote), (Some("Box"), &Some(RecordedRemote::Target(ssh("box")))));
+        assert_eq!((second.profile.as_deref(), &second.remote), (Some("Box"), &Some(ran_on("box"))));
 
         let tab = TabState::Local {
             profile: recorded.profile.clone(),
-            remote: recorded.remote.clone(),
+            remote: recorded.remote.clone().map(RecordedRemote::Named),
             cwd: recorded.cwd.clone(),
             title: None,
             zones: recorded.zones.clone(),
@@ -1952,7 +2032,7 @@ mod tests {
         };
         let (_, leaves, active) = zones.expect("both zones kept").into_tree();
         let resolved: Vec<_> = leaves.into_iter().map(|(id, zone)| (id, zone.profile, zone.host, zone.session)).collect();
-        assert_eq!(resolved, [(z1, 0, Host::Local, s(1)), (z2, 2, Host::Remote(ssh("box")), s(2))]);
+        assert_eq!(resolved, [(z1, 0, Ok(Host::Local), s(1)), (z2, 2, Ok(Host::named("box", ssh("box"))), s(2))]);
         assert_eq!(active, z2);
     }
 
@@ -1965,21 +2045,23 @@ mod tests {
         let leaf = |cwd: &str, session, active| ZoneNodeState { session, ..ZoneNodeState::leaf(Some(cwd.into()), active) };
         let tab = TabState::Local {
             profile: "Box".into(),
-            remote: Some(ssh("old-box")),
+            remote: Some(ran_on("old-box")),
             cwd: Some("/srv/a".into()),
             title: None,
             zones: Some(ZoneNodeState::split(SplitAxis::Vertical, leaf("/srv/a", s(3), true), leaf("/srv/b", None, false))),
             session: None,
         };
-        let config = mixed_config();
+        let config = Config::parse(&format!("{}[[profiles]]\nname = \"Shell\"\n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"fake\"\n[[profiles]]\nname = \"Box\"\nremote = \"box\"\n", remotes(&["box", "old-box"])))
+            .unwrap()
+            .config;
         let Some(RestoredTab::Local { zones, .. }) = resolve_tab(&tab, &config, Path::new("/h"), PathStyle::Posix, &none_exist)
         else {
             panic!("not local")
         };
         let (_, leaves, _) = zones.expect("the split is kept").into_tree();
         let resolved: Vec<_> = leaves.into_iter().map(|(_, zone)| (zone.profile, zone.host, zone.missing)).collect();
-        let old = Host::Remote(ssh("old-box"));
-        assert_eq!(resolved, [(2, old.clone(), None), (2, old, None)]);
+        let old = Host::named("old-box", ssh("old-box"));
+        assert_eq!(resolved, [(2, Ok(old.clone()), None), (2, Ok(old), None)]);
     }
 
     /// A leaf whose `remote` doesn't parse (a newer or broken target) is
@@ -1989,7 +2071,7 @@ mod tests {
     fn a_leaf_whose_remote_does_not_parse_restores_as_its_profile_says() {
         let leaves: HashMap<ZoneId, ZoneRecord> = [
             (ZoneId(1), ZoneRecord { cwd: Some("/a".into()), session: None, profile: "Shell".into(), remote: None }),
-            (ZoneId(2), ZoneRecord { cwd: Some("/b".into()), session: None, profile: "Box".into(), remote: Some(ssh("box")) }),
+            (ZoneId(2), ZoneRecord { cwd: Some("/b".into()), session: None, profile: "Box".into(), remote: Some(named("box")) }),
         ]
         .into();
         let mut tree = ZoneTree::new(ZoneId(1));
@@ -2005,13 +2087,14 @@ mod tests {
         };
         let state = State::new(vec![WindowState { width: None, height: None, maximized: false, active: 0, tabs: vec![tab] }]);
         let text = state.to_text().unwrap();
-        assert!(text.contains("\"ssh\""), "{text}");
-        let broken = text.replace("\"ssh\"", "\"telepathy\"");
+        assert!(text.contains("remote = \"box\""), "{text}");
+        // An earlier build wrote the target table; a newer one may write anything.
+        let broken = text.replace("remote = \"box\"", "remote = { type = \"ssh\", host = \"box\" }");
         let parsed = State::parse(&broken).expect("the rest of the file is kept");
         let TabState::Local { title, zones: Some(zones), .. } = &parsed.windows[0].tabs[0] else { panic!("{broken}") };
         assert_eq!(title.as_deref(), Some("kept"));
         assert_eq!(zones.second.as_deref().unwrap().remote, Some(RecordedRemote::Unread));
-        assert!(!parsed.to_text().unwrap().contains("telepathy"), "an unread target isn't written back");
+        assert!(!parsed.to_text().unwrap().contains("host = \"box\""), "an unread target isn't written back");
 
         let config = mixed_config();
         let Some(RestoredTab::Local { zones, .. }) =
@@ -2020,8 +2103,12 @@ mod tests {
             panic!("not local")
         };
         let (_, leaves, _) = zones.unwrap().into_tree();
-        let hosts: Vec<Host> = leaves.into_iter().map(|(_, zone)| zone.host).collect();
-        assert_eq!(hosts, [Host::Local, Host::Remote(ssh("box"))], "the profile's endpoint");
+        let hosts: Vec<Result<Host, RemoteProblem>> = leaves.into_iter().map(|(_, zone)| zone.host).collect();
+        assert_eq!(hosts, [Ok(Host::Local), Ok(Host::named("box", ssh("box")))], "the profile's endpoint");
+    }
+
+    fn far() -> Host {
+        Host::named("far", ssh("far"))
     }
 
     /// `resolve_zone` (4.2): a zone whose profile is gone runs the default
@@ -2030,7 +2117,14 @@ mod tests {
     /// says.
     #[test]
     fn a_zone_resolves_its_own_profile_and_host() {
-        let config = mixed_config();
+        let config = Config::parse(&format!(
+            "default_profile = \"Shell\"\n{}[[profiles]]\nname = \"Shell\"\n\
+             [[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"fake\"\n\
+             [[profiles]]\nname = \"Box\"\nremote = \"box\"\n",
+            remotes(&["box", "far"])
+        ))
+        .unwrap()
+        .config;
         let defaults = TabDefaults {
             profile: "Shell",
             remote: None,
@@ -2046,13 +2140,38 @@ mod tests {
             session,
             ..ZoneNodeState::leaf(Some("/srv/x".into()), true)
         };
-        let gone = resolve_zone(&on("Gone", Some(RecordedRemote::Target(ssh("far"))), session.clone()), &defaults, &config);
-        assert_eq!((gone.profile, gone.host, gone.missing.as_deref()), (0, Host::Remote(ssh("far")), Some("Gone")));
+        let gone = resolve_zone(&on("Gone", Some(ran_on("far")), session.clone()), &defaults, &config);
+        assert_eq!((gone.profile, gone.host, gone.missing.as_deref()), (0, Ok(far()), Some("Gone")));
         assert_eq!(gone.cwd, PathBuf::from("/srv/x"), "its directory on its recorded endpoint, unprobed");
-        let unrecorded = resolve_zone(&on("Box", Some(RecordedRemote::Target(ssh("far"))), None), &defaults, &config);
-        assert_eq!((unrecorded.profile, unrecorded.host), (2, Host::Remote(ssh("box"))));
+        let unrecorded = resolve_zone(&on("Box", Some(ran_on("far")), None), &defaults, &config);
+        assert_eq!((unrecorded.profile, unrecorded.host), (2, Ok(Host::named("box", ssh("box")))));
         let agent = resolve_zone(&on("Fake", None, session.clone()), &defaults, &config);
-        assert_eq!((agent.profile, agent.host, agent.session, agent.missing), (1, Host::Local, session, None));
+        assert_eq!((agent.profile, agent.host, agent.session, agent.missing), (1, Ok(Host::Local), session.clone(), None));
+        // A recorded session on a remote no remote has the name of: refused,
+        // however the profile stands, and nothing of the record is kept as a
+        // directory.
+        let renamed = resolve_zone(&on("Box", Some(ran_on("lab")), session.clone()), &defaults, &config);
+        assert_eq!(renamed.host, Err(RemoteProblem::Unknown("lab".into())));
+        assert_eq!((renamed.profile, renamed.session), (2, session.clone()));
+        // The profile's remote can't be used: a zone with no session record
+        // is refused, one with a record on a defined remote still attaches.
+        let unusable = Config::parse(&format!(
+            "{}[[profiles]]\nname = \"Shell\"\n[[profiles]]\nname = \"Gone\"\nremote = \"gone\"\n\
+             [[profiles]]\nname = \"Inline\"\nremote = {{ type = \"ssh\", host = \"x\" }}\n",
+            remotes(&["far"])
+        ))
+        .unwrap()
+        .config;
+        let refused = |profile: &str, remote: Option<RecordedRemote>, session| {
+            resolve_zone(&on(profile, remote, session), &defaults, &unusable).host
+        };
+        assert_eq!(refused("Gone", None, None), Err(RemoteProblem::Unknown("gone".into())));
+        assert_eq!(refused("Inline", None, None), Err(RemoteProblem::InlineTable));
+        assert_eq!(refused("Gone", Some(ran_on("far")), session.clone()), Ok(far()), "attached on its record");
+        assert_eq!(refused("Inline", None, session), Ok(Host::Local), "a local record");
+        // A remote renamed within the file: the zone's unread record
+        // restores as its profile says.
+        assert_eq!(refused("Shell", Some(RecordedRemote::Unread), None), Ok(Host::Local));
     }
 
     /// 7.1: a zone that only shows a message (its attach failed) isn't
@@ -2159,12 +2278,13 @@ mod tests {
     #[test]
     fn remote_restore_drops_cwd_from_another_endpoint() {
         let config = Config::parse(
-            "default_profile = \"Remote\"\n[[profiles]]\nname = \"Remote\"\ncwd = \"/home/current\"\nremote = { type = \"ssh\", host = \"new-host\" }\n"
+            "default_profile = \"Remote\"\n[remotes.new-host]\ntype = \"ssh\"\nhost = \"new-host\"\n\
+             [[profiles]]\nname = \"Remote\"\ncwd = \"/home/current\"\nremote = \"new-host\"\n"
         )
         .unwrap().config;
         let tab = TabState::Local {
             profile: "Remote".into(),
-            remote: Some(ssh("old-host")),
+            remote: Some(ran_on("old-host")),
             cwd: Some("/secret/on/old-host".into()),
             title: None,
             zones: None,
@@ -2174,7 +2294,7 @@ mod tests {
             resolve_tab(&tab, &config, Path::new("/local/home"), PathStyle::Posix, &none_exist),
             Some(RestoredTab::Local {
                 profile: 0,
-                host: Host::Remote(ssh("new-host")),
+                host: Ok(Host::named("new-host", ssh("new-host"))),
                 cwd: "/home/current".into(),
                 title: None,
                 zones: None,
@@ -2235,7 +2355,7 @@ mod tests {
 
         // A remote tab's sessions are its endpoint's, which this machine's
         // listing doesn't have: its zones stay, recorded or not.
-        let remote = Some(crate::config::RemoteTarget::Ssh { host: "A8".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new(), connect_at_launch: false, attachments_dir: None });
+        let remote = Some(ran_on("A8"));
         let on_a8 = |tab: TabState| match tab {
             TabState::Local { profile, cwd, title, zones, session, .. } => TabState::Local { profile, remote: remote.clone(), cwd, title, zones, session },
             other => other,
@@ -2610,19 +2730,13 @@ mod tests {
     /// machine's path style says nothing of it, and it is never probed.
     #[test]
     fn a_remote_tabs_recorded_directory_is_kept_whatever_this_machines_path_style() {
-        let remote = crate::config::RemoteTarget::Ssh {
-            host: "A8".into(),
-            user: None,
-            port: None,
-            identity_file: None,
-            ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
-        };
-        let mut config = config();
-        config.profiles[0].remote = Some(remote.clone());
+        let mut config = Config::parse(&format!("{}[[profiles]]\nname = \"Shell\"\nremote = \"A8\"\n", remotes(&["A8"])))
+            .unwrap()
+            .config;
+        config.default_profile = Some("Shell".into());
         let tab = TabState::Local {
             profile: "Shell".into(),
-            remote: Some(remote),
+            remote: Some(ran_on("A8")),
             cwd: Some(PathBuf::from("/srv/www")),
             title: None,
             zones: None,
@@ -2634,7 +2748,7 @@ mod tests {
             else {
                 panic!("not restored");
             };
-            assert!(!host.is_local());
+            assert!(!host.unwrap().is_local());
             assert_eq!(cwd, PathBuf::from("/srv/www"), "{style:?}");
         }
     }

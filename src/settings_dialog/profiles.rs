@@ -12,7 +12,7 @@ use std::path::Path;
 
 use brindle_remote_protocol::client::MAX_STARTING_OPTIONS;
 
-use crate::config::{OptionSetting, OptionTextProblem, Profile, ProfileKey, ProfileKind, RemoteTarget, option_text_problem};
+use crate::config::{OptionSetting, OptionTextProblem, Profile, ProfileKey, ProfileKind, RemoteRef, option_text_problem};
 use crate::config_edit::{self, ConfigEdit, DefaultChange, FileText, IMPLICIT_PROFILE, ProfileRef};
 
 use super::{ListMode, Step};
@@ -92,18 +92,8 @@ pub enum Field {
     Theme,
     FontSize,
     Default,
+    /// The remote the profile runs on: none, or one defined under Remotes.
     Remote,
-    SshHost,
-    SshUser,
-    SshPort,
-    SshIdentity,
-    SshArgs,
-    Engine,
-    Container,
-    ContainerUser,
-    ConnectAtLaunch,
-    /// An agent on a remote: where it keeps attached text.
-    AttachmentsDir,
     /// An agent's starting options, as rows.
     Options,
     /// An agent's run commands (`terminals`) switch.
@@ -112,20 +102,10 @@ pub enum Field {
     ShareProcess,
 }
 
-pub const FIELDS: [Field; 23] = [
+pub const FIELDS: [Field; 13] = [
     Field::Name,
     Field::Type,
     Field::Remote,
-    Field::SshHost,
-    Field::SshUser,
-    Field::SshPort,
-    Field::SshIdentity,
-    Field::SshArgs,
-    Field::Engine,
-    Field::Container,
-    Field::ContainerUser,
-    Field::ConnectAtLaunch,
-    Field::AttachmentsDir,
     Field::Command,
     Field::Args,
     Field::Cwd,
@@ -139,22 +119,8 @@ pub const FIELDS: [Field; 23] = [
 ];
 
 /// The fields edited as text, in [`Values::texts`] order.
-pub const TEXT_FIELDS: [Field; 14] = [
-    Field::Name,
-    Field::Command,
-    Field::Args,
-    Field::Cwd,
-    Field::Env,
-    Field::FontSize,
-    Field::SshHost,
-    Field::SshUser,
-    Field::SshPort,
-    Field::SshIdentity,
-    Field::SshArgs,
-    Field::Container,
-    Field::ContainerUser,
-    Field::AttachmentsDir,
-];
+pub const TEXT_FIELDS: [Field; 6] =
+    [Field::Name, Field::Command, Field::Args, Field::Cwd, Field::Env, Field::FontSize];
 
 /// The types a new profile can be, in the Type select's order.
 pub const PROFILE_KINDS: [ProfileKind; 2] = [ProfileKind::Terminal, ProfileKind::Agent];
@@ -166,25 +132,33 @@ pub fn kind_label(kind: ProfileKind) -> &'static str {
     }
 }
 
-/// What kind of endpoint a profile runs on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RemoteKind {
+/// The remote a profile's editor has chosen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemotePick {
+    /// `none`: the profile runs on this machine.
     Local,
-    Ssh,
-    Container,
+    /// A remote by name: one the file defines, or one it doesn't (marked).
+    Named(String),
+    /// The profile's `remote` is an inline table, which is no longer read:
+    /// no choice yet, and the editor can't save until there is one.
+    Inline,
 }
 
-pub const REMOTE_KINDS: [RemoteKind; 3] = [RemoteKind::Local, RemoteKind::Ssh, RemoteKind::Container];
-
-pub fn remote_label(kind: RemoteKind) -> &'static str {
-    match kind {
-        RemoteKind::Local => "none",
-        RemoteKind::Ssh => "ssh",
-        RemoteKind::Container => "container",
-    }
+/// A remote the editor can choose: its name and its target as the editor
+/// shows it beneath the choice (`ssh:A8`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteOption {
+    pub name: String,
+    /// `None` for a remote that can't be read: it is defined, but isn't
+    /// a choice.
+    pub target: Option<String>,
 }
 
-pub const ENGINES: [&str; 2] = ["docker", "podman"];
+/// What the profile list shows for a profile's remote: the name, marked
+/// when the file defines no such remote.
+fn remote_shown(name: &str, remotes: &[RemoteOption]) -> String {
+    if remotes.iter().any(|r| r.name == name) { name.to_string() } else { format!("{name} (not defined)") }
+}
 
 impl Field {
     pub fn label(self) -> &'static str {
@@ -199,16 +173,6 @@ impl Field {
             Field::FontSize => "Font size",
             Field::Default => "Default",
             Field::Remote => "Remote",
-            Field::SshHost => "Host",
-            Field::SshUser => "User",
-            Field::SshPort => "Port",
-            Field::SshIdentity => "Identity file",
-            Field::SshArgs => "ssh arguments",
-            Field::Engine => "Engine",
-            Field::Container => "Container",
-            Field::ContainerUser => "User",
-            Field::ConnectAtLaunch => "Connect at launch",
-            Field::AttachmentsDir => "Attachments",
             Field::Options => "Starting options",
             Field::Terminals => "Run commands",
             Field::ShareProcess => "Share agent process",
@@ -223,37 +187,15 @@ impl Field {
             Field::Cwd => "default (home, or the current tab's directory)",
             Field::Env => "KEY=value …",
             Field::FontSize => "global size",
-            Field::SshHost => "hostname or ssh config alias",
-            Field::SshUser | Field::ContainerUser => "default user",
-            Field::SshPort => "22",
-            Field::SshIdentity => "default key",
-            Field::SshArgs => "shell words, e.g. -J bastion",
-            Field::Container => "name or id",
-            Field::AttachmentsDir => "the remote user's cache directory",
             Field::Name
             | Field::Type
             | Field::Theme
             | Field::Default
             | Field::Remote
-            | Field::Engine
-            | Field::ConnectAtLaunch
             | Field::Options
             | Field::Terminals
             | Field::ShareProcess => "",
         }
-    }
-
-    fn ssh_only(self) -> bool {
-        matches!(self, Field::SshHost | Field::SshUser | Field::SshPort | Field::SshIdentity | Field::SshArgs)
-    }
-
-    fn container_only(self) -> bool {
-        matches!(self, Field::Engine | Field::Container | Field::ContainerUser)
-    }
-
-    /// Shown for both kinds of remote target, hidden for a local profile.
-    fn remote_only(self) -> bool {
-        matches!(self, Field::ConnectAtLaunch)
     }
 
     pub fn text_index(self) -> Option<usize> {
@@ -276,7 +218,7 @@ impl std::fmt::Display for Unquotable {
 
 /// Words joined so `shlex::split` gives them back, or the first word that
 /// can't be.
-fn join_words(words: &[String]) -> Result<String, Unquotable> {
+pub(super) fn join_words(words: &[String]) -> Result<String, Unquotable> {
     words.iter().map(|word| quote(word)).collect::<Result<Vec<_>, _>>().map(|quoted| quoted.join(" "))
 }
 
@@ -290,7 +232,7 @@ fn is_env_name(key: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-fn split_words(text: &str) -> Result<Vec<String>, String> {
+pub(super) fn split_words(text: &str) -> Result<Vec<String>, String> {
     shlex::split(text).ok_or_else(|| "not valid shell words (an unclosed quote?)".to_string())
 }
 
@@ -376,12 +318,7 @@ struct Values {
     texts: [String; TEXT_FIELDS.len()],
     /// `None` follows the global theme.
     theme: Option<String>,
-    remote: RemoteKind,
-    /// `docker` or `podman`.
-    engine: String,
-    /// The target's `connect_at_launch`, kept as it was: a profile saved
-    /// from the editor keeps it, whichever kind of endpoint it is on now.
-    connect_at_launch: bool,
+    remote: RemotePick,
     default: bool,
 }
 
@@ -418,41 +355,18 @@ impl Values {
         let env_plain = p.env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ");
         let args = shown(Field::Args, join_words(&p.args), p.args.join(" "));
         let env = shown(Field::Env, env, env_plain);
-        let mut texts = [
+        let texts = [
             p.name.clone(),
             p.command.clone().unwrap_or_default(),
             args,
             p.cwd.clone().unwrap_or_default(),
             env,
             p.font_size.map(|s| s.to_string()).unwrap_or_default(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            p.remote.as_ref().and_then(RemoteTarget::attachments_dir).map(str::to_owned).unwrap_or_default(),
         ];
-        let at = |field: Field| TEXT_FIELDS.iter().position(|f| *f == field).expect("text field");
-        let mut engine = ENGINES[0].to_string();
-        let connect_at_launch = p.remote.as_ref().is_some_and(RemoteTarget::connects_at_launch);
-        let kind = match &p.remote {
-            None => RemoteKind::Local,
-            Some(RemoteTarget::Ssh { host, user, port, identity_file, ssh_args, connect_at_launch: _, attachments_dir: _ }) => {
-                texts[at(Field::SshHost)] = host.clone();
-                texts[at(Field::SshUser)] = user.clone().unwrap_or_default();
-                texts[at(Field::SshPort)] = port.map(|p| p.to_string()).unwrap_or_default();
-                texts[at(Field::SshIdentity)] = identity_file.clone().unwrap_or_default();
-                texts[at(Field::SshArgs)] = shown(Field::SshArgs, join_words(ssh_args), ssh_args.join(" "));
-                RemoteKind::Ssh
-            }
-            Some(RemoteTarget::Container { engine: e, container, user, connect_at_launch: _, attachments_dir: _ }) => {
-                engine = e.clone();
-                texts[at(Field::Container)] = container.clone();
-                texts[at(Field::ContainerUser)] = user.clone().unwrap_or_default();
-                RemoteKind::Container
-            }
+        let remote = match &p.remote {
+            None => RemotePick::Local,
+            Some(RemoteRef::Named(name)) => RemotePick::Named(name.clone()),
+            Some(RemoteRef::Table) => RemotePick::Inline,
         };
         let values = Self {
             kind: p.kind(),
@@ -461,9 +375,7 @@ impl Values {
             share_process: p.share_process(),
             texts,
             theme: p.theme.clone(),
-            remote: kind,
-            engine,
-            connect_at_launch,
+            remote,
             default,
         };
         (values, unquotable)
@@ -498,12 +410,22 @@ pub struct ProfileEditor {
     unquotable: Vec<(Field, Unquotable)>,
     /// "Follow global" (`None`), then every theme by name.
     pub theme_choices: Vec<Option<String>>,
+    /// The remotes the file defines, which the Remote choice lists after
+    /// `none`.
+    remotes: Vec<RemoteOption>,
     /// The next option row's id: ids are never reused.
     next_option: u32,
 }
 
 impl ProfileEditor {
-    fn new(profile: &Profile, target: Target, default: bool, return_to: Option<ProfileKey>, themes: &[String]) -> Self {
+    fn new(
+        profile: &Profile,
+        target: Target,
+        default: bool,
+        return_to: Option<ProfileKey>,
+        themes: &[String],
+        remotes: &[RemoteOption],
+    ) -> Self {
         let (values, unquotable) = Values::from_profile(profile, default);
         let mut theme_choices: Vec<Option<String>> = std::iter::once(None).chain(themes.iter().cloned().map(Some)).collect();
         // A theme that no longer exists stays choosable, so opening and
@@ -514,7 +436,8 @@ impl ProfileEditor {
             theme_choices.push(Some(theme.clone()));
         }
         let next_option = u32::try_from(values.options.len()).unwrap_or(u32::MAX);
-        Self { target, return_to, initial: values.clone(), values, unquotable, theme_choices, next_option }
+        let remotes = remotes.to_vec();
+        Self { target, return_to, initial: values.clone(), values, unquotable, theme_choices, remotes, next_option }
     }
 
     /// The type the editor edits: the chosen one for a new profile, the
@@ -584,8 +507,7 @@ impl ProfileEditor {
         match field {
             Field::Theme => self.theme_labels(known),
             Field::Type => PROFILE_KINDS.iter().map(|&k| kind_label(k).to_string()).collect(),
-            Field::Remote => REMOTE_KINDS.iter().map(|&k| remote_label(k).to_string()).collect(),
-            Field::Engine => ENGINES.iter().map(|e| e.to_string()).collect(),
+            Field::Remote => self.remote_labels(),
             Field::Name
             | Field::Command
             | Field::Args
@@ -593,19 +515,55 @@ impl ProfileEditor {
             | Field::Env
             | Field::FontSize
             | Field::Default
-            | Field::SshHost
-            | Field::SshUser
-            | Field::SshPort
-            | Field::SshIdentity
-            | Field::SshArgs
-            | Field::Container
-            | Field::ContainerUser
-            | Field::ConnectAtLaunch
-            | Field::AttachmentsDir
             | Field::Options
             | Field::Terminals
             | Field::ShareProcess => Vec::new(),
         }
+    }
+
+    /// The Remote choice's choices: the remotes it can pick, `none` first
+    /// (index 0), then each by name, a name the file doesn't define (a
+    /// profile's own, still there until it is changed) marked as not
+    /// defined.
+    pub fn remote_choices(&self) -> Vec<RemotePick> {
+        let mut choices = vec![RemotePick::Local];
+        choices.extend(self.remotes.iter().filter(|r| r.target.is_some()).map(|r| RemotePick::Named(r.name.clone())));
+        if let RemotePick::Named(name) = &self.values.remote
+            && !choices.contains(&self.values.remote)
+        {
+            choices.push(RemotePick::Named(name.clone()));
+        }
+        choices
+    }
+
+    fn remote_labels(&self) -> Vec<String> {
+        self.remote_choices()
+            .into_iter()
+            .map(|pick| match pick {
+                RemotePick::Local | RemotePick::Inline => "none".to_string(),
+                RemotePick::Named(name) => remote_shown(&name, &self.remotes),
+            })
+            .collect()
+    }
+
+    /// The remote chosen, as the editor holds it.
+    pub fn remote(&self) -> &RemotePick {
+        &self.values.remote
+    }
+
+    /// The chosen remote's target, shown beneath the choice (`ssh:A8`);
+    /// `None` for none, an inline table, or a remote the file doesn't
+    /// define or can't read.
+    pub fn remote_target(&self) -> Option<&str> {
+        let RemotePick::Named(name) = &self.values.remote else { return None };
+        self.remotes.iter().find(|r| r.name == *name)?.target.as_deref()
+    }
+
+    /// The chosen remote's name when the file defines it: what Edit remote
+    /// opens.
+    pub fn remote_to_edit(&self) -> Option<&str> {
+        let RemotePick::Named(name) = &self.values.remote else { return None };
+        self.remotes.iter().any(|r| r.name == *name && r.target.is_some()).then_some(name.as_str())
     }
 
     pub fn text(&self, field: Field) -> &str {
@@ -641,34 +599,16 @@ impl ProfileEditor {
         self.values != self.initial
     }
 
-    /// The fields shown: the target's fields only for its kind, and the
-    /// ones only an agent profile (or only a new profile) has.
+    /// The fields shown: the ones only an agent profile (or only a new
+    /// profile) has are left out of the others.
     pub fn visible_fields(&self) -> Vec<Field> {
         let agent = self.values.kind == ProfileKind::Agent;
         let new = self.target == Target::New;
         FIELDS
             .into_iter()
-            .filter(|f| !f.ssh_only() || self.values.remote == RemoteKind::Ssh)
-            .filter(|f| !f.container_only() || self.values.remote == RemoteKind::Container)
-            .filter(|f| !f.remote_only() || self.values.remote != RemoteKind::Local)
             .filter(|f| *f != Field::Type || new)
             .filter(|f| !matches!(f, Field::Options | Field::Terminals | Field::ShareProcess) || agent)
-            .filter(|f| *f != Field::AttachmentsDir || (agent && self.values.remote != RemoteKind::Local))
             .collect()
-    }
-
-    #[cfg(test)]
-    pub fn remote_kind(&self) -> RemoteKind {
-        self.values.remote
-    }
-
-    #[cfg(test)]
-    pub fn engine(&self) -> &str {
-        &self.values.engine
-    }
-
-    pub fn choose_remote(&mut self, kind: RemoteKind) {
-        self.values.remote = kind;
     }
 
     /// How many options choice field `field` has (0 for other fields).
@@ -677,8 +617,7 @@ impl ProfileEditor {
         match field {
             Field::Theme => self.theme_choices.len(),
             Field::Type => PROFILE_KINDS.len(),
-            Field::Remote => REMOTE_KINDS.len(),
-            Field::Engine => ENGINES.len(),
+            Field::Remote => self.remote_choices().len(),
             Field::Name
             | Field::Command
             | Field::Args
@@ -686,15 +625,6 @@ impl ProfileEditor {
             | Field::Env
             | Field::FontSize
             | Field::Default
-            | Field::SshHost
-            | Field::SshUser
-            | Field::SshPort
-            | Field::SshIdentity
-            | Field::SshArgs
-            | Field::Container
-            | Field::ContainerUser
-            | Field::ConnectAtLaunch
-            | Field::AttachmentsDir
             | Field::Options
             | Field::Terminals
             | Field::ShareProcess => 0,
@@ -702,13 +632,12 @@ impl ProfileEditor {
     }
 
     /// The option choice field `field` shows, as an index into its options
-    /// (`theme_choices`, [`REMOTE_KINDS`], [`ENGINES`]).
+    /// (`theme_choices`, [`ProfileEditor::remote_choices`]).
     pub fn choice_index(&self, field: Field) -> Option<usize> {
         match field {
             Field::Theme => self.theme_choices.iter().position(|t| *t == self.values.theme),
             Field::Type => PROFILE_KINDS.iter().position(|k| *k == self.values.kind),
-            Field::Remote => REMOTE_KINDS.iter().position(|k| *k == self.values.remote),
-            Field::Engine => ENGINES.iter().position(|e| *e == self.values.engine),
+            Field::Remote => self.remote_choices().iter().position(|pick| *pick == self.values.remote),
             Field::Name
             | Field::Command
             | Field::Args
@@ -716,15 +645,6 @@ impl ProfileEditor {
             | Field::Env
             | Field::FontSize
             | Field::Default
-            | Field::SshHost
-            | Field::SshUser
-            | Field::SshPort
-            | Field::SshIdentity
-            | Field::SshArgs
-            | Field::Container
-            | Field::ContainerUser
-            | Field::ConnectAtLaunch
-            | Field::AttachmentsDir
             | Field::Options
             | Field::Terminals
             | Field::ShareProcess => None,
@@ -746,13 +666,8 @@ impl ProfileEditor {
                 }
             }
             Field::Remote => {
-                if let Some(&kind) = REMOTE_KINDS.get(ix) {
-                    self.choose_remote(kind);
-                }
-            }
-            Field::Engine => {
-                if let Some(engine) = ENGINES.get(ix) {
-                    self.values.engine = engine.to_string();
+                if let Some(pick) = self.remote_choices().get(ix) {
+                    self.values.remote = pick.clone();
                 }
             }
             Field::Name
@@ -762,15 +677,6 @@ impl ProfileEditor {
             | Field::Env
             | Field::FontSize
             | Field::Default
-            | Field::SshHost
-            | Field::SshUser
-            | Field::SshPort
-            | Field::SshIdentity
-            | Field::SshArgs
-            | Field::Container
-            | Field::ContainerUser
-            | Field::ConnectAtLaunch
-            | Field::AttachmentsDir
             | Field::Options
             | Field::Terminals
             | Field::ShareProcess => {}
@@ -861,16 +767,6 @@ impl ProfileEditor {
         }
     }
 
-    /// The "Connect at launch" switch. It is kept, not shown, while the
-    /// profile is local, so choosing a remote kind again finds it as it was.
-    pub fn connect_at_launch(&self) -> bool {
-        self.values.connect_at_launch
-    }
-
-    pub fn toggle_connect_at_launch(&mut self) {
-        self.values.connect_at_launch = !self.values.connect_at_launch;
-    }
-
     pub fn toggle_default(&mut self) {
         if !self.default_locked() {
             self.values.default = !self.values.default;
@@ -927,46 +823,15 @@ impl ProfileEditor {
                 }
             },
         };
-        let attachments_dir = optional(Field::AttachmentsDir);
-        let remote = match self.values.remote {
-            RemoteKind::Local => None,
-            RemoteKind::Ssh => {
-                let host = text(Field::SshHost);
-                if host.is_empty() {
-                    errors.push(Invalid::field(Field::SshHost, "the host can't be empty"));
-                }
-                let port = match optional(Field::SshPort) {
-                    None => None,
-                    Some(t) => match t.parse::<u16>() {
-                        Ok(port) if port >= 1 => Some(port),
-                        _ => {
-                            errors.push(Invalid::field(Field::SshPort, "use a number from 1 to 65535"));
-                            None
-                        }
-                    },
-                };
-                Some(RemoteTarget::Ssh {
-                    host: host.to_string(),
-                    user: optional(Field::SshUser),
-                    port,
-                    identity_file: optional(Field::SshIdentity),
-                    ssh_args: words(Field::SshArgs, &mut errors),
-                    connect_at_launch: self.values.connect_at_launch,
-                    attachments_dir,
-                })
-            }
-            RemoteKind::Container => {
-                let container = text(Field::Container);
-                if container.is_empty() {
-                    errors.push(Invalid::field(Field::Container, "the container can't be empty"));
-                }
-                Some(RemoteTarget::Container {
-                    engine: self.values.engine.clone(),
-                    container: container.to_string(),
-                    user: optional(Field::ContainerUser),
-                    connect_at_launch: self.values.connect_at_launch,
-                    attachments_dir,
-                })
+        let remote = match &self.values.remote {
+            RemotePick::Local => None,
+            RemotePick::Named(name) => Some(RemoteRef::Named(name.clone())),
+            RemotePick::Inline => {
+                errors.push(Invalid::field(
+                    Field::Remote,
+                    "the inline remote table is no longer read: define it under Remotes, then choose it here",
+                ));
+                None
             }
         };
         let options = if agent { self.options_result(&mut errors) } else { std::collections::BTreeMap::new() };
@@ -1072,6 +937,9 @@ pub struct ProfilesState {
     /// The profiles to list (read-only) when the file can't be read: the
     /// config in effect's.
     fallback: Vec<Profile>,
+    /// The remotes the file defines, which a profile can name; `None` when
+    /// the file can't be read, so the list marks none of them undefined.
+    remotes: Option<Vec<RemoteOption>>,
 }
 
 impl ProfilesState {
@@ -1086,6 +954,7 @@ impl ProfilesState {
             read_only: None,
             renames: Vec::new(),
             fallback,
+            remotes: None,
         };
         state.reload(path, text, fallback_default);
         state.select_index(state.default_index());
@@ -1103,6 +972,17 @@ impl ProfilesState {
             let read = config_edit::profiles(&doc).map_err(|shape| shape.describe(path))?;
             Ok((doc, read))
         });
+        // The remotes the choice lists: read apart, so a bad remote or an
+        // error in another part of the file doesn't hide the rest.
+        self.remotes = config_edit::document_in(path, text)
+            .ok()
+            .and_then(|doc| config_edit::named_remotes(&doc).ok())
+            .map(|remotes| {
+                remotes
+                    .into_iter()
+                    .map(|(name, remote)| RemoteOption { name, target: remote.ok().map(|remote| remote.target.text()) })
+                    .collect()
+            });
         let read = match read {
             Ok((doc, read)) => {
                 self.read_only = None;
@@ -1204,7 +1084,10 @@ impl ProfilesState {
             .map(|(ix, entry)| ProfileRow {
                 name: entry.name.clone(),
                 detail: match &entry.profile {
-                    Ok(p) => p.description(),
+                    Ok(p) => p.description_with(&|name| match &self.remotes {
+                        Some(remotes) => remote_shown(name, remotes),
+                        None => name.to_string(),
+                    }),
                     Err(e) => e.clone(),
                 },
                 readable: entry.profile.is_ok(),
@@ -1270,7 +1153,8 @@ impl ProfilesState {
     }
 
     fn open_editor(&mut self, profile: &Profile, target: Target, default: bool, themes: &[String]) {
-        self.mode = Mode::Editor(ProfileEditor::new(profile, target, default, self.selected.clone(), themes));
+        let remotes = self.remotes.clone().unwrap_or_default();
+        self.mode = Mode::Editor(ProfileEditor::new(profile, target, default, self.selected.clone(), themes, &remotes));
     }
 
     /// The selected profile, of either type.
@@ -1457,6 +1341,8 @@ impl ProfilesState {
             ConfigEdit::SetGlobalTheme { .. }
             | ConfigEdit::SaveTheme { .. }
             | ConfigEdit::DeleteTheme { .. }
+            | ConfigEdit::SaveRemote { .. }
+            | ConfigEdit::DeleteRemote { .. }
             | ConfigEdit::SetFonts(_)
             | ConfigEdit::SetClipboard(_) => {}
         }
@@ -1481,7 +1367,8 @@ impl ProfilesState {
             | Btn::Keep
             | Btn::ConfirmDelete
             | Btn::Clear
-            | Btn::Discard => true,
+            | Btn::Discard
+            | Btn::Rename => true,
         }
     }
 
@@ -1521,14 +1408,16 @@ impl ProfilesState {
                     "-".to_string()
                 };
                 format!(
-                    "--- settings section={section} mode=editor name={:?} field={:?} theme={:?} default={} remote={} connect_at_launch={} kind={} terminals={} options={} share={} invalid={:?} can_save={} error={:?}\n",
+                    "--- settings section={section} mode=editor name={:?} field={:?} theme={:?} default={} remote={} kind={} terminals={} options={} share={} invalid={:?} can_save={} error={:?}\n",
                     editor.text(Field::Name),
                     field,
                     editor.theme().unwrap_or("follow global"),
                     editor.is_default(),
-                    remote_label(editor.values.remote),
-                    // Not shown for a local profile.
-                    if editor.values.remote == RemoteKind::Local { "-".to_string() } else { editor.connect_at_launch().to_string() },
+                    match editor.remote() {
+                        RemotePick::Local => "none",
+                        RemotePick::Named(name) => name.as_str(),
+                        RemotePick::Inline => "inline-table",
+                    },
                     kind_label(editor.kind()),
                     terminals,
                     options,
@@ -1568,7 +1457,7 @@ use brindle_ui::{
 };
 
 /// The fields shown as a select rather than text.
-const SELECT_FIELDS: [Field; 4] = [Field::Theme, Field::Type, Field::Remote, Field::Engine];
+const SELECT_FIELDS: [Field; 3] = [Field::Theme, Field::Type, Field::Remote];
 
 /// One option row's controls: its inputs and remove button, kept by the
 /// row's id, with the subscriptions that carry their text to the model.
@@ -1718,28 +1607,14 @@ impl SettingsDialog {
     fn profile_field_handle(&self, editor: &ProfileEditor, field: Field, cx: &App) -> Option<FocusHandle> {
         match field {
             Field::Default => (!editor.default_locked()).then(|| self.default_handle.clone()),
-            Field::ConnectAtLaunch => Some(self.connect_handle.clone()),
             Field::Terminals => Some(self.terminals_handle.clone()),
             Field::ShareProcess => Some(self.share_process_handle.clone()),
-            Field::Theme | Field::Type | Field::Remote | Field::Engine => {
-                self.profile_select(field).map(|s| s.focus_handle(cx))
-            }
+            Field::Theme | Field::Type | Field::Remote => self.profile_select(field).map(|s| s.focus_handle(cx)),
             // The rows' controls are stops of their own ([`Self::profile_field_stops`]).
             Field::Options => None,
-            Field::Name
-            | Field::Command
-            | Field::Args
-            | Field::Cwd
-            | Field::Env
-            | Field::FontSize
-            | Field::SshHost
-            | Field::SshUser
-            | Field::SshPort
-            | Field::SshIdentity
-            | Field::SshArgs
-            | Field::Container
-            | Field::ContainerUser
-            | Field::AttachmentsDir => self.profile_input(field).map(|i| i.focus_handle(cx)),
+            Field::Name | Field::Command | Field::Args | Field::Cwd | Field::Env | Field::FontSize => {
+                self.profile_input(field).map(|i| i.focus_handle(cx))
+            }
         }
     }
 
@@ -1765,6 +1640,14 @@ impl SettingsDialog {
         for field in editor.visible_fields() {
             match field {
                 Field::Options => stops.extend(self.option_stops(editor, cx)),
+                // The choice, then Edit remote while the remote is one the
+                // file defines.
+                Field::Remote => {
+                    stops.extend(self.profile_field_handle(editor, field, cx));
+                    if editor.remote_to_edit().is_some() {
+                        stops.push(self.edit_remote_handle.clone());
+                    }
+                }
                 Field::Name
                 | Field::Type
                 | Field::Command
@@ -1774,17 +1657,6 @@ impl SettingsDialog {
                 | Field::Theme
                 | Field::FontSize
                 | Field::Default
-                | Field::Remote
-                | Field::SshHost
-                | Field::SshUser
-                | Field::SshPort
-                | Field::SshIdentity
-                | Field::SshArgs
-                | Field::Engine
-                | Field::Container
-                | Field::ContainerUser
-                | Field::ConnectAtLaunch
-                | Field::AttachmentsDir
                 | Field::Terminals
                 | Field::ShareProcess => stops.extend(self.profile_field_handle(editor, field, cx)),
             }
@@ -2008,28 +1880,15 @@ impl SettingsDialog {
         let row = |this: &Self, field: Field, cx: &mut Context<Self>| -> AnyElement {
             let error = error_for(field);
             let control: AnyElement = match field {
-                Field::Theme | Field::Type | Field::Remote | Field::Engine => {
+                Field::Theme | Field::Type => {
                     this.choice_slot(field).flex_1().min_w_0().hit_target(field_name(field.label())).into_any_element()
                 }
+                Field::Remote => this.render_remote_choice(editor, cx),
                 Field::Default => this.render_default_toggle(editor, cx),
-                Field::ConnectAtLaunch => this.render_connect_toggle(editor, cx),
                 Field::Terminals => this.render_terminals_toggle(editor, cx),
                 Field::ShareProcess => this.render_share_process_toggle(editor, cx),
                 Field::Options => this.render_options(editor, &errors, cx),
-                Field::AttachmentsDir
-                | Field::Name
-                | Field::Command
-                | Field::Args
-                | Field::Cwd
-                | Field::Env
-                | Field::FontSize
-                | Field::SshHost
-                | Field::SshUser
-                | Field::SshPort
-                | Field::SshIdentity
-                | Field::SshArgs
-                | Field::Container
-                | Field::ContainerUser => div()
+                Field::Name | Field::Command | Field::Args | Field::Cwd | Field::Env | Field::FontSize => div()
                     .flex_1()
                     .min_w_0()
                     .children(this.profile_input(field).map(|input| Input::new(input).invalid(error.is_some())))
@@ -2200,37 +2059,29 @@ impl SettingsDialog {
         switch_row(switch, NOTE)
     }
 
-    /// The "Connect at launch" switch and its note.
-    fn render_connect_toggle(&self, editor: &ProfileEditor, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.ui_theme().muted_foreground;
-        let toggle = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            this.edit_profile(window, cx, |e| e.toggle_connect_at_launch());
-        };
+    /// The Remote choice: the select, the target of the remote it names
+    /// beneath it, why an inline table has none chosen, and Edit remote.
+    fn render_remote_choice(&self, editor: &ProfileEditor, cx: &mut Context<Self>) -> AnyElement {
+        let edit = editor.remote_to_edit().map(str::to_string);
         div()
             .flex()
+            .flex_col()
             .flex_1()
             .min_w_0()
-            .items_center()
-            .gap_2()
             .child(
-                Switch::new("profile-connect-at-launch", Field::ConnectAtLaunch.label(), editor.connect_at_launch())
-                    .focus(&self.connect_handle)
-                    .on_click(cx.listener(move |this, _: &bool, window, cx| toggle(this, window, cx)))
-                    .hit_target(field_name(Field::ConnectAtLaunch.label())),
+                UiField::new()
+                    .orientation(FieldOrientation::Horizontal)
+                    .child(self.choice_slot(Field::Remote).flex_1().min_w_0().hit_target(field_name(Field::Remote.label())))
+                    .children(edit.map(|name| {
+                        Button::new("profile-edit-remote", "Edit remote")
+                            .variant(ButtonVariant::Outline)
+                            .size(ButtonSize::Sm)
+                            .focus(&self.edit_remote_handle)
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_remote(&name, window, cx)))
+                            .hit_target(field_name("Edit remote"))
+                    })),
             )
-            .child(
-                div()
-                    .id("profile-connect-at-launch-note")
-                    .text_xs()
-                    .text_color(muted)
-                    // The note is the switch's label: a click on it toggles too.
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        window.focus(&this.connect_handle, cx);
-                        toggle(this, window, cx)
-                    }))
-                    .child("Connect when Brindle starts, not on first use"),
-            )
+            .children(editor.remote_target().map(|target| FieldDescription::new(target.to_string())))
             .into_any_element()
     }
 
@@ -2555,203 +2406,137 @@ theme = "gone"
         assert_eq!(visible[visible.len() - 2..], [Field::FontSize, Field::Default]);
     }
 
-    #[test]
-    fn ssh_target_is_written_and_read_back() {
-        let mut f = Fixture::new(CONFIG);
-        let mut state = f.state();
-        let editor = edit(&mut state, "Work");
-        assert_eq!(editor.remote_kind(), RemoteKind::Local);
-        assert!(!editor.visible_fields().contains(&Field::SshHost));
-        editor.choose(Field::Remote, 1);
-        assert_eq!(editor.remote_kind(), RemoteKind::Ssh);
-        assert!(editor.visible_fields().contains(&Field::SshHost));
-        assert!(!editor.visible_fields().contains(&Field::Container));
-        editor.set_text(Field::SshHost, "A8");
-        editor.set_text(Field::SshUser, "ubuntu");
-        editor.set_text(Field::SshPort, "2222");
-        editor.set_text(Field::SshArgs, "-J 'my bastion'");
-        f.save(&mut state).unwrap();
-        match &f.config().profiles[2].remote {
-            Some(RemoteTarget::Ssh { host, user, port, identity_file, ssh_args, connect_at_launch, attachments_dir: None }) => {
-                assert_eq!((host.as_str(), user.as_deref(), *port), ("A8", Some("ubuntu"), Some(2222)));
-                assert!(!connect_at_launch);
-                assert_eq!(identity_file, &None);
-                assert_eq!(ssh_args, &["-J", "my bastion"]);
-            }
-            other => panic!("expected ssh, got {other:?}"),
-        }
-        // Opening it again shows the same values.
-        let editor = edit(&mut state, "Work");
-        assert_eq!(editor.remote_kind(), RemoteKind::Ssh);
-        assert_eq!(editor.text(Field::SshPort), "2222");
-        assert_eq!(editor.text(Field::SshArgs), "-J 'my bastion'");
+    /// The remotes the file defines, which a profile can name.
+    const REMOTES: &str = r#"
+[remotes.A8]
+type = "ssh"
+host = "A8"
+connect_at_launch = true
+
+[remotes.box]
+type = "container"
+container = "box"
+"#;
+
+    fn with_remotes(config: &str) -> String {
+        format!("{config}{REMOTES}")
     }
 
-    /// 8.1: editing a profile that connects at launch, through either kind
-    /// of target, keeps `connect_at_launch` when its switch isn't touched,
-    /// and one that doesn't still doesn't.
+    /// The Remote choice lists `none`, then the remotes the file defines
+    /// that can be read, and a profile names one by its name alone.
     #[test]
-    fn saving_an_edit_keeps_connect_at_launch() {
-        let text = "[[profiles]]\nname = \"Shell\"\n\
-                    [[profiles]]\nname = \"A8\"\nremote = { type = \"ssh\", host = \"A8\", connect_at_launch = true }\n\
-                    [[profiles]]\nname = \"box\"\nremote = { type = \"container\", container = \"box\", connect_at_launch = true }\n\
-                    [[profiles]]\nname = \"B9\"\nremote = { type = \"ssh\", host = \"B9\" }\n";
-        let mut f = Fixture::new(text);
+    fn a_remote_is_chosen_by_name_and_written_as_one() {
+        let mut f = Fixture::new(&with_remotes(CONFIG));
         let mut state = f.state();
-        for name in ["A8", "box", "B9"] {
+        let editor = edit(&mut state, "Work");
+        assert_eq!(editor.choice_labels(Field::Remote, &[]), ["none", "A8", "box"]);
+        assert_eq!((editor.remote(), editor.choice_index(Field::Remote)), (&RemotePick::Local, Some(0)));
+        assert_eq!(editor.remote_target(), None);
+        assert!(editor.visible_fields().contains(&Field::Remote));
+        editor.choose(Field::Remote, 1);
+        assert_eq!((editor.remote_target(), editor.remote_to_edit()), (Some("ssh:A8"), Some("A8")));
+        assert!(editor.dirty());
+        f.save(&mut state).unwrap();
+        assert_eq!(f.config().profiles[2].remote, Some(RemoteRef::Named("A8".into())));
+        assert!(f.text().contains("remote = \"A8\""), "{}", f.text());
+        // The remote's own table is untouched by the profile's save.
+        assert!(f.text().contains("[remotes.A8]") && f.text().contains("connect_at_launch = true"), "{}", f.text());
+
+        // Opened again it shows the remote, and choosing another then none.
+        let editor = edit(&mut state, "Work");
+        assert_eq!((editor.choice_index(Field::Remote), editor.remote_target()), (Some(1), Some("ssh:A8")));
+        assert!(!editor.dirty());
+        editor.choose(Field::Remote, 2);
+        assert_eq!(editor.remote_target(), Some("container:box"));
+        f.save(&mut state).unwrap();
+        assert_eq!(f.config().profiles[2].remote, Some(RemoteRef::Named("box".into())));
+        let editor = edit(&mut state, "Work");
+        editor.choose(Field::Remote, 0);
+        f.save(&mut state).unwrap();
+        assert_eq!(f.config().profiles[2].remote, None);
+        assert!(!f.text().contains("remote = "), "{}", f.text());
+    }
+
+    /// Saving another edit of a profile that names a remote keeps the
+    /// remote, whether or not the file defines it.
+    #[test]
+    fn saving_an_edit_keeps_the_remote_a_profile_names() {
+        let text = with_remotes(
+            "[[profiles]]\nname = \"A8\"\nremote = \"A8\"\n[[profiles]]\nname = \"lab\"\nremote = \"lab\"\n",
+        );
+        let mut f = Fixture::new(&text);
+        let mut state = f.state();
+        for name in ["A8", "lab"] {
             edit(&mut state, name).set_text(Field::Cwd, "/srv");
             f.save(&mut state).unwrap();
         }
-        // The kind changed too: SSH to a container, the setting kept.
-        let editor = edit(&mut state, "A8");
-        editor.choose_remote(RemoteKind::Container);
-        editor.set_text(Field::Container, "a8box");
-        f.save(&mut state).unwrap();
         let config = f.config();
-        let eager: Vec<(&str, bool, Option<&str>)> = config.profiles[1..]
-            .iter()
-            .map(|p| (p.name.as_str(), p.remote.as_ref().unwrap().connects_at_launch(), p.cwd.as_deref()))
-            .collect();
-        assert_eq!(eager, [("A8", true, Some("/srv")), ("box", true, Some("/srv")), ("B9", false, Some("/srv"))]);
-        assert!(matches!(config.profiles[1].remote, Some(RemoteTarget::Container { .. })));
-        assert_eq!(f.text().matches("connect_at_launch = true").count(), 2, "{}", f.text());
-        assert!(!f.text().contains("connect_at_launch = false"), "{}", f.text());
+        let named: Vec<(&str, Option<&RemoteRef>, Option<&str>)> =
+            config.profiles.iter().map(|p| (p.name.as_str(), p.remote.as_ref(), p.cwd.as_deref())).collect();
+        assert_eq!(
+            named,
+            [
+                ("A8", Some(&RemoteRef::Named("A8".into())), Some("/srv")),
+                ("lab", Some(&RemoteRef::Named("lab".into())), Some("/srv")),
+            ]
+        );
+        assert_eq!(f.text().matches("[remotes.").count(), 2, "{}", f.text());
     }
 
-    /// 8.4: the "Connect at launch" switch is shown for `ssh` and
-    /// `container`, hidden for `none`, and is a stop (the editor's stops are
-    /// its visible fields in order) after the kind's own fields.
+    /// A name the file doesn't define stays chosen, marked, so the profile
+    /// isn't changed by being opened; there is no remote to edit.
     #[test]
-    fn connect_at_launch_switch_shows_per_kind() {
-        let f = Fixture::new(CONFIG);
+    fn a_remote_the_file_does_not_define_is_marked_and_kept() {
+        let f = Fixture::new(&with_remotes("[[profiles]]\nname = \"lab\"\nremote = \"lab\"\n"));
         let mut state = f.state();
-        let editor = edit(&mut state, "Work");
-        assert_eq!(editor.remote_kind(), RemoteKind::Local);
-        assert!(!editor.visible_fields().contains(&Field::ConnectAtLaunch));
-        editor.choose_remote(RemoteKind::Ssh);
-        let visible = editor.visible_fields();
-        let at = visible.iter().position(|f| *f == Field::ConnectAtLaunch).expect("shown for ssh");
-        assert_eq!(visible[at - 1], Field::SshArgs, "after the last ssh field");
-        assert_eq!(visible[at + 1], Field::Command, "before the profile's own fields");
-        editor.choose_remote(RemoteKind::Container);
-        let visible = editor.visible_fields();
-        let at = visible.iter().position(|f| *f == Field::ConnectAtLaunch).expect("shown for container");
-        assert_eq!(visible[at - 1], Field::ContainerUser, "after the last container field");
-        assert_eq!(visible.iter().filter(|f| **f == Field::ConnectAtLaunch).count(), 1);
-        editor.choose_remote(RemoteKind::Local);
-        assert!(!editor.visible_fields().contains(&Field::ConnectAtLaunch));
-    }
-
-    /// 8.4, the spec's scenario: an SSH host `A8` with the switch on saves
-    /// `connect_at_launch = true`; off writes no key; a toggle makes the
-    /// editor dirty and survives a trip through `none`.
-    #[test]
-    fn connect_at_launch_switch_is_written_only_when_on() {
-        let mut f = Fixture::new(CONFIG);
-        let mut state = f.state();
-        let editor = edit(&mut state, "Work");
-        editor.choose_remote(RemoteKind::Ssh);
-        editor.set_text(Field::SshHost, "A8");
-        assert!(!editor.connect_at_launch());
-        f.save(&mut state).unwrap();
-        assert!(!f.text().contains("connect_at_launch"), "{}", f.text());
-
-        let editor = edit(&mut state, "Work");
+        let editor = edit(&mut state, "lab");
+        assert_eq!(editor.choice_labels(Field::Remote, &[]), ["none", "A8", "box", "lab (not defined)"]);
+        assert_eq!(editor.choice_index(Field::Remote), Some(3));
+        assert_eq!((editor.remote_target(), editor.remote_to_edit()), (None, None));
         assert!(!editor.dirty());
-        editor.toggle_connect_at_launch();
-        assert!(editor.connect_at_launch() && editor.dirty());
-        // Through none and back, the switch is as it was left.
-        editor.choose_remote(RemoteKind::Local);
-        editor.choose_remote(RemoteKind::Ssh);
-        assert!(editor.connect_at_launch());
-        f.save(&mut state).unwrap();
-        assert!(f.text().contains(r#"remote = { type = "ssh", host = "A8", connect_at_launch = true }"#), "{}", f.text());
-        assert_eq!(f.config().profiles[2].remote.as_ref().map(RemoteTarget::connects_at_launch), Some(true));
+        assert!(invalid(&state).is_empty());
+        // The list says so too.
+        let rows = state.rows();
+        assert!(rows[0].detail.starts_with("lab (not defined) · "), "{}", rows[0].detail);
+    }
 
-        // Opened again it shows on, and turning it off removes the key.
-        let editor = edit(&mut state, "Work");
-        assert!(editor.connect_at_launch() && !editor.dirty());
-        editor.toggle_connect_at_launch();
+    /// A profile that still has an inline remote table opens with no remote
+    /// chosen and can't be saved until it has one; its table is not read.
+    #[test]
+    fn an_inline_remote_table_has_no_choice_and_blocks_save() {
+        let text = with_remotes(
+            "[[profiles]]\nname = \"old\"\nremote = { type = \"ssh\", host = \"A8\" }\n",
+        );
+        let mut f = Fixture::new(&text);
+        let mut state = f.state();
+        assert!(state.rows()[0].detail.contains("inline table (not read)"), "{}", state.rows()[0].detail);
+        let editor = edit(&mut state, "old");
+        assert_eq!((editor.remote(), editor.choice_index(Field::Remote)), (&RemotePick::Inline, None));
+        assert_eq!(editor.remote_to_edit(), None);
+        assert_eq!(invalid(&state), [Field::Remote]);
+        let line = state.describe(&None, "Remote");
+        assert!(line.contains("remote=inline-table") && line.contains("invalid=[\"Remote\"]"), "{line}");
+        assert!(f.save(&mut state).is_err());
+        // Choosing a defined remote replaces the table.
+        let editor = state.editor_mut().unwrap();
+        editor.choose(Field::Remote, 1);
+        assert!(invalid(&state).is_empty());
         f.save(&mut state).unwrap();
-        assert!(!f.text().contains("connect_at_launch"), "{}", f.text());
-        assert!(f.text().contains(r#"remote = { type = "ssh", host = "A8" }"#), "{}", f.text());
-
-        // The container kind writes it the same way, and `none` drops it
-        // with the rest of the target.
-        let editor = edit(&mut state, "Work");
-        editor.choose_remote(RemoteKind::Container);
-        editor.set_text(Field::Container, "box");
-        editor.toggle_connect_at_launch();
-        f.save(&mut state).unwrap();
-        assert!(f.text().contains("connect_at_launch = true"), "{}", f.text());
-        let editor = edit(&mut state, "Work");
-        editor.choose_remote(RemoteKind::Local);
-        f.save(&mut state).unwrap();
-        assert!(!f.text().contains("remote") && !f.text().contains("connect_at_launch"), "{}", f.text());
+        assert_eq!(f.config().profiles[0].remote, Some(RemoteRef::Named("A8".into())));
+        assert!(!f.text().contains("type = \"ssh\", host"), "{}", f.text());
     }
 
     #[test]
-    fn connect_at_launch_shows_in_the_dump() {
-        let f = Fixture::new(CONFIG);
+    fn the_remote_shows_in_the_dump() {
+        let f = Fixture::new(&with_remotes(CONFIG));
         let mut state = f.state();
         edit(&mut state, "Work");
-        let line = state.describe(&None, "Connect at launch");
-        assert!(line.contains("remote=none connect_at_launch=-"), "{line}");
-        let editor = state.editor_mut().unwrap();
-        editor.choose_remote(RemoteKind::Ssh);
-        editor.toggle_connect_at_launch();
-        let line = state.describe(&None, "Connect at launch");
-        assert!(line.contains("remote=ssh connect_at_launch=true"), "{line}");
-    }
-
-    #[test]
-    fn container_target_and_removal() {
-        let mut f = Fixture::new(CONFIG);
-        let mut state = f.state();
-        let editor = edit(&mut state, "Work");
-        editor.choose(Field::Remote, 2);
-        assert_eq!(editor.remote_kind(), RemoteKind::Container);
-        editor.set_text(Field::Container, "my-box");
-        editor.choose(Field::Engine, 1);
-        f.save(&mut state).unwrap();
-        assert_eq!(
-            f.config().profiles[2].remote,
-            Some(RemoteTarget::Container {
-                engine: "podman".into(),
-                container: "my-box".into(),
-                user: None,
-                connect_at_launch: false,
-                attachments_dir: None,
-            })
-        );
-        let editor = edit(&mut state, "Work");
-        assert_eq!((editor.remote_kind(), editor.engine()), (RemoteKind::Container, "podman"));
-        editor.choose_remote(RemoteKind::Local);
-        f.save(&mut state).unwrap();
-        assert_eq!(f.config().profiles[2].remote, None);
-        assert!(!f.text().contains("remote"));
-    }
-
-    #[test]
-    fn remote_validation() {
-        let f = Fixture::new(CONFIG);
-        let mut state = f.state();
-        let editor = edit(&mut state, "Work");
-        editor.choose_remote(RemoteKind::Ssh);
-        assert_eq!(invalid(&state), [Field::SshHost]);
-        let editor = state.editor_mut().unwrap();
-        editor.set_text(Field::SshHost, "A8");
-        editor.set_text(Field::SshPort, "70000");
-        assert_eq!(invalid(&state), [Field::SshPort]);
-        let editor = state.editor_mut().unwrap();
-        editor.set_text(Field::SshPort, "0");
-        assert_eq!(invalid(&state), [Field::SshPort]);
-        let editor = state.editor_mut().unwrap();
-        editor.set_text(Field::SshPort, "");
-        assert!(invalid(&state).is_empty());
-        let editor = state.editor_mut().unwrap();
-        editor.choose_remote(RemoteKind::Container);
-        assert_eq!(invalid(&state), [Field::Container]);
+        let line = state.describe(&None, "Remote");
+        assert!(line.contains("remote=none kind=terminal"), "{line}");
+        assert!(!line.contains("connect_at_launch"), "{line}");
+        state.editor_mut().unwrap().choose(Field::Remote, 1);
+        let line = state.describe(&None, "Remote");
+        assert!(line.contains("remote=A8 kind=terminal"), "{line}");
     }
 
     /// A select's index is the option the editor shows, and choosing an
@@ -2773,18 +2558,8 @@ theme = "gone"
         // Out of range changes nothing.
         editor.choose(Field::Theme, 9);
         assert_eq!(editor.theme(), Some("tokyo-night"));
-        for field in [Field::Remote, Field::Engine] {
-            assert_eq!(editor.choice_index(field), Some(0), "{field:?}");
-            for ix in 0..editor.choice_count(field) {
-                editor.choose(field, ix);
-                assert_eq!(editor.choice_index(field), Some(ix), "{field:?}");
-            }
-            editor.choose(field, 0);
-        }
-        // Choosing a remote kind shows its fields.
-        editor.choose(Field::Remote, 1);
-        assert_eq!(editor.remote_kind(), RemoteKind::Ssh);
-        assert!(editor.visible_fields().contains(&Field::SshHost));
+        // With no remote defined, `none` is the only choice.
+        assert_eq!((editor.choice_count(Field::Remote), editor.choice_index(Field::Remote)), (1, Some(0)));
         // Text fields aren't choices.
         assert_eq!((editor.choice_count(Field::Cwd), editor.choice_index(Field::Cwd)), (0, None));
     }
@@ -3054,7 +2829,7 @@ theme = "gone"
         assert!(editor.default_note().starts_with("New tabs use this profile."));
         assert_eq!(editor.theme_labels(&themes()), ["follow global", "brindle-dark", "tokyo-night", "mine", "gone (missing)"]);
         assert_eq!(editor.choice_labels(Field::Theme, &themes()), editor.theme_labels(&themes()));
-        assert_eq!(editor.choice_labels(Field::Remote, &themes()), ["none", "ssh", "container"]);
+        assert_eq!(editor.choice_labels(Field::Remote, &themes()), ["none"]);
         assert!(editor.choice_labels(Field::Cwd, &themes()).is_empty());
         state.discard();
         let editor = edit(&mut state, "htop");
@@ -3182,22 +2957,18 @@ quoted = "true"
         let editor = state.editor_mut().unwrap();
         let shows = |editor: &ProfileEditor, field| editor.visible_fields().contains(&field);
         assert!(shows(editor, Field::Type));
-        assert!(!shows(editor, Field::Options) && !shows(editor, Field::Terminals) && !shows(editor, Field::AttachmentsDir));
+        assert!(!shows(editor, Field::Options) && !shows(editor, Field::Terminals));
         assert!(!shows(editor, Field::ShareProcess), "a terminal profile has no Share agent process switch");
         editor.choose(Field::Type, 1);
         assert_eq!((editor.kind(), editor.title().as_str()), (ProfileKind::Agent, "New agent profile"));
-        assert!(shows(editor, Field::Options) && shows(editor, Field::Terminals) && !shows(editor, Field::AttachmentsDir));
+        assert!(shows(editor, Field::Options) && shows(editor, Field::Terminals));
         let fields = editor.visible_fields();
         let at = |field| fields.iter().position(|f| *f == field);
         assert_eq!(at(Field::ShareProcess), at(Field::Terminals).map(|n| n + 1), "beside Run commands: {fields:?}");
         assert_eq!(editor.choice_index(Field::Type), Some(1));
         assert_eq!(editor.choice_labels(Field::Type, &[]), ["terminal", "agent"]);
-        for remote in [RemoteKind::Ssh, RemoteKind::Container] {
-            editor.choose_remote(remote);
-            assert!(shows(editor, Field::AttachmentsDir), "{remote:?}");
-        }
+        assert!(shows(editor, Field::Remote), "the remote is a profile's choice, whatever its type");
         editor.choose(Field::Type, 0);
-        assert!(!shows(editor, Field::AttachmentsDir), "an agent's only");
         // A saved profile has no Type, and can't change it.
         let mut state = agent_editor(&f);
         let editor = state.editor_mut().unwrap();
@@ -3397,7 +3168,7 @@ quoted = "true"
         let mut state = agent_editor(&f);
         let line = state.describe(&None, "option 1 key");
         assert!(
-            line.contains("connect_at_launch=- kind=agent terminals=on options=[Fast mode=true, model=fast, quoted=true] share=on invalid=[]"),
+            line.contains("kind=agent terminals=on options=[Fast mode=true, model=fast, quoted=true] share=on invalid=[]"),
             "{line}"
         );
         let editor = state.editor_mut().unwrap();

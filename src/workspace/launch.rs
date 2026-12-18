@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use crate::{FirstPrompt, LaunchOption};
 use crate::agent::model::LaunchChoice;
 use crate::agent::spawn::OpenedBy;
-use crate::config::ProfileKind;
+use crate::config::{ProfileKind, RemoteProblem};
 use crate::server::Host;
 
 /// What a launch asks of its tab beyond its profile.
@@ -62,6 +62,13 @@ pub fn launch_plan(kind: ProfileKind, with: LaunchWith) -> LaunchPlan {
             LaunchPlan::Agent { opened: OpenedBy::Window, first: None, choose: None, options: Vec::new() }
         }
     }
+}
+
+/// What the tab of a launch (or a restored zone) that is refused says, on
+/// its notice line: `problem` is why no endpoint could be named for it. The
+/// profile is never run on this machine in its place (`railway R6`).
+pub fn refused_text(problem: &RemoteProblem) -> String {
+    format!("Brindle did not start this tab: {problem}\r\n")
 }
 
 /// The directory an agent tab on `host` is asked to start in: the one the
@@ -138,7 +145,7 @@ pub enum NewTabCwd {
 pub fn new_tab_cwd(requested: Option<PathBuf>, host: &Host, pins: bool) -> NewTabCwd {
     let usable = requested.filter(|cwd| match host {
         Host::Local => true,
-        Host::Remote(_) => {
+        Host::Remote { .. } => {
             let cwd = cwd.to_string_lossy();
             cwd.starts_with('/') || cwd == "~" || cwd.starts_with("~/")
         }
@@ -170,17 +177,9 @@ mod tests {
     }
 
     fn hosts() -> [Host; 3] {
-        let ssh = RemoteTarget::Ssh {
-            host: "A8".into(),
-            user: None,
-            port: None,
-            identity_file: None,
-            ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
-        };
-        let container =
-            RemoteTarget::Container { engine: "docker".into(), container: "box".into(), user: None, connect_at_launch: false, attachments_dir: None };
-        [Host::Local, Host::Remote(ssh), Host::Remote(container)]
+        let ssh = RemoteTarget::Ssh { host: "A8".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() };
+        let container = RemoteTarget::Container { engine: "docker".into(), container: "box".into(), user: None };
+        [Host::Local, Host::named("A8", ssh), Host::named("box", container)]
     }
 
     /// Over every host kind, request and pin: what the window then does
@@ -202,6 +201,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_refused_tab_says_why_and_never_names_this_machine_as_the_place() {
+        let unknown = refused_text(&RemoteProblem::Unknown("gone".into()));
+        assert_eq!(unknown, "Brindle did not start this tab: remote `gone` isn't defined in the config\r\n");
+        let inline = refused_text(&RemoteProblem::InlineTable);
+        assert!(inline.contains("inline remote table is no longer read") && inline.contains("[remotes.<name>]"), "{inline}");
     }
 
     #[test]

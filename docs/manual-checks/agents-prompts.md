@@ -45,7 +45,7 @@ scripts/run-throwaway.sh --config /tmp/agents-check.toml
 
 Use the profiles from `agents.md`'s Setup:
 - **Windows:** run the npx agents through `command = "cmd"`, `args = ["/c", "npx", …]`.
-- **Remote zones:** add one SSH profile (`remote = { type = "ssh", host = "<host>" }`). Also add one container profile (Docker Desktop on Windows), for the remote checks in sections 3 and 4.
+- **Remote zones:** add one SSH profile (`remote = "<name>"` naming a `[remotes.<name>]` of `type = "ssh"` and `host = "<host>"`). Also add one container profile (Docker Desktop on Windows), for the remote checks in sections 3 and 4.
 - **Agents:** use Claude only on Haiku, and sparingly.
 
 ### Keeping a run's record

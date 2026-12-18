@@ -584,7 +584,7 @@ impl Terminal {
                 },
                 Box::new(sink),
             ),
-            Host::Remote(_) => crate::server::client::Session::start(connect, move || request, Box::new(sink)),
+            Host::Remote { .. } => crate::server::client::Session::start(connect, move || request, Box::new(sink)),
         };
         let backend = Backend::Server { session, closing, host: host.clone(), laid_out };
         Self::new(term, listener, rx, backend, parser, marks, size, theme, config, cx)
@@ -1413,7 +1413,7 @@ impl Terminal {
                 }
             },
             #[cfg(any(target_os = "linux", windows))]
-            Backend::Server { session, host: Host::Remote(_), .. } => self
+            Backend::Server { session, host: Host::Remote { .. }, .. } => self
                 .marks
                 .lock()
                 .reported_dir()
@@ -1435,7 +1435,7 @@ impl Terminal {
                 process::LOCAL_DIRECTORY == process::LocalDirectory::Reported
             }
             #[cfg(any(target_os = "linux", windows))]
-            Backend::Server { host: Host::Remote(_), .. } => false,
+            Backend::Server { host: Host::Remote { .. }, .. } => false,
             Backend::Remote => false,
         }
     }
@@ -2196,16 +2196,16 @@ mod tests {
 
         use std::path::{Path, PathBuf};
 
-        let a8 = RemoteTarget::Ssh { host: "A8".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new(), connect_at_launch: false, attachments_dir: None };
+        let a8 = RemoteTarget::Ssh { host: "A8".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() };
         let profile = Profile {
             name: "htop".into(),
             command: Some("htop".into()),
             cwd: Some("/srv/logs".into()),
-            remote: Some(a8.clone()),
+            remote: Some(crate::config::RemoteRef::Named("A8".into())),
             ..Default::default()
         };
         let config = Config::default();
-        let remote_host = Host::Remote(a8);
+        let remote_host = Host::named("A8", a8);
         // The request as it is sent: this machine's with its directory
         // checked against `here`, the directories this machine has, as the
         // thread that starts the session checks it; a remote host's as it
@@ -2220,7 +2220,7 @@ mod tests {
                         request.cwd.as_deref().is_some_and(|dir| here.iter().any(|here| Path::new(dir) == Path::new(here)));
                     with_checked_dir(request, is_dir)
                 }
-                Host::Remote(_) => request,
+                Host::Remote { .. } => request,
             };
             (request, doing)
         };
@@ -2427,14 +2427,10 @@ mod tests {
         let osc7: &[u8] = b"\x1b]7;file://host/C:/src\x1b\\";
         let osc9: &[u8] = b"\x1b]9;9;C:\\src\x1b\\";
 
-        let remote = Host::Remote(RemoteTarget::Ssh {
-            host: "A8".into(),
-            user: None,
-            port: None,
-            identity_file: None,
-            ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
-        });
+        let remote = Host::named(
+            "A8",
+            RemoteTarget::Ssh { host: "A8".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() },
+        );
         assert_eq!(reported(&remote, osc7).as_deref(), Some("/C:/src"));
         assert_eq!(reported(&remote, osc9), None);
 

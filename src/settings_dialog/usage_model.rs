@@ -673,15 +673,10 @@ mod tests {
     use crate::agent::model::WindowStatus;
 
     fn ssh(host: &str) -> Host {
-        Host::Remote(RemoteTarget::Ssh {
-            host: host.into(),
-            user: None,
-            port: None,
-            identity_file: None,
-            ssh_args: Vec::new(),
-            connect_at_launch: false,
-            attachments_dir: None,
-        })
+        Host::named(
+            host,
+            RemoteTarget::Ssh { host: host.into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() },
+        )
     }
 
     fn row(profile: Option<&str>, agent: &str, model: Option<&str>, figures: UsageFigures) -> UsageRow {

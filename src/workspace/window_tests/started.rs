@@ -200,7 +200,8 @@ fn the_settings_name_the_tests_config_file_and_open_config_edits_it() {
 #[test]
 fn open_config_edits_the_file_on_this_machine_when_the_default_profile_is_remote() {
     const AWAY: &str = "default_profile = \"Away\"\n\n[[profiles]]\nname = \"Shell\"\ncommand = \"/bin/sh\"\n\n\
-                        [[profiles]]\nname = \"Away\"\nremote = { type = \"ssh\", host = \"brindle-e2e.invalid\" }\n";
+                        [[profiles]]\nname = \"Away\"\nremote = \"away\"\n\n\
+                        [remotes.away]\ntype = \"ssh\"\nhost = \"brindle-e2e.invalid\"\n";
     let mut s = Started::new(AWAY);
     let asked = s.starts.take_terminals();
     let [launched] = asked.as_slice() else { panic!("not one start: {asked:?}") };
@@ -215,6 +216,72 @@ fn open_config_edits_the_file_on_this_machine_when_the_default_profile_is_remote
     let path = s.w.config_path();
     let path = path.to_string_lossy();
     assert!(args.iter().any(|arg| arg.contains(&*path)), "the editor doesn't open {path}: {editor:?}");
+}
+
+/// `remotes-named` 5.1 and 5.2: a profile naming a remote the config
+/// doesn't define, and one still holding an inline `remote = { … }` table,
+/// each open a tab that says why and start nothing, local or remote; the
+/// config's findings name both, and a config that fixes them has none.
+#[test]
+fn a_profile_whose_remote_cant_be_used_opens_a_tab_that_says_so_and_starts_nothing() {
+    const BROKEN: &str = "default_profile = \"Lab\"\n\n[[profiles]]\nname = \"Shell\"\ncommand = \"/bin/sh\"\n\n\
+                          [[profiles]]\nname = \"Lab\"\nremote = \"lab\"\n\n\
+                          [[profiles]]\nname = \"Old\"\nremote = { type = \"ssh\", host = \"A8\" }\n";
+    let mut s = Started::new(BROKEN);
+    assert!(s.starts.take_terminals().is_empty(), "the undefined remote's profile started something");
+    assert_eq!(s.w.tabs(), (1, Some(0)));
+    let screen = s.screen();
+    assert!(screen.contains("remote `lab` isn't defined in the config"), "{screen:?}");
+
+    s.action("new_tab_with_profile_3");
+    assert!(s.starts.take_terminals().is_empty(), "the inline table's profile started something");
+    assert_eq!(s.w.tabs(), (2, Some(1)));
+    let screen = s.screen();
+    assert!(screen.contains("inline remote table is no longer read"), "{screen:?}");
+
+    // Neither splits onto this machine either.
+    s.action("split_zone_right");
+    assert!(s.starts.take_terminals().is_empty(), "a split of the refused tab started something");
+
+    let findings: Vec<String> = s.config().findings().iter().map(|f| f.to_string()).collect();
+    assert_eq!(findings.len(), 2, "{findings:?}");
+    assert!(findings[0].contains("remote \"lab\" isn't defined") && findings[1].contains("inline remote table"), "{findings:?}");
+    let fixed = BROKEN.replace("remote = { type = \"ssh\", host = \"A8\" }", "remote = \"lab\"")
+        + "\n[remotes.lab]\ntype = \"ssh\"\nhost = \"lab\"\n";
+    assert!(Config::parse(&fixed).expect("the fixed config").config.findings().is_empty());
+}
+
+/// `remotes-named` 5.4: a restored zone with a session record on a remote
+/// that no longer exists (renamed) opens a tab that says so and attaches
+/// and starts nothing; under a config where that remote's host changed
+/// instead, it restores on the new host.
+#[test]
+fn a_restored_remote_zone_whose_remote_was_renamed_is_refused_and_one_whose_host_changed_attaches() {
+    let text = "version = 1\n\n[[windows]]\nactive = 0\n\n[[windows.tabs]]\nkind = \"local\"\nprofile = \"Lab\"\n\
+                remote = \"lab\"\ncwd = '/srv'\n[windows.tabs.session]\nid = 3\nkey = \"k3\"\n";
+    let config = |remote: &str, host: &str| {
+        format!(
+            "default_profile = \"Shell\"\n\n[[profiles]]\nname = \"Shell\"\ncommand = \"/bin/sh\"\n\n\
+             [[profiles]]\nname = \"Lab\"\nremote = \"{remote}\"\n\n\
+             [remotes.{remote}]\ntype = \"ssh\"\nhost = \"{host}\"\n"
+        )
+    };
+    let window = || session::State::parse(text).expect("the state").windows.remove(0);
+
+    let mut renamed = Started::launched(&config("lab2", "lab"), Launch::Restore(window()));
+    assert!(renamed.starts.take_terminals().is_empty(), "a refused zone started something");
+    let screen = renamed.screen();
+    assert!(screen.contains("remote `lab` isn't defined in the config"), "{screen:?}");
+
+    let moved = Started::launched(&config("lab", "lab-new"), Launch::Restore(window()));
+    // The attach goes to the server, not through `Starts`: the zone is the
+    // recorded remote's, on its current host, which the launch sweeps.
+    assert!(moved.starts.take_terminals().is_empty());
+    let ws = moved.w.ws.clone();
+    let hosts = moved.w.cx.update(|_, cx| ws.read(cx).restored_hosts.clone());
+    let [host] = hosts.as_slice() else { panic!("not one restored host: {hosts:?}") };
+    assert_eq!(host.remote_name().map(|n| n.as_str()), Some("lab"), "{host:?}");
+    assert_eq!(host.target().map(|t| t.text()), Some("ssh:lab-new".to_string()), "{host:?}");
 }
 
 // ---- splitting, focusing, and closing zones (e2e `zones-*`, `zone-menu-*`) ----
@@ -625,7 +692,7 @@ fn a_directory_a_remote_shell_reports_is_where_a_new_tab_there_starts() {
         with: LaunchWith::Command("/bin/sh".into(), vec!["-c".into(), report.into()]),
         cwd: None,
     };
-    let toml = "[[profiles]]\nname = \"Box\"\n[profiles.remote]\ntype = \"ssh\"\nhost = \"box\"\n";
+    let toml = "[[profiles]]\nname = \"Box\"\nremote = \"box\"\n\n[remotes.box]\ntype = \"ssh\"\nhost = \"box\"\n";
     let mut w = Window::launched(toml, Launch::Request(launch), starts.starts());
     let shell = w.terminal();
     let held = eventually(HEARD_LIMIT, || {

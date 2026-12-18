@@ -733,7 +733,7 @@ impl Agent {
         let home = dirs::home_dir();
         let directory = spawn::directory(profile, host, cwd.clone(), &opened, home.as_deref(), LOCAL_PATH_STYLE);
         let (sink, feed) = Sink::new();
-        let keeping = spawn::Keeping::of(host, profile, &Settings::get(cx).config.agent);
+        let keeping = spawn::Keeping::of(host, &Settings::get(cx).config);
         let suggestions = written_suggestions(cx);
         // The profile's starting values with the remembered ones over them
         // and the launch's over both, for this start alone
@@ -1002,7 +1002,7 @@ impl Agent {
         }
         let (sink, feed) = Sink::new();
         feed.shared.lock().start_over();
-        let keeping = spawn::Keeping::of(&self.host, profile, &Settings::get(cx).config.agent);
+        let keeping = spawn::Keeping::of(&self.host, &Settings::get(cx).config);
         let suggestions = written_suggestions(cx);
         let request = {
             let (profile, host, cwd, options) = (profile.clone(), self.host.clone(), directory.clone(), starting.clone());

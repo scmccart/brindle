@@ -213,8 +213,8 @@ fn a_blocked_record_from_a_background_tab_notifies_once() {
 
 /// A container profile, the default, with notifications for every tab:
 /// its tab's `Host` is the container's.
-const CONTAINER: &str = "[[profiles]]\nname = \"Container\"\ncommand = \"/bin/bash\"\n\
-    remote = { type = \"container\", engine = \"docker\", container = \"box\", user = \"remote\" }\n\n\
+const CONTAINER: &str = "[[profiles]]\nname = \"Container\"\ncommand = \"/bin/bash\"\nremote = \"box\"\n\n\
+    [remotes.box]\ntype = \"container\"\nengine = \"docker\"\ncontainer = \"box\"\nuser = \"remote\"\n\n\
     [notifications]\nwhen = \"always\"\n";
 
 /// `remote-container-exec`'s moved share: the exercise's OSC 7501
@@ -230,7 +230,7 @@ fn a_container_tabs_status_record_and_notifications_are_a_local_tabs() {
     // The host the fed tab was inserted on (`Window::add_fed_tab`).
     let remote = w.cx.update(|_, cx| {
         let config = Workspace::settings(cx);
-        !Host::of(&config.profiles[config.default_profile_index()]).is_local()
+        Host::of(config, &config.profiles[config.default_profile_index()]).is_ok_and(|host| !host.is_local())
     });
     assert!(remote, "the tab's host is this machine");
     let exercise = concat!(

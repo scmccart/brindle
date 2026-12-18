@@ -637,8 +637,7 @@ mod tests {
             user: Some("dev".into()),
             port: None,
             identity_file: None,
-            ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
+            ssh_args: Vec::new()
         }
     }
 
@@ -646,8 +645,7 @@ mod tests {
         RemoteTarget::Container {
             engine: engine.into(),
             container: "devbox".into(),
-            user: user.map(Into::into),
-            connect_at_launch: false, attachments_dir: None,
+            user: user.map(Into::into)
         }
     }
 
@@ -1488,25 +1486,26 @@ mod tests {
             RemoteTarget::Container {
                 engine: "docker".into(),
                 container: c.0.clone(),
-                user: user.map(Into::into),
-                connect_at_launch: false, attachments_dir: None,
+                user: user.map(Into::into)
             }
         }
 
-        fn container_profile(container: &str) -> Profile {
-            Profile {
-                remote: Some(RemoteTarget::Container {
-                    engine: "docker".into(),
-                    container: container.into(),
-                    user: None,
-                    connect_at_launch: false, attachments_dir: None,
-                }),
-                ..Profile::default_shell()
-            }
+        /// A profile on a remote, and the endpoint that remote names (the
+        /// remote is called `test`).
+        struct On {
+            profile: Profile,
+            host: Host,
         }
 
-        fn profile_for(target: &RemoteTarget) -> Profile {
-            Profile { remote: Some(target.clone()), ..Profile::default_shell() }
+        fn container_profile(container: &str) -> On {
+            profile_for(&RemoteTarget::Container { engine: "docker".into(), container: container.into(), user: None })
+        }
+
+        fn profile_for(target: &RemoteTarget) -> On {
+            On {
+                profile: Profile { remote: Some(crate::config::RemoteRef::Named("test".into())), ..Profile::default_shell() },
+                host: Host::named("test", target.clone()),
+            }
         }
 
         const FIXTURE_TAG: &str = "brindle-client-test/ssh-fixture:1";
@@ -1539,8 +1538,7 @@ mod tests {
                 ]
                 .into_iter()
                 .map(String::from)
-                .collect(),
-                connect_at_launch: false, attachments_dir: None,
+                .collect()
             }
         }
 
@@ -1770,14 +1768,15 @@ mod tests {
             /// does: `command` (program and arguments) instead of the
             /// profile's when it isn't empty, and `cwd` instead of its
             /// directory.
-            fn start(profile: &Profile, command: &[&str], cwd: Option<&str>) -> Self {
+            fn start(on: &On, command: &[&str], cwd: Option<&str>) -> Self {
+                let (profile, host) = (&on.profile, on.host.clone());
                 let command = command
                     .split_first()
                     .map(|(program, args)| (program.to_string(), args.iter().map(|a| a.to_string()).collect()));
                 let size = GridSize { cols: 80, rows: 24, cell_width: 8, cell_height: 16 };
                 let request = SpawnRequest::remote(profile, command, cwd.map(PathBuf::from), size, 1000, Policy::Kill);
                 let (tx, seen) = mpsc::channel();
-                let (host, lookup) = (Host::of(profile), lookup_of(static_helper()));
+                let lookup = lookup_of(static_helper());
                 let local = client::LocalServer::unused();
                 let session = Session::start_with(
                     move || client::shared_with(&host, &local, &lookup),
@@ -1856,7 +1855,7 @@ mod tests {
 
         /// Sessions that print and exit at once, `rounds` of them, through
         /// the endpoint's one connection.
-        fn scenario_clean_exit(profile: &Profile, rounds: usize) -> Scenario {
+        fn scenario_clean_exit(profile: &On, rounds: usize) -> Scenario {
             for round in 0..rounds {
                 let mut tab = Tab::start(profile, &["sh", "-c", "printf READY; exit 0"], None);
                 match tab.run_to_end(Duration::from_secs(60)) {
@@ -1889,7 +1888,7 @@ mod tests {
 
         /// Input, output, a resize, the foreground program the host reports
         /// (`PROCESS`) and the exit, through the relay.
-        fn scenario_round_trip(profile: &Profile) -> Scenario {
+        fn scenario_round_trip(profile: &On) -> Scenario {
             let mut tab = Tab::start(profile, &["sh"], None);
             tab.input("echo round-trip-$((1+1))\n");
             tab.wait_for("round-trip-2\r\n")?;
@@ -1912,7 +1911,7 @@ mod tests {
 
         /// ^C stops a flood: input still gets through while the session's
         /// output is backed up.
-        fn scenario_ctrl_c_during_flood(profile: &Profile) -> Scenario {
+        fn scenario_ctrl_c_during_flood(profile: &On) -> Scenario {
             let mut tab = Tab::start(profile, &["sh"], None);
             tab.input("yes\n");
             let flooding = tab.until(Duration::from_secs(30), |tab| tab.received > 5_000_000);
@@ -1928,7 +1927,7 @@ mod tests {
 
         /// The profile's own program (the endpoint's login shell) answers
         /// with what it sees: `$0`, `$TERM` and `$PWD`.
-        fn default_shell(profile: &Profile, cwd: Option<&str>) -> std::result::Result<String, String> {
+        fn default_shell(profile: &On, cwd: Option<&str>) -> std::result::Result<String, String> {
             let mut tab = Tab::start(profile, &[], cwd);
             tab.input("echo S1=$0 S2=$TERM S3=$PWD E$((1+1))\n");
             tab.wait_for("E2\r\n")?;
@@ -1942,7 +1941,7 @@ mod tests {
         /// for a login environment, so a program there runs in the
         /// container's own, which `/root/.profile` doesn't change, with the
         /// passwd home.
-        fn scenario_container_has_no_login_environment(c: &Container, profile: &Profile) -> Scenario {
+        fn scenario_container_has_no_login_environment(c: &Container, profile: &On) -> Scenario {
             c.exec_sh("printf 'export BRINDLE_LOGIN_PROFILE=1\\n' >> /root/.profile");
             let command = ["sh", "-c", "echo \"V1 P=$BRINDLE_LOGIN_PROFILE H=$HOME E$((1+1))\""];
             let mut tab = Tab::start(profile, &command, None);
@@ -2041,7 +2040,7 @@ mod tests {
         /// What a session's program sees of the login files' work, on one
         /// line: `P=` and `R=` the variables `~/.profile` and `~/.bashrc`
         /// export, and `PATH`.
-        fn login_view(profile: &Profile, command: &[&str]) -> std::result::Result<String, String> {
+        fn login_view(profile: &On, command: &[&str]) -> std::result::Result<String, String> {
             let mut tab = Tab::start(profile, command, None);
             if command.is_empty() {
                 tab.input("echo \"V1 P=$BRINDLE_LOGIN_PROFILE R=$BRINDLE_LOGIN_RC PATH=$PATH E$((1+1))\"\n");

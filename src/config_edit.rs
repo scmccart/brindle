@@ -8,7 +8,7 @@ use std::path::Path;
 
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
-use crate::config::{Config, DEFAULT_CONFIG, OptionSetting, Profile, ProfileKind, RemoteTarget, RightClick, write_replacing};
+use crate::config::{Config, DEFAULT_CONFIG, OptionSetting, Profile, ProfileKind, Remote, RemoteRef, RemoteTarget, RightClick, write_replacing};
 use crate::theme::{BUILTIN_THEMES, Theme};
 
 pub fn parse(text: &str) -> Result<DocumentMut, String> {
@@ -82,6 +82,11 @@ pub enum ConfigEdit {
     /// it) first when that is another name.
     SaveTheme { original: Option<String>, name: String, theme: Theme },
     DeleteTheme { name: String },
+    /// `[remotes.<name>]`, renamed from `original` (and every profile's
+    /// `remote` naming it) first when that is another name.
+    SaveRemote { original: Option<String>, name: String, remote: Remote },
+    /// Removes `[remotes.<name>]`; refused while a profile names it.
+    DeleteRemote { name: String },
     /// The profile at `at`, or a new one last, with the default changed.
     /// `opened` is the profile as the editor read it (`None` for a new
     /// one): a save writes only the settings that differ from it.
@@ -149,6 +154,13 @@ impl ConfigEdit {
                 upsert_theme(doc, name, theme);
             }
             ConfigEdit::DeleteTheme { name } => delete_theme(doc, name)?,
+            ConfigEdit::SaveRemote { original, name, remote } => {
+                if let Some(old) = original.as_deref().filter(|old| old != name) {
+                    rename_remote(doc, old, name)?;
+                }
+                upsert_remote(doc, name, remote);
+            }
+            ConfigEdit::DeleteRemote { name } => delete_remote(doc, name)?,
             ConfigEdit::SaveProfile { at, opened, profile, default } => {
                 upsert_profile(doc, at.as_ref(), opened.as_ref(), profile)?;
                 match default {
@@ -581,35 +593,15 @@ fn write_profile(table: &mut dyn TableLike, opened: Option<&Profile>, p: &Profil
         set_value(table, "type", Value::from("agent"));
     }
     if changed(&|o| o.remote == p.remote) {
-        if let Some(remote) = &p.remote {
-            let mut target = InlineTable::new();
-            match remote {
-                RemoteTarget::Ssh { host, user, port, identity_file, ssh_args, connect_at_launch: _, attachments_dir: _ } => {
-                    target.insert("type", Value::from("ssh"));
-                    target.insert("host", Value::from(host.as_str()));
-                    if let Some(user) = user { target.insert("user", Value::from(user.as_str())); }
-                    if let Some(port) = port { target.insert("port", Value::from(i64::from(*port))); }
-                    if let Some(identity) = identity_file { target.insert("identity_file", Value::from(identity.as_str())); }
-                    if let Some(args) = strings(ssh_args) { target.insert("ssh_args", args); }
-                }
-                RemoteTarget::Container { engine, container, user, connect_at_launch: _, attachments_dir: _ } => {
-                    target.insert("type", Value::from("container"));
-                    target.insert("engine", Value::from(engine.as_str()));
-                    target.insert("container", Value::from(container.as_str()));
-                    if let Some(user) = user { target.insert("user", Value::from(user.as_str())); }
-                }
-            }
-            // Written only when on: off is the default.
-            if remote.connects_at_launch() {
-                target.insert("connect_at_launch", Value::from(true));
-            }
-            if let Some(dir) = remote.attachments_dir() {
-                target.insert("attachments_dir", Value::from(dir));
-            }
-            target.fmt();
-            set_value(table, "remote", Value::InlineTable(target));
-        } else {
-            table.remove("remote");
+        match &p.remote {
+            // The remote's name replaces whatever the file has, an old
+            // inline table included; the table's keys live under `[remotes]`.
+            Some(RemoteRef::Named(name)) => set_value(table, "remote", Value::from(name.as_str())),
+            None => _ = table.remove("remote"),
+            // Not a choice: a profile read with an inline table is saved
+            // only once the editor has made one (`settings_dialog::profiles`),
+            // and a table is never written.
+            Some(RemoteRef::Table) => {}
         }
     }
     if changed(&|o| o.command == p.command) {
@@ -748,6 +740,11 @@ pub fn move_profile(doc: &mut DocumentMut, at: &ProfileRef, up: bool) -> Result<
 /// each profile) and a description of it for messages.
 fn for_each_reference_slot(doc: &mut DocumentMut, mut f: impl FnMut(&mut dyn TableLike, String)) {
     f(doc.as_table_mut(), "the global theme".to_string());
+    for_each_profile(doc, f);
+}
+
+/// Calls `f` with each profile's table and a description of it for messages.
+fn for_each_profile(doc: &mut DocumentMut, mut f: impl FnMut(&mut dyn TableLike, String)) {
     match doc.get_mut("profiles") {
         Some(Item::ArrayOfTables(array)) => {
             for table in array.iter_mut() {
@@ -772,6 +769,132 @@ fn profile_name(table: &dyn TableLike) -> String {
         Some(name) => format!("profile {name:?}"),
         None => "a profile".to_string(),
     }
+}
+
+// ---- remotes ------------------------------------------------------------------
+
+fn remotes_table_mut(doc: &mut DocumentMut) -> &mut dyn TableLike {
+    if !doc.get("remotes").is_some_and(|i| i.is_table_like()) {
+        let mut table = Table::new();
+        table.set_implicit(true);
+        doc.insert("remotes", Item::Table(table));
+    }
+    doc["remotes"].as_table_like_mut().expect("remotes table")
+}
+
+/// Writes `[remotes.<name>]` with the keys of `remote`: blank optional keys
+/// are absent, `connect_at_launch` only when on, and the keys of the other
+/// kind are removed. An existing table keeps its place and comments.
+pub fn upsert_remote(doc: &mut DocumentMut, name: &str, remote: &Remote) {
+    fn set_or_remove(table: &mut dyn TableLike, key: &str, value: Option<Value>) {
+        match value {
+            Some(v) => set_value(table, key, v),
+            None => _ = table.remove(key),
+        }
+    }
+    let remotes = remotes_table_mut(doc);
+    if !remotes.get(name).is_some_and(|i| i.is_table_like()) {
+        remotes.insert(name, Item::Table(Table::new()));
+    }
+    let table = remotes.get_mut(name).and_then(|i| i.as_table_like_mut()).expect("remote table");
+    match &remote.target {
+        RemoteTarget::Ssh { host, user, port, identity_file, ssh_args } => {
+            set_value(table, "type", Value::from("ssh"));
+            set_value(table, "host", Value::from(host.as_str()));
+            set_or_remove(table, "user", user.as_deref().map(Value::from));
+            set_or_remove(table, "port", port.map(|port| Value::from(i64::from(port))));
+            set_or_remove(table, "identity_file", identity_file.as_deref().map(Value::from));
+            let args = (!ssh_args.is_empty()).then(|| Value::Array(ssh_args.iter().map(String::as_str).collect()));
+            set_or_remove(table, "ssh_args", args);
+            for key in ["engine", "container"] {
+                table.remove(key);
+            }
+        }
+        RemoteTarget::Container { engine, container, user } => {
+            set_value(table, "type", Value::from("container"));
+            set_value(table, "engine", Value::from(engine.as_str()));
+            set_value(table, "container", Value::from(container.as_str()));
+            set_or_remove(table, "user", user.as_deref().map(Value::from));
+            for key in ["host", "port", "identity_file", "ssh_args"] {
+                table.remove(key);
+            }
+        }
+    }
+    // Written only when on: off is the default.
+    set_or_remove(table, "connect_at_launch", remote.connect_at_launch.then(|| Value::from(true)));
+    set_or_remove(table, "attachments_dir", remote.attachments_dir.as_deref().map(Value::from));
+}
+
+/// Renames `[remotes.<old>]` and every profile's `remote = "<old>"`.
+pub fn rename_remote(doc: &mut DocumentMut, old: &str, new: &str) -> Result<(), String> {
+    let remotes = remotes_table_mut(doc);
+    if remotes.contains_key(new) {
+        return Err(format!("a remote named {new:?} already exists"));
+    }
+    let Some(item) = remotes.remove(old) else {
+        return Err(format!("no remote named {old:?}"));
+    };
+    remotes.insert(new, item);
+    for_each_profile(doc, |table, _| {
+        if table.get("remote").and_then(|i| i.as_str()) == Some(old) {
+            set_value(table, "remote", Value::from(new));
+        }
+    });
+    Ok(())
+}
+
+/// Removes `[remotes.<name>]`, refusing while a profile names it.
+pub fn delete_remote(doc: &mut DocumentMut, name: &str) -> Result<(), String> {
+    let users = remote_users(doc, name);
+    if !users.is_empty() {
+        return Err(format!("{name:?} is used by {}", users.join(", ")));
+    }
+    match remotes_table_mut(doc).remove(name) {
+        Some(_) => Ok(()),
+        None => Err(format!("no remote named {name:?}")),
+    }
+}
+
+/// The profiles that set `remote = "<name>"`, by their `name`, in the
+/// file's order (`profile "A8 shell"`; `a profile` for one with no name).
+pub fn remote_users(doc: &DocumentMut, name: &str) -> Vec<String> {
+    profile_remotes(doc).into_iter().filter(|(_, remote)| remote.as_deref() == Some(name)).map(|(profile, _)| profile).collect()
+}
+
+/// Each profile's description (`profile "A8 shell"`) and its `remote` when
+/// that is a string, in the file's order.
+pub fn profile_remotes(doc: &DocumentMut) -> Vec<(String, Option<String>)> {
+    fn of(table: &dyn TableLike) -> (String, Option<String>) {
+        (profile_name(table), table.get("remote").and_then(|i| i.as_str()).map(str::to_owned))
+    }
+    match doc.get("profiles") {
+        Some(Item::ArrayOfTables(array)) => array.iter().map(|table| of(table)).collect(),
+        Some(Item::Value(Value::Array(array))) => {
+            array.iter().filter_map(Value::as_inline_table).map(|table| of(table)).collect()
+        }
+        Some(_) | None => Vec::new(),
+    }
+}
+
+/// Each remote by name, with the error of one that can't be read.
+pub type NamedRemotes = Vec<(String, Result<Remote, String>)>;
+
+/// The `[remotes.*]` tables, each read on its own so one bad remote (or an
+/// error elsewhere in the file) doesn't hide the others. Sorted by name.
+///
+/// A missing `remotes` key is no remotes; one that isn't a table is a
+/// [`Shape`] error, as is a document the plain parser refuses.
+pub fn named_remotes(doc: &DocumentMut) -> Result<NamedRemotes, Shape> {
+    let root = root_table(doc)?;
+    let remotes = match root.get("remotes") {
+        None => return Ok(Vec::new()),
+        Some(toml::Value::Table(remotes)) => remotes,
+        Some(_) => return Err(Shape::NotATable("remotes")),
+    };
+    Ok(remotes
+        .iter()
+        .map(|(name, value)| (name.clone(), value.clone().try_into::<Remote>().map_err(|e| e.message().to_string())))
+        .collect())
 }
 
 // ---- fonts --------------------------------------------------------------------
@@ -1311,86 +1434,152 @@ background = "nope"
         assert_eq!(config.profiles[1].name, "Work");
     }
 
+    /// 2.2: a profile's `remote` is written as the remote's name, kept as
+    /// it is when the profile is saved again, and removed when it has none.
     #[test]
-    fn new_profile_writes_remote_target() {
-        let mut doc = parse("[[profiles]]\nname = \"Shell\"\n").unwrap();
-        let profile = Profile {
-            name: "Remote copy".into(),
-            remote: Some(RemoteTarget::Ssh {
-                host: "A8".into(),
-                user: Some("dev".into()),
-                port: Some(2222),
-                identity_file: Some("~/.ssh/work".into()),
-                ssh_args: vec!["-o".into(), "BatchMode=yes".into()],
-                connect_at_launch: false,
-                attachments_dir: None,
-            }),
-            ..Default::default()
-        };
+    fn a_profile_writes_its_remote_as_a_name() {
+        let mut doc = parse("[remotes.A8]\ntype = \"ssh\"\nhost = \"A8\"\n[[profiles]]\nname = \"Shell\"\n").unwrap();
+        let profile = Profile { name: "Remote copy".into(), remote: Some(RemoteRef::Named("A8".into())), ..Default::default() };
         upsert_profile(&mut doc, None, None, &profile).unwrap();
+        assert!(doc.to_string().contains("remote = \"A8\"\n"), "{doc}");
         assert_eq!(reparse(&doc).profiles[1].remote, profile.remote);
+        // Saved again, the name stays.
+        let at = ProfileRef { index: 1, name: Some("Remote copy".into()) };
+        let read = reparse(&doc).profiles[1].clone();
+        upsert_profile(&mut doc, Some(&at), None, &read).unwrap();
+        assert_eq!(reparse(&doc).profiles[1].remote, profile.remote);
+        // Another name, then none.
+        let other = Profile { remote: Some(RemoteRef::Named("lab".into())), ..read.clone() };
+        upsert_profile(&mut doc, Some(&at), None, &other).unwrap();
+        assert!(doc.to_string().contains("remote = \"lab\"\n"), "{doc}");
+        let local = Profile { remote: None, ..read };
+        upsert_profile(&mut doc, Some(&at), None, &local).unwrap();
+        assert!(!doc.to_string().contains("remote = "), "{doc}");
     }
 
-    /// `agents-prompt-context` 1.6b: a remote's `attachments_dir` is kept
-    /// when the profile is saved again, on either kind of target.
+    /// 2.2: an inline `remote = { .. }` table is left as the file has it
+    /// when its profile is saved: the dialog writes no table, and drops none.
     #[test]
-    fn a_remotes_attachments_dir_survives_a_save() {
-        for open in ["{ type = \"ssh\", host = \"A8\"", "{ type = \"container\", container = \"devbox\""] {
-            let text = format!("[[profiles]]\nname = \"Shell\"\n[[profiles]]\nname = \"R\"\nremote = {open}, attachments_dir = \"~/att\" }}\n");
-            let mut doc = parse(&text).unwrap();
-            let read = reparse(&doc).profiles[1].clone();
-            assert_eq!(read.remote.as_ref().and_then(RemoteTarget::attachments_dir), Some("~/att"));
-            upsert_profile(&mut doc, Some(&ProfileRef { index: 1, name: Some("R".into()) }), None, &read).unwrap();
-            assert!(doc.to_string().contains("attachments_dir = \"~/att\""), "{doc}");
-            assert_eq!(reparse(&doc).profiles[1].remote, read.remote);
+    fn a_profile_saved_with_an_inline_remote_table_keeps_it() {
+        let text = "[[profiles]]\nname = \"Shell\"\n[[profiles]]\nname = \"Old\"\nremote = { type = \"ssh\", host = \"A8\" }\n";
+        let mut doc = parse(text).unwrap();
+        let read = reparse(&doc).profiles[1].clone();
+        assert_eq!(read.remote, Some(RemoteRef::Table));
+        let at = ProfileRef { index: 1, name: Some("Old".into()) };
+        let edited = Profile { cwd: Some("~/src".into()), ..read };
+        upsert_profile(&mut doc, Some(&at), None, &edited).unwrap();
+        let saved = doc.to_string();
+        assert!(saved.contains("remote = { type = \"ssh\", host = \"A8\" }"), "{saved}");
+        assert!(saved.contains("cwd = \"~/src\""), "{saved}");
+    }
+
+    fn ssh_remote() -> Remote {
+        Remote::new(RemoteTarget::Ssh {
+            host: "A8".into(),
+            user: Some("dev".into()),
+            port: Some(2222),
+            identity_file: Some("~/.ssh/work".into()),
+            ssh_args: vec!["-o".into(), "BatchMode=yes".into()],
+        })
+    }
+
+    /// 2.1: a new remote's table reads back as written, both kinds, with
+    /// `connect_at_launch` only when on and `attachments_dir` when set.
+    #[test]
+    fn a_remote_is_written_and_reads_back() {
+        let container = Remote {
+            target: RemoteTarget::Container { engine: "podman".into(), container: "devbox".into(), user: Some("dev".into()) },
+            connect_at_launch: true,
+            attachments_dir: Some("~/att".into()),
+        };
+        for remote in [ssh_remote(), container, Remote::new(RemoteTarget::Container { engine: "docker".into(), container: "c".into(), user: None })] {
+            let mut doc = parse("[[profiles]]\nname = \"Shell\"\n").unwrap();
+            upsert_remote(&mut doc, "lab", &remote);
+            let text = doc.to_string();
+            assert_eq!(reparse(&doc).remotes.get("lab"), Some(&remote), "{text}");
+            assert_eq!(text.contains("connect_at_launch = true"), remote.connect_at_launch, "{text}");
+            assert!(!text.contains("connect_at_launch = false"), "{text}");
+            assert!(text.contains("[remotes.lab]\ntype = "), "type first: {text}");
         }
     }
 
-    /// 8.1: `connect_at_launch` on either kind of target, absent, false or
-    /// true in the file, reads back as written when the profile is saved
-    /// again, and is written only when true.
+    /// 2.1: saving a remote again keeps its place and comments, removes a
+    /// blank key and the keys of the kind it left, and turning
+    /// `connect_at_launch` off removes the key.
     #[test]
-    fn connect_at_launch_round_trips_and_is_written_only_when_on() {
-        let kinds = [
-            ("ssh", "{ type = \"ssh\", host = \"A8\"", "type = \"ssh\", host = \"A8\""),
-            ("container", "{ type = \"container\", container = \"devbox\"", "container = \"devbox\""),
-        ];
-        for (kind, open, written) in kinds {
-            for (setting, on) in [("", false), (", connect_at_launch = false", false), (", connect_at_launch = true", true)] {
-                let text = format!("[[profiles]]\nname = \"Shell\"\n[[profiles]]\nname = \"R\"\nremote = {open}{setting} }}\n");
-                let case = format!("{kind}{setting}");
-                let mut doc = parse(&text).unwrap();
-                let read = reparse(&doc).profiles[1].clone();
-                let target = read.remote.clone().expect("a remote target");
-                assert_eq!(target.connects_at_launch(), on, "{case}");
-                upsert_profile(&mut doc, Some(&ProfileRef { index: 1, name: Some("R".into()) }), None, &read).unwrap();
-                let saved = doc.to_string();
-                assert!(saved.contains(written), "{case}: {saved}");
-                assert_eq!(saved.contains("connect_at_launch = true"), on, "{case}: {saved}");
-                assert!(!saved.contains("connect_at_launch = false"), "{case}: {saved}");
-                assert_eq!(reparse(&doc).profiles[1].remote, Some(target), "{case}");
-            }
-        }
-        // A new profile too, and turning it off removes the key.
-        let mut doc = parse("[[profiles]]\nname = \"Shell\"\n").unwrap();
-        let mut profile = Profile {
-            name: "devbox".into(),
-            remote: Some(RemoteTarget::Container {
-                engine: "podman".into(),
-                container: "devbox".into(),
-                user: None,
-                connect_at_launch: true,
-                attachments_dir: None,
-            }),
-            ..Default::default()
-        };
-        upsert_profile(&mut doc, None, None, &profile).unwrap();
-        assert_eq!(reparse(&doc).profiles[1].remote, profile.remote);
-        let at = ProfileRef { index: 1, name: Some("devbox".into()) };
-        profile.remote = profile.remote.as_ref().map(RemoteTarget::endpoint);
-        upsert_profile(&mut doc, Some(&at), None, &profile).unwrap();
-        assert!(!doc.to_string().contains("connect_at_launch"), "{doc}");
-        assert_eq!(reparse(&doc).profiles[1].remote, profile.remote);
+    fn saving_a_remote_keeps_its_place_and_drops_what_it_no_longer_has() {
+        let text = "[remotes.first]\ntype = \"ssh\"\nhost = \"one\"\n\n# the lab\n[remotes.lab]\ntype = \"ssh\" # how\nhost = \"A8\"\n\
+                    port = 2222\nconnect_at_launch = true\nattachments_dir = \"/srv/att\"\n\n[[profiles]]\nname = \"Shell\"\n";
+        let mut doc = parse(text).unwrap();
+        let mut remote = reparse(&doc).remotes.get("lab").cloned().unwrap();
+        remote.connect_at_launch = false;
+        remote.attachments_dir = None;
+        remote.target = RemoteTarget::Ssh { host: "A8".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() };
+        upsert_remote(&mut doc, "lab", &remote);
+        let saved = doc.to_string();
+        assert_eq!(
+            saved,
+            "[remotes.first]\ntype = \"ssh\"\nhost = \"one\"\n\n# the lab\n[remotes.lab]\ntype = \"ssh\" # how\nhost = \"A8\"\n\n[[profiles]]\nname = \"Shell\"\n"
+        );
+        // Another kind: the ssh keys go.
+        let container = Remote::new(RemoteTarget::Container { engine: "docker".into(), container: "box".into(), user: None });
+        upsert_remote(&mut doc, "lab", &container);
+        let swapped = doc.to_string();
+        assert!(!swapped.contains("host = \"A8\""), "{swapped}");
+        assert_eq!(reparse(&doc).remotes.get("lab"), Some(&container));
+    }
+
+    /// 2.1: a rename moves the table and rewrites each profile that names
+    /// it, in either spelling of `[[profiles]]`; the others are untouched;
+    /// a name already taken is refused.
+    #[test]
+    fn renaming_a_remote_rewrites_the_profiles_that_name_it() {
+        let text = "[remotes.lab]\ntype = \"ssh\"\nhost = \"A8\"\n[remotes.box]\ntype = \"container\"\ncontainer = \"b\"\n\
+                    [[profiles]]\nname = \"Shell\"\n[[profiles]]\nname = \"Lab\"\nremote = \"lab\"\n\
+                    [[profiles]]\nname = \"Box\"\nremote = \"box\"\n";
+        let mut doc = parse(text).unwrap();
+        let edit = ConfigEdit::SaveRemote { original: Some("lab".into()), name: "A8".into(), remote: reparse(&doc).remotes["lab"].clone() };
+        assert_eq!(edit.apply(&mut doc), Ok(Applied::Done));
+        let config = reparse(&doc);
+        assert!(config.remotes.contains_key("A8") && !config.remotes.contains_key("lab"));
+        assert_eq!(config.profiles[1].remote, Some(RemoteRef::Named("A8".into())));
+        assert_eq!(config.profiles[2].remote, Some(RemoteRef::Named("box".into())));
+        let taken = ConfigEdit::SaveRemote { original: Some("A8".into()), name: "box".into(), remote: ssh_remote() };
+        assert!(taken.apply(&mut doc).unwrap_err().contains("already exists"));
+        let mut inline = parse("[remotes.lab]\ntype = \"ssh\"\nhost = \"A8\"\n[[profiles]]\nname = \"Lab\"\nremote = \"lab\"\n").unwrap();
+        rename_remote(&mut inline, "lab", "dev").unwrap();
+        assert_eq!(reparse(&inline).profiles[0].remote, Some(RemoteRef::Named("dev".into())));
+    }
+
+    /// 2.1: a remote that a profile names can't be deleted; one nothing
+    /// names goes, and the other tables stay.
+    #[test]
+    fn a_remote_in_use_is_not_deleted() {
+        let text = "[remotes.lab]\ntype = \"ssh\"\nhost = \"A8\"\n[remotes.spare]\ntype = \"ssh\"\nhost = \"B9\"\n\
+                    [[profiles]]\nname = \"Lab\"\nremote = \"lab\"\n[[profiles]]\nname = \"Lab 2\"\nremote = \"lab\"\n[[profiles]]\nname = \"Shell\"\n";
+        let mut doc = parse(text).unwrap();
+        let before = doc.to_string();
+        let err = ConfigEdit::DeleteRemote { name: "lab".into() }.apply(&mut doc).unwrap_err();
+        assert!(err.contains("\"lab\" is used by profile \"Lab\", profile \"Lab 2\""), "{err}");
+        assert_eq!(doc.to_string(), before, "nothing written");
+        assert_eq!(remote_users(&doc, "lab").len(), 2);
+        assert_eq!(ConfigEdit::DeleteRemote { name: "spare".into() }.apply(&mut doc), Ok(Applied::Done));
+        let config = reparse(&doc);
+        assert_eq!(config.remotes.keys().map(crate::config::RemoteName::as_str).collect::<Vec<_>>(), ["lab"]);
+        assert!(ConfigEdit::DeleteRemote { name: "gone".into() }.apply(&mut doc).is_err());
+    }
+
+    /// 2.3: the remotes are read one by one, so a bad one is an error
+    /// of its own and the rest still read; none is an empty list.
+    #[test]
+    fn remotes_are_read_one_by_one() {
+        let doc = parse("[remotes.good]\ntype = \"ssh\"\nhost = \"A8\"\n[remotes.bad]\ntype = \"carrier-pigeon\"\n[remotes.empty]\n").unwrap();
+        let read = named_remotes(&doc).unwrap();
+        let names: Vec<&str> = read.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["bad", "empty", "good"]);
+        assert!(read[0].1.is_err() && read[1].1.is_err() && read[2].1.is_ok(), "{read:?}");
+        assert_eq!(named_remotes(&parse("").unwrap()), Ok(Vec::new()));
+        assert_eq!(named_remotes(&parse("remotes = 3\n").unwrap()), Err(Shape::NotATable("remotes")));
     }
 
     #[test]
@@ -2029,11 +2218,6 @@ mode = "plan" # the mode
         };
         assert_eq!(edit.apply(&mut doc), Ok(Applied::Done));
         assert!(!doc.to_string().contains("terminals"), "{doc}");
-        let mut moved = opened.clone();
-        if let Some(RemoteTarget::Ssh { attachments_dir, .. }) = &mut moved.remote {
-            *attachments_dir = Some("/data".into());
-        }
-        assert!(save_rich(&opened, moved).contains("attachments_dir = \"/data\""));
     }
 
     /// `settings-agent-profiles` 2.1: a new agent profile's table.
@@ -2061,6 +2245,8 @@ mode = "plan" # the mode
             ConfigEdit::SetGlobalTheme { .. } => "SetGlobalTheme",
             ConfigEdit::SaveTheme { .. } => "SaveTheme",
             ConfigEdit::DeleteTheme { .. } => "DeleteTheme",
+            ConfigEdit::SaveRemote { .. } => "SaveRemote",
+            ConfigEdit::DeleteRemote { .. } => "DeleteRemote",
             ConfigEdit::SaveProfile { .. } => "SaveProfile",
             ConfigEdit::DeleteProfile { .. } => "DeleteProfile",
             ConfigEdit::MoveProfile { .. } => "MoveProfile",
@@ -2073,7 +2259,7 @@ mode = "plan" # the mode
     /// byte as it was, a reorder moving it whole.
     #[test]
     fn every_edit_keeps_an_agent_table_byte_for_byte() {
-        let text = agent_sample();
+        let text = format!("{}\n[remotes.old]\ntype = \"ssh\"\nhost = \"old\"\n", agent_sample());
         let shell = ProfileRef { index: 0, name: Some("Shell".into()) };
         let theme = builtin_theme("gruvbox-dark").unwrap();
         let edits = [
@@ -2081,6 +2267,9 @@ mode = "plan" # the mode
             ConfigEdit::SaveTheme { original: Some("mine".into()), name: "ours".into(), theme: theme.clone() },
             ConfigEdit::SaveTheme { original: None, name: "new".into(), theme },
             ConfigEdit::DeleteTheme { name: "broken".into() },
+            ConfigEdit::SaveRemote { original: None, name: "new".into(), remote: ssh_remote() },
+            ConfigEdit::SaveRemote { original: Some("old".into()), name: "older".into(), remote: ssh_remote() },
+            ConfigEdit::DeleteRemote { name: "old".into() },
             ConfigEdit::SaveProfile {
                 opened: None,
                 at: Some(shell.clone()),
@@ -2141,13 +2330,15 @@ mode = "plan" # the mode
                 ConfigEdit::SetGlobalTheme { .. }
                 | ConfigEdit::SaveTheme { .. }
                 | ConfigEdit::DeleteTheme { .. }
+                | ConfigEdit::SaveRemote { .. }
+                | ConfigEdit::DeleteRemote { .. }
                 | ConfigEdit::SaveProfile { .. }
                 | ConfigEdit::SetFonts(_)
                 | ConfigEdit::SetClipboard(_) => 1,
             };
             assert_eq!(names.iter().position(|n| *n == "Agent"), Some(want_at), "{edit:?}: {names:?}");
         }
-        let all = ["DeleteProfile", "DeleteTheme", "MoveProfile", "SaveProfile", "SaveTheme", "SetClipboard", "SetFonts", "SetGlobalTheme"];
+        let all = ["DeleteProfile", "DeleteRemote", "DeleteTheme", "MoveProfile", "SaveProfile", "SaveRemote", "SaveTheme", "SetClipboard", "SetFonts", "SetGlobalTheme"];
         assert_eq!(seen.into_iter().collect::<Vec<_>>(), all);
     }
 

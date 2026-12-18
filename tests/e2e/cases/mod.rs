@@ -72,6 +72,7 @@ fn unix() -> Vec<Case> {
         display("dump-when-stale", dump::dump_when_stale),
         display("dump-wait-for-dump", dump::wait_for_dump),
         display("remote-container-exec", remote::container_exec),
+        display("remote-named-profile", remote::named_profile),
         display("remote-ssh-container", remote::ssh_container),
         display("remote-agent-ssh", remote::agent_ssh),
         display("remote-agent-directory", remote::agent_directory),

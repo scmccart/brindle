@@ -4,52 +4,74 @@
 
 use std::hash::{Hash, Hasher};
 
-use crate::config::{Profile, RemoteTarget};
+use crate::config::{Config, Profile, ProfileRemote, RemoteName, RemoteProblem, RemoteTarget};
 use brindle_term_core::shell_integration::PathStyle;
 
 /// An endpoint the process keeps one connection to (`server::client::shared`).
 ///
-/// Remote endpoints are equal when their targets name the same endpoint:
-/// an SSH target's host, user, port, identity file and SSH arguments, or a
-/// container target's engine, container and user. Anything else a target
-/// may carry (such as whether it connects at launch) isn't part of that.
+/// A remote endpoint is its remote's name: two names for one SSH host are two
+/// endpoints, and one name whose keys changed (its host, user or port) is the
+/// same endpoint. What the state files record, the connections, the client
+/// tokens, the sessions palette's groups and the Usage section's cards are
+/// keyed by it.
 #[derive(Clone, Debug)]
 pub enum Host {
     Local,
-    Remote(RemoteTarget),
+    Remote {
+        name: RemoteName,
+        /// How to reach it, as the remote's keys said when this `Host` was
+        /// resolved. It is not part of the identity.
+        target: RemoteTarget,
+    },
 }
 
 /// What tells one endpoint from another.
 #[derive(PartialEq, Eq, Hash)]
 enum Identity<'a> {
     Local,
-    Ssh {
-        host: &'a str,
-        user: Option<&'a str>,
-        port: Option<u16>,
-        identity_file: Option<&'a str>,
-        ssh_args: &'a [String],
-    },
-    Container {
-        engine: &'a str,
-        container: &'a str,
-        user: Option<&'a str>,
-    },
+    Remote(&'a RemoteName),
 }
 
 impl Host {
-    /// The endpoint a profile's sessions run on. Its target carries no
-    /// `connect_at_launch` ([`RemoteTarget::endpoint`]), so a tab's recorded
-    /// target never has it.
-    pub fn of(profile: &Profile) -> Self {
-        profile.remote.as_ref().map_or(Self::Local, |target| Self::Remote(target.endpoint()))
+    /// The endpoint a profile's sessions run on, resolved against the
+    /// config's remotes; the problem when its remote is no remote.
+    pub fn of(config: &Config, profile: &Profile) -> Result<Self, RemoteProblem> {
+        match config.profile_remote(profile) {
+            ProfileRemote::Local => Ok(Self::Local),
+            ProfileRemote::Remote(name, remote) => Ok(Self::Remote { name: name.clone(), target: remote.target.clone() }),
+            ProfileRemote::Unusable(problem) => Err(problem),
+        }
+    }
+
+    /// The endpoint a state file recorded as the remote called `name`, with
+    /// that remote's current keys; `Unknown` when no remote has the name.
+    pub fn recorded(config: &Config, name: &RemoteName) -> Result<Self, RemoteProblem> {
+        match config.remotes.get_key_value(name) {
+            Some((name, remote)) => Ok(Self::Remote { name: name.clone(), target: remote.target.clone() }),
+            None => Err(RemoteProblem::Unknown(name.to_string())),
+        }
+    }
+
+    /// The remote endpoint `name`, reached through `target`: a test's
+    /// stand-in for resolving a config's remote.
+    #[cfg(test)]
+    pub fn named(name: &str, target: RemoteTarget) -> Self {
+        Self::Remote { name: RemoteName::new(name).expect("a test's remote name"), target }
     }
 
     /// The remote target, for a remote endpoint.
     pub fn target(&self) -> Option<&RemoteTarget> {
         match self {
             Self::Local => None,
-            Self::Remote(target) => Some(target),
+            Self::Remote { target, .. } => Some(target),
+        }
+    }
+
+    /// The remote's name, for a remote endpoint: what a state file records.
+    pub fn remote_name(&self) -> Option<&RemoteName> {
+        match self {
+            Self::Local => None,
+            Self::Remote { name, .. } => Some(name),
         }
     }
 
@@ -63,29 +85,14 @@ impl Host {
     pub fn path_style(&self, local: PathStyle) -> PathStyle {
         match self {
             Self::Local => local,
-            Self::Remote(_) => PathStyle::Posix,
+            Self::Remote { .. } => PathStyle::Posix,
         }
     }
 
     fn identity(&self) -> Identity<'_> {
-        // Every field is named, so a field added to a target has to be
-        // placed here: part of the identity, or not.
         match self {
             Self::Local => Identity::Local,
-            // Whether a profile connects at launch says nothing of where.
-            // Nor where its agents keep attached text.
-            Self::Remote(RemoteTarget::Ssh { host, user, port, identity_file, ssh_args, connect_at_launch: _, attachments_dir: _ }) => {
-                Identity::Ssh {
-                    host,
-                    user: user.as_deref(),
-                    port: *port,
-                    identity_file: identity_file.as_deref(),
-                    ssh_args,
-                }
-            }
-            Self::Remote(RemoteTarget::Container { engine, container, user, connect_at_launch: _, attachments_dir: _ }) => {
-                Identity::Container { engine, container, user: user.as_deref() }
-            }
+            Self::Remote { name, target: _ } => Identity::Remote(name),
         }
     }
 
@@ -93,12 +100,12 @@ impl Host {
     pub fn name(&self) -> String {
         match self {
             Self::Local => "this machine".to_string(),
-            Self::Remote(RemoteTarget::Ssh { host, user, port, .. }) => {
+            Self::Remote { target: RemoteTarget::Ssh { host, user, port, .. }, .. } => {
                 let user = user.as_ref().map(|user| format!("{user}@")).unwrap_or_default();
                 let port = port.map(|port| format!(":{port}")).unwrap_or_default();
                 format!("{user}{host}{port}")
             }
-            Self::Remote(RemoteTarget::Container { container, user, .. }) => match user {
+            Self::Remote { target: RemoteTarget::Container { container, user, .. }, .. } => match user {
                 Some(user) => format!("{user}@{container}"),
                 None => container.clone(),
             },
@@ -133,109 +140,88 @@ mod tests {
             port,
             identity_file: Some("~/.ssh/a8".into()),
             ssh_args: vec!["-o".into(), "BatchMode=yes".into()],
-            connect_at_launch: false, attachments_dir: None,
         }
     }
 
-    fn profile(name: &str, remote: Option<RemoteTarget>) -> Profile {
-        Profile { name: name.into(), remote, ..Default::default() }
+    fn container() -> RemoteTarget {
+        RemoteTarget::Container { engine: "docker".into(), container: "devbox".into(), user: None }
     }
 
+    fn config(text: &str) -> Config {
+        Config::parse(text).expect("the test config").config
+    }
+
+    const REMOTES: &str = "[remotes.A8]\ntype = \"ssh\"\nhost = \"A8\"\nuser = \"dev\"\n\
+        [remotes.lab]\ntype = \"ssh\"\nhost = \"A8\"\nuser = \"dev\"\n\
+        [remotes.box]\ntype = \"container\"\ncontainer = \"devbox\"\n\
+        [[profiles]]\nname = \"A8\"\nremote = \"A8\"\n\
+        [[profiles]]\nname = \"htop on A8\"\nremote = \"A8\"\ncommand = \"htop\"\n\
+        [[profiles]]\nname = \"Lab\"\nremote = \"lab\"\n\
+        [[profiles]]\nname = \"Box\"\nremote = \"box\"\n\
+        [[profiles]]\nname = \"Gone\"\nremote = \"gone\"\n\
+        [[profiles]]\nname = \"Inline\"\nremote = { type = \"ssh\", host = \"A8\" }\n\
+        [[profiles]]\nname = \"Shell\"\n";
+
     #[test]
-    fn profiles_with_the_same_target_share_a_host() {
-        // Different profiles (names, commands, themes) on one endpoint.
-        let mut htop = profile("htop on A8", Some(ssh(Some("dev"), Some(22))));
-        htop.command = Some("htop".into());
-        let shell = profile("A8", Some(ssh(Some("dev"), Some(22))));
-        assert_eq!(Host::of(&htop), Host::of(&shell));
-        let hosts: HashSet<Host> = [Host::of(&htop), Host::of(&shell)].into();
+    fn profiles_naming_one_remote_share_a_host() {
+        let config = config(REMOTES);
+        let [a8, htop, lab, boxed, gone, inline, shell] = [0, 1, 2, 3, 4, 5, 6].map(|ix| Host::of(&config, &config.profiles[ix]));
+        assert_eq!(a8, htop);
+        let hosts: HashSet<Host> = [a8.clone().unwrap(), htop.unwrap()].into();
         assert_eq!(hosts.len(), 1);
-        assert_eq!(Host::of(&profile("Shell", None)), Host::Local);
-        assert_ne!(Host::of(&shell), Host::Local);
+        assert_eq!(shell, Ok(Host::Local));
+        assert_ne!(a8, shell);
+        assert_ne!(boxed, a8);
+        // Two names for one target are two endpoints.
+        assert_eq!(lab.as_ref().unwrap().target(), a8.as_ref().unwrap().target());
+        assert_ne!(lab, a8);
+        assert_eq!(a8.as_ref().unwrap().remote_name().map(RemoteName::as_str), Some("A8"));
+        // A profile with no usable remote has no endpoint.
+        assert_eq!(gone, Err(RemoteProblem::Unknown("gone".into())));
+        assert_eq!(inline, Err(RemoteProblem::InlineTable));
     }
 
+    /// The identity is the name: the keys it is reached with are not in it,
+    /// so a remote edited under its name is the same endpoint.
     #[test]
-    fn another_user_port_or_option_is_another_host() {
-        let base = Host::Remote(ssh(Some("dev"), Some(22)));
-        let others = [
-            Host::Remote(ssh(Some("root"), Some(22))),
-            Host::Remote(ssh(None, Some(22))),
-            Host::Remote(ssh(Some("dev"), Some(2222))),
-            Host::Remote(ssh(Some("dev"), None)),
-            Host::Remote(RemoteTarget::Ssh {
-                host: "A8".into(),
-                user: Some("dev".into()),
-                port: Some(22),
-                identity_file: Some("~/.ssh/a8".into()),
-                ssh_args: Vec::new(),
-                connect_at_launch: false, attachments_dir: None,
-            }),
-            Host::Remote(RemoteTarget::Ssh {
-                host: "A8".into(),
-                user: Some("dev".into()),
-                port: Some(22),
-                identity_file: None,
-                ssh_args: vec!["-o".into(), "BatchMode=yes".into()],
-                connect_at_launch: false, attachments_dir: None,
-            }),
+    fn one_name_with_changed_keys_is_one_host() {
+        let name = RemoteName::new("lab").unwrap();
+        let base = Host::Remote { name: name.clone(), target: ssh(Some("dev"), Some(22)) };
+        let moved = [
+            ssh(Some("root"), Some(22)),
+            ssh(None, Some(22)),
+            ssh(Some("dev"), Some(2222)),
+            RemoteTarget::Ssh { host: "B9".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() },
+            container(),
         ];
-        let mut hosts: HashSet<Host> = HashSet::from([base.clone()]);
-        for other in others {
-            assert_ne!(base, other, "{other:?}");
-            assert!(hosts.insert(other));
+        let hasher = |host: &Host| {
+            use std::hash::BuildHasher as _;
+            std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(host)
+        };
+        for target in moved {
+            let host = Host::Remote { name: name.clone(), target: target.clone() };
+            assert_eq!(base, host, "{target:?}");
+            assert_eq!(hasher(&base), hasher(&host), "{target:?}");
+            assert_ne!(host.target(), base.target());
         }
+        // Another name with the same keys is another host.
+        let other = Host::named("other", ssh(Some("dev"), Some(22)));
+        assert_ne!(base, other);
+        assert_ne!(base, Host::Local);
     }
 
     #[test]
-    fn containers_are_told_apart_by_engine_container_and_user() {
-        let container = |engine: &str, container: &str, user: Option<&str>| {
-            Host::Remote(RemoteTarget::Container {
-                engine: engine.into(),
-                container: container.into(),
-                user: user.map(Into::into),
-                connect_at_launch: false, attachments_dir: None,
-            })
-        };
-        let base = container("docker", "devbox", None);
-        assert_eq!(base, container("docker", "devbox", None));
-        assert_ne!(base, container("podman", "devbox", None));
-        assert_ne!(base, container("docker", "other", None));
-        assert_ne!(base, container("docker", "devbox", Some("1000")));
-        // An SSH host named like the container is another endpoint.
-        let ssh = Host::Remote(RemoteTarget::Ssh {
-            host: "devbox".into(),
-            user: None,
-            port: None,
-            identity_file: None,
-            ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
-        });
-        assert_ne!(base, ssh);
-    }
-
-    /// 8.1: a profile that connects at launch is on the same endpoint as
-    /// one that doesn't, and its host's target (which a tab records) doesn't
-    /// carry the setting.
-    #[test]
-    fn connecting_at_launch_is_no_part_of_the_endpoint() {
-        let eager = |target: RemoteTarget| match target {
-            RemoteTarget::Ssh { connect_at_launch: _, host, user, port, identity_file, ssh_args, attachments_dir } => {
-                RemoteTarget::Ssh { host, user, port, identity_file, ssh_args, connect_at_launch: true, attachments_dir }
-            }
-            RemoteTarget::Container { connect_at_launch: _, engine, container, user, attachments_dir } => {
-                RemoteTarget::Container { engine, container, user, connect_at_launch: true, attachments_dir }
-            }
-        };
-        let container =
-            RemoteTarget::Container { engine: "docker".into(), container: "devbox".into(), user: None, connect_at_launch: false, attachments_dir: None };
-        for target in [ssh(Some("dev"), Some(22)), container] {
-            let on = profile("eager", Some(eager(target.clone())));
-            let off = profile("lazy", Some(target.clone()));
-            assert_eq!(Host::of(&on), Host::of(&off));
-            assert_eq!(Host::Remote(eager(target.clone())), Host::Remote(target.clone()));
-            assert_eq!(Host::of(&on).target(), Some(&target), "the endpoint alone");
-            assert!(!Host::of(&on).target().unwrap().connects_at_launch());
-        }
+    fn a_recorded_name_is_resolved_with_the_remotes_current_keys() {
+        let config = config(REMOTES);
+        let lab = RemoteName::new("lab").unwrap();
+        let host = Host::recorded(&config, &lab).unwrap();
+        assert_eq!(host.name(), "dev@A8");
+        assert_eq!(host, Host::of(&config, &config.profiles[2]).unwrap());
+        assert_eq!(
+            Host::recorded(&config, &RemoteName::new("lab2").unwrap()),
+            Err(RemoteProblem::Unknown("lab2".into())),
+            "a name no remote has"
+        );
     }
 
     #[test]
@@ -247,9 +233,7 @@ mod tests {
 
     #[test]
     fn a_remote_host_reports_posix_paths() {
-        let container =
-            RemoteTarget::Container { engine: "docker".into(), container: "devbox".into(), user: None, connect_at_launch: false, attachments_dir: None };
-        for host in [Host::Remote(ssh(Some("dev"), Some(22))), Host::Remote(container)] {
+        for host in [Host::named("A8", ssh(Some("dev"), Some(22))), Host::named("box", container())] {
             for local in [PathStyle::Posix, PathStyle::Windows] {
                 assert_eq!(host.path_style(local), PathStyle::Posix, "{host:?} from {local:?}");
             }
@@ -258,10 +242,9 @@ mod tests {
 
     #[test]
     fn hosts_are_named_for_messages() {
-        assert_eq!(Host::Remote(ssh(Some("dev"), Some(2222))).name(), "dev@A8:2222");
-        assert_eq!(Host::Remote(ssh(None, None)).name(), "A8");
-        let container =
-            RemoteTarget::Container { engine: "docker".into(), container: "devbox".into(), user: None, connect_at_launch: false, attachments_dir: None };
-        assert_eq!(Host::Remote(container).name(), "devbox");
+        assert_eq!(Host::named("a", ssh(Some("dev"), Some(2222))).name(), "dev@A8:2222");
+        assert_eq!(Host::named("a", ssh(None, None)).name(), "A8");
+        assert_eq!(Host::named("b", container()).name(), "devbox");
+        assert_eq!(Host::Local.name(), "this machine");
     }
 }

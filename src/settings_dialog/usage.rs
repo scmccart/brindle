@@ -79,7 +79,7 @@ fn read_ledger(host: &Host, local: &LocalServer, since: Option<u32>) -> HostAnsw
             Ok(connection) => connection,
             Err(error) => return HostAnswer::Failed(format!("{error:#}")),
         },
-        Host::Remote(_) => match client::existing(host) {
+        Host::Remote { .. } => match client::existing(host) {
             Some(connection) => connection,
             None => return HostAnswer::Offline("not connected".into()),
         },

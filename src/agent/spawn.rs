@@ -222,9 +222,7 @@ mod tests {
     }
 
     fn ssh() -> Host {
-        let profile = agent("remote = { type = \"ssh\", host = \"A8\" }\n");
-        let target: RemoteTarget = profile.remote.clone().unwrap();
-        Host::Remote(target)
+        Host::named("A8", RemoteTarget::Ssh { host: "A8".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() })
     }
 
     fn vars(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
