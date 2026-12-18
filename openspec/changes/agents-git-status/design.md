@@ -5,6 +5,7 @@
 See `proposal.md` for why. Today (research of the feedback batch, section C, at `0fb8590e`):
 
 - **The label.** Only agent zones show `host:dir`: the dock's breadcrumb row above the prompt input (`agents-zone-breadcrumb`, gap G23), built by `agent/view.rs`'s `crumb_root_of` with `agent::directory::directory_label` (`A8:~/src/api`, cut past 40 characters, the full path as tooltip), drawn by `AgentView::trail` as a `Breadcrumb`; `Breadcrumb::badge` (G26) puts one `Badge` after an item's text; the row's end holds the background-work dropdown (`agents-air-background-work`). The directory is `Agent::directory()`, fixed per session (the spawn's, or the listing's for a resumed one). Terminal zones have no such label.
+- **The dock.** `AgentView::render` stacks the dock in one `chat_inset(ChatInset::Dock)` column (`brindle-ui`'s chat primitive: `flex_col`, `gap_2`, outside the scroller): the plans, the alert, the login row, the suggestion, the breadcrumb's row (`trail`, a plain flex `div` with no styling of its own), then the prompt input, absent while a subagent shows (the breadcrumb's row then the dock's last row). The breadcrumb names the shown subagent (`children::trail`); the directory crumb is the same for every conversation.
 - **The core's workers.** `process R8`'s exception lets the core run bounded worker threads for file system work: file searches (`files.rs`, `SEARCH_TIME` 250 ms), directory lookups (`dirs.rs`, `LOOKUP_TIME` 250 ms), agent file reads and ledger saves, at most `MAX_SEARCHES` (4) at once, each taking values in, sending one value back on a channel and waking the loop, under `catch_unwind`. None spawns a child process.
 - **Optional requests.** `WELCOME`'s `find_files?`, `find_dirs?`, `clear?`, `usage?`, `manage?`, `background?` say what a core takes; a client sends a request only to a core that said so (`terminal-server`, "The core says which optional requests it takes").
 - **Message numbers.** Client messages are below 32 and from 64; the highest is `USAGE` (78). Core messages are 32 to 63; the highest is `USAGE_LEDGER` (49). No open change on this branch claims 79 or 50 (checked 2026-12-17).
@@ -20,7 +21,7 @@ See `proposal.md` for why. Today (research of the feedback batch, section C, at 
 
 **Non-Goals:**
 
-- Terminal zones (D3.1): they have no `host:dir` display; where to show it is a follow-up decision.
+- Terminal zones (D3.1): out of scope by the user's choice (2026-12-18: agent zones only), with no follow-up planned.
 - Acting on the repository (switching branches, staging, committing).
 - A file system watch, here or remotely.
 - A git library (`gix`, `git2`): a large addition to a closed dependency list and the seeded `Cargo.lock`, for what one process run gives.
@@ -37,7 +38,9 @@ See `proposal.md` for why. Today (research of the feedback batch, section C, at 
 | Handling `GIT_STATUS`, `WELCOME.git` | server role (loop) | `remote-agent/src/server/core/` |
 | Sending `GIT_STATUS`, routing `GIT` | client (`types R9`: envelopes only here) | `brindle`, `src/server/client` |
 | `GitWatch` (when to ask), `GitView` (what the row and card show) | GPUI-free model (`fcis R1`, `R5`) | `src/agent/model/git.rs` (new) |
-| The badges and hover card; the timer, focus and visibility events | shell (entity), composes only (`design R5`) | `src/agent/view.rs` |
+| The git row's fit (which badges a width keeps, decision 7) | pure (`fcis R1`) | `src/agent/model/git.rs` |
+| The git row, its badges and hover card; the timer, focus and visibility events | shell (entity), composes only (`design R5`) | `src/agent/view.rs` |
+| The `git` focus stop's word | test instrumentation | `src/pointer_hook.rs` (`AgentStop::Git`) |
 | The `--- git` dump line | GPUI-free model | `src/agent/model/dump.rs` |
 
 ## Decisions
@@ -128,23 +131,28 @@ Brindle's own outcome adds what the wire can't say:
 pub enum GitShown { NotAsked, Reading, Known { state: GitState, at: SystemTime }, Unsupported }
 ```
 
-`GitView::of(&GitShown, now) -> RowParts` decides the row (pure, unit-tested):
+`GitView::of(&GitShown, now) -> Option<RowParts>` decides the git row (pure, unit-tested); `None` is no row at all, taking no height in the dock, which keeps a zone outside a repository or on an older host exactly as it is today, and keeps the dock from showing a row that would only flicker in and out while the first read runs. The failures the user can act on (`no git`, `git error`, `git slow`) keep a muted row:
 
-| State | Row | Hover card |
+| State | Git row | Hover card |
 | --- | --- | --- |
 | `Repo` | `⎇ main` (or `detached a1b2c3d`, or `main (no commits)`), `wt feature-x` when linked, `↑2 ↓1` when nonzero, `+120 −34` when nonzero, `● 5` when any file changed | branch, commit, upstream (or "gone"), worktree and main worktree paths, staged / unstaged / untracked / conflicted, lines, "read 12 s ago", "untracked not counted (git took over 2 s)" or "partial" |
-| `NotARepo` | nothing | none |
+| `NotARepo` | absent | none |
 | `NoGit` | muted `no git` | "git isn't installed on A8, or isn't on its terminal server's PATH" |
 | `Refused` | muted `git error` | git's message, e.g. "detected dubious ownership in repository …" |
 | `TimedOut` | the last `Repo` row marked stale, else muted `git slow` | "git status took over 2 s in this directory" |
-| `Unsupported` | nothing | none (the dump says it) |
-| `NotAsked`, `Reading` (first read) | nothing | none |
+| `Unsupported` | absent | none (the dump says it) |
+| `NotAsked`, `Reading` (first read) | absent | none |
 
-A later read replaces the row; `Reading` after a known state keeps the known row. The dump gains `--- git zone=ID state=repo branch="main" ahead=2 behind=1 staged=1 unstaged=3 untracked=1 conflicted=0 added=120 removed=34 worktree="feature-x"` (absent fields omitted), `state=not-a-repo|no-git|refused|timed-out|unsupported|reading`.
+A later read replaces the row; `Reading` after a known state keeps the known row. A row that appears or goes (a first answer, a directory leaving a repository) changes the dock's height, which the existing rule "The breadcrumb keeps the conversation's end in view" now covers for both rows: the conversation's scroller sits above the dock in the zone's column, so a taller dock shortens the scroller, and a scroller following its end stays at its end, one scrolled away keeps its first shown item, as for the breadcrumb today; no new mechanism. The dump gains `--- git zone=ID state=repo branch="main" ahead=2 behind=1 staged=1 unstaged=3 untracked=1 conflicted=0 added=120 removed=34 worktree="feature-x"` (absent fields omitted), `state=not-a-repo|no-git|refused|timed-out|unsupported|reading`.
 
 ### 7. The view (`design R5`; `process R14`)
 
-`AgentView::trail` draws the directory crumb as today, then the badge row inside the breadcrumb row, before the background dropdown at the row's end. The row is a `HoverCard` trigger (pointer hover and keyboard focus; one tab stop after the breadcrumb, named "Repository: main, 2 ahead, 5 changed files"). The badges never wrap: in a narrow zone the row drops badges from its end (the changed-files mark first, then the lines, ahead and behind, and the worktree), then cuts the branch with an ellipsis; the directory crumb keeps its own cut (`agent-zones`, "The breadcrumb keeps the conversation's end in view"). `render` reads only `GitView`'s parts, computed when an answer arrives (`process R14`).
+The user's answer to G35 (2026-12-18): the git state is a line of its own directly below the breadcrumb's row, not inside it. The dock's rows are then, from the top: the plans, the alert, the login row, the suggestion (each when it shows), the breadcrumb's row, the git row, the prompt input. `AgentView::trail` is unchanged (the directory crumb or the subagent trail, the background dropdown at its end); a new `AgentView::git_row` builds the git row from `GitView`'s parts and `render` adds it to the dock column between `.children(trail)` and `.children(prompt)`, so it needs no `Breadcrumb` change.
+
+- **The same for every conversation.** The row describes the zone's directory, not the shown conversation, so it is drawn the same whether the main conversation or a subagent's shows. While a subagent shows there is no prompt input, so the git row, when it shows, is the dock's last row.
+- **One stop, one trigger.** The row is a flex row of `Badge`s inside one `HoverCard` trigger (pointer hover and keyboard focus open it). It is one tab stop, `AgentStop::Git` (`git` on the focus line, `@git` for the pointer hooks), after the breadcrumb row's controls and before the prompt input (or the shown subagent's conversation, which takes the input's place), named "Repository: main, 2 ahead, 5 changed files". A zone with no git row has no such stop.
+- **One line, cut from its end.** The badges never wrap. `GitView::fit(&RowParts, widths, room) -> usize` (pure) says how many badges the row keeps, from the badges' widths measured in `prepaint` (no IO, `process R14`): the changed-files mark goes first, then the lines, ahead and behind, and the worktree; the branch's `Badge` stays last and, when it alone doesn't fit, its label ends in an ellipsis (`Badge`'s own label cut). The directory crumb keeps its own cut in the row above (`agent-zones`, "The breadcrumb keeps the conversation's end in view"); the hover card still holds everything.
+- `render` reads only `GitView`'s parts, computed when an answer arrives (`process R14`).
 
 ### Design system
 
@@ -152,7 +160,7 @@ A later read replaces the row; `Reading` after a known state keeps the known row
 | --- | --- | --- |
 | The badges (branch, worktree, ahead/behind, lines, dirty) | Badge (`outline`, and `secondary` for the muted states), https://ui.shadcn.com/docs/components/badge, with lucide icons (`git-branch`, `arrow-up`, `arrow-down`, `circle-dot`) as the icon set has them | none per badge |
 | The hover card | Hover Card, https://ui.shadcn.com/docs/components/hover-card, `brindle-ui`'s `HoverCard` | none |
-| A row of badges after the directory crumb inside the breadcrumb row, one hover-card trigger, cut from its end when narrow | no counterpart: Breadcrumb holds items and separators, and G26's `Breadcrumb::badge` puts one badge after an item's text | **gap to approve, G35.** Proposed: a `Breadcrumb` item of kind "trailing group" holding the badges, no separator before it, as a Brindle addition to Breadcrumb (`design R8`), the group the `HoverCard`'s trigger. Alternatives for the user: (a) the badges in the dock row beside the breadcrumb rather than inside it, which needs no Breadcrumb addition but splits the row's ellipsis rules; (b) one `Badge` with the branch alone via G26's `Breadcrumb::badge` and everything else in the hover card, which needs no new gap but shows less |
+| The git row: a dock row of its own directly below the breadcrumb's row, a flex row of `Badge`s as one `HoverCard` trigger, one line cut from its end | no counterpart: shadcn and AI Elements have no status row above a prompt input, as G23 found for the breadcrumb's row | **approved gap, G35** (approved by the user 2026-12-18 as "a row of its own below the breadcrumb"; it replaces the proposed trailing group inside `Breadcrumb`). A Brindle addition to the dock's layout, like G23: composed in the app from `brindle-ui`'s `Badge`, `HoverCard` and the dock column `chat_inset(ChatInset::Dock)`, with a plain flex `div` for the row (as `trail` has), so no component gains a variant and nothing joins "Brindle additions" (`design R8`) |
 
 ## Risks / Trade-offs
 
@@ -168,7 +176,5 @@ Nothing migrates. Cores without `WELCOME.git` keep working; their zones show no 
 
 ## Open Questions
 
-- G35, the badge row's placement (Design system): the trailing group inside the breadcrumb, a row beside it, or the branch alone. Behaviour, specs and tasks don't change with the answer, only the drawing.
-- Terminal zones: where they would show it (the zone header when split, the tab's hover card, or a footer row). A follow-up proposal once agent zones have it.
 - Should the core use the endpoint's login-shell `PATH` (which the relay already reads) to find `git`? Recommended if `NoGit` turns up on hosts where `git` is in `~/.local/bin`.
 - Should zones in one directory share a read (a cache by host and directory in Brindle)? Recommended only if several zones per repository turn out common.
