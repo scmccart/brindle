@@ -76,7 +76,7 @@ A core restart, a Brindle crash and an upgrade change nothing here: the director
 
 ### 4. A remote's `cwd` (D6.2; `types R6`)
 
-`Remote.cwd: Option<String>`, on named remotes and inline tables alike, like `attachments_dir`: cleared by `RemoteTarget::endpoint()`, ignored by `Host::identity()`, `skip_serializing`, so no state file records it and two remotes differing only in `cwd` share a connection. Parsing checks the value: absolute (`/…`) or `~`-led; anything else (`src`, `C:\x`) is `ConfigFinding::RemoteCwd { remote, value }` ("remote `A8`: cwd `src` must start with `/` or `~`; using `~`") and reads as absent. Absent means `~` (decision 1's last step).
+`Remote.cwd: Option<String>`, on `[remotes.<name>]` tables (the only remote form once `remotes-named` drops inline tables), like `attachments_dir`: cleared by `RemoteTarget::endpoint()`, ignored by `Host::identity()`, `skip_serializing`, so no state file records it and two remotes differing only in `cwd` share a connection. Parsing checks the value: absolute (`/…`) or `~`-led; anything else (`src`, `C:\x`) is `ConfigFinding::RemoteCwd { remote, value }` ("remote `A8`: cwd `src` must start with `/` or `~`; using `~`") and reads as absent. Absent means `~` (decision 1's last step).
 
 ### 5. Every caller (`fcis R3`)
 

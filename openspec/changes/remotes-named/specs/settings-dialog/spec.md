@@ -42,7 +42,7 @@ The dialog SHALL show a list of sections beside the selected section's content. 
 - **THEN** nothing is written, and the Clipboard section shows the config's values when it is selected again
 
 ### Requirement: Remote target in the profile editor
-The profile editor SHALL show a "Remote" choice of `none`, each remote defined under `[remotes]` by name, and, for a profile with an inline remote table, `inline` with its target. A named remote SHALL show its target beneath the choice; `inline` SHALL show the inline table's fields as the remote editor does. Choosing `none` SHALL remove the profile's `remote` on save, and choosing a name SHALL write `remote = "<name>"`.
+The profile editor SHALL show a "Remote" choice of `none` and each remote defined under `[remotes]` by name, and no fields of a remote's own. A named remote SHALL show its target beneath the choice. Choosing `none` SHALL remove the profile's `remote` on save, and choosing a name SHALL write `remote = "<name>"`. A profile whose `remote` is an inline table SHALL open with no remote chosen and the choice marked with an error saying the inline table is no longer read and to define it under Remotes; Save SHALL be unavailable until a choice is made, and saving SHALL replace the table.
 
 #### Scenario: Add an SSH target
 - **WHEN** the config has `[remotes.A8]` with host `A8` and user `ubuntu`, and the user sets Remote to `A8` on profile `Work` and saves
@@ -57,19 +57,23 @@ The profile editor SHALL show a "Remote" choice of `none`, each remote defined u
 - **THEN** the profile's table no longer has `remote`
 
 #### Scenario: Existing target shown
-- **WHEN** the user opens a profile whose config has `remote = { type = "ssh", host = "A8", port = 2222 }`
-- **THEN** the editor shows Remote `inline ssh:A8`, host `A8` and port `2222`
+- **WHEN** the user opens a profile with `remote = "A8"`, and `[remotes.A8]` has host `A8` and port `2222`
+- **THEN** the editor shows Remote `A8` with its target beneath it, and no host or port field
 
 #### Scenario: Connect at launch
-- **WHEN** the user turns on "Connect at launch" on a profile's inline `ssh` target with host `A8` and saves
-- **THEN** the profile has `remote = { type = "ssh", host = "A8", connect_at_launch = true }`
+- **WHEN** the user opens a profile with `remote = "A8"`, and `[remotes.A8]` has `connect_at_launch = true`
+- **THEN** the profile editor shows no "Connect at launch" switch, and the remote editor of `A8` shows it on
 
-#### Scenario: Inline target edited
-- **WHEN** the user opens a profile with `remote = { type = "ssh", host = "A8", port = 2222 }`, changes the port to `2200` and saves
-- **THEN** the profile has `remote = { type = "ssh", host = "A8", port = 2200 }`
+#### Scenario: An inline table
+- **WHEN** the user opens a profile whose config has `remote = { type = "ssh", host = "A8", port = 2222 }`
+- **THEN** the editor shows no remote chosen, the choice says the inline table is no longer read and to define it under Remotes, and Save is unavailable
+
+#### Scenario: An inline table replaced
+- **WHEN** the config has `[remotes.A8]`, the user opens a profile with an inline remote table, sets Remote to `A8` and saves
+- **THEN** the profile has `remote = "A8"` and no inline table
 
 ### Requirement: Remote target validation
-In the remote editor and on a profile's inline remote, an `ssh` target SHALL need a non-blank host and a container target a non-blank container. A port SHALL be blank or a number from 1 to 65535. An invalid field SHALL be marked and SHALL block saving.
+In the remote editor, an `ssh` target SHALL need a non-blank host and a container target a non-blank container. A port SHALL be blank or a number from 1 to 65535. An invalid field SHALL be marked and SHALL block saving.
 
 #### Scenario: Empty host
 - **WHEN** the remote's type is `ssh` and the host is blank
@@ -80,34 +84,49 @@ In the remote editor and on a profile's inline remote, an `ssh` target SHALL nee
 - **THEN** the port field is marked invalid and Save is unavailable
 
 ### Requirement: Profile list shows the remote
-The profile list SHALL show a remote profile's remote beside its name: the remote's name for a named remote, `inline` and its target (`ssh:<host>` or `container:<name>`) for an inline table, and the name marked as not defined for a remote the config doesn't define.
+The profile list SHALL show a remote profile's remote beside its name: the remote's name for a named remote, the name marked as not defined for a remote the config doesn't define, and an inline table marked as not read.
 
 #### Scenario: Remote marked in the list
 - **WHEN** profile `Work` sets `remote = "A8"`
 - **THEN** its row shows `A8`
 
 #### Scenario: Inline remote in the list
-- **WHEN** profile `Work` has an inline SSH target with host `A8`
-- **THEN** its row shows `inline ssh:A8`
+- **WHEN** profile `Work` has an inline remote table
+- **THEN** its row shows `inline table (not read)`
 
 #### Scenario: Undefined remote in the list
 - **WHEN** profile `Lab` sets `remote = "lab"` and the config has no `[remotes.lab]`
 - **THEN** its row shows `lab` marked not defined
 
 ### Requirement: Attachments directory of a remote agent profile
-The remote editor SHALL show an "Attachments" field editing the remote's `attachments_dir`, blank meaning the remote user's cache directory. On an agent profile's inline remote the profile editor SHALL show the same field. A terminal profile's inline remote SHALL keep its `attachments_dir` through a save, without showing it.
+The remote editor SHALL show an "Attachments" field editing the remote's `attachments_dir`, blank meaning the remote user's cache directory. The profile editor SHALL NOT show it, for an agent or a terminal profile: a remote agent profile's attachments directory is edited in the Remotes section.
 
 #### Scenario: Attachments on a remote
 - **WHEN** the user edits remote `A8`, types `/data/brindle` as Attachments, and saves
 - **THEN** `[remotes.A8]` has `attachments_dir = "/data/brindle"`
 
 #### Scenario: Attachments on a remote agent
-- **WHEN** the agent profile `Claude on A8` has an inline `ssh` remote with host `A8`, and the user types `/data/brindle` as Attachments and saves
-- **THEN** the profile has `remote = { type = "ssh", host = "A8", attachments_dir = "/data/brindle" }`
+- **WHEN** the user edits the agent profile `Claude on A8`, which sets `remote = "A8"`
+- **THEN** the editor shows no Attachments field
 
 #### Scenario: Kept on a terminal profile
-- **WHEN** a terminal profile's inline remote sets `attachments_dir = "/data/brindle"`, and the user changes its host and saves
-- **THEN** its remote still has `attachments_dir = "/data/brindle"`
+- **WHEN** `[remotes.A8]` sets `attachments_dir = "/data/brindle"`, and the user changes the font size of a terminal profile naming `A8` and saves
+- **THEN** `[remotes.A8]` still has `attachments_dir = "/data/brindle"`
+
+### Requirement: Agent profile fields
+For an agent profile the editor SHALL also edit its starting options, whether its agent may run commands, and whether its zones share an agent process. Its remote's attachments directory SHALL be edited in the Remotes section, not here. Its command field SHALL say that an agent profile needs a command, where a terminal profile's says that blank means the user's shell. A terminal profile's editor SHALL show none of the agent's fields.
+
+#### Scenario: Agent profile fields
+- **WHEN** the user edits a local agent profile
+- **THEN** the editor shows its name, remote, command, arguments, directory, environment, starting options, "Run commands", "Share agent process", theme, font size and default, and no Type field
+
+#### Scenario: Terminal profile fields
+- **WHEN** the user edits a terminal profile
+- **THEN** the editor shows no starting options, no "Run commands" switch, no "Share agent process" switch and no Attachments field
+
+#### Scenario: Sharing turned off
+- **WHEN** the user turns "Share agent process" off for agent profile `Codex` and saves
+- **THEN** the config file's `Codex` profile holds `share_process = false`, and turning it back on and saving removes the key
 
 ## ADDED Requirements
 
@@ -165,18 +184,3 @@ Delete SHALL remove a remote's table from the config after the user confirms. De
 #### Scenario: Remote in use
 - **WHEN** profiles `A8 shell` and `Claude on A8` name remote `A8` and the user tries to delete it
 - **THEN** the dialog says `A8` is used by `A8 shell` and `Claude on A8`, and nothing is removed
-
-### Requirement: Moving a profile's inline remote to Remotes
-A profile whose remote is an inline table SHALL offer "Move to Remotes" in the profile editor. It SHALL ask for a name, offered from the host or container, and SHALL write the inline table's keys as `[remotes.<name>]` and set the profile's `remote` to that name in one write. A name already taken SHALL be refused unless that remote holds the same keys, when only the profile's `remote` SHALL change.
-
-#### Scenario: Move
-- **WHEN** profile `Work` has `remote = { type = "ssh", host = "A8", user = "ubuntu" }`, and the user chooses Move to Remotes and accepts the offered name `A8`
-- **THEN** the config has `[remotes.A8]` with `type = "ssh"`, `host = "A8"` and `user = "ubuntu"`, `Work` has `remote = "A8"`, and the editor's Remote choice shows `A8`
-
-#### Scenario: The same remote moved twice
-- **WHEN** `[remotes.A8]` was moved from `Work`, profile `Notes` has the same inline table, and the user moves it with the name `A8`
-- **THEN** `Notes` has `remote = "A8"`, and the config still has one `[remotes.A8]`
-
-#### Scenario: A taken name with other keys
-- **WHEN** `[remotes.A8]` names user `ubuntu`, and the user moves an inline table with host `A8` and user `root` with the name `A8`
-- **THEN** the dialog says the name is taken by another remote, and nothing is written

@@ -33,7 +33,7 @@ Counts (research, at `0fb8590e`): about 87 user-visible string lines in `src/`, 
 | Part | Kind | Crate and module |
 | --- | --- | --- |
 | The words of the choosing screen, the start steps, failure actions, the compaction line, the rewind and fork palettes and confirmation, the background-work menu, notices | GPUI-free models (`fcis R1`) | `brindle`, `src/agent/model/{choosing, queue, paging, startup, failure, children, points, ledger, recovery, prompt, phase, background}.rs`, `src/agent/model/list/blocks.rs` |
-| The palette's action names, the new ids and the two aliases | the action table | `src/actions.rs` (`ACTIONS`, `ALIASES`) |
+| The palette's action names and the new ids | the action table | `src/actions.rs` (`ACTIONS`) |
 | The sessions palette's rows and titles; the workspace's notices; `/clear` and `/rename` descriptions; the close confirmation | shell and its models | `src/agent/conversations.rs`, `src/workspace.rs`, `src/workspace/{conversations, points}.rs`, `src/agent/commands.rs`, `src/agent/close.rs` |
 | The log's and a subagent's accessible names | view (`design R9`: names given to components) | `src/agent/view.rs` |
 | The Usage section and the profile and clipboard sections' words | view | `src/settings_dialog/{usage, profiles, clipboard}.rs` |
@@ -65,9 +65,9 @@ Wire messages and fields, on-disk names, types, modules, files and debug-hook wo
 
 The server's other notices are shown as sent: a mixed fleet (a new Brindle on an older core, or the reverse) shows the core's words, old or new. Notices already in a log, a checkpoint or a replay keep the words they were written with.
 
-### 3. Action ids and aliases (D11.2)
+### 3. Action ids, with no aliases (D11.2)
 
-In `src/actions.rs`, `agent_continue_conversation` becomes `agent_continue_session` and `agent_conversations` becomes `agent_sessions`, with their new names. The old ids go into `ALIASES` (the table of earlier names that still bind in `[keybindings]` and `--action` and aren't listed anywhere), each building the same action. The action types (`AgentContinueConversation`, `AgentConversations`) keep their names (D11.1). Not a breaking change: every keymap and script that names an old id still works, and the palette lists only the new names. The README's actions table names the new ids and says the old ones still work.
+In `src/actions.rs`, `agent_continue_conversation` becomes `agent_continue_session` and `agent_conversations` becomes `agent_sessions`, with their new names. The old ids are dropped, not put in `ALIASES`: the user decided on 2026-12-18 that, as the only consumer, they fix their own keymap ("break things"), so nothing keeps the old ids working. A `[keybindings]` entry naming an old id is reported on the config line as an unknown action, as any unknown id is today, and `--action` with an old id fails as an unknown action. The action types (`AgentContinueConversation`, `AgentConversations`) keep their names (D11.1). This is a breaking change: the implementation PR's title takes `!`. The README's actions table names only the new ids.
 
 ### 4. Debug hooks keep their words (`testing R2`)
 
@@ -96,7 +96,7 @@ The rest of the specs' prose (about 200 requirements that say "conversation" wit
 ### 7. Tests (`testing R1`, `R13`)
 
 - **Unit tests** that assert a changed string move with it, in the same file.
-- **The action table's test** (`palette_keys_and_picker_aliases` or a new test beside it): `agent_continue_conversation` and `agent_continue_session` build the same action, as do `agent_conversations` and `agent_sessions`; the palette lists `Continue Agent Session…` and `Agent Sessions…` and no old name.
+- **The action table's test** (`palette_keys_and_picker_aliases` or a new test beside it): `agent_continue_session` and `agent_sessions` build their actions, `agent_continue_conversation` and `agent_conversations` resolve to no action; the palette lists `Continue Agent Session…` and `Agent Sessions…` and no old name.
 - **`list_refused`:** a refusal reading the unchanged `LIST_NOT_OFFERED` marks the agent unlisted and shows "the agent can't list sessions".
 - **The accessibility tree test** pins `Chat` and `Subagent chat`.
 - **e2e:** cases that wait on a changed quoted text (a startup step, a notice) are updated; cases that use debug-hook words are untouched. A full run shows none waits on an old word.
@@ -122,7 +122,7 @@ The rest of the specs' prose (about 200 requirements that say "conversation" wit
 
 ## Migration Plan
 
-Nothing to migrate: config, state files, the wire and keymaps are unchanged, and the two old action ids keep working as aliases. Rollback is reverting the strings.
+Config, state files and the wire are unchanged. Keymaps that name either old action id must be edited by hand (`agent_continue_conversation` → `agent_continue_session`, `agent_conversations` → `agent_sessions`); the config line names each one as an unknown action until then. Rollback is reverting the strings and ids.
 
 ## Open Questions
 

@@ -11,7 +11,7 @@ A remote terminal opened with no directory starts in `/`, not the home directory
 
 ## What Changes
 
-- A remote (named or inline) takes `cwd`: the directory its zones start in when nothing else names one. It defaults to `~` and is read on the remote host, so it must be absolute or start with `~`; any other value is a config finding and `~` is used. It is not part of the endpoint.
+- A remote under `[remotes.<name>]` takes `cwd` (`remotes-named` drops inline remote tables, so there is no other place for it): the directory its zones start in when nothing else names one. It defaults to `~` and is read on the remote host, so it must be absolute or start with `~`; any other value is a config finding and `~` is used. It is not part of the endpoint.
 - One order decides where a new zone starts: a requested directory (`-d`, the directory palette, a restore's record, a split's zone) > the active zone's directory on the same host (when the profile sets no `cwd`) > the profile's `cwd` > the remote's `cwd` > `~`. A remote's `cwd` is a default, not a pin: it never stops a zone following the active zone or an agent profile asking for its directory.
 - A remote terminal with no directory starts in the home directory: Brindle sends `~`, which every released terminal server already expands. A restored remote zone with no recorded directory and a split onto another host take the same path.
 - A local profile whose `cwd` isn't a directory starts in the home directory, not the terminal server's own directory.

@@ -8,7 +8,7 @@ Before starting:
 ## 1. The order (pure)
 
 - [ ] 1.1 Add `src/start_dir.rs` with `Requested::{Path, Chosen}`, `Inputs`, `Source` and `start_dir` (design decision 1); place it in Band 5 in `tests/architecture.rs`'s `APP_BANDS` and `ports R15`'s list, and in `PURE_MODULES` and fcis's "Whole pure modules" table. Verify with a table of unit tests covering every rung on both host kinds: requested wins; the active zone wins over the remote's `cwd` but not over the profile's; the profile's `cwd` over the remote's; the remote's over `~`; `~` for a remote and the given home path locally when nothing applies; and that the result never lacks a directory.
-- [ ] 1.2 Add `Remote.cwd` (named and inline), kept out of `endpoint()`, `identity()` and serialization, and `ConfigFinding::RemoteCwd { remote, value }` for a value neither absolute nor `~`-led (decision 4). Verify with unit tests: `/srv/app` and `~/x` read; `src` gives the finding and reads as absent; two remotes differing only in `cwd` give equal `Host`s; a recorded target serializes without `cwd`.
+- [ ] 1.2 Add `Remote.cwd` (on `[remotes.<name>]`, the only remote form), kept out of `endpoint()`, `identity()` and serialization, and `ConfigFinding::RemoteCwd { remote, value }` for a value neither absolute nor `~`-led (decision 4). Verify with unit tests: `/srv/app` and `~/x` read; `src` gives the finding and reads as absent; two remotes differing only in `cwd` give equal `Host`s; a recorded target serializes without `cwd`.
 
 ## 2. Callers (pure decisions, then their shells)
 

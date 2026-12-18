@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: A remote's default directory
-A remote, named or inline, SHALL take an optional `cwd`, the directory its zones start in when nothing else names one, read on the remote host and `~` when absent. A `cwd` that is neither absolute nor `~`-led SHALL be named on the config line and `~` used. It SHALL come after a requested directory, the active zone's directory and the profile's `cwd`, and SHALL NOT be part of the endpoint.
+A remote under `[remotes.<name>]` SHALL take an optional `cwd`, the directory its zones start in when nothing else names one, read on the remote host and `~` when absent. A `cwd` that is neither absolute nor `~`-led SHALL be named on the config line and `~` used. It SHALL come after a requested directory, the active zone's directory and the profile's `cwd`, and SHALL NOT be part of the endpoint.
 
 #### Scenario: The remote's directory
 - **WHEN** `[remotes.A8]` sets `cwd = "/srv/app"`, the terminal profile `A8 shell` names `A8` and sets no `cwd`, and the user opens it from a tab whose zone is local
