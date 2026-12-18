@@ -1,7 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: Code token colours
-A token set derived from a terminal theme, the window's and each agent zone's, SHALL carry a colour for each of the seven code token roles, derived from that theme and kept at 4.5:1 or more against every background a code line can have in that set: the code block's own, the muted colour of an added line and the destructive tint of a removed line.
+A token set derived from a terminal theme, the window's and each agent zone's, SHALL carry a colour for each of the seven code token roles, taken from that theme's ANSI palette and kept at 4.5:1 or more against every background a code line can have in that set: the code block's own, the muted colour of an added line and the destructive tint of a removed line.
+
+#### Scenario: Keywords from the theme's red
+- **WHEN** the zone token set of `gruvbox-dark` is derived
+- **THEN** its keyword colour is `gruvbox-dark`'s red, pushed only as far as legibility needs
 
 #### Scenario: Every built-in theme
 - **WHEN** the window and zone token sets of each built-in theme are checked
