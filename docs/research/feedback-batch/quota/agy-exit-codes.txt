@@ -1,0 +1,1 @@
+exit codes: normal 0; --help 0 (help on stderr); --json 0; --bogus 2; dead proxy 1

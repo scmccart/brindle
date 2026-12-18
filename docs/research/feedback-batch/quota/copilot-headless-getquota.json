@@ -1,0 +1,222 @@
+[
+ [
+  ">",
+  "ping",
+  {
+   "message": "hi"
+  }
+ ],
+ [
+  "<",
+  {
+   "jsonrpc": "2.0",
+   "id": 1,
+   "error": {
+    "code": -32001,
+    "message": "AUTHENTICATION_REQUIRED"
+   }
+  }
+ ],
+ [
+  ">",
+  "connect",
+  {
+   "token": "<token>"
+  }
+ ],
+ [
+  "<",
+  {
+   "jsonrpc": "2.0",
+   "method": "account.authChanged",
+   "params": {
+    "authInfo": {
+     "type": "user",
+     "host": "https://github.com",
+     "login": "<login>",
+     "copilotUser": {
+      "login": "<login>",
+      "access_type_sku": "free_limited_copilot",
+      "analytics_tracking_id": "b52fb0c573bcdf36f9f5fa36f398a832",
+      "assigned_date": "2026-11-24T21:08:23-05:00",
+      "can_signup_for_limited": false,
+      "chat_enabled": true,
+      "copilot_plan": "individual",
+      "copilotignore_enabled": false,
+      "endpoints": {
+       "api": "https://api.individual.githubcopilot.com",
+       "origin-tracker": "https://origin-tracker.individual.githubcopilot.com",
+       "proxy": "https://proxy.individual.githubcopilot.com",
+       "telemetry": "https://telemetry.individual.githubcopilot.com",
+       "exp": "https://exp.individual.githubcopilot.com"
+      },
+      "organization_login_list": [],
+      "organization_list": [],
+      "enterprise_list": [],
+      "is_mcp_enabled": true,
+      "quota_reset_date": "2027-01-01",
+      "quota_snapshots": {
+       "chat": {
+        "entitlement": 200,
+        "overage_count": 0,
+        "overage_permitted": false,
+        "percent_remaining": 97.1,
+        "quota_id": "chat",
+        "quota_remaining": 194.3,
+        "remaining": 194,
+        "unlimited": false,
+        "timestamp_utc": "2026-12-18T04:14:43.912Z",
+        "has_quota": true,
+        "quota_reset_at": 0,
+        "token_based_billing": true
+       },
+       "completions": {
+        "entitlement": 2000,
+        "overage_count": 0,
+        "overage_permitted": false,
+        "percent_remaining": 100,
+        "quota_id": "completions",
+        "quota_remaining": 2000,
+        "remaining": 2000,
+        "unlimited": false,
+        "timestamp_utc": "2026-12-18T04:14:43.912Z",
+        "has_quota": true,
+        "quota_reset_at": 0,
+        "token_based_billing": true
+       },
+       "premium_interactions": {
+        "entitlement": 0,
+        "overage_count": 0,
+        "overage_permitted": false,
+        "percent_remaining": 0,
+        "quota_id": "premium_interactions",
+        "quota_remaining": 0,
+        "remaining": 0,
+        "unlimited": false,
+        "timestamp_utc": "2026-12-18T04:14:43.912Z",
+        "has_quota": false,
+        "quota_reset_at": 0,
+        "token_based_billing": true
+       }
+      },
+      "restricted_telemetry": true,
+      "enterprise_usage_telemetry": false,
+      "is_staff": false,
+      "te": true,
+      "token_based_billing": true,
+      "can_upgrade_plan": true,
+      "quota_reset_date_utc": "2027-01-01T00:00:00.000Z",
+      "cloud_session_storage_enabled": false,
+      "cli_remote_control_enabled": true
+     }
+    },
+    "selectionId": "WU45u__YQQT9gBPmrOIyukBOWwFe4C-l54ht0Ilf23U"
+   }
+  }
+ ],
+ [
+  "<",
+  {
+   "jsonrpc": "2.0",
+   "id": 2,
+   "result": {
+    "ok": true,
+    "protocolVersion": 4,
+    "version": "1.0.128",
+    "taskKinds": [
+     "agent",
+     "shell"
+    ],
+    "sessionModelSelectionCatalog": true
+   }
+  }
+ ],
+ [
+  ">",
+  "account.getQuota",
+  {}
+ ],
+ [
+  "<",
+  {
+   "jsonrpc": "2.0",
+   "id": 3,
+   "result": {
+    "quotaSnapshots": {
+     "chat": {
+      "isUnlimitedEntitlement": false,
+      "entitlementRequests": 200,
+      "usedRequests": 7,
+      "usageAllowedWithExhaustedQuota": false,
+      "overage": 0,
+      "overageAllowedWithExhaustedQuota": false,
+      "remainingPercentage": 96.5,
+      "resetDate": "2027-01-01T00:00:00.000Z",
+      "hasQuota": true,
+      "tokenBasedBilling": true
+     },
+     "completions": {
+      "isUnlimitedEntitlement": false,
+      "entitlementRequests": 2000,
+      "usedRequests": 0,
+      "usageAllowedWithExhaustedQuota": false,
+      "overage": 0,
+      "overageAllowedWithExhaustedQuota": false,
+      "remainingPercentage": 100,
+      "hasQuota": true,
+      "tokenBasedBilling": true
+     },
+     "premium_interactions": {
+      "isUnlimitedEntitlement": false,
+      "entitlementRequests": 0,
+      "usedRequests": 0,
+      "usageAllowedWithExhaustedQuota": false,
+      "overage": 0,
+      "overageAllowedWithExhaustedQuota": false,
+      "remainingPercentage": 0,
+      "hasQuota": false,
+      "tokenBasedBilling": true
+     }
+    }
+   }
+  }
+ ],
+ [
+  ">",
+  "status.get",
+  {}
+ ],
+ [
+  "<",
+  {
+   "jsonrpc": "2.0",
+   "id": 4,
+   "result": {
+    "version": "1.0.128",
+    "protocolVersion": 4,
+    "hostDiagnostics": {
+     "errorReporting": "enabled"
+    }
+   }
+  }
+ ],
+ [
+  ">",
+  "auth.getStatus",
+  {}
+ ],
+ [
+  "<",
+  {
+   "jsonrpc": "2.0",
+   "id": 5,
+   "result": {
+    "isAuthenticated": true,
+    "authType": "user",
+    "host": "https://github.com",
+    "statusMessage": "<login>",
+    "login": "<login>"
+   }
+  }
+ ]
+]

@@ -1,0 +1,790 @@
+{
+ "agent": "claude",
+ "steps": [
+  {
+   "label": "initialize",
+   "seconds": 21.22,
+   "answer": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+     "protocolVersion": 1,
+     "agentCapabilities": {
+      "_meta": {
+       "claudeCode": {
+        "promptQueueing": true
+       },
+       "authStatus": {}
+      },
+      "promptCapabilities": {
+       "image": true,
+       "embeddedContext": true
+      },
+      "mcpCapabilities": {
+       "http": true,
+       "sse": true,
+       "acp": true
+      },
+      "auth": {
+       "logout": {},
+       "status": {}
+      },
+      "quota": {},
+      "providers": {},
+      "loadSession": true,
+      "sessionCapabilities": {
+       "additionalDirectories": {},
+       "close": {},
+       "delete": {},
+       "fork": {},
+       "list": {},
+       "options": {},
+       "resume": {},
+       "status": {},
+       "systemPrompt": {
+        "mode": {
+         "override": {}
+        }
+       },
+       "title": {}
+      }
+     },
+     "agentInfo": {
+      "name": "@agentclientprotocol/claude-agent-acp",
+      "title": "Claude Agent",
+      "version": "0.118.1"
+     },
+     "authMethods": [],
+     "_meta": {
+      "sessionRead": {
+       "supported": true
+      },
+      "steering": {
+       "supported": true
+      }
+     }
+    }
+   }
+  },
+  {
+   "label": "session/new",
+   "seconds": 4.56,
+   "answer": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "result": {
+     "sessionId": "bae7940c-ab03-42e9-92ae-835b603794b9",
+     "modes": {
+      "currentModeId": "auto",
+      "availableModes": [
+       {
+        "id": "default",
+        "name": "Manual",
+        "description": "Always ask before making changes"
+       },
+       {
+        "id": "acceptEdits",
+        "name": "Accept edits",
+        "description": "Automatically accept all file edits"
+       },
+       {
+        "id": "plan",
+        "name": "Plan",
+        "description": "Create a plan before making changes"
+       },
+       {
+        "id": "auto",
+        "name": "Auto",
+        "description": "Claude handles permission decisions"
+       },
+       {
+        "id": "bypassPermissions",
+        "name": "Bypass permissions",
+        "description": "Accepts all permissions"
+       }
+      ]
+     },
+     "configOptions": [
+      {
+       "id": "model",
+       "name": "Model",
+       "description": "AI model to use",
+       "category": "model",
+       "type": "select",
+       "currentValue": "sonnet",
+       "options": [
+        {
+         "value": "default",
+         "name": "Default (recommended)",
+         "description": "Opus 5.5"
+        },
+        {
+         "value": "opus",
+         "name": "Opus 5.5",
+         "description": "For complex work and everyday tasks"
+        },
+        {
+         "value": "fable",
+         "name": "Fable 5.2",
+         "description": "For your toughest challenges"
+        },
+        {
+         "value": "sonnet",
+         "name": "Sonnet 5.5",
+         "description": "Most efficient for simpler tasks"
+        },
+        {
+         "value": "haiku",
+         "name": "Haiku 5.5",
+         "description": "Fastest for quick answers"
+        },
+        {
+         "value": "claude-fable-5-1",
+         "name": "Fable 5.1",
+         "description": "For your toughest challenges"
+        },
+        {
+         "value": "claude-haiku-4-5-20251001",
+         "name": "Haiku 4.5",
+         "description": "Fastest for quick answers"
+        },
+        {
+         "value": "claude-sonnet-5",
+         "name": "Sonnet 5",
+         "description": "Most efficient for simpler tasks"
+        },
+        {
+         "value": "claude-opus-5",
+         "name": "Opus 5",
+         "description": "For complex work and everyday tasks"
+        },
+        {
+         "value": "claude-fable-5",
+         "name": "Fable 5",
+         "description": "For your toughest challenges"
+        },
+        {
+         "value": "claude-opus-4-8",
+         "name": "Opus 4.8",
+         "description": "For complex work and everyday tasks"
+        },
+        {
+         "value": "claude-opus-4-7",
+         "name": "Opus 4.7",
+         "description": "For complex work and everyday tasks"
+        },
+        {
+         "value": "claude-opus-4-6",
+         "name": "Opus 4.6",
+         "description": "For complex work and everyday tasks"
+        }
+       ]
+      },
+      {
+       "id": "effort",
+       "name": "Effort",
+       "description": "Available effort levels for this model",
+       "category": "thought_level",
+       "type": "select",
+       "currentValue": "default",
+       "options": [
+        {
+         "value": "default",
+         "name": "Default"
+        },
+        {
+         "value": "low",
+         "name": "Low"
+        },
+        {
+         "value": "medium",
+         "name": "Medium"
+        },
+        {
+         "value": "high",
+         "name": "High"
+        },
+        {
+         "value": "xhigh",
+         "name": "Xhigh"
+        },
+        {
+         "value": "max",
+         "name": "Max"
+        }
+       ]
+      },
+      {
+       "id": "ultracode",
+       "name": "Ultracode",
+       "description": "Dynamic workflows on every task, at any effort level",
+       "category": "model_config",
+       "type": "select",
+       "currentValue": "off",
+       "options": [
+        {
+         "value": "on",
+         "name": "On"
+        },
+        {
+         "value": "off",
+         "name": "Off"
+        }
+       ]
+      },
+      {
+       "id": "mode",
+       "name": "Mode",
+       "description": "Session permission mode",
+       "category": "mode",
+       "type": "select",
+       "currentValue": "auto",
+       "options": [
+        {
+         "value": "default",
+         "name": "Manual",
+         "description": "Always ask before making changes"
+        },
+        {
+         "value": "acceptEdits",
+         "name": "Accept edits",
+         "description": "Automatically accept all file edits"
+        },
+        {
+         "value": "plan",
+         "name": "Plan",
+         "description": "Create a plan before making changes"
+        },
+        {
+         "value": "auto",
+         "name": "Auto",
+         "description": "Claude handles permission decisions"
+        },
+        {
+         "value": "bypassPermissions",
+         "name": "Bypass permissions",
+         "description": "Accepts all permissions"
+        }
+       ]
+      },
+      {
+       "id": "agent",
+       "name": "Agent",
+       "description": "Main-thread agent persona",
+       "type": "select",
+       "currentValue": "default",
+       "options": [
+        {
+         "value": "default",
+         "name": "Default",
+         "description": "Standard Claude Code agent"
+        },
+        {
+         "value": "dotnet-msbuild:build-perf",
+         "name": "dotnet-msbuild:build-perf",
+         "description": "Agent for diagnosing and optimizing MSBuild build performance. Runs multi-step analysis: generates binlogs, analyzes timeline and bottlenecks, identifies expensive targets/tasks/analyzers, and suggests concrete optimizations. Invoke when builds are slow or when asked to optimize build times."
+        },
+        {
+         "value": "dotnet-msbuild:msbuild",
+         "name": "dotnet-msbuild:msbuild",
+         "description": "Expert agent for MSBuild and .NET build troubleshooting, optimization, and project file quality. Routes to specialized agents for performance analysis and code review. Verifies MSBuild domain relevance before deep-diving. Specializes in build configuration, error diagnosis, binary log analysis, and resolving common build issues."
+        },
+        {
+         "value": "dotnet-msbuild:msbuild-code-review",
+         "name": "dotnet-msbuild:msbuild-code-review",
+         "description": "Agent that reviews MSBuild project files for anti-patterns, modernization opportunities, and best practices violations. Scans .csproj, .vbproj, .fsproj, .props, .targets files and produces actionable improvement suggestions. Invoke when asked to review, audit, or improve MSBuild project files."
+        },
+        {
+         "value": "dotnet-test:code-testing-builder",
+         "name": "dotnet-test:code-testing-builder",
+         "description": "Runs build/compile commands for any language and reports results.\nUse when: compiling code, running dotnet build, checking for compilation errors, verifying project builds successfully."
+        },
+        {
+         "value": "dotnet-test:code-testing-fixer",
+         "name": "dotnet-test:code-testing-fixer",
+         "description": "Fixes compilation errors in source or test files.\nUse when: resolving build errors, fixing CS/TS error codes, adding missing imports, correcting type mismatches, fixing compilation failures."
+        },
+        {
+         "value": "dotnet-test:code-testing-implementer",
+         "name": "dotnet-test:code-testing-implementer",
+         "description": "Implements a single phase from the test plan. Writes test files and verifies they compile and pass.\nUse when: executing a plan phase, writing test files, running build-test-fix cycle for generated tests."
+        },
+        {
+         "value": "dotnet-test:code-testing-linter",
+         "name": "dotnet-test:code-testing-linter",
+         "description": "Runs code formatting and linting for any language.\nUse when: formatting code, running dotnet format, fixing style issues, applying lint fixes."
+        },
+        {
+         "value": "dotnet-test:code-testing-planner",
+         "name": "dotnet-test:code-testing-planner",
+         "description": "Creates structured test implementation plans from research findings.\nUse when: organizing tests into phases, prioritizing test generation, creating the pipeline plan document from research."
+        },
+        {
+         "value": "dotnet-test:code-testing-researcher",
+         "name": "dotnet-test:code-testing-researcher",
+         "description": "Analyzes codebases to understand structure, testing patterns, and testability.\nUse when: researching project structure, identifying source files to test, discovering test frameworks and build commands, producing the pipeline research document."
+        },
+        {
+         "value": "dotnet-test:code-testing-tester",
+         "name": "dotnet-test:code-testing-tester",
+         "description": "Runs test commands for any language and reports pass/fail results.\nUse when: running dotnet test, executing tests, verifying tests pass, checking test results and failures."
+        },
+        {
+         "value": "dotnet-test:test-engineer",
+         "name": "dotnet-test:test-engineer",
+         "description": "Primary test engineering agent for generating, repairing, running, auditing, and improving tests across supported languages. Handles focused work directly; coordinates broad generation through specialist workers, broad quality assessment through test-quality-auditor, and explicit .NET testability refactors through testability-migration. Use for end-to-end test work. Do not use for test framework or platform migrations; use test-migration instead."
+        },
+        {
+         "value": "dotnet-test:test-quality-auditor",
+         "name": "dotnet-test:test-quality-auditor",
+         "description": "Internal quality specialist for the test-engineer agent. Handles focused assertion, anti-pattern, smell, gap, coverage, mock, or tagging reviews and broad multi-dimensional health checks. Use only the matching workflow for focused requests. Supports .NET and common non-.NET test frameworks."
+        },
+        {
+         "value": "dotnet-test:testability-migration",
+         "name": "dotnet-test:testability-migration",
+         "description": "Internal .NET testability specialist for the test-engineer agent. Handles static-dependency inventories and named dependency migrations through broad seam selection, call-site migration, production wiring, and deterministic tests. When one bounded behavior needs a minimal new seam and tests, use the targeted obstacle workflow."
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "label": "quota/status {sessionId}",
+   "seconds": 2.26,
+   "answer": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "result": {
+     "pools": [
+      {
+       "poolId": "plan",
+       "label": "Plan usage",
+       "url": "https://claude.ai/settings/usage",
+       "state": "available",
+       "meters": [
+        {
+         "meterId": "five_hour",
+         "label": "5-hour limit",
+         "usedPercent": 10.6,
+         "window": "PT5H",
+         "resetsAt": "2026-12-18T07:10:00.000Z"
+        },
+        {
+         "meterId": "seven_day",
+         "label": "Weekly limit",
+         "usedPercent": 1.4,
+         "window": "P7D",
+         "resetsAt": "2026-12-25T04:00:00.000Z"
+        }
+       ]
+      },
+      {
+       "poolId": "seven_day_fable",
+       "label": "Fable weekly",
+       "state": "available",
+       "meters": [
+        {
+         "meterId": "seven_day",
+         "label": "Weekly limit",
+         "usedPercent": 0,
+         "window": "P7D",
+         "resetsAt": "2026-12-25T04:00:00.000Z"
+        }
+       ]
+      },
+      {
+       "poolId": "extra_usage",
+       "label": "Extra usage",
+       "state": "unavailable",
+       "meters": []
+      }
+     ]
+    }
+   }
+  },
+  {
+   "label": "quota/status {}",
+   "seconds": 2.05,
+   "answer": {
+    "jsonrpc": "2.0",
+    "id": 4,
+    "result": {
+     "pools": [
+      {
+       "poolId": "plan",
+       "label": "Plan usage",
+       "url": "https://claude.ai/settings/usage",
+       "state": "available",
+       "meters": [
+        {
+         "meterId": "five_hour",
+         "label": "5-hour limit",
+         "usedPercent": 10.6,
+         "window": "PT5H",
+         "resetsAt": "2026-12-18T07:10:00.000Z"
+        },
+        {
+         "meterId": "seven_day",
+         "label": "Weekly limit",
+         "usedPercent": 1.4,
+         "window": "P7D",
+         "resetsAt": "2026-12-25T04:00:00.000Z"
+        }
+       ]
+      },
+      {
+       "poolId": "seven_day_fable",
+       "label": "Fable weekly",
+       "state": "available",
+       "meters": [
+        {
+         "meterId": "seven_day",
+         "label": "Weekly limit",
+         "usedPercent": 0,
+         "window": "P7D",
+         "resetsAt": "2026-12-25T04:00:00.000Z"
+        }
+       ]
+      },
+      {
+       "poolId": "extra_usage",
+       "label": "Extra usage",
+       "state": "unavailable",
+       "meters": []
+      }
+     ]
+    }
+   }
+  },
+  {
+   "label": "prompt",
+   "seconds": 7.05,
+   "answer": {
+    "jsonrpc": "2.0",
+    "id": 5,
+    "result": {
+     "stopReason": "end_turn",
+     "usage": {
+      "inputTokens": 2,
+      "outputTokens": 4,
+      "cachedReadTokens": 19699,
+      "cachedWriteTokens": 26599,
+      "totalTokens": 46304
+     },
+     "_meta": {
+      "quota": {
+       "token_count": {
+        "totalTokens": 46304,
+        "inputTokens": 2,
+        "cachedInputTokens": 19699,
+        "cachedWriteTokens": 26599,
+        "outputTokens": 4,
+        "reasoningOutputTokens": 0
+       },
+       "model_usage": [
+        {
+         "model": "claude-haiku-5-5",
+         "token_count": {
+          "totalTokens": 1224,
+          "inputTokens": 1208,
+          "cachedInputTokens": 0,
+          "cachedWriteTokens": 0,
+          "outputTokens": 16,
+          "reasoningOutputTokens": 0
+         }
+        },
+        {
+         "model": "claude-sonnet-5-5",
+         "token_count": {
+          "totalTokens": 46304,
+          "inputTokens": 2,
+          "cachedInputTokens": 19699,
+          "cachedWriteTokens": 26599,
+          "outputTokens": 4,
+          "reasoningOutputTokens": 0
+         }
+        }
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "label": "quota/status after prompt",
+   "seconds": 2.15,
+   "answer": {
+    "jsonrpc": "2.0",
+    "id": 6,
+    "result": {
+     "pools": [
+      {
+       "poolId": "plan",
+       "label": "Plan usage",
+       "url": "https://claude.ai/settings/usage",
+       "state": "available",
+       "meters": [
+        {
+         "meterId": "five_hour",
+         "label": "5-hour limit",
+         "usedPercent": 10.9,
+         "window": "PT5H",
+         "resetsAt": "2026-12-18T07:10:00.000Z",
+         "status": "ok"
+        },
+        {
+         "meterId": "seven_day",
+         "label": "Weekly limit",
+         "usedPercent": 1.4,
+         "window": "P7D",
+         "resetsAt": "2026-12-25T04:00:00.000Z",
+         "status": "ok"
+        }
+       ]
+      },
+      {
+       "poolId": "seven_day_fable",
+       "label": "Fable weekly",
+       "state": "available",
+       "meters": [
+        {
+         "meterId": "seven_day",
+         "label": "Weekly limit",
+         "usedPercent": 0,
+         "window": "P7D",
+         "resetsAt": "2026-12-25T04:00:00.000Z"
+        }
+       ]
+      },
+      {
+       "poolId": "extra_usage",
+       "label": "Extra usage",
+       "description": "Disabled by your organization",
+       "state": "unavailable",
+       "meters": []
+      }
+     ]
+    }
+   }
+  }
+ ],
+ "quota_capability": {},
+ "updates": [
+  {
+   "jsonrpc": "2.0",
+   "method": "quota/status_update",
+   "params": {
+    "pools": [
+     {
+      "poolId": "plan",
+      "label": "Plan usage",
+      "url": "https://claude.ai/settings/usage",
+      "state": "available",
+      "meters": [
+       {
+        "meterId": "five_hour",
+        "label": "5-hour limit",
+        "usedPercent": 10.6,
+        "window": "PT5H",
+        "resetsAt": "2026-12-18T07:10:00.000Z"
+       },
+       {
+        "meterId": "seven_day",
+        "label": "Weekly limit",
+        "usedPercent": 1.4,
+        "window": "P7D",
+        "resetsAt": "2026-12-25T04:00:00.000Z"
+       }
+      ]
+     },
+     {
+      "poolId": "seven_day_fable",
+      "label": "Fable weekly",
+      "state": "available",
+      "meters": [
+       {
+        "meterId": "seven_day",
+        "label": "Weekly limit",
+        "usedPercent": 0,
+        "window": "P7D",
+        "resetsAt": "2026-12-25T04:00:00.000Z"
+       }
+      ]
+     },
+     {
+      "poolId": "extra_usage",
+      "label": "Extra usage",
+      "state": "unavailable",
+      "meters": []
+     }
+    ]
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "quota/status_update",
+   "params": {
+    "pools": [
+     {
+      "poolId": "plan",
+      "label": "Plan usage",
+      "url": "https://claude.ai/settings/usage",
+      "state": "available",
+      "meters": [
+       {
+        "meterId": "five_hour",
+        "label": "5-hour limit",
+        "usedPercent": 10.6,
+        "window": "PT5H",
+        "resetsAt": "2026-12-18T07:10:00.000Z",
+        "status": "ok"
+       },
+       {
+        "meterId": "seven_day",
+        "label": "Weekly limit",
+        "usedPercent": 1.4,
+        "window": "P7D",
+        "resetsAt": "2026-12-25T04:00:00.000Z",
+        "status": "ok"
+       }
+      ]
+     },
+     {
+      "poolId": "seven_day_fable",
+      "label": "Fable weekly",
+      "state": "available",
+      "meters": [
+       {
+        "meterId": "seven_day",
+        "label": "Weekly limit",
+        "usedPercent": 0,
+        "window": "P7D",
+        "resetsAt": "2026-12-25T04:00:00.000Z"
+       }
+      ]
+     },
+     {
+      "poolId": "extra_usage",
+      "label": "Extra usage",
+      "description": "Disabled by your organization",
+      "state": "unavailable",
+      "meters": []
+     }
+    ]
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "quota/status_update",
+   "params": {
+    "pools": [
+     {
+      "poolId": "plan",
+      "label": "Plan usage",
+      "url": "https://claude.ai/settings/usage",
+      "state": "available",
+      "meters": [
+       {
+        "meterId": "five_hour",
+        "label": "5-hour limit",
+        "usedPercent": 10.7,
+        "window": "PT5H",
+        "resetsAt": "2026-12-18T07:10:00.000Z",
+        "status": "ok"
+       },
+       {
+        "meterId": "seven_day",
+        "label": "Weekly limit",
+        "usedPercent": 1.4,
+        "window": "P7D",
+        "resetsAt": "2026-12-25T04:00:00.000Z",
+        "status": "ok"
+       }
+      ]
+     },
+     {
+      "poolId": "seven_day_fable",
+      "label": "Fable weekly",
+      "state": "available",
+      "meters": [
+       {
+        "meterId": "seven_day",
+        "label": "Weekly limit",
+        "usedPercent": 0,
+        "window": "P7D",
+        "resetsAt": "2026-12-25T04:00:00.000Z"
+       }
+      ]
+     },
+     {
+      "poolId": "extra_usage",
+      "label": "Extra usage",
+      "description": "Disabled by your organization",
+      "state": "unavailable",
+      "meters": []
+     }
+    ]
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "quota/status_update",
+   "params": {
+    "pools": [
+     {
+      "poolId": "plan",
+      "label": "Plan usage",
+      "url": "https://claude.ai/settings/usage",
+      "state": "available",
+      "meters": [
+       {
+        "meterId": "five_hour",
+        "label": "5-hour limit",
+        "usedPercent": 10.9,
+        "window": "PT5H",
+        "resetsAt": "2026-12-18T07:10:00.000Z",
+        "status": "ok"
+       },
+       {
+        "meterId": "seven_day",
+        "label": "Weekly limit",
+        "usedPercent": 1.4,
+        "window": "P7D",
+        "resetsAt": "2026-12-25T04:00:00.000Z",
+        "status": "ok"
+       }
+      ]
+     },
+     {
+      "poolId": "seven_day_fable",
+      "label": "Fable weekly",
+      "state": "available",
+      "meters": [
+       {
+        "meterId": "seven_day",
+        "label": "Weekly limit",
+        "usedPercent": 0,
+        "window": "P7D",
+        "resetsAt": "2026-12-25T04:00:00.000Z"
+       }
+      ]
+     },
+     {
+      "poolId": "extra_usage",
+      "label": "Extra usage",
+      "description": "Disabled by your organization",
+      "state": "unavailable",
+      "meters": []
+     }
+    ]
+   }
+  }
+ ],
+ "other_methods": [
+  "_auth/status_update",
+  "auth/status_update",
+  "quota/status_update"
+ ]
+}
