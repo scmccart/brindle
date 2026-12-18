@@ -3,7 +3,7 @@
 **Depends on:** `agents-air-background-work` (subagent threads, child records, the background-work dropdown and Next Subagent; its open question 7).
 **Next:** nothing depends on it.
 
-**Status: proposal stage (2026-12-14).** Split from `agents-air-background-work` by the user's answer to its open question 7: unlinked subagents are reached from the dropdown and Next Subagent there, and a line Brindle makes at the spawn waits here. No design, specs or tasks yet.
+**Status: designed (2026-12-18), open decisions listed.** Split from `agents-air-background-work` (2026-12-14) by the user's answer to its open question 7: unlinked subagents are reached from the dropdown and Next Subagent there, and a line Brindle makes at the spawn waits here. design.md, the spec deltas and tasks.md are written; the open questions below are decided in design.md (decisions 1, 3, 5, 7 and 8), and the four that need the user are under its "Open decisions for the user", each with its recommendation.
 
 ## Why
 
@@ -28,3 +28,21 @@ The one Agent call ever reported (B8) was a first try that failed with `nonExecu
 - Where the line goes in a step group (`agents-tool-steps`), since it isn't a tool call, and whether a group stays live while its child runs.
 - Whether a muted replay's spawn, which adds no record, adds a line, and how a replayed child's line finds the record of the live child it was.
 - Whether Codex's placeholder `task` is shown at all.
+
+Each is decided in design.md: building now (decision 1, open decision 1), the line as a step whose group stays live while its subagent runs (decision 7, open decision 3), no line from a muted replay and a line that names its subagent's number rather than an ACP id (decision 8), and no task on the line (decision 5, open decision 2).
+
+## Capabilities
+
+### New Capabilities
+- None.
+
+### Modified Capabilities
+- `agent-sessions`: a subagent entry in the parent's log at a new subagent's announcement, its protocol 4 form, and an unlinked subagent reached from its line.
+- `agent-zones`: the start line, its press, one line for a linked subagent, step groups holding a start line, the dump's entry line, and an unlinked subagent's line.
+
+## Impact
+
+- `brindle-transcript`: a new `Entry` kind, its fixture, fold, page and fuzz case; every `match` on `Entry` in the three crates gains an arm.
+- `brindle-remote-agent`: `acp/reduce/children.rs`, `acp/limits.rs`, `acp/checkpoint/state.rs`, the capture tests.
+- `brindle`: `src/agent/tool.rs`, `src/agent/model/` (children, list, steps, dump), `src/agent/view.rs`, an e2e case, `docs/reference/debug-hooks.md`, `docs/code-map.md`, `docs/manual-checks/README.md`.
+- Client protocol 4 and the checkpoint, both unreleased, are amended in place.
