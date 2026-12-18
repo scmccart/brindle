@@ -1,0 +1,162 @@
+# Design
+
+## Context
+
+See `proposal.md` for why. Today (research of the feedback batch, section C, at `0fb8590e`):
+
+- **The label.** Only agent zones show `host:dir`: the dock's breadcrumb row above the prompt input (`agents-zone-breadcrumb`, gap G23), built by `agent/view.rs`'s `crumb_root_of` with `agent::directory::directory_label` (`A8:~/src/api`, cut past 40 characters, the full path as tooltip), drawn by `AgentView::trail` as a `Breadcrumb`; `Breadcrumb::badge` (G26) puts one `Badge` after an item's text; the row's end holds the background-work dropdown (`agents-air-background-work`). The directory is `Agent::directory()`, fixed per session (the spawn's, or the listing's for a resumed one). Terminal zones have no such label.
+- **The core's workers.** `process R8`'s exception lets the core run bounded worker threads for file system work: file searches (`files.rs`, `SEARCH_TIME` 250 ms), directory lookups (`dirs.rs`, `LOOKUP_TIME` 250 ms), agent file reads and ledger saves, at most `MAX_SEARCHES` (4) at once, each taking values in, sending one value back on a channel and waking the loop, under `catch_unwind`. None spawns a child process.
+- **Optional requests.** `WELCOME`'s `find_files?`, `find_dirs?`, `clear?`, `usage?`, `manage?`, `background?` say what a core takes; a client sends a request only to a core that said so (`terminal-server`, "The core says which optional requests it takes").
+- **Message numbers.** Client messages are below 32 and from 64; the highest is `USAGE` (78). Core messages are 32 to 63; the highest is `USAGE_LEDGER` (49). No open change on this branch claims 79 or 50 (checked 2026-12-17).
+- **Dependencies.** No git crate is in `Cargo.lock`; `brindle-remote-agent`'s dependency list is closed (`ports R3`). The core already starts programs (agents, client terminals) through its platform seam.
+
+## Goals / Non-Goals
+
+**Goals:**
+
+- The repository's state where the agent works, on the agent's host, as the agent's user sees it.
+- Bounded in time, output and concurrency, never blocking the core's loop or Brindle's UI thread, never racing the agent's own git commands for the index lock.
+- Every outcome a closed value, shown in the zone.
+
+**Non-Goals:**
+
+- Terminal zones (D3.1): they have no `host:dir` display; where to show it is a follow-up decision.
+- Acting on the repository (switching branches, staging, committing).
+- A file system watch, here or remotely.
+- A git library (`gix`, `git2`): a large addition to a closed dependency list and the seeded `Cargo.lock`, for what one process run gives.
+
+## Layer map
+
+| Part | Kind | Crate and module |
+| --- | --- | --- |
+| `GitStatus`, `Git`, `GitState`, `GitRepo`, `Head`, `WELCOME.git` | codec and shared types (`process R6`) | `brindle-remote-protocol`, `remote-protocol/src/client.rs` |
+| The porcelain-v2, `rev-parse` and `--shortstat` parsers; `plan` (which commands, the `-uno` retry) | pure (`fcis R1`; `railway R5`) | `brindle-remote-agent`, `remote-agent/src/server/core/git.rs` (new, in `PURE_MODULES`) |
+| The git worker: runs the plan's commands, folds their outcomes | server role worker (`process R8`) | `remote-agent/src/server/core/finder.rs` (beside lookups) |
+| `run_bounded`: start a program with no window, stdin null, read at most a cap, kill at a deadline | platform seam (`ports R4`, `R5`) | `remote-agent/src/server/platform/{unix,windows}/` |
+| Handling `GIT_STATUS`, `WELCOME.git` | server role (loop) | `remote-agent/src/server/core/` |
+| Sending `GIT_STATUS`, routing `GIT` | client (`types R9`: envelopes only here) | `brindle`, `src/server/client` |
+| `GitWatch` (when to ask), `GitView` (what the row and card show) | GPUI-free model (`fcis R1`, `R5`) | `src/agent/model/git.rs` (new) |
+| The badges and hover card; the timer, focus and visibility events | shell (entity), composes only (`design R5`) | `src/agent/view.rs` |
+| The `--- git` dump line | GPUI-free model | `src/agent/model/dump.rs` |
+
+## Decisions
+
+### 1. The host's core runs git (D3.2; `process R8`, `ports R3`)
+
+The state is read where the directory is, by the core that runs the agent, local or remote, as directory lookups are (`agents-directory-picker` decision 5): one path for every host, the agent's user and file system. Brindle never runs `git` itself.
+
+The worker runs, in the directory, with stdin null, `LC_ALL=C`, `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0` over the core's environment:
+
+1. `git --no-optional-locks status --porcelain=v2 --branch -z --untracked-files=normal`
+2. `git rev-parse --path-format=absolute --show-toplevel --git-dir --git-common-dir`
+3. `git --no-optional-locks diff --shortstat HEAD` (skipped for an unborn branch)
+
+`--no-optional-locks` keeps git from taking `index.lock` to refresh stat data, so the probe never makes an agent's own `git commit` fail. `git` is found on the core's `PATH`; a program that can't be started is `NoGit`. Step 1 timing out is retried once with `--untracked-files=no` and the result marked `untracked: None`; step 1 failing with git's error (exit 128, `fatal: not a git repository`) is `NotARepo`, any other error `Refused(message)`; the second timeout is `TimedOut`. Steps 2 and 3 failing or timing out leave their fields `None`, never failing the whole read.
+
+### 2. Bounds (`process R8` rule edit)
+
+Each command has `GIT_TIME` (2 s) wall time, after which the child is killed and reaped; at most `MAX_GIT_OUTPUT` (1 MiB) of stdout is read (a longer status sets `partial` and counts what it read) and 16 KiB of stderr; a read is at most four commands (the retry included), so at most 8 s. The worker shares the finder's `MAX_SEARCHES` (4) places, waiting for one when all are taken, and runs under `catch_unwind` (`process R3`). A read in flight when the client leaves, the core restarts or upgrades is dropped with no answer; its child is killed with the worker's deadline. `process-architecture.md`'s R8 gains this kind, its bounds and the child it starts; the exception's end stays as written.
+
+The core also refuses a `GIT_STATUS` with a relative path, a path over `MAX_DIR_PATH`, or more than one read in flight for one `(client, dir)` (the second is answered when the first is).
+
+### 3. A pure parser (`fcis R1`, `railway R5`, `types R1`)
+
+```rust
+pub enum Head { Branch(String), Detached { oid: String }, Unborn(String) }
+pub struct Upstream { pub name: String, pub ahead: u32, pub behind: u32, pub gone: bool }
+pub struct Worktree { pub name: String, pub path: String, pub main: String } // only for a linked worktree
+pub struct GitRepo {
+    pub head: Head,
+    pub oid: Option<String>,          // None for an unborn branch
+    pub upstream: Option<Upstream>,
+    pub worktree: Option<Worktree>,
+    pub top: Option<String>,
+    pub staged: u32, pub unstaged: u32, pub conflicted: u32,
+    pub untracked: Option<u32>,       // None: not counted (the -uno retry)
+    pub lines: Option<(u32, u32)>,    // added, removed against HEAD; None: unknown
+    pub partial: bool,                // output past MAX_GIT_OUTPUT
+}
+pub enum GitState { Repo(GitRepo), NotARepo, NoGit, Refused { message: String }, TimedOut }
+```
+
+`parse_status(&[u8]) -> Result<Status, ParseError>` reads the `-z` records: `# branch.oid` (a sha or `(initial)`), `# branch.head` (a name or `(detached)`), `# branch.upstream`, `# branch.ab +A -B`; entries `1`/`2` (XY: X ≠ `.` staged, Y ≠ `.` unstaged; a `2` entry consumes its second path), `u` (conflicted) and `?` (untracked); `!` ignored. Paths are never kept, so their bytes needn't be UTF-8. A branch with an upstream line and no `ab` line is `gone`. Counts saturate. A malformed record is a `ParseError` answered as `Refused` with the parser's reason, never a panic. `parse_rev_parse` gives the worktree: linked when `git-dir ≠ git-common-dir`, named by `git-dir`'s last component under `worktrees/`, the main worktree being `git-common-dir`'s parent. `parse_shortstat` reads `N insertions(+)`, `M deletions(-)`, either absent.
+
+Every function is unit-tested on fixtures captured from real git (`remote-agent/src/server/core/git/fixtures/`): a clean branch, detached, unborn, ahead and behind, a gone upstream, staged and unstaged, a rename, conflicts, untracked, a submodule entry, a path with a newline and one not UTF-8, a linked worktree, a bare `--shortstat` with only insertions, and truncated output.
+
+### 4. The wire (D3.5; `process R4`–`R6`)
+
+- `GIT_STATUS` (client → core, **79**): `req, dir`.
+- `GIT` (core → client, **50**): `req, dir, state`, `state` a JSON object tagged `kind`: `repo` (with `GitRepo`'s fields, absent ones omitted), `not_a_repo`, `no_git`, `refused` (`message`), `timed_out`.
+- `WELCOME.git?`, set only on a connection that negotiated 4 by a core that reads git state.
+
+These amend client protocol 4 in place, per the user's rule that protocols aren't binding while the user is their only consumer, even though 0.4.0 shipped protocol 4 (as `FIND_DIRS`, `USAGE` and `AGENT_REWIND` were added before it shipped). Versions meeting: a new client and a core of 0.4.0 or earlier: no `git` in `WELCOME`, so no request is sent and the zone shows `Unsupported` (decision 6); an old client and a new core: never asks. The alternative is protocol 5, which would also carry nothing else.
+
+The largest `GIT` (a branch name and paths up to `MAX_DIR_PATH`) fits one frame. Transcripts in `remote-protocol/tests/transcripts.rs`: `client-git-status`, `client-git-repo` (every field), `client-git-repo-partial` (no untracked, no lines), `client-git-not-a-repo`, `client-git-no-git`, `client-git-refused`, `client-git-timed-out`, and `client-welcome-git`; existing `WELCOME` transcripts unchanged. Both decoders join `fuzz.rs`; `GitState`'s decoder takes an unknown `kind` as an error, not a panic.
+
+A core restart, a Brindle crash and an upgrade: nothing is stored on the host; Brindle asks again when its watch next fires (`process R2`, `R12`).
+
+### 5. When Brindle asks (D3.4; `fcis R1`, `R2`; `process R13`)
+
+```rust
+pub enum Trigger { Opened, TurnEnded, DirectoryChanged, Focused, Tick }
+pub struct GitWatch { last_asked: Option<Instant>, in_flight: bool, waiting: bool, dir: Option<String> }
+impl GitWatch {
+    pub fn on(&mut self, trigger: Trigger, now: Instant, visible: bool) -> Option<Ask>;
+    pub fn answered(&mut self, now: Instant) -> Option<Ask>; // a trigger that waited goes now
+}
+```
+
+At most one read in flight per zone; a trigger while one is in flight waits and is sent when it is answered; `Focused` and `Tick` within 5 s of the last ask are dropped; `Tick` only while `visible` (the zone's tab is shown and the window not minimised); `TurnEnded` and `DirectoryChanged` always ask (after the in-flight one). The 30 s tick, focus and visibility are the view's events; the model takes `now` (`fcis R2`). The request goes through the zone's connection on the background executor and its answer back to the model on the zone's event channel (`process R13`). A zone whose host is disconnected asks nothing and keeps its last state.
+
+### 6. What the zone shows (D3.3; `railway R6`; `types R1`)
+
+Brindle's own outcome adds what the wire can't say:
+
+```rust
+pub enum GitShown { NotAsked, Reading, Known { state: GitState, at: SystemTime }, Unsupported }
+```
+
+`GitView::of(&GitShown, now) -> RowParts` decides the row (pure, unit-tested):
+
+| State | Row | Hover card |
+| --- | --- | --- |
+| `Repo` | `⎇ main` (or `detached a1b2c3d`, or `main (no commits)`), `wt feature-x` when linked, `↑2 ↓1` when nonzero, `+120 −34` when nonzero, `● 5` when any file changed | branch, commit, upstream (or "gone"), worktree and main worktree paths, staged / unstaged / untracked / conflicted, lines, "read 12 s ago", "untracked not counted (git took over 2 s)" or "partial" |
+| `NotARepo` | nothing | none |
+| `NoGit` | muted `no git` | "git isn't installed on A8, or isn't on its terminal server's PATH" |
+| `Refused` | muted `git error` | git's message, e.g. "detected dubious ownership in repository …" |
+| `TimedOut` | the last `Repo` row marked stale, else muted `git slow` | "git status took over 2 s in this directory" |
+| `Unsupported` | nothing | none (the dump says it) |
+| `NotAsked`, `Reading` (first read) | nothing | none |
+
+A later read replaces the row; `Reading` after a known state keeps the known row. The dump gains `--- git zone=ID state=repo branch="main" ahead=2 behind=1 staged=1 unstaged=3 untracked=1 conflicted=0 added=120 removed=34 worktree="feature-x"` (absent fields omitted), `state=not-a-repo|no-git|refused|timed-out|unsupported|reading`.
+
+### 7. The view (`design R5`; `process R14`)
+
+`AgentView::trail` draws the directory crumb as today, then the badge row inside the breadcrumb row, before the background dropdown at the row's end. The row is a `HoverCard` trigger (pointer hover and keyboard focus; one tab stop after the breadcrumb, named "Repository: main, 2 ahead, 5 changed files"). The badges never wrap: in a narrow zone the row drops badges from its end (the changed-files mark first, then the lines, ahead and behind, and the worktree), then cuts the branch with an ellipsis; the directory crumb keeps its own cut (`agent-zones`, "The breadcrumb keeps the conversation's end in view"). `render` reads only `GitView`'s parts, computed when an answer arrives (`process R14`).
+
+### Design system
+
+| Part | Follows | Difference |
+| --- | --- | --- |
+| The badges (branch, worktree, ahead/behind, lines, dirty) | Badge (`outline`, and `secondary` for the muted states), https://ui.shadcn.com/docs/components/badge, with lucide icons (`git-branch`, `arrow-up`, `arrow-down`, `circle-dot`) as the icon set has them | none per badge |
+| The hover card | Hover Card, https://ui.shadcn.com/docs/components/hover-card, `brindle-ui`'s `HoverCard` | none |
+| A row of badges after the directory crumb inside the breadcrumb row, one hover-card trigger, cut from its end when narrow | no counterpart: Breadcrumb holds items and separators, and G26's `Breadcrumb::badge` puts one badge after an item's text | **gap to approve, G35.** Proposed: a `Breadcrumb` item of kind "trailing group" holding the badges, no separator before it, as a Brindle addition to Breadcrumb (`design R8`), the group the `HoverCard`'s trigger. Alternatives for the user: (a) the badges in the dock row beside the breadcrumb rather than inside it, which needs no Breadcrumb addition but splits the row's ellipsis rules; (b) one `Badge` with the branch alone via G26's `Breadcrumb::badge` and everything else in the hover card, which needs no new gap but shows less |
+
+## Risks / Trade-offs
+
+- [`git status` in a huge repository takes seconds] → the 2 s bound, the `-uno` retry, at most one read per zone and the 5 s floor; reads take a finder place, so four slow repositories delay file searches by at most their bound.
+- [A repository owned by another user (a container running as root over a bind mount)] → `Refused` with git's own message, shown in the hover card; Brindle doesn't set `safe.directory`.
+- [The agent switches branch mid-turn] → the read at turn end catches it; idle staleness is at most 30 s while visible.
+- [`git` on the remote host's login `PATH` but not the core's] → `NoGit`'s text says "or isn't on its terminal server's PATH" (Open Questions).
+- [A child process from the core is new for the finder] → the seam item kills and reaps at the deadline on both platforms and is tested with a sleeping child; Windows starts it with no console window.
+
+## Migration Plan
+
+Nothing migrates. Cores without `WELCOME.git` keep working; their zones show no row. Rollback removes the row; older cores never see the messages.
+
+## Open Questions
+
+- G35, the badge row's placement (Design system): the trailing group inside the breadcrumb, a row beside it, or the branch alone. Behaviour, specs and tasks don't change with the answer, only the drawing.
+- Terminal zones: where they would show it (the zone header when split, the tab's hover card, or a footer row). A follow-up proposal once agent zones have it.
+- Should the core use the endpoint's login-shell `PATH` (which the relay already reads) to find `git`? Recommended if `NoGit` turns up on hosts where `git` is in `~/.local/bin`.
+- Should zones in one directory share a read (a cache by host and directory in Brindle)? Recommended only if several zones per repository turn out common.

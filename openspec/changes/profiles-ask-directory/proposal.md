@@ -1,0 +1,41 @@
+# Proposal
+
+**Depends on:** `remotes-default-directory` (proposal, for the user's review), which resolves the default directory the palette offers first, and through it `remotes-named`. Build those first.
+**Next:** nothing depends on it.
+
+**Status: proposal, design, specs and tasks written; decided overnight 2026-12-17, for the user's review.** Decisions D7.1 to D7.3 of the feedback batch are the design: a profile key `ask_cwd` that opens the existing directory palette, generalized out of `agent/`, before a zone of the profile starts, with the resolved default directory first; restored zones and the window's first tab never ask; a chosen directory that is gone is refused through a new `cwd_required` on the terminal `SPAWN`, amending protocol 4 in place.
+
+## Why
+
+The user asked that a profile can say it should prompt for the working directory each time one of its zones is launched, starting from the profile's or remote's default directory. Agent profiles ask today, but only when they set no `cwd`, and terminal profiles never do. A person who opens a project shell or an agent in a different checkout each time has to open it and `cd`, or keep one profile per directory.
+
+## What Changes
+
+- A profile takes `ask_cwd`. Absent keeps each kind's behaviour (an agent profile asks when it sets no `cwd`; a terminal profile never asks). `true` asks for every new zone of the profile, a tab or a split, even when it sets a `cwd`. `false` never asks; an agent profile then starts in its default directory (so `cwd = "~"` is no longer needed to stop the palette).
+- Asking opens the directory palette that agent profiles use today, now for terminal profiles too, browsing the profile's host. The default directory comes first and is highlighted, so enter accepts it: the profile's `cwd` (marked `profile directory`), else the active zone's directory on that host, else the remote's `cwd` (marked `remote directory`), then recent directories and `~`. Escape opens no zone.
+- The window's first tab, a restored or reattached zone, and `brindle terminal`/`brindle agent` never ask: they start in the default directory, as today.
+- A directory chosen for a terminal is recorded as that host's recent directory, shared with agents.
+- A chosen directory that is gone when the terminal starts is refused, not swapped for home: the terminal `SPAWN` gains an optional `cwd_required`, amending client protocol 4 in place (as `SPAWN_AGENT`'s was). The tab says the directory isn't there, naming it and the host.
+- The profile editor gains "Ask for directory" (`default`, `always`, `never`).
+
+## Capabilities
+
+### New Capabilities
+
+None.
+
+### Modified Capabilities
+
+- `profiles`: a profile says whether it asks for its directory.
+- `agent-zones`: `ask_cwd` overrides when an agent profile asks; the profile's directory as the palette's first row.
+- `tabs`: a terminal profile that asks; a chosen directory that is gone when a terminal starts; terminal choices are recent directories.
+- `zones`: a split of a profile that always asks.
+- `terminal-server`: a terminal start can require its directory.
+- `settings-dialog`: the profile editor's Ask for directory field.
+
+## Impact
+
+- `brindle`: `src/agent/directory.rs` moves to `src/directory_palette.rs` (pure, Band 5); `src/workspace/directory.rs` (`ask_directory` for both kinds); `src/workspace/launch.rs` (`agent_start` becomes `zone_start` for both kinds, taking the profile's `AskCwd`); `src/zone_tree.rs` (`split_dir`); `src/config.rs` (`Profile.ask_cwd`); `src/terminal/mod.rs` and `src/server/client/relay.rs` (a chosen directory sent with `cwd_required`, refused in the tab); `src/settings_dialog/profiles.rs`.
+- `brindle-remote-protocol`: `Spawn.cwd_required` (protocol 4, additive), two transcripts, the fuzz corpus.
+- `brindle-remote-agent`: the core's `client_spawn` checks a required directory as `client_spawn_agent` does.
+- Docs: README (asking for a directory), `docs/code-map.md` (`directory_palette.rs`, the launch decision), `remote-protocol/src/client.rs`'s protocol notes, `docs/reference/debug-hooks.md` if the palette's dump line gains the zone kind.

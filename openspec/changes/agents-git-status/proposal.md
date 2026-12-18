@@ -1,0 +1,38 @@
+# Proposal
+
+**Depends on:** nothing unbuilt. It adds to the dock's breadcrumb row of `agents-zone-breadcrumb` (archived 2026-12-11) and to the terminal server's optional requests of `agents-directory-picker` (archived 2026-12-06) as they are on main. Its user-facing words follow `agents-session-wording` ("session").
+**Next:** a follow-up decides where terminal zones show the same state (design, Open Questions). `agents-air-file-changes` (proposal only) summarises a turn's changed files, a different figure (a turn's edits, not the working tree against `HEAD`); the two stay separate.
+
+**Status: proposal, design, specs and tasks written; decided overnight 2026-12-17, for the user's review.** Decisions D3.1 to D3.5 of the feedback batch are the design: agent zones only, in the breadcrumb row; the host's terminal server core runs `git` as a bounded worker (2 s) for local and remote hosts alike, with no git crate; the row shows branch or detached commit, a linked worktree, ahead/behind, `+/−` lines and a dirty count, the rest in a hover card; refresh on turn end, directory change, focus and a 30 s timer while visible; `GIT_STATUS`/`GIT` gated by `WELCOME.git`, amending client protocol 4 in place. The row's placement is a gap to approve (design, "Design system", G35).
+
+## Why
+
+An agent works in a git checkout, and the user wants to see, next to the `A8:~/src/api` label the zone already shows, which branch and worktree the agent is on and how far its work has moved the tree: commits ahead or behind, lines added and removed, files changed. Today that means switching to a shell and running `git status`, often on another host.
+
+## What Changes
+
+- An agent zone's breadcrumb row shows, after the directory, the repository's state as a row of small badges: the branch (or `detached` and the short commit), the linked worktree's name when the directory is in one, ahead and behind its upstream when nonzero, lines added and removed against `HEAD` when nonzero, and a dirty mark with the count of changed files.
+- Hovering the badges, or focusing them, opens a hover card with the details: the full branch and commit, the upstream, the worktree's and the main worktree's paths, staged, unstaged, untracked and conflicted counts, and when the state was read.
+- The state is read on the host where the directory is, by that host's terminal server, running `git` with a 2 s bound per command, never taking git's index lock. A repository too large to count untracked files in time is read again without them and says so.
+- It is read when the zone opens, when a turn ends, when the zone's directory changes, when the zone gains focus, and every 30 s while the zone is visible; never by watching the file system.
+- Each way it can't be read is shown in the zone: not a repository (nothing shown), `git` not installed on the host, git refusing the directory (such as a repository owned by another user), git too slow, and a host whose terminal server can't read git state.
+- The terminal server says in its welcome whether it reads git state; Brindle asks only one that does. Two messages are added to client protocol 4 in place, as directory lookups were.
+
+## Capabilities
+
+### New Capabilities
+
+None.
+
+### Modified Capabilities
+
+- `agent-zones`: an agent zone shows its repository's state, its details, when it is read, and each state that can't be read.
+- `terminal-server`: the core says it reads git state; a client can read a directory's git state; the reads are bounded.
+
+## Impact
+
+- `brindle-remote-protocol`: `GIT_STATUS` (client 79) and `GIT` (core 50), `WELCOME.git`, the shared `GitState` types, transcripts and fuzzing.
+- `brindle-remote-agent`: a pure porcelain-v2 parser and probe plan (`server/core/git.rs`) with fixtures; a bounded git worker on the finder's places (`process R8`, whose exception gains the new kind and its bounds); a child-process seam item for running a bounded command on each platform (`ports R4`).
+- `brindle`: the client's send and answer (`src/server/client`); a pure `GitWatch` and row model per agent zone (`src/agent/model/git.rs`); the breadcrumb row's badges and hover card (`src/agent/view.rs`); the dump's `--- git` line.
+- `brindle-ui`: only once G35 is answered, and only if the answer needs a Brindle addition.
+- Docs: `docs/architecture/process-architecture.md` (`process R8`), `docs/code-map.md` (the core's git worker, the breadcrumb), `docs/reference/debug-hooks.md` (the `--- git` line), `remote-protocol/src/client.rs`'s protocol notes, `ui/README.md` (G35 once answered), `docs/manual-checks/README.md`.

@@ -1,0 +1,182 @@
+# Spec Delta
+
+## MODIFIED Requirements
+
+### Requirement: Dialog sections
+The dialog SHALL show a list of sections beside the selected section's content. The sections SHALL be "Profiles", "Remotes", "Theme", "Fonts", "Clipboard" and "Usage", in that order, and the dialog SHALL open on "Profiles". The section SHALL NOT change while an editor has unsaved edits, by any key or a click (see "Section list keyboard" and "Leaving a section").
+
+#### Scenario: Profiles section first
+- **WHEN** the dialog opens
+- **THEN** the section list shows "Profiles", "Remotes", "Theme", "Fonts", "Clipboard" and "Usage", and "Profiles" is selected
+
+#### Scenario: Theme section
+- **WHEN** the dialog opens and the user selects "Theme"
+- **THEN** the theme list is shown with the active theme selected
+
+#### Scenario: Editor holds the section
+- **WHEN** the profile editor has unsaved edits and the user clicks "Theme", or moves focus to the section list and presses down
+- **THEN** the profile editor stays open with its edits
+
+#### Scenario: Last section wraps
+- **WHEN** the section list has focus on "Usage" and the user presses down
+- **THEN** "Profiles" is shown
+
+#### Scenario: Keyboard-only section change
+- **WHEN** the user opens the dialog, presses shift-tab, then down
+- **THEN** focus is on the section list with its focus indicator, Remotes is shown, and tab then moves focus into the Remotes section's list
+
+#### Scenario: Section shortcuts from anywhere
+- **WHEN** a choice field, a list, a text field or a button in the dialog has focus and the user presses ctrl-tab
+- **THEN** the next section is shown
+
+#### Scenario: Switch to Profiles
+- **WHEN** the user previews `tokyo-night` in the theme list and then selects "Profiles"
+- **THEN** the tabs show the active theme again and the profile list is shown
+
+#### Scenario: Leave Fonts unapplied
+- **WHEN** the user previews size 18 in the Fonts section and then selects "Theme"
+- **THEN** the terminals return to the config's size and the theme list is shown
+
+#### Scenario: Leave Clipboard unapplied
+- **WHEN** the user turns on "Right-click pastes" in the Clipboard section and then selects "Profiles"
+- **THEN** nothing is written, and the Clipboard section shows the config's values when it is selected again
+
+### Requirement: Remote target in the profile editor
+The profile editor SHALL show a "Remote" choice of `none`, each remote defined under `[remotes]` by name, and, for a profile with an inline remote table, `inline` with its target. A named remote SHALL show its target beneath the choice; `inline` SHALL show the inline table's fields as the remote editor does. Choosing `none` SHALL remove the profile's `remote` on save, and choosing a name SHALL write `remote = "<name>"`.
+
+#### Scenario: Add an SSH target
+- **WHEN** the config has `[remotes.A8]` with host `A8` and user `ubuntu`, and the user sets Remote to `A8` on profile `Work` and saves
+- **THEN** the `Work` table has `remote = "A8"` and no other remote keys, and the editor showed `ssh:A8` beneath the choice
+
+#### Scenario: Container target
+- **WHEN** the config has `[remotes.box]` with engine `podman` and container `my-box`, and the user sets Remote to `box` and saves
+- **THEN** the profile has `remote = "box"`, and the editor showed `container:my-box` beneath the choice
+
+#### Scenario: Remove a target
+- **WHEN** the user opens a remote profile, sets Remote to `none` and saves
+- **THEN** the profile's table no longer has `remote`
+
+#### Scenario: Existing target shown
+- **WHEN** the user opens a profile whose config has `remote = { type = "ssh", host = "A8", port = 2222 }`
+- **THEN** the editor shows Remote `inline ssh:A8`, host `A8` and port `2222`
+
+#### Scenario: Connect at launch
+- **WHEN** the user turns on "Connect at launch" on a profile's inline `ssh` target with host `A8` and saves
+- **THEN** the profile has `remote = { type = "ssh", host = "A8", connect_at_launch = true }`
+
+#### Scenario: Inline target edited
+- **WHEN** the user opens a profile with `remote = { type = "ssh", host = "A8", port = 2222 }`, changes the port to `2200` and saves
+- **THEN** the profile has `remote = { type = "ssh", host = "A8", port = 2200 }`
+
+### Requirement: Remote target validation
+In the remote editor and on a profile's inline remote, an `ssh` target SHALL need a non-blank host and a container target a non-blank container. A port SHALL be blank or a number from 1 to 65535. An invalid field SHALL be marked and SHALL block saving.
+
+#### Scenario: Empty host
+- **WHEN** the remote's type is `ssh` and the host is blank
+- **THEN** the host field is marked invalid and Save is unavailable
+
+#### Scenario: Bad port
+- **WHEN** the user types `70000` as the port
+- **THEN** the port field is marked invalid and Save is unavailable
+
+### Requirement: Profile list shows the remote
+The profile list SHALL show a remote profile's remote beside its name: the remote's name for a named remote, `inline` and its target (`ssh:<host>` or `container:<name>`) for an inline table, and the name marked as not defined for a remote the config doesn't define.
+
+#### Scenario: Remote marked in the list
+- **WHEN** profile `Work` sets `remote = "A8"`
+- **THEN** its row shows `A8`
+
+#### Scenario: Inline remote in the list
+- **WHEN** profile `Work` has an inline SSH target with host `A8`
+- **THEN** its row shows `inline ssh:A8`
+
+#### Scenario: Undefined remote in the list
+- **WHEN** profile `Lab` sets `remote = "lab"` and the config has no `[remotes.lab]`
+- **THEN** its row shows `lab` marked not defined
+
+### Requirement: Attachments directory of a remote agent profile
+The remote editor SHALL show an "Attachments" field editing the remote's `attachments_dir`, blank meaning the remote user's cache directory. On an agent profile's inline remote the profile editor SHALL show the same field. A terminal profile's inline remote SHALL keep its `attachments_dir` through a save, without showing it.
+
+#### Scenario: Attachments on a remote
+- **WHEN** the user edits remote `A8`, types `/data/brindle` as Attachments, and saves
+- **THEN** `[remotes.A8]` has `attachments_dir = "/data/brindle"`
+
+#### Scenario: Attachments on a remote agent
+- **WHEN** the agent profile `Claude on A8` has an inline `ssh` remote with host `A8`, and the user types `/data/brindle` as Attachments and saves
+- **THEN** the profile has `remote = { type = "ssh", host = "A8", attachments_dir = "/data/brindle" }`
+
+#### Scenario: Kept on a terminal profile
+- **WHEN** a terminal profile's inline remote sets `attachments_dir = "/data/brindle"`, and the user changes its host and saves
+- **THEN** its remote still has `attachments_dir = "/data/brindle"`
+
+## ADDED Requirements
+
+### Requirement: Remote list
+The Remotes section SHALL list every remote under `[remotes]` in name order, each with its target (`ssh:<host>` or `container:<name>`) and how many profiles name it. The remotes SHALL be read from the config file even when another part of the file has an error. A remote that can't be read SHALL be listed with its error and SHALL NOT be editable.
+
+#### Scenario: Remotes listed
+- **WHEN** the config has `[remotes.A8]` (SSH host `A8`, named by two profiles) and `[remotes.box]` (container `devbox`, named by none)
+- **THEN** the list shows `A8  ssh:A8  used by 2 profiles`, then `box  container:devbox`
+
+#### Scenario: No remotes
+- **WHEN** the config has no `[remotes]` and the user selects "Remotes"
+- **THEN** the section says there are no remotes and offers New
+
+### Requirement: Remote editor
+New and edit SHALL open the remote editor with Name, Type (`ssh` or `container`), the type's fields (for `ssh` host, user, port, identity file and SSH arguments; for `container` engine, container and user), "Connect at launch" and Attachments. Fields of the other type SHALL be hidden.
+
+#### Scenario: New SSH remote
+- **WHEN** the user chooses New in the Remotes section, types name `lab`, host `A8` and user `ubuntu`, and saves
+- **THEN** the config has `[remotes.lab]` with `type = "ssh"`, `host = "A8"` and `user = "ubuntu"` and no other keys, and the list shows `lab` selected
+
+#### Scenario: Container remote
+- **WHEN** the user sets Type to `container`, engine `podman` and container `my-box` and saves
+- **THEN** the remote has `type = "container"`, `engine = "podman"` and `container = "my-box"`
+
+#### Scenario: Connect at launch
+- **WHEN** the user turns on "Connect at launch" for remote `lab` and saves
+- **THEN** `[remotes.lab]` has `connect_at_launch = true`
+
+### Requirement: Remote names
+A remote's name SHALL be non-blank, SHALL use only letters, digits, `-`, `_` and `.`, and SHALL NOT be another remote's. An invalid name SHALL be marked and SHALL block saving.
+
+#### Scenario: Taken name
+- **WHEN** `[remotes.A8]` exists and the user names a new remote `A8`
+- **THEN** the name field says the name is taken and Save is unavailable
+
+#### Scenario: A space
+- **WHEN** the user names a remote `my lab`
+- **THEN** the name field is marked invalid and Save is unavailable
+
+### Requirement: Renaming a remote
+Changing a saved remote's name and saving SHALL rename its table in the config, keeping its comments, and SHALL change every profile's `remote` that named the old name, in the same write. Open tabs SHALL keep running unchanged.
+
+#### Scenario: Rename a remote in use
+- **WHEN** profiles `A8 shell` and `Claude on A8` set `remote = "A8"`, and the user renames remote `A8` to `lab`
+- **THEN** the config has `[remotes.lab]` and no `[remotes.A8]`, both profiles have `remote = "lab"`, and their open tabs keep running
+
+### Requirement: Deleting a remote
+Delete SHALL remove a remote's table from the config after the user confirms. Delete SHALL be refused, naming the profiles that name the remote, while any profile names it. Open tabs on the remote's host SHALL keep running.
+
+#### Scenario: Delete an unused remote
+- **WHEN** the user deletes remote `old`, which no profile names, and confirms
+- **THEN** `[remotes.old]` is removed from the config and from the list
+
+#### Scenario: Remote in use
+- **WHEN** profiles `A8 shell` and `Claude on A8` name remote `A8` and the user tries to delete it
+- **THEN** the dialog says `A8` is used by `A8 shell` and `Claude on A8`, and nothing is removed
+
+### Requirement: Moving a profile's inline remote to Remotes
+A profile whose remote is an inline table SHALL offer "Move to Remotes" in the profile editor. It SHALL ask for a name, offered from the host or container, and SHALL write the inline table's keys as `[remotes.<name>]` and set the profile's `remote` to that name in one write. A name already taken SHALL be refused unless that remote holds the same keys, when only the profile's `remote` SHALL change.
+
+#### Scenario: Move
+- **WHEN** profile `Work` has `remote = { type = "ssh", host = "A8", user = "ubuntu" }`, and the user chooses Move to Remotes and accepts the offered name `A8`
+- **THEN** the config has `[remotes.A8]` with `type = "ssh"`, `host = "A8"` and `user = "ubuntu"`, `Work` has `remote = "A8"`, and the editor's Remote choice shows `A8`
+
+#### Scenario: The same remote moved twice
+- **WHEN** `[remotes.A8]` was moved from `Work`, profile `Notes` has the same inline table, and the user moves it with the name `A8`
+- **THEN** `Notes` has `remote = "A8"`, and the config still has one `[remotes.A8]`
+
+#### Scenario: A taken name with other keys
+- **WHEN** `[remotes.A8]` names user `ubuntu`, and the user moves an inline table with host `A8` and user `root` with the name `A8`
+- **THEN** the dialog says the name is taken by another remote, and nothing is written
