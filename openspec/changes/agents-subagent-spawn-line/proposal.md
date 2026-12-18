@@ -5,7 +5,7 @@
 
 **Status: designed; decisions confirmed 2026-12-18.** Split from `agents-air-background-work` (2026-12-14) by the user's answer to its open question 7: unlinked subagents are reached from the dropdown and Next Subagent there, and a line Brindle makes at the spawn waits here. The user answered the design's four open decisions on 2026-12-18 (design.md, "Decided by the user"): build now; the line shows the name and the task as sent; a group holding a running subagent's line stays live; one live line at the first spawn, plus an inert "Messaged NAME" line at each resume.
 
-**Revised 2026-12-18 with the SendMessage capture** (task 0.1, done: commit `b4084282` on `capture/spawn-line-sendmessage`). Claude resumes a subagent under a new id, `BASE:generation:N`, which the shipped reducer takes for a new subagent: a bug in shipped behaviour, fixed here (design decision 3a). **Tier:** being a bug fix, that part may belong in Tier 1 (the queue's rule: bugs are Tier 1), either as this whole change or as task 2.1 landed first on its own. The user decides. One decision is open: whether the SendMessage tool row and the Messaged line both show (design.md, "Open decision for the user"; recommended: keep both).
+**Revised 2026-12-18 with the SendMessage capture** (task 0.1, done: commit `b4084282` on `capture/spawn-line-sendmessage`). Claude resumes a subagent under a new id, `BASE:generation:N`, which the shipped reducer takes for a new subagent: a bug in shipped behaviour, fixed here (design decision 3a). **Tier** (the user, 2026-12-18): task 2.1, the fix, goes to Tier 1 and lands first on its own; the rest stays in Tier 2. The user also confirmed that the SendMessage tool row and the Messaged line both show (design.md, "Decided by the user", 5).
 
 ## Why
 

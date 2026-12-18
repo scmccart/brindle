@@ -210,12 +210,12 @@ No gap to approve: the lines compose the Trace parts `brindle-ui` already has fo
 - [Codex's placeholder task shows as if it said something] → the user chose the task as sent; Brindle doesn't judge it.
 - [The generation form is the adapter's, not ACP's] → parsed in one pure function against held ids only; if `claude-agent-acp` changes it, resumes fall back to being ignored (no new child), and the capture fixture's replay test fails first.
 - [A load's replay of a resume is uncaptured] → task 5.1 records it under decision 9; until then a replayed resume follows decision 3a's form like a live one.
-- [The SendMessage call and the Messaged line both show] → the open decision below.
+- [The SendMessage call and the Messaged line both show] → decided: both stay ("Decided by the user", 5).
 
 ## Migration Plan
 
 1. Done: the brindle-windows session captured a SendMessage resume (task 0.1); decisions 3, 3a and 3b record what it shows.
-2. Groups 1 to 5 of tasks.md build in order; nothing is persisted outside the unreleased protocol and checkpoint, so a rollback is a revert. Task 2.1 (decision 3a) fixes shipped behaviour on its own and can land first if the user puts it in Tier 1 (proposal, Status).
+2. Groups 1 to 5 of tasks.md build in order; nothing is persisted outside the unreleased protocol and checkpoint, so a rollback is a revert. Task 2.1 (decision 3a) fixes shipped behaviour on its own and lands first, in Tier 1 (the user, 2026-12-18).
 
 ## Decided by the user
 
@@ -226,9 +226,5 @@ Answered 2026-12-18; each decision above is written as decided.
 3. **A group holding a running subagent's line stays live** (decision 8): confirmed, as a linked call's group.
 4. **One live line, plus a line at each resume** (decisions 2, 3 and 6): one live line at the first spawn, which updates again on a resume, and at each resume an inert `Messaged NAME` line at the resume's place, with the new task beneath when sent; it has no live state, and pressing it opens the subagent's conversation. A SendMessage resume is captured by the brindle-windows session (task 0.1, done 2026-12-18: commit `b4084282`); its finding is decisions 3a and 3b.
 
-## Open decision for the user
-
-**The SendMessage call and the Messaged line.** The capture shows the root reporting SendMessage as an ordinary `tool_call` just before the generation's spawn, so the root's conversation shows the SendMessage tool row and right after it the `Messaged NAME` line (and a ListAgents row after that). Choices:
-
-- **(Recommended) Keep both.** The tool row is the agent's own call, shown as every call is; the Messaged line sits right after it and is the one that opens the subagent. Nothing is linked, so nothing is guessed.
-- Link the Messaged line to the SendMessage call and draw the call as that line. The only thing that ties them is `rawInput.to` (`"lister"`) matching the child's first name: a name match, not an id. `agents-air-background-work` decision 4 links "from structured data alone, never guessed", which a name match may break (two subagents can share a name), so this would need the user to widen that rule.
+5. **The SendMessage call and the Messaged line both show** (answered 2026-12-18, after the capture). The root reports SendMessage as an ordinary `tool_call` just before the generation's spawn, so its conversation shows the SendMessage tool row and right after it the `Messaged NAME` line. Both stay: the tool row is the agent's own call, shown as every call is, and the Messaged line is the one that opens the subagent. Nothing is linked. Linking would rest on `rawInput.to` matching a name, and SendMessage and the `:generation:N` form are Claude's alone. The Messaged line comes from `subagent_spawned`, so it also serves any agent that resumes subagents the same way.
+6. **Tier** (answered 2026-12-18): task 2.1, the fix of the shipped resume, goes to Tier 1 and lands first on its own; the rest of the change stays in Tier 2.
