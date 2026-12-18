@@ -9,7 +9,7 @@ See `proposal.md` for why. Today (research of the feedback batch, `research-usag
 - **What Brindle does with it.** Nothing: `acp/v1/decode.rs`'s `notification_kind` maps every method but `session/update` and `$/cancel_request` to `NotificationKind::Other`, and `acp/share.rs` routes `Other` to `RouteKey::Nobody`. The schema crate is pinned `=1.22.0` with default features off; 1.23.0 and later have `unstable_quota` (the local index cache lists 1.23.0 to 1.25.0).
 - **Limits today.** Claude's `usage_update._meta["_claude/rateLimit"]` is kept in `SessionDetails.usage` (`agents-session-info`); Codex's rollout `rate_limits` in `SessionDetails.files["codex"]` (`agents-usage-codex`). The client reads both in `src/agent/model/limits.rs` (`claude_limits`, `codex_limits`, `conversation_limits` → `Limits { windows: Vec<LimitWindow>, … }`), and the Context card draws a section per window (`ContextValues::limits`, G10). The ledger keeps the last raw value per `(profile, agent)` as `LimitsReport { source: LimitSource::{Claude, Codex}, value, reported_at }`, and the Usage section parses it with the same functions.
 - **The shared process.** One agent process may serve several sessions (`agents-shared-process`); `acp/share.rs`'s pure `Connection` owns slot 0's request ids (the greeting's) and routes each line by a `RouteKey`.
-- **Message numbers.** `agents-git-status` claims client 79 and core 50, `agents-move-directory` client 80; 81 and 51 are free (checked 2026-12-18 in `remote-protocol/src/client.rs` and the open changes).
+- **Message numbers.** `agents-git-status` claims client 79 and core 50; 81 and 51 are free (80 was claimed by a change since dropped and is free too) (checked 2026-12-18 in `remote-protocol/src/client.rs` and the open changes).
 
 ## Goals / Non-Goals
 
@@ -21,7 +21,7 @@ See `proposal.md` for why. Today (research of the feedback batch, `research-usag
 
 **Non-Goals:**
 
-- Antigravity, Copilot and Gemini: their own changes (`agents-usage-antigravity`, `agents-usage-copilot-quota`, `agents-usage-gemini`).
+- Antigravity and Copilot: their own changes (`agents-usage-antigravity`, `agents-usage-copilot-quota`). Gemini CLI is out of scope (replaced by Antigravity, the user's decision of 2026-12-18).
 - Hidden `/usage` or `/status` turns (D9.2): they write sessions to the agent's history and answer in prose.
 - Starting an agent process to read its limits (D9.3).
 - Budgets or alerts of Brindle's own (D10.5).
