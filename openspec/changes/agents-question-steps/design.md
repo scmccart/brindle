@@ -4,30 +4,32 @@
 
 See `proposal.md` for why. The question card is `agents-form-elicitation`'s (archived 2026-12-12, design decisions 9 and 10):
 
-- **The form.** `brindle_transcript::Form { title, description, fields: Vec<Field> }` (`transcript/src/event.rs`). One question a person sees is one `Field`: Claude's `question_N` with its `question_N_custom` and Codex's `<id>` with its `<id>_note` are already folded into one select with its `Other` row by the decoder (`remote-agent/src/acp/air.rs`). A field's `title` is Claude's short header (`Editor`) and its `description` the question (`Which editor?`). So a field is the natural step, and its title the step's label.
+- **The form.** `brindle_transcript::Form { title, description, fields: Vec<Field> }` (`transcript/src/event.rs`). One question a person sees is one `Field`: Claude's `question_N` with its `question_N_custom` and Codex's `<id>` with its `<id>_note` are already folded into one select with its `Other` row by the decoder (`remote-agent/src/acp/air.rs`). A field's `title` is Claude's short header (`Editor`) and its `description` the question (`Which editor?`). So a field is the natural step, and its title the step's tab label.
 - **The model.** `src/agent/model/question.rs` is GPUI-free: `QuestionDraft { fields, touched, submitted, focused }`, `edit`, `touch`, `values`, `problems`, `shown_problems` (a field's problem once it was left, every one after `Submit`), `can_submit`, and `QuestionReply::{Submit(values), Skip}`. `Questions` on `ChatModel` keeps each waiting question's draft, previews and refusal by entry, made when the question is seen waiting and dropped when it gets its outcome.
-- **The view.** `src/agent/view/question.rs`: `card()` draws a `Card` holding a `FieldSet` whose legend is the agent's message, a `FieldGroup` of every field, and the button row `Skip` (outline) and `Submit` (default, disabled while any field breaks its rules) with the refusal's `FieldError`. `QuestionCard::stops` lists every field's controls, then `Skip`, then `Submit` while enabled; the zone splices them after the permissions' stops (`src/agent/view.rs`). Escape in the card skips unless an input method composes (`escape_question`); enter in one of its text inputs submits when it can (`enter_question`). The card is a list item in `MessageScroller`, re-measured by `remeasure_question` when its height changes.
+- **The view.** `src/agent/view/question.rs`: `card()` draws a `Card` holding a `FieldSet` whose legend is the agent's message, a `FieldGroup` of every field, and the button row `Skip` (outline) and `Submit` (default, disabled while any field breaks its rules) with the refusal's `FieldError`. Every text input in the card is one line (`Input`: text, number, the `Other` row's input and the note box). `QuestionCard::stops` lists every field's controls, then `Skip`, then `Submit` while enabled; the zone splices them after the permissions' stops (`src/agent/view.rs`). Escape in the card skips unless an input method composes (`escape_question`, on `AgentCancel`); enter in one of its text inputs submits when it can (`enter_question`, an `on_key_down`). The card is a list item in `MessageScroller`, re-measured by `remeasure_question` when its height changes.
+- **The components.** `brindle-ui`'s `TabList` and `TabTrigger` (`ui/src/components/tabs.rs`) are shadcn's Tabs over Radix's roving focus: one Tab stop resting on the active trigger, left and right activate the previous and next trigger (automatic activation, wrapping), home/PageUp and end/PageDown the ends, enter, space and escape left to the owner, a press activates without moving focus and tells the owner it was the pointer or the keyboard (`TabActivate::by`). `RadioGroup` is Radix's: one stop, up/left and down/right move and choose, space chooses. A multi-select is a column of `Checkbox`es, each its own stop. `Item` takes no focus and has no role.
+- **The keymap.** `src/actions.rs`: ctrl-pagedown and ctrl-pageup are `NextTab` and `PrevTab` in `Workspace`, and the settings dialog's section keys in `SettingsDialog`; alt-arrows are `FocusZone*` in `ZoneTree` (and `SettingsMove*` in the dialog); escape is `AgentCancel` in `AgentZone`. No binding in `brindle-ui`'s `TextInput` context uses ctrl-pageup, ctrl-pagedown or a digit with no modifier.
 - **The dump.** `src/agent/model/dump.rs`'s `question_lines`: `--- card entry=N submit=…`, then a `--- field …` per field and a `--- preview …` per select showing one.
 - **The hit names.** `pointer_hook::QuestionPart::{Skip, Submit, Field, Option, Other, OtherRow, Note}`, printed `question:N:PART`.
 
 Nothing outside the zone changes: the wire's `AGENT_REPLY`, the transcript entry, the core, the summary row and the desktop notification (whose body lists the field titles) stay as they are. ACP has no per-question skip or partial answer, so the form is still answered once, whole.
 
-The words: "step group" is the zone's group of tool calls (`agent-zones`, "Questions in step groups"). This change's "question step" or "step of a question" is a different thing; the specs always say "step of the question" or "the question's steps" for it, and the code names it `QuestionStep`, never `Step`.
+The words: "step group" is the zone's group of tool calls (`agent-zones`, "Questions in step groups"). This change's "question step" or "step of a question" is a different thing; the specs always say "step of the question" or "the question's steps" for it, and the code names it `QuestionStep`, never `Step`. "Step tabs" is the row of G32 badges.
 
 ## Goals / Non-Goals
 
 **Goals:**
 
-- A form of two or more fields asked one field at a time, in the form's order, with a way back and the whole form sent at the end.
-- The same model, answer and outcome as today: only the card's drawing, its stops and two buttons change.
+- A form of two or more fields asked one field at a time, in the form's order, with a way back, a jump to any field, a last `Review` step listing every answer, and the whole form sent from there.
+- Every part of it reachable and operable from the keyboard alone, with no key that takes text editing from a field, and no focus trap.
+- The same answer and outcome as today: only the card's drawing, its stops, its keys and three buttons change.
 - The card frame (Card, FieldSet and legend, button row, refusal) stays one piece that `agents-url-elicitation` can give its own buttons.
 
 **Non-Goals:**
 
-- A review step listing every answer before `Submit` (D1.2).
-- Jumping to a step by its label (D1.3); a clickable row of labels is a further gap.
-- New keys for `Back` and `Next` (D1.6).
 - A per-question skip (D1.5): ACP's decline covers the whole form.
+- Steps or a `Review` for a one-field form (D1.4; see Open Questions).
+- Auto-advancing when an option is chosen (decision 5).
 - Keeping the current step across a Brindle restart or in another client: like the draft, it lives in the zone.
 - Stepping the login questionnaire or any other card.
 
@@ -35,18 +37,20 @@ The words: "step group" is the zone's group of tool calls (`agent-zones`, "Quest
 
 | Part | Kind | Crate and module |
 | --- | --- | --- |
-| `QuestionStep`, the current step in `QuestionDraft`, `advance`, `back`, `StepHeader` and `StepLabel`, `CardButtons` | GPUI-free model (`fcis R1`, `R5`) | `brindle`, `src/agent/model/question.rs` |
+| `QuestionStep`, moving (`next`, `back`), jumping (`jump`, `neighbour`), `submit`, `step_tabs`, `review_rows`, `card_buttons`, `first_stop` | GPUI-free model (`fcis R1`, `R5`) | `brindle`, `src/agent/model/question.rs` |
+| `question_key`, the mapping of a key in a place of the card to a `QuestionCommand` | GPUI-free model (`fcis R1`) | `src/agent/model/question.rs` |
 | The card line's `step=` | GPUI-free model | `src/agent/model/dump.rs` |
-| `ChatModel`'s question methods gaining Back and Next | GPUI-free model | `src/agent/model/mod.rs` (beside `question_reply`) |
-| Drawing one step, the step header, the button row, focus on a step change, re-measuring | shell (entity) | `src/agent/view/question.rs` |
-| `QuestionPart::{Back, Next}` and their printed words | shell (debug hooks) | `src/pointer_hook.rs` |
-| The step header's parts, once the gap is answered | component (only if the answer needs a Brindle addition) | `brindle-ui`, `ui/src/components/` |
+| `ChatModel`'s entry-level calls (next, back, jump, submit) | GPUI-free model | `src/agent/model/mod.rs` (beside `question_reply`) |
+| The `AgentQuestion` key context's actions and bindings | shell (keymap) | `src/actions.rs` |
+| Drawing one step, the step tabs, the review list, the button row, the keys' handlers, focus on a step change, re-measuring | shell (entity) | `src/agent/view/question.rs` |
+| `QuestionPart::{Back, Next, Tab, ReviewTab, Row}` and their printed words | shell (debug hooks) | `src/pointer_hook.rs` |
+| `TabTrigger::description`, `Item` as one button in a list, `RadioGroup`'s number keys, a checkbox group's keys (G32) | components | `brindle-ui`, `ui/src/components/` |
 
-No crate reference changes, no new module joins `PURE_MODULES` (`question.rs` is already a pure model file), and no band changes (`ports R15`).
+No crate reference changes, no new module joins `PURE_MODULES` (`question.rs` is already a pure model file), and no band changes (`ports R15`). The additions are generic (a trigger's description, a button row, keys on a group): `brindle-ui` learns nothing of questions (`ports R2`).
 
 ## Decisions
 
-### 1. The current step is a field's key (`types R1`, `R3`, `R7`)
+### 1. The current step (`types R1`, `R3`, `R7`)
 
 `QuestionDraft` gains `step: QuestionStep`:
 
@@ -55,98 +59,179 @@ pub enum QuestionStep {
     /// A form of one field: no steps, today's card.
     Whole,
     /// A form of two or more fields: the key of the field shown.
-    At(String),
+    Field(String),
+    /// A form of two or more fields: the review of every answer.
+    Review,
 }
 ```
 
-`QuestionDraft::new` makes `Whole` for a one-field form and `At(first key)` otherwise, so a one-field form can't hold a step and a stepped form can't lack one (`types R1`). The step is the field's key, not an index (`types R3`): keys are stable within a form, and every lookup goes by key as `fields` and `touched` already do. The form never changes while its question waits (a question's form is fixed at arrival), so the key always names one of its fields; a key the form doesn't hold (which can't arise) is read as the first field.
+`QuestionDraft::new` makes `Whole` for a one-field form and `Field(first key)` otherwise, and no function moves a draft into or out of `Whole`, so a one-field form can't hold a step or a review and a stepped form can't lose its steps (`types R1`). The step is the field's key, not an index (`types R3`): keys are stable within a form, and every lookup goes by key as `fields` and `touched` already do. The form never changes while its question waits, so the key always names one of its fields; a key the form doesn't hold (which can't arise) is read as the first field.
 
-The rest of the draft is untouched: `fields`, `touched` and `focused` keep every field's state whichever step shows, so `Back` and `Next` lose nothing (D1.2).
+The rest of the draft is untouched: `fields`, `touched` and `focused` keep every field's state whichever step shows, so moving loses nothing.
 
-### 2. Moving between steps (`fcis R1`, `R9`)
+### 2. Moving and jumping (`fcis R1`, `R9`)
 
 Pure functions on the form and draft, unit-tested in the same file (`fcis R8`):
 
 ```rust
-pub enum Advance {
-    /// The next step is shown.
-    Moved { to: String },
-    /// The step's field breaks its rules: it is touched so its error
-    /// shows, and the step stays.
+pub enum Next {
+    /// The step's field passes: the next field's step, or Review after the last.
+    Moved(QuestionStep),
+    /// The step's field breaks its rules: it is touched so its error shows,
+    /// and the step stays.
     Held { key: String },
-    /// The last step: the caller submits (as Submit does today).
-    Last,
+    /// A one-field card: the caller submits, as enter does today.
+    Submit,
 }
 
-pub fn advance(form: &Form, draft: &mut QuestionDraft) -> Advance;
-pub fn back(form: &Form, draft: &mut QuestionDraft) -> Option<String>; // the step moved to; None on the first
+pub enum Direction { Previous, Following }
+
+pub fn next(form: &Form, draft: &mut QuestionDraft) -> Next;
+pub fn back(form: &Form, draft: &mut QuestionDraft) -> Option<QuestionStep>; // None on the first field
+pub fn jump(form: &Form, draft: &mut QuestionDraft, to: QuestionStep) -> QuestionStep;
+pub fn neighbour(form: &Form, draft: &mut QuestionDraft, direction: Direction) -> QuestionStep; // wraps
+
+pub enum Submit {
+    Send(BTreeMap<String, Value>),
+    /// A field breaks its rules: every field is touched, the draft stays on
+    /// Review, and the caller focuses this field's row.
+    Held { first: String },
+}
+pub fn submit(form: &Form, draft: &mut QuestionDraft) -> Submit;
 ```
 
-`advance` checks only the current field, with the per-field check `problems` already makes (D1.4): an optional field left empty has no problem, so it passes. `Held` touches the field so `shown_problems` shows its error at once. `Last` is returned only from the last step; the view's `Next` never shows there, but enter in the last step's text input goes through `advance` too and then submits as `Submit` does, so one path decides. `back` never checks anything and never touches. `Whole` makes `advance` return `Last` and `back` return `None`, so a one-field card's enter keeps today's meaning.
-
-`Submit` on a stepped card follows `Next`'s rule rather than today's disabled state: it is never disabled, and a press with the last step's field breaking its rules touches it (the error shows) and sends nothing. The earlier steps can't break theirs: `Next` passed each, and a field emptied after `Back` can't be passed again. The press still checks the whole form (`submit(form, draft) -> Submit::{Send(values), Held { key }}`), and should a field of an earlier step break its rules after all, it shows that step with its error, so no press is ever refused with nothing to see. A one-field card keeps today's rule (disabled while its field breaks its rules).
+- **`next` checks; jumps don't.** `next` (the `Next` button, enter in a field) checks only the current field with the per-field check `problems` already makes (D1.4): an optional field left empty passes. From the last field it moves to `Review`. On `Review` it is never called (there is no `Next`). `back` never checks; from `Review` it goes to the last field.
+- **Jumping forward past an invalid field is allowed** (the user's recommendation, 2026-12-18). `jump` (a step tab, a review row) and `neighbour` (the tab list's arrows, ctrl-pagedown and ctrl-pageup) move to any step without checking, because they are navigation a person chose, and a check there would make a person who wants to answer the third question first unable to. Leaving a field touches it, as leaving it by tab does today, so its error and its tab's error mark show; `Review` shows every problem left, and `Submit` holds on them. `neighbour` wraps, as the tab list's arrows do (one rule for both).
+- **`submit`** is reached only from `Review` (or `Whole`, which keeps today's rule: `Submit` disabled while its field breaks its rules). On a stepped card `Submit` is never disabled: a press while any field breaks its rules sets `submitted` (so every error shows), sends nothing, and returns `Held { first }`, the form's first such field; the view focuses that field's review row. A press never does nothing silently.
 
 ### 3. What the card shows (`fcis R1`, `R10`)
 
 The view asks the model, rather than deciding:
 
 ```rust
-pub struct StepHeader { pub index: usize, pub of: usize, pub labels: Vec<StepLabel> } // index from 1
-pub struct StepLabel { pub key: String, pub title: String, pub state: StepState }
-pub enum StepState { Current, Answered, Unanswered }
+pub struct StepTabs { pub tabs: Vec<StepTab>, pub active: usize, pub counter: Counter }
+pub enum StepTab {
+    Field { key: String, title: String, mark: StepMark },
+    Review,
+}
+pub enum StepMark { Answered, Invalid, Unanswered }
+pub enum Counter { Field { index: usize, of: usize }, Review { answered: usize, of: usize } } // index from 1
+
+pub struct ReviewRow { pub key: String, pub title: String, pub answer: ReviewAnswer }
+pub enum ReviewAnswer { Value(String), NoAnswer, Problem(FieldProblem) }
 
 pub enum CardButtons {
     /// A one-field form, as today.
     SkipSubmit { submit: bool },
-    /// A stepped form: Back (disabled on the first step), then Next, or
-    /// Submit on the last.
-    Stepped { back: bool, forward: Forward },
+    /// A field's step: Skip, Back (disabled on the first), Next.
+    Stepped { back: bool },
+    /// The review step: Skip, Back, Submit (never disabled).
+    Review,
 }
-pub enum Forward { Next, Submit }
 
-pub fn step_header(form: &Form, draft: &QuestionDraft) -> Option<StepHeader>; // None for Whole
+pub fn step_tabs(form: &Form, draft: &QuestionDraft) -> Option<StepTabs>; // None for Whole
+pub fn review_rows(form: &Form, draft: &QuestionDraft) -> Vec<ReviewRow>;
 pub fn card_buttons(form: &Form, draft: &QuestionDraft) -> CardButtons;
-pub fn shown_fields<'a>(form: &'a Form, draft: &QuestionDraft) -> Vec<&'a Field>; // the step's, or all for Whole
+pub fn shown_fields<'a>(form: &'a Form, draft: &QuestionDraft) -> Vec<&'a Field>; // the step's, none on Review, all for Whole
 ```
 
-A label's title is the field's title, else its key, as the field's label is today. A step is `Answered` when its field holds a value that `values` would send and breaks no rule: an optional field left empty is `Unanswered` (no check), whichever step was passed. `Current` wins over `Answered`.
+- A tab's title is the field's title (Claude's header), else `Question N` by its place in the form: a field's key (`question_2`, a Codex id) is a machine name, too long and unclear for a tab.
+- `StepMark`: `Answered` when the field holds a value `values` would send and breaks no rule; `Invalid` when it breaks its rules and its error shows (`shown_problems`: left, held by `Next`, or after `Submit`); else `Unanswered` (an optional field left empty, or one not yet reached). Which tab is current is `active`, apart from the mark, so a current answered field keeps its check.
+- `Counter`: on a field's step, `2 of 4` counting fields only (`Review` isn't a question); on `Review`, `3 of 4 answered`.
+- `ReviewAnswer`: `Value` is the field's value as a person reads it (a choice's title, not its value; `Yes`/`No` for a boolean; a multi-select's titles joined with commas; an `Other` row's text); `NoAnswer` for an optional field left empty; `Problem` for a field that breaks its rules (a required one left empty included), shown on `Review` whether or not the field was touched.
+- `CardButtons` is a closed enum so the URL variant of `agents-url-elicitation` adds its own arm (`OpenDecline`) and every `match` must handle it (`types R2`, `R12`: no arm is added for it now).
 
-`CardButtons` is a closed enum so the URL variant of `agents-url-elicitation` adds a third arm (`OpenDecline`) and every `match` must handle it (`types R2`, `R12`: no arm is added for it now).
+### 4. Keys: one pure mapping (`fcis R1`, `types R2`)
 
-### 4. The view (`process R13`, `R14`; `design R5`)
+Every key the card handles goes through one pure function, tested by table:
 
-- `card()` draws the same `Card` > `FieldSet` with the agent's message as its legend. For `Stepped`, the step header comes under the legend, then the fields of `shown_fields` (one), then the button row `Skip` | `Back` | `Next` or `Submit`, and the refusal under it as today. Every control of every field still has its focus handle and its `Entity<TextInput>` kept in `QuestionCard`, so a step's typed text and IME state survive a step change; only the current step's are drawn.
-- `QuestionCard::stops` lists the current step's controls, then `Skip`, then `Back` while enabled, then `Next` or `Submit` (neither is ever disabled on a stepped card): tab and shift-tab move through one step, never into a hidden field (`Keyboard path through an agent zone` keeps its order: the card's stops after the permissions').
-- `Next` and enter call `ChatModel`'s advance for the entry. On `Moved` the view focuses the new step's first control and calls `remeasure_question`; on `Held` it keeps focus in the field and re-renders (the error shows); on `Last` it submits through `submit`, as a press of `Submit` does. `Back` moves and focuses the previous step's first control, and re-measures. `Skip` and escape are unchanged.
-- The step's first control is the first stop `stops` lists for it: a text input, a checkbox, or the chosen option of a select (else its first option), as tab reaches a select today.
-- A step change re-measures one list item (`MessageScroller` splices only it, `ui/README.md`'s constraint), so nothing above the card moves. When the new step is taller or shorter the card's own bottom moves; the focused control is kept in view by "A focused question control is in view" as today.
+```rust
+pub enum KeyPlace {
+    StepTabs,                        // the tab list (focus on the active trigger)
+    TextInput { last_field: bool },  // a field's input, the Other row's input, the note box
+    Choices,                         // a single-select's radio group, or a multi-select's checkbox
+    Button,                          // Skip, Back, Next, Submit
+    ReviewRow,
+}
+pub enum QuestionCommand {
+    Next,                // check the step, move on (Review after the last field)
+    Step(Direction),     // neighbour, no check
+    EnterStep,           // focus the active step's first control
+    Leave,               // focus the prompt input; nothing sent
+}
+pub fn question_key(place: KeyPlace, keystroke: &Keystroke, composing: bool) -> Option<QuestionCommand>;
+```
+
+`None` means the key goes on to the focused control (a text input's editing, a radio group's arrows, a button's enter and space, the tab list's own arrows and home/end). While an input method composes, every key is `None` (the composition keeps enter and escape, as today). What maps to what, and why:
+
+| Key | Place | Command | Why |
+| --- | --- | --- | --- |
+| ctrl-pagedown / ctrl-pageup | anywhere in the card | `Step(Following)` / `Step(Previous)` | The WAI-ARIA tab panel's keys for the next and previous tab from inside a panel (APG 1.0 tabpanel), and already Brindle's "next section" in the settings dialog (`SettingsDialog`). No `TextInput` binding uses them, so they take nothing from editing. Bound in a new `AgentQuestion` key context, nearer than `Workspace`, so they shadow `NextTab`/`PrevTab` only while focus is in the card; ctrl-tab, ctrl-shift-tab and alt-1…9 still switch the window's tabs from there. Rejected: alt-left/alt-right, which are `FocusZoneLeft`/`Right` in `ZoneTree` and would take the zone keys from the card. |
+| enter | `TextInput`, `Choices` | `Next` (on the last field it goes to `Review`) | As enter in a form; every text input in the card is one line, so enter has no editing meaning there, and Radix's radio and checkbox ignore enter. On a one-field card it is `Submit`, as today. A multi-line field doesn't exist; were one added, enter would keep its newline and ctrl-enter would be `Next` (as `agents-prompt-list-editing` sends with ctrl-enter). |
+| enter, space | `StepTabs` | `EnterStep` | `TabList` leaves enter and space to its owner; with automatic activation the focused tab is already the active one, so they take focus into the step (and on `Review`, to its first row). |
+| escape | anywhere in the card | `Leave` | Decision 6. |
+| left/right, home/end, PageUp/PageDown | `StepTabs` | `None` (the `TabList`'s own) | Automatic activation: the arrows show the neighbouring step, focus staying on the tab list. |
+| up/down, space | `Choices` | `None` (the group's own) | Radix's radio group moves and chooses; the checkbox group's addition moves between its checkboxes, space toggles. |
+| 1 to 9 | `Choices` | `None` (the group's own) | The Brindle addition on `RadioGroup` and the checkbox group: the Nth row chosen or toggled, as the Claude CLI numbers its options. Never in `TextInput`, so the `Other` row's input and the note box take digits as text. |
+| enter, space | `ReviewRow`, `Button` | `None` (the control's own press) | A review row is a button; its press jumps. |
+
+Automatic activation, not manual, for the step tabs: showing a step is a local, instant draft change with nothing to load (the APG's condition for automatic activation), it is Radix's default and the only mode `TabList` has (focus follows activation, `ui/README.md`), and the settings dialog's section list already works this way. Arrows on the tabs move no focus into the panel, so a person can glance through the steps and then press enter or tab to go in.
+
+### 5. Choosing options
+
+Choosing an option never moves on: enter (or `Next`) does. A chosen option may show a preview (G27) the person should see, a multi-select has no "done" key, and one rule for every select is easier to learn. The Claude CLI advances on a number; that speed is kept by the number then enter.
+
+The number keys count the group's enabled rows in order, the `Other` row last; a digit past the last row does nothing. A digit choosing the `Other` row chooses it and focuses its input, since that is where its answer goes. For a multi-select, a digit toggles the Nth checkbox and focus moves to it.
+
+### 6. Escape leaves the card and never declines
+
+Escape anywhere in the card (but while an input method composes, which keeps it) puts focus on the prompt input, as scrolling the card out of view does, and the question stays waiting with every value and its step. `Skip` is the only way to decline. On a stepped card a stray escape would otherwise throw away several answers with one key, and the user asked that nothing decline silently. This holds for a one-field card too, so escape means one thing in every question card (D1.4 keeps the card's shape, not this key). A second escape, now in the prompt input, stops the turn as it does today (`AgentCancel`): that's a visible, separate act, and its outcome is the turn's (`Stopped`), not a decline.
+
+### 7. Focus (`design R9`; WCAG 2.1.2 and 2.4.3)
+
+- **Order.** A stepped card's stops: the step tabs (one stop, on the active tab), the step's controls (as `stops` lists a field's today), `Skip`, `Back` while enabled, then `Next`; on `Review`: the step tabs, each review row, `Skip`, `Back`, `Submit`. Tab past the last stop goes on to the zone's next stop and shift-tab past the tabs to the previous one (`Keyboard path through an agent zone`): no trap.
+- **On a move.** `Next`, `Back`, ctrl-pagedown/ctrl-pageup, enter or space on a tab, a press on a tab, and a press or enter on a review row put focus on the new step's first control (`first_stop(form, draft)`, pure): a text input, a checkbox, or a select's chosen option (else its first), as tab reaches a select today; on `Review`, its first row. `Submit` held puts focus on the first invalid field's row. The tab list's arrows alone leave focus on the tabs.
+- **`Held` by `Next`** keeps focus in the field, its error now shown.
+- Every field's focus handles and `Entity<TextInput>` stay in `QuestionCard` whichever step shows, so a step's typed text and IME state survive a step change. A composition can't be under way in a hidden input, because every step change moves focus.
+- A step change re-measures one list item (`MessageScroller` splices only it), and the newly focused control is kept in view by "A focused question control is in view".
+
+### 8. The view (`process R13`, `R14`; `design R5`)
+
+- `card()` draws the same `Card` > `FieldSet` with the agent's message as its legend. For a stepped card, under the legend: the step tabs (`TabList`, a `TabTrigger` per `StepTab`, the counter beside it as a `FieldDescription`), then the step's panel (the fields of `shown_fields`, or on `Review` the review list), then the button row from `card_buttons`, and the refusal under it as today.
+- The card's root gets the key context `AgentQuestion`, where `src/actions.rs` binds ctrl-pagedown and ctrl-pageup to `QuestionNextStep` and `QuestionPrevStep`; the existing `on_key_down` (enter) and `AgentCancel` (escape) handlers call `question_key` with the focused place and run its command. No handler decides anything itself.
+- `TabActivate { index, by }` from the tab list calls `jump`; `by` the pointer moves focus into the step (decision 7), `by` the keyboard leaves it on the tabs.
 - No work moves onto the UI thread: a step change is a draft update and a re-measure.
 
-Enter keeps its present binding and handler (`enter_question`); only what it calls changes. No key is added (D1.6), so `ui/src/actions.rs` and the keymap are untouched.
+### 9. Accessibility (`design R9`)
 
-### 5. Accessibility (`design R9`)
+- The card stays a group named by the agent's message.
+- The step tabs are a `TabList` named `Questions`; each tab a `Tab` named by its title, selected when active, in its set (`2 of 5`, `Review` included), described by its mark (`answered`, `needs an answer`) through `TabTrigger::description` (G32).
+- The step is a `TabPanel` named by its tab's title and described by the counter (`2 of 4`, `3 of 4 answered`), as the settings dialog names its panel. gpui 0.3.0 has no live region or labelled-by (`ui/README.md`, "Accessibility"), so the counter is read when focus enters the tab (its set position) or the panel (its description), not announced on its own: a constraint.
+- `Review`'s rows are a `List` of `ListItem`s, each holding one button named `Title: answer` (`Name: Ada`, `Shell: No answer`, `Reason: Required`).
+- `Back`, `Next`, `Skip` and `Submit` are `brindle-ui` Buttons named by their words.
+- The tree test (`src/test_support/a11y.rs`) pins a stepped card's tree on its first step and on `Review`.
 
-The card stays a group named by the agent's message. The step header's `2 of 4` is text in the field set, read after the legend, and each step label's state is in its text for a screen reader (`Editor, answered`). The tree test for the card (`src/test_support/a11y.rs`) pins the stepped card's tree: the legend, the header text, the one field's controls, and the three buttons with `Back` disabled on the first step. `Back` and `Next` are `brindle-ui` Buttons named by their words.
+### 10. The dump and the hit names (`testing R2`)
 
-### 6. The dump and the hit names (`testing R2`)
+- The card line gains ` step="KEY" N/M` on a field's step and ` step=review` on `Review` (none for a one-field card, so a one-field dump reads as before): `--- card entry=2 submit=enabled step="name" 2/3`. Every `--- field` line is still printed for every field.
+- `QuestionPart::{Back, Next, Tab(key), ReviewTab, Row(key)}` print `back`, `next`, `tab:KEY`, `tab:review` and `row:KEY`, as focus words and as elements for `--click` (`@question:N:next`, `@question:N:tab:review`). `Next` is named whether or not its field is valid; `Back` only while enabled.
+- `docs/reference/debug-hooks.md` gains them in the same change.
 
-- The card line gains ` step=KEY N/M` for a stepped card (none for a one-field card, so a one-field dump reads as before): `--- card entry=2 submit=disabled step="name" 2/3`. Every `--- field` line is still printed for every field, so e2e cases can wait on any field's draft whichever step shows.
-- `QuestionPart::Back` and `QuestionPart::Next` print `back` and `next`, so `question:N:back` and `question:N:next` are focus words and `@question:N:next` an element for `--click`. Next is named whether or not the field is valid (it is never disabled); `Back` only while enabled.
-- `docs/reference/debug-hooks.md` gains both in the same change.
+### 11. Failures shown where they belong (`railway R6`)
 
-### 7. Failures shown where they belong (`railway R6`)
+None is new. A server refusal of the reply shows beside `Review`'s buttons (the card's refusal line), and a press of `Submit` sends again. Another client answering, the agent withdrawing, a trim or a stopped turn collapse the card to its summary row mid-step as they collapse it today: the draft, and with it the step, is dropped. An invalid answer is shown on its field, its tab and its review row, never only as a refused press.
 
-None is new. A server refusal of the reply still shows beside the last step's buttons (the card's refusal line), and a press of `Submit` sends again. Another client answering, the agent withdrawing, a trim or a stopped turn collapse the card to its summary row mid-step as they collapse it today: the draft, and with it the step, is dropped.
+### 12. Tests (`testing R1`, `R13`, `R19`)
 
-### 8. Tests (`testing R1`, `R13`, `R19`)
+- **Unit tests** in `src/agent/model/question.rs`: the steps a draft can hold; `next`, `back`, `jump`, `neighbour` and `submit` (decision 2); `step_tabs`, `review_rows`, `card_buttons`, `shown_fields` and `first_stop` (decisions 3, 7); `question_key` by table, every row of decision 4's table plus composing and modified keys left alone.
+- **Component tests** (GPUI test windows) for each G32 addition, and the gallery's checks.
+- **Keymap test** in `src/actions.rs`: ctrl-pagedown and ctrl-pageup resolve to the question's actions in `AgentQuestion` and to `NextTab`/`PrevTab` outside it.
+- **View tests** in `src/agent/view/tests/question.rs` (a GPUI test window), one per key path: listed in tasks 4.
+- **Tree test:** decision 9.
+- **e2e:** `question_answered` (`tests/e2e/cases/agent.rs`) steps through its three fields with `@question:2:next`, reaches `Review` (`step=review`), and submits there; `question_withdrawn` is unchanged. No new e2e case: the steps and keys are the zone's model and view, which the view tests reach (`testing R13`).
+- **Manual check:** a real keyboard through a stepped form (decision 4's keys, IME in a step's input, a real pointer on the tabs and rows), and Orca reading the tabs, the counter and the review list.
 
-- **Unit tests** in `src/agent/model/question.rs`: a one-field form is `Whole`; `advance` moves through three fields in order; `Held` on a required empty field, with the error then shown; an optional empty field passes; `Last` on the last step; `back` keeps every field's value and touches nothing; `back` on the first step is `None`; `step_header`'s labels (`Current`, `Answered`, `Unanswered` for an optional empty field passed); `card_buttons` on the first, a middle and the last step, and for `Whole`; `submit` sending every value, and holding on a last field that breaks its rules.
-- **View tests** in `src/agent/view/tests/question.rs` (a GPUI test window): a three-field form draws only its first field and `1 of 3`; `Next` moves focus to the second field's first control; enter in a text input advances; `Next` on a required empty field shows its error and keeps focus; `Back` shows the first field with its typed text; tab from the prompt reaches the current step's first control; the last step shows `Submit` and sends every value; escape on the second step skips; a one-field form draws as today. Existing tests that assume every field shows are moved to a one-field form or walk the steps.
-- **Tree test:** the stepped card's tree (decision 5).
-- **e2e:** `question_answered` (`tests/e2e/cases/agent.rs`) fills its three-field form step by step, clicking `@question:2:next` between fields and waiting on `step=` in the card line; `question_withdrawn` is unchanged. No new e2e case: the steps are the zone's model and view, which the view tests reach (`testing R13`).
-- **Manual check:** `docs/manual-checks/README.md`'s form check walks the steps with real keys and a pointer, IME in a step's input, and Orca reading `2 of 3` and the labels.
-
-### 9. `agents-url-elicitation`
+### 13. `agents-url-elicitation`
 
 Its proposal draws a URL request in "the same question card with Open and Decline". This change keeps the card frame (Card, FieldSet and legend, button row, refusal line) independent of the fields, and puts the buttons behind `CardButtons`. A URL request is one step with no field, so it never steps; its design adds its arm. Its proposal needs no edit now; its design cites this decision.
 
@@ -155,24 +240,33 @@ Its proposal draws a URL request in "the same question card with Open and Declin
 | Part | Follows | Difference |
 | --- | --- | --- |
 | The card, legend and the one field shown | Card, https://ui.shadcn.com/docs/components/card, and Field (`FieldSet`, `FieldLegend`, `FieldLabel`, `FieldDescription`, `FieldError`), https://ui.shadcn.com/docs/components/field | none (as today) |
+| The step tabs (G32's badges): a trigger per field labelled by its short title, then `Review` | Tabs (`TabsList`, `TabsTrigger`), https://ui.shadcn.com/docs/components/tabs, as `brindle-ui`'s `TabList` and `TabTrigger` | the tab list's listed deviations (`ui/README.md`, "Tabs"): a press moves no focus, so the owner focuses the step (constraint, already listed); triggers as wide as their label and cut with an ellipsis (`trigger_width`, already listed); an answered trigger led by a check icon and an invalid one by `circle-alert` through the existing leading-element slot (already listed); **approved gap G32** (the user, 2026-12-18): a tab list as a form's step row inside a card, with `Review` as its last tab; **Brindle addition (G32)**: `TabTrigger::description`, the trigger's accessible description (its mark in words) |
+| `2 of 4` beside the step tabs | Field's `FieldDescription`, https://ui.shadcn.com/docs/components/field | approved gap G32 (its place beside the tab list); no addition |
+| A step's panel | Tabs (`TabsContent`), https://ui.shadcn.com/docs/components/tabs | none: the panel's semantics as the settings dialog sets them |
+| The review list: a row per field with its title and answer, `No answer` muted, an error in the destructive colour, each row one button | Item (`ItemGroup`, `Item`, `ItemTitle`, `ItemDescription`), https://ui.shadcn.com/docs/components/item, a row as shadcn's Item rendered as a link (`asChild`); the error as Field's `FieldError` | **approved gap G32** (the review step); **Brindle addition (G32)**: `Item` as one focusable button (a focus handle, a press, button semantics) and an item group's list semantics (`List`, `ListItem`) |
 | `Back` and `Next` | Button (`outline` for Back, `default` for Next), https://ui.shadcn.com/docs/components/button | none |
-| `Skip` and `Submit` | Button (`outline`, `default`), https://ui.shadcn.com/docs/components/button | none (as today; `Submit` takes `Next`'s place on the last step) |
-| The step header: `2 of 4` and a label per step with a check once answered | no counterpart: shadcn/ui has no Stepper at the pinned reference, and AI Elements has no multi-question pattern | **gap to approve, G32** (D1.3, not built until answered). Proposed, from shadcn/ui parts: `2 of 4` as a muted `FieldDescription` (https://ui.shadcn.com/docs/components/field) under the legend, and a row of outline `Badge`s (https://ui.shadcn.com/docs/components/badge), one per step holding its label, the current step's at full strength and the others muted, an answered step's led by a check icon, cut with an ellipsis when the row is too narrow. Not clickable. The muted and check-led badge would be Brindle additions to Badge (`design R8`). Alternatives for the user: (a) the `2 of 4` text alone, which needs no gap; (b) a read-only `TabList` (https://ui.shadcn.com/docs/components/tabs) as Claude's CLI draws its headers, a gap that would grow toward clickable labels later |
+| `Skip` and `Submit` | Button (`outline`, `default`), https://ui.shadcn.com/docs/components/button | none (`Submit` shows only on `Review`, or on a one-field card as today) |
+| A single-select's number keys | Radio Group, https://ui.shadcn.com/docs/components/radio-group | **Brindle addition (G32)**: 1 to 9 choose the Nth enabled row (`RadioGroup::number_keys`), listed with the radio group's deviations |
+| A multi-select's keys | Field's checkbox group (`FieldSet` of `Checkbox`es), https://ui.shadcn.com/docs/components/field, and Checkbox, https://ui.shadcn.com/docs/components/checkbox | **Brindle addition (G32)**: up and down move focus between the group's checkboxes and 1 to 9 toggle the Nth (the group given its checkboxes' handles; the implementer places it on `FieldSet` with `choices(true)` or a small checkbox-group part, and lists it) |
 
-Considered and not taken: `Progress` (https://ui.shadcn.com/docs/components/progress) as the header, which shows how far but not which question; and AI Elements' Confirmation, which has fixed actions and no fields.
+G32, approved by the user 2026-12-18: option (a), a row of badges, one per question labelled with its short title, the current one highlighted, answered ones with a check and `n of N` beside the row, drawn as a shadcn Tabs list so the badges are real tabs a person can jump with by pointer and keyboard; a last `Review` tab listing every answer and holding the only `Submit`; the number and arrow keys on a select. The additions above are the ones it allows, each marked `//! Brindle addition (G32): …` and listed in `ui/README.md`.
+
+Considered and not taken: `Progress` (https://ui.shadcn.com/docs/components/progress) as the header, which shows how far but not which question; AI Elements' Confirmation, which has fixed actions and no fields; outline `Badge`s that aren't tabs, which would need a roving focus of their own where Tabs already has one.
 
 ## Risks / Trade-offs
 
-- [The card's height changes from step to step, so the chat's bottom moves under the person] → one item is re-measured and nothing above moves; the focused control is kept in view by the existing rule. A fixed height (the tallest step's) would need every step laid out, which gpui's list doesn't give cheaply.
-- [A person who skipped past an optional field can't tell at the last step what they left empty] → its label has no check; there is no review step by decision D1.2.
-- [The e2e case and many view tests assume every field shows] → tasks move them in the same group as the view change.
+- [The card's height changes from step to step, so the chat's bottom moves under the person] → one item is re-measured and nothing above moves; the focused control is kept in view by the existing rule.
+- [Ctrl-pagedown/ctrl-pageup in the card no longer switch the window's tabs] → only while focus is in the card; ctrl-tab, ctrl-shift-tab and alt-1…9 still do, and the settings dialog already shadows the same keys the same way.
+- [Escape no longer declines, so a person used to it finds the question still waiting] → focus is on the prompt input and the card still shows; `Skip` is one tab stop away. Two escapes stop the turn, as two escapes always could.
+- [Jumping past an invalid field lets a person reach `Review` with errors] → each shows on its tab and its row, and `Submit` takes focus to the first.
+- [Many fields make a long tab row in a narrow zone] → triggers shrink to their minimum and cut their labels; Claude asks at most four questions.
+- [The e2e case and many view tests assume every field shows, or that escape skips] → tasks move them in the same group as the view change.
 - [Two forms waiting at once (Codex) each have their own steps] → the step is per draft, by entry, so they never mix.
-- [An `Other` row's text in a hidden step keeps its IME state] → the inputs aren't dropped when hidden; a composition can't be under way in a hidden input, because a step change moves focus.
 
 ## Migration Plan
 
-Nothing to migrate: no wire, state file or config changes. A one-field form looks as before.
+Nothing to migrate: no wire, state file or config changes. A one-field form looks as before; its escape now leaves the card rather than skipping.
 
 ## Open Questions
 
-- G32, the step header (Design system): the proposed badges row, the `2 of 4` text alone, or a read-only tab list. The behaviour, specs and tasks are the same for each; only the header's drawing differs.
+- Should a one-field form also get a `Review` step? This design keeps D1.4 (no steps, no review: one field is its own review, and `Submit` sits beside it). Giving it `Review` would make every question card work alike at the cost of one more press for the commonest form.
