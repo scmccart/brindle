@@ -8,7 +8,7 @@ Before starting:
 
 ## 1. Shared contracts
 
-- [ ] 1.1 Add `QuotaSource::AgyCli` to `transcript/src/quota.rs`. Verify with a round-trip unit test of a snapshot with that source.
+- [ ] 1.1 Use `QuotaSource::AgyCli`, which `agents-quota-status` declares (add no value to the enum). Verify with a round-trip unit test of a snapshot with that source.
 - [ ] 1.2 Add `QUOTA_READ.session?`, `QUOTA_READ.readers?` and `UsageLimits.failed?` (with `value` optional) to `remote-protocol/src/client.rs` with the protocol notes (decision 7). Verify with the transcripts `client-quota-read-session`, `client-quota-read-readers` and `client-quota-failed`, the existing quota and usage transcripts unchanged byte for byte, and the decoders in `fuzz.rs`.
 - [ ] 1.3 Derive fixtures from the JOB C capture (79e6c920, `quota/agy-*`): the JSON stdout, the text stdout, exit 1's stderr, exit 2's stderr, into `remote-agent/src/usage/agy/fixtures/`. Verify by reading them against the capture and checking no user name or path is in them.
 
@@ -19,7 +19,7 @@ Before starting:
 
 ## 3. The core (shell)
 
-- [ ] 3.1 Run the reader on the finder's places through `run_bounded` (`AGY_TIME` 10 s, 256 KiB, 16 KiB of stderr; the retry on exit 2), keep reads in the ledger and on the profile's conversations, keep failures in memory, and answer `QUOTA_READ` with `session` and `readers` (decisions 2, 4 and 5); edit `docs/architecture/process-architecture.md`'s R8 in the same commit. Verify with real-process tests in `remote-agent/tests/core.rs` using a fake `agy` script on a temporary `PATH` (printing the fixture JSON; exiting 2 then printing the text; exiting 1 with the error line; sleeping past 10 s): the answer's snapshot and the conversations' `details.quota`; the text fallback; the failure's reason; the slow one stopped and reaped; a second read inside a minute runs nothing; a program not called `agy` never runs.
+- [ ] 3.1 Run the reader on `ChildPlaces` as a usage reader (`agents-git-status` decision 2) through `run_bounded` (`AGY_TIME` 10 s, 256 KiB, 16 KiB of stderr; the retry on exit 2), keep reads in the ledger and on the profile's conversations, keep failures in memory, and answer `QUOTA_READ` with `session` and `readers` (decisions 2, 4 and 5); edit `docs/architecture/process-architecture.md`'s R8 in the same commit. Verify with real-process tests in `remote-agent/tests/core.rs` using a fake `agy` script on a temporary `PATH` (printing the fixture JSON; exiting 2 then printing the text; exiting 1 with the error line; sleeping past 10 s): the answer's snapshot and the conversations' `details.quota`; the text fallback; the failure's reason; the slow one stopped and reaped; a second read inside a minute runs nothing; a program not called `agy` never runs.
 
 ## 4. Brindle's client and model
 

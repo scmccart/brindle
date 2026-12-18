@@ -70,7 +70,7 @@ pub fn billing_of(setting: BillingSetting, login: Option<&Login>) -> Billing;
 
 `Api` → `Billed`; `Subscription` → `Subscription`; `Auto` → the login: `Subscription` kind → `Subscription`; `ApiKey`, `External`, `Gateway` → `Billed` (each is charged per use; the cost the agent reports is its list-price estimate of that charge); `None`, `Other` or no login → `Unknown`. Pure and table-tested.
 
-The profile's setting reaches the core on `SPAWN_AGENT.billing?` and `AGENT_RESTART.billing?` (`"subscription"` or `"api"`, omitted for `auto`), kept on the `AgentSession` and in its checkpoint's `usage` object beside the run, so a core restart keeps it. A shared process's members may differ: each member's reports use its own setting with the process's login.
+The profile's setting reaches the core on `SPAWN_AGENT.billing?` and `AGENT_RESTART.billing?` (`"subscription"` or `"api"`, omitted for `auto`), kept on the `AgentSession` and in its checkpoint's `usage` object beside the run, so a core restart keeps it. A shared process's members may differ: each member's reports use its own setting with the process's login. A move (`agents-move-directory`, independent of this change; whichever lands second adds the test) starts its new agent process through the restart's lifecycle on the same `AgentSession`, so it keeps the stored setting without `AGENT_MOVE` carrying one; the moved session's total (`spent`) is the ledger's count for its conversation id, so a fork move starts a new total under the fork's id while the source's stays with the source in the sessions list, and a reopen or handoff keeps counting under the id the session then has.
 
 ### 3. The ledger's cost buckets (`agents-usage-ledger` decisions 3–5)
 

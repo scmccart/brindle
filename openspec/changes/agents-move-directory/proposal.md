@@ -37,7 +37,8 @@ So a move is feasible for Claude, Codex, Copilot and Antigravity with their hist
   - Antigravity's load and resume are blocked by name: they answer success without moving.
 - After a move the session's recorded directory is the new one: the breadcrumb, file mentions, client terminals, later Continues, restored zones and the session listing use it, and it becomes the host's most recent agent directory. The option values the session had (model, mode, effort…) are set back where the agent didn't keep them, as a continued session's are (Claude resets its model on load and resume).
 - A move that fails leaves the session in its old directory: a refused fork changes nothing; a new agent that can't start or continue in the new directory leaves the zone ended with the agent's words, and Continue session resumes it in the old directory.
-- The wire: `AGENT_MOVE` (client message 80), `WELCOME.move`, the transcript's `moved` event and the session record's `moves` (the route it would take), amending client protocol 4 and the agent checkpoint format in place, per the user's rule that unreleased protocols aren't binding.
+- The wire: `AGENT_MOVE` (client message 80), `WELCOME.move`, `HELLO.move`, the transcript's `moved` event and the session record's `moves` (the route it would take), amending client protocol 4 and the agent checkpoint format in place, per the user's rule that unreleased protocols aren't binding. Because 0.4.0 shipped protocol 4 and its decoder refuses an unknown event kind, the core sends `moved` and `moves` only to a client whose `HELLO` says `move`; any other client gets the moved notice and the record's new directory.
+- The session's billing setting (`agents-billing-plan`, when built) is kept on the agent session, so a move's new agent process reports under it as a restart's does; `AGENT_MOVE` carries none of its own.
 
 Not in this change: an "Add Directory to Session…" command, sending ACP `additionalDirectories` (which Claude, Codex and Antigravity take at new, load, resume and fork, and Copilot as its `/add-dir`) so a session reaches another directory without moving. It is a smaller, separate follow-up (a proposal-only change when wanted). Nor does Brindle follow an agent's own `/cwd` or `/cd` typed by the person: ACP has no notification that would tell it.
 
@@ -51,8 +52,9 @@ None.
 
 - `agent-zones`: the move command and its directory palette; when a session can't be moved now; the three routes; a moved session's history, directory and options; the handoff and its summary; a move that fails; a chosen directory gone at the move.
 - `terminal-server`: the core says it moves agent sessions; a client can move one; what a core restart does to a move.
+- `agent-sessions`: "Transcript event forms are fixed for each protocol version" (modified): a new event kind or value in a shipped protocol 4 may go only to a client whose greeting asked for it.
 
-Every requirement is added; none restates an existing one, since `remotes-default-directory`, `agents-git-status` and `agents-session-wording` already modify the directory palette's, the optional requests' and the recent directories' requirements.
+Apart from that one, every requirement is added; none restates an existing one, since `remotes-default-directory`, `agents-git-status` and `agents-session-wording` already modify the directory palette's, the optional requests' and the recent directories' requirements.
 
 ## Impact
 

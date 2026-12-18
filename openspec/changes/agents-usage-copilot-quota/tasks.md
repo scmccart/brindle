@@ -6,7 +6,7 @@ Before starting:
 
 ## 1. Shared contracts
 
-- [ ] 1.1 Add `QuotaSource::CopilotCli` to `transcript/src/quota.rs`. Verify with a round-trip unit test of a snapshot with that source.
+- [ ] 1.1 Use `QuotaSource::CopilotCli`, which `agents-quota-status` declares (add no value to the enum). Verify with a round-trip unit test of a snapshot with that source.
 - [ ] 1.2 Derive fixtures from the JOB C capture (79e6c920, `quota/copilot-headless-getquota.json`): the port line, the `connect` answer, the `account.getQuota` answer with its three snapshots and a `-32001` error, framed as the CLI sends them, into `remote-agent/src/usage/copilot_quota/fixtures/`, with the login and token dropped. Verify by reading them against the capture and checking no login, token or path is in them.
 - [ ] 1.3 Add the seam item `start_reader` and `ReaderChild::{lines, kill_tree}` to `remote-agent/src/server/platform/{unix,windows}/` (decision 4). Verify with tests on both platforms (CI's Linux and Windows jobs): a child that starts a grandchild has both stopped by `kill_tree`; lines from both pipes up to the cap; a deadline ends `lines`; a missing program is `NotFound`; `platform_cfgs_stay_in_their_seams` passes.
 
@@ -16,7 +16,7 @@ Before starting:
 
 ## 3. The core (shell)
 
-- [ ] 3.1 Add the Copilot reader worker to `server/core/usage.rs` on the finder's places (decision 2: token, start, port, loopback connect, `connect`, `account.getQuota`, stop on every path, `COPILOT_TIME` 15 s), routed through the reader floor and failures of `agents-usage-antigravity`; edit `docs/architecture/process-architecture.md`'s R8 in the same commit. Verify with real-process tests in `remote-agent/tests/core.rs` using a fake `copilot` program (a small test binary or script on a temporary `PATH` that announces a port, checks `COPILOT_CONNECTION_TOKEN`, frames the fixture answers, and records whether it was stopped): a read's pools in the answer and on the profile's conversations; a wrong token refused; a fake that exits before a port gives `NoServer` with its `Error:` line, the token scrubbed; a fake that never announces is stopped after 15 s with its child; a second read inside a minute starts nothing; the fake is not running after any read.
+- [ ] 3.1 Add the Copilot reader worker to `server/core/usage.rs` on `ChildPlaces` as a usage reader (`agents-git-status` decision 2; decision 2 here: token, start, port, loopback connect, `connect`, `account.getQuota`, stop on every path, `COPILOT_TIME` 15 s), routed through the reader floor and failures of `agents-usage-antigravity`; edit `docs/architecture/process-architecture.md`'s R8 in the same commit. Verify with real-process tests in `remote-agent/tests/core.rs` using a fake `copilot` program (a small test binary or script on a temporary `PATH` that announces a port, checks `COPILOT_CONNECTION_TOKEN`, frames the fixture answers, and records whether it was stopped): a read's pools in the answer and on the profile's conversations; a wrong token refused; a fake that exits before a port gives `NoServer` with its `Error:` line, the token scrubbed; a fake that never announces is stopped after 15 s with its child; a second read inside a minute starts nothing; the fake is not running after any read.
 
 ## 4. Brindle's client and model
 

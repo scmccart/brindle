@@ -33,10 +33,10 @@ See `proposal.md` for why. Facts this design rests on:
 
 | Part | Kind | Crate and module |
 | --- | --- | --- |
-| `QuotaSource::CopilotCli` | shared type | `brindle-transcript`, `transcript/src/quota.rs` |
+| `QuotaSource::CopilotCli` (declared by `agents-quota-status`, not added here) | shared type | `brindle-transcript`, `transcript/src/quota.rs` |
 | `reader_of(program)`, the token's text, the port line, the framing codec (`encode`, `Frames`), the two requests, the answers' decoders, `CopilotRead`, the snapshot | pure (`fcis R1`; `railway R5`) | `brindle-remote-agent`, `remote-agent/src/usage/copilot_quota.rs` (new, `PURE_MODULES`) |
 | `start_reader(program, args, env) -> ReaderChild` (no window, stdin null, own process group or job), `ReaderChild::kill_tree` | platform seam (`ports R4`, `R5`) | `remote-agent/src/server/platform/{unix,windows}/` |
-| The reader worker: start, read the port, connect, ask, stop | server role worker (`process R8`) | `remote-agent/src/server/core/usage.rs`, on the finder's places |
+| The reader worker: start, read the port, connect, ask, stop | server role worker (`process R8`) | `remote-agent/src/server/core/usage.rs`, on `agents-git-status`'s child-process places (`ChildPlaces`) |
 | The floor, joining, keeping reads and failures | as `agents-usage-antigravity` | `usage/readers.rs`, `server/core/usage.rs` |
 | Copilot pools' scope and names; the section's request counts | GPUI-free model | `src/agent/model/quota.rs`, `src/settings_dialog/usage_model.rs` |
 
@@ -48,7 +48,7 @@ See `proposal.md` for why. Facts this design rests on:
 
 ### 2. The read, step by step (D9.6; `process R8`)
 
-On a worker on the finder's places, under `catch_unwind`, with one deadline `COPILOT_TIME` (15 s) from the start:
+On a worker on `agents-git-status`'s child-process places as a usage reader (`ChildPlaces`, its decision 2: never the finder's places, at most one usage reader at once, the combined worst case stated there), under `catch_unwind`, with one deadline `COPILOT_TIME` (15 s) from the start:
 
 1. **Token:** 32 hex digits from two `random_u64()` calls; no random source is `Failed("no random source on this host")`, and nothing is started.
 2. **Start:** `start_reader` (decision 4). `NotFound` if the program can't be started.
@@ -92,7 +92,7 @@ Unit-tested on fixtures derived from the capture (the `connect` answer, the `get
 
 ### 4. The child's seam (`ports R4`, `R5`, `R9`)
 
-`start_reader(program, args, env) -> io::Result<ReaderChild>` starts the program with stdin null and stdout and stderr piped, with no console window on Windows. On Unix it is put in its own process group (`setpgid`), and `kill_tree` signals the group (`SIGKILL`) and reaps. On Windows it is put in a job object with kill-on-close, and `kill_tree` terminates the job, so a `copilot.cmd` shim's Node child goes too. `ReaderChild::lines(deadline, cap)` yields lines from both pipes. `agents-git-status`'s `run_bounded` doesn't fit: it waits for the exit, and this child must be talked to while it runs; the two items share the platform's spawn helper. Tested on both platforms (CI's Linux and Windows jobs): a child that starts a grandchild is stopped with it; a line past the cap; a deadline.
+`start_reader(program, args, env) -> io::Result<ReaderChild>` starts the program with stdin null and stdout and stderr piped, with no console window on Windows. On Unix it is put in its own process group (`setpgid`), and `kill_tree` signals the group (`SIGKILL`) and reaps. On Windows it is put in a job object with kill-on-close, and `kill_tree` terminates the job, so a `copilot.cmd` shim's Node child goes too. `ReaderChild::lines(deadline, cap)` yields lines from both pipes. `agents-git-status`'s `run_bounded` doesn't fit: it waits for the exit, and this child must be talked to while it runs; the two items share the platform's spawn helper and its `kill_tree` (`agents-git-status` decision 2 puts `run_bounded`'s child in a process group or job too). Tested on both platforms (CI's Linux and Windows jobs): a child that starts a grandchild is stopped with it; a line past the cap; a deadline.
 
 ### 5. The token stays private (spec "The Copilot reader's token stays private")
 
@@ -112,7 +112,7 @@ A read in flight when the core restarts or steps down is dropped; its child is k
 
 ### 9. The wire
 
-Nothing beyond `agents-usage-antigravity`'s amendments: a Copilot reader is named the same way, and its outcome travels as a snapshot or a `failed` entry. `QuotaSource::CopilotCli` is a new value of a field older clients read as text (`process R5`).
+Nothing beyond `agents-usage-antigravity`'s amendments: a Copilot reader is named the same way, and its outcome travels as a snapshot or a `failed` entry. `QuotaSource::CopilotCli` is not a new value: `agents-quota-status` declares it with `AgyCli` and an `Other(String)`, so every client that reads `details.quota` decodes it (spec `agent-sessions` "Transcript event forms are fixed for each protocol version").
 
 ### Design system
 

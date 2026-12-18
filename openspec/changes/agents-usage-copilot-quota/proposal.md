@@ -1,6 +1,6 @@
 # Proposal
 
-**Depends on:** `agents-quota-status` (the quota model, `QUOTA_READ`, the displays) and `agents-usage-antigravity` (the reader floor, `QUOTA_READ`'s `session` and `readers`, a failure on a profile, the zone's ask when shown). The two readers share everything but what they run and parse.
+**Depends on:** `agents-quota-status` (the quota model, `QUOTA_READ`, the displays) and `agents-usage-antigravity` (the reader floor, `QUOTA_READ`'s `session` and `readers`, a failure on a profile, the zone's ask when shown). The two readers share everything but what they run and parse, including `agents-git-status`'s child-process places (`ChildPlaces`) and its process-tree kill.
 **Next:** if Copilot adopts ACP's quota channel, `agents-quota-status` reads it with no change here, and this reader becomes its fallback.
 
 **Status: proposal, design, specs and tasks written; decided overnight 2026-12-17, for the user's review.** Decisions D9.4 and D9.6 of the feedback batch are the design: start Copilot's own CLI in its documented server mode on the agent's host with a random connection token per read, `connect`, ask `account.getQuota`, stop it; reject GitHub's undocumented `copilot_internal/user` with stored tokens (as `agents-usage-copilot` decision 9 did); a billing API with a personal token only if the user wants it later. The live capture (JOB C, branch `capture/feedback-batch-20261217` at 79e6c920, `quota/copilot-headless-getquota.json` and `scripts/capture-copilot-headless-quota.py`) settled the protocol, so nothing is left to capture.
@@ -32,8 +32,8 @@ None.
 
 ## Impact
 
-- `brindle-transcript`: `QuotaSource::CopilotCli`.
-- `brindle-remote-agent`: `usage/copilot_quota.rs` (pure: `reader_of`, the framing codec, the requests, the answer's decoder, the outcome); a seam item starting a reader program in its own process group or job and killing it whole; the reader worker on the finder's places; `process R8`'s exception gains the kind.
+- `brindle-transcript`: nothing; `QuotaSource::CopilotCli` is declared by `agents-quota-status`.
+- `brindle-remote-agent`: `usage/copilot_quota.rs` (pure: `reader_of`, the framing codec, the requests, the answer's decoder, the outcome); a seam item starting a reader program in its own process group or job and killing it whole; the reader worker on `agents-git-status`'s child-process places (`ChildPlaces`, through `agents-usage-antigravity`); `process R8`'s child-process sentence gains its bounds.
 - `brindle`: Copilot pools' scope and names in `src/agent/model/quota.rs`; the Usage section names Copilot profiles.
 - No new dependency (`ports R3`): the framing is hand-written, the socket is `std::net`, the token comes from the platform's existing `random_u64`.
 - Docs: `docs/architecture/process-architecture.md` (`process R8`), `docs/code-map.md`, `docs/manual-checks/README.md`.

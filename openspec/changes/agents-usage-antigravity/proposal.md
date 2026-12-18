@@ -1,6 +1,6 @@
 # Proposal
 
-**Depends on:** `agents-quota-status` (the quota model, `QUOTA_READ`, the zone's and the Usage section's display of a snapshot). It reuses the bounded child-process seam item `run_bounded` that `agents-git-status` adds; whichever of the two lands first adds it.
+**Depends on:** `agents-quota-status` (the quota model, `QUOTA_READ`, the zone's and the Usage section's display of a snapshot). It reuses the bounded child-process seam item `run_bounded` (which kills the whole process tree) and the child-process places `ChildPlaces` that `agents-git-status` adds (its decision 2, which states the combined worst case); whichever of the two lands first adds both.
 **Next:** `agents-usage-copilot-quota` reads Copilot the same way (a short-lived CLI on the agent's host). If Antigravity adopts ACP's quota channel, `agents-quota-status` reads it with no change here, and this reader becomes its fallback.
 
 **Status: proposal, design, specs and tasks written; decided overnight 2026-12-17, for the user's review.** Decisions D9.1 and D9.3 of the feedback batch are the design: spawn `agy usage` on the agent's host, read on demand when Settings › Usage opens or a zone of the agent is shown, at most once a minute per host and profile; never start the agent's ACP process for it. The live capture (JOB C, branch `capture/feedback-batch-20261217` at 79e6c920, `quota/README.md`) fixed the format: `agy usage --json` gives groups of buckets with `remaining_fraction`, exit 1 with an `Error:` line on stderr on failure, exit 2 on an unknown flag.
@@ -33,8 +33,8 @@ None.
 
 ## Impact
 
-- `brindle-transcript`: `QuotaSource::AgyCli`.
+- `brindle-transcript`: nothing; `QuotaSource::AgyCli` is declared by `agents-quota-status`.
 - `brindle-remote-protocol`: `QUOTA_READ.session?` and `QUOTA_READ.readers?`, `UsageLimits.failed?`, transcripts.
-- `brindle-remote-agent`: a pure reader module (`usage/agy.rs`: which profile is Antigravity's, the command, the JSON and text parsers, the outcome); the core's reader worker on the finder's places and its 60 s floor; `process R8`'s exception gains the kind.
+- `brindle-remote-agent`: a pure reader module (`usage/agy.rs`: which profile is Antigravity's, the command, the JSON and text parsers, the outcome); the core's reader worker on `agents-git-status`'s child-process places (`ChildPlaces`, whose combined worst case that change states) and its 60 s floor; `process R8`'s exception gains the kind's bounds.
 - `brindle`: the zone's ask when shown and at a turn's end (`src/agent/model/quota.rs`), the group scope, and the Usage section's readers and failures.
 - Docs: `docs/architecture/process-architecture.md` (`process R8`), `docs/code-map.md`, `docs/manual-checks/README.md`.

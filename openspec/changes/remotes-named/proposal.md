@@ -1,7 +1,7 @@
 # Proposal
 
 **Depends on:** nothing unbuilt. It reshapes the remote target of `remote-connections` (archived 2026-11-02) and the profile editor's remote block of `remote-settings-and-drop-detach` (archived 2026-11-02) as they are on main.
-**Next:** `remotes-default-directory` adds a remote's default directory (`cwd`) as a key of the remote table this change introduces, and `profiles-ask-directory` builds on both.
+**Next:** `remotes-default-directory` adds a remote's default directory (`cwd`) as a key of the remote table this change introduces, and `profiles-ask-directory` builds on both. `agents-billing-plan` restates `settings-dialog` "Agent profile fields" with the attachments field as this change leaves it, so this change is archived first.
 
 **Status: proposal, design, specs and tasks written; decided overnight 2026-12-17, for the user's review.** Decisions D5.1 to D5.5 of the feedback batch are the design: `[remotes.<name>]` keyed tables and `remote = "<name>"` on a profile; inline tables still read, with a config finding and a "Move to Remotes" action, never rewritten on load; the endpoint identity stays structural, so nothing on disk migrates; a missing remote is a finding and a refused launch; deleting a remote in use is refused. The remote list is a gap to approve (design, "Design system", G34).
 

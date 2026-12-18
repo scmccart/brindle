@@ -79,7 +79,7 @@ pub struct QuotaSnapshot {
     pub extra: Map<String, Value>,     // the snapshot's other keys, `_meta` included, as sent
     pub omitted: u32,                  // pools, meters or keys left out past a bound or unreadable
 }
-pub enum QuotaSource { Acp }           // the change's readers each add theirs (agy, Copilot)
+pub enum QuotaSource { Acp, AgyCli, CopilotCli, Other(String) } // every reader's value declared here; a later one decodes as Other
 pub struct QuotaPool { pub id: String, pub label: Option<String>, pub description: Option<String>,
                        pub url: Option<String>, pub state: PoolState, pub meters: Vec<QuotaMeter>,
                        pub extra: Map<String, Value> }
@@ -99,6 +99,7 @@ pub enum MeterStatus { Ok, Warning, Exceeded, Unstated, Other(String) }
 - **Windows** parse the ISO 8601 durations ACP uses: `PTnH`, `PTnM`, `PnD`, `PnW` to minutes; `PnM` and `PnY` to months; anything else is `Other(text)`, named as sent (spec "A limit window is named by its length").
 - **Times** parse RFC 3339 to epoch seconds at the boundary; an unreadable `resetsAt` is `None` (the window is then not shown in the zone, the existing rule "Which window is nearest its limit").
 - **Text and unknown values** keep their words: `PoolState::Other` and `MeterStatus::Other` read as `Unstated` for warnings but print as sent; an unknown key goes to `extra`.
+- **Every source declared here.** `QuotaSource` names `AgyCli` and `CopilotCli`, the values `agents-usage-antigravity` and `agents-usage-copilot-quota` set, from the start, and reads any other text as `Other(text)`. `details.quota` rides in every `Conversation` event, and a client of this change that met an unknown value of a closed enum would refuse the event and break the session; so neither reader adds a value, and a later one (`agents-usage-gemini`) reads as `Other` on a client that predates it (spec `agent-sessions` "Transcript event forms are fixed for each protocol version": the field and its values are first released together, here).
 - Ruled out: a share without its meter, a remaining share stored as used, an amount without its unit, a snapshot without its time or source.
 
 `SessionDetails` gains `quota: Option<QuotaSnapshot>`, typed, omitted when `None` (so every encoding without it is unchanged, `process R5`). It is filled only by the server: never from a `session_info_update` key.
@@ -132,7 +133,7 @@ The core's loop writes the request line the watch returns to the process (slot 0
 
 ### 5. A refused turn (`railway R6`)
 
-`-32003` on a `session/prompt` answer maps, in `acp/v1/` only (`ports R14`), to `Failure::QuotaExceeded`, which the turn shows as the failed turn's text. The client words it from the conversation's snapshot: the named meter's window name (`5h`) when the snapshot has the pool and meter, and the time to `resetsAt` (spec "A turn refused at a limit says so"). The session takes the next prompt; nothing is retried.
+`-32003` on a `session/prompt` answer maps, in `acp/v1/` only (`ports R14`), to `Failure::QuotaExceeded`, which the turn shows as the failed turn's text. In the transcript it is protocol 4's existing `TurnState::Failed { message }` (`"turn": "failed"`) gaining one optional field, `limit: Option<LimitHit>`, with `LimitHit { pool: Option<String>, meter: Option<String>, resets_at: Option<u64> }` (`brindle-transcript`, `event.rs`), omitted when `None` so every other failed turn encodes as before; `message` is the agent's error message, so a client that ignores `limit` shows the refusal as today's failed turn (spec `agent-sessions` "Transcript event forms are fixed for each protocol version": an optional field, no new kind or value). The bound is `acp/limits.rs`'s field limit on each text. The client words it from the conversation's snapshot: the named meter's window name (`5h`) when the snapshot has the pool and meter, and the time to `resetsAt` (spec "A turn refused at a limit says so"). The session takes the next prompt; nothing is retried.
 
 ### 6. The ledger (`agent-usage-ledger`)
 

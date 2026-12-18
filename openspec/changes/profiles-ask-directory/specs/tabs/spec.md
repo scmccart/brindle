@@ -24,6 +24,10 @@ A terminal started in a directory chosen in the directory palette that is no lon
 - **WHEN** the user chooses `/srv/app` for `Project` on `A8`, and `/srv/app` is removed on `A8` before the shell starts
 - **THEN** the tab says the shell can't start because `/srv/app` isn't a directory on `A8`, and no shell runs
 
+#### Scenario: The profile's directory chosen and gone
+- **WHEN** the terminal profile `Project` on `A8` sets `cwd = "/srv/old"` and `ask_cwd = true`, the user accepts the highlighted `/srv/old  profile directory` row, and `/srv/old` isn't a directory on `A8`
+- **THEN** the tab says the shell can't start because `/srv/old` isn't a directory on `A8`, and no shell runs; a profile directory that is gone falls back to the home directory only when nothing was chosen
+
 #### Scenario: The home row
 - **WHEN** the user chooses the `~` row for `Project` on `A8`
 - **THEN** the shell starts in the home directory on `A8`

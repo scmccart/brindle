@@ -33,7 +33,7 @@ The section SHALL label its totals as Brindle's count of the sessions it started
 - **THEN** the zone and the section both show the ledger's 0.42 USD, and the dump keeps the agent process's own 0.12 USD
 
 ### Requirement: Agent profile fields
-For an agent profile the editor SHALL also edit its starting options, whether its agent may run commands, whether its zones share an agent process, how its agent is paid for, and, on a remote target, the remote's attachments directory. Its command field SHALL say that an agent profile needs a command, where a terminal profile's says that blank means the user's shell. A terminal profile's editor SHALL show none of the agent's fields.
+For an agent profile the editor SHALL also edit its starting options, whether its agent may run commands, whether its zones share an agent process, how its agent is paid for, and, on an inline remote, the remote's attachments directory (a named remote's is edited in the remote editor). Its command field SHALL say that an agent profile needs a command, where a terminal profile's says that blank means the user's shell. A terminal profile's editor SHALL show none of the agent's fields.
 
 #### Scenario: Agent profile fields
 - **WHEN** the user edits a local agent profile

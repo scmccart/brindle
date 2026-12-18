@@ -32,7 +32,8 @@ See `proposal.md` for why. Today (research of the feedback batch, section C, at 
 | `GitStatus`, `Git`, `GitState`, `GitRepo`, `Head`, `WELCOME.git` | codec and shared types (`process R6`) | `brindle-remote-protocol`, `remote-protocol/src/client.rs` |
 | The porcelain-v2, `rev-parse` and `--shortstat` parsers; `plan` (which commands, the `-uno` retry) | pure (`fcis R1`; `railway R5`) | `brindle-remote-agent`, `remote-agent/src/server/core/git.rs` (new, in `PURE_MODULES`) |
 | The git worker: runs the plan's commands, folds their outcomes | server role worker (`process R8`) | `remote-agent/src/server/core/finder.rs` (beside lookups) |
-| `run_bounded`: start a program with no window, stdin null, read at most a cap, kill at a deadline | platform seam (`ports R4`, `R5`) | `remote-agent/src/server/platform/{unix,windows}/` |
+| `run_bounded`: start a program with no window, stdin null, in its own process group (Unix) or a kill-on-close job object (Windows), read at most a cap, kill the whole tree at a deadline | platform seam (`ports R4`, `R5`) | `remote-agent/src/server/platform/{unix,windows}/` |
+| `ChildPlaces`: the core's places for workers that start a program, apart from the finder's | server role (loop) | `remote-agent/src/server/core/finder.rs` |
 | Handling `GIT_STATUS`, `WELCOME.git` | server role (loop) | `remote-agent/src/server/core/` |
 | Sending `GIT_STATUS`, routing `GIT` | client (`types R9`: envelopes only here) | `brindle`, `src/server/client` |
 | `GitWatch` (when to ask), `GitView` (what the row and card show) | GPUI-free model (`fcis R1`, `R5`) | `src/agent/model/git.rs` (new) |
@@ -55,7 +56,18 @@ The worker runs, in the directory, with stdin null, `LC_ALL=C`, `GIT_OPTIONAL_LO
 
 ### 2. Bounds (`process R8` rule edit)
 
-Each command has `GIT_TIME` (2 s) wall time, after which the child is killed and reaped; at most `MAX_GIT_OUTPUT` (1 MiB) of stdout is read (a longer status sets `partial` and counts what it read) and 16 KiB of stderr; a read is at most four commands (the retry included), so at most 8 s. The worker shares the finder's `MAX_SEARCHES` (4) places, waiting for one when all are taken, and runs under `catch_unwind` (`process R3`). A read in flight when the client leaves, the core restarts or upgrades is dropped with no answer; its child is killed with the worker's deadline. `process-architecture.md`'s R8 gains this kind, its bounds and the child it starts; the exception's end stays as written.
+Each command has `GIT_TIME` (2 s) wall time, after which the child is killed and reaped; at most `MAX_GIT_OUTPUT` (1 MiB) of stdout is read (a longer status sets `partial` and counts what it read) and 16 KiB of stderr; a read is at most four commands (the retry included), so at most 8 s. The worker runs under `catch_unwind` (`process R3`). A read in flight when the client leaves, the core restarts or upgrades is dropped with no answer; its child is killed with the worker's deadline.
+
+**Workers that start a program get places of their own.** This change brings the first worker kind that starts a child process; `agents-usage-antigravity` (`agy usage`, at most 20 s) and `agents-usage-copilot-quota` (`copilot --headless`, at most 15 s) add two more, and both refer to this decision. On the finder's `MAX_SEARCHES` (4) places, four such reads would hold file searches, directory lookups, agent file reads and ledger saves for up to 20 s. So they take `ChildPlaces` instead: `MAX_CHILD_READS` (2) places, waiting for one when both are taken, of which a usage reader (Antigravity or Copilot) may hold at most one. The combined worst case is then:
+
+- file searches, lookups, agent file reads and ledger saves never wait on a child-process worker (their four places are untouched);
+- a git read waits at most one other git read's bound (8 s) for a place, since one place is always free of usage readers;
+- a usage read waits at most the longest usage read (20 s) plus nothing else, its own place being the one usage readers share;
+- the core has at most two child processes (each with its tree) running for readers at once, each killed with its tree at its deadline.
+
+`process-architecture.md`'s R8 gains, in this change, the child-process kind, `MAX_CHILD_READS` and the rule that a usage reader holds at most one of its places; each later reader change adds only its own time and work bounds to that sentence. The exception's end gains: "or, for workers that start a program, if the core gains a readiness-driven child-process source".
+
+**The tree, not just the child** (`ports R4`, `R5`). `run_bounded` starts the program in its own process group on Unix (`setpgid`, `SIGKILL` to the group at the deadline, then reaped) and in a job object with kill-on-close on Windows (`TerminateJobObject` at the deadline). So a `.cmd` or `.ps1` shim's child, such as `agy` installed through npm, goes with it. `agents-usage-copilot-quota`'s `start_reader` shares this spawn helper and its `kill_tree`. Tested on both platforms with a child that starts a grandchild and sleeps.
 
 The core also refuses a `GIT_STATUS` with a relative path, a path over `MAX_DIR_PATH`, or more than one read in flight for one `(client, dir)` (the second is answered when the first is).
 
@@ -144,7 +156,7 @@ A later read replaces the row; `Reading` after a known state keeps the known row
 
 ## Risks / Trade-offs
 
-- [`git status` in a huge repository takes seconds] → the 2 s bound, the `-uno` retry, at most one read per zone and the 5 s floor; reads take a finder place, so four slow repositories delay file searches by at most their bound.
+- [`git status` in a huge repository takes seconds] → the 2 s bound, the `-uno` retry, at most one read per zone and the 5 s floor; reads take a child-process place, not a finder place (decision 2), so slow repositories never delay file searches, and a git read waits at most another git read's 8 s.
 - [A repository owned by another user (a container running as root over a bind mount)] → `Refused` with git's own message, shown in the hover card; Brindle doesn't set `safe.directory`.
 - [The agent switches branch mid-turn] → the read at turn end catches it; idle staleness is at most 30 s while visible.
 - [`git` on the remote host's login `PATH` but not the core's] → `NoGit`'s text says "or isn't on its terminal server's PATH" (Open Questions).

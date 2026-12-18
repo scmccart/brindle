@@ -30,11 +30,11 @@ See `proposal.md` for why. Facts this design rests on:
 
 | Part | Kind | Crate and module |
 | --- | --- | --- |
-| `QuotaSource::AgyCli` | shared type | `brindle-transcript`, `transcript/src/quota.rs` |
+| `QuotaSource::AgyCli` (declared by `agents-quota-status`, not added here) | shared type | `brindle-transcript`, `transcript/src/quota.rs` |
 | `QUOTA_READ.session?`, `QUOTA_READ.readers?`, `UsageLimits.failed?` | codec (`process R6`) | `brindle-remote-protocol`, `remote-protocol/src/client.rs` |
 | `reader_of(program)`, the commands, `parse_json`, `parse_text`, `AgyRead`, the fold of two runs into one outcome | pure (`fcis R1`; `railway R5`) | `brindle-remote-agent`, `remote-agent/src/usage/agy.rs` (new, `PURE_MODULES`) |
 | `ReaderFloor`: when a profile may be read again, what a request joins | pure | `remote-agent/src/usage/readers.rs` (new) |
-| The reader worker: runs the plan through `run_bounded` | server role worker (`process R8`) | `remote-agent/src/server/core/usage.rs`, on the finder's places |
+| The reader worker: runs the plan through `run_bounded` | server role worker (`process R8`) | `remote-agent/src/server/core/usage.rs`, on `agents-git-status`'s child-process places (`ChildPlaces`) |
 | `run_bounded` | platform seam (`ports R4`, `R5`) | `remote-agent/src/server/platform/{unix,windows}/` (from `agents-git-status`) |
 | The zone's ask (`QuotaAsk`), `PoolScope::Group`, group matching | GPUI-free model | `src/agent/model/quota.rs` |
 | The Usage section's readers and failures | model and shell | `src/settings_dialog/usage_model.rs`, `usage.rs` |
@@ -47,7 +47,7 @@ See `proposal.md` for why. Facts this design rests on:
 
 ### 2. Running it (`process R8`; `ports R4`)
 
-A read is a worker on the finder's places (`MAX_SEARCHES`, 4, shared with searches, lookups, file reads, ledger saves and `agents-git-status`'s git reads), under `catch_unwind`. It calls `run_bounded` with `AGY_TIME` (10 s), `MAX_AGY_OUTPUT` (256 KiB of stdout) and 16 KiB of stderr. On exit 2 it runs `agy usage` once more (an `agy` without `--json`), so at most 20 s. The worker sends one `AgyRead` back on its channel and wakes the loop. `process-architecture.md`'s R8 gains this kind with its bounds and the child it starts, in the same change.
+A read is a worker on the child-process places of `agents-git-status` decision 2 (`ChildPlaces`, `MAX_CHILD_READS` 2, a usage reader holding at most one, never the finder's `MAX_SEARCHES` places), under `catch_unwind`; whichever of the two changes lands first adds `ChildPlaces` and `run_bounded` as that decision says, including its combined worst case. `run_bounded` kills the program's whole tree at the deadline (a process group, or a job object on Windows), so an `agy` started through an npm `.cmd` shim leaves no child behind. It calls `run_bounded` with `AGY_TIME` (10 s), `MAX_AGY_OUTPUT` (256 KiB of stdout) and 16 KiB of stderr. On exit 2 it runs `agy usage` once more (an `agy` without `--json`), so at most 20 s. The worker sends one `AgyRead` back on its channel and wakes the loop. `process-architecture.md`'s R8 sentence on child-process workers (`agents-git-status`) gains this kind's time and work bounds, in the same change.
 
 ### 3. The parser and the outcome (`railway R1`, `R5`; `types R1`, `R5`)
 

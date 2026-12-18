@@ -1,7 +1,7 @@
 # Proposal
 
 **Depends on:** `remotes-named` (proposal, for the user's review): the new key goes on its `[remotes.<name>]` table. Build that first.
-**Next:** `profiles-ask-directory` asks for a zone's directory in the directory palette, pre-filled with the default this change resolves.
+**Next:** `profiles-ask-directory` asks for a zone's directory in the directory palette, pre-filled with the default this change resolves. It modifies `agent-zones` "When an agent profile asks for its directory" and `zones` "New zone profile and working directory" as this change leaves them, so this change is archived first.
 
 **Status: proposal, design, specs and tasks written; decided overnight 2026-12-17, for the user's review.** Decisions D6.1 and D6.2 of the feedback batch are the design: the client sends `~` when nothing else names a directory (no wire change), a stale local `cwd` falls back to home too, and a remote's `cwd` is a default that the profile's `cwd`, a requested directory and following the active zone all override.
 
@@ -29,7 +29,7 @@ None.
 - `remote-connections`: a remote's default directory; a remote program with no directory starts in the home directory.
 - `tabs`: "Working directory inheritance" ends in the remote's default directory before home; a profile directory that is gone falls back to home.
 - `agent-zones`: the first tab of an agent profile starts in its default directory; the palette's rows gain the remote directory (the row order becomes a requirement of its own, same meaning, split for the strict check's length limit).
-- `zones`: a split onto a remote with a default directory starts there rather than in home.
+- `zones`: "New zone profile and working directory": a split onto a remote with a default directory starts there rather than in home (its last sentence, what a zone's working directory is, becomes "A split zone's working directory", same meaning, split for the strict check's length limit).
 - `settings-dialog`: the remote editor's Default directory field.
 
 ## Impact
