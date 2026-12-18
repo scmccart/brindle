@@ -2,15 +2,23 @@
 
 ## Context
 
-See proposal.md for why. Written 2026-12-18 against `origin/main`, with `agents-air-background-work` archived (2026-12-14) and built, and revised the same day with the user's answers (section "Decided by the user"). The user's decisions there are binding: a subagent's own line opens its conversation (2026-12-06), a link comes from structured data only and is never guessed (decision 4), one dropdown and Next Subagent reach every subagent (open questions 4 and 7), and a cancel with no turn sends nothing (open question 5). This change adds the line open question 7 deferred and removes none of them.
+See proposal.md for why. Written 2026-12-18 against `origin/main`, with `agents-air-background-work` archived (2026-12-14) and built, and revised the same day with the user's answers (section "Decided by the user") and again with the SendMessage capture (decisions 3a and 3b, "Open decision for the user"). The user's decisions there are binding: a subagent's own line opens its conversation (2026-12-06), a link comes from structured data only and is never guessed (decision 4), one dropdown and Next Subagent reach every subagent (open questions 4 and 7), and a cancel with no turn sends nothing (open question 5). This change adds the line open question 7 deferred and removes none of them.
 
 What the code does today:
 
-- **The reducer** (`remote-agent/src/acp/reduce/children.rs`, `subagent_spawned`): a new child session gets the next `ThreadId`, a `Child` record (`Event::Child`, main transcript) and, when there is room, a `ThreadLog` whose first entry is the relayed prompt. A repeat announcement of a held child (a resumed generation) takes the name and task again into the record, sets it `Running` and returns. A spawn naming the conversation's own session or a muted replay's child is refused as unreadable. Past `MAX_CHILDREN` (64) a notice is said once and nothing is kept. `link` sets `Child.call` at the first child tool call whose `parentToolUseId` names a call the parent's log holds. `forget_children` (a rewind, a new conversation) drops every log and ends running children `Disconnected`, keeping the records; a clear (`Event::Cleared`) cuts records and entries alike. `Child.task` is a `String`, cleaned and cut at `MAX_CHILD_TASK` by `child_field`, empty when the agent sent none.
+- **The reducer** (`remote-agent/src/acp/reduce/children.rs`, `subagent_spawned`): a new child session gets the next `ThreadId`, a `Child` record (`Event::Child`, main transcript) and, when there is room, a `ThreadLog` whose first entry is the relayed prompt. A repeat announcement of a held child, under the same id, takes the name and task again into the record, sets it `Running` and returns. Every id is looked up exactly (`Children::thread`, behind `child_of`, `owns`, `subagent_state` and the permission route), so Claude's resume id `BASE:generation:N` (Context, the SendMessage capture) is not a repeat but a new child: **a bug in the shipped behaviour** (decision 3a). A spawn naming the conversation's own session or a muted replay's child is refused as unreadable. Past `MAX_CHILDREN` (64) a notice is said once and nothing is kept. `link` sets `Child.call` at the first child tool call whose `parentToolUseId` names a call the parent's log holds. `forget_children` (a rewind, a new conversation) drops every log and ends running children `Disconnected`, keeping the records; a clear (`Event::Cleared`) cuts records and entries alike. `Child.task` is a `String`, cleaned and cut at `MAX_CHILD_TASK` by `child_field`, empty when the agent sent none.
 - **Entries** are added to any thread's log by `Step::add_in(thread, entry)`, which ends the open text run. A main step's events and a thread's go out separately (`Output::threads`): within one step a thread's events go before its main events (`agents-air-background-work` decision 14).
 - **The transcript** (`transcript/src/event.rs`): `Entry` is a closed, internally tagged enum (`"type"`), ten kinds from `user` to `compaction`. Its fixtures are `transcript/tests/fixtures/v4/added-*.json`. Every `match` on `Entry` names each kind (no `_ =>`), in about 40 files across the three crates.
 - **The client** decides a tool line at render (`ChatModel::tool_line`, `src/agent/model/children.rs`): `tool::subagent_line` (`src/agent/tool.rs`) for a call a child is linked to, giving `SubagentLine { thread, status, description }`; `ToolLine::press` sends a subagent's line to `LinePress::Conversation(thread)`. Step runs (`src/agent/model/list/steps.rs`, `step_runs`) take each entry's `Role` (`Step { drawn, pending }`, `Cut`, `Skip`) from `blocks.rs`, and `Context::child_runs(id)` keeps a run live while the child linked to member `id` runs. A `Dropped` child chosen from the menu shows `LOG_DROPPED` and stays.
-- **The captures** (`remote-agent/tests/fixtures/acp/`): B3 (`…-air-subagent.log`) sends the root's `agent_message_chunk`, then `subagent_spawned` (no tool call id), the child's traffic, `subagent_state_update`, then the root's `echo done` call. B5 (`…-air-subagent-parallel.log`) sends two `subagent_spawned` back to back, then the root's text. B6 (`…-air-forked-skill.log`) sends a typed `/tally` spawn whose child names `forked-command-tally`, then a Skill `tool_call`, a second `/tally` spawn, and that child's first `tool_call` naming the Skill call as `parentToolUseId`, so the link comes after the spawn. B7 (`…-air-subagent-load.log`) replays the user message, then `subagent_spawned` under `ROOT:replay-subagent:TOOLUSEID`, the child's history, the root's later calls, and the child's `completed` last. B11 (`codex-acp-2.14.0-air-subagent-codex.log`) sends `subagent_spawned {name: "List files", task: "Delegated task for List files"}` between the root's commands and its `wait` call. No capture holds a resume: what Claude sends when SendMessage resumes a subagent (a repeat `subagent_spawned`, which fields, a reported SendMessage call or not) is unverified (task 0.1). `the_subagent_captures_give_each_child_its_record_and_log` and `the_background_work_load_capture_replays` (`acp/reduce/mod.rs`) replay the captures.
+- **The captures** (`remote-agent/tests/fixtures/acp/`): B3 (`…-air-subagent.log`) sends the root's `agent_message_chunk`, then `subagent_spawned` (no tool call id), the child's traffic, `subagent_state_update`, then the root's `echo done` call. B5 (`…-air-subagent-parallel.log`) sends two `subagent_spawned` back to back, then the root's text. B6 (`…-air-forked-skill.log`) sends a typed `/tally` spawn whose child names `forked-command-tally`, then a Skill `tool_call`, a second `/tally` spawn, and that child's first `tool_call` naming the Skill call as `parentToolUseId`, so the link comes after the spawn. B7 (`…-air-subagent-load.log`) replays the user message, then `subagent_spawned` under `ROOT:replay-subagent:TOOLUSEID`, the child's history, the root's later calls, and the child's `completed` last. B11 (`codex-acp-2.14.0-air-subagent-codex.log`) sends `subagent_spawned {name: "List files", task: "Delegated task for List files"}` between the root's commands and its `wait` call. `the_subagent_captures_give_each_child_its_record_and_log` and `the_background_work_load_capture_replays` (`acp/reduce/mod.rs`) replay the captures.
+- **The SendMessage capture** (task 0.1, done: `claude-agent-acp` 0.117.1, sanitized, branch `capture/spawn-line-sendmessage` commit `b4084282`, `docs/research/spawn-line-sendmessage/claude-agent-acp-0.117.1-air-subagent-sendmessage.log`; read line by line 2026-12-18). The prompt starts a subagent, then resumes it with SendMessage:
+  - `subagent_spawned {subagentSessionId: "a08e…", name: "lister", task, prompt}` (line 12); the child's updates on `a08e…`; `subagent_state_update a08e… completed` (23) **before** the SendMessage call.
+  - The root then reports SendMessage as an ordinary `tool_call` (25: `_meta.claudeCode.toolName` `"SendMessage"`, kind `other`, no `parentToolUseId`), its `rawInput` on the update (26: `{to: "lister", message, summary, type: "message", recipient: "lister", recipient_kind: "name", content}`).
+  - The resume is **not a repeat of the same id**: `subagent_spawned {subagentSessionId: "a08e…:generation:2", name: "List files in directory", task, prompt}` (28), `task` and `prompt` both the SendMessage text, and the name **different** from the first (`lister` was the Agent call's name; the generation's reads as its description, as B3's first spawn's name did).
+  - Generation 2's traffic is split: its three `config_option_update`s go to session `a08e…:generation:2` (29, 35, 37), and the one at 35 carries `parentToolUseId` naming the **original** Agent call; its answer, an `agent_message_chunk`, goes to the **base** id `a08e…` (38), with no `parentToolUseId`. It sends no tool call.
+  - SendMessage completes (30: `"Resuming agent lister"`, `resumedAgentId` the base id), a ListAgents `tool_call` follows (32–34), then `subagent_state_update a08e…:generation:2 completed` (39). No state update ever says `running`; each id gets exactly one `completed`.
+  - After the turn's end, `async_task_spawned` `autonomous-turn-…` (66: `taskType: "turn"`, `showInTranscript: false`) runs a second root turn that reports the hand-back.
+  - No `session/load` of this conversation was captured: what a load replays of a resume is still unknown (task 5.1).
 - **The reference** (AI Elements Subagent, https://ui.shadcn.com/docs/ai-elements/radix/subagent, read 2026-12-18): a `Trace` whose `TraceCollapsibleTrigger` holds a `TraceLine` (`TraceIcon`, `TraceTitle` such as "Ran the research agent", an optional `TraceDescription`), `status="running"` while it works, `"error"` when it failed, none once done; its content nests the subagent's calls and result, and a details variant puts the task there.
 
 ## Goals / Non-Goals
@@ -33,6 +41,7 @@ What the code does today:
 | Part | Kind | Crate and module |
 | --- | --- | --- |
 | `Entry::Subagent { thread }` and `Entry::SubagentMessage { thread, task }`; their encoding, fold, page and fuzz cases | pure, shared contract | `brindle-transcript` (`event.rs`, `fold.rs`, `page.rs`, `fuzz.rs`) |
+| `generation_base(id)`, the parse of a resume's id; `Children::thread` resolving a generation id to its held base | pure | `brindle-remote-agent`, `acp/reduce/children.rs` |
 | Adding the entries at a new child's announcement and at a resume | pure (the reducer) | `brindle-remote-agent`, `acp/reduce/children.rs` |
 | The entries' measures; the checkpoint's check of the thread each names | pure | `acp/limits.rs`, `acp/checkpoint/state.rs` |
 | The live line (`spawn_line`), the Messaged line (`message_line`), the shared state words, the one-line task, the press, the step roles, the run kept live, the dump's lines | pure, GPUI-free model | `brindle`: `src/agent/tool.rs`, `src/agent/model/children.rs`, `src/agent/model/list/{blocks,steps,mod}.rs`, `src/agent/model/dump.rs` |
@@ -49,7 +58,7 @@ The condition `agents-air-background-work` open question 7 set ("if the dropdown
 ### 2. Two new entry kinds, not a place on the record
 
 - **The spawn:** `Entry::Subagent { thread: ThreadId }`, encoded `{"type":"subagent","thread":N}`. It names the thread and nothing else: the name, task and state are the record's (`Child`), which changes whole at each `Event::Child`, so the live line reads them at render as `subagent_line` does and the entry never needs revising.
-- **A resume:** `Entry::SubagentMessage { thread: ThreadId, task: Option<String> }`, encoded `{"type":"subagent_message","thread":N}` or `{"task":"…","thread":N,"type":"subagent_message"}`. The task is the one that resume sent, fixed at the entry's `Added` (cleaned and cut at `MAX_CHILD_TASK` by `child_field`, as the record's), left out when the agent sent none or an empty one. The line is inert, so what it says can't come from the record, which the next resume overwrites; the name still comes from the record, which every resume names again.
+- **A resume:** `Entry::SubagentMessage { thread: ThreadId, name: String, task: Option<String> }`, encoded `{"name":"…","thread":N,"type":"subagent_message"}` or `{"name":"…","task":"…","thread":N,"type":"subagent_message"}`. The name and task are the ones that resume sent, fixed at the entry's `Added` (cleaned and cut at `MAX_CHILD_NAME` and `MAX_CHILD_TASK` by `child_field`, as the record's), the task left out when the agent sent none or an empty one. The line is inert, so what it says can't come from the record, which the next resume overwrites; and the record keeps its first name (decision 3b), so the resume's name is the entry's alone.
 - *Why two kinds and not one with a `kind` field:* a spawn entry carrying a task would be a state the live line ignores, and a message entry without its own task would show the record's latest one. Two kinds rule both out, and every `match` names each.
 
 Why entries: the renderer, step groups, paging, trims, the checkpoint, rewinds and the dump all work by entries, so a spawn or a resume placed as one is placed, paged, trimmed, cut and printed by the code that does so for everything else, in every thread (a nested spawn's entries go in the parent subagent's log).
@@ -61,7 +70,8 @@ Why entries: the renderer, step groups, paging, trims, the checkpoint, rewinds a
 In `subagent_spawned`:
 
 - **A new record:** after the record is set, `add_in(Thread::of(parent), Entry::Subagent { thread })`, whatever the log decision for the child itself.
-- **A repeat announcement of a held child** (a resume): after the record takes the name and task again and runs again, `add_in(Thread::of(parent), Entry::SubagentMessage { thread, task })`, the task being the form's, `None` when it is absent or empty. The live line updates again through the record (decision 4).
+- **A resume** (an announcement whose id resolves to a held child, decision 3a): after the record takes the task, keeps its name and runs again (decision 3b), `add_in(Thread::of(parent), Entry::SubagentMessage { thread, name, task })`, the name and task being the form's, the task `None` when absent or empty. The live line updates again through the record (decision 4).
+- **A generation id whose base isn't held** adds nothing (decision 3a).
 - **Past `MAX_CHILDREN`**, a refused spawn, or **a muted replay's** spawn add nothing: no record is kept, and a muted replay's kept log already holds the live entries (decision 9).
 - **A child kept with `log: Dropped`** (no room for its log) still gets its entries: it has a record, and the press says why it can't open (decision 7).
 - **A parent whose log is gone** (a nested spawn under a `Dropped` subagent) gets none: its traffic is dropped, as decision 4 of `agents-air-background-work` drops all of it.
@@ -70,7 +80,28 @@ In `subagent_spawned`:
 
 The record's `Event::Child` and the entry's `Event::Added` are emitted in that order. For a nested spawn the entry is a thread event, which goes out before the step's main events, so a client can see the entry before the record: the line draws nothing until the record comes (decision 5's `Unknown`), and the record's `background_changed` redraws it.
 
-What Claude sends at a resume is not captured (Context): the design takes a repeat `subagent_spawned` for a held child as the resume, as the reducer already does. Task 0.1 has the brindle-windows session capture a SendMessage resume; if Claude reports it otherwise (another notification, or a SendMessage `tool_call` with a `parentToolUseId`), the capture's finding is recorded under this decision and the reducer's trigger follows it before group 2 is built.
+Task 0.1's capture (Context) settles the trigger: Claude's resume is a `subagent_spawned` under `BASE:generation:N`, which decision 3a resolves to the held child. In the capture's order the Messaged entry lands after the root's SendMessage `tool_call` and its `rawInput` update, and before the ListAgents call.
+
+### 3a. A generation id resumes its base (fixes shipped behaviour)
+
+**The bug.** The shipped reducer (`agents-air-background-work`) looks every child id up exactly, so the capture's `a08e…:generation:2` is a new child: a second record (thread 2, named `List files in directory`, `Running`) with a log holding only its relayed prompt, since generation 2's `config_option_update`s are ignored as session state and its answer goes to the base id. That answer lands in thread 1's log while thread 1's record stays `completed`, so the subagent the person knows never runs again, and the menu shows a second subagent that did nothing. Each resume also spends a thread, a log slot and one of `MAX_CHILDREN`.
+
+**The fix.** One pure function in `children.rs`, with unit tests:
+
+```rust
+/// `BASE` of `BASE:generation:N`, N a positive decimal integer with no sign
+/// or leading zero, BASE not empty; None for any other id.
+pub(super) fn generation_base(id: &str) -> Option<&str>
+```
+
+It splits at the last `:generation:` and parses nothing else: no other suffix, separator or case is read as a generation (`a1:generation:0`, `a1:generation:`, `a1:Generation:2` and `a1:generation:2x` are ordinary ids). `Children::thread(id)` answers the exact id's thread, else, when `generation_base(id)` names a held session, that session's thread; nothing is inserted for a generation id, so it costs no thread, log or `MAX_CHILDREN` place. Because `child_of`, `owns`, `subagent_state` and the permission route all go through `Children::thread`, generation 2's `config_option_update`s (ignored as a child's session state, as today), any permission request on it, and its `subagent_state_update` all reach the base's thread: the generation's `completed` ends the base's run (capture line 39). The muted set is checked the same way, so a muted replay's generation is counted with the replay. `subagent_spawned` then finds the generation's id held and takes the resume path (decision 3).
+
+- **A generation id whose base isn't held** (never announced, past `MAX_CHILDREN`, forgotten by a rewind or a new conversation, or refused) is an unannounced session: its `subagent_spawned` keeps nothing and says nothing (past `MAX_CHILDREN` the notice was already said once), and its traffic is dropped as any unannounced session's. When its base is in a muted replay's set it is counted with the replay. It is never kept as a new child: a generation is the base's own continuation, and keeping it alone would rebuild the bug.
+- **No guessing beyond the form:** only the exact `BASE:generation:N` shape the adapter defines is parsed, and only against a held id. The link rule is untouched: generation 2's `parentToolUseId` names the original Agent call, which the root never reported, so it links nothing, as before.
+
+### 3b. The resumed record keeps its first name (decided here, by the user's rule)
+
+The capture's generation names itself `List files in directory` where the first spawn said `lister`. The user's rule is "show what the agent sends, never supply a value". Both names were sent, so the design shows each where it was sent: the record keeps the first spawn's name (the subagent's identity, which SendMessage's `to` and ListAgents name too), so the live line, the menu, Next Subagent and the dump's child lines keep reading `lister`; the Messaged entry carries the generation's own name and task, so the resume's line reads `Messaged List files in directory` with the SendMessage text beneath. The record still takes the new task, so the live line shows the latest one. *Rejected:* the record taking the generation's name (the shipped repeat path's choice), which renames the subagent at each resume; and the Messaged line using the record's name, which would drop a value the agent sent.
 
 ### 4. A linked subagent keeps one live line
 
@@ -95,7 +126,7 @@ pub fn task_line(task: &str) -> Option<SharedString>
 ```
 
 - **Status**: `Running` while the child is `Running` or `Blocked`; once `Ended`, `Error` for `Failed`, `Plain` for every other end. **Description** (beside the title): `waiting for approval` while `Blocked`; `failed`, `cancelled`, `disconnected` or an `Other` end's name once ended that way; none while running or once completed. The state words are factored out of `subagent_line` into one `child_words(state)` both use, so the two lines can't drift; `subagent_line`'s own choices (the call's status deciding `completed` and `failed`) stay as they are.
-- **Title**: the child's name (Claude's names read as titles: "List files in directory", "List txt files", B3 and B5; Codex's "List files", B11; a forked skill's "/tally", B6). A name is the subagent's own words and no sentence is built around it.
+- **Title**: the child's name (Claude's names read as titles: "List files in directory", "List txt files", B3 and B5; Codex's "List files", B11; a forked skill's "/tally", B6). A name is the subagent's own words and no sentence is built around it. A resume doesn't change it (decision 3b).
 - **Task** (the user's answer): the record's task, beneath the title, exactly as the agent sent it, Codex's placeholder ("Delegated task for List files") included. `task_line` keeps the text up to its first line break (the line is one line) and returns `None` for an empty task, so no task draws no second line; the view cuts what doesn't fit the width with an ellipsis, as a tool line's title is cut. Brindle never supplies a task and never judges one a placeholder. A resume's new task replaces the shown one, since the record takes it.
 - `log` is the list's own thread, as for `subagent_line`; a child whose `parent` isn't `log` is `Unknown`.
 
@@ -110,10 +141,10 @@ pub enum MessageLine {
     Shown { thread: ThreadId, name: SharedString, task: Option<SharedString> },
     Unknown,   // no record names the thread (yet): draw nothing, Role::Skip
 }
-pub fn message_line(log: Option<ThreadId>, thread: ThreadId, task: Option<&str>, children: &[Child]) -> MessageLine
+pub fn message_line(log: Option<ThreadId>, thread: ThreadId, name: &str, task: Option<&str>, children: &[Child]) -> MessageLine
 ```
 
-- **Title** `Messaged NAME` (lucide `bot`, as the live line), the record's name; **task** the entry's own, through `task_line`. No status, no description, no spinner: the line says a message was sent, and the subagent's state is the live line's and the menu's.
+- **Title** `Messaged NAME` (lucide `bot`, as the live line), `NAME` the entry's own name, the one the resume sent (decision 3b); **task** the entry's own, through `task_line`. The record is read only to check the thread is a child of `log` (else `Unknown`). No status, no description, no spinner: the line says a message was sent, and the subagent's state is the live line's and the menu's.
 - `BlockBody` gains `SubagentMessage { thread, name, task }`.
 
 ### 7. The press
@@ -131,14 +162,14 @@ Both lines press to `LinePress::Conversation(thread)`, the press a linked subage
 ### 9. Replays
 
 - **A muted replay** (a continue into a kept log) adds no record (decision 14 of `agents-air-background-work`) and so no entry of either kind; the kept log's live entries name the live child's thread, whose record the checkpoint kept. Nothing needs to find "the live child it was": the lines name a `ThreadId`, never an ACP session id, and a replayed child's made-up id `ROOT:replay-subagent:TOOLUSEID` never reaches a line.
-- **A shown replay** (a fresh log) adds the record and the spawn entry where the spawn comes (B7: after the replayed user message, before the root's later calls); the child stays `Running` until its `subagent_state_update` at the replay's end, so its line and its group spin until then, as the record already does in the menu. A repeat announcement of a replayed child within the replay adds a message entry at its place, as live. Whether Claude's `session/load` replays a resume at all is part of task 0.1's capture; B7 holds none.
+- **A shown replay** (a fresh log) adds the record and the spawn entry where the spawn comes (B7: after the replayed user message, before the root's later calls); the child stays `Running` until its `subagent_state_update` at the replay's end, so its line and its group spin until then, as the record already does in the menu. A resume of a replayed child within the replay (its id or a generation of it, decision 3a) adds a message entry at its place, as live. Whether Claude's `session/load` replays a resume at all, and under which id, is not captured (B7 holds none, and the SendMessage capture has no load); task 5.1's real-agent check records it here. A replayed generation of a made-up replay id resolves like any other, by decision 3a's exact form only.
 
 ### 10. Trims, rewinds, clears, bounds
 
 - **A trim** of the parent's log may drop either entry; the subagent is still in the menu and Next Subagent. A subagent's own log trims its nested spawns' entries the same way.
 - **A rewind** cuts the entries from its point on; `forget_children` already drops every log and keeps the records, so an earlier line presses into `LOG_DROPPED`.
 - **A clear** cuts the entries and the records together.
-- **Bounds** (`acp/limits.rs`): the spawn entry's measure is a constant (its type and a `u32`); the message entry's is its type, a `u32` and at most `MAX_CHILD_TASK` of task, escaped. Both are well under `ENTRY_LIMIT` and `MAX_EVENT`, and limits rows pin each. Nothing is added beside the log, so `LARGEST_CHECKPOINT` doesn't move: entries count within `LOG_LIMIT` and `CHILD_LOG_LIMIT`, and the limits test that pins its figure is the check.
+- **Bounds** (`acp/limits.rs`): the spawn entry's measure is a constant (its type and a `u32`); the message entry's is its type, a `u32`, at most `MAX_CHILD_NAME` of name and at most `MAX_CHILD_TASK` of task, escaped. Both are well under `ENTRY_LIMIT` and `MAX_EVENT`, and limits rows pin each. Nothing is added beside the log, so `LARGEST_CHECKPOINT` doesn't move: entries count within `LOG_LIMIT` and `CHILD_LOG_LIMIT`, and the limits test that pins its figure is the check.
 
 ### 11. Wire and state (`process R4`–`R6`, `R15`; `R1`–`R3`, `R12`)
 
@@ -146,7 +177,7 @@ Client protocol 4 and its transcript are unreleased (`v0.3.0` predates them), an
 
 - **Versions that meet**: a core and a Brindle of this change read them. A protocol 4 client of an older dev build can't decode `"type":"subagent"` or `"type":"subagent_message"` and says it can no longer show the session until it is updated: the accepted risk `agents-clear-rename` decision 2 and `agents-air-background-work` decision 14 took for their kinds.
 - **Pinned**: fixtures `added-subagent.json` (`{"entry":{"thread":1,"type":"subagent"},"event":"added","id":4}`), `added-subagent-message.json` (with a task) and `added-subagent-message-bare.json` (without), the fold and page tests, fuzz cases in `fuzz.rs`, and the core's transcript tests replaying B3, B5, B6, B7, B11 and the resume capture with the entries in place. Existing fixtures stay byte for byte.
-- **The checkpoint** writes the entries inside the log they belong to, as any entry. Its decoder refuses either kind naming a thread at or above the checkpoint's next thread id, as it refuses a thread not below the next, and a message entry whose task passes `MAX_CHILD_TASK` (`refuses what this core wouldn't write`).
+- **The checkpoint** writes the entries inside the log they belong to, as any entry. Its decoder refuses either kind naming a thread at or above the checkpoint's next thread id, as it refuses a thread not below the next, and a message entry whose name passes `MAX_CHILD_NAME` or whose task passes `MAX_CHILD_TASK` (`refuses what this core wouldn't write`). No generation id is stored: the reducer's `sessions` map keeps only announced ids, as today, so the checkpoint's form of it doesn't change.
 - **A core restart** restores the entries with their log; **a Brindle crash** reattaches and the main page carries them with the records; **an upgrade** moves the log as today. The holder sees opaque bytes (`process R1`).
 
 ### 12. ACP v2 (`agents-acp-v2`)
@@ -155,7 +186,7 @@ v2's `subagent_update` announces a child too. That change adds the same entries 
 
 ### 13. The dump
 
-Each spawn entry prints as one entry line `subagent thread=N name="NAME" state=STATE[ task="TASK"][ linked]`, `STATE` in the `--- child` line's words (`running`, `blocked`, `completed`, `failed`, `cancelled`, `disconnected`, `other:NAME`) and `TASK` the record's whole task; each message entry as `subagent-message thread=N name="NAME"[ task="TASK"]`. The e2e cases read the lines, their state and tasks without a pointer. `docs/reference/debug-hooks.md` documents both and the `subagent:ENTRY` and `subagent-message:ENTRY` elements.
+Each spawn entry prints as one entry line `subagent thread=N name="NAME" state=STATE[ task="TASK"][ linked]`, `STATE` in the `--- child` line's words (`running`, `blocked`, `completed`, `failed`, `cancelled`, `disconnected`, `other:NAME`) and `TASK` the record's whole task; each message entry as `subagent-message thread=N name="NAME"[ task="TASK"]`, `NAME` and `TASK` the entry's own (decision 3b). The e2e cases read the lines, their state and tasks without a pointer. `docs/reference/debug-hooks.md` documents both and the `subagent:ENTRY` and `subagent-message:ENTRY` elements.
 
 ## Design system
 
@@ -177,12 +208,14 @@ No gap to approve: the lines compose the Trace parts `brindle-ui` already has fo
 - [A streamed message is split at a spawn or a resume] → the spawn is where the agent put it; a tool call splits messages the same way.
 - [A protocol 4 client of an older dev build can't read the new entries] → the accepted risk of unreleased protocol 4 (decision 11).
 - [Codex's placeholder task shows as if it said something] → the user chose the task as sent; Brindle doesn't judge it.
-- [What Claude sends at a resume is uncaptured] → task 0.1 captures it before the reducer is built; decision 3 follows the capture.
+- [The generation form is the adapter's, not ACP's] → parsed in one pure function against held ids only; if `claude-agent-acp` changes it, resumes fall back to being ignored (no new child), and the capture fixture's replay test fails first.
+- [A load's replay of a resume is uncaptured] → task 5.1 records it under decision 9; until then a replayed resume follows decision 3a's form like a live one.
+- [The SendMessage call and the Messaged line both show] → the open decision below.
 
 ## Migration Plan
 
-1. The brindle-windows session captures a SendMessage resume (task 0.1), and decision 3 records what it shows.
-2. Groups 1 to 5 of tasks.md build in order; nothing is persisted outside the unreleased protocol and checkpoint, so a rollback is a revert.
+1. Done: the brindle-windows session captured a SendMessage resume (task 0.1); decisions 3, 3a and 3b record what it shows.
+2. Groups 1 to 5 of tasks.md build in order; nothing is persisted outside the unreleased protocol and checkpoint, so a rollback is a revert. Task 2.1 (decision 3a) fixes shipped behaviour on its own and can land first if the user puts it in Tier 1 (proposal, Status).
 
 ## Decided by the user
 
@@ -191,4 +224,11 @@ Answered 2026-12-18; each decision above is written as decided.
 1. **Build the line now** (decision 1): confirmed.
 2. **The line shows the name and the task** (decision 5): the task when the agent sends one, one line, exactly as sent, Codex's placeholder included; no task, no second line. Brindle never supplies or filters a value.
 3. **A group holding a running subagent's line stays live** (decision 8): confirmed, as a linked call's group.
-4. **One live line, plus a line at each resume** (decisions 2, 3 and 6): one live line at the first spawn, which updates again on a resume, and at each resume an inert `Messaged NAME` line at the resume's place, with the new task beneath when sent; it has no live state, and pressing it opens the subagent's conversation. A SendMessage resume is captured by the brindle-windows session (task 0.1).
+4. **One live line, plus a line at each resume** (decisions 2, 3 and 6): one live line at the first spawn, which updates again on a resume, and at each resume an inert `Messaged NAME` line at the resume's place, with the new task beneath when sent; it has no live state, and pressing it opens the subagent's conversation. A SendMessage resume is captured by the brindle-windows session (task 0.1, done 2026-12-18: commit `b4084282`); its finding is decisions 3a and 3b.
+
+## Open decision for the user
+
+**The SendMessage call and the Messaged line.** The capture shows the root reporting SendMessage as an ordinary `tool_call` just before the generation's spawn, so the root's conversation shows the SendMessage tool row and right after it the `Messaged NAME` line (and a ListAgents row after that). Choices:
+
+- **(Recommended) Keep both.** The tool row is the agent's own call, shown as every call is; the Messaged line sits right after it and is the one that opens the subagent. Nothing is linked, so nothing is guessed.
+- Link the Messaged line to the SendMessage call and draw the call as that line. The only thing that ties them is `rawInput.to` (`"lister"`) matching the child's first name: a name match, not an id. `agents-air-background-work` decision 4 links "from structured data alone, never guessed", which a name match may break (two subagents can share a name), so this would need the user to widen that rule.
