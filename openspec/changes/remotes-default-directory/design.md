@@ -76,12 +76,12 @@ A core restart, a Brindle crash and an upgrade change nothing here: the director
 
 ### 4. A remote's `cwd` (D6.2; `types R6`)
 
-`Remote.cwd: Option<String>`, on `[remotes.<name>]` tables (the only remote form once `remotes-named` drops inline tables), like `attachments_dir`: cleared by `RemoteTarget::endpoint()`, ignored by `Host::identity()`, `skip_serializing`, so no state file records it and two remotes differing only in `cwd` share a connection. Parsing checks the value: absolute (`/…`) or `~`-led; anything else (`src`, `C:\x`) is `ConfigFinding::RemoteCwd { remote, value }` ("remote `A8`: cwd `src` must start with `/` or `~`; using `~`") and reads as absent. Absent means `~` (decision 1's last step).
+`Remote.cwd: Option<String>`, on `[remotes.<name>]` tables (the only remote form once `remotes-named` drops inline tables), like `attachments_dir`: a key of `Remote`, not of the `RemoteTarget` a `Host` carries, so it is outside the endpoint (`remotes-named` makes the remote's name the identity and drops `RemoteTarget::endpoint()`), no state file records it, and changing it keeps the remote's identity and its connection. Parsing checks the value: absolute (`/…`) or `~`-led; anything else (`src`, `C:\x`) is `ConfigFinding::RemoteCwd { remote, value }` ("remote `A8`: cwd `src` must start with `/` or `~`; using `~`") and reads as absent. Absent means `~` (decision 1's last step).
 
 ### 5. Every caller (`fcis R3`)
 
 - New tab: `new_tab_cwd`'s outcome feeds `start_dir` as `requested` / `active` / nothing.
-- Restore: `resolve_cwd` passes the recorded directory (same endpoint) as `requested`; no recorded directory falls to the profile, the remote, `~`. The "Remote endpoint identity" rule is unchanged.
+- Restore: `resolve_cwd` passes the recorded directory (same endpoint) as `requested`; no recorded directory falls to the profile, the remote, `~`. The "Remote endpoint identity" rule is `remotes-named`'s (directories reused only on the same remote name).
 - Split: `SplitDir::In(dir)` is `requested`; `Default` falls to the profile, the remote, `~`.
 - Agents: `agent/spawn.rs`'s `directory()` calls `start_dir` with no `active` (agents never follow; they ask) and sends the result. Locally the launch's directory stays between the profile and home, as today (`brindle agent` run from a shell). For a remote the result is now the remote's `cwd` or `~` rather than `None`; the core expands `~` (`expand_home_in`), so the agent's `directory` is known from the start and the breadcrumb shows it at once.
 - `DirChoice::Home` keeps meaning home: for an agent it is sent as `~` too, so one rule covers both kinds.

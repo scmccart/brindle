@@ -22,8 +22,8 @@ A remote under `[remotes.<name>]` SHALL take an optional `cwd`, the directory it
 - **THEN** the config line says remote `A8`'s `cwd` must start with `/` or `~` and `~` is used, and its new zones start in the home directory
 
 #### Scenario: Not part of the endpoint
-- **WHEN** `[remotes.A8]` and `[remotes.A8-srv]` name the same SSH host and user and differ only in `cwd`
-- **THEN** tabs of profiles on either share one connection to `A8`
+- **WHEN** a tab of `A8 shell` on remote `A8` is open, and the user changes `[remotes.A8]`'s `cwd` and opens another tab of `A8 shell`
+- **THEN** both tabs share one connection to `A8`, and the new one starts in the new `cwd`
 
 ### Requirement: A remote program with no directory starts in the home directory
 A remote zone that no requested directory, active zone, profile `cwd` or remote `cwd` gives a directory SHALL start in the user's home directory on its host, whether it is a new tab, a split onto that host, or a restored zone with no recorded directory.

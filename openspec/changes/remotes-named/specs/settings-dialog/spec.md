@@ -168,11 +168,23 @@ A remote's name SHALL be non-blank, SHALL use only letters, digits, `-`, `_` and
 - **THEN** the name field is marked invalid and Save is unavailable
 
 ### Requirement: Renaming a remote
-Changing a saved remote's name and saving SHALL rename its table in the config, keeping its comments, and SHALL change every profile's `remote` that named the old name, in the same write. Open tabs SHALL keep running unchanged.
+Saving a saved remote under a new name SHALL first warn that what is recorded under the old name won't carry over: its tabs and zones won't restore after a restart, and its recent directories and remembered agent options stay with the old name. Confirming SHALL rename the table, keeping its comments, and change every profile naming the old name, in one write; cancelling SHALL write nothing. Open tabs SHALL keep running.
 
 #### Scenario: Rename a remote in use
-- **WHEN** profiles `A8 shell` and `Claude on A8` set `remote = "A8"`, and the user renames remote `A8` to `lab`
+- **WHEN** profiles `A8 shell` and `Claude on A8` set `remote = "A8"`, the user renames remote `A8` to `lab`, saves, and confirms the warning
 - **THEN** the config has `[remotes.lab]` and no `[remotes.A8]`, both profiles have `remote = "lab"`, and their open tabs keep running
+
+#### Scenario: The rename warning
+- **WHEN** the user changes remote `A8`'s name to `lab` and saves
+- **THEN** the editor warns that tabs on `A8` won't restore after a restart and that `A8`'s recent directories and remembered agent options won't carry over to `lab`, with Rename and Cancel, and the file is unchanged until Rename
+
+#### Scenario: Rename cancelled
+- **WHEN** the rename warning is shown and the user chooses Cancel
+- **THEN** the file is unchanged and the editor still holds the name `lab`, unsaved
+
+#### Scenario: Other edits don't warn
+- **WHEN** the user changes remote `A8`'s host and saves, keeping its name
+- **THEN** the remote is saved with no warning
 
 ### Requirement: Deleting a remote
 Delete SHALL remove a remote's table from the config after the user confirms. Delete SHALL be refused, naming the profiles that name the remote, while any profile names it. Open tabs on the remote's host SHALL keep running.

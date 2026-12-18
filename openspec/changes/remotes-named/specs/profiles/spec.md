@@ -33,11 +33,15 @@ A remote under `[remotes.<name>]`, of either kind, SHALL accept an optional `att
 - **THEN** that profile's attached text is kept under the remote user's cache directory on the host, and nothing is written to `/home/me/agent-files` there
 
 ### Requirement: A remote's attachments directory is not part of its endpoint
-A remote's `attachments_dir` SHALL NOT be part of the endpoint: remotes that differ only in it SHALL share one connection to the host, and the session state SHALL NOT record it. A terminal profile's remote MAY set it, and it SHALL change nothing for that profile.
+A remote's `attachments_dir` SHALL NOT be part of the endpoint, which is the remote's name: changing it SHALL keep the remote's identity and its connection, and the session state SHALL NOT record it. A terminal profile's remote MAY set it, and it SHALL change nothing for that profile.
 
 #### Scenario: One connection
-- **WHEN** two remotes name the same SSH host and differ only in `attachments_dir`
-- **THEN** tabs of profiles on either share one connection to the host
+- **WHEN** a terminal tab on remote `A8` is open, the user changes `[remotes.A8]`'s `attachments_dir`, and opens an agent profile naming `A8`
+- **THEN** the agent's zone and the terminal tab share one connection to `A8`
+
+#### Scenario: Changed under one name
+- **WHEN** an agent zone of `Claude` on remote `A8` was open at quit with a session, and `[remotes.A8]`'s `attachments_dir` is changed before the next launch
+- **THEN** the next launch attaches the zone's session on `A8`
 
 #### Scenario: On a terminal profile
 - **WHEN** a terminal profile's remote sets `attachments_dir`

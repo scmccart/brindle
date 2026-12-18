@@ -71,7 +71,7 @@ A usable request always starts (restore, `-d`, a forwarded launch). Otherwise on
 
 The rows (from `remotes-default-directory`'s order) gain one before all others: the profile's `cwd`, when the profile sets one (so it asks only by `Always`), marked `profile directory`. The highlighted row is the first: the profile's directory, else the active zone's, else the remote's, else the most recent directory (today's agent behaviour, kept so a person who works across checkouts gets their last one first). The order is `start_dir`'s, so "pre-filled with the default" means the default is the highlighted row whenever the default is anything but `~`.
 
-A directory chosen for either kind is recorded as the host's most recent (one list per host, shared, as the palette offers it to both). Choosing `~` records nothing, as today.
+A directory chosen for either kind is recorded as the host's most recent (one list per endpoint, shared, as the palette offers it to both; for a remote the endpoint is its name, as `remotes-named` makes it, so two remotes on one machine keep two lists). Choosing `~` records nothing, as today.
 
 ### 4. A chosen directory is required (D7.3; `railway R6`)
 

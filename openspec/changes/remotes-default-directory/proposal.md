@@ -34,7 +34,7 @@ None.
 
 ## Impact
 
-- `brindle`: a new pure `src/start_dir.rs` (the order as one function, unit-tested), `src/config.rs` (`Remote.cwd`, its finding, kept out of `endpoint()` and `Host`'s identity), `src/server/client/relay.rs` (`SpawnRequest::remote` sends the resolved directory, never `None`), `src/terminal/mod.rs` (`spawn_request`, `with_checked_dir` falling back to home), `src/session.rs` (`resolve_cwd`), `src/workspace/launch.rs`, `src/zone_tree.rs`, `src/agent/spawn.rs`, `src/agent/directory.rs` (the remote directory row), the Remotes section's model and view.
+- `brindle`: a new pure `src/start_dir.rs` (the order as one function, unit-tested), `src/config.rs` (`Remote.cwd`, its finding, on `Remote`, outside the endpoint, which `remotes-named` makes the remote's name), `src/server/client/relay.rs` (`SpawnRequest::remote` sends the resolved directory, never `None`), `src/terminal/mod.rs` (`spawn_request`, `with_checked_dir` falling back to home), `src/session.rs` (`resolve_cwd`), `src/workspace/launch.rs`, `src/zone_tree.rs`, `src/agent/spawn.rs`, `src/agent/directory.rs` (the remote directory row), the Remotes section's model and view.
 - No wire, holder or core change: `~` is already expanded by every released core and holder.
 - Tests: the pure order's table tests, `with_checked_dir`'s updated tests, a new remote e2e case.
 - Docs: README's remote section (`cwd` on a remote), `docs/code-map.md` (`start_dir.rs`, the new-tab directory), `assets/default-config.toml`.

@@ -48,6 +48,36 @@ At launch, Brindle SHALL connect in the background to the endpoint of every `[re
 - **WHEN** `[remotes.builder]` sets `connect_at_launch = true` and no profile sets `remote = "builder"`
 - **THEN** Brindle connects to `builder` at launch, and "Attach Session…" lists its detached sessions
 
+### Requirement: One connection per host
+Brindle SHALL keep at most one connection to each remote, identified by its name ("A remote's name is its endpoint") and shared by all of that remote's tabs and zones. Opening a tab or splitting a zone on a remote already connected SHALL NOT start another SSH or exec connection. A connection SHALL end once no terminal uses it, unless its remote connects at launch, and closed terminals SHALL keep it as "A closed terminal's connection" says.
+
+#### Scenario: Splits share the connection
+- **WHEN** an SSH tab on remote `A8` is split twice
+- **THEN** Brindle runs one `ssh` process for `A8`, and the three zones' sessions are listed on `A8`'s server
+
+#### Scenario: Last tab closed
+- **WHEN** the only tab on remote `A8` is closed, and `A8` doesn't connect at launch
+- **THEN** Brindle's `ssh` process for `A8` exits within a few seconds
+
+#### Scenario: Closed while the host is unreachable
+- **WHEN** the only tab on remote `A8`, whose program is running, is closed while `A8` can't be reached, `A8` doesn't connect at launch, and `A8` can be reached again two minutes later
+- **THEN** the tab's program on `A8` ends, and Brindle's `ssh` process for `A8` exits within a few seconds after that
+
+#### Scenario: Host gone for good
+- **WHEN** the only tab on remote `A8`, whose program is running, is closed while `A8` can't be reached, `A8` doesn't connect at launch, and `A8` never comes back
+- **THEN** Brindle stops trying to connect to `A8` about 5 minutes after the close, its log names the session it couldn't end, and "Attach Session…" no longer lists `A8`
+
+#### Scenario: Restored tab closed before its host answers
+- **WHEN** a restored tab on remote `A8` is connecting because `A8` can't be reached, `A8` doesn't connect at launch, and the user closes that tab
+- **THEN** Brindle stops trying to connect to `A8` within a few seconds, and the session the tab was attaching stays detached on `A8`
+
+### Requirement: A tab stays on its host
+A tab's zones SHALL keep running on the target and connection the tab was opened on when its profile names another remote or its remote's keys change. Splitting one of its zones SHALL start the new session on that same target. New tabs of the profile SHALL use the remote it names, with that remote's current keys.
+
+#### Scenario: Profile moved to another host
+- **WHEN** a tab of profile `Remote` runs on remote `lab`, whose host is `old-host`, `[remotes.lab]`'s host is changed to `new-host`, and the user splits the tab's zone
+- **THEN** the new zone runs on `old-host`, and a new tab of `Remote` runs on `new-host`
+
 ## ADDED Requirements
 
 ### Requirement: A remote's keys
@@ -68,23 +98,38 @@ An eager endpoint that can't be reached, or whose terminal server refuses this B
 - **WHEN** remote `A8` connects at launch, `A8` can't be reached for five minutes, and then can
 - **THEN** "Attach Session…" shows `A8` as offline meanwhile, and within a minute of `A8` being reachable Brindle is connected to it
 
-### Requirement: A remote's name is not its endpoint
-A remote's endpoint SHALL be its target (an SSH host with its user, port, identity file and SSH arguments; a container with its engine and user), never its name. Remotes with the same target SHALL share one connection. Renaming a remote SHALL change nothing for open tabs, restored zones, recent directories or remembered agent options, and neither SHALL replacing a profile's old inline table by hand with a named remote of the same target.
+### Requirement: A remote's name is its endpoint
+A remote's endpoint SHALL be its name: restored tabs and zones, recent directories, remembered agent options and connections SHALL be recorded and keyed by it. Changing a remote's keys under the same name SHALL keep its identity. Two names for one host SHALL be two endpoints. A renamed remote SHALL be a new endpoint, and nothing recorded under the old name SHALL carry over. A remote recorded by an earlier build as its target SHALL be read as unrecorded.
 
 #### Scenario: Two names for one host
 - **WHEN** `[remotes.A8]` and `[remotes.A8-work]` both name SSH host `A8` with user `ubuntu`, and the user opens a tab of a profile on each
-- **THEN** both tabs use one connection to `A8`
+- **THEN** Brindle has two connections to `A8`, one for each remote
+
+#### Scenario: Keys changed under one name
+- **WHEN** a tab of profile `A8 shell` on remote `A8` was open at quit in `/srv/app` with its session detached, and before the next launch the user changes `[remotes.A8]`'s `host` from `A8` to `a8.lan`, another name for the same machine
+- **THEN** the next launch connects to `a8.lan` and attaches the tab's recorded session there
 
 #### Scenario: Renamed remote
-- **WHEN** a tab of profile `A8 shell` on remote `A8` was open at quit, and the user renames remote `A8` to `lab` before the next launch
-- **THEN** the next launch restores the tab on `A8` in its recorded directory, with its session
+- **WHEN** a tab of profile `A8 shell` on remote `A8` was open at quit with a session, and the user renames remote `A8` to `lab` before the next launch
+- **THEN** the next launch opens the tab saying remote `A8` isn't defined in the config, starts nothing, and the session stays detached on the host
 
-#### Scenario: Config edited from an inline table
-- **WHEN** a build before this change ran `Claude on A8` with `remote = { type = "ssh", host = "A8" }` and recorded `/srv/app` as a recent agent directory there, and the user replaces the table by hand with `[remotes.A8]` of the same keys and `remote = "A8"`
-- **THEN** the directory palette for `Claude on A8` still lists `/srv/app` as recent
+#### Scenario: Recent directories stay with the old name
+- **WHEN** `/srv/app` is a recent agent directory on remote `A8`, and the user renames `A8` to `lab`
+- **THEN** the directory palette of `Claude on A8`, which now names `lab`, doesn't list `/srv/app`
+
+#### Scenario: Recorded by an earlier build
+- **WHEN** a build before this change recorded `/srv/app` as a recent agent directory under `Claude on A8`'s inline remote table, and the user replaces the table by hand with `[remotes.A8]` of the same keys and `remote = "A8"`
+- **THEN** the directory palette for `Claude on A8` doesn't list `/srv/app`, and the recent directories file loads without an error
+
+### Requirement: A closed terminal's connection
+A terminal whose program is running, closed while its remote can't be reached, SHALL keep using the connection until its program has been told to end, for at most 5 minutes after the close. A terminal closed before its session started or was attached SHALL NOT keep using it. A launch waiting for an endpoint's first listing (see "Launch reattaches detached terminals" in `session-restore`) SHALL NOT keep a connection that no terminal uses.
+
+#### Scenario: Closed before its session started
+- **WHEN** the only tab on remote `A8` is closed while its new session is still starting, and `A8` doesn't connect at launch
+- **THEN** Brindle's `ssh` process for `A8` exits within a few seconds, without waiting for the session
 
 ### Requirement: A profile whose remote can't be used
-A profile whose `remote` names no `[remotes.<name>]` table, or is an inline `{ … }` table, SHALL load, and a launch of it SHALL open its tab showing why it can't run (the remote isn't defined, naming it; or the inline remote table is no longer read and belongs under `[remotes.<name>]`), with no program started, on this machine or anywhere else. Its tabs and zones restored with a session record SHALL still attach that session on its recorded endpoint.
+A profile whose `remote` names no `[remotes.<name>]` table, or is an inline `{ … }` table, SHALL load, and a launch of it SHALL open its tab showing why it can't run (the remote isn't defined, naming it; or the inline remote table is no longer read and belongs under `[remotes.<name>]`), with no program started, on this machine or anywhere else. Its zones restored with a session record SHALL attach it on their recorded remote while that remote is defined.
 
 #### Scenario: Launch refused
 - **WHEN** profile `Lab` sets `remote = "lab"`, the config has no `[remotes.lab]`, and the user opens `Lab`
@@ -95,9 +140,9 @@ A profile whose `remote` names no `[remotes.<name>]` table, or is an inline `{ �
 - **THEN** a tab opens saying `Work`'s inline remote table is no longer read and to move it under `[remotes.<name>]`, no shell runs on this machine, and nothing connects to `A8`
 
 #### Scenario: Restored session kept
-- **WHEN** a zone of `Lab` recorded a session on `lab-host`, which is still detached there, and `[remotes.lab]` was deleted by hand before the launch
-- **THEN** after the launch the zone shows that session from `lab-host`
+- **WHEN** a zone of `Lab` recorded a session on remote `lab`, which is still detached there, and before the launch `Lab` was changed by hand to name the undefined `gone`
+- **THEN** after the launch the zone shows that session from `lab`
 
-#### Scenario: Restored session kept under an inline table
-- **WHEN** a tab of `Work` recorded a session on `A8` under a build that read `Work`'s inline remote table, the session is still detached there, and the file still has the table
-- **THEN** after the launch the tab shows that session from `A8`
+#### Scenario: Recorded remote gone
+- **WHEN** a zone of `Lab` recorded a session on remote `lab`, and `[remotes.lab]` was deleted by hand before the launch
+- **THEN** after the launch the zone says remote `lab` isn't defined in the config, nothing is started or attached, and the session stays detached on its host
