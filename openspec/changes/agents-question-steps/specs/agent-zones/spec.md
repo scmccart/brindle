@@ -22,7 +22,7 @@ An agent zone SHALL be operable from the keyboard alone. Tab and shift-tab SHALL
 - **THEN** focus is on the prompt input
 
 ### Requirement: Question cards
-A waiting question SHALL be shown as a card in the chat: the agent's message as its title, its fields, and `Skip` and `Submit` buttons; a question of two or more fields SHALL show one field at a time, then a review step (see "A question of several fields is asked one field at a time"). When the question names a tool call, the card SHALL stand in that call's place and the call's line SHALL NOT be shown; otherwise the card SHALL come at the chat's end.
+A waiting question SHALL be shown as a card in the chat: the agent's message as its title, its fields one step at a time, and `Skip` and `Submit` buttons (see "A question is asked one field at a time"); a question of one field SHALL be its single step. When the question names a tool call, the card SHALL stand in that call's place and the call's line SHALL NOT be shown; otherwise the card SHALL come at the chat's end.
 
 #### Scenario: In its tool call's place
 - **WHEN** the agent reports tool call `AskUserQuestion` and asks a question naming it
@@ -34,18 +34,22 @@ A waiting question SHALL be shown as a card in the chat: the agent's message as 
 
 #### Scenario: One field
 - **WHEN** the agent asks a question of one field `Name`
-- **THEN** the card shows `Name`, `Skip` and `Submit`, with no step tabs, no `Review`, and no `Back` or `Next`
+- **THEN** the card shows `Name`, `Skip` and `Submit`, with no step tabs, no `N of M`, no `Review`, and no `Back` or `Next`
 
 ### Requirement: Field errors
-A field whose value breaks its rules (a required field left empty, a number out of bounds or not a number, text too short, too long or not of its format, too few or too many choices) SHALL show the reason under it once the user has left the field, pressed `Next` on its step, or pressed `Submit`. A card of one field SHALL disable `Submit` while its field breaks its rules; a card with steps SHALL hold the step on `Next` instead.
+A field whose value breaks its rules (a required field left empty, a number out of bounds or not a number, text too short, too long or not of its format, too few or too many choices) SHALL show the reason under it once the user has left the field, pressed `Next` on its step, or pressed `Submit`. `Next`, and `Submit` on a question of one field, SHALL hold the step and keep focus in the field while it breaks its rules, sending nothing; `Submit` SHALL NOT be disabled.
 
 #### Scenario: Out of bounds
 - **WHEN** a question's only field is an integer between 1 and 10, it holds `11`, and the user tabs out of it
-- **THEN** the field shows an error saying the value must be at most 10, and `Submit` is disabled
+- **THEN** the field shows an error saying the value must be at most 10, and `Submit` is enabled
 
 #### Scenario: Required and empty
 - **WHEN** a question's only field is required and empty
-- **THEN** `Submit` is disabled, and no error shows until the user leaves the field
+- **THEN** no error shows until the user leaves the field or presses `Submit`
+
+#### Scenario: Submit on a one-field question that breaks its rules
+- **WHEN** a question's only field `Name` is required and empty, and the user presses `Submit`
+- **THEN** nothing is sent, `Name` shows an error saying it is required, and focus is in `Name`
 
 #### Scenario: Next on a field that breaks its rules
 - **WHEN** a question of three fields shows its first step, a required text field `Name` left empty, and the user presses `Next`
@@ -69,11 +73,15 @@ When keyboard focus moves with tab or shift-tab onto a control of a question car
 ## ADDED Requirements
 
 ### Requirement: Answering or skipping a question
-`Submit` SHALL send the card's values as the answer, every field's whichever step set it, leaving out optional fields left empty; on a card with steps it SHALL show only on the review step. `Skip` SHALL send a skip for the whole question, from any step. Escape inside the card SHALL NOT answer (see "Escape in a question card"). `Back`, `Next`, the step tabs and the review rows SHALL only move between steps. The card SHALL offer no other way to answer.
+`Submit` SHALL send the card's values as the answer, every field's whichever step set it, leaving out optional fields left empty; it SHALL show only on the last step: the review step, or the only step of a question of one field. `Skip` SHALL send a skip for the whole question, from any step. Escape inside the card SHALL NOT answer (see "Escape in a question card"). `Back`, `Next`, the step tabs and the review rows SHALL only move between steps. The card SHALL offer no other way to answer.
 
 #### Scenario: Submit
 - **WHEN** a question asks `Name` and the user types `Ada` and presses `Submit`
 - **THEN** the agent receives `accept` with `Name`'s value `Ada`, and the card collapses to its summary row
+
+#### Scenario: Enter submits a one-field question
+- **WHEN** a question's only field is `Name`, focus is in it holding `Ada`, and the user presses enter
+- **THEN** the agent receives `accept` with `Name`'s value `Ada`
 
 #### Scenario: Submit from the review step
 - **WHEN** a question asks `Name`, `Editor` and `Confirm`, and the user types `Ada`, presses `Next`, picks `Vim`, presses `Next`, checks `Confirm`, presses `Next` and presses `Submit`
@@ -87,8 +95,8 @@ When keyboard focus moves with tab or shift-tab onto a control of a question car
 - **WHEN** a question of three fields shows its review step and the user presses `Skip`
 - **THEN** the agent receives `decline`, and the summary row reads `Skipped`
 
-### Requirement: A question of several fields is asked one field at a time
-A question card of two or more fields SHALL show one step at a time: a step per field in the form's order, starting at the first, then a last review step. A field's step SHALL show the step tabs, the field, then `Skip`, `Back` and `Next`. The review step SHALL show the step tabs, the review list, then `Skip`, `Back` and `Submit`. A card of one field SHALL have no steps.
+### Requirement: A question is asked one field at a time
+A question card SHALL show one step at a time: a step per field in the form's order, starting at the first, then, from two fields up, a last review step. A field's step SHALL show the step tabs, the field, then `Skip`, `Back` and `Next`. The review step SHALL show the step tabs, the review list, then `Skip`, `Back` and `Submit`. A question of one field SHALL have that one step, with no step tabs, `Back` or `Next`, and `Submit` in `Next`'s place.
 
 #### Scenario: The first step
 - **WHEN** the agent asks a question of fields `Name`, `Editor` and `Confirm`
@@ -99,7 +107,7 @@ A question card of two or more fields SHALL show one step at a time: a step per 
 - **THEN** it shows `3 of 3`, the `Confirm` field alone, and `Skip`, `Back` and `Next`, with no `Submit`
 
 ### Requirement: A question's step tabs
-A card with steps SHALL show a row of step tabs: one per field, labelled with the field's title, else `Question N` by its place, then `Review`. The current step's tab SHALL be active; a field holding a value that breaks no rule SHALL carry a check, and one showing its error an error mark. Beside the row SHALL be `N of M` on a field's step (fields only), or `K of M answered` on the review step.
+A card of two or more fields SHALL show a row of step tabs: one per field, labelled with the field's title, else `Question N` by its place, then `Review`. The current step's tab SHALL be active; a field holding a value that breaks no rule SHALL carry a check, and one showing its error an error mark. Beside the row SHALL be `N of M` on a field's step (fields only), or `K of M answered` on the review step.
 
 #### Scenario: Labels and marks
 - **WHEN** a question of fields `Editor`, `Shell` and `Theme` shows its third step, `Editor` was answered `Vim` and the optional `Shell` was left empty
@@ -114,7 +122,7 @@ A card with steps SHALL show a row of step tabs: one per field, labelled with th
 - **THEN** `Name`'s tab carries the error mark
 
 ### Requirement: Moving between a question's steps
-`Next`, or enter in a step's text input or on its choices, SHALL show and focus the next step when the step's field breaks no rule (an optional field left empty breaks none); from the last field it SHALL show the review step. While the field breaks its rules, `Next` SHALL show its error and keep the step and focus. `Back` SHALL show and focus the previous step, and be disabled on the first. Moving SHALL keep every value.
+`Next`, or enter in a step's text input or on its choices, SHALL show and focus the next step when the step's field breaks no rule (an optional field left empty breaks none); from the last field it SHALL show the review step, and on a question of one field enter SHALL press `Submit`. While the field breaks its rules, `Next` SHALL show its error and keep the step and focus. `Back` SHALL show and focus the previous step, and be disabled on the first. Moving SHALL keep every value.
 
 #### Scenario: Next
 - **WHEN** a question's first step holds `Ada` in `Name` and the user presses `Next`
@@ -240,5 +248,5 @@ The step tabs SHALL be a tab list named `Questions`, each tab a tab named by its
 ## REMOVED Requirements
 
 ### Requirement: Submitting and skipping a question
-**Reason**: Escape no longer skips a question (the user's decision of 2026-12-18: nothing declines silently), and a card with steps submits only from its review step. Replaced by "Answering or skipping a question" and "Escape in a question card".
+**Reason**: Escape no longer skips a question (the user's decision of 2026-12-18: nothing declines silently), and a card submits only from its last step (the review step, or a one-field card's only step). Replaced by "Answering or skipping a question" and "Escape in a question card".
 **Migration**: Press `Skip` to decline a question; escape now moves focus to the prompt input and leaves the question waiting.

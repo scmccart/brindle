@@ -23,12 +23,13 @@ The words: "step group" is the zone's group of tool calls (`agent-zones`, "Quest
 - A form of two or more fields asked one field at a time, in the form's order, with a way back, a jump to any field, a last `Review` step listing every answer, and the whole form sent from there.
 - Every part of it reachable and operable from the keyboard alone, with no key that takes text editing from a field, and no focus trap.
 - The same answer and outcome as today: only the card's drawing, its stops, its keys and three buttons change.
+- One model and one drawing path for every form: a one-field form is the single-step case of the stepped card.
 - The card frame (Card, FieldSet and legend, button row, refusal) stays one piece that `agents-url-elicitation` can give its own buttons.
 
 **Non-Goals:**
 
 - A per-question skip (D1.5): ACP's decline covers the whole form.
-- Steps or a `Review` for a one-field form (D1.4; see Open Questions).
+- Step tabs or a `Review` for a one-field form (D1.4, the user's answer of 2026-12-18): it is the stepped card's single-step case, not a second form.
 - Auto-advancing when an option is chosen (decision 5).
 - Keeping the current step across a Brindle restart or in another client: like the draft, it lives in the zone.
 - Stepping the login questionnaire or any other card.
@@ -37,7 +38,7 @@ The words: "step group" is the zone's group of tool calls (`agent-zones`, "Quest
 
 | Part | Kind | Crate and module |
 | --- | --- | --- |
-| `QuestionStep`, moving (`next`, `back`), jumping (`jump`, `neighbour`), `submit`, `step_tabs`, `review_rows`, `card_buttons`, `first_stop` | GPUI-free model (`fcis R1`, `R5`) | `brindle`, `src/agent/model/question.rs` |
+| `QuestionStep`, `steps`, moving (`next`, `back`), jumping (`jump`, `neighbour`), `submit`, `step_tabs`, `review_rows`, `card_buttons`, `first_stop` | GPUI-free model (`fcis R1`, `R5`) | `brindle`, `src/agent/model/question.rs` |
 | `question_key`, the mapping of a key in a place of the card to a `QuestionCommand` | GPUI-free model (`fcis R1`) | `src/agent/model/question.rs` |
 | The card line's `step=` | GPUI-free model | `src/agent/model/dump.rs` |
 | `ChatModel`'s entry-level calls (next, back, jump, submit) | GPUI-free model | `src/agent/model/mod.rs` (beside `question_reply`) |
@@ -52,20 +53,26 @@ No crate reference changes, no new module joins `PURE_MODULES` (`question.rs` is
 
 ### 1. The current step (`types R1`, `R3`, `R7`)
 
-`QuestionDraft` gains `step: QuestionStep`:
+Every question form is one stepped card (the user's decision of 2026-12-18: one form to maintain, not two). A form of one field is its single-step case, not a mode of its own: there is no `Whole` variant, and no function branches on "one field" as a different form. What shows is derived from the form's step list.
+
+`QuestionDraft` gains a private `step: QuestionStep`:
 
 ```rust
 pub enum QuestionStep {
-    /// A form of one field: no steps, today's card.
-    Whole,
-    /// A form of two or more fields: the key of the field shown.
+    /// The key of the field shown.
     Field(String),
-    /// A form of two or more fields: the review of every answer.
+    /// The review of every answer: in the step list only from two fields up.
     Review,
 }
+
+/// The form's steps in order: a `Field` per field, then `Review` when the
+/// form has two or more fields. The one source of every move.
+pub fn steps(form: &Form) -> Vec<QuestionStep>;
 ```
 
-`QuestionDraft::new` makes `Whole` for a one-field form and `Field(first key)` otherwise, and no function moves a draft into or out of `Whole`, so a one-field form can't hold a step or a review and a stepped form can't lose its steps (`types R1`). The step is the field's key, not an index (`types R3`): keys are stable within a form, and every lookup goes by key as `fields` and `touched` already do. The form never changes while its question waits, so the key always names one of its fields; a key the form doesn't hold (which can't arise) is read as the first field.
+`steps` is the single rule: `[Field(k1), …, Field(kn), Review]` for n ≥ 2, `[Field(k1)]` for one field. `QuestionDraft::new` starts at `steps(form)[0]`, and `next`, `back`, `jump` and `neighbour` move only to a member of `steps(form)`, so a one-field draft can never hold `Review` (`types R1`): the field is private, and every write goes through those functions. A `jump` to a step the list doesn't hold (`Review` on a one-field form, which no control offers) leaves the step where it is. Everything else the card shows is a pure function of the draft that reads the step list (decision 3): with one step there is nothing to tab between and nothing to step to, so the step tabs, the counter, `Back` and `Next` are absent and the last step's forward button, `Submit`, sits on the field's step. The step is the field's key, not an index (`types R3`): keys are stable within a form, and every lookup goes by key as `fields` and `touched` already do. The form never changes while its question waits, so the key always names one of its fields; a key the form doesn't hold (which can't arise) is read as the first field.
+
+Rejected: a `Whole` variant or a `has_review` flag beside the step. Either is a second form every function would branch on, and a flag could disagree with the field count.
 
 The rest of the draft is untouched: `fields`, `touched` and `focused` keep every field's state whichever step shows, so moving loses nothing.
 
@@ -75,34 +82,42 @@ Pure functions on the form and draft, unit-tested in the same file (`fcis R8`):
 
 ```rust
 pub enum Next {
-    /// The step's field passes: the next field's step, or Review after the last.
+    /// The step's field passes: the following step in `steps` (Review after
+    /// the last field when the list holds it).
     Moved(QuestionStep),
     /// The step's field breaks its rules: it is touched so its error shows,
     /// and the step stays.
     Held { key: String },
-    /// A one-field card: the caller submits, as enter does today.
+    /// The step's field passes and it is the last step (a form of one
+    /// field): the caller submits, as enter does today.
     Submit,
 }
 
 pub enum Direction { Previous, Following }
 
 pub fn next(form: &Form, draft: &mut QuestionDraft) -> Next;
-pub fn back(form: &Form, draft: &mut QuestionDraft) -> Option<QuestionStep>; // None on the first field
-pub fn jump(form: &Form, draft: &mut QuestionDraft, to: QuestionStep) -> QuestionStep;
-pub fn neighbour(form: &Form, draft: &mut QuestionDraft, direction: Direction) -> QuestionStep; // wraps
+pub fn back(form: &Form, draft: &mut QuestionDraft) -> Option<QuestionStep>; // None on the first step
+pub fn jump(form: &Form, draft: &mut QuestionDraft, to: QuestionStep) -> QuestionStep; // stays on a step not in `steps`
+pub fn neighbour(form: &Form, draft: &mut QuestionDraft, direction: Direction) -> QuestionStep; // wraps; stays on a single step
 
 pub enum Submit {
     Send(BTreeMap<String, Value>),
-    /// A field breaks its rules: every field is touched, the draft stays on
-    /// Review, and the caller focuses this field's row.
-    Held { first: String },
+    /// A field breaks its rules: every field is touched, the step stays, and
+    /// the caller focuses `focus`.
+    Held { first: String, focus: HeldFocus },
+}
+pub enum HeldFocus {
+    /// On Review: the first invalid field's row.
+    Row,
+    /// On a field's step (a form of one field): the field itself.
+    Field,
 }
 pub fn submit(form: &Form, draft: &mut QuestionDraft) -> Submit;
 ```
 
-- **`next` checks; jumps don't.** `next` (the `Next` button, enter in a field) checks only the current field with the per-field check `problems` already makes (D1.4): an optional field left empty passes. From the last field it moves to `Review`. On `Review` it is never called (there is no `Next`). `back` never checks; from `Review` it goes to the last field.
+- **`next` checks; jumps don't.** `next` (the `Next` button, enter in a field) checks only the current field with the per-field check `problems` already makes (D1.4): an optional field left empty passes. It moves to the following step of `steps`: from the last field to `Review` when the list holds it, else (one field) it returns `Submit` and the caller submits. On `Review` it is never called (there is no `Next`). `back` never checks; from `Review` it goes to the last field, and on the first step (the only one, for one field) it returns `None`.
 - **Jumping forward past an invalid field is allowed** (the user's recommendation, 2026-12-18). `jump` (a step tab, a review row) and `neighbour` (the tab list's arrows, ctrl-pagedown and ctrl-pageup) move to any step without checking, because they are navigation a person chose, and a check there would make a person who wants to answer the third question first unable to. Leaving a field touches it, as leaving it by tab does today, so its error and its tab's error mark show; `Review` shows every problem left, and `Submit` holds on them. `neighbour` wraps, as the tab list's arrows do (one rule for both).
-- **`submit`** is reached only from `Review` (or `Whole`, which keeps today's rule: `Submit` disabled while its field breaks its rules). On a stepped card `Submit` is never disabled: a press while any field breaks its rules sets `submitted` (so every error shows), sends nothing, and returns `Held { first }`, the form's first such field; the view focuses that field's review row. A press never does nothing silently.
+- **`submit`** is reached only from the last step: `Review`, or the field's step of a one-field form. `Submit` is never disabled, on either: a press while any field breaks its rules sets `submitted` (so every error shows), sends nothing, and returns `Held { first, focus }`, the form's first such field, with `Row` on `Review` (the view focuses its review row) and `Field` on a field's step (focus stays in the field, as `Next`'s `Held` keeps it). So a one-field card's `Submit` follows the stepped card's one rule, the forward button checks, rather than today's disabled `Submit`: one rule for every card, and a press never does nothing silently.
 
 ### 3. What the card shows (`fcis R1`, `R10`)
 
@@ -121,19 +136,22 @@ pub struct ReviewRow { pub key: String, pub title: String, pub answer: ReviewAns
 pub enum ReviewAnswer { Value(String), NoAnswer, Problem(FieldProblem) }
 
 pub enum CardButtons {
-    /// A one-field form, as today.
-    SkipSubmit { submit: bool },
-    /// A field's step: Skip, Back (disabled on the first), Next.
-    Stepped { back: bool },
-    /// The review step: Skip, Back, Submit (never disabled).
+    /// A field's step: Skip, then Back unless the form has one step, then
+    /// Next, or Submit on the last step (a one-field form's only step).
+    Field { back: Back, forward: Forward },
+    /// The review step: Skip, Back, Submit.
     Review,
 }
+pub enum Back { Absent, Disabled, Enabled } // Absent: one step; Disabled: the first of several
+pub enum Forward { Next, Submit }           // Submit never disabled (decision 2)
 
-pub fn step_tabs(form: &Form, draft: &QuestionDraft) -> Option<StepTabs>; // None for Whole
-pub fn review_rows(form: &Form, draft: &QuestionDraft) -> Vec<ReviewRow>;
+pub fn step_tabs(form: &Form, draft: &QuestionDraft) -> Option<StepTabs>; // None when `steps` holds one step
+pub fn review_rows(form: &Form, draft: &QuestionDraft) -> Vec<ReviewRow>; // drawn only on Review
 pub fn card_buttons(form: &Form, draft: &QuestionDraft) -> CardButtons;
-pub fn shown_fields<'a>(form: &'a Form, draft: &QuestionDraft) -> Vec<&'a Field>; // the step's, none on Review, all for Whole
+pub fn shown_fields<'a>(form: &'a Form, draft: &QuestionDraft) -> Vec<&'a Field>; // the step's field, none on Review
 ```
+
+Each reads the step list, so a one-field form needs no case of its own: `step_tabs` is `None` because one step has nothing to tab between (and with it the counter), `card_buttons` is `Field { back: Absent, forward: Submit }` because the only step is both first and last, and `shown_fields` is its field. `Forward::Submit` on a field's step and `Back::Absent` arise only from a one-step list, and `Review` only from a longer one, by construction of `steps`.
 
 - A tab's title is the field's title (Claude's header), else `Question N` by its place in the form: a field's key (`question_2`, a Codex id) is a machine name, too long and unclear for a tab.
 - `StepMark`: `Answered` when the field holds a value `values` would send and breaks no rule; `Invalid` when it breaks its rules and its error shows (`shown_problems`: left, held by `Next`, or after `Submit`); else `Unanswered` (an optional field left empty, or one not yet reached). Which tab is current is `active`, apart from the mark, so a current answered field keeps its check.
@@ -167,7 +185,7 @@ pub fn question_key(place: KeyPlace, keystroke: &Keystroke, composing: bool) -> 
 | Key | Place | Command | Why |
 | --- | --- | --- | --- |
 | ctrl-pagedown / ctrl-pageup | anywhere in the card | `Step(Following)` / `Step(Previous)` | The WAI-ARIA tab panel's keys for the next and previous tab from inside a panel (APG 1.0 tabpanel), and already Brindle's "next section" in the settings dialog (`SettingsDialog`). No `TextInput` binding uses them, so they take nothing from editing. Bound in a new `AgentQuestion` key context, nearer than `Workspace`, so they shadow `NextTab`/`PrevTab` only while focus is in the card; ctrl-tab, ctrl-shift-tab and alt-1…9 still switch the window's tabs from there. Rejected: alt-left/alt-right, which are `FocusZoneLeft`/`Right` in `ZoneTree` and would take the zone keys from the card. |
-| enter | `TextInput`, `Choices` | `Next` (on the last field it goes to `Review`) | As enter in a form; every text input in the card is one line, so enter has no editing meaning there, and Radix's radio and checkbox ignore enter. On a one-field card it is `Submit`, as today. A multi-line field doesn't exist; were one added, enter would keep its newline and ctrl-enter would be `Next` (as `agents-prompt-list-editing` sends with ctrl-enter). |
+| enter | `TextInput`, `Choices` | `Next` (on the last field it goes to `Review`; on a one-field card, whose only step is the last, `next` returns `Submit` and the card submits, as today) | As enter in a form; every text input in the card is one line, so enter has no editing meaning there, and Radix's radio and checkbox ignore enter. The command is the same on every card: the step list decides where it leads. A multi-line field doesn't exist; were one added, enter would keep its newline and ctrl-enter would be `Next` (as `agents-prompt-list-editing` sends with ctrl-enter). |
 | enter, space | `StepTabs` | `EnterStep` | `TabList` leaves enter and space to its owner; with automatic activation the focused tab is already the active one, so they take focus into the step (and on `Review`, to its first row). |
 | escape | anywhere in the card | `Leave` | Decision 6. |
 | left/right, home/end, PageUp/PageDown | `StepTabs` | `None` (the `TabList`'s own) | Automatic activation: the arrows show the neighbouring step, focus staying on the tab list. |
@@ -185,19 +203,19 @@ The number keys count the group's enabled rows in order, the `Other` row last; a
 
 ### 6. Escape leaves the card and never declines
 
-Escape anywhere in the card (but while an input method composes, which keeps it) puts focus on the prompt input, as scrolling the card out of view does, and the question stays waiting with every value and its step. `Skip` is the only way to decline. On a stepped card a stray escape would otherwise throw away several answers with one key, and the user asked that nothing decline silently. This holds for a one-field card too, so escape means one thing in every question card (D1.4 keeps the card's shape, not this key). A second escape, now in the prompt input, stops the turn as it does today (`AgentCancel`): that's a visible, separate act, and its outcome is the turn's (`Stopped`), not a decline.
+Escape anywhere in the card (but while an input method composes, which keeps it) puts focus on the prompt input, as scrolling the card out of view does, and the question stays waiting with every value and its step. `Skip` is the only way to decline. On a stepped card a stray escape would otherwise throw away several answers with one key, and the user asked that nothing decline silently. This holds for a one-field card too, being the same card, so escape means one thing in every question card. A second escape, now in the prompt input, stops the turn as it does today (`AgentCancel`): that's a visible, separate act, and its outcome is the turn's (`Stopped`), not a decline.
 
 ### 7. Focus (`design R9`; WCAG 2.1.2 and 2.4.3)
 
-- **Order.** A stepped card's stops: the step tabs (one stop, on the active tab), the step's controls (as `stops` lists a field's today), `Skip`, `Back` while enabled, then `Next`; on `Review`: the step tabs, each review row, `Skip`, `Back`, `Submit`. Tab past the last stop goes on to the zone's next stop and shift-tab past the tabs to the previous one (`Keyboard path through an agent zone`): no trap.
-- **On a move.** `Next`, `Back`, ctrl-pagedown/ctrl-pageup, enter or space on a tab, a press on a tab, and a press or enter on a review row put focus on the new step's first control (`first_stop(form, draft)`, pure): a text input, a checkbox, or a select's chosen option (else its first), as tab reaches a select today; on `Review`, its first row. `Submit` held puts focus on the first invalid field's row. The tab list's arrows alone leave focus on the tabs.
-- **`Held` by `Next`** keeps focus in the field, its error now shown.
+- **Order.** A card's stops, from its parts as the model gives them: the step tabs (one stop, on the active tab) when shown, the step's controls (as `stops` lists a field's today), `Skip`, `Back` while shown and enabled, then `Next` or `Submit`; on `Review`: the step tabs, each review row, `Skip`, `Back`, `Submit`. A one-field card's are its field's controls, `Skip` and `Submit`, as today. Tab past the last stop goes on to the zone's next stop and shift-tab past the tabs to the previous one (`Keyboard path through an agent zone`): no trap.
+- **On a move.** `Next`, `Back`, ctrl-pagedown/ctrl-pageup, enter or space on a tab, a press on a tab, and a press or enter on a review row put focus on the new step's first control (`first_stop(form, draft)`, pure): a text input, a checkbox, or a select's chosen option (else its first), as tab reaches a select today; on `Review`, its first row. `Submit` held on `Review` puts focus on the first invalid field's row. The tab list's arrows alone leave focus on the tabs.
+- **`Held` by `Next`, or by a one-field card's `Submit`,** keeps focus in the field, its error now shown (a press on `Submit` puts focus back in the field).
 - Every field's focus handles and `Entity<TextInput>` stay in `QuestionCard` whichever step shows, so a step's typed text and IME state survive a step change. A composition can't be under way in a hidden input, because every step change moves focus.
 - A step change re-measures one list item (`MessageScroller` splices only it), and the newly focused control is kept in view by "A focused question control is in view".
 
 ### 8. The view (`process R13`, `R14`; `design R5`)
 
-- `card()` draws the same `Card` > `FieldSet` with the agent's message as its legend. For a stepped card, under the legend: the step tabs (`TabList`, a `TabTrigger` per `StepTab`, the counter beside it as a `FieldDescription`), then the step's panel (the fields of `shown_fields`, or on `Review` the review list), then the button row from `card_buttons`, and the refusal under it as today.
+- `card()` is the one drawing path for every question card: the same `Card` > `FieldSet` with the agent's message as its legend; under the legend the step tabs when `step_tabs` gives them (`TabList`, a `TabTrigger` per `StepTab`, the counter beside it as a `FieldDescription`), then the step's panel (the fields of `shown_fields`, or on `Review` the review list), then the button row from `card_buttons`, and the refusal under it as today. A one-field card is that path with no step tabs and the buttons `Skip` and `Submit`; nothing in the view asks how many fields there are. The panel takes `TabPanel` semantics only under a tab list.
 - The card's root gets the key context `AgentQuestion`, where `src/actions.rs` binds ctrl-pagedown and ctrl-pageup to `QuestionNextStep` and `QuestionPrevStep`; the existing `on_key_down` (enter) and `AgentCancel` (escape) handlers call `question_key` with the focused place and run its command. No handler decides anything itself.
 - `TabActivate { index, by }` from the tab list calls `jump`; `by` the pointer moves focus into the step (decision 7), `by` the keyboard leaves it on the tabs.
 - No work moves onto the UI thread: a step change is a draft update and a re-measure.
@@ -209,11 +227,11 @@ Escape anywhere in the card (but while an input method composes, which keeps it)
 - The step is a `TabPanel` named by its tab's title and described by the counter (`2 of 4`, `3 of 4 answered`), as the settings dialog names its panel. gpui 0.3.0 has no live region or labelled-by (`ui/README.md`, "Accessibility"), so the counter is read when focus enters the tab (its set position) or the panel (its description), not announced on its own: a constraint.
 - `Review`'s rows are a `List` of `ListItem`s, each holding one button named `Title: answer` (`Name: Ada`, `Shell: No answer`, `Reason: Required`).
 - `Back`, `Next`, `Skip` and `Submit` are `brindle-ui` Buttons named by their words.
-- The tree test (`src/test_support/a11y.rs`) pins a stepped card's tree on its first step and on `Review`.
+- The tree test (`src/test_support/a11y.rs`) pins a stepped card's tree on its first step and on `Review`, and a one-field card's (the group, its field, `Skip` and `Submit`, no tab list or tab panel).
 
 ### 10. The dump and the hit names (`testing R2`)
 
-- The card line gains ` step="KEY" N/M` on a field's step and ` step=review` on `Review` (none for a one-field card, so a one-field dump reads as before): `--- card entry=2 submit=enabled step="name" 2/3`. Every `--- field` line is still printed for every field.
+- The card line gains ` step="KEY" N/M` on a field's step and ` step=review` on `Review` whenever `step_tabs` gives step tabs (none for a one-field card, so a one-field dump reads as before): `--- card entry=2 submit=enabled step="name" 2/3`. Every `--- field` line is still printed for every field. `submit=enabled|disabled` keeps its words and source (`can_submit`), now read as whether a press of `Submit` would send, since `Submit` is never disabled (decision 2); `docs/reference/debug-hooks.md` says so.
 - `QuestionPart::{Back, Next, Tab(key), ReviewTab, Row(key)}` print `back`, `next`, `tab:KEY`, `tab:review` and `row:KEY`, as focus words and as elements for `--click` (`@question:N:next`, `@question:N:tab:review`). `Next` is named whether or not its field is valid; `Back` only while enabled.
 - `docs/reference/debug-hooks.md` gains them in the same change.
 
@@ -223,7 +241,7 @@ None is new. A server refusal of the reply shows beside `Review`'s buttons (the 
 
 ### 12. Tests (`testing R1`, `R13`, `R19`)
 
-- **Unit tests** in `src/agent/model/question.rs`: the steps a draft can hold; `next`, `back`, `jump`, `neighbour` and `submit` (decision 2); `step_tabs`, `review_rows`, `card_buttons`, `shown_fields` and `first_stop` (decisions 3, 7); `question_key` by table, every row of decision 4's table plus composing and modified keys left alone.
+- **Unit tests** in `src/agent/model/question.rs`: `steps` and the steps a draft can hold (a one-field form has one step, no step tabs, no `Review` reachable by any move, `Back` absent and `Submit` on its step); `next`, `back`, `jump`, `neighbour` and `submit` (decision 2); `step_tabs`, `review_rows`, `card_buttons`, `shown_fields` and `first_stop` (decisions 3, 7); `question_key` by table, every row of decision 4's table plus composing and modified keys left alone.
 - **Component tests** (GPUI test windows) for each G32 addition, and the gallery's checks.
 - **Keymap test** in `src/actions.rs`: ctrl-pagedown and ctrl-pageup resolve to the question's actions in `AgentQuestion` and to `NextTab`/`PrevTab` outside it.
 - **View tests** in `src/agent/view/tests/question.rs` (a GPUI test window), one per key path: listed in tasks 4.
@@ -239,13 +257,13 @@ Its proposal draws a URL request in "the same question card with Open and Declin
 
 | Part | Follows | Difference |
 | --- | --- | --- |
-| The card, legend and the one field shown | Card, https://ui.shadcn.com/docs/components/card, and Field (`FieldSet`, `FieldLegend`, `FieldLabel`, `FieldDescription`, `FieldError`), https://ui.shadcn.com/docs/components/field | none (as today) |
+| The card, legend and the one field shown (a one-field card is this with no step tabs) | Card, https://ui.shadcn.com/docs/components/card, and Field (`FieldSet`, `FieldLegend`, `FieldLabel`, `FieldDescription`, `FieldError`), https://ui.shadcn.com/docs/components/field | none (as today) |
 | The step tabs (G32's badges): a trigger per field labelled by its short title, then `Review` | Tabs (`TabsList`, `TabsTrigger`), https://ui.shadcn.com/docs/components/tabs, as `brindle-ui`'s `TabList` and `TabTrigger` | the tab list's listed deviations (`ui/README.md`, "Tabs"): a press moves no focus, so the owner focuses the step (constraint, already listed); triggers as wide as their label and cut with an ellipsis (`trigger_width`, already listed); an answered trigger led by a check icon and an invalid one by `circle-alert` through the existing leading-element slot (already listed); **approved gap G32** (the user, 2026-12-18): a tab list as a form's step row inside a card, with `Review` as its last tab; **Brindle addition (G32)**: `TabTrigger::description`, the trigger's accessible description (its mark in words) |
 | `2 of 4` beside the step tabs | Field's `FieldDescription`, https://ui.shadcn.com/docs/components/field | approved gap G32 (its place beside the tab list); no addition |
 | A step's panel | Tabs (`TabsContent`), https://ui.shadcn.com/docs/components/tabs | none: the panel's semantics as the settings dialog sets them |
 | The review list: a row per field with its title and answer, `No answer` muted, an error in the destructive colour, each row one button | Item (`ItemGroup`, `Item`, `ItemTitle`, `ItemDescription`), https://ui.shadcn.com/docs/components/item, a row as shadcn's Item rendered as a link (`asChild`); the error as Field's `FieldError` | **approved gap G32** (the review step); **Brindle addition (G32)**: `Item` as one focusable button (a focus handle, a press, button semantics) and an item group's list semantics (`List`, `ListItem`) |
 | `Back` and `Next` | Button (`outline` for Back, `default` for Next), https://ui.shadcn.com/docs/components/button | none |
-| `Skip` and `Submit` | Button (`outline`, `default`), https://ui.shadcn.com/docs/components/button | none (`Submit` shows only on `Review`, or on a one-field card as today) |
+| `Skip` and `Submit` | Button (`outline`, `default`), https://ui.shadcn.com/docs/components/button | none (`Submit` shows only on the last step: `Review`, or a one-field card's only step, where it sits as today; never disabled, a held press shows the errors) |
 | A single-select's number keys | Radio Group, https://ui.shadcn.com/docs/components/radio-group | **Brindle addition (G32)**: 1 to 9 choose the Nth enabled row (`RadioGroup::number_keys`), listed with the radio group's deviations |
 | A multi-select's keys | Field's checkbox group (`FieldSet` of `Checkbox`es), https://ui.shadcn.com/docs/components/field, and Checkbox, https://ui.shadcn.com/docs/components/checkbox | **Brindle addition (G32)**: up and down move focus between the group's checkboxes and 1 to 9 toggle the Nth (the group given its checkboxes' handles; the implementer places it on `FieldSet` with `choices(true)` or a small checkbox-group part, and lists it) |
 
@@ -265,8 +283,4 @@ Considered and not taken: `Progress` (https://ui.shadcn.com/docs/components/prog
 
 ## Migration Plan
 
-Nothing to migrate: no wire, state file or config changes. A one-field form looks as before; its escape now leaves the card rather than skipping.
-
-## Open Questions
-
-- Should a one-field form also get a `Review` step? This design keeps D1.4 (no steps, no review: one field is its own review, and `Submit` sits beside it). Giving it `Review` would make every question card work alike at the cost of one more press for the commonest form.
+Nothing to migrate: no wire, state file or config changes. A one-field form looks as before, now drawn by the stepped card's path as its single step; two things a person notices change: escape leaves the card rather than skipping, and `Submit` is no longer disabled while the field breaks its rules (a press shows the error and sends nothing). The old one-field drawing code goes in the same change, so only one path remains.
