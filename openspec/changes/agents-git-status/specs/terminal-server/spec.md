@@ -58,8 +58,23 @@ A client on protocol 4 SHALL be able to ask the core, outside any session, for t
 - **WHEN** a client asks about a repository owned by another user, which git refuses as dubious ownership
 - **THEN** the answer says git refused it, with git's message
 
+### Requirement: The core reads a directory's git state again as the agent works
+The core SHALL read a directory's git state again when one of its agents' tool calls finishes, completed or failed, when a turn ends, and when a client asks, and SHALL send each answer to every client watching that directory. It SHALL start at most one read of a directory every 5 s and never two at once; a trigger inside that time or during a read SHALL bring one more read, not be dropped.
+
+#### Scenario: A burst of tool calls
+- **WHEN** an agent in `/srv/app` finishes three tool calls within 2 s, the first 10 s after the last read
+- **THEN** the core reads `/srv/app` at the first, once more 5 s after that read started, and no other time
+
+#### Scenario: A trigger during a read
+- **WHEN** a turn ends while a read of the agent's directory is running
+- **THEN** the core reads it once more after the running read ends, at least 5 s after that read started
+
+#### Scenario: Two clients, one directory
+- **WHEN** two clients watch `/srv/app` and an agent's tool call there finishes
+- **THEN** the core reads `/srv/app` once and sends the answer to both
+
 ### Requirement: Git state reads are bounded
-Each git command a read runs SHALL be stopped after 2 s and its output read only up to 1 MiB. A status that takes longer SHALL be read once more without untracked files, the answer saying untracked files weren't counted; one that is slow again SHALL be answered as too slow. At most two such reads SHALL run at once, apart from file searches. Reads SHALL NOT take git's index lock, and one in flight when the core restarts, upgrades or loses its client SHALL be dropped unanswered.
+Each git command a read runs SHALL be stopped after 2 s and its output read only up to 1 MiB. A status that takes longer SHALL be read once more without untracked files, the answer saying untracked files weren't counted; one that is slow again SHALL be answered as too slow. At most two such reads SHALL run at once, apart from file searches. Reads SHALL NOT take git's index lock; one in flight when the core restarts or loses the directory's last watcher SHALL be dropped.
 
 #### Scenario: A large repository
 - **WHEN** a client asks about a repository whose status with untracked files takes 5 s and without them 1 s

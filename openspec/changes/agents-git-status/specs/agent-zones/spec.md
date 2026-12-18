@@ -55,15 +55,23 @@ Hovering the git row, or focusing it with the keyboard, SHALL open a hover card 
 - **THEN** the hover card opens, and a screen reader reads the repository's name when the row shows it, the branch, the ahead and behind counts and the changed-files count
 
 ### Requirement: When an agent zone's repository state is read
-An agent zone SHALL read its repository's state when it opens, when a turn ends, when its directory changes, when it gains focus, and every 30 s while it is visible, with at most one read in flight and no read on focus or timer within 5 s of the last. It SHALL NOT watch the file system, and a zone whose host is disconnected SHALL keep the state it last read.
+An agent zone's git row SHALL be refreshed when the zone opens, when each of the agent's tool calls finishes, completed or failed, when a turn ends, when the zone's directory changes, and when the zone gains focus. Reads of one directory SHALL start at least 5 s apart, a trigger inside that time bringing one read at its end. There SHALL be no timed read and no file system watch; a zone whose host is disconnected SHALL keep its last state.
 
-#### Scenario: After a turn
-- **WHEN** the agent commits during a turn and the turn ends
-- **THEN** the git row shows the new ahead count without the user doing anything
+#### Scenario: After a tool call
+- **WHEN** the agent's tool call that edits a file finishes, more than 5 s after the last read
+- **THEN** the git row shows the new changed-files count without the user doing anything
 
-#### Scenario: Hidden zone
-- **WHEN** the zone's tab isn't shown for five minutes
-- **THEN** no timed read is made meanwhile, and showing the tab reads at once
+#### Scenario: A burst of tool calls
+- **WHEN** the agent finishes four tool calls and then its turn within 3 s, the first more than 5 s after the last read
+- **THEN** the state is read once at the first, once more 5 s later, and the git row ends on the state after the last
+
+#### Scenario: A commit made elsewhere
+- **WHEN** the user commits in a terminal while the agent is idle, then focuses the agent zone
+- **THEN** the git row shows the new ahead count
+
+#### Scenario: An idle zone
+- **WHEN** the agent zone is idle and unfocused for five minutes
+- **THEN** no read is made meanwhile
 
 ### Requirement: A repository state that can't be read
 The git row SHALL be absent for a directory that isn't in a repository, for a host whose terminal server can't read git state, and until the first read is answered. It SHALL show a muted badge, its reason in the hover card, when `git` isn't installed on the host, when git refuses the directory, and when git is too slow and nothing was read before; when git is too slow after an earlier read, the earlier state SHALL stay, marked stale.

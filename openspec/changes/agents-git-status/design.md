@@ -37,9 +37,11 @@ See `proposal.md` for why. Today (research of the feedback batch, section C, at 
 | `ChildPlaces`: the core's places for workers that start a program, apart from the finder's | server role (loop) | `remote-agent/src/server/core/finder.rs` |
 | Handling `GIT_STATUS`, `WELCOME.git` | server role (loop) | `remote-agent/src/server/core/` |
 | Sending `GIT_STATUS`, routing `GIT` | client (`types R9`: envelopes only here) | `brindle`, `src/server/client` |
-| `GitWatch` (when to ask), `GitView` (what the row and card show) | GPUI-free model (`fcis R1`, `R5`) | `src/agent/model/git.rs` (new) |
+| `GitSchedule` (when a directory is read: triggers, the 5 s spacing, the trailing read) | pure (`fcis R1`–`R3`) | `remote-agent/src/server/core/git.rs` |
+| A directory's schedule and watchers; tool-call ends and turn ends from the agent's reducer as triggers; the loop's wake-up deadline | server role (loop) | `remote-agent/src/server/core/` (`agents.rs` feeds the triggers) |
+| `GitWatch` (when a zone asks), `GitView` (what the row and card show) | GPUI-free model (`fcis R1`, `R5`) | `src/agent/model/git.rs` (new) |
 | The git row's fit (which badges a width keeps, decision 7); `repo_name` (whether the row names the repository, decision 6) | pure (`fcis R1`) | `src/agent/model/git.rs` |
-| The git row, its badges and hover card; the timer, focus and visibility events | shell (entity), composes only (`design R5`) | `src/agent/view.rs` |
+| The git row, its badges and hover card; the focus event | shell (entity), composes only (`design R5`) | `src/agent/view.rs` |
 | The `git` focus stop's word | test instrumentation | `src/pointer_hook.rs` (`AgentStop::Git`) |
 | The `--- git` dump line | GPUI-free model | `src/agent/model/dump.rs` |
 
@@ -59,7 +61,7 @@ The worker runs, in the directory, with stdin null, `LC_ALL=C`, `GIT_OPTIONAL_LO
 
 ### 2. Bounds (`process R8` rule edit)
 
-Each command has `GIT_TIME` (2 s) wall time, after which the child is killed and reaped; at most `MAX_GIT_OUTPUT` (1 MiB) of stdout is read (a longer status sets `partial` and counts what it read) and 16 KiB of stderr; a read is at most four commands (the retry included), so at most 8 s. The worker runs under `catch_unwind` (`process R3`). A read in flight when the client leaves, the core restarts or upgrades is dropped with no answer; its child is killed with the worker's deadline.
+Each command has `GIT_TIME` (2 s) wall time, after which the child is killed and reaped; at most `MAX_GIT_OUTPUT` (1 MiB) of stdout is read (a longer status sets `partial` and counts what it read) and 16 KiB of stderr; a read is at most four commands (the retry included), so at most 8 s. The worker runs under `catch_unwind` (`process R3`). A read in flight when its directory's last watcher leaves, or when the core restarts or upgrades, is dropped with no answer; its child is killed with the worker's deadline.
 
 **Workers that start a program get places of their own.** This change brings the first worker kind that starts a child process; `agents-usage-antigravity` (`agy usage`, at most 20 s) adds another and refers to this decision. On the finder's `MAX_SEARCHES` (4) places, four such reads would hold file searches, directory lookups, agent file reads and ledger saves for up to 20 s. So they take `ChildPlaces` instead: `MAX_CHILD_READS` (2) places, waiting for one when both are taken, of which a usage reader may hold at most one. The combined worst case is then:
 
@@ -72,7 +74,7 @@ Each command has `GIT_TIME` (2 s) wall time, after which the child is killed and
 
 **The tree, not just the child** (`ports R4`, `R5`). `run_bounded` starts the program in its own process group on Unix (`setpgid`, `SIGKILL` to the group at the deadline, then reaped) and in a job object with kill-on-close on Windows (`TerminateJobObject` at the deadline). So a `.cmd` or `.ps1` shim's child, such as `agy` installed through npm, goes with it. Tested on both platforms with a child that starts a grandchild and sleeps.
 
-The core also refuses a `GIT_STATUS` with a relative path, a path over `MAX_DIR_PATH`, or more than one read in flight for one `(client, dir)` (the second is answered when the first is).
+The core also refuses a `GIT_STATUS` with a relative path or a path over `MAX_DIR_PATH`. A directory never has two reads running at once, whoever asked (decision 5).
 
 ### 3. A pure parser (`fcis R1`, `railway R5`, `types R1`)
 
@@ -102,27 +104,48 @@ Every function is unit-tested on fixtures captured from real git (`remote-agent/
 ### 4. The wire (D3.5; `process R4`–`R6`)
 
 - `GIT_STATUS` (client → core, **79**): `req, dir`.
-- `GIT` (core → client, **50**): `req, dir, state`, `state` a JSON object tagged `kind`: `repo` (with `GitRepo`'s fields, absent ones omitted), `not_a_repo`, `no_git`, `refused` (`message`), `timed_out`.
+- `GIT` (core → client, **50**): `req?, dir, state`, sent to each of the directory's watchers whenever a read of it ends (decision 5); `req` is the asker's, present only in the copy to a client whose `GIT_STATUS` that read answers, absent in a pushed one; `state` a JSON object tagged `kind`: `repo` (with `GitRepo`'s fields, absent ones omitted), `not_a_repo`, `no_git`, `refused` (`message`), `timed_out`.
 - `WELCOME.git?`, set only on a connection that negotiated 4 by a core that reads git state.
 
 These amend client protocol 4 in place, per the user's rule that protocols aren't binding while the user is their only consumer, even though 0.4.0 shipped protocol 4 (as `FIND_DIRS`, `USAGE` and `AGENT_REWIND` were added before it shipped). Versions meeting: a new client and a core of 0.4.0 or earlier: no `git` in `WELCOME`, so no request is sent and the zone shows `Unsupported` (decision 6); an old client and a new core: never asks. The alternative is protocol 5, which would also carry nothing else.
 
-The largest `GIT` (a branch name and paths up to `MAX_DIR_PATH`) fits one frame. Transcripts in `remote-protocol/tests/transcripts.rs`: `client-git-status`, `client-git-repo` (every field, `top` and `prefix` included), `client-git-repo-partial` (no untracked, no lines), `client-git-not-a-repo`, `client-git-no-git`, `client-git-refused`, `client-git-timed-out`, and `client-welcome-git`; existing `WELCOME` transcripts unchanged. Both decoders join `fuzz.rs`; `GitState`'s decoder takes an unknown `kind` as an error, not a panic.
+The largest `GIT` (a branch name and paths up to `MAX_DIR_PATH`) fits one frame. Transcripts in `remote-protocol/tests/transcripts.rs`: `client-git-status`, `client-git-repo` (every field, `top` and `prefix` included), `client-git-repo-partial` (no untracked, no lines), `client-git-pushed` (no `req`), `client-git-not-a-repo`, `client-git-no-git`, `client-git-refused`, `client-git-timed-out`, and `client-welcome-git`; existing `WELCOME` transcripts unchanged. Both decoders join `fuzz.rs`; `GitState`'s decoder takes an unknown `kind` as an error, not a panic.
 
-A core restart, a Brindle crash and an upgrade: nothing is stored on the host; Brindle asks again when its watch next fires (`process R2`, `R12`).
+A core restart, a Brindle crash and an upgrade: nothing is stored on the host (schedules and watchers live in the core's memory); Brindle asks again on reattach, as on opening, and the next tool call or turn end reads again (`process R2`, `R12`).
 
-### 5. When Brindle asks (D3.4; `fcis R1`, `R2`; `process R13`)
+### 5. When the state is read (D3.4, revised by the user 2026-12-18; `fcis R1`–`R3`; `process R8`, `R13`)
+
+The user's rule: follow the agent's edits, "after each agent turn ends, but no less than 5 seconds between refreshes". In ACP a turn is one `session/prompt` until its stop reason, and the agent's edits happen inside it as tool calls, so a read follows each tool call that finishes as well as the turn's end. There is no timer.
+
+**Triggers.** A directory's state is read on:
+
+- a tool call finishing: the agent's reducer folding a `tool_call` or `tool_call_update` to status `completed` or `failed` (`acp/reduce/tools.rs`, seen by the core's shell as `Event::ToolChanged` with that status), for any tool kind and any thread, subagents included; no guess at which kinds touch files;
+- a turn ending: the reducer's `TurnState::Ended` (`Moment::TurnEnded`, from the prompt's stop reason or a cancel);
+- a client's `GIT_STATUS`, which Brindle sends when a zone opens, when its directory changes, and when it gains focus (which catches changes made elsewhere, such as a commit in a terminal).
+
+**One schedule per directory, in the core.** The scheduler lives in the host's core, one per directory, not in Brindle per zone. The core is shared by every client and every zone on the host, and it is where tool calls and turn ends are reduced, so a schedule there gives one read per directory per host however many zones, windows or Brindle instances watch it, and needs no round trip to learn that a tool call ended. A per-zone schedule in Brindle would read a directory once per zone and once per client, each with its own 5 s window. A directory's *watchers* are the clients attached to an agent session in it and the clients that sent `GIT_STATUS` for it (at most `MAX_GIT_WATCHES` (64) directories per client, the oldest dropped; all dropped when the client leaves); every read's `GIT` goes to all of them. A schedule with no watchers and no read running is dropped.
 
 ```rust
-pub enum Trigger { Opened, TurnEnded, DirectoryChanged, Focused, Tick }
-pub struct GitWatch { last_asked: Option<Instant>, in_flight: bool, waiting: bool, dir: Option<String> }
-impl GitWatch {
-    pub fn on(&mut self, trigger: Trigger, now: Instant, visible: bool) -> Option<Ask>;
-    pub fn answered(&mut self, now: Instant) -> Option<Ask>; // a trigger that waited goes now
+// remote-agent/src/server/core/git.rs (pure, in PURE_MODULES)
+pub const GIT_SPACING: Duration = Duration::from_secs(5);
+pub struct GitSchedule { last_start: Option<Instant>, running: bool, trailing: Trailing }
+enum Trailing { None, Due, At(Instant) }
+pub enum Next { Start, WakeAt(Instant), Nothing }
+impl GitSchedule {
+    pub fn trigger(&mut self, now: Instant) -> Next;  // a tool call ended, a turn ended, a GIT_STATUS
+    pub fn finished(&mut self, now: Instant) -> Next; // the running read answered
+    pub fn wake(&mut self, now: Instant) -> Next;     // the loop's deadline for this directory passed
 }
 ```
 
-At most one read in flight per zone; a trigger while one is in flight waits and is sent when it is answered; `Focused` and `Tick` within 5 s of the last ask are dropped; `Tick` only while `visible` (the zone's tab is shown and the window not minimised); `TurnEnded` and `DirectoryChanged` always ask (after the in-flight one). The 30 s tick, focus and visibility are the view's events; the model takes `now` (`fcis R2`). The request goes through the zone's connection on the background executor and its answer back to the model on the zone's event channel (`process R13`). A zone whose host is disconnected asks nothing and keeps its last state.
+- **Spacing.** At most one read starts per directory every `GIT_SPACING` (5 s), start to start. A trigger at least 5 s after the last start, with no read running, starts one now.
+- **Trailing read.** A trigger inside the window isn't dropped: it schedules one read at the window's end (`WakeAt(last_start + 5 s)`), and further triggers before then join it, so the row always ends up reflecting the last change.
+- **Never twice.** A read running is never started again; a trigger during it marks one more read due, which `finished` starts at `max(now, last_start + 5 s)`. Triggers during the run all join that one.
+- `now` is passed in (`fcis R2`); the loop turns `WakeAt` into its next wake-up deadline and `Start` into a git worker on `ChildPlaces` (decision 2), which keeps the 2 s bound per command, the `-uno` fallback and `MAX_CHILD_READS`.
+
+Unit tests (`git.rs`): a burst of tool calls gives one read now and one trailing read at 5 s; a trigger after 5 s of quiet starts at once; a trigger while a read runs gives one follow-up after it, not before 5 s from the last start; a turn end right after a tool call inside the window joins the same trailing read; a slow read (over 5 s) followed by a due trigger starts at once on finishing; `wake` before its deadline does nothing.
+
+**In Brindle.** `GitWatch` (`src/agent/model/git.rs`) only says when a zone asks: `Trigger::{Opened, DirectoryChanged, Focused}` give an `Ask` unless the zone's host is disconnected or its core is `Unsupported`; at most one ask outstanding per zone, a trigger meanwhile asking once more on the answer (the core spaces them anyway). The ask goes through the zone's connection on the background executor, and each `GIT` for the zone's directory, asked or pushed, reaches the model on the zone's event channel (`process R13`). A zone whose host is disconnected asks nothing and keeps its last state.
 
 ### 6. What the zone shows (D3.3; `railway R6`; `types R1`)
 
@@ -173,9 +196,11 @@ The user's answer to G35 (2026-12-18): the git state is a line of its own direct
 
 ## Risks / Trade-offs
 
-- [`git status` in a huge repository takes seconds] → the 2 s bound, the `-uno` retry, at most one read per zone and the 5 s floor; reads take a child-process place, not a finder place (decision 2), so slow repositories never delay file searches, and a git read waits at most another git read's 8 s.
+- [`git status` in a huge repository takes seconds] → the 2 s bound, the `-uno` retry, at most one read running per directory and one started per 5 s, however many tool calls finish; reads take a child-process place, not a finder place (decision 2), so slow repositories never delay file searches, and a git read waits at most another git read's 8 s.
 - [A repository owned by another user (a container running as root over a bind mount)] → `Refused` with git's own message, shown in the hover card; Brindle doesn't set `safe.directory`.
-- [The agent switches branch mid-turn] → the read at turn end catches it; idle staleness is at most 30 s while visible.
+- [The agent switches branch mid-turn] → the read after that tool call ends (or its trailing read) catches it, within about 5 s.
+- [A change made outside the agent, such as a commit in a terminal] → shown when the zone next gains focus or the agent's next tool call ends; with no timer, an unfocused idle zone can show it late, the user's trade for reading only on activity.
+- [An agent running many short tool calls] → one read per 5 s per directory at most, each up to 8 s, on a child-process place, never a finder place.
 - [`git` on the remote host's login `PATH` but not the core's] → `NoGit`'s text says "or isn't on its terminal server's PATH" (Open Questions).
 - [A child process from the core is new for the finder] → the seam item kills and reaps at the deadline on both platforms and is tested with a sleeping child; Windows starts it with no console window.
 
@@ -186,4 +211,4 @@ Nothing migrates. Cores without `WELCOME.git` keep working; their zones show no 
 ## Open Questions
 
 - Should the core use the endpoint's login-shell `PATH` (which the relay already reads) to find `git`? Recommended if `NoGit` turns up on hosts where `git` is in `~/.local/bin`.
-- Should zones in one directory share a read (a cache by host and directory in Brindle)? Recommended only if several zones per repository turn out common.
+- Zones in one directory share a read: settled by decision 5 (one schedule per directory in the core).
