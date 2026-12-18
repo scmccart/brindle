@@ -17,7 +17,7 @@ Opening an agent profile (from a shortcut, the picker, the profile menu, `brindl
 - **THEN** its agent session starts in the home directory, and no directory palette opens
 
 #### Scenario: Remote agent
-- **WHEN** an agent profile has `remote = { type = "ssh", host = "A8" }` and `cwd = "/srv/app"`, and the user opens it
+- **WHEN** `[remotes.A8]` sets `type = "ssh"` and `host = "A8"`, an agent profile sets `remote = "A8"` and `cwd = "/srv/app"`, and the user opens it
 - **THEN** the ACP agent runs on `A8` under its terminal server, in `/srv/app`, and the zone shows its conversation
 
 #### Scenario: Agent environment
