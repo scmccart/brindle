@@ -223,12 +223,26 @@ impl ZoneTree {
 /// Where a zone of `profile` started by a split of a zone of `split`
 /// running on `split_host` runs: on the split zone's endpoint when the
 /// profile is its own (names match ignoring case, as profile lookups do),
-/// even when the profile's remote has moved since; any other profile
-/// where it says. A profile whose remote can't be used (not defined, or an
-/// inline table) is refused with that problem, never run here instead.
-pub fn split_host(config: &Config, split: &Profile, split_host: &Host, profile: &Profile) -> Result<Host, RemoteProblem> {
-    let own = Host::of(config, profile)?;
-    Ok(if profile.name.eq_ignore_ascii_case(&split.name) { split_host.clone() } else { own })
+/// even when the profile's remote has moved, or can't be used, since; any
+/// other profile where it says. A profile whose remote can't be used (not
+/// defined, or an inline table) is refused with that problem, never run
+/// here instead.
+///
+/// `split_host` is `None` for a zone that runs nothing (it only shows why
+/// its profile was refused, or an attach that failed): it has no endpoint
+/// to keep, so every profile, its own included, is resolved afresh. A
+/// stand-in host for it would run the profile here once its remote is
+/// fixed.
+pub fn split_host(
+    config: &Config,
+    split: &Profile,
+    split_host: Option<&Host>,
+    profile: &Profile,
+) -> Result<Host, RemoteProblem> {
+    match split_host {
+        Some(host) if profile.name.eq_ignore_ascii_case(&split.name) => Ok(host.clone()),
+        Some(_) | None => Host::of(config, profile),
+    }
 }
 
 /// The directory a split's new zone starts in: the split zone's, when both
@@ -274,12 +288,12 @@ pub fn split_dir(split_dir: Option<PathBuf>, same_host: bool, pins: bool, kind: 
 pub fn split_target(
     config: &Config,
     split: &Profile,
-    split_host_now: &Host,
+    split_host_now: Option<&Host>,
     split_dir: Option<PathBuf>,
     profile: &Profile,
 ) -> Result<(Host, Option<PathBuf>), RemoteProblem> {
     let host = split_host(config, split, split_host_now, profile)?;
-    let same_host = *split_host_now == host;
+    let same_host = split_host_now == Some(&host);
     Ok((host, split_cwd(split_dir, same_host)))
 }
 
@@ -307,18 +321,31 @@ mod tests {
         let [old, moved, gone, inline, local] = [0, 1, 2, 3, 4].map(|ix| config.profiles[ix].clone());
         let on_old = Host::of(&config, &old).unwrap();
         let on_new = Host::of(&config, &moved).unwrap();
-        assert_eq!(split_host(&config, &old, &on_old, &old), Ok(on_old.clone()), "its own profile stays where the zone runs");
-        assert_eq!(split_host(&config, &old, &on_old, &local), Ok(Host::Local), "another profile runs where it says");
-        assert_eq!(split_host(&config, &local, &Host::Local, &moved), Ok(on_new.clone()));
-        assert_eq!(split_host(&config, &old, &on_old, &gone), Err(RemoteProblem::Unknown("gone".into())));
-        assert_eq!(split_host(&config, &gone, &on_old, &gone), Err(RemoteProblem::Unknown("gone".into())), "never here instead");
-        assert_eq!(split_host(&config, &local, &Host::Local, &inline), Err(RemoteProblem::InlineTable));
+        let at = Some(&on_old);
+        assert_eq!(split_host(&config, &old, at, &old), Ok(on_old.clone()), "its own profile stays where the zone runs");
+        assert_eq!(split_host(&config, &old, at, &local), Ok(Host::Local), "another profile runs where it says");
+        assert_eq!(split_host(&config, &local, Some(&Host::Local), &moved), Ok(on_new.clone()));
+        assert_eq!(split_host(&config, &old, at, &gone), Err(RemoteProblem::Unknown("gone".into())));
+        assert_eq!(
+            split_host(&config, &gone, at, &gone),
+            Ok(on_old.clone()),
+            "a live zone keeps its host though its profile's remote is gone"
+        );
+        assert_eq!(split_host(&config, &local, Some(&Host::Local), &inline), Err(RemoteProblem::InlineTable));
+        // A zone that runs nothing has no host to keep: its own profile is
+        // resolved afresh, so a fixed remote isn't replaced by this machine.
+        assert_eq!(split_host(&config, &old, None, &old), Ok(on_old.clone()));
+        assert_eq!(split_host(&config, &moved, None, &moved), Ok(on_new.clone()));
+        assert_eq!(split_host(&config, &gone, None, &gone), Err(RemoteProblem::Unknown("gone".into())), "never here instead");
+        assert_eq!(split_host(&config, &inline, None, &inline), Err(RemoteProblem::InlineTable));
+        assert_eq!(split_host(&config, &local, None, &local), Ok(Host::Local));
         let here = Some(PathBuf::from("/srv/app"));
         assert_eq!(split_cwd(here.clone(), true), here, "the same host: the split zone's directory");
         assert_eq!(split_cwd(here.clone(), Host::Local == on_old), None, "remote to local");
         assert_eq!(split_cwd(here.clone(), on_old == on_new), None, "between two remotes");
         assert_eq!(split_cwd(None, true), None);
-        assert_eq!(split_target(&config, &old, &on_old, here.clone(), &old), Ok((on_old, here)));
+        assert_eq!(split_target(&config, &old, at, here.clone(), &old), Ok((on_old.clone(), here.clone())));
+        assert_eq!(split_target(&config, &old, None, here.clone(), &old), Ok((on_old, None)), "nothing to inherit from");
     }
 
     #[test]

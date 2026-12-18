@@ -249,6 +249,13 @@ fn a_profile_whose_remote_cant_be_used_opens_a_tab_that_says_so_and_starts_nothi
     let fixed = BROKEN.replace("remote = { type = \"ssh\", host = \"A8\" }", "remote = \"lab\"")
         + "\n[remotes.lab]\ntype = \"ssh\"\nhost = \"lab\"\n";
     assert!(Config::parse(&fixed).expect("the fixed config").config.findings().is_empty());
+
+    // Task 5.2: the window's config line shows both findings, and saving
+    // the file without them clears it.
+    let line = s.w.line("config").expect("a config line for the findings");
+    assert!(line.contains("remote \\\"lab\\\" isn't defined") && line.contains("inline remote table"), "{line}");
+    s.w.rewrite_config(&fixed);
+    assert_eq!(s.w.line("config"), None, "the fixed file clears the line");
 }
 
 /// `remotes-named` 5.4: a restored zone with a session record on a remote
@@ -272,6 +279,10 @@ fn a_restored_remote_zone_whose_remote_was_renamed_is_refused_and_one_whose_host
     assert!(renamed.starts.take_terminals().is_empty(), "a refused zone started something");
     let screen = renamed.screen();
     assert!(screen.contains("remote `lab` isn't defined in the config"), "{screen:?}");
+    // It isn't recorded at the next quit: no tab of the snapshot.
+    let ws = renamed.w.ws.clone();
+    let snapshot = renamed.w.cx.update(|window, cx| ws.read(cx).snapshot(window, cx));
+    assert!(snapshot.tabs.is_empty(), "the refused zone is recorded: {:?}", snapshot.tabs);
 
     let moved = Started::launched(&config("lab", "lab-new"), Launch::Restore(window()));
     // The attach goes to the server, not through `Starts`: the zone is the
@@ -282,6 +293,80 @@ fn a_restored_remote_zone_whose_remote_was_renamed_is_refused_and_one_whose_host
     let [host] = hosts.as_slice() else { panic!("not one restored host: {hosts:?}") };
     assert_eq!(host.remote_name().map(|n| n.as_str()), Some("lab"), "{host:?}");
     assert_eq!(host.target().map(|t| t.text()), Some("ssh:lab-new".to_string()), "{host:?}");
+}
+
+/// `remotes-named` (review M2): a zone that only shows why its profile was
+/// refused has no endpoint, so a split of it resolves its own profile
+/// afresh. Here a split tab restores with its first zone refused (it
+/// recorded a session on `lab`, now renamed `lab2`, which `Lab` names): a
+/// split of that zone starts `Lab` on `lab2`, not on this machine.
+#[test]
+fn a_split_of_a_restored_refused_zone_runs_its_profile_on_its_remote_not_here() {
+    let text = "version = 1\n\n[[windows]]\nactive = 0\n\n[[windows.tabs]]\nkind = \"local\"\nprofile = \"Lab\"\n\n\
+                [windows.tabs.zones]\nsplit = \"vertical\"\n\n\
+                [windows.tabs.zones.first]\nprofile = \"Lab\"\nremote = \"lab\"\nactive = true\n\
+                [windows.tabs.zones.first.session]\nid = 3\nkey = \"k3\"\n\n\
+                [windows.tabs.zones.second]\nprofile = \"Shell\"\n";
+    let config = "default_profile = \"Shell\"\n\n[[profiles]]\nname = \"Shell\"\ncommand = \"/bin/sh\"\n\n\
+                  [[profiles]]\nname = \"Lab\"\nremote = \"lab2\"\n\n\
+                  [remotes.lab2]\ntype = \"ssh\"\nhost = \"lab2-host\"\n";
+    let window = session::State::parse(text).expect("the state").windows.remove(0);
+    let mut s = Started::launched(config, Launch::Restore(window));
+    let restored = s.starts.take_terminals();
+    assert_eq!(restored.iter().map(|a| a.profile.name.as_str()).collect::<Vec<_>>(), ["Shell"], "only the second zone starts");
+    let screen = s.screen();
+    assert!(screen.contains("remote `lab` isn't defined in the config"), "the active zone is the refused one: {screen:?}");
+
+    s.action("split_zone_right");
+    let asked = s.starts.take_terminals();
+    let [split] = asked.as_slice() else { panic!("not one start: {asked:?}") };
+    assert_eq!(split.profile.name, "Lab");
+    assert_eq!(split.host.remote_name().map(|n| n.as_str()), Some("lab2"), "never this machine: {split:?}");
+    assert_eq!(split.host.target().map(|t| t.text()), Some("ssh:lab2-host".to_string()));
+}
+
+/// `remotes-named` (review M2): a tab refused for an inline remote table
+/// opens as a message, and once the file is fixed and reloaded a split of
+/// it starts the profile on its remote, not on this machine.
+#[test]
+fn a_split_of_a_refused_tab_after_the_config_is_fixed_runs_on_its_remote() {
+    const BROKEN: &str = "default_profile = \"Lab\"\n\n[[profiles]]\nname = \"Shell\"\ncommand = \"/bin/sh\"\n\n\
+                          [[profiles]]\nname = \"Lab\"\nremote = { type = \"ssh\", host = \"lab-host\" }\n";
+    let mut s = Started::new(BROKEN);
+    assert!(s.starts.take_terminals().is_empty(), "the refused profile started something");
+    s.w.rewrite_config(
+        "default_profile = \"Lab\"\n\n[[profiles]]\nname = \"Shell\"\ncommand = \"/bin/sh\"\n\n\
+         [[profiles]]\nname = \"Lab\"\nremote = \"lab\"\n\n[remotes.lab]\ntype = \"ssh\"\nhost = \"lab-host\"\n",
+    );
+    s.action("split_zone_right");
+    let asked = s.starts.take_terminals();
+    let [split] = asked.as_slice() else { panic!("not one start: {asked:?}") };
+    assert_eq!(split.host.target().map(|t| t.text()), Some("ssh:lab-host".to_string()), "{split:?}");
+}
+
+/// `remotes-named` task 5.3: a tab opened before `[remotes.lab]`'s host
+/// changed keeps it: a split of its zone starts on the old host, while a
+/// new tab of the profile starts on the new one (same name, two keys).
+#[test]
+fn a_split_of_a_tab_opened_before_the_remotes_host_changed_runs_on_the_old_host() {
+    let config = |host: &str| {
+        format!(
+            "default_profile = \"Lab\"\n\n[[profiles]]\nname = \"Shell\"\ncommand = \"/bin/sh\"\n\n\
+             [[profiles]]\nname = \"Lab\"\nremote = \"lab\"\n\n[remotes.lab]\ntype = \"ssh\"\nhost = \"{host}\"\n"
+        )
+    };
+    let mut s = Started::new(&config("old-host"));
+    let opened = s.starts.take_terminals();
+    let target = |asked: &[NewTerminal]| asked.iter().map(|a| a.host.target().map(|t| t.text())).collect::<Vec<_>>();
+    assert_eq!(target(&opened), [Some("ssh:old-host".to_string())]);
+
+    s.w.rewrite_config(&config("new-host"));
+    s.action("split_zone_right");
+    assert_eq!(target(&s.starts.take_terminals()), [Some("ssh:old-host".to_string())], "the split stays on the tab's host");
+    s.action("new_tab_with_profile_2");
+    let new_tab = s.starts.take_terminals();
+    assert_eq!(target(&new_tab), [Some("ssh:new-host".to_string())], "a new tab uses the new keys");
+    assert_eq!(new_tab[0].host, opened[0].host, "one remote, one name");
 }
 
 // ---- splitting, focusing, and closing zones (e2e `zones-*`, `zone-menu-*`) ----

@@ -646,6 +646,7 @@ impl Terminal {
         let parser = Arc::new(Mutex::new(Parser::new(process::LOCAL_PATH_STYLE)));
         let marks = Arc::new(Mutex::new(Marks::default()));
         let mut this = Self::new(term, listener, rx, Backend::Remote, parser, marks, size, theme, config, cx);
+        this.origin = Origin::Message;
         this.feed(text.as_bytes(), cx);
         this
     }
@@ -1544,6 +1545,13 @@ impl Terminal {
     pub fn shows_only_message(&self) -> bool {
         self.origin.shows_only_message(self.life)
     }
+
+    /// A terminal made by [`Terminal::message`]: it has no session and ran
+    /// nothing, on any host. A zone showing one has no endpoint of its own
+    /// to keep (`zone_tree::split_host`).
+    pub fn is_message(&self) -> bool {
+        self.origin == Origin::Message
+    }
 }
 
 /// Where a terminal's program is in its life (`types R1`): one value, so a
@@ -1586,10 +1594,13 @@ impl Life {
 /// How a terminal came by its session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Origin {
-    /// It started it (or shows a message, with no session).
+    /// It started it.
     Spawned,
     /// It attached a detached one.
     Attached,
+    /// [`Terminal::message`]: it shows a message and has no session, on any
+    /// host.
+    Message,
 }
 
 impl Origin {
@@ -2502,6 +2513,8 @@ mod tests {
             (Origin::Attached, Life::Running, false),
             (Origin::Attached, Life::Ended, false),
             (Origin::Attached, Life::Failed, true),
+            (Origin::Message, Life::Running, false),
+            (Origin::Message, Life::Failed, false),
         ];
         for (origin, life, only) in table {
             assert_eq!(origin.shows_only_message(life), only, "{origin:?} {life:?}");

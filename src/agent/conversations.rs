@@ -193,7 +193,9 @@ pub fn lister_plan(
 #[derive(Debug, Clone, Copy)]
 pub struct Pane<'a> {
     pub profile: &'a Profile,
-    pub host: &'a Host,
+    /// Where the pane's session runs; `None` for a pane that only shows a
+    /// message, which has no endpoint to inherit ([`split_target`]).
+    pub host: Option<&'a Host>,
     pub dir: Option<&'a Path>,
 }
 
@@ -1034,24 +1036,28 @@ mod tests {
         let home = Path::new("/home/u");
         let local = Host::Local;
         let api = Path::new("/home/u/src/api");
-        let from_shell = Pane { profile: shell, host: &local, dir: Some(api) };
+        let from_shell = Pane { profile: shell, host: Some(&local), dir: Some(api) };
         let list = |pane, profile| list_dir(&config, pane, profile, Some(home), P);
         assert_eq!(list(from_shell, claude), Ok((Host::Local, Some(api.to_path_buf()))));
-        let from_agent = Pane { profile: claude, host: &local, dir: Some(Path::new("/srv/x")) };
+        let from_agent = Pane { profile: claude, host: Some(&local), dir: Some(Path::new("/srv/x")) };
         assert_eq!(list(from_agent, claude).unwrap().1, Some(PathBuf::from("/srv/x")));
         let (host, dir) = list(from_shell, far).unwrap();
         assert_eq!((host.is_local(), dir), (false, None), "a remote profile's home there");
-        let unknown = Pane { profile: shell, host: &local, dir: None };
+        let unknown = Pane { profile: shell, host: Some(&local), dir: None };
         assert_eq!(list(unknown, claude).unwrap().1, Some(home.to_path_buf()), "home here");
         let with_cwd = &profiles_with_cwd();
         assert_eq!(list(Pane { dir: None, ..from_shell }, with_cwd).unwrap().1, Some(PathBuf::from("/srv/proj")));
         let far_host = Host::of(&config, far).unwrap();
-        let far_pane = Pane { profile: far, host: &far_host, dir: Some(Path::new("/remote/dir")) };
+        let far_pane = Pane { profile: far, host: Some(&far_host), dir: Some(Path::new("/remote/dir")) };
         assert_eq!(list(far_pane, far).unwrap().1, Some(PathBuf::from("/remote/dir")), "the zone's own");
+        // A pane that only shows a message has no endpoint to inherit: the
+        // profile's own is resolved afresh, never this machine.
+        let message_pane = Pane { profile: far, host: None, dir: None };
+        assert_eq!(list(message_pane, far).unwrap().0, far_host);
         // A profile whose remote the config doesn't define lists nothing.
         let gone = parsed("[[profiles]]\nname = \"Shell\"\n[[profiles]]\nname = \"Lost\"\ntype = \"agent\"\ncommand = \"x\"\nremote = \"lab\"\n");
         let lost = &gone.profiles[1];
-        let pane = Pane { profile: &gone.profiles[0], host: &local, dir: None };
+        let pane = Pane { profile: &gone.profiles[0], host: Some(&local), dir: None };
         assert_eq!(
             list_dir(&gone, pane, lost, Some(home), P),
             Err(crate::config::RemoteProblem::Unknown("lab".into()))

@@ -333,18 +333,21 @@ pub fn stop_listing(host: &Host) {
 }
 
 /// The `client_token` of a connection to `host`, from the process's own
-/// token `base` ([`client_token`]). Each remote endpoint gets one of its
+/// token `base` ([`client_token`]). Each remote connection gets one of its
 /// own, the same for every reconnect: a core takes a connection's sessions
-/// over from any other client with its token, and two endpoints can be one
-/// core (`ssh localhost` beside local tabs, or two aliases of one machine),
-/// which would otherwise take each other over.
+/// over from any other client with its token, and two connections can be
+/// one core (`ssh localhost` beside local tabs, two aliases of one machine,
+/// or one remote whose keys changed while its old connection is still held
+/// by open tabs), which would otherwise take each other over. So the token
+/// follows the registry's key, the name and the keys it was reached with,
+/// not the name alone.
 fn host_token(base: &str, host: &Host) -> String {
     use std::hash::{BuildHasher as _, BuildHasherDefault, DefaultHasher};
 
     match host {
         Host::Local => base.to_string(),
-        Host::Remote { .. } => {
-            let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one(host);
+        Host::Remote { name, target } => {
+            let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one((name, target));
             format!("{base}-{hash:016x}")
         }
     }
@@ -1689,9 +1692,11 @@ mod tests {
         assert_eq!(eager_change(&[a8.clone(), c7.clone()], &[]), (vec![], vec![a8, c7]));
     }
 
-    /// A remote's token follows its name: two names for one host have two
-    /// tokens (two clients of one core), and one name keeps its token
-    /// whatever keys it is reached with.
+    /// A remote's token follows its connection's key, the name and the keys
+    /// it is reached with: two names for one host have two tokens (two
+    /// clients of one core), and so do one name's old and new keys while
+    /// both connections are live, or the core would hand the open tabs'
+    /// sessions from one to the other.
     #[test]
     fn each_remote_endpoint_has_a_token_of_its_own() {
         use crate::config::RemoteTarget;
@@ -1708,7 +1713,8 @@ mod tests {
         assert_ne!(a8, localhost);
         assert!(a8.starts_with("t-") && a8.len() == "t-".len() + 16, "{a8}");
         assert_ne!(host_token("t", &ssh("lab", "A8")), a8, "another name for one host");
-        assert_eq!(host_token("t", &ssh("A8", "B9")), a8, "the same name, other keys");
+        assert_ne!(host_token("t", &ssh("A8", "B9")), a8, "the same name, other keys: another connection");
+        assert_eq!(host_token("t", &ssh("A8", "B9")), host_token("t", &ssh("A8", "B9")), "stable for its own keys");
     }
 
     #[test]

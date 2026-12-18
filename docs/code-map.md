@@ -1249,7 +1249,7 @@ Data flows **terminal server session → `Terminal` (model) → `TerminalView` (
     its kind is its content's (`ZoneContent::kind()`).
     **Splits (`zones-mixed-tabs`):** the six split actions call `split_zone(target, axis, SplitWith::{Kind, Profile})`;
     the size rule (`can_split_zone`) and `splittable` (a terminal login's zone splits with nothing) come first,
-    then the pure `split_choice(want, zone, &Config) -> SplitChoice::{Run, Ask, Refused(NoProfileOfKind)}` (the zone's own profile of the kind, the default of the kind, the only one, else ask or refuse), `split_host` (the split zone's endpoint for its own profile, else where the profile says) and `split_cwd` (the split zone's directory on the same endpoint, else none, so the spawn takes the profile's).
+    then the pure `split_choice(want, zone, &Config) -> SplitChoice::{Run, Ask, Refused(NoProfileOfKind)}` (the zone's own profile of the kind, the default of the kind, the only one, else ask or refuse), `split_host` (the split zone's endpoint for its own profile, else where the profile says; a zone that only shows a message, whose host is a stand-in, passes `None` through `Zone::inherited_host` and has its profile resolved afresh) and `split_cwd` (the split zone's directory on the same endpoint, else none, so the spawn takes the profile's).
     `SplitAsk` opens the workspace's `PaletteKind::SplitProfile` palette (`split_profile_choices` for the two that ask: every profile, the default first), which splits the zone it was opened for if it still exists;
     `SplitRefused` becomes a config-line notice.
     A header's split buttons run its own kind's commands (`split_actions`), and its menu is `zone_menu_rows(MenuSplits)`: the six splits, a separator, Close Zone.

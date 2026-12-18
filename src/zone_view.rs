@@ -524,6 +524,16 @@ impl ZoneContent {
         }
     }
 
+    /// Whether the zone only shows a message and runs nothing, on any host:
+    /// a refused launch or restore ([`Terminal::message`]). Such a zone's
+    /// [`Zone::host`] is a stand-in, not where anything runs.
+    pub fn is_message(&self, cx: &App) -> bool {
+        match self {
+            Self::Terminal(view) => view.read(cx).terminal.read(cx).is_message(),
+            Self::Agent(_) => false,
+        }
+    }
+
     /// The terminal server session (id and key) the zone shows.
     #[cfg(any(target_os = "linux", windows))]
     pub fn server_session(
@@ -696,6 +706,17 @@ pub struct Zone {
     /// zone is never recorded or left detached.
     pub login_for: Option<ZoneId>,
     _subscriptions: Vec<Subscription>,
+}
+
+impl Zone {
+    /// The endpoint a split of this zone, or a conversation opened from it,
+    /// keeps for the zone's own profile: where its session runs. `None`
+    /// for a zone that only shows a message (a refused launch or restore),
+    /// whose [`Zone::host`] is only a stand-in, so a profile fixed since is
+    /// resolved afresh and never run here by default.
+    pub fn inherited_host(&self, cx: &App) -> Option<&Host> {
+        (!self.content.is_message(cx)).then_some(&self.host)
+    }
 }
 
 /// The leaves session restore and a detached layout record: every one but
@@ -1532,7 +1553,8 @@ impl ZoneTreeView {
         // session started in) when the new zone runs on its endpoint; else
         // the spawn takes the profile's directory, or home there.
         let dir = self.zone_working_directory(target, cx);
-        let host = match split_host(&config, &split.profile, &split.host, &profile) {
+        let inherited = split.inherited_host(cx);
+        let host = match split_host(&config, &split.profile, inherited, &profile) {
             Ok(host) => host,
             // The new zone's profile has no usable remote: nothing is split,
             // and the notice says why.
@@ -1542,7 +1564,7 @@ impl ZoneTreeView {
             }
         };
         let pins = profile.cwd.as_deref().is_some_and(|dir| !dir.is_empty());
-        let cwd = match split_dir(dir, split.host == host, pins, profile.kind()) {
+        let cwd = match split_dir(dir, inherited == Some(&host), pins, profile.kind()) {
             SplitDir::In(dir) => Some(dir),
             SplitDir::Default => None,
             // An agent with no directory to inherit and none pinned: the

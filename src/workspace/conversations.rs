@@ -211,7 +211,7 @@ impl Workspace {
             let zones = zones.read(cx);
             let Some(zone) = zones.zone(from.zone) else { return };
             let pane_dir = zones.zone_working_directory(from.zone, cx);
-            let pane = Pane { profile: &zone.profile, host: &zone.host, dir: pane_dir.as_deref() };
+            let pane = Pane { profile: &zone.profile, host: zone.inherited_host(cx), dir: pane_dir.as_deref() };
             list_dir(&config, pane, &profile, dirs::home_dir().as_deref(), crate::terminal::process::LOCAL_PATH_STYLE)
         };
         let (host, dir) = match listed {

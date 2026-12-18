@@ -1015,7 +1015,8 @@ impl Workspace {
                 }
                 // The zone's remote is gone, or its profile's can't be
                 // used: it says why and starts nothing, and isn't recorded
-                // again (a message zone has no record).
+                // again (a message zone has no record). This machine is only
+                // its stand-in host (`Zone::inherited_host` gives none).
                 Err(problem) => {
                     let theme = config.profile_theme(&profile);
                     let message = cx.new(|cx| Terminal::message(&refused_text(&problem), theme, &config, cx));
@@ -2007,8 +2008,10 @@ impl Workspace {
         let config = Self::settings(cx).clone();
         let theme = config.profile_theme(&profile);
         let terminal = cx.new(|cx| Terminal::message(text, theme, &config, cx));
-        // A profile with no usable remote shows its message on this machine:
-        // nothing runs there (a split of the zone is refused the same way).
+        // A profile with no usable remote shows its message with this
+        // machine as a stand-in host: nothing runs there, and the zone has no
+        // endpoint to inherit (`Zone::inherited_host`), so a split or a
+        // conversation from it resolves its profile afresh.
         let host = Host::of(&config, &profile).unwrap_or(Host::Local);
         let start = ZoneStart::Terminal(terminal);
         let spec = ZoneSpec::of(profile, host, &config);

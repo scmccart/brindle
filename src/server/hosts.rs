@@ -2,7 +2,7 @@
 //! [`Hosts`] GPUI global, which the sessions palette shows.
 //!
 //! It holds each remote endpoint the process has a connection to, and each
-//! eager one (a profile connects to it at launch), whether connected or not:
+//! eager one (a remote with `connect_at_launch`), whether connected or not:
 //! connecting, connected, or offline with its last error. Each relay
 //! connection reports its own changes ([`LinkState`]) from its threads, and
 //! the UI thread applies them in the order they come ([`Hosts::apply`]),
@@ -47,7 +47,7 @@ struct Entry {
     /// The latest connection that reported, ended or not: an older one's
     /// reports are stale.
     newest: u64,
-    /// A profile connects to it at launch.
+    /// Its remote connects at launch.
     eager: bool,
 }
 
@@ -103,6 +103,11 @@ impl Hosts {
             return false;
         }
         entry.newest = conn;
+        // A host is its name, whatever keys it was reached with: the entry
+        // follows the newest connection's, so the sessions palette and the
+        // Usage section ask the connection that reports, not an older one
+        // (`client::existing` looks a connection up by name and keys).
+        entry.host = host.clone();
         let state = match state {
             LinkState::Connecting => HostState::Connecting,
             LinkState::Connected => HostState::Connected,
@@ -228,6 +233,25 @@ mod tests {
         let batch = vec![(a8.clone(), 1, LinkState::Ended("the connection was no longer used".into())), (b9, 2, LinkState::Offline("connection lost: ssh exited with 255".into()))];
         assert!(hosts.apply_all(batch));
         assert_eq!(hosts.state(&a8), None);
+    }
+
+    /// A remote whose keys changed is one host (its name), connected twice
+    /// while open tabs hold the old connection: the entry follows the newest
+    /// connection's keys, which the sessions palette and the Usage section
+    /// look their connection up by, and the old connection's late reports
+    /// change neither the keys nor the state.
+    #[test]
+    fn a_hosts_entry_follows_the_newest_connections_keys() {
+        let (mut hosts, old, new) = (Hosts::default(), ssh("A8"), Host::named("A8", ssh("a8.lan").target().expect("remote").clone()));
+        assert_eq!(old, new, "one name, one host");
+        assert_ne!(old.target(), new.target());
+        hosts.apply(&old, 1, LinkState::Connected);
+        assert!(hosts.apply(&new, 2, LinkState::Connecting));
+        let [(host, state)] = hosts.states().try_into().expect("one entry");
+        assert_eq!((host.target(), state), (new.target(), HostState::Connecting), "the newer connection's keys");
+        assert!(!hosts.apply(&old, 1, LinkState::Offline("late".into())), "the old connection is stale");
+        assert_eq!(hosts.states()[0].0.target(), new.target());
+        assert_eq!(hosts.state(&new), Some(&HostState::Connecting));
     }
 
     /// A reload that turns connecting at launch off forgets an eager host
