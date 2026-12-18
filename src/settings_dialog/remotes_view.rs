@@ -1,9 +1,10 @@
 //! The settings dialog's Remotes section, the view half (OpenSpec change
-//! `remotes-named`): the list of `[remotes.<name>]` tables as `Item`s, and
-//! an editor of `Field`s (inputs, selects and a `Switch`) with an `Alert`
-//! for the rename warning. It composes `brindle-ui` components and sets no
-//! styling of its own (`design R5`); the list's rows are plain `Item`s until
-//! the user answers the list gap (`ui/README.md`, G34).
+//! `remotes-named`): the list of `[remotes.<name>]` tables as an `ItemGroup`
+//! listbox of `Item` options (the approved gap G34, `ui/README.md`), an
+//! `Empty` when there are none, an editor of `Field`s (inputs, selects and a
+//! `Switch`), and `Alert`s for the delete question, the in-use refusal and
+//! the rename warning. It composes `brindle-ui` components and sets no
+//! styling of its own (`design R5`).
 //!
 //! The state and every rule are in [`super::remotes`].
 
@@ -15,9 +16,9 @@ use gpui::{
 };
 
 use brindle_ui::{
-    Alert, AlertVariant, ButtonVariant, Field as UiField, FieldDescription, FieldError, FieldLabel, FieldOrientation,
-    HitTargetExt as _, Input, Item, ItemSize, ItemVariant, Select, SelectEvent, SelectOption, Switch, TextInput,
-    TextInputEvent, option_keyed,
+    Alert, AlertVariant, Badge, ButtonVariant, Empty, Field as UiField, FieldDescription, FieldError, FieldLabel,
+    FieldOrientation, HitTargetExt as _, Input, Item, ItemGroup, ItemOption, ItemSize, ItemVariant, Select,
+    SelectEvent, SelectOption, Switch, TextInput, TextInputEvent, option_keyed,
 };
 
 use super::remotes::{Field, RemoteEditor, SELECT_FIELDS, TEXT_FIELDS, rename_warning};
@@ -188,13 +189,26 @@ impl SettingsDialog {
 
     fn render_remote_list(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let state = &self.model.remotes;
-        let rows = state
-            .rows()
+        let rows = state.rows();
+        let count = rows.len();
+        // The list as an `ItemGroup` listbox of `Sm` items (G34): the
+        // selected row `Muted`, the profiles naming a remote a badge at the
+        // row's end, said in words after the name.
+        let items = rows
             .into_iter()
             .enumerate()
             .map(|(ix, row)| {
                 let name = row.name.clone();
                 let variant = if row.selected { ItemVariant::Muted } else { ItemVariant::Default };
+                let spoken = if row.used.is_empty() { row.detail.clone() } else { format!("{}, {}", row.detail, row.used) };
+                let option = ItemOption::new(("remote-option", ix), row.selected, ix, count).spoken(spoken);
+                let item = Item::new()
+                    .variant(variant)
+                    .size(ItemSize::Sm)
+                    .title(row.name)
+                    .description(row.detail)
+                    .option(option)
+                    .when(!row.used.is_empty(), |item| item.action(Badge::outline(row.used)));
                 div()
                     .id(("remote", ix))
                     .flex_none()
@@ -206,20 +220,32 @@ impl SettingsDialog {
                             this.changed(window, cx);
                         }
                     }))
-                    .child(
-                        Item::new()
-                            .variant(variant)
-                            .size(ItemSize::Xs)
-                            .title(row.name)
-                            .description(row.detail)
-                            .child(FieldDescription::new(row.used)),
-                    )
+                    .child(item)
                     .hit_target(HitName::SettingsRow(name).to_string())
             })
             .collect::<Vec<_>>();
+        let list: AnyElement = if items.is_empty() {
+            Empty::new("No remotes")
+                .description("A remote is a host or container that profiles run on. Add one with New.")
+                .into_any_element()
+        } else {
+            ItemGroup::new("remote-list").size(ItemSize::Sm).listbox("Remotes").children(items).into_any_element()
+        };
 
-        let footer = if state.list_mode() == ListMode::ConfirmDelete {
-            self.confirm_footer(state.delete_question(), cx)
+        let buttons = if state.list_mode() == ListMode::ConfirmDelete {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1())
+                .child(self.button(Btn::Keep, "Keep", ButtonVariant::Outline, cx, |this, window, cx| {
+                    let step = this.model.cancel();
+                    this.step(step, window, cx);
+                }))
+                .child(self.button(Btn::ConfirmDelete, "Delete (enter)", ButtonVariant::Destructive, cx, |this, window, cx| {
+                    let step = this.model.confirm();
+                    this.step(step, window, cx);
+                }))
         } else {
             let outline = ButtonVariant::Outline;
             div()
@@ -241,6 +267,19 @@ impl SettingsDialog {
                     cx.emit(gpui::DismissEvent)
                 }))
         };
+        // What the list asks or refuses, as an `Alert` above the buttons: the
+        // delete question, or the profiles that keep a remote from going.
+        let alert = if state.list_mode() == ListMode::ConfirmDelete {
+            Some(Alert::new("remote-delete", state.delete_question()).description(
+                "The remote's table is removed from the config. No profile names it.",
+            ))
+        } else {
+            state.in_use().map(|refused| {
+                Alert::new("remote-in-use", "Remote in use")
+                    .variant(AlertVariant::Destructive)
+                    .description(format!("{} It can't be deleted until they name another.", refused.text()))
+            })
+        };
 
         div()
             .flex()
@@ -254,18 +293,19 @@ impl SettingsDialog {
             .when_some(state.read_only.clone(), |d, e| d.child(FieldError::new(format!("Read-only: {e}"))))
             .child(self.list_frame(
                 div()
-                    .id("remote-list")
+                    .id("remote-list-scroll")
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.remote_list_scroll)
-                    .children(rows),
+                    .child(list),
                 window,
                 cx,
             ))
-            .child(footer)
+            .children(alert)
+            .child(buttons)
             .into_any_element()
     }
 
@@ -332,8 +372,7 @@ impl SettingsDialog {
         let name_row = row(self, Field::Name, cx);
         let rows: Vec<AnyElement> = visible.iter().skip(1).map(|&f| row(self, f, cx)).collect();
         let rename = editor.pending().map(|rename| {
-            Alert::new("remote-rename", "Rename remote?")
-                .variant(AlertVariant::Destructive)
+            Alert::new("remote-rename", format!("Rename {:?} to {:?}?", rename.from, rename.to))
                 .description(rename_warning(&rename.from, &rename.to))
         });
         let footer = if rename.is_some() {
@@ -345,7 +384,7 @@ impl SettingsDialog {
                     let step = this.model.cancel();
                     this.step(step, window, cx);
                 }))
-                .child(self.button(Btn::Rename, "Rename", ButtonVariant::Destructive, cx, |this, window, cx| {
+                .child(self.button(Btn::Rename, "Rename", ButtonVariant::Default, cx, |this, window, cx| {
                     let step = this.model.confirm();
                     this.step(step, window, cx);
                 }))

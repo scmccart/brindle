@@ -15,14 +15,24 @@
 //! actions are the owner's buttons, each a keyboard stop as the owner
 //! makes it; the item itself takes no focus.
 //!
+//! `ItemGroup`: shadcn's item group, a column of items with the gap its
+//! items' size gives (`gap-4`, `gap-2.5` for `sm`, `gap-2` for `xs`).
+//!
 //! Accessibility: no role (shadcn's Item is a `div`); an owner that makes
 //! it an alert or a group says so on its own element (a confirmation).
+//!
+//! Brindle addition (G34): `ItemGroup::listbox`, a group that is a listbox of the owner's name, its items options.
+//! Brindle addition (G34): `Item::option`, an item that is an option of such a group: its node, its place in the set, its selected state and a spoken description.
+//!
+//! The owner of a listbox draws the selected option in the `Muted` variant
+//! and moves the selection with its own keys; the items take no focus.
 
 use gpui::{
-    AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
-    div, prelude::FluentBuilder, rems,
+    AnyElement, App, ElementId, Hsla, InteractiveElement, IntoElement, Orientation, ParentElement, RenderOnce,
+    SharedString, Styled, Window, div, prelude::FluentBuilder, rems,
 };
 
+use crate::a11y::{Role, Semantic as _, Semantics, SetPosition};
 use crate::icon::{Icon, IconElement};
 use crate::theme::ActiveTheme;
 
@@ -52,6 +62,53 @@ pub struct ItemMedia {
     pub color: Option<Hsla>,
 }
 
+/// An item as an option of a listbox ([`ItemGroup::listbox`], Brindle
+/// addition G34): the element id its node keeps across frames, whether it
+/// is the selected option, its place among the `count` options at the
+/// 0-based `ix`, and what a screen reader says after its name, when that
+/// isn't the item's description (a badge's words, say).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ItemOption {
+    id: ElementId,
+    selected: bool,
+    ix: usize,
+    count: usize,
+    spoken: Option<SharedString>,
+}
+
+impl ItemOption {
+    pub fn new(id: impl Into<ElementId>, selected: bool, ix: usize, count: usize) -> Self {
+        Self { id: id.into(), selected, ix, count, spoken: None }
+    }
+
+    /// What is said after the name, in place of the item's description.
+    pub fn spoken(mut self, description: impl Into<SharedString>) -> Self {
+        self.spoken = Some(description.into());
+        self
+    }
+}
+
+/// The node of an item that is an option: named by its title, described
+/// by `spoken` or else its description, selected as the owner says, at its
+/// place of `count`.
+pub fn item_option_semantics(
+    title: Option<&SharedString>,
+    description: Option<&SharedString>,
+    option: &ItemOption,
+) -> Semantics {
+    Semantics::new(Role::ListBoxOption)
+        .maybe_name(title.cloned())
+        .maybe_description(option.spoken.clone().or_else(|| description.cloned()))
+        .selected(option.selected)
+        .set(SetPosition::of_index(option.ix, option.count))
+}
+
+/// The node of a listbox group, named by the owner, its options in a
+/// column.
+pub fn item_listbox_semantics(name: &SharedString) -> Semantics {
+    Semantics::new(Role::ListBox).name(name.clone()).orientation(Orientation::Vertical)
+}
+
 #[derive(IntoElement)]
 pub struct Item {
     variant: ItemVariant,
@@ -65,6 +122,7 @@ pub struct Item {
     actions: Vec<AnyElement>,
     footer: bool,
     selector: Option<&'static str>,
+    option: Option<ItemOption>,
 }
 
 impl Item {
@@ -81,7 +139,15 @@ impl Item {
             actions: Vec::new(),
             footer: false,
             selector: None,
+            option: None,
         }
+    }
+
+    /// Makes the item an option of an [`ItemGroup::listbox`] (Brindle
+    /// addition G34).
+    pub fn option(mut self, option: ItemOption) -> Self {
+        self.option = Some(option);
+        self
     }
 
     pub fn variant(mut self, variant: ItemVariant) -> Self {
@@ -151,6 +217,9 @@ impl ParentElement for Item {
 impl RenderOnce for Item {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
+        let option = self.option.as_ref().map(|option| {
+            (option.id.clone(), item_option_semantics(self.title.as_ref(), self.description.as_ref(), option))
+        });
         let media = self.media.map(|media| {
             // size-8 border rounded-sm bg-muted, the icon size-4.
             div()
@@ -235,11 +304,67 @@ impl RenderOnce for Item {
             .text_size(rems(0.875))
             .child(row)
             .when_some(below, |d, actions| d.child(actions.pt_2()));
-        match self.size {
+        let frame = match self.size {
             ItemSize::Default => frame.p_4().gap_4(),
             ItemSize::Sm => frame.py_3().px_4().gap_2p5(),
             ItemSize::Xs => frame.py_2().px_3().gap_2(),
+        };
+        match option {
+            Some((id, semantics)) => frame.id(id).semantics(&semantics).into_any_element(),
+            None => frame.into_any_element(),
         }
+    }
+}
+
+/// shadcn's `ItemGroup`: the items in a column, `gap-4`, or the gap of the
+/// items' `size` (`has-[[data-size=sm]]:gap-2.5`, `xs`: `gap-2`).
+#[derive(IntoElement)]
+pub struct ItemGroup {
+    id: ElementId,
+    size: ItemSize,
+    listbox: Option<SharedString>,
+    children: Vec<AnyElement>,
+}
+
+impl ItemGroup {
+    /// `id` gives the group its node, so it is unique among its siblings.
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self { id: id.into(), size: ItemSize::Default, listbox: None, children: Vec::new() }
+    }
+
+    /// The size of the group's items, which gives the gap between them.
+    pub fn size(mut self, size: ItemSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Makes the group a listbox named `name` whose items are options
+    /// ([`Item::option`]); Brindle addition G34.
+    pub fn listbox(mut self, name: impl Into<SharedString>) -> Self {
+        self.listbox = Some(name.into());
+        self
+    }
+}
+
+impl ParentElement for ItemGroup {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for ItemGroup {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let group = div().id(self.id).flex().flex_col().w_full().min_w_0();
+        let group = match self.size {
+            ItemSize::Default => group.gap_4(),
+            ItemSize::Sm => group.gap_2p5(),
+            ItemSize::Xs => group.gap_2(),
+        };
+        let group = match &self.listbox {
+            Some(name) => group.semantics(&item_listbox_semantics(name)),
+            None => group,
+        };
+        group.children(self.children)
     }
 }
 
@@ -289,6 +414,58 @@ mod tests {
         assert!(description.right() <= reject.left() && reject.right() <= allow.left());
         assert!(frame.left() < media.left() && allow.right() < frame.right());
         assert!(frame.top() < media.top() && media.bottom() < frame.bottom());
+    }
+
+    /// G34: an option is named by its title, takes its description from the
+    /// item unless the owner speaks another, is selected as the owner says
+    /// and sits at its place of the count; the group is a named, vertical
+    /// listbox.
+    #[test]
+    fn an_option_reads_its_title_place_and_selection_and_the_group_a_listbox() {
+        let (title, description): (SharedString, SharedString) = ("A8".into(), "ssh:A8".into());
+        let option = ItemOption::new("o", true, 1, 3);
+        let s = item_option_semantics(Some(&title), Some(&description), &option);
+        assert_eq!((s.role, s.name.as_deref(), s.state.selected), (Role::ListBoxOption, Some("A8"), Some(true)));
+        assert_eq!(s.set, SetPosition::new(2, 3));
+        assert_eq!(s.description.as_deref(), Some("ssh:A8"), "the item's description");
+        let s = item_option_semantics(Some(&title), Some(&description), &option.clone().spoken("ssh:A8, used by 2 profiles"));
+        assert_eq!(s.description.as_deref(), Some("ssh:A8, used by 2 profiles"), "the owner's words");
+        let s = item_option_semantics(None, None, &ItemOption::new("o", false, 0, 1));
+        assert_eq!((s.name, s.description, s.state.selected), (None, None, Some(false)));
+        let group = item_listbox_semantics(&"Remotes".into());
+        assert_eq!((group.role, group.name.as_deref(), group.orientation), (Role::ListBox, Some("Remotes"), Some(Orientation::Vertical)));
+    }
+
+    struct Group(ItemSize);
+
+    impl Render for Group {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(400.)).child(
+                ItemGroup::new("group").size(self.0).listbox("Remotes").children(
+                    ["a", "b"].map(|name| {
+                        div().debug_selector(move || format!("row-{name}")).child(
+                            Item::new()
+                                .size(self.0)
+                                .title(name)
+                                .option(ItemOption::new(format!("option-{name}"), name == "a", 0, 2)),
+                        )
+                    }),
+                ),
+            )
+        }
+    }
+
+    /// The group stacks its items with the gap its size gives: 0.625rem
+    /// for `sm`, 0.5rem for `xs`, 1rem by default (16px rems).
+    #[test]
+    fn an_item_group_stacks_its_items_with_the_gap_of_their_size() {
+        for (size, gap) in [(ItemSize::Default, 16.), (ItemSize::Sm, 10.), (ItemSize::Xs, 8.)] {
+            let mut app = test_support::app();
+            let (_, cx) = app.add_window_view(|_, _| Group(size));
+            cx.run_until_parked();
+            let (a, b) = (cx.debug_bounds("row-a").expect("a"), cx.debug_bounds("row-b").expect("b"));
+            assert_eq!(f32::from(b.top() - a.bottom()), gap, "{size:?}");
+        }
     }
 
     /// With a footer, the actions go under the content.

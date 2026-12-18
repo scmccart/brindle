@@ -303,6 +303,7 @@ impl RemoteEditor {
         if let Some(ix) = field.text_index() {
             if self.values.texts[ix] != text {
                 self.unquotable.retain(|(unquotable, _)| *unquotable != field);
+                self.pending = None;
             }
             self.values.texts[ix] = text.to_string();
         }
@@ -323,6 +324,7 @@ impl RemoteEditor {
 
     pub fn toggle_connect_at_launch(&mut self) {
         self.values.connect_at_launch = !self.values.connect_at_launch;
+        self.pending = None;
     }
 
     pub fn dirty(&self) -> bool {
@@ -375,8 +377,10 @@ impl RemoteEditor {
     }
 
     /// Chooses option `ix` of select field `field`. An index out of range
-    /// changes nothing.
+    /// changes nothing. Like any edit, it drops a rename held for the
+    /// user's word: the warning was about the fields as they were.
     pub fn choose(&mut self, field: Field, ix: usize) {
+        self.pending = None;
         match field {
             Field::Type => {
                 if let Some(&kind) = KINDS.get(ix) {
@@ -507,12 +511,30 @@ enum Mode {
     ConfirmDelete,
 }
 
+/// A delete the section refused because profiles name the remote. The list
+/// shows it until the user does anything else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InUse {
+    pub remote: String,
+    /// The profiles naming it, in config order.
+    pub profiles: Vec<String>,
+}
+
+impl InUse {
+    /// What the refusal says: `"A8" is used by profile "A8 shell", …`.
+    pub fn text(&self) -> String {
+        format!("{:?} is used by {}", self.remote, self.profiles.join(", "))
+    }
+}
+
 /// The Remotes section's state: the list, its selection by name, and the
 /// editor or the delete question when one shows.
 pub struct RemotesState {
     entries: Vec<RemoteEntry>,
     selected: Option<String>,
     mode: Mode,
+    /// The delete that was just refused, until the next thing the user does.
+    in_use: Option<InUse>,
     /// Why the list can't be edited (the file isn't valid TOML, or its
     /// `remotes` isn't a table).
     pub read_only: Option<String>,
@@ -521,7 +543,7 @@ pub struct RemotesState {
 impl RemotesState {
     /// The list read from `text` (the file at `path`).
     pub fn new(path: &Path, text: &FileText) -> Self {
-        let mut state = Self { entries: Vec::new(), selected: None, mode: Mode::List, read_only: None };
+        let mut state = Self { entries: Vec::new(), selected: None, mode: Mode::List, in_use: None, read_only: None };
         state.reload(path, text);
         state
     }
@@ -530,6 +552,7 @@ impl RemotesState {
     /// reads as one with none. The selection is kept by name, else it is
     /// the first remote.
     pub fn reload(&mut self, path: &Path, text: &FileText) {
+        self.in_use = None;
         let read = config_edit::document_in(path, text).and_then(|doc| {
             let remotes = config_edit::named_remotes(&doc).map_err(|shape| shape.describe(path))?;
             Ok((remotes, config_edit::profile_remotes(&doc)))
@@ -618,6 +641,7 @@ impl RemotesState {
         if matches!(self.mode, Mode::List)
             && let Some(entry) = self.entries.get(ix)
         {
+            self.in_use = None;
             self.selected = Some(entry.name.clone());
         }
     }
@@ -625,8 +649,15 @@ impl RemotesState {
     /// Selects the remote called `name`, when there is one.
     pub fn select_name(&mut self, name: &str) {
         if matches!(self.mode, Mode::List) && self.entries.iter().any(|e| e.name == name) {
+            self.in_use = None;
             self.selected = Some(name.to_string());
         }
+    }
+
+    /// The delete just refused because profiles name the remote, if the
+    /// list still shows it.
+    pub fn in_use(&self) -> Option<&InUse> {
+        self.in_use.as_ref()
     }
 
     /// Home and end: the first remote, or the `last`.
@@ -650,6 +681,7 @@ impl RemotesState {
     /// New: an empty SSH remote.
     pub fn start_new(&mut self) -> Result<(), String> {
         self.editable()?;
+        self.in_use = None;
         let remote = Remote::new(RemoteTarget::Ssh {
             host: String::new(),
             user: None,
@@ -664,6 +696,7 @@ impl RemotesState {
     /// Edit: the selected remote.
     pub fn start_edit(&mut self) -> Result<(), String> {
         self.editable()?;
+        self.in_use = None;
         let entry = self.selected_entry().ok_or("no remote selected")?;
         let remote = entry.remote.as_ref().map_err(|e| format!("{:?} can't be read: {e}", entry.name))?;
         self.mode = Mode::Editor(RemoteEditor::new(&entry.name, remote, Some(entry.name.clone()), self.selected.clone()));
@@ -725,7 +758,15 @@ impl RemotesState {
         let Some(Ok((name, remote))) = self.editor_result() else {
             return Err("Fix the fields marked invalid first".into());
         };
-        debug_assert_eq!(name, pending.to);
+        // An edit drops the held rename ([`RemoteEditor::set_text`]), so the
+        // name is the one the warning showed; if it isn't, nothing is
+        // written under a name nobody was warned about.
+        if name != pending.to {
+            if let Some(editor) = self.editor_mut() {
+                editor.pending = None;
+            }
+            return Err("The name changed after the warning: save again".into());
+        }
         Ok(Step::Write(ConfigEdit::SaveRemote { original: Some(pending.from), name, remote }))
     }
 
@@ -751,6 +792,10 @@ impl RemotesState {
     /// Escape: closes in the list, discards in the editor (cancelling a
     /// held rename first), keeps the remote when asked about deleting it.
     pub fn cancel(&mut self) -> Step {
+        // The refusal the list shows goes first.
+        if matches!(self.mode, Mode::List) && self.in_use.take().is_some() {
+            return Step::Nothing;
+        }
         match &self.mode {
             Mode::List => Step::Close,
             Mode::Editor(editor) if editor.pending.is_some() => {
@@ -776,18 +821,19 @@ impl RemotesState {
         }
     }
 
-    /// Delete: asks for confirmation, or says which profiles name the
-    /// remote.
+    /// Delete: asks for confirmation, or, when profiles name the remote,
+    /// refuses and keeps who names it ([`Self::in_use`]) for the list to show.
     pub fn request_delete(&mut self) -> Result<(), String> {
         self.editable()?;
-        let name = self.selected_entry().map(|e| e.name.clone()).ok_or("no remote selected")?;
+        self.in_use = None;
+        let remote = self.selected_entry().map(|e| e.name.clone()).ok_or("no remote selected")?;
         match self.delete() {
             DeleteCheck::Delete => {
                 self.mode = Mode::ConfirmDelete;
-                Ok(())
             }
-            DeleteCheck::InUse(profiles) => Err(format!("{name:?} is used by {}", profiles.join(", "))),
+            DeleteCheck::InUse(profiles) => self.in_use = Some(InUse { remote, profiles }),
         }
+        Ok(())
     }
 
     /// The confirmation question.
@@ -861,10 +907,11 @@ impl RemotesState {
         let section = "Remotes";
         match &self.mode {
             Mode::List => format!(
-                "--- settings section={section} mode=list selected={:?} remotes={:?} in_use={:?} error={:?}\n",
+                "--- settings section={section} mode=list selected={:?} remotes={:?} in_use={:?} refused={:?} error={:?}\n",
                 self.selected_entry().map(|e| e.name.as_str()).unwrap_or(""),
                 self.names(),
                 self.entries.iter().filter(|e| !e.used_by.is_empty()).map(|e| e.name.as_str()).collect::<Vec<_>>(),
+                self.in_use.as_ref().map(InUse::text),
                 error
             ),
             Mode::Editor(editor) => {
@@ -1205,6 +1252,40 @@ port = 2222
         assert!(f.text.contains("# the lab box"), "comments stay: {}", f.text);
     }
 
+    /// The fields stay editable while a rename is held, so an edit drops the
+    /// hold: the warning was about the fields as they were, and Rename
+    /// writes nothing under a name nobody was warned about (no panic in a
+    /// debug build, no silent write in a release one).
+    #[test]
+    fn an_edit_during_the_rename_warning_drops_it_and_writes_nothing() {
+        let mut f = Fixture::new(CONFIG);
+        let mut state = f.state();
+        edit(&mut state, "A8").set_text(Field::Name, "lab");
+        let before = f.text.clone();
+        f.save(&mut state).unwrap();
+        assert_eq!(state.list_mode(), ListMode::ConfirmRename);
+
+        state.editor_mut().unwrap().set_text(Field::Name, "lab2");
+        assert_eq!(state.list_mode(), ListMode::Editor, "the warning was about \"lab\"");
+        assert_eq!(state.confirm_rename(), Err("no rename is waiting".to_string()));
+        assert_eq!(f.text, before, "nothing written");
+
+        // The same for a field other than the name, and for a switch.
+        for edit_it in [
+            (|e: &mut RemoteEditor| e.set_text(Field::Host, "elsewhere")) as fn(&mut RemoteEditor),
+            |e| e.toggle_connect_at_launch(),
+        ] {
+            f.save(&mut state).unwrap();
+            assert_eq!(state.list_mode(), ListMode::ConfirmRename);
+            edit_it(state.editor_mut().unwrap());
+            assert_eq!(state.list_mode(), ListMode::Editor);
+        }
+        // Saving again warns about the name now in the field.
+        let check = f.save(&mut state).unwrap();
+        let SaveCheck::Rename { to, .. } = check else { panic!("{check:?}") };
+        assert_eq!(to, "lab2");
+    }
+
     #[test]
     fn the_rename_warning_names_what_wont_carry_over() {
         let text = rename_warning("A8", "lab");
@@ -1219,9 +1300,24 @@ port = 2222
         let mut state = f.state();
         state.select_name("A8");
         assert_eq!(state.delete(), DeleteCheck::InUse(vec!["profile \"A8 shell\"".into(), "profile \"Claude on A8\"".into()]));
-        let refused = state.request_delete().unwrap_err();
-        assert_eq!(refused, "\"A8\" is used by profile \"A8 shell\", profile \"Claude on A8\"");
+        state.request_delete().unwrap();
+        let refused = state.in_use().expect("the refusal").clone();
+        assert_eq!(refused.profiles, ["profile \"A8 shell\"", "profile \"Claude on A8\""]);
+        assert_eq!(refused.text(), "\"A8\" is used by profile \"A8 shell\", profile \"Claude on A8\"");
         assert_eq!(state.list_mode(), ListMode::List, "no edit and no question");
+        assert!(state.describe(&None, "").contains("refused=Some(\"\\\"A8\\\" is used by profile"), "the dump says so");
+        // The refusal stays until the user does something else: Esc takes it
+        // away first (and doesn't close), and so does moving the selection.
+        assert_eq!(state.cancel(), Step::Nothing);
+        assert_eq!(state.in_use(), None);
+        assert_eq!(state.cancel(), Step::Close);
+        state.request_delete().unwrap();
+        state.select_name("box");
+        assert_eq!(state.in_use(), None, "another remote is selected");
+        state.select_name("A8");
+        state.request_delete().unwrap();
+        state.reload(path(), &f.read());
+        assert_eq!(state.in_use(), None, "the file was read again");
         state.select_name("box");
         assert_eq!(state.delete(), DeleteCheck::Delete);
         state.request_delete().unwrap();
@@ -1244,7 +1340,7 @@ port = 2222
         let line = state.describe(&None, "");
         assert_eq!(
             line,
-            "--- settings section=Remotes mode=list selected=\"A8\" remotes=[\"A8\", \"box\"] in_use=[\"A8\"] error=None\n"
+            "--- settings section=Remotes mode=list selected=\"A8\" remotes=[\"A8\", \"box\"] in_use=[\"A8\"] refused=None error=None\n"
         );
         edit(&mut state, "box");
         let line = state.describe(&None, "Name");

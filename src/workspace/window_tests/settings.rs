@@ -382,6 +382,72 @@ fn the_remotes_section_makes_renames_and_refuses_to_delete_a_remote_in_use() {
     assert!(shown.starts_with("section=Remotes mode=editor name=\"lab2\""), "Edit remote: {shown}");
 }
 
+/// `remotes-named` task 4.3 (G34) and the design's alerts: with no remotes
+/// the section says so (`Empty`) and offers New; with some, the list is a
+/// listbox of options in name order, each at its place, the selected one
+/// selected and the badge's words in its description; a delete of a remote a
+/// profile names shows a destructive in-use `Alert` naming the profile (Esc
+/// takes it away without closing), and one of an unused remote asks in an
+/// `Alert` first; a rename's warning is an `Alert` titled with both names.
+#[test]
+fn the_remotes_list_is_a_listbox_and_its_questions_and_refusals_are_alerts() {
+    use brindle_ui::a11y::Role;
+    let mut w = opened(CONFIG);
+    w.action("settings_section_next");
+    assert!(w.shown().starts_with("section=Remotes mode=list selected=\"\" remotes=[]"), "{}", w.shown());
+    assert!(w.cx.debug_bounds("ui-empty-title").is_some(), "no remotes: the section says so");
+    assert!(w.tree().try_find(Role::ListBox, "Remotes").is_none(), "an empty list draws no listbox");
+    assert!(w.stop().is_some_and(|stop| stop == "list" || stop == "New"), "{:?}", w.stop());
+
+    let config = format!("{CONFIG}{REMOTE_PROFILE}\n[remotes.box]\ntype = \"container\"\ncontainer = \"devbox\"\n");
+    let mut w = opened(&config);
+    w.action("settings_section_next");
+    assert!(w.cx.debug_bounds("ui-empty-title").is_none(), "remotes: no empty state");
+    let tree = w.tree();
+    let list = tree.find(Role::ListBox, "Remotes");
+    assert_eq!(list.orientation.as_deref(), Some("Vertical"));
+    let options: Vec<_> = tree.descendants_of(list).into_iter().filter(|node| node.is(Role::ListBoxOption)).collect();
+    let read: Vec<_> = options.iter().map(|o| (o.name(), o.selected, o.set(), o.description.as_deref())).collect();
+    assert_eq!(
+        read,
+        [
+            ("box", Some(true), Some((1, 2)), Some("container:devbox")),
+            ("lab", Some(false), Some((2, 2)), Some("ssh:e2e-nonexistent.invalid, used by 1 profile")),
+        ]
+    );
+    w.keys("end");
+    let tree = w.tree();
+    assert_eq!((tree.find(Role::ListBoxOption, "box").selected, tree.find(Role::ListBoxOption, "lab").selected), (Some(false), Some(true)));
+
+    // In use: refused with an alert that names the profile, until Esc.
+    let before = w.config_text();
+    w.keys("d");
+    w.tree().find(Role::Alert, "Remote in use");
+    let shown = w.shown();
+    assert!(shown.contains("refused=Some(\"\\\"lab\\\" is used by profile \\\"Remote\\\"\")"), "{shown}");
+    assert_eq!(w.config_text(), before);
+    w.keys("escape");
+    assert!(w.tree().try_find(Role::Alert, "Remote in use").is_none(), "Esc takes the refusal away");
+    assert_eq!(w.section(), "Remotes", "and doesn't close the dialog");
+
+    // Unused: the question is an alert with Keep and Delete.
+    w.keys("home d");
+    assert!(w.shown().contains("mode=confirm-delete remote=\"box\""), "{}", w.shown());
+    w.tree().find(Role::Alert, "Delete remote \"box\"?");
+    w.keys("escape");
+    assert!(w.tree().try_find(Role::Alert, "Delete remote \"box\"?").is_none(), "kept");
+    assert_eq!(w.config_text(), before);
+
+    // A rename's warning, titled with both names.
+    w.keys("end");
+    w.action("settings_edit");
+    w.action("text_input_select_all");
+    w.send("lab2");
+    w.keys("enter");
+    assert!(w.shown().contains("mode=confirm-rename"), "{}", w.shown());
+    w.tree().find(Role::Alert, "Rename \"lab\" to \"lab2\"?");
+}
+
 /// `settings-builtin-theme`: the first theme is `brindle-dark`, built in;
 /// `e` and `d` on it (keys, through the dialog's key handler) refuse,
 /// naming New as the way to an editable copy and saying it can't be
