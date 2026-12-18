@@ -29,14 +29,26 @@ Highlighting SHALL NOT change what a code block's copy button, a file change's c
 - **THEN** the clipboard holds the block's content exactly, as it would unhighlighted
 
 ### Requirement: Highlighted languages
-A code block's language SHALL be found, without regard to case, from a fence's first word, and for a file from its path's extension or, failing that, its file name. The supported languages SHALL be at least bash, c, cpp, csharp, css, diff, dockerfile, go, html, ini, java, javascript, json, jsx, kotlin, latex, lua, makefile, markdown, php, python, ruby, rust, sql, swift, toml, tsx, typescript, xml and yaml.
+A code block's language SHALL be found, without regard to case, from a fence's first word, and for a file from its path's extension or, failing that, its file name. The supported languages SHALL be at least bash, c, cpp, csharp, css, dart, diff, dockerfile, go, graphql, hcl, html, ini, java, javascript, json, jsx, kotlin, latex, lua, makefile, markdown, php, powershell, python, ruby, rust, sql, swift, toml, tsx, typescript, xml and yaml.
+
+#### Scenario: PowerShell
+- **WHEN** the agent's message holds a fence opened with `pwsh` around `Get-ChildItem -Path $HOME`
+- **THEN** the block is highlighted as PowerShell
+
+#### Scenario: A JSX file
+- **WHEN** a tool call holds a file change of `/p/App.jsx` adding `return <div className="a">{x}</div>;`
+- **THEN** its lines are highlighted as JSX, `div` in the tag colour
+
+#### Scenario: A Terraform file
+- **WHEN** a tool call holds a file change of `/p/main.tf`
+- **THEN** its lines are highlighted as HCL
 
 #### Scenario: Not languages
 - **WHEN** the agent's message holds fences opened with `console` and with `terminal`
 - **THEN** both blocks are drawn plain
 
 ### Requirement: Language aliases
-A fence's first word SHALL also name a language by an alias: `js`, `md`, `py`, `sh`, `shell`, `shellscript`, `ts`, `yml`, `zsh`, `rs`, `golang`, `c++`, `cs`, `kt`, `rb`, `jsonc`, `htm`, `patch`, `tex` and `math`.
+A fence's first word SHALL also name a language by an alias: `js`, `md`, `py`, `sh`, `shell`, `shellscript`, `ts`, `yml`, `zsh`, `rs`, `golang`, `c++`, `cs`, `kt`, `rb`, `jsonc`, `htm`, `patch`, `tex`, `math`, `terraform`, `tf`, `gql`, `ps1`, `pwsh` and `ps`.
 
 #### Scenario: An alias
 - **WHEN** the agent's message holds a fence opened with `TS` around `const a: number = 1`
