@@ -1,0 +1,65 @@
+# Spec Delta
+
+## MODIFIED Requirements
+
+### Requirement: The ledger stays bounded without losing totals
+The ledger SHALL stay within fixed bounds. Past them it SHALL merge its oldest detail into coarser rows, one per UTC calendar month, never dropping a figure from the all-time totals, and SHALL never merge a day of the last 90. A ledger file it can't read SHALL be kept aside, not overwritten, and its replies SHALL say so.
+
+#### Scenario: Old days merged
+- **WHEN** the ledger passes its row bound and holds rows older than 90 days
+- **THEN** those rows merge into one row per UTC month, profile, agent and model, and the all-time totals are unchanged
+
+#### Scenario: An unreadable ledger
+- **WHEN** the core starts and its ledger file isn't one it can read
+- **THEN** the file is kept under another name, a new ledger starts, and each reply says an unreadable ledger was kept
+
+#### Scenario: Rows merged before months
+- **WHEN** a ledger written by an older build holds rows merged into one row dated before its 90 days
+- **THEN** those rows are kept as they are and still count in the all-time totals
+
+## ADDED Requirements
+
+### Requirement: Each cost is kept with how it was paid for
+The ledger SHALL keep each cost under how the agent process that reported it was paid for when it reported it: billed per use (an API key, an external cloud or a gateway), a subscription, or unknown, the profile's `billing` deciding when it sets one. Amounts paid for in different ways SHALL never be added together.
+
+#### Scenario: An API key
+- **WHEN** a Claude agent reports its login as an Anthropic API key, and then a cost of 0.25 USD
+- **THEN** the ledger holds 0.25 USD billed for that session
+
+#### Scenario: A subscription
+- **WHEN** a Claude agent reports its login as account plan `max`, and then a cost of 0.25 USD
+- **THEN** the ledger holds 0.25 USD of subscription cost for that session, and no billed cost
+
+#### Scenario: A login changed mid-session
+- **WHEN** an agent process under a subscription reported 0.10 USD, then reports an API key login, then a cost of 0.25 USD
+- **THEN** the ledger holds 0.10 USD of subscription cost and 0.15 USD billed for the session
+
+#### Scenario: Nothing reported
+- **WHEN** an agent that reports no login reports a cost of 0.05 USD, and its profile sets no `billing`
+- **THEN** the ledger holds 0.05 USD of unknown payment
+
+#### Scenario: The profile decides
+- **WHEN** a profile sets `billing = "api"` and its agent reports a subscription login and a cost of 0.05 USD
+- **THEN** the ledger holds 0.05 USD billed
+
+### Requirement: A client reads a host's ledger for a span of days
+A client SHALL be able to ask for the ledger's totals from one UTC day to another, both included. A row merged for a month SHALL count only when the span holds its whole month.
+
+#### Scenario: Last month
+- **WHEN** today is 2026-12-18 and a client asks from 2026-11-01 to 2026-11-30
+- **THEN** the answer holds the rows of November's days and none of December's
+
+#### Scenario: A merged month
+- **WHEN** the ledger holds a row merged for July 2026, and a client asks from 2026-07-15 to 2026-08-15
+- **THEN** the July row isn't counted
+
+### Requirement: A client reads the sessions of a span
+A client SHALL be able to ask a host for the sessions active in a span of days, or all time, that the ledger still follows: newest first, at most 50, each with its title, profile, agent, main model, first and last day and its whole totals, cost per currency and by how it was paid for, and how many more there were.
+
+#### Scenario: Two sessions
+- **WHEN** the ledger follows a session with 0.42 USD billed last active today and one with 0.10 USD of subscription cost last active yesterday, and a client asks for this month's sessions
+- **THEN** the answer lists today's session first with 0.42 USD billed, then yesterday's with 0.10 USD of subscription cost
+
+#### Scenario: Many sessions
+- **WHEN** 60 sessions were active in the span
+- **THEN** the answer lists the 50 newest and says 10 more were left out
