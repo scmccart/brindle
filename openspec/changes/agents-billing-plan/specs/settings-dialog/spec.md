@@ -22,14 +22,14 @@ The Usage section SHALL show, for a period chosen from "This month", "Last month
 - **THEN** the totals hold the turn of 2026-11-30 and not the other
 
 ### Requirement: Usage section keeps Brindle's count apart from the agents' figures
-The section SHALL label its totals as Brindle's count of the conversations it started. It SHALL show each profile's last reported limits apart from them, as the agent reported them and with the time of the report in UTC (with its date when it isn't today's), and SHALL NOT reconcile the two: where an agent's own figure and Brindle's count differ, each is shown as it is.
+The section SHALL label its totals as Brindle's count of the sessions it started. It SHALL show each profile's last reported limits apart from them, as the agent reported them and with the time of the report in UTC (with its date when it isn't today's), and SHALL NOT reconcile the two: where an agent's own figure and Brindle's count differ, each is shown as it is.
 
 #### Scenario: Limits as reported
 - **WHEN** a Claude profile's last report put its five-hour window at 42%, reported today at 13:02 UTC
 - **THEN** the section shows that window at 42% as reported at "13:02 UTC", apart from the totals
 
 #### Scenario: A conversation's cost in its zone
-- **WHEN** a Claude conversation was continued once, its current agent process reports 0.12 USD, and the ledger holds 0.42 USD for both processes
+- **WHEN** a Claude session was continued once, its current agent process reports 0.12 USD, and the ledger holds 0.42 USD for both processes
 - **THEN** the zone and the section both show the ledger's 0.42 USD, and the dump keeps the agent process's own 0.12 USD
 
 ### Requirement: Agent profile fields

@@ -1,7 +1,7 @@
 # Proposal
 
 **Depends on:** `remotes-default-directory` (proposal, for the user's review), which resolves the default directory the palette offers first, and through it `remotes-named`. Build those first.
-**Next:** nothing depends on it.
+**Next:** `agents-move-directory` opens this change's generalized directory palette (`src/directory_palette.rs`, `ask_directory` for any zone) to choose where a session moves.
 
 **Status: proposal, design, specs and tasks written; decided overnight 2026-12-17, for the user's review.** Decisions D7.1 to D7.3 of the feedback batch are the design: a profile key `ask_cwd` that opens the existing directory palette, generalized out of `agent/`, before a zone of the profile starts, with the resolved default directory first; restored zones and the window's first tab never ask; a chosen directory that is gone is refused through a new `cwd_required` on the terminal `SPAWN`, amending protocol 4 in place.
 

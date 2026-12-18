@@ -52,7 +52,7 @@ None.
 - `agent-zones`: the move command and its directory palette; when a session can't be moved now; the three routes; a moved session's history, directory and options; the handoff and its summary; a move that fails; a chosen directory gone at the move.
 - `terminal-server`: the core says it moves agent sessions; a client can move one; what a core restart does to a move.
 
-Every requirement is added; none restates an existing one, since `profiles-ask-directory`, `agents-git-status` and `agents-session-wording` already modify the directory palette's, the optional requests' and the recent directories' requirements.
+Every requirement is added; none restates an existing one, since `remotes-default-directory`, `agents-git-status` and `agents-session-wording` already modify the directory palette's, the optional requests' and the recent directories' requirements.
 
 ## Impact
 
