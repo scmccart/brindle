@@ -139,7 +139,7 @@ Only the agent zone's prompt input sets the callback (D4.4). The text area, the 
 | Part | Follows | Difference |
 | --- | --- | --- |
 | The prompt input and its text area | Prompt Input, https://ui.shadcn.com/docs/ai-elements/radix/prompt-input, and Textarea, https://ui.shadcn.com/docs/components/textarea | none in what is drawn |
-| List authoring in the prompt (enter, tab and shift-tab on list items, numbering) and ctrl-enter to send | no counterpart: the reference's prompt input is a plain `textarea` with no list editing, and AI Elements has none | **gap to approve, G33** (behaviour only, nothing drawn): the rules of decisions 1 to 5, through an owner's line-edit hook on Prompt Input. The hook is a Brindle addition to Prompt Input, named in its module doc and listed in `ui/README.md` once approved (`design R8`) |
+| List authoring in the prompt (enter, tab and shift-tab on list items, numbering) and ctrl-enter to send | no counterpart: the reference's prompt input is a plain `textarea` with no list editing, and AI Elements has none | **gap G33, approved by the user 2026-12-18** (behaviour only, nothing drawn): the rules of decisions 1 to 5, through an owner's line-edit hook on Prompt Input. The hook is a Brindle addition to Prompt Input, named in its module doc and listed in `ui/README.md` once approved (`design R8`) |
 
 ## Risks / Trade-offs
 
@@ -155,4 +155,4 @@ Nothing to migrate: no wire, state file or config changes. A keymap that binds c
 
 ## Open Questions
 
-- G33 (Design system): the user's approval of list authoring as a Brindle behaviour on Prompt Input. The rules are D4.1 to D4.4; approving them as written changes nothing here.
+None. G33 (list authoring as a Brindle behaviour on Prompt Input) was approved by the user on 2026-12-18 with D4.1 to D4.4 as written.

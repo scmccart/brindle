@@ -1,7 +1,7 @@
 # Tasks
 
 Before starting:
-- G33 (list authoring on Prompt Input, design "Design system") must be approved by the user, with D4.1 (enter continues a list; ctrl-enter always sends) as written or changed to the shift-enter alternative. If the user picks shift-enter, decision 1, the agent-zones delta and tasks 1.2, 3.1 and 3.2 change before anything is built. Re-check that G33 is still free in `ui/README.md` and the open changes' designs.
+- G33 (list authoring on Prompt Input) was approved by the user on 2026-12-18, with D4.1 (enter continues a list; ctrl-enter always sends) as written. Re-check that G33 is still free in `ui/README.md` and the open changes' designs.
 - `agents-session-wording` is meant to land first: the delta says "the chat". If it hasn't landed, re-copy "The prompt input" from `openspec/specs/agent-zones/spec.md` at archive time and keep this change's edits only.
 - Never run `cargo fmt`: the repository isn't rustfmt-formatted.
 
