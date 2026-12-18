@@ -32,15 +32,19 @@ When a client connects with client protocol 4, the core SHALL say in its answer 
 ## ADDED Requirements
 
 ### Requirement: A client can read a directory's git state
-A client on protocol 4 SHALL be able to ask the core, outside any session, for the git state of an absolute directory on its host: whether it is in a repository, and if so its branch or detached commit, its upstream with commits ahead and behind, a linked worktree, the counts of staged, unstaged, untracked and conflicted files, and the lines added and removed against `HEAD`. The answer SHALL say when `git` isn't there, refused the directory, or was too slow.
+A client on protocol 4 SHALL be able to ask the core, outside any session, for the git state of an absolute directory on its host: whether it is in a repository, and if so its top level and the path below it, its branch or detached commit, its upstream with commits ahead and behind, a linked worktree, staged, unstaged, untracked and conflicted counts, and lines added and removed against `HEAD`. The answer SHALL say when `git` isn't there, refused the directory, or was too slow.
 
 #### Scenario: A repository
 - **WHEN** a client asks about `/srv/app`, a checkout of branch `main` one commit ahead of `origin/main`, with one staged and two unstaged files changing 12 lines added and 3 removed
-- **THEN** the answer gives branch `main`, upstream `origin/main` ahead 1 behind 0, staged 1, unstaged 2, untracked 0, conflicted 0, and lines 12 and 3
+- **THEN** the answer gives top level `/srv/app` with nothing below it, branch `main`, upstream `origin/main` ahead 1 behind 0, staged 1, unstaged 2, untracked 0, conflicted 0, and lines 12 and 3
 
 #### Scenario: A linked worktree
 - **WHEN** a client asks about `/srv/app-wt`, a worktree named `feature-x` added from `/srv/app`
-- **THEN** the answer names worktree `feature-x` at `/srv/app-wt` with main worktree `/srv/app`
+- **THEN** the answer names worktree `feature-x` at `/srv/app-wt` with main worktree `/srv/app`, and top level `/srv/app-wt`
+
+#### Scenario: A subdirectory
+- **WHEN** a client asks about `/srv/app/src/lib`, inside the repository at `/srv/app`
+- **THEN** the answer gives top level `/srv/app` and `src/lib` below it
 
 #### Scenario: Not a repository
 - **WHEN** a client asks about `/tmp`, which is in no repository
@@ -55,7 +59,7 @@ A client on protocol 4 SHALL be able to ask the core, outside any session, for t
 - **THEN** the answer says git refused it, with git's message
 
 ### Requirement: Git state reads are bounded
-Each git command a read runs SHALL be stopped after 2 s and its output read only up to 1 MiB. A status that takes longer SHALL be read once more without untracked files, the answer saying untracked files weren't counted; one that is slow again SHALL be answered as too slow. Reads SHALL share the file searches' limit of four at once, SHALL NOT take git's index lock, and a read in flight when the core restarts, is upgraded or loses its client SHALL be dropped with no answer.
+Each git command a read runs SHALL be stopped after 2 s and its output read only up to 1 MiB. A status that takes longer SHALL be read once more without untracked files, the answer saying untracked files weren't counted; one that is slow again SHALL be answered as too slow. At most two such reads SHALL run at once, apart from file searches. Reads SHALL NOT take git's index lock, and one in flight when the core restarts, upgrades or loses its client SHALL be dropped unanswered.
 
 #### Scenario: A large repository
 - **WHEN** a client asks about a repository whose status with untracked files takes 5 s and without them 1 s

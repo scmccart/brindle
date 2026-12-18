@@ -3,19 +3,27 @@
 ## ADDED Requirements
 
 ### Requirement: An agent zone shows its repository's state
-When an agent zone's directory is in a git repository, the zone's git row SHALL show: the branch, or `detached` and the short commit; the linked worktree's name when it is one; commits ahead and behind the upstream when nonzero; lines added and removed against `HEAD` when nonzero; and a changed-files mark with its count when any file changed.
+When an agent zone's directory is in a git repository, the zone's git row SHALL show, in order: the repository's top-level directory name, unless the zone's directory is that top level; the branch, or `detached` and the short commit; the linked worktree's name when it is one; commits ahead and behind the upstream when nonzero; lines added and removed against `HEAD` when nonzero; and a changed-files mark with its count when any file changed.
 
 #### Scenario: A branch with work
 - **WHEN** an agent zone works in `~/src/api` on branch `main`, 2 commits ahead of its upstream, with 5 changed files adding 120 lines and removing 34
-- **THEN** the breadcrumb's row reads `~/src/api`, and the git row below it reads `main`, `↑2`, `+120 −34` and `● 5`
+- **THEN** the breadcrumb's row reads `~/src/api`, and the git row below it reads `main`, `↑2`, `+120 −34` and `● 5`, with no repository name since the breadcrumb ends with it
+
+#### Scenario: A subdirectory
+- **WHEN** an agent zone works in `~/src/brindle/remote-agent`, in the repository whose top level is `~/src/brindle`, on branch `main`, 2 ahead, with 5 changed files adding 40 lines and removing 12
+- **THEN** the git row reads `brindle`, `main`, `↑2`, `+40 −12` and `● 5`
 
 #### Scenario: A clean checkout
-- **WHEN** the zone's repository is on `main`, level with its upstream, with no changes
+- **WHEN** the zone's directory is its repository's top level, on `main`, level with its upstream, with no changes
 - **THEN** the git row shows `main` and nothing else
 
 #### Scenario: A detached worktree
-- **WHEN** the zone works in a linked worktree `feature-x` checked out at commit `a1b2c3d` with no branch
-- **THEN** the git row shows `detached a1b2c3d` and `wt feature-x`
+- **WHEN** the zone works in `~/wt/feature-x`, the top level of linked worktree `feature-x`, checked out at commit `a1b2c3d` with no branch
+- **THEN** the git row shows `detached a1b2c3d` and `wt feature-x`, with no repository name
+
+#### Scenario: In a linked worktree's subdirectory
+- **WHEN** the zone works in `~/wt/feature-x/src`, inside linked worktree `feature-x` on branch `fix`
+- **THEN** the git row shows `feature-x`, `fix` and `wt feature-x`, the name being the worktree's top-level directory
 
 ### Requirement: The git row's place
 The git row SHALL be a dock row of its own, directly below the breadcrumb's row and directly above the prompt input, and SHALL NOT scroll with the conversation. It SHALL be the same whichever conversation the zone shows, since it describes the zone's directory; while no prompt input shows, it SHALL be the dock's last row. While it shows nothing it SHALL take no height.
@@ -29,22 +37,22 @@ The git row SHALL be a dock row of its own, directly below the breadcrumb's row 
 - **THEN** the breadcrumb's row reads `api › Explore`, the git row below it shows `main` as before, and the git row is the dock's last row
 
 ### Requirement: The git row stays one line
-In a zone too narrow for the git row, the row SHALL stay one line, cut from its end: the changed-files mark goes first, then the lines, the ahead and behind counts and the worktree, and only then SHALL the branch's text end in an ellipsis. The hover card SHALL still hold every detail.
+In a zone too narrow for the git row, the row SHALL stay one line, cut from its end: the changed-files mark goes first, then the lines, the ahead and behind counts, the worktree and the repository's name, and only then SHALL the branch's text end in an ellipsis. The hover card SHALL still hold every detail.
 
 #### Scenario: Narrow zone
 - **WHEN** the zone is narrowed until the git row doesn't fit
-- **THEN** the row stays one line, dropping the changed-files mark and the counts before it cuts the branch's name
+- **THEN** the row stays one line, dropping the changed-files mark, the counts and then the repository's name before it cuts the branch's name
 
 ### Requirement: The repository's details
-Hovering the git row, or focusing it with the keyboard, SHALL open a hover card naming the branch and commit, the upstream (or that it is gone), the worktree's and the main worktree's paths, the staged, unstaged, untracked and conflicted counts, the lines added and removed, how long ago the state was read, and whether untracked files weren't counted. The row SHALL be one keyboard stop, after the breadcrumb's row and before the prompt input.
+Hovering the git row, or focusing it with the keyboard, SHALL open a hover card naming the repository's top-level path, the branch and commit, the upstream (or that it is gone), the worktree's and the main worktree's paths, the staged, unstaged, untracked and conflicted counts, the lines added and removed, how long ago the state was read, and whether untracked files weren't counted. The row SHALL be one keyboard stop, after the breadcrumb's row and before the prompt input.
 
 #### Scenario: Details
 - **WHEN** the user hovers the git row of a zone on branch `main` tracking `origin/main`, with 1 staged, 2 unstaged and 1 untracked file, read 12 s ago
-- **THEN** a hover card shows branch `main`, the commit, `origin/main`, staged 1, unstaged 2, untracked 1, conflicted 0, and "read 12 s ago"
+- **THEN** a hover card shows the repository's top-level path, branch `main`, the commit, `origin/main`, staged 1, unstaged 2, untracked 1, conflicted 0, and "read 12 s ago"
 
 #### Scenario: Keyboard
 - **WHEN** focus moves with tab from the breadcrumb's row to the git row
-- **THEN** the hover card opens, and a screen reader reads the branch, the ahead and behind counts and the changed-files count
+- **THEN** the hover card opens, and a screen reader reads the repository's name when the row shows it, the branch, the ahead and behind counts and the changed-files count
 
 ### Requirement: When an agent zone's repository state is read
 An agent zone SHALL read its repository's state when it opens, when a turn ends, when its directory changes, when it gains focus, and every 30 s while it is visible, with at most one read in flight and no read on focus or timer within 5 s of the last. It SHALL NOT watch the file system, and a zone whose host is disconnected SHALL keep the state it last read.
