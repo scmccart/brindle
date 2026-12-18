@@ -72,6 +72,7 @@ agents-air-background-work (`--declare background`; design "Capture requests"):
   bg-terminal          B10 (Codex): a background terminal, stopped
   subagent-codex       B11 (Codex): a sub-agent
   goal-codex           B12 (Codex): /goal, then pause, resume, clear
+  subagent-sendmessage agents-subagent-spawn-line 0.1 (Claude): a subagent, then SendMessage to it
   B13 is `bash` and `suggestion` with `--declare background` (Copilot, Antigravity).
 
 After each, the update kinds and the `_meta.jetbrains.air` keys seen are printed.
@@ -1099,6 +1100,24 @@ RUNNERS.update({"bg-bash": bg_bash, "bg-stop": bg_stop, "subagent": subagent, "s
                 "subagent-background": subagent_background, "subagent-parallel": subagent_parallel,
                 "forked-skill": forked_skill, "subagent-cancel": subagent_cancel, "goal": goal_claude,
                 "bg-terminal": bg_terminal, "subagent-codex": subagent_codex, "goal-codex": goal_codex})
+
+
+def subagent_sendmessage(run):
+    """agents-subagent-spawn-line task 0.1: the main agent messages a subagent it already ran."""
+    os.makedirs(os.path.join(run.cwd, ".claude"), exist_ok=True)
+    open(os.path.join(run.cwd, ".claude", "settings.json"), "w").write(json.dumps({"remoteControlAtStartup": False}))
+    run.start()
+    run.new()
+    text = os.environ.get("CAPTURE_SENDMESSAGE_PROMPT") or (
+        "Use a subagent to list the files in this directory. When it finishes, use SendMessage to ask that same "
+        "subagent to count them, and report both answers.")
+    start, _ = prompt_then(run, text, wait=15)
+    timeline(run, start)
+    run.finish()
+
+
+SCENARIOS += ["subagent-sendmessage"]
+RUNNERS["subagent-sendmessage"] = subagent_sendmessage
 
 
 def main():
