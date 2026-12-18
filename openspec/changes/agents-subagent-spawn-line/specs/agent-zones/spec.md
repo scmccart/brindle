@@ -1,0 +1,136 @@
+# Spec Delta
+
+## ADDED Requirements
+
+### Requirement: A subagent's start line
+A subagent entry SHALL be drawn, while no call is linked to its subagent, as a line with the `bot` icon titled with the subagent's name: running while the subagent runs or waits, saying `waiting for approval` while it waits; once it ends, plain when it completed, in the error state saying `failed` when it failed, and plain saying `cancelled`, `disconnected` or the end's own name otherwise.
+
+#### Scenario: Running
+- **WHEN** the main conversation holds a subagent entry for subagent `Explore`, which runs and no call is linked to
+- **THEN** the conversation shows a line with the `bot` icon reading `Explore`, in the running state
+
+#### Scenario: Waiting
+- **WHEN** subagent `Explore`'s conversation holds a pending permission request
+- **THEN** `Explore`'s start line is in the running state and says `waiting for approval`
+
+#### Scenario: Failed
+- **WHEN** subagent `Explore` ends failed
+- **THEN** its start line is in the error state and says `failed`
+
+### Requirement: A subagent's task on its start line
+A subagent's start line SHALL show beneath its title the subagent's task exactly as the agent last sent it, up to its first line break, cut to the line's width. A subagent with no task SHALL have no second line. The zone SHALL NOT supply, change or leave out a task the agent sent.
+
+#### Scenario: Claude's task
+- **WHEN** the agent announces subagent `Explore` with the task `List the files in src`
+- **THEN** its start line reads `Explore` with `List the files in src` beneath it
+
+#### Scenario: Codex's placeholder task
+- **WHEN** the agent announces subagent `List files` with the task `Delegated task for List files`
+- **THEN** its start line reads `List files` with `Delegated task for List files` beneath it
+
+#### Scenario: No task
+- **WHEN** the agent announces subagent `Explore` with no task
+- **THEN** its start line is one line reading `Explore`
+
+#### Scenario: Resumed with a new task
+- **WHEN** subagent `Explore` ended, and the agent announces it again with the task `Now count them`
+- **THEN** its start line is in the running state with `Now count them` beneath it
+
+### Requirement: A line where a subagent was messaged
+A subagent message entry SHALL be drawn as a line with the `bot` icon reading `Messaged NAME`, `NAME` the subagent's name, with the task that message sent beneath it under the start line's rule, and no task line when it sent none. The line SHALL show no state of the subagent, SHALL be drawn whether or not a call is linked to the subagent, and SHALL count as one step.
+
+#### Scenario: A resume
+- **WHEN** the main conversation holds subagent `Explore`'s start line, the agent's message `Asking it more.`, then a message entry for `Explore` with the task `Now count them`
+- **THEN** below `Asking it more.` the conversation shows a line `Messaged Explore` with `Now count them` beneath it, and no spinner on it
+
+#### Scenario: A resume without a task
+- **WHEN** the main conversation holds a message entry for `Explore` that carries no task
+- **THEN** it shows a one-line `Messaged Explore`
+
+### Requirement: A press on a subagent's start or Messaged line
+A press on a subagent's start line or on a line where it was messaged SHALL show the subagent's conversation. When the subagent's log is gone, the press SHALL leave the shown conversation as it is and the zone SHALL say the subagent's conversation was too long to keep. Neither line SHALL add a keyboard stop: Next Subagent and Previous Subagent reach the subagent from the keyboard.
+
+#### Scenario: Opened from its start line
+- **WHEN** the user presses subagent `Explore`'s start line in the main conversation
+- **THEN** the zone shows `Explore`'s conversation, and Back to Main Conversation shows the main one again
+
+#### Scenario: Opened from a Messaged line
+- **WHEN** the user presses the line `Messaged Explore` in the main conversation
+- **THEN** the zone shows `Explore`'s conversation
+
+#### Scenario: A gone log
+- **WHEN** subagent `Explore`'s log is gone and the user presses its start line
+- **THEN** the main conversation stays shown, and the zone says `Explore`'s conversation was too long to keep
+
+### Requirement: A linked subagent has one line
+Once a call is linked to a subagent, the subagent's entry SHALL draw nothing and SHALL NOT be a step, so the linked call's line is the subagent's only start line in its parent's conversation.
+
+#### Scenario: A forked skill through the Skill tool
+- **WHEN** the main conversation holds the Skill call `call_2`, then a subagent entry for the forked skill `tally`, and `tally` is linked to `call_2`
+- **THEN** the conversation shows `call_2`'s line with the `bot` icon and no start line for `tally`
+
+#### Scenario: Before the link
+- **WHEN** the agent announced `tally` after the Skill call `call_2` and `tally` has sent nothing yet
+- **THEN** the conversation shows `call_2`'s own line and `tally`'s start line
+
+### Requirement: A step group holding a running subagent stays live
+A step group holding a subagent's start line, or the line of a call linked to a subagent, SHALL stay live (open, its summary line the working row) while that subagent runs or waits, also after its turn ended, and SHALL be over once the subagent ends. A line where a subagent was messaged SHALL NOT keep its group live. A subagent's line SHALL count as one step of its group's `Took N steps` and never as a failed one.
+
+#### Scenario: A background subagent
+- **WHEN** the agent starts subagent `Explore`, runs `echo done`, and answers the prompt `end_turn` while `Explore` still runs
+- **THEN** the group holding `Explore`'s start line and `echo done`'s line is open with a spinner, and once `Explore` ends its summary line reads `Took 2 steps`
+
+#### Scenario: A failed subagent
+- **WHEN** a finished group holds a subagent's start line whose subagent failed and a completed tool call
+- **THEN** its summary line reads `Took 2 steps`
+
+#### Scenario: A Messaged line
+- **WHEN** a later turn messages subagent `Explore`, runs `echo done`, and ends `end_turn` while `Explore` still runs
+- **THEN** that turn's group holding `Messaged Explore` and `echo done`'s line is over, with the summary line `Took 2 steps`
+
+### Requirement: A subagent entry in the dump
+The zone's dump SHALL print each subagent entry it holds as one entry line naming the subagent's number, its name, its state as the dump's child lines do and its task when it has one, marked `linked` when a call is linked to its subagent; and each subagent message entry as one line naming the subagent's number, its name and the message's task when it has one.
+
+#### Scenario: An unlinked subagent
+- **WHEN** the main conversation holds a subagent entry for subagent 1, `Explore`, running with the task `List files`, and the dump is taken
+- **THEN** the dump's entries hold a line `subagent thread=1 name="Explore" state=running task="List files"`
+
+#### Scenario: A linked subagent
+- **WHEN** subagent 1, `tally`, with no task, completed and is linked to a call, and the dump is taken
+- **THEN** the dump's entries hold a line `subagent thread=1 name="tally" state=completed linked`
+
+#### Scenario: A message
+- **WHEN** the main conversation holds a message entry for subagent 1, `Explore`, with the task `Now count them`, and the dump is taken
+- **THEN** the dump's entries hold a line `subagent-message thread=1 name="Explore" task="Now count them"`
+
+## MODIFIED Requirements
+
+### Requirement: Step groups
+An agent zone SHALL group each run of two or more consecutive steps of one turn into a step group: a summary line with the run's steps under it, indented after a border line. A step is a tool call's line, a thought, a relayed text's line, a subagent's line, a permission request or a commentary message that is a step (requirement "Commentary in a step group"); any other entry, or the turn's end, SHALL end a run. A run of one step SHALL be drawn as that step alone once the run is over.
+
+#### Scenario: Grouped while working
+- **WHEN** during a working turn the agent reports `Read main.rs` as completed and `Run cargo test` as in progress
+- **THEN** the conversation shows a summary line with both tool lines under it, indented
+
+#### Scenario: One step
+- **WHEN** a turn's only step is a thought, followed by the agent's message
+- **THEN** the thought is drawn alone, with no summary line
+
+#### Scenario: Text between steps
+- **WHEN** the agent reads two files, writes `Found it.`, then edits a file and runs a command
+- **THEN** the conversation shows a group of the two reads, `Found it.`, then a group of the edit and the command
+
+#### Scenario: Commentary between steps
+- **WHEN** the agent writes `I'll read it.` as commentary, reads a file, writes `Now the fix.` as commentary, edits the file, then writes its final answer `Fixed.`
+- **THEN** the conversation shows one group holding the two commentary messages and the two tool lines in order, then `Fixed.` below it
+
+#### Scenario: Two subagents started at once
+- **WHEN** the agent starts subagents `List txt files` and `List md files` in one message, then writes its answer once both have ended
+- **THEN** the conversation shows a group `Took 2 steps` holding both start lines, then the answer
+
+### Requirement: A subagent no call is linked to
+A subagent no call is linked to SHALL have its start line in its parent's conversation, at the place the agent announced it, and SHALL also be reached from the background-work menu and Next Subagent.
+
+#### Scenario: A subagent no call is linked to
+- **WHEN** subagent `Explore` runs and no call in the main conversation is linked to it
+- **THEN** the main conversation shows `Explore`'s start line, and the background-work menu lists it

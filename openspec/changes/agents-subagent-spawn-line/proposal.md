@@ -3,7 +3,7 @@
 **Depends on:** `agents-air-background-work` (subagent threads, child records, the background-work dropdown and Next Subagent; its open question 7).
 **Next:** nothing depends on it.
 
-**Status: proposal stage (2026-12-14).** Split from `agents-air-background-work` by the user's answer to its open question 7: unlinked subagents are reached from the dropdown and Next Subagent there, and a line Brindle makes at the spawn waits here. No design, specs or tasks yet.
+**Status: designed; decisions confirmed 2026-12-18.** Split from `agents-air-background-work` (2026-12-14) by the user's answer to its open question 7: unlinked subagents are reached from the dropdown and Next Subagent there, and a line Brindle makes at the spawn waits here. The user answered the design's four open decisions on 2026-12-18 (design.md, "Decided by the user"): build now; the line shows the name and the task as sent; a group holding a running subagent's line stays live; one live line at the first spawn, plus an inert "Messaged NAME" line at each resume.
 
 ## Why
 
@@ -16,15 +16,27 @@ The user's 2026-12-06 decision is that a subagent's own tool line opens its conv
 
 The one Agent call ever reported (B8) was a first try that failed with `nonExecutionKind: "automode-unavailable"`, which Claude retried unreported. The one linked kind is a forked skill run through the Skill tool (B6). So a Claude or Codex subagent has no line in its parent's conversation, and the person finds it only in the dropdown or by Next Subagent.
 
-## What Changes (to design)
+## What Changes
 
-- At `subagent_spawned` on the conversation or a subagent, Brindle adds an entry of its own to the parent's log, at the spawn's place, naming the child's thread; a child already linked to a call (a forked skill's Skill call) gets none, so no subagent has two lines.
-- The entry is drawn as the AI Elements Subagent pattern's line (https://ui.shadcn.com/docs/ai-elements/radix/subagent), as `agents-air-background-work`'s `subagent_line` draws a linked call: lucide `bot`, the child's name and task, its status from the child record, and a press that opens the child's conversation.
-- A new transcript entry kind and its wire form (`process R4`–`R6`), with fixtures, fold and replay tests, a row in `acp/limits.rs`, and its place in a muted and a shown replay (B7's children come at their spawn's place, their ends at the replay's end).
+- At a new subagent's `subagent_spawned`, on the conversation or a subagent, the server adds a subagent entry to the parent's log at the spawn's place, naming the child's thread. It draws as the subagent's one live line, unless a call is linked to the child (a forked skill's Skill call), whose line is then the subagent's line.
+- The live line follows the AI Elements Subagent pattern (https://ui.shadcn.com/docs/ai-elements/radix/subagent): lucide `bot`, the child's name, its status from the child record, and beneath it the task exactly as the agent sent it, cut to one line (Codex's placeholder included; no task, no second line). A press opens the child's conversation. A resume updates it again.
+- At each resume (a repeat `subagent_spawned` for a held child, as Claude's SendMessage sends), the server adds a message entry at the resume's place: an inert line "Messaged NAME" with the new task beneath when one was sent. It has no live state; a press opens the child's conversation.
+- A group holding a running subagent's live line stays live while the subagent runs.
+- Two new transcript entry kinds and their wire forms, amended into unreleased protocol 4 (`process R4`–`R6`), with fixtures, fold and replay tests, rows in `acp/limits.rs`, and their place in a muted and a shown replay.
+- A capture of a SendMessage resume, made by the brindle-windows session, to verify what Claude sends at a resume.
 
-## Open questions
+## Capabilities
 
-- Whether the dropdown and Next Subagent prove too far in use, which was the recommendation's condition for building this.
-- Where the line goes in a step group (`agents-tool-steps`), since it isn't a tool call, and whether a group stays live while its child runs.
-- Whether a muted replay's spawn, which adds no record, adds a line, and how a replayed child's line finds the record of the live child it was.
-- Whether Codex's placeholder `task` is shown at all.
+### New Capabilities
+- None.
+
+### Modified Capabilities
+- `agent-sessions`: a subagent entry in the parent's log at a new subagent's announcement, a message entry at each resume, their protocol 4 forms, and an unlinked subagent reached from its line.
+- `agent-zones`: the live line and its task, the Messaged line, their press, one live line for a linked subagent, step groups holding them, the dump's entry lines, and an unlinked subagent's line.
+
+## Impact
+
+- `brindle-transcript`: two new `Entry` kinds, their fixtures, fold, page and fuzz cases; every `match` on `Entry` in the three crates gains two arms.
+- `brindle-remote-agent`: `acp/reduce/children.rs`, `acp/limits.rs`, `acp/checkpoint/state.rs`, the capture tests, and a new capture fixture from brindle-windows.
+- `brindle`: `src/agent/tool.rs`, `src/agent/model/` (children, list, steps, dump), `src/agent/view.rs`, an e2e case, `docs/reference/debug-hooks.md`, `docs/code-map.md`, `docs/manual-checks/README.md`.
+- Client protocol 4 and the checkpoint, both unreleased, are amended in place.
