@@ -121,7 +121,7 @@ No new gap.
 
 ## Risks / Trade-offs
 
-- [An agent that reports no login (Copilot, Gemini, Antigravity)] → its costs are `Unknown` unless the profile sets `billing`; Copilot reports credits, not currency, so nothing changes for it today.
+- [An agent that reports no login (Copilot, Antigravity)] → its costs are `Unknown` unless the profile sets `billing`; Copilot reports credits, not currency, so nothing changes for it today.
 - [Claude's figure under an API key is a list-price estimate; Bedrock and gateways may bill differently] → the section says the invoice is the record; no correction is attempted (D10.4).
 - [A login switch between a cost report and the next auth status] → Claude sends its auth status at each prompt's start, before the turn's costs; a switch mid-turn lands at the next report.
 - [Sessions listed with whole totals, not the period's share] → labelled; exact per-period shares would need per-day contributions without the 64 cap.

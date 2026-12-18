@@ -43,7 +43,7 @@ See `proposal.md` for why. Facts this design rests on:
 
 ### 1. Which profile, which program (`fcis R1`)
 
-`usage::agy::reader_of(program: &str) -> Option<AgyReader>` is pure: a program whose file name, case aside and with `.exe` or `.cmd` dropped, is `agy`. The client applies it to each agent profile targeting a host, and the core applies it again to what it is given (a client never makes the core run another program in this path). For a session, the core takes the program and environment its agent process was started with (kept on the `AgentSession` since `SPAWN_AGENT`); for a profile with no running zone, the client sends them in `readers`. The command run is that program with `usage --json`, the profile's environment over the core's, in the user's home, stdin null, `NO_COLOR=1`.
+`usage::agy::reader_of(program: &str) -> Option<AgyReader>` is pure: a program whose file name, case aside and with `.exe` or `.cmd` dropped, is `agy`. The client applies it to each agent profile targeting a host, and the core applies it again to what it is given (a client never makes the core run another program in this path). For a session, the core takes the program and environment its agent process was started with (kept on the `AgentSession` since `SPAWN_AGENT`); for a profile with no running zone, the client sends them in `readers`. The command run is that program with `usage --json`, the profile's environment over the core's, in the user's home, stdin null, `NO_COLOR=1`. There is no configuration: no profile key names a program to read limits with (the user's decision of 2026-12-18), so a profile that starts Antigravity through a wrapper (a script, `npx`) shows no limits from this reader.
 
 ### 2. Running it (`process R8`; `ports R4`)
 
@@ -126,5 +126,4 @@ Nothing migrates. Older cores answer without the reader; older clients never nam
 
 ## Open Questions
 
-- Profiles that start Antigravity through a wrapper (a script, `npx`): a profile key naming the program to read limits with, if it turns up.
 - Whether the session's tier (`_meta.antigravity.tier.name`, "Google AI Pro") should label the profile's limits: it belongs to `agents-billing-plan`'s plan label, which can read it later.

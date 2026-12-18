@@ -32,7 +32,7 @@ None.
 ## Impact
 
 - `brindle-remote-protocol`: `GIT_STATUS` (client 79) and `GIT` (core 50), `WELCOME.git`, the shared `GitState` types, transcripts and fuzzing.
-- `brindle-remote-agent`: a pure porcelain-v2 parser and probe plan (`server/core/git.rs`) with fixtures; a bounded git worker on places of its own for child-process workers (`ChildPlaces`, `MAX_CHILD_READS` 2, which `agents-usage-antigravity` and `agents-usage-copilot-quota` share; `process R8`, whose exception gains the kind, its bounds and the combined worst case); a child-process seam item for running a bounded command and killing its whole tree on each platform (`ports R4`).
+- `brindle-remote-agent`: a pure porcelain-v2 parser and probe plan (`server/core/git.rs`) with fixtures; a bounded git worker on places of its own for child-process workers (`ChildPlaces`, `MAX_CHILD_READS` 2, which `agents-usage-antigravity` shares; `process R8`, whose exception gains the kind, its bounds and the combined worst case); a child-process seam item for running a bounded command and killing its whole tree on each platform (`ports R4`).
 - `brindle`: the client's send and answer (`src/server/client`); a pure `GitWatch` and row model per agent zone (`src/agent/model/git.rs`); the breadcrumb row's badges and hover card (`src/agent/view.rs`); the dump's `--- git` line.
 - `brindle-ui`: only once G35 is answered, and only if the answer needs a Brindle addition.
 - Docs: `docs/architecture/process-architecture.md` (`process R8`), `docs/code-map.md` (the core's git worker, the breadcrumb), `docs/reference/debug-hooks.md` (the `--- git` line), `remote-protocol/src/client.rs`'s protocol notes, `ui/README.md` (G35 once answered), `docs/manual-checks/README.md`.

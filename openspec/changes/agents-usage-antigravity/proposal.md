@@ -1,7 +1,7 @@
 # Proposal
 
 **Depends on:** `agents-quota-status` (the quota model, `QUOTA_READ`, the zone's and the Usage section's display of a snapshot). It reuses the bounded child-process seam item `run_bounded` (which kills the whole process tree) and the child-process places `ChildPlaces` that `agents-git-status` adds (its decision 2, which states the combined worst case); whichever of the two lands first adds both.
-**Next:** `agents-usage-copilot-quota` reads Copilot the same way (a short-lived CLI on the agent's host). If Antigravity adopts ACP's quota channel, `agents-quota-status` reads it with no change here, and this reader becomes its fallback.
+**Next:** nothing depends on it. If Antigravity adopts ACP's quota channel, `agents-quota-status` reads it with no change here, and this reader becomes its fallback.
 
 **Status: proposal, design, specs and tasks written; decided overnight 2026-12-17, for the user's review.** Decisions D9.1 and D9.3 of the feedback batch are the design: spawn `agy usage` on the agent's host, read on demand when Settings › Usage opens or a zone of the agent is shown, at most once a minute per host and profile; never start the agent's ACP process for it. The live capture (JOB C, branch `capture/feedback-batch-20261217` at 79e6c920, `quota/README.md`) fixed the format: `agy usage --json` gives groups of buckets with `remaining_fraction`, exit 1 with an `Error:` line on stderr on failure, exit 2 on an unknown flag.
 

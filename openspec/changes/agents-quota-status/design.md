@@ -21,7 +21,7 @@ See `proposal.md` for why. Today (research of the feedback batch, `research-usag
 
 **Non-Goals:**
 
-- Antigravity and Copilot: their own changes (`agents-usage-antigravity`, `agents-usage-copilot-quota`). Gemini CLI is out of scope (replaced by Antigravity, the user's decision of 2026-12-18).
+- Antigravity: its own change (`agents-usage-antigravity`). Gemini CLI is out of scope (replaced by Antigravity), and Copilot's quota waits for Copilot to adopt ACP's quota channel, with no Brindle-side reader (both the user's decisions of 2026-12-18); Copilot keeps showing its AI credits as today.
 - Hidden `/usage` or `/status` turns (D9.2): they write sessions to the agent's history and answer in prose.
 - Starting an agent process to read its limits (D9.3).
 - Budgets or alerts of Brindle's own (D10.5).
@@ -79,7 +79,7 @@ pub struct QuotaSnapshot {
     pub extra: Map<String, Value>,     // the snapshot's other keys, `_meta` included, as sent
     pub omitted: u32,                  // pools, meters or keys left out past a bound or unreadable
 }
-pub enum QuotaSource { Acp, AgyCli, CopilotCli, Other(String) } // every reader's value declared here; a later one decodes as Other
+pub enum QuotaSource { Acp, AgyCli, Other(String) } // every reader's value declared here; a later one decodes as Other
 pub struct QuotaPool { pub id: String, pub label: Option<String>, pub description: Option<String>,
                        pub url: Option<String>, pub state: PoolState, pub meters: Vec<QuotaMeter>,
                        pub extra: Map<String, Value> }
@@ -95,11 +95,11 @@ pub enum Unit { Currency(String), Requests, Other(String) }
 pub enum MeterStatus { Ok, Warning, Exceeded, Unstated, Other(String) }
 ```
 
-- **Used, not remaining** (D9.5): `usedPercent` is kept as `Share` (tenths, so Claude's 10.6 survives); a source that states what's left (Antigravity, Copilot) converts once in its own decoder. A meter with only `used` and `limit` gets its share from them, one named conversion (`Share::of_amounts`).
+- **Used, not remaining** (D9.5): `usedPercent` is kept as `Share` (tenths, so Claude's 10.6 survives); a source that states what's left (Antigravity) converts once in its own decoder. A meter with only `used` and `limit` gets its share from them, one named conversion (`Share::of_amounts`).
 - **Windows** parse the ISO 8601 durations ACP uses: `PTnH`, `PTnM`, `PnD`, `PnW` to minutes; `PnM` and `PnY` to months; anything else is `Other(text)`, named as sent (spec "A limit window is named by its length").
 - **Times** parse RFC 3339 to epoch seconds at the boundary; an unreadable `resetsAt` is `None` (the window is then not shown in the zone, the existing rule "Which window is nearest its limit").
 - **Text and unknown values** keep their words: `PoolState::Other` and `MeterStatus::Other` read as `Unstated` for warnings but print as sent; an unknown key goes to `extra`.
-- **Every source declared here.** `QuotaSource` names `AgyCli` and `CopilotCli`, the values `agents-usage-antigravity` and `agents-usage-copilot-quota` set, from the start, and reads any other text as `Other(text)`. `details.quota` rides in every `Conversation` event, and a client of this change that met an unknown value of a closed enum would refuse the event and break the session; so neither reader adds a value, and a later one (`agents-usage-gemini`) reads as `Other` on a client that predates it (spec `agent-sessions` "Transcript event forms are fixed for each protocol version": the field and its values are first released together, here).
+- **Every source declared here.** `QuotaSource` names `AgyCli`, the value `agents-usage-antigravity` sets, from the start, and reads any other text as `Other(text)`. `details.quota` rides in every `Conversation` event, and a client of this change that met an unknown value of a closed enum would refuse the event and break the session; so that reader adds no value, and any later reader's value reads as `Other` on a client that predates it (spec `agent-sessions` "Transcript event forms are fixed for each protocol version": the field and its values are first released together, here).
 - Ruled out: a share without its meter, a remaining share stored as used, an amount without its unit, a snapshot without its time or source.
 
 `SessionDetails` gains `quota: Option<QuotaSnapshot>`, typed, omitted when `None` (so every encoding without it is unchanged, `process R5`). It is filled only by the server: never from a `session_info_update` key.
