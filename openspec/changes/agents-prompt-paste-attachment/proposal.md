@@ -3,25 +3,23 @@
 **Depends on:** `agents-prompt-context` (archived 2026-11-28: the attachment store and text attachments) and `agents-prompt-images` (archived 2026-11-28: the upload in pieces that replaced `AGENT_ATTACH`, the 5 MiB text bound, the 64 MiB store, and `paste_plan`).
 **Next:** nothing depends on it.
 
-**Status: designed (2026-12-18); open decisions listed for the user.** Split out of `agents-bounds-no-silent-loss` by the user's decision of 2026-12-15: that change found that the prompt bound loses nothing silently (a prompt over 256 KiB is refused with a message naming its size) and left the bound alone, and the user chose a follow-up for a long paste becoming an attachment. `agents-prompt-context` had listed "a long paste becoming an attachment" among its non-goals. The design (2026-12-18) answers the proposal's open questions as numbered decisions; four wait for the user's confirmation, among them gap G37 (design.md, "Open decisions for the user").
+**Status: designed; decisions confirmed 2026-12-18.** Split out of `agents-bounds-no-silent-loss` by the user's decision of 2026-12-15: that change found that the prompt bound loses nothing silently (a prompt over 256 KiB is refused with a message naming its size) and left the bound alone, and the user chose a follow-up for a long paste becoming an attachment. `agents-prompt-context` had listed "a long paste becoming an attachment" among its non-goals. The user answered the design's open decisions on 2026-12-18 (design.md, "Decided by the user"): a lower trigger, an inline marker with a double paste to inline, ordered blocks to the agent through protocol 4, `-p` unchanged, and gap G37 approved and expanded.
 
 ## Why
 
-A prompt's text is bounded at 256 KiB (`MAX_PROMPT`). A person who pastes a long log, a large diff, or a whole file into the prompt input and sends it gets "the prompt is N bytes, over the limit of 256 KiB", and has to cut the text by hand or save it to a file and attach that. The text was already in the input; Brindle could keep it as a text attachment instead, which the attachment store holds outside the prompt's own bound and the agent receives as named embedded context or a link to the kept file, as a command's output sent with `send_last_output_to_agent` is.
+A prompt's text is bounded at 256 KiB (`MAX_PROMPT`). A person who pastes a long log, a large diff, or a whole file into the prompt input and sends it gets "the prompt is N bytes, over the limit of 256 KiB", and has to cut the text by hand or save it to a file and attach that. Below the bound, a paste of hundreds of lines fills the input and buries what the person is writing around it. The text was already in the input; Brindle can keep it as a text attachment instead, with a marker where it was pasted, so the person writes around it and the agent reads it in that place.
 
 ## What Changes
 
-- **A paste that would push the prompt's text past 256 KiB becomes a text attachment.** Pasting into an agent zone's prompt input checks the text the input would hold, counted as the server counts a prompt. Past the bound, the pasted text is attached as a text attachment named `pasted text` (`pasted text 2`, … for later ones in the same draft) instead of being inserted; the input's own text is unchanged, and the window's notice line says what happened and why. A smaller paste inserts as today. No question is asked: the text would be refused if inserted.
-- **It is an ordinary text attachment.** It shows in the prompt input's attachment row with its size, can be removed as any attachment, goes to the server through the existing upload in pieces, is kept in the attachment store under the store's bounds and keep time, and shows in the conversation's user entry as a text attachment that opens in the sheet. Nothing on the wire, in the transcript or in the checkpoint changes.
-- **The bounds say no aloud.** A paste over 5 MiB (`UPLOAD_LIMIT`), or a ninth attachment, is refused on the notice line with its size and the limit, and nothing is inserted or attached. A store that is full refuses at send, beside the input, as for any attachment.
-- **Every agent gets it.** An agent without ACP's `embeddedContext` gets a link to the kept file, as for any text attachment; most pasted attachments are over the 64 KiB embedding limit and go as a link anyway.
-- **`MAX_PROMPT` moves to `brindle-transcript`**, so Brindle measures a paste by the server's own bound, and `brindle agent -p`'s `PROMPT_LIMIT` becomes the same constant.
+- **A large paste becomes a text attachment with a marker.** A paste of more than 256 lines or more than 16 KiB, or one that would push the prompt's text past 256 KiB, is attached as a text attachment named `pasted text` (`pasted text 2`, … in one draft), and a marker token `pasted text · N lines` is put at the cursor in the prompt's text. The attachment row's item reads `pasted text · 412 lines · 21 KiB`. A smaller paste inserts as today. The notice line says what happened.
+- **Pasting again inserts it.** Pasting again immediately, with nothing else in between, replaces the marker with the text inline and drops the attachment; past 256 KiB that is refused on the notice line.
+- **Marker and attachment are one.** Backspace over the marker removes the attachment; removing the attachment removes the marker.
+- **The agent gets it in place.** The prompt goes to the agent as ordered blocks: the text before the marker, the attachment (embedded, or a link for an agent without `embeddedContext` or past 64 KiB), the text after. Protocol 4's `AGENT_PROMPT` attachments gain their place in the text, and the transcript's user entry and queue slot keep it, amended in place since protocol 4 is unreleased; the sent message shows the marker in place.
+- **`brindle-ui`'s text input gains atomic inline tokens** (gap G37): one unit for the cursor and Backspace, drawn as a compact Attachment chip, reusable by file mentions later.
+- **The bounds say no aloud.** A paste over 5 MiB, or a ninth attachment, is refused on the notice line, and nothing is inserted or attached.
+- **`MAX_PROMPT` moves to `brindle-transcript`**, so Brindle measures a paste by the server's own bound, and `brindle agent -p`'s `PROMPT_LIMIT` becomes the same constant; `-p` over it stays a usage error.
 
-Not in this change: a first prompt from `brindle agent -p` over the bound (it stays a usage error); a typed or edited text that grows past the bound (the server's refusal stays the backstop); opening, editing or turning a draft attachment back into text before it is sent; a line-count trigger; the terminal's paste.
-
-## Open questions
-
-Answered in design.md as decisions 1 to 8; the trigger, the name, `-p` and gap G37 wait for the user's confirmation there.
+Not in this change: a first prompt from `brindle agent -p` over the bound; typed text that grows past the bound (the server's refusal stays the backstop); opening or editing a draft attachment before it is sent; file mentions as tokens; the terminal's paste.
 
 ## Capabilities
 
@@ -31,15 +29,19 @@ None.
 
 ### Modified Capabilities
 
-- `agent-zones`: a long paste becomes a text attachment, under a name of its own; a long paste that can't be attached is said. "Pasting an image" is left as it is (its text is at the 500-character bound, so it can't take a clause under MODIFIED); the new requirement covers a clipboard of long text and an image (design.md, decision 8).
+- `agent-zones`: a large paste becomes a text attachment with a marker; its name and labels; the marker and the attachment as one; pasting again to inline; refusals; the marker in the sent message; "Pasting an image" and "Attachments in the conversation" adjusted.
+- `agent-sessions`: an attachment's place in a prompt, the ordered blocks the agent receives, and the place kept in the user entry, the queue and the checkpoint; "Prompts carry attachments" adjusted.
+- `text-input`: inline tokens in a text area.
+- `ui-components`: the inline attachment token's look.
 
-`agent-sessions`, `ui-components` and `command-line` need no change: the server takes the attachment as any text attachment, the prompt input's row draws it as any item, and the dump's `--- draft` and `--- attached` lines already show it.
+`command-line` needs no change: `-p` is unchanged.
 
 ## Impact
 
-- **`brindle-transcript`** (`transcript/src/event.rs`): `MAX_PROMPT` moves here from `remote-agent/src/acp/limits.rs`, which re-exports it. No form changes.
-- **`brindle`**: `src/agent/model/attach.rs` (`paste_plan` gains the input it would paste into and a `Paste::LongText` arm; `paste_name`; `PasteRefusal` unchanged), `src/agent/model/` (`ChatModel::attach_paste`), `src/agent/mod.rs` (the notice for an attached paste), `src/agent/view.rs` (the paste capture listener passes the input's text and selection), `src/main.rs` (`PROMPT_LIMIT` is `MAX_PROMPT`).
-- **`brindle-remote-agent`**: none beyond the moved constant.
-- **`brindle-ui`**: none; G37 is behaviour on Prompt Input composed in the app, drawn with the existing Attachment item.
-- **Tests:** `paste_plan` and `paste_name` unit tests; a view test in a GPUI test window; a real-core view test through the fake ACP agent; one e2e case, `agent-paste-attach`. No new transcript fixture: no wire or transcript form changes.
-- **Docs:** `docs/code-map.md` (the prompt input's paste), `README.md` (agent zones' attachments), `ui/README.md` (G37 once approved).
+- **`brindle-transcript`**: `MAX_PROMPT` moves here; `Attachment` gains `at`; `clean_placed`; new fixtures.
+- **`brindle-remote-protocol`**: `PromptAttachment` gains `at`; a new client transcript and decode tests.
+- **`brindle-remote-agent`**: `server/core/kept.rs` (carrying places), `acp/reduce/turn.rs` (`clean_placed`, `Refused::BadPlace`), `acp/reduce/attach.rs` (ordered parts), `acp/limits.rs`, `acp/checkpoint/state.rs`.
+- **`brindle-ui`**: `text_input.rs` (`EditState` tokens, `TOKEN_CHAR`), `text_area.rs` (token layout, `TokensRemoved`, `revision`), `components/attachment.rs` (the compact chip), the gallery, `ui/README.md` (G37, the Brindle addition).
+- **`brindle`**: `src/agent/model/attach.rs` (`paste_plan`, the thresholds, `paste_name`, `paste_labels`, `second_paste`, `send_plan`'s places, markers), `src/agent/model/list/blocks.rs` (the marker in the user message), `src/agent/mod.rs` (`AttachNotice`), `src/agent/view.rs` (the paste listener, the keystroke observer), `src/main.rs` (`PROMPT_LIMIT` is `MAX_PROMPT`).
+- **Tests:** unit tests in each crate; component and view tests in GPUI test windows; a real-core view test through the fake ACP agent; transcripts and fixtures; the e2e case `agent-paste-attach` and its Windows counterpart; manual checks for real keys.
+- **Docs:** `docs/code-map.md`, `README.md` (agent zones' attachments), `ui/README.md`, `docs/reference/debug-hooks.md` (the dump's new fields), `docs/manual-checks/README.md`.

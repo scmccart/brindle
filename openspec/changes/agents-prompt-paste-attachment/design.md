@@ -2,161 +2,246 @@
 
 ## Context
 
-See proposal.md for why. What this design rests on, read from `origin/main` on 2026-12-18:
+See proposal.md for why. What this design rests on, read from `origin/main` on 2026-12-18, and revised the same day with the user's answers (section "Decided by the user"):
 
-- **The prompt bound is the server's alone.** `MAX_PROMPT` = 256 KiB is in `remote-agent/src/acp/limits.rs`. `reduce/turn.rs` cleans the text (`brindle_transcript::clean`: each control character but `\n`, `\t` and a `\r` before `\n` becomes U+FFFD, three bytes) and refuses `clean(text).len() > MAX_PROMPT` with `Refused::TooLong`, "the prompt is N bytes, over the limit of 256 KiB". Brindle doesn't check it before sending; the refusal shows beside the input with the text kept. `brindle_transcript::cleaned_len` counts the cleaned length without building it. `src/main.rs` has its own `PROMPT_LIMIT` = 256 KiB for `brindle agent -p`, where a longer prompt is a usage error (`command-line`, and `-p -` reads at most `PROMPT_LIMIT` + 1 bytes).
-- **`AGENT_ATTACH` is gone.** `agents-prompt-images` replaced it with the upload in pieces (`AGENT_UPLOAD_BEGIN`, `_CHUNK`, `_END`; `PromptAttachment::Upload`), raised one text attachment to `UPLOAD_LIMIT` = 5 MiB, the store to `STORE_LIMIT` = 64 MiB a session, and kept `MAX_ATTACHMENTS` = 8 (`transcript/src/event.rs`, `server/core/attachments.rs`). A kept text is stored exactly as sent and cleaned only where it is embedded or shown. The store's keep time is `[agent] attachments_keep_days`, 14 days by default.
-- **How a kept text reaches the agent** (`acp/reduce/attach.rs`): embedded as a `resource` when the agent advertises `promptCapabilities.embeddedContext` and the text is at most `EMBED_LIMIT` = 64 KiB; otherwise a `resource_link` to the kept file. An embedded text's name isn't sent (ACP's embedded resource has no name; `agents-prompt-context` flag 7). `agents-prompt-context`'s captures found every captured agent reads a linked kept file in its default mode, and three of four ask permission first in stricter modes.
-- **The paste today** (`src/agent/view.rs`, `AgentView::paste`, a capture listener for `brindle_ui::TextInputPaste`): when the prompt input's text area is focused, it reads the clipboard into `model::Clipboard { text, image }` and asks the pure `model::paste_plan(clipboard, image_only)` (`src/agent/model/attach.rs`). Only `Paste::Image` stops the event and attaches; `Paste::Text` lets the event go on to the text area, whose `paste` reads the clipboard again and inserts (`ui/src/text_area.rs`; `edit` does nothing while the area is read-only). The text area has no undo.
-- **The draft** (`attach.rs`): `Draft::Text { name, text }`, added by `ChatModel::attach`, which refuses `TooMany` (8) and `TooLong { bytes, limit }` (over `UPLOAD_LIMIT`, raw bytes). A refusal reaches the window's notice line as the `Agent`'s `AttachRefused(String)` event, through `ZoneTreeView` to `Workspace::show_notice`. A pasted image is named `PASTED_IMAGE` = `pasted image`. The prompt input draws each draft as an `AttachmentItem` (a text's detail is its size).
-- **Shown and dumped already:** the conversation's user entry lists a text attachment with its name and size and opens it in the sheet (the first 256 KiB of a longer one, with a line giving the whole size); the dump has `--- draft index=N kind=text name="…" bytes=N "…"` and `--- attached … kind=text id=N name="…" bytes=N state=…`.
+- **The prompt bound is the server's alone.** `MAX_PROMPT` = 256 KiB is in `remote-agent/src/acp/limits.rs`. `reduce/turn.rs` (`prompt`) cleans the text (`brindle_transcript::clean`: each control character but `\n`, `\t` and a `\r` before `\n` becomes U+FFFD, three bytes) and refuses `clean(text).len() > MAX_PROMPT` with `Refused::TooLong`, "the prompt is N bytes, over the limit of 256 KiB". The cleaned text is what the user entry and the queue slot (`Slot::Waiting`, `Slot::Held`) hold. Brindle doesn't check the bound before sending; the refusal shows beside the input with the text kept. `src/main.rs` has its own `PROMPT_LIMIT` = 256 KiB for `brindle agent -p`, where a longer prompt is a usage error.
+- **The prompt message** (`remote-protocol/src/client.rs`): `AgentPrompt { req, session, text, attachments: Vec<PromptAttachment> }` (`AGENT_PROMPT`, type 16, protocol 4), `PromptAttachment::Link { path, name }` or `Upload { upload }` (`#[serde(tag = "kind")]`), attachments left out when empty. Neither it nor `brindle-transcript`'s forms deny unknown fields. The core (`server/core/kept.rs`, `client_agent_prompt`) takes the uploads, turns each into a transcript `Attachment` (`Link { path, name }`, `Text { id, name, bytes }`, `Image { id, name, kind, bytes }`), reads the kept texts and images, and steps `Command::Prompt { text, attachments }`. Transcripts: `remote-protocol/tests/fixtures/client-agent-attach*.hex` and `client-agent-attachments*.hex`; the transcript's `added-user-attachments.json`, `queue-waiting-attachments.json`, `queue-held-attachments.json`.
+- **How a prompt reaches the agent** (`acp/reduce/attach.rs`, `parts`, called by `turn.rs`'s `send_prompt` at send time): the text first as one `Part::Text`, then each attachment in order: a link by its resolved path's URI; a kept text embedded as a `resource` when the agent advertises `promptCapabilities.embeddedContext` and the text is at most `EMBED_LIMIT` = 64 KiB, else a `resource_link` to the kept file; an image whole or as a link. A kept attachment that is gone is left out with a warning notice. `limits.rs` bounds the line (`LARGEST_PROMPT_LINE`) and the queue event (`QUEUE_EVENT`, with `ATTACHMENTS_LEN`).
+- **The upload** (`agents-prompt-images`): `AGENT_UPLOAD_BEGIN`, `_CHUNK`, `_END`, one text up to `UPLOAD_LIMIT` = 5 MiB, the store `STORE_LIMIT` = 64 MiB a session, `MAX_ATTACHMENTS` = 8. The client's `send_plan(text, draft)` (`src/agent/model/attach.rs`) lists the uploads and `PlanPart`s in the draft's order.
+- **The paste today** (`src/agent/view.rs`, `AgentView::paste`, a capture listener for `brindle_ui::TextInputPaste`): it reads the clipboard into `model::Clipboard { text, image }` and asks the pure `model::paste_plan(clipboard, image_only)`. Only `Paste::Image` stops the event; `Paste::Text` goes on to the text area, whose `paste` reads the clipboard again and inserts it normalized (`text-input`'s "Text areas": `\r\n` and `\r` become `\n`, other control characters but tab are dropped). The text area has no undo and one event, `TextAreaEvent::Changed`.
+- **brindle-ui's text input** (`ui/src/text_input.rs`, `ui/src/text_area.rs`): the pure `EditState` holds the text, selection and composition and does every edit; `TextArea` is the entity (focus, actions, mouse, clipboard, input handler) and draws shaped, wrapped rows. Nothing in it holds anything but text.
+- **The draft and its words** (`attach.rs`): `Draft::Text { name, text }`, added by `ChatModel::attach`, which refuses `TooMany` (8) and `TooLong { bytes, limit }` (over `UPLOAD_LIMIT`). A refusal reaches the window's notice line as the `Agent`'s `AttachRefused(String)` event. A pasted image is named `PASTED_IMAGE` = `pasted image`. The prompt input draws each draft as an `AttachmentItem` (a text's detail is its size). Backspace at the very start of the text removes the last attachment.
+- **Shown and dumped already:** the conversation's user entry lists a text attachment under its text with its name and size and opens it in the sheet; the dump has `--- draft index=N kind=text name="…" bytes=N "…"` and `--- attached … kind=text id=N name="…" bytes=N state=…`.
+- **GPUI 0.3.0** has `App::observe_keystrokes`, called after a keystroke is resolved with the action that handled it, if any (`gpui-0.3.0/src/app.rs`).
 
 ## Goals / Non-Goals
 
 **Goals:**
-- A paste that would make the prompt unsendable is kept, whole, as a text attachment, in the same gesture, and the person is told.
-- Nothing new on the wire, in the transcript, in the checkpoint or in the server: the attachment is an ordinary text attachment.
-- Brindle measures a paste by the server's bound and rule, from one constant both sides share.
-- Every refusal is said where it happens; nothing pasted is lost silently.
+- A large paste becomes a text attachment in the same gesture, with a marker at the cursor where it stands in the prompt, so the person writes around it and the agent reads it in that place.
+- Pasting again at once undoes the choice: the text goes in inline.
+- Marker and attachment are one thing: removing either removes both.
+- Brindle measures a paste by the server's bound, from one constant both sides share; every refusal is said where it happens.
+- Each decision a pure function with unit tests (`fcis R1`–`R3`); the wire change pinned by transcripts and fixtures (`process R4`–`R6`).
 
-**Non-Goals:** a first prompt from `brindle agent -p` over the bound (decision 7); typed or edited text that grows past the bound, and text put in the input by other paths (decision 2); opening, editing or turning a draft attachment back into text before it is sent (decision 6); a line-count trigger (decision 1); the terminal's paste and every input other than the agent zone's prompt input; a change to `MAX_PROMPT`, the store's bounds or `EMBED_LIMIT`.
+**Non-Goals:** a first prompt from `brindle agent -p` over the bound (decision 9); typed text that grows past the bound (the server's refusal stays the backstop); opening or editing a draft attachment before it is sent; the terminal's paste and every input other than the agent zone's prompt input; file mentions as tokens (the token is built so they can use it later; not here); a change to `MAX_PROMPT`, the store's bounds or `EMBED_LIMIT`.
 
 ## Layer map
 
 | Part | Kind | Crate and module |
 | --- | --- | --- |
-| `MAX_PROMPT` (moved) | pure, shared constant | `brindle-transcript`, `transcript/src/event.rs`; re-exported by `remote-agent/src/acp/limits.rs`; `src/main.rs`'s `PROMPT_LIMIT` becomes it |
-| `paste_plan(clipboard, image_only, room)` and its `Paste::LongText` arm; `PasteRoom`; `paste_name(drafts)` | pure | `brindle`, `src/agent/model/attach.rs` |
-| `ChatModel::attach_paste(text) -> Result<String, AttachRefusal>` (names and attaches) | GPUI-free model | `src/agent/model/attach.rs` |
-| Reading the clipboard and the text area's text and selection; stopping the event; emitting the notice | shell (entity listener) | `src/agent/view.rs` (`AgentView::paste`), `src/agent/mod.rs` (`Agent::attach_paste`) |
-| The notice line | shell (existing) | `src/zone_view.rs`, `src/workspace.rs` |
-| The attachment item | component (unchanged) | `brindle-ui`, `ui/src/components/attachment.rs` through `PromptInput::set_attachments` |
+| `MAX_PROMPT` (moved); `Attachment`'s `at`; `clean_placed` | pure, shared contract | `brindle-transcript`, `transcript/src/event.rs`; re-exported by `remote-agent/src/acp/limits.rs`; `src/main.rs`'s `PROMPT_LIMIT` becomes it |
+| `PromptAttachment`'s `at` | pure, shared contract | `brindle-remote-protocol`, `remote-protocol/src/client.rs` |
+| Carrying the places into the command; refusing a bad place | shell (core role) | `remote-agent/src/server/core/kept.rs` |
+| Cleaning with places, the prompt's ordered parts | pure (the reducer) | `acp/reduce/turn.rs`, `acp/reduce/attach.rs` |
+| Bounds; the checkpoint's check of a place | pure | `acp/limits.rs`, `acp/checkpoint/state.rs` |
+| Inline tokens: the edit model, deletion reported, the drawing | pure model and component | `brindle-ui`: `text_input.rs` (`EditState`), `text_area.rs` (`TextArea`), `components/attachment.rs` (the compact chip) |
+| `paste_plan`, `PASTE_LINES`, `PASTE_BYTES`, `paste_name`, `paste_labels`, `second_paste`, `send_plan`'s places, the notice words | pure | `brindle`, `src/agent/model/attach.rs` |
+| `ChatModel::attach_paste`, `inline_paste`, removal by marker | GPUI-free model | `src/agent/model/attach.rs` |
+| Reading the clipboard and the area; stopping the event; the keystroke observer; inserting, replacing and removing tokens; the notice | shell (entity listeners) | `src/agent/view.rs` (`AgentView::paste`), `src/agent/mod.rs` (`Agent::attach_paste`) |
+| The user message's marker in place | pure model and view | `src/agent/model/list/blocks.rs` (`user_blocks`), `src/agent/view.rs` |
 
-No crate reference changes: `brindle-transcript` is already in both binaries' lists (`ports R1`, `R3`). The server, the holder and `brindle-remote-protocol` are untouched. Every decision is in `attach.rs`, which is GPUI-free and listed in `tests/architecture.rs`' pure modules (`fcis R1`, `R5`); the listener gathers the clipboard and the text area's state, calls the plan and applies it (`fcis R9`).
+No crate reference changes (`ports R1`–`R3`): `brindle-transcript` and `brindle-remote-protocol` are already in both binaries' lists, and the app already names `brindle-ui`. No platform code (`ports R4`, `R5`). The wire envelope stays in `src/server/client` (`types R9`). Every decision is a pure function or the GPUI-free `EditState`; the listeners gather, call and apply (`fcis R9`).
 
 ## Decisions
 
-### 1. The trigger: the text the input would hold passes the prompt bound (open: the user confirms)
+### 1. The trigger (decided by the user, 2026-12-18)
 
-A paste becomes an attachment when the input's text after the paste, counted as the server counts a prompt, would pass `MAX_PROMPT`:
+A text paste becomes an attachment when the text, as the input would hold it, has more than `PASTE_LINES` = 256 lines or more than `PASTE_BYTES` = 16 KiB, or when inserting it would leave the input's text over `MAX_PROMPT`, counted as the server counts a prompt. Anything smaller inserts as today.
 
 ```rust
-/// What the paste would land in: the input's text and its selection (byte offsets).
+pub const PASTE_LINES: usize = 256;
+pub const PASTE_BYTES: usize = 16 * 1024;
+
+/// What the paste would land in: the area's text (tokens included, as
+/// `TOKEN_CHAR`s) and its selection, in byte offsets.
 pub struct PasteRoom<'a> { pub text: &'a str, pub selection: Range<usize>, pub takes_text: bool }
 
 pub enum Paste {
-    Text(String),          // insert, as before (the text area does it)
-    LongText(String),      // attach it as a text attachment (decision 3)
+    Text(String),                       // insert, as before (the text area does it)
+    Attach { text: String, why: Large }, // attach with a marker (decision 3)
     Image(Draft),
     Nothing,
     Refused(PasteRefusal),
 }
+pub enum Large { Lines(usize), Bytes(usize), PastPrompt(usize) }
+
+pub fn paste_plan(clipboard: Clipboard, image_only: bool, room: &PasteRoom) -> Paste
 ```
 
-- `paste_plan` builds the would-be text (before the selection, the paste, after it) and counts it with `cleaned_len`, so a `\r` at the joint and every control character count exactly as the server's `clean` will. The count stops as soon as it passes `MAX_PROMPT` (a bounded scan, `process R13`): a several-MiB paste costs one pass over at most 256 KiB plus what precedes it, less than the text area's insert would.
-- Text wins over an image as today; long text is `LongText` whatever else the clipboard holds. Paste Image (`image_only`) is unchanged.
-- `takes_text` false (the area is read-only) gives `Nothing` for text: a paste that couldn't insert doesn't attach either.
-- **Why the bound:** only a paste that would be refused changes. Below it the text goes inline, in the prompt, as the person sees it, and an agent never has to read a file; a 64–256 KiB paste turned into an attachment would reach the agent as a link (over `EMBED_LIMIT`), which a stricter permission mode asks about. The prompt input stays editable for everything it can send.
-- *Alternative:* a smaller fixed size (64 KiB, the embedding limit, so each pasted attachment is still embedded; or 16 KiB) or a line count (Claude Code's "[Pasted text +N lines]"), keeping the input short and readable. It changes what an agent receives for text that is sendable today, and it makes "turn it back into text" (decision 6) worth building. Rejected for now; it is a one-constant change in `paste_plan` if the user prefers it.
-- *Alternative:* ask each time (a dialog: attach, or cancel). Rejected: the only other outcome is a refusal at send.
+- `Clipboard` gains `inline: String`, the text as the area would insert it (`brindle_ui::text_input::many_lines`, which the listener calls): lines and bytes are counted on it, so a CRLF log counts as the person will see it. `Attach.text` is the clipboard's text as copied: the attachment keeps the bytes whole.
+- Lines are `inline.lines().count()`; bytes are `inline.len()`. The prompt check builds nothing: it adds the room's cleaned length outside the selection (tokens counted as nothing, decision 3) to the inline text's, by `cleaned_len`, stopping as soon as the sum passes `MAX_PROMPT` (a bounded scan, `process R13`).
+- `Large` names which rule fired, first match in that order, for the notice (decision 4) and for decision 5 (a `PastPrompt` attachment can't be inlined).
+- Text wins over an image as today; large text is `Attach` whatever else the clipboard holds. Paste Image (`image_only`) is unchanged. `takes_text` false gives `Nothing` for text.
+- The constants are pure code beside `paste_plan`, with unit tests at each edge (256 and 257 lines, 16 KiB and one byte more, `MAX_PROMPT` and one byte more).
 
-### 2. No question, a notice; typed text keeps the server's refusal
+### 2. The name and the labels (decided by the user, 2026-12-18)
 
-- The paste is attached at once and the window's notice line says so: `the pasted text is 300 KiB, over the 256 KiB a prompt's text takes, so it is attached as "pasted text"`. An attachment appearing where text was expected is behaviour the person didn't ask for, so it is never silent (`railway R6`).
-- The notice reaches the line by the event refusals already use. `AttachRefused(String)` is renamed `AttachNotice(String)` (it carries a line for the notice, a refusal or not); `ZoneTreeView` and `Workspace` pass it on unchanged.
-- **Typed text** can't realistically pass 256 KiB, and other ways text enters the input (a launch's `-p` draft, a held prompt taken back, `--send`) are already within the bound or are debug steps. The server's `TooLong` refusal stays the backstop, beside the input with the text kept. *Alternative:* a reason-line action "Attach as text" on that refusal (G2's slot); rejected as a second path for a case paste now covers.
+- `paste_name(drafts: &[Draft]) -> String` (pure): `pasted text` when no draft has that name, else `pasted text N` for the smallest N ≥ 2 that none has. `PASTED_TEXT` sits beside `PASTED_IMAGE`.
+- `paste_labels(name, lines, bytes) -> PasteLabels { row, marker }` (pure): the attachment row's item reads `pasted text · 412 lines · 21 KiB` (its detail `412 lines · 21 KiB`, sizes in the words the row already uses for a text's size), and the marker reads `pasted text · 412 lines`. A one-line paste says `1 line`.
+- `Draft::Text` gains the line count it was pasted with (`lines: Option<usize>`, `None` for a text attached any other way, whose row stays the size alone).
 
-### 3. Bounds and what the person sees past them
+### 3. The marker: an inline token at the cursor (decided by the user, 2026-12-18)
 
-The pasted attachment is a `Draft::Text` and takes `ChatModel::attach`'s checks unchanged:
+An attachment made from a paste has a marker: an atomic token in the prompt's text, at the cursor (replacing the selection), drawn as a compact Attachment chip reading `pasted text · N lines`. The person writes before and after it; the agent receives the attachment at the marker's place (decision 6).
+
+**In `brindle-ui` (gap G37, decision 11):**
+
+```rust
+/// A token's stand-in in an `EditState`'s text: one char, so the cursor,
+/// selection, word motion and deletion treat a token as one unit.
+pub const TOKEN_CHAR: char = '\u{FFFC}';
+
+pub struct InlineToken { pub id: u64, pub label: SharedString }
+
+impl EditState {
+    pub fn insert_token(&mut self, token: InlineToken);          // at the cursor, replacing the selection
+    pub fn remove_token(&mut self, id: u64) -> bool;
+    pub fn replace_token(&mut self, id: u64, text: &str) -> bool; // the token becomes text, cursor after it
+    pub fn tokens(&self) -> impl Iterator<Item = (usize, &InlineToken)>; // byte offset, in order
+}
+```
+
+- The n-th `TOKEN_CHAR` in the text is the n-th token, so the list and the text can't disagree about order. Text arriving any other way (typing, paste, an input method, `set_text`) has `TOKEN_CHAR` replaced by U+FFFD, so only `insert_token` makes one.
+- Every edit that removes token characters (backspace or delete over one, a deleted, cut or typed-over selection) drops those tokens from the list, and `TextArea` emits a new `TextAreaEvent::TokensRemoved(Vec<u64>)` after `Changed`. Copy and cut put each token's label in the clipboard text. An input method's composition never spans a token: inserting one ends the composition first.
+- `TextArea` lays out each token as an inline box the width of its chip (the label at the chip's size plus its padding, within the row's line height) and paints the chip there; the wrap map treats it as one unbreakable glyph. Its accessible value reads the label. The owner gets `insert_token`, `remove_token`, `replace_token`, `tokens` and `text` through the area, and `TextArea::revision()`, a counter bumped by every change of text, selection or cursor, for decision 5.
+- The chip is `brindle-ui`'s Attachment item at its compact size (file-text icon, label, no remove mark), so the marker and the row's item read as one thing.
+
+**In the app:**
+
+- `Draft::Text` gains `marker: Option<Marker>` (`Marker(u64)`, the token's id, unique in the zone's life). `ChatModel::attach_paste(text, lines) -> Result<Pasted, AttachRefusal>` names the draft, gives it a new marker, and adds it through `attach` (its `TooMany` and `TooLong` unchanged); `Agent::attach_paste` emits the notice and the view inserts the token with `paste_labels`' marker label.
+- **Marker and attachment are one.** `TokensRemoved` makes the model remove each draft whose marker is named. Removing a draft any other way (its remove mark, Clear Attachments, backspace at the very start of the text, a send that clears the draft) returns its marker, and the view removes the token. Neither is left alone, and the pure model tests check both ways.
+- The prompt's text for sending is the area's text with each `TOKEN_CHAR` taken out; `send_plan(text, tokens, draft)` gives each marked draft the byte offset where its token stood in that text (decision 6). A token whose draft is gone can't exist (the rule above), and `send_plan` drops a stray `TOKEN_CHAR` should one appear.
+- The input's dump line shows a token as `[[LABEL]]`; the `--- draft` line gains `lines=N` and `at=N` (the token's offset in the sendable text) for a marked draft.
+
+### 4. The notice
+
+The paste is attached at once and the window's notice line says so. `AttachRefused(String)` is renamed `AttachNotice(String)` (a line for the notice, a refusal or not); `ZoneTreeView` and `Workspace` pass it on unchanged. The words are pure, beside `AttachRefusal::text`:
+
+| Case | Notice |
+| --- | --- |
+| `Large::Lines` or `Large::Bytes` | `the pasted text (412 lines, 21 KiB) is attached as "pasted text"; paste again to insert it as text` |
+| `Large::PastPrompt` | `the pasted text is 300 KiB, and the prompt would pass the 256 KiB its text takes, so it is attached as "pasted text"` |
+| a second paste refused (decision 5) | `inserting "pasted text" would pass the 256 KiB a prompt's text takes, so it stays attached` |
+| over `UPLOAD_LIMIT`, `TooMany` | as today, with `what` = `the pasted text` |
+
+### 5. Pasting again inserts the text (decided by the user, 2026-12-18; replaces "no undo")
+
+Pasting again immediately, with no other action in between (no typing, cursor move, pointer press or other key), replaces the marker with the text inline and drops the attachment.
+
+```rust
+pub struct LastPaste { pub marker: Marker, pub revision: u64 }
+
+pub enum SecondPaste {
+    Inline { marker: Marker, text: String }, // replace the token with `text`, remove the draft
+    TooLong { name: String },                // said on the notice line; the attachment stays
+    No,                                      // not a second paste: decide it as a first
+}
+pub fn second_paste(last: Option<&LastPaste>, revision: u64, clipboard: &Clipboard, room: &PasteRoom, draft: &[Draft]) -> SecondPaste
+```
+
+- It is a second paste when `last` is set, the area's revision is the one recorded right after the token went in, the marked draft is still there, and the clipboard's text is the draft's text. Then it is `Inline` with the clipboard's inline text, unless the room's text without the token plus that text would pass `MAX_PROMPT`, which is `TooLong` (always so for a `PastPrompt` attachment).
+- **The shell:** `AgentView::paste` asks `second_paste` before `paste_plan`. On `Inline` it calls `replace_token` and `ChatModel::inline_paste(marker)` (which removes the draft and returns nothing to remove from the area); on `TooLong` it emits the notice and changes nothing. `LastPaste` is set after a paste that attached, and cleared by: any keystroke `observe_keystrokes` reports whose action isn't `TextInputPaste`, a pointer press in the zone, the area losing focus, a second paste of either outcome, and any revision change (which `second_paste` checks itself). The keystroke observer fires after the paste's own dispatch, so the paste that set `LastPaste` doesn't clear it.
+- A third paste is a first paste again: it is decided by `paste_plan`, so it attaches anew.
+
+### 6. The agent gets ordered blocks; protocol 4 carries the places (decided by the user, 2026-12-18)
+
+The server sends the ACP prompt as the text before the marker, the attachment's block at the marker's place (an embedded `resource`, or a `resource_link` for an agent without `embeddedContext` or a text over `EMBED_LIMIT`), then the text after.
+
+**Wire (`brindle-remote-protocol`, protocol 4 amended in place):**
+
+```rust
+pub enum PromptAttachment {
+    Link { path: String, name: String, #[serde(default, skip_serializing_if = "Option::is_none")] at: Option<u64> },
+    Upload { upload: u64, #[serde(default, skip_serializing_if = "Option::is_none")] at: Option<u64> },
+}
+```
+
+`at` is the attachment's place: a byte offset into `AgentPrompt.text`, on a char boundary, at most the text's length. An attachment without one goes after the text, as today. Every kind may carry one, so a later file mention needs no wire change; this change sets it only for a pasted text's upload. Two attachments at one place go in the list's order.
+
+**Transcript (`brindle-transcript`):** each `Attachment` kind gains the same `at: Option<u64>`, left out when `None`, an offset into the cleaned text of the user entry (the whole text the entry's `Added` and `Appended` events fold to) or of the queue slot that holds it. So the entry keeps the places for a replay and the bubble (decision 7), and a queued or held prompt keeps them until it is sent.
+
+**Core and reducer (`brindle-remote-agent`):**
+
+- `client_agent_prompt` (`server/core/kept.rs`) carries each `at` into the transcript `Attachment` it makes.
+- `prompt` (`reduce/turn.rs`) replaces `clean(text)` with `clean_placed(text, &places) -> Result<(String, Vec<u64>), BadPlace>` (pure, `brindle-transcript` beside `clean`): it cleans the whole text, as `clean` does, and maps each place into the cleaned text. A place past the text or inside a char is refused as `Refused::BadPlace { at }` (`an attachment's place N isn't in the prompt's text`), answered to the client as an `ERROR` on its request, with the client's text and draft kept, as any refused prompt (`railway R6`); no place reaches the reducer unchecked, and decoding never panics (`railway R5`). The `MAX_PROMPT` check is on the cleaned text as today: a marker takes no bytes.
+- `attach::parts` (`reduce/attach.rs`): with no placed attachment, exactly as today (one `Part::Text`, then the attachments), so every existing ACP transcript stays byte for byte. With placed ones, the cleaned text is split at the places (stable order: by place, then list order): each non-empty piece is a `Part::Text`, each placed attachment's part stands at its place, and the unplaced follow in list order. A placed attachment that is gone is left out with the existing notice, its neighbouring pieces joined into one `Part::Text`.
+
+**Bounds (`acp/limits.rs`, `process R13`):** at most `MAX_ATTACHMENTS` + 1 text parts and the attachments' parts: `LARGEST_PROMPT_LINE`'s derivation adds a text part's JSON overhead per placed attachment; `ATTACHMENTS_LEN` adds `,"at":` and a `u64` per attachment, which moves `QUEUE_EVENT` and the user entry's measure; limits rows pin each figure, and the asserts under `MAX_EVENT` and `ENTRY_LIMIT` stay. The checkpoint decoder (`acp/checkpoint/state.rs`) refuses an attachment whose `at` isn't a char boundary of its entry's or slot's text (`refuses what this core wouldn't write`).
+
+**Versions (`process R4`–`R6`, `R15`):** protocol 4, the transcript and checkpoint format 2 are unreleased, and the user treats them as amendable in place: no new version, no `Welcome` flag. Neither side denies unknown fields, so an older dev core ignores `at` and sends the attachment after the text, and an older dev client lists a placed attachment under the bubble: degraded, nothing lost. Pinned by a new client transcript `client-agent-attach-placed.hex` (upload, a prompt with `at`, the user entry's `Added` with `at`, a refused bad place), decode tests in `client.rs` for `"at"` absent, set, negative and a string, new transcript fixtures `added-user-placed.json`, `queue-waiting-placed.json` and `queue-held-placed.json`, fold and fuzz cases, ACP prompt-line tests in `attach.rs` and a reducer transcript test of the ordered blocks for an agent with and without `embeddedContext`. Every existing fixture stays byte for byte.
+
+**A core restart, a Brindle crash and an upgrade** (`process R1`–`R3`, `R12`): the places live in the user entry and the slot, so a restart restores them with the checkpoint, a reattach replays them, and an upgrade moves them with the log. An unsent draft (its tokens and attachments) is lost with a Brindle crash, as unsent text is. The holder sees opaque bytes (`process R1`).
+
+### 7. The sent message shows the marker in place
+
+`user_blocks` (`src/agent/model/list/blocks.rs`) splits a user entry's text at its placed attachments' `at`s, and the view draws each as the same compact chip inline in the message's text. The transcript's `Attachment::Text` carries a name and a size but no line count, so the sent chip reads `pasted text · 21 KiB` (pure, `placed_label(attachment)`); adding the line count to the transcript isn't worth a field. Pressing it opens the attachment in the sheet, as the listed item does. A placed attachment isn't listed again under the text; unplaced ones are listed as today. The dump's `--- attached` line gains `at=N`.
+
+### 8. Bounds and what the person sees past them
 
 | Bound | Past it |
 | --- | --- |
-| `UPLOAD_LIMIT` 5 MiB, raw bytes as pasted | `AttachRefusal::TooLong`: `the pasted text is 6 MiB, and an attachment takes at most 5 MiB` on the notice line |
-| `MAX_ATTACHMENTS` 8 | `AttachRefusal::TooMany`: `a prompt takes at most 8 attachments` |
-| `STORE_LIMIT` 64 MiB a session | the server's `StoreFull` at `AGENT_UPLOAD_BEGIN`, beside the input, text and draft kept, as for any attachment |
+| `UPLOAD_LIMIT` 5 MiB, raw bytes as pasted | `AttachRefusal::TooLong` on the notice line; nothing inserted or attached |
+| `MAX_ATTACHMENTS` 8 | `AttachRefusal::TooMany` on the notice line; nothing inserted or attached |
+| `STORE_LIMIT` 64 MiB a session | the server's `StoreFull` at `AGENT_UPLOAD_BEGIN`, beside the input, text, tokens and draft kept |
+| `MAX_PROMPT` on a second paste | decision 5's `TooLong`, the attachment kept |
+| A place the server can't read | `Refused::BadPlace` beside the input, text and draft kept (a client bug, never expected) |
 
-- A refused long paste inserts nothing: the event is stopped whatever the outcome, since the text would be refused at send anyway. The input is unchanged (`railway R6`, `R8`: the action, then the cause).
-- 5 MiB holds a paste of several MiB; the store's 64 MiB holds a dozen of them a session, and log trims and discarded prompts free their files.
-- `ChatModel::attach_paste(text)` names the draft (decision 4), calls `attach`, and returns the name or the refusal; `Agent::attach_paste` turns either into the notice's words. The words are pure functions beside `AttachRefusal::text`, with `what` = `the pasted text`.
+A refused large paste inserts nothing: inserting what the person didn't choose would be a second surprise (`railway R6`, `R8`).
 
-### 4. The name: `pasted text`, numbered (open: the user confirms)
+### 9. `brindle agent -p` stays bounded (decided by the user, 2026-12-18)
 
-- `paste_name(drafts: &[Draft]) -> String` (pure): `pasted text` when no draft has that name, else `pasted text N` for the smallest N ≥ 2 that none has. `PASTED_TEXT` sits beside `PASTED_IMAGE`.
-- The row's detail is the text's size, as for every text item; the conversation lists the name and size; the sheet opens it (the first 256 KiB, with the whole size). Nothing new is drawn.
-- **Why:** it matches `pasted image`, says where the text came from, and two pastes in one prompt stay apart. The agent rarely sees the name: an embedded text carries no name, and a link names the file.
-- *Alternative:* the paste's first non-blank line, cut to `MAX_ATTACHMENT_NAME` (`error[E0308]: mismatched types`), which says what the text is. Rejected as the default: a log's first line is often a timestamp or a blank banner, and names of different pastes can collide.
+A `-p` prompt over 256 KiB stays a usage error, now measured by the shared `MAX_PROMPT` (`PROMPT_LIMIT` becomes it). A first prompt carries no attachments, and a hand-off to a running Brindle is one request of at most 1 MiB.
 
-### 5. How it travels: the existing upload, no wire change (`process R4`–`R6`)
+### 10. The spec's shape
 
-- At send, `send_plan` makes an `Upload { kind: Text, … }` of the draft as for any text: `AGENT_UPLOAD_BEGIN`, pieces of at most `MAX_PIECE`, `AGENT_UPLOAD_END`, then `AGENT_PROMPT` naming it. The prompt input shows the send's progress and can stop it ("Sending attachments shows progress and can be stopped").
-- The log, the queue slot and the checkpoint hold `Attachment::Text { id, name, bytes }`; the store keeps the bytes for the session and `attachments_keep_days` after it.
-- **No version meets anything new:** client protocol 4, the transcript forms and checkpoint format 2 are untouched, so no fixture changes and no transcript test is added (`process R4`–`R6`, `R15`). *Rejected:* recording that an attachment came from a paste (`Attachment::Text { origin }`), which would amend protocol 4 and the transcript for a fact only the name needs to show.
-- **A core restart, a Brindle crash and an upgrade** (`process R1`–`R3`, `R12`) do to it what they do to any text attachment: a sent one is a file and a reference, kept across all three; an unsent draft is lost with a Brindle crash, as unsent text is, and an upload cut off by a crash or restart leaves no file.
+- `agent-zones` gains "A large paste becomes a text attachment", "A pasted attachment's name and labels", "A pasted attachment's marker", "Pasting again inserts the text", "A large paste that can't be attached is said" and "A placed attachment in the conversation"; "Pasting an image" (MODIFIED) points text to the new requirement, reworded to stay within 500 characters with its scenarios kept; "Attachments in the conversation" (MODIFIED) leaves placed ones to their place.
+- `agent-sessions` gains "An attachment's place in a prompt" and "A placed attachment is kept with its place"; "Prompts carry attachments" (MODIFIED) sends a placed one at its place.
+- `text-input` gains "Inline tokens in a text area"; `ui-components` gains "Inline attachment tokens".
+- `command-line` needs none: `-p` is unchanged.
 
-### 6. No undo, opening or editing before sending
+### 11. Design system (`design R1`–`R3`, `R8`)
 
-- The draft attachment is removed as any is: backspace at the start of the text, its remove mark, Clear Attachments. Then the person can paste a shorter text.
-- **Why not "turn it back into text":** with decision 1's trigger, the text it would turn back into passes the bound and would be refused at send. *Alternative:* a Paste as Text action that always inserts, and opening a draft text in the sheet to read it before sending. Both are worth building only with a smaller trigger (decision 1's alternative); opening a draft is a follow-up for every text draft, not only pasted ones, and would be its own proposal-only change.
+| Part | Follows | Difference | Kind |
+| --- | --- | --- | --- |
+| The pasted text's item in the prompt input's row (a text icon, `pasted text`, `412 lines · 21 KiB`, the remove mark) | AI Elements Prompt Input's attachments, https://ui.shadcn.com/docs/ai-elements/radix/prompt-input, drawn with shadcn's Attachment, https://ui.shadcn.com/docs/components/attachment, as every draft item is | a line count in the detail | follows (a detail is the owner's text) |
+| A large text paste attached, with an inline marker token in the prompt text | Prompt Input attaches what a paste holds only for files; a textarea paste of text is inserted; no reference part holds a token in a textarea | **gap G37, approved by the user 2026-12-18**: a text paste past the owner's thresholds is attached by the owner, and `brindle-ui`'s text input holds atomic inline tokens (one cursor and Backspace unit, drawn as a compact Attachment chip), reusable by file mentions later. The token and the chip are a Brindle addition, marked in `brindle-ui` and listed in `ui/README.md` (`design R8`) | approved gap |
+| The marker in the sent message | the same chip, inline in the Message's text (https://ui.shadcn.com/docs/ai-elements/radix/message) | under G37 | approved gap |
+| The notice saying it was attached | the window's notice line, as attach refusals already use | — | follows |
 
-### 7. `brindle agent -p` stays bounded (open: the user confirms)
+G37 is the next free id: G33 to G35 are taken by open changes (`agents-prompt-list-editing`, `agents-git-status`), and G36 is named, as unused, by `agents-quota-status`. Task 1.1 re-checks it and re-reads the pinned Prompt Input for any handling of pasted text.
 
-- A `-p` prompt over 256 KiB stays a usage error, now measured by the shared `MAX_PROMPT` (`PROMPT_LIMIT` becomes it).
-- **Why:** a first prompt carries no attachments (`agents-prompt-context` and `agents-prompt-images` left them off `-p`); a hand-off to a running Brindle is one request of at most 1 MiB, so a several-MiB attachment would need its own path there; and `-p -` reading a file is better served by `brindle agent … -p 'look at this'` with the file attached once the zone is open, or by a link.
-- *Alternative:* `-p` over the bound (and `-p -` up to 5 MiB) becomes the text `see the attached text` with a `pasted text` attachment. It needs attachments on the first prompt (the early-prompt path, `Early::Typed`), a larger hand-off request or a file passed by path, and e2e cases for both launch routes. A change of its own if wanted.
+### 12. Tests (`testing R1`, `R13`)
 
-### 8. The spec's shape
-
-- Three requirements are added to `agent-zones` ("A long paste becomes a text attachment", "A pasted attachment's name", "A long paste that can't be attached is said").
-- "Pasting an image" says paste "SHALL insert the text, as before". Its description is 494 characters, so it can't take a clause under MODIFIED without passing the 500-character bound, and splitting it isn't this change's to do. The new requirement says long text is attached "whatever else the clipboard holds" and has the text-and-image scenario, so the two read together. When the user next has `agent-zones` split for length, "Pasting an image" should point to it.
-- `agent-sessions`, `ui-components` and `command-line` need no delta: the server takes the attachment as any text, the item draws as any item, and the dump's lines already show its name and size.
-
-### 9. Failures (`railway R6`, `R8`)
-
-| Failure | Where it shows |
-| --- | --- |
-| A paste over 5 MiB | the notice line, with its size and the limit; nothing inserted or attached |
-| A ninth attachment | the notice line; nothing inserted or attached |
-| The store is full at send | beside the input, text and draft kept (existing) |
-| The kept text is gone when a queued prompt is sent | a warning notice in the conversation, the prompt sent without it (existing) |
-| The agent won't read the linked file, or asks first | the agent's reply or its permission request, shown as any (existing) |
-
-### 10. Design system (`design R1`–`R3`, `R8`)
-
-| Part | Follows | Difference |
-| --- | --- | --- |
-| The pasted text's item in the prompt input's row (a text icon, `pasted text`, its size, the remove mark) | AI Elements Prompt Input's attachments, https://ui.shadcn.com/docs/ai-elements/radix/prompt-input, drawn with shadcn's Attachment, https://ui.shadcn.com/docs/components/attachment, as every draft item is | none: a new name and detail only |
-| A paste of long text becoming an attachment, not inserted | Prompt Input attaches what a paste holds only for files (its paste handler takes clipboard files); a textarea paste of text is inserted | **gap G37, to approve**: on Prompt Input, a text paste that would pass the owner's bound is the owner's to attach. Behaviour only, decided and applied by the app (`AgentView::paste` stops `TextInputPaste` before the text area), so no `brindle-ui` component, variant or option changes and nothing is a Brindle addition (`design R8`); listed in `ui/README.md`'s gaps once approved |
-| The notice saying it was attached | the window's notice line, as attach refusals already use | none |
-| The user entry's attachment and its sheet | as built by `agents-prompt-context` and `agents-prompt-images` | none |
-
-G37 is the next free id: G33 to G35 are taken by open changes (`agents-prompt-list-editing`, `agents-git-status`), and G36 is named, as unused, by `agents-quota-status`; G37 avoids any doubt. The pinned reference's paste behaviour was read from its docs' description, not re-fetched for this design: task 1.1 re-checks it before G37 is put to the user as a gap.
-
-### 11. Tests (`testing R1`, `R13`)
-
-- **Unit** (`attach.rs`): `paste_plan` at the bound and one byte over, with a selection replaced, with control characters and a `\r`/`\n` joint, with an image too, read-only, Paste Image unchanged; `paste_name` with none, one, a gap in the numbers, and an image named `pasted image`; `attach_paste` with its refusals; the notice words. `MAX_PROMPT`'s move is pinned by the existing reducer tests and `src/main.rs`'s `-p` tests.
-- **View** (GPUI test window, `src/agent/view/tests.rs`): a 300 KiB clipboard string pasted with `TextInputPaste` leaves the input's text, adds `pasted text` with its size, and emits the notice; a small paste inserts; a 6 MiB paste emits the refusal and changes nothing; eight attachments refuse a ninth; a read-only input takes nothing.
-- **Real core** (`src/agent/view/tests/real_core/`, the fake ACP agent): a pasted 300 KiB text sent with `why?` reaches the agent as a link to a kept file holding all of it, and the user entry lists `pasted text`.
-- **E2E:** `agent-paste-attach` (task 4.1): a terminal command's 300 KiB of output copied with Copy Last Command Output, pasted in an agent zone with `text_input_paste`, then sent.
-- **Manual:** none new: ctrl-v in the prompt input is the same action the e2e case and view test run, and the system clipboard is reached in the e2e case.
+- **Unit, `brindle-transcript`:** `clean_placed` at the text's ends, past it, inside a char, across a control character (three bytes) and a `\r\n`; the fixtures' round-trips.
+- **Unit, `brindle-remote-agent`:** `parts` with places at the start, the middle, the end, two at one place, one gone, with and without `embeddedContext`, and no place giving today's line; `prompt` refusing a bad place; limits rows; the checkpoint's refusal.
+- **Unit, `brindle-ui`:** `EditState` tokens: insert at the cursor and over a selection, motion and word motion past a token, backspace and delete over one, a selection over two removing both, typed-over and cut selections, `TOKEN_CHAR` arriving as text replaced, `replace_token`, the composition ended, copy giving labels, the order kept.
+- **Unit, the app (`attach.rs`):** `paste_plan` at each threshold and one over (lines, bytes, `MAX_PROMPT`), a CRLF paste counted as inserted, a replaced selection counted out, tokens counted as nothing, an image too, read-only, Paste Image unchanged; `paste_name`; `paste_labels`; `second_paste` (same revision and text, a moved cursor, another clipboard text, a removed draft, past `MAX_PROMPT`); `send_plan`'s places; removal both ways; the notice words.
+- **Component (`brindle-ui`):** the gallery's text area holds a token (`ui/examples/gallery`), and its `--check` scenarios press backspace over it and read the event; view tests of `TextArea` in a GPUI test window for drawing, wrapping a token, and `TokensRemoved`.
+- **View (GPUI test window, `src/agent/view/tests.rs`):** a 300-line paste into `why?` with the cursor after `why` puts the token there and the item `pasted text · 300 lines · …` in the row, with the notice; a second `TextInputPaste` inlines it and empties the row; a keystroke between makes the second paste attach `pasted text 2`; backspace over the token removes the item; the item's remove mark removes the token; a 2 KiB paste inserts; past `MAX_PROMPT` the second paste is refused with the notice; a 6 MiB paste and a ninth attachment are refused; a read-only input takes nothing.
+- **Real core** (`src/agent/view/tests/real_core/`, the fake ACP agent): `look at [token] and fix it` reaches the agent as a text block `look at `, the attachment's block, and ` and fix it`, for an agent with and without `embeddedContext`; the user message shows the chip in place.
+- **E2E:** `agent-paste-attach` (task 6.1) and its Windows counterpart.
+- **Manual:** ctrl-v twice in a row with the real keyboard, and a real pointer press between two pastes (the keystroke observer and the pointer rule can't be reached without real input); the token's look against a real font. Listed in `docs/manual-checks/README.md`.
 
 ## Risks / Trade-offs
 
-- [A pasted attachment over 64 KiB reaches the agent as a link, which a strict permission mode asks about] → before this change the prompt was refused outright; the request is shown and answered as any, and the store's directory is named in `additionalDirectories` where an agent offers it (`agents-prompt-context` decision D-cap-1).
-- [The person may not expect an attachment] → the notice says what happened and why, and the item can be removed at once.
-- [A paste of several MiB is read and scanned on the UI thread] → the clipboard read was already there; the scan stops at the bound, and the text area no longer lays out the text. The upload goes in pieces off the UI thread as today.
-- [Kept pasted text may hold secrets and stays on disk 14 days after its session] → as for every text attachment: a private directory, `attachments_keep_days = 0` to remove it with the session, and the README says where it is.
-- ["Pasting an image" reads alone as "text always inserts"] → decision 8; the new requirement covers the case explicitly.
+- [A pasted attachment over 64 KiB reaches the agent as a link, which a strict permission mode asks about] → for text that could have gone inline, the person pastes again to inline it.
+- [A copy of text holding a token gives its label, so cut and paste of a marker loses the attachment] → the cut removes the attachment as a backspace would, and the pasted label says what it was; moving a marker by cut and paste is out of scope.
+- [An older dev core ignores `at`] → the attachment goes after the text, as before this change: nothing is lost (decision 6).
+- [The token's drawing needs an inline box in the text area's shaped rows] → `TextArea` already maps display offsets for a composition; task 2.2 confirms the layout in GPUI 0.3.0 before the app's tasks start.
+- [A paste of several MiB is read and scanned on the UI thread] → the clipboard read was already there; the scans stop at their bounds, and the text area no longer lays out the text.
+- [Kept pasted text may hold secrets and stays on disk 14 days after its session] → as for every text attachment.
 
 ## Migration Plan
 
-Nothing to migrate: no state, wire or config changes. Rolling back removes the trigger, and a long paste is inserted and refused at send again.
+Nothing to migrate: protocol 4, the transcript and the checkpoint are unreleased and amended in place. Rolling back removes the trigger and the places; a long paste is inserted again.
 
-## Open decisions for the user
+## Decided by the user
 
-Each with the recommendation first:
+Answered 2026-12-18; each decision above is written as decided. Decisions 5 and 11 of the first design (no wire change; no `brindle-ui` change) are void.
 
-1. **The trigger (decision 1).** Recommended: a paste becomes an attachment only when the input's text after it would pass the 256 KiB prompt bound. Alternative: a smaller size (64 KiB, or 16 KiB) or a line count, which would also want a Paste as Text action (decision 6).
-2. **The name (decision 4).** Recommended: `pasted text`, then `pasted text 2`, … in one draft. Alternative: the paste's first non-blank line, cut to the name bound.
-3. **`brindle agent -p` (decision 7).** Recommended: stays a usage error past 256 KiB. Alternative: a `-p` (and `-p -`) over the bound becomes a short prompt with the text attached, in a change of its own.
-4. **Gap G37 (decision 10).** Recommended: approve a text paste that would pass the prompt bound being attached by the owner (behaviour on Prompt Input, nothing new drawn, the notice line saying so). Not built until answered (`design R3`).
+1. **The trigger** (decision 1): a paste of more than 256 lines or more than 16 KiB becomes an attachment, and so does any paste that would push the prompt past `MAX_PROMPT`; a smaller one stays inline.
+2. **The name** (decision 2): `pasted text`, `pasted text 2`, …; the chip shows the line count and size (`pasted text · 412 lines · 21 KiB`).
+3. **Marker and double paste** (decisions 3 and 5, replacing "no undo"): the attachment's marker is an inline atomic token at the cursor in the prompt text; pasting again immediately, with no other action in between, replaces the marker with the inline text and drops the attachment, refused on the notice line past `MAX_PROMPT`; marker and attachment are one; the sent message shows the marker in place.
+4. **Ordered blocks** (decision 6): the agent gets the text before, the attachment at the marker's place, the text after; protocol 4's prompt message gains the places, amended in place with fixtures and transcript tests.
+5. **`brindle agent -p`** (decision 9): unchanged, a usage error past the shared `MAX_PROMPT`.
+6. **Gap G37** (decision 11): approved and expanded: the attach behaviour, plus atomic inline tokens in `brindle-ui`'s text input, drawn as a compact Attachment chip, reusable by file mentions later.
