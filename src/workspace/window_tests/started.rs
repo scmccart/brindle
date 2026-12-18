@@ -7,6 +7,7 @@
 //! with no session behind them.
 
 use super::*;
+use crate::start_dir::Requested;
 use crate::zone_view::{NewTerminal, TestStarts};
 
 /// A window whose terminals' starts are recorded, each terminal fed by the
@@ -124,7 +125,7 @@ fn spawned(asked: &NewTerminal, config: &Config, home: &Path) -> String {
         "{} {:?} {:?}: {} {:?} in {} with {}",
         asked.profile.name,
         asked.command,
-        asked.cwd,
+        asked.dir(),
         request.command.as_deref().unwrap_or("none"),
         request.args,
         request.cwd.as_deref().unwrap_or("none"),
@@ -170,6 +171,64 @@ fn a_new_tabs_and_a_splits_starts_ask_for_their_profile_directory_command_and_en
     assert_eq!(spawned(tab, &config, &home), "Other None None: sh [\"-i\"] in /var with other");
     assert_eq!(spawned(split, &config, &home), "Other None None: sh [\"-i\"] in /var with other");
     assert_eq!(s.sinks.len(), 5, "a fed terminal for each start");
+}
+
+/// `remotes-default-directory` 4.1 and the `remote-connections` and `tabs`
+/// scenarios: a new tab of a profile on a remote starts in the directory
+/// the order gives. `A8` has `cwd = "/srv/app"`: from a local zone the
+/// profile's `A8 shell` starts there, its `A8 logs` (which sets `cwd`) in
+/// `/var/log`, and a remote with no `cwd` (`plain`) in `~`; a directory
+/// asked for wins over the remote's, unless it means nothing on a remote.
+/// Every request names a directory.
+#[test]
+fn a_new_tab_on_a_remote_starts_in_the_directory_the_order_gives() {
+    const REMOTES: &str = "[[profiles]]\nname = \"Shell\"\ncommand = \"/bin/sh\"\n\n\
+                           [[profiles]]\nname = \"A8 shell\"\nremote = \"A8\"\n\n\
+                           [[profiles]]\nname = \"A8 logs\"\nremote = \"A8\"\ncwd = \"/var/log\"\n\n\
+                           [[profiles]]\nname = \"plain shell\"\nremote = \"plain\"\n\n\
+                           [remotes.A8]\ntype = \"ssh\"\nhost = \"a8\"\ncwd = \"/srv/app\"\n\n\
+                           [remotes.plain]\ntype = \"ssh\"\nhost = \"plain\"\n";
+    let mut s = Started::new(REMOTES);
+    let config = s.config();
+    s.starts.take_terminals();
+    // What the next start asked for, and the directory its request names.
+    let open = |s: &mut Started, action: &str| {
+        s.action(action);
+        let asked = s.starts.take_terminals();
+        let [start] = asked.as_slice() else { panic!("not one start: {asked:?}") };
+        let request = start.spawn_request(&config, None);
+        (start.cwd.clone(), request.cwd)
+    };
+    let some = |dir: &str| Some(dir.to_string());
+    // From a local zone: the active zone's directory means nothing there.
+    assert_eq!(open(&mut s, "new_tab_with_profile_2"), (None, some("/srv/app")), "the remote's default");
+    // A directory asked for (`-d`, a restore's, a split's zone) is the
+    // order's first rung. (Following a shell on `A8` that reports its
+    // directory needs a real session: `start_dir`'s table covers it.)
+    s.w.ws.update_in(s.w.cx, |ws, window, cx| {
+        let launch = LaunchRequest { profile: 1, with: LaunchWith::Profile, cwd: Some(PathBuf::from("/srv/web")) };
+        ws.launch(launch, window, cx);
+    });
+    s.keep_sinks();
+    let asked = s.starts.take_terminals();
+    let [start] = asked.as_slice() else { panic!("not one start: {asked:?}") };
+    assert_eq!(
+        (start.dir(), start.spawn_request(&config, None).cwd),
+        (Some(Path::new("/srv/web")), some("/srv/web")),
+        "the asked directory"
+    );
+    // One that means nothing there (a Windows path) isn't sent to it.
+    s.w.ws.update_in(s.w.cx, |ws, window, cx| {
+        let launch = LaunchRequest { profile: 1, with: LaunchWith::Profile, cwd: Some(PathBuf::from("C:\\src")) };
+        ws.launch(launch, window, cx);
+    });
+    let asked = s.starts.take_terminals();
+    let [start] = asked.as_slice() else { panic!("not one start: {asked:?}") };
+    assert_eq!(start.spawn_request(&config, None).cwd, some("/srv/app"), "the remote's default, not C:\\src");
+    // The profile's own directory is a pin: neither is followed.
+    assert_eq!(open(&mut s, "new_tab_with_profile_3"), (None, some("/var/log")), "the profile's");
+    // A remote with no default: the home directory, never no directory.
+    assert_eq!(open(&mut s, "new_tab_with_profile_4"), (None, some("~")), "home");
 }
 
 /// Task 7.1 (design D6): the settings a test builds name the test's own
@@ -445,13 +504,20 @@ fn a_split_starts_its_shell_where_the_split_zones_shell_is() {
     }));
     w.action("split_zone_right");
     let asked = starts.take_terminals();
-    assert_eq!(asked.iter().map(|a| a.cwd.clone()).collect::<Vec<_>>(), [None, Some(sub.clone())], "{asked:?}");
+    assert_eq!(asked.iter().map(|a| a.dir()).collect::<Vec<_>>(), [None, Some(sub.as_path())], "{asked:?}");
     w.send("printf 'pwd-is:%s:\\n' \"$(pwd)\"\r");
     let want = format!("pwd-is:{}:", sub.display());
     until(&mut w, "the split's shell printed its directory", Box::new(move |w| {
         let screen = w.terminal().read_with(w.cx, |t, _| t.screen_text());
         screen.lines().collect::<String>().contains(&want)
     }));
+
+    // A new tab of a profile with no `cwd` follows the active zone's shell:
+    // it reaches the start as the active zone's directory (`start_dir`'s
+    // order, `remotes-default-directory` decision 5), not as one asked for.
+    w.action("new_tab");
+    let asked = starts.take_terminals();
+    assert_eq!(asked.iter().map(|a| a.cwd.clone()).collect::<Vec<_>>(), [Some(Requested::active(&sub))], "{asked:?}");
 
     let Window { ws, cx, .. } = w;
     cx.update(|window, _| window.remove_window());
@@ -789,7 +855,7 @@ fn a_directory_a_remote_shell_reports_is_where_a_new_tab_there_starts() {
     let asked = starts.take_terminals();
     let [first, new] = asked.as_slice() else { panic!("not two starts: {asked:?}") };
     assert!(!first.host.is_local() && new.host == first.host, "{asked:?}");
-    assert_eq!(new.cwd.as_deref(), Some(Path::new("/tmp/a;b")), "{asked:?}");
+    assert_eq!(new.dir(), Some(Path::new("/tmp/a;b")), "{asked:?}");
     assert_eq!(w.tabs(), (2, Some(1)));
 
     let Window { ws, cx, .. } = w;
@@ -856,7 +922,7 @@ fn a_restored_tab_of_a_gone_profile_and_directory_starts_as_the_default_in_home(
     let window = session::State::parse(&text).expect("the state").windows.remove(0);
     let mut s = Started::launched(SHELL, Launch::Restore(window));
     let asked = s.starts.take_terminals();
-    let started: Vec<(&str, Option<&Path>)> = asked.iter().map(|a| (a.profile.name.as_str(), a.cwd.as_deref())).collect();
+    let started: Vec<(&str, Option<&Path>)> = asked.iter().map(|a| (a.profile.name.as_str(), a.dir())).collect();
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
     assert_eq!(started, [("Shell", Some(home.as_path())), ("Shell", Some(there.as_path()))]);
     assert_eq!(s.w.tabs(), (2, Some(0)));

@@ -1,7 +1,7 @@
 # Tasks
 
 Before starting:
-- `remotes-default-directory` (and through it `remotes-named`) must be built first: this change uses `start_dir`'s `Requested::Chosen` and the palette's row order.
+- `remotes-default-directory` (and through it `remotes-named`) must be built first: this change adds `Requested::Chosen` to `start_dir` (with its `Source` and the exception in `with_checked_dir`; `remotes-default-directory` leaves them out until a producer exists, `types R12`) and uses the palette's row order.
 - The wire change amends client protocol 4 in place (design decision 5). Re-check with the user that this still holds before 1.1; the alternative is protocol 5.
 - Never run `cargo fmt`: the repository isn't rustfmt-formatted.
 
@@ -15,7 +15,7 @@ Before starting:
 - [ ] 2.2 Add `AskCwd::{KindDefault, Always, Never}` and `Profile.ask_cwd` (`src/config.rs`, decision 1). Verify with unit tests: absent, `true` and `false` parse to the three; a string is a type error naming the key.
 - [ ] 2.3 Replace `launch::agent_start` with `zone_start` (decision 2) and give `zone_tree::split_dir` the `AskCwd`. Verify with table unit tests over kind × `AskCwd` × pins × `OpenedBy` × `has_tabs` (a terminal with `Always` asks from a window with a tab; never for the first tab, a restore or a launch command; `Never` never asks; `KindDefault` keeps today's rows), and split tests (`Always` asks on the same host; `Never` starts in the default on another host).
 - [ ] 2.4 Add the `profile directory` row to `DirectoryModel` (decision 3), first and not repeated below. Verify with unit tests: with a profile `cwd` and an active zone, the profile row first and highlighted; without one, today's order; the row equal to a recent directory listed once.
-- [ ] 2.5 Make the start request from a palette choice carry `Requested::Chosen` and `cwd_required` for a terminal, `~` without it for the `~` row, and leave a chosen local directory unchecked by `with_checked_dir` (decision 4). Verify with unit tests of `spawn_request` and `SpawnRequest::remote` for a chosen directory, the home row and a non-chosen one.
+- [ ] 2.5 Add `Requested::Chosen` and `Source::Chosen` to `start_dir` (with `spawn_request` returning the `Source` and `with_checked_dir` taking it, as `remotes-default-directory` built them before dropping the unused variant), and make the start request from a palette choice carry it and `cwd_required` for a terminal, `~` without it for the `~` row, and leave a chosen local directory unchecked by `with_checked_dir` (decision 4). Verify with unit tests of `spawn_request` and `SpawnRequest::remote` for a chosen directory, the home row and a non-chosen one.
 
 ## 3. The core (`brindle-remote-agent`)
 

@@ -1774,7 +1774,10 @@ mod tests {
                     .split_first()
                     .map(|(program, args)| (program.to_string(), args.iter().map(|a| a.to_string()).collect()));
                 let size = GridSize { cols: 80, rows: 24, cell_width: 8, cell_height: 16 };
-                let request = SpawnRequest::remote(profile, command, cwd.map(PathBuf::from), size, 1000, Policy::Kill);
+                // As `spawn_request` resolves it: this one's, else the
+                // profile's, else the home directory.
+                let cwd = cwd.map(str::to_owned).or_else(|| profile.cwd.clone()).unwrap_or_else(|| "~".to_owned());
+                let request = SpawnRequest::remote(profile, command, cwd, size, 1000, Policy::Kill);
                 let (tx, seen) = mpsc::channel();
                 let lookup = lookup_of(static_helper());
                 let local = client::LocalServer::unused();

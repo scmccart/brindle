@@ -300,6 +300,48 @@ fn an_ssh_remotes_editor_has_a_connect_at_launch_switch_that_space_turns_on() {
     assert!(shown.contains("remote=none") && !shown.contains("connect_at_launch"), "a profile's editor: {shown}");
 }
 
+/// `remotes-default-directory` 3.2: the remote editor's Default directory
+/// follows Attachments (ten stops from the name for an ssh remote); a
+/// relative value blocks saving and writes nothing, an absolute one saved
+/// with enter writes `cwd` on the remote's table, and clearing it removes
+/// the key.
+#[test]
+fn the_remote_editors_default_directory_writes_cwd_and_a_relative_one_blocks_saving() {
+    let config = format!("{CONFIG}{REMOTE_PROFILE}");
+    let mut w = opened(&config);
+    w.action("settings_section_next");
+    w.action("settings_edit");
+    for _ in 0..9 {
+        w.action("settings_next_field");
+    }
+    let shown = w.shown();
+    assert!(shown.contains("mode=editor name=\"lab\" field=\"Default directory\""), "after nine tabs: {shown}");
+    assert_eq!(w.stop().as_deref(), Some("Default directory"));
+
+    w.send("src");
+    let shown = w.shown();
+    assert!(shown.contains("can_save=false"), "a relative directory blocks Save: {shown}");
+    w.keys("enter");
+    assert_eq!(w.config_text(), config, "a blocked save wrote");
+
+    w.action("text_input_select_all");
+    w.send("/srv/app");
+    assert!(w.shown().contains("can_save=true"), "{}", w.shown());
+    w.keys("enter");
+    let text = w.config_text();
+    assert!(text.contains("[remotes.lab]\ntype = \"ssh\"") && text.contains("cwd = \"/srv/app\""), "{text}");
+
+    // Reopened it shows what was saved; blank removes the key.
+    w.action("settings_edit");
+    for _ in 0..9 {
+        w.action("settings_next_field");
+    }
+    w.action("text_input_select_all");
+    w.keys("backspace");
+    w.keys("enter");
+    assert_eq!(w.config_text(), config, "a blank default directory writes no cwd");
+}
+
 /// `remotes-named`, the Remotes section end to end: New writes a remote
 /// with its fields; deleting one a profile names is refused, naming the
 /// profile, and writes nothing; renaming one warns first, writes nothing

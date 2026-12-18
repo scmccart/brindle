@@ -1,6 +1,6 @@
 //! The settings dialog's Remotes section: the list of the file's
 //! `[remotes.<name>]` tables, and an editor for one (its name, its target,
-//! `connect_at_launch` and `attachments_dir`).
+//! `connect_at_launch`, `attachments_dir` and `cwd`, the default directory).
 //!
 //! [`RemotesState`] holds the state and every rule about it and has no GPUI
 //! dependency: it reads the remotes, and which profiles name each, from the
@@ -14,7 +14,7 @@
 
 use std::path::Path;
 
-use crate::config::{Remote, RemoteTarget};
+use crate::config::{Remote, RemoteTarget, is_remote_dir};
 use crate::config_edit::{self, ConfigEdit, FileText};
 
 use super::profiles::{Unquotable, join_words, split_words};
@@ -66,9 +66,10 @@ pub enum Field {
     ContainerUser,
     ConnectAtLaunch,
     Attachments,
+    DefaultDir,
 }
 
-pub const FIELDS: [Field; 12] = [
+pub const FIELDS: [Field; 13] = [
     Field::Name,
     Field::Type,
     Field::Host,
@@ -81,10 +82,11 @@ pub const FIELDS: [Field; 12] = [
     Field::ContainerUser,
     Field::ConnectAtLaunch,
     Field::Attachments,
+    Field::DefaultDir,
 ];
 
 /// The fields edited as text, in [`Values::texts`] order.
-pub const TEXT_FIELDS: [Field; 9] = [
+pub const TEXT_FIELDS: [Field; 10] = [
     Field::Name,
     Field::Host,
     Field::User,
@@ -94,6 +96,7 @@ pub const TEXT_FIELDS: [Field; 9] = [
     Field::Container,
     Field::ContainerUser,
     Field::Attachments,
+    Field::DefaultDir,
 ];
 
 /// The fields shown as a select.
@@ -133,6 +136,26 @@ impl Field {
             Field::Container => "Container",
             Field::ConnectAtLaunch => "Connect at launch",
             Field::Attachments => "Attachments",
+            Field::DefaultDir => "Default directory",
+        }
+    }
+
+    /// The note under a field, when it has one.
+    pub fn description(self) -> Option<&'static str> {
+        match self {
+            Field::DefaultDir => Some("Blank means the home directory"),
+            Field::Name
+            | Field::Type
+            | Field::Host
+            | Field::User
+            | Field::Port
+            | Field::Identity
+            | Field::SshArgs
+            | Field::Engine
+            | Field::Container
+            | Field::ContainerUser
+            | Field::ConnectAtLaunch
+            | Field::Attachments => None,
         }
     }
 
@@ -147,6 +170,7 @@ impl Field {
             Field::SshArgs => "shell words, e.g. -J bastion",
             Field::Container => "name or id",
             Field::Attachments => "the remote user's cache directory",
+            Field::DefaultDir => "~",
             Field::Type | Field::Engine | Field::ConnectAtLaunch => "",
         }
     }
@@ -197,6 +221,8 @@ impl Values {
         let at = |field: Field| field.text_index().expect("a text field");
         texts[at(Field::Name)] = name.to_string();
         texts[at(Field::Attachments)] = remote.attachments_dir().map(str::to_owned).unwrap_or_default();
+        // As written, so a relative value shows marked rather than blank.
+        texts[at(Field::DefaultDir)] = remote.cwd.clone().unwrap_or_default();
         let mut engine = ENGINES[0].to_string();
         let kind = match &remote.target {
             RemoteTarget::Ssh { host, user, port, identity_file, ssh_args } => {
@@ -354,7 +380,8 @@ impl RemoteEditor {
             | Field::Container
             | Field::ContainerUser
             | Field::ConnectAtLaunch
-            | Field::Attachments => Vec::new(),
+            | Field::Attachments
+            | Field::DefaultDir => Vec::new(),
         }
     }
 
@@ -372,7 +399,8 @@ impl RemoteEditor {
             | Field::Container
             | Field::ContainerUser
             | Field::ConnectAtLaunch
-            | Field::Attachments => None,
+            | Field::Attachments
+            | Field::DefaultDir => None,
         }
     }
 
@@ -401,7 +429,8 @@ impl RemoteEditor {
             | Field::Container
             | Field::ContainerUser
             | Field::ConnectAtLaunch
-            | Field::Attachments => {}
+            | Field::Attachments
+            | Field::DefaultDir => {}
         }
     }
 
@@ -471,10 +500,19 @@ impl RemoteEditor {
                 }
             }
         };
+        let cwd = optional(Field::DefaultDir);
+        if let Some(dir) = cwd.as_deref().filter(|dir| !is_remote_dir(dir)) {
+            errors.push(Invalid::at(Field::DefaultDir, format!("{dir:?} must start with / or ~")));
+        }
         if !errors.is_empty() {
             return Err(errors);
         }
-        let remote = Remote { target, connect_at_launch: self.values.connect_at_launch, attachments_dir: optional(Field::Attachments) };
+        let remote = Remote {
+            target,
+            connect_at_launch: self.values.connect_at_launch,
+            attachments_dir: optional(Field::Attachments),
+            cwd,
+        };
         Ok((name.to_string(), remote))
     }
 }
@@ -1139,6 +1177,37 @@ port = 2222
         assert_eq!(pod.target, RemoteTarget::Container { engine: "podman".into(), container: "my-box".into(), user: None });
         assert!(pod.connects_at_launch());
         assert_eq!(pod.attachments_dir(), Some("/data/brindle"));
+    }
+
+    /// `remotes-default-directory` 3.1: blank is `~` and writes no key, a
+    /// relative value is marked and blocks saving, and a set one is written.
+    #[test]
+    fn the_default_directory_is_blank_for_home_and_must_be_absolute_or_home_led() {
+        let mut f = Fixture::new(CONFIG);
+        let mut state = f.state();
+        let editor = edit(&mut state, "A8");
+        assert_eq!(editor.text(Field::DefaultDir), "", "blank means the home directory");
+        assert!(editor.visible_fields().contains(&Field::DefaultDir));
+        assert_eq!(Field::DefaultDir.label(), "Default directory");
+        assert_eq!(Field::DefaultDir.description(), Some("Blank means the home directory"));
+        editor.set_text(Field::DefaultDir, "src");
+        let errors = editor.result(&[]).unwrap_err();
+        assert_eq!(errors.iter().map(|e| e.field).collect::<Vec<_>>(), [Field::DefaultDir]);
+        assert!(errors[0].why.contains("must start with / or ~"), "{}", errors[0].why);
+        assert!(f.save(&mut state).is_err(), "Save is unavailable");
+        assert!(!f.text.contains("cwd"), "{}", f.text);
+        let editor = state.editor_mut().unwrap();
+        editor.set_text(Field::DefaultDir, "/srv/app");
+        assert!(f.save(&mut state).is_ok());
+        assert_eq!(f.config().remotes.get("A8").and_then(Remote::default_dir), Some("/srv/app"));
+        assert!(f.text.contains("cwd = \"/srv/app\""), "{}", f.text);
+        // Reopened it shows what was saved, and clearing it removes the key.
+        let editor = edit(&mut state, "A8");
+        assert_eq!(editor.text(Field::DefaultDir), "/srv/app");
+        editor.set_text(Field::DefaultDir, "  ");
+        assert!(f.save(&mut state).is_ok());
+        assert!(!f.text.contains("cwd"), "{}", f.text);
+        assert_eq!(f.config().remotes.get("A8").and_then(Remote::default_dir), None);
     }
 
     #[test]

@@ -90,6 +90,35 @@ remote = "A8-dev"
 credentials and leaves host-key verification to OpenSSH. A remote's name may
 use letters, digits, `-`, `_` and `.`.
 
+#### Where a remote tab starts
+
+A new tab, a restored tab that has no recorded directory, a split onto the
+remote, and an agent all start in a directory, never in the terminal server's
+own (`/`). The first of these that applies wins:
+
+1. a directory asked for (`brindle terminal -d`, a restored tab's recorded one);
+2. the active zone's directory, when it runs on the same host and the profile
+   sets no `cwd` (a split of that zone follows it even so, as above);
+3. the profile's `cwd`;
+4. the remote's `cwd`, an optional key of its `[remotes.<name>]` table (the
+   settings dialog's "Default directory"), which must be absolute (`/srv/app`)
+   or start with `~` (`~/src`), else the config line reports it and it reads as
+   unset;
+5. the home directory on the host (`~`, which the host expands).
+
+The remote's `cwd` is a default, not a pin: it never stops a tab following
+the active zone, and it is not part of the remote's identity, so changing it
+keeps the connection and the restored tabs. On this machine a directory that
+has gone (a profile's `cwd` that was removed) starts the program in your home
+directory.
+
+```toml
+[remotes.build]
+type = "ssh"
+host = "builder"
+cwd = "/srv/app"
+```
+
 For an already-running container:
 
 ```toml
@@ -870,8 +899,9 @@ their targets (`ssh:A8`, `container:box`) and how many profiles use each. `n`
 makes one, `e` or enter edits one, and `d` deletes one that no profile names
 (one that is used is refused, with the profiles listed). The editor has the
 remote's name, its type (`ssh` or `container`) with that type's fields,
-Connect at launch and Attachments (where an agent on the remote keeps attached
-text). Saving under a changed name first warns that restored tabs, recent
+Default directory (the remote's `cwd`; blank means the home directory there,
+and a value that isn't absolute or `~`-led blocks saving), Connect at launch
+and Attachments (where an agent on the remote keeps attached text). Saving under a changed name first warns that restored tabs, recent
 directories and remembered agent options won't carry over, then rewrites the
 profiles that name it.
 
@@ -943,7 +973,8 @@ takes the active zone's colours, and its title is the active zone's.
 - The new zone starts in the active zone's directory when both run on the
   same host (an agent zone's is the one its session started in), even when
   its profile sets `cwd`; on another host it starts in the profile's `cwd`,
-  else the home directory there.
+  else the remote's `cwd` (see "Where a remote tab starts"), else the home
+  directory there.
 - A zone header's split buttons split with another zone of its own kind.
   A terminal login's zone (an agent's login program) can't be split.
 - `split_zone_right` and `split_zone_down`, the names from before, still
@@ -1332,9 +1363,10 @@ attachments_dir = "~/att"
 An agent profile without a `cwd`, opened from a window that has a tab (a
 shortcut, the New Tab menu, the palette, or a split onto another host), asks
 where first. The directory palette lists the active zone's directory when it
-runs on the same host, the directories agents recently started in on that
-host (marked `not found` when one is gone: `picker_kill`, Ctrl+Shift+Delete by
-default, forgets it), and home. Type a path to list its folders (on the agent's
+runs on the same host, the remote's `cwd` when the host is a remote that sets
+one (marked `remote directory`), the directories agents recently started in on
+that host (marked `not found` when one is gone: `picker_kill`, Ctrl+Shift+Delete by
+default, forgets it), and home (on a remote, `~` there, not its `cwd`). Type a path to list its folders (on the agent's
 own host, so over SSH they are the remote's), Tab completes what they share,
 and Enter starts the agent there; a path that isn't a directory can't be
 chosen. Escape starts nothing. `brindle agent`, a profile with a `cwd`, a

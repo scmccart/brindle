@@ -18,6 +18,7 @@ use brindle_term_core::directory;
 use brindle_term_core::shell_integration::PathStyle;
 use crate::server::Host;
 use crate::server::agent::ConversationPage;
+use crate::start_dir::remote_default;
 use crate::zone_tree::{ZoneId, split_target};
 
 /// One conversation an agent listed: its id, and its title and last
@@ -212,7 +213,7 @@ pub fn list_dir(
     local: PathStyle,
 ) -> Result<(Host, Option<PathBuf>), RemoteProblem> {
     let (host, cwd) = split_target(config, pane.profile, pane.host, pane.dir.map(Path::to_path_buf), profile)?;
-    let dir = spawn::directory(profile, &host, cwd, &OpenedBy::Window, home, local);
+    let dir = spawn::directory(profile, &host, cwd, &OpenedBy::Window, home, remote_default(config, &host), local);
     Ok((host, dir))
 }
 
@@ -1027,7 +1028,8 @@ mod tests {
 
     /// The directory listed is the split rule's: an agent zone's own; a
     /// terminal's working directory on the profile's host; else the
-    /// profile's directory, else home there (none on a remote endpoint).
+    /// profile's directory, else a remote's own `cwd`, else home there (`~` on
+/// a remote endpoint).
     #[test]
     fn the_directory_listed_is_the_one_a_split_would_start_in() {
         let config = parsed(TWO);
@@ -1042,7 +1044,12 @@ mod tests {
         let from_agent = Pane { profile: claude, host: Some(&local), dir: Some(Path::new("/srv/x")) };
         assert_eq!(list(from_agent, claude).unwrap().1, Some(PathBuf::from("/srv/x")));
         let (host, dir) = list(from_shell, far).unwrap();
-        assert_eq!((host.is_local(), dir), (false, None), "a remote profile's home there");
+        assert_eq!((host.is_local(), dir), (false, Some(PathBuf::from("~"))), "a remote profile's home there");
+        // The remote's own `cwd` is where it would start (`remotes-default-directory`).
+        let with_default = parsed(&TWO.replace("host = \"A8\"\n", "host = \"A8\"\ncwd = \"/srv/app\"\n"));
+        let far_default = &with_default.profiles[2];
+        let pane = Pane { profile: &with_default.profiles[0], host: Some(&local), dir: Some(api) };
+        assert_eq!(list_dir(&with_default, pane, far_default, Some(home), P).unwrap().1, Some(PathBuf::from("/srv/app")));
         let unknown = Pane { profile: shell, host: Some(&local), dir: None };
         assert_eq!(list(unknown, claude).unwrap().1, Some(home.to_path_buf()), "home here");
         let with_cwd = &profiles_with_cwd();

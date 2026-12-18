@@ -107,6 +107,7 @@ Every line of production code in these is pure. `the_pure_modules_read_nothing_a
 | `src/agent/commands.rs` | an agent zone's slash commands and session options (OpenSpec change `agents-commands`): what a prompt beginning with `/` is, the option commands and their long names, the completion list and its keys, what a submit does before anything is sent, the options under the prompt input, the next mode and the options palette's rows |
 | `src/layout.rs` | the layout a tab is detached with (`record`), and which tabs and splits a launch rebuilds from them (`group`) |
 | `src/zone_tree.rs` | a local tab's split tree of zones (`ZoneTree`, `ZoneId`): a split, a removal, each zone's rectangle and which zone a directional move focuses; and where a split's new zone runs and starts (`split_target`) |
+| `src/start_dir.rs` | where a new zone starts, as one order (`remote_start`, `local_start`): a requested directory or the active zone's (when the profile pins none), the profile's `cwd`, a remote's `cwd`, then home (`~` on a remote); and a remote's default directory under a config (`remote_default`) (OpenSpec change `remotes-default-directory`) |
 | `src/reattach.rs` | which profile a session takes, which sessions are swept into tabs, which endpoints stay connected |
 | `src/ids.rs` | stable window identities (`TabId`, `TabTarget`, `ZoneId`) |
 | `src/mark.rs` | whether a tab's face or a zone's header leads with a dot or a spinner (`Mark`, `mark`) |

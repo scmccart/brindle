@@ -40,39 +40,43 @@ See `proposal.md` for why. Where a new zone's directory comes from today (resear
 ### 1. The order is one pure function (D6.2; `fcis R1`, `R8`; `types R1`)
 
 ```rust
-pub enum Requested { Path(String), Chosen(String) } // Chosen: from the directory palette, refused rather than replaced (profiles-ask-directory)
+pub enum Requested {
+    Path(String),   // -d, a restore's record, a split's zone: tried, then home when it isn't a directory
+    Active(String), // the active zone's directory, for a new tab on the same host
+}
 
 pub struct Inputs<'a> {
     pub requested: Option<&'a Requested>,
-    /// The active zone's directory, given only when it runs on the same host.
-    pub active: Option<&'a str>,
-    pub profile_cwd: Option<&'a str>,   // non-empty
-    pub remote_cwd: Option<&'a str>,    // a remote's `cwd`, already checked absolute or `~`-led
-    pub host: HostKind,                 // Local or Remote
+    pub profile_cwd: Option<&'a str>,   // a blank value is none
 }
 
-pub enum Source { Requested, Chosen, ActiveZone, Profile, Remote, Home }
+pub enum Source { Requested, ActiveZone, Profile, Remote, Home }
 
 pub struct StartDir { pub dir: String, pub source: Source }
 
-pub fn start_dir(inputs: &Inputs<'_>) -> StartDir;
+/// A remote: always a directory (`~` at the last).
+pub fn remote_start(inputs: &Inputs<'_>, remote_cwd: Option<&str>) -> StartDir; // remote_cwd: already checked absolute or `~`-led
+/// This machine: `None` only with no home and nothing named.
+pub fn local_start(inputs: &Inputs<'_>, home: Option<&str>) -> Option<StartDir>;
 ```
 
-Requested > active zone (only when `profile_cwd` is `None`) > profile's `cwd` > remote's `cwd` > `~`. The result always holds a directory: there is no `None` arm, so "send nothing" can't be expressed (`types R1`). Home is `"~"` for a remote (the host expands it) and the machine's home path locally (the caller passes it in; the function reads no environment, `fcis R2`). The remote's `cwd` sits below the profile's `cwd` and below following the active zone, so it is a default, never a pin; `pins` stays "the profile sets a non-empty `cwd`" for `new_tab_cwd`, `agent_start` and `split_dir`.
+A path asked for > the active zone's (`Requested::Active`, and only when `profile_cwd` is `None`) > profile's `cwd` > remote's `cwd` (a remote only) > `~`. The two entry points keep what a host can't do out of the types: `remote_start` has no `None` arm, so a remote's "send nothing" can't be expressed (`types R1`), and `local_start` takes the home as an `Option` and says `None` when nothing names a directory and no home is known, never a stand-in path (`types R7`); a remote's `cwd` isn't an input of the local one. Home is `"~"` for a remote (the host expands it) and the machine's home path locally (the caller passes it in; the functions read no environment, `fcis R2`). The remote's `cwd` sits below the profile's `cwd` and below following the active zone, so it is a default, never a pin; "pins" is one rule, `Profile::pins_directory` (a non-empty `cwd`), read by `new_tab_cwd`, `agent_start` and `split_dir`.
 
-`Source` is kept so the palette and the dump can say where a directory came from, and so the shell knows which failures fall back (decision 3).
+`Source` is kept so the shell knows when nothing named a directory (`agent::spawn::directory` then prefers `brindle agent`'s own directory to home) and so tests can say where a directory came from.
+
+There is no `Requested::Chosen` yet. `profiles-ask-directory` adds it, together with its producer (the directory palette's choice), its `Source`, and the exception in `with_checked_dir` and `spawn_request` that leaves a chosen directory unreplaced (`types R12`: a variant waits for its kind).
 
 Alternatives: the remote's `cwd` as a pin (a remote with `cwd = "/srv"` would stop every profile on it following the active zone or asking; rejected in D6.2); a holder-side default (decision 2).
 
 ### 2. The client sends `~` (D6.1; `process R5`)
 
-`SpawnRequest::remote` takes the resolved `StartDir` and sends its `dir`, so a remote `SPAWN` always carries a directory. `~` and `~/x` are expanded by the holder's `start_directory`, which every released holder has, and a directory that doesn't exist there already falls back to home ("Missing directory"). No message, field or meaning changes, so no protocol version is touched and no transcript changes; the existing transcript of a `SPAWN` with a `cwd` covers the encoding.
+`SpawnRequest::remote` takes the resolved directory (the `StartDir`'s `dir`, a plain `String`: `server` is Band 6 and `start_dir` Band 5, which `ports R15` doesn't let it name) and sends it, so a remote `SPAWN` always carries a directory. `~` and `~/x` are expanded by the holder's `start_directory`, which every released holder has, and a directory that doesn't exist there already falls back to home ("Missing directory"). No message, field or meaning changes, so no protocol version is touched and no transcript changes; the existing transcript of a `SPAWN` with a `cwd` covers the encoding.
 
 A core restart, a Brindle crash and an upgrade change nothing here: the directory is decided before the `SPAWN` and the session records what its shell does from then on (`process R2`).
 
 ### 3. A local directory that is gone falls back to home (D6.1; `railway R6`)
 
-`with_checked_dir(request, is_dir, home)` replaces a `cwd` that isn't a directory with `home` rather than `None`, unless the source is `Chosen` (a directory the user picked, refused in `profiles-ask-directory`). The check stays off the UI thread where it is today (`process R13`). The tab shows nothing new: as for a remote's missing directory, the shell simply starts at home. The unit tests at `terminal/mod.rs` that pin "home isn't tried" are rewritten to pin home.
+`with_checked_dir(request, is_dir, home)` replaces a `cwd` that isn't a directory with `home` rather than `None` (a directory the user picked is `profiles-ask-directory`'s to refuse, and it adds that exception with its `Chosen` request). The check stays off the UI thread where it is today (`process R13`). The tab shows nothing new: as for a remote's missing directory, the shell simply starts at home. The unit tests at `terminal/mod.rs` that pin "home isn't tried" are rewritten to pin home.
 
 ### 4. A remote's `cwd` (D6.2; `types R6`)
 
@@ -80,10 +84,10 @@ A core restart, a Brindle crash and an upgrade change nothing here: the director
 
 ### 5. Every caller (`fcis R3`)
 
-- New tab: `new_tab_cwd`'s outcome feeds `start_dir` as `requested` / `active` / nothing.
+- New tab: `new_tab_cwd`'s outcome feeds the start as `Requested::Path` (a usable asked directory), `Requested::Active` (the active zone's directory, when the profile pins none), or nothing; `NewTerminal.cwd` and `terminal::spawn_request` carry it, and the pin rule is `Profile::pins_directory`, so a blank `cwd` doesn't pin here either.
 - Restore: `resolve_cwd` passes the recorded directory (same endpoint) as `requested`; no recorded directory falls to the profile, the remote, `~`. The "Remote endpoint identity" rule is `remotes-named`'s (directories reused only on the same remote name).
 - Split: `SplitDir::In(dir)` is `requested`; `Default` falls to the profile, the remote, `~`.
-- Agents: `agent/spawn.rs`'s `directory()` calls `start_dir` with no `active` (agents never follow; they ask) and sends the result. Locally the launch's directory stays between the profile and home, as today (`brindle agent` run from a shell). For a remote the result is now the remote's `cwd` or `~` rather than `None`; the core expands `~` (`expand_home_in`), so the agent's `directory` is known from the start and the breadcrumb shows it at once.
+- Agents: `agent/spawn.rs`'s `directory()` calls `remote_start` or `local_start` with no active zone's directory (agents never follow; they ask) and sends the result. Locally the launch's directory stays between the profile and home, as today (`brindle agent` run from a shell). For a remote the result is now the remote's `cwd` or `~` rather than `None`; the core expands `~` (`expand_home_in`), so the agent's `directory` is known from the start and the breadcrumb shows it at once.
 - `DirChoice::Home` keeps meaning home: for an agent it is sent as `~` too, so one rule covers both kinds.
 
 ### 6. The palette's remote directory row

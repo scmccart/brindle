@@ -210,6 +210,24 @@ mod tests {
         assert_ne!(base, Host::Local);
     }
 
+    /// `remotes-default-directory` 1.2: a remote's `cwd` isn't part of the
+    /// endpoint, so changing it keeps the host, its hash and its target.
+    #[test]
+    fn a_remotes_cwd_is_not_part_of_its_host() {
+        let with = |cwd: &str| {
+            config(&format!("[remotes.A8]\ntype = \"ssh\"\nhost = \"A8\"\n{cwd}\n[[profiles]]\nname = \"A8\"\nremote = \"A8\"\n"))
+        };
+        let (before, after) = (with(""), with("cwd = \"/srv/app\""));
+        let [before, after] = [&before, &after].map(|config| Host::of(config, &config.profiles[0]).unwrap());
+        let hasher = |host: &Host| {
+            use std::hash::BuildHasher as _;
+            std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(host)
+        };
+        assert_eq!(before, after);
+        assert_eq!(hasher(&before), hasher(&after));
+        assert_eq!(before.target(), after.target());
+    }
+
     #[test]
     fn a_recorded_name_is_resolved_with_the_remotes_current_keys() {
         let config = config(REMOTES);

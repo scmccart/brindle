@@ -135,7 +135,8 @@ impl SettingsDialog {
             | Field::SshArgs
             | Field::Container
             | Field::ContainerUser
-            | Field::Attachments => self.remote_input(field).map(|i| i.focus_handle(cx)),
+            | Field::Attachments
+            | Field::DefaultDir => self.remote_input(field).map(|i| i.focus_handle(cx)),
         }
     }
 
@@ -347,7 +348,8 @@ impl SettingsDialog {
                 | Field::SshArgs
                 | Field::Container
                 | Field::ContainerUser
-                | Field::Attachments => div()
+                | Field::Attachments
+                | Field::DefaultDir => div()
                     .children(this.remote_input(field).map(|input| Input::new(input).invalid(error.is_some())))
                     .hit_target(field_name(field.label()))
                     .into_any_element(),
@@ -363,6 +365,7 @@ impl SettingsDialog {
                         .min_w_0()
                         .gap_1()
                         .child(control)
+                        .children(field.description().map(FieldDescription::new))
                         .children(error.map(FieldError::new)),
                 )
                 .into_any_element()

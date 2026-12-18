@@ -84,6 +84,7 @@ use brindle_remote_protocol::client::{KeptOption, OptionValue, PromptAttachment,
 use brindle_remote_protocol::{RequestId, SessionId};
 use crate::server::{AgentStart, Host, SessionKey, Unsupported};
 use crate::settings::Settings;
+use crate::start_dir::remote_default;
 use crate::terminal::process::LOCAL_PATH_STYLE;
 use crate::zone_feed::pace::{self, Pace};
 use crate::zone_feed::ZoneEvent;
@@ -666,7 +667,8 @@ impl Agent {
         cx: &mut Context<Self>,
     ) -> Self {
         let home = dirs::home_dir();
-        let directory = spawn::directory(profile, host, cwd.clone(), &opened, home.as_deref(), LOCAL_PATH_STYLE);
+        let remote_cwd = remote_default(&Settings::get(cx).config, host);
+        let directory = spawn::directory(profile, host, cwd.clone(), &opened, home.as_deref(), remote_cwd, LOCAL_PATH_STYLE);
         let model = ChatModel::choosing(profile.name.clone(), first, launch, Self::dir_shown(host, directory.as_deref()));
         let starting = Starting { remembered, launch: &[] };
         Self::spawned(model, profile, host, cwd, opened, starting, AgentSpawnRequest::choosing, cx)
@@ -686,7 +688,9 @@ impl Agent {
         cx: &mut Context<Self>,
     ) -> Self {
         let home = dirs::home_dir();
-        let directory = spawn::directory(profile, host, cwd.clone(), &OpenedBy::Window, home.as_deref(), LOCAL_PATH_STYLE);
+        let remote_cwd = remote_default(&Settings::get(cx).config, host);
+        let directory =
+            spawn::directory(profile, host, cwd.clone(), &OpenedBy::Window, home.as_deref(), remote_cwd, LOCAL_PATH_STYLE);
         let model = ChatModel::new(profile.name.clone(), None);
         let (id, dir) = (id.to_string(), directory.map(|dir| dir.to_string_lossy().into_owned()));
         let shape = move |request: AgentSpawnRequest| {
@@ -731,7 +735,10 @@ impl Agent {
         cx: &mut Context<Self>,
     ) -> Self {
         let home = dirs::home_dir();
-        let directory = spawn::directory(profile, host, cwd.clone(), &opened, home.as_deref(), LOCAL_PATH_STYLE);
+        // A remote's own default directory, where nothing else names one.
+        let remote_cwd = remote_default(&Settings::get(cx).config, host).map(str::to_owned);
+        let directory =
+            spawn::directory(profile, host, cwd.clone(), &opened, home.as_deref(), remote_cwd.as_deref(), LOCAL_PATH_STYLE);
         let (sink, feed) = Sink::new();
         let keeping = spawn::Keeping::of(host, &Settings::get(cx).config);
         let suggestions = written_suggestions(cx);
@@ -753,6 +760,7 @@ impl Agent {
                     &opened,
                     std::env::vars_os(),
                     home.as_deref(),
+                    remote_cwd.as_deref(),
                     crate::session_env::LOCAL_ENV_IGNORES_CASE,
                     LOCAL_PATH_STYLE,
                 );
@@ -946,6 +954,7 @@ impl Agent {
             &OpenedBy::Window,
             std::env::vars_os(),
             home.as_deref(),
+            None,
             crate::session_env::LOCAL_ENV_IGNORES_CASE,
             LOCAL_PATH_STYLE,
         )
@@ -1016,6 +1025,7 @@ impl Agent {
                     &OpenedBy::Window,
                     std::env::vars_os(),
                     home.as_deref(),
+                    None,
                     crate::session_env::LOCAL_ENV_IGNORES_CASE,
                     LOCAL_PATH_STYLE,
                 );
