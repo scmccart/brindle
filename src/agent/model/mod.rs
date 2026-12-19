@@ -7,7 +7,7 @@
 //! The view owns the prompt input's text: nothing here writes it, apart
 //! from a launch's first prompt left as a draft when it can't be sent
 //! ([`First::Draft`]) and a refused send's text put back
-//! ([`Replied::SetDraft`]); nothing from the queue slot ever reaches it.
+//! ([`Replied::SetDraft`], [`Replied::Unqueue`]); nothing from the queue slot ever reaches it.
 
 
 use crate::FirstPrompt;
