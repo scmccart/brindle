@@ -82,8 +82,7 @@ fn uri_path(uri: &str) -> PathBuf {
 /// `Agent::spawn` takes it from the config (`Keeping::of`).
 fn keeping(agent: &str) -> Keeping {
     let loaded = crate::config::Config::parse(&format!("[agent]\n{agent}\n\n{FAKE_PROFILE}")).unwrap();
-    let profile = loaded.config.profile("Fake").expect("the Fake profile");
-    Keeping::of(&Host::Local, profile, &loaded.config.agent)
+    Keeping::of(&Host::Local, &loaded.config)
 }
 
 impl Real {

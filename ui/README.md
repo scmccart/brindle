@@ -578,6 +578,9 @@ rule, not a convenience.
     or, with `.footer(true)`, in a footer under the content;
     `ItemVariant::{Default, Outline, Muted}` and `ItemSize::{Default, Sm,
     Xs}`. It takes no focus; its actions are the owner's buttons.
+    `ItemGroup` (shadcn's item group) stacks items with the gap of their
+    size; `ItemGroup::listbox(name)` and `Item::option(ItemOption)` make
+    it a listbox of options (G34).
   - `Confirmation`: while `ConfirmationState::Requested`, an outline `sm`
     `Item` (the owner's `.icon`, `shield-check` unless given, the title, an optional `.description`, the
     owner's children as a detail) with one small button per
@@ -1513,6 +1516,16 @@ forces it), an *approved gap* (naming the change and gap id), or a
   an item whose conversation waits for an answer and isn't shown carries a
   destructive `Badge` reading `waiting` after its text
   (`Breadcrumb::badge`).
+- **G34, a selectable list of `Item`s** (`remotes-named`, approved by the
+  user 2026-12-18): shadcn has no selectable list (no listbox) at the pinned
+  reference, and the settings dialog's Remotes section lists each remote's
+  name, its target and how many profiles name it, one row selected, up and
+  down to move. The list is an `ItemGroup` of `Sm` `Item`s, the selected row
+  the `Muted` variant, an outline `Badge` (`used by 2 profiles`) as the row's
+  action, the group a listbox and each item an option
+  (`ItemGroup::listbox`, `Item::option`). A `Command` list was the other
+  proposal, and was set aside: it has listbox semantics, but a search model
+  the list doesn't need.
 
 *Defects* (to be fixed by `agents-ui-ai-elements`, its task named):
 
@@ -1670,6 +1683,14 @@ the additions listed for it.
 - `Breadcrumb::badge` (G26): a `Badge` after an item's text, inside the
   item (a destructive `waiting` on the trail's conversation that waits,
   `agents-air-background-work`).
+- `ItemGroup::listbox` (G34): an item group that is a listbox named by the
+  owner, its options in a vertical column (the settings dialog's Remotes
+  list, `remotes-named`).
+- `Item::option` (G34): an item that is an option of such a group
+  (`ItemOption`): its own node named by its title, selected as the owner
+  says (the owner draws the selected one `Muted`), at its place of the
+  count, and described by its description or by the words the owner gives
+  (`ItemOption::spoken`, for a badge's text).
 
 ## Accessibility
 

@@ -9,7 +9,7 @@
 //! 13).
 
 use crate::TabKind;
-use crate::config::{Config, Profile, ProfileKind};
+use crate::config::{Config, ProfileKind};
 use crate::layout::LayoutTab;
 use crate::server::Host;
 use brindle_remote_protocol::client::SessionInfo;
@@ -73,7 +73,7 @@ pub fn local_profile(info: &SessionInfo, config: &Config) -> usize {
 /// started with when that targets `host`, else the first profile that
 /// does. `None` when none does.
 pub fn remote_profile(info: &SessionInfo, host: &Host, config: &Config) -> Option<usize> {
-    let on_host = |index: &usize| Host::of(&config.profiles[*index]) == *host;
+    let on_host = |index: &usize| Host::of(config, &config.profiles[*index]).is_ok_and(|on| on == *host);
     info.profile
         .as_deref()
         .and_then(|name| config.profile_index(name))
@@ -93,11 +93,11 @@ pub fn remote_profile(info: &SessionInfo, host: &Host, config: &Config) -> Optio
 pub fn session_profile(info: &SessionInfo, host: &Host, config: &Config, first_tab_profile: Option<&str>) -> usize {
     match host {
         Host::Local => local_profile(info, config),
-        Host::Remote(_) => {
+        Host::Remote { .. } => {
             let first_tab = first_tab_profile.and_then(|name| config.profile_index(name));
             let default = config.default_profile_index();
             let existing = remote_profile(info, host, config).or(first_tab).unwrap_or(default);
-            let on_host = |index: &usize| Host::of(&config.profiles[*index]) == *host;
+            let on_host = |index: &usize| Host::of(config, &config.profiles[*index]).is_ok_and(|on| on == *host);
             let recorded = info.profile.as_deref().and_then(|name| config.profile_index(name)).filter(on_host);
             let candidates = recorded
                 .into_iter()
@@ -167,24 +167,17 @@ pub fn sweep(listed: Vec<SessionInfo>, skip: &[ServerSession]) -> Vec<SessionInf
     sessions
 }
 
-/// Whether `profile` connects at launch: its remote target's
-/// `connect_at_launch`.
-pub fn connects_at_launch(profile: &Profile) -> bool {
-    profile.remote.as_ref().is_some_and(crate::config::RemoteTarget::connects_at_launch)
-}
-
-/// The endpoints of the profiles that connect at launch, each once, in
-/// profile order: what the process keeps connected while it runs, launches
-/// with `--no-restore` included. One endpoint is eager when any of its
-/// profiles is.
+/// The endpoints of the remotes that connect at launch, one per remote, in
+/// name order, whether or not a profile names them: what the process keeps
+/// connected while it runs, launches with `--no-restore` included. Two
+/// names for one host are two endpoints, and both connect.
 pub fn eager_hosts(config: &Config) -> Vec<Host> {
-    let mut hosts: Vec<Host> = Vec::new();
-    for host in config.profiles.iter().filter(|p| connects_at_launch(p)).map(Host::of) {
-        if !hosts.contains(&host) {
-            hosts.push(host);
-        }
-    }
-    hosts
+    config
+        .remotes
+        .iter()
+        .filter(|(_, remote)| remote.connects_at_launch())
+        .map(|(name, remote)| Host::Remote { name: name.clone(), target: remote.target.clone() })
+        .collect()
 }
 
 /// The remote endpoints whose first listing a restoring launch sweeps: those
@@ -453,13 +446,20 @@ mod tests {
     fn profiles() -> Config {
         Config::parse(
             "default_profile = \"Shell\"\n\
+             [remotes.A8]\ntype = \"ssh\"\nhost = \"A8\"\n\
+             [remotes.B9]\ntype = \"ssh\"\nhost = \"B9\"\n\
              [[profiles]]\nname = \"Shell\"\n\
-             [[profiles]]\nname = \"htop on A8\"\ncommand = \"htop\"\nremote = { type = \"ssh\", host = \"A8\" }\n\
-             [[profiles]]\nname = \"A8\"\nremote = { type = \"ssh\", host = \"A8\" }\n\
-             [[profiles]]\nname = \"B9\"\nremote = { type = \"ssh\", host = \"B9\" }\n\
+             [[profiles]]\nname = \"htop on A8\"\ncommand = \"htop\"\nremote = \"A8\"\n\
+             [[profiles]]\nname = \"A8\"\nremote = \"A8\"\n\
+             [[profiles]]\nname = \"B9\"\nremote = \"B9\"\n\
              [[profiles]]\nname = \"Work\"\n",
         )
         .unwrap().config
+    }
+
+    /// The endpoint profile `ix` of `config` runs on.
+    fn host_of(config: &Config, ix: usize) -> Host {
+        Host::of(config, &config.profiles[ix]).expect("a usable remote")
     }
 
     fn started_with(profile: Option<&str>) -> SessionInfo {
@@ -471,7 +471,7 @@ mod tests {
     #[test]
     fn a_remote_session_opens_with_a_profile_on_its_endpoint() {
         let config = profiles();
-        let a8 = Host::of(&config.profiles[2]);
+        let a8 = host_of(&config, 2);
         assert_eq!(remote_profile(&started_with(Some("A8")), &a8, &config), Some(2));
         assert_eq!(remote_profile(&started_with(Some("a8")), &a8, &config), Some(2));
         // Started from another machine with a profile this one lacks, with
@@ -480,33 +480,28 @@ mod tests {
             assert_eq!(remote_profile(&started_with(other), &a8, &config), Some(1), "{other:?}");
         }
         // No profile targets the endpoint.
-        let c3 = Host::Remote(crate::config::RemoteTarget::Ssh {
-            host: "C3".into(),
-            user: None,
-            port: None,
-            identity_file: None,
-            ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
-        });
+        let c3 = ssh("C3");
         assert_eq!(remote_profile(&started_with(Some("A8")), &c3, &config), None);
     }
 
     fn ssh(host: &str) -> Host {
-        Host::Remote(crate::config::RemoteTarget::Ssh {
-            host: host.into(),
-            user: None,
-            port: None,
-            identity_file: None,
-            ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
-        })
+        Host::named(
+            host,
+            crate::config::RemoteTarget::Ssh {
+                host: host.into(),
+                user: None,
+                port: None,
+                identity_file: None,
+                ssh_args: Vec::new(),
+            },
+        )
     }
 
     /// 6.1: one rule for a session's profile on an endpoint.
     #[test]
     fn a_session_on_an_endpoint_takes_the_first_profile_that_exists() {
         let config = profiles();
-        let a8 = Host::of(&config.profiles[2]);
+        let a8 = host_of(&config, 2);
         // The profile it started with, when it targets the endpoint.
         assert_eq!(session_profile(&started_with(Some("A8")), &a8, &config, Some("Work")), 2);
         // Else the first profile that targets the endpoint, whatever the first tab's.
@@ -545,10 +540,11 @@ mod tests {
     fn with_agents(default: &str) -> Config {
         Config::parse(&format!(
             "default_profile = \"{default}\"\n\
+             [remotes.A8]\ntype = \"ssh\"\nhost = \"A8\"\n\
              [[profiles]]\nname = \"Shell\"\n\
-             [[profiles]]\nname = \"A8\"\nremote = {{ type = \"ssh\", host = \"A8\" }}\n\
+             [[profiles]]\nname = \"A8\"\nremote = \"A8\"\n\
              [[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"fake\"\n\
-             [[profiles]]\nname = \"Agent on A8\"\ntype = \"agent\"\ncommand = \"fake\"\nremote = {{ type = \"ssh\", host = \"A8\" }}\n\
+             [[profiles]]\nname = \"Agent on A8\"\ntype = \"agent\"\ncommand = \"fake\"\nremote = \"A8\"\n\
              [[profiles]]\nname = \"Other\"\ntype = \"agent\"\ncommand = \"other\"\n",
         ))
         .unwrap()
@@ -585,7 +581,7 @@ mod tests {
         let config = profiles();
         assert_eq!(local_profile(&agent_session(Some("Work")), &config), 4);
         assert_eq!(local_profile(&agent_session(None), &config), 0);
-        let a8 = Host::of(&config.profiles[2]);
+        let a8 = host_of(&config, 2);
         assert_eq!(session_profile(&agent_session(Some("A8")), &a8, &config, None), 2);
         assert_eq!(session_profile(&agent_session(None), &ssh("C3"), &config, Some("Work")), 4);
     }
@@ -596,7 +592,7 @@ mod tests {
     #[test]
     fn a_remote_agent_session_prefers_an_agent_profile() {
         let config = with_agents("Shell");
-        let a8 = Host::of(&config.profiles[1]);
+        let a8 = host_of(&config, 1);
         assert_eq!(session_profile(&agent_session(Some("A8")), &a8, &config, None), 3, "the agent profile on A8");
         assert_eq!(session_profile(&agent_session(None), &a8, &config, None), 3);
         assert_eq!(session_profile(&started_with(None), &a8, &config, None), 1, "a terminal session as before");
@@ -612,7 +608,7 @@ mod tests {
     #[test]
     fn swept_tabs_keep_the_sweeps_order_with_each_sessions_profile() {
         let config = profiles();
-        let a8 = Host::of(&config.profiles[2]);
+        let a8 = host_of(&config, 2);
         let with = |session, key: &str, started, profile: Option<&str>| SessionInfo {
             profile: profile.map(Into::into),
             ..info(session, key, started)
@@ -644,7 +640,7 @@ mod tests {
     #[test]
     fn swept_tabs_regroup_a_recorded_split() {
         let config = profiles();
-        let a8 = Host::of(&config.profiles[2]);
+        let a8 = host_of(&config, 2);
         let layout = serde_json::json!({
             "v": 1, "origin": "q", "index": 0,
             "zones": {"split": "vertical", "first": {"key": "a"}, "second": {"split": "horizontal",
@@ -678,32 +674,41 @@ mod tests {
     #[test]
     fn a_launch_connects_to_each_restored_remote_endpoint_once() {
         let config = profiles();
-        let (a8, b9) = (Host::of(&config.profiles[1]), Host::of(&config.profiles[3]));
-        let hosts = launch_hosts(&[a8.clone(), Host::Local, b9.clone(), Host::of(&config.profiles[2])], &config);
+        let (a8, b9) = (host_of(&config, 1), host_of(&config, 3));
+        let hosts = launch_hosts(&[a8.clone(), Host::Local, b9.clone(), host_of(&config, 2)], &config);
         assert_eq!(hosts, [a8, b9]);
         assert!(launch_hosts(&[], &config).is_empty(), "no profile connects at launch");
         assert!(eager_hosts(&config).is_empty());
     }
 
-    /// 8.1: the profiles with `connect_at_launch` name the eager endpoints,
-    /// each once in profile order (one is eager when any of its profiles
-    /// is); a restoring launch sweeps them after the restored ones.
+    /// 8.1: the remotes with `connect_at_launch` are the eager endpoints,
+    /// one per remote in name order, whether or not a profile names them;
+    /// two names for one host both connect; an inline table's key connects
+    /// nothing; a restoring launch sweeps them after the restored ones.
     #[test]
-    fn profiles_that_connect_at_launch_make_their_endpoints_eager() {
+    fn remotes_that_connect_at_launch_are_eager_whether_or_not_a_profile_names_them() {
         let config = Config::parse(
-            "[[profiles]]\nname = \"Shell\"\n\
-             [[profiles]]\nname = \"devbox\"\nremote = { type = \"container\", container = \"devbox\", connect_at_launch = true }\n\
-             [[profiles]]\nname = \"htop on A8\"\ncommand = \"htop\"\nremote = { type = \"ssh\", host = \"A8\" }\n\
-             [[profiles]]\nname = \"A8\"\nremote = { type = \"ssh\", host = \"A8\", connect_at_launch = true }\n\
-             [[profiles]]\nname = \"B9\"\nremote = { type = \"ssh\", host = \"B9\" }\n\
-             [[profiles]]\nname = \"devbox again\"\nremote = { type = \"container\", container = \"devbox\", connect_at_launch = true }\n",
+            "[remotes.devbox]\ntype = \"container\"\ncontainer = \"devbox\"\nconnect_at_launch = true\n\
+             [remotes.A8]\ntype = \"ssh\"\nhost = \"A8\"\nconnect_at_launch = true\n\
+             [remotes.A8-again]\ntype = \"ssh\"\nhost = \"A8\"\nconnect_at_launch = true\n\
+             [remotes.B9]\ntype = \"ssh\"\nhost = \"B9\"\n\
+             [[profiles]]\nname = \"Shell\"\n\
+             [[profiles]]\nname = \"A8\"\nremote = \"A8\"\n\
+             [[profiles]]\nname = \"B9\"\nremote = \"B9\"\n\
+             [[profiles]]\nname = \"Old\"\nremote = { type = \"ssh\", host = \"C3\", connect_at_launch = true }\n",
         )
-        .unwrap().config;
-        let connects: Vec<bool> = config.profiles.iter().map(connects_at_launch).collect();
-        assert_eq!(connects, [false, true, false, true, false, true]);
-        let (devbox, a8, b9) = (Host::of(&config.profiles[1]), Host::of(&config.profiles[2]), Host::of(&config.profiles[4]));
-        assert_eq!(eager_hosts(&config), [devbox.clone(), a8.clone()]);
-        assert_eq!(launch_hosts(&[b9.clone(), a8.clone()], &config), [b9, a8, devbox]);
+        .unwrap()
+        .config;
+        let names = |hosts: &[Host]| -> Vec<String> {
+            hosts.iter().map(|host| host.remote_name().map(ToString::to_string).unwrap_or_default()).collect()
+        };
+        let eager = eager_hosts(&config);
+        // `devbox` is named by no profile and still connects; `B9` doesn't ask.
+        assert_eq!(names(&eager), ["A8", "A8-again", "devbox"]);
+        assert_eq!(eager[0].target(), eager[1].target(), "two names for one host are two endpoints");
+        assert_ne!(eager[0], eager[1]);
+        let b9 = host_of(&config, 2);
+        assert_eq!(names(&launch_hosts(&[b9.clone(), eager[0].clone()], &config)), ["B9", "A8", "A8-again", "devbox"]);
     }
 
     /// 3.2: the endpoints a close leaves with no tab are those the window
@@ -712,15 +717,8 @@ mod tests {
     #[test]
     fn only_endpoints_left_with_no_tab_that_arent_eager_are_named() {
         let config = profiles();
-        let (a8, b9) = (Host::of(&config.profiles[2]), Host::of(&config.profiles[3]));
-        let c3 = Host::Remote(crate::config::RemoteTarget::Ssh {
-            host: "C3".into(),
-            user: None,
-            port: None,
-            identity_file: None,
-            ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
-        });
+        let (a8, b9) = (host_of(&config, 2), host_of(&config, 3));
+        let c3 = ssh("C3");
         let local = Host::Local;
         // The last tab on A8 went; B9 has another tab left.
         let before = [local.clone(), a8.clone(), b9.clone(), b9.clone()];

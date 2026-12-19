@@ -156,7 +156,7 @@ impl Window {
             let config = Workspace::settings(cx).clone();
             let profile = config.profiles[config.default_profile_index()].clone();
             let terminal = cx.new(|cx| Terminal::message("", config.profile_theme(&profile), &config, cx));
-            let host = Host::of(&profile);
+            let host = Host::of(&config, &profile).unwrap_or(Host::Local);
             ws.insert_zone_tab(profile, host, ZoneStart::Terminal(terminal), true, window, cx);
         });
         this.settle();
@@ -183,7 +183,7 @@ impl Window {
             let config = Workspace::settings(cx).clone();
             let profile = config.profiles[config.default_profile_index()].clone();
             let (terminal, sink) = Terminal::fed(config.profile_theme(&profile), &config, cx);
-            let host = Host::of(&profile);
+            let host = Host::of(&config, &profile).unwrap_or(Host::Local);
             ws.insert_zone_tab(profile, host, ZoneStart::Terminal(terminal), true, window, cx);
             sink
         });

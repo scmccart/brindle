@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::agent::spawn::{self, OpenedBy};
-use crate::config::{Profile, ProfileKey};
+use crate::config::{Config, Profile, ProfileKey, RemoteProblem};
 use crate::ids::TabId;
 use crate::palette_rows::PaletteRow;
 use brindle_remote_protocol::client::{ListedConversation, RowState};
@@ -193,7 +193,9 @@ pub fn lister_plan(
 #[derive(Debug, Clone, Copy)]
 pub struct Pane<'a> {
     pub profile: &'a Profile,
-    pub host: &'a Host,
+    /// Where the pane's session runs; `None` for a pane that only shows a
+    /// message, which has no endpoint to inherit ([`split_target`]).
+    pub host: Option<&'a Host>,
     pub dir: Option<&'a Path>,
 }
 
@@ -202,10 +204,16 @@ pub struct Pane<'a> {
 /// from the pane would run and start ([`split_target`], then
 /// [`spawn::directory`]), so the list and the split can't drift. `home` is
 /// this machine's home directory and `local` its path style.
-pub fn list_dir(pane: Pane<'_>, profile: &Profile, home: Option<&Path>, local: PathStyle) -> (Host, Option<PathBuf>) {
-    let (host, cwd) = split_target(pane.profile, pane.host, pane.dir.map(Path::to_path_buf), profile);
+pub fn list_dir(
+    config: &Config,
+    pane: Pane<'_>,
+    profile: &Profile,
+    home: Option<&Path>,
+    local: PathStyle,
+) -> Result<(Host, Option<PathBuf>), RemoteProblem> {
+    let (host, cwd) = split_target(config, pane.profile, pane.host, pane.dir.map(Path::to_path_buf), profile)?;
     let dir = spawn::directory(profile, &host, cwd, &OpenedBy::Window, home, local);
-    (host, dir)
+    Ok((host, dir))
 }
 
 /// `dir` as a palette title or a reason shows it, in `style`'s normal form
@@ -943,11 +951,15 @@ mod tests {
         }
     }
 
-    fn profiles(text: &str) -> Vec<Profile> {
-        Config::parse(text).unwrap().config.profiles
+    fn parsed(text: &str) -> Config {
+        Config::parse(text).unwrap().config
     }
 
-    const TWO: &str = "[[profiles]]\nname = \"Shell\"\n\n[[profiles]]\nname = \"Claude\"\ntype = \"agent\"\ncommand = \"claude-acp\"\n\n[[profiles]]\nname = \"Far\"\ntype = \"agent\"\ncommand = \"agy\"\nremote = { type = \"ssh\", host = \"A8\" }\n";
+    fn profiles(text: &str) -> Vec<Profile> {
+        parsed(text).profiles
+    }
+
+    const TWO: &str = "[remotes.A8]\ntype = \"ssh\"\nhost = \"A8\"\n[[profiles]]\nname = \"Shell\"\n\n[[profiles]]\nname = \"Claude\"\ntype = \"agent\"\ncommand = \"claude-acp\"\n\n[[profiles]]\nname = \"Far\"\ntype = \"agent\"\ncommand = \"agy\"\nremote = \"A8\"\n";
 
     /// The zone the list was asked from lists when it is ready (or
     /// choosing) in the directory wanted; else the ready zone of the
@@ -972,7 +984,8 @@ mod tests {
         let other = ZoneFacts { recency: 9, ..facts(at(6, 1), "Codex", "/src/app", ZoneRun::Ready) };
         let zones = [older, newer, busy, shell, other, ZoneFacts { at: at(7, 1), ..choosing }];
         assert_eq!(lister_plan("Claude", &host, dir, at(5, 1), &zones), Lister::Zone(at(3, 1)));
-        let remote = Host::of(&profiles(TWO)[2]);
+        let two = parsed(TWO);
+        let remote = Host::of(&two, &two.profiles[2]).unwrap();
         assert_eq!(lister_plan("Claude", &remote, dir, at(5, 1), &zones), Lister::Chooser, "another host");
     }
 
@@ -1017,23 +1030,38 @@ mod tests {
     /// profile's directory, else home there (none on a remote endpoint).
     #[test]
     fn the_directory_listed_is_the_one_a_split_would_start_in() {
-        let profiles = profiles(TWO);
+        let config = parsed(TWO);
+        let profiles = &config.profiles;
         let (shell, claude, far) = (&profiles[0], &profiles[1], &profiles[2]);
         let home = Path::new("/home/u");
         let local = Host::Local;
         let api = Path::new("/home/u/src/api");
-        let from_shell = Pane { profile: shell, host: &local, dir: Some(api) };
-        assert_eq!(list_dir(from_shell, claude, Some(home), P), (Host::Local, Some(api.to_path_buf())));
-        let from_agent = Pane { profile: claude, host: &local, dir: Some(Path::new("/srv/x")) };
-        assert_eq!(list_dir(from_agent, claude, Some(home), P).1, Some(PathBuf::from("/srv/x")));
-        let (host, dir) = list_dir(from_shell, far, Some(home), P);
+        let from_shell = Pane { profile: shell, host: Some(&local), dir: Some(api) };
+        let list = |pane, profile| list_dir(&config, pane, profile, Some(home), P);
+        assert_eq!(list(from_shell, claude), Ok((Host::Local, Some(api.to_path_buf()))));
+        let from_agent = Pane { profile: claude, host: Some(&local), dir: Some(Path::new("/srv/x")) };
+        assert_eq!(list(from_agent, claude).unwrap().1, Some(PathBuf::from("/srv/x")));
+        let (host, dir) = list(from_shell, far).unwrap();
         assert_eq!((host.is_local(), dir), (false, None), "a remote profile's home there");
-        let unknown = Pane { profile: shell, host: &local, dir: None };
-        assert_eq!(list_dir(unknown, claude, Some(home), P).1, Some(home.to_path_buf()), "home here");
+        let unknown = Pane { profile: shell, host: Some(&local), dir: None };
+        assert_eq!(list(unknown, claude).unwrap().1, Some(home.to_path_buf()), "home here");
         let with_cwd = &profiles_with_cwd();
-        assert_eq!(list_dir(Pane { dir: None, ..from_shell }, with_cwd, Some(home), P).1, Some(PathBuf::from("/srv/proj")));
-        let far_pane = Pane { profile: far, host: &Host::of(far), dir: Some(Path::new("/remote/dir")) };
-        assert_eq!(list_dir(far_pane, far, Some(home), P).1, Some(PathBuf::from("/remote/dir")), "the zone's own");
+        assert_eq!(list(Pane { dir: None, ..from_shell }, with_cwd).unwrap().1, Some(PathBuf::from("/srv/proj")));
+        let far_host = Host::of(&config, far).unwrap();
+        let far_pane = Pane { profile: far, host: Some(&far_host), dir: Some(Path::new("/remote/dir")) };
+        assert_eq!(list(far_pane, far).unwrap().1, Some(PathBuf::from("/remote/dir")), "the zone's own");
+        // A pane that only shows a message has no endpoint to inherit: the
+        // profile's own is resolved afresh, never this machine.
+        let message_pane = Pane { profile: far, host: None, dir: None };
+        assert_eq!(list(message_pane, far).unwrap().0, far_host);
+        // A profile whose remote the config doesn't define lists nothing.
+        let gone = parsed("[[profiles]]\nname = \"Shell\"\n[[profiles]]\nname = \"Lost\"\ntype = \"agent\"\ncommand = \"x\"\nremote = \"lab\"\n");
+        let lost = &gone.profiles[1];
+        let pane = Pane { profile: &gone.profiles[0], host: Some(&local), dir: None };
+        assert_eq!(
+            list_dir(&gone, pane, lost, Some(home), P),
+            Err(crate::config::RemoteProblem::Unknown("lab".into()))
+        );
     }
 
     fn profiles_with_cwd() -> Profile {

@@ -76,6 +76,7 @@ use parking_lot::Mutex;
 use brindle_remote_protocol::client::{self, Hello, ToClient, ToCore, Welcome};
 use brindle_remote_protocol::{Frame, server_dir};
 
+use crate::config::{RemoteName, RemoteTarget};
 use super::ServerHelper;
 use super::hosts::LinkState;
 use super::transport::{HelperLookup, default_helper};
@@ -170,14 +171,14 @@ pub(crate) fn shared_with(host: &Host, local: &LocalServer, helper: &HelperLooku
             }
             Connection::start(endpoint, client_token(), offered.connected())
         }),
-        Host::Remote(target) => remote(host, target, helper),
+        Host::Remote { name, target } => remote(host, name, target, helper),
     }
 }
 
-/// The process's connection to the remote endpoint `host` (whose target is
-/// `target`), as [`shared_with`] makes it.
-fn remote(host: &Host, target: &crate::config::RemoteTarget, helper: &HelperLookup) -> Result<Arc<Connection>> {
-    CONNECTIONS.get(&Key::Remote(host.clone()), || {
+/// The process's connection to the remote endpoint `host`, the remote
+/// `name` reached through `target`, as [`shared_with`] makes it.
+fn remote(host: &Host, name: &RemoteName, target: &RemoteTarget, helper: &HelperLookup) -> Result<Arc<Connection>> {
+    CONNECTIONS.get(&Key::remote(name, target), || {
         let dial = relay::dial_with(host.name(), target, helper.clone());
         let eager = EAGER.lock().contains(host);
         let report = WATCHER.get().map(|_| {
@@ -199,7 +200,7 @@ fn remote(host: &Host, target: &crate::config::RemoteTarget, helper: &HelperLook
 pub fn existing(host: &Host) -> Option<Arc<Connection>> {
     match host {
         Host::Local => None,
-        Host::Remote(_) => CONNECTIONS.existing(&Key::Remote(host.clone())),
+        Host::Remote { name, target } => CONNECTIONS.existing(&Key::remote(name, target)),
     }
 }
 
@@ -250,8 +251,8 @@ pub fn keep_connected(hosts: Vec<Host>) {
     let spawned = std::thread::Builder::new().name("eager-connect".into()).spawn(move || {
         for host in added {
             // Only remote endpoints are kept connected (filtered above).
-            let Host::Remote(target) = &host else { continue };
-            match remote(&host, target, &default_helper()) {
+            let Host::Remote { name, target } = &host else { continue };
+            match remote(&host, name, target, &default_helper()) {
                 // One made just now is eager already; one a tab made isn't.
                 // Under `EAGER`, so a later call that drops the host wins.
                 Ok(connection) => {
@@ -332,18 +333,21 @@ pub fn stop_listing(host: &Host) {
 }
 
 /// The `client_token` of a connection to `host`, from the process's own
-/// token `base` ([`client_token`]). Each remote endpoint gets one of its
+/// token `base` ([`client_token`]). Each remote connection gets one of its
 /// own, the same for every reconnect: a core takes a connection's sessions
-/// over from any other client with its token, and two endpoints can be one
-/// core (`ssh localhost` beside local tabs, or two aliases of one machine),
-/// which would otherwise take each other over.
+/// over from any other client with its token, and two connections can be
+/// one core (`ssh localhost` beside local tabs, two aliases of one machine,
+/// or one remote whose keys changed while its old connection is still held
+/// by open tabs), which would otherwise take each other over. So the token
+/// follows the registry's key, the name and the keys it was reached with,
+/// not the name alone.
 fn host_token(base: &str, host: &Host) -> String {
     use std::hash::{BuildHasher as _, BuildHasherDefault, DefaultHasher};
 
     match host {
         Host::Local => base.to_string(),
-        Host::Remote(_) => {
-            let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one(host);
+        Host::Remote { name, target } => {
+            let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one((name, target));
             format!("{base}-{hash:016x}")
         }
     }
@@ -353,12 +357,20 @@ fn host_token(base: &str, host: &Host) -> String {
 type Slot = Arc<Mutex<Option<Arc<Connection>>>>;
 
 /// Which connection a registry slot holds: a [`LocalServer`]'s, by its id
-/// (the process has one, a test one per server of its own), or a remote
-/// endpoint's.
+/// (the process has one, a test one per server of its own), or a remote's,
+/// by its name and the keys it was reached with. A remote whose keys changed
+/// gets a connection of its own for new tabs, while the tabs open on it keep
+/// theirs; the old one ends with its last user.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Key {
     Local(u64),
-    Remote(Host),
+    Remote(RemoteName, RemoteTarget),
+}
+
+impl Key {
+    fn remote(name: &RemoteName, target: &RemoteTarget) -> Self {
+        Self::Remote(name.clone(), target.clone())
+    }
 }
 
 /// One connection per [`Key`], each made under a lock of its own, so a
@@ -1250,15 +1262,10 @@ mod tests {
         use crate::config::RemoteTarget;
         use connection::fake;
 
-        let host = Host::Remote(RemoteTarget::Ssh {
-            host: "A8".into(),
-            user: None,
-            port: None,
-            identity_file: None,
-            ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
-        });
-        let host = Key::Remote(host);
+        let host = Key::remote(
+            &crate::config::RemoteName::new("A8").unwrap(),
+            &RemoteTarget::Ssh { host: "A8".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() },
+        );
         let registry = Registry::default();
         let (dial, _plan) = fake::dialer("A8");
         let connection = registry.get(&host, || Connection::relay(dial, "tok", fake::quick())).unwrap();
@@ -1484,22 +1491,22 @@ mod tests {
         assert!(error.contains("brindle-remote stop"), "{error}");
     }
 
-    /// 5.1: tabs of profiles with the same target share one connection;
-    /// another user or port is another endpoint, and an ended connection is
-    /// replaced.
+    /// 5.1: tabs of profiles naming one remote share one connection;
+    /// another name for the same host is another endpoint, and so is a
+    /// remote whose keys changed while its first connection is held (the
+    /// key holds both: a connection is for the keys it was made with).
     #[test]
-    fn one_connection_per_host() {
-        use crate::config::{Profile, RemoteTarget};
+    fn one_connection_per_remote_name_and_keys() {
+        use crate::config::{RemoteName, RemoteTarget};
 
         let target = |user: &str, port: u16| RemoteTarget::Ssh {
             host: "A8".into(),
             user: Some(user.into()),
             port: Some(port),
             identity_file: None,
-            ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
+            ssh_args: Vec::new()
         };
-        let profile = |name: &str, remote: RemoteTarget| Profile { name: name.into(), remote: Some(remote), ..Default::default() };
+        let key = |name: &str, target: &RemoteTarget| Key::remote(&RemoteName::new(name).unwrap(), target);
         let registry = Registry::default();
         let made = std::sync::atomic::AtomicUsize::new(0);
         let plans = Mutex::new(Vec::new());
@@ -1509,15 +1516,22 @@ mod tests {
             plans.lock().push(plan);
             Connection::relay(dial, "tok", connection::fake::quick())
         };
-        let key = |profile: Profile| Key::Remote(Host::of(&profile));
-        let shell = registry.get(&key(profile("A8", target("dev", 22))), make).unwrap();
-        let htop = registry.get(&key(profile("htop on A8", target("dev", 22))), make).unwrap();
+        let dev = target("dev", 22);
+        let shell = registry.get(&key("A8", &dev), make).unwrap();
+        let htop = registry.get(&key("A8", &dev), make).unwrap();
         assert!(Arc::ptr_eq(&shell, &htop));
         assert_eq!(made.load(std::sync::atomic::Ordering::Relaxed), 1);
-        let root = registry.get(&key(profile("root", target("root", 22))), make).unwrap();
-        let port = registry.get(&key(profile("port", target("dev", 2222))), make).unwrap();
+        // Two names for one host: two connections.
+        let lab = registry.get(&key("lab", &dev), make).unwrap();
+        assert!(!Arc::ptr_eq(&shell, &lab));
+        assert_eq!(made.load(std::sync::atomic::Ordering::Relaxed), 2);
+        // The name's keys changed while the first connection is held: a
+        // second entry, the first untouched.
+        let root = registry.get(&key("A8", &target("root", 22)), make).unwrap();
+        let port = registry.get(&key("A8", &target("dev", 2222)), make).unwrap();
         assert!(!Arc::ptr_eq(&shell, &root) && !Arc::ptr_eq(&shell, &port) && !Arc::ptr_eq(&root, &port));
-        assert_eq!(made.load(std::sync::atomic::Ordering::Relaxed), 3);
+        assert_eq!(made.load(std::sync::atomic::Ordering::Relaxed), 4);
+        assert!(Arc::ptr_eq(&registry.existing(&key("A8", &dev)).unwrap(), &shell));
 
         // The first endpoint can't be reached and nothing waits: it ends,
         // and the next tab gets a new connection.
@@ -1527,9 +1541,9 @@ mod tests {
             assert!(Instant::now() < deadline, "the connection never ended");
             std::thread::sleep(Duration::from_millis(5));
         }
-        let again = registry.get(&Key::Remote(Host::Remote(target("dev", 22))), make).unwrap();
+        let again = registry.get(&key("A8", &dev), make).unwrap();
         assert!(!Arc::ptr_eq(&shell, &again));
-        assert_eq!(made.load(std::sync::atomic::Ordering::Relaxed), 4);
+        assert_eq!(made.load(std::sync::atomic::Ordering::Relaxed), 5);
     }
 
     /// 6.3: a relay connection ends `idle` after its last session went (its
@@ -1541,15 +1555,10 @@ mod tests {
         use crate::config::RemoteTarget;
         use connection::fake;
 
-        let host = Host::Remote(RemoteTarget::Ssh {
-            host: "A8".into(),
-            user: None,
-            port: None,
-            identity_file: None,
-            ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
-        });
-        let host = Key::Remote(host);
+        let host = Key::remote(
+            &crate::config::RemoteName::new("A8").unwrap(),
+            &RemoteTarget::Ssh { host: "A8".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() },
+        );
         let idle = Duration::from_secs(1);
         let registry = Registry::default();
         let plans = Mutex::new(Vec::new());
@@ -1644,15 +1653,10 @@ mod tests {
         use crate::config::RemoteTarget;
         use connection::fake;
 
-        let host = Host::Remote(RemoteTarget::Ssh {
-            host: "A8".into(),
-            user: None,
-            port: None,
-            identity_file: None,
-            ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
-        });
-        let host = Key::Remote(host);
+        let host = Key::remote(
+            &crate::config::RemoteName::new("A8").unwrap(),
+            &RemoteTarget::Ssh { host: "A8".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() },
+        );
         let registry = Registry::default();
         assert!(registry.existing(&host).is_none());
         assert!(!registry.has(&host), "a lookup makes no slot");
@@ -1676,14 +1680,10 @@ mod tests {
         use crate::config::RemoteTarget;
 
         let ssh = |host: &str| {
-            Host::Remote(RemoteTarget::Ssh {
-                host: host.into(),
-                user: None,
-                port: None,
-                identity_file: None,
-                ssh_args: Vec::new(),
-                connect_at_launch: false, attachments_dir: None,
-            })
+            Host::named(
+                host,
+                RemoteTarget::Ssh { host: host.into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() },
+            )
         };
         let (a8, b9, c7) = (ssh("A8"), ssh("B9"), ssh("C7"));
         assert_eq!(eager_change(&[], &[a8.clone(), b9.clone()]), (vec![a8.clone(), b9.clone()], vec![]));
@@ -1692,25 +1692,29 @@ mod tests {
         assert_eq!(eager_change(&[a8.clone(), c7.clone()], &[]), (vec![], vec![a8, c7]));
     }
 
+    /// A remote's token follows its connection's key, the name and the keys
+    /// it is reached with: two names for one host have two tokens (two
+    /// clients of one core), and so do one name's old and new keys while
+    /// both connections are live, or the core would hand the open tabs'
+    /// sessions from one to the other.
     #[test]
     fn each_remote_endpoint_has_a_token_of_its_own() {
         use crate::config::RemoteTarget;
 
-        let ssh = |host: &str| {
-            Host::Remote(RemoteTarget::Ssh {
-                host: host.into(),
-                user: None,
-                port: None,
-                identity_file: None,
-                ssh_args: Vec::new(),
-                connect_at_launch: false, attachments_dir: None,
-            })
+        let ssh = |name: &str, host: &str| {
+            Host::named(
+                name,
+                RemoteTarget::Ssh { host: host.into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() },
+            )
         };
         assert_eq!(host_token("t", &Host::Local), "t");
-        let (a8, localhost) = (host_token("t", &ssh("A8")), host_token("t", &ssh("localhost")));
-        assert_eq!(host_token("t", &ssh("A8")), a8, "stable for reconnects");
+        let (a8, localhost) = (host_token("t", &ssh("A8", "A8")), host_token("t", &ssh("localhost", "localhost")));
+        assert_eq!(host_token("t", &ssh("A8", "A8")), a8, "stable for reconnects");
         assert_ne!(a8, localhost);
         assert!(a8.starts_with("t-") && a8.len() == "t-".len() + 16, "{a8}");
+        assert_ne!(host_token("t", &ssh("lab", "A8")), a8, "another name for one host");
+        assert_ne!(host_token("t", &ssh("A8", "B9")), a8, "the same name, other keys: another connection");
+        assert_eq!(host_token("t", &ssh("A8", "B9")), host_token("t", &ssh("A8", "B9")), "stable for its own keys");
     }
 
     #[test]

@@ -61,34 +61,61 @@ inherits its remote directory; one that runs another profile runs where that
 profile says, so a tab can hold a local shell beside a shell on a host, and a
 directory never crosses from one host to another.
 
-SSH uses your normal OpenSSH configuration, agent and host aliases:
+A remote is a named `[remotes.<name>]` table, and a profile runs on it by
+naming it with `remote = "<name>"`. Several profiles can name one remote, so
+its host, user and port are written once. SSH uses your normal OpenSSH
+configuration, agent and host aliases:
 
 ```toml
+[remotes.A8]
+type = "ssh"
+host = "A8"
+
+[remotes.A8-dev]
+type = "ssh"
+host = "A8"
+user = "dev"
+port = 22
+
 [[profiles]]
 name = "A8"
-remote = { type = "ssh", host = "A8" }
+remote = "A8"
 
 [[profiles]]
 name = "A8 dev"
-remote = { type = "ssh", host = "A8", user = "dev", port = 22 }
+remote = "A8-dev"
 ```
 
 `identity_file` and `ssh_args` are optional SSH fields. Brindle never stores
-credentials and leaves host-key verification to OpenSSH.
+credentials and leaves host-key verification to OpenSSH. A remote's name may
+use letters, digits, `-`, `_` and `.`.
 
 For an already-running container:
 
 ```toml
+[remotes.devbox]
+type = "container"
+container = "my-devbox"
+
+[remotes.devbox-podman]
+type = "container"
+engine = "podman"
+container = "my-devbox"
+user = "1000"
+
 [[profiles]]
 name = "dev container"
-remote = { type = "container", container = "my-devbox" }
+remote = "devbox"
 
 [[profiles]]
 name = "dev container (podman)"
-remote = { type = "container", engine = "podman", container = "my-devbox", user = "1000" }
+remote = "devbox-podman"
 ```
 
-The engine defaults to `docker`. Brindle keeps the helper in a root-owned
+The engine defaults to `docker`. A profile that names a remote the file doesn't
+define, or still has an inline `remote = { … }` table (see "Moving an inline
+remote table" below), opens a tab that says so and starts nothing: it never
+runs on this machine instead. Brindle keeps the helper in a root-owned
 directory, `/tmp/brindle-helper-<version>-<digest>`, which every user of the
 container runs it from and only root can write, and starts it with `exec -i` as
 the profile user. The helper stays there for later connections of the same
@@ -110,6 +137,58 @@ docker run --rm -v "${PWD}:/src" -w /src rust:1.100.0 sh -c `
 $env:BRINDLE_REMOTE_AGENT = "$PWD/target/x86_64-unknown-linux-musl/release/brindle-remote"
 ```
 
+### A remote's name is its identity
+
+Everything Brindle records about a remote is recorded under its name: the
+remote each restored tab and zone ran on, the recent directories of agents
+started there, the options remembered for its agents, its connection and the
+group its sessions are listed under. Change a remote's host, user or port
+under the same name and all of that carries on to the new target (tabs that
+are open stay on the target they opened on until they are closed). Two
+names for one host are two connections.
+
+Renaming a remote therefore leaves that record behind: restored tabs don't
+reattach by it, and the recent directories and remembered options of the old
+name start empty under the new one (usage totals are kept: the host's ledger
+is kept by profile). The settings dialog warns before it renames one and
+rewrites the `remote` of every profile that names it; renaming by hand in
+`config.toml` has the same effect without the warning.
+
+#### Moving an inline remote table
+
+Earlier builds took the remote as an inline table on each profile. That form
+is no longer read: the file still loads, the profile is reported as a config
+finding, and its launches are refused in the tab until it names a remote.
+Brindle never rewrites `config.toml` by itself, so move each table by hand.
+Before:
+
+```toml
+[[profiles]]
+name = "A8 shell"
+remote = { type = "ssh", host = "A8", user = "ubuntu", connect_at_launch = true, attachments_dir = "/data/brindle" }
+```
+
+After (the same keys move to a named table, and the profile names it;
+profiles that had the same table name the same remote):
+
+```toml
+[remotes.A8]
+type = "ssh"
+host = "A8"
+user = "ubuntu"
+connect_at_launch = true
+attachments_dir = "/data/brindle"
+
+[[profiles]]
+name = "A8 shell"
+remote = "A8"
+```
+
+Because the name is now what is recorded, the first launch after the move
+doesn't reattach remote tabs from the earlier record (their sessions stay
+detached on the host, reachable from "Attach Session…"), and recent remote
+directories and remembered remote agent options start empty, once.
+
 ### Remote tabs persist
 
 Remote tabs follow the same rules as local ones. Closing a zone or a tab ends
@@ -130,23 +209,34 @@ its tab stays open.
 
 A host is normally connected when its first tab opens, and the connection
 ends a few seconds after its last tab closes. To connect at every launch
-instead, set `connect_at_launch = true` in the profile's `remote` table (it
-is the "Connect at launch" switch in the settings dialog's profile editor, for
-SSH and container targets alike):
+instead, set `connect_at_launch = true` in the remote's table (it is the
+"Connect at launch" switch in the settings dialog's Remotes editor, for SSH
+and container targets alike):
 
 ```toml
+[remotes.builder]
+type = "ssh"
+host = "builder"
+connect_at_launch = true
+
+[remotes.devbox-eager]
+type = "container"
+container = "my-devbox"
+connect_at_launch = true
+
 [[profiles]]
 name = "build host"
-remote = { type = "ssh", host = "builder", connect_at_launch = true }
+remote = "builder"
 
 [[profiles]]
 name = "dev container (eager)"
-remote = { type = "container", container = "my-devbox", connect_at_launch = true }
+remote = "devbox-eager"
 ```
 
 Brindle then connects in the background and keeps the connection while it
 runs, so the host's detached sessions open as tabs soon after the window
-does, without opening a tab of the profile first. The window doesn't wait for
+does, without opening a tab of the profile first, and whether or not a
+profile names the remote. The window doesn't wait for
 it. A host that can't be reached counts as offline and is retried, at most 60 s
 apart. A stopped container is never started: it is offline too.
 
@@ -775,10 +865,21 @@ Built-in themes carry a lock and can't be edited or deleted: `n` makes an editab
 color shows on the tabs as you type. Saving
 updates `config.toml` in place: your comments and the rest of the file are kept.
 
+The Remotes section, after Profiles, lists the `[remotes.<name>]` tables with
+their targets (`ssh:A8`, `container:box`) and how many profiles use each. `n`
+makes one, `e` or enter edits one, and `d` deletes one that no profile names
+(one that is used is refused, with the profiles listed). The editor has the
+remote's name, its type (`ssh` or `container`) with that type's fields,
+Connect at launch and Attachments (where an agent on the remote keeps attached
+text). Saving under a changed name first warns that restored tabs, recent
+directories and remembered agent options won't carry over, then rewrites the
+profiles that name it.
+
 The Profiles section lists your profiles with their ctrl-alt-N numbers. Enter or `e` edits one, `n` makes a new one, `c` duplicates
 the selected one, `d` deletes it, and alt-up/alt-down reorder the list. The
-editor covers every profile setting, including the remote target (`none`, `ssh` or
-`container`, with the fields of the chosen kind); arguments and environment (`KEY=value`) are
+editor covers every profile setting, including its Remote (`none`, or one of
+the remotes under Remotes, with its target shown beneath and an Edit remote
+button that opens it); arguments and environment (`KEY=value`) are
 written as shell words. A profile's theme and font size show
 on its open tabs while you edit; the other settings apply to new tabs. Renaming
 a profile keeps its open tabs linked to it and updates `default_profile`.
@@ -790,8 +891,7 @@ category, id or name, and one of its choices, or `true` or `false`; a row
 with a repeated key, or a key or value missing, is marked and Save waits),
 Run commands (the `terminals` key: whether the agent may have commands run on
 its host), Share agent process (the `share_process` key: whether its zones
-share one agent process) and, on an ssh or container target, Attachments
-(where attached text is kept). A save writes only the settings you changed, so the rest of a
+share one agent process). A save writes only the settings you changed, so the rest of a
 hand-written table, its comments included, stays as it was. It reaches
 running zones no further than their theme and font size: a running agent keeps
 its settings, and new zones, continued conversations and splits take the
@@ -801,8 +901,8 @@ In both editors, tab and shift-tab move through the fields, then the buttons and
 the dialog's close button, then the section list, and wrap around without
 leaving the dialog (up and
 down don't move between fields). Enter saves from a text field or a checkbox;
-on a focused button, enter or space presses that button alone. A choice field (a profile's theme, remote kind or container
-engine) works like a select: enter, space, up or down opens its menu, where
+on a focused button, enter or space presses that button alone. A choice field (a profile's theme or remote, or a remote's type or
+container engine) works like a select: enter, space, up or down opens its menu, where
 up/down move, enter picks and escape closes the menu; left and right do nothing.
 Otherwise escape discards the editor's changes and goes back to the list.
 The dialog's close button (×) closes the whole dialog from anywhere, dropping unsaved changes, as ctrl-shift-, does. A
@@ -1219,7 +1319,12 @@ command = "npx"
 args = ["-y", "@agentclientprotocol/claude-agent-acp"]
 # An agent on a remote keeps its attachments there: its user's cache directory,
 # or the remote's own attachments_dir.
-remote = { type = "ssh", host = "a8", attachments_dir = "~/att" }
+remote = "a8"
+
+[remotes.a8]
+type = "ssh"
+host = "a8"
+attachments_dir = "~/att"
 ```
 
 #### Where an agent starts

@@ -93,9 +93,9 @@ pub fn not_installed(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// A theme previewed in the settings dialog (down in its Theme list
-/// selects `e2e-alt`) is the dump's icon, and the installed file keeps the
-/// config theme's colours.
+/// A theme previewed in the settings dialog (down in its Theme list, two
+/// sections on from Profiles, past Remotes, selects `e2e-alt`) is the dump's
+/// icon, and the installed file keeps the config theme's colours.
 pub fn preview(ctx: &Ctx) -> Result<Outcome> {
     let data = desktop_dir(ctx);
     desktop_command(ctx, "install", "e2e", &["--install-desktop"])?;
@@ -103,6 +103,7 @@ pub fn preview(ctx: &Ctx) -> Result<Outcome> {
     let tile = format!("tile={},", theme::ALT_BACKGROUND.hex());
     let out = Run::new(ctx, "run")
         .action("open_settings")
+        .action("settings_section_next")
         .action("settings_section_next")
         .action("settings_down")
         .wait_for_dump("selected=\"e2e-alt\"")

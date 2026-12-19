@@ -22,6 +22,9 @@
 //! - `remote-ssh-restored-closed`: a restored SSH tab whose host now
 //!   refuses, closed while it connects, takes the launch's wait for that
 //!   host with it, so Brindle stops dialling it;
+//! - `remote-named-profile`: a profile naming a `[remotes.<name>]` of the
+//!   container runs its shell there, and a second remote of the same
+//!   container under another name has a connection of its own;
 //! - `remote-offline`: with its container stopped, and an SSH host that
 //!   refuses, "Attach Session…" lists each eager profile's endpoint offline.
 //!
@@ -46,6 +49,11 @@ use crate::{Ctx, Outcome, Result, Scale, ensure};
 
 const CONTAINER_PROFILE: &str = "Remote container";
 const SSH_PROFILE: &str = "Remote SSH";
+/// The name of the remote the SSH fixture's profiles name.
+const SSH_REMOTE: &str = "ssh-fixture";
+/// `remote-named-profile`'s two profiles, each on a remote of its own that
+/// reaches the same container.
+const NAMED_PROFILES: [&str; 2] = ["Named container", "Named container (second name)"];
 const OFFLINE_CONTAINER_PROFILE: &str = "Stopped container";
 const OFFLINE_SSH_PROFILE: &str = "Refused SSH";
 const REMOTE_CWD: &str = "/tmp/brindle-e2e-osc7";
@@ -115,7 +123,12 @@ pub fn container_exec(ctx: &Ctx) -> Result<Outcome> {
          command = \"/bin/bash\"\n\
          args = [\"--norc\", \"--noprofile\", \"-i\"]\n\
          env = {{ SHELL = \"/bin/bash\", PS1 = \"REMOTE_CONTAINER_READY> \", BRINDLE_E2E_MARKER = \"container-exec\" }}\n\
-         remote = {{ type = \"container\", engine = \"docker\", container = {container_name:?}, user = \"remote\" }}\n",
+         remote = \"container\"\n\
+         \n[remotes.container]\n\
+         type = \"container\"\n\
+         engine = \"docker\"\n\
+         container = {container_name:?}\n\
+         user = \"remote\"\n",
         profile = CONTAINER_PROFILE,
         container_name = container.name,
     );
@@ -180,6 +193,81 @@ pub fn container_exec(ctx: &Ctx) -> Result<Outcome> {
         "the container's core.log warns about the login: {logs:?}"
     );
 
+    Ok(Outcome::Pass)
+}
+
+/// A profile naming a remote of the container (`remote = "box"`) runs its
+/// shell in the container, and a second remote reaching the same container
+/// under another name is another endpoint with a connection of its own: the
+/// container ends with two relays, one each.
+pub fn named_profile(ctx: &Ctx) -> Result<Outcome> {
+    if let Some(outcome) = docker_outcome()? {
+        return Ok(outcome);
+    }
+    let Some(agent) = remote_agent(ctx)? else {
+        return Ok(Outcome::Skip(
+            "Linux remote helper was not built; run `cargo build -p brindle-remote-agent`".into(),
+        ));
+    };
+    let image = fixture_image(ctx)?;
+    let container = Container::start(ctx, &image, &[])?;
+    let profile = |name: &str, remote: &str, prompt: &str| {
+        format!(
+            "\n[[profiles]]\n\
+             name = {name:?}\n\
+             command = \"/bin/bash\"\n\
+             args = [\"--norc\", \"--noprofile\", \"-i\"]\n\
+             env = {{ SHELL = \"/bin/bash\", PS1 = \"{prompt}> \" }}\n\
+             remote = {remote:?}\n"
+        )
+    };
+    let remote = |name: &str| {
+        format!(
+            "\n[remotes.{name}]\n\
+             type = \"container\"\n\
+             engine = \"docker\"\n\
+             container = {container:?}\n\
+             user = \"remote\"\n",
+            container = container.name,
+        )
+    };
+    let config = [
+        profile(NAMED_PROFILES[0], "box", "NAMED_ONE_READY"),
+        profile(NAMED_PROFILES[1], "box-copy", "NAMED_TWO_READY"),
+        remote("box"),
+        remote("box-copy"),
+    ]
+    .concat();
+    let docker = container.docker.clone();
+    let scale = ctx.scale();
+    let run = Run::new(ctx, "named-profile")
+        .profile(NAMED_PROFILES[0])
+        .default_profile(NAMED_PROFILES[0])
+        .config(&config);
+    let out = agent
+        .give(run)
+        .wait_for("NAMED_ONE_READY>")
+        .send("echo one-$((1+1)) $(id -un)\r")
+        .wait_for("one-2 remote")
+        // The profiles are the test config's `Shell`, then the two above.
+        .action("new_tab_with_profile_3")
+        .wait_for("NAMED_TWO_READY>")
+        .send("echo two-$((1+1)) $(id -un)\r")
+        .wait_for("two-2 remote")
+        .call_at(1.0, move |_| {
+            scale.poll(40.0, "a relay for each remote's name", || {
+                let relays = docker.relays()?;
+                Ok((relays.len() == 2).then_some(()))
+            })
+        })
+        .dump_at(30.0)
+        .run()?;
+    no_waits_left(&out.dump)?;
+    ensure!(
+        out.dump.screen.iter().any(|line| line == "two-2 remote"),
+        "the second remote's shell didn't run in the container: {:?}",
+        out.dump.screen
+    );
     Ok(Outcome::Pass)
 }
 
@@ -623,7 +711,7 @@ pub fn agent_attach(ctx: &Ctx) -> Result<Outcome> {
     ssh.container.exec(&["chmod", "755", agent])?;
     for (label, dir, remote) in [
         ("default", "/root/.cache/brindle/attachments", String::new()),
-        ("dir", "/root/kept", ", attachments_dir = \"/root/kept\"".to_string()),
+        ("dir", "/root/kept", "attachments_dir = \"/root/kept\"\n".to_string()),
     ] {
         let (script, received) = (format!("/root/{label}.script"), format!("/root/{label}.jsonl"));
         let local = Script::initialized(Path::new(&received), super::attach::EMBEDS)
@@ -634,7 +722,7 @@ pub fn agent_attach(ctx: &Ctx) -> Result<Outcome> {
             .step(stop("end_turn"))
             .write(ctx, label)?;
         ssh.container.copy_to(&local, &script)?;
-        let config = ssh.agent_profile(AGENT_PROFILE, agent, &script).replacen(" }\n", &format!("{remote} }}\n"), 1);
+        let config = ssh.agent_profile_with(AGENT_PROFILE, agent, &script, &remote);
         let run = needs.run(ctx, label, &config).agent(AGENT_PROFILE).wait_for(READY);
         let out = super::attach::send_output(ctx, run, true, 2, "echo r-$((1+1))", "r-2")
             .wait_for("draft index=0")
@@ -1552,10 +1640,23 @@ pub fn offline(ctx: &Ctx) -> Result<Outcome> {
     let config = format!(
         "\n[[profiles]]\n\
          name = {OFFLINE_CONTAINER_PROFILE:?}\n\
-         remote = {{ type = \"container\", engine = \"docker\", container = {name:?}, user = \"remote\", connect_at_launch = true }}\n\
+         remote = \"stopped\"\n\
          \n[[profiles]]\n\
          name = {OFFLINE_SSH_PROFILE:?}\n\
-         remote = {{ type = \"ssh\", host = \"127.0.0.1\", user = \"root\", port = {port}, ssh_args = {SSH_ARGS}, connect_at_launch = true }}\n",
+         remote = \"refused\"\n\
+         \n[remotes.stopped]\n\
+         type = \"container\"\n\
+         engine = \"docker\"\n\
+         container = {name:?}\n\
+         user = \"remote\"\n\
+         connect_at_launch = true\n\
+         \n[remotes.refused]\n\
+         type = \"ssh\"\n\
+         host = \"127.0.0.1\"\n\
+         user = \"root\"\n\
+         port = {port}\n\
+         ssh_args = {SSH_ARGS}\n\
+         connect_at_launch = true\n",
         name = container.name,
     );
     let out = needs
@@ -1782,18 +1883,22 @@ impl Ssh {
     /// with the prompt [`SSH_PROMPT`] and `$BRINDLE_E2E_MARKER` set to
     /// `marker`, as TOML to append to the test config.
     fn profile(&self, name: &str, marker: &str, connect_at_launch: bool) -> String {
-        let eager = if connect_at_launch {
-            ", connect_at_launch = true"
-        } else {
-            ""
-        };
+        let eager = if connect_at_launch { "connect_at_launch = true\n" } else { "" };
         format!(
             "\n[[profiles]]\n\
              name = {name:?}\n\
              command = \"/bin/bash\"\n\
              args = [\"--norc\", \"--noprofile\", \"-i\"]\n\
              env = {{ SHELL = \"/bin/bash\", PS1 = \"{SSH_PROMPT} \", BRINDLE_E2E_MARKER = {marker:?} }}\n\
-             remote = {{ type = \"ssh\", host = {host:?}, user = \"root\", port = {port}, identity_file = {identity:?}, ssh_args = {SSH_ARGS}{eager} }}\n",
+             remote = \"{SSH_REMOTE}\"\n\
+             \n[remotes.{SSH_REMOTE}]\n\
+             type = \"ssh\"\n\
+             host = {host:?}\n\
+             user = \"root\"\n\
+             port = {port}\n\
+             identity_file = {identity:?}\n\
+             ssh_args = {SSH_ARGS}\n\
+             {eager}",
             host = self.host,
             port = self.port,
             identity = self.key.private.to_string_lossy(),
@@ -1804,13 +1909,27 @@ impl Ssh {
     /// agent's `script` as root on the fixture, as TOML to append to the
     /// test config.
     fn agent_profile(&self, name: &str, command: &str, script: &str) -> String {
+        self.agent_profile_with(name, command, script, "")
+    }
+
+    /// [`Self::agent_profile`], with `remote_keys` (TOML lines) added to the
+    /// fixture's remote.
+    fn agent_profile_with(&self, name: &str, command: &str, script: &str, remote_keys: &str) -> String {
         format!(
             "\n[[profiles]]\n\
              name = {name:?}\n\
              type = \"agent\"\n\
              command = {command:?}\n\
              args = [{script:?}]\n\
-             remote = {{ type = \"ssh\", host = {host:?}, user = \"root\", port = {port}, identity_file = {identity:?}, ssh_args = {SSH_ARGS} }}\n",
+             remote = \"{SSH_REMOTE}\"\n\
+             \n[remotes.{SSH_REMOTE}]\n\
+             type = \"ssh\"\n\
+             host = {host:?}\n\
+             user = \"root\"\n\
+             port = {port}\n\
+             identity_file = {identity:?}\n\
+             ssh_args = {SSH_ARGS}\n\
+             {remote_keys}",
             host = self.host,
             port = self.port,
             identity = self.key.private.to_string_lossy(),

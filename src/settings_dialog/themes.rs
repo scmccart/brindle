@@ -592,6 +592,8 @@ impl ThemesState {
             | ConfigEdit::SaveProfile { .. }
             | ConfigEdit::DeleteProfile { .. }
             | ConfigEdit::MoveProfile { .. }
+            | ConfigEdit::SaveRemote { .. }
+            | ConfigEdit::DeleteRemote { .. }
             | ConfigEdit::SetFonts(_)
             | ConfigEdit::SetClipboard(_) => {}
         }
@@ -726,6 +728,7 @@ impl ThemesState {
             | Btn::Close
             | Btn::Keep
             | Btn::ConfirmDelete
+            | Btn::Rename
             | Btn::Discard => true,
         }
     }

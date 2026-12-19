@@ -75,11 +75,11 @@ fn opened(toml: &str) -> Window {
     w
 }
 
-/// The dialog opened and moved to the Theme section, the second (the e2e
+/// The dialog opened and moved to the Theme section, the third (the e2e
 /// cases' `open_theme`).
 fn on_theme() -> Window {
     let mut w = opened(CONFIG);
-    w.action("settings_section_next");
+    w.actions(&["settings_section_next", "settings_section_next"]);
     w
 }
 
@@ -149,7 +149,7 @@ fn the_settings_dialog_opens_by_action_walks_its_stops_and_closes() {
 
 /// `settings-sections`: the dialog opens on Profiles with the profile list
 /// focused, and nothing in its state names tmux; ctrl-tab, through the
-/// keymap, shows Theme, then Fonts with focus on its first field, then
+/// keymap, shows Remotes, then Theme, then Fonts with focus on its first field, then
 /// Clipboard with focus on its first switch, then Usage with focus on its
 /// period, then wraps to Profiles.
 #[test]
@@ -165,22 +165,26 @@ fn the_dialog_opens_on_profiles_and_ctrl_tab_steps_through_its_sections() {
 
     w.keys("ctrl-tab");
     let shown = w.shown();
-    assert!(shown.starts_with("section=Theme mode=list selected=\"e2e\""), "after ctrl-tab: {shown}");
+    assert!(shown.starts_with("section=Remotes mode=list selected=\"\" remotes=[]"), "after ctrl-tab: {shown}");
+    assert_eq!(w.stop().as_deref(), Some("list"), "focus on Remotes");
     w.keys("ctrl-tab");
     let shown = w.shown();
-    assert!(shown.starts_with("section=Fonts mode=form"), "ctrl-tab twice: {shown}");
+    assert!(shown.starts_with("section=Theme mode=list selected=\"e2e\""), "ctrl-tab twice: {shown}");
+    w.keys("ctrl-tab");
+    let shown = w.shown();
+    assert!(shown.starts_with("section=Fonts mode=form"), "ctrl-tab three times: {shown}");
     assert_eq!(w.stop().as_deref(), Some("Terminal font"), "focus on Fonts");
     w.keys("ctrl-tab");
     let shown = w.shown();
-    assert!(shown.starts_with("section=Clipboard mode=form"), "ctrl-tab three times: {shown}");
+    assert!(shown.starts_with("section=Clipboard mode=form"), "ctrl-tab four times: {shown}");
     assert_eq!(w.stop().as_deref(), Some("Copy on select"), "focus on Clipboard");
     w.keys("ctrl-tab");
     let shown = w.shown();
-    assert!(shown.starts_with("section=Usage mode=form period=\"7 days\""), "ctrl-tab four times: {shown}");
+    assert!(shown.starts_with("section=Usage mode=form period=\"7 days\""), "ctrl-tab five times: {shown}");
     assert_eq!(w.stop().as_deref(), Some("Period"), "focus on Usage");
     w.keys("ctrl-tab");
     let shown = w.shown();
-    assert!(shown.starts_with("section=Profiles mode=list"), "ctrl-tab five times: {shown}");
+    assert!(shown.starts_with("section=Profiles mode=list"), "ctrl-tab six times: {shown}");
 }
 
 /// `settings-tab-wrap`: in the profile editor, shift-tab from the name
@@ -255,42 +259,193 @@ fn a_lists_keys_move_its_selection_and_tab_leaves_it_for_the_first_button() {
     assert_eq!(w.stop().as_deref(), Some("list"), "focus after end");
 }
 
-/// A remote profile after `Shell`, which nothing connects to.
-const REMOTE_PROFILE: &str = "\n[[profiles]]\nname = \"Remote\"\nremote = { type = \"ssh\", host = \"e2e-nonexistent.invalid\" }\n";
+/// A remote and a profile on it, after `Shell`; nothing connects to it.
+const REMOTE_PROFILE: &str = "\n[remotes.lab]\ntype = \"ssh\"\nhost = \"e2e-nonexistent.invalid\"\n\n\
+                              [[profiles]]\nname = \"Remote\"\nremote = \"lab\"\n";
 
-/// `settings-editor-connect-at-launch`: an ssh profile's editor has the
-/// "Connect at launch" switch as the stop after its ssh fields (Name,
-/// Remote, Host, User, Port, Identity file, ssh arguments, then it: seven
-/// tabs), off as the config has it; space, through the keymap, turns it on
-/// without writing the file; a local profile's editor has none.
+/// `remotes-named`: the Remotes editor has the "Connect at launch" switch
+/// as the stop after an ssh remote's fields (Name, Type, Host, User, Port,
+/// Identity file, ssh arguments, then it: seven tabs), off as the config
+/// has it; space, through the keymap, turns it on without writing the
+/// file. A profile's editor has none (the switch is the remote's).
 #[test]
-fn an_ssh_profiles_editor_has_a_connect_at_launch_switch_that_space_turns_on() {
+fn an_ssh_remotes_editor_has_a_connect_at_launch_switch_that_space_turns_on() {
     let config = format!("{CONFIG}{REMOTE_PROFILE}");
     let mut w = opened(&config);
-    w.keys("end");
+    w.action("settings_section_next");
+    let shown = w.shown();
+    assert!(shown.starts_with("section=Remotes mode=list selected=\"lab\" remotes=[\"lab\"]"), "the list: {shown}");
     w.action("settings_edit");
     for _ in 0..7 {
         w.action("settings_next_field");
     }
     let shown = w.shown();
     assert!(
-        shown.contains("mode=editor name=\"Remote\" field=\"Connect at launch\"")
-            && shown.contains("remote=ssh connect_at_launch=false"),
-        "the ssh profile's editor: {shown}"
+        shown.contains("mode=editor name=\"lab\" field=\"Connect at launch\"")
+            && shown.contains("type=ssh connect_at_launch=false"),
+        "the ssh remote's editor: {shown}"
     );
     assert_eq!(w.stop().as_deref(), Some("Connect at launch"), "focus after seven tabs");
 
     w.keys("space");
     let shown = w.shown();
     assert!(
-        shown.contains("field=\"Connect at launch\"") && shown.contains("remote=ssh connect_at_launch=true"),
+        shown.contains("field=\"Connect at launch\"") && shown.contains("type=ssh connect_at_launch=true"),
         "after space: {shown}"
     );
     assert_eq!(w.config_text(), config, "turning the switch on changed the config");
 
     let mut w = editing_shell(CONFIG);
     let shown = w.shown();
-    assert!(shown.contains("remote=none connect_at_launch=-"), "a local profile's editor: {shown}");
+    assert!(shown.contains("remote=none") && !shown.contains("connect_at_launch"), "a profile's editor: {shown}");
+}
+
+/// `remotes-named`, the Remotes section end to end: New writes a remote
+/// with its fields; deleting one a profile names is refused, naming the
+/// profile, and writes nothing; renaming one warns first, writes nothing
+/// until confirmed, then rewrites the profile that names it; the profile
+/// editor's Remote choice shows it and Edit remote opens it in Remotes.
+#[test]
+fn the_remotes_section_makes_renames_and_refuses_to_delete_a_remote_in_use() {
+    let config = format!("{CONFIG}{REMOTE_PROFILE}");
+    let mut w = opened(&config);
+    w.action("settings_section_next");
+
+    // New: a name and a host, saved with enter.
+    w.action("settings_new");
+    let shown = w.shown();
+    assert!(shown.contains("mode=editor name=\"\" field=\"Name\"") && shown.contains("can_save=false"), "{shown}");
+    w.send("box");
+    w.actions(&["settings_next_field", "settings_next_field"]);
+    w.send("box.invalid");
+    let shown = w.shown();
+    assert!(shown.contains("field=\"Host\"") && shown.contains("can_save=true"), "the new remote: {shown}");
+    w.keys("enter");
+    let shown = w.shown();
+    assert!(shown.starts_with("section=Remotes mode=list selected=\"box\" remotes=[\"box\", \"lab\"]"), "{shown}");
+    assert!(w.config_text().contains("[remotes.box]\ntype = \"ssh\"\nhost = \"box.invalid\""), "{}", w.config_text());
+
+    // A remote in use can't be deleted; one that isn't can.
+    w.keys("end");
+    let before = w.config_text();
+    w.keys("d");
+    let shown = w.shown();
+    assert!(
+        shown.contains("mode=list selected=\"lab\"") && shown.contains("is used by profile") && shown.contains("Remote"),
+        "deleting a remote in use: {shown}"
+    );
+    assert_eq!(w.config_text(), before, "the refused delete wrote");
+    w.keys("home d");
+    assert!(w.shown().contains("mode=confirm-delete remote=\"box\""), "{}", w.shown());
+    w.keys("enter");
+    assert!(w.shown().contains("remotes=[\"lab\"]"), "{}", w.shown());
+    assert!(!w.config_text().contains("[remotes.box]"), "{}", w.config_text());
+
+    // Renaming warns first and writes only once confirmed.
+    let before = w.config_text();
+    w.action("settings_edit");
+    w.action("text_input_select_all");
+    w.send("lab2");
+    w.keys("enter");
+    let shown = w.shown();
+    assert!(shown.contains("mode=confirm-rename") && shown.contains("rename=\"lab->lab2\""), "the warning: {shown}");
+    assert_eq!(w.config_text(), before, "the warning wrote");
+    w.keys("enter");
+    let shown = w.shown();
+    assert!(shown.starts_with("section=Remotes mode=list selected=\"lab2\" remotes=[\"lab2\"]"), "{shown}");
+    let text = w.config_text();
+    assert!(text.contains("[remotes.lab2]") && text.contains("remote = \"lab2\"") && !text.contains("\"lab\""), "{text}");
+
+    // Cancelling a rename keeps the old name.
+    w.action("settings_edit");
+    w.action("text_input_select_all");
+    w.send("other");
+    w.keys("enter");
+    assert!(w.shown().contains("mode=confirm-rename"), "{}", w.shown());
+    w.keys("escape");
+    let shown = w.shown();
+    assert!(shown.contains("mode=editor name=\"other\"") && shown.contains("rename=\"-\""), "after cancel: {shown}");
+    assert_eq!(w.config_text(), text, "cancelling a rename wrote");
+    w.keys("escape");
+
+    // The profile editor shows the remote and opens it.
+    w.action("settings_section_first");
+    w.keys("end");
+    w.action("settings_edit");
+    w.action("settings_next_field");
+    let shown = w.shown();
+    assert!(shown.contains("name=\"Remote\" field=\"Remote\"") && shown.contains("remote=lab2 "), "{shown}");
+    w.action("settings_next_field");
+    assert_eq!(w.stop().as_deref(), Some("Edit remote"), "Edit remote follows the choice");
+    w.keys("enter");
+    let shown = w.shown();
+    assert!(shown.starts_with("section=Remotes mode=editor name=\"lab2\""), "Edit remote: {shown}");
+}
+
+/// `remotes-named` task 4.3 (G34) and the design's alerts: with no remotes
+/// the section says so (`Empty`) and offers New; with some, the list is a
+/// listbox of options in name order, each at its place, the selected one
+/// selected and the badge's words in its description; a delete of a remote a
+/// profile names shows a destructive in-use `Alert` naming the profile (Esc
+/// takes it away without closing), and one of an unused remote asks in an
+/// `Alert` first; a rename's warning is an `Alert` titled with both names.
+#[test]
+fn the_remotes_list_is_a_listbox_and_its_questions_and_refusals_are_alerts() {
+    use brindle_ui::a11y::Role;
+    let mut w = opened(CONFIG);
+    w.action("settings_section_next");
+    assert!(w.shown().starts_with("section=Remotes mode=list selected=\"\" remotes=[]"), "{}", w.shown());
+    assert!(w.cx.debug_bounds("ui-empty-title").is_some(), "no remotes: the section says so");
+    assert!(w.tree().try_find(Role::ListBox, "Remotes").is_none(), "an empty list draws no listbox");
+    assert!(w.stop().is_some_and(|stop| stop == "list" || stop == "New"), "{:?}", w.stop());
+
+    let config = format!("{CONFIG}{REMOTE_PROFILE}\n[remotes.box]\ntype = \"container\"\ncontainer = \"devbox\"\n");
+    let mut w = opened(&config);
+    w.action("settings_section_next");
+    assert!(w.cx.debug_bounds("ui-empty-title").is_none(), "remotes: no empty state");
+    let tree = w.tree();
+    let list = tree.find(Role::ListBox, "Remotes");
+    assert_eq!(list.orientation.as_deref(), Some("Vertical"));
+    let options: Vec<_> = tree.descendants_of(list).into_iter().filter(|node| node.is(Role::ListBoxOption)).collect();
+    let read: Vec<_> = options.iter().map(|o| (o.name(), o.selected, o.set(), o.description.as_deref())).collect();
+    assert_eq!(
+        read,
+        [
+            ("box", Some(true), Some((1, 2)), Some("container:devbox")),
+            ("lab", Some(false), Some((2, 2)), Some("ssh:e2e-nonexistent.invalid, used by 1 profile")),
+        ]
+    );
+    w.keys("end");
+    let tree = w.tree();
+    assert_eq!((tree.find(Role::ListBoxOption, "box").selected, tree.find(Role::ListBoxOption, "lab").selected), (Some(false), Some(true)));
+
+    // In use: refused with an alert that names the profile, until Esc.
+    let before = w.config_text();
+    w.keys("d");
+    w.tree().find(Role::Alert, "Remote in use");
+    let shown = w.shown();
+    assert!(shown.contains("refused=Some(\"\\\"lab\\\" is used by profile \\\"Remote\\\"\")"), "{shown}");
+    assert_eq!(w.config_text(), before);
+    w.keys("escape");
+    assert!(w.tree().try_find(Role::Alert, "Remote in use").is_none(), "Esc takes the refusal away");
+    assert_eq!(w.section(), "Remotes", "and doesn't close the dialog");
+
+    // Unused: the question is an alert with Keep and Delete.
+    w.keys("home d");
+    assert!(w.shown().contains("mode=confirm-delete remote=\"box\""), "{}", w.shown());
+    w.tree().find(Role::Alert, "Delete remote \"box\"?");
+    w.keys("escape");
+    assert!(w.tree().try_find(Role::Alert, "Delete remote \"box\"?").is_none(), "kept");
+    assert_eq!(w.config_text(), before);
+
+    // A rename's warning, titled with both names.
+    w.keys("end");
+    w.action("settings_edit");
+    w.action("text_input_select_all");
+    w.send("lab2");
+    w.keys("enter");
+    assert!(w.shown().contains("mode=confirm-rename"), "{}", w.shown());
+    w.tree().find(Role::Alert, "Rename \"lab\" to \"lab2\"?");
 }
 
 /// `settings-builtin-theme`: the first theme is `brindle-dark`, built in;
@@ -339,12 +494,13 @@ fn the_section_keys_switch_sections_from_every_kind_of_stop() {
     // Clipboard, the one before the last.
     const FONTS: [&str; 4] = ["open_settings", "settings_section_last", "settings_section_prev", "settings_section_prev"];
     const CLIPBOARD: [&str; 3] = ["open_settings", "settings_section_last", "settings_section_prev"];
+    const THEME: [&str; 3] = ["open_settings", "settings_section_next", "settings_section_next"];
     let cases: [(&str, &[&str], &str, &str, &str); 11] = [
-        ("profile-list", &["open_settings"], "list", "ctrl-tab", "Theme"),
-        ("select", &["open_settings", "settings_edit", "settings_next_field"], "Remote", "ctrl-tab", "Theme"),
-        ("text-field", &["open_settings", "settings_edit"], "Name", "ctrl-pagedown", "Theme"),
-        ("theme-list", &["open_settings", "settings_section_next"], "list", "ctrl-shift-tab", "Profiles"),
-        ("theme-list-next", &["open_settings", "settings_section_next"], "list", "ctrl-pagedown", "Fonts"),
+        ("profile-list", &["open_settings"], "list", "ctrl-tab", "Remotes"),
+        ("select", &["open_settings", "settings_edit", "settings_next_field"], "Remote", "ctrl-tab", "Remotes"),
+        ("text-field", &["open_settings", "settings_edit"], "Name", "ctrl-pagedown", "Remotes"),
+        ("theme-list", &THEME, "list", "ctrl-shift-tab", "Remotes"),
+        ("theme-list-next", &THEME, "list", "ctrl-pagedown", "Fonts"),
         ("button", &["open_settings", "settings_next_field"], "New", "ctrl-pageup", "Usage"),
         ("combobox", &FONTS, "Terminal font", "ctrl-tab", "Clipboard"),
         ("size-field", &[FONTS[0], FONTS[1], FONTS[2], FONTS[3], "settings_next_field"], "Size", "ctrl-shift-tab", "Theme"),
@@ -612,7 +768,9 @@ fn the_section_list_switches_sections_by_key_unless_an_editor_holds_it() {
     assert_eq!(w.section(), "Profiles");
     w.keys("down");
     assert_eq!(w.stop().as_deref(), Some("sections"), "down from Profiles");
-    assert!(w.shown().starts_with("section=Theme mode=list"), "after down: {}", w.shown());
+    assert!(w.shown().starts_with("section=Remotes mode=list"), "after down: {}", w.shown());
+    w.keys("down");
+    assert!(w.shown().starts_with("section=Theme mode=list"), "after down twice: {}", w.shown());
     w.keys("tab");
     assert!(w.shown().starts_with("section=Theme mode=list selected=\"e2e\""), "after down, tab: {}", w.shown());
     assert_eq!(w.stop().as_deref(), Some("list"), "tab from the section list");
@@ -636,7 +794,7 @@ fn the_section_list_switches_sections_by_key_unless_an_editor_holds_it() {
     let mut w = on_theme();
     w.keys("down");
     assert_eq!(w.background(), ALT_BACKGROUND, "the preview");
-    w.keys("shift-tab up");
+    w.keys("shift-tab up up");
     assert_eq!(w.stop().as_deref(), Some("sections"), "up from Theme");
     assert_eq!(w.section(), "Profiles", "after up from Theme");
     assert_eq!(w.background(), BACKGROUND, "the tab after leaving Theme");
@@ -651,7 +809,7 @@ fn the_section_list_switches_sections_by_key_unless_an_editor_holds_it() {
 fn a_config_whose_themes_isnt_a_table_says_so_in_the_theme_section() {
     let mut w = Window::new(CONFIG);
     w.rewrite_config("themes = 3\n");
-    w.actions(&["open_settings", "settings_section_next"]);
+    w.actions(&["open_settings", "settings_section_next", "settings_section_next"]);
     let shown = w.shown();
     assert!(shown.starts_with("section=Theme mode=list"), "the dialog: {shown}");
     // The dump quotes the error, so a Windows path's backslashes read doubled.
@@ -663,11 +821,17 @@ fn a_config_whose_themes_isnt_a_table_says_so_in_the_theme_section() {
 
 // ---- the Fonts section (e2e `settings-fonts`, task 7.4) ----
 
-/// Opens the dialog on Fonts (the third section, focus on Terminal font),
+/// Opens the dialog on Fonts (the fourth section, focus on Terminal font),
 /// tabs to Size and types 20 over it.
 fn typed_size() -> Window {
     let mut w = opened(CONFIG);
-    w.actions(&["settings_section_next", "settings_section_next", "settings_next_field", "text_input_select_all"]);
+    w.actions(&[
+        "settings_section_next",
+        "settings_section_next",
+        "settings_section_next",
+        "settings_next_field",
+        "text_input_select_all",
+    ]);
     w.send("20");
     w
 }
@@ -1005,14 +1169,14 @@ fn choosing_a_section_selects_its_tab_and_names_the_panel() {
     let list = tree.descendants_of(dialog).into_iter().find(|node| node.is(Role::TabList)).expect("the section list");
     assert_eq!(list.orientation.as_deref(), Some("Vertical"));
     let tabs: Vec<&str> = tree.descendants_of(list).into_iter().filter(|node| node.is(Role::Tab)).map(|node| node.name()).collect();
-    assert_eq!(tabs, ["Profiles", "Theme", "Fonts", "Clipboard", "Usage"]);
+    assert_eq!(tabs, ["Profiles", "Remotes", "Theme", "Fonts", "Clipboard", "Usage"]);
     tree.find(Role::TabPanel, "Profiles");
 
-    w.actions(&["settings_section_next", "settings_section_next"]);
+    w.actions(&["settings_section_next", "settings_section_next", "settings_section_next"]);
     assert_eq!(w.section(), "Fonts");
     let tree = crate::test_support::a11y::A11yTree::read(w.cx);
     let fonts = tree.find(Role::Tab, "Fonts");
-    assert_eq!((fonts.selected, fonts.set()), (Some(true), Some((3, 5))));
+    assert_eq!((fonts.selected, fonts.set()), (Some(true), Some((4, 6))));
     assert_eq!(tree.find(Role::Tab, "Profiles").selected, Some(false));
     tree.find(Role::TabPanel, "Fonts");
 }
@@ -1066,15 +1230,16 @@ mod usage {
 
     /// A remote endpoint no test reaches.
     fn offline_host() -> Host {
-        Host::Remote(RemoteTarget::Ssh {
-            host: "e2e-nonexistent.invalid".into(),
-            user: None,
-            port: None,
-            identity_file: None,
-            ssh_args: Vec::new(),
-            connect_at_launch: false,
-            attachments_dir: None,
-        })
+        Host::named(
+            "e2e-nonexistent",
+            RemoteTarget::Ssh {
+                host: "e2e-nonexistent.invalid".into(),
+                user: None,
+                port: None,
+                identity_file: None,
+                ssh_args: Vec::new(),
+            },
+        )
     }
 
     /// A real core whose ledger holds one turn the fake agent answered

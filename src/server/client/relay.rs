@@ -502,14 +502,7 @@ mod tests {
     fn profile() -> Profile {
         Profile {
             name: "A8".into(),
-            remote: Some(RemoteTarget::Ssh {
-                host: "A8".into(),
-                user: None,
-                port: None,
-                identity_file: None,
-                ssh_args: Vec::new(),
-                connect_at_launch: false, attachments_dir: None,
-            }),
+            remote: Some(crate::config::RemoteRef::Named("A8".into())),
             env: BTreeMap::from([("FOO".to_string(), "1".to_string())]),
             ..Default::default()
         }

@@ -508,10 +508,12 @@ mod tests {
     /// go out with the same environment.
     #[test]
     fn a_restart_gets_the_environment_a_new_start_gets() {
-        let text = "[[profiles]]\nname = \"Agy\"\ntype = \"agent\"\ncommand = \"agy\"\nargs = [\"acp\"]\n\
-                    env = { MODEL = \"small\" }\nremote = { type = \"ssh\", host = \"A8\" }\n";
-        let profile = Config::parse(text).unwrap().config.profiles.remove(0);
-        let host = Host::Remote(profile.remote.clone().expect("a remote profile"));
+        let text = "[remotes.A8]\ntype = \"ssh\"\nhost = \"A8\"\n\
+                    [[profiles]]\nname = \"Agy\"\ntype = \"agent\"\ncommand = \"agy\"\nargs = [\"acp\"]\n\
+                    env = { MODEL = \"small\" }\nremote = \"A8\"\n";
+        let config = Config::parse(text).unwrap().config;
+        let profile = config.profiles[0].clone();
+        let host = Host::of(&config, &profile).expect("a remote profile");
         let local = brindle_term_core::shell_integration::PathStyle::Posix;
         let request = agent_spawn_request(&profile, &host, None, &OpenedBy::Window, Vec::new(), None, false, local);
         let again = request.clone().restart();

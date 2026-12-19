@@ -8,8 +8,9 @@
 //! and out. The shell (`main.rs`, the workspace) reads and writes the file,
 //! holds the list as a global and decides when to record.
 //!
-//! One list per host, by [`Host`]'s identity, so two profiles that differ
-//! only in where they keep attached text share one; hosts are kept most
+//! One list per host, by [`Host`]'s identity, a remote's name (none: this
+//! machine), so two profiles that name one remote share one, and the same
+//! host under two names has two; hosts are kept most
 //! recently used first, each with its directories most recent first. A
 //! directory is the host's own text of it, so a Windows path is kept as a
 //! Windows path wherever Brindle runs. Each is kept in its host's normal
@@ -18,6 +19,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::RemoteName;
 use crate::server::Host;
 use crate::session::RecordedRemote;
 use brindle_term_core::directory::{normal_dir, same_dir};
@@ -35,8 +37,15 @@ pub const FILE_NAME: &str = "recent-dirs.toml";
 /// One host's directories, most recent first.
 #[derive(Debug, Clone, PartialEq)]
 struct HostDirs {
-    host: Host,
+    /// The remote's name; none for this machine.
+    remote: Option<RemoteName>,
     dirs: Vec<String>,
+}
+
+impl HostDirs {
+    fn is(&self, host: &Host) -> bool {
+        self.remote.as_ref() == host.remote_name()
+    }
 }
 
 /// The recent directories of every host.
@@ -69,9 +78,9 @@ impl RecentDirs {
             return false;
         }
         let before = self.clone();
-        let mut entry = match self.hosts.iter().position(|entry| entry.host == *host) {
+        let mut entry = match self.hosts.iter().position(|entry| entry.is(host)) {
             Some(at) => self.hosts.remove(at),
-            None => HostDirs { host: host.clone(), dirs: Vec::new() },
+            None => HostDirs { remote: host.remote_name().cloned(), dirs: Vec::new() },
         };
         entry.dirs.retain(|known| !same_dir(known, dir, style));
         entry.dirs.insert(0, normal_dir(dir, style));
@@ -84,7 +93,7 @@ impl RecentDirs {
     /// `dir` is gone on `host`: it is left out of its list. True when it was
     /// there.
     pub fn forget(&mut self, host: &Host, dir: &str, style: PathStyle) -> bool {
-        let Some(at) = self.hosts.iter().position(|entry| entry.host == *host) else {
+        let Some(at) = self.hosts.iter().position(|entry| entry.is(host)) else {
             return false;
         };
         let entry = &mut self.hosts[at];
@@ -99,7 +108,7 @@ impl RecentDirs {
 
     /// `host`'s directories, most recent first.
     pub fn for_host(&self, host: &Host) -> &[String] {
-        self.hosts.iter().find(|entry| entry.host == *host).map_or(&[], |entry| entry.dirs.as_slice())
+        self.hosts.iter().find(|entry| entry.is(host)).map_or(&[], |entry| entry.dirs.as_slice())
     }
 
     /// Reads the file's text, written by this machine, whose paths are in
@@ -128,18 +137,19 @@ impl RecentDirs {
         };
         let mut read = RecentDirs::default();
         for entry in file.hosts {
-            let host = match entry.remote {
-                None => Host::Local,
-                Some(RecordedRemote::Target(target)) => Host::Remote(target),
-                // A remote this build can't read: left out, as a zone's is.
+            let remote = match entry.remote {
+                None => None,
+                Some(RecordedRemote::Named(name)) => Some(name),
+                // A remote this build can't read (an earlier build's target
+                // table, say): left out, as a zone's is.
                 Some(RecordedRemote::Unread) => continue,
             };
-            if read.hosts.iter().any(|known| known.host == host) {
+            if read.hosts.iter().any(|known| known.remote == remote) {
                 continue;
             }
             // The style is the host's own: this machine's, or a remote's,
             // which is POSIX.
-            let style = host.path_style(local);
+            let style = if remote.is_some() { PathStyle::Posix } else { local };
             let mut dirs: Vec<String> = Vec::new();
             for dir in entry.dirs {
                 if !dir.is_empty() && !dirs.iter().any(|known| same_dir(known, &dir, style)) {
@@ -148,7 +158,7 @@ impl RecentDirs {
             }
             dirs.truncate(MAX_DIRS);
             if !dirs.is_empty() {
-                read.hosts.push(HostDirs { host, dirs });
+                read.hosts.push(HostDirs { remote, dirs });
             }
         }
         read.hosts.truncate(MAX_HOSTS);
@@ -164,7 +174,7 @@ impl RecentDirs {
                 .iter()
                 .map(|entry| HostEntry {
                     dirs: entry.dirs.clone(),
-                    remote: entry.host.target().cloned().map(RecordedRemote::Target),
+                    remote: entry.remote.clone().map(RecordedRemote::Named),
                 })
                 .collect(),
         };
@@ -196,26 +206,17 @@ mod tests {
     const POSIX: PathStyle = PathStyle::Posix;
     const WINDOWS: PathStyle = PathStyle::Windows;
 
+    /// The remote called `host`, an SSH host of that name.
     fn ssh(host: &str) -> Host {
-        Host::Remote(RemoteTarget::Ssh {
-            host: host.into(),
-            user: None,
-            port: None,
-            identity_file: None,
-            ssh_args: Vec::new(),
-            connect_at_launch: false,
-            attachments_dir: None,
-        })
+        Host::named(
+            host,
+            RemoteTarget::Ssh { host: host.into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() },
+        )
     }
 
+    /// The remote called `name`, a container of that name.
     fn container(name: &str) -> Host {
-        Host::Remote(RemoteTarget::Container {
-            engine: "docker".into(),
-            container: name.into(),
-            user: None,
-            connect_at_launch: false,
-            attachments_dir: None,
-        })
+        Host::named(name, RemoteTarget::Container { engine: "docker".into(), container: name.into(), user: None })
     }
 
     #[test]
@@ -268,27 +269,25 @@ mod tests {
         assert_eq!(recent.for_host(&container("dev")), ["/work"]);
         assert!(recent.for_host(&ssh("other")).is_empty());
         recent.record(&Host::Local, "/home/u/x", POSIX);
-        assert_eq!(recent.hosts[0].host, Host::Local);
+        assert!(recent.hosts[0].is(&Host::Local));
     }
 
+    /// The identity is the remote's name: its keys changing keeps its list,
+    /// and the same host under another name has a list of its own.
     #[test]
-    fn hosts_that_differ_only_in_where_they_keep_attachments_share_a_list() {
-        let with = |dir: Option<&str>| {
-            Host::Remote(RemoteTarget::Ssh {
-                host: "A8".into(),
-                user: None,
-                port: None,
-                identity_file: None,
-                ssh_args: Vec::new(),
-                connect_at_launch: false,
-                attachments_dir: dir.map(String::from),
-            })
+    fn a_list_belongs_to_a_remotes_name_not_its_keys() {
+        let at = |name: &str, host: &str| {
+            Host::named(
+                name,
+                RemoteTarget::Ssh { host: host.into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() },
+            )
         };
         let mut recent = RecentDirs::default();
-        recent.record(&with(None), "/a", POSIX);
-        recent.record(&with(Some("/att")), "/b", POSIX);
-        assert_eq!(recent.for_host(&with(Some("/x"))), ["/b", "/a"]);
+        recent.record(&at("lab", "A8"), "/a", POSIX);
+        recent.record(&at("lab", "B9"), "/b", POSIX);
+        assert_eq!(recent.for_host(&at("lab", "C7")), ["/b", "/a"]);
         assert_eq!(recent.hosts.len(), 1);
+        assert!(recent.for_host(&at("lab2", "B9")).is_empty(), "a rename starts fresh");
     }
 
     #[test]
@@ -360,7 +359,7 @@ mod tests {
     fn a_file_from_before_reads_each_directory_once_in_its_normal_form() {
         let text = "version = 1\n\
             [[hosts]]\ndirs = [\"C:/src/web\", \"D:\\\\x\", \"c:\\\\SRC\\\\web\", \"~\", \"C:/src/api/\"]\n\
-            [[hosts]]\ndirs = [\"/srv/app/\", \"/srv/App\", \"/srv/app\"]\n[hosts.remote]\ntype = \"ssh\"\nhost = \"A8\"\n";
+            [[hosts]]\ndirs = [\"/srv/app/\", \"/srv/App\", \"/srv/app\"]\nremote = \"A8\"\n";
         let RecentLoad::Read(read) = RecentDirs::parse(text, WINDOWS) else { panic!("not read") };
         assert_eq!(read.for_host(&Host::Local), ["C:\\src\\web", "D:\\x", "~", "C:\\src\\api"]);
         assert_eq!(read.for_host(&ssh("A8")), ["/srv/app", "/srv/App"]);
@@ -384,19 +383,32 @@ mod tests {
     fn an_entry_that_cant_be_read_is_left_out_and_the_rest_kept() {
         let text = "version = 1\n\
             [[hosts]]\ndirs = [\"/a\", \"\", \"/a/\", \"/b\"]\n\
-            [[hosts]]\ndirs = [\"/lost\"]\n[hosts.remote]\ntype = \"telnet\"\nhost = \"x\"\n\
+            [[hosts]]\ndirs = [\"/lost\"]\n[hosts.remote]\ntype = \"ssh\"\nhost = \"x\"\n\
             [[hosts]]\ndirs = [\"/again\"]\n";
         let RecentLoad::Read(read) = RecentDirs::parse(text, POSIX) else { panic!("not read") };
-        // The unreadable remote is gone, the repeat of the local host is dropped, empties and repeats go.
+        // The unreadable remote (an earlier build's target table) is gone, the
+        // repeat of the local host is dropped, empties and repeats go.
         assert_eq!(read.hosts.len(), 1);
         assert_eq!(read.for_host(&Host::Local), ["/a", "/b"]);
+        // The next write drops the target table for good.
+        let again = read.to_text().unwrap();
+        assert!(!again.contains("host = \"x\"") && !again.contains("/lost"), "{again}");
+    }
+
+    #[test]
+    fn a_remote_is_recorded_by_its_name() {
+        let mut recent = RecentDirs::default();
+        recent.record(&ssh("A8"), "/srv/app", POSIX);
+        let text = recent.to_text().unwrap();
+        assert!(text.contains("remote = \"A8\""), "{text}");
+        assert_eq!(RecentDirs::parse(&text, POSIX), RecentLoad::Read(recent));
     }
 
     #[test]
     fn a_read_list_is_bounded_whatever_the_file_holds() {
         let many: Vec<String> = (0..50).map(|n| format!("\"/d{n}\"")).collect();
         let hosts: String = (0..30)
-            .map(|n| format!("[[hosts]]\ndirs = [{}]\n[hosts.remote]\ntype = \"ssh\"\nhost = \"h{n}\"\n", many.join(", ")))
+            .map(|n| format!("[[hosts]]\ndirs = [{}]\nremote = \"h{n}\"\n", many.join(", ")))
             .collect();
         let RecentLoad::Read(read) = RecentDirs::parse(&format!("version = 1\n{hosts}"), POSIX) else { panic!("not read") };
         assert_eq!(read.hosts.len(), MAX_HOSTS);

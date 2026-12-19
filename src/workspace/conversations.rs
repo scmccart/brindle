@@ -206,12 +206,22 @@ impl Workspace {
     /// profile there or an agent started choosing for it.
     pub(super) fn open_conversations(&mut self, profile: Profile, from: ZoneAt, window: &mut Window, cx: &mut Context<Self>) {
         let Some(zones) = self.tab_zones(from.tab) else { return };
-        let (host, dir) = {
+        let config = Self::settings(cx).clone();
+        let listed = {
             let zones = zones.read(cx);
             let Some(zone) = zones.zone(from.zone) else { return };
             let pane_dir = zones.zone_working_directory(from.zone, cx);
-            let pane = Pane { profile: &zone.profile, host: &zone.host, dir: pane_dir.as_deref() };
-            list_dir(pane, &profile, dirs::home_dir().as_deref(), crate::terminal::process::LOCAL_PATH_STYLE)
+            let pane = Pane { profile: &zone.profile, host: zone.inherited_host(cx), dir: pane_dir.as_deref() };
+            list_dir(&config, pane, &profile, dirs::home_dir().as_deref(), crate::terminal::process::LOCAL_PATH_STYLE)
+        };
+        let (host, dir) = match listed {
+            Ok(listed) => listed,
+            // The profile's remote can't be used: no conversations to list
+            // from it, and the notice says why.
+            Err(problem) => {
+                self.show_notice(problem.to_string(), cx);
+                return;
+            }
         };
         let facts = self.conversation_facts(cx);
         let local = crate::terminal::process::LOCAL_PATH_STYLE;

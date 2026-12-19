@@ -1,6 +1,6 @@
 //! The settings dialog: an overlay over the window with a list of sections.
 //! Its sections are "Profiles" (list, edit, reorder and delete profiles),
-//! "Theme" (pick a theme with a live preview on the tabs behind the dialog,
+//! "Remotes" (the `[remotes.<name>]` tables profiles name), "Theme" (pick a theme with a live preview on the tabs behind the dialog,
 //! and create, edit, rename or delete custom themes), "Fonts" (the
 //! terminal font's family, size and line height and the chrome's family,
 //! previewed as they change), "Clipboard" (copy on select and
@@ -9,7 +9,7 @@
 //!
 //! [`Model`] holds the state and all the logic and has no GPUI dependency,
 //! so it is unit-tested. Each section is a model of its own
-//! ([`ThemesState`], [`ProfilesState`], [`FontsState`],
+//! ([`ThemesState`], [`ProfilesState`], [`RemotesState`], [`FontsState`],
 //! [`ClipboardState`]), and none of them
 //! touches the file: they are given its text, and answer an operation with
 //! a [`Step`], which may be a [`ConfigEdit`] to write. [`SettingsDialog`]
@@ -50,6 +50,8 @@ use crate::theme::{Color, Theme};
 mod clipboard;
 mod fonts;
 mod profiles;
+mod remotes;
+mod remotes_view;
 mod themes;
 mod usage;
 mod usage_model;
@@ -60,6 +62,7 @@ use crate::settings::FontPreview;
 use clipboard::{ClipboardField, ClipboardState};
 use fonts::FontsState;
 use profiles::ProfilesState;
+use remotes::RemotesState;
 use themes::{Editor, FieldId, SLOTS, ThemesState};
 use usage_model::UsageModel;
 
@@ -67,13 +70,15 @@ use usage_model::UsageModel;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Profiles,
+    Remotes,
     Theme,
     Fonts,
     Clipboard,
     Usage,
 }
 
-const SECTIONS: [Section; 5] = [Section::Profiles, Section::Theme, Section::Fonts, Section::Clipboard, Section::Usage];
+const SECTIONS: [Section; 6] =
+    [Section::Profiles, Section::Remotes, Section::Theme, Section::Fonts, Section::Clipboard, Section::Usage];
 
 /// The section list's node: a vertical tab list.
 pub fn sections_semantics() -> Semantics {
@@ -91,6 +96,7 @@ impl Section {
     fn label(self) -> &'static str {
         match self {
             Section::Profiles => "Profiles",
+            Section::Remotes => "Remotes",
             Section::Theme => "Theme",
             Section::Fonts => "Fonts",
             Section::Clipboard => "Clipboard",
@@ -108,6 +114,8 @@ pub enum ListMode {
     List,
     Editor,
     ConfirmDelete,
+    /// The Remotes editor, holding a rename for the user's word.
+    ConfirmRename,
 }
 
 /// What the dialog shows: a section, and its list's mode for the two that
@@ -115,6 +123,7 @@ pub enum ListMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
     Profiles(ListMode),
+    Remotes(ListMode),
     Theme(ListMode),
     Fonts,
     Clipboard,
@@ -125,6 +134,7 @@ impl View {
     pub fn section(self) -> Section {
         match self {
             View::Profiles(_) => Section::Profiles,
+            View::Remotes(_) => Section::Remotes,
             View::Theme(_) => Section::Theme,
             View::Fonts => Section::Fonts,
             View::Clipboard => Section::Clipboard,
@@ -134,18 +144,18 @@ impl View {
 
     pub fn kind(self) -> ModeKind {
         match self {
-            View::Profiles(mode) | View::Theme(mode) => match mode {
+            View::Profiles(mode) | View::Remotes(mode) | View::Theme(mode) => match mode {
                 ListMode::List => ModeKind::List,
                 ListMode::Editor => ModeKind::Editor,
-                ListMode::ConfirmDelete => ModeKind::ConfirmDelete,
+                ListMode::ConfirmDelete | ListMode::ConfirmRename => ModeKind::ConfirmDelete,
             },
             View::Fonts | View::Clipboard | View::Usage => ModeKind::Form,
         }
     }
 }
 
-/// What kind of view a section shows: its list, an editor, the delete
-/// confirmation, or a form (Fonts and Clipboard: fields always shown,
+/// What kind of view a section shows: its list, an editor, a confirmation
+/// (of a delete, or of a rename), or a form (Fonts and Clipboard: fields always shown,
 /// applied together). A change of section or kind moves focus to the new
 /// view's first control.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,6 +268,7 @@ pub struct Model {
     section: Section,
     themes: ThemesState,
     profiles: ProfilesState,
+    remotes: RemotesState,
     fonts: FontsState,
     clipboard: ClipboardState,
     /// The Usage section's period, hosts and answers; it writes nothing.
@@ -280,6 +291,7 @@ impl Model {
     ) -> Self {
         let themes = ThemesState::new(&config_path, text, active, fallback);
         let profiles = ProfilesState::new(&config_path, text, fallback_profiles, fallback_default);
+        let remotes = RemotesState::new(&config_path, text);
         let fonts = FontsState::new(text, (FontConfig::default(), UiFontConfig::default()), Vec::new());
         let clipboard = ClipboardState::new(text, ClipboardValues::default());
         Self {
@@ -287,6 +299,7 @@ impl Model {
             section: Section::Profiles,
             themes,
             profiles,
+            remotes,
             fonts,
             clipboard,
             usage: UsageModel::default(),
@@ -344,6 +357,10 @@ impl Model {
                 self.profiles.move_selection(forward);
                 self.error = None;
             }
+            Section::Remotes => {
+                self.remotes.move_selection(forward);
+                self.error = None;
+            }
             Section::Theme => {
                 let reply = self.themes.move_selection(forward);
                 self.reply(reply);
@@ -361,6 +378,12 @@ impl Model {
                     self.error = None;
                 }
             }
+            Section::Remotes => {
+                if let Some(ix) = self.remotes.edge(last) {
+                    self.remotes.select(ix);
+                    self.error = None;
+                }
+            }
             Section::Theme => {
                 let reply = self.themes.select_edge(last);
                 self.reply(reply);
@@ -374,6 +397,10 @@ impl Model {
             Section::Fonts | Section::Clipboard | Section::Usage => {}
             Section::Profiles => {
                 self.profiles.select(ix);
+                self.error = None;
+            }
+            Section::Remotes => {
+                self.remotes.select(ix);
                 self.error = None;
             }
             Section::Theme => {
@@ -398,10 +425,31 @@ impl Model {
                 }
                 ListMode::Editor => self.profiles.save().into(),
                 ListMode::ConfirmDelete => self.profiles.delete_selected().into(),
+                ListMode::ConfirmRename => Reply::Quiet,
             },
+            Section::Remotes => self.confirm_remotes(),
             Section::Theme => self.themes.confirm(),
         };
         self.reply(reply)
+    }
+
+    /// Enter in the Remotes section: edit in the list, save (or hold a
+    /// rename for its warning) in the editor, rename when the warning is
+    /// shown, delete when confirming.
+    fn confirm_remotes(&mut self) -> Reply {
+        match self.remotes.list_mode() {
+            ListMode::List => self.remotes.start_edit().map(|()| Step::Nothing).into(),
+            ListMode::Editor => self
+                .remotes
+                .save()
+                .map(|check| match check {
+                    remotes::SaveCheck::Save(edit) => Step::Write(edit),
+                    remotes::SaveCheck::Rename { .. } => Step::Nothing,
+                })
+                .into(),
+            ListMode::ConfirmRename => self.remotes.confirm_rename().into(),
+            ListMode::ConfirmDelete => self.remotes.delete_selected().into(),
+        }
     }
 
     /// Escape: closes the dialog from a list or a form; otherwise leaves
@@ -412,6 +460,10 @@ impl Model {
             Section::Profiles => {
                 self.error = None;
                 self.profiles.cancel()
+            }
+            Section::Remotes => {
+                self.error = None;
+                self.remotes.cancel()
             }
             Section::Theme => {
                 let reply = self.themes.cancel();
@@ -448,6 +500,12 @@ impl Model {
                     self.reply(reply);
                 }
             }
+            Section::Remotes => {
+                if self.remotes.list_mode() == ListMode::List {
+                    let reply = self.remotes.start_new().map(|()| Step::Nothing).into();
+                    self.reply(reply);
+                }
+            }
             Section::Theme => {
                 let reply = self.themes.start_new();
                 self.reply(reply);
@@ -463,6 +521,12 @@ impl Model {
                 if self.profiles.list_mode() == ListMode::List {
                     let themes = self.themes.theme_names();
                     let reply = self.profiles.start_edit(&themes).map(|()| Step::Nothing).into();
+                    self.reply(reply);
+                }
+            }
+            Section::Remotes => {
+                if self.remotes.list_mode() == ListMode::List {
+                    let reply = self.remotes.start_edit().map(|()| Step::Nothing).into();
                     self.reply(reply);
                 }
             }
@@ -491,6 +555,12 @@ impl Model {
             Section::Profiles => {
                 if self.profiles.list_mode() == ListMode::List {
                     let reply = self.profiles.request_delete().map(|()| Step::Nothing).into();
+                    self.reply(reply);
+                }
+            }
+            Section::Remotes => {
+                if self.remotes.list_mode() == ListMode::List {
+                    let reply = self.remotes.request_delete().map(|()| Step::Nothing).into();
                     self.reply(reply);
                 }
             }
@@ -544,6 +614,7 @@ impl Model {
         match self.section {
             Section::Theme => View::Theme(self.themes.list_mode()),
             Section::Profiles => View::Profiles(self.profiles.list_mode()),
+            Section::Remotes => View::Remotes(self.remotes.list_mode()),
             Section::Fonts => View::Fonts,
             Section::Clipboard => View::Clipboard,
             Section::Usage => View::Usage,
@@ -574,6 +645,7 @@ impl Model {
         let dirty = match self.section {
             Section::Theme => self.themes.dirty(),
             Section::Profiles => self.profiles.editor().is_some_and(|e| e.dirty()),
+            Section::Remotes => self.remotes.dirty(),
             Section::Fonts | Section::Clipboard | Section::Usage => false,
         };
         if dirty {
@@ -587,12 +659,18 @@ impl Model {
                     self.profiles.discard();
                 }
             }
+            Section::Remotes => {
+                if self.remotes.list_mode() != ListMode::List {
+                    self.remotes.discard();
+                }
+            }
             Section::Fonts => self.fonts.reset(),
             Section::Clipboard => self.clipboard.reset(),
             Section::Usage => self.usage.leave(),
         }
         match section {
             Section::Profiles => self.profiles.reload(&self.config_path, text, None),
+            Section::Remotes => self.remotes.reload(&self.config_path, text),
             Section::Fonts => self.fonts.reload(text),
             Section::Clipboard => self.clipboard.reload(text),
             Section::Theme | Section::Usage => {}
@@ -602,7 +680,7 @@ impl Model {
         self.error = match section {
             Section::Theme => self.themes.note().cloned(),
             Section::Clipboard => self.clipboard.note().cloned(),
-            Section::Profiles | Section::Fonts | Section::Usage => None,
+            Section::Profiles | Section::Remotes | Section::Fonts | Section::Usage => None,
         };
         true
     }
@@ -610,6 +688,20 @@ impl Model {
     /// Home and end in the section list: the first or the `last` section.
     pub fn edge_section(&mut self, last: bool, text: &FileText) -> bool {
         self.select_section(if last { SECTIONS[SECTIONS.len() - 1] } else { SECTIONS[0] }, text)
+    }
+
+    /// Edit remote, from a profile's editor: shows the Remotes section with
+    /// `name`'s editor open, when the section can be left (the profile's
+    /// editor has no unsaved edits).
+    pub fn open_remote(&mut self, name: &str, text: &FileText) -> bool {
+        if !self.select_section(Section::Remotes, text) {
+            return false;
+        }
+        self.remotes.select_name(name);
+        if let Err(e) = self.remotes.start_edit() {
+            self.error = Some(e);
+        }
+        true
     }
 
     /// Cycles through the sections (ctrl-tab).
@@ -662,6 +754,12 @@ impl Model {
                 self.profiles.written(edit, applied, &self.config_path, text);
                 Outcome::Written
             }
+            ConfigEdit::SaveRemote { .. } | ConfigEdit::DeleteRemote { .. } => {
+                self.remotes.written(edit, &self.config_path, text);
+                // A rename or a delete changes what the profiles name.
+                self.profiles.reload(&self.config_path, text, None);
+                Outcome::Written
+            }
         }
     }
 
@@ -670,6 +768,7 @@ impl Model {
         match self.section {
             Section::Theme => self.themes.enabled(b),
             Section::Profiles => self.profiles.enabled(b),
+            Section::Remotes => self.remotes.enabled(b),
             Section::Fonts => self.fonts.enabled(b),
             Section::Clipboard => self.clipboard.enabled(b),
             // It shows no button.
@@ -720,6 +819,7 @@ impl Model {
             Section::Fonts => self.fonts.describe(&self.error, field, open),
             Section::Clipboard => self.clipboard.describe(&self.error, field),
             Section::Profiles => self.profiles.describe(&self.error, field),
+            Section::Remotes => self.remotes.describe(&self.error, field),
             Section::Theme => self.themes.describe(&self.error, field),
             Section::Usage => self.usage.describe(&self.profiles.profile_names(), field, &self.error),
         }
@@ -764,9 +864,11 @@ pub enum Btn {
     Clear,
     Discard,
     Save,
+    /// The Remotes editor's rename warning: write the rename.
+    Rename,
 }
 
-const BUTTONS: [Btn; 14] = [
+const BUTTONS: [Btn; 15] = [
     Btn::New,
     Btn::Duplicate,
     Btn::Edit,
@@ -781,6 +883,7 @@ const BUTTONS: [Btn; 14] = [
     Btn::Clear,
     Btn::Discard,
     Btn::Save,
+    Btn::Rename,
 ];
 
 impl Btn {
@@ -801,6 +904,7 @@ impl Btn {
             Btn::Clear => "clear-selection-fg",
             Btn::Discard => "discard",
             Btn::Save => "save",
+            Btn::Rename => "rename",
         }
     }
 
@@ -821,6 +925,7 @@ impl Btn {
             Btn::Clear => "Clear",
             Btn::Discard => "Discard",
             Btn::Save => "Save",
+            Btn::Rename => "Rename",
         }
     }
 }
@@ -831,10 +936,15 @@ fn footer_buttons(view: View) -> &'static [Btn] {
         View::Fonts | View::Clipboard => &[Btn::Cancel, Btn::Apply],
         // Read only: escape or the close `X` leaves it.
         View::Usage => &[],
-        View::Theme(ListMode::ConfirmDelete) | View::Profiles(ListMode::ConfirmDelete) => {
-            &[Btn::Keep, Btn::ConfirmDelete]
+        View::Theme(ListMode::ConfirmDelete)
+        | View::Profiles(ListMode::ConfirmDelete)
+        | View::Remotes(ListMode::ConfirmDelete) => &[Btn::Keep, Btn::ConfirmDelete],
+        // Only the Remotes editor holds a rename.
+        View::Remotes(ListMode::ConfirmRename) | View::Theme(ListMode::ConfirmRename) | View::Profiles(ListMode::ConfirmRename) => &[Btn::Cancel, Btn::Rename],
+        View::Theme(ListMode::Editor) | View::Profiles(ListMode::Editor) | View::Remotes(ListMode::Editor) => {
+            &[Btn::Discard, Btn::Save]
         }
-        View::Theme(ListMode::Editor) | View::Profiles(ListMode::Editor) => &[Btn::Discard, Btn::Save],
+        View::Remotes(ListMode::List) => &[Btn::New, Btn::Edit, Btn::Delete, Btn::Close],
         View::Theme(ListMode::List) => &[Btn::New, Btn::Edit, Btn::Delete, Btn::Cancel, Btn::Apply],
         View::Profiles(ListMode::List) => {
             &[Btn::New, Btn::Duplicate, Btn::Edit, Btn::Delete, Btn::Up, Btn::Down, Btn::Close]
@@ -884,9 +994,18 @@ pub struct SettingsDialog {
     add_option_handle: FocusHandle,
     /// The profile editor's default checkbox.
     default_handle: FocusHandle,
-    connect_handle: FocusHandle,
+    /// The profile editor's Edit remote button.
+    edit_remote_handle: FocusHandle,
     profile_list_scroll: ScrollHandle,
     profile_editor_scroll: ScrollHandle,
+    /// The Remotes section's editor: text inputs and selects (empty unless
+    /// it is open), its connect-at-launch switch, and scroll positions.
+    remote_inputs: Vec<(remotes::Field, Entity<TextInput>)>,
+    remote_selects: Vec<(remotes::Field, Entity<Select>)>,
+    _remote_subscriptions: Vec<Subscription>,
+    connect_handle: FocusHandle,
+    remote_list_scroll: ScrollHandle,
+    remote_editor_scroll: ScrollHandle,
     /// The Fonts section's text inputs and family comboboxes; empty unless
     /// it is shown.
     font_inputs: Vec<(fonts::FontField, Entity<TextInput>)>,
@@ -923,7 +1042,9 @@ impl FocusStops for SettingsDialog {
         let mut stops = vec![self.sections_handle.clone()];
         let view = self.model.view();
         match view {
-            View::Theme(ListMode::List) | View::Profiles(ListMode::List) => stops.push(self.list_handle.clone()),
+            View::Theme(ListMode::List) | View::Profiles(ListMode::List) | View::Remotes(ListMode::List) => {
+                stops.push(self.list_handle.clone())
+            }
             View::Theme(ListMode::Editor) => {
                 for (field, input) in &self.fields {
                     stops.push(input.focus_handle(cx));
@@ -933,10 +1054,13 @@ impl FocusStops for SettingsDialog {
                 }
             }
             View::Profiles(ListMode::Editor) => stops.extend(self.profile_field_stops(cx)),
+            View::Remotes(ListMode::Editor | ListMode::ConfirmRename) => stops.extend(self.remote_field_stops(cx)),
             View::Fonts => stops.extend(self.font_field_stops(cx)),
             View::Clipboard => stops.extend(self.clipboard_field_stops()),
             View::Usage => stops.extend(self.usage_field_stops(cx)),
-            View::Theme(ListMode::ConfirmDelete) | View::Profiles(ListMode::ConfirmDelete) => {}
+            View::Theme(ListMode::ConfirmDelete | ListMode::ConfirmRename)
+            | View::Profiles(ListMode::ConfirmDelete | ListMode::ConfirmRename)
+            | View::Remotes(ListMode::ConfirmDelete) => {}
         }
         stops.extend(footer_buttons(view).iter().filter(|b| self.model.enabled(**b)).map(|b| self.button_handle(*b)));
         stops.push(self.close_handle.clone());
@@ -981,9 +1105,15 @@ impl SettingsDialog {
             share_process_handle: cx.focus_handle(),
             add_option_handle: cx.focus_handle(),
             default_handle: cx.focus_handle(),
-            connect_handle: cx.focus_handle(),
+            edit_remote_handle: cx.focus_handle(),
             profile_list_scroll: ScrollHandle::new(),
             profile_editor_scroll: ScrollHandle::new(),
+            remote_inputs: Vec::new(),
+            remote_selects: Vec::new(),
+            _remote_subscriptions: Vec::new(),
+            connect_handle: cx.focus_handle(),
+            remote_list_scroll: ScrollHandle::new(),
+            remote_editor_scroll: ScrollHandle::new(),
             font_inputs: Vec::new(),
             font_choices: Vec::new(),
             _font_subscriptions: Vec::new(),
@@ -1011,6 +1141,7 @@ impl SettingsDialog {
             .iter()
             .map(|(_, i)| i)
             .chain(self.profile_inputs.iter().map(|(_, i)| i))
+            .chain(self.remote_inputs.iter().map(|(_, i)| i))
             .chain(self.profile_options.iter().flat_map(|o| [&o.key, &o.value]));
         inputs.find(|f| f.read(cx).is_focused(window)).cloned().or_else(|| self.focused_font_input(window, cx))
     }
@@ -1076,8 +1207,11 @@ impl SettingsDialog {
         if self.default_handle.is_focused(window) {
             return Some(profiles::Field::Default.label());
         }
-        if self.connect_handle.is_focused(window) {
-            return Some(profiles::Field::ConnectAtLaunch.label());
+        if let Some(label) = self.focused_remote_label(window, cx) {
+            return Some(label);
+        }
+        if self.edit_remote_handle.is_focused(window) {
+            return Some("Edit remote");
         }
         if self.terminals_handle.is_focused(window) {
             return Some(profiles::Field::Terminals.label());
@@ -1104,6 +1238,7 @@ impl SettingsDialog {
             || self.buttons.iter().any(|(_, h)| h.is_focused(window))
             // The option rows' buttons take enter themselves, too.
             || self.add_option_handle.is_focused(window)
+            || self.edit_remote_handle.is_focused(window)
             || self.profile_options.iter().any(|o| o.remove.is_focused(window))
     }
 
@@ -1118,11 +1253,13 @@ impl SettingsDialog {
         match self.model.view() {
             View::Theme(ListMode::Editor) => self.fields.iter().map(|(_, f)| f.focus_handle(cx)).collect(),
             View::Profiles(ListMode::Editor) => self.profile_field_stops(cx),
+            View::Remotes(ListMode::Editor | ListMode::ConfirmRename) => self.remote_field_stops(cx),
             View::Fonts => self.font_field_stops(cx),
             View::Clipboard => self.clipboard_field_stops(),
             View::Usage => self.usage_field_stops(cx),
-            View::Theme(ListMode::List | ListMode::ConfirmDelete)
-            | View::Profiles(ListMode::List | ListMode::ConfirmDelete) => Vec::new(),
+            View::Theme(ListMode::List | ListMode::ConfirmDelete | ListMode::ConfirmRename)
+            | View::Profiles(ListMode::List | ListMode::ConfirmDelete | ListMode::ConfirmRename)
+            | View::Remotes(ListMode::List | ListMode::ConfirmDelete) => Vec::new(),
         }
     }
 
@@ -1142,6 +1279,7 @@ impl SettingsDialog {
     /// while it is.
     fn menu_open(&self, cx: &App) -> bool {
         self.profile_selects.iter().any(|(_, s)| s.read(cx).is_open())
+            || self.remote_menu_open(cx)
             || self.font_list_open(cx)
             || self.usage_period.read(cx).is_open()
     }
@@ -1181,8 +1319,14 @@ impl SettingsDialog {
                     self.profile_list_scroll.scroll_to_item(ix);
                 }
             }
-            View::Theme(ListMode::Editor | ListMode::ConfirmDelete)
-            | View::Profiles(ListMode::Editor | ListMode::ConfirmDelete)
+            View::Remotes(ListMode::List) => {
+                if let Some(ix) = self.model.remotes.selected_index() {
+                    self.remote_list_scroll.scroll_to_item(ix);
+                }
+            }
+            View::Theme(ListMode::Editor | ListMode::ConfirmDelete | ListMode::ConfirmRename)
+            | View::Profiles(ListMode::Editor | ListMode::ConfirmDelete | ListMode::ConfirmRename)
+            | View::Remotes(ListMode::Editor | ListMode::ConfirmDelete | ListMode::ConfirmRename)
             | View::Fonts
             | View::Clipboard
             | View::Usage => {}
@@ -1193,6 +1337,7 @@ impl SettingsDialog {
     /// Shows the model's values in the selects: a refused write leaves the
     /// model as it was, and a reload or a newly opened editor sets them.
     fn sync_selects(&mut self, cx: &mut Context<Self>) {
+        self.sync_remote_selects(cx);
         let Some(editor) = self.model.profiles.editor() else { return };
         for (field, select) in &self.profile_selects {
             let current = editor.choice_index(*field);
@@ -1241,6 +1386,7 @@ impl SettingsDialog {
             self.editor_scroll.scroll_to_item(*ix);
         }
         self.scroll_to_focused_profile_field(window, cx);
+        self.scroll_to_focused_remote_field(window, cx);
         self.scrolled_to = focused;
     }
 
@@ -1268,6 +1414,7 @@ impl SettingsDialog {
     /// closes. Focus follows in `place_focus`.
     fn sync_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_profile_fields(window, cx);
+        self.sync_remote_fields(window, cx);
         self.sync_font_fields(window, cx);
         let Some(texts) = self.model.editor_fields() else {
             self.fields.clear();
@@ -1741,6 +1888,7 @@ impl Render for SettingsDialog {
         let t = cx.ui_theme();
         let content = match self.model.section() {
             Section::Profiles => self.render_profiles(window, cx),
+            Section::Remotes => self.render_remotes(window, cx),
             Section::Theme => match self.model.themes.editor().cloned() {
                 Some(editor) => self.render_editor(&editor, cx),
                 None => self.render_list(window, cx),
@@ -2011,6 +2159,8 @@ background = "nope"
         let f = File::new(CONFIG);
         let mut model = f.opened("mine");
         assert_eq!(model.section(), Section::Profiles);
+        assert!(f.next(&mut model, true));
+        assert_eq!(model.section(), Section::Remotes);
         assert!(f.next(&mut model, true));
         assert_eq!(model.section(), Section::Theme);
         assert!(f.next(&mut model, true));
@@ -2320,6 +2470,8 @@ background = "nope"
         model.move_selection(true);
         assert_eq!(selected_theme(&model), "spare");
         assert!(f.next(&mut model, false));
+        assert_eq!(model.section(), Section::Remotes);
+        assert!(f.next(&mut model, false));
         assert_eq!(model.section(), Section::Profiles);
         assert_eq!(selected_theme(&model), "mine");
         assert!(model.describe("").starts_with("--- settings section=Profiles mode=list selected=\"Shell\""), "{}", model.describe(""));
@@ -2376,8 +2528,10 @@ background = "nope"
         let f = File::new(CONFIG);
         let mut model = f.opened("mine");
         assert_eq!(model.section(), Section::Profiles);
-        assert_eq!(SECTIONS.map(Section::label), ["Profiles", "Theme", "Fonts", "Clipboard", "Usage"]);
+        assert_eq!(SECTIONS.map(Section::label), ["Profiles", "Remotes", "Theme", "Fonts", "Clipboard", "Usage"]);
         assert!(model.in_list());
+        assert!(f.next(&mut model, true));
+        assert_eq!(model.section(), Section::Remotes);
         assert!(f.next(&mut model, true));
         assert_eq!(model.section(), Section::Theme);
         // The theme list shows the active theme.

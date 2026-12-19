@@ -110,16 +110,30 @@ name = "Shell"
 # theme = "tokyo-night"
 # font_size = 13
 
+# Remotes are named tables that profiles pick with `remote = "<name>"`. A name
+# is the remote's identity: renaming one starts its restored tabs, recent
+# directories and remembered agent options afresh. Optional keys of any remote
+# are `connect_at_launch` and `attachments_dir`.
+#
 # Remote Linux host over OpenSSH. `host` can be an SSH config alias; optional
 # fields are `user`, `port`, `identity_file` and `ssh_args`.
+# [remotes.server]
+# type = "ssh"
+# host = "server"
+#
 # [[profiles]]
 # name = "remote shell"
-# remote = { type = "ssh", host = "server" }
+# remote = "server"
 
 # Existing Docker or Podman container (engine defaults to docker).
+# [remotes.devbox]
+# type = "container"
+# container = "devbox"
+# user = "1000"
+#
 # [[profiles]]
 # name = "dev container"
-# remote = { type = "container", container = "devbox", user = "1000" }
+# remote = "devbox"
 
 # ---------------------------------------------------------------------------
 # Custom themes. Unspecified colors inherit from brindle-dark.

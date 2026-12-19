@@ -149,7 +149,7 @@ pub use hover_card::{HOVER_CLOSE_DELAY, HOVER_OPEN_DELAY, HoverCard, HoverCardSt
 pub use edge_bar::{EDGE_BAR_HEIGHT, EdgeBar};
 pub use input::Input;
 pub use input_group::{InputGroup, InputGroupAddon, InputGroupAlign, InputGroupText, InputGroupTextarea, input_group_button};
-pub use item::{Item, ItemMedia, ItemSize, ItemVariant};
+pub use item::{Item, ItemGroup, ItemMedia, ItemOption, ItemSize, ItemVariant, item_listbox_semantics, item_option_semantics};
 pub use kbd::{Kbd, KbdStyle, kbd_style, keycaps};
 pub use marker::{Marker, MarkerVariant};
 pub use menu::{

@@ -584,7 +584,7 @@ impl Terminal {
                 },
                 Box::new(sink),
             ),
-            Host::Remote(_) => crate::server::client::Session::start(connect, move || request, Box::new(sink)),
+            Host::Remote { .. } => crate::server::client::Session::start(connect, move || request, Box::new(sink)),
         };
         let backend = Backend::Server { session, closing, host: host.clone(), laid_out };
         Self::new(term, listener, rx, backend, parser, marks, size, theme, config, cx)
@@ -646,6 +646,7 @@ impl Terminal {
         let parser = Arc::new(Mutex::new(Parser::new(process::LOCAL_PATH_STYLE)));
         let marks = Arc::new(Mutex::new(Marks::default()));
         let mut this = Self::new(term, listener, rx, Backend::Remote, parser, marks, size, theme, config, cx);
+        this.origin = Origin::Message;
         this.feed(text.as_bytes(), cx);
         this
     }
@@ -1413,7 +1414,7 @@ impl Terminal {
                 }
             },
             #[cfg(any(target_os = "linux", windows))]
-            Backend::Server { session, host: Host::Remote(_), .. } => self
+            Backend::Server { session, host: Host::Remote { .. }, .. } => self
                 .marks
                 .lock()
                 .reported_dir()
@@ -1435,7 +1436,7 @@ impl Terminal {
                 process::LOCAL_DIRECTORY == process::LocalDirectory::Reported
             }
             #[cfg(any(target_os = "linux", windows))]
-            Backend::Server { host: Host::Remote(_), .. } => false,
+            Backend::Server { host: Host::Remote { .. }, .. } => false,
             Backend::Remote => false,
         }
     }
@@ -1544,6 +1545,13 @@ impl Terminal {
     pub fn shows_only_message(&self) -> bool {
         self.origin.shows_only_message(self.life)
     }
+
+    /// A terminal made by [`Terminal::message`]: it has no session and ran
+    /// nothing, on any host. A zone showing one has no endpoint of its own
+    /// to keep (`zone_tree::split_host`).
+    pub fn is_message(&self) -> bool {
+        self.origin == Origin::Message
+    }
 }
 
 /// Where a terminal's program is in its life (`types R1`): one value, so a
@@ -1586,10 +1594,13 @@ impl Life {
 /// How a terminal came by its session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Origin {
-    /// It started it (or shows a message, with no session).
+    /// It started it.
     Spawned,
     /// It attached a detached one.
     Attached,
+    /// [`Terminal::message`]: it shows a message and has no session, on any
+    /// host.
+    Message,
 }
 
 impl Origin {
@@ -2196,16 +2207,16 @@ mod tests {
 
         use std::path::{Path, PathBuf};
 
-        let a8 = RemoteTarget::Ssh { host: "A8".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new(), connect_at_launch: false, attachments_dir: None };
+        let a8 = RemoteTarget::Ssh { host: "A8".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() };
         let profile = Profile {
             name: "htop".into(),
             command: Some("htop".into()),
             cwd: Some("/srv/logs".into()),
-            remote: Some(a8.clone()),
+            remote: Some(crate::config::RemoteRef::Named("A8".into())),
             ..Default::default()
         };
         let config = Config::default();
-        let remote_host = Host::Remote(a8);
+        let remote_host = Host::named("A8", a8);
         // The request as it is sent: this machine's with its directory
         // checked against `here`, the directories this machine has, as the
         // thread that starts the session checks it; a remote host's as it
@@ -2220,7 +2231,7 @@ mod tests {
                         request.cwd.as_deref().is_some_and(|dir| here.iter().any(|here| Path::new(dir) == Path::new(here)));
                     with_checked_dir(request, is_dir)
                 }
-                Host::Remote(_) => request,
+                Host::Remote { .. } => request,
             };
             (request, doing)
         };
@@ -2427,14 +2438,10 @@ mod tests {
         let osc7: &[u8] = b"\x1b]7;file://host/C:/src\x1b\\";
         let osc9: &[u8] = b"\x1b]9;9;C:\\src\x1b\\";
 
-        let remote = Host::Remote(RemoteTarget::Ssh {
-            host: "A8".into(),
-            user: None,
-            port: None,
-            identity_file: None,
-            ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
-        });
+        let remote = Host::named(
+            "A8",
+            RemoteTarget::Ssh { host: "A8".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() },
+        );
         assert_eq!(reported(&remote, osc7).as_deref(), Some("/C:/src"));
         assert_eq!(reported(&remote, osc9), None);
 
@@ -2506,6 +2513,8 @@ mod tests {
             (Origin::Attached, Life::Running, false),
             (Origin::Attached, Life::Ended, false),
             (Origin::Attached, Life::Failed, true),
+            (Origin::Message, Life::Running, false),
+            (Origin::Message, Life::Failed, false),
         ];
         for (origin, life, only) in table {
             assert_eq!(origin.shows_only_message(life), only, "{origin:?} {life:?}");

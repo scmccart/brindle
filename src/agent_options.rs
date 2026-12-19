@@ -24,7 +24,7 @@ use brindle_remote_protocol::client::{KeptOption, MAX_KEPT_NAME, MAX_STARTING_TE
 use serde::{Deserialize, Serialize};
 use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value};
 
-use crate::config::{OptionSetting, check_option_entry};
+use crate::config::{OptionSetting, RemoteName, check_option_entry};
 use crate::server::Host;
 use crate::session::RecordedRemote;
 
@@ -44,11 +44,11 @@ pub const MAX_CONVERSATIONS: usize = 128;
 /// The longest conversation id kept, in bytes (as an option id).
 const MAX_CONVERSATION_ID: usize = MAX_STARTING_TEXT;
 
-/// One conversation's values: its host, the agent's id for it, and the
-/// values, in the agent's order.
+/// One conversation's values: its host (a remote's name; none for this
+/// machine), the agent's id for it, and the values, in the agent's order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ConversationEntry {
-    host: Host,
+    remote: Option<RemoteName>,
     id: String,
     values: Vec<KeptOption>,
 }
@@ -232,14 +232,14 @@ impl Remembered {
         if id.is_empty() || id.len() > MAX_CONVERSATION_ID || values.is_empty() {
             return false;
         }
-        let at = self.conversations.iter().position(|entry| entry.host == *host && entry.id == id);
+        let at = self.conversations.iter().position(|entry| entry.remote.as_ref() == host.remote_name() && entry.id == id);
         if let Some(at) = at {
             if self.conversations[at].values == values {
                 return false;
             }
             self.conversations.remove(at);
         }
-        self.conversations.insert(0, ConversationEntry { host: host.clone(), id: id.to_string(), values });
+        self.conversations.insert(0, ConversationEntry { remote: host.remote_name().cloned(), id: id.to_string(), values });
         self.conversations.truncate(MAX_CONVERSATIONS);
         true
     }
@@ -249,7 +249,7 @@ impl Remembered {
     pub fn for_conversation(&self, host: &Host, id: &str) -> &[KeptOption] {
         self.conversations
             .iter()
-            .find(|entry| entry.host == *host && entry.id == id)
+            .find(|entry| entry.remote.as_ref() == host.remote_name() && entry.id == id)
             .map_or(&[], |entry| entry.values.as_slice())
     }
 
@@ -314,7 +314,7 @@ impl Remembered {
         let conversations = document.get("conversations").and_then(Item::as_array_of_tables);
         for table in conversations.iter().flat_map(|tables| tables.iter()) {
             let Some(entry) = read_conversation(table) else { continue };
-            if read.conversations.iter().any(|known| known.host == entry.host && known.id == entry.id) {
+            if read.conversations.iter().any(|known| known.remote == entry.remote && known.id == entry.id) {
                 continue;
             }
             read.conversations.push(entry);
@@ -369,9 +369,10 @@ fn read_conversation(table: &Table) -> Option<ConversationEntry> {
     document.insert("entry", Item::ArrayOfTables(tables));
     let written: Written = toml::from_str(&document.to_string()).ok()?;
     let entry = written.entry.into_iter().next()?;
-    let host = match entry.remote {
-        None => Host::Local,
-        Some(RecordedRemote::Target(target)) => Host::Remote(target),
+    let remote = match entry.remote {
+        None => None,
+        Some(RecordedRemote::Named(name)) => Some(name),
+        // An earlier build's target table, or anything else: not found.
         Some(RecordedRemote::Unread) => return None,
     };
     let readable = !entry.id.is_empty()
@@ -383,7 +384,7 @@ fn read_conversation(table: &Table) -> Option<ConversationEntry> {
     }
     let mut values = entry.values;
     values.truncate(MAX_VALUES);
-    Some(ConversationEntry { host, id: entry.id, values })
+    Some(ConversationEntry { remote, id: entry.id, values })
 }
 
 /// The `[[conversations]]` tables of `entries`, in their order; `None`
@@ -399,7 +400,7 @@ fn conversations_item(entries: &[ConversationEntry]) -> Option<Item> {
             .map(|entry| WrittenConversation {
                 id: entry.id.clone(),
                 values: entry.values.clone(),
-                remote: entry.host.target().cloned().map(RecordedRemote::Target),
+                remote: entry.remote.clone().map(RecordedRemote::Named),
             })
             .collect(),
     };
@@ -601,16 +602,12 @@ mod tests {
         KeptOption { id: "fast".into(), name: "Fast mode".into(), value: OptionValue::Toggle { on }, shown: if on { "on" } else { "off" }.into() }
     }
 
+    /// The remote called `host`, an SSH host of that name.
     fn ssh(host: &str) -> Host {
-        Host::Remote(crate::config::RemoteTarget::Ssh {
-            host: host.into(),
-            user: None,
-            port: None,
-            identity_file: None,
-            ssh_args: Vec::new(),
-            connect_at_launch: false,
-            attachments_dir: None,
-        })
+        Host::named(
+            host,
+            crate::config::RemoteTarget::Ssh { host: host.into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() },
+        )
     }
 
     #[test]
@@ -684,7 +681,7 @@ mod tests {
             "version = 1\n\n\
              [[conversations]]\nid = \"good\"\n{value}\n\n\
              [[conversations]]\n{value}\n\n\
-             [[conversations]]\nid = \"unknown-remote\"\n{value}\nremote = {{ type = \"carrier-pigeon\" }}\n\n\
+             [[conversations]]\nid = \"earlier-build\"\n{value}\nremote = {{ type = \"ssh\", host = \"a8\" }}\n\n\
              [[conversations]]\nid = \"bad-kind\"\nvalues = [{{ id = \"m\", name = \"M\", value = {{ kind = \"slider\" }}, shown = \"S\" }}]\n\n\
              [[conversations]]\nid = \"control\"\nvalues = [{{ id = \"m\\n\", name = \"M\", value = {{ kind = \"toggle\", on = true }}, shown = \"on\" }}]\n\n\
              [[conversations]]\nid = \"empty\"\nvalues = []\n\n\

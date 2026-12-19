@@ -44,7 +44,7 @@ args = ["acp"]
 
 - **Windows:** run the npx agents through `command = "cmd"` and `args = ["/c", "npx", …]`.
 - **Antigravity's terminal-login checks on Windows:** the profile must run `agy` directly, because a `cmd /c` profile withholds that method.
-- **Over SSH:** give a profile `remote = { type = "ssh", host = "<host>" }`.
+- **Over SSH:** give a profile `remote = "<name>"`, with `[remotes.<name>]` set to `type = "ssh"` and `host = "<host>"`.
 - **Opening an agent:** use the strip's `⌄` menu, or `brindle agent NAME`.
 
 ## 1. Agent sessions in the terminal server (#122)
