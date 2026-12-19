@@ -7,7 +7,6 @@
 //! with no session behind them.
 
 use super::*;
-use crate::start_dir::Requested;
 use crate::zone_view::{NewTerminal, TestStarts};
 
 /// A window whose terminals' starts are recorded, each terminal fed by the
@@ -474,6 +473,7 @@ fn split_right_and_down_then_focus_left_and_right_move_input_between_the_zones()
 #[test]
 fn a_split_starts_its_shell_where_the_split_zones_shell_is() {
     use crate::server::client::real_core::{HEARD_LIMIT, OFFER, RealCore};
+    use crate::start_dir::Requested;
     use crate::test_support::wait::eventually;
 
     let Some(mut core) = RealCore::new("split-cwd") else { return };
