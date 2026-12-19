@@ -75,7 +75,7 @@ fn air_an_error_record_on_a_prompts_answer_holds_the_waiting_prompt() {
     let log = client.transcript_until(id, "holds the prompt", |log| {
         *log.slot() == hold && matches!(log.turn(), TurnState::Failed { .. })
     });
-    assert_eq!(*log.turn(), TurnState::Failed { message: "The service is down".into() });
+    assert_eq!(*log.turn(), TurnState::failed("The service is down"));
     assert_eq!(failures_of(&log), [("down-1".into(), 1, Severity::Error, "The service is down".into())]);
     assert_in_order(&client.events(id), &["failure The service is down", "queue held two Failed", "turn Failed"]);
     assert_eq!(prompts(&record), ["one"]);

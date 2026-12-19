@@ -40,7 +40,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use brindle_remote_protocol::SessionId;
-use brindle_remote_protocol::client::{ToClient, UsageLedger};
+use brindle_remote_protocol::client::{Quota, ToClient, UsageLedger};
 use brindle_remote_protocol::RequestId;
 
 use super::clients::error;
@@ -260,6 +260,13 @@ impl Usage {
             kept_aside: self.kept_aside.clone(),
             unsaved: self.unsaved.clone(),
         })
+    }
+
+    /// The answer to `QUOTA_READ` `req` (OpenSpec change
+    /// `agents-quota-status`, decision 7): the limits the ledger keeps now,
+    /// none on a host with no ledger.
+    pub(super) fn quota_answer(&self, req: RequestId) -> ToClient {
+        ToClient::Quota(Quota { req, limits: self.ledger.limits_within_budget() })
     }
 
     /// Whether a save would start at `now`: one is due, and the ledger is

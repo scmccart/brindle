@@ -7,6 +7,7 @@
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
 use brindle_remote_protocol::serde_json::{self, Map, Value};
+use brindle_transcript::QuotaSnapshot;
 
 use crate::acp::limits::{DETAILS_LIMIT, MAX_FILES_ENTRY};
 use crate::agent_files::Source;
@@ -15,6 +16,51 @@ use super::lifecycle::Phase;
 use super::{Moment, ReadRequest, Step};
 
 impl Step<'_> {
+    /// The agent's quota, from its process's connection (OpenSpec change
+    /// `agents-quota-status`, decision 4): kept for a conversation that
+    /// opens later, and set on the open one, whose conversation is sent
+    /// with it, unless it holds that snapshot already. A snapshot replaces
+    /// the last whole. The ledger is told of each new one, conversation or
+    /// not (decision 6): Codex answers the greeting's `quota/status`
+    /// before `session/new` is answered, and a member joining a process
+    /// gets its snapshot before its own conversation opens, which tells
+    /// the ledger nothing. Nothing once the session's handling failed
+    /// (`process R3`).
+    pub(super) fn quota_read(&mut self, snapshot: &QuotaSnapshot) {
+        // A session still waiting for its process isn't greeted, so its
+        // ledger agent is unnamed: the snapshot it takes right after
+        // `Joined` (the core's `quota_joined`) is the one it reports.
+        if matches!(self.s.phase, Phase::Broken | Phase::Spawning { .. }) {
+            return;
+        }
+        let Some(current) = self.s.transcript.conversation() else {
+            if self.s.quota.as_ref() != Some(snapshot) {
+                self.s.quota = Some(snapshot.clone());
+                self.report_quota(snapshot);
+            }
+            return;
+        };
+        self.s.quota = Some(snapshot.clone());
+        if current.details.quota.as_ref() == Some(snapshot) {
+            return;
+        }
+        let mut next = current.clone();
+        next.details.quota = Some(snapshot.clone());
+        self.report_quota(snapshot);
+        self.emit(brindle_transcript::Event::Conversation { conversation: next });
+        self.mark(Moment::Read);
+    }
+
+    /// The quota a conversation opening now holds: its process's latest,
+    /// else what the log's conversation held (the account's last known
+    /// state, marked by its time; decision 8).
+    pub(super) fn opening_quota(&self) -> Option<QuotaSnapshot> {
+        self.s
+            .quota
+            .clone()
+            .or_else(|| self.s.transcript.conversation().and_then(|conversation| conversation.details.quota.clone()))
+    }
+
     /// Asks for a read of the agent's own files, when its files are read
     /// and it takes prompts in an ACP session: the session became ready,
     /// or a turn ended. Nothing for another agent, nor once its handling

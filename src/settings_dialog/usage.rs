@@ -27,12 +27,12 @@ use gpui::{
 use brindle_ui::table::{Table, TableBody, TableCaption, TableCell, TableFooter, TableHead, TableHeader, TableRow};
 use brindle_ui::{
     Alert, AlertVariant, Badge, Card, CardContent, CardDescription, CardHeader, ColumnAlign, Empty, HitTargetExt as _,
-    Item, ItemSize, Progress, Select, SelectEvent, SelectOption, Spinner, option_keyed,
+    Item, ItemGroup, ItemSize, Progress, Select, SelectEvent, SelectOption, Spinner, option_keyed,
 };
 
 use super::usage_model::{
-    self, Day, Figure, HostAnswer, LimitsRead, Period, RowLabel, ShownFigures, ShownLimits, ShownRow, figure_columns,
-    reported_label, window_item,
+    self, Day, Figure, HostAnswer, LimitsRead, Period, RowLabel, ShownFigures, ShownLimits, ShownPool, ShownRow,
+    figure_columns, reported_label, window_item,
 };
 use super::SettingsDialog;
 use crate::agent::model::EpochSeconds;
@@ -87,6 +87,19 @@ fn read_ledger(host: &Host, local: &LocalServer, since: Option<u32>) -> HostAnsw
     HostAnswer::of(connection.usage_within(since, Some(USAGE_WAIT)))
 }
 
+/// Asks `host`'s core for its agents' quota now (OpenSpec change
+/// `agents-quota-status`, decision 10), through the connection the ledger's
+/// read used (this machine's made by it, a remote's never made here);
+/// none from a core that doesn't offer it or didn't answer, whose ledger's
+/// limits then stand. Blocks: on the background executor only.
+fn read_quota(host: &Host, local: &LocalServer) -> Option<Vec<brindle_remote_protocol::client::UsageLimits>> {
+    let connection = match host {
+        Host::Local => client::shared(host, local).ok()?,
+        Host::Remote { .. } => client::existing(host)?,
+    };
+    connection.quota_within(Some(USAGE_WAIT)).ok().map(|quota| quota.limits)
+}
+
 impl SettingsDialog {
     /// The section's stops: the period choice.
     pub(super) fn usage_field_stops(&self, cx: &App) -> Vec<FocusHandle> {
@@ -104,7 +117,7 @@ impl SettingsDialog {
         let asked = self.model.usage.ask(hosts);
         let local = cx.try_global::<LocalServer>().cloned();
         for host in asking {
-            let local = local.clone();
+            let (local, quota_local) = (local.clone(), local.clone());
             let ask = host.clone();
             let task = cx.background_executor().spawn(async move {
                 match local {
@@ -114,12 +127,26 @@ impl SettingsDialog {
             });
             cx.spawn(async move |this, cx| {
                 let answer = task.await;
-                this.update(cx, |this, cx| {
-                    if this.model.usage.answer(asked, &host, answer) {
+                // The quota after the ledger, so this machine's connection
+                // exists; a core with no ledger has no quota either.
+                let quota = matches!(answer, HostAnswer::Answered(_)).then(|| host.clone());
+                let current = this.update(cx, |this, cx| {
+                    let current = this.model.usage.answer(asked, &host, answer);
+                    if current {
                         cx.notify();
                     }
-                })
-                .ok();
+                    current
+                });
+                let Some((ask, local)) = quota.filter(|_| current.unwrap_or(false)).zip(quota_local) else { return };
+                let limits = cx.background_executor().spawn(async move { read_quota(&ask, &local) }).await;
+                if let Some(limits) = limits {
+                    this.update(cx, |this, cx| {
+                        if this.model.usage.quota_answer(asked, &host, limits) {
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                }
             })
             .detach();
         }
@@ -129,6 +156,12 @@ impl SettingsDialog {
     #[cfg(test)]
     pub fn usage_hosts_listed(&self) -> usize {
         self.model.usage.hosts().len()
+    }
+
+    /// The limits the section shows now.
+    #[cfg(test)]
+    pub fn usage_limits(&self) -> Vec<ShownLimits> {
+        self.model.usage.limits(wall_now())
     }
 
     // ---- rendering ----
@@ -313,6 +346,35 @@ fn figures_row(
         .cells(columns.iter().map(|figure| TableCell::new(figure.of(figures).to_string()).align(ColumnAlign::End)))
 }
 
+/// The items for one pool of a profile's quota: one per window with its
+/// bar, one per amount, or, for a pool with neither, one with its state
+/// and description; its `url` as plain text.
+fn pool_items(ix: usize, at: usize, who: &str, when: &str, shown: &ShownPool, now: EpochSeconds) -> Vec<Item> {
+    let pool = &shown.pool;
+    let url = pool.url.as_ref().map(|url| format!(" · {url}")).unwrap_or_default();
+    let mut items: Vec<Item> = shown
+        .windows
+        .iter()
+        .enumerate()
+        .map(|(meter, window)| {
+            let item = window_item(window, now);
+            let title = format!("{who} · {}", item.title);
+            Item::new().size(ItemSize::Sm).title(title.clone()).description(format!("{}; {when}{url}", item.description)).children(
+                item.share.map(|share| Progress::new(SharedString::from(format!("usage-quota-{ix}-{at}-{meter}")), title, share)),
+            )
+        })
+        .collect();
+    items.extend(pool.amounts.iter().map(|amount| {
+        Item::new().size(ItemSize::Sm).title(format!("{who} · {}", pool.name)).description(format!("{amount}; {when}{url}"))
+    }));
+    if items.is_empty() {
+        let state = pool.state.as_ref().map(|state| format!(" · {state}")).unwrap_or_default();
+        let about = pool.description.as_ref().map(|about| format!("{about}; ")).unwrap_or_default();
+        items.push(Item::new().size(ItemSize::Sm).title(format!("{who} · {}{state}", pool.name)).description(format!("{about}{when}{url}")));
+    }
+    items
+}
+
 /// The items for one profile's reported limits: one per window, its share
 /// as a bar, or one saying the report couldn't be read; Codex's balance
 /// when it sent a number.
@@ -320,12 +382,23 @@ fn limit_items(ix: usize, shown: &ShownLimits, host: Option<&str>, now: EpochSec
     let on = host.map(|host| format!(" on {host}")).unwrap_or_default();
     let who = format!("{} · {}{on}", shown.profile, shown.agent);
     let when = format!("reported {}", reported_label(shown.reported_at, now));
+    // A report older than six hours is marked (`agents-quota-status`).
+    let old = || shown.old.then(|| Badge::outline("old"));
     match &shown.read {
+        LimitsRead::Pools { pools } => vec![
+            ItemGroup::new(SharedString::from(format!("usage-quota-{ix}")))
+                .size(ItemSize::Sm)
+                .children(pools.iter().enumerate().flat_map(|(at, shown_pool)| {
+                    pool_items(ix, at, &who, &when, shown_pool, now).into_iter().map(|item| item.children(old()).into_any_element())
+                }))
+                .into_any_element(),
+        ],
         LimitsRead::Unread { source } => vec![
             Item::new()
                 .size(ItemSize::Sm)
                 .title(who)
                 .description(format!("Limits from {source} this Brindle can't read; {when}"))
+                .children(old())
                 .into_any_element(),
         ],
         LimitsRead::Read { windows, balance } => {
@@ -342,6 +415,7 @@ fn limit_items(ix: usize, shown: &ShownLimits, host: Option<&str>, now: EpochSec
                         .children(item.share.map(|share| {
                             Progress::new(SharedString::from(format!("usage-limit-{ix}-{at}")), title, share)
                         }))
+                        .children(old())
                         .into_any_element()
                 })
                 .collect();
@@ -351,6 +425,7 @@ fn limit_items(ix: usize, shown: &ShownLimits, host: Option<&str>, now: EpochSec
                         .size(ItemSize::Sm)
                         .title(format!("{who} · credits"))
                         .description(format!("Balance {balance}; {when}"))
+                        .children(old())
                         .into_any_element(),
                 );
             }

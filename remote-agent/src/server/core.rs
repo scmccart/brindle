@@ -342,6 +342,9 @@ pub(super) struct Core<L: EventLoop> {
     /// The usage ledger and its file (OpenSpec change
     /// `agents-usage-ledger`), saved on the finder's places.
     usage: usage::Usage,
+    /// The clients' `QUOTA_READ`s waiting for the agents they asked
+    /// (OpenSpec change `agents-quota-status`); memory only.
+    quota_reads: policy::quota_reads::QuotaReads,
 }
 
 impl<L: EventLoop> Core<L> {
@@ -393,6 +396,7 @@ impl<L: EventLoop> Core<L> {
             finder: finder::Finder::default(),
             reader: agent_files::Reader::default(),
             usage,
+            quota_reads: policy::quota_reads::QuotaReads::default(),
         })
     }
 
@@ -524,6 +528,7 @@ impl<L: EventLoop> Core<L> {
         self.expire_pending(now);
         self.end_lingering(now);
         self.tick_agents(now);
+        self.tick_quota(now);
         self.end_warm_processes(now, false);
         if now >= self.next_look {
             self.next_look = now + process::PROCESS_LOOK;

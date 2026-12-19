@@ -309,11 +309,13 @@ pub fn decode(bytes: &[u8]) -> Result<Ledger, Unreadable> {
         let source = LimitSource::from_key(&required_text(stored, "source")?);
         let reported_at = optional_u64(stored, "reported_at")?.ok_or_else(|| malformed("a limits entry's `reported_at`"))?;
         let value = stored.get("value").cloned().unwrap_or(Value::Null);
-        let fits = serde_json::to_vec(&value).is_ok_and(|encoded| encoded.len() <= fold::MAX_LIMITS_VALUE);
-        // A source of a newer build's, or a value past the bound, is passed
-        // over.
+        let fits = |source: LimitSource| {
+            serde_json::to_vec(&value).is_ok_and(|encoded| encoded.len() <= source.max_value())
+        };
+        // A source of a newer build's, or a value past its source's bound,
+        // is passed over.
         if let Some(source) = source
-            && fits
+            && fits(source)
         {
             ledger.limits.insert(key, Limits { source, value, reported_at });
         }
@@ -461,6 +463,19 @@ mod tests {
             }),
             DAY,
         );
+        // A quota snapshot (`agents-quota-status`), larger than another
+        // source's bound.
+        ledger.apply(
+            UsageReport::Limits(LimitsReport {
+                profile: Some("Codex".into()),
+                agent: "codex-acp".into(),
+                source: LimitSource::Quota,
+                value: json!({"source": "acp", "observed_at": 1_765_000_100, "pools": [{"id": "codex", "label": "c".repeat(6000)}]}),
+                reported_at: 1_765_000_100,
+            }),
+            DAY,
+        );
+        assert_eq!(ledger.limits.len(), 2);
         let before = RowKey { day: DayKey::Before, profile: None, agent: "old".into(), model: None };
         ledger.rows.insert(before, Row { title: Some("Old".into()), figures: tokens(3, 4) });
         ledger
@@ -478,6 +493,9 @@ mod tests {
         assert!(ledger.conversations.values().any(|c| c.figures.values().any(|owned| !owned.taken.is_empty())));
         let back = loaded(&ledger);
         assert_eq!(back, Ledger { checked: None, ..ledger });
+        // The quota entry is kept under its source's key.
+        let text = String::from_utf8(encode(&back).unwrap()).unwrap();
+        assert!(text.contains(r#""source":"quota""#), "{}", &text[..200.min(text.len())]);
     }
 
     /// Spec "Core killed and adopted": what the file keeps lets a re-read

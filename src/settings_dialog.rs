@@ -65,6 +65,8 @@ use profiles::ProfilesState;
 use remotes::RemotesState;
 use themes::{Editor, FieldId, SLOTS, ThemesState};
 use usage_model::UsageModel;
+#[cfg(test)]
+pub use usage_model::LimitsRead;
 
 /// The dialog's sections, in the order they are listed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

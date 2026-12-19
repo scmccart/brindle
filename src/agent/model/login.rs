@@ -366,11 +366,11 @@ mod tests {
         let message = "Authentication required";
         let absorbed = zone.feed(&[
             queue(held(HoldReason::LoginRequired)),
-            turn(TurnState::Failed { message: message.into() }),
+            turn(TurnState::failed(message)),
             agent_state(AgentState::LoginRequired { message: message.into(), methods: Vec::new() }),
         ]);
         assert_eq!(absorbed.status, Some(Some(State::Error)));
-        assert_eq!(zone.model.turn(), &TurnState::Failed { message: message.into() });
+        assert_eq!(zone.model.turn(), &TurnState::failed(message));
         let QueueRow::Held { why, resend, .. } = zone.model.queue() else { panic!("{:?}", zone.model.queue()) };
         assert_eq!(why.as_ref(), "the agent needs a login");
         assert_eq!(resend, &Resend::Unavailable("the agent needs a login".into()));

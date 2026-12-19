@@ -209,6 +209,7 @@ impl<L: EventLoop> Core<L> {
                 usage: policy::offers_usage(protocol, self.usage.keeps()),
                 manage: policy::offers_manage(protocol),
                 background: policy::offers_background(protocol),
+                quota: policy::offers_quota(protocol),
             }),
         );
         let ClientOptions {
@@ -446,6 +447,9 @@ impl<L: EventLoop> Core<L> {
                 self.client_agent_command(client, AgentCommand::stop_task(stop))
             }
             ToCore::AgentGoal(goal) => self.client_agent_command(client, AgentCommand::goal(goal)),
+            // Fresh limits (`agents-quota-status`, decision 7): the agents
+            // asked, answered once they answered or after `QUOTA_WAIT`.
+            ToCore::QuotaRead(read) => self.client_quota_read(client, read.req),
         }
     }
 
@@ -560,6 +564,7 @@ impl<L: EventLoop> Core<L> {
         );
         self.client_gone(client, entry.linger, Instant::now());
         self.drop_uploads(client, None);
+        self.quota_reads.forget(client);
     }
 
     /// The token of a connected client, if its `HELLO` named one.
@@ -624,6 +629,7 @@ pub(super) fn unsendable(message: &ToClient, failure: &io::Error) -> ToClient {
         ToClient::Dirs(m) => (Some(m.req), None),
         ToClient::UsageLedger(m) => (Some(m.req), None),
         ToClient::AgentForked(m) => (Some(m.req), Some(m.session)),
+        ToClient::Quota(m) => (Some(m.req), None),
     };
     error(req, session, unsendable_text(message, failure))
 }
@@ -649,6 +655,7 @@ fn unsendable_text(message: &ToClient, failure: &io::Error) -> String {
         ToClient::Dirs(_) => "list of directories",
         ToClient::UsageLedger(_) => "usage ledger",
         ToClient::AgentForked(_) => "forked conversation",
+        ToClient::Quota(_) => "agents' limits",
     };
     format!("the terminal server couldn't send its {what}: {failure}")
 }

@@ -14,9 +14,10 @@ use std::collections::BTreeMap;
 use brindle_remote_protocol::client::{UsageFigures, UsageLedger, UsageLimits};
 
 use crate::agent::model::{
-    EpochSeconds, LimitWindow, Spend, WindowStatus, claude_limits, codex_limits, cost_label, spend_label, time_left,
+    EpochSeconds, LimitWindow, STALE_AFTER, SectionPool, Spend, WindowStatus, claude_limits, codex_limits, cost_label,
+    section_pools, spend_label, time_left,
 };
-use crate::agent::transcript::Cost;
+use crate::agent::transcript::{Cost, QuotaSnapshot};
 use crate::server::Host;
 use crate::server::hosts::HostState;
 use crate::server::client::UsageError;
@@ -107,6 +108,9 @@ pub struct HostUsage {
     /// The host as the section names it (`this machine`, `dev@A8`).
     pub name: String,
     pub answer: HostAnswer,
+    /// The limits its `QUOTA` answered with, which replace its ledger's
+    /// (OpenSpec change `agents-quota-status`, decision 10).
+    pub fresh: Option<Vec<UsageLimits>>,
 }
 
 /// The section's state: the period, which ask is current, and the hosts.
@@ -189,9 +193,19 @@ pub enum LimitsRead {
     /// Its windows, in the agent's order, and Codex's credit balance when
     /// it is a number (as sent).
     Read { windows: Vec<ShownWindow>, balance: Option<String> },
+    /// The agent's quota (OpenSpec change `agents-quota-status`, decision
+    /// 9): every pool, its windows each marked when their reset passed.
+    Pools { pools: Vec<ShownPool> },
     /// A source this build doesn't know, or a value its parser reads
     /// nothing from, named by its source.
     Unread { source: String },
+}
+
+/// One pool of a quota as the section shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownPool {
+    pub pool: SectionPool,
+    pub windows: Vec<ShownWindow>,
 }
 
 /// The limits one profile's agent on one host last reported.
@@ -206,6 +220,9 @@ pub struct ShownLimits {
     pub agent: String,
     /// When the agent reported them.
     pub reported_at: EpochSeconds,
+    /// Reported more than [`STALE_AFTER`] before now (`agents-quota-status`,
+    /// decision 9).
+    pub old: bool,
     pub read: LimitsRead,
 }
 
@@ -229,8 +246,25 @@ impl UsageModel {
     /// answers come back with. Answers to earlier asks are dropped from now.
     pub fn ask(&mut self, hosts: Vec<(Host, HostAnswer)>) -> u64 {
         self.asked += 1;
-        self.hosts = hosts.into_iter().map(|(host, answer)| HostUsage { name: host.name(), host, answer }).collect();
+        self.hosts =
+            hosts.into_iter().map(|(host, answer)| HostUsage { name: host.name(), host, answer, fresh: None }).collect();
         self.asked
+    }
+
+    /// `host`'s `QUOTA` to ask `asked` (OpenSpec change
+    /// `agents-quota-status`, decision 10): its limits replace the ledger's
+    /// once the ledger answers too, whichever came first; ignored when a
+    /// later ask (or leaving the section) replaced it, or the host isn't
+    /// listed. Says whether it changed the model.
+    pub fn quota_answer(&mut self, asked: u64, host: &Host, limits: Vec<UsageLimits>) -> bool {
+        if asked != self.asked {
+            return false;
+        }
+        let Some(listed) = self.hosts.iter_mut().find(|listed| listed.host == *host) else {
+            return false;
+        };
+        listed.fresh = Some(limits);
+        true
     }
 
     /// The section is left: what it still waits for is dropped, and it
@@ -311,13 +345,14 @@ impl UsageModel {
         let mut shown = Vec::new();
         for (index, host) in self.hosts.iter().enumerate() {
             let HostAnswer::Answered(ledger) = &host.answer else { continue };
-            for limits in &ledger.limits {
+            for limits in host.fresh.as_ref().unwrap_or(&ledger.limits) {
                 let title = ledger.rows.iter().find(|row| row.agent == limits.agent).and_then(|row| row.title.as_deref());
                 shown.push(ShownLimits {
                     host: index,
                     profile: profile_label(limits.profile.as_deref()),
                     agent: agent_label(&limits.agent, title),
                     reported_at: EpochSeconds(limits.reported_at),
+                    old: now.0.saturating_sub(limits.reported_at) > STALE_AFTER,
                     read: read_limits(limits, now),
                 });
             }
@@ -334,6 +369,15 @@ type RowKey<'a> = (Option<&'a str>, &'a str, Option<&'a str>);
 /// `_meta["_claude/rateLimit"]`, Codex's under `codex.rate_limits`.
 fn read_limits(limits: &UsageLimits, now: EpochSeconds) -> LimitsRead {
     let unread = || LimitsRead::Unread { source: limits.source.clone() };
+    let expired = |window: LimitWindow| ShownWindow { expired: window.resets_at.is_some_and(|reset| reset <= now), window };
+    if limits.source == "quota" {
+        let Ok(quota) = QuotaSnapshot::from_value(&limits.value) else { return unread() };
+        let pools = section_pools(&quota, &limits.agent)
+            .into_iter()
+            .map(|pool| ShownPool { windows: pool.windows.iter().cloned().map(expired).collect(), pool })
+            .collect();
+        return LimitsRead::Pools { pools };
+    }
     let mut shape = serde_json::Map::new();
     let (parsed, balance) = match limits.source.as_str() {
         "claude" => {
@@ -907,6 +951,96 @@ mod tests {
         assert_eq!(items[1].description, "81% when reported · reset passed");
         let LimitsRead::Read { windows, .. } = &limits[1].read else { panic!() };
         assert_eq!(window_item(&windows[0], NOW).description, "limit reached · resets in 3h");
+    }
+
+    /// A quota report in the ledger's form: the transcript's snapshot.
+    fn quota_report(agent: &str, reported_at: u64, five: u32) -> UsageLimits {
+        UsageLimits {
+            profile: Some("Claude".into()),
+            agent: agent.into(),
+            source: "quota".into(),
+            reported_at,
+            value: json!({"source": "acp", "observed_at": reported_at, "pools": [
+                {"id": "plan", "label": "Plan usage", "state": "available", "meters": [
+                    {"id": "five_hour", "window": "PT5H", "share": five, "resets_at": NOW.0 + 3_600},
+                    {"id": "seven_day", "window": "P7D", "share": 30, "resets_at": NOW.0 - 60}]},
+                {"id": "seven_day_fable", "label": "Fable weekly", "state": "available", "meters": [
+                    {"id": "seven_day", "window": "P7D", "share": 120, "resets_at": NOW.0 + 86_400}]},
+                {"id": "extra_usage", "label": "Extra usage", "description": "Disabled by your organization",
+                 "state": "unavailable"},
+            ]}),
+        }
+    }
+
+    /// `agents-quota-status`, the spec's "Every pool" and "An old report":
+    /// every pool and window of the agent's quota, a model's pool by its
+    /// label whatever the model, a pool without windows by its state and
+    /// description; a report past six hours marked old, a newer one not.
+    #[test]
+    fn a_quota_shows_every_pool_and_an_old_report_is_marked() {
+        const CLAUDE: &str = "@agentclientprotocol/claude-agent-acp";
+        let answered = UsageLedger {
+            limits: vec![quota_report(CLAUDE, NOW.0 - 600, 100), quota_report(CLAUDE, NOW.0 - 7 * 3_600, 100)],
+            ..UsageLedger::default()
+        };
+        let mut model = UsageModel::default();
+        let asked = model.ask(vec![(Host::Local, HostAnswer::Waiting)]);
+        model.answer(asked, &Host::Local, HostAnswer::Answered(answered));
+        let limits = model.limits(NOW);
+        assert_eq!(limits.iter().map(|shown| shown.old).collect::<Vec<_>>(), [false, true]);
+        let LimitsRead::Pools { pools } = &limits[0].read else { panic!("{:?}", limits[0].read) };
+        let read: Vec<(&str, Vec<(String, bool)>)> = pools
+            .iter()
+            .map(|shown| {
+                let items = shown.windows.iter().map(|window| (window_item(window, NOW).title, window.expired)).collect();
+                (shown.pool.name.as_str(), items)
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("Plan usage", vec![("5h".to_string(), false), ("Week".to_string(), true)]),
+                ("Fable weekly", vec![("Fable weekly".to_string(), false)]),
+                ("Extra usage", Vec::new()),
+            ]
+        );
+        assert_eq!(window_item(&pools[0].windows[0], NOW).description, "10% · resets in 1h");
+        assert_eq!(
+            (pools[2].pool.state.as_deref(), pools[2].pool.description.as_deref()),
+            (Some("unavailable"), Some("Disabled by your organization"))
+        );
+        let broken = UsageLimits { value: json!("not a snapshot"), ..quota_report(CLAUDE, NOW.0, 1) };
+        assert_eq!(read_limits(&broken, NOW), LimitsRead::Unread { source: "quota".into() });
+    }
+
+    /// `agents-quota-status` decision 10, the spec's "A fresh read" and
+    /// "Leaving before the answer": a host's `QUOTA` replaces its ledger's
+    /// limits; one for an earlier ask, a section left, or a host not
+    /// listed changes nothing.
+    #[test]
+    fn a_fresh_quota_replaces_the_ledgers_limits_and_a_late_one_is_ignored() {
+        let agent = "codex-acp";
+        let mut model = UsageModel::default();
+        let first = model.ask(vec![(Host::Local, HostAnswer::Waiting)]);
+        let ledger = UsageLedger { limits: vec![quota_report(agent, NOW.0 - 600, 160)], ..UsageLedger::default() };
+        model.answer(first, &Host::Local, HostAnswer::Answered(ledger.clone()));
+        let five = |model: &UsageModel| {
+            let limits = model.limits(NOW);
+            let LimitsRead::Pools { pools } = &limits[0].read else { panic!("{:?}", limits[0].read) };
+            (limits[0].reported_at, pools[0].windows[0].window.used.map(|used| used.percent()))
+        };
+        assert_eq!(five(&model), (EpochSeconds(NOW.0 - 600), Some(16)), "the ledger's at first");
+        assert!(!model.quota_answer(first, &ssh("A8"), vec![quota_report(agent, NOW.0, 990)]), "a host not listed");
+        assert!(model.quota_answer(first, &Host::Local, vec![quota_report(agent, NOW.0, 170)]));
+        assert_eq!(five(&model), (NOW, Some(17)), "then the fresh one, with its time");
+
+        let second = model.ask(vec![(Host::Local, HostAnswer::Waiting)]);
+        assert!(!model.quota_answer(first, &Host::Local, vec![quota_report(agent, NOW.0, 990)]), "an earlier ask's");
+        model.answer(second, &Host::Local, HostAnswer::Answered(ledger));
+        assert_eq!(five(&model), (EpochSeconds(NOW.0 - 600), Some(16)), "a new ask starts from the ledger");
+        model.leave();
+        assert!(!model.quota_answer(second, &Host::Local, vec![quota_report(agent, NOW.0, 990)]), "the section was left");
+        assert!(model.limits(NOW).is_empty());
     }
 
     /// The spec's "Limits as reported": the time a report was made, in

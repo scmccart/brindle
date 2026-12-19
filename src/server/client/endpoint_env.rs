@@ -78,6 +78,7 @@ pub fn start_of(message: &ToCore) -> Option<Start> {
         | ToCore::AgentRetry(_)
         | ToCore::AgentReply(_)
         | ToCore::Usage(_)
+        | ToCore::QuotaRead(_)
         // The running agent rewinds, forks, archives and renames: none
         // starts a program (`agents-air-session-management`; a fork opens
         // in a new session, by its own `SPAWN_AGENT`).
@@ -228,6 +229,7 @@ pub fn over_endpoint(message: &ToCore, endpoint: &EndpointEnv) -> Option<(ToCore
         | ToCore::AgentRetry(_)
         | ToCore::AgentReply(_)
         | ToCore::Usage(_)
+        | ToCore::QuotaRead(_)
         | ToCore::AgentRewind(_)
         | ToCore::AgentFork(_)
         | ToCore::AgentArchive(_)

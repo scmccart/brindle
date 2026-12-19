@@ -118,6 +118,10 @@ From the agent's quota, the zone SHALL show the windows of every pool but those 
 - **WHEN** the quota holds pool `credits` with state `exhausted` and no meters
 - **THEN** the card shows nothing of it
 
+#### Scenario: An exhausted pool is no limit reached
+- **WHEN** a Codex conversation's quota holds pool `codex`'s meter `primary` at `usedPercent` 17 over `P30D` with no status, and pool `credits` with state `exhausted` and no meters
+- **THEN** the card shows `30d 17% · resets …` muted, no section reads `limit reached`, and the context usage's button is not in the warning colour
+
 ### Requirement: A model's window and extra usage read by their pool
 A window of a pool for one model SHALL read the pool's label before its share, as `Fable weekly 12% · resets 3d`. A meter of extra usage with an amount used and a limit SHALL read `Extra` and the amount of the limit in its currency, as `Extra $12.40 / $50.00`, over a bar of the share, shown only while its pool is available.
 
@@ -141,11 +145,15 @@ A window from a quota read more than 6 hours before SHALL add how long ago it wa
 - **THEN** its sections say nothing of when it was read
 
 ### Requirement: A turn refused at a limit says so
-When the agent answers a prompt with ACP's quota-exceeded error, the turn SHALL end with a failure saying the usage limit was reached, naming the window and the time to its reset when the error gives them, as `Usage limit reached (5h) · resets 2h`, and the conversation SHALL take a later prompt.
+When the agent answers a prompt with ACP's quota-exceeded error, the turn SHALL end with a failure saying the usage limit was reached, naming the window and the time to its reset when the error gives them, as `Usage limit reached (5h) · resets 2h`, and the conversation SHALL take a later prompt. A prompt the failure holds SHALL say the same as why it wasn't sent.
 
 #### Scenario: Refused
 - **WHEN** the agent answers a prompt with error `-32003` naming meter `five_hour` of pool `plan`, resetting in 2 hours 10 minutes, and the quota names that meter `PT5H`
 - **THEN** the turn ends with `Usage limit reached (5h) · resets 2h`
+
+#### Scenario: A prompt waiting behind it
+- **WHEN** a second prompt waits while that turn runs, and the agent refuses the turn so
+- **THEN** the held prompt's row reads `not sent · Usage limit reached (5h) · resets 2h`
 
 #### Scenario: Nothing named
 - **WHEN** the error carries no data

@@ -190,6 +190,7 @@ fn unix() -> Vec<Case> {
         display("agent-sweep", agent::sweep).needs_fake_agent(),
         display("agent-sessions-palette", agent::sessions_palette).needs_fake_agent(),
         display("agent-notify", agent::notify).needs_fake_agent(),
+        display("agent-quota-status", agent::quota_status).needs_fake_agent(),
         // The agent profile is only listed: its agent never runs.
         display("agent-continue-not-restored", agent::continue_not_restored).needs_fake_agent(),
         display("agent-plan-dismiss", agent_plans::dismiss).needs_fake_agent(),

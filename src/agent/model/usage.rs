@@ -10,6 +10,7 @@ use crate::agent::transcript::{ContextUsage, Cost, SessionDetails};
 
 use super::ChatModel;
 use super::limits::{EpochSeconds, LimitSection, ShownLimit, limit_sections, limits_note};
+use super::quota::stale_note;
 
 /// The share of the window from which the note warns: agents compact at
 /// about 90–95%, so this leaves a few turns to act.
@@ -197,9 +198,20 @@ impl ChatModel {
     /// agent hasn't said.
     pub fn context(&self, now: EpochSeconds) -> Option<ContextShown> {
         let conversation = self.session.conversation()?;
-        let limits = self.limits();
-        let sections = limits.as_ref().map(|limits| limit_sections(limits, now)).unwrap_or_default();
-        let nearest = limits.as_ref().and_then(|limits| limits_note(limits, now).shown);
+        let zone = self.zone_limits();
+        // The windows, then extra usage, each saying when a quota read long
+        // ago was read (`agents-quota-status`, decision 9).
+        let stale = zone.as_ref().and_then(|zone| stale_note(zone.observed_at, now));
+        let mut sections: Vec<LimitSection> = zone
+            .as_ref()
+            .map(|zone| limit_sections(&zone.limits, now).into_iter().chain(zone.extras.iter().cloned()).collect())
+            .unwrap_or_default();
+        if let Some(note) = &stale {
+            for section in &mut sections {
+                section.label.push_str(note);
+            }
+        }
+        let nearest = zone.as_ref().and_then(|zone| limits_note(&zone.limits, now).shown);
         let spend = conversation_spend(&conversation.details);
         context_of(conversation.usage, spend.as_ref(), sections, nearest.as_ref())
     }

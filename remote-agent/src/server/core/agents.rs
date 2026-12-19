@@ -137,6 +137,7 @@ use super::policy::{self, AgentCheckpoint, CheckpointForm, FetchView, Stored};
 use super::sessions::{Life, PendingReplay, Restart, RestartStage, SpawnRequest, command_line};
 use super::{Core, log};
 use crate::acp::checkpoint;
+use crate::acp::quota::QuotaMark;
 use crate::acp::lines::Partial;
 use crate::acp::reduce::{
     self, AgentSession, Command, Input, ListAnswer, Managed, Output, Refused, Release, Settled, Store, ThreadGone,
@@ -238,6 +239,11 @@ pub(super) struct Agent {
     /// still has the session. Memory only, as a watch is its connection's:
     /// a core restart or a reattach drops it, and the client watches again.
     watch: Option<(Token, ThreadId)>,
+    /// Its process's quota mark when its latest turn began (OpenSpec change
+    /// `agents-quota-status`, decision 4): the watch asks after a turn only
+    /// when no snapshot came since. Memory only: a turn adopted by a new
+    /// core counts as begun at its end.
+    turn_began: Option<QuotaMark>,
 }
 
 /// An `AGENT_RESTART` waiting for its agent's exit, and the directory the
@@ -378,6 +384,7 @@ impl Agent {
             shared_end: None,
             released: false,
             start: None,
+            turn_began: None,
         }
     }
 
@@ -697,7 +704,8 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
         | Input::Terminal { .. }
         | Input::TerminalsLost
         | Input::Tick
-        | Input::Files { .. } => return false,
+        | Input::Files { .. }
+        | Input::Quota(_) => return false,
     };
     fault::holds(bytes, marker)
 }
@@ -1502,6 +1510,7 @@ impl<L: EventLoop> Core<L> {
         let now = Instant::now();
         let room = self.room_of(id);
         let others = self.shares_process(id);
+        let quota_offered = self.quota_offered(id);
         let agent = self.sessions.get_mut(&id)?.agent()?;
         let Acp::Running(acp) = &mut agent.acp else {
             return None;
@@ -1510,6 +1519,7 @@ impl<L: EventLoop> Core<L> {
             acp.room = room;
         }
         acp.others = others;
+        acp.quota_offered = quota_offered;
         let logging_in = acp.logging_in();
         let reply = match guarded_step(id, acp, input, now) {
             Stepped::Clean(output) => self.agent_apply(id, output, Delivery::Events, answers),
@@ -1592,9 +1602,15 @@ impl<L: EventLoop> Core<L> {
             read,
             usage,
             managed,
+            turn_began,
+            turn_ended,
         } = output;
         // What the agent reported for the usage ledger (`agents-usage-ledger`).
         self.fold_usage(id, usage);
+        // A turn's end may ask its process for its quota, with when the
+        // turn began by this clock (`agents-quota-status`, decision 4); a
+        // turn that began in the same step began after it.
+        self.note_turn(id, turn_began, turn_ended);
         if let Some(answer) = listed {
             self.send_listed(id, answer);
         }
@@ -1733,6 +1749,28 @@ impl<L: EventLoop> Core<L> {
             self.request_read(id, request);
         }
         reply
+    }
+
+    /// Agent session `id`'s step began a turn, ended one, or both (the end
+    /// first): the end steps its process's quota watch with its mark when
+    /// the turn began (a turn this core didn't see begin counts from now,
+    /// so only a snapshot received since holds the ask back), and a
+    /// beginning notes the mark.
+    fn note_turn(&mut self, id: SessionId, began: bool, ended: bool) {
+        if !began && !ended {
+            return;
+        }
+        let now = self.quota_mark(id);
+        let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) else {
+            return;
+        };
+        let began_at = agent.turn_began.take().unwrap_or(now);
+        if began {
+            agent.turn_began = Some(now);
+        }
+        if ended {
+            self.quota_turn_ended(id, began_at);
+        }
     }
 
     /// Sends `events` of session `id` to `client` as `TRANSCRIPT` frames of
@@ -2216,9 +2254,7 @@ mod tests {
         let message = "ACP handling failed: an added (tool) event for entry 2 is 2000000 bytes; one transcript event may be at most 1047552";
         let events = [
             Event::Turn {
-                state: brindle_transcript::TurnState::Failed {
-                    message: "ACP handling failed".into(),
-                },
+                state: brindle_transcript::TurnState::failed("ACP handling failed"),
             },
             Event::Agent {
                 state: AgentState::Failed {

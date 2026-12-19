@@ -2072,3 +2072,63 @@ pub fn question_withdrawn(ctx: &Ctx) -> Result<Outcome> {
     ensure!(!text.lines().any(|line| line.contains("\"id\":\"q1\"")), "the withdrawn form was answered:\n{text}");
     Ok(Outcome::Pass)
 }
+
+/// `agent-quota-status` (OpenSpec change `agents-quota-status`, task 6.1):
+/// the fake agent offers its quota, has no answer at its greeting, and
+/// answers the ask after the first turn (nothing pushed during it) with a
+/// five-hour window at 42% resetting in about 2 hours; the zone's limits
+/// come from the quota, the window named by its length and shown.
+pub fn quota_status(ctx: &Ctx) -> Result<Outcome> {
+    let received = ctx.dir.join("quota.jsonl");
+    std::fs::remove_file(&received).ok();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
+    let reset = now + 2 * 3_600 + 600;
+    let window = format!(r#"{{"meterId":"five_hour","usedPercent":42,"window":"PT5H","resetsAt":"{}","status":"ok"}}"#, utc(reset));
+    let profile = Script::offering(&received, r#"{"quota":{}}"#)
+        .step("expect quota/status")
+        .step(r#"respond-error -32601 "Method not found""#)
+        .step("expect session/prompt")
+        .step(says(HELLO))
+        .step(stop("end_turn"))
+        .step("expect quota/status")
+        .step(format!(r#"respond {{"pools":[{{"poolId":"plan","label":"Plan usage","state":"available","meters":[{window}]}}]}}"#))
+        .alone_profile(ctx, "quota")?;
+    let out = Run::new(ctx, "run")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for(ENDED)
+        .dump_when("source=quota")
+        .dump_at(15.0)
+        .run()?;
+    waited(&out)?;
+    let line = |start: &str| out.dump.agent.iter().find(|line| line.starts_with(start)).cloned();
+    let limits = line("limits ").unwrap_or_default();
+    ensure!(
+        limits.starts_with("limits level=normal label=\"5h 42% \u{b7} resets 2h\" source=quota observed=")
+            && limits.ends_with(" pools=[plan:available:1]"),
+        "the limits line: {limits:?} in {:?}",
+        out.dump.agent
+    );
+    let window = line("limit window=").unwrap_or_default();
+    ensure!(window == format!("limit window=5h percent=42 resets={reset} status=allowed shown"), "the window: {window:?}");
+    let asked = std::fs::read_to_string(&received).map_err(|e| format!("reading {}: {e}", received.display()))?;
+    ensure!(asked.lines().filter(|line| line.contains("\"quota/status\"")).count() == 2, "asked twice:\n{asked}");
+    Ok(Outcome::Pass)
+}
+
+/// `seconds` since the epoch as RFC 3339 in UTC, as ACP's `resetsAt` is
+/// (Howard Hinnant's `civil_from_days`).
+fn utc(seconds: u64) -> String {
+    let (days, rest) = (seconds / 86_400, seconds % 86_400);
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rest / 3_600, rest % 3_600 / 60, rest % 60)
+}

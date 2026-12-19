@@ -187,9 +187,7 @@ mod tests {
         );
         assert_eq!(
             *session.transcript.turn(),
-            TurnState::Failed {
-                message: "output was lost while the terminal server restarted".into()
-            }
+            TurnState::failed("output was lost while the terminal server restarted")
         );
         assert!(
             !session

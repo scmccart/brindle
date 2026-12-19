@@ -1,0 +1,1 @@
+{"jsonrpc": "2.0", "id": 5, "error": {"code": -32003, "message": "Usage limit reached", "data": {"poolId": "plan", "meterId": "five_hour", "resetsAt": "2026-12-18T07:10:00.000Z"}}}

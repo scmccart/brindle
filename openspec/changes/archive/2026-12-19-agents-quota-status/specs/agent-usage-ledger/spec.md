@@ -19,6 +19,21 @@ The ledger SHALL keep, per agent profile and agent, the last limit figures the a
 
 ## ADDED Requirements
 
+### Requirement: The ledger keeps the agent's quota as it comes
+The ledger SHALL keep an agent's quota snapshot whether or not its conversation had opened when it came, and the same snapshot read again with its new time once the kept one is 30 minutes old. The latest limit report of a profile's agent SHALL stand, whatever its source.
+
+#### Scenario: The quota before the conversation
+- **WHEN** a Codex agent offering quota answers the greeting's `quota/status` before it answers `session/new`
+- **THEN** the ledger keeps the snapshot, with the time of the answer
+
+#### Scenario: The same quota later
+- **WHEN** the ledger holds a Codex agent's snapshot reported 30 minutes ago, and the agent answers `quota/status` with the same pools and meters
+- **THEN** the ledger keeps the snapshot with the time of the new answer
+
+#### Scenario: A later process without quota
+- **WHEN** a profile's agent has a snapshot in the ledger, and a later agent process of that profile that doesn't offer quota sends `_claude/rateLimit`
+- **THEN** the ledger keeps that report in place of the snapshot
+
 ### Requirement: A client asks a host for fresh limits
 A client on protocol 4 SHALL be able to ask a host's server for fresh limits. The server SHALL ask each of its running agent processes that offers quota and wasn't asked in the last minute, and answer once each has answered, or after 4 seconds, with the limits the ledger then keeps. The server SHALL say in its welcome that it takes the request, and a client SHALL send it only to a server that said so.
 

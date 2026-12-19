@@ -1366,6 +1366,76 @@ mod usage {
         core.stop();
     }
 
+    /// OpenSpec change `agents-quota-status`, task 5.2, the spec's "A fresh
+    /// read": the fake agent offers its quota and answers its greeting's
+    /// ask at 16%, which the ledger keeps; the core is killed and a new one
+    /// adopts the agent's process with nothing asked. Opening "Usage" reads
+    /// the ledger's 16%, then asks for fresh limits: the new core asks the
+    /// agent, which answers at 17%, and the section shows that report.
+    #[test]
+    fn the_usage_section_shows_every_pool_then_the_agents_fresh_quota() {
+        use crate::settings_dialog::LimitsRead;
+        let Some(mut core) = RealCore::new("usage-quota") else { return };
+        let all = core.work().join("all.jsonl");
+        let answer = |tenths: u32| {
+            format!(
+                r#"respond {{"pools":[{{"poolId":"plan","label":"Plan usage","state":"available","meters":[{{"meterId":"five_hour","usedPercent":{}.{},"window":"PT5H"}}]}},{{"poolId":"extra_usage","label":"Extra usage","state":"unavailable","description":"Disabled by your organization"}}]}}"#,
+                tenths / 10,
+                tenths % 10
+            )
+        };
+        let lines = [
+            format!("record-all {}", all.display()),
+            "expect initialize".into(),
+            r#"respond {"protocolVersion":1,"agentInfo":{"name":"fake","version":"1.0"},"agentCapabilities":{"quota":{}}}"#.into(),
+            "expect session/new".into(),
+            r#"respond {"sessionId":"s1"}"#.into(),
+            "expect quota/status".into(),
+            answer(160),
+            "expect quota/status".into(),
+            answer(170),
+        ];
+        let script = core.agent_script(&lines);
+        let connection = core.connect(&format!("usage-quota-{}", std::process::id()), OFFER);
+        let (tx, running) = mpsc::channel();
+        let session = core.spawn_agent(&connection, &script, Box::new(Running(tx)));
+        until("the agent session running", HEARD_LIMIT, || running.try_recv().ok());
+        until("the ledger holds the quota", HEARD_LIMIT, || {
+            connection.usage_within(None, Some(HEARD_LIMIT)).ok().filter(|ledger| !ledger.limits.is_empty())
+        });
+        drop((session, connection));
+
+        let old = core.dial(&format!("usage-quota-probe-{}", std::process::id()), OFFER).welcome.pid;
+        core.kill(old);
+        // A dial once the killed core's socket is gone starts a core (or
+        // finds the one the holder started), which adopts the agent's
+        // process.
+        let mut probes = 0;
+        until("a new core", crate::server::client::real_core::RECONNECT_LIMIT, || {
+            probes += 1;
+            let token = format!("usage-quota-probe-{}-{probes}", std::process::id());
+            core.try_dial(&token, OFFER).ok().filter(|connected| connected.welcome.pid != old)
+        });
+        let fresh = core.connect(&format!("usage-quota-again-{}", std::process::id()), OFFER);
+        until("the agent's session adopted", HEARD_LIMIT, || fresh.list().ok().filter(|listed| !listed.is_empty()));
+        drop(fresh);
+
+        let launch = Launch::Attach { session: 1, target: Box::new(Err("first".into())) };
+        let mut w = Window::launched_on(CONFIG, launch, Starts::Server, core.local_server());
+        w.actions(&["open_settings", "settings_section_last"]);
+        let limits = w.ws.read_with(w.cx, |ws, cx| ws.settings.view().expect("the dialog is open").read(cx).usage_limits());
+        assert_eq!(limits.len(), 1, "{limits:?}\n{}", core.logs());
+        let LimitsRead::Pools { pools } = &limits[0].read else { panic!("{:?}", limits[0].read) };
+        let five = pools[0].windows[0].window.used.map(|used| used.percent());
+        assert_eq!(five, Some(17), "the fresh read, not the ledger's 16: {limits:?}\n{}", core.logs());
+        assert_eq!((pools[1].pool.name.as_str(), pools[1].pool.state.as_deref()), ("Extra usage", Some("unavailable")));
+        assert!(!limits[0].old);
+        let asked = std::fs::read_to_string(&all).unwrap_or_default().lines().filter(|line| line.contains("\"quota/status\"")).count();
+        assert_eq!(asked, 2, "asked at the greeting and for the section");
+        drop(w);
+        core.stop();
+    }
+
     /// The spec's "Leave Usage while a host answers": Usage asks and is
     /// left for Profiles before the answer comes; the answer changes
     /// nothing (the section lists no host while it is away), and Usage

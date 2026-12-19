@@ -217,17 +217,54 @@ fn usage_line(conversation: &Conversation) -> String {
     line
 }
 
-/// The `--- limits` line and a `--- limit` line per window (OpenSpec change
-/// `agents-usage-claude`, decision 6), when the conversation holds limits
-/// (Claude's, else Codex's: `agents-usage-codex`, decision 9): the level
-/// and label the zone shows at `now`, the overage as sent, then each window
-/// in order with its length when it says one, its percent, reset, status,
-/// and whether it is shown or expired.
-fn limits_lines(conversation: &Conversation, now: EpochSeconds) -> String {
-    let Some(limits) = super::limits::conversation_limits(&conversation.details) else {
-        return String::new();
-    };
-    let view = super::limits::limits_note(&limits, now);
+impl ChatModel {
+    /// The `--- limits` line and a `--- limit` line per window (OpenSpec
+    /// change `agents-usage-claude`, decision 6), when the conversation
+    /// holds limits (the agent's quota, else Claude's, else Codex's:
+    /// `agents-usage-codex`, decision 9, and `agents-quota-status`,
+    /// decision 9): the level and label the zone shows at `now`, the
+    /// source, a quota's read time and pools, the overage as sent, then
+    /// each window the zone can show in order with its length when it says
+    /// one, its percent, reset, status, and whether it is shown or expired.
+    fn limits_lines(&self, conversation: &Conversation, now: EpochSeconds) -> String {
+        let Some(from) = super::quota::limits_of(&conversation.details) else {
+            return String::new();
+        };
+        let Some(zone) = self.zone_limits() else {
+            return String::new();
+        };
+        let mut out = limits_lines(&zone.limits, self.limits_note(now), now);
+        // ` source=… observed=… pools=[…]` before the line's end.
+        out.insert_str(out.find('\n').unwrap_or(out.len()), &source_fields(&from));
+        out
+    }
+}
+
+/// The `--- limits` line's source, and for a quota its read time and each
+/// pool as `ID:STATE:METERS` (`STATE` as sent, `unstated` when not).
+fn source_fields(from: &super::quota::LimitsFrom) -> String {
+    let mut fields = format!(" source={}", from.word());
+    if let super::quota::LimitsFrom::Quota(quota) = from {
+        let pools: Vec<String> = quota
+            .pools
+            .iter()
+            .map(|pool| {
+                let state = if pool.state.is_unstated() { "unstated" } else { pool.state.as_str() };
+                format!("{}:{state}:{}", pool.id, pool.meters.len())
+            })
+            .collect();
+        fields.push_str(&format!(" observed={} pools=[{}]", quota.observed_at, pools.join(",")));
+        if quota.omitted > 0 {
+            fields.push_str(&format!(" omitted={}", quota.omitted));
+        }
+    }
+    fields
+}
+
+/// The limits lines for `limits` as the zone shows them (`view`, the
+/// shown window's label with a stale read's note).
+fn limits_lines(limits: &super::limits::Limits, view: Option<super::limits::LimitsView>, now: EpochSeconds) -> String {
+    let view = view.unwrap_or_else(|| super::limits::limits_note(limits, now));
     let level = view.shown.as_ref().map_or(UsageLevel::Normal, |shown| shown.level);
     let mut out = format!("--- limits level={}", level.name());
     if let Some(shown) = &view.shown {
@@ -272,7 +309,8 @@ fn limits_lines(conversation: &Conversation, now: EpochSeconds) -> String {
 /// agent's own files, `agents-usage-codex` decision 9), then how many keys
 /// the bound left out.
 fn session_info_line(details: &SessionDetails) -> String {
-    let SessionDetails { updated_at, cost: _, info, usage, files, omitted } = details;
+    // The quota has its own `--- limits` line (`agents-quota-status`).
+    let SessionDetails { updated_at, cost: _, info, usage, files, quota: _, omitted } = details;
     if updated_at.is_none() && info.is_empty() && usage.is_empty() && files.is_empty() && *omitted == 0 {
         return String::new();
     }
@@ -507,6 +545,11 @@ impl ChatModel {
             turn_word(self.session.turn()),
             offer.word()
         ));
+        // A turn refused at a usage limit, in the zone's words with the
+        // time to its reset (`agents-quota-status`, decision 5).
+        if let Some(words) = self.limit_failure(Some(now)) {
+            out.push_str(&format!(" limit-failure={words:?}"));
+        }
         // A rewind sent from here waits for its answer
         // (`agents-air-session-management`, decision 10).
         if self.rewinding() {
@@ -847,7 +890,7 @@ impl ChatModel {
         // between them (`agents-usage-claude`, decision 6).
         if let Some(conversation) = self.session.conversation() {
             out.push_str(&usage_line(conversation));
-            out.push_str(&limits_lines(conversation, now));
+            out.push_str(&self.limits_lines(conversation, now));
             out.push_str(&session_info_line(&conversation.details));
         }
         out
@@ -2085,7 +2128,7 @@ mod tests {
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let expected = format!(
             "--- usage used=29754 size=400000 percent=7 level=normal label=\"7% context\"\n\
-             --- limits level=high label=\"Week 81% · resets 2d\" overage=rejected using-overage=no overage-reason=\"org_level_disabled\"\n\
+             --- limits level=high label=\"Week 81% · resets 2d\" overage=rejected using-overage=no overage-reason=\"org_level_disabled\" source=claude\n\
              --- limit window=five_hour percent=17 resets={five} status=allowed\n\
              --- limit window=seven_day percent=81 resets={week} status=warning shown\n\
              --- session-info usage="
@@ -2099,11 +2142,54 @@ mod tests {
         let later = EpochSeconds(week);
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, later);
         let expected = format!(
-            "--- limits level=normal overage=rejected using-overage=no overage-reason=\"org_level_disabled\"\n\
+            "--- limits level=normal overage=rejected using-overage=no overage-reason=\"org_level_disabled\" source=claude\n\
              --- limit window=five_hour percent=17 resets={five} status=allowed expired\n\
              --- limit window=seven_day percent=81 resets={week} status=warning expired\n"
         );
         assert!(dump.contains(&expected), "{dump}");
+    }
+
+    /// OpenSpec change `agents-quota-status` 4.3: the agent's quota first,
+    /// with its read time and pools, the windows the zone shows, a read
+    /// past six hours saying so, and a turn refused at a limit in the
+    /// zone's words.
+    #[test]
+    fn the_dump_shows_the_quota_its_pools_and_a_refused_turn() {
+        let mut zone = Zone::ready();
+        let observed = DUMP_NOW.0 - 7 * 3_600 - 600;
+        let five = DUMP_NOW.0 + 2 * 3_600 + 600;
+        let quota = crate::agent::transcript::QuotaSnapshot::from_value(&serde_json::json!({
+            "source": "acp", "observed_at": observed, "omitted": 1, "pools": [
+                {"id": "plan", "state": "available", "meters": [
+                    {"id": "five_hour", "window": "PT5H", "share": 109, "resets_at": five, "status": "ok"}]},
+                {"id": "extra_usage", "state": "unavailable"},
+            ]
+        }))
+        .expect("a snapshot");
+        let mut details = SessionDetails { quota: Some(quota), ..SessionDetails::default() };
+        details.usage.insert("_meta".into(), serde_json::json!({"_claude/rateLimit": {"rateLimitType": "seven_day", "utilization": 0.5}}));
+        zone.feed(&[Event::Conversation { conversation: Conversation { details: Box::new(details), ..conversation(Continuation::Resume) } }]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let expected = format!(
+            "--- limits level=normal label=\"5h 10% · resets 2h · read 7h ago\" source=quota observed={observed} \
+             pools=[plan:available:1,extra_usage:unavailable:0] omitted=1\n\
+             --- limit window=5h percent=10 resets={five} status=allowed shown\n"
+        );
+        assert!(dump.contains(&expected), "{dump}");
+        assert!(!dump.contains("window=seven_day"), "never merged with Claude's: {dump}");
+
+        zone.feed(&[Event::Turn {
+            state: TurnState::Failed {
+                message: "Usage limit reached".into(),
+                limit: Some(crate::agent::transcript::LimitHit {
+                    pool: Some("plan".into()),
+                    meter: Some("five_hour".into()),
+                    resets_at: Some(five),
+                }),
+            },
+        }]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(dump.contains(" turn=failed ") && dump.contains(" limit-failure=\"Usage limit reached (5h) · resets 2h\""), "{dump}");
     }
 
     /// OpenSpec change `agents-usage-codex` decision 9, the spec's "Codex's
@@ -2131,7 +2217,7 @@ mod tests {
         zone.feed(&[Event::Conversation { conversation: Conversation { details: Box::new(details), ..conversation(Continuation::Resume) } }]);
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let expected = format!(
-            "--- limits level=high label=\"Week 81% · resets 2d\"\n\
+            "--- limits level=high label=\"Week 81% · resets 2d\" source=codex\n\
              --- limit window=primary minutes=300 percent=42 resets={five} status=allowed\n\
              --- limit window=secondary minutes=10080 percent=81 resets={week} status=allowed shown\n\
              --- session-info files={{\"codex\":{{\"rate_limits\":{{\"credits\":{{\"balance\":null,\"has_credits\":false,\"unlimited\":false}},\"limit_id\":\"codex\",\"plan_type\":\"plus\",\"primary\":{{\"resets_at\":{five},\"used_percent\":42.0,\"window_minutes\":300}},\"secondary\":{{\"resets_at\":{week},\"used_percent\":81.0,\"window_minutes\":10080}}}},\"timestamp\":\"2026-12-11T14:23:05.123Z\"}}}}\n"

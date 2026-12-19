@@ -62,7 +62,7 @@ use brindle_transcript::{
     MAX_CITATIONS, NoticeLevel, NoticeWeight, Plan, Slot, Thread, ThreadId, Transcript, TurnState,
     chunks, clean,
 };
-use brindle_transcript::{AgentTurn, GoalAction, HoldReason, MAX_EVENT, MessagePhase};
+use brindle_transcript::{AgentTurn, GoalAction, HoldReason, MAX_EVENT, MessagePhase, QuotaSnapshot};
 use brindle_transcript::form::FieldProblem;
 
 use super::air::AgentAir;
@@ -462,6 +462,15 @@ pub struct AgentSession {
     /// refused start is retried alone only while it is set, and the retry's
     /// process is exclusive, so it is retried once.
     pub others: bool,
+    /// The agent's quota as its process last gave it (OpenSpec change
+    /// `agents-quota-status`, decision 4), which a conversation opened
+    /// later takes. Memory only: the conversation keeps its own.
+    pub(super) quota: Option<QuotaSnapshot>,
+    /// Its process's agent offered its quota (decision 6), set by the
+    /// core's shell before each step as [`Self::room`] is; never
+    /// checkpointed. Its other limit reports then go to the conversation
+    /// only, not the ledger.
+    pub quota_offered: bool,
 }
 
 /// Where a source keeps its files for an agent
@@ -548,6 +557,8 @@ impl AgentSession {
             stream: 0,
             room: EMPTY_ROOM,
             others: false,
+            quota: None,
+            quota_offered: false,
         }
     }
 
@@ -599,7 +610,9 @@ impl AgentSession {
             }
             RouteKey::Cancel(id) => self.rpc.waits_on(id),
             RouteKey::Everyone => true,
-            RouteKey::Nobody => false,
+            // The connection's own: each member gets its quota as
+            // `Input::Quota` (`agents-quota-status`).
+            RouteKey::Connection | RouteKey::Nobody => false,
         }
     }
 
@@ -948,6 +961,12 @@ pub enum Input<'a> {
         session: &'a str,
         value: Map<String, Value>,
     },
+    /// The agent's quota, as its process's connection last read it
+    /// (OpenSpec change `agents-quota-status`, decision 4): the
+    /// conversation takes it, now or once it opens. Stepped for every
+    /// member at each new snapshot, and for a member joining a process
+    /// that holds one.
+    Quota(&'a QuotaSnapshot),
 }
 
 /// A read of the agent's own files the core's shell runs for the reducer
@@ -1484,6 +1503,14 @@ pub struct Output {
     /// order (OpenSpec change `agents-air-session-management`), when the
     /// agent answered them or they can no longer be.
     pub managed: Vec<Managed>,
+    /// A prompt went out, starting a turn (OpenSpec change
+    /// `agents-quota-status`, decision 4): the core's shell notes the time,
+    /// by its clock, for the turn's end.
+    pub turn_began: bool,
+    /// A turn of the session's prompt ended: the core's shell steps its
+    /// process's quota watch with when it began. When both are set, the
+    /// end came first.
+    pub turn_ended: bool,
 }
 
 /// The answer to a client's rewind, fork, archive or rename `req`: what it
@@ -1524,6 +1551,8 @@ impl Output {
             read,
             usage,
             managed,
+            turn_began,
+            turn_ended,
         } = later;
         let mut both = self;
         both.events.extend(events);
@@ -1533,6 +1562,8 @@ impl Output {
         both.usage.extend(usage);
         both.managed.extend(managed);
         Output {
+            turn_began: both.turn_began || turn_began,
+            turn_ended: both.turn_ended || turn_ended,
             reply: reply.or(both.reply),
             checkpoint: Moment::wins(both.checkpoint, checkpoint),
             release: release.or(both.release),
@@ -1628,6 +1659,7 @@ fn run(session: &mut AgentSession, input: Input<'_>, now: Instant, event_limit: 
             step.flush_bad();
             step.files_read(source, session, value);
         }
+        Input::Quota(snapshot) => step.quota_read(snapshot),
     }
     step.finish()
 }
@@ -2146,9 +2178,7 @@ impl Step<'_> {
             self.hold_waiting(HoldReason::OutputLost);
             self.cancel_lost_turn();
             self.s.process.run = None;
-            self.turn(TurnState::Failed {
-                message: lost.to_owned(),
-            });
+            self.turn(TurnState::failed(lost));
             self.mark(Moment::TurnEnded);
             self.clear_after_turn();
         }
@@ -2356,7 +2386,10 @@ impl Step<'_> {
                             Err(_) => self.bad_line(),
                         }
                     }
-                    NotificationKind::Other => self.flush_bad(),
+                    // The process's connection reads the agent's quota, and
+                    // steps each member `Input::Quota` with it
+                    // (`agents-quota-status`, decision 4).
+                    NotificationKind::Quota | NotificationKind::Other => self.flush_bad(),
                 }
             }
             Message::Response { id, result } => {
@@ -6559,6 +6592,8 @@ mod tests {
                 req: 5,
                 result: Ok(Settled::Done),
             }],
+            turn_began: false,
+            turn_ended: true,
         };
         let later = Output {
             events: vec![Event::Turn {
@@ -6580,8 +6615,11 @@ mod tests {
                 req: 6,
                 result: Err("gone".into()),
             }],
+            turn_began: true,
+            turn_ended: false,
         };
         let both = earlier.clone().then(later);
+        assert_eq!((both.turn_began, both.turn_ended), (true, true), "either output's turn marks");
         assert_eq!(both.managed.iter().map(|m| m.req).collect::<Vec<_>>(), [5, 6], "both outputs' answers, in order");
         assert_eq!(both.read, earlier.read, "the earlier read, the later asking none");
         assert_eq!(both.usage, [limits_report("one"), limits_report("two")], "both outputs' reports, in order");

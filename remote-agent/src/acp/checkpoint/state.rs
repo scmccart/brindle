@@ -1473,6 +1473,10 @@ pub(super) fn restore(
         stream,
         room: EMPTY_ROOM,
         others: false,
+        // Memory only (`agents-quota-status`, decision 8): the
+        // conversation keeps its own, and the process's next read sets it.
+        quota: None,
+        quota_offered: false,
     })
 }
 

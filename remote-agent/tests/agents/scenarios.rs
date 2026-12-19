@@ -248,7 +248,7 @@ fn a_prompt_answered_with_an_error_fails_its_turn_with_the_message() {
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "hi").unwrap();
     let log = client.transcript_until(id, "fails the turn", |log| matches!(log.turn(), TurnState::Failed { .. }));
-    let TurnState::Failed { message } = log.turn() else { unreachable!() };
+    let TurnState::Failed { message, .. } = log.turn() else { unreachable!() };
     assert!(message.contains("rate limited"), "{message}");
     assert_eq!(activity_of(&mut client, id), Some(AgentActivity::Error));
 }

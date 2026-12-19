@@ -1,5 +1,5 @@
 use brindle_transcript::{
-    AgentTurn, Attachment, Entry, EntryId, Event, Failure as FailureRecord, HoldReason, MAX_ATTACHMENTS, NoticeLevel,
+    AgentTurn, Attachment, Entry, EntryId, Event, Failure as FailureRecord, HoldReason, LimitHit, MAX_ATTACHMENTS, NoticeLevel,
     NoticeWeight, QuestionOutcome, Severity, Slot, StopReason, TurnState, clean,
 };
 
@@ -43,7 +43,17 @@ impl Step<'_> {
             Answer::Error(error) if self.s.rpc.dialect().failure(error) == Failure::AuthRequired => {
                 self.prompt_needs_login(error)
             }
-            Answer::Error(error) => self.end_turn(Ending::Failed(bound(clean(&error.message)))),
+            Answer::Error(error) => match self.s.rpc.dialect().failure(error) {
+                // Refused at a usage limit (`agents-quota-status`, decision
+                // 5): the agent's words, and the limit it named.
+                Failure::QuotaExceeded { pool, meter, resets_at } => self.end_turn(Ending::Refused(
+                    bound(clean(&error.message)),
+                    LimitHit { pool: pool.map(bound), meter: meter.map(bound), resets_at },
+                )),
+                Failure::AuthRequired | Failure::VersionRefused { .. } | Failure::InvalidParams | Failure::Other => {
+                    self.end_turn(Ending::Failed(bound(clean(&error.message))))
+                }
+            },
             Answer::Unread(unread) => self.end_turn(Ending::Failed(format!(
                 "the agent's answer to the prompt {}",
                 unread.cause()
@@ -56,6 +66,9 @@ impl Step<'_> {
     /// (decision 10).
     pub(super) fn end_turn(&mut self, ending: Ending) {
         self.s.process.run = None;
+        // For the process's quota watch (`agents-quota-status`, decision
+        // 4), before a waiting prompt starts the next turn.
+        self.out.turn_ended = true;
         // By any ending: Codex writes the turn's limits before its answer
         // (`agents-usage-codex`, decision 4 and capture C2).
         self.ask_read();
@@ -135,6 +148,8 @@ impl Step<'_> {
         self.s.process.run = None;
         self.turn(TurnState::Working);
         self.out.stdin.extend(line);
+        // For the process's quota watch (`agents-quota-status`, decision 4).
+        self.out.turn_began = true;
         self.mark(Moment::BeforeRequest);
     }
 
@@ -383,7 +398,7 @@ fn hold_reason(ending: &Ending, cancelling: bool) -> HoldReason {
         Ending::Stop(StopReason::EndTurn) => HoldReason::AgentStopped,
         Ending::Stop(StopReason::Cancelled) if cancelling => HoldReason::Cancelled,
         Ending::Stop(stop) => HoldReason::Stopped { stop: stop.clone() },
-        Ending::Failed(_) => HoldReason::Failed,
+        Ending::Failed(_) | Ending::Refused(..) => HoldReason::Failed,
     }
 }
 
@@ -515,9 +530,7 @@ mod tests {
         agent.feed(&error(id, -32603, "rate limited"));
         assert_eq!(
             *agent.turn_state(),
-            TurnState::Failed {
-                message: "rate limited".into()
-            }
+            TurnState::failed("rate limited")
         );
         assert_eq!(
             agent.prompt("again").reply,
@@ -540,9 +553,7 @@ mod tests {
         assert_eq!(*agent.slot(), held("two", HoldReason::LoginRequired));
         assert_eq!(
             *agent.turn_state(),
-            TurnState::Failed {
-                message: "Authentication required".into()
-            }
+            TurnState::failed("Authentication required")
         );
         assert_eq!(
             *agent.agent_state(),
@@ -648,9 +659,7 @@ mod tests {
         assert_eq!(*agent.slot(), held("two", HoldReason::Failed));
         assert_eq!(
             *agent.turn_state(),
-            TurnState::Failed {
-                message: format!("the agent's answer to the prompt {}", long_cause(id))
-            }
+            TurnState::failed(format!("the agent's answer to the prompt {}", long_cause(id)))
         );
         assert!(agent.notices().is_empty(), "no drop notice: {:?}", agent.notices());
     }
@@ -663,9 +672,7 @@ mod tests {
         assert_eq!(shape(&out.events), ["turn failed"]);
         assert_eq!(
             *agent.turn_state(),
-            TurnState::Failed {
-                message: "the agent's answer to the prompt isn't one Brindle can read".into()
-            }
+            TurnState::failed("the agent's answer to the prompt isn't one Brindle can read")
         );
         assert!(agent.notices().is_empty(), "not a bad line: {:?}", agent.notices());
         assert!(agent.s.process.bad.is_none());
@@ -692,6 +699,41 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    /// `agents-quota-status`, decision 5: a prompt refused at a usage limit
+    /// fails the turn with the agent's words and the limit it named; the
+    /// next prompt waits, nothing retried.
+    #[test]
+    fn a_prompt_refused_at_a_limit_fails_the_turn_naming_the_limit() {
+        let mut agent = Agent::ready();
+        let id = agent.turn("one");
+        agent.prompt("two");
+        let refusal = json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32003, "message": "Usage limit reached",
+            "data": {"poolId": "plan", "meterId": "five_hour", "resetsAt": "2026-12-18T07:10:00.000Z"}}});
+        let out = agent.feed(&refusal.to_string());
+        assert_eq!(shape(&out.events), ["queue held", "turn failed"]);
+        assert_eq!(
+            *agent.turn_state(),
+            TurnState::Failed {
+                message: "Usage limit reached".into(),
+                limit: Some(LimitHit {
+                    pool: Some("plan".into()),
+                    meter: Some("five_hour".into()),
+                    resets_at: Some(1_797_577_800),
+                }),
+            }
+        );
+        assert_eq!(*agent.slot(), held("two", HoldReason::Failed));
+        // Without data, the limit names nothing.
+        let mut agent = Agent::ready();
+        let id = agent.turn("one");
+        agent.feed(&error(id, -32003, "Usage limit reached"));
+        assert_eq!(
+            *agent.turn_state(),
+            TurnState::Failed { message: "Usage limit reached".into(), limit: Some(LimitHit::default()) }
+        );
+        assert!(out.turn_ended);
     }
 
     #[test]
@@ -813,9 +855,7 @@ mod tests {
         assert_eq!(*agent.slot(), held("two", HoldReason::OutputLost));
         assert_eq!(
             *agent.turn_state(),
-            TurnState::Failed {
-                message: "output was lost while the terminal server restarted".into()
-            }
+            TurnState::failed("output was lost while the terminal server restarted")
         );
         assert!(
             agent.s.rpc().outgoing().is_empty(),

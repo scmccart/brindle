@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Output;
 use crate::background::{BackgroundTask, Child, Goal};
+use crate::quota::QuotaSnapshot;
 
 /// The most text one event carries in a field that grows ([`Event::Added`]'s
 /// text and [`Event::Appended`]): longer text is split, at a character
@@ -1620,9 +1621,37 @@ pub enum TurnState {
         stop: StopReason,
     },
     /// The agent answered the prompt with an error, or the turn was lost.
+    /// `limit` is set when the agent refused the prompt at a usage limit
+    /// (ACP's quota-exceeded error; OpenSpec change `agents-quota-status`,
+    /// decision 5), left out otherwise, so every other failed turn encodes
+    /// as before; `message` is then the agent's words.
     Failed {
         message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<LimitHit>,
     },
+}
+
+impl TurnState {
+    /// A failed turn with `message` and no limit named.
+    pub fn failed(message: impl Into<String>) -> TurnState {
+        TurnState::Failed { message: message.into(), limit: None }
+    }
+}
+
+/// The limit a refused turn names (ACP's `QuotaExceededErrorData`), each
+/// part absent when the agent didn't name it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitHit {
+    /// The pool's id, as in the agent's quota.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
+    /// The meter's id within that pool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meter: Option<String>,
+    /// When the limit resets, in epoch seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<u64>,
 }
 
 /// The agent working on its own, with no prompt of Brindle's out (OpenSpec
@@ -1864,6 +1893,13 @@ pub struct SessionDetails {
     /// they would have taken a map past its bound. Left out when 0.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub omitted: u64,
+    /// The agent's account limits, as its agent process last stated them
+    /// over ACP's quota channel (OpenSpec change `agents-quota-status`,
+    /// decision 3). Filled only by the server, never from a
+    /// `session_info_update` key; left out when `None`, so a conversation
+    /// without it encodes as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota: Option<QuotaSnapshot>,
 }
 
 impl SessionDetails {
@@ -2543,6 +2579,12 @@ fn json_kind(value: &serde_json::Value) -> &'static str {
 /// An event [`Event::from_value`] couldn't read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodeError(String);
+
+impl DecodeError {
+    pub(crate) fn new(message: String) -> DecodeError {
+        DecodeError(message)
+    }
+}
 
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

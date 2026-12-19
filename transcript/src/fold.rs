@@ -1587,9 +1587,7 @@ mod tests {
 
     #[test]
     fn activity_follows_the_table_for_every_row() {
-        let failed = || TurnState::Failed {
-            message: "m".into(),
-        };
+        let failed = || TurnState::failed("m");
         let rows = [
             (AgentState::starting(), TurnState::Idle, Activity::Working),
             (AgentState::Choosing { message: None }, TurnState::Idle, Activity::Idle),
@@ -1661,9 +1659,7 @@ mod tests {
                 AgentState::Lost {
                     message: "its holder ended".into(),
                 },
-                TurnState::Failed {
-                    message: "the agent exited".into(),
-                },
+                TurnState::failed("the agent exited"),
                 Activity::Error,
             ),
         ];

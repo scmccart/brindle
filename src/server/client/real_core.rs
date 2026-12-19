@@ -489,6 +489,12 @@ impl RealCore {
             .unwrap_or_else(|error| panic!("dialling the real core: {error:#}\n{}", self.logs()))
     }
 
+    /// [`RealCore::dial`], giving its failure: while a killed core's socket
+    /// is still going, say.
+    pub fn try_dial(&self, token: &str, offer: VersionRange) -> anyhow::Result<Connected> {
+        connect_offering_within(&self.endpoint, token, offer, wait::limit(CORE_START_LIMIT))
+    }
+
     /// Writes `lines` as a script for the fake agent to play (its format is
     /// in `docs/reference/e2e.md`, "The fake ACP agent") and gives its path.
     pub fn agent_script(&self, lines: &[String]) -> PathBuf {

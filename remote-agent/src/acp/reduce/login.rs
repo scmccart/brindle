@@ -150,7 +150,7 @@ impl Step<'_> {
         };
         self.s.process.run = None;
         self.hold_waiting(HoldReason::LoginRequired);
-        self.turn(TurnState::Failed { message });
+        self.turn(TurnState::failed(message));
         self.needs_login(login);
         self.mark(Moment::TurnEnded);
     }

@@ -218,7 +218,11 @@ impl Step<'_> {
                 usage: None,
                 retitle: greeting.retitle,
                 fork: self.s.forks,
-                details: Box::default(),
+                // The account's quota stays (`agents-quota-status`).
+                details: Box::new(brindle_transcript::SessionDetails {
+                    quota: self.opening_quota(),
+                    ..brindle_transcript::SessionDetails::default()
+                }),
             },
         });
         self.offer_options(offered, Compare::None);

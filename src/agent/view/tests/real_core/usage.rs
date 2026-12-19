@@ -73,7 +73,7 @@ fn rate_limits_show_their_windows_and_the_nearer_one_once_it_fills() {
     }) else {
         return;
     };
-    let overage = "overage=rejected using-overage=no overage-reason=\"org_level_disabled\"";
+    let overage = "overage=rejected using-overage=no overage-reason=\"org_level_disabled\" source=claude";
     let first = [
         format!("--- limits level=high label=\"Week 81% \u{b7} resets 2d\" {overage}"),
         format!("--- limit window=five_hour percent=17 resets={five} status=allowed"),
@@ -92,6 +92,111 @@ fn rate_limits_show_their_windows_and_the_nearer_one_once_it_fills() {
     assert!(line(&dump, "--- usage ").is_some_and(|usage| usage.ends_with("label=\"7% context\"")), "{dump}");
     let at = |start: &str| dump.lines().position(|line| line.starts_with(start));
     assert!(at("--- usage ") < at("--- limits ") && at("--- limits ") < at("--- session-info "), "the order: {dump}");
+    real.stop();
+}
+
+/// `seconds` since the epoch as RFC 3339 in UTC, as ACP's `resetsAt` is.
+fn utc(seconds: u64) -> String {
+    let (days, rest) = (seconds / 86_400, seconds % 86_400);
+    // Days to a civil date (Howard Hinnant's algorithm).
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000Z", rest / 3_600, rest % 3_600 / 60, rest % 60)
+}
+
+/// OpenSpec change `agents-quota-status`, task 5.1: a Claude offering its
+/// quota, asked at its greeting, answers with its plan's two windows (the
+/// weekly one `warning`), Fable's weekly window and extra usage with an
+/// amount; under Sonnet the Context card shows the plan's windows, the
+/// weekly one in the warning colour, then `Extra $12.40 / $50.00`, and not
+/// Fable's; the dump's limits line says the source. A prompt the agent
+/// refuses at the five-hour limit fails the turn in the zone's words.
+#[test]
+fn the_agents_quota_fills_the_context_card_and_a_refused_turn_says_so() {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let (five, week) = (now + 2 * 3_600 + 600, now + 3 * 86_400 + 3_600);
+    let pools = serde_json::json!({"pools": [
+        {"poolId": "plan", "label": "Plan usage", "state": "available", "meters": [
+            {"meterId": "five_hour", "usedPercent": 10.9, "window": "PT5H", "resetsAt": utc(five), "status": "ok"},
+            {"meterId": "seven_day", "usedPercent": 60, "window": "P7D", "resetsAt": utc(week), "status": "warning"}]},
+        {"poolId": "seven_day_fable", "label": "Fable weekly", "state": "available", "meters": [
+            {"meterId": "seven_day", "usedPercent": 12, "window": "P7D", "resetsAt": utc(week)}]},
+        {"poolId": "extra_usage", "label": "Extra usage", "state": "available", "meters": [
+            {"meterId": "spend", "used": 12.4, "limit": 50, "unit": "USD"}]},
+    ]});
+    let options = serde_json::json!([{"id": "model", "name": "Model", "category": "model", "type": "select",
+        "currentValue": "claude-sonnet-5-5", "options": [{"value": "claude-sonnet-5-5", "name": "Sonnet"}]}]);
+    let refusal = serde_json::json!({"poolId": "plan", "meterId": "five_hour", "resetsAt": utc(five)});
+    let Some(mut real) = Real::new("quota", None, None, |files| {
+        vec![
+            format!("record {}", files.received().display()),
+            "expect initialize".into(),
+            r#"respond {"protocolVersion":1,"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","version":"0.118.1"},"agentCapabilities":{"quota":{}}}"#.into(),
+            "expect session/new".into(),
+            format!("respond {}", serde_json::json!({"sessionId": "s1", "configOptions": options})),
+            "expect quota/status".into(),
+            format!("respond {pools}"),
+            "expect session/prompt".into(),
+            wait_file(&files.gate("refuse")),
+            format!(r#"respond-error -32003 "Usage limit reached" {refusal}"#),
+            wait_file(&files.gate("never")),
+        ]
+    }) else {
+        return;
+    };
+    let dump = real.until(&[READY, "--- limits ", "source=quota"]);
+    let limits = lines(&dump, "--- limit");
+    assert!(limits[0].starts_with("--- limits level=high label=\"Week 60% \u{b7} resets 3d\" source=quota observed="), "{dump}");
+    assert!(limits[0].ends_with(" pools=[plan:available:2,seven_day_fable:available:1,extra_usage:available:1]"), "{dump}");
+    assert_eq!(
+        limits[1..],
+        [
+            format!("--- limit window=5h percent=10 resets={five} status=allowed"),
+            format!("--- limit window=Week percent=60 resets={week} status=warning shown"),
+        ],
+        "{dump}"
+    );
+    let view = real.view.clone();
+    let card = real.cx.update(|_, cx| {
+        let agent = view.read(cx).agent.read(cx);
+        agent.model().context(wall_now()).map(context_values_of)
+    });
+    let sections: Vec<(String, String, bool)> = card
+        .expect("a Context")
+        .limits
+        .into_iter()
+        .map(|limit| (limit.name.to_string(), limit.label.to_string(), limit.warning))
+        .collect();
+    assert_eq!(
+        sections,
+        [
+            ("5h".to_string(), "10% \u{b7} resets 2h".to_string(), false),
+            ("Week".to_string(), "60% \u{b7} resets 3d".to_string(), true),
+            ("Extra".to_string(), "$12.40 / $50.00".to_string(), false),
+        ]
+    );
+
+    // A second prompt waits behind the first; the refusal holds it, and its
+    // drawn row says the limit and the time to its reset (review S1).
+    real.cx.simulate_input("one");
+    real.cx.simulate_keystrokes("enter");
+    real.until(&[super::sessions::WORKING]);
+    real.cx.simulate_input("two");
+    real.cx.simulate_keystrokes("enter");
+    real.until(&["--- queued waiting \"two\""]);
+    real.open("refuse");
+    let dump = real.until(&["turn=failed", "limit-failure=", "--- queued held reason=failed"]);
+    assert!(dump.contains(" limit-failure=\"Usage limit reached (5h) \u{b7} resets 2h\""), "{dump}");
+    let queued = real.cx.update(|_, cx| view.read(cx).prompt.read(cx).queued().cloned());
+    let Some(Queued::Held { reason, .. }) = queued else { panic!("a held row: {queued:?}") };
+    assert_eq!(reason.as_ref(), "Usage limit reached (5h) \u{b7} resets 2h");
     real.stop();
 }
 
@@ -150,7 +255,7 @@ fn codex_rate_limits_show_by_their_length() {
     real.open("first");
     let dump = real.until(&[ENDED, "--- limit window=secondary"]);
     let first = [
-        "--- limits level=high label=\"Week 81% \u{b7} resets 2d\"".to_string(),
+        "--- limits level=high label=\"Week 81% \u{b7} resets 2d\" source=codex".to_string(),
         format!("--- limit window=primary minutes=300 percent=42 resets={five} status=allowed"),
         format!("--- limit window=secondary minutes=10080 percent=81 resets={week} status=allowed shown"),
     ];
@@ -170,7 +275,7 @@ fn codex_rate_limits_show_by_their_length() {
     real.open("second");
     let dump = real.until(&["label=\"5h 92%"]);
     let second = [
-        "--- limits level=high label=\"5h 92% \u{b7} resets 3h\"".to_string(),
+        "--- limits level=high label=\"5h 92% \u{b7} resets 3h\" source=codex".to_string(),
         format!("--- limit window=primary minutes=300 percent=92 resets={five} status=allowed shown"),
         format!("--- limit window=secondary minutes=10080 percent=81 resets={week} status=allowed"),
     ];

@@ -185,15 +185,16 @@ pub enum Applied {
 /// Why a report wasn't kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
-    /// A limits value past [`MAX_LIMITS_VALUE`]; the previous one stays.
-    LimitsTooLarge { bytes: usize },
+    /// A limits value past its source's bound
+    /// ([`LimitSource::max_value`]); the previous one stays.
+    LimitsTooLarge { bytes: usize, max: usize },
 }
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Refusal::LimitsTooLarge { bytes } => {
-                write!(f, "the limits are {bytes} bytes, past {MAX_LIMITS_VALUE}; the last ones stay")
+            Refusal::LimitsTooLarge { bytes, max } => {
+                write!(f, "the limits are {bytes} bytes, past {max}; the last ones stay")
             }
         }
     }
@@ -359,13 +360,19 @@ impl Ledger {
     fn apply_limits(&mut self, report: LimitsReport) -> Applied {
         let LimitsReport { profile, agent, source, value, reported_at } = report;
         let bytes = serde_json::to_vec(&value).map_or(usize::MAX, |encoded| encoded.len());
-        if bytes > MAX_LIMITS_VALUE {
-            return Applied::Refused(Refusal::LimitsTooLarge { bytes });
+        let max = source.max_value();
+        if bytes > max {
+            return Applied::Refused(Refusal::LimitsTooLarge { bytes, max });
         }
         let key = LimitsKey {
             profile: profile.as_deref().map(bounded),
             agent: bounded(&agent),
         };
+        // The latest report stands, whatever its source: a process that
+        // offers quota reports no other source (OpenSpec change
+        // `agents-quota-status`, decision 6, gated in the reducer), so a
+        // fallback here comes from a process that doesn't, and it is what
+        // the agent says now.
         let limits = Limits { source, value, reported_at };
         if self.limits.get(&key) == Some(&limits) {
             return Applied::Unchanged;
@@ -927,6 +934,58 @@ pub(super) mod tests {
         }
         assert_eq!(ledger.limits.len(), MAX_LIMITS);
         assert!(!ledger.limits.contains_key(&key));
+    }
+
+    /// `agents-quota-status`, decision 6: a quota snapshot is kept per
+    /// profile's agent, within its own bound; the latest report stands
+    /// whatever its source, since only a process that doesn't offer quota
+    /// reports a fallback (the user's decision of 2026-12-19: no rule in
+    /// the ledger keeps a snapshot over a later fallback).
+    #[test]
+    fn a_quota_snapshot_is_kept_and_a_later_fallback_replaces_it() {
+        let mut ledger = Ledger::default();
+        let report = |source, value: serde_json::Value, at| {
+            UsageReport::Limits(LimitsReport {
+                profile: Some("Claude".into()),
+                agent: "claude".into(),
+                source,
+                value,
+                reported_at: at,
+            })
+        };
+        let key = LimitsKey { profile: Some("Claude".into()), agent: "claude".into() };
+        let fallback = serde_json::json!({"status": "allowed"});
+        assert_eq!(ledger.apply(report(LimitSource::Claude, fallback.clone(), 5), DAY), Applied::Changed);
+        // The snapshot replaces the fallback.
+        let snapshot = serde_json::json!({"source": "acp", "observed_at": 10, "pools": [{"id": "plan"}]});
+        assert_eq!(ledger.apply(report(LimitSource::Quota, snapshot.clone(), 10), DAY), Applied::Changed);
+        assert_eq!(ledger.limits[&key].source, LimitSource::Quota);
+        // A fallback after it (an adapter that no longer offers quota)
+        // replaces it, and a snapshot after that replaces the fallback.
+        assert_eq!(ledger.apply(report(LimitSource::Claude, fallback, 11), DAY), Applied::Changed);
+        assert_eq!((ledger.limits[&key].source, ledger.limits[&key].reported_at), (LimitSource::Claude, 11));
+        assert_eq!(ledger.apply(report(LimitSource::Quota, snapshot, 12), DAY), Applied::Changed);
+        assert_eq!(ledger.limits[&key].source, LimitSource::Quota);
+        // A snapshot over 4 KiB but within its bound is kept.
+        let large = serde_json::json!({"source": "acp", "pools": [{"id": "x".repeat(8 * 1024)}]});
+        assert_eq!(ledger.apply(report(LimitSource::Quota, large.clone(), 12), DAY), Applied::Changed);
+        assert_eq!(ledger.limits[&key].value, large);
+        // One past its bound isn't; the last stays.
+        let huge = serde_json::json!({"x": "y".repeat(LimitSource::Quota.max_value())});
+        assert!(matches!(
+            ledger.apply(report(LimitSource::Quota, huge, 13), DAY),
+            Applied::Refused(Refusal::LimitsTooLarge { max, .. }) if max == LimitSource::Quota.max_value()
+        ));
+        assert_eq!(ledger.limits[&key].reported_at, 12);
+        // Another profile's fallback is its own.
+        let other = UsageReport::Limits(LimitsReport {
+            profile: Some("Other".into()),
+            agent: "claude".into(),
+            source: LimitSource::Claude,
+            value: serde_json::json!({}),
+            reported_at: 14,
+        });
+        assert_eq!(ledger.apply(other, DAY), Applied::Changed);
     }
 
     #[test]

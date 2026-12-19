@@ -75,7 +75,9 @@ use super::policy::processes::{
 };
 use super::policy::{self, AgentCheckpoint, CheckpointForm, Mark};
 use super::sessions::{CHECKPOINT_AFTER, command_line, session_key, unix_now};
+use super::usage::epoch_seconds;
 use super::{Core, log};
+use crate::acp::quota::{Ask, QuotaMark};
 use crate::acp::checkpoint::connection as bacn;
 use crate::acp::lines::Partial;
 use crate::acp::reduce::{AgentSession, Input};
@@ -264,6 +266,165 @@ impl<L: EventLoop> Core<L> {
         self.process_of(id)
             .and_then(|process| self.processes.get(&process))
             .is_some_and(|entry| entry.members.iter().any(|&member| member != id))
+    }
+
+    // --- the agents' quota (OpenSpec change `agents-quota-status`) -------
+    //
+    // When to ask is the connection's pure `QuotaWatch`, what a snapshot
+    // does to a conversation the reducer's `Input::Quota`, and when a
+    // client's `QUOTA_READ` is answered the pure `QuotaReads`; this shell
+    // reads the wall clock and writes the lines they give.
+
+    /// Whether member `id`'s process offered its quota (decision 6).
+    pub(super) fn quota_offered(&self, id: SessionId) -> bool {
+        self.process_of(id)
+            .and_then(|process| self.processes.get(&process))
+            .is_some_and(|entry| entry.connection.offers_quota())
+    }
+
+    /// Writes a `quota/status` line the connection gave, if any.
+    fn write_quota(&mut self, process: ProcessId, line: Vec<u8>) {
+        if !line.is_empty() {
+            self.write_process(process, line);
+        }
+    }
+
+    /// Process `process`'s greeting was answered: it is asked for its
+    /// quota when it offered it.
+    fn quota_greeted(&mut self, process: ProcessId) {
+        let now = epoch_seconds();
+        let Some(entry) = self.processes.get_mut(&process) else {
+            return;
+        };
+        let line = entry.connection.ask_quota(Ask::Greeted, now);
+        self.write_quota(process, line);
+    }
+
+    /// A line routed to process `process`'s connection: a quota snapshot
+    /// read from it goes to every member, as `Input::Quota`, when it
+    /// changed; an ask that fell due meanwhile is written.
+    fn quota_line(&mut self, process: ProcessId, line: &Routed) {
+        let now = epoch_seconds();
+        let Some(entry) = self.processes.get_mut(&process) else {
+            return;
+        };
+        let read = entry.connection.read_connection_line(line, now);
+        let members: Vec<SessionId> = entry.members.iter().copied().collect();
+        self.write_quota(process, read.write);
+        if let Some(snapshot) = read.quota {
+            for member in members {
+                self.agent_step(member, Input::Quota(&snapshot));
+            }
+        }
+        self.settle_quota_reads(Instant::now());
+    }
+
+    /// Member `id`, just joined, takes its process's quota, if it has one
+    /// (spec "A second session joins").
+    fn quota_joined(&mut self, id: SessionId) {
+        let snapshot = self
+            .process_of(id)
+            .and_then(|process| self.processes.get(&process))
+            .and_then(|entry| entry.connection.quota().cloned());
+        if let Some(snapshot) = snapshot {
+            self.agent_step(id, Input::Quota(&snapshot));
+        }
+    }
+
+    /// Member `id`'s process's quota mark now ([`QuotaMark`]), the default
+    /// for a session with no process.
+    pub(super) fn quota_mark(&self, id: SessionId) -> QuotaMark {
+        self.process_of(id)
+            .and_then(|process| self.processes.get(&process))
+            .map(|entry| entry.connection.quota_mark())
+            .unwrap_or_default()
+    }
+
+    /// Member `id`'s step ended a turn that began when its process's watch
+    /// was at `began`: its process may be asked.
+    pub(super) fn quota_turn_ended(&mut self, id: SessionId, began: QuotaMark) {
+        let Some(process) = self.process_of(id) else {
+            return;
+        };
+        let now = epoch_seconds();
+        let Some(entry) = self.processes.get_mut(&process) else {
+            return;
+        };
+        if !entry.runs() {
+            return;
+        }
+        let line = entry.connection.ask_quota(Ask::TurnEnded { began }, now);
+        self.write_quota(process, line);
+    }
+
+    /// Each turn of the loop: every process's watch at the wall clock's
+    /// second (a put-off ask goes, a request out too long is let go), then
+    /// the `QUOTA_READ`s that are done answered.
+    pub(super) fn tick_quota(&mut self, now: Instant) {
+        let epoch = epoch_seconds();
+        let due: Vec<ProcessId> = self
+            .processes
+            .iter()
+            .filter(|(_, entry)| entry.connection.quota_due().is_some_and(|due| due <= epoch))
+            .map(|(&process, _)| process)
+            .collect();
+        for process in due {
+            let line = match self.processes.get_mut(&process) {
+                Some(entry) if entry.runs() => entry.connection.tick_quota(epoch),
+                Some(_) | None => Vec::new(),
+            };
+            self.write_quota(process, line);
+        }
+        self.settle_quota_reads(now);
+    }
+
+    /// `QUOTA_READ` `req` of `client` (decision 7): every running process
+    /// that offers quota is asked (its watch's floor holds one asked or
+    /// heard from in the last minute back), and the read waits for those
+    /// with a request out, at most `QUOTA_WAIT`.
+    pub(super) fn client_quota_read(&mut self, client: Token, req: u64) {
+        let epoch = epoch_seconds();
+        let offering: Vec<ProcessId> = self
+            .processes
+            .iter()
+            .filter(|(_, entry)| entry.runs() && !entry.faulted && entry.connection.offers_quota())
+            .map(|(&process, _)| process)
+            .collect();
+        let mut asked = BTreeSet::new();
+        for process in offering {
+            let Some(entry) = self.processes.get_mut(&process) else {
+                continue;
+            };
+            let line = entry.connection.ask_quota(Ask::ClientAsked, epoch);
+            let out = entry.connection.quota_in_flight();
+            self.write_quota(process, line);
+            if out {
+                asked.insert(process);
+            }
+        }
+        for req in self.quota_reads.read(client, req, asked, Instant::now()) {
+            let answer = self.usage.quota_answer(req);
+            self.send_client(client, answer);
+        }
+    }
+
+    /// The `QUOTA_READ`s whose processes answered, ended, or let their
+    /// request go, or that waited `QUOTA_WAIT`, answered with the ledger's
+    /// limits.
+    fn settle_quota_reads(&mut self, now: Instant) {
+        if !self.quota_reads.any() {
+            return;
+        }
+        let processes = &self.processes;
+        let done = self.quota_reads.settle(now, |process| {
+            processes.get(&process).is_some_and(|entry| entry.runs() && entry.connection.quota_in_flight())
+        });
+        for (client, reqs) in done {
+            for req in reqs {
+                let answer = self.usage.quota_answer(req);
+                self.send_client(client, answer);
+            }
+        }
     }
 
     /// What `process_for` reads of each process, oldest first: adopted
@@ -578,6 +739,7 @@ impl<L: EventLoop> Core<L> {
         match &greeting {
             Greeting::Greeted(greeted) => {
                 self.agent_step(id, Input::Joined { greeted: Ok(greeted) });
+                self.quota_joined(id);
             }
             Greeting::Failed { message } => {
                 self.agent_step(id, Input::Joined { greeted: Err(message) });
@@ -745,6 +907,9 @@ impl<L: EventLoop> Core<L> {
                 if now_settled && !settled {
                     self.greeting_settled(process);
                 }
+                // The agent's quota, pushed or answered (`agents-quota-
+                // status`, decision 4).
+                self.quota_line(process, &line);
             }
             Target::Nobody => {
                 let creating = members.iter().any(|member| {
@@ -850,6 +1015,7 @@ impl<L: EventLoop> Core<L> {
         for member in members {
             self.join_greeted(member);
         }
+        self.quota_greeted(process);
     }
 
     /// Member `id`'s fork of conversation `conversation` in `cwd` is

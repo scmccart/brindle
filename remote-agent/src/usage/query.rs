@@ -97,8 +97,10 @@ impl Ledger {
     }
 
     /// The limits kept, newest report first while they fit
-    /// [`LIMITS_BUDGET`], sorted by profile and agent.
-    fn limits_within_budget(&self) -> Vec<UsageLimits> {
+    /// [`LIMITS_BUDGET`], sorted by profile and agent: what a `QUOTA`
+    /// answers (OpenSpec change `agents-quota-status`, decision 7) and a
+    /// `USAGE_LEDGER` carries, so either fits one frame.
+    pub fn limits_within_budget(&self) -> Vec<UsageLimits> {
         let mut newest: Vec<_> = self.limits.iter().collect();
         newest.sort_by_key(|(_, limits)| std::cmp::Reverse(limits.reported_at));
         let mut spent = 0;
