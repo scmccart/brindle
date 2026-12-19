@@ -47,7 +47,7 @@ A read SHALL end as read, the program not found, an exit with Antigravity's own 
 - **THEN** the answer says `agy` wasn't found on the host
 
 ### Requirement: Reading Antigravity's limits is bounded
-A read SHALL run at most 10 seconds per run, read at most 256 KiB of output and 16 KiB of errors, and SHALL be stopped and reaped past its bound. Reads SHALL share the file searches' limit of four at once, and a read in flight when the core restarts or is upgraded SHALL be dropped.
+A read SHALL run at most 10 seconds per run, read at most 256 KiB of output and 16 KiB of errors, and SHALL be stopped and reaped past its bound, with every process it started. Reads SHALL run on the server's places for workers that start a program, apart from the file searches' places, at most one of them at once, and a read in flight when the core restarts or is upgraded SHALL be dropped.
 
 #### Scenario: Too slow
 - **WHEN** `agy usage --json` prints nothing for 10 seconds

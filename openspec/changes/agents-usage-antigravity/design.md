@@ -32,7 +32,8 @@ See `proposal.md` for why. Facts this design rests on:
 | --- | --- | --- |
 | `QuotaSource::AgyCli` (declared by `agents-quota-status`, not added here) | shared type | `brindle-transcript`, `transcript/src/quota.rs` |
 | `QUOTA_READ.session?`, `QUOTA_READ.readers?`, `UsageLimits.failed?` | codec (`process R6`) | `brindle-remote-protocol`, `remote-protocol/src/client.rs` |
-| `reader_of(program)`, the commands, `parse_json`, `parse_text`, `AgyRead`, the fold of two runs into one outcome | pure (`fcis R1`; `railway R5`) | `brindle-remote-agent`, `remote-agent/src/usage/agy.rs` (new, `PURE_MODULES`) |
+| `names_agy(program)`, the test both the client and the core apply (decision 1) | pure, beside the `readers` it governs | `brindle-remote-protocol`, `remote-protocol/src/client.rs` |
+| `reader_of(program)` (over `names_agy`), the commands, `parse_json`, `parse_text`, `AgyRead`, the fold of two runs into one outcome | pure (`fcis R1`; `railway R5`) | `brindle-remote-agent`, `remote-agent/src/usage/agy.rs` (new, `PURE_MODULES`) |
 | `ReaderFloor`: when a profile may be read again, what a request joins | pure | `remote-agent/src/usage/readers.rs` (new) |
 | The reader worker: runs the plan through `run_bounded` | server role worker (`process R8`) | `remote-agent/src/server/core/usage.rs`, on `agents-git-status`'s child-process places (`ChildPlaces`) |
 | `run_bounded` | platform seam (`ports R4`, `R5`) | `remote-agent/src/server/platform/{unix,windows}/` (from `agents-git-status`) |
@@ -78,7 +79,7 @@ The client asks; the core keeps the floor:
 
 - **Settings › Usage** (`agents-quota-status` decision 10): its `QUOTA_READ` gains `readers: [{profile, program, env}]` for each Antigravity profile targeting that host.
 - **A zone:** `QuotaAsk` (pure, in `src/agent/model/quota.rs`) asks with `QUOTA_READ {session}` when the zone is shown (its tab selected, or its window focused while its tab is shown) and when a turn ends while shown, at most once per 60 s per zone. Visibility is the view's event; the model takes `now` (`fcis R2`). A hidden zone asks nothing (spec "Hidden").
-- **The core's floor** (`ReaderFloor`, keyed by profile, and by the session's program and environment hash for a session): a read started or ended less than `READ_FLOOR` (60 s) ago isn't run again; the request is answered with the last outcome. A request while a read runs joins it. So a host runs at most one `agy usage` per profile per minute, whatever the clients do.
+- **The core's floor** (`ReaderFloor`, keyed by profile, and by the session's program and environment hash for a session): a read started or ended less than `READ_FLOOR` (60 s) ago isn't run again; the request is answered with the last outcome. A request while a read runs joins it. So a host runs at most one `agy usage` per profile per minute, whatever the clients do. The `QUOTA_READ` waits for the reads it started or joined as it waits for the agents it asked, at most `QUOTA_WAIT` (4 s, inside the client's 5 s `USAGE_WAIT`); a read still running then is answered later from the floor's last outcome, and a session's read reaches its zone anyway through the conversation's `details.quota`.
 
 `QUOTA_READ {session}` for a session whose agent is an ACP quota agent steps `ClientAsked` as `agents-quota-status` does; for an Antigravity session, it runs this reader; for any other, it answers with what it has.
 
@@ -97,7 +98,7 @@ A failure keeps the last `Read` and is kept beside it in memory, `(profile, agen
 - `QUOTA_READ` gains `session?: SessionId` and `readers?: [{profile, program, env}]` (`env` a sorted map), each omitted when unset.
 - `UsageLimits` gains `failed?: {at, reason}`; `value` becomes optional for an entry that has only a failure.
 
-Both amend client protocol 4 in place, beside `agents-quota-status`'s messages, so no version meets another with half of them: a core with `WELCOME.quota` from a build without this change ignores `session` and `readers` (serde's default) and answers with what it has; the client then shows no Antigravity read and no failure. Transcripts: `client-quota-read-session`, `client-quota-read-readers`, `client-quota-failed`; the existing ones unchanged. Fuzzed.
+Both amend client protocol 4 in place, and protocol 4 has been released: no compatibility reader is added, the user's decision of 2026-12-16, reaffirmed on 2026-12-18, as its only consumer. They sit beside `agents-quota-status`'s messages, so no version meets another with half of them: a core with `WELCOME.quota` from a build without this change ignores `session` and `readers` (serde's default) and answers with what it has; the client then shows no Antigravity read and no failure. Transcripts: `client-quota-read-session`, `client-quota-read-readers`, `client-quota-failed`; the existing ones unchanged. Fuzzed.
 
 ### 8. Restarts, crashes and upgrades (`process R1`–`R3`, `R12`)
 
