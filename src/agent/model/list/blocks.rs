@@ -26,7 +26,7 @@ use super::steps::{self, Ask, Live, Role, SummaryTone};
 use super::super::attention::WorkingRow;
 use super::super::phase::SessionLife;
 use super::change::Due;
-use super::super::{AgentPhase, AgentState, BLOCK_LIMIT, TurnState};
+use super::super::{AgentPhase, AgentState, TurnState};
 
 /// One of a permission request's buttons, keyed by its entry and `id`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,8 +39,13 @@ pub struct PermissionButton {
 /// What a block draws.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlockBody {
-    /// A part of a user message, plain ([`parts`]).
-    UserText { text: SharedString },
+    /// A user message, plain and whole, as one bubble (OpenSpec change
+    /// `agents-user-bubble-one-part`): its blank lines kept as they were
+    /// sent, `text` what the bubble shows of its text (all of it, or up to
+    /// where `shown` says it was cut, [`user_trim`]), and `attached` its
+    /// attachments' rows under the text, in order (OpenSpec change
+    /// `agents-prompt-context`, decision 9).
+    UserText { text: SharedString, shown: UserShown, attached: Vec<AttachedRow> },
     /// One top-level Markdown block of an agent message, or a run of a long
     /// table's rows or list's items that `continues` the part before it
     /// (OpenSpec change `agents-markdown-long-blocks`, decision 4).
@@ -115,15 +120,99 @@ pub enum BlockBody {
     /// ([`relayed_line`]'s rule), a press opening it whole in the zone's
     /// sheet. Its place in the group is the block's [`Inset`].
     Commentary { line: SharedString },
-    /// A user message's attachment `index`, in its bubble under its text
-    /// (OpenSpec change `agents-prompt-context`, decision 9): a link by its
-    /// path, a kept text as a row in `state`.
-    Attached { index: usize, attachment: Attachment, state: AttachedState },
     /// A step group's summary line (OpenSpec change `agents-tool-steps`,
     /// decisions 2 to 4), drawn before its first step: its words
     /// ([`super::steps::summary`]), how it is drawn, whether the group is
     /// open, and the group's key (its first entry), which a press toggles.
     Steps { title: SharedString, description: Option<SharedString>, tone: SummaryTone, open: bool, key: EntryId },
+}
+
+/// A user message's attachment `index`, a row in its bubble under its text
+/// (OpenSpec changes `agents-prompt-context`, decision 9, and
+/// `agents-user-bubble-one-part`, decision 2): a link by its path, a kept
+/// text or image as a row in `state`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachedRow {
+    pub index: usize,
+    pub attachment: Attachment,
+    pub state: AttachedState,
+}
+
+/// How much of a user message its bubble shows (OpenSpec change
+/// `agents-user-bubble-one-part`, decision 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserShown {
+    /// All of it.
+    Whole,
+    /// Its start, up to byte `end` of its text, where the line that begins
+    /// there is the first not shown; `more_lines` counts the lines from
+    /// `end` on (a cut inside a line counts that line).
+    Trimmed { end: usize, more_lines: usize },
+}
+
+/// The most lines a user message's bubble shows (decision 6).
+pub const USER_TRIM_LINES: usize = 200;
+
+/// The most bytes a user message's bubble shows (decision 6).
+pub const USER_TRIM_BYTES: usize = 16 * 1024;
+
+/// The lines in `text`: its line breaks, and a last line with no break
+/// after it.
+fn line_count(text: &str) -> usize {
+    let breaks = text.bytes().filter(|byte| *byte == b'\n').count();
+    breaks + usize::from(!text.is_empty() && !text.ends_with('\n'))
+}
+
+/// `count` with a comma between each three digits (`12,345`).
+fn thousands(count: usize) -> String {
+    let digits = count.to_string();
+    let mut out = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// What a trimmed bubble says of the lines it leaves out: `12,345 more
+/// lines`, `1 more line`.
+pub fn more_lines_words(lines: usize) -> String {
+    format!("{} more {}", thousands(lines), if lines == 1 { "line" } else { "lines" })
+}
+
+/// A whole user message's size, the description of its sheet: `1,024 lines
+/// · 64 KiB`.
+pub fn message_size_words(text: &str) -> String {
+    let lines = line_count(text);
+    format!("{} {} \u{b7} {}", thousands(lines), if lines == 1 { "line" } else { "lines" }, super::super::size(text.len() as u64))
+}
+
+/// How much of user message `text` its bubble shows: all of it up to
+/// [`USER_TRIM_LINES`] lines and [`USER_TRIM_BYTES`] bytes, else its start
+/// up to the sooner of where the 201st line starts and the last line break
+/// at or before 16 KiB (the last `char` boundary at or before it, in a
+/// line longer than that).
+pub fn user_trim(text: &str) -> UserShown {
+    let by_lines = text
+        .match_indices('\n')
+        .nth(USER_TRIM_LINES - 1)
+        .map(|(at, _)| at + 1)
+        .filter(|start| *start < text.len());
+    let by_bytes = (text.len() > USER_TRIM_BYTES).then(|| {
+        let mut limit = USER_TRIM_BYTES;
+        while !text.is_char_boundary(limit) {
+            limit -= 1;
+        }
+        // A line break that leaves something to show before it.
+        let line = text[..limit].rfind('\n').filter(|at| text.as_bytes()[..*at].iter().any(|byte| *byte != b'\n'));
+        line.map_or(limit, |at| at + 1)
+    });
+    match by_lines.into_iter().chain(by_bytes).min() {
+        Some(end) => UserShown::Trimmed { end, more_lines: line_count(&text[end..]) },
+        None => UserShown::Whole,
+    }
 }
 
 /// Rendered Markdown, shared between the cache and the blocks.
@@ -374,47 +463,6 @@ pub(super) fn tail_splice(before: &[TailItem], after: &[TailItem], len: usize) -
         .then(|| Splice { range: len + same..len + before.len(), count: after.len() - same })
 }
 
-/// The byte ranges of `text` its parts cover, from `from` (the start of a
-/// part) on: a part ends at a blank line, or, once it is past
-/// [`BLOCK_LIMIT`], at the next line break. Line breaks between parts
-/// belong to none, so a part never starts with one. A cut point depends
-/// only on the text before it, so text appended to a message changes only
-/// its last part and adds new ones. A message with no text but line breaks
-/// is one empty part.
-pub fn parts(text: &str, from: usize) -> Vec<Range<usize>> {
-    let from = from.min(text.len());
-    let mut parts = Vec::new();
-    let mut start = from;
-    loop {
-        start += text[start..].bytes().take_while(|b| *b == b'\n').count();
-        if start >= text.len() {
-            break;
-        }
-        let rest = &text[start..];
-        let paragraph = rest.find("\n\n").map(|p| start + p);
-        let long = if rest.len() > BLOCK_LIMIT {
-            let mut cut = start + BLOCK_LIMIT;
-            while !text.is_char_boundary(cut) {
-                cut += 1;
-            }
-            text[cut..].find('\n').map(|q| cut + q)
-        } else {
-            None
-        };
-        let end = match (paragraph, long) {
-            (Some(p), Some(q)) => p.min(q),
-            (Some(cut), None) | (None, Some(cut)) => cut,
-            (None, None) => text.len(),
-        };
-        parts.push(start..end);
-        start = end;
-    }
-    if parts.is_empty() {
-        parts.push(from..from);
-    }
-    parts
-}
-
 fn is_allow(kind: PermissionKind) -> bool {
     match kind {
         PermissionKind::AllowOnce | PermissionKind::AllowAlways => true,
@@ -434,56 +482,61 @@ pub(in crate::agent::model) fn buttons(options: &[PermissionOption]) -> Vec<Perm
         .collect()
 }
 
-/// The blocks of user message `id`, from its part `part` starting at byte
-/// `from` of its text (0 and 0 for the whole message).
-pub(super) fn user_blocks(id: EntryId, text: &str, part: usize, from: usize) -> Vec<Block> {
-    let ranges = parts(text, from);
-    let count = ranges.len();
-    ranges
-        .into_iter()
+/// The block user message `id` is drawn as (OpenSpec change
+/// `agents-user-bubble-one-part`, decision 1): its whole text as sent, its
+/// blank lines kept, or its start when it is long ([`user_trim`]), then its
+/// attachments' rows. One bubble whatever its size.
+pub(super) fn user_block(id: EntryId, text: &str, attachments: &[Attachment], rows: &[AttachedState]) -> Block {
+    let shown = user_trim(text);
+    let kept = match shown {
+        UserShown::Whole => text,
+        // A cut at a line break shows no blank line after its last line.
+        UserShown::Trimmed { end, .. } => text[..end].strip_suffix('\n').unwrap_or(&text[..end]),
+    };
+    let attached = attachments
+        .iter()
         .enumerate()
-        .map(|(i, range)| Block {
-            entry: id,
-            part: part + i,
-            start: range.start,
-            last: i + 1 == count,
-            body: BlockBody::UserText { text: text.get(range).unwrap_or_default().to_string().into() },
-            inset: Inset::None,
+        .map(|(index, attachment)| AttachedRow {
+            index,
+            attachment: attachment.clone(),
+            state: rows.get(index).cloned().unwrap_or(AttachedState::Closed),
         })
-        .collect()
+        .collect();
+    Block {
+        entry: id,
+        part: 0,
+        start: 0,
+        last: true,
+        body: BlockBody::UserText { text: kept.to_string().into(), shown, attached },
+        inset: Inset::None,
+    }
 }
 
-/// The blocks an entry is drawn as: one per part of a user message
-/// ([`parts`]) or per rendered part of an agent message (`rendered`), else
-/// one; a thought holds its `rendered` blocks and is drawn open when
-/// `thought_open`.
+/// The block that stands for user message `id`'s whole text in the zone's
+/// sheet (OpenSpec change `agents-user-bubble-one-part`, decision 6), which
+/// a selection there reads as the conversation's blocks are read; `None`
+/// when `whole` (the list's held sheet message) isn't `id`'s. It shares the
+/// text, so a press or a drag on a pasted megabyte copies nothing.
+pub(super) fn sheet_block(whole: Option<&(EntryId, SharedString)>, id: EntryId) -> Option<Block> {
+    let (_, text) = whole.filter(|(held, _)| *held == id)?;
+    Some(Block {
+        entry: id,
+        part: 0,
+        start: 0,
+        last: true,
+        body: BlockBody::UserText { text: text.clone(), shown: UserShown::Whole, attached: Vec::new() },
+        inset: Inset::None,
+    })
+}
+
+/// The blocks an entry is drawn as: one for a user message
+/// ([`user_block`]), one per rendered part of an agent message
+/// (`rendered`), else one; a thought holds its `rendered` blocks and is
+/// drawn open when `thought_open`.
 pub(in crate::agent::model) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_open: bool, draw: ToolDraw) -> Vec<Block> {
     let one = |body| vec![Block { entry: id, part: 0, start: 0, last: true, body, inset: Inset::None }];
     match entry {
-        Entry::User { text, attachments, .. } if attachments.is_empty() => user_blocks(id, text, 0, 0),
-        // The bubble ends with its last attachment.
-        Entry::User { text, attachments, .. } => {
-            let mut blocks = user_blocks(id, text, 0, 0);
-            let text_end = text.len();
-            for block in &mut blocks {
-                block.last = false;
-            }
-            let first = blocks.len();
-            let count = attachments.len();
-            blocks.extend(attachments.iter().enumerate().map(|(index, attachment)| Block {
-                entry: id,
-                part: first + index,
-                start: text_end,
-                last: index + 1 == count,
-                body: BlockBody::Attached {
-                    index,
-                    attachment: attachment.clone(),
-                    state: draw.rows.get(index).cloned().unwrap_or(AttachedState::Closed),
-                },
-                inset: Inset::None,
-            }));
-            blocks
-        }
+        Entry::User { text, attachments, .. } => vec![user_block(id, text, attachments, &draw.rows)],
         // A commentary step: one line (OpenSpec change `agents-air-codex`,
         // decision 4).
         Entry::Agent { text, .. } if draw.commentary => one(BlockBody::Commentary { line: relayed_line(text).into() }),
@@ -1228,7 +1281,6 @@ impl ChatList {
             | BlockBody::Compaction { .. }
             | BlockBody::Relayed { .. }
             | BlockBody::Commentary { .. }
-            | BlockBody::Attached { .. }
             | BlockBody::Steps { .. }
             | BlockBody::Question { .. } => None,
         }
@@ -1255,7 +1307,6 @@ impl ChatList {
             | BlockBody::Compaction { .. }
             | BlockBody::Relayed { .. }
             | BlockBody::Commentary { .. }
-            | BlockBody::Attached { .. }
             | BlockBody::Steps { .. } => None,
         }
     }
@@ -1340,7 +1391,7 @@ impl ChatList {
             match &block.body {
                 // A relayed text's line is a copy of its text, as a user
                 // part is.
-                BlockBody::UserText { text: line } | BlockBody::Relayed { line, .. } | BlockBody::Commentary { line } => {
+                BlockBody::UserText { text: line, .. } | BlockBody::Relayed { line, .. } | BlockBody::Commentary { line } => {
                     held.user_parts += line.len();
                 }
                 // A failure's and a compaction's words are short and their
@@ -1348,8 +1399,7 @@ impl ChatList {
                 BlockBody::Failure { .. } | BlockBody::Compaction { .. } | BlockBody::Question { .. } => {}
                 // A pending permission's detail is its own, not a copy of
                 // an entry's.
-                BlockBody::Attached { .. }
-                | BlockBody::Permission { .. }
+                BlockBody::Permission { .. }
                 | BlockBody::AgentPart { .. }
                 | BlockBody::Thought { .. }
                 | BlockBody::Tool { .. }
@@ -1383,30 +1433,106 @@ mod tests {
     use super::super::super::*;
     use super::*;
 
-    /// Decision 8: a message splits at blank lines and, past 4 KiB, at the
-    /// next line break; appending changes only the last part.
+    /// The text and cut of the one block user message `text` is drawn as.
+    fn user_shown(text: &str) -> (String, UserShown) {
+        let blocks = drawn(EntryId(1), &user(text), false);
+        let [Block { part: 0, start: 0, last: true, body: BlockBody::UserText { text, shown, attached }, .. }] = blocks.as_slice()
+        else {
+            panic!("one block: {blocks:?}")
+        };
+        assert!(attached.is_empty());
+        (text.to_string(), *shown)
+    }
+
+    /// Decision 1 of `agents-user-bubble-one-part`: a user message is one
+    /// block whatever its size, its blank lines and leading line breaks
+    /// kept as sent.
     #[test]
-    fn a_message_splits_at_blank_lines_and_past_4_kib() {
+    fn a_user_message_is_one_block_whatever_its_size() {
         let text = "one\nline\n\n\ntwo\n\nthree";
-        let cut: Vec<&str> = parts(text, 0).into_iter().map(|r| &text[r]).collect();
-        assert_eq!(cut, ["one\nline", "two", "three"]);
-        let empty = Range { start: 0, end: 0 };
-        assert_eq!(parts("", 0), vec![empty.clone()]);
-        assert_eq!(parts("\n\n", 0), vec![empty]);
+        assert_eq!(user_shown(text), (text.to_string(), UserShown::Whole), "its blank lines inside it");
+        assert_eq!(user_shown("\n\nlead"), ("\n\nlead".to_string(), UserShown::Whole), "leading line breaks kept");
+        assert_eq!(user_shown(""), (String::new(), UserShown::Whole), "an empty message is one empty block");
+        assert_eq!(user_shown("\n\n"), ("\n\n".to_string(), UserShown::Whole));
+        // 64 KiB of short lines is one block (its first 200 lines shown).
+        let long = "a line\n".repeat(64 * 1024 / 7);
+        let (shown, cut) = user_shown(&long);
+        assert_eq!(shown.lines().count(), USER_TRIM_LINES);
+        assert!(matches!(cut, UserShown::Trimmed { .. }));
+        // Under both limits, nothing is cut however many blank lines.
+        let blank = "x\n\n".repeat(60);
+        assert_eq!(user_shown(&blank).1, UserShown::Whole);
+    }
 
-        let long = format!("{}\nrest\nmore", "x".repeat(BLOCK_LIMIT + 10));
-        let cut: Vec<&str> = parts(&long, 0).into_iter().map(|r| &long[r]).collect();
-        assert_eq!(cut, ["x".repeat(BLOCK_LIMIT + 10).as_str(), "rest\nmore"]);
-        let short = format!("{}\nrest", "x".repeat(BLOCK_LIMIT - 10));
-        assert_eq!(parts(&short, 0).len(), 1, "under the limit a line break doesn't cut");
+    /// Decision 6: 200 lines are whole, 201 are cut where the 201st starts.
+    #[test]
+    fn user_trim_cuts_past_200_lines() {
+        let lines = |count: usize| (0..count).map(|n| format!("l{n}")).collect::<Vec<_>>().join("\n");
+        assert_eq!(user_trim(&lines(200)), UserShown::Whole);
+        assert_eq!(user_trim(&format!("{}\n", lines(200))), UserShown::Whole, "a last line break starts no line");
+        let text = lines(201);
+        let end = text.rfind("l200").expect("the 201st line");
+        assert_eq!(user_trim(&text), UserShown::Trimmed { end, more_lines: 1 });
+        let text = lines(300);
+        let end = text.find("l200").expect("the 201st line");
+        assert_eq!(user_trim(&text), UserShown::Trimmed { end, more_lines: 100 });
+        // The bubble shows the 200 lines, without a blank one after them.
+        let (shown, _) = user_shown(&text);
+        assert_eq!(shown, lines(200));
+    }
 
-        // Every prefix's parts but its last are the whole text's.
-        let whole = format!("a\n\nb{}\nc\n\n\nd", "é".repeat(BLOCK_LIMIT));
-        let full = parts(&whole, 0);
-        for end in (0..=whole.len()).filter(|end| whole.is_char_boundary(*end)) {
-            let prefix = parts(&whole[..end], 0);
-            assert_eq!(prefix[..prefix.len() - 1], full[..prefix.len() - 1], "prefix of {end} bytes");
-        }
+    /// Decision 6: past 16 KiB the cut is the last line break at or before
+    /// it, or, in one longer line, the last `char` boundary at or before it.
+    #[test]
+    fn user_trim_cuts_past_16_kib() {
+        // 300 lines of 100 bytes: 162 of them fit in 16 KiB.
+        let line = "x".repeat(99);
+        let text = vec![line.as_str(); 300].join("\n");
+        let UserShown::Trimmed { end, more_lines } = user_trim(&text) else { panic!("cut") };
+        assert!(end <= USER_TRIM_BYTES && text.as_bytes()[end - 1] == b'\n', "at a line break: {end}");
+        assert!(end + 100 > USER_TRIM_BYTES, "the last one that fits: {end}");
+        assert_eq!(more_lines, 300 - end / 100);
+        // One 20 KiB line, in ASCII and in two-byte letters.
+        let ascii = "x".repeat(20 * 1024);
+        assert_eq!(user_trim(&ascii), UserShown::Trimmed { end: USER_TRIM_BYTES, more_lines: 1 });
+        let accented = "\u{e9}".repeat(10 * 1024 + 1);
+        let UserShown::Trimmed { end, more_lines } = user_trim(&accented) else { panic!("cut") };
+        assert_eq!((end, more_lines), (USER_TRIM_BYTES, 1));
+        let odd = format!("a{}", "\u{e9}".repeat(10 * 1024));
+        let UserShown::Trimmed { end, .. } = user_trim(&odd) else { panic!("cut") };
+        assert!(odd.is_char_boundary(end) && end == USER_TRIM_BYTES - 1, "back to a boundary: {end}");
+        // Exactly 16 KiB is whole.
+        assert_eq!(user_trim(&"x".repeat(USER_TRIM_BYTES)), UserShown::Whole);
+        // A line break with nothing before it isn't a place to cut.
+        let lead = format!("\n{}", "x".repeat(20 * 1024));
+        let UserShown::Trimmed { end, .. } = user_trim(&lead) else { panic!("cut") };
+        assert_eq!(end, USER_TRIM_BYTES);
+    }
+
+    /// Decision 6's words: the count of lines a bubble leaves out and the
+    /// size its sheet describes, the spec's `800 more lines`, `1 more line`
+    /// and `1,024 lines · 64 KiB`.
+    #[test]
+    fn the_trim_words_count_lines_with_thousands_and_one_singular() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1_000), "1,000");
+        assert_eq!(thousands(12_345), "12,345");
+        assert_eq!(thousands(1_234_567), "1,234,567");
+        assert_eq!(more_lines_words(1), "1 more line");
+        assert_eq!(more_lines_words(2), "2 more lines");
+        assert_eq!(more_lines_words(800), "800 more lines");
+        assert_eq!(more_lines_words(12_345), "12,345 more lines");
+        // 1,024 lines of 63 bytes and a line break: 64 KiB exactly.
+        let text = format!("{}\n", "x".repeat(63)).repeat(1024);
+        assert_eq!(text.len(), 64 * 1024);
+        assert_eq!(message_size_words(&text), "1,024 lines \u{b7} 64 KiB");
+        // A last line with no break after it counts, and one line is
+        // singular.
+        assert_eq!(message_size_words("one"), "1 line \u{b7} 3 bytes");
+        assert_eq!(message_size_words("one\n"), "1 line \u{b7} 4 bytes");
+        assert_eq!(message_size_words("one\ntwo"), "2 lines \u{b7} 7 bytes");
+        assert_eq!(message_size_words(""), "0 lines \u{b7} 0 bytes");
     }
 
     /// Decision 8: each entry kind's block, a permission's reject kinds
@@ -1426,7 +1552,7 @@ mod tests {
         assert_eq!(message.iter().map(|b| (b.part, b.start, b.last)).collect::<Vec<_>>(), [(0, 0, false), (1, 3, true)]);
         assert!(matches!(&message[0].body, BlockBody::AgentPart { .. }));
         let message = drawn(EntryId(2), &user("a\n\nb"), false);
-        assert!(matches!(&message[1].body, BlockBody::UserText { text } if text.as_ref() == "b"));
+        assert!(matches!(message.as_slice(), [Block { body: BlockBody::UserText { text, .. }, .. }] if text.as_ref() == "a\n\nb"));
         assert_eq!(drawn(EntryId(1), &user(""), false).len(), 1, "an empty message is one block");
         assert_eq!(drawn(EntryId(1), &agent(""), false).len(), 1, "an empty message is one block");
         let tool = Entry::tool("c".into(), "Read".into(), ToolKind::Read, ToolStatus::Pending);
@@ -1706,20 +1832,31 @@ mod tests {
         in_step(&zone.model);
     }
 
-    /// User messages keep step 1's plain parts, cut at blank lines and past
-    /// 4 KiB, and only their last part is drawn again.
+    /// Decision 1 of `agents-user-bubble-one-part`: a user message is one
+    /// plain block, which text appended to it replaces in place; past 200
+    /// lines it is trimmed.
     #[test]
-    fn user_messages_split_as_before() {
+    fn a_user_message_is_one_plain_block_that_appending_replaces() {
         let mut zone = Zone::ready();
         zone.feed(&[added(1, user("**a**\n\nb"))]);
-        assert_eq!(texts(&zone.model), ["**a**", "b"], "plain, asterisks kept");
+        assert_eq!(texts(&zone.model), ["**a**\n\nb"], "plain, asterisks and the blank line kept");
         assert!(zone.model.list.rendered.is_empty());
         let absorbed = zone.feed(&[appended(1, "c\n\nd")]);
-        assert_eq!(texts(&zone.model), ["**a**", "bc", "d"]);
-        assert_eq!(absorbed.splices, [Splice { range: 1..2, count: 2 }]);
-        let long = format!("{}\nrest", "x".repeat(BLOCK_LIMIT + 10));
+        assert_eq!(texts(&zone.model), ["**a**\n\nbc\n\nd"]);
+        assert_eq!(absorbed.splices, [Splice { range: 0..1, count: 1 }]);
+        // Past 200 lines the one block is cut, and says how many are left.
+        let lines = "line\n".repeat(USER_TRIM_LINES);
+        let absorbed = zone.feed(&[appended(1, &lines)]);
+        assert_eq!(absorbed.splices, [Splice { range: 0..1, count: 1 }]);
+        let [Block { body: BlockBody::UserText { shown: UserShown::Trimmed { more_lines, .. }, .. }, .. }] = zone.model.list.blocks()
+        else {
+            panic!("{:?}", zone.model.list.blocks())
+        };
+        // Five lines before the 200 that follow, the first joined to `d`.
+        assert_eq!(*more_lines, 4);
+        let long = format!("{}\nrest", "x".repeat(20 * 1024));
         zone.feed(&[added(2, user(&long))]);
-        assert_eq!(zone.model.list.blocks().len(), 5);
+        assert_eq!(zone.model.list.blocks().len(), 2, "one block each");
     }
 
     /// Decision 5: a thought is one item holding all its blocks, rendered
@@ -2577,7 +2714,6 @@ mod step_groups {
                     BlockBody::Question { summary: Some(_), .. } => "answered".into(),
                     BlockBody::Failure { .. } => "failure".into(),
                     BlockBody::Compaction { .. } => "compaction".into(),
-                    BlockBody::Attached { .. } => "attached".into(),
                 };
                 let inset = match block.inset {
                     Inset::None => String::new(),

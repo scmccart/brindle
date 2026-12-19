@@ -489,7 +489,7 @@ impl ChatModel {
         let task = self.threads.task(id)?;
         let Some(call) = task.call else {
             self.list.close_rows();
-            self.sheet = ZoneSheet::Task { id: id.to_string() };
+            self.set_sheet(ZoneSheet::Task { id: id.to_string() });
             return Some(ShowStep::Stay);
         };
         let target = task.thread.map_or(Shown::Main, Shown::Child);
@@ -498,7 +498,7 @@ impl ChatModel {
             return None;
         }
         self.list.close_rows();
-        self.sheet = ZoneSheet::Tool { entry: call };
+        self.set_sheet(ZoneSheet::Tool { entry: call });
         Some(step)
     }
 

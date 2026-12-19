@@ -195,10 +195,11 @@ pub struct ActionsKey {
     forks: bool,
 }
 
-/// Whether a block is a part of a user message: its text or an attachment.
+/// Whether a block is a user message's: its text and its attachments, one
+/// bubble.
 pub fn user_part(body: &BlockBody) -> bool {
     match body {
-        BlockBody::UserText { .. } | BlockBody::Attached { .. } => true,
+        BlockBody::UserText { .. } => true,
         BlockBody::AgentPart { .. }
         | BlockBody::Tool { .. }
         | BlockBody::Thought { .. }

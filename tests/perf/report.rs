@@ -24,6 +24,14 @@ pub struct LatencyResult {
     /// idle zone. Absent from the other cases.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_outlasted: Option<bool>,
+    /// How long, in milliseconds, opening a trimmed user message's whole
+    /// text in the zone's sheet took, from the press on `Show whole
+    /// message` to the end of the first frame that drew the sheet, as
+    /// Brindle's own `agent sheet opened` line logs it (`agent-user-paste`,
+    /// OpenSpec change `agents-user-bubble-one-part`): the median over
+    /// three launches. Absent from the other cases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_open_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

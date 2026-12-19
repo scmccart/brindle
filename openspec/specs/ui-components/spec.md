@@ -484,7 +484,7 @@ A message scroller SHALL show a list of items of different heights, scrolled to 
 - **THEN** it is scrolled away: the scroll button shows, and items added at the end don't move the items in view
 
 ### Requirement: Messages
-A message SHALL show one turn: the person's as a muted bubble at the row's end, as wide as its text up to four fifths of the row; the other side's with no bubble, starting at the row's start and filling its width on no surface. A message drawn in parts SHALL give every part the same width and start. It SHALL keep its text's line breaks and wrap long lines, and MAY carry actions in a footer under its content, always shown, as small ghost icon buttons with tooltips.
+A message SHALL show one turn: the person's as one muted bubble at the row's end holding its text and attachments, as wide as its widest line up to 4/5 of the row; the other side's with no bubble, filling the row from its start. A message drawn in parts SHALL give every part the same width and start. It SHALL keep its text's line breaks and wrap long lines, and MAY carry a footer of actions under its content, always shown, as small ghost icon buttons with tooltips.
 
 #### Scenario: Two sides
 - **WHEN** a person's message and an agent's message are shown
@@ -501,6 +501,10 @@ A message SHALL show one turn: the person's as a muted bubble at the row's end, 
 #### Scenario: Parts of different lengths
 - **WHEN** an agent's message is drawn in two parts, the first the word `short` and the second a paragraph wider than the row
 - **THEN** both parts start at the row's start, and the paragraph wraps at the row's width
+
+#### Scenario: A short line after a long one
+- **WHEN** a person's message holding a paragraph wider than the row, a blank line and the word `ok` is shown in a row 600 pixels wide
+- **THEN** it is one bubble 480 pixels wide ending at the row's end, its left edge at the same x beside the paragraph and `ok`
 
 #### Scenario: Actions in the footer
 - **WHEN** an agent's message carries a copy action and the pointer is elsewhere

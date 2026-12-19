@@ -968,6 +968,159 @@ pub fn self_test_latency() -> Result {
     Ok(())
 }
 
+// `agent-user-paste` (OpenSpec change `agents-user-bubble-one-part`,
+// design.md decision 5): a user message of about 1 MiB, its bubble trimmed
+// to 200 lines or 16 KiB, in view while the latency bench types beside the
+// zone; then what opening the whole message in the zone's sheet costs.
+// With no turn running, the fake agent's `user_message_chunk`s are the
+// person's own message (as a replay's are), so the agent sends the paste
+// as a user entry, then a short reply, before the prompt the bench sends.
+
+/// The pasted message's length: just under the 1 MiB a text entry holds.
+pub const PASTE_BYTES: usize = 1024 * 1024 - 4096;
+/// The paste's lines' length, newline included.
+const PASTE_LINE: usize = 80;
+/// The paste's last line, which only the sheet's whole text and the
+/// dump's entry line hold (the trimmed bubble ends 200 lines in).
+pub const PASTE_LAST: &str = "End of the pasted message.";
+/// The short reply after the paste, and what the latency run waits for.
+pub const PASTE_REPLY: &str = "The pasted message arrived.";
+/// The sheet runs' step interval: long enough that the quit after the
+/// click comes after the frame that draws the sheet, so Brindle's own
+/// `agent sheet opened` line is logged first. The first `--wait-for` gives
+/// up after 30 of them, 60 s, which the zone's start and the paste's
+/// arrival fit in.
+const PASTE_INTERVAL: Duration = Duration::from_secs(2);
+/// How many launches time the sheet; the median is kept.
+const PASTE_RUNS: usize = 3;
+
+/// The paste: [`PASTE_LINE`]-byte numbered lines of ASCII, then
+/// [`PASTE_LAST`] as the last line with no newline, [`PASTE_BYTES`] in all.
+pub fn paste() -> String {
+    let mut out = String::with_capacity(PASTE_BYTES);
+    let mut n = 0;
+    while out.len() + PASTE_LINE + PASTE_LAST.len() <= PASTE_BYTES {
+        let head = format!("line {n:06} ");
+        out.push_str(&head);
+        out.push_str(&"lorem ipsum ".repeat(8)[..PASTE_LINE - 1 - head.len()]);
+        out.push('\n');
+        n += 1;
+    }
+    // Pad with one more, shorter, line so the length is exact.
+    let rest = PASTE_BYTES - PASTE_LAST.len() - out.len();
+    if rest > 0 {
+        out.push_str(&"x".repeat(rest - 1));
+        out.push('\n');
+    }
+    out.push_str(PASTE_LAST);
+    out
+}
+
+/// The paste case's script: ready at once; before any prompt, the paste as
+/// `user_message_chunk`s of [`LONG_CHUNK_BYTES`], then [`PASTE_REPLY`]; the
+/// first prompt ends the turn.
+pub fn paste_script(record: &Path, text: &str) -> String {
+    let send = |kind: &str, piece: &str| {
+        format!(
+            r#"send {{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{{"sessionUpdate":"{kind}","content":{{"type":"text","text":"{}"}}}}}}}}"#,
+            json_escape(piece)
+        )
+    };
+    let mut lines = vec![
+        format!("record {}", record.display()),
+        "expect initialize".to_string(),
+        r#"respond {"protocolVersion":1,"agentInfo":{"name":"Fake Agent","version":"1.0"}}"#.to_string(),
+        "expect session/new".to_string(),
+        r#"respond {"sessionId":"s1"}"#.to_string(),
+    ];
+    lines.extend(chunks(text, LONG_CHUNK_BYTES).into_iter().map(|piece| send("user_message_chunk", piece)));
+    lines.push(send("agent_message_chunk", PASTE_REPLY));
+    lines.push("expect session/prompt".to_string());
+    lines.push(r#"respond {"stopReason":"end_turn"}"#.to_string());
+    lines.join("\n") + "\n"
+}
+
+/// One sheet run: Brindle opens `Fake`, waits for the reply, clicks the
+/// trimmed message's button and quits one [`PASTE_INTERVAL`] later. Returns
+/// Brindle's own time to open the sheet, from its `agent sheet opened` log
+/// line: from the press to the end of the first frame that drew the sheet,
+/// its server stopped.
+fn paste_run(ctx: &Ctx, agent: &Path, label: &str) -> Result<f64> {
+    let (record, script_path) = (ctx.dir.join(format!("{label}.jsonl")), ctx.dir.join(format!("{label}.script")));
+    std::fs::write(&script_path, paste_script(&record, &paste())).map_err(|e| format!("writing the script: {e}"))?;
+    let interval = PASTE_INTERVAL.as_secs_f64().to_string();
+    let args = [
+        "agent", "Fake", "--no-restore", "--step-interval", &interval, "--wait-for", PASTE_REPLY, "--click", "@show-message:1", "--action",
+        "quit",
+    ];
+    let child = spawn_env(ctx, label, &config(agent, &script_path), &args, &[RENDER_LOG])?;
+    exited(ctx, child, label, EXIT_LIMIT)?;
+    let logs = ctx.dir.join(label);
+    std::fs::create_dir_all(&logs).map_err(|e| format!("creating {}: {e}", logs.display()))?;
+    crate::common::server::stop(&ctx.helper, &ctx.server_dir, &logs)?;
+    let log = std::fs::read_to_string(ctx.dir.join(format!("{label}.log"))).unwrap_or_default();
+    ensure!(!wait_gave_up(&log), "{label}: the reply never showed in the conversation; see {label}.log");
+    sheet_open_ms(&log).ok_or_else(|| format!("{label}: no `agent sheet opened` line before the quit; see {label}.log"))
+}
+
+/// The `agent sheet opened entry=E ms=M` line Brindle logged once a user
+/// message's sheet was out: `M`, the time from the press to the end of the
+/// first frame that drew it, in ms. `None` without one.
+pub fn sheet_open_ms(log: &str) -> Option<f64> {
+    let line = log.lines().find_map(|line| line.split_once("agent sheet opened ").map(|(_, rest)| rest))?;
+    line.split(' ').find_map(|word| word.strip_prefix("ms=")?.trim().parse::<f64>().ok())
+}
+
+pub fn user_paste(ctx: &Ctx) -> Result<Measured> {
+    let agent = fake_agent::find(&ctx.default_bin);
+    if let Err(why) = fake_agent::check(&agent, &ctx.default_bin) {
+        return Ok(Measured::Skip(why));
+    }
+    // The bench with the trimmed message in view.
+    let script_text = paste_script(&ctx.dir.join("agent.jsonl"), &paste());
+    let Measured::Latency(mut result) = agent_latency(ctx, &script_text, Some(PASTE_REPLY), None)? else {
+        return Err("the latency run measured no latency".into());
+    };
+    crate::common::server::stop(&ctx.helper, &ctx.server_dir, &ctx.dir)?;
+    // Then the sheet, in launches of its own: opening the whole message
+    // lays it out on the UI thread, and Brindle logs how long that took
+    // from the press to the end of the first frame (so within one frame
+    // interval of the stall). The median is kept.
+    let mut opened = Vec::new();
+    for run in 0..PASTE_RUNS {
+        opened.push(paste_run(ctx, &agent.path, &format!("sheet{run}"))?);
+    }
+    opened.sort_by(f64::total_cmp);
+    result.sheet_open_ms = Some(opened[PASTE_RUNS / 2]);
+    Ok(Measured::Latency(result))
+}
+
+/// The paste and its script (`--self-test`).
+pub fn self_test_paste() -> Result {
+    let text = paste();
+    ensure!(text.len() == PASTE_BYTES, "{} bytes, not {PASTE_BYTES}", text.len());
+    ensure!(text.is_ascii(), "the paste isn't ASCII");
+    ensure!(text.ends_with(PASTE_LAST) && text.matches(PASTE_LAST).count() == 1, "the last line isn't the paste's last");
+    ensure!(text.lines().count() > 10_000, "{} lines", text.lines().count());
+    ensure!(text.lines().take(200).all(|line| line.len() == PASTE_LINE - 1), "the first lines aren't {PASTE_LINE} wide");
+    ensure!(!text.lines().take(201).any(|line| line == PASTE_LAST), "the last line is in the trimmed bubble");
+    let script = paste_script(Path::new("/case/r.jsonl"), &text);
+    let lines: Vec<&str> = script.lines().collect();
+    let sends = lines.iter().filter(|line| line.contains("user_message_chunk")).count();
+    ensure!(sends == text.len().div_ceil(LONG_CHUNK_BYTES), "{sends} user sends");
+    let prompt = lines.iter().position(|line| *line == "expect session/prompt").ok_or("no prompt step")?;
+    let last_user = lines.iter().rposition(|line| line.contains("user_message_chunk")).ok_or("no user send")?;
+    let reply = lines.iter().position(|line| line.contains(PASTE_REPLY)).ok_or("no reply")?;
+    ensure!(last_user < reply && reply < prompt, "the paste, the reply, then the prompt");
+    ensure!(lines.iter().position(|line| *line == "expect session/new").is_some_and(|new| new + 1 < last_user), "sent before the session");
+    // Brindle's line of how long the sheet took.
+    let log = "x\n[DEBUG brindle::agent::view] agent sheet opened entry=1 ms=370.4\ny";
+    ensure!(sheet_open_ms(log) == Some(370.4), "{:?}", sheet_open_ms(log));
+    ensure!(sheet_open_ms("agent sheet opened entry=12 ms=5.0\n") == Some(5.0), "a line's end");
+    ensure!(sheet_open_ms("no line").is_none() && sheet_open_ms("agent sheet opened entry=1 ms=-\n").is_none(), "no time");
+    Ok(())
+}
+
 // `agent-start` (OpenSpec change `agents-fast-start`, decision 12): the
 // zone's start, as Brindle's own `agent start` line times it. One run has
 // the agent answer at once, the other holds it before `initialize` for
