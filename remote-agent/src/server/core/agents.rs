@@ -989,9 +989,7 @@ impl<L: EventLoop> Core<L> {
                 match platform::required_directory(spawn.cwd.as_deref(), &spawn.env) {
                     Some(cwd) => cwd,
                     None => {
-                        let wanted = spawn.cwd.as_deref().unwrap_or_default();
-                        let shown: String = wanted.chars().filter(|c| !c.is_control()).take(200).collect();
-                        let message = format!("{shown} isn't a directory here");
+                        let message = policy::not_a_directory(spawn.cwd.as_deref());
                         return self.send_client(client, error(Some(spawn.req), None, message));
                     }
                 }

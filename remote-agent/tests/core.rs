@@ -388,6 +388,54 @@ fn a_missing_command_is_an_error_naming_it() {
     assert_eq!(client.exit_code(session), Some(0));
 }
 
+/// A client session that prints its working directory and exits, in `cwd`,
+/// required when `required`, with `home` as its home directory.
+fn printing_cwd(cwd: &std::path::Path, required: bool, home: &std::path::Path) -> client::Spawn {
+    #[cfg(unix)]
+    let (mut spawn, home_var) = (client_shell("pwd"), "HOME");
+    #[cfg(windows)]
+    let (mut spawn, home_var) = (client_shell("cd"), "USERPROFILE");
+    spawn.cwd = Some(cwd.display().to_string());
+    spawn.cwd_required = required;
+    spawn.env.insert(home_var.into(), home.display().to_string());
+    spawn
+}
+
+/// `SPAWN`'s `cwd_required` (OpenSpec change `profiles-ask-directory`,
+/// task 3.1; the transcripts `client-spawn-cwd-required` and
+/// `client-spawn-cwd-required-missing`): a required directory that is one
+/// is the program's; one that isn't is refused naming it and no session
+/// starts; unrequired, a missing directory still starts the program in its
+/// home directory.
+#[test]
+fn a_required_terminal_directory_is_used_or_refused_never_swapped_for_home() {
+    let (dir, mut client) = core("required-cwd");
+    let (work, home, gone) = (dir.path.join("work-here"), dir.path.join("home-here"), dir.path.join("gone-here"));
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    let said = |output: &[u8]| String::from_utf8_lossy(output).into_owned();
+
+    let (session, _) = client.spawn(printing_cwd(&work, true, &home));
+    let (output, code) = client.output_and_exit(session);
+    assert_eq!(code, Some(0));
+    assert!(said(&output).contains("work-here"), "{}", said(&output));
+
+    match client.spawn_reply(printing_cwd(&gone, true, &home)) {
+        ToClient::Error(error) => {
+            assert_eq!((error.session, error.message), (None, format!("{} isn't a directory here", gone.display())));
+        }
+        other => panic!("expected ERROR, got {other:?}"),
+    }
+    assert!(client.list().is_empty(), "nothing was started");
+
+    let (session, _) = client.spawn(printing_cwd(&gone, false, &home));
+    let (output, code) = client.output_and_exit(session);
+    assert_eq!(code, Some(0));
+    assert!(!said(&output).contains("gone-here"), "{}", said(&output));
+    #[cfg(unix)]
+    assert!(said(&output).contains("home-here"), "{}", said(&output));
+}
+
 #[test]
 fn exit_statuses_reach_the_client() {
     let (_dir, mut client) = core("exit");

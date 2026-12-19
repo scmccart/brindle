@@ -287,6 +287,7 @@ mod tests {
             scrollback: 1000,
             policy: Policy::Detach,
             profile: None,
+            cwd_required: false,
         }
     }
 

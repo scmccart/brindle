@@ -29,6 +29,7 @@ fn request(command: &str, args: &[&str], env: BTreeMap<String, String>) -> Spawn
         scrollback: 0,
         policy: Policy::Kill,
         profile: Some("Shell".into()),
+        cwd_required: false,
     }
 }
 

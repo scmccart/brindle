@@ -946,6 +946,7 @@ mod tests {
             scrollback: 0,
             policy: client::Policy::Kill,
             profile: Some("Shell".into()),
+            cwd_required: false,
         };
         let mut terminal = real.spawn_terminal(&connection, request);
         terminal.session.input(b"hello\r");

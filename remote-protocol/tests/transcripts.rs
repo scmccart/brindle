@@ -314,6 +314,15 @@ fn cwd_required_form(spawn: &client::SpawnAgent) -> &'static str {
 const CWD_REQUIRED_FORMS: &[&str] =
     &["client::SpawnAgent.cwd_required=true", "client::SpawnAgent.cwd_required=false"];
 
+/// Whether a terminal `SPAWN` requires its directory (`profiles-ask-directory`).
+fn spawn_cwd_required_form(spawn: &client::Spawn) -> &'static str {
+    match spawn.cwd_required {
+        true => "client::Spawn.cwd_required=true",
+        false => "client::Spawn.cwd_required=false",
+    }
+}
+const SPAWN_CWD_REQUIRED_FORMS: &[&str] = &["client::Spawn.cwd_required=true", "client::Spawn.cwd_required=false"];
+
 /// A session meta's `share` (`agents-shared-process`), when it reads.
 fn meta_share(meta: &serde_json::Value) -> Option<holder::Share> {
     holder::SessionMeta::from_value(meta).ok().and_then(|meta| meta.share)
@@ -453,6 +462,7 @@ fn expected_forms() -> Vec<&'static str> {
         FIND_DIRS_FORMS,
         CLEAR_FORMS,
         CWD_REQUIRED_FORMS,
+        SPAWN_CWD_REQUIRED_FORMS,
         ALONE_FORMS,
         DIRS_PARTIAL_FORMS,
         PARTIAL_FORMS,
@@ -525,6 +535,7 @@ impl Step {
                 let mut forms = vec![to_core_form(message)];
                 if let client::ToCore::Spawn(spawn) = message {
                     forms.push(policy_form(&spawn.policy));
+                    forms.push(spawn_cwd_required_form(spawn));
                 }
                 if let client::ToCore::Kill(kill) = message {
                     forms.push(kill_target_form(&kill.target));
@@ -1099,6 +1110,7 @@ fn spawn_message(req: u64, command: &str, policy: Policy) -> client::Spawn {
         scrollback: 10_000,
         policy,
         profile: None,
+        cwd_required: false,
     }
 }
 
@@ -1986,6 +1998,7 @@ fn transcripts() -> Vec<Transcript> {
     .chain(client_terminal_transcripts())
     .chain(file_search_transcripts())
     .chain(directory_transcripts())
+    .chain(required_directory_transcripts())
     .chain(title_transcripts())
     .chain(plan_transcripts())
     .chain(air_transcripts())
@@ -4206,6 +4219,7 @@ fn file_search_transcripts() -> Vec<Transcript> {
                     scrollback: 1000,
                     policy: Policy::Kill,
                     profile: None,
+                    cwd_required: false,
                 })),
                 spawned(4, 2, 5001),
                 find(5, 2, "ma"),
@@ -4391,6 +4405,47 @@ fn directory_transcripts() -> Vec<Transcript> {
                     ..Default::default()
                 })),
                 error(Some(2), None, "/home/u/gone isn't a directory"),
+            ],
+        },
+    ]
+}
+
+/// A terminal `SPAWN` of the login shell in `cwd`, required when `required`
+/// (`profiles-ask-directory`).
+fn spawn_in(req: u64, cwd: &str, required: bool) -> Step {
+    c(client::ToCore::Spawn(client::Spawn {
+        cwd: Some(cwd.into()),
+        cwd_required: required,
+        ..spawn_message(req, "/bin/bash", Policy::Kill)
+    }))
+}
+
+/// Transcripts added by `profiles-ask-directory`, amending the released
+/// protocol 4 in place (its design decision 5): `SPAWN`'s `cwd_required`.
+fn required_directory_transcripts() -> Vec<Transcript> {
+    vec![
+        Transcript {
+            name: "client-spawn-cwd-required",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 SPAWN with a required directory that is one: the field is set only when true, and the shell starts there.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                spawn_in(1, "/srv/app", true),
+                spawned(1, 1, 5000),
+                spawn_in(2, "/srv/app", false),
+                spawned(2, 2, 5001),
+            ],
+        },
+        Transcript {
+            name: "client-spawn-cwd-required-missing",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 SPAWN with a required directory that isn't one: refused with an ERROR naming it, and no session is started.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                spawn_in(1, "/srv/gone", true),
+                error(Some(1), None, "/srv/gone isn't a directory here"),
             ],
         },
     ]

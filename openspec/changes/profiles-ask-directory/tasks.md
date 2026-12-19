@@ -7,7 +7,7 @@ Before starting:
 
 ## 1. Shared contracts
 
-- [ ] 1.1 Add `Spawn.cwd_required` (`remote-protocol/src/client.rs`, `default`, omitted when false) and document it under protocol 4's amendments in the module notes (design decision 5). Verify with the transcript `client-spawn-cwd-required` in `remote-protocol/tests/transcripts.rs` (a fixture under `tests/fixtures/`), the existing `SPAWN` transcripts unchanged byte for byte, and a fuzz seed with the field in `fuzz.rs`.
+- [x] 1.1 Add `Spawn.cwd_required` (`remote-protocol/src/client.rs`, `default`, omitted when false) and document it under protocol 4's amendments in the module notes (design decision 5). Verify with the transcript `client-spawn-cwd-required` in `remote-protocol/tests/transcripts.rs` (a fixture under `tests/fixtures/`), the existing `SPAWN` transcripts unchanged byte for byte, and a fuzz seed with the field in `fuzz.rs`.
 
 ## 2. Pure code
 
@@ -15,11 +15,11 @@ Before starting:
 - [ ] 2.2 Add `AskCwd::{KindDefault, Always, Never}` and `Profile.ask_cwd` (`src/config.rs`, decision 1). Verify with unit tests: absent, `true` and `false` parse to the three; a string is a type error naming the key.
 - [ ] 2.3 Replace `launch::agent_start` with `zone_start` (decision 2), taking an `Opener`, add `LaunchWith::Scripted` (launched by `brindle terminal` without `-e` and by a restored tab with no record), and give `zone_tree::split_dir` the `AskCwd`. Verify with table unit tests over kind × `AskCwd` × pins × `Opener` × `has_tabs` (a terminal with `Always` asks from a window with a tab; never for the first tab, a restore or a launch command; `Never` never asks; `KindDefault` keeps today's rows), and split tests (`Always` asks on the same host; `Never` starts in the default on another host).
 - [ ] 2.4 Add the `profile directory` row to `DirectoryModel` (decision 3), first and not repeated below. Verify with unit tests: with a profile `cwd` and an active zone, the profile row first and highlighted; without one, today's order; the row equal to a recent directory listed once.
-- [ ] 2.5 Add `Requested::Chosen` and `Source::Chosen` to `start_dir` (with `spawn_request` returning the `Source` and `with_checked_dir` taking it, as `remotes-default-directory` built them before dropping the unused variant), and make the start request from a palette choice carry it and `cwd_required` for a terminal, `~` without it for the `~` row, and leave a chosen local directory unchecked by `with_checked_dir` (decision 4). Verify with unit tests of `spawn_request` and `SpawnRequest::remote` for a chosen directory, the home row and a non-chosen one.
+- [ ] 2.5 Add `Requested::Chosen` and `Source::Chosen` to `start_dir` (`spawn_request` setting the request's `cwd_required` from `Source::Chosen`, and `with_checked_dir` leaving a required directory alone: the request already carries the one fact, so the `Source` isn't passed again), and make the start request from a palette choice carry it and `cwd_required` for a terminal, `~` without it for the `~` row, and leave a chosen local directory unchecked by `with_checked_dir` (decision 4). Verify with unit tests of `spawn_request` and `SpawnRequest::remote` for a chosen directory, the home row and a non-chosen one.
 
 ## 3. The core (`brindle-remote-agent`)
 
-- [ ] 3.1 In the core's terminal `client_spawn`, check a required directory with `platform::required_directory` and answer `ERROR "<dir> isn't a directory here"` without starting, as `client_spawn_agent` does; send the checked absolute directory to the holder. Verify with real-process tests in `remote-agent/tests/core.rs`: a required present directory starts there; a required missing one is refused with no session (the transcript `client-spawn-cwd-required-missing`); an unrequired missing one starts in home.
+- [x] 3.1 In the core's terminal `client_spawn`, check a required directory with `platform::required_directory` and answer `ERROR "<dir> isn't a directory here"` without starting, as `client_spawn_agent` does; send the checked absolute directory to the holder. Verify with real-process tests in `remote-agent/tests/core.rs`: a required present directory starts there; a required missing one is refused with no session (the transcript `client-spawn-cwd-required-missing`); an unrequired missing one starts in home.
 
 ## 4. Brindle's shell
 

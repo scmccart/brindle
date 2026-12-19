@@ -13,7 +13,7 @@
 //! |-----:|-----------------|---------------|----------------------------------------------------------------|
 //! |    1 | `DATA`          | both          | session, bytes                                                 |
 //! |    2 | `HELLO`         | client → core | `min, max, client_version, client_token, linger_secs?, process_info?` |
-//! |    3 | `SPAWN`         | client → core | `req, command, args, cwd, env, cols, rows, cell_w, cell_h, scrollback, policy, profile?` |
+//! |    3 | `SPAWN`         | client → core | `req, command, args, cwd, env, cols, rows, cell_w, cell_h, scrollback, policy, profile?, cwd_required?` |
 //! |    4 | `RESIZE`        | client → core | `session, cols, rows, cell_w, cell_h`                          |
 //! |    5 | `CLOSE`         | client → core | `session`                                                      |
 //! |    6 | `ATTACH`        | client → core | `req, session, cols, rows, page?`                              |
@@ -392,6 +392,16 @@
 //!   session joins (a profile's `share_process = false`); left out, the
 //!   session shares, so an older client's requests do. A core from before
 //!   it ignores the field and never shares. `WELCOME` gains no flag.
+//! - Required terminal directories (OpenSpec change
+//!   `profiles-ask-directory`, its design decision 5, amending the released
+//!   protocol 4 in place, the user's decision as its only consumer):
+//!   `SPAWN`'s `cwd_required` makes the core refuse a terminal start whose
+//!   `cwd` (with `~` the user's home) isn't an absolute directory there,
+//!   with an `ERROR` naming it (`<dir> isn't a directory here`), rather than
+//!   start the program in its home directory, as `SPAWN_AGENT`'s does. A
+//!   core from before it ignores the field and starts the program in home,
+//!   as it did; a core that knows it speaks 4, so a client sets it whatever
+//!   the link agreed. `WELCOME` gains no flag.
 //!
 //! A client below 4 isn't shown agent sessions, and is refused an `ATTACH`
 //! of one with an `ERROR` naming the session. Nothing else differs from
@@ -644,6 +654,13 @@ pub struct Spawn {
     /// The client's name for what started the session (a profile).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// Whether `cwd` must be an absolute directory on the server's host,
+    /// with `~` the user's home (OpenSpec change `profiles-ask-directory`,
+    /// amending protocol 4 in place): left out, one that isn't starts the
+    /// program in the home directory; set, the server refuses the start
+    /// with an `ERROR` naming it, as `SPAWN_AGENT`'s `cwd_required` does.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cwd_required: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2585,6 +2602,23 @@ pub(crate) mod samples {
                 scrollback: 10_000,
                 policy: Policy::Detach,
                 profile: Some("Shell".into()),
+                cwd_required: false,
+            }),
+            // A directory chosen in the palette (`profiles-ask-directory`).
+            ToCore::Spawn(Spawn {
+                req: 2,
+                command: None,
+                args: Vec::new(),
+                cwd: Some("/srv/app".into()),
+                env: BTreeMap::new(),
+                cols: 80,
+                rows: 24,
+                cell_w: 0,
+                cell_h: 0,
+                scrollback: 1000,
+                policy: Policy::Kill,
+                profile: Some("Project".into()),
+                cwd_required: true,
             }),
             ToCore::Data(Data {
                 session: 7,
@@ -3411,6 +3445,7 @@ mod tests {
                 scrollback: 0,
                 policy: Policy::Kill,
                 profile: None,
+                cwd_required: false,
             })
         );
         let frame = Frame::new(MSG_ERROR, br#"{"message":"m"}"#.to_vec()).unwrap();

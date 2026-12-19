@@ -180,6 +180,7 @@ impl Served {
             scrollback: 0,
             policy: Policy::Kill,
             profile: Some("Shell".into()),
+            cwd_required: false,
         };
         let connection = self.connection.clone();
         let session = Session::start_with(move || Ok(connection), request, Box::new(watched));

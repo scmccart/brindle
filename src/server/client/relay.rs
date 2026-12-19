@@ -446,14 +446,18 @@ impl SpawnRequest {
     /// resolved `start_dir::StartDir`'s `dir`: `~` when nothing names one,
     /// which the holder expands, falling back to home for a directory that
     /// isn't there; OpenSpec change `remotes-default-directory`, decision
-    /// 2); and [`child_env`] as the environment, which the connection puts
-    /// over the endpoint's.
+    /// 2), required when `cwd_required` (a directory chosen in the
+    /// directory palette, which the core refuses rather than start in home:
+    /// OpenSpec change `profiles-ask-directory`, decision 4); and
+    /// [`child_env`] as the environment, which the connection puts over the
+    /// endpoint's.
     ///
     /// [`child_env`]: crate::session_env::child_env
     pub fn remote(
         profile: &Profile,
         command: Option<(String, Vec<String>)>,
         cwd: String,
+        cwd_required: bool,
         size: GridSize,
         scrollback: u32,
         policy: Policy,
@@ -475,6 +479,7 @@ impl SpawnRequest {
             scrollback,
             policy,
             profile: Some(profile.name.clone()),
+            cwd_required,
         }
     }
 }
@@ -508,7 +513,7 @@ mod tests {
     #[test]
     fn a_remote_request_leaves_the_shell_to_the_endpoint_and_always_names_a_directory() {
         let size = GridSize::default();
-        let request = SpawnRequest::remote(&profile(), None, "~".into(), size, 1000, Policy::Detach);
+        let request = SpawnRequest::remote(&profile(), None, "~".into(), false, size, 1000, Policy::Detach);
         // No command: the holder runs the login shell.
         assert_eq!(request.command, None);
         assert!(request.args.is_empty());
@@ -519,6 +524,7 @@ mod tests {
         assert_eq!((request.cols, request.rows, request.cell_w, request.cell_h), (80, 24, 8, 16));
         assert_eq!((request.scrollback, request.policy), (1000, Policy::Detach));
         assert_eq!(request.profile.as_deref(), Some("A8"));
+        assert!(!request.cwd_required);
 
         // The directory goes as given: `~` is the endpoint's, and the profile's
         // own `cwd` is `start_dir`'s to place, not this builder's.
@@ -526,22 +532,34 @@ mod tests {
         with_dir.cwd = Some("~/src".into());
         with_dir.command = Some("htop".into());
         with_dir.args = vec!["-d".into(), "10".into()];
-        let request = SpawnRequest::remote(&with_dir, None, "~/src".into(), size, 0, Policy::Detach);
+        let request = SpawnRequest::remote(&with_dir, None, "~/src".into(), false, size, 0, Policy::Detach);
         assert_eq!((request.command.as_deref(), request.args.as_slice()), (Some("htop"), &["-d".to_string(), "10".to_string()][..]));
         assert_eq!(request.cwd.as_deref(), Some("~/src"));
-        let request = SpawnRequest::remote(&with_dir, None, "/srv/app".into(), size, 0, Policy::Detach);
+        let request = SpawnRequest::remote(&with_dir, None, "/srv/app".into(), false, size, 0, Policy::Detach);
         assert_eq!(request.cwd.as_deref(), Some("/srv/app"));
 
         // An empty command is none.
         let empty = Profile { command: Some(String::new()), ..profile() };
-        assert_eq!(SpawnRequest::remote(&empty, None, "~".into(), size, 0, Policy::Detach).command, None);
+        assert_eq!(SpawnRequest::remote(&empty, None, "~".into(), false, size, 0, Policy::Detach).command, None);
 
         // A split's directory is sent unchecked: it needn't exist here.
         let command = Some(("tail".to_string(), vec!["-f".to_string(), "syslog".to_string()]));
-        let request = SpawnRequest::remote(&with_dir, command, "/srv/old".into(), size, 0, Policy::Kill);
+        let request = SpawnRequest::remote(&with_dir, command, "/srv/old".into(), false, size, 0, Policy::Kill);
         assert_eq!(request.cwd.as_deref(), Some("/srv/old"));
         assert_eq!(request.command.as_deref(), Some("tail"));
         assert_eq!(request.policy, Policy::Kill);
+    }
+
+    /// A directory chosen in the directory palette goes required, so the
+    /// core refuses it rather than start in home (`profiles-ask-directory`,
+    /// decision 4); the encoding of an unrequired one is unchanged.
+    #[test]
+    fn a_chosen_remote_directory_is_sent_required() {
+        let size = GridSize::default();
+        let request = SpawnRequest::remote(&profile(), None, "/srv/app".into(), true, size, 0, Policy::Detach);
+        assert_eq!((request.cwd.as_deref(), request.cwd_required), (Some("/srv/app"), true));
+        let request = SpawnRequest::remote(&profile(), None, "~".into(), false, size, 0, Policy::Detach);
+        assert_eq!((request.cwd.as_deref(), request.cwd_required), (Some("~"), false));
     }
 
     /// A command that writes `text` to stderr and exits with `code`.
