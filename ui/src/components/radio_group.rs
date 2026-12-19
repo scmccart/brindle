@@ -15,6 +15,14 @@
 //!
 //! Brindle addition (G27): `RadioGroup::on_focus_row`, the group telling its owner the row its focus moved to, for a choice preview (`ChoicePreview`).
 //! Brindle addition (G28): `RadioGroup::other`, a last `Other` row holding an input inline after its label.
+//! Brindle addition (G32): `RadioGroup::number_keys`, digits 1 to 9 choosing the Nth enabled row while the group has focus.
+//!
+//! Number keys ([`radio_digit`], opted into by [`RadioGroup::number_keys`]):
+//! 1 to 9 choose the Nth enabled row, the `Other` row counted last; a digit
+//! past the last row, and a digit pressed with a modifier, are left alone,
+//! and so is every digit typed in the `Other` row's input (the group's
+//! keys run only while the group itself has focus). The owner is told the
+//! row a digit chose, so it can focus the `Other` row's input.
 //!
 //! The `Other` row ([`RadioOther`], OpenSpec change
 //! `agents-form-elicitation`, G28) is the last row, reached by the arrows
@@ -67,6 +75,15 @@ pub fn radio_step(enabled: &[bool], current: Option<usize>, forward: bool) -> Op
         .find(|&at| enabled.get(at).copied().unwrap_or(false))
 }
 
+/// The row a digit key chooses (G32): `key` `1` to `9` is the Nth enabled
+/// row, counting enabled rows only; none for any other key or a digit past
+/// the last enabled row.
+pub fn radio_digit(enabled: &[bool], key: &str) -> Option<usize> {
+    let mut chars = key.chars();
+    let digit = chars.next().filter(|_| chars.next().is_none())?.to_digit(10).filter(|digit| *digit >= 1)? as usize;
+    enabled.iter().enumerate().filter(|(_, on)| **on).map(|(at, _)| at).nth(digit - 1)
+}
+
 /// The row the group's focus is on: the chosen one when it is enabled,
 /// else the first enabled one.
 pub fn radio_focused(enabled: &[bool], chosen: Option<usize>) -> Option<usize> {
@@ -97,6 +114,7 @@ pub struct RadioGroup {
     chosen: Option<SharedString>,
     on_choose: Option<OnChoose>,
     on_focus_row: Option<OnChoose>,
+    on_digit: Option<OnChoose>,
     hit_targets: Option<KeyNamer>,
     required: bool,
     error: Option<SharedString>,
@@ -118,6 +136,7 @@ impl RadioGroup {
             chosen: None,
             on_choose: None,
             on_focus_row: None,
+            on_digit: None,
             hit_targets: None,
             required: false,
             error: None,
@@ -150,6 +169,15 @@ impl RadioGroup {
     /// group, the focused row is [`radio_focused`]'s.
     pub fn on_focus_row(mut self, on_focus_row: impl Fn(&SharedString, &mut Window, &mut App) + 'static) -> Self {
         self.on_focus_row = Some(Rc::new(on_focus_row));
+        self
+    }
+
+    /// Turns the number keys on (G32): 1 to 9 choose the Nth enabled row
+    /// ([`radio_digit`]) while the group has focus, and `on_digit` is told
+    /// the key of the row a digit chose, after the choice, so the owner can
+    /// move focus into the `Other` row's input.
+    pub fn number_keys(mut self, on_digit: impl Fn(&SharedString, &mut Window, &mut App) + 'static) -> Self {
+        self.on_digit = Some(Rc::new(on_digit));
         self
     }
 
@@ -319,7 +347,7 @@ impl RenderOnce for RadioGroup {
                 .child(text)
                 .maybe_hit_target(name)
         });
-        let (on_key, on_focus_row) = (self.on_choose, self.on_focus_row);
+        let (on_key, on_focus_row, on_digit) = (self.on_choose, self.on_focus_row, self.on_digit);
         let group_focus = self.focus.clone();
         div()
             .id(self.id)
@@ -335,10 +363,13 @@ impl RenderOnce for RadioGroup {
                 if keystroke.modifiers.modified() || !group_focus.is_focused(window) {
                     return;
                 }
+                let by_digit = on_digit.as_ref().and_then(|_| radio_digit(&enabled, &keystroke.key));
                 let target = match keystroke.key.as_str() {
                     "up" | "left" => radio_step(&enabled, focused_at, false),
                     "down" | "right" => radio_step(&enabled, focused_at, true),
                     "space" => focused_at,
+                    // A digit past the last row is nobody's.
+                    _ if by_digit.is_some() => by_digit,
                     _ => return,
                 };
                 // G27: the owner hears where the focus went first.
@@ -349,6 +380,9 @@ impl RenderOnce for RadioGroup {
                 }
                 if let (Some(at), Some(on_choose)) = (target, &on_key) {
                     on_choose(&keys[at], window, cx);
+                }
+                if let (Some(at), Some(on_digit)) = (by_digit, &on_digit) {
+                    on_digit(&keys[at], window, cx);
                 }
                 cx.stop_propagation();
             })
@@ -472,7 +506,7 @@ mod tests {
             let items = ["small", "large"]
                 .map(|key| RadioItem { key: key.into(), label: key.to_uppercase().into(), description: None, disabled: false })
                 .to_vec();
-            let (chose, moved) = (self.log.clone(), self.log.clone());
+            let (chose, moved, digits) = (self.log.clone(), self.log.clone(), self.log.clone());
             let this = cx.weak_entity();
             let other = RadioOther {
                 key: "custom".into(),
@@ -485,6 +519,7 @@ mod tests {
                     .other(other)
                     .chosen(self.chosen.clone())
                     .on_focus_row(move |key, _, _| moved.borrow_mut().push(format!("focus {key}")))
+                    .number_keys(move |key, _, _| digits.borrow_mut().push(format!("digit {key}")))
                     .on_choose(move |key, _, cx| {
                         chose.borrow_mut().push(format!("choose {key}"));
                         let key = key.clone();
@@ -539,6 +574,43 @@ mod tests {
         assert_eq!(log.borrow().len(), before, "the group took no key from the input");
         assert_eq!(input.read_with(cx, |input, _| input.text().to_string()), "Huge ");
         assert_eq!(host.read_with(cx, |host, _| host.chosen.clone()), Some("custom".into()), "typing chose it");
+    }
+
+    /// G32: 1 to 9 choose the Nth enabled row, the `Other` row last, and
+    /// tell the owner; a digit past the last row, a digit with a modifier
+    /// and a digit typed in the `Other` row's input do nothing to the group.
+    #[test]
+    fn digits_choose_the_nth_row_and_the_others_input_keeps_them() {
+        let enabled = [true, false, true, true];
+        assert_eq!([radio_digit(&enabled, "1"), radio_digit(&enabled, "2"), radio_digit(&enabled, "3")], [Some(0), Some(2), Some(3)]);
+        for none in ["4", "9", "0", "a", "10", "", "up"] {
+            assert_eq!(radio_digit(&enabled, none), None, "{none:?}");
+        }
+
+        let mut app = test_support::app();
+        let log = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let (host, cx) = app.add_window_view({
+            let log = log.clone();
+            move |_, cx| {
+                let input = cx.new(|cx| TextInput::new("", cx).with_name("Other"));
+                OtherHost { focus: cx.focus_handle(), input, chosen: Some("small".into()), log }
+            }
+        });
+        let (focus, input) = host.read_with(cx, |host, _| (host.focus.clone(), host.input.clone()));
+        cx.update(|window, cx| window.focus(&focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("2");
+        assert_eq!(log.borrow().as_slice(), ["focus large", "choose large", "digit large"]);
+        cx.simulate_keystrokes("3");
+        assert_eq!(&log.borrow()[3..], ["focus custom", "choose custom", "digit custom"], "the Other row counts last");
+        let before = log.borrow().len();
+        cx.simulate_keystrokes("9 4 0 ctrl-1 alt-1");
+        assert_eq!(log.borrow().len(), before, "past the last row, and with a modifier: ignored");
+        let handle = input.read_with(cx, |input, cx| input.focus_handle(cx));
+        cx.update(|window, cx| window.focus(&handle, cx));
+        cx.simulate_keystrokes("2 1");
+        assert_eq!(log.borrow().len(), before, "digits typed in the input aren't the group's");
+        assert_eq!(input.read_with(cx, |input, _| input.text().to_string()), "21");
     }
 
     struct LoginHost(FocusHandle);

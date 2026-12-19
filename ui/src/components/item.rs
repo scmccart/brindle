@@ -21,19 +21,31 @@
 //! Accessibility: no role (shadcn's Item is a `div`); an owner that makes
 //! it an alert or a group says so on its own element (a confirmation).
 //!
-//! Brindle addition (G34): `ItemGroup::listbox`, a group that is a listbox of the owner's name, its items options.
-//! Brindle addition (G34): `Item::option`, an item that is an option of such a group: its node, its place in the set, its selected state and a spoken description.
+//! What an item is, and what a group is, is one closed enum each
+//! ([`ItemRole`], [`GroupRole`]), so an item can't be an option and a
+//! button at once, nor a group a listbox and a list (`types R1`). Both are
+//! `Plain` unless the owner sets a role with one of the builders below.
+//!
+//! Brindle addition (G34): `ItemGroup::listbox`, a group that is a listbox of the owner's name, its items options (`GroupRole::ListBox`).
+//! Brindle addition (G34): `Item::option`, an item that is an option of such a group: its node, its place in the set, its selected state and a spoken description (`ItemRole::Option`).
+//! Brindle addition (G32): `Item::button`, an item that is one focusable button: the owner's focus handle, a press on enter, space and a primary click, a button node named by the owner (`ItemRole::Button`).
+//! Brindle addition (G32): `ItemGroup::list`, a group that is a list, each of its items a list item (`GroupRole::List`).
 //!
 //! The owner of a listbox draws the selected option in the `Muted` variant
-//! and moves the selection with its own keys; the items take no focus.
+//! and moves the selection with its own keys; the items take no focus. A
+//! button item is a keyboard stop of the owner's, as `Button`s are.
+
+use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ElementId, Hsla, InteractiveElement, IntoElement, Orientation, ParentElement, RenderOnce,
-    SharedString, Styled, Window, div, prelude::FluentBuilder, rems,
+    AnyElement, App, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, MouseButton, Orientation, ParentElement,
+    RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder, rems,
 };
 
 use crate::a11y::{Role, Semantic as _, Semantics, SetPosition};
+use crate::components::{ACTIVATION_KEYS, ClickHandler, FocusRing as _, activates};
 use crate::icon::{Icon, IconElement};
+use crate::primitives::focus_visible::{focus_from_pointer, modality, shows_ring};
 use crate::theme::ActiveTheme;
 
 /// An item's variant.
@@ -109,6 +121,67 @@ pub fn item_listbox_semantics(name: &SharedString) -> Semantics {
     Semantics::new(Role::ListBox).name(name.clone()).orientation(Orientation::Vertical)
 }
 
+/// An item as one focusable button (Brindle addition G32): the element id
+/// its node keeps across frames, the name a screen reader says (the item's
+/// own text isn't read for it), the owner's focus handle, and what a press
+/// runs: a primary click, or enter or space while the item has focus.
+pub struct ItemButton {
+    id: ElementId,
+    name: SharedString,
+    focus: FocusHandle,
+    on_click: ClickHandler,
+}
+
+impl ItemButton {
+    pub fn new(
+        id: impl Into<ElementId>,
+        name: impl Into<SharedString>,
+        focus: &FocusHandle,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self { id: id.into(), name: name.into(), focus: focus.clone(), on_click: Box::new(on_click) }
+    }
+}
+
+/// The node of an item that is a button: shadcn's Item rendered as a link
+/// (`asChild`) is an interactive element, so a button named by the owner.
+pub fn item_button_semantics(name: &SharedString) -> Semantics {
+    Semantics::new(Role::Button).name(name.clone())
+}
+
+/// The node of an item of a list group: a list item at its place of
+/// `count`.
+pub fn list_item_semantics(ix: usize, count: usize) -> Semantics {
+    Semantics::new(Role::ListItem).set(SetPosition::of_index(ix, count))
+}
+
+/// The node of a list group: a vertical list.
+pub fn item_list_semantics() -> Semantics {
+    Semantics::new(Role::List).orientation(Orientation::Vertical)
+}
+
+/// What an item is to assistive technology and the keyboard: one of these,
+/// never two.
+pub enum ItemRole {
+    /// shadcn's `div`: no role, no focus.
+    Plain,
+    /// An option of a [`GroupRole::ListBox`] group (G34).
+    Option(ItemOption),
+    /// One focusable button (G32).
+    Button(ItemButton),
+}
+
+/// What a group of items is to assistive technology.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GroupRole {
+    /// shadcn's `div`: no role.
+    Plain,
+    /// A listbox named by the owner, its items options (G34).
+    ListBox(SharedString),
+    /// A list, its items list items (G32).
+    List,
+}
+
 #[derive(IntoElement)]
 pub struct Item {
     variant: ItemVariant,
@@ -122,7 +195,7 @@ pub struct Item {
     actions: Vec<AnyElement>,
     footer: bool,
     selector: Option<&'static str>,
-    option: Option<ItemOption>,
+    role: ItemRole,
 }
 
 impl Item {
@@ -139,14 +212,21 @@ impl Item {
             actions: Vec::new(),
             footer: false,
             selector: None,
-            option: None,
+            role: ItemRole::Plain,
         }
     }
 
     /// Makes the item an option of an [`ItemGroup::listbox`] (Brindle
-    /// addition G34).
+    /// addition G34), in place of any role it had.
     pub fn option(mut self, option: ItemOption) -> Self {
-        self.option = Some(option);
+        self.role = ItemRole::Option(option);
+        self
+    }
+
+    /// Makes the item one focusable button (Brindle addition G32), in
+    /// place of any role it had.
+    pub fn button(mut self, button: ItemButton) -> Self {
+        self.role = ItemRole::Button(button);
         self
     }
 
@@ -214,12 +294,24 @@ impl ParentElement for Item {
     }
 }
 
+/// What an item's frame is given, once its role and its text are known.
+enum Applied {
+    Plain,
+    Option(ElementId, Semantics),
+    Button(ItemButton),
+}
+
 impl RenderOnce for Item {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
-        let option = self.option.as_ref().map(|option| {
-            (option.id.clone(), item_option_semantics(self.title.as_ref(), self.description.as_ref(), option))
-        });
+        let applied = match self.role {
+            ItemRole::Plain => Applied::Plain,
+            ItemRole::Option(option) => Applied::Option(
+                option.id.clone(),
+                item_option_semantics(self.title.as_ref(), self.description.as_ref(), &option),
+            ),
+            ItemRole::Button(button) => Applied::Button(button),
+        };
         let media = self.media.map(|media| {
             // size-8 border rounded-sm bg-muted, the icon size-4.
             div()
@@ -309,9 +401,27 @@ impl RenderOnce for Item {
             ItemSize::Sm => frame.py_3().px_4().gap_2p5(),
             ItemSize::Xs => frame.py_2().px_3().gap_2(),
         };
-        match option {
-            Some((id, semantics)) => frame.id(id).semantics(&semantics).into_any_element(),
-            None => frame.into_any_element(),
+        match applied {
+            Applied::Plain => frame.into_any_element(),
+            Applied::Option(id, semantics) => frame.id(id).semantics(&semantics).into_any_element(),
+            Applied::Button(button) => {
+                // A link-like row: the accent on hover (`[a]:hover:bg-accent/50`),
+                // the ring when the keyboard focuses it, a press that
+                // focuses it as a pointer does, and enter and space as a
+                // click.
+                let focus = button.focus;
+                let focused = focus.is_focused(window);
+                let ring_shown = shows_ring(focused, modality(window, cx), false);
+                let hover = t.accent.opacity(0.5);
+                let frame = frame
+                    .id(button.id)
+                    .semantics(&item_button_semantics(&button.name))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .track_focus(&focus)
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| focus_from_pointer(&focus, window, cx));
+                activates(frame, &ACTIVATION_KEYS, button.on_click).focus_ring(ring_shown, t.ring, window).into_any_element()
+            }
         }
     }
 }
@@ -322,14 +432,14 @@ impl RenderOnce for Item {
 pub struct ItemGroup {
     id: ElementId,
     size: ItemSize,
-    listbox: Option<SharedString>,
+    role: GroupRole,
     children: Vec<AnyElement>,
 }
 
 impl ItemGroup {
     /// `id` gives the group its node, so it is unique among its siblings.
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), size: ItemSize::Default, listbox: None, children: Vec::new() }
+        Self { id: id.into(), size: ItemSize::Default, role: GroupRole::Plain, children: Vec::new() }
     }
 
     /// The size of the group's items, which gives the gap between them.
@@ -339,9 +449,17 @@ impl ItemGroup {
     }
 
     /// Makes the group a listbox named `name` whose items are options
-    /// ([`Item::option`]); Brindle addition G34.
+    /// ([`Item::option`]); Brindle addition G34. In place of any role it
+    /// had.
     pub fn listbox(mut self, name: impl Into<SharedString>) -> Self {
-        self.listbox = Some(name.into());
+        self.role = GroupRole::ListBox(name.into());
+        self
+    }
+
+    /// Makes the group a list, each child a list item (Brindle addition
+    /// G32), in place of any role it had.
+    pub fn list(mut self) -> Self {
+        self.role = GroupRole::List;
         self
     }
 }
@@ -354,17 +472,31 @@ impl ParentElement for ItemGroup {
 
 impl RenderOnce for ItemGroup {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let group = div().id(self.id).flex().flex_col().w_full().min_w_0();
+        let group = div().id(self.id.clone()).flex().flex_col().w_full().min_w_0();
         let group = match self.size {
             ItemSize::Default => group.gap_4(),
             ItemSize::Sm => group.gap_2p5(),
             ItemSize::Xs => group.gap_2(),
         };
-        let group = match &self.listbox {
-            Some(name) => group.semantics(&item_listbox_semantics(name)),
-            None => group,
-        };
-        group.children(self.children)
+        match &self.role {
+            GroupRole::Plain => group.children(self.children),
+            GroupRole::ListBox(name) => group.semantics(&item_listbox_semantics(name)).children(self.children),
+            GroupRole::List => {
+                // Each child is one list item: a node of its own around it,
+                // keyed by its place under the group's id.
+                let count = self.children.len();
+                let id = Arc::new(self.id);
+                let items = self.children.into_iter().enumerate().map(|(ix, child)| {
+                    div()
+                        .id(ElementId::NamedChild(id.clone(), format!("list-item-{ix}").into()))
+                        .semantics(&list_item_semantics(ix, count))
+                        .w_full()
+                        .min_w_0()
+                        .child(child)
+                });
+                group.semantics(&item_list_semantics()).children(items)
+            }
+        }
     }
 }
 
@@ -466,6 +598,91 @@ mod tests {
             let (a, b) = (cx.debug_bounds("row-a").expect("a"), cx.debug_bounds("row-b").expect("b"));
             assert_eq!(f32::from(b.top() - a.bottom()), gap, "{size:?}");
         }
+    }
+
+    /// G32: an item has one role and a group has one, the builder set last
+    /// winning; G34's builders set their arms.
+    #[test]
+    fn an_item_and_a_group_each_hold_one_role() {
+        let focus = |cx: &mut gpui::App| cx.focus_handle();
+        let mut app = test_support::app();
+        app.update(|cx| {
+            let handle = focus(cx);
+            let item = Item::new();
+            assert!(matches!(item.role, ItemRole::Plain));
+            let item = item.option(ItemOption::new("o", false, 0, 1));
+            assert!(matches!(item.role, ItemRole::Option(_)));
+            let item = item.button(ItemButton::new("b", "Name: Ada", &handle, |_, _, _| {}));
+            assert!(matches!(item.role, ItemRole::Button(_)), "a button in place of the option");
+            let item = item.option(ItemOption::new("o", false, 0, 1));
+            assert!(matches!(item.role, ItemRole::Option(_)), "an option in place of the button");
+
+            let group = ItemGroup::new("g");
+            assert_eq!(group.role, GroupRole::Plain);
+            let group = group.listbox("Remotes");
+            assert_eq!(group.role, GroupRole::ListBox("Remotes".into()));
+            let group = group.list();
+            assert_eq!(group.role, GroupRole::List, "a list in place of the listbox");
+            assert_eq!(group.listbox("Remotes").role, GroupRole::ListBox("Remotes".into()));
+        });
+        assert_eq!((item_button_semantics(&"Name: Ada".into()).role, item_list_semantics().role), (Role::Button, Role::List));
+        let s = list_item_semantics(1, 3);
+        assert_eq!((s.role, s.set), (Role::ListItem, SetPosition::new(2, 3)));
+    }
+
+    struct Rows {
+        focus: Vec<gpui::FocusHandle>,
+        presses: std::rc::Rc<std::cell::RefCell<Vec<usize>>>,
+    }
+
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let names = ["row-0", "row-1", "row-2"];
+            div().w(px(400.)).child(ItemGroup::new("rows").size(ItemSize::Sm).list().children((0..3).map(|ix| {
+                let presses = self.presses.clone();
+                Item::new()
+                    .size(ItemSize::Sm)
+                    .title(format!("Row {ix}"))
+                    .description("an answer")
+                    .debug_selector(names[ix])
+                    .button(ItemButton::new(("row", ix), format!("Row {ix}: an answer"), &self.focus[ix], move |_, _, _| {
+                        presses.borrow_mut().push(ix);
+                    }))
+            })))
+        }
+    }
+
+    /// G32: a button item is a keyboard stop; enter, space and a primary
+    /// click each press it once, and tab reaches each row in turn.
+    #[test]
+    fn a_button_item_presses_once_on_enter_space_and_a_click_and_is_a_tab_stop() {
+        use gpui::Modifiers;
+        let mut app = test_support::app();
+        let presses = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (rows, cx) = app.add_window_view(|_, cx| Rows {
+            focus: (0..3).map(|_| cx.focus_handle().tab_stop(true)).collect(),
+            presses: presses.clone(),
+        });
+        cx.run_until_parked();
+        let focus = rows.read_with(cx, |rows, _| rows.focus.clone());
+        cx.update(|window, cx| window.focus(&focus[1], cx));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(*presses.borrow(), [1], "enter presses once");
+        cx.simulate_keystrokes("space");
+        assert_eq!(*presses.borrow(), [1, 1], "space presses once");
+        let second = cx.debug_bounds("row-2").expect("drawn");
+        cx.simulate_click(second.center(), Modifiers::none());
+        assert_eq!(*presses.borrow(), [1, 1, 2], "a primary click presses once");
+        assert!(cx.update(|window, _| focus[2].is_focused(window)), "a press focuses the row");
+
+        cx.update(|window, cx| window.focus(&focus[0], cx));
+        cx.update(|window, cx| window.focus_next(cx));
+        assert!(cx.update(|window, _| focus[1].is_focused(window)), "tab reaches the next row");
+        cx.update(|window, cx| window.focus_next(cx));
+        assert!(cx.update(|window, _| focus[2].is_focused(window)));
+        cx.update(|window, cx| window.focus_prev(cx));
+        assert!(cx.update(|window, _| focus[1].is_focused(window)), "shift-tab goes back");
+        assert_eq!(*presses.borrow(), [1, 1, 2], "moving presses nothing");
     }
 
     /// With a footer, the actions go under the content.

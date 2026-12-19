@@ -50,6 +50,8 @@
 //! The list is always shadcn's default (pill) list: the triggers in one
 //! rounded muted rectangle, the active one raised with a shadow.
 //!
+//! Brindle addition (G32): `TabTrigger::description`, the trigger's accessible description (its mark in words, a step's `answered`), read after its name and drawn nowhere.
+//!
 //! A disabled trigger is drawn at half opacity and takes no part: no
 //! activation, close, drag or drop, and no tooltip.
 

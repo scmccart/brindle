@@ -141,15 +141,18 @@ pub use diff::{COPY_DIFF, Diff};
 pub use dropdown_menu::{DropdownMenu, DropdownTrigger, trigger_key_opens};
 pub use empty::Empty;
 pub use field::{
-    Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldLegendVariant, FieldOrientation, FieldSet,
-    field_set_semantics, label_text,
+    CheckboxKey, Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldLegendVariant, FieldOrientation, FieldSet,
+    checkbox_key, field_set_semantics, label_text,
 };
 pub use context::{CONTEXT_TITLE, COST, ContextLimit, ContextUsage, ContextValues};
 pub use hover_card::{HOVER_CLOSE_DELAY, HOVER_OPEN_DELAY, HoverCard, HoverCardState, Pointer as HoverPointer};
 pub use edge_bar::{EDGE_BAR_HEIGHT, EdgeBar};
 pub use input::Input;
 pub use input_group::{InputGroup, InputGroupAddon, InputGroupAlign, InputGroupText, InputGroupTextarea, input_group_button};
-pub use item::{Item, ItemGroup, ItemMedia, ItemOption, ItemSize, ItemVariant, item_listbox_semantics, item_option_semantics};
+pub use item::{
+    GroupRole, Item, ItemButton, ItemGroup, ItemMedia, ItemOption, ItemRole, ItemSize, ItemVariant, item_button_semantics, item_list_semantics,
+    item_listbox_semantics, item_option_semantics, list_item_semantics,
+};
 pub use kbd::{Kbd, KbdStyle, kbd_style, keycaps};
 pub use marker::{Marker, MarkerVariant};
 pub use menu::{
