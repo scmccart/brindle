@@ -1815,7 +1815,16 @@ impl TestClient {
     /// waits for.
     pub fn send_git_status(&mut self, dir: &str) -> RequestId {
         let req = self.take_req();
-        self.send(client::ToCore::GitStatus(client::GitStatus { req, dir: dir.to_owned() }));
+        self.send(client::ToCore::GitStatus(client::GitStatus { req, dir: dir.to_owned(), command: None }));
+        req
+    }
+
+    /// `GIT_STATUS` for `dir` naming the `command` its reads run (the
+    /// `[agent] git_command` key), sent without waiting: gives its `req`.
+    pub fn send_git_status_running(&mut self, dir: &str, command: &[&str]) -> RequestId {
+        let req = self.take_req();
+        let command = Some(command.iter().map(|word| word.to_string()).collect());
+        self.send(client::ToCore::GitStatus(client::GitStatus { req, dir: dir.to_owned(), command }));
         req
     }
 

@@ -348,15 +348,22 @@
 //!   `GIT_STATUS` only to such a core. `GIT_STATUS` asks, with no session,
 //!   for the git state of absolute directory `dir` on the core's host (at
 //!   most [`MAX_DIR_PATH`] bytes; a relative or longer one is refused with
-//!   `ERROR`), and makes the client a watcher of it. The core answers with
+//!   `ERROR`), and makes the client a watcher of it. Its optional `command`
+//!   is the program and leading arguments each git read of the directory
+//!   runs, before the read's own arguments (`["git", "-c",
+//!   "core.fsmonitor=false"]`, or a wrapper script), `["git"]` when absent;
+//!   one that [`check_git_command`] refuses (empty, more than
+//!   [`MAX_GIT_COMMAND_WORDS`] words, a word over [`MAX_DIR_PATH`] bytes or
+//!   holding a NUL, an empty program) is refused with `ERROR`, and a program
+//!   that can't be started is `no_git`. The core answers with
 //!   `GIT` whenever a read of a directory ends, to every client watching it:
 //!   with the asker's `req` in the copy to a client whose `GIT_STATUS` the
 //!   read answers, without it in one pushed after an agent's tool call or
 //!   turn ended there. `state` ([`GitState`]) is tagged `kind`: `repo` with
-//!   [`GitRepo`]'s fields (absent ones left out), `not_a_repo`, `no_git`,
-//!   `refused` with git's `message`, or `timed_out`; an unknown `kind` is
-//!   refused. A core from before it never sets `git`, so its client asks
-//!   nothing.
+//!   [`GitRepo`]'s fields (absent ones left out; `changed` counts the
+//!   changed files, each once), `not_a_repo`, `no_git`, `refused` with
+//!   git's `message`, or `timed_out`; an unknown `kind` is refused. A core
+//!   from before it never sets `git`, so its client asks nothing.
 //! - Managing conversations (OpenSpec change
 //!   `agents-air-session-management`, its design decision 13, amending
 //!   protocol 4 in place before it shipped): a core that takes the four
@@ -1918,10 +1925,50 @@ const _: () = assert!(MAX_GIT_MESSAGE <= 9 * MAX_GIT_TEXT);
 /// 4): the git state of absolute directory `dir` on the core's host,
 /// answered by `GIT` or `ERROR`, and a watch of it: each later read's `GIT`
 /// comes too. Sessionless; sent only to a core whose `WELCOME` has `git`.
+/// `command` is the program and leading arguments the directory's reads
+/// run ([`check_git_command`]), [`DEFAULT_GIT_COMMAND`] when absent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitStatus {
     pub req: RequestId,
     pub dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Vec<String>>,
+}
+
+/// The command a git read runs when `GIT_STATUS` names none: `git`, found
+/// on the core's `PATH`.
+pub const DEFAULT_GIT_COMMAND: &str = "git";
+
+/// The most words a `GIT_STATUS`'s `command` has, its program included.
+pub const MAX_GIT_COMMAND_WORDS: usize = 16;
+
+// The largest `GIT_STATUS`: its directory and its command's words, each
+// escaped to at most six times its bytes.
+const _: () = assert!(6 * (1 + MAX_GIT_COMMAND_WORDS) * MAX_DIR_PATH + GIT_ENVELOPE <= crate::MAX_FRAME_PAYLOAD_SIZE);
+
+/// Why `command`, a git read's program and leading arguments (the
+/// `GIT_STATUS` field and Brindle's `[agent] git_command`), is refused, or
+/// `Ok`: it has a program, at most [`MAX_GIT_COMMAND_WORDS`] words, none
+/// over [`MAX_DIR_PATH`] bytes and none holding a NUL (which no program's
+/// argument can). Pure; the client checks it when it reads its config and
+/// the core again, the field coming from outside the process.
+pub fn check_git_command(command: &[String]) -> Result<(), String> {
+    let Some(program) = command.first() else {
+        return Err("a git command names its program first, and this one is empty".into());
+    };
+    if program.is_empty() {
+        return Err("a git command's program is an empty string".into());
+    }
+    if command.len() > MAX_GIT_COMMAND_WORDS {
+        return Err(format!("a git command has at most {MAX_GIT_COMMAND_WORDS} words, not {}", command.len()));
+    }
+    if let Some(long) = command.iter().find(|word| word.len() > MAX_DIR_PATH) {
+        return Err(format!("a git command's word is at most {MAX_DIR_PATH} bytes, not {}", long.len()));
+    }
+    if command.iter().any(|word| word.contains('\0')) {
+        return Err("a git command's word holds a NUL".into());
+    }
+    Ok(())
 }
 
 /// `GIT` (protocol 4, `agents-git-status`): a read of directory `dir`
@@ -1985,6 +2032,11 @@ pub struct GitRepo {
     pub conflicted: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub untracked: Option<u32>,
+    /// The changed files, each once: the status's entries, so a file both
+    /// staged and changed again counts once (untracked files only when
+    /// `untracked` was counted).
+    #[serde(default)]
+    pub changed: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lines: Option<GitLines>,
     /// The status ran past the output the core reads: the counts are of
@@ -3122,7 +3174,12 @@ pub(crate) mod samples {
                 }],
             }),
             // `agents-git-status`.
-            ToCore::GitStatus(GitStatus { req: 52, dir: "/srv/app".into() }),
+            ToCore::GitStatus(GitStatus { req: 52, dir: "/srv/app".into(), command: None }),
+            ToCore::GitStatus(GitStatus {
+                req: 53,
+                dir: "/srv/app".into(),
+                command: Some(vec!["git".into(), "-c".into(), "core.fsmonitor=false".into()]),
+            }),
         ]
     }
 
@@ -3474,6 +3531,7 @@ pub(crate) mod samples {
                     unstaged: 0,
                     conflicted: 0,
                     untracked: None,
+                    changed: 0,
                     lines: None,
                     partial: false,
                 })),
@@ -3502,6 +3560,7 @@ pub(crate) mod samples {
             unstaged: 3,
             conflicted: 1,
             untracked: Some(2),
+            changed: 6,
             lines: Some(GitLines { added: 120, removed: 34 }),
             partial: true,
         }
@@ -3777,7 +3836,12 @@ mod tests {
     /// fits a frame.
     #[test]
     fn git_states_are_tagged_and_the_largest_fits_a_frame() {
-        assert_eq!(ToCore::GitStatus(GitStatus { req: 4, dir: "/srv/app".into() }).encode().unwrap().payload, br#"{"req":4,"dir":"/srv/app"}"#);
+        assert_eq!(
+            ToCore::GitStatus(GitStatus { req: 4, dir: "/srv/app".into(), command: None }).encode().unwrap().payload,
+            br#"{"req":4,"dir":"/srv/app"}"#
+        );
+        let wrapped = GitStatus { req: 4, dir: "/a".into(), command: Some(vec!["git".into(), "-c".into(), "x=y".into()]) };
+        assert_eq!(ToCore::GitStatus(wrapped).encode().unwrap().payload, br#"{"req":4,"dir":"/a","command":["git","-c","x=y"]}"#);
         let pushed = ToClient::Git(Git { req: None, dir: "/tmp".into(), state: GitState::NotARepo });
         assert_eq!(pushed.encode().unwrap().payload, br#"{"dir":"/tmp","state":{"kind":"not_a_repo"}}"#);
         let refused = ToClient::Git(Git { req: Some(2), dir: "/a".into(), state: GitState::Refused { message: "no".into() } });
@@ -3793,16 +3857,17 @@ mod tests {
             unstaged: 0,
             conflicted: 0,
             untracked: Some(0),
+            changed: 0,
             lines: None,
             partial: false,
         };
         assert_eq!(
             serde_json::to_string(&GitState::Repo(Box::new(clean.clone()))).unwrap(),
-            r#"{"kind":"repo","head":{"kind":"branch","name":"main"},"oid":"a1","top":"/a","prefix":"","staged":0,"unstaged":0,"conflicted":0,"untracked":0}"#
+            r#"{"kind":"repo","head":{"kind":"branch","name":"main"},"oid":"a1","top":"/a","prefix":"","staged":0,"unstaged":0,"conflicted":0,"untracked":0,"changed":0}"#
         );
         // Counts may be left out; the head is required.
         let bare: GitState = serde_json::from_str(r#"{"kind":"repo","head":{"kind":"unborn","name":"main"}}"#).unwrap();
-        assert!(matches!(bare, GitState::Repo(repo) if matches!(*repo, GitRepo { staged: 0, untracked: None, .. })));
+        assert!(matches!(bare, GitState::Repo(repo) if matches!(*repo, GitRepo { staged: 0, untracked: None, changed: 0, .. })));
         for payload in [
             &br#"{"dir":"/a","state":{"kind":"stashed"}}"#[..],
             br#"{"dir":"/a","state":{}}"#,
@@ -3816,9 +3881,24 @@ mod tests {
             let error = ToClient::decode(&frame).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{payload:?}");
         }
-        for payload in [&br#"{"req":1}"#[..], br#"{"dir":"/a"}"#, br#"{"req":1,"dir":1}"#] {
+        for payload in [
+            &br#"{"req":1}"#[..],
+            br#"{"dir":"/a"}"#,
+            br#"{"req":1,"dir":1}"#,
+            br#"{"req":1,"dir":"/a","command":"git"}"#,
+            br#"{"req":1,"dir":"/a","command":[1]}"#,
+        ] {
             assert!(ToCore::decode(&Frame::new(MSG_GIT_STATUS, payload.to_vec()).unwrap()).is_err(), "{payload:?}");
         }
+        // The largest command at its bounds fits a frame with the largest
+        // directory.
+        let word = "\u{1}".repeat(MAX_DIR_PATH);
+        let largest_ask = ToCore::GitStatus(GitStatus {
+            req: RequestId::MAX,
+            dir: word.clone(),
+            command: Some(vec![word.clone(); MAX_GIT_COMMAND_WORDS]),
+        });
+        assert_eq!(ToCore::decode(&largest_ask.encode().unwrap()).unwrap(), largest_ask);
         // Every text at its bound, of a character JSON escapes to six bytes.
         let text = "\u{1}".repeat(MAX_GIT_TEXT);
         let largest = ToClient::Git(Git {
@@ -3835,6 +3915,7 @@ mod tests {
                 unstaged: u32::MAX,
                 conflicted: u32::MAX,
                 untracked: Some(u32::MAX),
+                changed: u32::MAX,
                 lines: Some(GitLines { added: u32::MAX, removed: u32::MAX }),
                 partial: true,
             })),
@@ -3844,6 +3925,24 @@ mod tests {
         let message = "\u{1}".repeat(MAX_GIT_MESSAGE);
         let refusal = ToClient::Git(Git { req: Some(RequestId::MAX), dir: text, state: GitState::Refused { message } });
         assert!(refusal.encode().is_ok());
+    }
+
+    /// `agents-git-status` decision 1: a git command has its program first,
+    /// at most its words, each within its bound and with no NUL.
+    #[test]
+    fn a_git_command_has_a_program_and_stays_within_its_bounds() {
+        let words = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+        assert_eq!(check_git_command(&words(&[DEFAULT_GIT_COMMAND])), Ok(()));
+        assert_eq!(check_git_command(&words(&["git", "-c", "core.fsmonitor=false"])), Ok(()));
+        assert_eq!(check_git_command(&words(&["/home/u/bin/git-wrapper", ""])), Ok(()), "an empty argument is an argument");
+        assert_eq!(check_git_command(&[]), Err("a git command names its program first, and this one is empty".into()));
+        assert_eq!(check_git_command(&words(&["", "status"])), Err("a git command's program is an empty string".into()));
+        let many = vec!["git".to_string(); MAX_GIT_COMMAND_WORDS + 1];
+        assert_eq!(check_git_command(&many), Err(format!("a git command has at most 16 words, not {}", MAX_GIT_COMMAND_WORDS + 1)));
+        assert_eq!(check_git_command(&many[1..]), Ok(()));
+        let long = vec!["git".to_string(), "x".repeat(MAX_DIR_PATH + 1)];
+        assert_eq!(check_git_command(&long), Err(format!("a git command's word is at most 4096 bytes, not {}", MAX_DIR_PATH + 1)));
+        assert_eq!(check_git_command(&words(&["git", "a\0b"])), Err("a git command's word holds a NUL".into()));
     }
 
     #[test]

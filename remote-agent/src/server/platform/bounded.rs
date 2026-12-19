@@ -50,11 +50,14 @@ pub(super) type Kill = Arc<dyn Fn() + Send + Sync>;
 #[derive(Clone, Default)]
 pub struct Trees(Arc<Mutex<Running>>);
 
-/// The kills of the runs in flight, by a number of their own.
+/// The kills of the runs in flight, by a number of their own, and whether
+/// the trees are closed: the core is exiting, and a run that starts now is
+/// ended as it starts.
 #[derive(Default)]
 struct Running {
     next: u64,
     kills: BTreeMap<u64, Kill>,
+    closed: bool,
 }
 
 impl Trees {
@@ -66,6 +69,14 @@ impl Trees {
         }
     }
 
+    /// The core exits: ends the tree of every program running now, and of
+    /// every one a worker starts after this (a read's next command), as it
+    /// starts, so none outlives the core (`process R8`, `R16`).
+    pub fn close(&self) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).closed = true;
+        self.kill_all();
+    }
+
     /// How many programs run now.
     #[cfg(test)]
     pub fn running(&self) -> usize {
@@ -73,12 +84,18 @@ impl Trees {
     }
 
     /// Keeps `kill` while the run it ends lasts: until the [`Held`] goes,
-    /// on the run's return or its unwinding.
+    /// on the run's return or its unwinding. On closed trees the run is
+    /// ended at once.
     fn hold(&self, kill: Kill) -> Held {
         let mut running = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let id = running.next;
         running.next += 1;
-        running.kills.insert(id, kill);
+        running.kills.insert(id, kill.clone());
+        let closed = running.closed;
+        drop(running);
+        if closed {
+            kill();
+        }
         Held { trees: self.clone(), id }
     }
 }
@@ -311,6 +328,21 @@ mod tests {
         drop(other);
         trees.kill_all();
         assert_eq!(kills.load(Ordering::SeqCst), 2, "nothing runs to kill");
+    }
+
+    #[test]
+    fn closed_trees_end_what_runs_and_each_run_that_starts_after() {
+        let trees = Trees::default();
+        let kills = Arc::new(AtomicUsize::new(0));
+        let running = trees.hold(counting(&kills));
+        trees.close();
+        assert_eq!(kills.load(Ordering::SeqCst), 1, "the run in flight");
+        drop(running);
+        // A worker's next command, started after the core closed them.
+        let late = trees.hold(counting(&kills));
+        assert_eq!(kills.load(Ordering::SeqCst), 2, "ended as it starts");
+        drop(late);
+        assert_eq!(trees.running(), 0);
     }
 
     #[test]

@@ -1,13 +1,17 @@
 //! A directory's git state, decided (OpenSpec change `agents-git-status`,
-//! design decisions 1, 3 and 5): which `git` commands a read runs and with
-//! what environment ([`Command`], [`run_env`]), how their outcomes fold into
-//! the wire's [`GitState`] ([`plan`], the `-uno` retry included), the
-//! parsers of `git status --porcelain=v2 -z`, `git rev-parse` and `git diff
-//! --shortstat` ([`parse_status`], [`parse_rev_parse`], [`parse_shortstat`]),
-//! which of an agent's events end a piece of its work ([`ends_work`]), and
-//! when a directory is read ([`GitSchedule`]: its triggers, the 5 s spacing
-//! and the trailing read). Pure (`fcis R1`–`R3`): the shell runs the
-//! commands through the platform's `run_bounded` and passes the clock in.
+//! design decisions 1, 3 and 5): which `git` commands a read runs, after
+//! the program and leading arguments a client's `GIT_STATUS` named, and
+//! with what environment ([`Command`], [`invocation`], [`run_env`]), how
+//! their outcomes fold into the wire's [`GitState`] ([`plan`], the `-uno`
+//! retry included), the parsers of `git status --porcelain=v2 -z`, `git
+//! rev-parse` and `git diff-index --shortstat` ([`parse_status`],
+//! [`parse_rev_parse`], [`parse_shortstat`]), which of an agent's events
+//! end a piece of its work ([`ends_work`]), when a directory is read
+//! ([`GitSchedule`]: its triggers, the 5 s spacing and the trailing read),
+//! and who watches which directory, which reads wait for a place and which
+//! are dropped ([`GitWatchers`]). Pure (`fcis R1`–`R3`): the shell runs the
+//! commands through the platform's `run_bounded`, gathers the clients
+//! attached to agent sessions, and passes the clock in.
 //!
 //! The parsers take bytes from outside the process: a malformed record is
 //! a [`ParseError`], never a panic (`railway R5`). Paths are never kept, so
@@ -15,18 +19,16 @@
 //! path from `rev-parse`) are read lossily and cut at
 //! [`MAX_GIT_TEXT`](client::MAX_GIT_TEXT).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::time::{Duration, Instant};
 
+use brindle_remote_protocol::RequestId;
 use brindle_remote_protocol::client::{self, GitLines, GitRepo, GitState, Head, Upstream, Worktree};
 use brindle_transcript::{Entry, Event, ToolStatus};
 
 use super::dirs::PathStyle;
 use crate::program::RunOutcome;
-
-/// The program a read runs, found on the core's `PATH`.
-pub(super) const GIT_PROGRAM: &str = "git";
 
 /// How long one git command may run before it is killed with its tree.
 pub(super) const GIT_TIME: Duration = Duration::from_secs(2);
@@ -89,26 +91,57 @@ impl Command {
     }
 }
 
+/// The program and arguments that run `step` with `command`, a client's
+/// checked git command ([`client::check_git_command`]): its first word is
+/// the program, and its other words go before the step's own arguments,
+/// so `["git", "-c", "core.fsmonitor=false"]` and a wrapper script both
+/// work. An empty command (never checked so) runs `git`.
+pub(super) fn invocation(command: &[String], step: Command) -> (&str, Vec<&str>) {
+    let (program, leading) = match command.split_first() {
+        Some((program, leading)) => (program.as_str(), leading),
+        None => (client::DEFAULT_GIT_COMMAND, &[][..]),
+    };
+    let args = leading.iter().map(String::as_str).chain(step.args().iter().copied()).collect();
+    (program, args)
+}
+
 /// The variables that would point git at another repository than the
-/// directory's; a core started from inside a git hook would have them.
-const REDIRECTS: [&str; 7] = [
+/// directory's, or set its config: git's own list of them (`git rev-parse
+/// --local-env-vars`, which a hook's environment has), and the namespace.
+/// A core started from inside a git hook would have them.
+const REDIRECTS: [&str; 16] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
     "GIT_DIR",
     "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
     "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
     "GIT_COMMON_DIR",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_NAMESPACE",
 ];
+
+/// The prefixes of the numbered config variables `GIT_CONFIG_COUNT` names.
+const REDIRECT_PREFIXES: [&str; 2] = ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"];
+
+/// Whether `key` is a variable [`run_env`] leaves out, case aside.
+fn redirects(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    REDIRECTS.contains(&upper.as_str()) || REDIRECT_PREFIXES.iter().any(|prefix| upper.starts_with(prefix))
+}
 
 /// The environment a read runs with: the core's, without the variables
 /// that redirect git, with `LC_ALL=C` (git's messages as this module reads
 /// them), `GIT_OPTIONAL_LOCKS=0` and `GIT_TERMINAL_PROMPT=0` (decision 1).
 pub(super) fn run_env(core: impl IntoIterator<Item = (String, String)>) -> BTreeMap<String, String> {
-    let mut merged: BTreeMap<String, String> = core
-        .into_iter()
-        .filter(|(key, _)| !REDIRECTS.iter().any(|redirect| key.eq_ignore_ascii_case(redirect)))
-        .collect();
+    let mut merged: BTreeMap<String, String> = core.into_iter().filter(|(key, _)| !redirects(key)).collect();
     for (key, value) in [("LC_ALL", "C"), ("GIT_OPTIONAL_LOCKS", "0"), ("GIT_TERMINAL_PROMPT", "0")] {
         merged.insert(key.into(), value.into());
     }
@@ -128,7 +161,12 @@ pub(super) fn plan(mut run: impl FnMut(Command) -> RunOutcome) -> GitState {
         other @ (RunOutcome::Exited { .. } | RunOutcome::NotFound | RunOutcome::Failed(_)) => (other, true),
     };
     let (stdout, truncated) = match ran {
-        RunOutcome::Exited { code: Some(0), stdout, truncated, .. } => (stdout, truncated),
+        // Cut is the stdout read to its cap: a cut stderr (many warnings)
+        // leaves a whole status.
+        RunOutcome::Exited { code: Some(0), stdout, truncated, .. } => {
+            let cut = truncated && stdout.len() >= MAX_GIT_OUTPUT;
+            (stdout, cut)
+        }
         RunOutcome::Exited { code, stderr, .. } => return refusal(code, &stderr),
         RunOutcome::NotFound => return GitState::NoGit,
         RunOutcome::Failed(reason) => return GitState::Refused { message: cut(reason, client::MAX_GIT_MESSAGE) },
@@ -166,6 +204,7 @@ pub(super) fn plan(mut run: impl FnMut(Command) -> RunOutcome) -> GitState {
         unstaged: status.unstaged,
         conflicted: status.conflicted,
         untracked: untracked.then_some(status.untracked),
+        changed: status.changed,
         lines,
         partial: truncated,
     }))
@@ -219,7 +258,8 @@ impl fmt::Display for ParseError {
 }
 
 /// What a status says: the head, the commit (none for an unborn branch),
-/// the upstream, and the counts, saturating.
+/// the upstream, and the counts, saturating; `changed` is its entries, each
+/// changed file once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Status {
     pub head: Head,
@@ -229,14 +269,17 @@ pub(super) struct Status {
     pub unstaged: u32,
     pub conflicted: u32,
     pub untracked: u32,
+    pub changed: u32,
 }
 
 /// Reads `git status --porcelain=v2 --branch -z`: the `# branch.*`
 /// headers (others ignored), and entries `1` and `2` (`XY`: `X` not `.` is
 /// staged, `Y` not `.` unstaged; a `2` takes its original path's record
 /// too), `u` (conflicted), `?` (untracked) and `!` (ignored, not counted).
-/// A branch with an upstream and no `branch.ab` has lost it. `complete` is
-/// false for output cut at its cap: the record cut short is left out.
+/// A branch with an upstream and no `branch.ab` has lost it. Each `1`, `2`,
+/// `u` and `?` entry is one changed file (`changed`), however many of the
+/// staged and unstaged counts it adds to. `complete` is false for output
+/// cut at its cap: the record cut short is left out.
 pub(super) fn parse_status(bytes: &[u8], complete: bool) -> Result<Status, ParseError> {
     let body = match complete {
         true => bytes,
@@ -252,7 +295,7 @@ pub(super) fn parse_status(bytes: &[u8], complete: bool) -> Result<Status, Parse
     let mut head: Option<&[u8]> = None;
     let mut upstream: Option<&[u8]> = None;
     let mut ab: Option<(u32, u32)> = None;
-    let (mut staged, mut unstaged, mut conflicted, mut untracked) = (0u32, 0u32, 0u32, 0u32);
+    let (mut staged, mut unstaged, mut conflicted, mut untracked, mut changed) = (0u32, 0u32, 0u32, 0u32, 0u32);
     let mut records = records.into_iter();
     while let Some(record) = records.next() {
         let (kind, rest) = match record {
@@ -291,12 +334,16 @@ pub(super) fn parse_status(bytes: &[u8], complete: bool) -> Result<Status, Parse
                         unstaged = unstaged.saturating_add(u32::from(*y != b'.'));
                     }
                 }
+                changed = changed.saturating_add(1);
                 // A rename's or copy's original path is a record of its own.
                 if kind == b'2' && records.next().is_none() && complete {
                     return Err(ParseError("a rename has no original path"));
                 }
             }
-            b'?' => untracked = untracked.saturating_add(1),
+            b'?' => {
+                untracked = untracked.saturating_add(1);
+                changed = changed.saturating_add(1);
+            }
             b'!' => {}
             _ => return Err(ParseError("an entry of a kind git doesn't print")),
         }
@@ -313,7 +360,7 @@ pub(super) fn parse_status(bytes: &[u8], complete: bool) -> Result<Status, Parse
         let (ahead, behind) = ab.unwrap_or((0, 0));
         Upstream { name: text(name), ahead, behind, gone: ab.is_none() }
     });
-    Ok(Status { head, oid, upstream, staged, unstaged, conflicted, untracked })
+    Ok(Status { head, oid, upstream, staged, unstaged, conflicted, untracked, changed })
 }
 
 /// `branch.ab`'s `+A -B`, each saturating.
@@ -524,6 +571,223 @@ impl GitSchedule {
     }
 }
 
+/// One directory's schedule, the asks its reads answer, and the command
+/// they run.
+#[derive(Debug, Clone)]
+struct Watched<C> {
+    schedule: GitSchedule,
+    /// The clients that asked since the last read started, with their
+    /// last ask: the next read answers them.
+    asked: BTreeMap<C, RequestId>,
+    /// The asks the running read answers.
+    answering: BTreeMap<C, RequestId>,
+    /// The command of the directory's last ask; none while only an agent
+    /// session's work brought its reads, which run a watcher's.
+    command: Option<Vec<String>>,
+}
+
+impl<C> Default for Watched<C> {
+    fn default() -> Self {
+        Self { schedule: GitSchedule::default(), asked: BTreeMap::new(), answering: BTreeMap::new(), command: None }
+    }
+}
+
+/// A client that sent `GIT_STATUS`: the directories it watches, oldest
+/// first, and the command of its last ask.
+#[derive(Debug, Clone)]
+struct Watches {
+    dirs: VecDeque<String>,
+    command: Vec<String>,
+}
+
+/// A read to start: its directory and the command it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct GitRead {
+    pub dir: String,
+    pub command: Vec<String>,
+}
+
+/// Who watches which directory and which reads are due (decision 5), by
+/// client `C` (the loop's token): each directory's [`GitSchedule`], the
+/// asks the next and the running read answer, the clients' watches (at
+/// most [`MAX_GIT_WATCHES`] directories a client, its oldest dropped), the
+/// reads waiting for a child place, and which are dropped when no one
+/// watches their directory. The shell starts the reads [`next_read`]
+/// gives, sends each answer, and passes in the clients attached to agent
+/// sessions in a directory, which it alone knows.
+///
+/// [`next_read`]: GitWatchers::next_read
+#[derive(Debug, Clone)]
+pub(super) struct GitWatchers<C> {
+    dirs: BTreeMap<String, Watched<C>>,
+    clients: BTreeMap<C, Watches>,
+    waiting: VecDeque<String>,
+}
+
+impl<C> Default for GitWatchers<C> {
+    fn default() -> Self {
+        Self { dirs: BTreeMap::new(), clients: BTreeMap::new(), waiting: VecDeque::new() }
+    }
+}
+
+impl<C: Ord + Copy> GitWatchers<C> {
+    /// `client`'s `GIT_STATUS` `req` for `dir`, with its checked `command`
+    /// at `now`: the client watches `dir` (its newest watch), its ask waits
+    /// for the next read, which runs `command`, and the schedule is
+    /// triggered.
+    pub(super) fn ask(&mut self, client: C, req: RequestId, dir: &str, command: Vec<String>, now: Instant) {
+        self.watch(client, dir, command.clone());
+        let watched = self.dirs.entry(dir.to_owned()).or_default();
+        watched.asked.insert(client, req);
+        watched.command = Some(command);
+        self.trigger(dir, now);
+    }
+
+    /// An agent session's tool call or turn in `dir` ended at `now`, its
+    /// directory watched by `watchers` ([`GitWatchers::watchers`]): read
+    /// again when anyone watches it, with the command of the directory's
+    /// last ask, else of its first watcher's.
+    pub(super) fn work_ended(&mut self, dir: &str, watchers: &BTreeSet<C>, now: Instant) {
+        let Some(first) = watchers.first() else {
+            return;
+        };
+        let command = self.clients.get(first).map(|watches| watches.command.clone());
+        let watched = self.dirs.entry(dir.to_owned()).or_default();
+        if watched.command.is_none() {
+            watched.command = command;
+        }
+        self.trigger(dir, now);
+    }
+
+    /// `client` is gone: its watches and asks with it.
+    pub(super) fn forget(&mut self, client: C) {
+        self.clients.remove(&client);
+        for watched in self.dirs.values_mut() {
+            watched.asked.remove(&client);
+            watched.answering.remove(&client);
+        }
+    }
+
+    /// Whether nothing is kept: no directory's schedule, and no read
+    /// waiting (a tick has nothing to do).
+    pub(super) fn is_idle(&self) -> bool {
+        self.dirs.is_empty() && self.waiting.is_empty()
+    }
+
+    /// Whether a read waits for a child place.
+    pub(super) fn has_waiting(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    /// The read to start now that a child place is free, first come first.
+    pub(super) fn next_read(&mut self) -> Option<GitRead> {
+        let dir = self.waiting.pop_front()?;
+        let command = self
+            .dirs
+            .get(&dir)
+            .and_then(|watched| watched.command.clone())
+            .unwrap_or_else(|| vec![client::DEFAULT_GIT_COMMAND.to_owned()]);
+        Some(GitRead { dir, command })
+    }
+
+    /// `dir`'s read ended at `now`: the asks it answers, by client (to be
+    /// sent with their `req`; the other watchers get it without), or
+    /// `None` when the directory is no longer kept. The schedule then says
+    /// whether a trailing read waits for a place.
+    pub(super) fn finished(&mut self, dir: &str, now: Instant) -> Option<BTreeMap<C, RequestId>> {
+        let watched = self.dirs.get_mut(dir)?;
+        let answering = std::mem::take(&mut watched.answering);
+        let next = watched.schedule.finished(now);
+        self.follow(dir, next);
+        Some(answering)
+    }
+
+    /// The clients watching `dir`: those whose `GIT_STATUS` named it, and,
+    /// among `attached` (the clients attached to an agent session there),
+    /// those that ever sent one; a client that never asked can't read
+    /// `GIT`.
+    pub(super) fn watchers(&self, dir: &str, attached: impl IntoIterator<Item = C>) -> BTreeSet<C> {
+        let mut watchers: BTreeSet<C> = self
+            .clients
+            .iter()
+            .filter(|(_, watches)| watches.dirs.iter().any(|watched| watched == dir))
+            .map(|(&client, _)| client)
+            .collect();
+        watchers.extend(attached.into_iter().filter(|client| self.clients.contains_key(client)));
+        watchers
+    }
+
+    /// Each tick, at `now`, `attached` giving a directory's clients
+    /// attached to agent sessions there: a directory no one watches drops
+    /// the read due for it and its place in the queue; a due trailing read
+    /// waits for a place; a schedule that holds nothing a fresh one
+    /// wouldn't is dropped. Gives the directories whose due read was
+    /// dropped.
+    pub(super) fn tick(&mut self, now: Instant, attached: impl Fn(&str) -> Vec<C>) -> Vec<String> {
+        let mut dropped = Vec::new();
+        let dirs: Vec<String> = self.dirs.keys().cloned().collect();
+        for dir in dirs {
+            let watched_by_none = self.watchers(&dir, attached(&dir)).is_empty();
+            let Some(watched) = self.dirs.get_mut(&dir) else { continue };
+            if watched_by_none {
+                let mut was_due = watched.schedule.cancel();
+                watched.asked.clear();
+                watched.answering.clear();
+                let before = self.waiting.len();
+                self.waiting.retain(|waiting| *waiting != dir);
+                if self.waiting.len() < before {
+                    // It never started: the schedule's read is over.
+                    watched.schedule.finished(now);
+                    was_due = true;
+                }
+                if was_due {
+                    dropped.push(dir.clone());
+                }
+            }
+            let next = watched.schedule.wake(now);
+            self.follow(&dir, next);
+        }
+        self.dirs.retain(|_, watched| !(watched.schedule.spent(now) && watched.asked.is_empty() && watched.answering.is_empty()));
+        dropped
+    }
+
+    /// Makes `client` a watcher of `dir`, its newest watch, its reads
+    /// running `command`, dropping its oldest past [`MAX_GIT_WATCHES`].
+    fn watch(&mut self, client: C, dir: &str, command: Vec<String>) {
+        let watches = self.clients.entry(client).or_insert_with(|| Watches { dirs: VecDeque::new(), command: Vec::new() });
+        watches.command = command;
+        watches.dirs.retain(|watched| watched != dir);
+        watches.dirs.push_back(dir.to_owned());
+        while watches.dirs.len() > MAX_GIT_WATCHES {
+            let Some(oldest) = watches.dirs.pop_front() else { break };
+            if let Some(watched) = self.dirs.get_mut(&oldest) {
+                watched.asked.remove(&client);
+            }
+        }
+    }
+
+    /// A trigger of `dir`'s schedule at `now`.
+    fn trigger(&mut self, dir: &str, now: Instant) {
+        let next = self.dirs.entry(dir.to_owned()).or_default().schedule.trigger(now);
+        self.follow(dir, next);
+    }
+
+    /// What `dir`'s schedule said: a read to start waits for a child place,
+    /// answering the asks made since the last one started; a `WakeAt` is
+    /// the loop's tick to come.
+    fn follow(&mut self, dir: &str, next: Next) {
+        match next {
+            Next::Start => {
+                if let Some(watched) = self.dirs.get_mut(dir) {
+                    watched.answering.append(&mut watched.asked);
+                }
+                self.waiting.push_back(dir.to_owned());
+            }
+            Next::WakeAt(_) | Next::Nothing => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -569,6 +833,7 @@ mod tests {
                 unstaged: 0,
                 conflicted: 0,
                 untracked: 0,
+                changed: 0,
             }
         );
     }
@@ -590,9 +855,15 @@ mod tests {
         // `a.txt` staged, `b.txt` changed, `c.txt` renamed (staged), one
         // untracked file.
         let mixed = status(STAGED_UNSTAGED);
-        assert_eq!((mixed.staged, mixed.unstaged, mixed.conflicted, mixed.untracked), (2, 1, 0, 1));
+        assert_eq!((mixed.staged, mixed.unstaged, mixed.conflicted, mixed.untracked, mixed.changed), (2, 1, 0, 1, 4));
         let conflict = status(CONFLICT);
-        assert_eq!((conflict.staged, conflict.unstaged, conflict.conflicted), (0, 0, 1));
+        assert_eq!((conflict.staged, conflict.unstaged, conflict.conflicted, conflict.changed), (0, 0, 1, 1));
+        // A file staged and changed again counts in both, and is one
+        // changed file.
+        let both = b"# branch.oid a1\0# branch.head main\0\
+            1 MM N... 100644 100644 100644 4cb29ea38f70d7c61b2a3a25b02e3bdf44905402 b2f931a67315c95c5daab3aac6de62e534808476 a.txt\0";
+        let both = status(both);
+        assert_eq!((both.staged, both.unstaged, both.changed), (1, 1, 1));
         // A submodule with changes inside is changed in the work tree.
         let submodule = status(SUBMODULE);
         assert_eq!((submodule.staged, submodule.unstaged), (0, 1));
@@ -716,6 +987,7 @@ mod tests {
         let GitState::Repo(repo) = state else { panic!("{state:?}") };
         assert_eq!((repo.top.as_deref(), repo.prefix.as_deref()), (Some("/srv/repo"), Some("src/lib")));
         assert_eq!((repo.staged, repo.unstaged, repo.untracked, repo.lines), (2, 1, Some(1), Some(GitLines { added: 3, removed: 1 })));
+        assert_eq!(repo.changed, 4, "the status's entries");
         assert!(!repo.partial);
         // An unborn branch has no diff; a failed rev-parse and diff only
         // leave their fields out.
@@ -746,17 +1018,22 @@ mod tests {
         assert!(matches!(state, GitState::Repo(repo) if matches!(*repo, GitRepo { untracked: None, .. })));
         let (state, ran) = planned(|_| RunOutcome::TimedOut);
         assert_eq!((state, ran.len()), (GitState::TimedOut, 2));
-        // Output past the cap is partial.
+        // Output past the cap is partial: the stdout read to its cap.
+        let mut capped = STAGED_UNSTAGED[..STAGED_UNSTAGED.len() - 3].to_vec();
+        capped.resize(MAX_GIT_OUTPUT, b'x');
         let (state, _) = planned(|command| match command {
-            Command::Status { .. } => RunOutcome::Exited {
-                code: Some(0),
-                stdout: STAGED_UNSTAGED[..STAGED_UNSTAGED.len() - 3].to_vec(),
-                stderr: Vec::new(),
-                truncated: true,
-            },
+            Command::Status { .. } => RunOutcome::Exited { code: Some(0), stdout: capped.clone(), stderr: Vec::new(), truncated: true },
             Command::RevParse | Command::Diff => exited(0, b"", b""),
         });
         assert!(matches!(state, GitState::Repo(repo) if matches!(*repo, GitRepo { partial: true, untracked: Some(0), .. })));
+        // A cut stderr, many warnings beside a whole status, isn't.
+        let (state, _) = planned(|command| match command {
+            Command::Status { .. } => {
+                RunOutcome::Exited { code: Some(0), stdout: STAGED_UNSTAGED.to_vec(), stderr: vec![b'w'; 100], truncated: true }
+            }
+            Command::RevParse | Command::Diff => exited(0, b"", b""),
+        });
+        assert!(matches!(state, GitState::Repo(repo) if matches!(*repo, GitRepo { partial: false, untracked: Some(1), .. })));
     }
 
     #[test]
@@ -781,7 +1058,23 @@ mod tests {
 
     #[test]
     fn the_environment_points_git_at_the_directory_in_the_c_locale() {
-        let core = [("PATH", "/usr/bin"), ("LC_ALL", "de_DE"), ("GIT_DIR", "/elsewhere"), ("git_work_tree", "/w"), ("HOME", "/h")];
+        // A hook's environment: git's own redirects, a `-c` passed down,
+        // and the numbered config variables.
+        let core = [
+            ("PATH", "/usr/bin"),
+            ("LC_ALL", "de_DE"),
+            ("GIT_DIR", "/elsewhere"),
+            ("git_work_tree", "/w"),
+            ("HOME", "/h"),
+            ("GIT_CONFIG_PARAMETERS", "'core.fsmonitor'='/tmp/hook'"),
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "core.fsmonitor"),
+            ("GIT_CONFIG_VALUE_0", "/tmp/hook"),
+            ("GIT_CONFIG", "/tmp/config"),
+            ("GIT_PREFIX", "src/"),
+            ("GIT_SHALLOW_FILE", "/tmp/shallow"),
+            ("GIT_NO_REPLACE_OBJECTS", "1"),
+        ];
         let env = run_env(core.map(|(key, value)| (key.to_string(), value.to_string())));
         let pairs: Vec<(&str, &str)> = env.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
         assert_eq!(
@@ -790,6 +1083,20 @@ mod tests {
         );
         assert!(Command::Status { untracked: false }.args().contains(&"--untracked-files=no"));
         assert!(Command::Diff.args().starts_with(&["--no-optional-locks"]));
+    }
+
+    #[test]
+    fn a_command_puts_its_program_and_leading_arguments_before_each_steps() {
+        let words = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+        let plain = words(&["git"]);
+        assert_eq!(invocation(&plain, Command::RevParse), ("git", Command::RevParse.args().to_vec()));
+        let fsmonitor_off = words(&["git", "-c", "core.fsmonitor=false"]);
+        let (program, args) = invocation(&fsmonitor_off, Command::Diff);
+        assert_eq!((program, &args[..3]), ("git", &["-c", "core.fsmonitor=false", "--no-optional-locks"][..]));
+        assert_eq!(&args[2..], Command::Diff.args());
+        let wrapper = words(&["/home/u/bin/git-quiet"]);
+        assert_eq!(invocation(&wrapper, Command::Status { untracked: true }).0, "/home/u/bin/git-quiet");
+        assert_eq!(invocation(&[], Command::RevParse).0, client::DEFAULT_GIT_COMMAND);
     }
 
     #[test]
@@ -900,5 +1207,114 @@ mod tests {
         assert!(!schedule.cancel(), "and is no longer");
         assert_eq!(schedule.wake(at(t, 5000)), Next::Nothing);
         assert!(schedule.spent(at(t, 6000)));
+    }
+
+    fn git() -> Vec<String> {
+        vec!["git".into()]
+    }
+
+    fn nobody(_: &str) -> Vec<usize> {
+        Vec::new()
+    }
+
+    #[test]
+    fn an_ask_watches_its_directory_and_its_read_answers_it_with_its_command() {
+        let t = Instant::now();
+        let mut watchers = GitWatchers::<usize>::default();
+        let fsmonitor_off: Vec<String> = vec!["git".into(), "-c".into(), "core.fsmonitor=false".into()];
+        watchers.ask(1, 10, "/srv/app", fsmonitor_off.clone(), t);
+        assert_eq!(watchers.watchers("/srv/app", []), BTreeSet::from([1]));
+        assert!(watchers.has_waiting());
+        assert_eq!(watchers.next_read(), Some(GitRead { dir: "/srv/app".into(), command: fsmonitor_off }));
+        assert_eq!(watchers.next_read(), None, "one read");
+        // Asks while it runs wait for the trailing read, and the running
+        // read answers the first.
+        watchers.ask(2, 20, "/srv/app", git(), at(t, 100));
+        watchers.ask(1, 11, "/srv/app", git(), at(t, 200));
+        assert_eq!(watchers.finished("/srv/app", at(t, 300)), Some(BTreeMap::from([(1, 10)])));
+        assert!(!watchers.has_waiting(), "spaced: the tick starts it");
+        assert!(watchers.tick(at(t, 4999), nobody).is_empty());
+        assert!(!watchers.has_waiting());
+        watchers.tick(at(t, 5000), nobody);
+        assert_eq!(watchers.next_read(), Some(GitRead { dir: "/srv/app".into(), command: git() }), "the last ask's command");
+        assert_eq!(watchers.finished("/srv/app", at(t, 5100)), Some(BTreeMap::from([(1, 11), (2, 20)])), "each client's last ask");
+        assert_eq!(watchers.finished("/srv/gone", at(t, 5100)), None);
+    }
+
+    #[test]
+    fn a_client_watches_at_most_its_bound_of_directories_its_oldest_dropped() {
+        let t = Instant::now();
+        let mut watchers = GitWatchers::<usize>::default();
+        for n in 0..=MAX_GIT_WATCHES {
+            watchers.ask(1, n as RequestId, &format!("/d{n}"), git(), t);
+        }
+        assert!(watchers.watchers("/d0", []).is_empty(), "the oldest dropped past {MAX_GIT_WATCHES}");
+        assert_eq!(watchers.watchers("/d1", []), BTreeSet::from([1]));
+        assert_eq!(watchers.watchers(&format!("/d{MAX_GIT_WATCHES}"), []), BTreeSet::from([1]));
+        // Asking again makes a watch the newest: /d1 stays past the next.
+        watchers.ask(1, 100, "/d1", git(), t);
+        watchers.ask(1, 101, "/new", git(), t);
+        assert!(watchers.watchers("/d2", []).is_empty());
+        assert_eq!(watchers.watchers("/d1", []), BTreeSet::from([1]));
+    }
+
+    #[test]
+    fn only_clients_that_asked_count_among_those_attached_to_a_session() {
+        let t = Instant::now();
+        let mut watchers = GitWatchers::<usize>::default();
+        assert!(watchers.watchers("/srv/app", [7]).is_empty(), "never asked");
+        watchers.ask(7, 1, "/srv/other", git(), t);
+        assert_eq!(watchers.watchers("/srv/app", [7, 8]), BTreeSet::from([7]));
+        watchers.forget(7);
+        assert!(watchers.watchers("/srv/app", [7]).is_empty(), "gone");
+        assert!(watchers.watchers("/srv/other", []).is_empty());
+    }
+
+    #[test]
+    fn work_in_a_directory_reads_it_only_while_watched_with_a_watchers_command() {
+        let t = Instant::now();
+        let mut watchers = GitWatchers::<usize>::default();
+        watchers.work_ended("/srv/app", &BTreeSet::new(), t);
+        assert!(!watchers.has_waiting(), "no one watches it");
+        let wrapper: Vec<String> = vec!["/home/u/bin/git-quiet".into()];
+        watchers.ask(3, 1, "/srv/other", wrapper.clone(), t);
+        assert_eq!(watchers.next_read().map(|read| read.dir).as_deref(), Some("/srv/other"));
+        // An agent session of client 3's in a directory it never asked about.
+        let seen = watchers.watchers("/srv/app", [3]);
+        watchers.work_ended("/srv/app", &seen, t);
+        assert_eq!(watchers.next_read(), Some(GitRead { dir: "/srv/app".into(), command: wrapper }));
+    }
+
+    #[test]
+    fn a_due_read_no_one_watches_is_dropped_with_its_place_in_the_queue() {
+        let t = Instant::now();
+        let mut watchers = GitWatchers::<usize>::default();
+        watchers.ask(1, 1, "/srv/app", git(), t);
+        assert!(watchers.has_waiting());
+        watchers.forget(1);
+        assert_eq!(watchers.tick(at(t, 10), nobody), ["/srv/app"]);
+        assert!(!watchers.has_waiting(), "its place in the queue went");
+        // A trailing read due for a directory that loses its watcher.
+        watchers.ask(2, 2, "/srv/web", git(), at(t, 20));
+        watchers.next_read();
+        watchers.finished("/srv/web", at(t, 30));
+        watchers.ask(2, 3, "/srv/web", git(), at(t, 40));
+        watchers.forget(2);
+        assert_eq!(watchers.tick(at(t, 50), nobody), ["/srv/web"]);
+        assert!(watchers.tick(at(t, 6000), nobody).is_empty());
+        assert!(!watchers.has_waiting(), "never started");
+        assert!(watchers.is_idle(), "every schedule spent and dropped");
+        // A directory watched only through an agent session keeps its
+        // trailing read while the client stays attached.
+        watchers.ask(4, 4, "/srv/x", git(), at(t, 7000));
+        watchers.next_read();
+        let attached = |dir: &str| if dir == "/srv/kept" { vec![4] } else { Vec::new() };
+        let seen = watchers.watchers("/srv/kept", [4]);
+        watchers.work_ended("/srv/kept", &seen, at(t, 7000));
+        assert_eq!(watchers.next_read().map(|read| read.dir).as_deref(), Some("/srv/kept"));
+        watchers.finished("/srv/kept", at(t, 7010));
+        watchers.work_ended("/srv/kept", &seen, at(t, 7020));
+        assert!(watchers.tick(at(t, 12_000), attached).is_empty());
+        assert_eq!(watchers.next_read().map(|read| read.dir).as_deref(), Some("/srv/kept"));
     }
 }

@@ -780,22 +780,13 @@ struct GitFit {
     room: f32,
 }
 
-/// How wide a git row badge reading `label` draws (OpenSpec change
-/// `agents-git-status`, decision 7): its text at the badge's `text-xs` and
-/// medium weight in the chrome's font, its `px-2` sides and border, and
-/// the row's `gap-1` after it. Measured in prepaint; no IO.
+/// How wide a git row badge reading `label` takes in the row (OpenSpec
+/// change `agents-git-status`, decision 7): the badge's own width
+/// ([`Badge::label_width`]) and the row's `gap-1` after it. Measured in
+/// prepaint; no IO.
 fn git_badge_width(label: &SharedString, window: &mut Window, cx: &mut App) -> f32 {
-    let rem = window.rem_size();
-    let run = gpui::TextRun {
-        len: label.len(),
-        font: gpui::Font { weight: gpui::FontWeight::MEDIUM, ..gpui::font(Settings::get(cx).ui_font_family()) },
-        color: gpui::black(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let text = window.text_system().shape_line(label.clone(), rem * 0.75, &[run], None).width;
-    f32::from(text + rem * 1.25 + px(2.))
+    let gap = window.rem_size() * 0.25;
+    f32::from(Badge::label_width(label.clone(), window, cx) + gap)
 }
 
 /// An agent zone's view.
@@ -2030,12 +2021,9 @@ impl AgentView {
         let crumb_root = crumb_root_of(agent);
         // The git row's parts, worked out when the model changes so drawing
         // it builds nothing (`agents-git-status`, decision 7).
-        let git_view = agent.model().git().view();
-        if git_view.is_none() && self.git_view.is_some() {
-            // Its stop goes with it, so focus left on it is let go.
-            self.git_focus = cx.focus_handle();
-        }
-        self.git_view = git_view;
+        // Its stop goes with the row; the handle stays, with its focus
+        // listener, and `sync` moves focus left on it to the zone's home.
+        self.git_view = agent.model().git().view();
         let wanted = agent.model().drawn_images();
         let pictures = &self.pictures;
         let attachments = attachment_items(agent.model().attachments(), |bytes| pictures.get(bytes));
@@ -2500,8 +2488,9 @@ impl AgentView {
             .iter()
             .enumerate()
             .filter(|(ix, _)| fitted.as_ref().is_none_or(|fitted| fitted.kept[*ix]))
-            .map(|(_, badge)| {
-                if view.muted || view.stale { Badge::secondary(badge.label.clone()) } else { Badge::outline(badge.label.clone()) }
+            .map(|(_, badge)| match view.tone {
+                model::RowTone::Normal => Badge::outline(badge.label.clone()),
+                model::RowTone::Stale | model::RowTone::Muted => Badge::secondary(badge.label.clone()),
             });
         // Each badge's width, measured in prepaint across the dock's room;
         // a change of what fits draws the row again.

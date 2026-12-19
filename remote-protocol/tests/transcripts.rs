@@ -149,6 +149,16 @@ fn git_form(welcome: &client::Welcome) -> &'static str {
 }
 const GIT_FORMS: &[&str] = &["client::Welcome.git=true", "client::Welcome.git=false"];
 
+/// Whether a `GIT_STATUS` names the command its reads run
+/// (`agents-git-status`, the `[agent] git_command` key).
+fn git_command_form(status: &client::GitStatus) -> &'static str {
+    match status.command {
+        Some(_) => "client::GitStatus.command=Some",
+        None => "client::GitStatus.command=None",
+    }
+}
+const GIT_COMMAND_FORMS: &[&str] = &["client::GitStatus.command=Some", "client::GitStatus.command=None"];
+
 /// Whether a `GIT` answers an ask or is pushed, its state's kind, and a
 /// repository's head and optional parts (`agents-git-status`).
 fn git_answer_forms(git: &client::Git) -> Vec<&'static str> {
@@ -512,6 +522,7 @@ fn expected_forms() -> Vec<&'static str> {
         QUOTA_READ_FORMS,
         QUOTA_FAILED_FORMS,
         GIT_FORMS,
+        GIT_COMMAND_FORMS,
         GIT_STATE_FORMS,
         HEAD_FORMS,
         GIT_ANSWER_FORMS,
@@ -618,6 +629,9 @@ impl Step {
                 }
                 if let client::ToCore::QuotaRead(read) = message {
                     forms.extend(quota_read_forms(read));
+                }
+                if let client::ToCore::GitStatus(status) = message {
+                    forms.push(git_command_form(status));
                 }
                 if let client::ToCore::AgentFork(fork) = message {
                     forms.push(fork_entry_form(fork));
@@ -2604,7 +2618,13 @@ fn welcome_4_git() -> Step {
 }
 
 fn git_status(req: u64, dir: &str) -> Step {
-    c(client::ToCore::GitStatus(client::GitStatus { req, dir: dir.into() }))
+    c(client::ToCore::GitStatus(client::GitStatus { req, dir: dir.into(), command: None }))
+}
+
+/// `GIT_STATUS` naming the command its reads run.
+fn git_status_running(req: u64, dir: &str, command: &[&str]) -> Step {
+    let command = Some(command.iter().map(|word| word.to_string()).collect());
+    c(client::ToCore::GitStatus(client::GitStatus { req, dir: dir.into(), command }))
 }
 
 fn git(req: Option<u64>, dir: &str, state: client::GitState) -> Step {
@@ -2630,6 +2650,7 @@ fn git_repo(head: client::Head, top: &str) -> client::GitRepo {
         unstaged: 0,
         conflicted: 0,
         untracked: Some(0),
+        changed: 0,
         lines: None,
         partial: false,
     }
@@ -2685,6 +2706,8 @@ fn git_transcripts() -> Vec<Transcript> {
                         unstaged: 2,
                         conflicted: 1,
                         untracked: Some(3),
+                        // One file both staged and changed again.
+                        changed: 6,
                         lines: Some(client::GitLines { added: 12, removed: 3 }),
                         ..git_repo(branch("fix"), "/srv/app-wt")
                     }),
@@ -2720,6 +2743,7 @@ fn git_transcripts() -> Vec<Transcript> {
                         staged: 4,
                         unstaged: 9000,
                         untracked: None,
+                        changed: 9002,
                         partial: true,
                         ..git_repo(branch("main"), "/srv/big")
                     }),
@@ -2731,6 +2755,7 @@ fn git_transcripts() -> Vec<Transcript> {
                     repo_state(client::GitRepo {
                         oid: None,
                         untracked: Some(1),
+                        changed: 1,
                         ..git_repo(client::Head::Unborn { name: "main".into() }, "/srv/new")
                     }),
                 ),
@@ -2751,6 +2776,7 @@ fn git_transcripts() -> Vec<Transcript> {
                     repo_state(client::GitRepo {
                         untracked: Some(1),
                         unstaged: 1,
+                        changed: 2,
                         lines: Some(client::GitLines { added: 4, removed: 0 }),
                         ..git_repo(branch("main"), "/srv/app")
                     }),
@@ -2784,6 +2810,21 @@ fn git_transcripts() -> Vec<Transcript> {
                         message: "fatal: detected dubious ownership in repository at '/srv/app'".into(),
                     },
                 ),
+            ],
+        },
+        Transcript {
+            name: "client-git-status-command",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 git state: GIT_STATUS naming the command its reads run, git with an option before its own arguments, answered; a program that can't be started answered no_git; an empty command refused.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_git(),
+                git_status_running(1, "/srv/app", &["git", "-c", "core.fsmonitor=false"]),
+                git(Some(1), "/srv/app", repo_state(git_repo(branch("main"), "/srv/app"))),
+                git_status_running(2, "/srv/web", &["/opt/missing/git"]),
+                git(Some(2), "/srv/web", client::GitState::NoGit),
+                git_status_running(3, "/srv/app", &[]),
+                error(Some(3), None, "a git command names its program first, and this one is empty"),
             ],
         },
         Transcript {

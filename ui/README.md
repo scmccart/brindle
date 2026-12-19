@@ -231,6 +231,9 @@ rule, not a convenience.
       is the reference's secondary badge (Vega's `bg-secondary
       text-secondary-foreground`, its border transparent, the outline
       badge's pill), as the git row's muted states show it (G35).
+      `Badge::label_width(label, window, cx)` is how wide one of those
+      pill badges draws, for an owner fitting badges in a row in prepaint
+      (the git row) without knowing the badge's metrics.
     - `Separator` (`Separator::horizontal()` / `vertical()`): a one-pixel
       rule in the border colour that takes no focus and no pointer events.
     - `Kbd` (`Kbd::new("ctrl-shift-t")`): keycaps from a keymap string, one

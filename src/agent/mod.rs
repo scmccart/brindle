@@ -221,12 +221,13 @@ pub trait Requests {
     /// ([`NotSent::NotOffered`]), nor held for the next link.
     fn ask_quota(&self, reader: Option<QuotaReader>) -> Result<RequestId, NotSent>;
     /// Asks the host for directory `dir`'s git state (`GIT_STATUS`,
-    /// OpenSpec change `agents-git-status`, decision 5): the read's
-    /// answer, and every later read the core pushes for `dir`, come as
-    /// [`AgentEvent::Git`]; a refusal as the request's reply. Never sent to
-    /// a core that doesn't read git state ([`NotSent::NotOffered`], which
-    /// the zone shows as unsupported), nor held for the next link.
-    fn ask_git(&self, dir: String) -> Result<RequestId, NotSent>;
+    /// OpenSpec change `agents-git-status`, decision 5), its reads running
+    /// `command` (`[agent] git_command`): the read's answer, and every
+    /// later read the core pushes for `dir`, come as [`AgentEvent::Git`]; a
+    /// refusal as the request's reply. Never sent to a core that doesn't
+    /// read git state ([`NotSent::NotOffered`], which the zone shows as
+    /// unsupported), nor held for the next link.
+    fn ask_git(&self, dir: String, command: Vec<String>) -> Result<RequestId, NotSent>;
 }
 
 /// Opens an agent zone's session on a host (`server::agent_link`), or a
@@ -406,8 +407,8 @@ impl Requests for crate::server::AgentLink {
         crate::server::AgentLink::ask_quota(self, reader)
     }
 
-    fn ask_git(&self, dir: String) -> Result<RequestId, NotSent> {
-        crate::server::AgentLink::ask_git(self, dir)
+    fn ask_git(&self, dir: String, command: Vec<String>) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::ask_git(self, dir, command)
     }
 }
 
@@ -1222,7 +1223,7 @@ impl Agent {
                     // The zone's directory came or changed (its
                     // conversation's cwd): its git state is asked for
                     // (`agents-git-status`, decision 5).
-                    this.git_follow_dir();
+                    this.git_follow_dir(cx);
                     // What the update's changes marked, drawn once.
                     this.draw(cx);
                     cx.notify();
@@ -1274,7 +1275,7 @@ impl Agent {
                 // A replay after the link came back: a restarted core keeps
                 // no watchers, so the zone asks for its git state again
                 // (`agents-git-status`, decision 4).
-                self.git_trigger(model::GitTrigger::Opened);
+                self.git_trigger(model::GitTrigger::Opened, cx);
                 match self.model.replay_ended() {
                     Some(absorbed) => absorbed,
                     None => return,
@@ -1285,7 +1286,7 @@ impl Agent {
                 let absorbed = self.model.session_running();
                 // Requests can go now: the zone's first ask for its git
                 // state (`agents-git-status`, decision 5).
-                self.git_trigger(model::GitTrigger::Opened);
+                self.git_trigger(model::GitTrigger::Opened, cx);
                 absorbed
             }
             AgentEvent::Exited(_) => self.model.ended(),
@@ -1297,7 +1298,7 @@ impl Agent {
                 // the link (`agents-git-status`).
                 if self.model.git().asks(request) {
                     if let Some(dir) = self.model.git_mut().replied(request, &outcome, view::wall_now()) {
-                        self.ask_git(dir);
+                        self.ask_git(dir, cx);
                     }
                     cx.notify();
                     return;
@@ -1360,7 +1361,7 @@ impl Agent {
             // The directory's git state, asked or pushed (`agents-git-status`).
             AgentEvent::Git { request, dir, state } => {
                 if let Some(dir) = self.model.git_mut().answered(request, &dir, state, view::wall_now()) {
-                    self.ask_git(dir);
+                    self.ask_git(dir, cx);
                 }
                 cx.notify();
                 return;
@@ -2325,35 +2326,40 @@ impl Agent {
     /// catches a change made elsewhere (OpenSpec change
     /// `agents-git-status`, decision 5).
     pub fn git_focused(&mut self, cx: &mut Context<Self>) {
-        self.git_trigger(model::GitTrigger::Focused);
+        self.git_trigger(model::GitTrigger::Focused, cx);
         cx.notify();
     }
 
     /// A trigger of the zone's git ask ([`model::GitWatch`]): sent when the
     /// watch says so, for the zone's directory in its host's path style,
     /// only while the link is up.
-    fn git_trigger(&mut self, trigger: model::GitTrigger) {
+    fn git_trigger(&mut self, trigger: model::GitTrigger, cx: &App) {
         let style = self.host.path_style(LOCAL_PATH_STYLE);
         let dir = self.zone_dir().map(|dir| dir.to_string_lossy().into_owned());
         let connected = self.model.link() == Link::Up;
         if let Some(dir) = self.model.git_mut().trigger(trigger, dir.as_deref(), style, connected) {
-            self.ask_git(dir);
+            self.ask_git(dir, cx);
         }
     }
 
     /// [`model::GitTrigger::DirectoryChanged`] when the zone's directory
     /// isn't the one its git watch knows.
-    fn git_follow_dir(&mut self) {
+    fn git_follow_dir(&mut self, cx: &App) {
         let dir = self.zone_dir().map(|dir| dir.to_string_lossy().into_owned());
         if dir.as_deref().is_some_and(|dir| self.model.git().moved(dir)) {
-            self.git_trigger(model::GitTrigger::DirectoryChanged);
+            self.git_trigger(model::GitTrigger::DirectoryChanged, cx);
         }
     }
 
-    /// Sends `GIT_STATUS` for `dir`: a non-blocking queue to the
-    /// connection's writer, as every zone request is.
-    fn ask_git(&mut self, dir: String) {
-        let outcome = self.through(|requests| requests.ask_git(dir));
+    /// Sends `GIT_STATUS` for `dir`, its reads running `[agent]
+    /// git_command` (the default without a config, as in a test window): a
+    /// non-blocking queue to the connection's writer, as every zone
+    /// request is.
+    fn ask_git(&mut self, dir: String, cx: &App) {
+        let command = cx
+            .try_global::<Settings>()
+            .map_or_else(crate::config::default_git_command, |settings| settings.config.agent.git_command.clone());
+        let outcome = self.through(|requests| requests.ask_git(dir, command));
         self.model.git_mut().sent(outcome);
     }
 

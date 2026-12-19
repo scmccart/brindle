@@ -1747,6 +1747,30 @@ the profile's `env` sets it; left out, Codex keeps its own default.
 A saved change hides the button in the open zones at once; the agent stops
 predicting from the next session Brindle starts or continues.
 
+A zone in a git repository shows a row below the breadcrumb: the repository's
+name (below its top level), the branch, how far it is ahead of or behind its
+upstream, and how many files changed. Hover or focus it for a card with the
+details. The terminal server on the agent's host reads the state when the
+zone opens or gains focus, and after the agent's tool calls, at most once
+every 5 seconds a directory. `no git`, `git error` and `git slow` say why
+there is nothing to show.
+
+Those reads run `git status` and `git diff-index` with the repository's own
+config, as any `git status` there would: an fsmonitor hook runs, and a clean
+filter runs on files whose stat data is stale. `git_command`, set only in
+the config file, is the program the reads run and any words to put before
+each read's own arguments, the program first:
+
+```toml
+[agent]
+git_command = ["git", "-c", "core.fsmonitor=false"]   # default ["git"]
+```
+
+It applies to every host, local and remote, from the next read; a program
+the host hasn't got shows `no git`. An empty list, an empty program, more
+than 16 words, or a word over 4096 bytes or holding a NUL is a config error, which the config
+line shows while Brindle uses the defaults.
+
 #### kitty's notification protocol (OSC 99)
 
 Programs that speak [kitty's desktop notification protocol][osc99] can do more

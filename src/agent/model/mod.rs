@@ -135,7 +135,7 @@ pub use quota::{STALE_AFTER, SectionPool, section_pools};
 // When a zone asks for Antigravity's limits (`agents-usage-antigravity`).
 pub use quota::{QuotaAsk, quota_reader};
 // The git row (`agents-git-status`).
-pub use git::{GitView, GitWatch, Trigger as GitTrigger};
+pub use git::{GitView, GitWatch, RowTone, Trigger as GitTrigger};
 #[cfg(test)]
 pub use limits::LimitSection;
 #[cfg(test)]

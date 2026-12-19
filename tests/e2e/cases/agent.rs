@@ -2184,8 +2184,14 @@ pub fn git_status(ctx: &Ctx) -> Result<Outcome> {
     let before = "state=repo branch=\"main\" ahead=1 behind=0 staged=0 unstaged=1 untracked=0 conflicted=0";
     let after = "state=repo branch=\"main\" ahead=1 behind=0 staged=0 unstaged=1 untracked=1 conflicted=0";
     let repo_arg = repo.to_string_lossy().into_owned();
+    // The core's reads are hermetic as the case's own are (review L5): it
+    // inherits these from Brindle, and keeps them, since neither is one of
+    // git's repository-local variables it clears.
+    let empty_config = ctx.dir.join("gitconfig").to_string_lossy().into_owned();
     let out = Run::new(ctx, "run")
         .config(&profile)
+        .env("GIT_CONFIG_GLOBAL", &empty_config)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .agent("Fake")
         .arg("-d")
         .arg(&repo_arg)

@@ -3461,7 +3461,7 @@ mod tests {
                 None,
             ),
             (
-                ToCore::GitStatus(client::GitStatus { req: 5, dir: "/srv/app".into() }),
+                ToCore::GitStatus(client::GitStatus { req: 5, dir: "/srv/app".into(), command: None }),
                 AgentRequest::GitStatus,
                 Some(5),
                 None,

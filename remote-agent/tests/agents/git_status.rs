@@ -247,6 +247,42 @@ fn git_a_core_without_git_on_its_path_says_so() {
     assert_eq!(client.git_status(&text(&dir.path)).unwrap(), GitState::NoGit);
 }
 
+/// Spec "The command a read runs": a `GIT_STATUS` naming `git -c
+/// core.fsmonitor=false` runs each command with those words first, so a
+/// repository's fsmonitor hook doesn't run, where the default command runs
+/// it as any `git status` does; a program that can't be started is
+/// `no_git`; a command with no program is refused.
+#[test]
+fn git_the_command_an_ask_names_runs_before_each_commands_arguments() {
+    let Some(mut repos) = repos("git-command") else { return };
+    let hook = repos.dir.path.join("fsmonitor-hook");
+    let marker = repos.dir.path.join("hook-ran");
+    fs::write(&hook, format!("#!/bin/sh\necho ran >> '{}'\nexit 1\n", marker.display())).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let watched = repos.repository("watched");
+    let plain = repos.repository("plain");
+    for repo in [&watched, &plain] {
+        repos.git(repo, &["config", "core.fsmonitor", &text(&hook)]);
+    }
+
+    let req = repos.client.send_git_status_running(&text(&watched), &["git", "-c", "core.fsmonitor=false"]);
+    let answer = repos.client.git_reply(req).unwrap();
+    assert_eq!(repo_of(answer.state).head, Head::Branch { name: "main".into() });
+    assert!(!marker.exists(), "the hook ran under core.fsmonitor=false");
+    let runs = fs::read_to_string(repos.dir.path.join("status-runs")).unwrap();
+    assert!(runs.starts_with("-c core.fsmonitor=false --no-optional-locks status "), "{runs}");
+
+    repo_of(repos.client.git_status(&text(&plain)).unwrap());
+    assert!(marker.exists(), "the default command runs the repository's hook");
+
+    let missing = repos.dir.path.join("no-such-git");
+    let req = repos.client.send_git_status_running(&text(&plain), &[&text(&missing)]);
+    // Inside the plain directory's 5 s: answered by its trailing read.
+    assert_eq!(repos.client.git_reply(req).unwrap().state, GitState::NoGit);
+    let req = repos.client.send_git_status_running(&text(&plain), &[]);
+    assert_eq!(repos.client.git_reply(req).unwrap_err().message, "a git command names its program first, and this one is empty");
+}
+
 /// Spec "Two clients, one directory" and the trailing read: a second
 /// client's ask inside the first read's 5 s is answered by one more read,
 /// which also goes, unasked, to the first client; two reads in all.
@@ -311,6 +347,12 @@ fn git_a_core_that_stops_mid_read_leaves_no_git_behind() {
 /// Task 3.2, spec "The agent's own commit": a commit while a read is in
 /// flight succeeds, and a read never rewrites the index even when its
 /// stat data is stale, so it never holds `index.lock`.
+///
+/// The first half (the index's bytes unchanged under stale stat data)
+/// carries the property. The second half's commit runs while the shim
+/// holds before it `exec`s git, so it never overlaps a real git process:
+/// it shows a commit is not refused while a read waits, not that the two
+/// never contend (review L6; a real overlap needs a slow git).
 #[test]
 fn git_a_commit_during_a_read_succeeds_and_a_read_leaves_the_index_alone() {
     let Some(mut repos) = repos("git-lock") else { return };

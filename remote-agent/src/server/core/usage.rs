@@ -668,10 +668,10 @@ impl Readers {
     }
 
     /// The core exits (decision 8, `process R16`): every program a read
-    /// runs now is killed with its tree. The reads are dropped with the
-    /// core, unanswered.
+    /// runs now is killed with its tree, and one started after this as it
+    /// starts. The reads are dropped with the core, unanswered.
     pub(super) fn end(&self) {
-        self.trees.kill_all();
+        self.trees.close();
     }
 
     /// The profiles whose last read failed.

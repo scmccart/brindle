@@ -197,8 +197,8 @@ impl AgentLink {
     /// Asks the session's host for directory `dir`'s git state
     /// (`GIT_STATUS`, OpenSpec change `agents-git-status`): every read of
     /// it then comes to the zone, asked or pushed.
-    pub fn ask_git(&self, dir: String) -> Result<brindle_remote_protocol::RequestId, NotSent> {
-        self.0.ask_git(dir)
+    pub fn ask_git(&self, dir: String, command: Vec<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.ask_git(dir, command)
     }
 
     /// Asks the agent to stop background task `task` (`AGENT_STOP_TASK`),
@@ -415,7 +415,7 @@ impl AgentLink {
         match *self {}
     }
 
-    pub fn ask_git(&self, _dir: String) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+    pub fn ask_git(&self, _dir: String, _command: Vec<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 

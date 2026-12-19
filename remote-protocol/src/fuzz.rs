@@ -695,12 +695,14 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             format!(r#"{{"protocol":4,"core_version":"v","pid":1,"git":{value}}}"#),
         ));
         cases.push((client::MSG_GIT_STATUS, format!(r#"{{"req":{value},"dir":{value}}}"#)));
+        cases.push((client::MSG_GIT_STATUS, format!(r#"{{"req":1,"dir":"/a","command":{value}}}"#)));
+        cases.push((client::MSG_GIT_STATUS, format!(r#"{{"req":1,"dir":"/a","command":["git",{value}]}}"#)));
         cases.push((client::MSG_GIT, format!(r#"{{"req":{value},"dir":{value},"state":{value}}}"#)));
         cases.push((client::MSG_GIT, format!(r#"{{"dir":"/a","state":{{"kind":{value},"message":{value}}}}}"#)));
         cases.push((
             client::MSG_GIT,
             format!(
-                r#"{{"dir":"/a","state":{{"kind":"repo","head":{value},"oid":{value},"upstream":{value},"worktree":{value},"top":{value},"prefix":{value},"staged":{value},"untracked":{value},"lines":{value},"partial":{value}}}}}"#
+                r#"{{"dir":"/a","state":{{"kind":"repo","head":{value},"oid":{value},"upstream":{value},"worktree":{value},"top":{value},"prefix":{value},"staged":{value},"untracked":{value},"changed":{value},"lines":{value},"partial":{value}}}}}"#
             ),
         ));
         cases.push((

@@ -467,8 +467,8 @@ impl Session {
 
     /// Asks the core for directory `dir`'s git state (`GIT_STATUS`), as
     /// [`Running::ask_git`].
-    pub fn ask_git(&self, dir: String) -> Result<RequestId, NotSent> {
-        self.running(|running| running.ask_git(dir))
+    pub fn ask_git(&self, dir: String, command: Vec<String>) -> Result<RequestId, NotSent> {
+        self.running(|running| running.ask_git(dir, command))
     }
 
     /// Asks the agent to stop background task `task` (`AGENT_STOP_TASK`),

@@ -76,9 +76,10 @@ jobs:
         env:
           # Debug test binaries list their fault switches, and --workspace
           # builds the helper and the fake agent beside the test executables;
-          # remote-agent/build.rs copies the ConPTY fetched above beside them;
-          # the runner has git.
-          BRINDLE_TEST_REQUIRE: fault-switches,built-helpers,git,packaged-conpty
+          # remote-agent/build.rs copies the ConPTY fetched above beside them.
+          # Not git: the git state tests' real processes are Linux-only until
+          # a Windows counterpart exists.
+          BRINDLE_TEST_REQUIRE: fault-switches,built-helpers,packaged-conpty
       - name: Tests skipped for want of a capability
         if: always() && inputs.tests
         shell: pwsh

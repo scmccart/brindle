@@ -59,6 +59,7 @@ fn repo(top: &str, prefix: &str, changed: u32) -> GitState {
         unstaged: changed,
         conflicted: 0,
         untracked: Some(0),
+        changed,
         lines: None,
         partial: false,
     }))
@@ -150,12 +151,12 @@ fn no_git_and_a_refusal_show_muted() {
     let mut f = in_dir("/w/a");
     answer(&mut f, true, "/w/a", GitState::NoGit);
     let view = shown(&mut f).expect("a row");
-    assert!(view.muted, "{view:?}");
+    assert_eq!(view.tone, model::RowTone::Muted, "{view:?}");
     assert!(view.card("this machine", wall_now()).iter().any(|line| line.contains("git")), "{:?}", view.card("this machine", wall_now()));
 
     answer(&mut f, false, "/w/a", GitState::Refused { message: "detected dubious ownership".into() });
     let view = shown(&mut f).expect("a row");
-    assert!(view.muted);
+    assert_eq!(view.tone, model::RowTone::Muted);
     assert!(view.card("this machine", wall_now()).iter().any(|line| line.contains("dubious ownership")));
 }
 
@@ -260,6 +261,72 @@ fn a_shown_subagent_keeps_the_same_row_as_the_docks_last() {
     assert!(trail.bottom() <= git.top(), "{trail:?} above {git:?}");
     let git = git_focus(&mut f);
     assert_eq!(f.view.read_with(f.cx, |view, cx| view.stops(cx)).last(), Some(&git), "the last stop");
+}
+
+/// The agent-zones scenario "The git row appears while following the end"
+/// (review M3): a conversation followed to its end, then the first answer
+/// grows the dock by the git row, and the last item stays whole above it.
+#[test]
+fn the_git_row_appearing_keeps_the_conversations_end_in_view() {
+    let mut f = in_dir("/w/brindle");
+    let mut events = vec![ready()];
+    events.extend((1..=12).map(|n| added(n, crate::agent::test_support::agent(&format!("Reply {n}")))));
+    f.feed(&events);
+    f.cx.simulate_resize(gpui::size(px(640.), px(480.)));
+    f.settle();
+    assert!(f.cx.debug_bounds("agent-git").is_none(), "no row before the answer");
+    let last = bounds_of(&mut f, "agent-part 12-0");
+    assert!(last.bottom() <= bounds_of(&mut f, "agent-trail").top(), "at the end before: {last:?}");
+
+    answer(&mut f, true, "/w/brindle", repo("/w/brindle", "", 5));
+    f.settle();
+    let (trail, git) = (bounds_of(&mut f, "agent-trail"), bounds_of(&mut f, "agent-git"));
+    let last = bounds_of(&mut f, "agent-part 12-0");
+    assert!(trail.bottom() <= git.top(), "the row came: {trail:?} above {git:?}");
+    assert!(last.bottom() <= trail.top(), "the end still in view: {last:?} above the dock at {trail:?}");
+}
+
+/// Review L3: the row goes while it has focus, and focus moves to the
+/// prompt; when it comes back, focusing it asks again, its handle keeping
+/// its listener.
+#[test]
+fn a_row_that_goes_and_comes_back_still_asks_on_focus() {
+    let mut f = settled_in("/w/brindle", repo("/w/brindle", "", 1));
+    let (git, prompt) = (git_focus(&mut f), f.prompt_handle());
+    f.focus(&git);
+    while !asked(&f).is_empty() {
+        answer(&mut f, true, "/w/brindle", repo("/w/brindle", "", 1));
+    }
+    answer(&mut f, false, "/w/brindle", GitState::NotARepo);
+    assert!(shown(&mut f).is_none(), "the row went");
+    assert_eq!(f.focused(), Some(prompt), "focus moved to the prompt");
+    while !asked(&f).is_empty() {
+        answer(&mut f, true, "/w/brindle", GitState::NotARepo);
+    }
+
+    answer(&mut f, false, "/w/brindle", repo("/w/brindle", "", 2));
+    assert!(shown(&mut f).is_some(), "the row came back");
+    assert!(asked(&f).is_empty());
+    let git = git_focus(&mut f);
+    f.focus(&git);
+    assert_eq!(asked(&f), ["/w/brindle"], "focusing the row asks");
+}
+
+/// Each ask carries `[agent] git_command`: the default without one, the
+/// config's words with it.
+#[test]
+fn an_ask_carries_the_configured_git_command() {
+    let f = in_dir("/w/brindle");
+    assert_eq!(f.zone.take_git_calls(), [("/w/brindle".to_string(), vec!["git".to_string()])], "the default");
+
+    let mut app = app();
+    set_config(&format!("[agent]\ngit_command = [\"git\", \"-c\", \"core.fsmonitor=false\"]\n{FAKE_PROFILE}"), &mut app);
+    let profile = app.update(|cx| Settings::get(cx).config.profile("Fake").expect("the Fake profile").clone());
+    let zone = app.update(|cx| Zone::linked(&profile, None, Some(PathBuf::from("/w/a")), cx));
+    let mut f = Fixture::over(zone, app);
+    f.settle();
+    let command = vec!["git".to_string(), "-c".into(), "core.fsmonitor=false".into()];
+    assert_eq!(f.zone.take_git_calls(), [("/w/a".to_string(), command)], "the config's command");
 }
 
 /// A `GIT` the core pushed after the agent's tool call changes the row,

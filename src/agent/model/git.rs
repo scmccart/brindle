@@ -53,9 +53,16 @@ pub struct GitWatch {
     /// The last repository read for `dir`, and when: shown, marked stale,
     /// under a later `TimedOut`.
     last_repo: Option<(GitRepo, EpochSeconds)>,
-    /// The ask waiting for its answer.
-    asking: Option<RequestId>,
-    /// A trigger came while `asking`: one more ask on its answer.
+    /// The ask waiting for its answer, if any.
+    asking: Option<Asking>,
+}
+
+/// The ask a zone waits on (`types R1`: whether to ask again means
+/// something only while one waits).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Asking {
+    req: RequestId,
+    /// A trigger came meanwhile: one more ask on its answer.
     again: bool,
 }
 
@@ -74,7 +81,6 @@ impl GitWatch {
             }
             self.last_repo = None;
             self.asking = None;
-            self.again = false;
         }
         // Every trigger asks alike; a directory change was handled above
         // whichever trigger saw it first.
@@ -82,8 +88,8 @@ impl GitWatch {
         if self.shown == GitShown::Unsupported || !connected {
             return None;
         }
-        if self.asking.is_some() {
-            self.again = true;
+        if let Some(asking) = &mut self.asking {
+            asking.again = true;
             return None;
         }
         Some(dir.to_owned())
@@ -96,7 +102,7 @@ impl GitWatch {
     pub fn sent(&mut self, outcome: Result<RequestId, NotSent>) {
         match outcome {
             Ok(req) => {
-                self.asking = Some(req);
+                self.asking = Some(Asking { req, again: false });
                 if self.shown == GitShown::NotAsked {
                     self.shown = GitShown::Reading;
                 }
@@ -104,9 +110,9 @@ impl GitWatch {
             Err(NotSent::NotOffered) => {
                 self.shown = GitShown::Unsupported;
                 self.last_repo = None;
-                self.again = false;
+                self.asking = None;
             }
-            Err(NotSent::Starting | NotSent::Gone | NotSent::LinkDown) => self.again = false,
+            Err(NotSent::Starting | NotSent::Gone | NotSent::LinkDown) => self.asking = None,
         }
     }
 
@@ -123,11 +129,9 @@ impl GitWatch {
             self.last_repo = Some((GitRepo::clone(repo), now));
         }
         self.shown = GitShown::Known { state, at: now };
-        if request.is_none() || request != self.asking {
-            return None;
-        }
+        let asking = self.asking.filter(|asking| request == Some(asking.req))?;
         self.asking = None;
-        std::mem::take(&mut self.again).then(|| dir.to_owned())
+        asking.again.then(|| dir.to_owned())
     }
 
     /// The reply to ask `request`, which a `GIT` didn't answer: the core
@@ -135,9 +139,7 @@ impl GitWatch {
     /// Gives the directory to ask about again when a trigger came
     /// meanwhile; `None` for another request.
     pub fn replied(&mut self, request: RequestId, outcome: &Result<(), ReplyError>, now: EpochSeconds) -> Option<String> {
-        if self.asking != Some(request) {
-            return None;
-        }
+        let asking = self.asking.filter(|asking| asking.req == request)?;
         self.asking = None;
         match outcome {
             Err(ReplyError::Failed(message)) => {
@@ -146,7 +148,7 @@ impl GitWatch {
             Err(ReplyError::Unanswered(_)) | Ok(()) => {}
         }
         let dir = self.dir.as_ref().map(|(dir, _)| dir.clone());
-        std::mem::take(&mut self.again).then_some(dir).flatten()
+        asking.again.then_some(dir).flatten()
     }
 
     /// Whether `dir` isn't the directory the watch knows (none yet, or
@@ -157,7 +159,7 @@ impl GitWatch {
 
     /// Whether `request` is the ask waiting for its answer.
     pub fn asks(&self, request: RequestId) -> bool {
-        self.asking == Some(request)
+        self.asking.is_some_and(|asking| asking.req == request)
     }
 
     pub fn shown(&self) -> &GitShown {
@@ -198,15 +200,25 @@ pub struct GitBadge {
     pub label: String,
 }
 
-/// The git row and its hover card (decision 6): the badges in order, whether
-/// they are muted (a state the user can act on, no repository shown) or
-/// stale (an earlier repository kept under a read that was too slow), the
-/// trigger's accessible name, and what the card says.
+/// How the git row's badges read (`types R1`: one of three, never two at
+/// once).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowTone {
+    /// A repository as last read.
+    Normal,
+    /// An earlier repository kept under a read that was too slow.
+    Stale,
+    /// A state the user can act on, no repository shown: `no git`, `git
+    /// error`, `git slow`.
+    Muted,
+}
+
+/// The git row and its hover card (decision 6): the badges in order, how
+/// they read, the trigger's accessible name, and what the card says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitView {
     pub badges: Vec<GitBadge>,
-    pub muted: bool,
-    pub stale: bool,
+    pub tone: RowTone,
     /// The trigger's name: "Repository brindle: main, 2 ahead, 5 changed
     /// files", "Repository: …" when the row doesn't name it.
     pub name: String,
@@ -234,8 +246,7 @@ impl GitView {
     pub fn of(shown: &GitShown, last_repo: Option<&(GitRepo, EpochSeconds)>, dir: &str, style: PathStyle) -> Option<GitView> {
         let muted = |label: &str, facts: Card| GitView {
             badges: vec![GitBadge { kind: BadgeKind::Muted, label: label.into() }],
-            muted: true,
-            stale: false,
+            tone: RowTone::Muted,
             name: format!("Repository: {label}"),
             facts,
         };
@@ -284,7 +295,7 @@ impl GitView {
                 .collect();
             badges.push(GitBadge { kind: BadgeKind::Lines, label: parts.join(" ") });
         }
-        let changed = changed_files(repo);
+        let changed = repo.changed;
         if changed > 0 {
             badges.push(GitBadge { kind: BadgeKind::Changed, label: format!("● {changed}") });
         }
@@ -301,8 +312,7 @@ impl GitView {
         let named = name.map_or(String::new(), |name| format!(" {name}"));
         GitView {
             badges,
-            muted: false,
-            stale,
+            tone: if stale { RowTone::Stale } else { RowTone::Normal },
             name: format!("Repository{named}: {}", said.join(", ")),
             facts: Card::Repo { repo: Box::new(repo.clone()), at, slow: stale },
         }
@@ -381,16 +391,6 @@ impl GitView {
         }
         kept
     }
-}
-
-/// The changed-files mark's count: the staged, unstaged, untracked and
-/// conflicted entries (a file both staged and changed again counts in
-/// each, as the wire counts them).
-fn changed_files(repo: &GitRepo) -> u32 {
-    repo.staged
-        .saturating_add(repo.unstaged)
-        .saturating_add(repo.untracked.unwrap_or(0))
-        .saturating_add(repo.conflicted)
 }
 
 /// A commit's first 7 hex digits.
@@ -499,6 +499,8 @@ mod tests {
             unstaged: 3,
             conflicted: 0,
             untracked: Some(1),
+            // The staged file was changed again: five files.
+            changed: 5,
             lines: Some(GitLines { added: 120, removed: 34 }),
             partial: false,
         }
@@ -606,7 +608,13 @@ mod tests {
         let top = view(&known(repo_state(repo("/srv/app", ""))), None).unwrap();
         assert_eq!(labels(&top), ["main", "↑2", "+120 −34", "● 5"]);
         assert_eq!(top.name, "Repository: main, 2 ahead, 5 changed files");
-        assert!(!top.muted && !top.stale);
+        assert_eq!(top.tone, RowTone::Normal);
+        // A file staged and changed again is one changed file, not two.
+        let mut again = repo("/srv/app", "");
+        (again.staged, again.unstaged, again.untracked, again.changed) = (1, 1, Some(0), 1);
+        let again = view(&known(repo_state(again)), None).unwrap();
+        assert_eq!(labels(&again).last(), Some(&"● 1"));
+        assert!(again.name.ends_with("1 changed file"), "{}", again.name);
         // In a subdirectory, the name first.
         let sub = GitView::of(&known(repo_state(repo("/home/u/src/brindle", "remote-agent"))), None, "/home/u/src/brindle/remote-agent", POSIX)
             .unwrap();
@@ -615,13 +623,14 @@ mod tests {
         // A clean checkout level with its upstream: the branch alone.
         let mut clean = repo("/srv/app", "");
         clean.upstream = Some(Upstream { name: "origin/main".into(), ahead: 0, behind: 0, gone: false });
-        (clean.staged, clean.unstaged, clean.untracked, clean.lines) = (0, 0, Some(0), Some(GitLines::default()));
+        (clean.staged, clean.unstaged, clean.untracked, clean.changed, clean.lines) = (0, 0, Some(0), 0, Some(GitLines::default()));
         assert_eq!(labels(&view(&known(repo_state(clean)), None).unwrap()), ["main"]);
         // Detached in a linked worktree's top level.
         let mut detached = repo("/home/u/wt/feature-x", "");
         detached.head = Head::Detached { oid: "a1b2c3d4e5".into() };
         detached.worktree = Some(Worktree { name: "feature-x".into(), path: "/home/u/wt/feature-x".into(), main: "/srv/app".into() });
-        (detached.upstream, detached.staged, detached.unstaged, detached.untracked, detached.lines) = (None, 0, 0, Some(0), None);
+        (detached.upstream, detached.staged, detached.unstaged, detached.untracked, detached.changed, detached.lines) =
+            (None, 0, 0, Some(0), 0, None);
         let row = GitView::of(&known(repo_state(detached)), None, "/home/u/wt/feature-x", POSIX).unwrap();
         assert_eq!(labels(&row), ["detached a1b2c3d", "wt feature-x"]);
         // An unborn branch.
@@ -630,7 +639,7 @@ mod tests {
         assert_eq!(labels(&view(&known(repo_state(unborn)), None).unwrap())[0], "main (no commits)");
         // The muted states.
         let no_git = view(&known(GitState::NoGit), None).unwrap();
-        assert_eq!((labels(&no_git), no_git.muted), (vec!["no git"], true));
+        assert_eq!((labels(&no_git), no_git.tone), (vec!["no git"], RowTone::Muted));
         assert_eq!(no_git.card("A8", NOW), ["git isn't installed on A8, or isn't on its terminal server's PATH"]);
         let refused = view(&known(GitState::Refused { message: "detected dubious ownership".into() }), None).unwrap();
         assert_eq!((labels(&refused), refused.card("A8", NOW)), (vec!["git error"], vec!["detected dubious ownership".to_string()]));
@@ -645,7 +654,7 @@ mod tests {
         watch.answered(Some(1), "/srv/app", repo_state(repo("/srv/app", "")), NOW);
         watch.answered(None, "/srv/app", GitState::TimedOut, EpochSeconds(NOW.0 + 30));
         let view = watch.view().unwrap();
-        assert!(view.stale && !view.muted);
+        assert_eq!(view.tone, RowTone::Stale);
         assert_eq!(labels(&view)[0], "main");
         let card = view.card("this machine", EpochSeconds(NOW.0 + 40));
         assert_eq!(card.last().map(String::as_str), Some(SLOW));

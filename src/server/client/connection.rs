@@ -364,7 +364,10 @@ enum Waiting {
     /// nobody blocks on it; the session's sink is told
     /// ([`SessionSink::reply`]), whatever becomes of it. `carry` says
     /// whether it goes out on the next link when its own goes down first.
-    Agent { req: RequestId, session: SessionId, sink: Sink, carry: Carry },
+    /// `git` is the directory of a `GIT_STATUS` (OpenSpec change
+    /// `agents-git-status`): a `GIT` for it answering this ask or a later
+    /// one of this connection settles it ([`State::settle_git_asks`]).
+    Agent { req: RequestId, session: SessionId, sink: Sink, carry: Carry, git: Option<String> },
 }
 
 /// Why a [`Connection::find_dirs_within`] gave no answer.
@@ -837,6 +840,39 @@ fn retry_cap(eager: bool, nothing_waits: bool, timings: &Timings) -> Duration {
 }
 
 impl State {
+    /// A `GIT` for `dir` answering ask `answered` (OpenSpec change
+    /// `agents-git-status`): every git ask of `dir` this connection still
+    /// waits on, up to `answered`, is settled by it and leaves the
+    /// requests, as the session it was asked for and its id (the latest
+    /// when one session asked twice). The core keeps only a connection's
+    /// latest ask of a directory and answers it with a read that started
+    /// after it, so after every earlier ask too: two zones in one
+    /// directory on one host each get their answer.
+    fn settle_git_asks(&mut self, dir: &str, answered: RequestId) -> BTreeMap<SessionId, RequestId> {
+        let mut asks: Vec<(RequestId, SessionId)> = self
+            .requests
+            .iter()
+            .filter_map(|(&req, pending)| match &pending.waiting {
+                Waiting::Agent { session, git: Some(asked), .. } if asked == dir && req <= answered => Some((req, *session)),
+                Waiting::Agent { .. }
+                | Waiting::Spawn { .. }
+                | Waiting::Attach { .. }
+                | Waiting::List(_)
+                | Waiting::Dirs(_)
+                | Waiting::Usage(_)
+                | Waiting::Quota(_)
+                | Waiting::Done(_) => None,
+            })
+            .collect();
+        asks.sort_unstable();
+        let mut settled = BTreeMap::new();
+        for (req, session) in asks {
+            self.requests.remove(&req);
+            settled.insert(session, req);
+        }
+        settled
+    }
+
     /// Shows `session` as `shown`. Gives back the entry it displaced, if
     /// any, whose tab no longer gets its session's output and is to be told
     /// it is lost.
@@ -2166,35 +2202,24 @@ impl Connection {
             }
             // A directory's git state (`agents-git-status`, decision 5): to
             // every zone shown on this connection that watches the
-            // directory, with `req` only to the one whose ask it answers;
-            // the ask's wait ends without a reply.
+            // directory, with its own ask's `req` to each zone whose ask
+            // it settles (the answered one and every earlier ask of the
+            // directory, `State::settle_git_asks`); those asks' waits end
+            // without a reply.
             ToClient::Git(git) => {
-                let (asker, watchers) = {
+                let (settled, watchers) = {
                     let mut state = self.state.lock();
-                    let asker = git.req.and_then(|req| match state.requests.get(&req).map(|pending| &pending.waiting) {
-                        Some(Waiting::Agent { session, .. }) => {
-                            let session = *session;
-                            state.requests.remove(&req);
-                            Some(session)
-                        }
-                        Some(
-                            Waiting::Spawn { .. }
-                            | Waiting::Attach { .. }
-                            | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Quota(_)
-                            | Waiting::Done(_),
-                        )
-                        | None => None,
-                    });
+                    let settled = git.req.map(|req| state.settle_git_asks(&git.dir, req)).unwrap_or_default();
                     let watchers: Vec<(SessionId, Sink)> = state
                         .sessions
                         .iter()
                         .filter(|(_, shown)| shown.git.as_deref() == Some(git.dir.as_str()))
                         .map(|(&session, shown)| (session, shown.sink.clone()))
                         .collect();
-                    (asker, watchers)
+                    (settled, watchers)
                 };
                 for (session, sink) in watchers {
-                    let req = git.req.filter(|_| asker == Some(session));
+                    let req = settled.get(&session).copied();
                     self.deliver(session, &sink, |sink| sink.git(req, &git.dir, git.state.clone()));
                 }
             }
@@ -3596,7 +3621,7 @@ impl Running {
         let mut state = self.conn.state.lock();
         let sink = state.shown(self.id, self.key.as_ref()).ok_or(NotSent::Gone)?.sink.clone();
         let req = self.conn.req();
-        let waiting = Waiting::Agent { req, session: self.id, sink, carry: Carry::NextLink };
+        let waiting = Waiting::Agent { req, session: self.id, sink, carry: Carry::NextLink, git: None };
         state.requests.insert(req, Pending::queued(waiting));
         self.conn.send(make(req));
         Ok(req)
@@ -3621,7 +3646,7 @@ impl Running {
         let mut state = self.conn.state.lock();
         let sink = state.shown(self.id, self.key.as_ref()).ok_or(NotSent::Gone)?.sink.clone();
         let req = self.conn.req();
-        let waiting = Waiting::Agent { req, session: self.id, sink, carry: Carry::Never };
+        let waiting = Waiting::Agent { req, session: self.id, sink, carry: Carry::Never, git: None };
         state.requests.insert(req, Pending::queued(waiting));
         let request = UploadRequest { req, session: self.id, kind, name: name.into(), bytes };
         if let Some(begin) = state.uploads.begin(request) {
@@ -3693,7 +3718,7 @@ impl Running {
             LinkPhase::NeverUp | LinkPhase::Down(_) => return Err(NotSent::LinkDown),
         }
         let req = self.conn.req();
-        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never }));
+        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never, git: None }));
         let clear = match restart {
             // A clear keeps its agent process's sharing: `AGENT_CLEAR` has
             // no `alone` (`agents-shared-process`, decision 15).
@@ -3745,7 +3770,7 @@ impl Running {
             LinkPhase::NeverUp | LinkPhase::Down(_) => return Err(NotSent::LinkDown),
         }
         let req = self.conn.req();
-        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never }));
+        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never, git: None }));
         self.conn.send(make(req));
         Ok(req)
     }
@@ -3799,8 +3824,12 @@ impl Running {
     /// reply ([`SessionSink::reply`]). Only on a link up whose `WELCOME`
     /// offered it ([`NotSent::NotOffered`], `types R9`), and never held for
     /// the next link ([`NotSent::LinkDown`]): the zone asks again on its
-    /// next trigger.
-    pub fn ask_git(&self, dir: String) -> Result<RequestId, NotSent> {
+    /// next trigger. The core's reads of `dir` run `command`, the
+    /// `[agent] git_command` the config checked. The core answers only a
+    /// connection's latest ask of a directory with its `req`, by a read
+    /// that started after it, so that `GIT` settles this ask too if
+    /// another zone in `dir` asked after it ([`State::settle_git_asks`]).
+    pub fn ask_git(&self, dir: String, command: Vec<String>) -> Result<RequestId, NotSent> {
         let session = self.id;
         let mut state = self.conn.state.lock();
         let link = state.link;
@@ -3813,8 +3842,9 @@ impl Running {
         shown.git = Some(dir.clone());
         let sink = shown.sink.clone();
         let req = self.conn.req();
-        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never }));
-        self.conn.send(ToCore::GitStatus(client::GitStatus { req, dir }));
+        let waiting = Waiting::Agent { req, session, sink, carry: Carry::Never, git: Some(dir.clone()) };
+        state.requests.insert(req, Pending::queued(waiting));
+        self.conn.send(ToCore::GitStatus(client::GitStatus { req, dir, command: Some(command) }));
         Ok(req)
     }
 
@@ -3869,7 +3899,7 @@ impl Running {
             LinkPhase::NeverUp | LinkPhase::Down(_) => return Err(NotSent::LinkDown),
         }
         let req = self.conn.req();
-        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never }));
+        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never, git: None }));
         self.conn.send(make(req));
         Ok(req)
     }
@@ -3929,7 +3959,7 @@ impl Running {
             return Err(NotSent::LinkDown);
         }
         let req = self.conn.req();
-        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never }));
+        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never, git: None }));
         self.conn.send(ToCore::AgentFetch(client::AgentFetch { req, session, before, max_bytes, thread: None }));
         Ok(req)
     }
@@ -3951,7 +3981,7 @@ impl Running {
             LinkPhase::NeverUp | LinkPhase::Down(_) => return Err(NotSent::LinkDown),
         }
         let req = self.conn.req();
-        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never }));
+        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never, git: None }));
         self.conn.send(ToCore::AgentFindFiles(client::AgentFindFiles { req, session, query: query.into() }));
         Ok(req)
     }
@@ -5066,23 +5096,66 @@ mod tests {
         let (sink, tab) = fake::sink();
         let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
         far.next();
+        let git = || vec!["git".to_string()];
         // The fake core's WELCOME offers none.
-        assert_eq!(running.ask_git("/w".into()), Err(NotSent::NotOffered));
+        assert_eq!(running.ask_git("/w".into(), git()), Err(NotSent::NotOffered));
         assert!(connection.state.lock().requests.is_empty(), "nothing waits");
 
         connection.state.lock().link = LinkPhase::Up(Negotiated { git: true, ..Negotiated::on(4) });
-        let req = running.ask_git("/w".into()).expect("offered");
+        let fsmonitor_off = vec!["git".to_string(), "-c".into(), "core.fsmonitor=false".into()];
+        let req = running.ask_git("/w".into(), fsmonitor_off.clone()).expect("offered");
         let ToCore::GitStatus(ask) = far.next() else { panic!("not GIT_STATUS") };
-        assert_eq!((ask.req, ask.dir.as_str()), (req, "/w"));
+        assert_eq!((ask.req, ask.dir.as_str(), ask.command), (req, "/w", Some(fsmonitor_off)), "the command goes with the ask");
         assert_eq!(seen(&tab), format!("git Some({req}) /w NotARepo"));
         assert_eq!(seen(&tab), "git None /w NoGit", "a pushed GIT for the session's directory");
         assert!(connection.state.lock().requests.is_empty(), "answered");
-        let refused = running.ask_git("/refused".into()).expect("offered");
+        let refused = running.ask_git("/refused".into(), git()).expect("offered");
         far.next();
         assert_eq!(seen(&tab), format!("reply {refused} Err(Failed(\"GIT_STATUS: the directory must be absolute\"))"));
 
         connection.state.lock().link = LinkPhase::Down(Negotiated { git: true, ..Negotiated::on(4) });
-        assert_eq!(running.ask_git("/w".into()), Err(NotSent::LinkDown), "never held for the next link");
+        assert_eq!(running.ask_git("/w".into(), git()), Err(NotSent::LinkDown), "never held for the next link");
+    }
+
+    /// `agents-git-status` (review M1): two zones in one directory on one
+    /// host. The core answers only the connection's latest ask, with its
+    /// `req`; that `GIT` settles the earlier zone's ask too, each zone
+    /// getting it under its own request, and nothing stays waiting.
+    #[test]
+    fn a_git_answer_settles_every_earlier_ask_of_its_directory() {
+        let (connection, plan) = relay("A8");
+        let asks: Arc<Mutex<Vec<RequestId>>> = Arc::default();
+        let seen_asks = asks.clone();
+        let (link, far) = fake::link(&[], move |message, out| match message {
+            // As the core: an ask waits for the next read, which answers
+            // the latest; the second ask of /w brings it.
+            ToCore::GitStatus(ask) => {
+                let mut asks = seen_asks.lock();
+                asks.push(ask.req);
+                if ask.dir == "/w" && asks.len() == 2 {
+                    out.send(ToClient::Git(client::Git { req: Some(ask.req), dir: "/w".into(), state: client::GitState::NotARepo }));
+                }
+            }
+            _ => fake::spawning(message, out),
+        });
+        plan.link(link);
+        let (first_sink, first_tab) = fake::sink();
+        let first = connection.spawn(spawn_request(&[]), first_sink, None).unwrap();
+        far.next();
+        let (second_sink, second_tab) = fake::sink();
+        let second = connection.spawn(spawn_request(&[]), second_sink, None).unwrap();
+        far.next();
+        connection.state.lock().link = LinkPhase::Up(Negotiated { git: true, ..Negotiated::on(4) });
+
+        let git = || vec!["git".to_string()];
+        let first_req = first.ask_git("/w".into(), git()).unwrap();
+        far.next();
+        let second_req = second.ask_git("/w".into(), git()).unwrap();
+        far.next();
+        assert!(first_req < second_req);
+        assert_eq!(seen(&first_tab), format!("git Some({first_req}) /w NotARepo"), "the earlier ask is settled");
+        assert_eq!(seen(&second_tab), format!("git Some({second_req}) /w NotARepo"));
+        assert!(connection.state.lock().requests.is_empty(), "no ask stays waiting");
     }
 
     /// `agents-air-background-work` 5.1: a watch goes only on a link whose
@@ -7317,8 +7390,8 @@ mod tests {
         let mut state = State { link: LinkPhase::Up(Negotiated::on(4)), ..State::default() };
         let (fetch_sink, _fetch_tab) = fake::sink();
         let (prompt_sink, _prompt_tab) = fake::sink();
-        let fetch = Waiting::Agent { req: 1, session: 7, sink: fetch_sink, carry: Carry::Never };
-        let prompt = Waiting::Agent { req: 2, session: 7, sink: prompt_sink, carry: Carry::NextLink };
+        let fetch = Waiting::Agent { req: 1, session: 7, sink: fetch_sink, carry: Carry::Never, git: None };
+        let prompt = Waiting::Agent { req: 2, session: 7, sink: prompt_sink, carry: Carry::NextLink, git: None };
         state.requests.insert(1, Pending::queued(fetch));
         state.requests.insert(2, Pending::queued(prompt));
         let lost = state.link_lost();

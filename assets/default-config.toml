@@ -79,11 +79,20 @@ when = "unfocused"
 # more model request a turn, and prompt_suggestions = false turns it off.
 # Written either way, it also sets Codex's own CODEX_ACP_PROMPT_SUGGESTIONS
 # switch to match; left out, Codex keeps its own default.
+#
+# A row below the breadcrumb shows the zone's directory's git state, read by
+# the terminal server on the agent's host. git_command is the program those
+# reads run and any words before each read's own arguments, the program
+# first. The repository's own config applies as for any `git status` (an
+# fsmonitor hook, a clean filter): a wrapper such as
+# ["git", "-c", "core.fsmonitor=false"] changes that. A program the host
+# hasn't got shows "no git".
 [agent]
 plan_details = "closed"
 # prompt_suggestions = true
 # attachments_dir = "~/.cache/brindle/attachments"
 attachments_keep_days = 14
+# git_command = ["git"]
 
 # This machine's terminal server. While it runs sessions no Brindle window
 # shows (after a quit, or a crash), an icon in the taskbar's notification
