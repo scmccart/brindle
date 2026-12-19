@@ -25,7 +25,7 @@ use crate::zone_feed::SINK_PANIC;
 use super::{ChannelEvent, GridSize, Listener};
 use alacritty_terminal::grid::Dimensions as _;
 use crate::notify::osc::{Found, Scanner};
-use crate::server::SessionSink;
+use crate::server::{SessionSink, named_place};
 
 pub struct Sink {
     term: Arc<FairMutex<Term<Listener>>>,
@@ -36,9 +36,10 @@ pub struct Sink {
     /// What starting the session does (`start "bash"`, `attach session 3`),
     /// for the error line if it never starts.
     doing: String,
-    /// The endpoint the session starts on, as messages name it
-    /// ([`Host::name`](crate::server::Host::name)): where a refused directory
-    /// isn't one ([`named_place`]). None: the cause is shown as it came.
+    /// The endpoint the session starts on, as the config names it
+    /// ([`Host::label`](crate::server::Host::label)): where a refused
+    /// directory isn't one ([`named_place`]). None: the cause is shown as
+    /// it came.
     place: Option<String>,
     /// The session's size, which the core renders an attach's replay at.
     replay_size: Option<GridSize>,
@@ -75,8 +76,8 @@ impl Sink {
         }
     }
 
-    /// The session starts on the endpoint messages name `place`, which a
-    /// refused directory's line names (`profiles-ask-directory` decision 4).
+    /// The session starts on the endpoint the config names `place`, which
+    /// a refused directory's line names (`profiles-ask-directory` decision 4).
     pub fn on(mut self, place: String) -> Self {
         self.place = Some(place);
         self
@@ -200,17 +201,6 @@ impl Sink {
         // Always wake the UI, even when the bytes are held by a
         // synchronized update: it schedules the update's timeout flush.
         self.listener.send_event(AlacEvent::Wakeup);
-    }
-}
-
-/// The core's refusal of a required directory says it isn't one "here";
-/// the tab says where, `place` being the endpoint as messages name it
-/// (OpenSpec change `profiles-ask-directory` decision 4, as an agent zone's
-/// alert does). Any other cause is as it came.
-pub fn named_place(cause: &str, place: &str) -> String {
-    match cause.strip_suffix(" isn't a directory here") {
-        Some(dir) => format!("{dir} isn't a directory on {place}"),
-        None => cause.to_string(),
     }
 }
 
@@ -597,12 +587,9 @@ mod tests {
     }
 
     /// `profiles-ask-directory` 4.2: a required directory the core refused
-    /// is named with the endpoint, not "here"; another cause is untouched.
+    /// is named with the endpoint, not "here" ([`named_place`]).
     #[test]
     fn a_refused_directory_is_named_with_its_endpoint() {
-        assert_eq!(named_place("/srv/gone isn't a directory here", "A8"), "/srv/gone isn't a directory on A8");
-        assert_eq!(named_place("/srv/gone isn't a directory here", "this machine"), "/srv/gone isn't a directory on this machine");
-        assert_eq!(named_place("the holder ended", "A8"), "the holder ended");
         let (sink, mut rx, _) = sink();
         let mut sink = sink.on("A8".into());
         sink.failed(&anyhow::anyhow!("/srv/gone isn't a directory here"));

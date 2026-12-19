@@ -4,6 +4,7 @@
 
 use crate::agent::shared::StatusFrom;
 use crate::agent::transcript::{Activity, AgentState, AgentTurn, Conversation, Slot, TurnState};
+use crate::server::named_place;
 
 use super::change::SessionCopy;
 use super::{Absorbed, AgentTurnEnd, ChatModel, Due, RequestId, StartFailure, too_old_text};
@@ -267,16 +268,6 @@ fn batch_form(cause: &str) -> Option<String> {
     Some(rest[..rest.find('`')?].to_string())
 }
 
-/// The core's refusal of a directory a person chose says the directory
-/// isn't one "here"; the zone says where (OpenSpec change
-/// `agents-directory-picker` decision 8), the endpoint it runs on.
-fn named_endpoint(cause: &str, endpoint: &str) -> String {
-    match cause.strip_suffix(" isn't a directory here") {
-        Some(dir) => format!("{dir} isn't a directory on {endpoint}"),
-        None => cause.to_string(),
-    }
-}
-
 /// The alert for `phase` and the session's `life`, or none while the zone
 /// works (design.md decision 13): the action, then the cause. The two
 /// `Failed` rows differ only by `life`: ended, it is a version mismatch's,
@@ -297,7 +288,7 @@ pub fn failure_text(phase: &AgentPhase, life: SessionLife, names: Names<'_>, log
             Some(alert(format!("Brindle could not start the agent {}: {cause}", names.command), true, None))
         }
         AgentPhase::NotStarted(StartFailure::Refused { command, cause }) => {
-            let cause = named_endpoint(cause, names.endpoint);
+            let cause = named_place(cause, names.endpoint);
             Some(Alert {
                 mono: batch_form(&cause),
                 ..alert(format!("Brindle could not start the agent {command}: {cause}"), true, None)

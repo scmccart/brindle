@@ -96,6 +96,19 @@ impl Host {
         }
     }
 
+    /// The endpoint as the config names it: its remote's name (`A8`), and
+    /// "this machine" locally. A terminal's refusal of a directory chosen
+    /// for it says where by this ([`named_place`]; OpenSpec change
+    /// `profiles-ask-directory`, decision 4). Every remote endpoint has a
+    /// name (`remotes-named`: a `[remotes.<name>]` key is never empty, and an
+    /// inline remote table is refused), so none falls back to its target.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Local => "this machine".to_string(),
+            Self::Remote { name, .. } => name.to_string(),
+        }
+    }
+
     /// The endpoint as messages name it: `dev@A8:2222`, `A8`, `devbox`.
     pub fn name(&self) -> String {
         match self {
@@ -110,6 +123,18 @@ impl Host {
                 None => container.clone(),
             },
         }
+    }
+}
+
+/// The core's refusal of a directory a person chose says it isn't one
+/// "here" (`SPAWN`'s and `SPAWN_AGENT`'s `cwd_required`); a tab or an agent
+/// zone says where, `place` being the endpoint as it names it (OpenSpec
+/// changes `agents-directory-picker`, decision 8, and
+/// `profiles-ask-directory`, decision 4). Any other cause is as it came.
+pub fn named_place(cause: &str, place: &str) -> String {
+    match cause.strip_suffix(" isn't a directory here") {
+        Some(dir) => format!("{dir} isn't a directory on {place}"),
+        None => cause.to_string(),
     }
 }
 
@@ -264,5 +289,23 @@ mod tests {
         assert_eq!(Host::named("a", ssh(None, None)).name(), "A8");
         assert_eq!(Host::named("b", container()).name(), "devbox");
         assert_eq!(Host::Local.name(), "this machine");
+    }
+
+    /// `profiles-ask-directory`: the label is the remote's own name, never
+    /// its SSH target or container, and "this machine" locally.
+    #[test]
+    fn hosts_are_labelled_by_their_remotes_name() {
+        assert_eq!(Host::named("a8", ssh(Some("dev"), Some(2222))).label(), "a8");
+        assert_eq!(Host::named("build", container()).label(), "build");
+        assert_eq!(Host::Local.label(), "this machine");
+    }
+
+    /// The core's "here" in a refused directory becomes the place; any
+    /// other cause is as it came.
+    #[test]
+    fn a_refused_directory_names_its_place() {
+        assert_eq!(named_place("/srv/gone isn't a directory here", "A8"), "/srv/gone isn't a directory on A8");
+        assert_eq!(named_place("/srv/gone isn't a directory here", "this machine"), "/srv/gone isn't a directory on this machine");
+        assert_eq!(named_place("the holder ended", "A8"), "the holder ended");
     }
 }

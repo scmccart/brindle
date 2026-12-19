@@ -353,7 +353,8 @@ pub fn ssh_home_directory(ctx: &Ctx) -> Result<Outcome> {
 /// profile with `ask_cwd = true` and a `cwd` that isn't a directory in the
 /// container, opened from the window's local shell tab, asks first; enter
 /// on its highlighted profile row starts nothing in root's home: the tab
-/// says the directory isn't one on the remote, and no shell prompt comes.
+/// says the directory isn't one on the remote, by the remote's name, and no
+/// shell prompt comes.
 pub fn ssh_terminal_directory_gone(ctx: &Ctx) -> Result<Outcome> {
     let needs = match Needs::check(ctx)? {
         Ok(needs) => needs,
@@ -362,8 +363,9 @@ pub fn ssh_terminal_directory_gone(ctx: &Ctx) -> Result<Outcome> {
     let ssh = Ssh::start(ctx, &needs.image, Net::Published)?;
     let gone = "/srv/brindle-e2e-gone";
     let config = ssh.profile_with(SSH_PROFILE, "ssh-gone", &format!("cwd = {gone:?}\nask_cwd = true\n"), "");
-    // The endpoint as messages name it (`Host::name`: the SSH target).
-    let refusal = format!("{gone} isn't a directory on root@");
+    // The endpoint as the config names it (`Host::label`: the remote's
+    // name, never its SSH target `root@…`).
+    let refusal = format!("{gone} isn't a directory on {SSH_REMOTE}");
     let dump = needs
         .run(ctx, "ssh-gone", &config)
         .send("echo shell-$((6*7))\r")

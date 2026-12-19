@@ -23,7 +23,7 @@ pub mod sink;
 // Only `client`, built on Linux and Windows, launches relays.
 #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub mod transport;
-pub use host::Host;
+pub use host::{Host, named_place};
 pub use identity::{ListedSession, SessionKey};
 pub use sink::SessionSink;
 

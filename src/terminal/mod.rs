@@ -578,7 +578,7 @@ impl Terminal {
         let marks = Arc::new(Mutex::new(Marks::default()));
         let laid_out = Arc::new(AtomicBool::new(false));
         let sink = server::Sink::new(term.clone(), parser.clone(), marks.clone(), listener.clone(), doing, laid_out.clone())
-            .on(host.name());
+            .on(host.label());
         let session = match host {
             Host::Local => crate::server::client::Session::start(
                 connect,
