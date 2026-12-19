@@ -601,6 +601,34 @@ mod tests {
         assert_eq!(limits_reports(&out).len(), 1);
     }
 
+    /// A member still waiting for its process isn't greeted, so its ledger
+    /// agent has no name yet (review N1): a snapshot stepped then reports
+    /// nothing and is kept nowhere. The one the core hands it right after
+    /// `Joined` reports once, under the name `initialize` gave.
+    #[test]
+    fn a_quota_before_the_member_is_greeted_reports_nothing_until_it_joins() {
+        const T: u64 = 1_797_570_000;
+        let snapshot = quota_at(CODEX_ANSWER, T);
+        let mut agent = Agent::new();
+        agent.spawned();
+        assert!(agent.s.joining());
+        let out = agent.step(Input::Quota(&snapshot));
+        assert!(out.usage.is_empty() && out.events.is_empty(), "{:?}", out.usage);
+        assert_eq!(agent.s.quota, None);
+        // Greeted: the snapshot the core hands over now reports once.
+        agent.feed(&result(
+            1,
+            json!({"protocolVersion": 1, "agentCapabilities": {"quota": {}},
+                   "agentInfo": {"name": "codex-acp", "title": "Codex", "version": "2.16.1"}}),
+        ));
+        assert!(!agent.s.joining());
+        let out = agent.step(Input::Quota(&snapshot));
+        let sent = limits_reports(&out);
+        assert_eq!(sent.len(), 1, "{:?}", out.usage);
+        assert_eq!((sent[0].source, sent[0].agent.as_str()), (LimitSource::Quota, "codex-acp"));
+        assert!(agent.step(Input::Quota(&snapshot)).usage.is_empty());
+    }
+
     /// The agent's exit and a new process continuing the conversation keep
     /// its snapshot until the new process's first one (spec "A conversation
     /// keeps the agent's quota"): through a restart in the same session,
