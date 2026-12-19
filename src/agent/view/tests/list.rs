@@ -58,6 +58,55 @@ fn ctrl_enter_on_a_list_item_sends_the_text_as_it_is() {
     f.cx.simulate_keystrokes("ctrl-enter");
     f.settle();
     assert_eq!(f.calls(), [Call::Prompt("Steps:\n- build\n- test".into())]);
+    f.zone.sink.reply(1, Ok(()));
+    f.settle();
+    assert_eq!(f.draft(), "", "the input is empty once the agent has it");
+}
+
+/// Design decision 1: ctrl-enter sends with the command list showing, and
+/// the list closes as after any send.
+#[test]
+fn ctrl_enter_sends_with_the_command_list_showing_and_closes_it() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), super::two_commands()]);
+    f.cx.simulate_input("/co");
+    f.settle();
+    assert!(super::completion_rows(&mut f).is_some(), "the list shows");
+    f.cx.simulate_keystrokes("ctrl-enter");
+    f.settle();
+    assert_eq!(f.calls(), [Call::Prompt("/co".into())], "sent as typed, not completed");
+    f.zone.sink.reply(1, Ok(()));
+    f.settle();
+    assert_eq!(f.draft(), "", "the input is empty once the agent has it");
+    assert_eq!(super::completion_rows(&mut f), None, "the list closed");
+}
+
+/// The spec's "In a list item's marker": enter with the cursor in the
+/// marker or the indentation inserts a blank line above the item, adds no
+/// marker and sends nothing.
+#[test]
+fn enter_in_a_marker_or_its_indentation_moves_the_item_down() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    set_draft(&mut f, "x\n- a", 3);
+    f.cx.simulate_keystrokes("enter");
+    assert_eq!((f.draft().as_str(), selection(&mut f)), ("x\n\n- a", 4..4));
+    set_draft(&mut f, "x\n  - a", 3);
+    f.cx.simulate_keystrokes("enter");
+    assert_eq!((f.draft().as_str(), selection(&mut f)), ("x\n\n  - a", 4..4));
+    assert!(f.calls().is_empty(), "nothing is sent");
+}
+
+/// The spec's "Past the largest number": enter on item 999999999 adds a plain
+/// line break and sends nothing.
+#[test]
+fn enter_on_the_largest_number_is_a_line_break_and_sends_nothing() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    set_draft(&mut f, "999999999. a", 12);
+    f.cx.simulate_keystrokes("enter");
+    assert_eq!((f.draft().as_str(), selection(&mut f)), ("999999999. a\n", 13..13));
+    assert!(f.calls().is_empty(), "nothing is sent");
 }
 
 /// The spec's "In a code block" and a line that isn't an item: enter sends.
@@ -120,6 +169,17 @@ fn tab_on_a_numbered_item_starts_a_nested_list() {
     assert_eq!(f.draft(), "1. a\n   1. b\n2. c");
 }
 
+/// The spec's "Nesting an item with its children": tab on `2. b` takes the
+/// lines nested under it along, and each nested list starts at 1.
+#[test]
+fn tab_moves_an_items_children_with_it() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    set_draft(&mut f, "1. a\n2. b\n   1. x\n3. c", 8);
+    f.cx.simulate_keystrokes("tab");
+    assert_eq!((f.draft().as_str(), selection(&mut f)), ("1. a\n   1. b\n      1. x\n2. c", 11..11));
+}
+
 /// The spec's "Tab leaves from a line that isn't an item" and "Shift-tab
 /// leaves from the top level": focus moves to the zone's next and previous
 /// stop (the predicted prompt's button) and the text is as it was.
@@ -141,8 +201,8 @@ fn tab_and_shift_tab_leave_the_input_when_no_item_takes_them() {
     assert_eq!(f.focused(), Some(prompt));
 }
 
-/// The spec's "A suggestion list": while the `/` command list shows, enter
-/// and tab are the list's, and no marker is inserted.
+/// The spec's "A command list": while the `/` command list shows, enter and
+/// tab are the list's, and no marker is inserted.
 #[test]
 fn the_command_list_keeps_enter_and_tab_from_the_list_editing() {
     let mut f = Fixture::new();
@@ -155,4 +215,17 @@ fn the_command_list_keeps_enter_and_tab_from_the_list_editing() {
     assert_eq!(f.draft(), "/compact ", "the highlighted command replaced `/co`");
     assert!(f.calls().is_empty());
     assert!(!f.draft().contains('-'), "no marker");
+
+    // Tab is the list's too: it takes the command, and moves no focus.
+    let mut f = Fixture::new();
+    f.feed(&[ready(), super::two_commands()]);
+    let prompt = f.prompt_handle();
+    f.cx.simulate_input("/co");
+    f.settle();
+    assert!(super::completion_rows(&mut f).is_some(), "the list shows");
+    f.cx.simulate_keystrokes("tab");
+    f.settle();
+    assert_eq!(f.draft(), "/compact ", "the highlighted command replaced `/co`");
+    assert_eq!(f.focused(), Some(prompt), "focus stays in the input");
+    assert!(f.calls().is_empty());
 }

@@ -1219,7 +1219,7 @@ press or drag on it selects, and ctrl-click opens it.
 | ctrl-enter | send the prompt from any line, a list item included |
 | ctrl-c / ctrl-shift-c / ctrl-insert | copy the selected text (the prompt input's selection, else the conversation's) |
 | escape | stop the agent's turn |
-| tab / shift-tab | on a list item in the prompt input, nest it under the item above / outdent a nested item (ordered lists are renumbered); otherwise move between the prompt input, the queued prompt's buttons, a permission request's buttons and the stop button; enter or space presses the button |
+| tab / shift-tab | on a list item in the prompt input, nest it under the item above, with the lines nested under it / outdent a nested item (ordered lists are renumbered); otherwise move between the prompt input, the queued prompt's buttons, a permission request's buttons and the stop button; enter or space presses the button |
 | shift-pageup/down | scroll the conversation |
 
 A list is only edited by those keys: pasted text and text typed by hand are

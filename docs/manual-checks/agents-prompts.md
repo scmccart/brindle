@@ -244,6 +244,7 @@ Build the branch `feat/agents-prompt-list-editing`, then run the throwaway build
   - Press enter on an empty item: its number goes, the line stays empty, and nothing is sent. Press enter again: the prompt is sent.
 - [ ] **Nesting and outdenting.** Type `- a`, enter, `b`, then tab: `b` nests under `a` and the caret stays in the input. Press shift-tab: `b` is back at the top.
   - With `1. a`, `2. b`, `3. c`, tab on `b` makes `1. a`, `   1. b`, `2. c`.
+  - With `1. a`, `2. b`, `   1. x`, `3. c`, tab on `b` takes `x` along: `1. a`, `   1. b`, `      1. x`, `2. c`.
   - Tab on the first item `- a` does nothing and keeps focus in the input.
 - [ ] **Sending from a list.** With the caret on a list item, press ctrl-enter: the whole text is sent as it is, and the input is empty.
 - [ ] **Leaving the input by keyboard.** On a line that isn't a list item, tab moves to the next stop (the predicted prompt's button when it shows, else the row or button after the input). On a top-level list item, shift-tab moves to the previous stop. With the caret in a list, shift-tab at most once per level and then once more leaves the input.

@@ -31,6 +31,16 @@ Before starting:
 
 - [x] 5.1 Run `cargo test --workspace`, `cargo test -p brindle --test architecture` and `cargo clippy --locked --workspace --all-targets -- -D warnings`. Verify all pass.
 
+## 6. Review follow-ups (review of 2026-12-19 and the user's decisions)
+
+- [x] 6.1 Tab moves an item's nested lines with it (decision 2; the user's decision): `on_indent` moves the deeper-indented lines after the item (to a line at its depth or shallower, a blank line or a fence) by the same width, and an item already moved with one above it in the selection doesn't nest again; shift-tab leaves its children where they are. Verify with unit tests (bullets, numbered children keeping their own count from 1, lazy lines, a blank line and a fence ending them, a selected item with its children, the cursor on a moved plain line, shift-tab leaving children), a view test, and the design, the spec scenarios "Nesting an item with its children" and "Outdenting leaves the children".
+- [x] 6.2 Shift-tab numbers the items it leaves behind from 1 (decision 5, "A nested numbered list SHALL start at 1"). Verify with unit tests at the start, the middle and the end of a nested list, and the scenario "The items left behind by an outdent".
+- [x] 6.3 Enter on item 999999999 inserts a plain line break and never sends. Verify with a unit test and a view test, and the scenario "Past the largest number".
+- [x] 6.4 Enter with the cursor in a marker or its indentation inserts a blank line above (the user's decision): keep the behaviour, and add the requirement "Enter inside a list item's marker" with a view test.
+- [x] 6.5 A read-only (disabled) prompt input passes the keys on (the user's decision, implied by no keyboard trap): add the ui-components scenario "A read-only input" (tested by `a_disabled_input_never_holds_tab`).
+- [x] 6.6 Reword the scenario "A suggestion list" to one that can happen (`/mo` alone) and add view tests: tab on the command list (3.2), ctrl-enter with the command list showing closing it, and the input empty after a ctrl-enter send.
+- A multi-line selection collapsing to its end after tab or shift-tab is accepted as built; nothing is recorded (the user, 2026-12-19).
+
 ## Workflow follow-up
 
 - Archive the change in the implementation PR once the review is done, syncing the agent-zones and ui-components deltas into the main specs.

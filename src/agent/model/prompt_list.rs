@@ -164,9 +164,10 @@ pub struct ListEdit {
     pub cursor: usize,
 }
 
-/// Enter on a list item (decision 1): a non-empty item continues the list,
-/// an empty one ends it, and the selection is deleted first. `None` on a
-/// line that isn't an item, or in a fenced code block: enter sends.
+/// Enter on a list item (decision 1): a non-empty item continues the list
+/// (past the largest number, with a plain line break), an empty one ends it,
+/// and the selection is deleted first. `None` on a line that isn't an item,
+/// or in a fenced code block: enter sends.
 pub fn on_enter(text: &str, selection: Range<usize>) -> Option<ListEdit> {
     let (start, end) = bounds(text, selection);
     let joined = format!("{}{}", &text[..start], &text[end..]);
@@ -187,11 +188,14 @@ pub fn on_enter(text: &str, selection: Range<usize>) -> Option<ListEdit> {
         lines.insert(row, String::new());
         (row + 1, col, Vec::new())
     } else {
-        let start = item.continuation()?;
+        // Past the largest number there is no next marker, and the key is
+        // still taken: a plain line break, never a send.
+        let start = item.continuation();
         let tail = lines[row].split_off(col);
-        let width = start.len();
-        lines.insert(row + 1, format!("{start}{tail}"));
-        (row + 1, width, vec![row + 1])
+        let width = start.as_ref().map_or(0, String::len);
+        let seeds = if start.is_some() { vec![row + 1] } else { Vec::new() };
+        lines.insert(row + 1, format!("{}{tail}", start.unwrap_or_default()));
+        (row + 1, width, seeds)
     };
     let before = lines[cursor_row].clone();
     renumber(&mut lines, &seeds);
@@ -200,14 +204,21 @@ pub fn on_enter(text: &str, selection: Range<usize>) -> Option<ListEdit> {
 }
 
 /// Tab on a list item (decision 2): each item the selection touches nests
-/// under the item above it at its level. `None` when no line it touches is
-/// an item; a replacement of nothing when none can nest.
+/// under the item above it at its level, its nested lines ([`subtree`])
+/// moving with it. `None` when no line it touches is an item; a replacement
+/// of nothing when none can nest.
 pub fn on_indent(text: &str, selection: Range<usize>) -> Option<ListEdit> {
-    let Touched { mut lines, rows, cursor } = touched(text, selection)?;
+    let Touched { mut lines, rows, mut cursor } = touched(text, selection)?;
     let original = lines.clone();
     let fenced = fence_flags(&lines);
     let mut seeds = Vec::new();
+    // How far each line moved with the item above it.
+    let mut carried = vec![0; lines.len()];
     for row in rows {
+        if carried[row] > 0 {
+            // Already nested, with the selected item it belongs under.
+            continue;
+        }
         let Some(item) = parse_item(&lines[row]) else { continue };
         let Some((above, sibling)) = nearest_above(&lines, &fenced, row, |p| p.indent <= item.indent) else {
             continue;
@@ -218,14 +229,34 @@ pub fn on_indent(text: &str, selection: Range<usize>) -> Option<ListEdit> {
         }
         seeds.extend(siblings(&lines, &fenced, row));
         seeds.push(above);
+        let moved = sibling.child_indent() - item.indent;
         lines[row] = format!("{}{}", " ".repeat(sibling.child_indent()), &lines[row][item.indent..]);
+        for nested in subtree(&lines, &fenced, row, item.indent) {
+            lines[nested].insert_str(0, &" ".repeat(moved));
+            carried[nested] = moved;
+        }
         // A list begun by this item is a new list, numbered from 1.
         if siblings(&lines, &fenced, row).first() == Some(&row) {
             set_number(&mut lines[row], Some(1));
         }
         seeds.push(row);
     }
+    // A plain line that moved under an item takes the cursor with it.
+    if carried[cursor.0] > 0 && parse_item(&original[cursor.0]).is_none() {
+        cursor.1 += carried[cursor.0];
+    }
     finish(text, original, lines, &seeds, cursor)
+}
+
+/// The rows nested under the item at `row`, whose indentation is `indent`:
+/// the lines that follow it indented deeper, up to the next line at its
+/// depth or shallower (a blank line or a fence ends them too).
+fn subtree(lines: &[String], fenced: &[bool], row: usize, indent: usize) -> Range<usize> {
+    let nested = (row + 1..lines.len()).take_while(|below| {
+        let line = &lines[*below];
+        !fenced[*below] && !line.trim().is_empty() && line.bytes().take_while(|b| *b == b' ').count() > indent
+    });
+    row + 1..row + 1 + nested.count()
 }
 
 /// Shift-tab on a list item (decision 2): each nested item the selection
@@ -240,7 +271,8 @@ pub fn on_outdent(text: &str, selection: Range<usize>) -> Option<ListEdit> {
     for row in rows {
         let Some(item) = parse_item(&lines[row]) else { continue };
         let Some((_, parent)) = nearest_above(&lines, &fenced, row, |p| p.indent < item.indent) else { continue };
-        seeds.extend(siblings(&lines, &fenced, row));
+        let old_siblings = siblings(&lines, &fenced, row);
+        seeds.extend(old_siblings.iter().copied());
         let marker = match parent.marker {
             Marker::Bullet(_) => parent.marker,
             Marker::Ordered { number, delimiter } => {
@@ -248,6 +280,13 @@ pub fn on_outdent(text: &str, selection: Range<usize>) -> Option<ListEdit> {
             }
         };
         lines[row] = format!("{}{}{}", " ".repeat(parent.indent), marker.text(), &lines[row][item.marker_end..]);
+        // The items that followed it in its list are now a list nested
+        // under it, which starts at 1.
+        if let Some(next) = old_siblings.into_iter().find(|next| *next > row)
+            && siblings(&lines, &fenced, next).first() == Some(&next)
+        {
+            set_number(&mut lines[next], Some(1));
+        }
         seeds.push(row);
     }
     if seeds.is_empty() {
@@ -677,6 +716,16 @@ mod tests {
     }
 
     #[test]
+    fn enter_past_the_largest_number_is_a_plain_line_break() {
+        // The key is taken: no `None`, which would send.
+        assert_eq!(enter("999999999. a|").as_deref(), Some("999999999. a\n|"));
+        assert_eq!(enter("999999999. a|b").as_deref(), Some("999999999. a\n|b"));
+        assert_eq!(enter("  999999999) a|\n  1) b").as_deref(), Some("  999999999) a\n|\n  1) b"));
+        // One short of it still continues.
+        assert_eq!(enter("999999998. a|").as_deref(), Some("999999998. a\n999999999. |"));
+    }
+
+    #[test]
     fn enter_moves_an_item_down_from_its_marker() {
         assert_eq!(enter("|- a").as_deref(), Some("\n|- a"));
         assert_eq!(enter("-| a").as_deref(), Some("\n-| a"));
@@ -807,6 +856,41 @@ mod tests {
     }
 
     #[test]
+    fn tab_moves_the_items_nested_lines_with_it() {
+        assert_eq!(indent("- a\n- b|\n  - c\n    - d\n- e").as_deref(), Some("- a\n  - b|\n    - c\n      - d\n- e"));
+        // Numbered: the children keep their own list, starting at 1.
+        assert_eq!(indent("1. a\n2. b|\n   1. x\n3. c").as_deref(), Some("1. a\n   1. b|\n      1. x\n2. c"));
+        assert_eq!(
+            indent("1. a\n   1. x\n2. b|\n   1. y\n   2. z").as_deref(),
+            Some("1. a\n   1. x\n   2. b|\n      1. y\n      2. z")
+        );
+        // Lazy lines go along; a blank line or a fence ends what goes.
+        assert_eq!(indent("- a\n- b|\n  more\n- c").as_deref(), Some("- a\n  - b|\n    more\n- c"));
+        assert_eq!(indent("- a\n- b|\n  - c\n\n  - d").as_deref(), Some("- a\n  - b|\n    - c\n\n  - d"));
+        assert_eq!(
+            indent("- a\n- b|\n  - c\n  ```\n  - d\n  ```").as_deref(),
+            Some("- a\n  - b|\n    - c\n  ```\n  - d\n  ```")
+        );
+        // Lines at the item's depth or shallower stay.
+        assert_eq!(indent("- a\n- b|\n- c\n  - d").as_deref(), Some("- a\n  - b|\n- c\n  - d"));
+        // A first item can't nest, and its children stay as they are.
+        assert_eq!(indent("- a|\n  - b").as_deref(), Some("- a|\n  - b"));
+    }
+
+    #[test]
+    fn tab_on_a_selected_item_and_its_children_nests_them_once() {
+        assert_eq!(indent("- a\n|- b\n  - c\n  - d|").as_deref(), Some("- a\n  - b\n    - c\n    - d|"));
+        assert_eq!(indent("1. a\n|2. b\n   1. x\n   2. y|\n3. c").as_deref(), Some("1. a\n   1. b\n      1. x\n      2. y|\n2. c"));
+        // The cursor on a plain line that moved goes with it.
+        assert_eq!(indent("- a\n|- b\n  more|").as_deref(), Some("- a\n  - b\n    more|"));
+    }
+
+    #[test]
+    fn shift_tab_leaves_the_items_nested_lines_where_they_are() {
+        assert_eq!(outdent("- a\n  - b|\n    - c").as_deref(), Some("- a\n- b|\n    - c"));
+    }
+
+    #[test]
     fn shift_tab_outdents_to_the_parent() {
         assert_eq!(outdent("- a\n  - b|").as_deref(), Some("- a\n- b|"));
         assert_eq!(outdent("- a\n  - |b").as_deref(), Some("- a\n- |b"));
@@ -825,8 +909,12 @@ mod tests {
         assert_eq!(outdent("1. a\n   - b|").as_deref(), Some("1. a\n2. b|"));
         assert_eq!(outdent("- a\n  1. b|").as_deref(), Some("- a\n- b|"));
         assert_eq!(outdent("1) a\n   1. b|").as_deref(), Some("1) a\n2) b|"));
-        // The nested list left behind is numbered on from its own first item.
-        assert_eq!(outdent("1. a\n   1. x|\n   2. y").as_deref(), Some("1. a\n2. x|\n   2. y"));
+        // The nested list left behind starts at 1, as every nested list does.
+        assert_eq!(outdent("1. a\n   1. x|\n   2. y").as_deref(), Some("1. a\n2. x|\n   1. y"));
+        assert_eq!(outdent("1. a\n   1. x\n   2. y|\n   3. z").as_deref(), Some("1. a\n   1. x\n2. y|\n   1. z"));
+        assert_eq!(outdent("1. a\n   1. x|\n   2. y\n   3. z").as_deref(), Some("1. a\n2. x|\n   1. y\n   2. z"));
+        // The last of a list leaves nothing behind.
+        assert_eq!(outdent("1. a\n   1. x\n   2. y|").as_deref(), Some("1. a\n   1. x\n2. y|"));
         // A wider number moves the cursor with its text.
         assert_eq!(outdent("9. a\n   1. b|").as_deref(), Some("9. a\n10. b|"));
     }
