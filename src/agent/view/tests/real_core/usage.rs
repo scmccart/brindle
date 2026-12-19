@@ -144,6 +144,7 @@ fn the_agents_quota_fills_the_context_card_and_a_refused_turn_says_so() {
             "expect quota/status".into(),
             format!("respond {pools}"),
             "expect session/prompt".into(),
+            wait_file(&files.gate("refuse")),
             format!(r#"respond-error -32003 "Usage limit reached" {refusal}"#),
             wait_file(&files.gate("never")),
         ]
@@ -182,10 +183,20 @@ fn the_agents_quota_fills_the_context_card_and_a_refused_turn_says_so() {
         ]
     );
 
+    // A second prompt waits behind the first; the refusal holds it, and its
+    // drawn row says the limit and the time to its reset (review S1).
     real.cx.simulate_input("one");
     real.cx.simulate_keystrokes("enter");
-    let dump = real.until(&["turn=failed", "limit-failure="]);
+    real.until(&[super::sessions::WORKING]);
+    real.cx.simulate_input("two");
+    real.cx.simulate_keystrokes("enter");
+    real.until(&["--- queued waiting \"two\""]);
+    real.open("refuse");
+    let dump = real.until(&["turn=failed", "limit-failure=", "--- queued held reason=failed"]);
     assert!(dump.contains(" limit-failure=\"Usage limit reached (5h) \u{b7} resets 2h\""), "{dump}");
+    let queued = real.cx.update(|_, cx| view.read(cx).prompt.read(cx).queued().cloned());
+    let Some(Queued::Held { reason, .. }) = queued else { panic!("a held row: {queued:?}") };
+    assert_eq!(reason.as_ref(), "Usage limit reached (5h) \u{b7} resets 2h");
     real.stop();
 }
 

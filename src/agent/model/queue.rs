@@ -153,6 +153,21 @@ impl ChatModel {
         }
     }
 
+    /// The queue row as drawn at `now`: a prompt held by a turn refused at
+    /// a usage limit says the time to the limit's reset too (spec "A turn
+    /// refused at a limit says so"), which [`Self::queue`], kept without a
+    /// clock, can't. The view passes the `now` its limit sections redraw
+    /// with (`fcis R2`).
+    pub fn queue_at(&self, now: super::EpochSeconds) -> QueueRow {
+        let mut row = self.queue().clone();
+        if let QueueRow::Held { reason: HoldReason::Failed, why, .. } = &mut row
+            && let Some(words) = self.limit_failure(Some(now))
+        {
+            *why = words.into();
+        }
+        row
+    }
+
     /// The words of the turn's failure when the agent refused it at a usage
     /// limit (`agents-quota-status`, decision 5): the window it names, from
     /// the conversation's quota, and with `now` the time to its reset.
@@ -256,9 +271,17 @@ mod tests {
         let QueueRow::Held { why, .. } = zone.model.queue() else { panic!("{:?}", zone.model.queue()) };
         assert_eq!(why.as_ref(), "the turn failed");
         let limit = crate::agent::transcript::LimitHit { pool: Some("plan".into()), meter: Some("five_hour".into()), resets_at: None };
-        zone.feed(&[turn(TurnState::Failed { message: "Usage limit reached".into(), limit: Some(limit) })]);
+        zone.feed(&[turn(TurnState::Failed { message: "Usage limit reached".into(), limit: Some(limit.clone()) })]);
         let QueueRow::Held { why, .. } = zone.model.queue() else { panic!("{:?}", zone.model.queue()) };
         assert_eq!(why.as_ref(), "Usage limit reached", "no quota names the window");
+        // Drawn at a time, it says the time to the reset (review S1).
+        const NOW: u64 = 1_797_570_000;
+        let limit = crate::agent::transcript::LimitHit { resets_at: Some(NOW + 2 * 3_600 + 600), ..limit };
+        zone.feed(&[turn(TurnState::Failed { message: "Usage limit reached".into(), limit: Some(limit) })]);
+        let QueueRow::Held { why, .. } = zone.model.queue_at(super::super::EpochSeconds(NOW)) else { panic!("held") };
+        assert_eq!(why.as_ref(), "Usage limit reached \u{b7} resets 2h");
+        let QueueRow::Held { why, .. } = zone.model.queue() else { panic!("held") };
+        assert_eq!(why.as_ref(), "Usage limit reached", "the row kept without a clock");
     }
 
     /// Decisions 8 and 9: every slot and hold reason with each phase, and

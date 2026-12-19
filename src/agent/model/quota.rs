@@ -71,15 +71,16 @@ pub fn scope_of(agent: &str, pool: &QuotaPool) -> PoolScope {
 
 /// Where a conversation's limits come from (decision 1): the first of the
 /// agent's quota, Claude's `_claude/rateLimit` and Codex's rollout, used
-/// whole, never merged.
+/// whole, never merged. The quota is borrowed from the conversation, as
+/// the zone reads it on every render (`process R14`).
 #[derive(Debug, Clone, PartialEq)]
-pub enum LimitsFrom {
-    Quota(QuotaSnapshot),
+pub enum LimitsFrom<'a> {
+    Quota(&'a QuotaSnapshot),
     Claude(Limits),
     Codex(Limits),
 }
 
-impl LimitsFrom {
+impl LimitsFrom<'_> {
     /// The dump's word for the source: `quota`, `claude` or `codex`.
     pub fn word(&self) -> &'static str {
         match self {
@@ -91,9 +92,9 @@ impl LimitsFrom {
 }
 
 /// The conversation's limits, from the first source it holds.
-pub fn limits_of(details: &SessionDetails) -> Option<LimitsFrom> {
+pub fn limits_of(details: &SessionDetails) -> Option<LimitsFrom<'_>> {
     if let Some(quota) = &details.quota {
-        return Some(LimitsFrom::Quota(quota.clone()));
+        return Some(LimitsFrom::Quota(quota));
     }
     claude_limits(&details.usage)
         .map(LimitsFrom::Claude)
@@ -394,11 +395,13 @@ mod tests {
         let quota = claude(0);
         let both = details(Some(quota.clone()), claude_limit.clone(), codex_files.clone());
         let from = limits_of(&both).expect("limits");
-        assert_eq!((from.word(), &from), ("quota", &LimitsFrom::Quota(quota)));
+        assert_eq!((from.word(), &from), ("quota", &LimitsFrom::Quota(&quota)));
+        // Borrowed from the conversation, not copied per render (review L4).
+        assert!(matches!(from, LimitsFrom::Quota(held) if both.quota.as_ref().is_some_and(|kept| std::ptr::eq(held, kept))));
         let zone = zone_windows(&from, CLAUDE, Some("claude-sonnet-5-5"));
         assert_eq!(names(&zone), ["5h", "Week"], "the quota's alone");
-        let fallback = limits_of(&details(None, claude_limit, codex_files.clone())).expect("limits");
-        assert_eq!(fallback.word(), "claude");
+        let claude_only = details(None, claude_limit, codex_files.clone());
+        assert_eq!(limits_of(&claude_only).map(|from| from.word()), Some("claude"));
         assert_eq!(limits_of(&details(None, json!({}), codex_files)).map(|from| from.word()), Some("codex"));
         assert_eq!(limits_of(&SessionDetails::default()), None);
     }
@@ -417,14 +420,14 @@ mod tests {
 
     #[test]
     fn a_models_window_shows_under_its_model_or_when_marked() {
-        let under_sonnet = zone_windows(&LimitsFrom::Quota(claude(120)), CLAUDE, Some("claude-sonnet-5-5"));
+        let under_sonnet = zone_windows(&LimitsFrom::Quota(&claude(120)), CLAUDE, Some("claude-sonnet-5-5"));
         assert_eq!(names(&under_sonnet), ["5h", "Week"]);
-        let under_fable = zone_windows(&LimitsFrom::Quota(claude(120)), CLAUDE, Some("claude-FABLE-5"));
+        let under_fable = zone_windows(&LimitsFrom::Quota(&claude(120)), CLAUDE, Some("claude-FABLE-5"));
         assert_eq!(labels(&under_fable), ["5h 10% · resets 2h", "Week 1% · resets 6d", "Fable weekly 12% · resets 3d"]);
-        let warns = zone_windows(&LimitsFrom::Quota(claude(850)), CLAUDE, Some("claude-sonnet-5-5"));
+        let warns = zone_windows(&LimitsFrom::Quota(&claude(850)), CLAUDE, Some("claude-sonnet-5-5"));
         let sections = limit_sections(&warns.limits, EpochSeconds(NOW));
         assert_eq!((sections[2].name.as_str(), sections[2].level), ("Fable weekly", UsageLevel::High));
-        assert_eq!(names(&zone_windows(&LimitsFrom::Quota(claude(120)), CLAUDE, None)), ["5h", "Week"]);
+        assert_eq!(names(&zone_windows(&LimitsFrom::Quota(&claude(120)), CLAUDE, None)), ["5h", "Week"]);
     }
 
     #[test]
@@ -436,14 +439,14 @@ mod tests {
                 {"id": "credits", "state": "exhausted", "meters": []},
             ]))
         };
-        let zone = zone_windows(&LimitsFrom::Quota(extra("available")), CLAUDE, None);
+        let zone = zone_windows(&LimitsFrom::Quota(&extra("available")), CLAUDE, None);
         assert_eq!(
             zone.extras,
             [LimitSection { name: "Extra".into(), percent: 24, label: "$12.40 / $50.00".into(), level: UsageLevel::Normal }]
         );
         assert!(zone.limits.windows.is_empty(), "credits without meters show nothing");
-        assert!(zone_windows(&LimitsFrom::Quota(extra("unavailable")), CLAUDE, None).extras.is_empty());
-        assert!(zone_windows(&LimitsFrom::Quota(claude(0)), CLAUDE, None).extras.is_empty(), "turned off");
+        assert!(zone_windows(&LimitsFrom::Quota(&extra("unavailable")), CLAUDE, None).extras.is_empty());
+        assert!(zone_windows(&LimitsFrom::Quota(&claude(0)), CLAUDE, None).extras.is_empty(), "turned off");
     }
 
     #[test]
@@ -455,7 +458,7 @@ mod tests {
             meter("d", "PT5H", 1_200, 1_800, "ok"),
             meter("e", "PT5H", 100, 1_800, "throttled"),
         ]}]));
-        let zone = zone_windows(&LimitsFrom::Quota(quota), CODEX, None);
+        let zone = zone_windows(&LimitsFrom::Quota(&quota), CODEX, None);
         let sections = limit_sections(&zone.limits, EpochSeconds(NOW));
         let shown: Vec<(String, UsageLevel)> =
             sections.iter().map(|section| (format!("{} {}", section.name, section.label), section.level)).collect();
@@ -509,6 +512,46 @@ mod tests {
             "amounts": {"used_nano": 1_000_000_000_u64, "limit_nano": 20_000_000_000_u64, "unit": "EUR"}}]}]));
         let extra = section_pools(&extra, CLAUDE);
         assert_eq!((extra[0].amounts.as_slice(), extra[0].windows.len()), (["1.00 EUR / 20.00 EUR".to_string()].as_slice(), 0));
+    }
+
+    /// Codex's answer as the Windows session's probe saw it (codex-acp
+    /// 2.16.1, 2026-12-19): `codex`'s `primary` with no status at 17%, and
+    /// `credits` exhausted with no meters while turns succeed. The
+    /// exhausted pool is shown as the agent says, and reads as no limit
+    /// reached in the zone or the section.
+    #[test]
+    fn an_exhausted_pool_without_meters_reads_as_no_limit_reached() {
+        let quota = snapshot(json!([
+            {"id": "codex", "state": "available", "meters": [
+                {"id": "primary", "label": "30d limit", "window": "P30D", "share": 170, "resets_at": NOW + 6 * 86_400}]},
+            {"id": "credits", "label": "Credits", "state": "exhausted", "meters": []},
+        ]));
+        let zone = zone_windows(&LimitsFrom::Quota(&quota), CODEX, Some("gpt-5.5-codex"));
+        assert_eq!(labels(&zone), ["30d 17% · resets 6d"]);
+        assert!(zone.limits.windows.iter().all(|window| window.status == WindowStatus::Allowed), "{:?}", zone.limits.windows);
+        let sections = limit_sections(&zone.limits, EpochSeconds(NOW));
+        assert!(sections.iter().all(|section| section.level == UsageLevel::Normal));
+        let row = limits_note(&zone.limits, EpochSeconds(NOW)).shown.expect("a window shows");
+        assert_eq!((row.label.as_str(), row.level), ("30d 17% · resets 6d", UsageLevel::Normal));
+        let pools = section_pools(&quota, CODEX);
+        let credits = &pools[1];
+        assert_eq!((credits.name.as_str(), credits.state.as_deref()), ("Credits", Some("exhausted")));
+        assert!(credits.windows.is_empty() && credits.amounts.is_empty(), "{credits:?}");
+        assert_eq!(pools[0].windows.iter().map(|window| window.status.clone()).collect::<Vec<_>>(), [WindowStatus::Allowed]);
+    }
+
+    /// Claude's push under `haiku` with the Fable pool's share in decimals
+    /// (the Windows session's probe, 2026-12-19): the zone leaves another
+    /// model's pool out while it isn't marked, and the section shows it as
+    /// sent, its share rounded down.
+    #[test]
+    fn another_models_pool_with_a_decimal_share_shows_in_the_section_as_sent() {
+        let quota = claude(27);
+        let zone = zone_windows(&LimitsFrom::Quota(&quota), CLAUDE, Some("claude-haiku-5"));
+        assert_eq!(names(&zone), ["5h", "Week"]);
+        let pools = section_pools(&quota, CLAUDE);
+        assert_eq!(pools[1].name, "Fable weekly");
+        assert_eq!(pools[1].windows.iter().map(|window| window.used.map(|used| used.percent())).collect::<Vec<_>>(), [Some(2)]);
     }
 
     #[test]

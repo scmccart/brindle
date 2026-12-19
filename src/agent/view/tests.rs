@@ -892,7 +892,7 @@ fn the_startup_block_shows_the_steps_and_goes_when_the_agent_is_ready() {
 #[test]
 fn the_prompt_state_follows_the_model() {
     let model = ChatModel::new("Fake", None);
-    let state = prompt_state(&model, &Offer::None(NoOffer::NotEnded));
+    let state = prompt_state(&model, &Offer::None(NoOffer::NotEnded), wall_now());
     // Connecting takes a prompt, which the server queues (`agents-fast-start`).
     assert_eq!((state.status, state.queued.clone(), state.action(), state.reason.clone()), (UiStatus::Ready, None, None, None));
     assert_eq!(bubble_part(0, true), BubblePart::Whole);
@@ -1022,7 +1022,7 @@ fn the_reason_line_follows_the_offer() {
     use crate::agent::model::{DisabledWhy, StartFailure};
     let mut f = ended_view(Continuation::Resume, Some(FAKE_PROFILE));
     let text = |state: &PromptState| state.reason.as_ref().map(|r| r.to_string());
-    let shown = |f: &mut Fixture, offer: Offer| f.zone.agent.read_with(f.cx, |agent, _| prompt_state(agent.model(), &offer));
+    let shown = |f: &mut Fixture, offer: Offer| f.zone.agent.read_with(f.cx, |agent, _| prompt_state(agent.model(), &offer, wall_now()));
     let state = shown(&mut f, Offer::Restart);
     assert_eq!(state.status, UiStatus::Disabled);
     assert_eq!((text(&state).as_deref(), state.action()), (Some(DisabledWhy::Exited.text()), Some(CONTINUE.into())));

@@ -301,8 +301,9 @@ pub fn prompt_actions(choices: &[ZoneChoice]) -> Vec<PromptAction> {
 /// refusal; an ended agent that can be continued shows the Continue
 /// conversation button after the reason, or after a refused continue's
 /// words; one that can't says why not instead (a never-started agent
-/// keeps its own reason).
-pub fn prompt_state(model: &ChatModel, offer: &Offer) -> PromptState {
+/// keeps its own reason). A held prompt's row reads at `now` (a refusal
+/// at a usage limit says the time to its reset).
+pub fn prompt_state(model: &ChatModel, offer: &Offer, now: EpochSeconds) -> PromptState {
     let (status, reason) = match model.prompt_status() {
         // While the agent starts the input takes a prompt, which the server
         // queues (`agents-fast-start`, decision 7).
@@ -328,7 +329,13 @@ pub fn prompt_state(model: &ChatModel, offer: &Offer) -> PromptState {
         }
     };
     let warning = reason.as_ref().is_some_and(|shown| model.refusal() == Some(shown.as_ref()));
-    PromptState { status, queued: queued_of(model.queue(), model.queue_waits_for()), reason, warning, actions: model.zone_choices(offer) }
+    PromptState {
+        status,
+        queued: queued_of(&model.queue_at(now), model.queue_waits_for()),
+        reason,
+        warning,
+        actions: model.zone_choices(offer),
+    }
 }
 
 /// The prompt input's suggestions for the model's completion list (OpenSpec
@@ -1915,7 +1922,12 @@ impl AgentView {
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let agent = self.agent.read(cx);
-        let state = prompt_state(agent.model(), &agent.offer(cx));
+        // The limits' resets are wall time: the clock is read here, once,
+        // and the model's note, the Context card and a refused turn's held
+        // row take it (`fcis R2`).
+        let clock = wall_clock();
+        let now = EpochSeconds(clock.as_secs());
+        let state = prompt_state(agent.model(), &agent.offer(cx), now);
         // While a question holds prompts, the placeholder says a message
         // waits (OpenSpec change `agents-form-elicitation`, decision 10).
         let placeholder = agent.model().prompt_placeholder();
@@ -1935,10 +1947,6 @@ impl AgentView {
         let suggestions = agent.model().completion().map(suggestions_of);
         let mut footer = footer_of(&agent.model().option_items());
         footer.extend(pending_footer(agent.model().pending_options()));
-        // The limits' resets are wall time: the clock is read here, once,
-        // and the model's note takes it (`fcis R2`).
-        let clock = wall_clock();
-        let now = EpochSeconds(clock.as_secs());
         let next_change = agent.model().limits_note(now).and_then(|view| view.next_change);
         let context = agent.model().context(now).map(context_values_of);
         let crumb_root = crumb_root_of(agent);
