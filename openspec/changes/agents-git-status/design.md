@@ -33,8 +33,8 @@ See `proposal.md` for why. Today (research of the feedback batch, section C, at 
 | `GitStatus`, `Git`, `GitState`, `GitRepo`, `Head`, `WELCOME.git` | codec and shared types (`process R6`) | `brindle-remote-protocol`, `remote-protocol/src/client.rs` |
 | The porcelain-v2, `rev-parse` and `--shortstat` parsers; `plan` (which commands, the `-uno` retry) | pure (`fcis R1`; `railway R5`) | `brindle-remote-agent`, `remote-agent/src/server/core/git.rs` (new, in `PURE_MODULES`) |
 | The git worker: runs the plan's commands, folds their outcomes | server role worker (`process R8`) | `remote-agent/src/server/core/finder.rs` (beside lookups) |
-| `run_bounded`: start a program with no window, stdin null, in its own process group (Unix) or a kill-on-close job object (Windows), read at most a cap, kill the whole tree at a deadline | platform seam (`ports R4`, `R5`) | `remote-agent/src/server/platform/{unix,windows}/` |
-| `ChildPlaces`: the core's places for workers that start a program, apart from the finder's | server role (loop) | `remote-agent/src/server/core/finder.rs` |
+| `run_bounded`: start a program with no window, stdin null, in its own process group (Unix) or a kill-on-close job object (Windows), read at most a cap, kill the whole tree at a deadline; `Trees`, the runs in flight, killed at the core's exit | platform seam (`ports R4`, `R5`), **built by `agents-usage-antigravity` and reused here** | `remote-agent/src/server/platform/bounded.rs` and `{unix,windows}/bounded.rs`; its outcome `RunOutcome` in `remote-agent/src/program.rs` (Band 2) |
+| `ChildPlaces`: the core's places for workers that start a program, apart from the finder's | server role (loop), **built by `agents-usage-antigravity` with the git kind declared** | `remote-agent/src/server/core/finder.rs` |
 | Handling `GIT_STATUS`, `WELCOME.git` | server role (loop) | `remote-agent/src/server/core/` |
 | Sending `GIT_STATUS`, routing `GIT` | client (`types R9`: envelopes only here) | `brindle`, `src/server/client` |
 | `GitSchedule` (when a directory is read: triggers, the 5 s spacing, the trailing read) | pure (`fcis R1`–`R3`) | `remote-agent/src/server/core/git.rs` |
@@ -61,7 +61,7 @@ The worker runs, in the directory, with stdin null, `LC_ALL=C`, `GIT_OPTIONAL_LO
 
 ### 2. Bounds (`process R8` rule edit)
 
-Each command has `GIT_TIME` (2 s) wall time, after which the child is killed and reaped; at most `MAX_GIT_OUTPUT` (1 MiB) of stdout is read (a longer status sets `partial` and counts what it read) and 16 KiB of stderr; a read is at most four commands (the retry included), so at most 8 s. The worker runs under `catch_unwind` (`process R3`). A read in flight when its directory's last watcher leaves, or when the core restarts or upgrades, is dropped with no answer; its child is killed with the worker's deadline.
+Each command has `GIT_TIME` (2 s) wall time, after which the child is killed and reaped; at most `MAX_GIT_OUTPUT` (1 MiB) of stdout is read (a longer status sets `partial` and counts what it read) and 16 KiB of stderr; a read is at most four commands (the retry included), so at most 8 s of git's time. `run_bounded` (built by `agents-usage-antigravity`) waits at most `AFTER_KILL` (2 s) after a kill for the pipes to close, so a command holds its place at most 4 s and a read at most 16 s. The worker runs under `catch_unwind` (`process R3`). A read in flight when its directory's last watcher leaves is dropped with no answer, its child ending at the worker's deadline; when the core exits (a stop, a step-down for an upgrade, idleness), the git reader's `Trees` is killed with the usage readers' in `Core::shutdown`, so no `git` outlives it.
 
 **Workers that start a program get places of their own.** This change brings the first worker kind that starts a child process; `agents-usage-antigravity` (`agy usage`, at most 20 s) adds another and refers to this decision. On the finder's `MAX_SEARCHES` (4) places, four such reads would hold file searches, directory lookups, agent file reads and ledger saves for up to 20 s. So they take `ChildPlaces` instead: `MAX_CHILD_READS` (2) places, waiting for one when both are taken, of which a usage reader may hold at most one. The combined worst case is then:
 
@@ -71,6 +71,8 @@ Each command has `GIT_TIME` (2 s) wall time, after which the child is killed and
 - the core has at most two child processes (each with its tree) running for readers at once, each killed with its tree at its deadline.
 
 `process-architecture.md`'s R8 gains, in this change, the child-process kind, `MAX_CHILD_READS` and the rule that a usage reader holds at most one of its places; each later reader change adds only its own time and work bounds to that sentence. The exception's end gains: "or, for workers that start a program, if the core gains a readiness-driven child-process source".
+
+**Reused, not rebuilt.** `agents-usage-antigravity` landed first in the stack and built `run_bounded`, `Trees`, `RunOutcome` (`remote-agent/src/program.rs`), `ChildPlaces` with the git kind, and R8's sentence on workers that start a program with its end clause; this change adds the git reader's own bounds to that sentence and nothing to the seam.
 
 **The tree, not just the child** (`ports R4`, `R5`). `run_bounded` starts the program in its own process group on Unix (`setpgid`, `SIGKILL` to the group at the deadline, then reaped) and in a job object with kill-on-close on Windows (`TerminateJobObject` at the deadline). So a `.cmd` or `.ps1` shim's child, such as `agy` installed through npm, goes with it. Tested on both platforms with a child that starts a grandchild and sleeps.
 
