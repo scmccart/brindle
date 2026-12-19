@@ -96,7 +96,8 @@ A new tab, a restored tab that has no recorded directory, a split onto the
 remote, and an agent all start in a directory, never in the terminal server's
 own (`/`). The first of these that applies wins:
 
-1. a directory asked for (`brindle terminal -d`, a restored tab's recorded one);
+1. a directory asked for (`brindle terminal -d`, a restored tab's recorded one,
+   or one chosen in the directory palette: see "Asking for a directory");
 2. the active zone's directory, when it runs on the same host and the profile
    sets no `cwd` (a split of that zone follows it even so, as above);
 3. the profile's `cwd`;
@@ -110,7 +111,9 @@ The remote's `cwd` is a default, not a pin: it never stops a tab following
 the active zone, and it is not part of the remote's identity, so changing it
 keeps the connection and the restored tabs. On this machine a directory that
 has gone (a profile's `cwd` that was removed) starts the program in your home
-directory.
+directory. A directory chosen in the directory palette is never swapped so:
+when it isn't a directory on the host by the time the tab starts, the tab says
+"`<dir>` isn't a directory on HOST" and starts nothing.
 
 ```toml
 [remotes.build]
@@ -909,7 +912,9 @@ The Profiles section lists your profiles with their ctrl-alt-N numbers. Enter or
 the selected one, `d` deletes it, and alt-up/alt-down reorder the list. The
 editor covers every profile setting, including its Remote (`none`, or one of
 the remotes under Remotes, with its target shown beneath and an Edit remote
-button that opens it); arguments and environment (`KEY=value`) are
+button that opens it) and Ask for directory (the `ask_cwd` key: `default`,
+`always` or `never`, with what `default` does for the profile's type beneath
+it); arguments and environment (`KEY=value`) are
 written as shell words. A profile's theme and font size show
 on its open tabs while you edit; the other settings apply to new tabs. Renaming
 a profile keeps its open tabs linked to it and updates `default_profile`.
@@ -1371,14 +1376,44 @@ An agent profile without a `cwd`, opened from a window that has a tab (a
 shortcut, the New Tab menu, the palette, or a split onto another host), asks
 where first. The directory palette lists the active zone's directory when it
 runs on the same host, the remote's `cwd` when the host is a remote that sets
-one (marked `remote directory`), the directories agents recently started in on
-that host (marked `not found` when one is gone: `picker_kill`, Ctrl+Shift+Delete by
-default, forgets it), and home (on a remote, `~` there, not its `cwd`). Type a path to list its folders (on the agent's
+one (marked `remote directory`), the directories recently chosen or started in
+on that host (marked `not found` when one is gone: `picker_kill`, Ctrl+Shift+Delete by
+default, forgets it), and home (named: your home directory here, `~` on a
+remote, never the profile's or the remote's `cwd`). Type a path to list its folders (on the agent's
 own host, so over SSH they are the remote's), Tab completes what they share,
 and Enter starts the agent there; a path that isn't a directory can't be
 chosen. Escape starts nothing. `brindle agent`, a profile with a `cwd`, a
 restore, and a split on the same host (which keeps the zone's directory) never
 ask. The zone shows its directory beside the context meter.
+
+#### Asking for a directory
+
+A profile's `ask_cwd` key decides whether its new zones ask in the directory
+palette first, for terminal and agent profiles alike:
+
+- absent: an agent profile asks when it sets no `cwd` (above); a terminal
+  profile never asks;
+- `ask_cwd = true`: every new tab or split of the profile asks, even when it
+  sets a `cwd`, which is then the palette's first row, marked `profile
+  directory`, and highlighted, so Enter accepts it (a split offers the split
+  zone's directory as its `active zone` row);
+- `ask_cwd = false`: it never asks, and starts where a new terminal tab would
+  (the active zone's directory on the same host unless the profile sets a
+  `cwd`, else the profile's, the remote's, or home).
+
+The window's first tab, a restore, `brindle terminal` and `brindle agent`
+never ask, whatever `ask_cwd` says. A directory chosen for a terminal is
+listed as recent in the next palette of that host, agents' included, and the
+tab starts there or not at all (see "Where a remote tab starts"). The
+settings dialog's profile editor sets it as "Ask for directory": `default`,
+`always` or `never`.
+
+```toml
+[[profiles]]
+name = "Project"
+cwd = "~/src"
+ask_cwd = true     # ask every time, ~/src first
+```
 
 #### Earlier conversations
 

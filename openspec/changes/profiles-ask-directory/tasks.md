@@ -30,7 +30,7 @@ Before starting:
 ## 5. End to end, docs
 
 - [x] 5.1 Add the e2e case `terminal_asks_directory` (`tests/e2e/cases/`, local): a terminal profile with `ask_cwd = true` opened from the profile menu shows the palette (wait on the palette's dump line), a typed directory chosen with `picker_confirm` starts a shell whose `pwd` prints it; and `ssh_terminal_directory_gone` (`tests/e2e/cases/remote.rs`): a directory removed on the SSH container between the choice and the start leaves the tab's refusal line. Verify with `BRINDLE_E2E=1 scripts/with-xvfb cargo test --test e2e terminal_asks` and `… ssh_terminal_directory`, run from a `systemd-run --user --scope`. As built: the cases are `terminal-asks-directory` (opened by its `new_tab_with_profile_2` shortcut, chosen with `list_confirm`, the shell comparing its `pwd`, which a long path would wrap) and `remote-ssh-terminal-directory-gone` (the profile's `cwd`, never made in the container, chosen from its unchecked `profile directory` row: the same refusal with no race to time); filtered as `terminal-asks` and `ssh-terminal-directory`.
-- [ ] 5.2 Update README (asking for a directory, `ask_cwd`), `docs/code-map.md` (`directory_palette.rs`, `zone_start`, the required directory), and `docs/reference/debug-hooks.md` if the palette's dump line changes. Verify by reading them against the specs and the code.
+- [x] 5.2 Update README (asking for a directory, `ask_cwd`), `docs/code-map.md` (`directory_palette.rs`, `zone_start`, the required directory), and `docs/reference/debug-hooks.md` if the palette's dump line changes. Verify by reading them against the specs and the code.
 
 ## 6. Integration
 
