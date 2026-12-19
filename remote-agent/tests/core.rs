@@ -411,8 +411,8 @@ fn printing_cwd(cwd: &std::path::Path, required: bool, home: &std::path::Path) -
 fn a_required_terminal_directory_is_used_or_refused_never_swapped_for_home() {
     let (dir, mut client) = core("required-cwd");
     let (work, home, gone) = (dir.path.join("work-here"), dir.path.join("home-here"), dir.path.join("gone-here"));
-    fs::create_dir_all(&work).unwrap();
-    fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
     let said = |output: &[u8]| String::from_utf8_lossy(output).into_owned();
 
     let (session, _) = client.spawn(printing_cwd(&work, true, &home));
