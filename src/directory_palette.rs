@@ -811,7 +811,9 @@ mod tests {
     #[test]
     fn the_profile_directory_row_expands_home_only_on_this_machine() {
         let home = Some(Path::new("/home/u"));
-        assert_eq!(profile_dir(Some("~/src"), true, home), Some("/home/u/src".into()));
+        // A local path is native: `expand_tilde` joins with this platform's separator.
+        let local_src = Path::new("/home/u").join("src").to_string_lossy().into_owned();
+        assert_eq!(profile_dir(Some("~/src"), true, home), Some(local_src));
         assert_eq!(profile_dir(Some("~"), true, home), Some("/home/u".into()));
         assert_eq!(profile_dir(Some("~/src"), false, home), Some("~/src".into()), "the remote's core expands it");
         assert_eq!(profile_dir(Some("/srv/app"), true, home), Some("/srv/app".into()));
