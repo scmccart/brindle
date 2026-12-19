@@ -1215,11 +1215,18 @@ press or drag on it selects, and ctrl-click opens it.
 
 | Keys | Action |
 |---|---|
-| enter / shift-enter | send the prompt / add a line |
+| enter / shift-enter | send the prompt / add a line; on a list item (`-`, `*`, `+`, `1.`, `1)`, a task box), enter continues the list, and on an empty item ends it |
+| ctrl-enter | send the prompt from any line, a list item included |
 | ctrl-c / ctrl-shift-c / ctrl-insert | copy the selected text (the prompt input's selection, else the conversation's) |
 | escape | stop the agent's turn |
-| tab / shift-tab | move between the prompt input, the queued prompt's buttons, a permission request's buttons and the stop button; enter or space presses the button |
+| tab / shift-tab | on a list item in the prompt input, nest it under the item above, with the lines nested under it / outdent a nested item (ordered lists are renumbered); otherwise move between the prompt input, the queued prompt's buttons, a permission request's buttons and the stop button; enter or space presses the button |
 | shift-pageup/down | scroll the conversation |
+
+A list is only edited by those keys: pasted text and text typed by hand are
+left alone, a line in a fenced code block is never a list item, and while an
+input method composes or a `/` or `@` list shows, the keys do what they do
+without a list. To send a prompt that ends in a list item, press ctrl-enter
+(or enter twice: the first ends the list, the second sends).
 
 A prompt sent while the agent works waits in a row above the input, and is
 sent when the turn ends normally; another one stays in the input. A turn that

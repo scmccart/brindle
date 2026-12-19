@@ -31,6 +31,10 @@ mod selection;
 /// (OpenSpec change `agents-user-bubble-one-part`, tasks 3.2 to 3.4).
 mod message;
 
+/// Lists in the prompt input: enter, ctrl-enter, tab and shift-tab
+/// (OpenSpec change `agents-prompt-list-editing`, tasks 3.1 and 3.2).
+mod list;
+
 struct Fixture {
     zone: Zone,
     view: Entity<AgentView>,
