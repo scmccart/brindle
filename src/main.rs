@@ -12,6 +12,7 @@ mod config;
 mod config_edit;
 mod cursor;
 mod desktop;
+mod directory_palette;
 mod find_bar;
 mod grid_size;
 mod icon;
@@ -879,7 +880,8 @@ impl Args {
             Asked::Window => None,
             Asked::Terminal(launch) => Some(Opening::Tab(LaunchRequest {
                 profile,
-                with: launch.command.clone().map_or(LaunchWith::Profile, |c| LaunchWith::Command(c.program, c.args)),
+                // No person at the window: it never asks for a directory.
+                with: launch.command.clone().map_or(LaunchWith::Scripted, |c| LaunchWith::Command(c.program, c.args)),
                 cwd: launch.cwd.clone(),
             })),
             Asked::Agent(launch) => Some(Opening::Tab(LaunchRequest {
@@ -1734,7 +1736,8 @@ fn forwarded_launch(
             // A command starts where it was typed, unless `-d` says
             // otherwise.
             let cwd = launch.cwd.or_else(|| launch.command.as_ref().and(request.launch_dir.clone()));
-            let with = launch.command.map_or(LaunchWith::Profile, |c| LaunchWith::Command(c.program, c.args));
+            // A launch command never asks for a directory (`Scripted`).
+            let with = launch.command.map_or(LaunchWith::Scripted, |c| LaunchWith::Command(c.program, c.args));
             Ok(Some(Launch::Request(LaunchRequest { profile, with, cwd })))
         }
         instance::Forward::Agent(launch) => {
@@ -3404,7 +3407,7 @@ mod tests {
         let Some(Opening::Tab(tab)) = parse(&["terminal"]).opening(3, here()) else {
             panic!("brindle terminal opens a tab")
         };
-        assert_eq!((tab.profile, tab.with, tab.cwd), (3, LaunchWith::Profile, None));
+        assert_eq!((tab.profile, tab.with, tab.cwd), (3, LaunchWith::Scripted, None));
         let Some(Opening::Tab(tab)) = parse(&["terminal", "-d", "/tmp", "-e", "htop", "-d", "1"]).opening(1, here())
         else {
             panic!("a command opens a tab")
@@ -4051,7 +4054,9 @@ mod tests {
     fn opens(launch: Launch) -> Opens {
         match launch {
             Launch::Request(LaunchRequest { profile, with, cwd }) => match with {
-                LaunchWith::Profile => Opens::Tab(profile, None, cwd),
+                // The default profile's tab is the window's; `brindle
+                // terminal`'s is scripted (`what_a_launch_opens_as_its_active_tab`).
+                LaunchWith::Profile | LaunchWith::Scripted => Opens::Tab(profile, None, cwd),
                 LaunchWith::Command(program, args) => Opens::Tab(profile, Some((program, args)), cwd),
                 LaunchWith::Agent { launched_in, first, choose: _, options: _ } => {
                     Opens::Agent(profile, launched_in, first.map(|first| first.text().to_string()), cwd)

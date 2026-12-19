@@ -1,8 +1,8 @@
 //! Where a new zone starts (OpenSpec change `remotes-default-directory`,
 //! design decision 1): the one order every start follows, as pure
-//! functions. A directory asked for, or the active zone's (when the profile
-//! sets no `cwd`), then the profile's `cwd`, then a remote's `cwd`, then
-//! home.
+//! functions. A directory asked for or chosen in the directory palette, or
+//! the active zone's (when the profile sets no `cwd`), then the profile's
+//! `cwd`, then a remote's `cwd`, then home.
 //!
 //! A remote start always holds a directory: [`remote_start`] has no "send
 //! nothing", so a remote terminal can't start in the terminal server's own
@@ -25,6 +25,11 @@ pub enum Requested {
     /// The active zone's directory, for a new tab on the same host. It is
     /// followed only when the profile sets no `cwd`: a pin stops following.
     Active(String),
+    /// A directory a person chose in the directory palette (OpenSpec change
+    /// `profiles-ask-directory`, decision 4): started there or not at all,
+    /// never replaced by home when it isn't a directory (the core refuses
+    /// it, `SPAWN`'s `cwd_required`). It wins over the profile's `cwd`.
+    Chosen(String),
 }
 
 impl Requested {
@@ -36,6 +41,11 @@ impl Requested {
     /// The active zone's directory.
     pub fn active(dir: impl AsRef<std::path::Path>) -> Self {
         Self::Active(dir.as_ref().to_string_lossy().into_owned())
+    }
+
+    /// A directory chosen in the directory palette.
+    pub fn chosen(dir: impl AsRef<std::path::Path>) -> Self {
+        Self::Chosen(dir.as_ref().to_string_lossy().into_owned())
     }
 }
 
@@ -51,6 +61,8 @@ pub struct Inputs<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Requested,
+    /// [`Requested::Chosen`]: the start requires it.
+    Chosen,
     ActiveZone,
     Profile,
     Remote,
@@ -76,6 +88,7 @@ fn named<'a>(inputs: &Inputs<'a>) -> Option<(&'a str, Source)> {
     let profile = given(inputs.profile_cwd);
     let requested = match inputs.requested {
         Some(Requested::Path(dir)) => given(Some(dir)).map(|dir| (dir, Source::Requested)),
+        Some(Requested::Chosen(dir)) => given(Some(dir)).map(|dir| (dir, Source::Chosen)),
         Some(Requested::Active(dir)) if profile.is_none() => given(Some(dir)).map(|dir| (dir, Source::ActiveZone)),
         Some(Requested::Active(_)) | None => None,
     };
@@ -209,12 +222,28 @@ mod tests {
         assert_eq!(local(followed, Some(HOME)), Some(found("/active", Source::ActiveZone)));
     }
 
+    /// A directory chosen in the palette wins over the profile's `cwd`
+    /// (`profiles-ask-directory`: the profile's is only the highlighted
+    /// row), on both kinds of host, and says it was chosen, so the start
+    /// requires it.
+    #[test]
+    fn a_chosen_directory_wins_over_the_profile_and_says_so() {
+        let chosen = Requested::chosen("/srv/app");
+        let pinned = Inputs { requested: Some(&chosen), profile_cwd: Some("/profile") };
+        assert_eq!(remote(pinned, Some("/remote")), found("/srv/app", Source::Chosen));
+        assert_eq!(local(pinned, Some(HOME)), Some(found("/srv/app", Source::Chosen)));
+        // A blank choice is none, as a blank request is.
+        let blank_choice = Requested::chosen("");
+        let blank = Inputs { requested: Some(&blank_choice), profile_cwd: None };
+        assert_eq!(remote(blank, Some("/remote")), found("/remote", Source::Remote));
+    }
+
     /// Over every combination of the inputs: a remote always has a
     /// directory, and no directory is ever empty.
     #[test]
     fn a_remote_start_never_lacks_a_directory() {
-        let (path, active) = (asked("/asked"), following("/active"));
-        let requests = [None, Some(&path), Some(&active)];
+        let (path, active, chosen) = (asked("/asked"), following("/active"), Requested::chosen("/chosen"));
+        let requests = [None, Some(&path), Some(&active), Some(&chosen)];
         let options: [Option<&str>; 3] = [None, Some(""), Some("/x")];
         for requested in requests {
             for profile_cwd in options {

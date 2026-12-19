@@ -25,7 +25,7 @@ use crate::zone_feed::SINK_PANIC;
 use super::{ChannelEvent, GridSize, Listener};
 use alacritty_terminal::grid::Dimensions as _;
 use crate::notify::osc::{Found, Scanner};
-use crate::server::SessionSink;
+use crate::server::{SessionSink, named_place};
 
 pub struct Sink {
     term: Arc<FairMutex<Term<Listener>>>,
@@ -36,6 +36,11 @@ pub struct Sink {
     /// What starting the session does (`start "bash"`, `attach session 3`),
     /// for the error line if it never starts.
     doing: String,
+    /// The endpoint the session starts on, as the config names it
+    /// ([`Host::label`](crate::server::Host::label)): where a refused
+    /// directory isn't one ([`named_place`]). None: the cause is shown as
+    /// it came.
+    place: Option<String>,
     /// The session's size, which the core renders an attach's replay at.
     replay_size: Option<GridSize>,
     /// A replay's bytes, held until it ends.
@@ -63,11 +68,19 @@ impl Sink {
             listener,
             scanner: Scanner::new(),
             doing,
+            place: None,
             replay_size: None,
             replay: None,
             gate: NoteGate::default(),
             laid_out,
         }
+    }
+
+    /// The session starts on the endpoint the config names `place`, which
+    /// a refused directory's line names (`profiles-ask-directory` decision 4).
+    pub fn on(mut self, place: String) -> Self {
+        self.place = Some(place);
+        self
     }
 
     /// The first replay was rendered at `size` (an attached session's), so
@@ -231,11 +244,12 @@ impl SessionSink for Sink {
     /// has, and stays open.
     fn failed(&mut self, error: &anyhow::Error) {
         log::error!("could not {}: {error:#}", self.doing);
-        let text = format!(
-            "\x1b[31mBrindle could not {}:\x1b[0m\r\n{}\r\n",
-            self.doing,
-            format!("{error:#}").replace('\n', "\r\n")
-        );
+        let cause = format!("{error:#}");
+        let cause = match &self.place {
+            Some(place) => named_place(&cause, place),
+            None => cause,
+        };
+        let text = format!("\x1b[31mBrindle could not {}:\x1b[0m\r\n{}\r\n", self.doing, cause.replace('\n', "\r\n"));
         self.output(text.as_bytes());
         self.send(ChannelEvent::Failed);
     }
@@ -570,6 +584,19 @@ mod tests {
         assert_eq!(kinds(&sink, &mut rx), ["wakeup", "failed"]);
         let text = crate::terminal::screen_text(&sink.term.lock());
         assert!(text.contains("session 3 on A8 has ended"), "{text}");
+    }
+
+    /// `profiles-ask-directory` 4.2: a required directory the core refused
+    /// is named with the endpoint, not "here" ([`named_place`]).
+    #[test]
+    fn a_refused_directory_is_named_with_its_endpoint() {
+        let (sink, mut rx, _) = sink();
+        let mut sink = sink.on("A8".into());
+        sink.failed(&anyhow::anyhow!("/srv/gone isn't a directory here"));
+        assert_eq!(kinds(&sink, &mut rx), ["wakeup", "failed"]);
+        let text = crate::terminal::screen_text(&sink.term.lock());
+        assert!(text.contains("/srv/gone isn't a directory on A8"), "{text}");
+        assert!(!text.contains("directory here"), "{text}");
     }
 
     #[test]

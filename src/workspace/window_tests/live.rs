@@ -529,6 +529,7 @@ fn detaching(program: &str, args: Vec<String>) -> crate::server::client::SpawnRe
         scrollback: 1000,
         policy: brindle_remote_protocol::client::Policy::Detach,
         profile: Some("Shell".into()),
+        cwd_required: false,
     }
 }
 

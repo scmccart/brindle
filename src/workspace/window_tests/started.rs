@@ -527,6 +527,70 @@ fn a_split_starts_its_shell_where_the_split_zones_shell_is() {
     core.stop();
 }
 
+/// `profiles-ask-directory` 4.2: a directory chosen in the palette that
+/// isn't one is refused by the terminal server rather than swapped for
+/// home: the tab says it can't start, naming the directory and the
+/// endpoint, and has no session.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_chosen_directory_that_is_gone_is_refused_on_the_tab() {
+    use crate::server::client::real_core::{HEARD_LIMIT, OFFER, RealCore};
+    use crate::test_support::wait::eventually;
+
+    let Some(mut core) = RealCore::new("chosen-gone") else { return };
+    let connection = core.connect(&format!("chosen-gone-{}", std::process::id()), OFFER);
+    let on = connection.clone();
+    let starts = TestStarts::terminals(move |asked, config, cx| {
+        let on = on.clone();
+        let (profile, host, command, cwd) = (&asked.profile, &asked.host, asked.command.clone(), asked.cwd.clone());
+        cx.new(|cx| Terminal::spawn_with(profile, host, command, cwd, config, move || Ok(on), cx))
+    });
+    let gone = core.work().join("gone");
+    let toml = format!(
+        "[[profiles]]\nname = \"Shell\"\ncommand = \"/bin/sh\"\n\n\
+         [[profiles]]\nname = \"Project\"\ncommand = \"/bin/sh\"\ncwd = '{}'\nask_cwd = true\n",
+        gone.display()
+    );
+    let mut w = Window::launched(&toml, Launch::Request(LaunchRequest::profile(0)), starts.starts());
+    starts.take_terminals();
+    // The first tab's shell running, so its holder is up before the core
+    // is stopped at the end: `brindle-remote stop` while a holder is still
+    // starting leaves that holder running (a production race, the
+    // proposal-only OpenSpec change `server-stop-while-holder-starts`).
+    // This waits on a condition, not a time (`testing R7`); drop the wait
+    // once that change lands.
+    let shell = w.terminal();
+    let running = eventually(HEARD_LIMIT, || {
+        w.settle();
+        shell.read_with(w.cx, |t, _| t.server_session()).is_some()
+    });
+    assert!(running, "the first tab's shell never ran; the dump:\n{}\n{}", w.dump(), core.logs());
+    w.ws.update_in(w.cx, |ws, window, cx| ws.launch(LaunchRequest::profile(1), window, cx));
+    w.settle();
+    // The profile's directory is the highlighted row, and isn't checked.
+    w.action("picker_confirm");
+    let asked = starts.take_terminals();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let terminal = w.terminal();
+    let want = format!("{} isn't a directory on this machine", gone.display());
+    let held = eventually(HEARD_LIMIT, || {
+        w.settle();
+        terminal.read_with(w.cx, |t, _| t.screen_text().lines().collect::<String>().contains(&want))
+    });
+    assert!(held, "no refusal; the dump:\n{}\n{}", w.dump(), core.logs());
+    let screen = terminal.read_with(w.cx, |t, _| t.screen_text());
+    assert!(screen.contains("Brindle could not start \"/bin/sh\""), "{screen}");
+    assert_eq!(terminal.read_with(w.cx, |t, _| t.server_session()), None, "no session");
+    assert!(!gone.exists(), "nothing made the directory");
+
+    let Window { ws, cx, .. } = w;
+    cx.update(|window, _| window.remove_window());
+    drop(ws);
+    cx.run_until_parked();
+    drop((starts, connection));
+    core.stop();
+}
+
 /// `zones-close`: Close Zone on the second of two zones leaves one tab of
 /// one zone, no zones line, zone 1's output on its screen; a split zone
 /// whose program exits closes alone, the same way; and Close Tab on a split

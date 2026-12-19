@@ -12,7 +12,9 @@ use std::path::Path;
 
 use brindle_remote_protocol::client::MAX_STARTING_OPTIONS;
 
-use crate::config::{OptionSetting, OptionTextProblem, Profile, ProfileKey, ProfileKind, RemoteRef, option_text_problem};
+use crate::config::{
+    AskCwd, OptionSetting, OptionTextProblem, Profile, ProfileKey, ProfileKind, RemoteRef, option_text_problem,
+};
 use crate::config_edit::{self, ConfigEdit, DefaultChange, FileText, IMPLICIT_PROFILE, ProfileRef};
 
 use super::{ListMode, Step};
@@ -100,15 +102,19 @@ pub enum Field {
     Terminals,
     /// An agent's "Share agent process" (`share_process`) switch.
     ShareProcess,
+    /// "Ask for directory" (`ask_cwd`, OpenSpec change
+    /// `profiles-ask-directory` decision 6): default, always or never.
+    AskCwd,
 }
 
-pub const FIELDS: [Field; 13] = [
+pub const FIELDS: [Field; 14] = [
     Field::Name,
     Field::Type,
     Field::Remote,
     Field::Command,
     Field::Args,
     Field::Cwd,
+    Field::AskCwd,
     Field::Env,
     Field::Options,
     Field::Terminals,
@@ -124,6 +130,17 @@ pub const TEXT_FIELDS: [Field; 6] =
 
 /// The types a new profile can be, in the Type select's order.
 pub const PROFILE_KINDS: [ProfileKind; 2] = [ProfileKind::Terminal, ProfileKind::Agent];
+
+/// The Ask for directory select's choices, in its order.
+pub const ASK_CHOICES: [AskCwd; 3] = [AskCwd::KindDefault, AskCwd::Always, AskCwd::Never];
+
+pub fn ask_label(ask: AskCwd) -> &'static str {
+    match ask {
+        AskCwd::KindDefault => "default",
+        AskCwd::Always => "always",
+        AskCwd::Never => "never",
+    }
+}
 
 pub fn kind_label(kind: ProfileKind) -> &'static str {
     match kind {
@@ -176,6 +193,7 @@ impl Field {
             Field::Options => "Starting options",
             Field::Terminals => "Run commands",
             Field::ShareProcess => "Share agent process",
+            Field::AskCwd => "Ask for directory",
         }
     }
 
@@ -194,7 +212,8 @@ impl Field {
             | Field::Remote
             | Field::Options
             | Field::Terminals
-            | Field::ShareProcess => "",
+            | Field::ShareProcess
+            | Field::AskCwd => "",
         }
     }
 
@@ -315,6 +334,8 @@ struct Values {
     /// An agent's `share_process` (OpenSpec change `agents-shared-process`,
     /// decision 15): kept while a terminal profile is edited.
     share_process: bool,
+    /// `ask_cwd`, of either kind.
+    ask: AskCwd,
     texts: [String; TEXT_FIELDS.len()],
     /// `None` follows the global theme.
     theme: Option<String>,
@@ -373,6 +394,7 @@ impl Values {
             options,
             terminals: p.terminals(),
             share_process: p.share_process(),
+            ask: p.ask_cwd,
             texts,
             theme: p.theme.clone(),
             remote,
@@ -508,6 +530,7 @@ impl ProfileEditor {
             Field::Theme => self.theme_labels(known),
             Field::Type => PROFILE_KINDS.iter().map(|&k| kind_label(k).to_string()).collect(),
             Field::Remote => self.remote_labels(),
+            Field::AskCwd => ASK_CHOICES.iter().map(|&ask| ask_label(ask).to_string()).collect(),
             Field::Name
             | Field::Command
             | Field::Args
@@ -518,6 +541,20 @@ impl ProfileEditor {
             | Field::Options
             | Field::Terminals
             | Field::ShareProcess => Vec::new(),
+        }
+    }
+
+    /// The Ask for directory choice (`ask_cwd`).
+    pub fn ask(&self) -> AskCwd {
+        self.values.ask
+    }
+
+    /// What the Ask for directory field says under its select: what
+    /// `default` does for the profile's type (decision 6).
+    pub fn ask_description(&self) -> &'static str {
+        match self.values.kind {
+            ProfileKind::Agent => "default asks when no directory is set",
+            ProfileKind::Terminal => "default never asks",
         }
     }
 
@@ -618,6 +655,7 @@ impl ProfileEditor {
             Field::Theme => self.theme_choices.len(),
             Field::Type => PROFILE_KINDS.len(),
             Field::Remote => self.remote_choices().len(),
+            Field::AskCwd => ASK_CHOICES.len(),
             Field::Name
             | Field::Command
             | Field::Args
@@ -638,6 +676,7 @@ impl ProfileEditor {
             Field::Theme => self.theme_choices.iter().position(|t| *t == self.values.theme),
             Field::Type => PROFILE_KINDS.iter().position(|k| *k == self.values.kind),
             Field::Remote => self.remote_choices().iter().position(|pick| *pick == self.values.remote),
+            Field::AskCwd => ASK_CHOICES.iter().position(|ask| *ask == self.values.ask),
             Field::Name
             | Field::Command
             | Field::Args
@@ -668,6 +707,11 @@ impl ProfileEditor {
             Field::Remote => {
                 if let Some(pick) = self.remote_choices().get(ix) {
                     self.values.remote = pick.clone();
+                }
+            }
+            Field::AskCwd => {
+                if let Some(&ask) = ASK_CHOICES.get(ix) {
+                    self.values.ask = ask;
                 }
             }
             Field::Name
@@ -847,6 +891,7 @@ impl ProfileEditor {
         profile.theme = self.values.theme.clone();
         profile.font_size = font_size;
         profile.options = options;
+        profile.ask_cwd = self.values.ask;
         if agent {
             profile.set_terminals((!self.values.terminals).then_some(false));
             profile.set_share_process((!self.values.share_process).then_some(false));
@@ -1408,7 +1453,7 @@ impl ProfilesState {
                     "-".to_string()
                 };
                 format!(
-                    "--- settings section={section} mode=editor name={:?} field={:?} theme={:?} default={} remote={} kind={} terminals={} options={} share={} invalid={:?} can_save={} error={:?}\n",
+                    "--- settings section={section} mode=editor name={:?} field={:?} theme={:?} default={} remote={} kind={} terminals={} options={} share={} invalid={:?} can_save={} error={:?} ask={}\n",
                     editor.text(Field::Name),
                     field,
                     editor.theme().unwrap_or("follow global"),
@@ -1424,7 +1469,8 @@ impl ProfilesState {
                     share,
                     invalid,
                     invalid.is_empty(),
-                    error
+                    error,
+                    ask_label(editor.ask()),
                 )
             }
             Mode::ConfirmDelete => format!(
@@ -1457,7 +1503,7 @@ use brindle_ui::{
 };
 
 /// The fields shown as a select rather than text.
-const SELECT_FIELDS: [Field; 3] = [Field::Theme, Field::Type, Field::Remote];
+const SELECT_FIELDS: [Field; 4] = [Field::Theme, Field::Type, Field::Remote, Field::AskCwd];
 
 /// One option row's controls: its inputs and remove button, kept by the
 /// row's id, with the subscriptions that carry their text to the model.
@@ -1609,7 +1655,7 @@ impl SettingsDialog {
             Field::Default => (!editor.default_locked()).then(|| self.default_handle.clone()),
             Field::Terminals => Some(self.terminals_handle.clone()),
             Field::ShareProcess => Some(self.share_process_handle.clone()),
-            Field::Theme | Field::Type | Field::Remote => self.profile_select(field).map(|s| s.focus_handle(cx)),
+            Field::Theme | Field::Type | Field::Remote | Field::AskCwd => self.profile_select(field).map(|s| s.focus_handle(cx)),
             // The rows' controls are stops of their own ([`Self::profile_field_stops`]).
             Field::Options => None,
             Field::Name | Field::Command | Field::Args | Field::Cwd | Field::Env | Field::FontSize => {
@@ -1658,7 +1704,8 @@ impl SettingsDialog {
                 | Field::FontSize
                 | Field::Default
                 | Field::Terminals
-                | Field::ShareProcess => stops.extend(self.profile_field_handle(editor, field, cx)),
+                | Field::ShareProcess
+                | Field::AskCwd => stops.extend(self.profile_field_handle(editor, field, cx)),
             }
         }
         stops
@@ -1884,6 +1931,7 @@ impl SettingsDialog {
                     this.choice_slot(field).flex_1().min_w_0().hit_target(field_name(field.label())).into_any_element()
                 }
                 Field::Remote => this.render_remote_choice(editor, cx),
+                Field::AskCwd => this.render_ask_choice(editor),
                 Field::Default => this.render_default_toggle(editor, cx),
                 Field::Terminals => this.render_terminals_toggle(editor, cx),
                 Field::ShareProcess => this.render_share_process_toggle(editor, cx),
@@ -2057,6 +2105,24 @@ impl SettingsDialog {
             .on_click(cx.listener(|this, _: &bool, window, cx| this.edit_profile(window, cx, |e| e.toggle_share_process())))
             .hit_target(field_name(Field::ShareProcess.label()));
         switch_row(switch, NOTE)
+    }
+
+    /// The Ask for directory choice (`ask_cwd`, decision 6): shadcn's
+    /// `Field`, the select and, as its `FieldDescription`, what `default`
+    /// does for the profile's type. It sets no styling (`design R5`).
+    fn render_ask_choice(&self, editor: &ProfileEditor) -> AnyElement {
+        // Laid out in the row as the Remote choice is.
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .child(
+                UiField::new()
+                    .child(self.choice_slot(Field::AskCwd).hit_target(field_name(Field::AskCwd.label())))
+                    .child(FieldDescription::new(editor.ask_description())),
+            )
+            .into_any_element()
     }
 
     /// The Remote choice: the select, the target of the remote it names
@@ -3159,6 +3225,44 @@ quoted = "true"
         let saved = f.config().profiles.remove(2);
         assert_eq!((saved.kind(), saved.command.as_deref(), saved.terminals()), (ProfileKind::Agent, Some("codex-acp"), false));
         assert_eq!(saved.options["mode"], OptionSetting::Text("plan".into()));
+    }
+
+    /// `profiles-ask-directory` 4.3: Ask for directory, after the
+    /// directory on either type, saves `always` as `ask_cwd = true`,
+    /// `never` as `false`, and `default` as no key; its description says
+    /// what `default` does for the type.
+    #[test]
+    fn ask_for_directory_writes_ask_cwd_or_removes_it() {
+        let mut f = Fixture::new(RICH);
+        let mut state = f.state();
+        state.start_edit(&themes()).unwrap();
+        let editor = state.editor().unwrap();
+        let fields = editor.visible_fields();
+        let at = |field| fields.iter().position(|f| *f == field);
+        assert_eq!(at(Field::AskCwd), at(Field::Cwd).map(|n| n + 1), "after the directory: {fields:?}");
+        assert_eq!(editor.choice_labels(Field::AskCwd, &[]), ["default", "always", "never"]);
+        assert_eq!(editor.choice_index(Field::AskCwd), Some(0));
+        assert_eq!(editor.ask_description(), "default never asks");
+        let save_as = |ix: usize, f: &mut Fixture, state: &mut ProfilesState| {
+            if state.editor().is_none() {
+                state.select(0);
+                state.start_edit(&themes()).unwrap();
+            }
+            state.editor_mut().unwrap().choose(Field::AskCwd, ix);
+            assert_eq!(f.save(state), Ok(true));
+            f.config().profiles.remove(0).ask_cwd
+        };
+        assert_eq!(save_as(1, &mut f, &mut state), AskCwd::Always);
+        assert!(f.text().contains("name = \"Shell\"\nask_cwd = true\n"), "{}", f.text());
+        assert_eq!(save_as(2, &mut f, &mut state), AskCwd::Never);
+        assert!(f.text().contains("ask_cwd = false"), "{}", f.text());
+        assert_eq!(save_as(0, &mut f, &mut state), AskCwd::KindDefault);
+        assert_eq!(f.text(), RICH, "default writes no key");
+        // An agent's default asks when it sets no directory.
+        let state = agent_editor(&f);
+        let editor = state.editor().unwrap();
+        assert_eq!(editor.ask_description(), "default asks when no directory is set");
+        assert!(editor.visible_fields().contains(&Field::AskCwd));
     }
 
     /// 3.5: the editor's dump line.

@@ -566,6 +566,11 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             client::MSG_SPAWN_AGENT,
             format!(r#"{{"req":1,"command":"a","cwd_required":{value}}}"#),
         ));
+        // A terminal's required directory (`profiles-ask-directory`).
+        cases.push((
+            client::MSG_SPAWN,
+            format!(r#"{{"req":1,"cols":80,"rows":24,"cwd":"/srv/app","cwd_required":{value}}}"#),
+        ));
         // Titles (`agents-session-info`).
         cases.push((
             client::MSG_AGENT_SET_TITLE,

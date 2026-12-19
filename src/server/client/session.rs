@@ -837,6 +837,7 @@ mod tests {
             scrollback: 0,
             policy: client::Policy::Detach,
             profile: Some("Shell".into()),
+            cwd_required: false,
         }
     }
 

@@ -2586,6 +2586,7 @@ pub fn client_spawn(command: &str, args: &[&str]) -> client::Spawn {
         scrollback: 1000,
         policy: client::Policy::Kill,
         profile: None,
+        cwd_required: false,
     }
 }
 

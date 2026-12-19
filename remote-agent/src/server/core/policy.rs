@@ -958,6 +958,15 @@ pub(super) fn agent_fetch_refusal(
     session.replay_pending.then_some(FetchRefusal::ReplayPending(id))
 }
 
+/// What the core answers a start whose required directory (`cwd_required`,
+/// on `SPAWN` or `SPAWN_AGENT`) `wanted` isn't a directory here: the text
+/// the client sent, without control characters and cut to 200 characters,
+/// which the client rewords to name its host.
+pub(super) fn not_a_directory(wanted: Option<&str>) -> String {
+    let shown: String = wanted.unwrap_or_default().chars().filter(|c| !c.is_control()).take(200).collect();
+    format!("{shown} isn't a directory here")
+}
+
 /// Why a `SPAWN_AGENT` of `command` with starting values `options` is
 /// refused before anything starts: an agent session has no login-shell
 /// default, so it needs a command, and its starting values keep the
@@ -2892,6 +2901,7 @@ mod tests {
             scrollback: 100,
             policy: Policy::Kill,
             profile: None,
+            cwd_required: false,
         })
     }
 
@@ -3771,6 +3781,18 @@ mod tests {
         }
         // The command comes first.
         assert_eq!(agent_spawn_refusal("", &[flag("")], &[]), Some("an agent session needs a command"));
+    }
+
+    /// A required directory that isn't one is named as the client sent it,
+    /// without control characters and at most 200 characters, and none is
+    /// an empty name (`profiles-ask-directory`, decision 4).
+    #[test]
+    fn a_missing_required_directory_is_named_as_sent() {
+        assert_eq!(not_a_directory(Some("/srv/app")), "/srv/app isn't a directory here");
+        assert_eq!(not_a_directory(Some("/srv/\u{1b}[31mapp\n")), "/srv/[31mapp isn't a directory here");
+        let long = format!("/{}", "a".repeat(300));
+        assert_eq!(not_a_directory(Some(&long)), format!("{} isn't a directory here", &long[..200]));
+        assert_eq!(not_a_directory(None), " isn't a directory here");
     }
 
     // agents-sessions 4.6: agent checkpoints.

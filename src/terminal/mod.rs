@@ -59,7 +59,7 @@ use crate::notify::osc::{Found, Notice};
 use crate::notify::{Notifier, kitty};
 use crate::server::Host;
 #[cfg(any(target_os = "linux", windows))]
-use crate::start_dir::{Inputs, Requested, local_start, remote_default, remote_start};
+use crate::start_dir::{Inputs, Requested, Source, local_start, remote_default, remote_start};
 use crate::settings::Settings;
 use crate::tab_note;
 use crate::theme::{Color, Theme};
@@ -577,7 +577,8 @@ impl Terminal {
         let parser = Arc::new(Mutex::new(parser_for(host)));
         let marks = Arc::new(Mutex::new(Marks::default()));
         let laid_out = Arc::new(AtomicBool::new(false));
-        let sink = server::Sink::new(term.clone(), parser.clone(), marks.clone(), listener.clone(), doing, laid_out.clone());
+        let sink = server::Sink::new(term.clone(), parser.clone(), marks.clone(), listener.clone(), doing, laid_out.clone())
+            .on(host.label());
         let session = match host {
             Host::Local => crate::server::client::Session::start(
                 connect,
@@ -1895,8 +1896,18 @@ pub(crate) fn spawn_request(
     if !host.is_local() {
         let inputs = Inputs { requested: cwd_override.as_ref(), profile_cwd: profile.cwd.as_deref() };
         let start = remote_start(&inputs, remote_default(config, host));
-        let request =
-            crate::server::client::SpawnRequest::remote(profile, command_override, start.dir, size, scrollback, policy);
+        // A directory chosen in the palette is required: the core refuses
+        // it rather than start in home (`profiles-ask-directory`).
+        let required = start.source == Source::Chosen;
+        let request = crate::server::client::SpawnRequest::remote(
+            profile,
+            command_override,
+            start.dir,
+            required,
+            size,
+            scrollback,
+            policy,
+        );
         let doing = match &request.command {
             None => format!("open a shell on {}", host.name()),
             Some(command) => format!("start {command:?} on {}", host.name()),
@@ -1917,6 +1928,7 @@ pub(crate) fn spawn_request(
     let inputs = Inputs { requested: cwd_override.as_ref(), profile_cwd: profile_dir.as_deref() };
     let start = local_start(&inputs, home_text.as_deref());
     let doing = format!("start {program:?}");
+    let cwd_required = start.as_ref().is_some_and(|start| start.source == Source::Chosen);
     let request = crate::server::client::SpawnRequest {
         // A profile's empty `command` is none.
         command: Some(program).filter(|program| !program.is_empty()),
@@ -1930,6 +1942,7 @@ pub(crate) fn spawn_request(
         scrollback,
         policy,
         profile: Some(profile.name.clone()),
+        cwd_required,
     };
     (request, doing)
 }
@@ -1939,14 +1952,16 @@ pub(crate) fn spawn_request(
 /// directory here. One that isn't is replaced by `home`, so the program
 /// starts in the home directory and not in its server's own (OpenSpec
 /// change `remotes-default-directory`, decision 3); with no home it is
-/// left out.
+/// left out. A directory a person chose ([`Source::Chosen`], sent as
+/// `cwd_required`) is left as it is, for the core to refuse as a remote's
+/// is (`profiles-ask-directory`, decision 4).
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn with_checked_dir(
     mut request: crate::server::client::SpawnRequest,
     is_dir: bool,
     home: Option<&std::path::Path>,
 ) -> crate::server::client::SpawnRequest {
-    if !is_dir {
+    if !is_dir && !request.cwd_required {
         request.cwd = home.map(|home| home.to_string_lossy().into_owned());
     }
     request
@@ -2398,6 +2413,46 @@ mod tests {
         // An empty request is none (a restored zone with no record).
         assert_eq!(sent(&plain, Some("")), some("~"));
         assert_eq!(sent(&shell, Some("")), some("/srv/app"));
+    }
+
+    /// `profiles-ask-directory` 2.5: a directory chosen in the palette goes
+    /// required, on this machine and on a remote, over the profile's `cwd`;
+    /// this machine leaves a chosen one that isn't there for the core to
+    /// refuse rather than swap it for home. The home row's directory and
+    /// anything not chosen go as before, unrequired.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn a_chosen_directory_is_required_and_never_swapped_for_home() {
+        use std::path::{Path, PathBuf};
+
+        let config = Config::parse(
+            "[remotes.A8]\ntype = \"ssh\"\nhost = \"a8\"\ncwd = \"/srv/app\"\n\
+             [[profiles]]\nname = \"A8 project\"\nremote = \"A8\"\ncwd = \"/srv/old\"\n\
+             [[profiles]]\nname = \"Project\"\ncwd = \"/srv/logs\"\n",
+        )
+        .unwrap()
+        .config;
+        let [remote, local] = [0, 1].map(|ix| config.profiles[ix].clone());
+        let home = Some(PathBuf::from("/home/me"));
+        let sent = |profile: &Profile, cwd: Requested| {
+            let host = Host::of(&config, profile).unwrap();
+            spawn_request(profile, &host, None, Some(cwd), &config, home.clone()).0
+        };
+        let remote_chosen = sent(&remote, Requested::chosen("/srv/web"));
+        assert_eq!((remote_chosen.cwd.as_deref(), remote_chosen.cwd_required), (Some("/srv/web"), true));
+        let remote_home = sent(&remote, Requested::path("~"));
+        assert_eq!((remote_home.cwd.as_deref(), remote_home.cwd_required), (Some("~"), false));
+        let remote_asked = sent(&remote, Requested::path("/srv/web"));
+        assert!(!remote_asked.cwd_required, "a split's or a restore's directory isn't required");
+
+        let chosen = sent(&local, Requested::chosen("/srv/gone"));
+        assert_eq!((chosen.cwd.as_deref(), chosen.cwd_required), (Some("/srv/gone"), true));
+        let checked = with_checked_dir(chosen, false, home.as_deref());
+        assert_eq!(checked.cwd.as_deref(), Some("/srv/gone"), "left for the core to refuse");
+        let local_home = sent(&local, Requested::path("/home/me"));
+        assert!(!local_home.cwd_required);
+        let asked = with_checked_dir(sent(&local, Requested::path("/srv/gone")), false, home.as_deref());
+        assert_eq!(asked.cwd.as_deref().map(Path::new), Some(Path::new("/home/me")), "not chosen: home");
     }
 
     /// A local session's request carries Brindle's own environment, read

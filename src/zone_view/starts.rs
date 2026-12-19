@@ -102,9 +102,9 @@ pub struct NewTerminal {
     /// A program and its arguments run in place of the profile's
     /// (`brindle terminal -e`).
     pub command: Option<(String, Vec<String>)>,
-    /// The directory it starts in, asked for or the active zone's
-    /// ([`Requested`]); `None`: as the profile says, else the remote's,
-    /// else home.
+    /// The directory it starts in, asked for, chosen in the directory
+    /// palette or the active zone's ([`Requested`]); `None`: as the profile
+    /// says, else the remote's, else home.
     pub cwd: Option<Requested>,
 }
 
@@ -196,7 +196,7 @@ impl NewTerminal {
     /// The directory the start asked for, however it was given.
     pub fn dir(&self) -> Option<&Path> {
         match &self.cwd {
-            Some(Requested::Path(dir) | Requested::Active(dir)) => Some(Path::new(dir)),
+            Some(Requested::Path(dir) | Requested::Active(dir) | Requested::Chosen(dir)) => Some(Path::new(dir)),
             None => None,
         }
     }

@@ -37,7 +37,7 @@ The user SHALL be able to split the active zone of a local tab in half, with a n
 - **THEN** the zone is split with a new terminal zone to its right
 
 ### Requirement: New zone profile and working directory
-A zone created by splitting SHALL run the profile the split chose (see "Which profile a split runs"). When it runs on the host of the zone that was split, it SHALL start in that zone's working directory (see "A split zone's working directory"), whatever its own profile's directory; otherwise in its profile's directory, else its remote's `cwd`, else the home directory on its host, or for an agent one asked for (see `agent-zones`).
+A zone created by splitting SHALL run the profile the split chose (see "Which profile a split runs"). When it runs on the host of the zone that was split, it SHALL start in that zone's working directory, whatever its own profile's directory, unless its profile sets `ask_cwd = true` (see "A split of a profile that asks"); otherwise in its profile's directory, else its remote's `cwd`, else the home directory on its host, or for an agent one asked for (see `agent-zones`).
 
 #### Scenario: Split inherits working directory
 - **WHEN** the active zone's shell is in `~/src/brindle` and the user splits it with a terminal to the right
@@ -370,3 +370,14 @@ A terminal zone's working directory, which a split on its host starts in, SHALL 
 #### Scenario: A shell that changed directory
 - **WHEN** a shell zone started in `~` has changed to `/tmp`, and the user splits it with an agent
 - **THEN** the new agent zone's session starts in `/tmp`
+
+### Requirement: A split of a profile that asks
+A split whose new zone runs a profile with `ask_cwd = true` SHALL open the directory palette before splitting, with the split zone's directory, when it runs on the new zone's host, as its `active zone` row; escape SHALL leave the zone whole. A split of a profile with `ask_cwd = false` SHALL NOT ask, and a zone it can't give a directory SHALL start in its default directory.
+
+#### Scenario: Split asks
+- **WHEN** a local shell of `Project`, which sets `ask_cwd = true`, is in `~/src/api`, and the user runs Split Terminal Right
+- **THEN** the directory palette opens with `~/src/api  active zone` highlighted, the zone isn't split yet, and enter splits it with a shell in `~/src/api`
+
+#### Scenario: An agent split onto another host that never asks
+- **WHEN** a local shell is in `~/src/brindle`, and the user splits it with the SSH agent profile `A8 Claude`, which sets no `cwd` and `ask_cwd = false`
+- **THEN** no directory palette opens, and the new agent zone on `A8` starts in its default directory

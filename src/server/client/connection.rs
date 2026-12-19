@@ -241,6 +241,10 @@ pub struct SpawnRequest {
     pub policy: Policy,
     /// The profile that started it, for whoever attaches it later.
     pub profile: Option<String>,
+    /// Whether `cwd` was chosen by a person, so the core refuses the start
+    /// rather than start anywhere else when it isn't a directory there
+    /// (`SPAWN`'s `cwd_required`, OpenSpec change `profiles-ask-directory`).
+    pub cwd_required: bool,
 }
 
 impl SpawnRequest {
@@ -260,6 +264,7 @@ impl SpawnRequest {
             scrollback: self.scrollback,
             policy: self.policy,
             profile: self.profile,
+            cwd_required: self.cwd_required,
         }
     }
 }
@@ -4570,6 +4575,7 @@ mod tests {
             scrollback: 1000,
             policy: Policy::Detach,
             profile: Some("A8".into()),
+            cwd_required: false,
         }
     }
 
@@ -4643,6 +4649,7 @@ mod tests {
             scrollback: 0,
             policy: Policy::Detach,
             profile: None,
+            cwd_required: false,
         });
         let frame = |message: &ToCore, endpoint: Option<&EndpointEnv>| {
             let (frame, fallback) = encode(message, endpoint).unwrap();

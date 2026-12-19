@@ -1777,7 +1777,7 @@ mod tests {
                 // As `spawn_request` resolves it: this one's, else the
                 // profile's, else the home directory.
                 let cwd = cwd.map(str::to_owned).or_else(|| profile.cwd.clone()).unwrap_or_else(|| "~".to_owned());
-                let request = SpawnRequest::remote(profile, command, cwd, size, 1000, Policy::Kill);
+                let request = SpawnRequest::remote(profile, command, cwd, false, size, 1000, Policy::Kill);
                 let (tx, seen) = mpsc::channel();
                 let lookup = lookup_of(static_helper());
                 let local = client::LocalServer::unused();

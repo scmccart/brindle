@@ -1,11 +1,12 @@
-//! The directory palette (OpenSpec change `agents-directory-picker`): the
-//! shell that opens it for a new agent zone that has no directory yet, runs
-//! its lookups on the host's terminal server off the UI thread, and starts
-//! the tab or split with what was chosen. What it shows and what a choice
-//! means are [`DirectoryModel`]'s (`agent/directory.rs`); this gathers,
+//! The directory palette (OpenSpec changes `agents-directory-picker` and
+//! `profiles-ask-directory`): the shell that opens it for a new zone of
+//! either kind whose profile asks for its directory, runs its lookups on the
+//! host's terminal server off the UI thread, and starts the tab or split
+//! with what was chosen. What it shows and what a choice
+//! means are [`DirectoryModel`]'s (`directory_palette.rs`); this gathers,
 //! calls and applies (`fcis R1`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{App, AppContext as _, BorrowAppContext as _, Context, Subscription, Task, Window};
@@ -13,9 +14,9 @@ use gpui::{App, AppContext as _, BorrowAppContext as _, Context, Subscription, T
 use brindle_term_core::shell_integration::PathStyle;
 use brindle_ui::TextInputEvent;
 
-use crate::agent::directory::{DirChoice, DirectoryModel, Opening, Unanswered, home_start};
+use crate::directory_palette::{DirChoice, DirectoryModel, Opening, Unanswered, home_start, profile_dir, terminal_start};
 use crate::agent::spawn::OpenedBy;
-use crate::config::Profile;
+use crate::config::{Profile, ProfileKind};
 use crate::ids::{TabId, ZoneId};
 use crate::palette_rows::PaletteGroup;
 use crate::picker::Palette;
@@ -24,7 +25,7 @@ use crate::server::client::{DirsError, shared};
 use crate::session::{AgentOptionsStore, RecentStore};
 use crate::start_dir::remote_default;
 use crate::terminal::process::LOCAL_PATH_STYLE;
-use crate::zone_view::{NewAgent, SplitAxis, ZoneSpec, ZoneStart};
+use crate::zone_view::{NewAgent, NewTerminal, SplitAxis, ZoneSpec, ZoneStart};
 
 use super::{Overlay, PaletteKind, Workspace};
 
@@ -63,25 +64,32 @@ pub(super) fn record_dir(host: &Host, dir: &Path, cx: &mut App) {
 }
 
 /// The directory a profile pins with a non-empty `cwd`, as its host reads it.
-pub(super) fn pinned(profile: &Profile) -> Option<std::path::PathBuf> {
+pub(super) fn pinned(profile: &Profile) -> Option<PathBuf> {
     let pins = profile.cwd.as_deref().is_some_and(|dir| !dir.is_empty());
     profile.working_directory(dirs::home_dir().as_deref()).filter(|_| pins)
 }
 
 impl Workspace {
-    /// Opens the directory palette for a new agent of `profile` on `host`,
-    /// which `then` starts once a directory is chosen. The rows are the
-    /// active zone's directory (when it runs on `host`), the host's recent
+    /// Opens the directory palette for a new zone of `profile` (of either
+    /// kind) on `host`, which `then` starts once a directory is chosen. The
+    /// rows are the profile's `cwd` (when it sets one), `active` (the
+    /// caller's: the active zone's directory for a tab, the split zone's for
+    /// a split, each only when it runs on `host`), the host's recent
     /// directories and home; the lookups fill in as the host answers.
-    pub(super) fn ask_directory(&mut self, profile: Profile, host: Host, then: DirThen, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ask_directory(
+        &mut self,
+        profile: Profile,
+        host: Host,
+        then: DirThen,
+        active: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let style = host.path_style(LOCAL_PATH_STYLE);
-        let home = dirs::home_dir().filter(|_| host.is_local()).map(|home| home.to_string_lossy().into_owned());
-        // A split asks only with nothing to inherit, so only a tab offers
-        // the active zone's directory.
-        let active = match then {
-            DirThen::Tab => self.active_cwd_for(&host, cx).map(|dir| dir.to_string_lossy().into_owned()),
-            DirThen::Split { .. } => None,
-        };
+        let local_home = dirs::home_dir();
+        let home = local_home.as_ref().filter(|_| host.is_local()).map(|home| home.to_string_lossy().into_owned());
+        let profile_dir = profile_dir(profile.cwd.as_deref(), host.is_local(), local_home.as_deref());
+        let active = active.map(|dir| dir.to_string_lossy().into_owned());
         let recent = cx.global::<RecentStore>().for_host(&host).to_vec();
         let remote_dir = remote_default(Self::settings(cx), &host).map(str::to_owned);
         let model = DirectoryModel::new(Opening {
@@ -89,6 +97,7 @@ impl Workspace {
             host: (!host.is_local()).then(|| host.name()),
             style,
             home,
+            profile_dir,
             active,
             remote_dir,
             recent,
@@ -201,36 +210,54 @@ impl Workspace {
             *palette
         };
         self.dismiss_overlay(window, cx);
-        let request = match choice {
-            DirChoice::In(dir) => {
-                record_dir(&host, &dir, cx);
-                let remembered = AgentOptionsStore::starting(&profile, cx);
-                NewAgent::Chosen { profile: profile.clone(), host: host.clone(), dir, remembered }
+        // A directory chosen is the host's most recent, for both kinds; home
+        // isn't recorded.
+        if let DirChoice::In(dir) = &choice {
+            record_dir(&host, dir, cx);
+        }
+        // Home is named, never no directory, which would be the profile's
+        // `cwd` or the remote's (`home_start`).
+        let home = || home_start(host.is_local(), dirs::home_dir());
+        let (start, what) = match profile.kind() {
+            ProfileKind::Terminal => {
+                let cwd = terminal_start(choice, host.is_local(), dirs::home_dir());
+                let request = NewTerminal { profile: profile.clone(), host: host.clone(), command: None, cwd };
+                let config = Self::settings(cx).clone();
+                (ZoneStart::Terminal(self.starts.terminal(request, &config, cx)), "shell")
             }
-            DirChoice::Home => {
-                let (remembered, profile, host) = (AgentOptionsStore::starting(&profile, cx), profile.clone(), host.clone());
-                let opened = OpenedBy::Window;
-                // This machine's start with no directory is its home; a
-                // remote's would be its own default directory, so home is
-                // named: `~`, which its core expands.
-                let cwd = home_start(host.is_local());
-                NewAgent::Spawn { profile, host, cwd, opened, first: None, remembered, options: Vec::new() }
+            ProfileKind::Agent => {
+                let remembered = AgentOptionsStore::starting(&profile, cx);
+                let (profile, host) = (profile.clone(), host.clone());
+                let request = match choice {
+                    DirChoice::In(dir) => NewAgent::Chosen { profile, host, dir, remembered },
+                    DirChoice::Home => {
+                        let (opened, cwd) = (OpenedBy::Window, home());
+                        NewAgent::Spawn { profile, host, cwd, opened, first: None, remembered, options: Vec::new() }
+                    }
+                };
+                (ZoneStart::Agent(self.starts.agent(request, cx)), "agent")
             }
         };
-        let agent = self.starts.agent(request, cx);
         match then {
             DirThen::Tab => {
-                self.insert_zone_tab(profile, host, ZoneStart::Agent(agent), true, window, cx);
+                self.insert_zone_tab(profile, host, start, true, window, cx);
             }
             DirThen::Split { tab, zone, axis } => {
                 let spec = ZoneSpec::of(profile, host, Self::settings(cx));
-                let split = self.tab_zones(tab).is_some_and(|zones| {
-                    zones.update(cx, |zones, cx| zones.split_zone_with(zone, axis, spec, ZoneStart::Agent(agent.clone()), window, cx))
-                });
+                let started = match &start {
+                    ZoneStart::Terminal(terminal) => ZoneStart::Terminal(terminal.clone()),
+                    ZoneStart::Agent(agent) => ZoneStart::Agent(agent.clone()),
+                };
+                let split = self
+                    .tab_zones(tab)
+                    .is_some_and(|zones| zones.update(cx, |zones, cx| zones.split_zone_with(zone, axis, spec, start, window, cx)));
                 if !split {
                     // The zone went, or got too small meanwhile.
-                    agent.update(cx, |agent, _| agent.close());
-                    self.show_notice("the zone can't be split now; the agent wasn't started".into(), cx);
+                    match started {
+                        ZoneStart::Terminal(terminal) => terminal.update(cx, |terminal, _| terminal.close()),
+                        ZoneStart::Agent(agent) => agent.update(cx, |agent, _| agent.close()),
+                    }
+                    self.show_notice(format!("the zone can't be split now; the {what} wasn't started"), cx);
                 }
             }
         }

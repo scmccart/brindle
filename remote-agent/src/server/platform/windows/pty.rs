@@ -41,10 +41,11 @@
 //!   is never cleared: when its window is destroyed the console window
 //!   stays, with no owner, until the next one is set.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
 use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -73,10 +74,11 @@ use windows::core::PCWSTR;
 
 use super::event_loop::{ExitWatch, Source, Waker, os_error, win32};
 use super::pipe::Pipe;
-use super::piped::Job;
+use super::piped::{Job, request_home};
 use crate::conpty::cmdline::{self, Resolved, launch_line};
 use crate::conpty::hosts::{self, HostSeen, Listed};
 use crate::conpty::{Process, Pseudoconsole, choice};
+use crate::pty::program::{expand_home, start_dir};
 use crate::pty::{PtyCommand, Reparented};
 
 /// How the programs on these pseudoconsoles spell the directories they
@@ -480,6 +482,20 @@ fn wants_inbox(request: &PtyCommand) -> bool {
     choice::wants_inbox(request.env)
 }
 
+/// The directory a session asking for `cwd` starts in, by the Linux PTY's
+/// rule (`crate::pty::start_directory`, the pure [`expand_home`] and
+/// [`start_dir`]): `~` expanded with the request's home ([`request_home`]),
+/// and a directory that isn't one here (removed since, or from another
+/// host) swapped for that home, so an unrequired directory that is gone
+/// starts the program at home on every host (`terminal-server`, "A terminal
+/// start can require its directory"). A required one was checked by the
+/// core already (`SPAWN`'s `cwd_required`). `None` leaves the holder's own.
+fn start_directory(cwd: &str, env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    let home = request_home(env);
+    let wanted = expand_home(cwd, home.as_deref());
+    start_dir(&wanted, home.as_deref(), Path::is_dir)
+}
+
 /// A one-way pipe of this process's own: the holder's overlapped end, with
 /// `access` (inbound to read from it, outbound to write to it), and the
 /// plain end for the console host (or a pipe session's program, `piped`),
@@ -577,10 +593,11 @@ pub fn spawn(request: &PtyCommand) -> io::Result<(Pty, Program)> {
     #[cfg(test)]
     let packaged = pseudoconsole.is_packaged();
 
+    let cwd = request.cwd.and_then(|cwd| start_directory(cwd, request.env));
     let process = pseudoconsole.start(
         &application,
         &line,
-        request.cwd.map(Path::new),
+        cwd.as_deref(),
         env.iter().map(|(name, value)| (name.as_str(), value.as_str())),
     )
     .map_err(plain)?;

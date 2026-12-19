@@ -71,6 +71,7 @@ use super::{Core, log};
 use crate::acp::reduce::Input;
 use crate::pty::Foreground;
 use crate::server::event_loop::{EventLoop, Token};
+use crate::server::platform;
 
 /// How much of a replay each `DATA` carries.
 const REPLAY_CHUNK: usize = 64 * 1024;
@@ -838,8 +839,23 @@ impl<L: EventLoop> Core<L> {
     /// core's build once one is ready. Its size is taken within the limits
     /// every grid keeps ([`emulator::clamped`]), here, so the session's
     /// emulator, its program's terminal and its listing all have the same.
+    ///
+    /// A directory a person chose (`cwd_required`, OpenSpec change
+    /// `profiles-ask-directory`, decision 4) is checked here, one `stat` as
+    /// `SPAWN_AGENT`'s is: the holder is sent the absolute directory it
+    /// names, or the start is refused naming it and nothing starts, never
+    /// swapped for the home directory as the holder would.
     pub(super) fn client_spawn(&mut self, client: Token, mut spawn: client::Spawn) {
         (spawn.cols, spawn.rows) = emulator::clamped(spawn.cols, spawn.rows);
+        if spawn.cwd_required {
+            match platform::required_directory(spawn.cwd.as_deref(), &spawn.env) {
+                Some(cwd) => spawn.cwd = Some(cwd),
+                None => {
+                    let message = policy::not_a_directory(spawn.cwd.as_deref());
+                    return self.send_client(client, error(Some(spawn.req), None, message));
+                }
+            }
+        }
         self.queue_spawn(client, SpawnRequest::Terminal(spawn));
     }
 
@@ -2337,6 +2353,7 @@ mod tests {
             scrollback: 100,
             policy,
             profile: None,
+            cwd_required: false,
         }
     }
 

@@ -1582,6 +1582,7 @@ mod tests {
             scrollback: 1000,
             policy: client::Policy::Detach,
             profile: Some("A8".into()),
+            cwd_required: false,
         };
         let eventually = |what: &str, done: &dyn Fn() -> bool| {
             let deadline = Instant::now() + Duration::from_secs(10);

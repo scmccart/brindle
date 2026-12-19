@@ -27,6 +27,7 @@ use crate::agent::model::LaunchChoice;
 use crate::agent::{Connect, Requests};
 use crate::config::{Config, ConfigReport};
 use crate::settings::Settings;
+use crate::start_dir::Requested;
 use crate::server::client::real_core::{HEARD_LIMIT, OFFER, RealCore};
 use crate::server::client::{Connection, Session};
 use crate::server::{AgentLink, AgentStart, Host, Unsupported};
@@ -528,13 +529,15 @@ fn conversation(title: Option<&str>, continuation: Continuation) -> Event {
 }
 
 /// The one start an agent tab of the profile `Fake` asked for: a new
-/// conversation opened from the window, in the directory the profile and
-/// the opener give (none asked for), with no first prompt.
+/// conversation opened from the window, at home, with no first prompt.
+/// Home is no directory when nothing asked, and named when the directory
+/// palette's home row was chosen (`profiles-ask-directory` decision 4).
 fn assert_one_fake_spawn(asked: &[NewAgent]) {
     let [start] = asked else { panic!("not one start: {asked:?}") };
     assert!(matches!(start, NewAgent::Spawn { opened: OpenedBy::Window, first: None, .. }), "{start:?}");
     assert_eq!(start.profile().name, "Fake", "{start:?}");
-    assert_eq!(start.cwd(), None, "{start:?}");
+    let home = dirs::home_dir();
+    assert!(start.cwd().is_none() || start.cwd() == home.as_deref(), "{start:?}");
 }
 
 /// The fixture's own test, over fake requests: an agent tab opened as a
@@ -2884,8 +2887,14 @@ impl FakeAgents {
     /// Opens a tab of the agent profile `Fake` as a launch from the window
     /// does, with nothing answering a directory palette it opens.
     fn launch_fake(&mut self) {
+        self.launch_named("Fake");
+    }
+
+    /// Opens the profile `name` as the window does, leaving any directory
+    /// palette it asks with open.
+    fn launch_named(&mut self, name: &str) {
         self.w.ws.update_in(self.w.cx, |ws, window, cx| {
-            let profile = Workspace::settings(cx).profile_index("Fake").expect("the Fake profile");
+            let profile = Workspace::settings(cx).profile_index(name).unwrap_or_else(|| panic!("no profile {name:?}"));
             ws.launch(LaunchRequest::profile(profile), window, cx);
         });
         self.w.settle();
@@ -2929,20 +2938,21 @@ fn an_agent_profile_without_a_cwd_asks_its_directory_and_escape_starts_nothing()
     assert_ne!(f.w.focus(), "palette", "focus is back in the tab");
 }
 
-/// The home row starts as a launch always did (no directory asked, so the
-/// profile and the host say) and records nothing; a recent row that is
-/// there starts the agent in it, required, records it first, and the tab
-/// opens.
+/// The home row starts at home, named (`profiles-ask-directory` decision 4:
+/// no directory would be the profile's `cwd` or the remote's), and records
+/// nothing; a recent row that is there starts the agent in it, required,
+/// records it first, and the tab opens.
 #[test]
-fn the_home_row_starts_as_before_and_a_recent_row_starts_there_and_is_kept() {
+fn the_home_row_starts_at_home_and_a_recent_row_starts_there_and_is_kept() {
     let mut f = FakeAgents::with_terminal_tab(FAKE_PROFILE);
     let tabs = f.w.tabs();
     f.launch_fake();
     f.w.choose_home_directory();
     let asked = f.starts.take_agents();
-    assert!(matches!(asked.as_slice(), [start @ NewAgent::Spawn { .. }] if start.cwd().is_none()), "{asked:?}");
+    let home = dirs::home_dir();
+    assert!(matches!(asked.as_slice(), [start @ NewAgent::Spawn { .. }] if start.cwd() == home.as_deref()), "{asked:?}");
     assert_eq!(f.w.tabs().0, tabs.0 + 1, "the tab opened");
-    assert_eq!(f.recent(), Vec::<String>::new(), "a start at home by default records nothing");
+    assert_eq!(f.recent(), Vec::<String>::new(), "a start at home records nothing");
 
     // A directory that is there, recorded earlier.
     let there = std::fs::canonicalize(std::env::temp_dir()).expect("the temp directory");
@@ -3299,8 +3309,7 @@ fn an_agent_zones_header_split_buttons_each_open_an_agent_zone_beside_it() {
 
 /// The directory palette by presses: with a recent directory and home, a
 /// hover on a row highlights it (`highlighted=N`), a press on home's row
-/// starts the agent as a launch always did, and on the recent one starts
-/// it there.
+/// starts the agent at home, and on the recent one starts it there.
 #[test]
 fn the_directory_palettes_rows_highlight_and_choose_on_a_press() {
     let mut f = FakeAgents::with_terminal_tab(FAKE_PROFILE);
@@ -3320,7 +3329,8 @@ fn the_directory_palettes_rows_highlight_and_choose_on_a_press() {
     assert!(highlighted(&mut f).ends_with("highlighted=1"), "the hover: {}", highlighted(&mut f));
     f.w.press("palette-row:1");
     let asked = f.starts.take_agents();
-    assert!(matches!(asked.as_slice(), [start @ NewAgent::Spawn { .. }] if start.cwd().is_none()), "home: {asked:?}");
+    let home = dirs::home_dir();
+    assert!(matches!(asked.as_slice(), [start @ NewAgent::Spawn { .. }] if start.cwd() == home.as_deref()), "home: {asked:?}");
 
     f.launch_fake();
     f.w.press("palette-row:0");
@@ -3328,6 +3338,114 @@ fn the_directory_palettes_rows_highlight_and_choose_on_a_press() {
     let [NewAgent::Chosen { dir, .. }] = asked.as_slice() else { panic!("one chosen start: {asked:?}") };
     assert_eq!(std::fs::canonicalize(dir).ok(), Some(there));
     assert_eq!(f.w.block("palette"), None, "the palette closed");
+}
+
+/// A config whose terminal profile `Project` asks for its directory and
+/// sets one, beside the default `Shell` and the agent profile `Fake`.
+const ASKING_TERMINAL: &str = "[[profiles]]\nname = \"Shell\"\n\n\
+[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"fake-acp\"\n\n\
+[[profiles]]\nname = \"Project\"\ncwd = \"/srv/project\"\nask_cwd = true\n";
+
+/// `profiles-ask-directory` 4.1: a terminal profile with `ask_cwd = true`
+/// opened from a window with a tab opens the directory palette and no tab;
+/// escape opens nothing and gives focus back; enter on the highlighted row,
+/// the profile's directory, opens a terminal tab whose start requires it;
+/// and the next agent palette lists it as recent.
+#[test]
+fn a_terminal_profile_that_asks_opens_the_palette_and_starts_where_chosen() {
+    let mut f = FakeAgents::with_terminal_tab(ASKING_TERMINAL);
+    let tabs = f.w.tabs();
+    f.launch_named("Project");
+    let dump = f.w.dump();
+    assert!(dump.contains("--- palette directory profile=\"Project\" lookups="), "the palette's line; the dump:\n{dump}");
+    assert_eq!(f.w.focus(), "palette");
+    assert_eq!(f.w.tabs(), tabs, "no tab before a choice");
+    assert_eq!(f.starts.take_asked().len(), 0, "nothing started before a choice");
+    let labels = f.directory_labels();
+    assert_eq!(labels.first().map(String::as_str), Some("/srv/project"), "the profile's directory first: {labels:?}");
+    assert_eq!(labels.last().map(String::as_str), Some("~"), "home last: {labels:?}");
+
+    f.w.action("picker_cancel");
+    assert_eq!(f.w.block("palette"), None, "escape closes the palette");
+    assert_eq!(f.w.tabs(), tabs, "and opens nothing");
+    assert_eq!(f.starts.take_asked().len(), 0);
+    assert_ne!(f.w.focus(), "palette", "focus is back in the tab");
+
+    f.launch_named("Project");
+    let header = f.w.palette_list().map(|(header, _)| header).unwrap_or_default();
+    assert!(header.ends_with("highlighted=0"), "the profile's row is highlighted: {header}");
+    f.w.action("picker_confirm");
+    let asked = f.starts.take_terminals();
+    let [start] = asked.as_slice() else { panic!("one terminal start: {asked:?}") };
+    assert_eq!((start.profile.name.as_str(), &start.cwd), ("Project", &Some(Requested::chosen("/srv/project"))));
+    assert_eq!(f.w.tabs().0, tabs.0 + 1, "the tab opened");
+    assert_eq!(f.recent(), ["/srv/project"], "a chosen terminal directory is recent");
+
+    // The agent palette lists it, the list being one per host.
+    f.launch_fake();
+    let labels = f.directory_labels();
+    assert!(labels.iter().any(|label| label == "/srv/project"), "recent in the agent palette: {labels:?}");
+    f.w.action("picker_cancel");
+    assert_eq!(f.starts.take_asked().len(), 0);
+}
+
+/// `profiles-ask-directory` 4.1: the home row of a terminal's palette starts
+/// it at home, named, and not as no directory, which would be the profile's
+/// `cwd`; home isn't recorded.
+#[test]
+fn a_terminal_palettes_home_row_starts_at_home() {
+    let mut f = FakeAgents::with_terminal_tab(ASKING_TERMINAL);
+    f.launch_named("Project");
+    f.w.choose_home_directory();
+    let asked = f.starts.take_terminals();
+    let [start] = asked.as_slice() else { panic!("one terminal start: {asked:?}") };
+    assert_eq!(start.cwd, dirs::home_dir().map(Requested::path), "{asked:?}");
+    assert_eq!(f.recent(), Vec::<String>::new(), "home isn't recorded");
+}
+
+/// `profiles-ask-directory` (`agent-zones` "Never asks"): an agent profile
+/// with `ask_cwd = false` and no `cwd`, opened from the window, opens no
+/// palette and follows the active zone's directory, not recording it.
+#[test]
+fn an_agent_profile_that_never_asks_follows_the_active_zone() {
+    let toml = "[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"fake-acp\"\n\n\
+[[profiles]]\nname = \"Quiet\"\ntype = \"agent\"\ncommand = \"fake-acp\"\nask_cwd = false\n";
+    let mut f = FakeAgents::linked(toml, PathBuf::from("/srv/api"));
+    f.w.launch_profile("Fake");
+    assert_eq!(f.starts.take_agents().len(), 1);
+    f.launch_named("Quiet");
+    assert_eq!(f.w.block("palette"), None, "no palette");
+    let asked = f.starts.take_agents();
+    let [start @ NewAgent::Spawn { opened: OpenedBy::Window, .. }] = asked.as_slice() else { panic!("one spawn: {asked:?}") };
+    assert_eq!(start.cwd(), Some(Path::new("/srv/api")), "{asked:?}");
+    assert_eq!(f.recent(), Vec::<String>::new(), "a directory followed isn't recorded");
+}
+
+/// `profiles-ask-directory` 4.1: a split into a terminal profile with
+/// `ask_cwd = true` asks first, the split zone's directory (here an agent
+/// zone's) its highlighted `active zone` row; enter splits with a shell
+/// required there.
+#[test]
+fn a_split_of_a_profile_that_asks_offers_the_split_zones_directory() {
+    let toml = "[[profiles]]\nname = \"Project\"\nask_cwd = true\n\n\
+[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"fake-acp\"\n";
+    let mut f = FakeAgents::linked(toml, PathBuf::from("/srv/api"));
+    f.w.launch_profile("Fake");
+    assert_eq!(f.starts.take_agents().len(), 1);
+    // A terminal split of the agent zone runs the default profile, `Project`.
+    f.w.keys("ctrl-shift-e");
+    let dump = f.w.dump();
+    assert!(dump.contains("--- palette directory profile=\"Project\" lookups="), "the palette's line; the dump:\n{dump}");
+    assert_eq!(f.w.line("zones"), None, "one zone (no `zones` line): not split yet");
+    let labels = f.directory_labels();
+    assert_eq!(labels.first().map(String::as_str), Some("/srv/api"), "the split zone's directory first: {labels:?}");
+    let header = f.w.palette_list().map(|(header, _)| header).unwrap_or_default();
+    assert!(header.ends_with("highlighted=0"), "{header}");
+    f.w.action("picker_confirm");
+    let asked = f.starts.take_terminals();
+    let [start] = asked.as_slice() else { panic!("one terminal start: {asked:?}") };
+    assert_eq!(start.cwd, Some(Requested::chosen("/srv/api")), "{asked:?}");
+    assert_eq!(f.w.line("zones").as_deref(), Some("count=2 active=2"), "split; the dump:\n{}", f.w.dump());
 }
 
 /// The conversations palette by presses: from a ready zone whose agent
