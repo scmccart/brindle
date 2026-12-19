@@ -143,13 +143,13 @@ Nothing changes in the server. A **core restart** or an **upgrade** keeps runnin
 | Secrets section list | `Item` rows as in the Remotes section, https://ui.shadcn.com/docs/components/item | none |
 | "missing" marker | `Badge::destructive`, https://ui.shadcn.com/docs/components/badge | none |
 | Set / Replace form | `Dialog` with `Field` rows, https://ui.shadcn.com/docs/components/dialog | none |
-| Masked value field | `Input` with `type="password"`, https://ui.shadcn.com/docs/components/input | **gap to approve (G-S1):** brindle-ui's text input has no masked mode. It needs a masked mode that paints `•` per grapheme, refuses copy and cut, keeps paste and IME commit, and has no reveal control (shadcn's password input has none either). |
+| Masked value field | `Input` with `type="password"`, https://ui.shadcn.com/docs/components/input | **approved gap (G-S1, `env-secrets`, approved 2026-12-19):** brindle-ui's text input gains a masked mode matching shadcn's `Input type="password"`: it paints `•` per grapheme, refuses copy and cut, keeps paste and IME commit, and has no reveal control. |
 | Delete confirmation | `AlertDialog` (as `ui-alert-dialog`), https://ui.shadcn.com/docs/components/alert-dialog | none |
 | Secrets field in the editors and "Global mappings" | the existing Environment `Field` | none |
 | Window warning with Unlock | `Alert` with an action, https://ui.shadcn.com/docs/components/alert, shown as the window notices are | none |
 | "Unlock Secrets" | a `Command` item, https://ui.shadcn.com/docs/components/command | none |
 
-G-S1 is listed for the user and isn't built until answered (`design R8`).
+The user approved G-S1 on 2026-12-19 (`design R8`). It is recorded in `ui/README.md`'s gap list when built.
 
 ## Risks / Trade-offs
 
@@ -167,4 +167,4 @@ Additive config keys, so existing configs behave as before. Nothing is migrated:
 
 ## Open Questions
 
-- G-S1, the masked input, waits for the user's answer before it is built.
+None.
