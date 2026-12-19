@@ -27,6 +27,10 @@ mod background;
 /// `agents-chat-selection`, tasks 3.3 and 3.4).
 mod selection;
 
+/// A user message as one bubble, trimmed past a size with its sheet
+/// (OpenSpec change `agents-user-bubble-one-part`, tasks 3.2 to 3.4).
+mod message;
+
 struct Fixture {
     zone: Zone,
     view: Entity<AgentView>,
@@ -1146,7 +1150,7 @@ fn only_a_messages_outer_edges_are_padded() {
     assert_eq!(item_padding(&part(0, false)), (true, false));
     assert_eq!(item_padding(&part(1, false)), (false, false));
     assert_eq!(item_padding(&part(2, true)), (false, true));
-    let user = Block { body: BlockBody::UserText { text: "a".into() }, ..part(1, false) };
+    let user = Block { body: BlockBody::UserText { text: "a".into(), shown: UserShown::Whole, attached: Vec::new() }, ..part(1, false) };
     assert_eq!(item_padding(&user), (false, false));
     let notice = Block { body: BlockBody::Notice { level: NoticeLevel::Info, text: "n".into() }, ..part(1, false) };
     assert_eq!(item_padding(&notice), (true, true));
@@ -1182,7 +1186,7 @@ fn a_continued_parts_gap_is_its_rows_or_items() {
         .collect();
     let gaps: Vec<PartGap> = blocks.iter().map(part_gap).collect();
     assert_eq!(gaps, [PartGap::None, PartGap::Block, PartGap::None, PartGap::Block, PartGap::Item]);
-    let user = Block { body: BlockBody::UserText { text: "a".into() }, ..blocks[1].clone() };
+    let user = Block { body: BlockBody::UserText { text: "a".into(), shown: UserShown::Whole, attached: Vec::new() }, ..blocks[1].clone() };
     assert_eq!(part_gap(&user), PartGap::Block);
 }
 

@@ -66,7 +66,7 @@ use crate::pointer_hook::{AgentHit, AgentStop, FailureWord, HitName, PartItem};
 use crate::agent::model::{ZoneSheet, CompactionTone, Inset, ShownAction, SummaryTone, MessageActions, FORK_FROM_HERE, REWIND_TO_HERE,
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
     QueueRow, Resend, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
-    BackgroundChoice, Crumb, LinePress, MAIN_CONVERSATION, Shown, Step, ToolLine, Which, ChatPoint,
+    BackgroundChoice, Crumb, LinePress, MAIN_CONVERSATION, Place, Shown, Step, ToolLine, UserShown, Which, ChatPoint,
 };
 use crate::agent::tool::{self, DetailPart};
 use crate::motion::{self, Motion};
@@ -141,7 +141,7 @@ pub fn item_padding(block: &Block) -> (bool, bool) {
         return (false, false);
     }
     match &block.body {
-        BlockBody::UserText { .. } | BlockBody::AgentPart { .. } | BlockBody::Attached { .. } => {
+        BlockBody::UserText { .. } | BlockBody::AgentPart { .. } => {
             let edges = bubble_part(block.part, block.last).edges();
             (edges.top, edges.bottom)
         }
@@ -660,7 +660,6 @@ pub fn part_gap(block: &Block) -> PartGap {
         },
         BlockBody::AgentPart { continues: false, .. }
         | BlockBody::UserText { .. }
-        | BlockBody::Attached { .. }
         | BlockBody::Thought { .. }
         | BlockBody::Tool { .. }
         | BlockBody::Permission { .. }
@@ -776,10 +775,16 @@ pub struct AgentView {
     background_label: Rc<RefCell<Option<SharedString>>>,
     /// The task Stop in the sheet's footer, a stop beside its close button.
     sheet_stop: FocusHandle,
+    /// A user message's sheet's `Copy`, a stop beside its close button
+    /// (OpenSpec change `agents-user-bubble-one-part`, decision 6).
+    sheet_copy: FocusHandle,
     prompt: Entity<PromptInput>,
     /// The first frame with an editable input was asked to stamp the
     /// start's `typable` time (`agents-fast-start`, decision 11).
     typable_asked: bool,
+    /// The `Show whole message` buttons of the trimmed user messages of the
+    /// conversation shown, in its order, keyed by entry (`types R3`).
+    messages: Vec<(EntryId, FocusHandle)>,
     /// The pending permission requests' buttons, in the conversation's
     /// order, keyed by entry and option (`types R3`).
     permissions: Vec<((EntryId, SharedString), FocusHandle)>,
@@ -879,6 +884,13 @@ pub struct AgentView {
     /// A tool call's sheet's title and description, its parts taken out
     /// into `sheet_items`, so drawing it builds nothing.
     sheet_head: Option<model::ToolSheet>,
+    /// A user message's sheet's description (its size), worked out by
+    /// `sync_sheet` when the message changes, so drawing the sheet scans
+    /// nothing (`process R14`).
+    sheet_description: Option<SharedString>,
+    /// A user message's sheet was just asked for: its entry and when, until
+    /// the frame that draws it schedules the log line of how long it took.
+    sheet_opening: Option<(EntryId, Instant)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -897,21 +909,26 @@ impl FocusStops for AgentView {
     /// The prompt, the predicted prompt's button while it shows, the
     /// Continue conversation button while it shows, the queue row's
     /// buttons, the login row's method buttons or its Cancel login, the
-    /// pending permissions' buttons, the newest failure's buttons, then the
-    /// stop button while a turn runs.
-    /// While the zone's sheet is open, its close button alone: focus stays
-    /// inside it (gaps G8, G15).
+    /// pending permissions' buttons, the newest failure's buttons, the
+    /// `Show whole message` buttons of trimmed messages (OpenSpec change
+    /// `agents-user-bubble-one-part`), then the stop button while a turn
+    /// runs.
+    /// While the zone's sheet is open, its close button alone, with its
+    /// footer's button: focus stays inside it (gaps G8, G15).
     fn stops(&self, cx: &App) -> Vec<FocusHandle> {
         if self.sheet_open(cx) {
             let mut stops = vec![self.sheet_close.clone()];
             stops.extend(self.sheet_stop_task(cx).map(|_| self.sheet_stop.clone()));
+            stops.extend(matches!(self.agent.read(cx).model().sheet(), ZoneSheet::Message { .. }).then(|| self.sheet_copy.clone()));
             return stops;
         }
         // A subagent's conversation takes no prompt (decision 13): its own
-        // stop, then its pending requests' buttons.
+        // stop, then its pending requests' buttons and its trimmed
+        // messages'.
         if self.agent.read(cx).model().shown_which() == Which::Subagent {
             let mut stops = vec![self.conversation_focus.clone()];
             stops.extend(self.permissions.iter().map(|(_, handle)| handle.clone()));
+            stops.extend(self.messages.iter().map(|(_, handle)| handle.clone()));
             return stops;
         }
         let prompt = self.prompt.read(cx);
@@ -923,6 +940,7 @@ impl FocusStops for AgentView {
         stops.extend(self.permissions.iter().map(|(_, handle)| handle.clone()));
         stops.extend(self.question_stops(cx).into_iter().map(|(_, handle)| handle));
         stops.extend(self.failures.iter().map(|(_, handle)| handle.clone()));
+        stops.extend(self.messages.iter().map(|(_, handle)| handle.clone()));
         stops.extend(prompt.stop_button());
         stops
     }
@@ -1057,8 +1075,10 @@ impl AgentView {
             background_menu,
             background_label,
             sheet_stop: cx.focus_handle(),
+            sheet_copy: cx.focus_handle(),
             prompt,
             typable_asked: false,
+            messages: Vec::new(),
             permissions: Vec::new(),
             #[cfg(test)]
             permission_rebuilds: 0,
@@ -1099,6 +1119,8 @@ impl AgentView {
             drag_pointer: None,
             edge_scroll: None,
             sheet_head: None,
+            sheet_description: None,
+            sheet_opening: None,
             _subscriptions: subscriptions,
         };
         this.refresh(cx);
@@ -1226,6 +1248,12 @@ impl AgentView {
         if let Some((stop, _)) = self.question_stops(cx).into_iter().find(|(_, handle)| handle.is_focused(window)) {
             return Some(stop);
         }
+        if self.sheet_copy.is_focused(window) {
+            return Some(AgentStop::SheetCopy);
+        }
+        if let Some((entry, _)) = self.messages.iter().find(|(_, handle)| handle.is_focused(window)) {
+            return Some(AgentStop::ShowMessage(entry.0));
+        }
         self.permissions
             .iter()
             .find(|(_, handle)| handle.is_focused(window))
@@ -1241,6 +1269,7 @@ impl AgentView {
             | ZoneSheet::Relayed { .. }
             | ZoneSheet::Commentary { .. }
             | ZoneSheet::Compaction { .. }
+            | ZoneSheet::Message { .. }
             | ZoneSheet::Task { .. } => true,
             ZoneSheet::Attachment { .. } | ZoneSheet::Closed => model.open_attachment().is_some(),
         }
@@ -1284,11 +1313,18 @@ impl AgentView {
                     sheet.rows.into_iter().map(|(label, text)| SheetItem::Text(format!("{label}: {text}").into())).collect()
                 })
                 .unwrap_or_default(),
+            // The whole message, one selectable text (OpenSpec change
+            // `agents-user-bubble-one-part`, decision 6).
+            // The list's own shared string: nothing is copied here.
+            ZoneSheet::Message { entry } => {
+                model.sheet_message(model.shown_which(), *entry).map(|text| vec![SheetItem::Message(*entry, text)]).unwrap_or_default()
+            }
             ZoneSheet::Attachment { .. } | ZoneSheet::Closed => Vec::new(),
         };
         self.sheet_head = head;
         if sheet != self.sheet_for {
             self.sheet_for = sheet;
+            self.sheet_description = message_description(&items);
             self.sheet_items = items;
             let count = self.sheet_items.len();
             // A sheet opens at the top of what it shows, a running call's
@@ -1298,6 +1334,7 @@ impl AgentView {
         } else if items != self.sheet_items {
             let from = self.sheet_items.iter().zip(&items).take_while(|(old, new)| old == new).count();
             let (old, new) = (self.sheet_items.len(), items.len());
+            self.sheet_description = message_description(&items);
             self.sheet_items = items;
             self.sheet_scroller.update(cx, |scroller, cx| scroller.splice(from..old, new - from, cx));
         }
@@ -1314,6 +1351,19 @@ impl AgentView {
             window.focus(&self.sheet_panel, cx);
         }
         cx.notify();
+    }
+
+    /// `Show whole message` pressed: user message `entry` opens whole in
+    /// the zone's sheet (OpenSpec change `agents-user-bubble-one-part`,
+    /// decision 6), focus going back to its button on closing.
+    fn show_message(&mut self, entry: EntryId, window: &mut Window, cx: &mut Context<Self>) {
+        // Timed to the end of the first frame that draws it (`render`), for
+        // the perf case `agent-user-paste`.
+        self.sheet_opening = Some((entry, Instant::now()));
+        self.open_sheet(ZoneSheet::Message { entry }, window, cx);
+        if let Some((_, handle)) = self.messages.iter().find(|(own, _)| *own == entry) {
+            self.sheet_return = Some(handle.clone());
+        }
     }
 
     /// Keeps what has focus, to give it back when the sheet closes, unless
@@ -1372,6 +1422,7 @@ impl AgentView {
                 | ZoneSheet::Commentary { .. }
                 | ZoneSheet::Tool { .. }
                 | ZoneSheet::Compaction { .. }
+                | ZoneSheet::Message { .. }
                 | ZoneSheet::Task { .. }
         ) {
             self.agent.update(cx, |agent, cx| agent.close_sheet(cx));
@@ -1419,6 +1470,14 @@ impl AgentView {
                 .when_some(head.description.clone(), Sheet::description)
                 .scrolls_itself()
                 .child(self.sheet_scroller.clone())
+        } else if let ZoneSheet::Message { .. } = model.sheet() {
+            // The whole message in the sheet's scroller, its size as the
+            // description `sync_sheet` kept (OpenSpec change
+            // `agents-user-bubble-one-part`).
+            Sheet::new("agent-sheet", MESSAGE_TITLE)
+                .when_some(self.sheet_description.clone(), Sheet::description)
+                .scrolls_itself()
+                .child(self.sheet_scroller.clone())
         } else if let ZoneSheet::Task { id } = model.sheet() {
             // Its name as the title, its lines in the sheet's scroller.
             let head = model.task_sheet(&id)?;
@@ -1441,9 +1500,44 @@ impl AgentView {
                     .hit_target(hit_name(AgentStop::SheetStop)),
             )
         });
+        // A user message's footer holds its Copy, which writes the whole
+        // message.
+        let copy = match model.sheet() {
+            // The text is read in the click, not here: drawing copies
+            // nothing of a pasted megabyte (`process R14`).
+            ZoneSheet::Message { entry } => {
+                let view = view.clone();
+                Some(
+                    SheetFooter::new().child(
+                        Button::new("agent-sheet-copy", COPY_MESSAGE)
+                            .variant(ButtonVariant::Outline)
+                            .size(ButtonSize::Sm)
+                            .focus(&self.sheet_copy)
+                            .on_click(move |_, _, cx| {
+                                let Some(this) = view.upgrade() else { return };
+                                let agent = this.read(cx).agent.clone();
+                                let model = agent.read(cx).model();
+                                let text = model.sheet_message(model.shown_which(), entry);
+                                if let Some(text) = text {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+                                }
+                                this.update(cx, |_, cx| cx.notify());
+                            })
+                            .hit_target(hit_name(AgentStop::SheetCopy)),
+                    ),
+                )
+            }
+            ZoneSheet::Relayed { .. }
+            | ZoneSheet::Commentary { .. }
+            | ZoneSheet::Compaction { .. }
+            | ZoneSheet::Tool { .. }
+            | ZoneSheet::Task { .. }
+            | ZoneSheet::Attachment { .. }
+            | ZoneSheet::Closed => None,
+        };
         Some(
             sheet
-                .when_some(stop, Sheet::footer)
+                .when_some(stop.or(copy), Sheet::footer)
                 .focus(&self.sheet_panel)
                 .close_focus(&self.sheet_close)
                 .close_hit_target(hit_name(AgentStop::SheetClose))
@@ -1593,6 +1687,7 @@ impl AgentView {
             ZoneSheet::Relayed { .. }
             | ZoneSheet::Commentary { .. }
             | ZoneSheet::Compaction { .. }
+            | ZoneSheet::Message { .. }
             | ZoneSheet::Attachment { .. }
             | ZoneSheet::Closed => None,
         }
@@ -1885,6 +1980,18 @@ impl AgentView {
                     None => cx.focus_handle(),
                 };
                 self.failures.push((key, handle));
+            }
+        }
+        // The trimmed messages' buttons, the same way.
+        let trimmed = self.agent.read(cx).model().trimmed_messages();
+        if !trimmed.iter().eq(self.messages.iter().map(|(entry, _)| entry)) {
+            let mut kept = std::mem::take(&mut self.messages);
+            for entry in trimmed {
+                let handle = match kept.iter().position(|(own, _)| *own == entry) {
+                    Some(at) => kept.swap_remove(at).1,
+                    None => cx.focus_handle(),
+                };
+                self.messages.push((entry, handle));
             }
         }
         self.refresh_background(cx);
@@ -2387,8 +2494,8 @@ impl AgentView {
         let model = self.agent.read(cx).model();
         let which = model.shown_which();
         let (first, last) = model.selection_reach(which)?;
-        let viewport = self.shown_scroller(cx).read(cx).viewport()?;
-        let key = |point: ChatPoint| TextAt { which, entry: point.entry, part: point.part, text: point.text };
+        let viewport = self.drag_scroller(cx).read(cx).viewport()?;
+        let key = |point: ChatPoint| TextAt { which, place: point.place, entry: point.entry, part: point.part, text: point.text };
         brindle_ui::primitives::text_selection::edge_scroll(
             position.y,
             viewport.top(),
@@ -2412,9 +2519,19 @@ impl AgentView {
             self.edge_scroll = None;
             return false;
         };
-        self.shown_scroller(cx).clone().update(cx, |scroller, cx| scroller.scroll_by(step, cx));
+        self.drag_scroller(cx).clone().update(cx, |scroller, cx| scroller.scroll_by(step, cx));
         cx.notify();
         true
+    }
+
+    /// The scroller a held drag's edge scroll moves: the sheet's while the
+    /// drag began in the sheet's message, else the conversation shown's.
+    fn drag_scroller(&self, cx: &App) -> &Entity<MessageScroller> {
+        let model = self.agent.read(cx).model();
+        match model.selection_of(model.shown_which()).anchor() {
+            Some(anchor) if anchor.place == Place::Sheet => &self.sheet_scroller,
+            Some(_) | None => self.shown_scroller(cx),
+        }
     }
 
     /// The head of a held drag goes to where `position` lands among the
@@ -2423,9 +2540,11 @@ impl AgentView {
         let model = self.agent.read(cx).model();
         let which = model.shown_which();
         let Some(anchor) = model.selection_of(which).anchor() else { return };
-        let hit = self.selection_frame.hit(position, |text| text.which == which && text.entry == anchor.entry);
+        let hit = self
+            .selection_frame
+            .hit(position, |text| text.which == which && text.place == anchor.place && text.entry == anchor.entry);
         let Some((text, offset)) = hit else { return };
-        let at = ChatPoint { entry: text.entry, part: text.part, text: text.text, offset };
+        let at = ChatPoint { place: text.place, entry: text.entry, part: text.part, text: text.text, offset };
         if self.agent.update(cx, |agent, _| agent.select_drag(which, at)) {
             cx.notify();
         }
@@ -2772,14 +2891,13 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
     };
     // The row an attachment sheet was opened from holds the focus to give
     // back (gap G15).
-    let row_focus = if let BlockBody::Attached { index, .. } = &block.body
-        && which == Which::Main
-        && this.row_from == Some((block.entry, *index))
-    {
-        Some(this.row_focus.clone())
-    } else {
-        None
+    let row_focus = match this.row_from {
+        Some((entry, index)) if which == Which::Main && entry == block.entry => Some((index, this.row_focus.clone())),
+        Some(_) | None => None,
     };
+    // The focus stop of a trimmed message's `Show whole message`
+    // (OpenSpec change `agents-user-bubble-one-part`, decision 6).
+    let message_focus = this.messages.iter().find(|(entry, _)| shown && *entry == block.entry).map(|(_, handle)| handle.clone());
     // A message's author and, on its first part while the tree is
     // active, its text.
     let model = this.agent.read(cx).model();
@@ -2827,7 +2945,7 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
         actions,
         speech,
         (
-            row_focus,
+            UserFocus { row: row_focus, message: message_focus },
             LineMotion { working, last: ix + 1 == blocks, step: Motion::step(cx) },
             this.open_citation((block.entry, block.part)).filter(|_| which == Which::Main),
             places,
@@ -2842,6 +2960,15 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
         Inset::None => body,
     };
     chat_inset(ChatInset::Item { top, bottom }).child(body).into_any_element()
+}
+
+/// The handles a user message's bubble tracks: the attachment row whose
+/// sheet was opened from it (gap G15), with its index, and the `Show whole
+/// message` button's stop.
+#[derive(Clone)]
+struct UserFocus {
+    row: Option<(usize, FocusHandle)>,
+    message: Option<FocusHandle>,
 }
 
 /// What a block's texts need to be selected (OpenSpec change
@@ -2860,7 +2987,7 @@ impl Selecting {
     /// The frame's key of text `text` of block `(entry, part)`.
     fn key(&self, entry: EntryId, part: usize) -> impl Fn(usize) -> TextAt + 'static {
         let which = self.which;
-        move |text| TextAt { which, entry, part, text }
+        move |text| TextAt { which, place: Place::Chat, entry, part, text }
     }
 
     /// A press on text `press.text` of block `(entry, part)`, for the view.
@@ -2872,7 +2999,7 @@ impl Selecting {
     ) -> impl Fn(&TextPress, &mut Window, &mut App) + 'static {
         let (view, which) = (view.clone(), self.which);
         move |press, _, cx| {
-            let at = ChatPoint { entry, part, text: press.text, offset: press.offset };
+            let at = ChatPoint { place: Place::Chat, entry, part, text: press.text, offset: press.offset };
             view.update(cx, |view, cx| view.press_text(which, at, press, cx)).ok();
         }
     }
@@ -3126,7 +3253,7 @@ fn block_element(
     (handles, code_font): (&[(SharedString, FocusHandle)], SharedString),
     actions: MessageActions,
     (as_user, as_agent): (Speech, Speech),
-    (row_focus, motion, open_citation, places, line): (Option<FocusHandle>, LineMotion, Option<CitationKey>, Rc<[PartPlace]>, ToolLine),
+    (focus, motion, open_citation, places, line): (UserFocus, LineMotion, Option<CitationKey>, Rc<[PartPlace]>, ToolLine),
     selecting: Selecting,
 ) -> gpui::AnyElement {
     let entry = block.entry;
@@ -3139,7 +3266,7 @@ fn block_element(
     // it as a response's blocks are (`gap-3`), inside the same bubble; one
     // continuing a long table or list as its rows or items are.
     let (gap, part) = (part_gap(block), block.part);
-    let message = |view: WeakEntity<AgentView>, from: MessageFrom, content: gpui::AnyElement| {
+    let message = |view: WeakEntity<AgentView>, from: MessageFrom, content: gpui::AnyElement, under: Vec<gpui::AnyElement>| {
         let (author, spoken) = match from {
             MessageFrom::User => as_user.clone(),
             MessageFrom::Assistant => as_agent.clone(),
@@ -3195,6 +3322,9 @@ fn block_element(
                     .debug_selector(|| "agent-message-content".into())
                     .child(div().debug_selector(move || format!("agent-part {}-{part}", entry.0)).child(content)),
             )
+            // A user message's trimmed text's note and button and its
+            // attachments' rows, inside the same bubble under its text.
+            .children(under)
             .action(
                 div()
                     .debug_selector(|| "agent-message-copy".into())
@@ -3205,15 +3335,56 @@ fn block_element(
             .maybe_hit_target(block.last.then(|| hit_name(AgentHit::Entry(entry.0))))
     };
     match &block.body {
-        // A user part is one selectable text (`agents-chat-selection`).
-        BlockBody::UserText { text } => {
+        // A user message is one bubble (OpenSpec change
+        // `agents-user-bubble-one-part`): its text one selectable text
+        // (`agents-chat-selection`), then, when it was trimmed, how many
+        // lines are left and the button for the whole of it, then its
+        // attachments' rows.
+        BlockBody::UserText { text, shown, attached } => {
             let content = SelectableText::new(id("user-text"), 0, text.clone())
                 .selected(selecting.first())
                 .on_press(selecting.on_press(&view, entry, part))
                 .frame(&selecting.frame, selecting.key(entry, part)(0))
                 .hit_target(selecting.names.then(|| hit_name(AgentHit::Text(PartItem { entry: entry.0, part, index: 0 }))))
                 .into_any_element();
-            message(view, MessageFrom::User, content)
+            let space = |space| chat_inset(ChatInset::Part(space));
+            let mut under = Vec::new();
+            if let UserShown::Trimmed { more_lines, .. } = shown {
+                under.push(
+                    space(PartSpace::Block)
+                        .child(Marker::new(model::more_lines_words(*more_lines)).debug_selector("agent-user-more"))
+                        .into_any_element(),
+                );
+                let open = view.clone();
+                let button = Button::new(id("show-message"), SHOW_WHOLE_MESSAGE)
+                    .variant(ButtonVariant::Link)
+                    .size(ButtonSize::Sm)
+                    .when_some(focus.message.as_ref(), |button, handle| button.focus(handle))
+                    .on_click(move |_, window, cx| {
+                        open.update(cx, |view, cx| view.show_message(entry, window, cx)).ok();
+                    })
+                    .hit_target(hit_name(AgentStop::ShowMessage(entry.0)));
+                under.push(
+                    space(PartSpace::Item)
+                        .debug_selector(|| "agent-show-message".into())
+                        .child(div().flex().child(button))
+                        .into_any_element(),
+                );
+            }
+            let rows = attached.iter().map(|row| {
+                let held = focus.row.as_ref().filter(|(index, _)| *index == row.index).map(|(_, handle)| handle.clone());
+                attached_element(view.clone(), entry, row.index, &row.attachment, held)
+            });
+            // A message with attachments and no text starts with its first
+            // row.
+            let (content, rows) = if text.is_empty() && !attached.is_empty() {
+                let mut rows = rows;
+                (rows.next().unwrap_or(content), rows.collect::<Vec<_>>())
+            } else {
+                (content, rows.collect())
+            };
+            under.extend(rows.into_iter().map(|row| space(PartSpace::Block).child(row).into_any_element()));
+            message(view, MessageFrom::User, content, under)
         }
         BlockBody::AgentPart { block: rich, .. } => {
             // Its citations' card is the zone's one (decision 3).
@@ -3226,7 +3397,7 @@ fn block_element(
                     hover.update(cx, |view, cx| view.hover_citation((entry, part), key, Instant::now(), cx)).ok();
                 });
             let content = selecting.response(&view, content, (entry, part), (place.group, place.texts)).into_any_element();
-            message(view, MessageFrom::Assistant, content)
+            message(view, MessageFrom::Assistant, content, Vec::new())
         }
         BlockBody::Thought { blocks, open } => {
             let content =
@@ -3425,10 +3596,6 @@ fn block_element(
             };
             div().id(("agent-compaction", entry.0 as usize)).child(marker).into_any_element()
         }
-        BlockBody::Attached { index, attachment, .. } => {
-            let content = attached_element(view.clone(), entry, *index, attachment, row_focus);
-            message(view, MessageFrom::User, content)
-        }
         BlockBody::Relayed { line, .. } => {
             // Indented under its line as trace content; a press opens the
             // whole text in the zone's sheet (G18). No focus (G9).
@@ -3473,11 +3640,12 @@ struct CitedAt<K = CitationKey> {
 
 /// One of the conversation's selectable texts as the frame records it
 /// (OpenSpec change `agents-chat-selection`, decision 4): the list it is
-/// drawn in, its block's entry and part, and its index in the block's
-/// walk.
+/// drawn in, where it is (the conversation, or the zone's sheet), its
+/// block's entry and part, and its index in the block's walk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TextAt {
     which: Which,
+    place: Place,
     entry: EntryId,
     part: usize,
     text: usize,
@@ -3509,6 +3677,14 @@ fn citation_hover<K: Copy + PartialEq>(
 /// A relayed text's sheet's title (G18).
 const RELAYED_TITLE: &str = "Sent by the agent";
 
+/// A trimmed user message's button, which opens it whole in the zone's
+/// sheet (OpenSpec change `agents-user-bubble-one-part`, decision 6).
+const SHOW_WHOLE_MESSAGE: &str = "Show whole message";
+
+/// A user message's sheet's title, and its footer's copy button's words.
+pub const MESSAGE_TITLE: &str = "Your message";
+const COPY_MESSAGE: &str = "Copy";
+
 /// A compaction's summary's sheet's title (OpenSpec change
 /// `agents-air-extensions`, decision 11).
 pub const COMPACTION_TITLE: &str = "Compaction summary";
@@ -3522,8 +3698,24 @@ pub const COMMENTARY_TITLE: &str = "Commentary";
 enum SheetItem {
     /// Text whole and plain.
     Text(SharedString),
+    /// User message `entry`, whole, as one selectable text (OpenSpec change
+    /// `agents-user-bubble-one-part`, decision 6). The list's own shared
+    /// string: `SharedString`'s `==` compares the pointers first, so a
+    /// still message costs a pointer compare, not a scan of a pasted
+    /// megabyte.
+    Message(EntryId, SharedString),
     /// One part of a tool call's whole detail.
     Part(ShownPart),
+}
+
+/// The description of a user message's sheet from its items: its line count
+/// and size (`1,024 lines · 64 KiB`); `None` for any other sheet. Worked out
+/// when the items change, never in `render`.
+fn message_description(items: &[SheetItem]) -> Option<SharedString> {
+    match items {
+        [SheetItem::Message(_, text)] => Some(model::message_size_words(text).into()),
+        [] | [SheetItem::Text(_) | SheetItem::Message(..) | SheetItem::Part(_), ..] => None,
+    }
 }
 
 /// The sheet's item `ix`.
@@ -3531,6 +3723,23 @@ fn render_sheet_item(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> g
     let Some(entity) = view.upgrade() else { return div().into_any_element() };
     match entity.read(cx).sheet_items.get(ix) {
         Some(SheetItem::Text(text)) => div().debug_selector(|| "agent-sheet-text".into()).child(text.clone()).into_any_element(),
+        // Selectable: a press starts the zone's one selection in the sheet.
+        Some(SheetItem::Message(entry, text)) => {
+            let (entry, text) = (*entry, text.clone());
+            let this = entity.read(cx);
+            let which = this.agent.read(cx).model().shown_which();
+            let selected = this.agent.read(cx).model().sheet_selection(which, entry, text.len());
+            let key = TextAt { which, place: Place::Sheet, entry, part: 0, text: 0 };
+            let pressed = view.clone();
+            let content = SelectableText::new(ElementId::Name(format!("agent-sheet-message-{}", entry.0).into()), 0, text)
+                .selected(selected)
+                .on_press(move |press, _, cx| {
+                    let at = ChatPoint { place: Place::Sheet, entry, part: 0, text: press.text, offset: press.offset };
+                    pressed.update(cx, |view, cx| view.press_text(which, at, press, cx)).ok();
+                })
+                .frame(&this.selection_frame, key);
+            div().debug_selector(|| "agent-sheet-text".into()).child(content).into_any_element()
+        }
         Some(SheetItem::Part(shown)) => {
             let shown = shown.clone();
             let code_font = Settings::get(cx).font().family;
@@ -3660,6 +3869,15 @@ impl Render for AgentView {
             window.on_next_frame(move |_, cx| {
                 agent.update(cx, |agent, cx| agent.mark_typable(cx)).ok();
             });
+        }
+        // The first frame that draws a user message's sheet: the time since
+        // the press is logged once that frame is out, as the typable stamp
+        // above is (OpenSpec change `agents-user-bubble-one-part`, decision
+        // 5).
+        if let Some((entry, from)) = self.sheet_opening.take()
+            && self.agent.read(cx).model().sheet() == (ZoneSheet::Message { entry })
+        {
+            window.on_next_frame(move |_, _| log::debug!("{}", model::opened_line(entry, from.elapsed())));
         }
         // The texts this frame draws record themselves as they paint
         // (`agents-chat-selection`, decision 4).

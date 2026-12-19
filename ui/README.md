@@ -457,11 +457,12 @@ rule, not a convenience.
     `Bubble` of `BubbleVariant::Muted` (rounded and padded on `muted`) or
     `Ghost` (no surface, no padding). The person's (`MessageFrom::User`)
     is a muted bubble at the end, as wide as its text up to four fifths of
-    the row; the other side's (`Assistant`) a ghost one at the start,
-    filling the row. A long message drawn as several list items uses
-    `BubblePart::{First, Middle, Last}`: a muted bubble rounds and pads
-    only its outer edges (`BubblePart::edges`); ghost parts fill the row,
-    so they line up. `Message::action(..)` adds a button to the footer
+    the row, always one `BubblePart::Whole` bubble whatever its size (its
+    parts would each fit their own text); the other side's (`Assistant`) a
+    ghost one at the start, filling the row. A long message of the other
+    side drawn as several list items uses `BubblePart::{First, Middle,
+    Last}`: a muted bubble rounds and pads only its outer edges
+    (`BubblePart::edges`); ghost parts fill the row, so they line up. `Message::action(..)` adds a button to the footer
     under a whole message or its last part, always shown.
   - `PromptInput` (an entity owning its `TextArea`, on an `InputGroup`):
     the queue row above the frame (a muted `xs` `Item`, G6), the

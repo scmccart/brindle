@@ -11,6 +11,7 @@
 use std::ops::Range;
 
 use brindle_ui::{LeafKind, TextLeaf, leaf_copy_text, text_leaves};
+use gpui::SharedString;
 use brindle_ui::primitives::text_selection::{floor_char, word_bounds};
 
 pub use brindle_ui::Granularity;
@@ -18,11 +19,24 @@ pub use brindle_ui::Granularity;
 use super::{Block, BlockBody};
 use crate::agent::transcript::EntryId;
 
+/// Where a selected text is drawn (OpenSpec change
+/// `agents-user-bubble-one-part`, decision 6): in the conversation, or in
+/// the zone's sheet, which shows a user message whole as one text. The zone
+/// has one selection, so it is in one place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Place {
+    Chat,
+    Sheet,
+}
+
 /// A place in the conversation: entry `entry`'s drawn part `part`, the
 /// part's text `text` in its walk order ([`block_leaves`]), and a byte
-/// offset in that text. Points order as the conversation reads.
+/// offset in that text; or, in `place` [`Place::Sheet`], in the text of the
+/// sheet's message (part and text 0). Points order as the conversation
+/// reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ChatPoint {
+    pub place: Place,
     pub entry: EntryId,
     pub part: usize,
     pub text: usize,
@@ -56,7 +70,7 @@ pub enum ChatSelection {
 /// none).
 pub fn block_leaves(body: &BlockBody) -> Vec<TextLeaf> {
     match body {
-        BlockBody::UserText { text } => {
+        BlockBody::UserText { text, .. } => {
             vec![TextLeaf { index: 0, text: text.clone(), kind: LeafKind::Paragraph, item: None, quote: 0 }]
         }
         BlockBody::AgentPart { block, .. } => text_leaves([block.as_ref()]),
@@ -70,7 +84,6 @@ pub fn block_leaves(body: &BlockBody) -> Vec<TextLeaf> {
         | BlockBody::Compaction { .. }
         | BlockBody::Relayed { .. }
         | BlockBody::Commentary { .. }
-        | BlockBody::Attached { .. }
         | BlockBody::Steps { .. } => Vec::new(),
     }
 }
@@ -88,7 +101,6 @@ fn has_texts(body: &BlockBody) -> bool {
         | BlockBody::Compaction { .. }
         | BlockBody::Relayed { .. }
         | BlockBody::Commentary { .. }
-        | BlockBody::Attached { .. }
         | BlockBody::Steps { .. } => false,
     }
 }
@@ -106,24 +118,24 @@ fn part_leaves(blocks: &[Block], entry: EntryId, part: usize) -> Option<Vec<Text
 }
 
 /// The string of the text `point` names, if the list draws it.
-fn text_of(blocks: &[Block], point: &ChatPoint) -> Option<String> {
-    part_leaves(blocks, point.entry, point.part)?.get(point.text).map(|leaf| leaf.text.to_string())
+fn text_of(blocks: &[Block], point: &ChatPoint) -> Option<SharedString> {
+    part_leaves(blocks, point.entry, point.part)?.get(point.text).map(|leaf| leaf.text.clone())
 }
 
-/// The first point of entry `entry`'s texts, and the last.
-fn entry_ends(blocks: &[Block], entry: EntryId) -> Option<(ChatPoint, ChatPoint)> {
+/// The first point of entry `entry`'s texts in `place`, and the last.
+fn entry_ends(blocks: &[Block], entry: EntryId, place: Place) -> Option<(ChatPoint, ChatPoint)> {
     let mut texts = text_blocks(blocks, entry).filter_map(|block| {
         let leaves = block_leaves(&block.body);
         let last = leaves.last()?;
         Some((block.part, leaves.len() - 1, last.text.len()))
     });
     let (first_part, ..) = texts.next()?;
-    let first = ChatPoint { entry, part: first_part, text: 0, offset: 0 };
+    let first = ChatPoint { place, entry, part: first_part, text: 0, offset: 0 };
     let (part, text, len) = texts.last().unwrap_or_else(|| {
         let leaves = part_leaves(blocks, entry, first_part).unwrap_or_default();
         (first_part, leaves.len().saturating_sub(1), leaves.last().map_or(0, |leaf| leaf.text.len()))
     });
-    Some((first, ChatPoint { entry, part, text, offset: len }))
+    Some((first, ChatPoint { place, entry, part, text, offset: len }))
 }
 
 /// `at` held within `anchor`'s entry: a point in an earlier entry at the
@@ -133,7 +145,7 @@ fn clamp(at: ChatPoint, anchor: &ChatPoint, blocks: &[Block]) -> ChatPoint {
     if at.entry == anchor.entry {
         return at;
     }
-    match entry_ends(blocks, anchor.entry) {
+    match entry_ends(blocks, anchor.entry, anchor.place) {
         Some((first, _)) if at < *anchor => first,
         Some((_, last)) => last,
         None => *anchor,
@@ -159,7 +171,8 @@ impl ChatSelection {
             Some(text) => at.at(floor_char(&text, at.offset)),
             None => at,
         };
-        if shift && let Some(anchor) = self.anchor() {
+        // A press in the other place than the selection's is a new one.
+        if shift && let Some(anchor) = self.anchor().filter(|anchor| anchor.place == at.place) {
             let head = clamp(at, &anchor, blocks);
             *self = ChatSelection::Dragging { anchor, head, by: Granularity::Char, word: (anchor, anchor) };
             return;
@@ -224,7 +237,25 @@ impl ChatSelection {
     /// stops once the one it goes toward is in view (decision 9).
     pub fn reach_ends(&self, blocks: &[Block]) -> Option<(ChatPoint, ChatPoint)> {
         let ChatSelection::Dragging { word, .. } = self else { return None };
-        entry_ends(blocks, word.0.entry)
+        entry_ends(blocks, word.0.entry, word.0.place)
+    }
+
+    /// Where the selection is, while there is one.
+    pub fn place(&self) -> Option<Place> {
+        self.anchor().map(|anchor| anchor.place)
+    }
+
+    /// Drops the selection when it is in the sheet's text (a sheet closing
+    /// or giving way to another): whether it did.
+    pub fn clear_sheet(&mut self) -> bool {
+        self.place() == Some(Place::Sheet) && self.clear()
+    }
+
+    /// The range the sheet's message `entry`, `len` bytes long, paints as
+    /// selected: the selection's ends in that text, clamped to it.
+    pub fn sheet_range(&self, entry: EntryId, len: usize) -> Option<Range<usize>> {
+        let (start, end) = self.ends().filter(|(start, end)| start != end)?;
+        (start.place == Place::Sheet && start.entry == entry).then(|| start.offset.min(len)..end.offset.min(len))
     }
 
     /// Whether the selection covers anything (a drag that hasn't moved
@@ -251,10 +282,18 @@ impl ChatSelection {
         }
     }
 
-    /// The range each text of `block` paints as selected, by its index in
-    /// the block's walk: empty for a block the selection doesn't touch.
+    /// The range each text of `block`, drawn in the conversation, paints as
+    /// selected, by its index in the block's walk: empty for a block the
+    /// selection doesn't touch.
     pub fn slices(&self, block: &Block) -> Vec<(usize, Range<usize>)> {
-        let Some((start, end)) = self.ends().filter(|(start, end)| start != end) else { return Vec::new() };
+        self.slices_in(Place::Chat, block)
+    }
+
+    /// [`ChatSelection::slices`] of a block drawn in `place`.
+    fn slices_in(&self, place: Place, block: &Block) -> Vec<(usize, Range<usize>)> {
+        let Some((start, end)) = self.ends().filter(|(start, end)| start != end && start.place == place) else {
+            return Vec::new();
+        };
         let here = (block.entry, block.part);
         if here < (start.entry, start.part) || here > (end.entry, end.part) || !has_texts(&block.body) {
             return Vec::new();
@@ -264,7 +303,7 @@ impl ChatSelection {
             .enumerate()
             .filter_map(|(index, leaf)| {
                 let len = leaf.text.len();
-                let point = |offset| ChatPoint { entry: block.entry, part: block.part, text: index, offset };
+                let point = |offset| ChatPoint { place, entry: block.entry, part: block.part, text: index, offset };
                 let from = if start > point(0) { start.offset } else { 0 };
                 let to = if end < point(len) { end.offset } else { len };
                 (start <= point(len) && end >= point(0) && from < to).then_some((index, from..to))
@@ -281,7 +320,7 @@ impl ChatSelection {
         let (start, end) = self.ends().filter(|(start, end)| start != end)?;
         let mut out = String::new();
         for block in text_blocks(blocks, start.entry).filter(|block| block.part >= start.part && block.part <= end.part) {
-            let ranges = self.slices(block);
+            let ranges = self.slices_in(start.place, block);
             if ranges.is_empty() {
                 continue;
             }
@@ -303,12 +342,17 @@ impl ChatSelection {
     pub fn follow(&mut self, blocks: &[Block]) -> bool {
         let before = self.clone();
         let moved = |point: &mut ChatPoint| -> bool {
+            // The sheet's text isn't among the list's blocks: it closes, and
+            // takes its selection, when its entry leaves.
+            if point.place == Place::Sheet {
+                return true;
+            }
             match text_of(blocks, point) {
                 Some(text) => {
                     point.offset = floor_char(&text, point.offset);
                     true
                 }
-                None => match entry_ends(blocks, point.entry) {
+                None => match entry_ends(blocks, point.entry, point.place) {
                     Some((_, last)) => {
                         *point = last;
                         true
@@ -338,7 +382,7 @@ mod tests {
     use brindle_ui::{Code, Inline, ListItem, ListKind, RichBlock};
 
     use super::*;
-    use crate::agent::model::Inset;
+    use crate::agent::model::{Inset, UserShown};
 
     fn user(entry: u64, part: usize, text: &str) -> Block {
         Block {
@@ -346,7 +390,7 @@ mod tests {
             part,
             start: 0,
             last: true,
-            body: BlockBody::UserText { text: text.to_string().into() },
+            body: BlockBody::UserText { text: text.to_string().into(), shown: UserShown::Whole, attached: Vec::new() },
             inset: Inset::None,
         }
     }
@@ -367,7 +411,7 @@ mod tests {
     }
 
     fn point(entry: u64, part: usize, text: usize, offset: usize) -> ChatPoint {
-        ChatPoint { entry: EntryId(entry), part, text, offset }
+        ChatPoint { place: Place::Chat, entry: EntryId(entry), part, text, offset }
     }
 
     /// A user message, then an agent message of a paragraph, a list of two
@@ -556,6 +600,42 @@ mod tests {
         assert!(!selection.follow(&blocks));
         assert!(selection.dragging());
         assert!(selection.drag_to(point(2, 0, 0, 15), &blocks));
+    }
+
+    fn in_sheet(offset: usize) -> ChatPoint {
+        ChatPoint { place: Place::Sheet, ..point(1, 0, 0, offset) }
+    }
+
+    /// OpenSpec change `agents-user-bubble-one-part`, decision 6: a press
+    /// in the sheet's text starts a selection there, which paints and
+    /// copies from the sheet's text alone and which the list's changes
+    /// leave be.
+    #[test]
+    fn a_selection_in_the_sheet_is_the_sheets_alone() {
+        let chat = conversation();
+        let sheet = vec![user(1, 0, "the whole message, long\nlong\nlong")];
+        let mut selection = ChatSelection::Made { anchor: point(2, 0, 0, 4), head: point(2, 0, 0, 9) };
+        selection.press(in_sheet(4), 1, false, &sheet);
+        selection.drag_to(in_sheet(9), &sheet);
+        selection.release();
+        assert_eq!(selection.place(), Some(Place::Sheet), "the press took the chat's selection");
+        assert_eq!(selection.copy_text(&sheet).as_deref(), Some("whole"));
+        assert_eq!(selection.sheet_range(EntryId(1), 33), Some(4..9));
+        assert_eq!(selection.sheet_range(EntryId(2), 33), None, "another message's");
+        assert_eq!(selection.slices(&chat[0]), [], "the chat's user text isn't painted for it");
+        assert!(!selection.follow(&chat), "the list's changes leave it be");
+        assert_eq!(selection.ends(), Some((in_sheet(4), in_sheet(9))));
+        // A shift press in the chat starts a new selection there.
+        selection.press(point(2, 0, 0, 3), 1, true, &chat);
+        assert_eq!(selection.place(), Some(Place::Chat));
+        assert_eq!(selection.anchor(), Some(point(2, 0, 0, 3)));
+        // Closing the sheet drops a selection in it, and only that one.
+        assert!(!selection.clear_sheet());
+        selection.clear();
+        selection.press(in_sheet(0), 1, false, &sheet);
+        selection.drag_to(in_sheet(3), &sheet);
+        assert!(selection.clear_sheet());
+        assert_eq!(selection, ChatSelection::None);
     }
 
     #[test]
