@@ -40,6 +40,16 @@ Before starting:
 
 - [x] 7.1 Run `cargo test --workspace` and `cargo clippy --locked --workspace --all-targets -- -D warnings`. Verify both pass.
 
+## 8. Review fixes (2026-12-19)
+
+- [x] 8.1 Decide where a read goes in the pure `readers::keep` and what a `QUOTA_READ` reads in `readers::plans`, and cap the reads waiting for a place at `MAX_WAITING_READS` (decisions 4 and 5). Verify with unit tests: the asking session's name, a session restarted with another profile, the ledger's name and `agy`; the readers named once, the session's merged with its profile's; past the bound a new read starts none while a running one is joined.
+- [x] 8.2 Ask for a zone's limits while its tab is the selected one of an active window (`Workspace::follow_shown_zones`, `Agent::set_shown`), naming the zone's profile's reader (decisions 4 and 8). Verify with a window test: two Antigravity tabs, one split, in an inactive window ask nothing; activated, both zones of the selected tab ask with their profile; the other tab selected, it asks; a hidden zone's turn end asks nothing; a split into the shown tab asks.
+- [x] 8.3 Ask only the named session's agent process (`quota_reads::to_ask`). Verify with a unit test.
+- [x] 8.4 Start `run_bounded`'s program inside its job and with only its pipes inherited on Windows, and kill every run's tree at the core's exit (`Trees`, decisions 2 and 8); move `RunOutcome` to `remote-agent/src/program.rs`; take `collect`'s verdict into a pure function; give the seam's tests a cleanup guard. Verify with a real-core test that a stopped core leaves neither `agy` nor its child, unit tests of `verdict`, `Trees` and `collect`, and Windows clippy for `brindle-remote-agent`.
+- [ ] 8.7 Run `run_bounded`'s Windows tests (`cargo test -p brindle-remote-agent --bin brindle-remote -- bounded`) in the Windows session: a `.cmd` shim with arguments, a refused argument, the deadline, and ending the job ending the shim's grandchildren. Verify they pass.
+- [x] 8.5 Name `AFTER_KILL`, the waiting bound, the job-before-run and the core-exit kill in `process R8`, with its end clause for workers that start a program, and drop `failed=` from decision 6. Verify by reading R8 against the code.
+- [x] 8.6 Show a successful read in the Usage section with no zone open. Verify with a window test on a real core with a fake `agy` printing the fixture.
+
 ## Workflow follow-up
 
 - Archive the change in the implementation PR once the review is done, syncing its four deltas.

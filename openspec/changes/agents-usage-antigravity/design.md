@@ -34,10 +34,13 @@ See `proposal.md` for why. Facts this design rests on:
 | `QUOTA_READ.session?`, `QUOTA_READ.readers?`, `UsageLimits.failed?` | codec (`process R6`) | `brindle-remote-protocol`, `remote-protocol/src/client.rs` |
 | `names_agy(program)`, the test both the client and the core apply (decision 1) | pure, beside the `readers` it governs | `brindle-remote-protocol`, `remote-protocol/src/client.rs` |
 | `reader_of(program)` (over `names_agy`), the commands, `parse_json`, `parse_text`, `AgyRead`, the fold of two runs into one outcome | pure (`fcis R1`; `railway R5`) | `brindle-remote-agent`, `remote-agent/src/usage/agy.rs` (new, `PURE_MODULES`) |
-| `ReaderFloor`: when a profile may be read again, what a request joins | pure | `remote-agent/src/usage/readers.rs` (new) |
+| `ReaderFloor`: when a profile may be read again, what a request joins, when a read must wait no more (`MAX_WAITING_READS`); `plans`: what a `QUOTA_READ` reads; `keep`: where a read goes | pure | `remote-agent/src/usage/readers.rs` (new) |
+| `RunOutcome`, what a bounded program run gave (also `agents-git-status`'s) | shared type (Band 2, `ports R15`) | `remote-agent/src/program.rs` (new) |
+| `quota_reads::to_ask`: which processes a `QUOTA_READ` asks | pure | `remote-agent/src/server/core/policy.rs` |
 | The reader worker: runs the plan through `run_bounded` | server role worker (`process R8`) | `remote-agent/src/server/core/usage.rs`, on `agents-git-status`'s child-process places (`ChildPlaces`) |
-| `run_bounded` | platform seam (`ports R4`, `R5`) | `remote-agent/src/server/platform/{unix,windows}/` (from `agents-git-status`) |
-| The zone's ask (`QuotaAsk`), `PoolScope::Group`, group matching | GPUI-free model | `src/agent/model/quota.rs` |
+| `run_bounded`, `Trees` (the runs in flight, killed at the core's exit), `collect` and its pure `verdict` | platform seam (`ports R4`, `R5`) | `remote-agent/src/server/platform/bounded.rs` and `{unix,windows}/bounded.rs` (from `agents-git-status`) |
+| The zone's ask (`QuotaAsk`), its reader (`quota_reader`), `PoolScope::Group`, group matching | GPUI-free model | `src/agent/model/quota.rs` |
+| Whether a zone is shown: its tab the active one in an active window | shell | `Workspace::follow_shown_zones`, `src/workspace.rs` |
 | The Usage section's readers and failures | model and shell | `src/settings_dialog/usage_model.rs`, `usage.rs` |
 
 ## Decisions
@@ -48,7 +51,7 @@ See `proposal.md` for why. Facts this design rests on:
 
 ### 2. Running it (`process R8`; `ports R4`)
 
-A read is a worker on the child-process places of `agents-git-status` decision 2 (`ChildPlaces`, `MAX_CHILD_READS` 2, a usage reader holding at most one, never the finder's `MAX_SEARCHES` places), under `catch_unwind`; whichever of the two changes lands first adds `ChildPlaces` and `run_bounded` as that decision says, including its combined worst case. `run_bounded` kills the program's whole tree at the deadline (a process group, or a job object on Windows), so an `agy` started through an npm `.cmd` shim leaves no child behind. It calls `run_bounded` with `AGY_TIME` (10 s), `MAX_AGY_OUTPUT` (256 KiB of stdout) and 16 KiB of stderr. On exit 2 it runs `agy usage` once more (an `agy` without `--json`), so at most 20 s. The worker sends one `AgyRead` back on its channel and wakes the loop. `process-architecture.md`'s R8 sentence on child-process workers (`agents-git-status`) gains this kind's time and work bounds, in the same change.
+A read is a worker on the child-process places of `agents-git-status` decision 2 (`ChildPlaces`, `MAX_CHILD_READS` 2, a usage reader holding at most one, never the finder's `MAX_SEARCHES` places), under `catch_unwind`; whichever of the two changes lands first adds `ChildPlaces` and `run_bounded` as that decision says, including its combined worst case. `run_bounded` kills the program's whole tree at the deadline (a process group, or a job object on Windows), so an `agy` started through an npm `.cmd` shim leaves no child behind. On Windows the program is created inside its kill-on-close job (`PROC_THREAD_ATTRIBUTE_JOB_LIST`) and inherits only its own pipe ends (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), as `piped.rs` starts an agent, so nothing it starts escapes the job in the moment before an assignment, and it holds no other handle of the core's; a `.cmd` or `.bat` runs through `cmd /d /s /c`, its arguments refused when they hold a character `cmd` would read. Each run is held in `Trees` while it runs, which the core's exit kills (decision 8). After a kill, `collect` waits at most `AFTER_KILL` (2 s) for the pipes to close, so a run holds its place at most 12 s. It calls `run_bounded` with `AGY_TIME` (10 s), `MAX_AGY_OUTPUT` (256 KiB of stdout) and 16 KiB of stderr. On exit 2 it runs `agy usage` once more (an `agy` without `--json`), so at most 24 s. The worker sends one `AgyRead` back on its channel and wakes the loop. `process-architecture.md`'s R8 sentence on child-process workers (`agents-git-status`) gains this kind's time and work bounds, in the same change.
 
 ### 3. The parser and the outcome (`railway R1`, `R5`; `types R1`, `R5`)
 
@@ -56,7 +59,7 @@ A read is a worker on the child-process places of `agents-git-status` decision 2
 pub enum AgyRead {
     Read(QuotaSnapshot),
     NotFound,                             // the program isn't on the host
-    Failed { code: Option<i32>, message: String }, // agy's own `Error:` line, ≤ 256 bytes
+    Failed { code: Option<i32>, message: Option<String> }, // agy's own `Error:` line, ≤ 256 bytes, if any
     TimedOut,
     Unreadable(String),                   // the parser's reason
 }
@@ -64,6 +67,8 @@ pub fn parse_json(stdout: &[u8]) -> Result<QuotaSnapshot, String>;
 pub fn parse_text(stdout: &[u8]) -> Result<QuotaSnapshot, String>;
 pub fn outcome(json: RunOutcome, text: Option<RunOutcome>) -> AgyRead;
 ```
+
+`RunOutcome` (`Exited { code, stdout, stderr, truncated }`, `NotFound`, `TimedOut`, `Failed(reason)`) lives in `remote-agent/src/program.rs`, a Band 2 module beside `usage`, so `agents-git-status`'s reader takes it without naming the usage ledger.
 
 - **Groups to pools:** a group's `id` if it has one, else its name, is the pool's id; its name the label; `QuotaSource::AgyCli`; state `Exhausted` when a bucket has nothing left, else `Available`.
 - **Buckets to meters:** id and name as given; `window` `5h` → 300 minutes, `weekly` → 10080, anything else `WindowLength::Other(text)`; used = `1 − remaining_fraction` in tenths of a percent, rounded half up and clamped to 0–100% (one named conversion, `Share::of_remaining`); `reset_time` RFC 3339 to epoch seconds, absent or unreadable → none; `description` kept in `extra`; status `Unstated`.
@@ -78,20 +83,22 @@ Unit-tested on fixtures derived from the capture (the JSON and text stdouts, the
 The client asks; the core keeps the floor:
 
 - **Settings › Usage** (`agents-quota-status` decision 10): its `QUOTA_READ` gains `readers: [{profile, program, env}]` for each Antigravity profile targeting that host.
-- **A zone:** `QuotaAsk` (pure, in `src/agent/model/quota.rs`) asks with `QUOTA_READ {session}` when the zone is shown (its tab selected, or its window focused while its tab is shown) and when a turn ends while shown, at most once per 60 s per zone. Visibility is the view's event; the model takes `now` (`fcis R2`). A hidden zone asks nothing (spec "Hidden").
-- **The core's floor** (`ReaderFloor`, keyed by profile, and by the session's program and environment hash for a session): a read started or ended less than `READ_FLOOR` (60 s) ago isn't run again; the request is answered with the last outcome. A request while a read runs joins it. So a host runs at most one `agy usage` per profile per minute, whatever the clients do. The `QUOTA_READ` waits for the reads it started or joined as it waits for the agents it asked, at most `QUOTA_WAIT` (4 s, inside the client's 5 s `USAGE_WAIT`); a read still running then is answered later from the floor's last outcome, and a session's read reaches its zone anyway through the conversation's `details.quota`.
+- **A zone:** `QuotaAsk` (pure, in `src/agent/model/quota.rs`) asks with `QUOTA_READ {session, readers: [its profile's reader]}` when the zone comes into view and when a turn ends while shown, at most once per 60 s per zone. Shown means its tab is the active one of an active window, focused or not, so every zone of a visible split asks: the window's `Workspace` tells each agent zone (`Agent::set_shown`) when the active tab changes, when the window is activated or left, and when a tab's zones change (`follow_shown_zones`). The model takes `now` (`fcis R2`). A hidden zone asks nothing (spec "Hidden"). The reader is the zone's profile as the client has it (`quota_reader`, the one the Usage section names), so a session the core adopted after a restart, which knows only its command line, is read with its profile's program and environment (decision 8).
+- **Which reads** (`readers::plans`, pure): the readers named, at most 16, each whose program `names_agy`, one per key (the first wins), and the session's own when it runs Antigravity: a reader of the same key carries the session (and its environment wins), else the session's program and environment are read.
+- **Which agents:** a `QUOTA_READ` naming a session asks only that session's agent process, if it offers quota (`quota_reads::to_ask`); one naming none asks every one, as `agents-quota-status` does.
+- **The core's floor** (`ReaderFloor`, keyed by profile, and by the session's program and environment hash for a session): a read started or ended less than `READ_FLOOR` (60 s) ago isn't run again; the request is answered with the last outcome. A request while a read runs joins it. So a host runs at most one `agy usage` per profile per minute, whatever the clients do. At most `MAX_WAITING_READS` (16) reads wait for a child place; past it a read that would start starts none (`Floor::Busy`), and the request is answered with what the core has. The `QUOTA_READ` waits for the reads it started or joined as it waits for the agents it asked, at most `QUOTA_WAIT` (4 s, inside the client's 5 s `USAGE_WAIT`); a read still running then is answered later from the floor's last outcome, and a session's read reaches its zone anyway through the conversation's `details.quota`.
 
 `QUOTA_READ {session}` for a session whose agent is an ACP quota agent steps `ClientAsked` as `agents-quota-status` does; for an Antigravity session, it runs this reader; for any other, it answers with what it has.
 
 ### 5. Where the read goes
 
-A `Read` is kept per `(profile, agent)` as the ledger's `LimitSource::Quota` entry (its snapshot's `source` says `agy_cli`), and set as `details.quota` on every conversation of that profile on the host, so each Antigravity zone shows it (`agents-quota-status` decision 4's path, from the core rather than the connection). The ledger's `agent` is the session's `initialize` name for a session read, else the name the ledger last saw for that profile, else `agy`.
+A `Read` is kept per `(profile, agent)` as the ledger's `LimitSource::Quota` entry (its snapshot's `source` says `agy_cli`), and set as `details.quota` on every conversation of that profile on the host, so each Antigravity zone shows it (`agents-quota-status` decision 4's path, from the core rather than the connection). The ledger's `agent` is the session's `initialize` name for a session read, else the name the ledger last saw for that profile, else `agy`. Where a read goes is the pure `readers::keep`: given the conversations whose read key is the read's (each with its `initialize` name, if known), the session that asked, and the ledger's name, it says which conversations take the read, the agent it is kept under (the asking session's name, else the first known one, else the ledger's, else `agy`), and whether it is kept in the ledger directly because no conversation took it with a name (the asking session gone, or restarted with another profile). A read is always kept one way or the other, so the floor's success stands for a read the core holds.
 
 A failure keeps the last `Read` and is kept beside it in memory, `(profile, agent) → (at, reason)`; `QUOTA` carries it as `failed: {at, reason}` on the profile's `UsageLimits` entry (an entry with no `value` when no read ever succeeded). A core restart forgets failures (they are retried at the next ask) and keeps reads (in the ledger and the checkpoints, `process R2`).
 
 ### 6. The zone (spec "Antigravity's limits in the zone"; D9.5)
 
-`PoolScope` gains `Group(String)`: every pool from `AgyCli`. A group's pools show while the conversation's current model option contains one of the group's words (its label's words, lower case, `models` and `and` dropped: `gemini`; `claude`, `gpt`), or while one of its windows is marked. Windows read `<group label> <window> N% · resets …`. A window with no reset isn't shown in the zone (the existing rule, "Which window is nearest its limit"); the section shows it. The zone shows nothing of a failure: it keeps the last read with its age (`agents-quota-status`, "A limit read long ago is marked"); the failure is shown on the profile in Settings › Usage and in the dump's limit line (`failed=`).
+`PoolScope` gains `Group(String)`: every pool from `AgyCli`. A group's pools show while the conversation's current model option contains one of the group's words (its label's words, lower case, `models` and `and` dropped: `gemini`; `claude`, `gpt`), or while one of its windows is marked. Windows read `<group label> <window> N% · resets …`. A window with no reset isn't shown in the zone (the existing rule, "Which window is nearest its limit"); the section shows it. The zone shows nothing of a failure: it keeps the last read with its age (`agents-quota-status`, "A limit read long ago is marked"); the failure is shown on the profile in Settings › Usage.
 
 ### 7. The wire (`process R4`–`R6`)
 
@@ -102,7 +109,7 @@ Both amend client protocol 4 in place, and protocol 4 has been released: no comp
 
 ### 8. Restarts, crashes and upgrades (`process R1`–`R3`, `R12`)
 
-A read in flight is dropped with the worker's deadline when the core restarts or steps down; the child is killed and reaped by the seam. Reads are kept in the ledger and the conversations' checkpoints; failures and floors are memory only. Brindle crashing changes nothing. The holder is untouched.
+A read in flight is dropped when the core restarts, steps down or exits: `Core::shutdown` kills every run's tree held in `Trees` (`process R16`), since a process group outlives the worker whose death signal reaches only its leader, and the worker's own `collect` reaps it. A session the core adopted after a restart keeps only its command line (its first word as the program, no environment); a zone's ask names its profile's reader with the ask (decision 4), so its read still has the profile's program and environment. Reads are kept in the ledger and the conversations' checkpoints; failures and floors are memory only. Brindle crashing changes nothing. The holder is untouched.
 
 ### Design system
 
@@ -119,7 +126,7 @@ No new gap.
 - [`agy usage`'s format changes] → JSON first, text as the fallback, fixtures per version; an unknown field is ignored, an unknown window named as sent, a bad row counted and dropped.
 - [A remote host's `agy` isn't on the core's `PATH`] → the profile's program as configured is run (an absolute path works); `NotFound` names it.
 - [A read every minute while a zone is shown and busy] → once a minute per profile at most; a process that exits in about 2 s.
-- [The error line names a proxy URL] → cut to 256 bytes, shown only on the user's own Usage section and dump.
+- [The error line names a proxy URL] → cut to 256 bytes, shown only on the user's own Usage section.
 
 ## Migration Plan
 
