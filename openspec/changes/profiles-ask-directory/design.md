@@ -16,7 +16,7 @@ See `proposal.md` for why. The directory palette is `agents-directory-picker`'s 
 Checked against main at `a4f1df7f` (after #295, #296, #302 and #303), before building:
 
 - **`start_dir` as built.** `Requested::{Path, Active}` (the active zone's directory is `Requested::Active`, followed only when the profile pins no `cwd`, inside the pure order), `Source::{Requested, ActiveZone, Profile, Remote, Home}`, `Inputs { requested, profile_cwd }`, `remote_start(inputs, remote_cwd) -> StartDir` and `local_start(inputs, home: Option<&str>) -> Option<StartDir>` (no home and nothing named is `None`). `terminal::spawn_request` returns `(SpawnRequest, String)` and no `Source`; `with_checked_dir(request, is_dir, home)` replaces a directory that isn't one with home. This change adds `Requested::Chosen` and `Source::Chosen`; `spawn_request` turns `Source::Chosen` into the request's `cwd_required`, which `with_checked_dir` reads (decision 4).
-- **Agents never follow the active zone on main** (`agent::spawn::directory`: "an agent never follows the active zone: it asks"). The `agent-zones` scenario "Never asks" has an agent with `ask_cwd = false` start in the active zone's directory, so an agent that doesn't ask, opened at the window with nothing requested, follows the active zone as a terminal does (`new_tab_cwd`'s rule: unless the profile pins a `cwd`). An agent that asks is unchanged, and `brindle agent` still starts in its launch directory (decision 2).
+- **Agents never follow the active zone on main** (`agent::spawn::directory`: "an agent never follows the active zone: it asks"). The `agent-zones` scenario "Never asks" has an agent with `ask_cwd = false` start in the active zone's directory, so an agent that doesn't ask, opened at the window with nothing requested, follows the active zone as a terminal does (`new_tab_cwd`'s rule: unless the profile pins a `cwd`). An agent that asks is unchanged, and `brindle agent` still starts in its launch directory (decision 2). A directory followed so isn't recorded as recent: nobody chose it, as a terminal's followed directory isn't recorded either.
 - **The home row.** On main `DirChoice::Home` is sent as no directory on this machine (`home_start`). With a profile that sets a `cwd` and asks (`ask_cwd = true`), no directory would start in the profile's `cwd`, so the home row names home on both kinds of host: this machine's home path (none only when no home is known), `~` on a remote (decision 4).
 - **Who opened a launch.** A forwarded `brindle terminal NAME` reaches the window as `LaunchWith::Profile`, the same value as the profile menu, and a terminal launch has no `OpenedBy`. `zone_start` therefore takes an `Opener::{Window, Launch}` rather than `&OpenedBy`, and `LaunchWith` gains `Scripted`: `brindle terminal` without `-e`, and a restored tab with no record, which open the profile as it is and never ask (D7.2). An agent's opener is `Launch` for `OpenedBy::AgentCommand` and for `Scripted`, else `Window` (decision 2).
 - **A split's palette.** `ask_directory` on main computes the `active zone` row itself, for a tab only (a split asked only with nothing to inherit). A split of an `ask_cwd = true` profile has the split zone's directory to offer, so the split's `DirectoryAsk` carries it (when the new zone runs on the split zone's host) and `ask_directory` takes the row's directory from its caller (decision 3).
@@ -43,7 +43,7 @@ Checked against main at `a4f1df7f` (after #295, #296, #302 and #303), before bui
 | Part | Kind | Crate and module |
 | --- | --- | --- |
 | `AskCwd::{KindDefault, Always, Never}` on `Profile` | pure (config parsing) | `brindle`, `src/config.rs` |
-| `zone_start` (was `agent_start`), `ZoneStart::{Start, Ask}`, `Opener`, `LaunchWith::Scripted` | pure | `src/workspace/launch.rs` |
+| `zone_start` (was `agent_start` and `new_tab_cwd`), `DirStart::{Start, Ask}`, `Opener`, `LaunchWith::Scripted` | pure | `src/workspace/launch.rs` |
 | `Requested::Chosen`, `Source::Chosen` | pure | `src/start_dir.rs` |
 | `split_dir` taking `AskCwd` | pure | `src/zone_tree.rs` |
 | `DirectoryModel`, `DirChoice`, the `profile directory` row | pure (moved, in `PURE_MODULES`) | `src/directory_palette.rs` (new place, Band 5, `ports R15`) |
@@ -72,11 +72,11 @@ Parsed from `ask_cwd = true | false` (absent is `KindDefault`), so a bool and an
 
 ```rust
 pub enum Opener { Window, Launch }
-pub enum ZoneStart { Start(Option<PathBuf>), Ask }
-pub fn zone_start(requested: Option<PathBuf>, host: &Host, kind: ProfileKind, ask: AskCwd, pins: bool, opener: Opener, has_tabs: bool) -> ZoneStart;
+pub enum DirStart { Start(NewTabCwd), Ask }
+pub fn zone_start(requested: Option<PathBuf>, host: &Host, kind: ProfileKind, ask: AskCwd, pins: bool, opener: Opener, has_tabs: bool) -> DirStart;
 ```
 
-A usable request always starts (restore, `-d`, a forwarded launch). Otherwise only `Opener::Window` with a tab in the window can ask (D7.2: the first tab, launch commands and restores never do), and it asks when `ask` is `Always`, or `KindDefault` for an agent that doesn't pin. `Never`, and `KindDefault` for a terminal, start. Table-tested over every combination, replacing `agent_start`'s tests. `Opener` and `LaunchWith::Scripted` are "Matched to main"'s: a terminal launch has no `OpenedBy`, and a forwarded `brindle terminal NAME` was `LaunchWith::Profile`.
+The result is `DirStart`, not `ZoneStart`, which `zone_view` already names (what a new zone shows) and `workspace` imports; it carries `NewTabCwd` (`Given`, `FollowActive`, `ProfileDefault`), which replaces `new_tab_cwd`, so one function decides both kinds' directories. A usable request always starts (restore, `-d`, a forwarded launch). Otherwise only `Opener::Window` with a tab in the window can ask (D7.2: the first tab, launch commands and restores never do), and it asks when `ask` is `Always`, or `KindDefault` for an agent that doesn't pin. `Never`, and `KindDefault` for a terminal, start. Table-tested over every combination, replacing `agent_start`'s tests. `Opener` and `LaunchWith::Scripted` are "Matched to main"'s: a terminal launch has no `OpenedBy`, and a forwarded `brindle terminal NAME` was `LaunchWith::Profile`.
 
 An agent that starts without asking, opened at the window with nothing requested, follows the active zone's directory on its host unless its profile pins a `cwd`, as a new terminal tab does (`new_tab_cwd`); with `ask_cwd = false` that is the `agent-zones` scenario "Never asks". `brindle agent` keeps its launch directory.
 

@@ -49,7 +49,7 @@ use crate::theme::Theme;
 use crate::mark::{Mark, mark};
 use crate::terminal::cmdline::{program_title, terminal_automatic_title};
 use crate::motion::{self, Motion};
-pub use crate::zone_tree::{Direction, SplitAxis, SplitDir, ZoneId, ZoneTree, split_dir, split_host};
+pub use crate::zone_tree::{Direction, SplitAxis, SplitDir, ZoneId, ZoneTree, split_cwd, split_dir, split_host};
 
 mod login;
 mod starts;
@@ -737,16 +737,20 @@ pub struct SplitAsk {
     pub profiles: Vec<ProfileKey>,
 }
 
-/// A split of `zone` along `axis` into a new agent zone of `profile` on
-/// `host` has no directory to start in (OpenSpec change
-/// `agents-directory-picker` decision 2): the window asks in the directory
-/// palette, and splits with the choice ([`ZoneTreeView::split_zone_with`]).
+/// A split of `zone` along `axis` into a new zone of `profile` on `host`
+/// has no directory to start in, or its profile always asks (OpenSpec
+/// changes `agents-directory-picker` decision 2, `profiles-ask-directory`
+/// decision 3): the window asks in the directory palette, and splits with
+/// the choice ([`ZoneTreeView::split_zone_with`]).
 #[derive(Clone, Debug)]
 pub struct DirectoryAsk {
     pub zone: ZoneId,
     pub axis: SplitAxis,
     pub profile: Profile,
     pub host: Host,
+    /// The split zone's directory, when the new zone runs on its host: the
+    /// palette's `active zone` row.
+    pub active: Option<PathBuf>,
 }
 
 /// A split ran no profile, which the window's notice line says.
@@ -1564,13 +1568,17 @@ impl ZoneTreeView {
                 return;
             }
         };
-        let cwd = match split_dir(dir, inherited == Some(&host), profile.pins_directory(), profile.kind()) {
+        let same_host = inherited == Some(&host);
+        let cwd = match split_dir(dir.clone(), same_host, profile.pins_directory(), profile.kind(), profile.ask_cwd) {
             SplitDir::In(dir) => Some(dir),
             SplitDir::Default => None,
-            // An agent with no directory to inherit and none pinned: the
-            // window asks which (OpenSpec change `agents-directory-picker`).
+            // An agent with no directory to inherit and none pinned, or a
+            // profile that always asks: the window asks which (OpenSpec
+            // changes `agents-directory-picker`, `profiles-ask-directory`),
+            // offering the split zone's directory on the same host.
             SplitDir::Ask => {
-                cx.emit(DirectoryAsk { zone: target, axis, profile, host });
+                let active = split_cwd(dir, same_host);
+                cx.emit(DirectoryAsk { zone: target, axis, profile, host, active });
                 return;
             }
         };

@@ -26,17 +26,19 @@ use crate::palette_rows::{PaletteGroup, PaletteRow};
 pub enum DirChoice {
     /// Start there, and refuse rather than start anywhere else.
     In(PathBuf),
-    /// The home directory: on this machine sent as no directory, which
-    /// starts there; on a remote as `~`, so a remote's own `cwd` doesn't
-    /// take its place (`remotes-default-directory`, decision 5).
+    /// The home directory, named ([`home_start`]): no directory would be
+    /// the profile's `cwd` or the remote's (`remotes-default-directory`,
+    /// decision 5; `profiles-ask-directory`, decision 4). Not required:
+    /// home can't be gone.
     Home,
 }
 
-/// The directory a start asks for when [`DirChoice::Home`] was chosen: none
-/// on this machine, where no directory is home; `~` on a remote, which its
-/// core expands, where no directory would be the remote's own `cwd`.
-pub fn home_start(on_this_machine: bool) -> Option<PathBuf> {
-    (!on_this_machine).then(|| PathBuf::from("~"))
+/// The directory a start asks for when [`DirChoice::Home`] was chosen, named
+/// so neither a profile's `cwd` nor a remote's takes its place: `local_home`
+/// on this machine (none only when no home is known), `~` on a remote,
+/// which its core expands.
+pub fn home_start(on_this_machine: bool, local_home: Option<PathBuf>) -> Option<PathBuf> {
+    if on_this_machine { local_home } else { Some(PathBuf::from("~")) }
 }
 
 /// What a lookup has found of one recent directory.
@@ -78,6 +80,11 @@ pub enum Lookups {
 /// One row, by what it stands for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
+    /// The profile's own `cwd`, for a profile that sets one and asks
+    /// (`profiles-ask-directory`, decision 3): first, so highlighted. Not
+    /// checked, as the active zone's isn't: one that is gone is refused
+    /// when the zone starts.
+    Profile(String),
     /// The active zone's directory.
     Active(String),
     /// The profile's remote's own `cwd` (`remotes-default-directory`).
@@ -115,6 +122,8 @@ pub struct DirectoryModel {
     /// This machine's home directory as the palette shows `~`; none on a
     /// remote host.
     home: Option<String>,
+    /// The profile's `cwd` as its host reads it, when it isn't home.
+    profile_dir: Option<String>,
     active: Option<String>,
     /// The profile's remote's `cwd` when it isn't `~`, and what a lookup
     /// found of it; checked like a recent row.
@@ -147,7 +156,11 @@ pub struct Opening {
     pub host: Option<String>,
     pub style: PathStyle,
     pub home: Option<String>,
-    /// The active zone's directory, when it runs on the palette's endpoint.
+    /// The profile's `cwd`, as its host reads it (`~` expanded on this
+    /// machine), when the profile sets one (`profiles-ask-directory`).
+    pub profile_dir: Option<String>,
+    /// The active zone's directory, when it runs on the palette's endpoint:
+    /// for a split, the split zone's.
     pub active: Option<String>,
     /// The profile's remote's `cwd`, when the host is a remote that sets
     /// one (`~` or none: no row).
@@ -214,14 +227,21 @@ pub fn shared_start(names: &[&str], style: PathStyle) -> String {
 
 impl DirectoryModel {
     pub fn new(opening: Opening) -> Self {
-        let Opening { profile, host, style, home, active, remote_dir, recent } = opening;
+        let Opening { profile, host, style, home, profile_dir, active, remote_dir, recent } = opening;
+        let is_home = |dir: &str| dir == "~" || home.as_deref().is_some_and(|home| same_dir(home, dir, style));
+        // Not home, which the home row is (`profiles-ask-directory`).
+        let profile_dir = profile_dir.filter(|dir| !dir.is_empty() && !is_home(dir));
+        let is_profile = |dir: &str| profile_dir.as_deref().is_some_and(|profile| same_dir(profile, dir, style));
+        // The profile's row comes first and isn't listed again below.
+        let active = active.filter(|dir| !is_profile(dir));
         let is_active = |dir: &str| active.as_deref().is_some_and(|active| same_dir(active, dir, style));
         // Not `~`, which the home row is, and not the active zone's.
-        let remote = remote_dir.filter(|dir| dir != "~" && !is_active(dir)).map(|dir| (dir, Check::Unchecked));
+        let remote =
+            remote_dir.filter(|dir| dir != "~" && !is_active(dir) && !is_profile(dir)).map(|dir| (dir, Check::Unchecked));
         let is_remote = |dir: &str| remote.as_ref().is_some_and(|(remote, _)| same_dir(remote, dir, style));
         let recent: Vec<(String, Check)> = recent
             .into_iter()
-            .filter(|dir| !is_active(dir) && !is_remote(dir))
+            .filter(|dir| !is_active(dir) && !is_remote(dir) && !is_profile(dir))
             .map(|dir| (dir, Check::Unchecked))
             .collect();
         Self {
@@ -229,6 +249,7 @@ impl DirectoryModel {
             host,
             style,
             home,
+            profile_dir,
             active,
             checks_pending: !recent.is_empty() || remote.is_some(),
             remote,
@@ -413,6 +434,9 @@ impl DirectoryModel {
                 }
             }
         }
+        if let Some(dir) = &self.profile_dir {
+            rows.push(Row::Profile(dir.clone()));
+        }
         if let Some(active) = &self.active {
             rows.push(Row::Active(active.clone()));
         }
@@ -438,6 +462,7 @@ impl DirectoryModel {
             disabled: false,
         };
         match row {
+            Row::Profile(dir) => plain(show(dir), Some("profile directory")),
             Row::Active(dir) => plain(show(dir), Some("active zone")),
             Row::Remote { dir, check } => match check {
                 Check::Missing => plain(show(dir), Some("not found")),
@@ -485,7 +510,7 @@ impl DirectoryModel {
             .or_else(|| match row {
                 Row::Recent { dir, .. } => layout.iter().position(|c| matches!(c, Row::Recent { dir: d, .. } if d == dir)),
                 Row::Remote { dir, .. } => layout.iter().position(|c| matches!(c, Row::Remote { dir: d, .. } if d == dir)),
-                Row::Active(_) | Row::Home | Row::Typed | Row::Folder(_) => None,
+                Row::Profile(_) | Row::Active(_) | Row::Home | Row::Typed | Row::Folder(_) => None,
             })
     }
 
@@ -495,7 +520,7 @@ impl DirectoryModel {
     pub fn confirm(&self, ix: usize) -> Option<DirChoice> {
         let chosen = |dir: &str| Some(DirChoice::In(PathBuf::from(normal_dir(dir, self.style))));
         match self.row_at(ix)? {
-            Row::Active(dir) => chosen(&dir),
+            Row::Profile(dir) | Row::Active(dir) => chosen(&dir),
             Row::Recent { check: Check::Missing, .. } | Row::Remote { check: Check::Missing, .. } => None,
             Row::Recent { dir, check } | Row::Remote { dir, check } => {
                 let dir = match check {
@@ -524,7 +549,7 @@ impl DirectoryModel {
             if dir.ends_with(sep(self.style)) { dir } else { format!("{dir}{}", sep(self.style)) }
         };
         match self.row_at(ix)? {
-            Row::Active(dir) | Row::Folder(dir) => Some(with_sep(&dir)),
+            Row::Profile(dir) | Row::Active(dir) | Row::Folder(dir) => Some(with_sep(&dir)),
             Row::Recent { check: Check::Missing, .. } | Row::Remote { check: Check::Missing, .. } | Row::Home => None,
             Row::Recent { dir, .. } | Row::Remote { dir, .. } => Some(with_sep(&dir)),
             Row::Typed => {
@@ -620,6 +645,7 @@ mod tests {
             host: None,
             style: POSIX,
             home: Some("/home/u".into()),
+            profile_dir: None,
             active: active.map(String::from),
             remote_dir: None,
             recent: recent.iter().map(|dir| dir.to_string()).collect(),
@@ -655,6 +681,39 @@ mod tests {
                 partial,
             }),
         }
+    }
+
+    /// `profiles-ask-directory` 2.4: a profile that sets a `cwd` and asks
+    /// lists it first, marked `profile directory`, so highlighted, and not
+    /// again among the other rows; without one the order is as before; a
+    /// `cwd` that is home is the home row's.
+    #[test]
+    fn the_profiles_directory_comes_first_and_once() {
+        let with = |profile_dir: &str, recent: &[&str], active: Option<&str>| {
+            DirectoryModel::new(Opening { profile_dir: Some(profile_dir.into()), ..opening(recent, active) })
+        };
+        let model = with("/home/u/src", &["/srv/app"], Some("/home/u/src/api"));
+        assert_eq!(labels(&model), ["~/src", "~/src/api", "/srv/app", "~"]);
+        assert_eq!(details(&model), ["profile directory", "active zone", "recent", "home directory"]);
+        assert_eq!(model.confirm(0), Some(DirChoice::In("/home/u/src".into())), "the first, so highlighted");
+        assert_eq!(model.complete(0).as_deref(), Some("/home/u/src/"));
+        // Without one, today's order.
+        let model = DirectoryModel::new(opening(&["/srv/app"], Some("/home/u/src/api")));
+        assert_eq!(details(&model), ["active zone", "recent", "home directory"]);
+        // Equal to a recent directory, or the active zone's: listed once, as the profile's.
+        let model = with("/srv/app", &["/srv/app/", "/srv/web"], Some("/srv/app"));
+        assert_eq!(labels(&model), ["/srv/app", "/srv/web", "~"]);
+        assert_eq!(details(&model), ["profile directory", "recent", "home directory"]);
+        // On a remote, before its own directory, which isn't repeated either.
+        let model = DirectoryModel::new(Opening { profile_dir: Some("/srv/app".into()), ..on_remote(&[], None, Some("/srv/app")) });
+        assert_eq!(details(&model), ["profile directory", "home directory"]);
+        // Home is the home row's.
+        for home in ["~", "/home/u", "/home/u/"] {
+            assert_eq!(details(&with(home, &[], None)), ["home directory"], "{home}");
+        }
+        // Not checked: a lookup checks the recent directories only.
+        let mut model = with("/srv/old", &["/srv/app"], None);
+        assert_eq!(model.next_lookup().map(|lookup| lookup.check), Some(vec!["/srv/app".to_string()]));
     }
 
     #[test]
@@ -696,12 +755,15 @@ mod tests {
         }
     }
 
-    /// The home row on a remote names `~` and not no directory, which would
-    /// start the agent in the remote's own default directory.
+    /// The home row names home and not no directory, which would start the
+    /// zone in the remote's own default directory, or in the profile's
+    /// `cwd` for a profile that sets one and asks (`profiles-ask-directory`).
     #[test]
-    fn the_home_row_on_a_remote_asks_for_the_home_directory_by_name() {
-        assert_eq!(home_start(false), Some(PathBuf::from("~")));
-        assert_eq!(home_start(true), None, "this machine's home is what no directory means");
+    fn the_home_row_asks_for_the_home_directory_by_name() {
+        let home = Some(PathBuf::from("/home/u"));
+        assert_eq!(home_start(false, home.clone()), Some(PathBuf::from("~")));
+        assert_eq!(home_start(true, home.clone()), home, "this machine's home, named");
+        assert_eq!(home_start(true, None), None, "no home known: none");
         let model = DirectoryModel::new(on_remote(&[], None, Some("/srv/app")));
         assert_eq!(model.confirm(1), Some(DirChoice::Home));
     }

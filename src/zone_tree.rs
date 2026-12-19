@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{Config, Profile, ProfileKind, RemoteProblem};
+use crate::config::{AskCwd, Config, Profile, ProfileKind, RemoteProblem};
 pub use crate::ids::ZoneId;
 use crate::server::Host;
 
@@ -270,15 +270,20 @@ pub enum SplitDir {
 
 /// The directory a split's new zone of kind `kind` starts in, given the
 /// split zone's directory (`split_dir`) and whether the new zone runs on its
-/// endpoint (`same_host`) and whether its profile pins a directory
-/// (`pins`): the split zone's directory when there is one on the same host,
-/// as before; otherwise the profile's own when it pins one, else a terminal
-/// starts at the default and an agent asks.
-pub fn split_dir(split_dir: Option<PathBuf>, same_host: bool, pins: bool, kind: ProfileKind) -> SplitDir {
-    match (split_cwd(split_dir, same_host), pins, kind) {
-        (Some(dir), _, _) => SplitDir::In(dir),
-        (None, true, _) | (None, false, ProfileKind::Terminal) => SplitDir::Default,
-        (None, false, ProfileKind::Agent) => SplitDir::Ask,
+/// endpoint (`same_host`), whether its profile pins a directory (`pins`) and
+/// what its `ask_cwd` says (`ask`, OpenSpec change `profiles-ask-directory`,
+/// decision 2). `ask_cwd = true` asks for every split; otherwise the split
+/// zone's directory when there is one on the same host, as before, else the
+/// profile's own when it pins one, else a terminal, and any profile with
+/// `ask_cwd = false`, starts at the default and an agent asks.
+pub fn split_dir(split_dir: Option<PathBuf>, same_host: bool, pins: bool, kind: ProfileKind, ask: AskCwd) -> SplitDir {
+    match (ask, split_cwd(split_dir, same_host), pins, kind) {
+        (AskCwd::Always, _, _, _) => SplitDir::Ask,
+        (AskCwd::KindDefault | AskCwd::Never, Some(dir), _, _) => SplitDir::In(dir),
+        (AskCwd::Never, None, _, _)
+        | (AskCwd::KindDefault, None, true, _)
+        | (AskCwd::KindDefault, None, false, ProfileKind::Terminal) => SplitDir::Default,
+        (AskCwd::KindDefault, None, false, ProfileKind::Agent) => SplitDir::Ask,
     }
 }
 
@@ -353,18 +358,43 @@ mod tests {
     #[test]
     fn a_split_asks_only_an_agent_with_nothing_to_inherit_and_nothing_pinned() {
         let here = Some(PathBuf::from("/srv/app"));
+        let default = AskCwd::KindDefault;
         for kind in [ProfileKind::Terminal, ProfileKind::Agent] {
             for pins in [false, true] {
                 // On the same host the split zone's directory is kept, as before.
-                assert_eq!(split_dir(here.clone(), true, pins, kind), SplitDir::In("/srv/app".into()));
+                assert_eq!(split_dir(here.clone(), true, pins, kind, default), SplitDir::In("/srv/app".into()));
             }
         }
         // Another host, or a zone whose directory isn't known.
         for (dir, same_host) in [(here.clone(), false), (None, true), (None, false)] {
-            assert_eq!(split_dir(dir.clone(), same_host, true, ProfileKind::Agent), SplitDir::Default, "pinned");
-            assert_eq!(split_dir(dir.clone(), same_host, false, ProfileKind::Terminal), SplitDir::Default);
-            assert_eq!(split_dir(dir, same_host, false, ProfileKind::Agent), SplitDir::Ask);
+            assert_eq!(split_dir(dir.clone(), same_host, true, ProfileKind::Agent, default), SplitDir::Default, "pinned");
+            assert_eq!(split_dir(dir.clone(), same_host, false, ProfileKind::Terminal, default), SplitDir::Default);
+            assert_eq!(split_dir(dir, same_host, false, ProfileKind::Agent, default), SplitDir::Ask);
         }
+    }
+
+    /// `profiles-ask-directory` 2.3: a profile with `ask_cwd = true` asks for
+    /// every split, on the same host too (the split zone's directory is then
+    /// the palette's highlighted row); one with `false` never asks, and
+    /// starts in its default directory where it has nothing to inherit.
+    #[test]
+    fn a_split_of_a_profile_that_asks_always_asks_and_one_that_never_asks_doesnt() {
+        let here = Some(PathBuf::from("/srv/app"));
+        for kind in [ProfileKind::Terminal, ProfileKind::Agent] {
+            for pins in [false, true] {
+                for (dir, same_host) in [(here.clone(), true), (here.clone(), false), (None, true), (None, false)] {
+                    assert_eq!(split_dir(dir.clone(), same_host, pins, kind, AskCwd::Always), SplitDir::Ask, "{kind:?} {pins}");
+                    let expected = match (&dir, same_host) {
+                        (Some(dir), true) => SplitDir::In(dir.clone()),
+                        (Some(_), false) | (None, _) => SplitDir::Default,
+                    };
+                    assert_eq!(split_dir(dir, same_host, pins, kind, AskCwd::Never), expected, "{kind:?} {pins} {same_host}");
+                }
+            }
+        }
+        // The spec's row: a pinless agent split onto another host starts in
+        // its default directory.
+        assert_eq!(split_dir(here, false, false, ProfileKind::Agent, AskCwd::Never), SplitDir::Default);
     }
 
     #[test]

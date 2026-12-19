@@ -29,7 +29,7 @@ mod window_tests;
 
 use self::conversations::ConversationsPalette;
 pub use self::launch::LaunchWith;
-use self::launch::{AgentStart, LaunchPlan, NewTabCwd, agent_cwd, agent_start, launch_plan, new_tab_cwd, recorded_dir, refused_text};
+use self::launch::{DirStart, LaunchPlan, NewTabCwd, agent_cwd, launch_plan, recorded_dir, refused_text, zone_start};
 use self::notices::Notices;
 use self::overlays::{Opens, OverlayKind, PaletteRole, Toggle, toggle};
 use self::previews::Previews;
@@ -967,7 +967,8 @@ impl Workspace {
                             if let Ok(host) = &host {
                                 self.note_restored_host(host);
                             }
-                            self.launch(LaunchRequest { profile, with: LaunchWith::Profile, cwd: Some(cwd) }, window, cx)
+                            // A restore never asks for a directory (`Scripted`).
+                            self.launch(LaunchRequest { profile, with: LaunchWith::Scripted, cwd: Some(cwd) }, window, cx)
                         }
                     }
                     let Some(tab) = self.active_ix().and_then(|ix| self.tabs.get_mut(ix)) else { continue };
@@ -1213,28 +1214,40 @@ impl Workspace {
             log::warn!("no profile #{}", request.profile + 1);
             return;
         };
-        let start = match launch_plan(profile.kind(), request.with) {
-            LaunchPlan::Terminal { command } => {
+        let has_tabs = !self.tabs.is_empty();
+        let (kind, ask, pins) = (profile.kind(), profile.ask_cwd, profile.pins_directory());
+        let start = match launch_plan(kind, request.with) {
+            LaunchPlan::Terminal { command, opener } => {
                 // New tabs follow the current directory only on the same
                 // endpoint, unless the destination profile pins one.
-                let cwd = match new_tab_cwd(request.cwd, &host, &profile) {
-                    NewTabCwd::Given(cwd) => Some(Requested::path(cwd)),
-                    NewTabCwd::FollowActive => self.active_cwd_for(&host, cx).map(Requested::active),
-                    NewTabCwd::ProfileDefault => None,
+                let cwd = match zone_start(request.cwd, &host, kind, ask, pins, opener, has_tabs) {
+                    DirStart::Start(NewTabCwd::Given(cwd)) => Some(Requested::path(cwd)),
+                    DirStart::Start(NewTabCwd::FollowActive) => self.active_cwd_for(&host, cx).map(Requested::active),
+                    DirStart::Start(NewTabCwd::ProfileDefault) => None,
+                    // The profile asks: the directory palette first.
+                    DirStart::Ask => {
+                        let active = self.active_cwd_for(&host, cx);
+                        self.ask_directory(profile, host, directory::DirThen::Tab, active, window, cx);
+                        return;
+                    }
                 };
                 let request = NewTerminal { profile: profile.clone(), host: host.clone(), command, cwd };
                 ZoneStart::Terminal(self.starts.terminal(request, &config, cx))
             }
-            LaunchPlan::Agent { opened, first, choose: None, options } => {
-                let cwd = match agent_start(request.cwd, &host, profile.pins_directory(), &opened, !self.tabs.is_empty()) {
-                    AgentStart::Start(cwd) => cwd,
-                    // Nothing says where: the directory palette asks first.
-                    AgentStart::Ask => {
-                        self.ask_directory(profile, host, directory::DirThen::Tab, window, cx);
+            LaunchPlan::Agent { opened, opener, first, choose: None, options } => {
+                let (cwd, record) = match zone_start(request.cwd, &host, kind, ask, pins, opener, has_tabs) {
+                    DirStart::Start(NewTabCwd::Given(cwd)) => (Some(cwd), true),
+                    // A directory followed isn't one asked for: not recorded.
+                    DirStart::Start(NewTabCwd::FollowActive) => (self.active_cwd_for(&host, cx), false),
+                    DirStart::Start(NewTabCwd::ProfileDefault) => (None, true),
+                    // Nothing says where, or the profile asks: the directory palette first.
+                    DirStart::Ask => {
+                        let active = self.active_cwd_for(&host, cx);
+                        self.ask_directory(profile, host, directory::DirThen::Tab, active, window, cx);
                         return;
                     }
                 };
-                if let Some(dir) = recorded_dir(cwd.as_ref(), directory::pinned(&profile), &opened) {
+                if let Some(dir) = recorded_dir(cwd.as_ref(), directory::pinned(&profile), &opened).filter(|_| record) {
                     directory::record_dir(&host, &dir, cx);
                 }
                 let remembered = AgentOptionsStore::starting(&profile, cx);
@@ -1244,7 +1257,7 @@ impl Workspace {
             // `-c`, `-r`: the zone's agent starts choosing (OpenSpec change
             // `agents-session-list` decision 8).
             // Never with `-o` (`agents-option-flags` decision 4).
-            LaunchPlan::Agent { opened, first, choose: Some(choose), options: _ } => {
+            LaunchPlan::Agent { opened, opener: _, first, choose: Some(choose), options: _ } => {
                 let cwd = agent_cwd(request.cwd, &host);
                 if let Some(dir) = recorded_dir(cwd.as_ref(), directory::pinned(&profile), &opened) {
                     directory::record_dir(&host, &dir, cx);
@@ -1596,7 +1609,7 @@ impl Workspace {
             cx.subscribe_in(view, window, |this, view, ask: &DirectoryAsk, window, cx| {
                 let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id) else { return };
                 let then = directory::DirThen::Split { tab, zone: ask.zone, axis: ask.axis };
-                this.ask_directory(ask.profile.clone(), ask.host.clone(), then, window, cx);
+                this.ask_directory(ask.profile.clone(), ask.host.clone(), then, ask.active.clone(), window, cx);
             }),
             cx.subscribe(view, |this, _, SplitRefused(refusal): &SplitRefused, cx| {
                 this.show_notice(refusal.text(), cx);

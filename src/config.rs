@@ -831,6 +831,10 @@ pub struct Profile {
     /// terminal profile.
     #[serde(rename = "share_process")]
     pub(crate) share_process_key: Option<bool>,
+    /// Whether a new zone of the profile asks for its directory first
+    /// (`ask_cwd`, OpenSpec change `profiles-ask-directory`, decision 1):
+    /// `true` always, `false` never, absent as the profile's kind does.
+    pub ask_cwd: AskCwd,
     /// The removed `tmux`, `tmux_session` and `tmux_args` keys, still
     /// accepted (whatever their values) so old configs load. Parsing reports
     /// that each is ignored.
@@ -988,6 +992,49 @@ fn options_error(profile: &Profile) -> Option<String> {
         format!("options has {}", found.words())
     };
     Some(format!("profile {:?}: {why}", profile.name))
+}
+
+/// Whether a profile's new zones ask for their directory in the directory
+/// palette (`ask_cwd`, OpenSpec change `profiles-ask-directory`, decision
+/// 1): read from `true` or `false`, absent being [`AskCwd::KindDefault`],
+/// so a flag and an absence can't disagree (`types R1`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AskCwd {
+    /// The key is absent: an agent profile asks when it sets no `cwd`; a
+    /// terminal profile never asks.
+    #[default]
+    KindDefault,
+    /// `ask_cwd = true`: every new zone opened from a window with a tab
+    /// asks, even when the profile sets a `cwd`.
+    Always,
+    /// `ask_cwd = false`: no zone asks; it starts in its default directory.
+    Never,
+}
+
+impl AskCwd {
+    /// The `ask_cwd` key that says this: none for [`AskCwd::KindDefault`].
+    pub fn key(self) -> Option<bool> {
+        match self {
+            Self::KindDefault => None,
+            Self::Always => Some(true),
+            Self::Never => Some(false),
+        }
+    }
+
+    /// What the `ask_cwd` key `key` says (none: absent).
+    pub fn from_key(key: Option<bool>) -> Self {
+        match key {
+            None => Self::KindDefault,
+            Some(true) => Self::Always,
+            Some(false) => Self::Never,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for AskCwd {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        bool::deserialize(deserializer).map(|ask| Self::from_key(Some(ask)))
+    }
 }
 
 /// What kind of tab a profile opens: its `type` key.
@@ -2074,6 +2121,27 @@ mod tests {
         assert!(parsed("[[profiles]]\nname = \"A\"\ntype = \"agent\"\ncommand = \"x\"\nterminals = \"no\"").is_err());
         let error = parsed("[[profiles]]\nname = \"Shell\"\nterminals = false").unwrap_err();
         assert_eq!(format!("{error:#}"), "profile \"Shell\": `terminals` applies only to agent profiles");
+    }
+
+    /// `profiles-ask-directory` decision 1: `ask_cwd` absent, `true` and
+    /// `false` are the three choices, on either kind of profile; anything
+    /// but a boolean is an error naming the key.
+    #[test]
+    fn a_profile_says_whether_it_asks_for_its_directory() {
+        let profile = |kind: &str, extra: &str| {
+            let text = format!("[[profiles]]\nname = \"P\"\ntype = \"{kind}\"\ncommand = \"x\"\n{extra}");
+            parsed(&text).unwrap().profiles.remove(0)
+        };
+        for kind in ["terminal", "agent"] {
+            assert_eq!(profile(kind, "").ask_cwd, AskCwd::KindDefault);
+            assert_eq!(profile(kind, "ask_cwd = true").ask_cwd, AskCwd::Always);
+            assert_eq!(profile(kind, "ask_cwd = false").ask_cwd, AskCwd::Never);
+        }
+        let error = parsed("[[profiles]]\nname = \"P\"\nask_cwd = \"yes\"").unwrap_err();
+        assert!(format!("{error:#}").contains("ask_cwd"), "{error:#}");
+        for ask in [AskCwd::KindDefault, AskCwd::Always, AskCwd::Never] {
+            assert_eq!(AskCwd::from_key(ask.key()), ask);
+        }
     }
 
     /// `agents-shared-process` decision 15: an agent profile's zones share
