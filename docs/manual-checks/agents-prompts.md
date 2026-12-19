@@ -11,6 +11,7 @@ These are the checks the e2e suite can't make for the agent changes since `agent
 | 5 | #161 | agents-option-defaults: a profile's starting options | not yet |
 | 6 | this PR | agents-zone-review-fixes: round 2 fixes | not yet |
 | 7 | (feat/agents-plans) | agents-plans: the agent's plan above the prompt input | not yet |
+| 8 | (feat/agents-prompt-list-editing) | agents-prompt-list-editing: lists in the prompt input | not yet |
 
 The suite never sends real keys or pointer presses, never drops files and never runs a real agent. So these need a person, a real pointer and the free-tier agents.
 
@@ -232,6 +233,24 @@ Build the branch `feat/agents-plans`, then run the throwaway build as in Setup (
   - The plan goes, and the plan does not open first.
   - When the agent next changes the plan (another step done), it shows again with the new count.
   - Toggle Agent Plan and Dismiss Agent Plan are in the palette only while a plan shows.
+
+## 8. Lists in the prompt input (agents-prompt-list-editing)
+
+Build the branch `feat/agents-prompt-list-editing`, then run the throwaway build as in Setup (`scripts/run-throwaway.sh` on Linux, `scripts/run-throwaway.ps1` on Windows). The rules (which line is a list item, what enter, tab and shift-tab do to it, numbering) are unit-tested in `agent::model::prompt_list`, the keys and their order in `brindle-ui`'s `actions` and `prompt_input` tests, and the zone's behaviour in `agent::view::tests::list`. These are what a GPUI test window can't show: real keys, an input method, and a screen reader.
+
+- [ ] **A numbered list with real keys.** In an agent zone's prompt, type `Steps:`, shift-enter, `1. build`, enter, `test`, enter, `ship`.
+  - Each enter starts the next number (`2. `, `3. `) and nothing is sent.
+  - Put the cursor at the end of `1. build` and press enter, then type `lint`: the items after it renumber to `3. test` and `4. ship`.
+  - Press enter on an empty item: its number goes, the line stays empty, and nothing is sent. Press enter again: the prompt is sent.
+- [ ] **Nesting and outdenting.** Type `- a`, enter, `b`, then tab: `b` nests under `a` and the caret stays in the input. Press shift-tab: `b` is back at the top.
+  - With `1. a`, `2. b`, `3. c`, tab on `b` makes `1. a`, `   1. b`, `2. c`.
+  - Tab on the first item `- a` does nothing and keeps focus in the input.
+- [ ] **Sending from a list.** With the caret on a list item, press ctrl-enter: the whole text is sent as it is, and the input is empty.
+- [ ] **Leaving the input by keyboard.** On a line that isn't a list item, tab moves to the next stop (the predicted prompt's button when it shows, else the row or button after the input). On a top-level list item, shift-tab moves to the previous stop. With the caret in a list, shift-tab at most once per level and then once more leaves the input.
+- [ ] **A line break inside an item.** Shift-enter on an item adds a line with no marker.
+- [ ] **IBus.** On Linux, type `- caf`, then ctrl-shift-u `e9` and, while the candidate shows, press enter: the composition commits to `- café`, no marker is added and nothing is sent. Then press enter again: the next marker appears.
+- [ ] **A command list.** Type `/co`: while the list shows, enter and tab are the list's, as before, and neither adds a marker or nests anything.
+- [ ] **Orca.** On Linux with Orca running, tab from a line that isn't an item and shift-tab from a top-level item: Orca reads where focus goes (the next and previous stop), and tab on a list item nests it without leaving the input.
 
 ## Not yet testable
 

@@ -348,6 +348,16 @@ impl TextArea {
         self.edit(cx, |s| s.insert(text));
     }
 
+    /// Replaces `range` with `text` as one edit, as typing does (it emits
+    /// `Changed`; a read-only area is left alone), and puts the cursor at
+    /// byte `cursor` of the result: an owner's edit of the text.
+    pub fn replace(&mut self, range: Range<usize>, text: &str, cursor: usize, cx: &mut Context<Self>) {
+        self.edit(cx, |s| {
+            s.replace(range, text);
+            s.move_to(cursor, false);
+        });
+    }
+
     pub fn is_focused(&self, window: &Window) -> bool {
         self.focus_handle.is_focused(window)
     }

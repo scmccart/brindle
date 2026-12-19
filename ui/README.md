@@ -501,7 +501,8 @@ rule, not a convenience.
     `PromptInputEvent::{Submit(text), Stop, RemoveQueued, ResendQueued, Action, Add, Footer, FooterChoice}`,
     and `Selected` as its text area's selection becomes non-empty (an
     owner with a selection of its own clears it; `collapse_selection`
-    goes the other way)
+    goes the other way). An owner can take enter, tab and shift-tab on the
+    text as one edit (`set_line_edit`, G33), and ctrl-enter always submits
     (an owner that shows the reason and its actions elsewhere, a chat's
     empty state, hides the reason line with `set_actions_shown(false)` and
     draws the actions with `action_handle`, keeping their stops)
@@ -1547,6 +1548,14 @@ forces it), an *approved gap* (naming the change and gap id), or a
   on a select. Its additions: `TabTrigger::description`, `Item::button`
   and `ItemGroup::list`, `RadioGroup::number_keys` and
   `FieldGroup::checkbox_keys`, each in "Brindle additions".
+- **G33, list authoring in the prompt input** (`agents-prompt-list-editing`,
+  approved by the user 2026-12-18): the reference's Prompt Input is a plain
+  `textarea` and AI Elements has no list editing, so enter on a list item
+  continues or ends the list, tab and shift-tab nest and outdent it, and
+  ctrl-enter always sends. Behaviour only, nothing drawn: the rules live in
+  the app (`brindle-ui` reads no Markdown), which gives the prompt input a
+  callback that answers one edit of the current line
+  (`PromptInput::set_line_edit`).
 
 *Defects* (to be fixed by `agents-ui-ai-elements`, its task named):
 
@@ -1732,6 +1741,10 @@ the additions listed for it.
   by the owner (a review row's `Name: Ada`).
 - `ItemGroup::list` (G32): an item group that is a list, each item a list
   item at its place of the count (the review step's rows).
+- `PromptInput::set_line_edit` (G33): the owner's edit of the current line
+  on enter, tab and shift-tab (`LineKey`, `LineEdit`), which the agent
+  zone uses for Markdown lists, and ctrl-enter, which always submits
+  (`agents-prompt-list-editing`).
 
 What an `Item` is and what an `ItemGroup` is are one closed enum each
 (`ItemRole::{Plain, Option, Button}`, `GroupRole::{Plain, ListBox, List}`),

@@ -60,6 +60,7 @@ mod phase;
 mod plan;
 mod points;
 mod prompt;
+mod prompt_list;
 mod queue;
 mod question;
 mod recovery;
@@ -108,6 +109,7 @@ pub use paging::{Earlier, Fetch};
 pub use phase::{AgentPhase, Link, PromptStatus, SessionHandle};
 pub use plan::{PlanParts, Plans, left_out, plan_status};
 pub use prompt::{First, Submit};
+pub use prompt_list::{on_enter, on_indent, on_outdent};
 pub use startup::{PendingOption, Start, StepRow, StepState};
 #[cfg(test)]
 pub use phase::DisabledWhy;
