@@ -613,6 +613,10 @@ fn write_profile(table: &mut dyn TableLike, opened: Option<&Profile>, p: &Profil
     if changed(&|o| o.cwd == p.cwd) {
         set_or_remove(table, "cwd", p.cwd.as_deref().map(Value::from));
     }
+    // Absent is the kind's default (`profiles-ask-directory` decision 6).
+    if changed(&|o| o.ask_cwd == p.ask_cwd) {
+        set_or_remove(table, "ask_cwd", p.ask_cwd.key().map(Value::from));
+    }
     write_entries(table, "env", opened.map(|o| &o.env), &p.env, |v| Value::from(v.as_str()));
     if changed(&|o| o.theme == p.theme) {
         set_or_remove(table, "theme", p.theme.as_deref().map(Value::from));

@@ -93,9 +93,10 @@ fn editing_shell(toml: &str) -> Window {
 }
 
 /// Tabs from the profile editor's name to its theme choice: Name, Remote,
-/// Command, Arguments, Directory, Environment, then Theme.
+/// Command, Arguments, Directory, Ask for directory, Environment, then
+/// Theme.
 fn tab_to_theme(w: &mut Window) {
-    for _ in 0..6 {
+    for _ in 0..7 {
         w.action("settings_next_field");
     }
 }
@@ -950,8 +951,9 @@ fn an_agent_profile_is_edited_in_the_dialog_and_saved_as_changed_only() {
     }
     assert_eq!(w.stop().as_deref(), Some("Arguments"));
     w.send(" --verbose");
-    // Directory, Environment, then the Starting options' Add option.
-    for _ in 0..3 {
+    // Directory, Ask for directory, Environment, then the Starting
+    // options' Add option.
+    for _ in 0..4 {
         w.action("settings_next_field");
     }
     assert_eq!(w.stop().as_deref(), Some("Add option"));
@@ -1006,7 +1008,8 @@ fn option_rows_with_problems_are_marked_and_block_save() {
     let config = format!("{CONFIG}\n{AGENT_TABLE}");
     let mut w = opened(&config);
     w.actions(&["settings_last", "settings_edit"]);
-    for _ in 0..6 {
+    // To Add option, past Ask for directory.
+    for _ in 0..7 {
         w.action("settings_next_field");
     }
     for key in ["mode", "mode"] {
@@ -1123,6 +1126,41 @@ fn the_share_agent_process_switch_toggles_and_saves() {
     let mut w = editing_shell(&config);
     assert!(w.shown().contains("kind=terminal") && w.shown().contains("share=-"), "{}", w.shown());
     assert_eq!(w.hit("settings-field:Share agent process"), Err(crate::pointer_hook::Miss::Absent), "no switch for a terminal profile");
+}
+
+/// `profiles-ask-directory` 4.3: the editor's "Ask for directory" select
+/// is the stop after Directory, read as a combo box of that name;
+/// choosing `always` from its menu and saving writes `ask_cwd = true`,
+/// and `default` from it removes the key. What its description says per
+/// type is the model's (`ask_for_directory_writes_ask_cwd_or_removes_it`).
+#[test]
+fn ask_for_directory_is_chosen_from_its_menu_and_saved() {
+    let config = format!("{CONFIG}\n{AGENT_TABLE}");
+    let mut w = editing_shell(&config);
+    w.tree().find(brindle_ui::a11y::Role::ComboBox, "Ask for directory");
+    assert!(w.shown().ends_with("ask=default"), "{}", w.shown());
+    // Name, Remote, Command, Arguments, Directory, then Ask for directory.
+    for _ in 0..5 {
+        w.action("settings_next_field");
+    }
+    assert_eq!(w.stop().as_deref(), Some("Ask for directory"));
+    let over = w.hit_or_panic("settings-field:Directory");
+    wheel_to(&mut w, "settings-field:Ask for directory", over);
+    w.press("settings-field:Ask for directory");
+    w.keys("down enter");
+    assert!(w.shown().ends_with("ask=always"), "after the menu: {}", w.shown());
+    w.action("settings_confirm");
+    let want = config.replace("name = \"Shell\"\n", "name = \"Shell\"\nask_cwd = true\n");
+    assert_eq!(w.config_text(), want, "the saved config");
+
+    w.action("settings_edit");
+    assert!(w.shown().ends_with("ask=always"), "reopened: {}", w.shown());
+    let over = w.hit_or_panic("settings-field:Directory");
+    wheel_to(&mut w, "settings-field:Ask for directory", over);
+    w.press("settings-field:Ask for directory");
+    w.keys("up enter");
+    w.action("settings_confirm");
+    assert_eq!(w.config_text(), config, "back to default, the key goes");
 }
 
 /// `--double-click @settings-row:Agent`: a double click on an agent
