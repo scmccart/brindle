@@ -2117,6 +2117,100 @@ pub fn quota_status(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
+/// `git` with `args` in `dir`, hermetic (no global or system config, no
+/// repository found above the case directory): `Ok(false)` when there is
+/// no git to run.
+fn git_in(ctx: &Ctx, dir: &Path, args: &[&str]) -> Result<bool> {
+    let empty = ctx.dir.join("gitconfig");
+    if !empty.exists() {
+        std::fs::write(&empty, "").map_err(|e| format!("writing {}: {e}", empty.display()))?;
+    }
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=Brindle E2E", "-c", "user.email=e2e@example.invalid", "-c", "init.defaultBranch=main"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", &empty)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CEILING_DIRECTORIES", &ctx.dir)
+        .output();
+    match out {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("running git {args:?}: {e}")),
+        Ok(out) if out.status.success() => Ok(true),
+        Ok(out) => Err(format!("git {args:?} in {}: {}", dir.display(), String::from_utf8_lossy(&out.stderr))),
+    }
+}
+
+/// A zone at the top level of a repository (OpenSpec change
+/// `agents-git-status`, task 6.1): `main` one commit ahead of a local
+/// upstream with one changed file shows `--- git … state=repo
+/// branch="main" ahead=1 …` with no `repo=`; after the agent's tool call
+/// writes a file and ends `completed`, the counts change, pushed by the
+/// core with no focus change in the zone.
+pub fn git_status(ctx: &Ctx) -> Result<Outcome> {
+    let (repo, upstream) = (ctx.dir.join("repo"), ctx.dir.join("upstream.git"));
+    for dir in [&repo, &upstream] {
+        std::fs::create_dir_all(dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
+    }
+    if !git_in(ctx, &upstream, &["init", "--bare", "-q"])? {
+        return Ok(Outcome::Skip("no git on PATH".into()));
+    }
+    std::fs::write(repo.join("a.txt"), "one\n").map_err(|e| e.to_string())?;
+    let upstream_url = upstream.to_string_lossy().into_owned();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "a.txt"],
+        &["commit", "-q", "-m", "one"],
+        &["remote", "add", "origin", &upstream_url],
+        &["push", "-q", "-u", "origin", "main"],
+    ] {
+        git_in(ctx, &repo, args)?;
+    }
+    std::fs::write(repo.join("a.txt"), "two\n").map_err(|e| e.to_string())?;
+    git_in(ctx, &repo, &["commit", "-q", "-am", "two"])?;
+    std::fs::write(repo.join("a.txt"), "three\n").map_err(|e| e.to_string())?;
+
+    // The agent's tool call creates notes.txt (its prompts' record) in
+    // the repository, then ends `completed`.
+    let notes = repo.join("notes.txt");
+    let profile = Script::ready(&ctx.dir.join("received.jsonl"))
+        .step("expect session/prompt")
+        .step(tool_call("c1", "Write notes.txt", "in_progress", "[]", ""))
+        .step(format!("record-prompts {}", notes.display()))
+        .step(update(r#"{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed"}"#))
+        .step(says(HELLO))
+        .step(stop("end_turn"))
+        .alone_profile(ctx, "git")?;
+    let before = "state=repo branch=\"main\" ahead=1 behind=0 staged=0 unstaged=1 untracked=0 conflicted=0";
+    let after = "state=repo branch=\"main\" ahead=1 behind=0 staged=0 unstaged=1 untracked=1 conflicted=0";
+    let repo_arg = repo.to_string_lossy().into_owned();
+    // The core's reads are hermetic as the case's own are (review L5): it
+    // inherits these from Brindle, and keeps them, since neither is one of
+    // git's repository-local variables it clears.
+    let empty_config = ctx.dir.join("gitconfig").to_string_lossy().into_owned();
+    let out = Run::new(ctx, "run")
+        .config(&profile)
+        .env("GIT_CONFIG_GLOBAL", &empty_config)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .agent("Fake")
+        .arg("-d")
+        .arg(&repo_arg)
+        .wait_for(READY)
+        .wait_for_dump(before)
+        .send("go")
+        .key("enter")
+        .wait_for(ENDED)
+        .dump_when(after)
+        .dump_at(20.0)
+        .run()?;
+    waited(&out)?;
+    let line = out.dump.agent.iter().find(|line| line.starts_with("git ")).cloned().unwrap_or_default();
+    ensure!(line.starts_with("git zone=") && line.contains(after), "the git line: {line:?} in {:?}", out.dump.agent);
+    ensure!(!line.contains("repo=\""), "no name at the top level: {line:?}");
+    ensure!(notes.exists(), "the agent wrote {}", notes.display());
+    Ok(Outcome::Pass)
+}
+
 /// `seconds` since the epoch as RFC 3339 in UTC, as ACP's `resetsAt` is
 /// (Howard Hinnant's `civil_from_days`).
 fn utc(seconds: u64) -> String {

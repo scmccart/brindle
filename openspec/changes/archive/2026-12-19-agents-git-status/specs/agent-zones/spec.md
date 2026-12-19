@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: An agent zone shows its repository's state
-When an agent zone's directory is in a git repository, the zone's git row SHALL show, in order: the repository's top-level directory name, unless the zone's directory is that top level; the branch, or `detached` and the short commit; the linked worktree's name when it is one; commits ahead and behind the upstream when nonzero; lines added and removed against `HEAD` when nonzero; and a changed-files mark with its count when any file changed.
+When an agent zone's directory is in a git repository, the zone's git row SHALL show, in order: the repository's top-level directory name, unless the zone's directory is that top level; the branch, or `detached` and the short commit; the linked worktree's name when it is one; commits ahead and behind the upstream when nonzero; lines added and removed against `HEAD` when nonzero; and a changed-files mark with its count when any file changed, each changed file counted once.
 
 #### Scenario: A branch with work
 - **WHEN** an agent zone works in `~/src/api` on branch `main`, 2 commits ahead of its upstream, with 5 changed files adding 120 lines and removing 34
@@ -12,6 +12,10 @@ When an agent zone's directory is in a git repository, the zone's git row SHALL 
 #### Scenario: A subdirectory
 - **WHEN** an agent zone works in `~/src/brindle/remote-agent`, in the repository whose top level is `~/src/brindle`, on branch `main`, 2 ahead, with 5 changed files adding 40 lines and removing 12
 - **THEN** the git row reads `brindle`, `main`, `↑2`, `+40 −12` and `● 5`
+
+#### Scenario: A file staged and changed again
+- **WHEN** the zone's only change is `a.txt`, staged and then changed again
+- **THEN** the git row's changed-files mark reads `● 1`, and its hover card says staged 1 and unstaged 1
 
 #### Scenario: A clean checkout
 - **WHEN** the zone's directory is its repository's top level, on `main`, level with its upstream, with no changes
@@ -95,6 +99,32 @@ The git row SHALL be absent for a directory that isn't in a repository, for a ho
 #### Scenario: An older host
 - **WHEN** the zone's host runs a terminal server that doesn't read git state
 - **THEN** no git row shows, and the zone works as before
+
+### Requirement: The command the git row's reads run
+The config file's `[agent]` table SHALL have `git_command`, a list of strings: the program the zone's git reads run, then words to put before each read's own arguments. Left out, it SHALL be `["git"]`. It SHALL apply to every host from the next read, with no settings dialog row. The repository's own config SHALL apply to the reads as to any `git status`.
+
+#### Scenario: The default
+- **WHEN** the config sets no `git_command` and the zone's directory is a repository with `core.fsmonitor` set
+- **THEN** each read runs `git` from the host's terminal server's `PATH`, and the repository's fsmonitor hook runs as for any `git status`
+
+#### Scenario: A wrapper
+- **WHEN** the config sets `git_command = ["git", "-c", "core.fsmonitor=false"]` and the zone's directory is a repository with `core.fsmonitor` set
+- **THEN** each read runs `git -c core.fsmonitor=false` before its own arguments, the fsmonitor hook doesn't run, and the git row shows the repository's state
+
+#### Scenario: A program the host hasn't got
+- **WHEN** the config sets `git_command = ["/opt/git/bin/git"]` and the zone's host has no such program
+- **THEN** the git row shows a muted `no git`, as for a host without git
+
+### Requirement: An invalid git command is a config error
+A `git_command` that names no program, names a program as a relative path (a program with a `/` or `\` in it that isn't absolute, a Windows drive-relative `C:git` included; a bare name looked up on `PATH` or an absolute path, Unix or Windows, is allowed), has more than 16 words, or has a word over 4096 bytes or holding a NUL SHALL be refused when the config is read, the config line saying why while the defaults apply.
+
+#### Scenario: An invalid value
+- **WHEN** the config sets `git_command = []`
+- **THEN** the config line starts "Config error (using defaults): " and says `agent.git_command` names no program, and the zone's reads run `git`
+
+#### Scenario: A relative program path
+- **WHEN** the config sets `git_command = ["./git"]` or `["bin/git-safe"]`
+- **THEN** the config line starts "Config error (using defaults): " and says `agent.git_command`'s program is a relative path, and the zone's reads run `git`; `["git"]`, `["/opt/git/bin/git"]` and `['C:\Git\cmd\git.exe']` are accepted
 
 ## MODIFIED Requirements
 

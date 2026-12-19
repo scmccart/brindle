@@ -35,15 +35,19 @@ pub enum Capability {
     /// (`target/<profile>/`), as `cargo test --workspace` builds them and
     /// `cargo test -p brindle` alone doesn't.
     BuiltHelpers,
+    /// A `git` on the test's `PATH`, for the tests that read the git state
+    /// of temporary repositories (OpenSpec change `agents-git-status`).
+    Git,
 }
 
 impl Capability {
-    const ALL: [Capability; 5] = [
+    const ALL: [Capability; 6] = [
         Capability::Scopes,
         Capability::PackagedConpty,
         Capability::FaultSwitches,
         Capability::Elevated,
         Capability::BuiltHelpers,
+        Capability::Git,
     ];
 
     /// Its name in [`REQUIRE_VAR`] and in `skipped.log`.
@@ -54,6 +58,7 @@ impl Capability {
             Capability::FaultSwitches => "fault-switches",
             Capability::Elevated => "elevated",
             Capability::BuiltHelpers => "built-helpers",
+            Capability::Git => "git",
         }
     }
 }
@@ -157,6 +162,7 @@ mod tests {
             Ok(vec![Capability::Scopes, Capability::PackagedConpty, Capability::FaultSwitches])
         );
         assert_eq!(parse_required(Some("elevated")), Ok(vec![Capability::Elevated]));
+        assert_eq!(parse_required(Some("git")), Ok(vec![Capability::Git]));
         assert_eq!(
             parse_required(Some("fault-switches,built-helpers")),
             Ok(vec![Capability::FaultSwitches, Capability::BuiltHelpers])

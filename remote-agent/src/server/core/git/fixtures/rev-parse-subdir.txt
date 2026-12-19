@@ -1,0 +1,4 @@
+/srv/repo
+/srv/repo/.git
+/srv/repo/.git
+src/lib/

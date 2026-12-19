@@ -465,6 +465,12 @@ impl Session {
         self.running(|running| running.ask_quota(reader))
     }
 
+    /// Asks the core for directory `dir`'s git state (`GIT_STATUS`), as
+    /// [`Running::ask_git`].
+    pub fn ask_git(&self, dir: String, command: Vec<String>) -> Result<RequestId, NotSent> {
+        self.running(|running| running.ask_git(dir, command))
+    }
+
     /// Asks the agent to stop background task `task` (`AGENT_STOP_TASK`),
     /// as [`Session::watch`].
     pub fn stop_task(&self, task: &str) -> Result<RequestId, NotSent> {
@@ -865,6 +871,7 @@ mod tests {
                 manage: false,
                 background: false,
                 quota: false,
+                git: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -922,6 +929,7 @@ mod tests {
                 manage: false,
                 background: false,
                 quota: false,
+                git: false,
             };
             send(&mut stream, ToClient::Welcome(welcome));
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -1077,6 +1085,7 @@ mod tests {
                     manage: false,
                     background: false,
                     quota: false,
+                    git: false,
                 };
                 send(stream, ToClient::Welcome(welcome));
             };

@@ -124,6 +124,9 @@ pub enum Call {
     /// `agents-usage-antigravity`), and the profile of the reader it
     /// names with it, if any.
     AskQuota(Option<String>),
+    /// `GIT_STATUS` for a directory (OpenSpec change `agents-git-status`),
+    /// and the command its reads run.
+    AskGit(String, Vec<String>),
     /// `AGENT_GOAL` with its action.
     Goal(GoalAction),
     /// `AGENT_PERMISSION` naming a subagent thread: the thread, the entry
@@ -314,6 +317,10 @@ impl Requests for FakeRequests {
 
     fn ask_quota(&self, reader: Option<brindle_remote_protocol::client::QuotaReader>) -> Result<RequestId, NotSent> {
         self.record(Call::AskQuota(reader.map(|reader| reader.profile)))
+    }
+
+    fn ask_git(&self, dir: String, command: Vec<String>) -> Result<RequestId, NotSent> {
+        self.record(Call::AskGit(dir, command))
     }
 }
 
@@ -536,8 +543,33 @@ impl Zone {
         std::mem::take(&mut *self.starts.borrow_mut())
     }
 
+    /// What the zone sent since the last take, its git asks left for
+    /// [`Zone::take_git_asks`]: they go on opening, focus and directory
+    /// changes whatever a test is about (`agents-git-status`).
     pub fn take_calls(&self) -> Vec<Call> {
-        std::mem::take(&mut *self.calls.borrow_mut())
+        let mut calls = self.calls.borrow_mut();
+        let (git, rest) = calls.drain(..).partition(|call| matches!(call, Call::AskGit(..)));
+        *calls = git;
+        rest
+    }
+
+    /// The directories the zone asked the git state of since the last take.
+    pub fn take_git_asks(&self) -> Vec<String> {
+        self.take_git_calls().into_iter().map(|(dir, _)| dir).collect()
+    }
+
+    /// The zone's git asks since the last take: each directory, and the
+    /// command its reads run.
+    pub fn take_git_calls(&self) -> Vec<(String, Vec<String>)> {
+        let mut calls = self.calls.borrow_mut();
+        let (git, rest): (Vec<Call>, Vec<Call>) = calls.drain(..).partition(|call| matches!(call, Call::AskGit(..)));
+        *calls = rest;
+        git.into_iter()
+            .filter_map(|call| {
+                let Call::AskGit(dir, command) = call else { return None };
+                Some((dir, command))
+            })
+            .collect()
     }
 }
 

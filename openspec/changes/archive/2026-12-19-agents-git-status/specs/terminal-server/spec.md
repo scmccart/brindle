@@ -32,11 +32,15 @@ When a client connects with client protocol 4, the core SHALL say in its answer 
 ## ADDED Requirements
 
 ### Requirement: A client can read a directory's git state
-A client on protocol 4 SHALL be able to ask the core, outside any session, for the git state of an absolute directory on its host: whether it is in a repository, and if so its top level and the path below it, its branch or detached commit, its upstream with commits ahead and behind, a linked worktree, staged, unstaged, untracked and conflicted counts, and lines added and removed against `HEAD`. The answer SHALL say when `git` isn't there, refused the directory, or was too slow.
+A client on protocol 4 SHALL be able to ask the core, outside any session, for the git state of an absolute directory on its host: whether it is in a repository, and if so its top level and the path below it, its branch or detached commit, its upstream with commits ahead and behind, a linked worktree, staged, unstaged, untracked, conflicted and changed-file counts, and lines added and removed against `HEAD`. The answer SHALL say when `git` isn't there, refused the directory, or was too slow.
 
 #### Scenario: A repository
 - **WHEN** a client asks about `/srv/app`, a checkout of branch `main` one commit ahead of `origin/main`, with one staged and two unstaged files changing 12 lines added and 3 removed
-- **THEN** the answer gives top level `/srv/app` with nothing below it, branch `main`, upstream `origin/main` ahead 1 behind 0, staged 1, unstaged 2, untracked 0, conflicted 0, and lines 12 and 3
+- **THEN** the answer gives top level `/srv/app` with nothing below it, branch `main`, upstream `origin/main` ahead 1 behind 0, staged 1, unstaged 2, untracked 0, conflicted 0, 3 changed files, and lines 12 and 3
+
+#### Scenario: A file staged and changed again
+- **WHEN** a client asks about a repository whose only change is `a.txt`, staged and then changed again
+- **THEN** the answer gives staged 1, unstaged 1 and 1 changed file
 
 #### Scenario: A linked worktree
 - **WHEN** a client asks about `/srv/app-wt`, a worktree named `feature-x` added from `/srv/app`
@@ -57,6 +61,21 @@ A client on protocol 4 SHALL be able to ask the core, outside any session, for t
 #### Scenario: Refused
 - **WHEN** a client asks about a repository owned by another user, which git refuses as dubious ownership
 - **THEN** the answer says git refused it, with git's message
+
+### Requirement: A git state read runs the client's command
+A client's ask for git state MAY name the command its reads run: a program and words to put before each git command's own arguments, at most 16 words. Left out, it SHALL be `git`. The core SHALL refuse an ask whose command names no program or breaks those bounds, and SHALL answer a program it can't start as git not being there.
+
+#### Scenario: A command named
+- **WHEN** a client asks about `/srv/app` naming the command `git -c core.fsmonitor=false`
+- **THEN** each git command of the read runs as `git -c core.fsmonitor=false` followed by its own arguments, and the answer gives the repository's state
+
+#### Scenario: A command the host hasn't got
+- **WHEN** a client asks about `/srv/app` naming the command `/opt/missing/git`
+- **THEN** the answer says git isn't installed
+
+#### Scenario: An empty command
+- **WHEN** a client asks about `/srv/app` naming an empty command
+- **THEN** the core answers with an error saying the command names no program
 
 ### Requirement: The core reads a directory's git state again as the agent works
 The core SHALL read a directory's git state again when one of its agents' tool calls finishes, completed or failed, when a turn ends, and when a client asks, and SHALL send each answer to every client watching that directory. It SHALL start at most one read of a directory every 5 s and never two at once; a trigger inside that time or during a read SHALL bring one more read, not be dropped.

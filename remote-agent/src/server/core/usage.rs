@@ -515,7 +515,7 @@ impl<L: EventLoop> Core<L> {
 
     /// Starts the reads waiting while a child place is free for a usage
     /// reader (`process R8`; `agents-git-status` decision 2).
-    fn start_waiting_reads(&mut self) {
+    pub(super) fn start_waiting_reads(&mut self) {
         while !self.readers.waiting.is_empty() && self.children.take(ChildKind::Usage) {
             let Some(plan) = self.readers.waiting.pop_front() else {
                 self.children.free(ChildKind::Usage);
@@ -555,6 +555,9 @@ impl<L: EventLoop> Core<L> {
         }
         if ended {
             self.start_waiting_reads();
+            // A place a usage reader freed may go to a git read
+            // (`agents-git-status`, decision 2).
+            self.start_waiting_git_reads();
             self.settle_quota_reads(Instant::now());
         }
     }
@@ -665,10 +668,10 @@ impl Readers {
     }
 
     /// The core exits (decision 8, `process R16`): every program a read
-    /// runs now is killed with its tree. The reads are dropped with the
-    /// core, unanswered.
+    /// runs now is killed with its tree, and one started after this as it
+    /// starts. The reads are dropped with the core, unanswered.
     pub(super) fn end(&self) {
-        self.trees.kill_all();
+        self.trees.close();
     }
 
     /// The profiles whose last read failed.
