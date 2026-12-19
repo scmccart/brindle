@@ -545,7 +545,7 @@ mod tests {
         cx.simulate_keystrokes("9 0 ctrl-3");
         assert_eq!(toggled.borrow().len(), 1, "past the last, and modified: ignored");
 
-        let handle = input.read_with(cx, |input, cx| gpui::Focusable::focus_handle(input, cx));
+        let handle = input.read_with(cx, gpui::Focusable::focus_handle);
         cx.update(|window, cx| window.focus(&handle, cx));
         cx.simulate_keystrokes("2 down");
         assert_eq!(toggled.borrow().len(), 1, "the input's keys aren't the group's");

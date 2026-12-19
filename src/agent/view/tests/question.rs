@@ -1031,15 +1031,17 @@ fn a_stepped_cards_tree_on_its_second_step() {
     let list = read.find(Role::TabList, "Questions");
     assert_eq!(list.orientation.as_deref(), Some("Horizontal"));
     let tabs = read.children_of(list);
-    let summary: Vec<(String, Option<bool>, Option<String>, Option<(u64, u64)>)> =
-        tabs.iter().map(|tab| (tab.name().to_string(), tab.selected, tab.description.clone(), tab.set())).collect();
+    let summary: Vec<String> = tabs
+        .iter()
+        .map(|tab| format!("{} selected={:?} description={:?} set={:?}", tab.name(), tab.selected, tab.description, tab.set()))
+        .collect();
     assert_eq!(
         summary,
         [
-            ("Name".into(), Some(false), Some("answered".into()), Some((1, 4))),
-            ("Database".into(), Some(true), None, Some((2, 4))),
-            ("Targets".into(), Some(false), None, Some((3, 4))),
-            ("Review".into(), Some(false), None, Some((4, 4))),
+            r#"Name selected=Some(false) description=Some("answered") set=Some((1, 4))"#,
+            "Database selected=Some(true) description=None set=Some((2, 4))",
+            "Targets selected=Some(false) description=None set=Some((3, 4))",
+            "Review selected=Some(false) description=None set=Some((4, 4))",
         ]
     );
     let panel = read.find(Role::TabPanel, "Database");
