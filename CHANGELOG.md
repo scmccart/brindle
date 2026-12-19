@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.5.0](https://github.com/scmccart/brindle/compare/v0.4.0...v0.5.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **remotes:** name remotes in [remotes.<name>] tables ([#295](https://github.com/scmccart/brindle/issues/295))
+
+### Features
+
+* **agents:** step through a question's fields with tabs and a review ([#300](https://github.com/scmccart/brindle/issues/300)) ([5909f3e](https://github.com/scmccart/brindle/commit/5909f3e4758c019d90422173be4188859d95d90e))
+* bundle an uninstall script that stops the terminal server ([#288](https://github.com/scmccart/brindle/issues/288)) ([0fb8590](https://github.com/scmccart/brindle/commit/0fb8590e49f030b7d208ab5d08a674dfb9b12879))
+* **remotes:** default directory for a remote and home for no directory ([#296](https://github.com/scmccart/brindle/issues/296)) ([560022a](https://github.com/scmccart/brindle/commit/560022a6ad868de23d302e305cf68e5911f9fe0b))
+* **remotes:** name remotes in [remotes.&lt;name&gt;] tables ([#295](https://github.com/scmccart/brindle/issues/295)) ([a97bab8](https://github.com/scmccart/brindle/commit/a97bab822f5fcb226631cc70cb62abdcba0ba3f8))
+
+
+### Bug Fixes
+
+* **agents:** draw a user message as one bubble ([#297](https://github.com/scmccart/brindle/issues/297)) ([4532815](https://github.com/scmccart/brindle/commit/453281570ba22ba8f4144ccb72b221617f8dd51c))
+* **agents:** keep a subagent's resumed generation in its first record ([#298](https://github.com/scmccart/brindle/issues/298)) ([cdf973b](https://github.com/scmccart/brindle/commit/cdf973bb7d74110a1952f2e867a8a5a359655734))
+* **agents:** settle a queued first prompt when its reply comes after a login demand ([#299](https://github.com/scmccart/brindle/issues/299)) ([5e8dd0f](https://github.com/scmccart/brindle/commit/5e8dd0f28cbd9ebc81842ed07185937def7e3053))
+
 ## [0.4.0](https://github.com/scmccart/brindle/compare/v0.3.0...v0.4.0) (2026-12-16)
 
 
