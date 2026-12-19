@@ -944,7 +944,11 @@ impl<'a> Run<'a> {
             ensure!(status.success(), "Brindle exited with {status}; see {}.log", self.label);
             return Ok(Output { dump, image });
         }
-        ensure!(dump.size.is_some() || !dump.agent.is_empty(), "no screen or agent zone in the dump; see {}.log", self.label);
+        ensure!(
+            dump.size.is_some() || !dump.agent.is_empty() || dump.settings.is_some(),
+            "no screen, agent zone or settings tab in the dump; see {}.log",
+            self.label
+        );
         Ok(Output { dump, image })
     }
 }
@@ -1084,6 +1088,9 @@ pub struct Dump {
     /// The active terminal's `TermMode(...)` flags, as printed.
     pub mode: String,
     pub grid: Option<Grid>,
+    /// The window's scale (`--- scale`), printed while the settings tab is
+    /// the active one and no grid line is.
+    pub scale: Option<f32>,
     /// The families in effect, preview included (`--- fonts`).
     pub fonts: Option<Fonts>,
     /// The window's config line, unescaped (`--- config`), when it shows one.
@@ -1279,6 +1286,8 @@ impl Dump {
                 in_screen = true;
             } else if let Some(rest) = line.strip_prefix("--- grid ") {
                 dump.grid = parse_grid(rest);
+            } else if let Some(rest) = line.strip_prefix("--- scale ") {
+                dump.scale = rest.trim().parse().ok();
             } else if let Some(rest) = line.strip_prefix("--- fonts ") {
                 dump.fonts = parse_fonts(rest);
             } else if let Some(rest) = line.strip_prefix("--- config ") {
@@ -1522,6 +1531,12 @@ impl Dump {
 
     pub fn grid(&self) -> Result<Grid> {
         self.grid.ok_or_else(|| "no grid line in the dump".to_string())
+    }
+
+    /// The window's scale: the grid line's, or the scale line's while the
+    /// settings tab, which has no grid, is the active one.
+    pub fn scale(&self) -> Result<f32> {
+        self.grid.map(|grid| grid.scale).or(self.scale).ok_or_else(|| "no grid or scale line in the dump".to_string())
     }
 
     pub fn fonts(&self) -> Result<&Fonts> {
@@ -2046,6 +2061,8 @@ pub fn self_test_dump() -> Result {
     let dump = Dump::parse("--- screen 2x1 mode TermMode(SHOW_CURSOR)\nhi\n--- settings section=Theme mode=list\n");
     ensure!(dump.screen == ["hi"], "screen before settings {:?}", dump.screen);
     ensure!(dump.settings.as_deref() == Some("section=Theme mode=list"), "settings {:?}", dump.settings);
+    let dump = Dump::parse("--- tab 1 \"Settings\" (active)\n--- scale 1.25\n--- settings section=Theme mode=list\n");
+    ensure!(dump.scale().ok() == Some(1.25) && dump.size.is_none(), "scale {:?} size {:?}", dump.scale, dump.size);
     let dump = Dump::parse(
         "--- screen 2x1 mode TermMode(SHOW_CURSOR)\nhi\n--- palette list query=\"splt\"\nSplit Terminal Right  [ctrl-shift-e]\n\
          --- input text=\"split\" cursor=4 selection=1..4\n",

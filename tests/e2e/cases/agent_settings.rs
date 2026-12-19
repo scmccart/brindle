@@ -104,8 +104,8 @@ pub fn new_profile(ctx: &Ctx) -> Result<Outcome> {
 
 /// `agent-settings-profile-zones`: a zone of the `Fake` profile is ready
 /// when its arguments are changed in the dialog to a second script and
-/// saved; the zone stays ready on its session, and a split runs the second
-/// script, whose agent the dump names.
+/// saved and the settings tab closed; the zone stays ready on its session,
+/// and a split runs the second script, whose agent the dump names.
 pub fn zones(ctx: &Ctx) -> Result<Outcome> {
     let first_record = ctx.dir.join("first.jsonl");
     let first = held(ctx, offering(&first_record, "First Agent")).write(ctx, "first")?;
@@ -128,7 +128,8 @@ pub fn zones(ctx: &Ctx) -> Result<Outcome> {
         .action("text_input_select_all")
         .send(&format!("'{}'", second.display()))
         .action("settings_confirm")
-        .key("escape")
+        // Saving keeps the settings tab: close it to split the zone.
+        .action("close_tab")
         .action("split_agent_right")
         .wait_for("name=\"Second Agent\"")
         .dump_at(30.0)

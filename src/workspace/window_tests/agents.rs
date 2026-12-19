@@ -3199,12 +3199,18 @@ fn every_name_kind_is_recorded_where_the_dump_numbers_it() {
         f.w.action(open);
         assert!(f.w.line(what).is_some(), "{open} opened no {what}: {}", f.w.dump());
         hit_kinds(&mut f.w, &mut kinds);
-        f.w.keys("escape");
+        // Escape closes the menu and the palette; the settings are a tab, which
+        // its close ends.
+        if what == "settings" {
+            f.w.action("close_tab");
+        } else {
+            f.w.keys("escape");
+        }
     }
 
     // The link confirmation, as a ctrl press on a `mailto:` link asks it.
     let view = f.w.ws.read_with(f.w.cx, |ws, cx| {
-        ws.active_tab().and_then(|tab| tab.zones.read(cx).active_content()?.agent_view().cloned())
+        ws.active_tab().and_then(|tab| tab.zones()?.read(cx).active_content()?.agent_view().cloned())
     });
     let view = view.expect("the agent zone is active");
     f.w.cx.update(|_, cx| view.update(cx, |view, cx| view.press_link("mailto:dev@example.com", gpui::Modifiers::control(), cx)));

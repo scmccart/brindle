@@ -283,9 +283,13 @@ impl Window {
         self.ws.read_with(self.cx, |ws, cx| ws.active_tab()?.active_grid(cx))
     }
 
-    /// The active tab's terminal.
+    /// The active tab's terminal; with the settings tab active, the first
+    /// terminal tab's, the one behind it.
     fn terminal(&mut self) -> Entity<Terminal> {
-        self.ws.read_with(self.cx, |ws, cx| ws.active_tab().and_then(|t| t.active_terminal(cx)).expect("a terminal"))
+        self.ws.read_with(self.cx, |ws, cx| {
+            let active = ws.active_tab().and_then(|t| t.active_terminal(cx));
+            active.or_else(|| ws.tabs.iter().find_map(|t| t.active_terminal(cx))).expect("a terminal")
+        })
     }
 
     /// What the active tab's terminal has had written to its program.
@@ -654,11 +658,12 @@ fn assert_no_overlay(w: &mut Window, what: &str) {
 
 /// `palette-escape`, by keys through the keymap: ctrl-shift-p opens the
 /// command palette with focus in it and escape closes it, focus back on the
-/// terminal; the palette replaces the settings dialog and the dialog
-/// (ctrl-shift-,) the palette, and escape from what replaced the other
-/// gives focus back to the terminal.
+/// terminal; a palette opens over the settings tab, which stays the active
+/// tab, and escape gives focus back to the dialog; the settings
+/// (ctrl-shift-,) replace an open palette, and escape in them closes
+/// nothing.
 #[test]
-fn escape_closes_the_palette_or_the_dialog_that_replaced_the_other() {
+fn escape_closes_the_palette_and_the_settings_tab_replaces_it() {
     let mut w = Window::new(SHELL);
     w.keys("ctrl-shift-p");
     let (header, _) = w.block("palette").expect("ctrl-shift-p opened no palette");
@@ -670,18 +675,21 @@ fn escape_closes_the_palette_or_the_dialog_that_replaced_the_other() {
     let mut w = Window::new(SHELL);
     w.action("open_settings");
     w.keys("ctrl-shift-p");
-    assert_eq!(w.line("settings"), None, "the dialog stayed open under the palette");
-    assert!(w.block("palette").is_some(), "the palette didn't open over the dialog");
-    assert_eq!(w.focus(), "palette", "the palette over the dialog");
+    assert!(w.line("settings").is_some(), "the settings tab stays under the palette");
+    assert!(w.block("palette").is_some(), "the palette didn't open over the settings");
+    assert_eq!(w.focus(), "palette", "the palette over the settings");
     w.keys("escape");
-    assert_no_overlay(&mut w, "escape from the palette that replaced the dialog");
+    assert_eq!(w.block("palette"), None, "escape left the palette open");
+    assert_eq!(w.focus(), "settings stop=\"list\"", "escape from the palette gives the settings tab its focus back");
 
     let mut w = Window::new(SHELL);
     w.keys("ctrl-shift-p ctrl-shift-,");
-    assert_eq!(w.block("palette"), None, "the palette stayed open under the dialog");
-    assert!(w.line("settings").is_some(), "ctrl-shift-, opened no dialog over the palette");
+    assert_eq!(w.block("palette"), None, "the palette stayed open over the settings");
+    assert!(w.line("settings").is_some(), "ctrl-shift-, opened no settings tab over the palette");
     w.keys("escape");
-    assert_no_overlay(&mut w, "escape from the dialog that replaced the palette");
+    assert!(w.line("settings").is_some(), "escape closed the settings tab");
+    w.action("close_tab");
+    assert_no_overlay(&mut w, "after closing the settings tab");
 }
 
 // ---- the tab strip (e2e `tabs-strip-keys`) ----
@@ -756,19 +764,22 @@ fn the_profile_menu_lists_the_profiles_and_settings_and_toggles() {
 }
 
 /// `profile-menu-settings`: end and enter in the profile menu choose
-/// Settings, which opens the settings dialog over the one tab with focus
-/// in it; escape closes it, focus back on the terminal.
+/// Settings, which opens the settings in a tab after the one tab, with
+/// focus in it; escape leaves it open, and closing the tab puts focus back
+/// on the terminal.
 #[test]
-fn settings_chosen_in_the_profile_menu_opens_the_dialog_and_escape_closes_it() {
+fn settings_chosen_in_the_profile_menu_opens_the_tab_and_closing_it_returns_to_the_terminal() {
     let mut w = Window::new(TWO_PROFILES);
     w.action("open_profile_menu");
     w.keys("end enter");
     assert_eq!(w.block("menu"), None, "the menu is open after choosing Settings");
     assert!(w.line("settings").is_some(), "no settings dialog");
-    assert_eq!((w.tabs().0, w.focus().as_str()), (1, "settings stop=\"list\""), "after choosing Settings");
+    assert_eq!((w.tabs().0, w.focus().as_str()), (2, "settings stop=\"list\""), "after choosing Settings");
     w.keys("escape");
-    assert_no_overlay(&mut w, "after escape from the dialog");
-    assert_eq!(w.tabs().0, 1, "tabs after escape");
+    assert_eq!((w.tabs().0, w.focus().as_str()), (2, "settings stop=\"list\""), "after escape");
+    w.action("close_tab");
+    assert_no_overlay(&mut w, "after closing the settings tab");
+    assert_eq!(w.tabs().0, 1, "tabs after closing");
 }
 
 /// `profile-menu-palette-exclusive`: the profile menu and a palette replace

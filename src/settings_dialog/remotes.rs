@@ -827,15 +827,15 @@ impl RemotesState {
         }
     }
 
-    /// Escape: closes in the list, discards in the editor (cancelling a
-    /// held rename first), keeps the remote when asked about deleting it.
+    /// Escape: nothing in the list (but the refusal it shows),
+    /// discards in the editor (cancelling a held rename first), keeps the remote when asked about deleting it.
     pub fn cancel(&mut self) -> Step {
         // The refusal the list shows goes first.
         if matches!(self.mode, Mode::List) && self.in_use.take().is_some() {
             return Step::Nothing;
         }
         match &self.mode {
-            Mode::List => Step::Close,
+            Mode::List => Step::Nothing,
             Mode::Editor(editor) if editor.pending.is_some() => {
                 self.cancel_rename();
                 Step::Nothing
@@ -926,7 +926,6 @@ impl RemotesState {
             | Btn::Down
             | Btn::Cancel
             | Btn::Apply
-            | Btn::Close
             | Btn::Keep
             | Btn::ConfirmDelete
             | Btn::Clear
@@ -1044,7 +1043,6 @@ port = 2222
         fn take(&mut self, state: &mut RemotesState, step: Result<Step, String>) -> Result<bool, String> {
             match step? {
                 Step::Nothing => Ok(false),
-                Step::Close => panic!("the dialog closed"),
                 Step::Write(edit) => self.write(state, &edit).map(|()| true),
             }
         }
@@ -1376,10 +1374,10 @@ port = 2222
         assert_eq!(state.list_mode(), ListMode::List, "no edit and no question");
         assert!(state.describe(&None, "").contains("refused=Some(\"\\\"A8\\\" is used by profile"), "the dump says so");
         // The refusal stays until the user does something else: Esc takes it
-        // away first (and doesn't close), and so does moving the selection.
+        // away first, and so does moving the selection. Escape never closes.
         assert_eq!(state.cancel(), Step::Nothing);
         assert_eq!(state.in_use(), None);
-        assert_eq!(state.cancel(), Step::Close);
+        assert_eq!(state.cancel(), Step::Nothing);
         state.request_delete().unwrap();
         state.select_name("box");
         assert_eq!(state.in_use(), None, "another remote is selected");

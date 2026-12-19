@@ -107,7 +107,7 @@ impl Workspace {
             .iter()
             .flat_map(|tab| {
                 let base = if Some(tab.id) == active { 1 << 32 } else { 0 };
-                tab.zones.read(cx).zone_facts(tab.id, base, cx)
+                tab.zones().map(|zones| zones.read(cx).zone_facts(tab.id, base, cx)).unwrap_or_default()
             })
             .collect()
     }
@@ -115,11 +115,11 @@ impl Workspace {
     /// The active tab's active zone.
     fn active_zone_at(&self, cx: &App) -> Option<ZoneAt> {
         let tab = self.active_tab()?;
-        Some(ZoneAt { tab: tab.id, zone: tab.zones.read(cx).active_id() })
+        Some(ZoneAt { tab: tab.id, zone: tab.zones()?.read(cx).active_id() })
     }
 
     pub(super) fn tab_zones(&self, tab: TabId) -> Option<Entity<ZoneTreeView>> {
-        self.tabs.iter().find(|t| t.id == tab).map(|t| t.zones.clone())
+        self.tabs.iter().find(|t| t.id == tab).and_then(|t| t.zones().cloned())
     }
 
     /// An agent zone's options palette (OpenSpec change `agents-commands`,
@@ -289,7 +289,6 @@ impl Workspace {
             Overlay::Closed
             | Overlay::SessionsOpening(_)
             | Overlay::Palette { .. }
-            | Overlay::Settings
             | Overlay::ProfileMenu
             | Overlay::ContextMenu { .. }
             | Overlay::CloseConfirm { .. }
@@ -350,7 +349,6 @@ impl Workspace {
             Overlay::Closed
             | Overlay::SessionsOpening(_)
             | Overlay::Palette { .. }
-            | Overlay::Settings
             | Overlay::ProfileMenu
             | Overlay::ContextMenu { .. }
             | Overlay::CloseConfirm { .. }
@@ -472,7 +470,6 @@ impl Workspace {
             Overlay::Closed
             | Overlay::SessionsOpening(_)
             | Overlay::Palette { .. }
-            | Overlay::Settings
             | Overlay::ProfileMenu
             | Overlay::ContextMenu { .. }
             | Overlay::CloseConfirm { .. }

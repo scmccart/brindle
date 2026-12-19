@@ -978,7 +978,7 @@ pub enum SnapshotTab {
         zones: Option<ZoneNodeState>,
         session: Option<ServerSession>,
     },
-    /// Not recorded (message tabs).
+    /// Not recorded (message tabs and the settings tab).
     Skip,
 }
 

@@ -788,8 +788,11 @@ pub(crate) fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-n", SettingsDown, l),
         KeyBinding::new("home", SettingsFirst, l),
         KeyBinding::new("end", SettingsLast, l),
-        // Escape and tab come from the overlay around the dialog (`UiLayer`,
-        // `UiFocusScope`). Enter on a focused button reaches the button.
+        // Tab comes from the focus scope around the dialog (`UiFocusScope`),
+        // escape from here: the dialog is a tab's body, with no overlay
+        // (`UiLayer`) to bind it, and it steps back, never closes. Enter on a
+        // focused button reaches the button.
+        KeyBinding::new("escape", brindle_ui::Dismiss, s),
         KeyBinding::new("enter", SettingsConfirm, s),
         KeyBinding::new("ctrl-pagedown", SettingsSectionNext, s),
         KeyBinding::new("ctrl-pageup", SettingsSectionPrev, s),
@@ -1618,7 +1621,7 @@ mod tests {
     fn settings_select_keys_are_the_selects() {
         use gpui::{KeyContext, Keymap, Keystroke};
         let keymap = Keymap::new(default_bindings());
-        let contexts: Vec<KeyContext> = ["Workspace", "UiLayer", "UiFocusScope", "SettingsDialog", "UiList"]
+        let contexts: Vec<KeyContext> = ["Workspace", "UiFocusScope", "SettingsDialog", "UiList"]
             .iter()
             .map(|c| KeyContext::parse(c).unwrap())
             .collect();
@@ -1673,7 +1676,7 @@ mod tests {
         use gpui::{KeyContext, Keymap, Keystroke};
         let keymap = Keymap::new(default_bindings());
         let stack = |extra: &[&str]| -> Vec<KeyContext> {
-            ["Workspace", "UiLayer", "UiFocusScope", "SettingsDialog"]
+            ["Workspace", "UiFocusScope", "SettingsDialog"]
                 .iter()
                 .chain(extra)
                 .map(|c| KeyContext::parse(c).unwrap())
@@ -1769,7 +1772,7 @@ mod tests {
     fn enter_on_a_dialog_button_reaches_the_button() {
         use gpui::{KeyContext, Keymap, Keystroke, Modifiers};
         let keymap = Keymap::new(default_bindings());
-        let contexts: Vec<KeyContext> = ["Workspace", "UiLayer", "UiFocusScope", "SettingsDialog"]
+        let contexts: Vec<KeyContext> = ["Workspace", "UiFocusScope", "SettingsDialog"]
             .iter()
             .map(|c| KeyContext::parse(c).unwrap())
             .collect();

@@ -39,6 +39,16 @@ pub enum Removed {
     Active(TabId),
 }
 
+/// What asking for the settings tab does (OpenSpec change
+/// `settings-in-a-tab`, decision 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsTarget {
+    /// The window has one: make it active and focus it.
+    Focus(TabId),
+    /// It has none: open one right after this tab, the active one.
+    InsertAfter(TabId),
+}
+
 /// The strip's active tab, by id, and the order tabs were last active in.
 #[derive(Debug, Default)]
 pub struct Tabs {
@@ -111,6 +121,33 @@ impl Tabs {
         };
         self.set_active(Some(active));
         Removed::Active(active)
+    }
+
+    /// Like [`Tabs::removed`], except that when the active tab is the one
+    /// removed and `prefer` (the tab that was active when it opened) is
+    /// still in `order_before`, `prefer` takes over. A removal of another
+    /// tab leaves the active tab as it was, whatever `prefer` is.
+    pub fn remove_preferring(&mut self, order_before: &[TabId], removed: TabId, prefer: Option<TabId>) -> Removed {
+        let preferred = prefer.filter(|tab| *tab != removed && order_before.contains(tab));
+        match preferred {
+            Some(tab) if self.active == Some(removed) => {
+                self.shown.retain(|shown| *shown != removed);
+                self.set_active(Some(tab));
+                Removed::Active(tab)
+            }
+            Some(_) | None => self.removed(order_before, removed),
+        }
+    }
+
+    /// Where asking for the settings tab goes: to the tab that holds
+    /// settings (`settings`, by id) while `order` has it, else after the
+    /// active tab. `None` with no tab to go after.
+    pub fn settings_target(&self, order: &[TabId], settings: Option<TabId>) -> Option<SettingsTarget> {
+        if let Some(tab) = settings.filter(|tab| order.contains(tab)) {
+            return Some(SettingsTarget::Focus(tab));
+        }
+        let active = self.active.filter(|active| order.contains(active))?;
+        Some(SettingsTarget::InsertAfter(active))
     }
 
     /// Makes the tab `pick` names in `order` the active one, and returns it;
@@ -422,6 +459,52 @@ mod tests {
         assert_eq!(ranked(&tabs), [2, 1, 3]);
         assert_eq!(tabs.removed(&order, TabId(12)), Removed::Active(TabId(11)), "the one before the last");
         assert_eq!(ranked(&tabs), [1, 2, 0]);
+    }
+
+    /// Asking for settings focuses the tab that has them, active or not,
+    /// else opens one after the active tab.
+    #[test]
+    fn settings_are_focused_when_open_and_inserted_after_the_active_tab_when_not() {
+        let order = [TabId(10), TabId(11), TabId(12)];
+        let tabs = Tabs::with(Some(TabId(11)));
+        assert_eq!(tabs.settings_target(&order, None), Some(SettingsTarget::InsertAfter(TabId(11))), "none open");
+        assert_eq!(tabs.settings_target(&order, Some(TabId(12))), Some(SettingsTarget::Focus(TabId(12))), "open, inactive");
+        assert_eq!(tabs.settings_target(&order, Some(TabId(11))), Some(SettingsTarget::Focus(TabId(11))), "open, active");
+        assert_eq!(
+            tabs.settings_target(&order, Some(TabId(77))),
+            Some(SettingsTarget::InsertAfter(TabId(11))),
+            "a settings tab that is gone is not focused"
+        );
+        assert_eq!(Tabs::default().settings_target(&[], None), None, "no tab to go after");
+    }
+
+    /// The tab that was active when settings opened takes over once they
+    /// close, while it is still open; otherwise the usual pick.
+    #[test]
+    fn closing_prefers_the_tab_settings_opened_from() {
+        let order = [TabId(10), TabId(11), TabId(12), TabId(13)];
+        // Settings (12) opened from 10, which is still open: 10, not the one after.
+        let mut tabs = Tabs::with(Some(TabId(12)));
+        assert_eq!(tabs.remove_preferring(&order, TabId(12), Some(TabId(10))), Removed::Active(TabId(10)));
+        assert_eq!(tabs.active(), Some(TabId(10)));
+        assert_eq!(tabs.recency(TabId(12)), 0, "the removed tab is forgotten");
+        // The tab it opened from was closed meanwhile: the usual pick.
+        let mut tabs = Tabs::with(Some(TabId(12)));
+        let without_origin = [TabId(11), TabId(12), TabId(13)];
+        assert_eq!(tabs.remove_preferring(&without_origin, TabId(12), Some(TabId(10))), Removed::Active(TabId(13)));
+        // The last tab: the one before, as `removed` has it.
+        let mut tabs = Tabs::with(Some(TabId(13)));
+        assert_eq!(tabs.remove_preferring(&order, TabId(13), None), Removed::Active(TabId(12)));
+        // The preferred tab is the last one left: it takes over.
+        let mut tabs = Tabs::with(Some(TabId(11)));
+        assert_eq!(tabs.remove_preferring(&[TabId(10), TabId(11)], TabId(11), Some(TabId(10))), Removed::Active(TabId(10)));
+        // Settings was the only tab.
+        let mut tabs = Tabs::with(Some(TabId(11)));
+        assert_eq!(tabs.remove_preferring(&[TabId(11)], TabId(11), Some(TabId(11))), Removed::Last);
+        assert_eq!(tabs.active(), None);
+        // An inactive settings tab closing leaves the active tab alone.
+        let mut tabs = Tabs::with(Some(TabId(13)));
+        assert_eq!(tabs.remove_preferring(&order, TabId(12), Some(TabId(10))), Removed::Active(TabId(13)));
     }
 
     #[test]

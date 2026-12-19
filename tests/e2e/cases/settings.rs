@@ -23,8 +23,9 @@ fn edit_shell(run: Run) -> Run {
 // cards' ring.)
 
 /// A list's ring (the profile list's and the theme list's): its width and
-/// height ranges in logical pixels.
-const LIST_RING: ((f32, f32), (f32, f32)) = ((300.0, 760.0), (100.0, 460.0));
+/// height ranges in logical pixels. The list fills the settings tab's body,
+/// which is the window's, not a modal frame's.
+const LIST_RING: ((f32, f32), (f32, f32)) = ((300.0, 960.0), (100.0, 620.0));
 
 /// The profile list shows its ring when the dialog opens; a pointer press
 /// hides it and a key (tab to the first button, then shift-tab back) shows
@@ -51,7 +52,7 @@ pub fn focus_rings(ctx: &Ctx) -> Result<Outcome> {
         out.dump.focus_stop,
         out.dump.modality
     );
-    let scale = out.dump.grid()?.scale;
+    let scale = out.dump.scale()?;
     let (w, h) = LIST_RING;
     shots.expect_ring(ctx, "the profile list on open", ("profiles-open", "profiles-pointer"), scale, w, h)?;
     shots.expect_ring(ctx, "the profile list after a key", ("profiles-pointer", "profiles-tabbed"), scale, w, h)?;
@@ -71,7 +72,7 @@ pub fn editor_select_ring(ctx: &Ctx) -> Result<Outcome> {
     let settings = out.dump.settings.as_deref().unwrap_or("");
     ensure!(settings.contains("mode=editor name=\"Shell\" field=\"Remote\""), "dialog state: {settings:?}");
     ensure!(out.dump.focus_stop.as_deref() == Some("Remote"), "focus stop: {:?}", out.dump.focus_stop);
-    let scale = out.dump.grid()?.scale;
+    let scale = out.dump.scale()?;
     shots.expect_ring(ctx, "the Remote select", ("remote-key", "remote-pointer"), scale, (150.0, 700.0), (36.0, 48.0))?;
     Ok(Outcome::Pass)
 }
@@ -100,7 +101,7 @@ pub fn section_list(ctx: &Ctx) -> Result<Outcome> {
     let out = run.dump_at(step_time(3) + 0.8).run()?;
     expect_on_sections(&out, "shift-tab from the profile list")?;
     ensure!(shown_section(&out) == "Profiles", "section {:?}", out.dump.settings);
-    let scale = out.dump.grid()?.scale;
+    let scale = out.dump.scale()?;
     shots.expect_ring(ctx, "the section list", ("sections-key", "sections-pointer"), scale, (120.0, 140.0), (28.0, 46.0))?;
     Ok(Outcome::Pass)
 }

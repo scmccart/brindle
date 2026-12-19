@@ -1299,11 +1299,11 @@ impl ProfilesState {
         self.mode = Mode::List;
     }
 
-    /// Escape: closes in the list, discards in the editor, keeps the
+    /// Escape: nothing in the list, discards in the editor, keeps the
     /// profile when asked about deleting it.
     pub fn cancel(&mut self) -> Step {
         match self.mode {
-            Mode::List => Step::Close,
+            Mode::List => Step::Nothing,
             Mode::Editor(_) => {
                 self.discard();
                 Step::Nothing
@@ -1408,7 +1408,6 @@ impl ProfilesState {
             Btn::Save => matches!(self.editor_result(), Some(Ok(_))),
             Btn::Cancel
             | Btn::Apply
-            | Btn::Close
             | Btn::Keep
             | Btn::ConfirmDelete
             | Btn::Clear
@@ -1878,9 +1877,6 @@ impl SettingsDialog {
                     this.step(step, window, cx);
                 }))
                 .child(div().flex_1())
-                .child(self.button(Btn::Close, "Close", ButtonVariant::Default, cx, |_, _, cx| {
-                    cx.emit(gpui::DismissEvent)
-                }))
         };
 
         div()
@@ -2268,7 +2264,6 @@ theme = "gone"
         fn take(&mut self, state: &mut ProfilesState, step: Result<Step, String>) -> Result<bool, String> {
             match step? {
                 Step::Nothing => Ok(false),
-                Step::Close => panic!("the dialog closed"),
                 Step::Write(edit) => {
                     let (text, applied) = config_edit::edited(self.text.as_deref(), |doc| edit.apply(doc))?;
                     self.text = Some(text);

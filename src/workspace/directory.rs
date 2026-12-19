@@ -23,7 +23,7 @@ use crate::picker::Palette;
 use crate::server::Host;
 use crate::server::client::{DirsError, shared};
 use crate::session::{AgentOptionsStore, RecentStore};
-use crate::start_dir::remote_default;
+use crate::start_dir::{Requested, remote_default};
 use crate::terminal::process::LOCAL_PATH_STYLE;
 use crate::zone_view::{NewAgent, NewTerminal, SplitAxis, ZoneSpec, ZoneStart};
 
@@ -122,7 +122,6 @@ impl Workspace {
             Overlay::Closed
             | Overlay::SessionsOpening(_)
             | Overlay::Palette { .. }
-            | Overlay::Settings
             | Overlay::ProfileMenu
             | Overlay::ContextMenu { .. }
             | Overlay::CloseConfirm { .. }
@@ -277,5 +276,39 @@ impl Workspace {
         };
         self.directory_confirmed(ix, window, cx);
         true
+    }
+}
+
+/// What a new tab that follows the active tab asks for: the directory of
+/// that tab's active zone (`active`, which `Workspace::active_cwd_for`
+/// reads), or nothing when there is none to read: the active tab is the
+/// settings tab, which holds no terminal (OpenSpec change
+/// `settings-in-a-tab`, decision 6), or its zone runs elsewhere. With
+/// nothing asked for, the start falls to the profile's `cwd`, then home
+/// ([`crate::start_dir`]).
+pub(super) fn followed(active: Option<PathBuf>) -> Option<Requested> {
+    active.map(Requested::active)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::start_dir::{Inputs, Source, local_start};
+
+    fn started(active: Option<PathBuf>, profile_cwd: Option<&str>) -> Option<(String, Source)> {
+        let requested = followed(active);
+        let inputs = Inputs { requested: requested.as_ref(), profile_cwd };
+        local_start(&inputs, Some("/home/me")).map(|start| (start.dir, start.source))
+    }
+
+    /// A new tab opened from the settings tab has no terminal's directory
+    /// to follow: the profile's `cwd`, else home.
+    #[test]
+    fn a_tab_opened_from_the_settings_tab_starts_in_its_profiles_directory_or_home() {
+        assert_eq!(started(None, Some("/work")), Some(("/work".into(), Source::Profile)));
+        assert_eq!(started(None, None), Some(("/home/me".into(), Source::Home)));
+        // From a terminal tab it still follows that terminal, unless the profile pins a directory.
+        assert_eq!(started(Some("/srv".into()), None), Some(("/srv".into(), Source::ActiveZone)));
+        assert_eq!(started(Some("/srv".into()), Some("/work")), Some(("/work".into(), Source::Profile)));
     }
 }

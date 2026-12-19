@@ -38,11 +38,11 @@ available) and its Direct3D 11 renderer on Windows.
   same icon marks a tab whose program runs elevated (labelled Administrator).
 - **Pointer shapes** from OSC 22, with kitty's stack and queries: a resize
   pointer over an editor's split border, a hand over a button.
-- **Themes**: five built in, plus your own. The settings dialog (ctrl-shift-,)
-  previews themes live on your open tabs and has an editor for custom themes.
+- **Themes**: five built in, plus your own. The settings (ctrl-shift-,) open in a tab of their own and
+  preview themes live on your open tabs and has an editor for custom themes.
 - **Fonts**: the terminal font's family, size and line height, and the family of
   the tab strip, dialogs and menus, picked from your installed fonts in the
-  settings dialog with a live preview.
+  settings with a live preview.
 
 ## Remote hosts and containers
 
@@ -863,7 +863,7 @@ The `⌄` button at the end of the tab strip opens the profile menu: every profi
 in config order, each with what it runs and its ctrl-alt-N key. Up/down move,
 enter opens the profile in a new tab, typing jumps to a profile whose name
 starts with the text, and escape, a click outside or `⌄` again closes the menu.
-It ends with Settings, which opens the settings dialog.
+It ends with Settings, which opens the settings tab (or goes to it, when it is open).
 The ctrl-shift-space list is the one to use to filter by name.
 
 Right-clicking a tab makes it the active tab and opens its menu at the pointer:
@@ -883,8 +883,15 @@ and `focus_tab_strip` to put keyboard focus on the tab strip, where left/right
 (wrapping), home and end switch tabs and enter or escape go back to the
 terminal.
 
-The settings dialog has four sections: Profiles, Theme, Fonts and Clipboard. The section
-list is the dialog's first Tab stop (shift-tab from where the dialog opens):
+The settings open in a tab of their own, after the tab you were on, and opening them
+again goes to that tab rather than opening a second. Saving or applying keeps the tab
+open, and so does escape (which only steps back inside a section); closing the tab
+(ctrl-shift-w, or its close button) ends any theme or font preview and drops what
+you had not saved, then goes back to the tab you opened the settings from. The settings
+tab is not recorded when Brindle quits, so a restored window opens without it.
+
+The settings have six sections: Profiles, Remotes, Theme, Fonts, Clipboard and Usage. The section
+list is the first Tab stop (shift-tab from where the dialog opens):
 there up/down change the section at once (wrapping) and home/end go to the
 first or last, then tab goes into the section. ctrl-tab and ctrl-pagedown
 (next) and ctrl-shift-tab and ctrl-pageup (previous) change it from anywhere in
@@ -933,16 +940,15 @@ running zones no further than their theme and font size: a running agent keeps
 its settings, and new zones, continued conversations and splits take the
 saved ones, with starting options applying to new conversations.
 
-In both editors, tab and shift-tab move through the fields, then the buttons and
-the dialog's close button, then the section list, and wrap around without
-leaving the dialog (up and
+In both editors, tab and shift-tab move through the fields, then the buttons, then the
+section list, and wrap around without leaving the settings (up and
 down don't move between fields). Enter saves from a text field or a checkbox;
 on a focused button, enter or space presses that button alone. A choice field (a profile's theme or remote, or a remote's type or
 container engine) works like a select: enter, space, up or down opens its menu, where
 up/down move, enter picks and escape closes the menu; left and right do nothing.
-Otherwise escape discards the editor's changes and goes back to the list.
-The dialog's close button (×) closes the whole dialog from anywhere, dropping unsaved changes, as ctrl-shift-, does. A
-click outside the dialog doesn't close it.
+Otherwise escape discards the editor's changes and goes back to the list; in a list it
+does nothing (it never closes the tab). Closing the tab (its close button or
+ctrl-shift-w) drops unsaved changes from anywhere.
 
 The Fonts section has four fields, always editable: Terminal font, Size, Line
 height and UI font. A font field shows the first installed family of its
@@ -951,12 +957,12 @@ searchable list of your installed families (the terminal font's lists the
 monospace ones first, once Brindle has measured them): type to filter, up/down
 move, enter picks and escape closes the list. Every valid change shows in the
 window at once, a profile's own font size still winning on its tabs. Apply (or
-enter in Size or Line height) writes the changed values and closes the dialog:
+enter in Size or Line height) writes the changed values and stays on the section:
 a chosen family goes to the front of that table's `family` list, keeping the
 others after it as fallbacks, and "Default" removes the list. Cancel, escape
 or another section drop the changes.
 
-The Clipboard section has two switches, which apply to terminals: Copy on select (`copy_on_select`; an agent zone's conversation copies only on Copy, as its hint says) and Right-click pastes (`right_click = "paste"`, which pastes over a selection too, clearing it; see [Clipboard](#clipboard)). Apply (or enter) writes the changed ones and closes the dialog, and open tabs follow at once; Cancel, escape or another section drop the changes.
+The Clipboard section has two switches, which apply to terminals: Copy on select (`copy_on_select`; an agent zone's conversation copies only on Copy, as its hint says) and Right-click pastes (`right_click = "paste"`, which pastes over a selection too, clearing it; see [Clipboard](#clipboard)). Apply (or enter) writes the changed ones, and open tabs follow at once; Cancel, escape or another section drop the changes.
 
 Plain `ctrl-<letter>` always goes to the program, so a program's own keys (tmux's prefix, say) work as usual.
 
