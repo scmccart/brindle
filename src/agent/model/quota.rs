@@ -330,11 +330,29 @@ pub fn section_pools(quota: &QuotaSnapshot, agent: &str) -> Vec<SectionPool> {
 /// The shortest time between two of a zone's asks for its limits.
 pub const ASK_EVERY: u64 = 60;
 
+/// What a `QUOTA_READ` names to read `profile`'s limits with (OpenSpec
+/// change `agents-usage-antigravity`, decisions 1 and 4): its name, its
+/// program and its environment, for an agent profile whose program is
+/// `agy`; none for any other. The Usage section names each such profile
+/// of a host, and a zone its own beside its session.
+pub fn quota_reader(profile: &crate::config::Profile) -> Option<brindle_remote_protocol::client::QuotaReader> {
+    if profile.kind() != crate::config::ProfileKind::Agent {
+        return None;
+    }
+    let program = profile.command.as_deref().filter(|program| brindle_remote_protocol::client::names_agy(program))?;
+    Some(brindle_remote_protocol::client::QuotaReader {
+        profile: profile.name.clone(),
+        program: program.to_owned(),
+        env: profile.env.clone(),
+    })
+}
+
 /// When a zone asks its host to read its agent's limits by the agent's
 /// own CLI (OpenSpec change `agents-usage-antigravity`, decision 4): only
 /// for Antigravity (its program is `agy`), when the zone is shown and when
 /// a turn ends while it is shown, never while hidden, and at most once an
-/// [`ASK_EVERY`]. Pure: the view says what happened and when (`fcis R2`).
+/// [`ASK_EVERY`]. Pure: the zone, told by its workspace whether it shows,
+/// says what happened and when (`fcis R2`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct QuotaAsk {
     /// The agent's limits are read this way.

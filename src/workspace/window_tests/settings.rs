@@ -1357,6 +1357,43 @@ mod usage {
         core.stop();
     }
 
+    /// The spec's "No zone open": with no Antigravity zone open, the config's
+    /// Antigravity profile runs a fake `agy` printing the captured `agy
+    /// usage --json`; opening "Usage" shows its groups as the profile's
+    /// pools, with no failure.
+    #[cfg(unix)]
+    #[test]
+    fn the_usage_section_shows_antigravitys_groups_with_no_zone_open() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use crate::settings_dialog::LimitsRead;
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("remote-agent/src/usage/agy/fixtures/usage-json.stdout.txt");
+        let Some((mut core, mut w)) = after_a_turn_under("usage-agy-read", |core| {
+            let bin = core.work().join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let agy = bin.join("agy");
+            std::fs::write(&agy, format!("#!/bin/sh\n/bin/cat '{}'\n", fixture.display())).unwrap();
+            std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+            format!(
+                "{CONFIG}\n[[profiles]]\nname = \"Antigravity\"\ntype = \"agent\"\ncommand = {:?}\nenv = {{ PATH = {:?} }}\n",
+                agy.display().to_string(),
+                format!("{}:/usr/bin:/bin", bin.display()),
+            )
+        }) else {
+            return;
+        };
+        w.actions(&["open_settings", "settings_section_last"]);
+        let limits = w.ws.read_with(w.cx, |ws, cx| ws.settings.view().expect("the dialog is open").read(cx).usage_limits());
+        let read = limits.iter().find(|shown| shown.profile == "Antigravity");
+        let Some(read) = read else { panic!("the profile's read: {limits:?}\n{}", core.logs()) };
+        let LimitsRead::Pools { pools } = &read.read else { panic!("not its pools: {read:?}") };
+        let names: Vec<&str> = pools.iter().map(|pool| pool.pool.name.as_str()).collect();
+        assert_eq!(names, ["Gemini Models", "Claude and GPT models"], "{read:?}");
+        assert_eq!(read.failed, None);
+        drop(w);
+        core.stop();
+    }
+
     /// The Usage section's host counts: how many it lists now.
     fn hosts_listed(w: &mut Window) -> usize {
         w.ws.read_with(w.cx, |ws, cx| ws.settings.view().expect("the dialog is open").read(cx).usage_hosts_listed())

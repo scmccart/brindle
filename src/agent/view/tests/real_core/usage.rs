@@ -364,8 +364,8 @@ fn copilot_credits_show_in_the_cost_row() {
 
 /// OpenSpec change `agents-usage-antigravity`, task 5.1: an agent named as
 /// Antigravity run through a fake `agy` (a shell script, so a Linux case),
-/// its model `gemini-3-pro`: a turn that ends while the window is
-/// inactive asks nothing; the window activated, the zone asks, the core
+/// its model `gemini-3-pro`: a turn that ends while the zone is hidden
+/// asks nothing; the zone shown, it asks, the core
 /// runs `agy usage --json`, and the Context card shows the Gemini group's
 /// windows by its label, not the other group's.
 #[cfg(unix)]
@@ -418,14 +418,15 @@ fn antigravitys_group_fills_the_context_card_once_shown_and_a_hidden_zone_asks_n
     request.command = agy.display().to_string();
     request.env.insert("PATH".into(), format!("{}:/usr/bin:/bin", bin.display()));
     let mut real = Real::with_request(core, files, request, Some("hi"), None);
-    real.cx.deactivate_window();
     real.until_running();
     real.until(&[ENDED]);
     let agent = real.agent.clone();
     assert!(!real.cx.update(|_, cx| agent.read(cx).quota_asked()), "a hidden zone asks nothing");
     assert!(!calls.exists(), "nothing ran");
 
-    real.cx.update(|window, _| window.activate_window());
+    // Its workspace says it shows (`Workspace::follow_shown_zones`, whose
+    // window test is `an_antigravity_zone_asks_while_its_tab_is_shown`).
+    real.cx.update(|_, cx| agent.update(cx, |agent, cx| agent.set_shown(true, crate::agent::view::wall_now(), cx)));
     real.cx.run_until_parked();
     real.until(&["source=quota"]);
     let view = real.view.clone();

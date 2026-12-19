@@ -1040,16 +1040,8 @@ impl AgentView {
         };
         background_menu.update(cx, |menu, _| menu.set_hit_targets(|ix| hit_name(AgentHit::BackgroundItem(ix))));
         let area = prompt.read(cx).area().clone();
-        let conversation_focus = cx.focus_handle();
         let subscriptions = vec![
-            cx.subscribe_in(&agent, window, |this, _, update: &AgentUpdate, window, cx| this.on_update(update, window, cx)),
-            // The zone shown asks for Antigravity's limits (OpenSpec change
-            // `agents-usage-antigravity`, decision 4): its tab selected
-            // focuses its prompt or its subagent's conversation, and its
-            // window focused while it holds the focus.
-            cx.on_focus_in(&prompt.read(cx).focus_handle(cx), window, |this, window, cx| this.follow_visible(window, cx)),
-            cx.on_focus_in(&conversation_focus, window, |this, window, cx| this.follow_visible(window, cx)),
-            cx.observe_window_activation(window, |this, window, cx| this.follow_visible(window, cx)),
+            cx.subscribe_in(&agent, window, |this, _, update: &AgentUpdate, _, cx| this.on_update(update, cx)),
             cx.observe_in(&agent, window, |this, _, window, cx| this.sync(window, cx)),
             // The continue offer reads the config's profiles: an edit can
             // take the button away or bring it back. A zoom, a font
@@ -1086,7 +1078,7 @@ impl AgentView {
             subagent_epoch: 0,
             subagent_earlier: Earlier::None,
             shown_which: Which::Main,
-            conversation_focus,
+            conversation_focus: cx.focus_handle(),
             background_menu,
             background_label,
             sheet_stop: cx.focus_handle(),
@@ -1751,27 +1743,8 @@ impl AgentView {
         Settings::get(cx).font_size(self.font_size_override)
     }
 
-    /// Whether the zone is in front of the user: its window active and one
-    /// of its stops focused (`agents-usage-antigravity`, decision 4).
-    fn is_shown(&self, window: &Window, cx: &App) -> bool {
-        window.is_window_active() && self.stops(cx).iter().any(|stop| stop.is_focused(window))
-    }
-
-    /// Focus came into the zone, or its window was activated or left: a
-    /// zone now shown tells its agent, which asks for Antigravity's limits
-    /// when due.
-    fn follow_visible(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_shown(window, cx) {
-            self.agent.update(cx, |agent, _| agent.zone_shown(wall_now()));
-        }
-    }
-
-    fn on_update(&mut self, update: &AgentUpdate, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_update(&mut self, update: &AgentUpdate, cx: &mut Context<Self>) {
         match update {
-            AgentUpdate::TurnEnded => {
-                let shown = self.is_shown(window, cx);
-                self.agent.update(cx, |agent, _| agent.turn_ended(shown, wall_now()));
-            }
             AgentUpdate::Splices(splices) => self.scroller.update(cx, |scroller, cx| {
                 for splice in splices {
                     scroller.splice(splice.range.clone(), splice.count, cx);

@@ -185,9 +185,13 @@ impl AgentLink {
 
     /// Asks the session's host to read its agent's limits by the agent's
     /// own CLI (`QUOTA_READ` naming the session, OpenSpec change
-    /// `agents-usage-antigravity`): the read reaches the conversation.
-    pub fn ask_quota(&self) -> Result<brindle_remote_protocol::RequestId, NotSent> {
-        self.0.ask_quota()
+    /// `agents-usage-antigravity`) and the zone's profile's `reader`: the
+    /// read reaches the conversation.
+    pub fn ask_quota(
+        &self,
+        reader: Option<brindle_remote_protocol::client::QuotaReader>,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.ask_quota(reader)
     }
 
     /// Asks the agent to stop background task `task` (`AGENT_STOP_TASK`),
@@ -397,7 +401,10 @@ impl AgentLink {
         match *self {}
     }
 
-    pub fn ask_quota(&self) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+    pub fn ask_quota(
+        &self,
+        _reader: Option<brindle_remote_protocol::client::QuotaReader>,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 

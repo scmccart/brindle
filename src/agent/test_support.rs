@@ -121,8 +121,9 @@ pub enum Call {
     /// `AGENT_STOP_TASK` of a background task.
     StopTask(String),
     /// `QUOTA_READ` naming the session (OpenSpec change
-    /// `agents-usage-antigravity`).
-    AskQuota,
+    /// `agents-usage-antigravity`), and the profile of the reader it
+    /// names with it, if any.
+    AskQuota(Option<String>),
     /// `AGENT_GOAL` with its action.
     Goal(GoalAction),
     /// `AGENT_PERMISSION` naming a subagent thread: the thread, the entry
@@ -311,8 +312,8 @@ impl Requests for FakeRequests {
         self.record(Call::FetchIn(thread, before, max_bytes))
     }
 
-    fn ask_quota(&self) -> Result<RequestId, NotSent> {
-        self.record(Call::AskQuota)
+    fn ask_quota(&self, reader: Option<brindle_remote_protocol::client::QuotaReader>) -> Result<RequestId, NotSent> {
+        self.record(Call::AskQuota(reader.map(|reader| reader.profile)))
     }
 }
 

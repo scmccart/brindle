@@ -735,6 +735,9 @@ pub struct Workspace {
     /// Gives the window the app icon again when its scale changes (a move
     /// to another monitor), whose sizes follow it (`themed-app-icon`).
     _icon_scale_subscription: Subscription,
+    /// The window activated or left: its active tab's agent zones show or
+    /// hide (`agents-usage-antigravity`, decision 4).
+    _activation_subscription: Subscription,
     /// How the window's zones start their agents' sessions, handed to each
     /// tab's zones for their splits ([`Starts`]).
     starts: Starts,
@@ -818,6 +821,7 @@ impl Workspace {
             notice_expiry: Task::ready(()),
             _notify_subscription: notify_subscription,
             _icon_scale_subscription: icon_scale_subscription,
+            _activation_subscription: cx.observe_window_activation(window, |this, window, cx| this.follow_shown_zones(window, cx)),
             starts,
         };
         // A close the window manager or Windows asks for (its close button,
@@ -1759,6 +1763,9 @@ impl Workspace {
                 // And when a zone closed, which may be the one the close
                 // confirmation asks about.
                 self.drop_stale_confirm(window, cx);
+                // And when a split or a replaced agent brought a zone in,
+                // which is shown if its tab is.
+                self.follow_shown_zones(window, cx);
             }
         }
     }
@@ -1904,7 +1911,7 @@ impl Workspace {
     /// open, gives its terminal focus. Nothing happens when there is no such
     /// tab.
     fn activate(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.select(pick, cx) {
+        if !self.select(pick, window, cx) {
             return;
         }
         if !self.has_overlay(cx) {
@@ -1912,16 +1919,41 @@ impl Workspace {
         }
     }
 
-    /// Shows the tab `pick` names without moving focus: its bell clears.
-    /// False, changing nothing, when there is no such tab.
-    fn select(&mut self, pick: Pick, cx: &mut Context<Self>) -> bool {
+    /// Shows the tab `pick` names without moving focus: its bell clears,
+    /// and its agent zones are told they show. False, changing nothing,
+    /// when there is no such tab.
+    fn select(&mut self, pick: Pick, window: &Window, cx: &mut Context<Self>) -> bool {
         let order = self.order();
         let Some(id) = self.strip.pick(&order, pick) else { return false };
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
             tab.bell = false;
         }
+        self.follow_shown_zones(window, cx);
         cx.notify();
         true
+    }
+
+    /// Tells every agent zone whether it is shown: in the active tab while
+    /// the window is active, focused or not (OpenSpec change
+    /// `agents-usage-antigravity`, decision 4). A zone coming into view
+    /// asks its host for Antigravity's limits when due, and one shown asks
+    /// again at a turn's end. Called when the active tab changes, when the
+    /// window is activated or left, and when a tab's zones change.
+    fn follow_shown_zones(&self, window: &Window, cx: &mut App) {
+        let active = self.strip.active().filter(|_| window.is_window_active());
+        let mut agents = Vec::new();
+        for tab in &self.tabs {
+            let shown = Some(tab.id) == active;
+            for zone in tab.zones.read(cx).zones_in_order() {
+                if let Some(view) = zone.content.agent_view() {
+                    agents.push((view.read(cx).agent().clone(), shown));
+                }
+            }
+        }
+        let now = crate::agent::view::wall_now();
+        for (agent, shown) in agents {
+            agent.update(cx, |agent, cx| agent.set_shown(shown, now, cx));
+        }
     }
 
     /// Focuses the active tab's terminal (the tab's own focus handle).
@@ -1942,7 +1974,7 @@ impl Workspace {
         match request.by {
             Modality::Pointer => self.activate(pick, window, cx),
             Modality::Keyboard => {
-                self.select(pick, cx);
+                self.select(pick, window, cx);
             }
         }
     }

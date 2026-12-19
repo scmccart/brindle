@@ -11,9 +11,9 @@
 
 use std::collections::BTreeMap;
 
-use brindle_remote_protocol::client::{QuotaReader, UsageFigures, UsageLedger, UsageLimits, names_agy};
+use brindle_remote_protocol::client::{QuotaReader, UsageFigures, UsageLedger, UsageLimits};
 
-use crate::config::{Config, ProfileKind};
+use crate::config::Config;
 
 use crate::agent::model::{
     EpochSeconds, LimitWindow, STALE_AFTER, SectionPool, Spend, WindowStatus, claude_limits, codex_limits, cost_label,
@@ -218,17 +218,14 @@ pub struct ShownFailure {
 /// agents run on `host`, as the readers the section's `QUOTA_READ` names
 /// (OpenSpec change `agents-usage-antigravity`, decision 4): each with its
 /// program and its own `env`, which the host puts over its own. A profile
-/// whose remote can't be used targets no host.
+/// whose remote can't be used targets no host. Each is the zone's own
+/// reader of that profile (`agent::model::quota_reader`).
 pub fn quota_readers(config: &Config, host: &Host) -> Vec<QuotaReader> {
     config
         .profiles
         .iter()
-        .filter(|profile| profile.kind() == ProfileKind::Agent)
         .filter(|profile| Host::of(config, profile).is_ok_and(|on| on == *host))
-        .filter_map(|profile| {
-            let program = profile.command.as_deref().filter(|program| names_agy(program))?;
-            Some(QuotaReader { profile: profile.name.clone(), program: program.to_owned(), env: profile.env.clone() })
-        })
+        .filter_map(crate::agent::model::quota_reader)
         .collect()
 }
 

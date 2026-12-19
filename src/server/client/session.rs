@@ -460,9 +460,9 @@ impl Session {
     }
 
     /// Asks the core to read the session's agent's limits by its own CLI
-    /// (`QUOTA_READ` naming it), as [`Running::ask_quota`].
-    pub fn ask_quota(&self) -> Result<RequestId, NotSent> {
-        self.running(|running| running.ask_quota())
+    /// (`QUOTA_READ` naming it, and `reader`), as [`Running::ask_quota`].
+    pub fn ask_quota(&self, reader: Option<brindle_remote_protocol::client::QuotaReader>) -> Result<RequestId, NotSent> {
+        self.running(|running| running.ask_quota(reader))
     }
 
     /// Asks the agent to stop background task `task` (`AGENT_STOP_TASK`),

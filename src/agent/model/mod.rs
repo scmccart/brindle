@@ -125,7 +125,7 @@ pub use limits::{LimitWindow, WindowStatus, claude_limits, codex_limits, time_le
 // And the agent's quota, every pool (OpenSpec change `agents-quota-status`).
 pub use quota::{STALE_AFTER, SectionPool, section_pools};
 // When a zone asks for Antigravity's limits (`agents-usage-antigravity`).
-pub use quota::QuotaAsk;
+pub use quota::{QuotaAsk, quota_reader};
 #[cfg(test)]
 pub use limits::LimitSection;
 #[cfg(test)]

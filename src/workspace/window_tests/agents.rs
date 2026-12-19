@@ -659,6 +659,51 @@ fn an_agent_zones_palette_lists_its_commands_and_a_terminals_none_of_them() {
     }
 }
 
+/// Two Antigravity agent profiles (their program `agy`) and Fake.
+const ANTIGRAVITY: &str = "[[profiles]]\nname = \"Shell\"\n\n\
+    [[profiles]]\nname = \"Antigravity\"\ntype = \"agent\"\ncommand = \"agy\"\nargs = [\"acp\"]\n\n\
+    [[profiles]]\nname = \"Antigravity 2\"\ntype = \"agent\"\ncommand = \"/opt/bin/agy\"\nargs = [\"acp\"]\n";
+
+/// OpenSpec change `agents-usage-antigravity`, decision 4, "shown" being
+/// its tab selected in an active window, focused or not: two Antigravity
+/// tabs, the second split, in a window not yet active ask nothing; the
+/// window activated, both zones of the selected tab ask, the one without
+/// the focus too, each naming its profile's reader; the other tab
+/// selected, its zone asks; a turn of a zone now hidden ends and it asks
+/// nothing.
+#[test]
+fn an_antigravity_zone_asks_while_its_tab_is_shown() {
+    let mut f = FakeAgents::linked(ANTIGRAVITY, dirs::home_dir().expect("a home directory"));
+    f.w.launch_profile("Antigravity");
+    f.w.launch_profile("Antigravity 2");
+    f.w.action("split_agent_right");
+    f.w.choose_home_directory();
+    assert_eq!(f.starts.take_agents().len(), 3, "three zones started");
+    for n in 0..3 {
+        f.feed(n, &[ready()]);
+    }
+    assert_eq!(f.w.tabs(), (3, Some(2)), "the second Antigravity tab in front");
+    assert_eq!(f.w.line("zones").as_deref(), Some("count=2 active=2"), "the split's zone holds the focus");
+    assert_eq!((f.calls(0), f.calls(1), f.calls(2)), (vec![], vec![], vec![]), "an inactive window's zones ask nothing");
+
+    f.w.activate();
+    let second = Call::AskQuota(Some("Antigravity 2".into()));
+    assert_eq!((f.calls(1), f.calls(2)), (vec![second.clone()], vec![second]), "the selected tab's zones ask");
+    assert_eq!(f.calls(0), [], "a tab not selected asks nothing");
+
+    f.w.action("activate_tab_2");
+    assert_eq!(f.calls(0), [Call::AskQuota(Some("Antigravity".into()))], "selected, the first asks");
+    f.feed(1, &[working(), ended()]);
+    assert_eq!(f.calls(1), [], "a hidden zone's turn end asks nothing");
+
+    // A zone a split brings into the shown tab is shown.
+    f.w.action("split_agent_right");
+    f.w.choose_home_directory();
+    assert_eq!(f.starts.take_agents().len(), 1, "the split's zone started");
+    f.feed(3, &[ready()]);
+    assert_eq!(f.calls(3), [Call::AskQuota(Some("Antigravity".into()))], "the split's zone asks");
+}
+
 /// A tool call `call_1` reading `main.rs`, as entry 2, with `status`.
 fn reading(status: ToolStatus) -> Event {
     added(2, Entry::tool("call_1".into(), "Read main.rs".into(), ToolKind::Read, status))
