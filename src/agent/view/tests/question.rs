@@ -181,7 +181,7 @@ fn tab_walks_the_cards_controls_then_skip_and_submit() {
         f.cx.simulate_keystrokes("tab");
         stops.push(f.stop().unwrap_or_default());
     }
-    assert_eq!(stops, ["question:3:field:name", "question:3:option:db=pg", "question:3:other:db", "question:3:skip"]);
+    assert_eq!(stops, ["question:3:field:name", "question:3:option:db=pg", "question:3:other:db", "question:3:cancel"]);
     assert_eq!(f.question_handle(3, QuestionPart::Submit), None, "disabled until valid");
     // A pick shows the note box, a stop after the Other input.
     f.cx.simulate_keystrokes("shift-tab shift-tab");
@@ -278,7 +278,7 @@ fn a_refused_reply_shows_its_reason_beside_the_cards_buttons() {
     let mut f = Fixture::active();
     f.feed(&[ready(), added(1, user("hi")), working(), said(), added(3, ask(None, vec![db()]))]);
     assert!(f.cx.debug_bounds("field-error").is_none());
-    let skip = f.question_handle(3, QuestionPart::Skip).expect("Skip");
+    let skip = f.question_handle(3, QuestionPart::Cancel).expect("Skip");
     f.focus(&skip);
     f.cx.simulate_keystrokes("enter");
     f.settle();
@@ -326,7 +326,7 @@ fn an_answered_question_is_its_summary_row() {
         replied(6, QuestionOutcome::Withdrawn),
     ]);
     let blocks = f.block_texts();
-    assert_eq!(summary(&blocks, 4).as_deref(), Some("Skipped"));
+    assert_eq!(summary(&blocks, 4).as_deref(), Some("Declined"));
     assert_eq!(summary(&blocks, 5).as_deref(), Some("Cancelled"));
     assert_eq!(summary(&blocks, 6).as_deref(), Some("No longer needed"));
 }
@@ -427,7 +427,7 @@ fn the_cards_controls_read_their_required_state_and_errors() {
         stops.into_iter().find(|(stop, _)| is_db(stop)).map(|(_, handle)| handle)
     });
     let mac = f.question_handle(3, QuestionPart::Option("os".into(), "mac".into()));
-    let skip = f.question_handle(3, QuestionPart::Skip);
+    let skip = f.question_handle(3, QuestionPart::Cancel);
     for handle in [group, mac, skip] {
         f.focus(&handle.expect("a stop"));
         f.settle();

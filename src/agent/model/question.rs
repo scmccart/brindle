@@ -4,6 +4,11 @@
 //! values a submit sends, the option preview shown and where, and the
 //! summary of an answered question.
 //!
+//! Every form is one stepped card (OpenSpec change `agents-question-steps`):
+//! the draft holds the step shown, [`steps`] is the one list every move
+//! reads, and the card's step tabs, review rows, buttons and first stop are
+//! pure functions of the form and the draft.
+//!
 //! GPUI-free and pure: the zone keeps one draft per waiting question by
 //! entry ([`super::ChatModel`]) and drops it when the question gets its
 //! outcome, so another client's answer collapses this one's card too. The
@@ -15,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use brindle_ui::{Inline, RichBlock};
+use gpui::Keystroke;
 use serde_json::Value;
 
 use crate::agent::markdown;
@@ -72,10 +78,33 @@ pub enum FieldEdit {
     OtherToggled,
 }
 
+/// A step of a question: what its card shows now (decision 1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuestionStep {
+    /// The key of the field shown.
+    Field(String),
+    /// The review of every answer: in [`steps`] only from two fields up.
+    Review,
+}
+
+/// The form's steps in order: a `Field` per field, then `Review` when the
+/// form has two or more fields (decision 1). The one source of every move.
+/// A form of no field (which a decoder doesn't make) has one step, of no
+/// field: the key `""`, which no field holds.
+pub fn steps(form: &Form) -> Vec<QuestionStep> {
+    let mut steps: Vec<QuestionStep> = form.fields.iter().map(|field| QuestionStep::Field(field.key.clone())).collect();
+    match steps.len() {
+        0 => steps.push(QuestionStep::Field(String::new())),
+        1 => {}
+        _ => steps.push(QuestionStep::Review),
+    }
+    steps
+}
+
 /// A waiting question's draft: a value per field, starting from the
 /// defaults, the fields the person has left (`touched`), whether `Submit`
-/// was pressed, and the option the card's focus is on, which the preview
-/// follows.
+/// was pressed, the option the card's focus is on, which the preview
+/// follows, and the step shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuestionDraft {
     pub fields: BTreeMap<String, FieldDraft>,
@@ -83,13 +112,30 @@ pub struct QuestionDraft {
     pub submitted: bool,
     /// The focused option, as its field's key and its value.
     pub focused: Option<(String, String)>,
+    /// The step shown: private, so it is always a member of [`steps`] of
+    /// the form, and every write goes through [`next`], [`back`], [`jump`]
+    /// and [`neighbour`] (`types R1`).
+    step: QuestionStep,
 }
 
 impl QuestionDraft {
-    /// A fresh draft of `form`: each field at its default.
+    /// A fresh draft of `form`: each field at its default, on the first
+    /// step.
     pub fn new(form: &Form) -> Self {
         let fields = form.fields.iter().map(|field| (field.key.clone(), default_of(field))).collect();
-        Self { fields, touched: BTreeSet::new(), submitted: false, focused: None }
+        let step = steps(form).swap_remove(0);
+        Self { fields, touched: BTreeSet::new(), submitted: false, focused: None, step }
+    }
+
+    /// The step shown.
+    pub fn step(&self) -> &QuestionStep {
+        &self.step
+    }
+
+    /// The step shown's place in `steps`; the first when the key names no
+    /// field.
+    fn at(&self, steps: &[QuestionStep]) -> usize {
+        steps.iter().position(|step| *step == self.step).unwrap_or(0)
     }
 
     /// Applies `edit` to field `key` of `form`; an edit that doesn't fit
@@ -345,9 +391,438 @@ pub fn shown_problems(form: &Form, draft: &QuestionDraft) -> BTreeMap<String, Fi
     problems
 }
 
-/// Whether `Submit` is enabled: no field breaks its rules.
+/// Whether a press of `Submit` would send: no field breaks its rules.
+/// `Submit` itself is never disabled (decision 2).
 pub fn can_submit(form: &Form, draft: &QuestionDraft) -> bool {
     problems(form, draft).is_empty()
+}
+
+/// What `Next` did (decision 2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Next {
+    /// The step's field passes: the following step of [`steps`] (`Review`
+    /// after the last field when the list holds it), now shown.
+    Moved(QuestionStep),
+    /// The step's field breaks its rules: it is touched so its error shows,
+    /// and the step stays.
+    Held { key: String },
+    /// The step's field passes and the step is the last (a form of one
+    /// field): the caller submits.
+    Submit,
+}
+
+/// Which way [`neighbour`] moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Previous,
+    Following,
+}
+
+/// `Next`, or enter in a field (decision 2): checks the step's field alone,
+/// as [`problems`] does, so an optional field left empty passes.
+pub fn next(form: &Form, draft: &mut QuestionDraft) -> Next {
+    let steps = steps(form);
+    let at = draft.at(&steps);
+    if let QuestionStep::Field(key) = &steps[at]
+        && problems(form, draft).contains_key(key)
+    {
+        let key = key.clone();
+        draft.touch(&key);
+        return Next::Held { key };
+    }
+    match steps.get(at + 1) {
+        Some(step) => {
+            draft.step = step.clone();
+            Next::Moved(step.clone())
+        }
+        None => Next::Submit,
+    }
+}
+
+/// `Back`: the step before the one shown, with every value kept and
+/// nothing touched; none on the first step.
+pub fn back(form: &Form, draft: &mut QuestionDraft) -> Option<QuestionStep> {
+    let steps = steps(form);
+    let at = draft.at(&steps).checked_sub(1)?;
+    draft.step = steps[at].clone();
+    Some(draft.step.clone())
+}
+
+/// Shows step `to` with no check (a step tab, a review row): the field
+/// left is touched, so its error and its tab's mark show. A step the list
+/// doesn't hold (`Review` of a one-field form) leaves the step where it is.
+/// The step shown now.
+pub fn jump(form: &Form, draft: &mut QuestionDraft, to: QuestionStep) -> QuestionStep {
+    let steps = steps(form);
+    if steps.contains(&to) && to != draft.step {
+        if let QuestionStep::Field(left) = draft.step.clone() {
+            draft.touch(&left);
+        }
+        draft.step = to;
+    }
+    draft.step.clone()
+}
+
+/// The step beside the one shown, wrapping at both ends and checking
+/// nothing (the tab list's arrows, ctrl-pagedown and ctrl-pageup); a single
+/// step stays. The step shown now.
+pub fn neighbour(form: &Form, draft: &mut QuestionDraft, direction: Direction) -> QuestionStep {
+    let steps = steps(form);
+    let at = draft.at(&steps);
+    let to = match direction {
+        Direction::Following => (at + 1) % steps.len(),
+        Direction::Previous => (at + steps.len() - 1) % steps.len(),
+    };
+    jump(form, draft, steps[to].clone())
+}
+
+/// Where focus goes when `Submit` holds (decision 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldFocus {
+    /// On `Review`: the first invalid field's row.
+    Row,
+    /// On a field's step (a form of one field): the field itself.
+    Field,
+}
+
+/// What a press of `Submit` did (decision 2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Submit {
+    Send(BTreeMap<String, Value>),
+    /// A field breaks its rules: every error shows, the step stays, and the
+    /// caller focuses `first`, the form's first such field, as `focus` says.
+    Held { first: String, focus: HeldFocus },
+}
+
+/// `Submit`, reached only from the last step: sends every value, or holds
+/// with every field's error shown, `submitted` set either way.
+pub fn submit(form: &Form, draft: &mut QuestionDraft) -> Submit {
+    draft.submitted = true;
+    let problems = problems(form, draft);
+    let first = form.fields.iter().find(|field| problems.contains_key(&field.key));
+    match first {
+        None => Submit::Send(values(form, draft)),
+        Some(field) => {
+            let focus = match draft.step {
+                QuestionStep::Review => HeldFocus::Row,
+                QuestionStep::Field(_) => HeldFocus::Field,
+            };
+            Submit::Held { first: field.key.clone(), focus }
+        }
+    }
+}
+
+/// A tab's title: the field's title (Claude's header), else `Question N` by
+/// its place in the form (decision 3).
+fn tab_title(field: &Field, at: usize) -> String {
+    match field.title.as_deref() {
+        Some(title) if !title.trim().is_empty() => title.to_string(),
+        Some(_) | None => format!("Question {}", at + 1),
+    }
+}
+
+/// How a field's step tab marks it (decision 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepMark {
+    /// A value that breaks no rule.
+    Answered,
+    /// It breaks its rules and the error shows.
+    Invalid,
+    /// An optional field left empty, or one not yet reached.
+    Unanswered,
+}
+
+/// One step tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepTab {
+    Field { key: String, title: String, mark: StepMark },
+    Review,
+}
+
+/// The counter beside the step tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Counter {
+    /// `2 of 4`: fields only, counting from 1.
+    Field { index: usize, of: usize },
+    /// `3 of 4 answered`.
+    Review { answered: usize, of: usize },
+}
+
+impl Counter {
+    /// The counter as read: `2 of 4`, `3 of 4 answered`.
+    pub fn words(self) -> String {
+        match self {
+            Counter::Field { index, of } => format!("{index} of {of}"),
+            Counter::Review { answered, of } => format!("{answered} of {of} answered"),
+        }
+    }
+}
+
+/// The step tabs of a card with two or more steps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepTabs {
+    pub tabs: Vec<StepTab>,
+    /// The tab of the step shown, apart from its mark.
+    pub active: usize,
+    pub counter: Counter,
+}
+
+/// Whether field `field` holds an answer a submit would send: its values
+/// aren't empty, and a boolean counts once it is checked or was left (its
+/// always-sent `false` is its default, not an answer).
+fn holds_answer(field: &Field, draft: &QuestionDraft) -> bool {
+    let mut own = BTreeMap::new();
+    field_values(field, draft.fields.get(&field.key), &mut own);
+    match draft.fields.get(&field.key) {
+        Some(FieldDraft::Boolean(checked)) => *checked || draft.touched.contains(&field.key),
+        Some(FieldDraft::Text(_) | FieldDraft::Number(_) | FieldDraft::Single(_) | FieldDraft::Multi { .. }) | None => {
+            !own.is_empty()
+        }
+    }
+}
+
+/// A field's mark now.
+fn mark_of(field: &Field, draft: &QuestionDraft, shown: &BTreeMap<String, FieldProblem>, all: &BTreeMap<String, FieldProblem>) -> StepMark {
+    if shown.contains_key(&field.key) {
+        StepMark::Invalid
+    } else if !all.contains_key(&field.key) && holds_answer(field, draft) {
+        StepMark::Answered
+    } else {
+        StepMark::Unanswered
+    }
+}
+
+/// The step tabs and counter of the card, none when [`steps`] holds one
+/// step (nothing to tab between).
+pub fn step_tabs(form: &Form, draft: &QuestionDraft) -> Option<StepTabs> {
+    let steps = steps(form);
+    if steps.len() < 2 {
+        return None;
+    }
+    let (shown, all) = (shown_problems(form, draft), problems(form, draft));
+    let tabs: Vec<StepTab> = form
+        .fields
+        .iter()
+        .enumerate()
+        .map(|(at, field)| StepTab::Field {
+            key: field.key.clone(),
+            title: tab_title(field, at),
+            mark: mark_of(field, draft, &shown, &all),
+        })
+        .chain(std::iter::once(StepTab::Review))
+        .collect();
+    let at = draft.at(&steps);
+    let of = form.fields.len();
+    let counter = match draft.step {
+        QuestionStep::Field(_) => Counter::Field { index: at + 1, of },
+        QuestionStep::Review => Counter::Review {
+            answered: tabs.iter().filter(|tab| matches!(tab, StepTab::Field { mark: StepMark::Answered, .. })).count(),
+            of,
+        },
+    };
+    Some(StepTabs { tabs, active: at, counter })
+}
+
+/// A review row's answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewAnswer {
+    /// The value as a person reads it (a choice's title, `Yes` or `No`, a
+    /// multi-select's titles, an `Other` row's text).
+    Value(String),
+    /// An optional field left empty.
+    NoAnswer,
+    /// The field breaks its rules (a required one left empty included),
+    /// shown whether or not it was touched.
+    Problem(FieldProblem),
+}
+
+/// One row of the review step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewRow {
+    pub key: String,
+    pub title: String,
+    pub answer: ReviewAnswer,
+}
+
+/// The review step's rows, one per field in the form's order.
+pub fn review_rows(form: &Form, draft: &QuestionDraft) -> Vec<ReviewRow> {
+    let problems = problems(form, draft);
+    form.fields
+        .iter()
+        .enumerate()
+        .map(|(at, field)| {
+            let answer = match problems.get(&field.key) {
+                Some(problem) => ReviewAnswer::Problem(problem.clone()),
+                None => review_value(field, draft).map_or(ReviewAnswer::NoAnswer, ReviewAnswer::Value),
+            };
+            ReviewRow { key: field.key.clone(), title: tab_title(field, at), answer }
+        })
+        .collect()
+}
+
+/// What a valid field reads as on `Review`, as the summary row would read
+/// it (a secret field's `answered, hidden`); none for no answer. A boolean
+/// reads `Yes` or `No` once it was checked or left, else no answer, as its
+/// tab marks it.
+fn review_value(field: &Field, draft: &QuestionDraft) -> Option<String> {
+    if !holds_answer(field, draft) {
+        return None;
+    }
+    let mut own = BTreeMap::new();
+    field_values(field, draft.fields.get(&field.key), &mut own);
+    let alone = Form { title: None, description: None, fields: vec![field.clone()] };
+    let checked = form::check(&alone, &own).ok()?;
+    let outcome = QuestionOutcome::Answered { values: form::recorded(&alone, checked) };
+    match form::summary(&alone, &outcome) {
+        Summary::Values(lines) => lines.into_iter().next().map(|(_, value)| value),
+        Summary::Skipped | Summary::Cancelled | Summary::NoLongerNeeded => None,
+    }
+}
+
+/// `Back`'s state on a field's step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Back {
+    /// The form has one step.
+    Absent,
+    /// The first of several steps: drawn, so the end group keeps its width.
+    Disabled,
+    Enabled,
+}
+
+/// What a field's step moves forward with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Forward {
+    Next,
+    /// Only the step of a one-field form: never disabled (decision 2).
+    Submit,
+}
+
+/// The card's button row, `Cancel` at its start implied on every arm
+/// (decision 14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardButtons {
+    /// A field's step: at the row's end `Back` unless the form has one
+    /// step, then `Next`, or `Submit` on the only step of a one-field form.
+    Field { back: Back, forward: Forward },
+    /// The review step: `Back`, then `Submit`.
+    Review,
+}
+
+/// The buttons the card shows now.
+pub fn card_buttons(form: &Form, draft: &QuestionDraft) -> CardButtons {
+    let steps = steps(form);
+    match draft.step {
+        QuestionStep::Review => CardButtons::Review,
+        QuestionStep::Field(_) if steps.len() == 1 => CardButtons::Field { back: Back::Absent, forward: Forward::Submit },
+        QuestionStep::Field(_) => {
+            let back = if draft.at(&steps) == 0 { Back::Disabled } else { Back::Enabled };
+            CardButtons::Field { back, forward: Forward::Next }
+        }
+    }
+}
+
+/// The fields the step shows: its own field, none on `Review`; a key the
+/// form doesn't hold reads as the first field.
+pub fn shown_fields<'a>(form: &'a Form, draft: &QuestionDraft) -> Vec<&'a Field> {
+    match &draft.step {
+        QuestionStep::Review => Vec::new(),
+        QuestionStep::Field(key) => form.fields.iter().find(|field| field.key == *key).or(form.fields.first()).into_iter().collect(),
+    }
+}
+
+/// Where focus goes on a step change (decision 7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FirstStop {
+    /// A text, number or boolean field's control.
+    Field(String),
+    /// A select's chosen option, else its first: its field's key and the
+    /// option's value.
+    Option(String, String),
+    /// `Review`'s first row, by its field's key.
+    Row(String),
+    /// A step with no control: its forward button.
+    Forward,
+}
+
+/// The first stop of the step shown.
+pub fn first_stop(form: &Form, draft: &QuestionDraft) -> FirstStop {
+    match &draft.step {
+        QuestionStep::Review => form.fields.first().map_or(FirstStop::Forward, |field| FirstStop::Row(field.key.clone())),
+        QuestionStep::Field(_) => {
+            let Some(field) = shown_fields(form, draft).first().copied() else { return FirstStop::Forward };
+            let key = field.key.clone();
+            match &field.kind {
+                FieldKind::Single { choices, .. } => draft
+                    .chosen(&key)
+                    .map(str::to_string)
+                    .or_else(|| choices.first().map(|choice| choice.value.clone()))
+                    .map_or(FirstStop::Field(key.clone()), |value| FirstStop::Option(key, value)),
+                FieldKind::Multi { choices, .. } => {
+                    choices.first().map_or(FirstStop::Field(key.clone()), |choice| FirstStop::Option(key, choice.value.clone()))
+                }
+                FieldKind::Text { .. } | FieldKind::Number { .. } | FieldKind::Integer { .. } | FieldKind::Boolean { .. } => {
+                    FirstStop::Field(key)
+                }
+            }
+        }
+    }
+}
+
+/// Where a key was pressed in the card (decision 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyPlace {
+    /// The tab list, focus on the active trigger.
+    StepTabs,
+    /// A field's input, the `Other` row's input or the note box.
+    TextInput,
+    /// A single-select's group, or a checkbox (a multi-select's or a
+    /// boolean's).
+    Choices,
+    /// `Back`, `Next`, `Submit` or `Cancel`.
+    Button,
+    ReviewRow,
+}
+
+/// What a key asks of the card (decision 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuestionCommand {
+    /// Check the step and move on (`Review` after the last field; a
+    /// one-field card submits).
+    Next,
+    /// The neighbouring step, with no check.
+    Step(Direction),
+    /// Focus the shown step's first control.
+    EnterStep,
+    /// Focus the prompt input; nothing is sent.
+    Leave,
+}
+
+/// The one mapping of a key in a place of the card to its command; none
+/// means the focused control takes the key (a text input's editing, a
+/// group's arrows and digits, a button's enter and space, the tab list's
+/// arrows). While an input method composes every key is none.
+pub fn question_key(place: KeyPlace, keystroke: &Keystroke, composing: bool) -> Option<QuestionCommand> {
+    if composing {
+        return None;
+    }
+    let (key, modifiers) = (keystroke.key.as_str(), keystroke.modifiers);
+    let only_control = modifiers.control && !modifiers.alt && !modifiers.shift && !modifiers.platform && !modifiers.function;
+    match key {
+        "pagedown" if only_control => Some(QuestionCommand::Step(Direction::Following)),
+        "pageup" if only_control => Some(QuestionCommand::Step(Direction::Previous)),
+        _ if modifiers.modified() => None,
+        "escape" => Some(QuestionCommand::Leave),
+        "enter" => match place {
+            KeyPlace::TextInput | KeyPlace::Choices => Some(QuestionCommand::Next),
+            KeyPlace::StepTabs => Some(QuestionCommand::EnterStep),
+            KeyPlace::Button | KeyPlace::ReviewRow => None,
+        },
+        "space" => match place {
+            KeyPlace::StepTabs => Some(QuestionCommand::EnterStep),
+            KeyPlace::TextInput | KeyPlace::Choices | KeyPlace::Button | KeyPlace::ReviewRow => None,
+        },
+        _ => None,
+    }
 }
 
 /// The preview select `field` of `form` shows (decision 9): the focused
@@ -422,26 +897,36 @@ pub fn summary(form: &Form, outcome: &QuestionOutcome) -> Summary {
 
 /// An answered question's row's description (decision 10): each field's
 /// `Label: value`, joined by ` · ` (`Size: Large · Targets: Linux, macOS`),
-/// `Answered` when every field was left empty, or `Skipped`, `Cancelled`
-/// or `No longer needed`.
+/// `Answered` when every field was left empty, or `Declined` (the user
+/// pressed `Cancel`, decision 14), `Cancelled` or `No longer needed`.
 pub fn summary_words(summary: &Summary) -> String {
     match summary {
         Summary::Values(values) if values.is_empty() => "Answered".into(),
         Summary::Values(values) => {
             values.iter().map(|(label, value)| format!("{label}: {value}")).collect::<Vec<_>>().join(" \u{b7} ")
         }
-        Summary::Skipped => "Skipped".into(),
+        Summary::Skipped => "Declined".into(),
         Summary::Cancelled => "Cancelled".into(),
         Summary::NoLongerNeeded => "No longer needed".into(),
     }
 }
 
-/// What a press on a question card's `Submit` or `Skip` sends: the checked
-/// values, or a skip.
+/// What a press on a question card's `Submit` or `Cancel` sends: the
+/// checked values, or ACP's decline (the wire's and the transcript's word
+/// for it stays `Skip`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuestionReply {
     Submit(BTreeMap<String, Value>),
     Skip,
+}
+
+/// What a press on `Submit` or `Cancel` did to waiting question `entry`:
+/// something to send, or a `Submit` held by a field that breaks its rules
+/// (decision 2), whose field the view focuses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuestionPress {
+    Send(QuestionReply),
+    Held { first: String, focus: HeldFocus },
 }
 
 /// The waiting questions' cards' state, by entry (OpenSpec change
@@ -629,24 +1114,79 @@ impl ChatModel {
     }
 
     /// What a press on waiting question `entry`'s `Submit` (`submit`) or
-    /// `Skip` sends: none while nothing can be sent, or for a submit while
-    /// a field breaks its rules, which shows every field's problem from
-    /// then on.
-    pub fn question_reply(&mut self, entry: EntryId, submit: bool) -> Option<QuestionReply> {
+    /// `Cancel` does: none while nothing can be sent; for a submit while a
+    /// field breaks its rules, it is held, showing every field's problem
+    /// from then on ([`submit`]).
+    pub fn question_reply(&mut self, entry: EntryId, submit: bool) -> Option<QuestionPress> {
         if !self.can_send() {
             return None;
         }
         let form = self.waiting(entry).map(|(form, _)| form.clone())?;
-        let reply = if submit {
-            let draft = self.questions.draft_mut(entry)?;
-            draft.submitted = true;
-            can_submit(&form, draft).then(|| QuestionReply::Submit(values(&form, draft)))?
+        let press = if submit {
+            match self::submit(&form, self.questions.draft_mut(entry)?) {
+                Submit::Send(values) => QuestionPress::Send(QuestionReply::Submit(values)),
+                Submit::Held { first, focus } => return Some(QuestionPress::Held { first, focus }),
+            }
         } else {
-            QuestionReply::Skip
+            QuestionPress::Send(QuestionReply::Skip)
         };
         // Sent again: the last refusal's reason goes.
         self.questions.clear_refusal(entry);
-        Some(reply)
+        Some(press)
+    }
+
+    /// Waiting question `entry`'s `Next` ([`next`]): none for no draft.
+    pub fn question_next(&mut self, entry: EntryId) -> Option<Next> {
+        let form = self.waiting(entry).map(|(form, _)| form.clone())?;
+        Some(next(&form, self.questions.draft_mut(entry)?))
+    }
+
+    /// Waiting question `entry`'s `Back` ([`back`]): none on its first step
+    /// or for no draft.
+    pub fn question_back(&mut self, entry: EntryId) -> Option<QuestionStep> {
+        let form = self.waiting(entry).map(|(form, _)| form.clone())?;
+        back(&form, self.questions.draft_mut(entry)?)
+    }
+
+    /// Waiting question `entry` shows step `to` ([`jump`]): the step shown
+    /// now, none for no draft.
+    pub fn question_jump(&mut self, entry: EntryId, to: QuestionStep) -> Option<QuestionStep> {
+        let form = self.waiting(entry).map(|(form, _)| form.clone())?;
+        Some(jump(&form, self.questions.draft_mut(entry)?, to))
+    }
+
+    /// Waiting question `entry` shows the step beside the one shown
+    /// ([`neighbour`]): the step shown now, none for no draft.
+    pub fn question_neighbour(&mut self, entry: EntryId, direction: Direction) -> Option<QuestionStep> {
+        let form = self.waiting(entry).map(|(form, _)| form.clone())?;
+        Some(neighbour(&form, self.questions.draft_mut(entry)?, direction))
+    }
+
+    /// The step tabs waiting question `entry`'s card shows ([`step_tabs`]).
+    pub fn question_step_tabs(&self, entry: EntryId) -> Option<StepTabs> {
+        let (form, draft) = self.waiting(entry)?;
+        step_tabs(form, draft)
+    }
+
+    /// The step waiting question `entry`'s card shows.
+    pub fn question_step(&self, entry: EntryId) -> Option<&QuestionStep> {
+        self.waiting(entry).map(|(_, draft)| draft.step())
+    }
+
+    /// The review rows of waiting question `entry` ([`review_rows`]).
+    pub fn question_review(&self, entry: EntryId) -> Vec<ReviewRow> {
+        self.waiting(entry).map(|(form, draft)| review_rows(form, draft)).unwrap_or_default()
+    }
+
+    /// The buttons waiting question `entry`'s card shows ([`card_buttons`]).
+    pub fn question_buttons(&self, entry: EntryId) -> Option<CardButtons> {
+        self.waiting(entry).map(|(form, draft)| card_buttons(form, draft))
+    }
+
+    /// The first stop of the step waiting question `entry` shows
+    /// ([`first_stop`]).
+    pub fn question_first_stop(&self, entry: EntryId) -> Option<FirstStop> {
+        self.waiting(entry).map(|(form, draft)| first_stop(form, draft))
     }
 
     /// The server refused the reply to question `entry` for `why` (decision
@@ -989,7 +1529,8 @@ mod tests {
         zone.feed(&[added(1, question(None, "Which size?"))]);
         assert!(!zone.model.question_submits(EntryId(1)), "the size is required");
         assert!(zone.model.question_problems(EntryId(1)).is_empty(), "nothing left yet");
-        assert_eq!(zone.model.question_reply(EntryId(1), true), None);
+        let held = QuestionPress::Held { first: "size".into(), focus: HeldFocus::Field };
+        assert_eq!(zone.model.question_reply(EntryId(1), true), Some(held), "held on a field's step");
         assert_eq!(zone.model.question_problems(EntryId(1)), BTreeMap::from([("size".to_string(), FieldProblem::Missing)]));
         zone.model.edit_question(EntryId(1), "size", FieldEdit::Picked("l".into()));
         zone.model.edit_question(EntryId(1), "name", FieldEdit::Typed("Ada Lovelace".into()));
@@ -1002,8 +1543,8 @@ mod tests {
         assert!(zone.model.leave_field(EntryId(1), "name"));
         assert!(zone.model.question_submits(EntryId(1)));
         let sent = BTreeMap::from([("name".to_string(), json!("Ada")), ("size".to_string(), json!("l"))]);
-        assert_eq!(zone.model.question_reply(EntryId(1), true), Some(QuestionReply::Submit(sent)));
-        assert_eq!(zone.model.question_reply(EntryId(1), false), Some(QuestionReply::Skip));
+        assert_eq!(zone.model.question_reply(EntryId(1), true), Some(QuestionPress::Send(QuestionReply::Submit(sent))));
+        assert_eq!(zone.model.question_reply(EntryId(1), false), Some(QuestionPress::Send(QuestionReply::Skip)));
         assert_eq!(zone.model.question_reply(EntryId(9), false), None, "no such question");
         zone.model.set_link(super::super::Link::Reconnecting);
         assert_eq!(zone.model.question_reply(EntryId(1), false), None, "the link is down");
@@ -1119,8 +1660,348 @@ mod tests {
         let values = Summary::Values(vec![("Size".into(), "Large".into()), ("Targets".into(), "Linux, macOS".into())]);
         assert_eq!(summary_words(&values), "Size: Large \u{b7} Targets: Linux, macOS");
         assert_eq!(summary_words(&Summary::Values(Vec::new())), "Answered", "every field left empty");
-        assert_eq!(summary_words(&Summary::Skipped), "Skipped");
+        assert_eq!(summary_words(&Summary::Skipped), "Declined", "the user pressed Cancel (decision 14)");
         assert_eq!(summary_words(&Summary::Cancelled), "Cancelled");
         assert_eq!(summary_words(&Summary::NoLongerNeeded), "No longer needed");
+    }
+
+    fn untitled(key: &str, required: bool, kind: FieldKind) -> Field {
+        Field { key: key.into(), title: None, description: None, required, secret: false, kind }
+    }
+
+    /// `Name` (required text), `Editor` (a single-select) and `Confirm` (a
+    /// boolean): three steps and `Review`.
+    fn three() -> Form {
+        let editor = field(
+            "editor",
+            "Editor",
+            false,
+            FieldKind::Single { choices: vec![choice("vim", "Vim", None), choice("zed", "Zed", None)], default: None, other: None },
+        );
+        form(vec![field("name", "Name", true, text(None)), editor, field("confirm", "Confirm", false, FieldKind::Boolean { default: None })])
+    }
+
+    fn step(key: &str) -> QuestionStep {
+        QuestionStep::Field(key.into())
+    }
+
+    /// Decision 1: a form of two fields or more has a step per field then
+    /// `Review`, a form of one field has the one step, and a draft starts at
+    /// the first.
+    #[test]
+    fn a_form_has_a_step_per_field_and_a_review_from_two_fields() {
+        let one = form(vec![field("name", "Name", true, text(None))]);
+        assert_eq!(steps(&one), [step("name")], "no Review for one field");
+        assert_eq!(QuestionDraft::new(&one).step(), &step("name"));
+        let three = three();
+        assert_eq!(steps(&three), [step("name"), step("editor"), step("confirm"), QuestionStep::Review]);
+        assert_eq!(QuestionDraft::new(&three).step(), &step("name"), "starts at the first field");
+        assert_eq!(steps(&form(Vec::new())), [step("")], "a form of no field has one step of no field");
+        let mut draft = QuestionDraft::new(&one);
+        assert_eq!(jump(&one, &mut draft, QuestionStep::Review), step("name"), "Review isn't a step of one field");
+        assert_eq!(neighbour(&one, &mut draft, Direction::Following), step("name"));
+        assert_eq!(neighbour(&one, &mut draft, Direction::Previous), step("name"));
+    }
+
+    /// Decision 2: `next` checks the step's field alone and moves on, the
+    /// last field to `Review`; `back` keeps everything and touches nothing.
+    #[test]
+    fn next_checks_the_step_and_back_checks_nothing() {
+        let form = three();
+        let mut draft = QuestionDraft::new(&form);
+        assert_eq!(back(&form, &mut draft), None, "none on the first step");
+        assert_eq!(next(&form, &mut draft), Next::Held { key: "name".into() }, "required and empty");
+        assert_eq!(draft.step(), &step("name"));
+        assert!(shown_problems(&form, &draft).contains_key("name"), "its error shows");
+        draft.edit(&form, "name", FieldEdit::Typed("Ada".into()));
+        assert_eq!(next(&form, &mut draft), Next::Moved(step("editor")));
+        assert_eq!(next(&form, &mut draft), Next::Moved(step("confirm")), "an optional field left empty passes");
+        assert_eq!(next(&form, &mut draft), Next::Moved(QuestionStep::Review), "the last field goes to Review");
+        let touched = draft.touched.clone();
+        assert_eq!(back(&form, &mut draft), Some(step("confirm")), "Review back to the last field");
+        assert_eq!(back(&form, &mut draft), Some(step("editor")));
+        assert_eq!(draft.touched, touched, "nothing touched");
+        assert_eq!(draft.text("name"), "Ada", "every value kept");
+        assert_eq!(back(&form, &mut draft), Some(step("name")));
+        assert_eq!(back(&form, &mut draft), None);
+    }
+
+    /// Decision 2: a form of one field is its one step: `next` submits when
+    /// the field passes and holds when it doesn't; `back` is none.
+    #[test]
+    fn next_on_a_one_field_form_submits_or_holds() {
+        let form = form(vec![field("name", "Name", true, text(None))]);
+        let mut draft = QuestionDraft::new(&form);
+        assert_eq!(next(&form, &mut draft), Next::Held { key: "name".into() });
+        draft.edit(&form, "name", FieldEdit::Typed("Ada".into()));
+        assert_eq!(next(&form, &mut draft), Next::Submit);
+        assert_eq!(back(&form, &mut draft), None);
+        assert_eq!(draft.step(), &step("name"));
+    }
+
+    /// Decision 2: a jump and a neighbour move without a check, past an
+    /// invalid field, touching the field left; the neighbour wraps.
+    #[test]
+    fn a_jump_and_a_neighbour_move_without_checking() {
+        let form = three();
+        let mut draft = QuestionDraft::new(&form);
+        assert_eq!(jump(&form, &mut draft, step("confirm")), step("confirm"), "past the empty required field");
+        assert!(draft.touched.contains("name"), "the field left is touched, its error shows");
+        assert_eq!(jump(&form, &mut draft, QuestionStep::Review), QuestionStep::Review);
+        assert_eq!(jump(&form, &mut draft, step("nope")), QuestionStep::Review, "a step the form doesn't hold");
+        assert_eq!(neighbour(&form, &mut draft, Direction::Following), step("name"), "wraps to the first");
+        assert_eq!(neighbour(&form, &mut draft, Direction::Previous), QuestionStep::Review, "wraps to the last");
+        assert_eq!(neighbour(&form, &mut draft, Direction::Previous), step("confirm"));
+        assert_eq!(draft.touched, BTreeSet::from(["name".to_string(), "confirm".to_string()]), "only the fields left");
+    }
+
+    /// Decision 2: `submit` sends every value, or holds with every error
+    /// shown, naming the first invalid field and where focus goes.
+    #[test]
+    fn submit_sends_every_value_or_holds_on_the_first_invalid_field() {
+        let form = three();
+        let mut draft = QuestionDraft::new(&form);
+        jump(&form, &mut draft, QuestionStep::Review);
+        assert_eq!(submit(&form, &mut draft), Submit::Held { first: "name".into(), focus: HeldFocus::Row });
+        assert!(draft.submitted && shown_problems(&form, &draft).contains_key("name"));
+        assert_eq!(draft.step(), &QuestionStep::Review, "the step stays");
+        draft.edit(&form, "name", FieldEdit::Typed("Ada".into()));
+        draft.edit(&form, "editor", FieldEdit::Picked("zed".into()));
+        let sent = BTreeMap::from([("name".to_string(), json!("Ada")), ("editor".to_string(), json!("zed")), ("confirm".to_string(), json!(false))]);
+        assert_eq!(submit(&form, &mut draft), Submit::Send(sent));
+
+        let one = self::form(vec![field("name", "Name", true, text(None))]);
+        let mut draft = QuestionDraft::new(&one);
+        assert_eq!(submit(&one, &mut draft), Submit::Held { first: "name".into(), focus: HeldFocus::Field });
+    }
+
+    /// Decision 3: a one-field form has no step tabs; a three-field form's
+    /// carry the fields' titles (`Question N` for none), `Review`, and the
+    /// marks, the active tab apart from its mark.
+    #[test]
+    fn the_step_tabs_name_each_field_and_mark_it() {
+        let one = form(vec![field("name", "Name", true, text(None))]);
+        assert_eq!(step_tabs(&one, &QuestionDraft::new(&one)), None, "so no counter either");
+
+        let form = form(vec![
+            field("name", "Name", true, text(None)),
+            untitled("second", false, text(None)),
+            field("confirm", "Confirm", false, FieldKind::Boolean { default: None }),
+        ]);
+        let mut draft = QuestionDraft::new(&form);
+        let tabs = step_tabs(&form, &draft).unwrap();
+        let titles: Vec<String> = tabs
+            .tabs
+            .iter()
+            .map(|tab| match tab {
+                StepTab::Field { title, .. } => title.clone(),
+                StepTab::Review => "Review".into(),
+            })
+            .collect();
+        assert_eq!(titles, ["Name", "Question 2", "Confirm", "Review"]);
+        assert_eq!((tabs.active, tabs.counter), (0, Counter::Field { index: 1, of: 3 }));
+        let mark = |draft: &QuestionDraft, at: usize| match &step_tabs(&form, draft).unwrap().tabs[at] {
+            StepTab::Field { mark, .. } => *mark,
+            StepTab::Review => panic!("Review has no mark"),
+        };
+        assert_eq!(mark(&draft, 0), StepMark::Unanswered, "required and empty, its error not shown");
+        assert_eq!(mark(&draft, 1), StepMark::Unanswered, "an optional field left empty");
+        assert_eq!(mark(&draft, 2), StepMark::Unanswered, "a boolean at its default");
+        draft.touch("name");
+        assert_eq!(mark(&draft, 0), StepMark::Invalid, "its error shows now");
+        draft.edit(&form, "name", FieldEdit::Typed("Ada".into()));
+        assert_eq!(mark(&draft, 0), StepMark::Answered, "the active tab keeps its mark");
+        draft.edit(&form, "confirm", FieldEdit::Checked(true));
+        assert_eq!(mark(&draft, 2), StepMark::Answered);
+        jump(&form, &mut draft, QuestionStep::Review);
+        let tabs = step_tabs(&form, &draft).unwrap();
+        assert_eq!((tabs.active, tabs.counter), (3, Counter::Review { answered: 2, of: 3 }));
+        assert_eq!(Counter::Field { index: 2, of: 3 }.words(), "2 of 3");
+        assert_eq!(tabs.counter.words(), "2 of 3 answered");
+    }
+
+    /// Decision 3: the review reads each answer as a person does: a choice's
+    /// title, `Yes` or `No`, a multi-select's titles, `Other`'s text, no
+    /// answer for an optional field left empty, and the problem of a
+    /// required one left untouched.
+    #[test]
+    fn the_review_reads_each_answer() {
+        let form = form(vec![
+            field("name", "Name", true, text(None)),
+            databases(),
+            targets(Vec::new()),
+            field("confirm", "Confirm", false, FieldKind::Boolean { default: None }),
+            field("token", "Token", false, text(None)),
+        ]);
+        let mut draft = QuestionDraft::new(&form);
+        let answers = |draft: &QuestionDraft| review_rows(&form, draft).into_iter().map(|row| row.answer).collect::<Vec<_>>();
+        assert_eq!(
+            answers(&draft),
+            [
+                ReviewAnswer::Problem(FieldProblem::Missing),
+                ReviewAnswer::Problem(FieldProblem::Missing),
+                ReviewAnswer::NoAnswer,
+                ReviewAnswer::NoAnswer,
+                ReviewAnswer::NoAnswer
+            ],
+            "a required field left untouched is a problem, an optional one no answer"
+        );
+        draft.edit(&form, "name", FieldEdit::Typed("Ada".into()));
+        draft.edit(&form, "question_0", FieldEdit::Picked("pg".into()));
+        draft.edit(&form, "targets", FieldEdit::Toggled("linux".into()));
+        draft.edit(&form, "targets", FieldEdit::Toggled("macos".into()));
+        draft.edit(&form, "confirm", FieldEdit::Checked(true));
+        let values = answers(&draft);
+        assert_eq!(values[0], ReviewAnswer::Value("Ada".into()));
+        assert_eq!(values[1], ReviewAnswer::Value("Postgres".into()), "a choice's title");
+        assert_eq!(values[2], ReviewAnswer::Value("Linux, macOS".into()));
+        assert_eq!(values[3], ReviewAnswer::Value("Yes".into()));
+        draft.edit(&form, "confirm", FieldEdit::Checked(false));
+        draft.touch("confirm");
+        assert_eq!(answers(&draft)[3], ReviewAnswer::Value("No".into()), "a boolean left unchecked on purpose");
+        draft.edit(&form, "question_0", FieldEdit::OtherTyped("Redis".into()));
+        assert_eq!(answers(&draft)[1], ReviewAnswer::Value("Redis".into()), "Other's text");
+        let rows = review_rows(&form, &draft);
+        assert_eq!((rows[1].key.as_str(), rows[1].title.as_str()), ("question_0", "Database"));
+    }
+
+    /// Decision 3: the buttons on the first, a middle and the last field's
+    /// step and on `Review`; a one-field form's `Submit` and no `Back`.
+    #[test]
+    fn the_buttons_follow_the_step() {
+        let form = three();
+        let mut draft = QuestionDraft::new(&form);
+        let first = CardButtons::Field { back: Back::Disabled, forward: Forward::Next };
+        assert_eq!(card_buttons(&form, &draft), first);
+        jump(&form, &mut draft, step("editor"));
+        assert_eq!(card_buttons(&form, &draft), CardButtons::Field { back: Back::Enabled, forward: Forward::Next });
+        jump(&form, &mut draft, step("confirm"));
+        assert_eq!(card_buttons(&form, &draft), CardButtons::Field { back: Back::Enabled, forward: Forward::Next }, "Next, not Submit");
+        jump(&form, &mut draft, QuestionStep::Review);
+        assert_eq!(card_buttons(&form, &draft), CardButtons::Review);
+        let one = self::form(vec![field("name", "Name", true, text(None))]);
+        let draft = QuestionDraft::new(&one);
+        assert_eq!(card_buttons(&one, &draft), CardButtons::Field { back: Back::Absent, forward: Forward::Submit });
+        assert_eq!(shown_fields(&one, &draft).iter().map(|field| field.key.as_str()).collect::<Vec<_>>(), ["name"]);
+    }
+
+    /// Decision 3: one field per step, none on `Review`; a key the form
+    /// doesn't hold reads as the first field.
+    #[test]
+    fn a_step_shows_its_one_field() {
+        let form = three();
+        let mut draft = QuestionDraft::new(&form);
+        let shown = |draft: &QuestionDraft| shown_fields(&form, draft).iter().map(|field| field.key.clone()).collect::<Vec<_>>();
+        assert_eq!(shown(&draft), ["name"]);
+        jump(&form, &mut draft, step("confirm"));
+        assert_eq!(shown(&draft), ["confirm"]);
+        jump(&form, &mut draft, QuestionStep::Review);
+        assert!(shown(&draft).is_empty());
+        let other = self::form(vec![field("a", "A", false, text(None))]);
+        let mut stray = QuestionDraft::new(&other);
+        stray.step = step("gone");
+        assert_eq!(shown_fields(&other, &stray).iter().map(|field| field.key.as_str()).collect::<Vec<_>>(), ["a"]);
+    }
+
+    /// Decision 7: the first stop of a text, a checkbox, a select with and
+    /// without a choice, a multi-select, and `Review`.
+    #[test]
+    fn the_first_stop_of_each_step() {
+        let form = form(vec![
+            field("name", "Name", true, text(None)),
+            databases(),
+            targets(Vec::new()),
+            field("confirm", "Confirm", false, FieldKind::Boolean { default: None }),
+        ]);
+        let mut draft = QuestionDraft::new(&form);
+        assert_eq!(first_stop(&form, &draft), FirstStop::Field("name".into()));
+        jump(&form, &mut draft, step("question_0"));
+        assert_eq!(first_stop(&form, &draft), FirstStop::Option("question_0".into(), "pg".into()), "no choice: the first option");
+        draft.edit(&form, "question_0", FieldEdit::Picked("sqlite".into()));
+        assert_eq!(first_stop(&form, &draft), FirstStop::Option("question_0".into(), "sqlite".into()), "the chosen option");
+        jump(&form, &mut draft, step("targets"));
+        assert_eq!(first_stop(&form, &draft), FirstStop::Option("targets".into(), "linux".into()));
+        jump(&form, &mut draft, step("confirm"));
+        assert_eq!(first_stop(&form, &draft), FirstStop::Field("confirm".into()));
+        jump(&form, &mut draft, QuestionStep::Review);
+        assert_eq!(first_stop(&form, &draft), FirstStop::Row("name".into()), "Review's first row");
+        let empty = self::form(Vec::new());
+        assert_eq!(first_stop(&empty, &QuestionDraft::new(&empty)), FirstStop::Forward);
+    }
+
+    fn key(place: KeyPlace, keystroke: &'static str) -> Option<QuestionCommand> {
+        question_key(place, &Keystroke::parse(keystroke).unwrap(), false)
+    }
+
+    /// Decision 4's table, every row, and what is left to the controls.
+    #[test]
+    fn a_key_in_a_place_maps_to_its_command() {
+        use Direction::{Following, Previous};
+        use KeyPlace::*;
+        use QuestionCommand::*;
+        for place in [StepTabs, TextInput, Choices, Button, ReviewRow] {
+            assert_eq!(key(place, "ctrl-pagedown"), Some(Step(Following)), "{place:?}");
+            assert_eq!(key(place, "ctrl-pageup"), Some(Step(Previous)), "{place:?}");
+            assert_eq!(key(place, "escape"), Some(Leave), "{place:?}");
+            for left_alone in ["1", "9", "up", "down", "left", "right", "home", "end", "pagedown", "tab", "a"] {
+                assert_eq!(key(place, left_alone), None, "{left_alone} in {place:?} is the control's");
+            }
+        }
+        assert_eq!(key(TextInput, "enter"), Some(Next));
+        assert_eq!(key(Choices, "enter"), Some(Next));
+        assert_eq!(key(StepTabs, "enter"), Some(EnterStep));
+        assert_eq!(key(StepTabs, "space"), Some(EnterStep));
+        assert_eq!((key(Button, "enter"), key(ReviewRow, "enter")), (None, None), "the control's own press");
+        assert_eq!((key(Button, "space"), key(ReviewRow, "space")), (None, None));
+        assert_eq!((key(TextInput, "space"), key(Choices, "space")), (None, None));
+        for modified in ["shift-enter", "ctrl-enter", "alt-enter", "cmd-enter", "ctrl-shift-pagedown", "alt-pagedown", "shift-escape"] {
+            assert_eq!(key(TextInput, modified), None, "{modified}");
+        }
+    }
+
+    /// While an input method composes every key is left to it.
+    #[test]
+    fn every_key_is_the_compositions_while_it_composes() {
+        for keystroke in ["enter", "escape", "ctrl-pagedown", "space"] {
+            for place in [KeyPlace::StepTabs, KeyPlace::TextInput, KeyPlace::Choices, KeyPlace::Button, KeyPlace::ReviewRow] {
+                assert_eq!(question_key(place, &Keystroke::parse(keystroke).unwrap(), true), None, "{keystroke} in {place:?}");
+            }
+        }
+    }
+
+    /// Two waiting questions step independently, a step moves only a
+    /// waiting question that has a draft, and a question that collapses
+    /// mid-step drops its step with its draft.
+    #[test]
+    fn two_waiting_questions_step_independently() {
+        use super::super::harness::*;
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, question(None, "Which size?")), added(2, question(None, "Again?"))]);
+        let step_of = |zone: &Zone, id: u64| zone.model.question_step(EntryId(id)).cloned();
+        assert_eq!((step_of(&zone, 1), step_of(&zone, 2)), (Some(step("size")), Some(step("size"))));
+        assert_eq!(zone.model.question_next(EntryId(1)), Some(Next::Held { key: "size".into() }), "required and empty");
+        zone.model.edit_question(EntryId(1), "size", FieldEdit::Picked("l".into()));
+        assert_eq!(zone.model.question_next(EntryId(1)), Some(Next::Moved(step("name"))));
+        assert_eq!((step_of(&zone, 1), step_of(&zone, 2)), (Some(step("name")), Some(step("size"))), "the other stays");
+        assert_eq!(zone.model.question_back(EntryId(1)), Some(step("size")));
+        assert_eq!(zone.model.question_jump(EntryId(2), QuestionStep::Review), Some(QuestionStep::Review));
+        assert_eq!(zone.model.question_neighbour(EntryId(2), Direction::Following), Some(step("size")));
+        assert_eq!(zone.model.question_buttons(EntryId(1)), Some(CardButtons::Field { back: Back::Disabled, forward: Forward::Next }));
+        assert_eq!(zone.model.question_first_stop(EntryId(1)), Some(FirstStop::Option("size".into(), "l".into())));
+        assert_eq!(zone.model.question_review(EntryId(1)).len(), 2);
+        assert!(zone.model.question_step_tabs(EntryId(1)).is_some());
+        let entry = EntryId(9);
+        assert_eq!(zone.model.question_next(entry), None, "no draft");
+        assert_eq!(zone.model.question_back(entry), None);
+        assert_eq!(zone.model.question_jump(entry, QuestionStep::Review), None);
+        assert_eq!(zone.model.question_neighbour(entry, Direction::Previous), None);
+        assert_eq!(zone.model.question_step(entry), None);
+        assert_eq!((zone.model.question_buttons(entry), zone.model.question_step_tabs(entry)), (None, None));
+
+        // Question 1 gets its outcome mid-step: its step goes with its draft.
+        zone.feed(&[replied(1, QuestionOutcome::Skipped)]);
+        assert_eq!(step_of(&zone, 1), None);
+        assert_eq!(zone.model.question_next(EntryId(1)), None);
+        assert_eq!(step_of(&zone, 2), Some(step("size")));
     }
 }

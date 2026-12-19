@@ -238,7 +238,7 @@ impl QuestionCard {
                 }
             }
         }
-        stops.push((QuestionPart::Skip, self.skip.clone()));
+        stops.push((QuestionPart::Cancel, self.skip.clone()));
         if model.question_submits(self.entry) {
             stops.push((QuestionPart::Submit, self.submit.clone()));
         }
@@ -559,7 +559,7 @@ pub(super) fn card(view: &WeakEntity<AgentView>, this: &AgentView, entry: EntryI
     let refused = model.question_refusal(entry).map(|why| FieldError::new(why.to_string()));
     let buttons = Field::new()
         .orientation(FieldOrientation::Horizontal)
-        .child(skip.hit_target(name(QuestionPart::Skip)))
+        .child(skip.hit_target(name(QuestionPart::Cancel)))
         .child(submit.hit_target(name(QuestionPart::Submit)))
         .children(refused);
     let set = FieldSet::new(("agent-question", entry.0 as usize))
