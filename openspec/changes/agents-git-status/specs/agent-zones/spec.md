@@ -116,11 +116,15 @@ The config file's `[agent]` table SHALL have `git_command`, a list of strings: t
 - **THEN** the git row shows a muted `no git`, as for a host without git
 
 ### Requirement: An invalid git command is a config error
-A `git_command` that names no program, has more than 16 words, or has a word over 4096 bytes or holding a NUL SHALL be refused when the config is read, the config line saying why while the defaults apply.
+A `git_command` that names no program, names a program as a relative path (a program with a `/` or `\` in it that isn't absolute, a Windows drive-relative `C:git` included; a bare name looked up on `PATH` or an absolute path, Unix or Windows, is allowed), has more than 16 words, or has a word over 4096 bytes or holding a NUL SHALL be refused when the config is read, the config line saying why while the defaults apply.
 
 #### Scenario: An invalid value
 - **WHEN** the config sets `git_command = []`
 - **THEN** the config line starts "Config error (using defaults): " and says `agent.git_command` names no program, and the zone's reads run `git`
+
+#### Scenario: A relative program path
+- **WHEN** the config sets `git_command = ["./git"]` or `["bin/git-safe"]`
+- **THEN** the config line starts "Config error (using defaults): " and says `agent.git_command`'s program is a relative path, and the zone's reads run `git`; `["git"]`, `["/opt/git/bin/git"]` and `['C:\Git\cmd\git.exe']` are accepted
 
 ## MODIFIED Requirements
 

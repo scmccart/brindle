@@ -46,11 +46,14 @@ Before starting:
 - [x] 7.4 Move the core's decisions into `GitWatchers` (M4) in `git.rs`: watches, `MAX_GIT_WATCHES` eviction, the command a read runs, who gets which `req`, and dropping a due read no client watches; `git_reads.rs` a thin shell. Verify with its unit tests, the eviction at 64 included.
 - [x] 7.5 Closed enums (M5): `RowTone { Normal, Stale, Muted }` for the row, a private `Variant` for `Badge`, `Asking { req, again }` for `GitWatch`. Verify with the existing tests.
 - [x] 7.6 The smaller fixes: `Trees::close` (a run starting after the core's exit is killed as it starts); git's repository-local variables cleared from a read's environment; `partial` only when stdout was cut; the git row keeps its focus handle and listener, focus left on a row that goes moving to the zone's home; `Badge::label_width` in place of the app's copy of the badge's metrics; the e2e case's core reading no global or system git config; Windows CI no longer requiring `git`, whose real-process tests are Linux-only. Verify with a test for each that fails without it (the closed `Trees`, the environment, `partial`, the row that goes and comes back), and the "git row appears while following the end" view test (M3).
+- [x] 7.7 Refuse a relative program path (re-review N1): `check_git_command` refuses a program with a `/` or `\` (or a drive prefix) that isn't absolute, by a string rule; a bare name and an absolute Unix or Windows path stay. Document it in README, `assets/default-config.toml`, design decision 1 and the agent-zones delta. Verify with a case each in `a_git_command_has_a_program_and_stays_within_its_bounds` and `git_command_is_an_argv_list_checked_at_parse`, both failing without the check.
 
 ## 8. Integration
 
 - [x] 8.1 Run `cargo test --workspace` and `cargo clippy --locked --workspace --all-targets -- -D warnings`. Verify both pass.
 
 ## Workflow follow-up
+
+- [ ] Windows counterpart owed: the real-process git tests (`remote-agent/tests/agents/git_status.rs`) and the e2e case `agent_git_status` are Linux-only, so a real `git.exe` through Windows `run_bounded` (and a `.cmd` wrapper through `batch_line`) is unverified. Verify with a run on Windows by the brindle-windows session.
 
 - Archive the change in the implementation PR once the review is done, syncing the agent-zones and terminal-server deltas.

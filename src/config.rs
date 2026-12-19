@@ -2637,7 +2637,11 @@ mod tests {
         let config = parsed("[agent]\ngit_command = [\"git\", \"-c\", \"core.fsmonitor=false\"]").unwrap();
         assert_eq!(config.agent.git_command, ["git", "-c", "core.fsmonitor=false"]);
         assert_eq!(parsed("[agent]\ngit_command = [\"/home/u/bin/git-quiet\"]").unwrap().agent.git_command, ["/home/u/bin/git-quiet"]);
+        assert_eq!(parsed("[agent]\ngit_command = ['C:\\Git\\cmd\\git.exe']").unwrap().agent.git_command, ["C:\\Git\\cmd\\git.exe"]);
+        assert_eq!(parsed("[agent]\ngit_command = [\"git-quiet\"]").unwrap().agent.git_command, ["git-quiet"]);
         for (text, says) in [
+            ("[agent]\ngit_command = [\"bin/git-safe\"]", "agent.git_command: a git command's program \"bin/git-safe\" is a relative path"),
+            ("[agent]\ngit_command = [\"./git\", \"-c\", \"x=y\"]", "agent.git_command: a git command's program \"./git\" is a relative path"),
             ("[agent]\ngit_command = \"git -c core.fsmonitor=false\"", "agent.git_command is an array of strings"),
             ("[agent]\ngit_command = [\"git\", 1]", "agent.git_command is an array of strings"),
             ("[agent]\ngit_command = []", "agent.git_command: a git command names its program first"),

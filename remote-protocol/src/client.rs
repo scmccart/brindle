@@ -1950,7 +1950,8 @@ const _: () = assert!(6 * (1 + MAX_GIT_COMMAND_WORDS) * MAX_DIR_PATH + GIT_ENVEL
 /// `GIT_STATUS` field and Brindle's `[agent] git_command`), is refused, or
 /// `Ok`: it has a program, at most [`MAX_GIT_COMMAND_WORDS`] words, none
 /// over [`MAX_DIR_PATH`] bytes and none holding a NUL (which no program's
-/// argument can). Pure; the client checks it when it reads its config and
+/// argument can), and its program is a bare name looked up on `PATH` or an
+/// absolute path, never a relative one with a separator in it. Pure; the client checks it when it reads its config and
 /// the core again, the field coming from outside the process.
 pub fn check_git_command(command: &[String]) -> Result<(), String> {
     let Some(program) = command.first() else {
@@ -1958,6 +1959,9 @@ pub fn check_git_command(command: &[String]) -> Result<(), String> {
     };
     if program.is_empty() {
         return Err("a git command's program is an empty string".into());
+    }
+    if program_is_relative_path(program) {
+        return Err(format!("a git command's program {program:?} is a relative path; name a program on PATH or give an absolute path"));
     }
     if command.len() > MAX_GIT_COMMAND_WORDS {
         return Err(format!("a git command has at most {MAX_GIT_COMMAND_WORDS} words, not {}", command.len()));
@@ -1969,6 +1973,23 @@ pub fn check_git_command(command: &[String]) -> Result<(), String> {
         return Err("a git command's word holds a NUL".into());
     }
     Ok(())
+}
+
+/// Whether `program` is a path that isn't absolute (`./git`, `bin/git`,
+/// `C:git`): it has a separator (`/` or `\`, the value possibly being
+/// checked for a Windows host) or a drive prefix, and isn't led by `/`, `\\`
+/// or a drive and separator. A Unix child resolves such a path against the
+/// read's repository, a Windows one against the core's directory, so it
+/// would name a different file on each. A bare name (looked up on `PATH`)
+/// is not one. A string rule, since `std::path::Path` reads a Windows path
+/// by the host it runs on.
+fn program_is_relative_path(program: &str) -> bool {
+    let bytes = program.as_bytes();
+    let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    let absolute = program.starts_with('/')
+        || program.starts_with("\\\\")
+        || (drive && bytes.len() >= 3 && matches!(bytes[2], b'/' | b'\\'));
+    !absolute && (drive || program.contains(['/', '\\']))
 }
 
 /// `GIT` (protocol 4, `agents-git-status`): a read of directory `dir`
@@ -3935,6 +3956,13 @@ mod tests {
         assert_eq!(check_git_command(&words(&[DEFAULT_GIT_COMMAND])), Ok(()));
         assert_eq!(check_git_command(&words(&["git", "-c", "core.fsmonitor=false"])), Ok(()));
         assert_eq!(check_git_command(&words(&["/home/u/bin/git-wrapper", ""])), Ok(()), "an empty argument is an argument");
+        for program in ["/usr/bin/git", "C:\\Program Files\\Git\\cmd\\git.exe", "c:/git/git.exe", "\\\\host\\share\\git.exe", "git.exe", "git-wrapper"] {
+            assert_eq!(check_git_command(&words(&[program, "status"])), Ok(()), "{program}");
+        }
+        for program in ["./git", "bin/git-safe", "../git", "sub\\git.exe", ".\\git", "C:git", "C:"] {
+            let refused = check_git_command(&words(&[program]));
+            assert!(refused.as_ref().is_err_and(|why| why.contains("relative path")), "{program}: {refused:?}");
+        }
         assert_eq!(check_git_command(&[]), Err("a git command names its program first, and this one is empty".into()));
         assert_eq!(check_git_command(&words(&["", "status"])), Err("a git command's program is an empty string".into()));
         let many = vec!["git".to_string(); MAX_GIT_COMMAND_WORDS + 1];

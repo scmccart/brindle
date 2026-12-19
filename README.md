@@ -1767,9 +1767,12 @@ git_command = ["git", "-c", "core.fsmonitor=false"]   # default ["git"]
 ```
 
 It applies to every host, local and remote, from the next read; a program
-the host hasn't got shows `no git`. An empty list, an empty program, more
-than 16 words, or a word over 4096 bytes or holding a NUL is a config error, which the config
-line shows while Brindle uses the defaults.
+the host hasn't got shows `no git`. The program is a bare name, looked up on
+the host's `PATH`, or an absolute path (`/opt/git/bin/git`, `C:\Git\cmd\git.exe`);
+a relative path such as `./git` or `bin/git` would name a different file on
+each platform, so it is refused. An empty list, an empty program, a relative
+path, more than 16 words, or a word over 4096 bytes or holding a NUL is a
+config error, which the config line shows while Brindle uses the defaults.
 
 #### kitty's notification protocol (OSC 99)
 

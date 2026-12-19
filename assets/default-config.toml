@@ -83,10 +83,11 @@ when = "unfocused"
 # A row below the breadcrumb shows the zone's directory's git state, read by
 # the terminal server on the agent's host. git_command is the program those
 # reads run and any words before each read's own arguments, the program
-# first. The repository's own config applies as for any `git status` (an
-# fsmonitor hook, a clean filter): a wrapper such as
-# ["git", "-c", "core.fsmonitor=false"] changes that. A program the host
-# hasn't got shows "no git".
+# first: a bare name looked up on the host's PATH, or an absolute path (a
+# relative path such as "./git" is a config error). The repository's own
+# config applies as for any `git status` (an fsmonitor hook, a clean
+# filter): a wrapper such as ["git", "-c", "core.fsmonitor=false"] changes
+# that. A program the host hasn't got shows "no git".
 [agent]
 plan_details = "closed"
 # prompt_suggestions = true
