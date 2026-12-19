@@ -18,14 +18,18 @@
 //! - `FieldError`: the error, in the destructive colour at `text-sm`,
 //!   wrapping.
 //!
+//! Brindle addition (G32): `FieldGroup::checkbox_keys`, a checkbox group's keys: up and down move focus between its checkboxes, wrapping, and 1 to 9 toggle and focus the Nth ([`checkbox_key`]), nothing while focus is outside them (in the `Other` row's input).
+//!
 //! Accessibility: a `FieldSet` given a name is a group named by it (its
 //! legend's text: gpui has no `aria-labelledby`); the other parts add no
 //! node, and the owner names each field's control by its label and gives
 //! it the description and the error as its description.
 
+use std::rc::Rc;
+
 use gpui::{
-    AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    Styled, Window, div, prelude::FluentBuilder, rems,
+    AnyElement, App, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder, rems,
 };
 
 use crate::a11y::{Role, Semantic as _, Semantics};
@@ -149,10 +153,48 @@ impl RenderOnce for FieldLegend {
     }
 }
 
+/// What a key does in a checkbox group of `count` checkboxes (G32).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckboxKey {
+    /// Focus moves to this checkbox.
+    Move(usize),
+    /// This checkbox is toggled and focused.
+    Toggle(usize),
+}
+
+/// The key `key` pressed with focus on checkbox `focused` of `count`:
+/// up and down move to the previous and next checkbox, wrapping as the
+/// radio group's arrows do; `1` to `9` toggle the Nth. None for any other
+/// key, a digit past the last checkbox, or no checkbox focused.
+pub fn checkbox_key(count: usize, focused: Option<usize>, key: &str) -> Option<CheckboxKey> {
+    let at = focused.filter(|at| *at < count)?;
+    match key {
+        "up" => Some(CheckboxKey::Move((at + count - 1) % count)),
+        "down" => Some(CheckboxKey::Move((at + 1) % count)),
+        _ => {
+            let mut chars = key.chars();
+            let digit = chars.next().filter(|_| chars.next().is_none())?.to_digit(10).filter(|digit| *digit >= 1)? as usize;
+            (digit <= count).then_some(CheckboxKey::Toggle(digit - 1))
+        }
+    }
+}
+
+/// What toggling the Nth checkbox asks of the owner.
+type OnToggle = Rc<dyn Fn(usize, &mut Window, &mut App) + 'static>;
+
+/// A checkbox group's keys: its checkboxes' focus handles in order, and
+/// what toggling the Nth asks of the owner.
+#[derive(Clone)]
+struct CheckboxKeys {
+    handles: Vec<FocusHandle>,
+    on_toggle: OnToggle,
+}
+
 /// A group of fields.
 #[derive(IntoElement, Default)]
 pub struct FieldGroup {
     checkbox_group: bool,
+    keys: Option<CheckboxKeys>,
     children: Vec<AnyElement>,
 }
 
@@ -164,6 +206,20 @@ impl FieldGroup {
     /// A checkbox group's fields sit closer (`data-slot=checkbox-group`).
     pub fn checkbox_group(mut self) -> Self {
         self.checkbox_group = true;
+        self
+    }
+
+    /// A checkbox group's keys (G32): while focus is on one of `handles`
+    /// (the group's checkboxes in order), up and down move focus between
+    /// them, wrapping, and 1 to 9 focus the Nth and ask the owner to
+    /// toggle it (`on_toggle`, the checkbox's index). Keys typed in an
+    /// input of the group (the `Other` row's) are left alone.
+    pub fn checkbox_keys(
+        mut self,
+        handles: Vec<FocusHandle>,
+        on_toggle: impl Fn(usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.keys = Some(CheckboxKeys { handles, on_toggle: Rc::new(on_toggle) });
         self
     }
 }
@@ -184,6 +240,24 @@ impl RenderOnce for FieldGroup {
             .min_w_0()
             .when(self.checkbox_group, |d| d.gap_3())
             .when(!self.checkbox_group, |d| d.gap(rems(1.75)))
+            .when_some(self.keys, |d, keys| {
+                d.on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    let keystroke = &event.keystroke;
+                    if keystroke.modifiers.modified() {
+                        return;
+                    }
+                    let focused = keys.handles.iter().position(|handle| handle.is_focused(window));
+                    let Some(key) = checkbox_key(keys.handles.len(), focused, &keystroke.key) else { return };
+                    match key {
+                        CheckboxKey::Move(to) => window.focus(&keys.handles[to], cx),
+                        CheckboxKey::Toggle(at) => {
+                            window.focus(&keys.handles[at], cx);
+                            (keys.on_toggle)(at, window, cx);
+                        }
+                    }
+                    cx.stop_propagation();
+                })
+            })
             .children(self.children)
     }
 }
@@ -405,6 +479,77 @@ mod tests {
                     .child(FieldLabel::new("Linux")),
             )
         }
+    }
+
+    struct Boxes {
+        handles: Vec<FocusHandle>,
+        input: gpui::Entity<crate::text_input::TextInput>,
+        toggled: Rc<std::cell::RefCell<Vec<usize>>>,
+    }
+
+    impl Render for Boxes {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let toggled = self.toggled.clone();
+            let boxes = ["Linux", "Windows", "macOS"]
+                .into_iter()
+                .zip(&self.handles)
+                .map(|(name, handle)| crate::Checkbox::new(name, name, false).focus(handle).into_any_element());
+            div().w(px(320.)).child(
+                FieldGroup::new()
+                    .checkbox_group()
+                    .checkbox_keys(self.handles.clone(), move |at, _, _| toggled.borrow_mut().push(at))
+                    .children(boxes)
+                    .child(crate::Input::new(&self.input)),
+            )
+        }
+    }
+
+    /// G32: up and down move focus between the checkboxes, wrapping; a
+    /// digit focuses and toggles the Nth; a digit past the last, a modified
+    /// one and one typed in the group's input do nothing to the group.
+    #[test]
+    fn a_checkbox_groups_arrows_and_digits() {
+        use gpui::AppContext as _;
+        assert_eq!(checkbox_key(3, Some(0), "up"), Some(CheckboxKey::Move(2)), "wraps up");
+        assert_eq!(checkbox_key(3, Some(2), "down"), Some(CheckboxKey::Move(0)), "wraps down");
+        assert_eq!(checkbox_key(3, Some(1), "3"), Some(CheckboxKey::Toggle(2)));
+        for none in ["4", "0", "a", "space", "enter", "left"] {
+            assert_eq!(checkbox_key(3, Some(1), none), None, "{none}");
+        }
+        assert_eq!(checkbox_key(3, None, "down"), None, "focus outside the checkboxes");
+
+        let mut app = test_support::app();
+        let toggled = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (host, cx) = app.add_window_view({
+            let toggled = toggled.clone();
+            move |_, cx| Boxes {
+                handles: (0..3).map(|_| cx.focus_handle()).collect(),
+                input: cx.new(|cx| crate::text_input::TextInput::new("", cx).with_name("Other")),
+                toggled,
+            }
+        });
+        let (handles, input) = host.read_with(cx, |host, _| (host.handles.clone(), host.input.clone()));
+        let focused = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| handles.iter().position(|handle| handle.is_focused(window)))
+        };
+        cx.update(|window, cx| window.focus(&handles[0], cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        assert_eq!(focused(cx), Some(1));
+        cx.simulate_keystrokes("down down");
+        assert_eq!(focused(cx), Some(0), "wrapped");
+        cx.simulate_keystrokes("up");
+        assert_eq!(focused(cx), Some(2), "wrapped back");
+        cx.simulate_keystrokes("2");
+        assert_eq!((focused(cx), toggled.borrow().clone()), (Some(1), vec![1]), "the Nth focused and toggled");
+        cx.simulate_keystrokes("9 0 ctrl-3");
+        assert_eq!(toggled.borrow().len(), 1, "past the last, and modified: ignored");
+
+        let handle = input.read_with(cx, gpui::Focusable::focus_handle);
+        cx.update(|window, cx| window.focus(&handle, cx));
+        cx.simulate_keystrokes("2 down");
+        assert_eq!(toggled.borrow().len(), 1, "the input's keys aren't the group's");
+        assert_eq!(input.read_with(cx, |input, _| input.text().to_string()), "2");
     }
 
     /// A horizontal field puts its control beside its label.

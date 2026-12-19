@@ -578,10 +578,13 @@ rule, not a convenience.
     and the owner's children in its content, and actions at the row's end
     or, with `.footer(true)`, in a footer under the content;
     `ItemVariant::{Default, Outline, Muted}` and `ItemSize::{Default, Sm,
-    Xs}`. It takes no focus; its actions are the owner's buttons.
+    Xs}`. Plain, it takes no focus; its actions are the owner's buttons.
     `ItemGroup` (shadcn's item group) stacks items with the gap of their
-    size; `ItemGroup::listbox(name)` and `Item::option(ItemOption)` make
-    it a listbox of options (G34).
+    size. What an item is is one closed enum, `ItemRole::{Plain, Option,
+    Button}`, and what a group is another, `GroupRole::{Plain, ListBox,
+    List}`: `ItemGroup::listbox(name)` and `Item::option(ItemOption)` make
+    a listbox of options (G34), `ItemGroup::list()` and
+    `Item::button(ItemButton)` a list of focusable buttons (G32).
   - `Confirmation`: while `ConfirmationState::Requested`, an outline `sm`
     `Item` (the owner's `.icon`, `shield-check` unless given, the title, an optional `.description`, the
     owner's children as a detail) with one small button per
@@ -607,7 +610,8 @@ rule, not a convenience.
     An agent's question adds the row its focus moves to
     (`on_focus_row`, G27) and a last `Other` row with an inline input
     (`RadioOther`, G28); a checkbox group's `Other` row is `CheckboxOther`
-    (G28).
+    (G28). The number keys (`number_keys`, G32) choose the Nth enabled
+    row, and a checkbox group takes `FieldGroup::checkbox_keys` (G32).
   - `ChoicePreview` (`components/choice_preview.rs`, gap G27): the owner's
     choice list with a `Card` (`CardContent`, shadcn's padded content)
     holding the owner's preview beside it, or below it
@@ -1234,7 +1238,8 @@ needs:
   Reason: a tab strip's tabs have a menu (rename, move, close), and the list
   draws the triggers, so it is the only place that can hear the press.
 - **Adornments and a tooltip** (additions): leading elements (an icon,
-  status and bell dots), trailing adornments and a tooltip on the trigger and
+  status and bell dots; `leading_icon` sets an icon at the trigger's 14px
+  size, which shadcn's trigger gives the svg it holds), trailing adornments and a tooltip on the trigger and
   on its close button. Radix's trigger takes any children, so the slots are
   an API shape rather than a behaviour; the tooltip is gpui's (see Tooltip).
   Reason: a tab shows its program's state and its whole title.
@@ -1310,10 +1315,15 @@ content below it. The differences, mostly what a terminal pane needs:
 - **The header always has a border line under it.** shadcn draws one only
   with `.border-b` on the header. Reason: the header and a terminal's
   first row would otherwise run together.
-- **No `CardFooter` or separate `CardTitle`.** The title is a
-  `CardHeader` property, laid out with plain truncation (one line,
-  ellipsis), and the content is the card's children (`CardContent` for
-  shadcn's padded content). Missing features nothing needs yet.
+- **No separate `CardTitle`, and a `CardFooter` with no padding.** The
+  title is a `CardHeader` property, laid out with plain truncation (one
+  line, ellipsis), and the content is the card's children (`CardContent`
+  for shadcn's padded content). `CardFooter` (`agents-question-steps`) is
+  shadcn's `flex items-center` row of a card's buttons without its `px-6`,
+  which `CardContent` already gives: the owner puts it inside the content.
+  Its `end` items are grouped at the row's end (`justify-between`); the
+  tree reads the start group, then the end group, as drawn, with no
+  reversed row, so the keyboard's order is the owner's stops.
 - **A leading adornment** (an addition): before the title, a status dot.
 - **An edge bar** (an addition): `CardHeader::edge_bar`, the tab trigger's
   `EdgeBar` along the header's bottom edge, above its line, taking no room.
@@ -1527,6 +1537,16 @@ forces it), an *approved gap* (naming the change and gap id), or a
   (`ItemGroup::listbox`, `Item::option`). A `Command` list was the other
   proposal, and was set aside: it has listbox semantics, but a search model
   the list doesn't need.
+- **G32, a form's step tabs and review** (`agents-question-steps`,
+  approved by the user 2026-12-18): option (a), a row of badges, one per
+  question labelled with its short title, the current one highlighted,
+  answered ones with a check and `n of N` beside the row, drawn as a
+  shadcn Tabs list so the badges are real tabs a person can jump with by
+  pointer and keyboard; a last `Review` tab listing every answer, each row
+  one button, and holding the only `Submit`; and the number and arrow keys
+  on a select. Its additions: `TabTrigger::description`, `Item::button`
+  and `ItemGroup::list`, `RadioGroup::number_keys` and
+  `FieldGroup::checkbox_keys`, each in "Brindle additions".
 
 *Defects* (to be fixed by `agents-ui-ai-elements`, its task named):
 
@@ -1692,6 +1712,31 @@ the additions listed for it.
   says (the owner draws the selected one `Muted`), at its place of the
   count, and described by its description or by the words the owner gives
   (`ItemOption::spoken`, for a badge's text).
+- `RadioGroup::number_keys` (G32): 1 to 9 choose the Nth enabled row
+  while the group has focus, the `Other` row counted last (`radio_digit`);
+  a digit past the last row, a modified digit and a digit typed in the
+  `Other` row's input are left alone, and the owner is told the row a
+  digit chose so it can focus that input (an agent's question,
+  `agents-question-steps`).
+- `FieldGroup::checkbox_keys` (G32): a checkbox group's keys
+  (`checkbox_key`): up and down move focus between the group's
+  checkboxes, wrapping as the radio group's arrows do, and 1 to 9 focus
+  and toggle the Nth; nothing while focus is in the `Other` row's input.
+- `TabTrigger::description` (G32): the trigger's accessible description,
+  read after its name through `a11y::Semantic` (a question step's mark in
+  words, `answered` or `needs an answer`), drawn nowhere
+  (`agents-question-steps`).
+- `Item::button` (G32): an item that is one focusable button
+  (`ItemButton`): the owner's focus handle, a press on enter, space and a
+  primary click, a hover accent and the focus ring, and a button node named
+  by the owner (a review row's `Name: Ada`).
+- `ItemGroup::list` (G32): an item group that is a list, each item a list
+  item at its place of the count (the review step's rows).
+
+What an `Item` is and what an `ItemGroup` is are one closed enum each
+(`ItemRole::{Plain, Option, Button}`, `GroupRole::{Plain, ListBox, List}`),
+so the G34 and G32 roles above can't be combined: a builder replaces the
+role an earlier one set.
 
 ## Accessibility
 

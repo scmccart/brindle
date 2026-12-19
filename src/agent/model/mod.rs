@@ -113,7 +113,12 @@ pub use startup::{PendingOption, Start, StepRow, StepState};
 pub use phase::DisabledWhy;
 #[cfg(test)]
 pub use prompt::{ALREADY_QUEUED, UNSENT};
-pub use question::{FieldDraft, FieldEdit, Placement, QuestionDraft, QuestionReply, SingleChoice, placement};
+pub use question::{
+    Back, CardAction, CardButtons, FieldDraft, FieldEdit, FirstStop, Forward, HeldFocus, KeyPlace, Next, Placement,
+    QuestionCommand, QuestionDraft, QuestionPress, QuestionReply, QuestionStep, ReviewAnswer, SingleChoice, StepMark,
+    StepTab, StepTabs, card_action, placement, question_key, shown_fields,
+    Direction as StepDirection,
+};
 pub use queue::{QueueRow, Resend, Unqueue, attachment_count};
 pub use recovery::{NoOffer, Offer, ProfileFound};
 pub use selection::{ChatPoint, Place};
