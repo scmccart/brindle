@@ -13,13 +13,15 @@
 //! ([`DirectoryModel::next_lookup`]); an answer echoes the path it was for,
 //! so one for older text never marks newer text.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use brindle_remote_protocol::client::{DirCompletion, Dirs, MAX_DIR_CHECKS};
 use brindle_term_core::directory::{dir_within, normal_dir, same_dir};
 use brindle_term_core::shell_integration::{PathStyle, is_absolute_path};
 
+use crate::config::expand_tilde;
 use crate::palette_rows::{PaletteGroup, PaletteRow};
+use crate::start_dir::Requested;
 
 /// What a chosen directory means for the new zone.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +41,26 @@ pub enum DirChoice {
 /// which its core expands.
 pub fn home_start(on_this_machine: bool, local_home: Option<PathBuf>) -> Option<PathBuf> {
     if on_this_machine { local_home } else { Some(PathBuf::from("~")) }
+}
+
+/// The directory a terminal started by `choice` asks for
+/// (`profiles-ask-directory`, decision 4): a directory chosen is required,
+/// refused rather than started anywhere else; home is named
+/// ([`home_start`]) and not required, as it can't be gone.
+pub fn terminal_start(choice: DirChoice, on_this_machine: bool, local_home: Option<PathBuf>) -> Option<Requested> {
+    match choice {
+        DirChoice::In(dir) => Some(Requested::chosen(dir)),
+        DirChoice::Home => home_start(on_this_machine, local_home).map(Requested::path),
+    }
+}
+
+/// The palette's `profile directory` row for a profile whose `cwd` is
+/// `cwd` (`profiles-ask-directory`, decision 3): a non-empty `cwd`, with
+/// `~` expanded to `local_home` on this machine, and left as written on a
+/// remote, whose core expands it.
+pub fn profile_dir(cwd: Option<&str>, on_this_machine: bool, local_home: Option<&Path>) -> Option<String> {
+    let dir = cwd.filter(|dir| !dir.is_empty())?;
+    Some(if on_this_machine { expand_tilde(dir, local_home).to_string_lossy().into_owned() } else { dir.to_owned() })
 }
 
 /// What a lookup has found of one recent directory.
@@ -766,6 +788,39 @@ mod tests {
         assert_eq!(home_start(true, None), None, "no home known: none");
         let model = DirectoryModel::new(on_remote(&[], None, Some("/srv/app")));
         assert_eq!(model.confirm(1), Some(DirChoice::Home));
+    }
+
+    /// `profiles-ask-directory` decision 4: a terminal started from the
+    /// palette requires a directory chosen, and names home, unrequired, for
+    /// the home row, on either kind of host.
+    #[test]
+    fn a_chosen_terminal_directory_is_required_and_home_is_named() {
+        let home = Some(PathBuf::from("/home/u"));
+        let chosen = || DirChoice::In(PathBuf::from("/srv/app"));
+        for on_this_machine in [true, false] {
+            assert_eq!(terminal_start(chosen(), on_this_machine, home.clone()), Some(Requested::Chosen("/srv/app".into())));
+        }
+        assert_eq!(terminal_start(DirChoice::Home, true, home.clone()), Some(Requested::Path("/home/u".into())));
+        assert_eq!(terminal_start(DirChoice::Home, false, home), Some(Requested::Path("~".into())), "its core expands it");
+        assert_eq!(terminal_start(DirChoice::Home, true, None), None, "no home known: none");
+    }
+
+    /// The `profile directory` row: `~` is this machine's home only on this
+    /// machine; a remote's core expands it; a blank or absent `cwd` has no
+    /// row.
+    #[test]
+    fn the_profile_directory_row_expands_home_only_on_this_machine() {
+        let home = Some(Path::new("/home/u"));
+        assert_eq!(profile_dir(Some("~/src"), true, home), Some("/home/u/src".into()));
+        assert_eq!(profile_dir(Some("~"), true, home), Some("/home/u".into()));
+        assert_eq!(profile_dir(Some("~/src"), false, home), Some("~/src".into()), "the remote's core expands it");
+        assert_eq!(profile_dir(Some("/srv/app"), true, home), Some("/srv/app".into()));
+        assert_eq!(profile_dir(Some("/srv/app"), false, home), Some("/srv/app".into()));
+        assert_eq!(profile_dir(Some("~/src"), true, None), Some("~/src".into()), "no home known: as written");
+        for none in [Some(""), None] {
+            assert_eq!(profile_dir(none, true, home), None, "{none:?}");
+            assert_eq!(profile_dir(none, false, home), None, "{none:?}");
+        }
     }
 
     #[test]

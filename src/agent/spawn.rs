@@ -86,8 +86,11 @@ pub fn continuing_profile<'a>(name: &str, config: &'a Config) -> Option<&'a Prof
 /// endpoint the launching command's directory and this machine's home mean
 /// nothing, so with none of the others the agent starts in `~` there: always
 /// a directory, which the core expands (OpenSpec change
-/// `remotes-default-directory`, decision 5). An agent never follows the
-/// active zone: it asks. `local` is this machine's path style (the shell's
+/// `remotes-default-directory`, decision 5). An agent opened at the window
+/// that starts without asking and pins no `cwd` (its profile says
+/// `ask_cwd = false`) follows the active zone: the window passes that
+/// zone's directory as `asked` (`profiles-ask-directory`, `launch::zone_start`).
+/// `local` is this machine's path style (the shell's
 /// `LOCAL_PATH_STYLE`): the directory is written in
 /// `host.path_style(local)`'s normal form ([`normal_path`], OpenSpec
 /// change `directory-normalization`), so a zone keeps, shows and compares

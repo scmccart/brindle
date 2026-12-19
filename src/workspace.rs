@@ -1234,12 +1234,9 @@ impl Workspace {
                 let request = NewTerminal { profile: profile.clone(), host: host.clone(), command, cwd };
                 ZoneStart::Terminal(self.starts.terminal(request, &config, cx))
             }
-            LaunchPlan::Agent { opened, opener, first, choose: None, options } => {
-                let (cwd, record) = match zone_start(request.cwd, &host, kind, ask, pins, opener, has_tabs) {
-                    DirStart::Start(NewTabCwd::Given(cwd)) => (Some(cwd), true),
-                    // A directory followed isn't one asked for: not recorded.
-                    DirStart::Start(NewTabCwd::FollowActive) => (self.active_cwd_for(&host, cx), false),
-                    DirStart::Start(NewTabCwd::ProfileDefault) => (None, true),
+            LaunchPlan::Agent { by, first, choose: None, options } => {
+                let start = match zone_start(request.cwd, &host, kind, ask, pins, by.opener(), has_tabs) {
+                    DirStart::Start(start) => start,
                     // Nothing says where, or the profile asks: the directory palette first.
                     DirStart::Ask => {
                         let active = self.active_cwd_for(&host, cx);
@@ -1247,9 +1244,11 @@ impl Workspace {
                         return;
                     }
                 };
-                if let Some(dir) = recorded_dir(cwd.as_ref(), directory::pinned(&profile), &opened).filter(|_| record) {
+                let opened = by.opened();
+                if let Some(dir) = recorded_dir(&start, directory::pinned(&profile), &opened) {
                     directory::record_dir(&host, &dir, cx);
                 }
+                let cwd = self.agent_start_cwd(start, &host, cx);
                 let remembered = AgentOptionsStore::starting(&profile, cx);
                 let request = NewAgent::Spawn { profile: profile.clone(), host: host.clone(), cwd, opened, first, remembered, options };
                 ZoneStart::Agent(self.starts.agent(request, cx))
@@ -1257,17 +1256,29 @@ impl Workspace {
             // `-c`, `-r`: the zone's agent starts choosing (OpenSpec change
             // `agents-session-list` decision 8).
             // Never with `-o` (`agents-option-flags` decision 4).
-            LaunchPlan::Agent { opened, opener: _, first, choose: Some(choose), options: _ } => {
-                let cwd = agent_cwd(request.cwd, &host);
-                if let Some(dir) = recorded_dir(cwd.as_ref(), directory::pinned(&profile), &opened) {
+            LaunchPlan::Agent { by, first, choose: Some(choose), options: _ } => {
+                let (start, opened) = (agent_cwd(request.cwd, &host), by.opened());
+                if let Some(dir) = recorded_dir(&start, directory::pinned(&profile), &opened) {
                     directory::record_dir(&host, &dir, cx);
                 }
+                let cwd = self.agent_start_cwd(start, &host, cx);
                 let (remembered, profile, host) = (AgentOptionsStore::starting(&profile, cx), profile.clone(), host.clone());
                 let request = NewAgent::Choosing { profile, host, cwd, opened, first, launch: Some(choose), remembered };
                 ZoneStart::Agent(self.starts.agent(request, cx))
             }
         };
         self.insert_zone_tab(profile, host, start, true, window, cx);
+    }
+
+    /// The directory an agent zone on `host` is asked to start in, for
+    /// `start`: the one given, the active zone's (looked up only then, on
+    /// `host`), or none, for the profile's default (`agent::spawn::directory`).
+    fn agent_start_cwd(&self, start: NewTabCwd, host: &Host, cx: &App) -> Option<PathBuf> {
+        match start {
+            NewTabCwd::Given(cwd) => Some(cwd),
+            NewTabCwd::FollowActive => self.active_cwd_for(host, cx),
+            NewTabCwd::ProfileDefault => None,
+        }
     }
 
     /// A tab on `host` showing `start`'s zone alone: inserted after the

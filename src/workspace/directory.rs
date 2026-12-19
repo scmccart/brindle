@@ -14,16 +14,16 @@ use gpui::{App, AppContext as _, BorrowAppContext as _, Context, Subscription, T
 use brindle_term_core::shell_integration::PathStyle;
 use brindle_ui::TextInputEvent;
 
-use crate::directory_palette::{DirChoice, DirectoryModel, Opening, Unanswered, home_start};
+use crate::directory_palette::{DirChoice, DirectoryModel, Opening, Unanswered, home_start, profile_dir, terminal_start};
 use crate::agent::spawn::OpenedBy;
-use crate::config::{Profile, ProfileKind, expand_tilde};
+use crate::config::{Profile, ProfileKind};
 use crate::ids::{TabId, ZoneId};
 use crate::palette_rows::PaletteGroup;
 use crate::picker::Palette;
 use crate::server::Host;
 use crate::server::client::{DirsError, shared};
 use crate::session::{AgentOptionsStore, RecentStore};
-use crate::start_dir::{Requested, remote_default};
+use crate::start_dir::remote_default;
 use crate::terminal::process::LOCAL_PATH_STYLE;
 use crate::zone_view::{NewAgent, NewTerminal, SplitAxis, ZoneSpec, ZoneStart};
 
@@ -69,14 +69,6 @@ pub(super) fn pinned(profile: &Profile) -> Option<PathBuf> {
     profile.working_directory(dirs::home_dir().as_deref()).filter(|_| pins)
 }
 
-/// The palette's `profile directory` row for `profile` on `host`: its
-/// non-empty `cwd`, `~` expanded to `local_home` on this machine and left
-/// for a remote's core to expand.
-fn profile_dir(profile: &Profile, host: &Host, local_home: Option<&Path>) -> Option<String> {
-    let dir = profile.cwd.as_deref().filter(|dir| !dir.is_empty())?;
-    Some(if host.is_local() { expand_tilde(dir, local_home).to_string_lossy().into_owned() } else { dir.to_owned() })
-}
-
 impl Workspace {
     /// Opens the directory palette for a new zone of `profile` (of either
     /// kind) on `host`, which `then` starts once a directory is chosen. The
@@ -96,7 +88,7 @@ impl Workspace {
         let style = host.path_style(LOCAL_PATH_STYLE);
         let local_home = dirs::home_dir();
         let home = local_home.as_ref().filter(|_| host.is_local()).map(|home| home.to_string_lossy().into_owned());
-        let profile_dir = profile_dir(&profile, &host, local_home.as_deref());
+        let profile_dir = profile_dir(profile.cwd.as_deref(), host.is_local(), local_home.as_deref());
         let active = active.map(|dir| dir.to_string_lossy().into_owned());
         let recent = cx.global::<RecentStore>().for_host(&host).to_vec();
         let remote_dir = remote_default(Self::settings(cx), &host).map(str::to_owned);
@@ -228,11 +220,7 @@ impl Workspace {
         let home = || home_start(host.is_local(), dirs::home_dir());
         let (start, what) = match profile.kind() {
             ProfileKind::Terminal => {
-                let cwd = match choice {
-                    // Required: refused rather than started anywhere else.
-                    DirChoice::In(dir) => Some(Requested::chosen(dir)),
-                    DirChoice::Home => home().map(Requested::path),
-                };
+                let cwd = terminal_start(choice, host.is_local(), dirs::home_dir());
                 let request = NewTerminal { profile: profile.clone(), host: host.clone(), command: None, cwd };
                 let config = Self::settings(cx).clone();
                 (ZoneStart::Terminal(self.starts.terminal(request, &config, cx)), "shell")
