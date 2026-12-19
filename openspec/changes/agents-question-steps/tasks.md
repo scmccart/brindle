@@ -27,7 +27,7 @@ Before starting:
 
 ## 3. The keymap (`src/actions.rs`)
 
-- [ ] 3.1 Add the actions `QuestionNextStep` and `QuestionPrevStep` and bind ctrl-pagedown and ctrl-pageup to them in a new `AgentQuestion` context (decision 4), with a comment saying why the keys (the APG tab panel's, the settings dialog's) and that ctrl-tab is left to the window. Verify with a keymap unit test (as the settings dialog's at `ctrl-pagedown`): in `Workspace > … > AgentZone > AgentQuestion` the keys resolve to the question's actions, outside `AgentQuestion` to `NextTab`/`PrevTab`, and ctrl-tab to `NextTab` in both.
+- [x] 3.1 Add the actions `QuestionNextStep` and `QuestionPrevStep` and bind ctrl-pagedown and ctrl-pageup to them in a new `AgentQuestion` context (decision 4), with a comment saying why the keys (the APG tab panel's, the settings dialog's) and that ctrl-tab is left to the window. Verify with a keymap unit test (as the settings dialog's at `ctrl-pagedown`): in `Workspace > … > AgentZone > AgentQuestion` the keys resolve to the question's actions, outside `AgentQuestion` to `NextTab`/`PrevTab`, and ctrl-tab to `NextTab` in both.
 
 ## 4. The card (shell, `src/agent/view/question.rs`)
 

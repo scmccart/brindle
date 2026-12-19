@@ -128,6 +128,13 @@ actions!(
         /// Continues the conversation of an agent that exited or was lost,
         /// as the Continue conversation button does.
         AgentContinue,
+        /// Shows the next step of the focused question card, with no check
+        /// and wrapping (OpenSpec change `agents-question-steps`, decision
+        /// 4); bound in `AgentQuestion` only.
+        QuestionNextStep,
+        /// Shows the previous step of the focused question card, as
+        /// `QuestionNextStep` shows the next.
+        QuestionPrevStep,
         /// Lists the earlier conversations of the agent zone's profile in
         /// its directory, as its Conversations… button does (OpenSpec
         /// change `agents-session-list`).
@@ -345,6 +352,9 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("settings_new", None, || Box::new(SettingsNew)),
     ("settings_edit", None, || Box::new(SettingsEdit)),
     ("settings_delete", None, || Box::new(SettingsDelete)),
+    // A question card's steps: no palette entry, as the settings dialog's.
+    ("question_next_step", None, || Box::new(QuestionNextStep)),
+    ("question_prev_step", None, || Box::new(QuestionPrevStep)),
     ("settings_section_next", None, || Box::new(SettingsSectionNext)),
     ("settings_section_prev", None, || Box::new(SettingsSectionPrev)),
     ("settings_section_first", None, || Box::new(SettingsSectionFirst)),
@@ -739,6 +749,16 @@ pub(crate) fn default_bindings() -> Vec<KeyBinding> {
         // otherwise), and the page keys scroll the conversation. Enter and
         // shift-enter are the prompt input's and its text area's.
         KeyBinding::new("escape", AgentCancel, a),
+        // A question card's steps. Ctrl-pagedown and ctrl-pageup are the
+        // WAI-ARIA tab panel's keys for the next and previous tab from
+        // inside a panel, and the settings dialog's "next section"; no text
+        // input binds them, so they take nothing from editing. `AgentQuestion`
+        // is the card's own key context, nearer than `Workspace`, so they
+        // shadow `NextTab` and `PrevTab` only while focus is in the card;
+        // ctrl-tab is left to the window, which still switches tabs from
+        // there (OpenSpec change `agents-question-steps`, decision 4).
+        KeyBinding::new("ctrl-pagedown", QuestionNextStep, Some("AgentQuestion")),
+        KeyBinding::new("ctrl-pageup", QuestionPrevStep, Some("AgentQuestion")),
         KeyBinding::new("shift-pageup", ScrollPageUp, a),
         KeyBinding::new("shift-pagedown", ScrollPageDown, a),
         // Copy copies the conversation's selection (OpenSpec change
@@ -1615,6 +1635,35 @@ mod tests {
         assert_eq!(first("left"), None);
         assert_eq!(first("right"), None);
         assert_eq!(first("space"), None);
+    }
+
+    /// A question card's step keys (`agents-question-steps`, task 3.1):
+    /// ctrl-pagedown and ctrl-pageup show the next and previous step while
+    /// focus is in the card, and are the window's next and previous tab
+    /// anywhere else in the zone; ctrl-tab and ctrl-shift-tab are the
+    /// window's in both.
+    #[test]
+    fn a_question_cards_step_keys_shadow_the_tab_keys_only_inside_it() {
+        use gpui::{KeyContext, Keymap, Keystroke};
+        let keymap = Keymap::new(default_bindings());
+        let stack = |names: &[&str]| -> Vec<KeyContext> {
+            names.iter().map(|c| KeyContext::parse(c).unwrap()).collect()
+        };
+        let first = |key: &str, contexts: &[KeyContext]| {
+            let (bindings, _) = keymap.bindings_for_input(&[Keystroke::parse_with_os(key, host_os()).unwrap()], contexts);
+            bindings.first().map(|b| b.action().name())
+        };
+        let card = stack(&["Workspace", "ZoneTree", "AgentZone", "Owner", "AgentQuestion"]);
+        let zone = stack(&["Workspace", "ZoneTree", "AgentZone", "Owner", "PromptInput", "TextArea"]);
+        assert_eq!(first("ctrl-pagedown", &card), Some("brindle::QuestionNextStep"));
+        assert_eq!(first("ctrl-pageup", &card), Some("brindle::QuestionPrevStep"));
+        assert_eq!(first("ctrl-pagedown", &zone), Some("brindle::NextTab"));
+        assert_eq!(first("ctrl-pageup", &zone), Some("brindle::PrevTab"));
+        for contexts in [&card, &zone] {
+            assert_eq!(first("ctrl-tab", contexts), Some("brindle::NextTab"));
+            assert_eq!(first("ctrl-shift-tab", contexts), Some("brindle::PrevTab"));
+        }
+        assert_eq!(first("escape", &card), Some("brindle::AgentCancel"), "escape is still the zone's, which the card answers");
     }
 
     /// A focused theme or profile list takes the list keys; elsewhere in
