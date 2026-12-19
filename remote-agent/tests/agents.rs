@@ -64,6 +64,9 @@ mod fake_acp;
 mod file_mentions;
 #[path = "agents/form_elicitation.rs"]
 mod form_elicitation;
+#[cfg(target_os = "linux")]
+#[path = "agents/git_status.rs"]
+mod git_status;
 #[path = "agents/ignore_files.rs"]
 mod ignore_files;
 #[path = "agents/log_paging.rs"]

@@ -564,11 +564,15 @@ struct Shown {
     parent: Option<u64>,
     /// Its last `PROCESS`.
     foreground: Option<Foreground>,
+    /// The directory whose git state its agent zone last asked for
+    /// (`GIT_STATUS`, OpenSpec change `agents-git-status`): each `GIT` for
+    /// it, asked or pushed, goes to its sink.
+    git: Option<String>,
 }
 
 impl Shown {
     fn new(sink: Sink, key: Option<SessionKey>) -> Self {
-        Self { sink, key, parent: None, foreground: None }
+        Self { sink, key, parent: None, foreground: None, git: None }
     }
 }
 
@@ -650,6 +654,9 @@ struct Negotiated {
     /// `WELCOME.quota`: the core takes `QUOTA_READ` (OpenSpec change
     /// `agents-quota-status`, decision 7).
     quota: bool,
+    /// `WELCOME.git`: the core reads a directory's git state and takes
+    /// `GIT_STATUS` (OpenSpec change `agents-git-status`, decision 4).
+    git: bool,
 }
 
 impl Negotiated {
@@ -663,6 +670,7 @@ impl Negotiated {
             manage: welcome.manage,
             background: welcome.background,
             quota: welcome.quota,
+            git: welcome.git,
         }
     }
 
@@ -678,6 +686,7 @@ impl Negotiated {
             manage: false,
             background: false,
             quota: false,
+            git: false,
         }
     }
 
@@ -2155,6 +2164,40 @@ impl Connection {
                     None => {}
                 }
             }
+            // A directory's git state (`agents-git-status`, decision 5): to
+            // every zone shown on this connection that watches the
+            // directory, with `req` only to the one whose ask it answers;
+            // the ask's wait ends without a reply.
+            ToClient::Git(git) => {
+                let (asker, watchers) = {
+                    let mut state = self.state.lock();
+                    let asker = git.req.and_then(|req| match state.requests.get(&req).map(|pending| &pending.waiting) {
+                        Some(Waiting::Agent { session, .. }) => {
+                            let session = *session;
+                            state.requests.remove(&req);
+                            Some(session)
+                        }
+                        Some(
+                            Waiting::Spawn { .. }
+                            | Waiting::Attach { .. }
+                            | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Quota(_)
+                            | Waiting::Done(_),
+                        )
+                        | None => None,
+                    });
+                    let watchers: Vec<(SessionId, Sink)> = state
+                        .sessions
+                        .iter()
+                        .filter(|(_, shown)| shown.git.as_deref() == Some(git.dir.as_str()))
+                        .map(|(&session, shown)| (session, shown.sink.clone()))
+                        .collect();
+                    (asker, watchers)
+                };
+                for (session, sink) in watchers {
+                    let req = git.req.filter(|_| asker == Some(session));
+                    self.deliver(session, &sink, |sink| sink.git(req, &git.dir, git.state.clone()));
+                }
+            }
             // The answer to an `AGENT_FORK` (`agents-air-session-management`,
             // decision 5), in place of its `OK`: the asking session's sink
             // gets the new conversation; any other request it answers
@@ -2909,6 +2952,7 @@ impl Connection {
             | ToCore::AgentReply(client::AgentReply { req, .. })
             | ToCore::Usage(client::Usage { req, .. })
             | ToCore::QuotaRead(client::QuotaRead { req, .. })
+            | ToCore::GitStatus(client::GitStatus { req, .. })
             | ToCore::AgentRewind(client::AgentRewind { req, .. })
             | ToCore::AgentFork(client::AgentFork { req, .. })
             | ToCore::AgentArchive(client::AgentArchive { req, .. })
@@ -3284,6 +3328,7 @@ fn session_of(message: &ToCore) -> Option<(SessionId, &'static str)> {
         | ToCore::AgentReply(_)
         | ToCore::Usage(_)
         | ToCore::QuotaRead(_)
+        | ToCore::GitStatus(_)
         | ToCore::AgentRewind(_)
         | ToCore::AgentFork(_)
         | ToCore::AgentArchive(_)
@@ -3744,6 +3789,42 @@ impl Running {
         let readers = reader.into_iter().collect();
         self.conn.send(ToCore::QuotaRead(client::QuotaRead { req, session: Some(session), readers }));
         Ok(req)
+    }
+
+    /// Asks the core for directory `dir`'s git state (`GIT_STATUS`,
+    /// OpenSpec change `agents-git-status`, decision 5), and makes the
+    /// session's zone a watcher of it: this read's `GIT` comes to the sink
+    /// with the request's id ([`SessionSink::git`]), and every later read
+    /// the core pushes for `dir` without one. A refusal is the request's
+    /// reply ([`SessionSink::reply`]). Only on a link up whose `WELCOME`
+    /// offered it ([`NotSent::NotOffered`], `types R9`), and never held for
+    /// the next link ([`NotSent::LinkDown`]): the zone asks again on its
+    /// next trigger.
+    pub fn ask_git(&self, dir: String) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        let mut state = self.conn.state.lock();
+        let link = state.link;
+        let shown = state.shown(self.id, self.key.as_ref()).ok_or(NotSent::Gone)?;
+        match link {
+            LinkPhase::Up(Negotiated { git: true, .. }) => {}
+            LinkPhase::Up(Negotiated { git: false, .. }) => return Err(NotSent::NotOffered),
+            LinkPhase::NeverUp | LinkPhase::Down(_) => return Err(NotSent::LinkDown),
+        }
+        shown.git = Some(dir.clone());
+        let sink = shown.sink.clone();
+        let req = self.conn.req();
+        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never }));
+        self.conn.send(ToCore::GitStatus(client::GitStatus { req, dir }));
+        Ok(req)
+    }
+
+    /// Whether the core reads git state (`WELCOME.git`), as the link that
+    /// is up, or was last, said.
+    pub fn offers_git(&self) -> bool {
+        match self.conn.state.lock().link {
+            LinkPhase::Up(Negotiated { git, .. }) | LinkPhase::Down(Negotiated { git, .. }) => git,
+            LinkPhase::NeverUp => false,
+        }
     }
 
     /// Asks the agent to stop background task `task` (`AGENT_STOP_TASK`,
@@ -4220,6 +4301,7 @@ pub(super) mod fake {
                         manage: false,
                         background: false,
                         quota: false,
+                        git: false,
                     };
                     far.send(ToClient::Welcome(welcome));
                     welcomed = true;
@@ -5148,6 +5230,7 @@ mod tests {
             manage: false,
             background: false,
             quota: false,
+            git: false,
         };
         assert_eq!(Negotiated::of(&welcome(true)), Negotiated { find_files: true, ..Negotiated::on(4) });
         assert_eq!(Negotiated::of(&welcome(false)), Negotiated::on(4));
@@ -5159,6 +5242,8 @@ mod tests {
         assert_eq!(Negotiated::of(&background), Negotiated { background: true, ..Negotiated::on(4) });
         let quota = client::Welcome { quota: true, ..welcome(false) };
         assert_eq!(Negotiated::of(&quota), Negotiated { quota: true, ..Negotiated::on(4) });
+        let git = client::Welcome { git: true, ..welcome(false) };
+        assert_eq!(Negotiated::of(&git), Negotiated { git: true, ..Negotiated::on(4) });
     }
 
     /// `agents-usage-ledger` 5.1: a usage request goes only on a link whose

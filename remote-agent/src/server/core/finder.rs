@@ -124,7 +124,6 @@ pub(super) const MAX_CHILD_READS: usize = 2;
 
 /// What a worker on [`ChildPlaces`] runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code, reason = "agents-git-status's git reads take the other kind"))]
 pub(super) enum ChildKind {
     /// A read of an agent account's limits by its own CLI (`agy usage`):
     /// at most one place, so one is always free of them.

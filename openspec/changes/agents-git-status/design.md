@@ -55,7 +55,7 @@ The worker runs, in the directory, with stdin null, `LC_ALL=C`, `GIT_OPTIONAL_LO
 
 1. `git --no-optional-locks status --porcelain=v2 --branch -z --untracked-files=normal`
 2. `git rev-parse --path-format=absolute --show-toplevel --git-dir --git-common-dir --show-prefix` (the prefix is the directory's path below the top level, an empty line at the top level itself)
-3. `git --no-optional-locks diff --shortstat HEAD` (skipped for an unborn branch)
+3. `git --no-optional-locks diff-index --shortstat HEAD` (skipped for an unborn branch; the plumbing command, since porcelain `git diff` refreshes the index and writes it back under `index.lock` whatever `--no-optional-locks` says, which the index test found with git 2.53)
 
 `--no-optional-locks` keeps git from taking `index.lock` to refresh stat data, so the probe never makes an agent's own `git commit` fail. `git` is found on the core's `PATH`; a program that can't be started is `NoGit`. Step 1 timing out is retried once with `--untracked-files=no` and the result marked `untracked: None`; step 1 failing with git's error (exit 128, `fatal: not a git repository`) is `NotARepo`, any other error `Refused(message)`; the second timeout is `TimedOut`. Steps 2 and 3 failing or timing out leave their fields `None`, never failing the whole read.
 

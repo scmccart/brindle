@@ -515,7 +515,7 @@ impl<L: EventLoop> Core<L> {
 
     /// Starts the reads waiting while a child place is free for a usage
     /// reader (`process R8`; `agents-git-status` decision 2).
-    fn start_waiting_reads(&mut self) {
+    pub(super) fn start_waiting_reads(&mut self) {
         while !self.readers.waiting.is_empty() && self.children.take(ChildKind::Usage) {
             let Some(plan) = self.readers.waiting.pop_front() else {
                 self.children.free(ChildKind::Usage);
@@ -555,6 +555,9 @@ impl<L: EventLoop> Core<L> {
         }
         if ended {
             self.start_waiting_reads();
+            // A place a usage reader freed may go to a git read
+            // (`agents-git-status`, decision 2).
+            self.start_waiting_git_reads();
             self.settle_quota_reads(Instant::now());
         }
     }

@@ -79,6 +79,9 @@ pub fn start_of(message: &ToCore) -> Option<Start> {
         | ToCore::AgentReply(_)
         | ToCore::Usage(_)
         | ToCore::QuotaRead(_)
+        // A read of a directory's git state starts its `git` on the core's
+        // own environment, not the endpoint's (`agents-git-status`).
+        | ToCore::GitStatus(_)
         // The running agent rewinds, forks, archives and renames: none
         // starts a program (`agents-air-session-management`; a fork opens
         // in a new session, by its own `SPAWN_AGENT`).
@@ -230,6 +233,7 @@ pub fn over_endpoint(message: &ToCore, endpoint: &EndpointEnv) -> Option<(ToCore
         | ToCore::AgentReply(_)
         | ToCore::Usage(_)
         | ToCore::QuotaRead(_)
+        | ToCore::GitStatus(_)
         | ToCore::AgentRewind(_)
         | ToCore::AgentFork(_)
         | ToCore::AgentArchive(_)

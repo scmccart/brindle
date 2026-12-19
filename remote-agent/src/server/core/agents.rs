@@ -133,6 +133,7 @@ use brindle_transcript::{
 
 use super::agent_files::{Reads, files_homes};
 use super::clients::error;
+use super::git;
 use super::policy::{self, AgentCheckpoint, CheckpointForm, FetchView, Stored};
 use super::sessions::{Life, PendingReplay, Restart, RestartStage, SpawnRequest, command_line};
 use super::{Core, log};
@@ -1607,6 +1608,12 @@ impl<L: EventLoop> Core<L> {
         } = output;
         // What the agent reported for the usage ledger (`agents-usage-ledger`).
         self.fold_usage(id, usage);
+        // A finished tool call, in any thread, or a turn's end reads the
+        // session's directory's git state again (`agents-git-status`,
+        // decision 5).
+        if turn_ended || git::ends_work(events.iter().chain(threads.iter().map(|(_, event)| event))) {
+            self.git_work_ended(id);
+        }
         // A turn's end may ask its process for its quota, with when the
         // turn began by this clock (`agents-quota-status`, decision 4); a
         // turn that began in the same step began after it.

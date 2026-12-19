@@ -689,6 +689,26 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
                 r#"{{"req":1,"limits":[{{"agent":"a","source":"quota","reported_at":1,"failed":{{"at":{value},"reason":{value}}}}}]}}"#
             ),
         ));
+        // Git state (`agents-git-status`).
+        cases.push((
+            client::MSG_WELCOME,
+            format!(r#"{{"protocol":4,"core_version":"v","pid":1,"git":{value}}}"#),
+        ));
+        cases.push((client::MSG_GIT_STATUS, format!(r#"{{"req":{value},"dir":{value}}}"#)));
+        cases.push((client::MSG_GIT, format!(r#"{{"req":{value},"dir":{value},"state":{value}}}"#)));
+        cases.push((client::MSG_GIT, format!(r#"{{"dir":"/a","state":{{"kind":{value},"message":{value}}}}}"#)));
+        cases.push((
+            client::MSG_GIT,
+            format!(
+                r#"{{"dir":"/a","state":{{"kind":"repo","head":{value},"oid":{value},"upstream":{value},"worktree":{value},"top":{value},"prefix":{value},"staged":{value},"untracked":{value},"lines":{value},"partial":{value}}}}}"#
+            ),
+        ));
+        cases.push((
+            client::MSG_GIT,
+            format!(
+                r#"{{"dir":"/a","state":{{"kind":"repo","head":{{"kind":{value},"name":{value},"oid":{value}}},"upstream":{{"name":{value},"ahead":{value},"behind":{value},"gone":{value}}},"worktree":{{"name":{value},"path":{value},"main":{value}}},"lines":{{"added":{value},"removed":{value}}}}}}}"#
+            ),
+        ));
         // Managing conversations (`agents-air-session-management`).
         cases.push((
             client::MSG_WELCOME,

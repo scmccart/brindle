@@ -210,6 +210,7 @@ impl<L: EventLoop> Core<L> {
                 manage: policy::offers_manage(protocol),
                 background: policy::offers_background(protocol),
                 quota: policy::offers_quota(protocol),
+                git: policy::offers_git(protocol),
             }),
         );
         let ClientOptions {
@@ -450,6 +451,9 @@ impl<L: EventLoop> Core<L> {
             // Fresh limits (`agents-quota-status`, decision 7): the agents
             // asked, answered once they answered or after `QUOTA_WAIT`.
             ToCore::QuotaRead(read) => self.client_quota_read(client, read),
+            // Git state (`agents-git-status`, decisions 4 and 5): a trigger
+            // of the directory's schedule and a watch of it.
+            ToCore::GitStatus(status) => self.client_git_status(client, status),
         }
     }
 
@@ -565,6 +569,7 @@ impl<L: EventLoop> Core<L> {
         self.client_gone(client, entry.linger, Instant::now());
         self.drop_uploads(client, None);
         self.quota_reads.forget(client);
+        self.git.forget(client);
     }
 
     /// The token of a connected client, if its `HELLO` named one.
@@ -630,6 +635,7 @@ pub(super) fn unsendable(message: &ToClient, failure: &io::Error) -> ToClient {
         ToClient::UsageLedger(m) => (Some(m.req), None),
         ToClient::AgentForked(m) => (Some(m.req), Some(m.session)),
         ToClient::Quota(m) => (Some(m.req), None),
+        ToClient::Git(m) => (m.req, None),
     };
     error(req, session, unsendable_text(message, failure))
 }
@@ -656,6 +662,7 @@ fn unsendable_text(message: &ToClient, failure: &io::Error) -> String {
         ToClient::UsageLedger(_) => "usage ledger",
         ToClient::AgentForked(_) => "forked conversation",
         ToClient::Quota(_) => "agents' limits",
+        ToClient::Git(_) => "git state",
     };
     format!("the terminal server couldn't send its {what}: {failure}")
 }

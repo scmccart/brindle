@@ -883,10 +883,11 @@ Data flows **terminal server session → `Terminal` (model) → `TerminalView` (
     without it, it skips.
     Their waits go through `remote-agent/tests/support/wait.rs` (`eventually`, `until`, `Quiet`), and the unit tests' through each crate's `test_support` (`src/test_support/`, `remote-agent/src/test_support.rs`, `remote-protocol/src/test_support.rs`), whose limits `BRINDLE_TEST_SLOW` (a positive factor, default 1) scales;
     a passing run never reaches a limit, so only failing runs take longer.
-    A test that can't run for want of a capability calls `skip(Capability, reason)`, which appends `<test>\t<capability>\t<reason>` to `target/tmp/skipped.log` and stderr and returns, unless `BRINDLE_TEST_REQUIRE` (comma-separated: `scopes`, `packaged-conpty`, `fault-switches`, `elevated`, `built-helpers`) names the capability, which fails the test instead.
+    A test that can't run for want of a capability calls `skip(Capability, reason)`, which appends `<test>\t<capability>\t<reason>` to `target/tmp/skipped.log` and stderr and returns, unless `BRINDLE_TEST_REQUIRE` (comma-separated: `scopes`, `packaged-conpty`, `fault-switches`, `elevated`, `built-helpers`, `git`) names the capability, which fails the test instead.
     `skip` lives in `remote-agent/tests/support/capability.rs`, which names only `std` so that both binaries' tests include it by `#[path]` with no crate reference between them: the real-process tests through `support/mod.rs`, Brindle's unit tests as `test_support::capability` (a unit test, which cargo gives no `CARGO_TARGET_TMPDIR`, finds `target/tmp` from its own executable).
     `built-helpers` is `brindle-remote` and `brindle-fake-acp-agent` built beside the test executable, which `cargo test --workspace` builds and `cargo test -p brindle` alone doesn't.
-    CI's `test` and Windows jobs empty the log before `cargo test` and print it after, and set `BRINDLE_TEST_REQUIRE=fault-switches,built-helpers`;
+    `git` is a `git` on the test's `PATH`, which the real-process git state tests (`remote-agent/tests/agents/git_status.rs`) run in temporary repositories.
+    CI's `test` and Windows jobs empty the log before `cargo test` and print it after, and set `BRINDLE_TEST_REQUIRE=fault-switches,built-helpers,git`;
     `brindle-remote --list-fault-switches` says which switches the helper has.
     `remote-protocol/src/fuzz.rs` fuzzes the decoders, and `term-core/src/fuzz.rs` (with the parser tests in `shell_integration.rs`) the OSC scanner, the status parser and the emulator.
     The e2e `local-server-*` cases (`tests/e2e/cases/local_server.rs`) run Brindle against a private server directory and `brindle-remote stop` afterwards.

@@ -865,6 +865,7 @@ mod tests {
                 manage: false,
                 background: false,
                 quota: false,
+                git: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -922,6 +923,7 @@ mod tests {
                 manage: false,
                 background: false,
                 quota: false,
+                git: false,
             };
             send(&mut stream, ToClient::Welcome(welcome));
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -1077,6 +1079,7 @@ mod tests {
                     manage: false,
                     background: false,
                     quota: false,
+                    git: false,
                 };
                 send(stream, ToClient::Welcome(welcome));
             };
