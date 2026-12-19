@@ -695,4 +695,54 @@ mod tests {
         assert_eq!(zone.feed(&[queue(Slot::Empty), ready()]).first, None);
         assert_eq!(zone.feed(&[queue(Slot::waiting("hi")), login_required(Vec::new())]).first, None);
     }
+
+    /// The server's queue event and the login demand can both be heard
+    /// before the answer to the handed prompt: the answer then settles it,
+    /// whichever order the three came in, and once.
+    #[test]
+    fn a_first_prompt_answered_after_the_login_demand_is_unqueued_by_its_answer() {
+        let sent = || {
+            let mut zone = Zone::new(Some("hi"));
+            assert_eq!(zone.feed(&[agent_state(AgentState::starting())]).first, Some(First::Send("hi".into())));
+            let sent = zone.model.sent_prompt("hi", true);
+            zone.model.sent(1, sent);
+            zone
+        };
+        let orders: [&[&[Event]]; 3] = [
+            &[&[queue(Slot::waiting("hi"))], &[login_required(Vec::new())]],
+            &[&[queue(Slot::waiting("hi")), login_required(Vec::new())]],
+            &[&[login_required(Vec::new())], &[queue(Slot::waiting("hi"))]],
+        ];
+        for events in orders {
+            let mut zone = sent();
+            for batch in events {
+                assert_eq!(zone.feed(batch).first, None, "handed already: {batch:?}");
+            }
+            assert_eq!(zone.model.replied(1, Ok(())), Replied::Unqueue("hi".into()), "{events:?}");
+            assert_eq!(zone.feed(&[queue(Slot::Empty)]).first, None, "once");
+            assert_eq!(zone.model.queue(), &QueueRow::None, "the server's queue event clears the row");
+            assert_eq!(zone.model.replied(1, Ok(())), Replied::Nothing, "an answer is taken once");
+        }
+
+        // A login the zone can run keeps it queued through the answer, and
+        // the login's end takes it with the server's own send.
+        let mut zone = sent();
+        zone.feed(&[queue(Slot::waiting("hi")), login_required(two_methods())]);
+        assert_eq!(zone.model.replied(1, Ok(())), Replied::Nothing);
+        assert!(matches!(zone.model.queue(), QueueRow::Waiting { .. }));
+        assert_eq!(zone.feed(&[queue(Slot::Empty), ready()]).first, None);
+
+        // Answered while the agent still starts: nothing yet, and a login
+        // demand after it unqueues, as when the answer came first.
+        let mut zone = sent();
+        zone.feed(&[queue(Slot::waiting("hi"))]);
+        assert_eq!(zone.model.replied(1, Ok(())), Replied::Nothing);
+        assert_eq!(zone.feed(&[login_required(Vec::new())]).first, Some(First::Unqueue("hi".into())));
+
+        // Ready before the answer: the server sent it, nothing to take back.
+        let mut zone = sent();
+        zone.feed(&[queue(Slot::waiting("hi")), login_required(Vec::new())]);
+        zone.feed(&[queue(Slot::Empty), ready()]);
+        assert_eq!(zone.model.replied(1, Ok(())), Replied::Nothing);
+    }
 }
