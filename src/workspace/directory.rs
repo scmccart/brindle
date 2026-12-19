@@ -2,7 +2,7 @@
 //! shell that opens it for a new agent zone that has no directory yet, runs
 //! its lookups on the host's terminal server off the UI thread, and starts
 //! the tab or split with what was chosen. What it shows and what a choice
-//! means are [`DirectoryModel`]'s (`agent/directory.rs`); this gathers,
+//! means are [`DirectoryModel`]'s (`directory_palette.rs`); this gathers,
 //! calls and applies (`fcis R1`).
 
 use std::path::Path;
@@ -13,7 +13,7 @@ use gpui::{App, AppContext as _, BorrowAppContext as _, Context, Subscription, T
 use brindle_term_core::shell_integration::PathStyle;
 use brindle_ui::TextInputEvent;
 
-use crate::agent::directory::{DirChoice, DirectoryModel, Opening, Unanswered, home_start};
+use crate::directory_palette::{DirChoice, DirectoryModel, Opening, Unanswered, home_start};
 use crate::agent::spawn::OpenedBy;
 use crate::config::Profile;
 use crate::ids::{TabId, ZoneId};

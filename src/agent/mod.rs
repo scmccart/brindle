@@ -19,7 +19,6 @@ pub mod spawn;
 // An agent's earlier conversations: the list, the plans and the palette's
 // model (OpenSpec change `agents-session-list`).
 pub mod conversations;
-pub mod directory;
 
 // Slash commands and session options: completion, the option commands,
 // the options under the input and their palette (OpenSpec change

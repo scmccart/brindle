@@ -12,6 +12,7 @@ mod config;
 mod config_edit;
 mod cursor;
 mod desktop;
+mod directory_palette;
 mod find_bar;
 mod grid_size;
 mod icon;

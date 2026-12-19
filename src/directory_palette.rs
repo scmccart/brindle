@@ -1,6 +1,7 @@
 //! The directory palette's model (OpenSpec change `agents-directory-picker`,
-//! design decisions 3, 4, 11 and 14): the rows a new agent zone's directory
-//! is chosen from, what its lookups have found, and what a choice means.
+//! design decisions 3, 4, 11 and 14, and `profiles-ask-directory`, which
+//! opens it for terminal profiles too): the rows a new zone's directory is
+//! chosen from, what its lookups have found, and what a choice means.
 //!
 //! Pure (`fcis R1`–`R3`): the window gathers (its active zone's directory,
 //! the recent list, the host), calls these functions, and applies what they

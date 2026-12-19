@@ -766,7 +766,7 @@ fn crumb_root_of(agent: &Agent) -> Option<(SharedString, SharedString)> {
     let style = host.path_style(crate::terminal::process::LOCAL_PATH_STYLE);
     let home = dirs::home_dir().filter(|_| host.is_local()).map(|home| home.to_string_lossy().into_owned());
     let remote = (!host.is_local()).then(|| host.name());
-    let text = crate::agent::directory::directory_label(&dir, home.as_deref(), remote.as_deref(), style);
+    let text = crate::directory_palette::directory_label(&dir, home.as_deref(), remote.as_deref(), style);
     Some((text.into(), dir.into()))
 }
 
