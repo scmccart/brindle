@@ -47,6 +47,7 @@ mod children;
 mod choosing;
 mod dump;
 mod failure;
+mod git;
 mod goal;
 mod ledger;
 mod limits;
@@ -126,6 +127,8 @@ pub use limits::{LimitWindow, WindowStatus, claude_limits, codex_limits, time_le
 pub use quota::{STALE_AFTER, SectionPool, section_pools};
 // When a zone asks for Antigravity's limits (`agents-usage-antigravity`).
 pub use quota::{QuotaAsk, quota_reader};
+// The git row (`agents-git-status`).
+pub use git::{GitView, GitWatch, Trigger as GitTrigger};
 #[cfg(test)]
 pub use limits::LimitSection;
 #[cfg(test)]
@@ -311,6 +314,9 @@ pub struct ChatModel {
     /// The values the conversation last had while its agent was ready
     /// (OpenSpec change `agents-option-restore-fresh`, decision 6).
     conversation_values: options::ConversationValues,
+    /// The zone's directory's git state, and when it asks for it (OpenSpec
+    /// change `agents-git-status`, decision 5).
+    git: GitWatch,
 }
 
 /// How the agent's own turn ended (OpenSpec change
@@ -377,7 +383,18 @@ impl ChatModel {
             threads: children::Threads::default(),
             chosen: options::Chosen::default(),
             conversation_values: options::ConversationValues::default(),
+            git: GitWatch::default(),
         }
+    }
+
+    /// The zone's directory's git state, and when it asks for it (OpenSpec
+    /// change `agents-git-status`).
+    pub fn git(&self) -> &GitWatch {
+        &self.git
+    }
+
+    pub fn git_mut(&mut self) -> &mut GitWatch {
+        &mut self.git
     }
 
     /// The predicted next prompt its button shows now
@@ -455,9 +472,9 @@ impl ChatModel {
         self.session.phase()
     }
 
-    /// The link, which only tests read: the entity's replay end goes through
-    /// [`replay_ended`](Self::replay_ended).
-    #[cfg(test)]
+    /// The link: the entity's replay end goes through
+    /// [`replay_ended`](Self::replay_ended); the git ask reads it, asking
+    /// nothing while it is down (`agents-git-status`).
     pub fn link(&self) -> Link {
         self.session.link()
     }

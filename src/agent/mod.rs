@@ -220,6 +220,13 @@ pub trait Requests {
     /// let go. Never sent to a core that doesn't offer quota
     /// ([`NotSent::NotOffered`]), nor held for the next link.
     fn ask_quota(&self, reader: Option<QuotaReader>) -> Result<RequestId, NotSent>;
+    /// Asks the host for directory `dir`'s git state (`GIT_STATUS`,
+    /// OpenSpec change `agents-git-status`, decision 5): the read's
+    /// answer, and every later read the core pushes for `dir`, come as
+    /// [`AgentEvent::Git`]; a refusal as the request's reply. Never sent to
+    /// a core that doesn't read git state ([`NotSent::NotOffered`], which
+    /// the zone shows as unsupported), nor held for the next link.
+    fn ask_git(&self, dir: String) -> Result<RequestId, NotSent>;
 }
 
 /// Opens an agent zone's session on a host (`server::agent_link`), or a
@@ -397,6 +404,10 @@ impl Requests for crate::server::AgentLink {
 
     fn ask_quota(&self, reader: Option<QuotaReader>) -> Result<RequestId, NotSent> {
         crate::server::AgentLink::ask_quota(self, reader)
+    }
+
+    fn ask_git(&self, dir: String) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::ask_git(self, dir)
     }
 }
 
@@ -1208,6 +1219,10 @@ impl Agent {
                             this.ask_quota(now, cx);
                         }
                     }
+                    // The zone's directory came or changed (its
+                    // conversation's cwd): its git state is asked for
+                    // (`agents-git-status`, decision 5).
+                    this.git_follow_dir();
                     // What the update's changes marked, drawn once.
                     this.draw(cx);
                     cx.notify();
@@ -1256,18 +1271,37 @@ impl Agent {
                 if let Some(thread) = self.model.rewatch() {
                     self.watch(thread, cx);
                 }
+                // A replay after the link came back: a restarted core keeps
+                // no watchers, so the zone asks for its git state again
+                // (`agents-git-status`, decision 4).
+                self.git_trigger(model::GitTrigger::Opened);
                 match self.model.replay_ended() {
                     Some(absorbed) => absorbed,
                     None => return,
                 }
             }
             AgentEvent::LinkDown => self.model.set_link(Link::Reconnecting),
-            AgentEvent::SessionRunning => self.model.session_running(),
+            AgentEvent::SessionRunning => {
+                let absorbed = self.model.session_running();
+                // Requests can go now: the zone's first ask for its git
+                // state (`agents-git-status`, decision 5).
+                self.git_trigger(model::GitTrigger::Opened);
+                absorbed
+            }
             AgentEvent::Exited(_) => self.model.ended(),
             AgentEvent::Lost(reason) => self.model.lost(reason),
             AgentEvent::Failed(failure) => self.model.not_started(failure),
             AgentEvent::Broken(reason) => self.model.broken(reason),
             AgentEvent::Reply { request, outcome } => {
+                // The git ask a `GIT` didn't answer: refused, or lost with
+                // the link (`agents-git-status`).
+                if self.model.git().asks(request) {
+                    if let Some(dir) = self.model.git_mut().replied(request, &outcome, view::wall_now()) {
+                        self.ask_git(dir);
+                    }
+                    cx.notify();
+                    return;
+                }
                 // A file search's failure shows nothing (OpenSpec change
                 // `agents-file-mentions`, decision 11).
                 if self.model.is_search(request) {
@@ -1321,6 +1355,14 @@ impl Agent {
                     cx.notify();
                 }
                 self.search_due();
+                return;
+            }
+            // The directory's git state, asked or pushed (`agents-git-status`).
+            AgentEvent::Git { request, dir, state } => {
+                if let Some(dir) = self.model.git_mut().answered(request, &dir, state, view::wall_now()) {
+                    self.ask_git(dir);
+                }
+                cx.notify();
                 return;
             }
             AgentEvent::Note(text) => {
@@ -2226,6 +2268,42 @@ impl Agent {
     #[cfg(test)]
     pub fn quota_asked(&self) -> bool {
         self.quota_ask.asked()
+    }
+
+    /// The zone gained focus: it asks for its directory's git state, which
+    /// catches a change made elsewhere (OpenSpec change
+    /// `agents-git-status`, decision 5).
+    pub fn git_focused(&mut self, cx: &mut Context<Self>) {
+        self.git_trigger(model::GitTrigger::Focused);
+        cx.notify();
+    }
+
+    /// A trigger of the zone's git ask ([`model::GitWatch`]): sent when the
+    /// watch says so, for the zone's directory in its host's path style,
+    /// only while the link is up.
+    fn git_trigger(&mut self, trigger: model::GitTrigger) {
+        let style = self.host.path_style(LOCAL_PATH_STYLE);
+        let dir = self.zone_dir().map(|dir| dir.to_string_lossy().into_owned());
+        let connected = self.model.link() == Link::Up;
+        if let Some(dir) = self.model.git_mut().trigger(trigger, dir.as_deref(), style, connected) {
+            self.ask_git(dir);
+        }
+    }
+
+    /// [`model::GitTrigger::DirectoryChanged`] when the zone's directory
+    /// isn't the one its git watch knows.
+    fn git_follow_dir(&mut self) {
+        let dir = self.zone_dir().map(|dir| dir.to_string_lossy().into_owned());
+        if dir.as_deref().is_some_and(|dir| self.model.git().moved(dir)) {
+            self.git_trigger(model::GitTrigger::DirectoryChanged);
+        }
+    }
+
+    /// Sends `GIT_STATUS` for `dir`: a non-blocking queue to the
+    /// connection's writer, as every zone request is.
+    fn ask_git(&mut self, dir: String) {
+        let outcome = self.through(|requests| requests.ask_git(dir));
+        self.model.git_mut().sent(outcome);
     }
 
     /// Asks for the agent's limits, naming the zone's profile's reader.

@@ -31,6 +31,10 @@ mod selection;
 /// (OpenSpec change `agents-user-bubble-one-part`, tasks 3.2 to 3.4).
 mod message;
 
+/// The git row below the breadcrumb's row (OpenSpec change
+/// `agents-git-status`, task 5.1).
+mod git;
+
 struct Fixture {
     zone: Zone,
     view: Entity<AgentView>,
@@ -533,6 +537,7 @@ fn every_focus_line_word_parses_as_its_stops_name() {
         AgentStop::Failure(3, FailureWord::Retry),
         AgentStop::Failure(3, FailureWord::NewConversation),
         AgentStop::Suggestion,
+        AgentStop::Git,
         AgentStop::Sheet,
         AgentStop::SheetClose,
         AgentStop::Attachment(1, 0),
@@ -1065,7 +1070,8 @@ fn the_continue_button_and_agent_continue_restart_the_agent() {
     assert_eq!(action(&mut f), None, "starting, nothing to continue");
     assert_eq!(f.focused(), Some(f.prompt_handle()), "the button went, and its focus with it");
 
-    f.zone.sink.reply(1, Err("session 7: the server is stopping; try again".into()));
+    let restart = f.zone.last_request();
+    f.zone.sink.reply(restart, Err("session 7: the server is stopping; try again".into()));
     f.settle();
     assert_eq!(action(&mut f).as_deref(), Some(CONTINUE), "offered again");
     assert_eq!(reason_text(&mut f).as_deref(), Some("session 7: the server is stopping; try again"));

@@ -123,9 +123,9 @@ pub(super) fn plan(mut run: impl FnMut(Command) -> RunOutcome) -> GitState {
     let (ran, untracked) = match run(Command::Status { untracked: true }) {
         RunOutcome::TimedOut => match run(Command::Status { untracked: false }) {
             RunOutcome::TimedOut => return GitState::TimedOut,
-            other => (other, false),
+            other @ (RunOutcome::Exited { .. } | RunOutcome::NotFound | RunOutcome::Failed(_)) => (other, false),
         },
-        other => (other, true),
+        other @ (RunOutcome::Exited { .. } | RunOutcome::NotFound | RunOutcome::Failed(_)) => (other, true),
     };
     let (stdout, truncated) = match ran {
         RunOutcome::Exited { code: Some(0), stdout, truncated, .. } => (stdout, truncated),
@@ -155,7 +155,7 @@ pub(super) fn plan(mut run: impl FnMut(Command) -> RunOutcome) -> GitState {
         Some(RevParse { top, prefix, worktree }) => (Some(top), Some(prefix), worktree),
         None => (None, None, None),
     };
-    GitState::Repo(GitRepo {
+    GitState::Repo(Box::new(GitRepo {
         head: status.head,
         oid: status.oid,
         upstream: status.upstream,
@@ -168,7 +168,7 @@ pub(super) fn plan(mut run: impl FnMut(Command) -> RunOutcome) -> GitState {
         untracked: untracked.then_some(status.untracked),
         lines,
         partial: truncated,
-    })
+    }))
 }
 
 /// A status that git ended with an error: not a repository (exit 128 and
@@ -731,7 +731,7 @@ mod tests {
             Command::RevParse => RunOutcome::TimedOut,
             Command::Diff => RunOutcome::Failed("no".into()),
         });
-        assert!(matches!(state, GitState::Repo(GitRepo { top: None, lines: None, .. })));
+        assert!(matches!(state, GitState::Repo(repo) if matches!(*repo, GitRepo { top: None, lines: None, .. })));
     }
 
     #[test]
@@ -743,7 +743,7 @@ mod tests {
             Command::Diff => exited(0, b"", b""),
         });
         assert_eq!(ran[..2], [Command::Status { untracked: true }, Command::Status { untracked: false }]);
-        assert!(matches!(state, GitState::Repo(GitRepo { untracked: None, .. })));
+        assert!(matches!(state, GitState::Repo(repo) if matches!(*repo, GitRepo { untracked: None, .. })));
         let (state, ran) = planned(|_| RunOutcome::TimedOut);
         assert_eq!((state, ran.len()), (GitState::TimedOut, 2));
         // Output past the cap is partial.
@@ -756,7 +756,7 @@ mod tests {
             },
             Command::RevParse | Command::Diff => exited(0, b"", b""),
         });
-        assert!(matches!(state, GitState::Repo(GitRepo { partial: true, untracked: Some(0), .. })));
+        assert!(matches!(state, GitState::Repo(repo) if matches!(*repo, GitRepo { partial: true, untracked: Some(0), .. })));
     }
 
     #[test]

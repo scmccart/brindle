@@ -2611,6 +2611,11 @@ fn git(req: Option<u64>, dir: &str, state: client::GitState) -> Step {
     s(client::ToClient::Git(client::Git { req, dir: dir.into(), state }))
 }
 
+/// `repo` as the state of a directory in a repository.
+fn repo_state(repo: client::GitRepo) -> client::GitState {
+    client::GitState::Repo(Box::new(repo))
+}
+
 /// A repository on `head` at commit `a1b2c3d…`, read whole, with nothing
 /// changed and no upstream, at its top level `top`.
 fn git_repo(head: client::Head, top: &str) -> client::GitRepo {
@@ -2652,7 +2657,7 @@ fn git_transcripts() -> Vec<Transcript> {
                 hello_4(TOKEN),
                 welcome_4_git(),
                 git_status(1, "/srv/app"),
-                git(Some(1), "/srv/app", client::GitState::Repo(git_repo(branch("main"), "/srv/app"))),
+                git(Some(1), "/srv/app", repo_state(git_repo(branch("main"), "/srv/app"))),
                 git_status(2, "src/app"),
                 error(Some(2), None, "src/app isn't an absolute path"),
             ],
@@ -2668,7 +2673,7 @@ fn git_transcripts() -> Vec<Transcript> {
                 git(
                     Some(1),
                     "/srv/app-wt/src/lib",
-                    client::GitState::Repo(client::GitRepo {
+                    repo_state(client::GitRepo {
                         upstream: Some(client::Upstream { name: "origin/fix".into(), ahead: 1, behind: 2, gone: false }),
                         worktree: Some(client::Worktree {
                             name: "feature-x".into(),
@@ -2688,7 +2693,7 @@ fn git_transcripts() -> Vec<Transcript> {
                 git(
                     Some(2),
                     "/srv/app-wt",
-                    client::GitState::Repo(client::GitRepo {
+                    repo_state(client::GitRepo {
                         upstream: Some(client::Upstream { name: "origin/gone".into(), ahead: 0, behind: 0, gone: true }),
                         worktree: Some(client::Worktree {
                             name: "feature-x".into(),
@@ -2711,7 +2716,7 @@ fn git_transcripts() -> Vec<Transcript> {
                 git(
                     Some(1),
                     "/srv/big",
-                    client::GitState::Repo(client::GitRepo {
+                    repo_state(client::GitRepo {
                         staged: 4,
                         unstaged: 9000,
                         untracked: None,
@@ -2723,7 +2728,7 @@ fn git_transcripts() -> Vec<Transcript> {
                 git(
                     Some(2),
                     "/srv/new",
-                    client::GitState::Repo(client::GitRepo {
+                    repo_state(client::GitRepo {
                         oid: None,
                         untracked: Some(1),
                         ..git_repo(client::Head::Unborn { name: "main".into() }, "/srv/new")
@@ -2739,11 +2744,11 @@ fn git_transcripts() -> Vec<Transcript> {
                 hello_4(TOKEN),
                 welcome_4_git(),
                 git_status(1, "/srv/app"),
-                git(Some(1), "/srv/app", client::GitState::Repo(git_repo(branch("main"), "/srv/app"))),
+                git(Some(1), "/srv/app", repo_state(git_repo(branch("main"), "/srv/app"))),
                 git(
                     None,
                     "/srv/app",
-                    client::GitState::Repo(client::GitRepo {
+                    repo_state(client::GitRepo {
                         untracked: Some(1),
                         unstaged: 1,
                         lines: Some(client::GitLines { added: 4, removed: 0 }),

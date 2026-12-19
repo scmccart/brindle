@@ -546,7 +546,7 @@ fn a_refused_restart_shows_why() {
     let mut zone = ended_zone(Continuation::Resume, &mut cx);
     zone.agent.update(&mut cx, |agent, cx| agent.continue_conversation(cx));
     assert!(matches!(zone.take_calls().as_slice(), [Call::Restart(_)]));
-    zone.sink.reply(1, Err("session 7: the agent can't continue this conversation".into()));
+    zone.sink.reply(zone.last_request(), Err("session 7: the agent can't continue this conversation".into()));
     settle(&cx);
     zone.agent.read_with(&cx, |agent, cx| {
         assert!(matches!(agent.model().phase(), AgentPhase::Live(AgentState::Exited { .. })));

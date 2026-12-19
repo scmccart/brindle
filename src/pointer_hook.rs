@@ -175,6 +175,9 @@ pub enum AgentStop {
     Failure(u64, FailureWord),
     /// `suggestion`: the suggestion row.
     Suggestion,
+    /// `git`: the git row's trigger below the breadcrumb row (OpenSpec
+    /// change `agents-git-status`).
+    Git,
     /// `sheet`: the open sheet's panel.
     Sheet,
     /// `sheet:close`: the sheet's close button.
@@ -278,6 +281,7 @@ impl fmt::Display for AgentStop {
             AgentStop::Permission(entry, option) => write!(f, "permission:{}:{option}", entry),
             AgentStop::Failure(entry, action) => write!(f, "failure:{}:{}", entry, action.word()),
             AgentStop::Suggestion => f.write_str("suggestion"),
+            AgentStop::Git => f.write_str("git"),
             AgentStop::Sheet => f.write_str("sheet"),
             AgentStop::SheetClose => f.write_str("sheet:close"),
             AgentStop::SheetStop => f.write_str("sheet:stop"),
@@ -560,6 +564,7 @@ impl FromStr for HitName {
                 Ok(stop(AgentStop::Failure(entry, action)))
             }
             "suggestion" => none(stop(AgentStop::Suggestion)),
+            "git" => none(stop(AgentStop::Git)),
             "sheet" => match args {
                 None => Ok(stop(AgentStop::Sheet)),
                 Some("close") => Ok(stop(AgentStop::SheetClose)),
@@ -1005,6 +1010,7 @@ mod tests {
             (stop(AgentStop::Failure(5, FailureWord::Retry)), "failure:5:retry"),
             (stop(AgentStop::Failure(5, FailureWord::NewConversation)), "failure:5:new_conversation"),
             (stop(AgentStop::Suggestion), "suggestion"),
+            (stop(AgentStop::Git), "git"),
             (stop(AgentStop::Sheet), "sheet"),
             (stop(AgentStop::SheetClose), "sheet:close"),
             (stop(AgentStop::Attachment(6, 1)), "attachment:6:1"),

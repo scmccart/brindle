@@ -155,7 +155,7 @@ impl Repos {
 /// The repository's state in an answer.
 fn repo_of(state: GitState) -> GitRepo {
     match state {
-        GitState::Repo(repo) => repo,
+        GitState::Repo(repo) => *repo,
         other => panic!("expected a repository, got {other:?}"),
     }
 }
@@ -282,7 +282,7 @@ fn git_a_read_due_for_a_directory_no_one_watches_is_dropped() {
     // The core says when it drops the read, its positive marker.
     let dropped = format!("git: the read due for {dir_text} dropped: no client watches it");
     until("the core drops the read", limit(TIMEOUT), || {
-        core_messages(&repos.dir).iter().any(|line| *line == dropped).then_some(())
+        core_messages(&repos.dir).contains(&dropped).then_some(())
     });
     assert_eq!(repos.status_runs(), 1, "only the first read ran");
     // The directory is read again for the next client that asks.

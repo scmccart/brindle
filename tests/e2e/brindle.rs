@@ -1022,8 +1022,10 @@ pub struct Grid {
 }
 
 /// The first words of an agent zone's dump lines ([`Dump::agent`]).
-const AGENT_LINES: [&str; 40] = [
+const AGENT_LINES: [&str; 41] = [
     "agent ",
+    // The zone's git row (OpenSpec change `agents-git-status`).
+    "git ",
     // The conversation's selection (OpenSpec change
     // `agents-chat-selection`).
     "agent-selection ",

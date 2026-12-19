@@ -8,8 +8,9 @@
 //! either kind can carry a tooltip. [`Badge::outline`] is the reference's
 //! outline badge (Vega's `cn-badge cn-badge-variant-outline`: `h-5 px-2
 //! py-0.5 rounded-4xl`, `text-xs font-medium`, `border-border
-//! text-foreground`), and a badge drawn on its own (a table cell's) is an
-//! element.
+//! text-foreground`), [`Badge::destructive`] and [`Badge::secondary`] the
+//! reference's variants of those names at its size, and a badge drawn on
+//! its own (a table cell's) is an element.
 //!
 //! Beside a title it gives way in two steps: the title is cut first, down
 //! to its first [`TITLE_KEEPS`] characters, and only then is a label badge
@@ -63,18 +64,39 @@ pub struct Badge {
     tooltip: Option<SharedString>,
     /// The reference's destructive variant, in the tokens' colours.
     destructive: bool,
+    /// The reference's secondary variant, in the tokens' colours.
+    secondary: bool,
 }
 
 impl Badge {
     /// A badge reading `label`, its text and border in `color`.
     pub fn new(label: impl Into<SharedString>, color: impl Into<Hsla>) -> Self {
-        Self { content: BadgeContent::Label(label.into()), color: Some(color.into()), tooltip: None, destructive: false }
+        Self {
+            content: BadgeContent::Label(label.into()),
+            color: Some(color.into()),
+            tooltip: None,
+            destructive: false,
+            secondary: false,
+        }
     }
 
     /// shadcn's outline badge reading `label`: its border in the tokens'
     /// `border`, its text in their `foreground`.
     pub fn outline(label: impl Into<SharedString>) -> Self {
-        Self { content: BadgeContent::Label(label.into()), color: None, tooltip: None, destructive: false }
+        Self { content: BadgeContent::Label(label.into()), color: None, tooltip: None, destructive: false, secondary: false }
+    }
+
+    /// shadcn's secondary badge reading `label` (Vega's
+    /// `cn-badge-variant-secondary`: `bg-secondary text-secondary-foreground`,
+    /// its border transparent), the outline badge's size: a muted state
+    /// (OpenSpec change `agents-git-status`, the git row's `no git`).
+    pub fn secondary(label: impl Into<SharedString>) -> Self {
+        Self { content: BadgeContent::Label(label.into()), color: None, tooltip: None, destructive: false, secondary: true }
+    }
+
+    /// Whether it is the reference's secondary badge.
+    pub fn is_secondary(&self) -> bool {
+        self.secondary
     }
 
     /// shadcn's destructive badge reading `label` (Vega's
@@ -84,12 +106,12 @@ impl Badge {
     /// `agents-air-background-work`, a subagent's breadcrumb item that
     /// waits).
     pub fn destructive(label: impl Into<SharedString>) -> Self {
-        Self { content: BadgeContent::Label(label.into()), color: None, tooltip: None, destructive: true }
+        Self { content: BadgeContent::Label(label.into()), color: None, tooltip: None, destructive: true, secondary: false }
     }
 
     /// A badge that is `icon` alone, drawn in `color`.
     pub fn icon(icon: Icon, color: impl Into<Hsla>) -> Self {
-        Self { content: BadgeContent::Icon(icon), color: Some(color.into()), tooltip: None, destructive: false }
+        Self { content: BadgeContent::Icon(icon), color: Some(color.into()), tooltip: None, destructive: false, secondary: false }
     }
 
     /// Whether it is the reference's destructive badge.
@@ -120,14 +142,19 @@ impl Badge {
     /// an ellipsis) after the title beside it has given way, and an icon
     /// badge keeps its size.
     pub(crate) fn element(self, cx: &App) -> AnyElement {
-        let Self { content, color, tooltip, destructive } = self;
+        let Self { content, color, tooltip, destructive, secondary } = self;
         let t = cx.ui_theme();
-        let (border, text) = match (color, destructive) {
-            (_, true) => (gpui::transparent_black(), t.destructive),
-            (Some(color), false) => (color, color),
-            (None, false) => (t.border, t.foreground),
+        let (border, text) = match (color, destructive, secondary) {
+            (_, true, _) => (gpui::transparent_black(), t.destructive),
+            (_, false, true) => (gpui::transparent_black(), t.secondary_foreground),
+            (Some(color), false, false) => (color, color),
+            (None, false, false) => (t.border, t.foreground),
         };
-        let background = destructive.then_some(t.destructive_tint);
+        let background = match (destructive, secondary) {
+            (true, _) => Some(t.destructive_tint),
+            (false, true) => Some(t.secondary),
+            (false, false) => None,
+        };
         let element = match content {
             BadgeContent::Label(label) => {
                 let mut element = div();
@@ -267,5 +294,9 @@ mod tests {
         let waiting = Badge::destructive("waiting");
         assert_eq!((waiting.content(), waiting.color()), (&BadgeContent::Label("waiting".into()), None));
         assert!(waiting.is_destructive() && !outline.is_destructive());
+        // So does the secondary badge.
+        let muted = Badge::secondary("no git");
+        assert_eq!((muted.content(), muted.color()), (&BadgeContent::Label("no git".into()), None));
+        assert!(muted.is_secondary() && !muted.is_destructive() && !outline.is_secondary());
     }
 }

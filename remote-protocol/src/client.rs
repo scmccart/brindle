@@ -1941,8 +1941,9 @@ pub struct Git {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GitState {
-    /// The directory is in a repository.
-    Repo(GitRepo),
+    /// The directory is in a repository (boxed, so a `GIT` keeps
+    /// `ToClient` small; the wire is the same).
+    Repo(Box<GitRepo>),
     /// Git says the directory is in no repository.
     NotARepo,
     /// `git` can't be started on the host (not installed, or not on the
@@ -3458,11 +3459,11 @@ pub(crate) mod samples {
             ToClient::Quota(Quota { req: 38, limits: usage_ledger().limits }),
             ToClient::Quota(Quota { req: 39, limits: Vec::new() }),
             // `agents-git-status`.
-            ToClient::Git(Git { req: Some(40), dir: "/srv/app/src".into(), state: GitState::Repo(git_repo()) }),
+            ToClient::Git(Git { req: Some(40), dir: "/srv/app/src".into(), state: GitState::Repo(Box::new(git_repo())) }),
             ToClient::Git(Git {
                 req: None,
                 dir: "/srv/new".into(),
-                state: GitState::Repo(GitRepo {
+                state: GitState::Repo(Box::new(GitRepo {
                     head: Head::Unborn { name: "main".into() },
                     oid: None,
                     upstream: None,
@@ -3475,7 +3476,7 @@ pub(crate) mod samples {
                     untracked: None,
                     lines: None,
                     partial: false,
-                }),
+                })),
             }),
             ToClient::Git(Git { req: Some(41), dir: "/tmp".into(), state: GitState::NotARepo }),
             ToClient::Git(Git { req: None, dir: "/srv/app".into(), state: GitState::NoGit }),
@@ -3796,12 +3797,12 @@ mod tests {
             partial: false,
         };
         assert_eq!(
-            serde_json::to_string(&GitState::Repo(clean.clone())).unwrap(),
+            serde_json::to_string(&GitState::Repo(Box::new(clean.clone()))).unwrap(),
             r#"{"kind":"repo","head":{"kind":"branch","name":"main"},"oid":"a1","top":"/a","prefix":"","staged":0,"unstaged":0,"conflicted":0,"untracked":0}"#
         );
         // Counts may be left out; the head is required.
         let bare: GitState = serde_json::from_str(r#"{"kind":"repo","head":{"kind":"unborn","name":"main"}}"#).unwrap();
-        assert!(matches!(bare, GitState::Repo(GitRepo { staged: 0, untracked: None, .. })));
+        assert!(matches!(bare, GitState::Repo(repo) if matches!(*repo, GitRepo { staged: 0, untracked: None, .. })));
         for payload in [
             &br#"{"dir":"/a","state":{"kind":"stashed"}}"#[..],
             br#"{"dir":"/a","state":{}}"#,
@@ -3823,7 +3824,7 @@ mod tests {
         let largest = ToClient::Git(Git {
             req: Some(RequestId::MAX),
             dir: text.clone(),
-            state: GitState::Repo(GitRepo {
+            state: GitState::Repo(Box::new(GitRepo {
                 head: Head::Detached { oid: text.clone() },
                 oid: Some(text.clone()),
                 upstream: Some(Upstream { name: text.clone(), ahead: u32::MAX, behind: u32::MAX, gone: true }),
@@ -3836,7 +3837,7 @@ mod tests {
                 untracked: Some(u32::MAX),
                 lines: Some(GitLines { added: u32::MAX, removed: u32::MAX }),
                 partial: true,
-            }),
+            })),
         });
         let frame = largest.encode().unwrap();
         assert_eq!(ToClient::decode(&frame).unwrap(), largest);

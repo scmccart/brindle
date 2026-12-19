@@ -465,6 +465,12 @@ impl Session {
         self.running(|running| running.ask_quota(reader))
     }
 
+    /// Asks the core for directory `dir`'s git state (`GIT_STATUS`), as
+    /// [`Running::ask_git`].
+    pub fn ask_git(&self, dir: String) -> Result<RequestId, NotSent> {
+        self.running(|running| running.ask_git(dir))
+    }
+
     /// Asks the agent to stop background task `task` (`AGENT_STOP_TASK`),
     /// as [`Session::watch`].
     pub fn stop_task(&self, task: &str) -> Result<RequestId, NotSent> {

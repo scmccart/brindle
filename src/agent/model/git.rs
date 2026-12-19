@@ -1,0 +1,760 @@
+//! An agent zone's git row (OpenSpec change `agents-git-status`, decisions
+//! 5, 6 and 7), GPUI-free and pure (`fcis R1`, `R5`): [`GitWatch`] says
+//! when the zone asks its host for its directory's git state (on opening,
+//! a directory change and focus; the core reads again by itself after the
+//! agent's tool calls and turns) and keeps what came back; [`GitView::of`]
+//! says what the row and its hover card show, and [`GitView::fit`] which
+//! badges a width keeps. `now` is always passed in (`fcis R2`).
+
+use brindle_remote_protocol::RequestId;
+use brindle_remote_protocol::client::{GitRepo, GitState, Head};
+use brindle_term_core::directory::same_dir;
+use brindle_term_core::shell_integration::PathStyle;
+
+use super::limits::EpochSeconds;
+use super::{NotSent, ReplyError};
+
+/// What makes a zone ask for its directory's git state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trigger {
+    /// The zone opened, or its session started: its first ask.
+    Opened,
+    /// The zone's directory changed: what was known is of another one.
+    DirectoryChanged,
+    /// The zone gained focus, which catches changes made elsewhere (a
+    /// commit in a terminal).
+    Focused,
+}
+
+/// What the zone knows of its directory's git state: the wire's
+/// [`GitState`], and what only Brindle can say (decision 6).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum GitShown {
+    /// Nothing asked yet.
+    #[default]
+    NotAsked,
+    /// Asked, nothing answered yet.
+    Reading,
+    /// The last answer, read at `at`.
+    Known { state: GitState, at: EpochSeconds },
+    /// The zone's core doesn't read git state (its `WELCOME` said so).
+    Unsupported,
+}
+
+/// When a zone asks for its directory's git state, and what came back
+/// (decision 5): at most one ask outstanding, a trigger meanwhile asking
+/// once more on its answer; no ask while the host is disconnected or its
+/// core can't read git state, which keeps the last state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GitWatch {
+    /// The directory asked about, in its host's path style.
+    dir: Option<(String, PathStyle)>,
+    shown: GitShown,
+    /// The last repository read for `dir`, and when: shown, marked stale,
+    /// under a later `TimedOut`.
+    last_repo: Option<(GitRepo, EpochSeconds)>,
+    /// The ask waiting for its answer.
+    asking: Option<RequestId>,
+    /// A trigger came while `asking`: one more ask on its answer.
+    again: bool,
+}
+
+impl GitWatch {
+    /// `trigger` for the zone in `dir` (its host's `style`), `connected`
+    /// or not: the directory to ask about, or `None` (no directory yet, a
+    /// disconnected host, a core that can't read git state, or an ask
+    /// already waiting, which then asks once more on its answer). The
+    /// caller sends it and tells [`GitWatch::sent`] how that went.
+    pub fn trigger(&mut self, trigger: Trigger, dir: Option<&str>, style: PathStyle, connected: bool) -> Option<String> {
+        let dir = dir?;
+        if self.moved(dir) {
+            self.dir = Some((dir.to_owned(), style));
+            if self.shown != GitShown::Unsupported {
+                self.shown = GitShown::NotAsked;
+            }
+            self.last_repo = None;
+            self.asking = None;
+            self.again = false;
+        }
+        // Every trigger asks alike; a directory change was handled above
+        // whichever trigger saw it first.
+        let (Trigger::Opened | Trigger::DirectoryChanged | Trigger::Focused) = trigger;
+        if self.shown == GitShown::Unsupported || !connected {
+            return None;
+        }
+        if self.asking.is_some() {
+            self.again = true;
+            return None;
+        }
+        Some(dir.to_owned())
+    }
+
+    /// How the ask [`GitWatch::trigger`] gave went: sent as request `req`,
+    /// refused because the core doesn't read git state (the row is then
+    /// unsupported), or not sent for another reason (the next trigger asks
+    /// again).
+    pub fn sent(&mut self, outcome: Result<RequestId, NotSent>) {
+        match outcome {
+            Ok(req) => {
+                self.asking = Some(req);
+                if self.shown == GitShown::NotAsked {
+                    self.shown = GitShown::Reading;
+                }
+            }
+            Err(NotSent::NotOffered) => {
+                self.shown = GitShown::Unsupported;
+                self.last_repo = None;
+                self.again = false;
+            }
+            Err(NotSent::Starting | NotSent::Gone | NotSent::LinkDown) => self.again = false,
+        }
+    }
+
+    /// `GIT` for `dir`, answering ask `request` or pushed, read at `now`:
+    /// it replaces what was known when `dir` is the zone's. Gives the
+    /// directory to ask about again when a trigger came while this ask
+    /// waited.
+    pub fn answered(&mut self, request: Option<RequestId>, dir: &str, state: GitState, now: EpochSeconds) -> Option<String> {
+        let (known, _) = self.dir.as_ref()?;
+        if known != dir {
+            return None;
+        }
+        if let GitState::Repo(repo) = &state {
+            self.last_repo = Some((GitRepo::clone(repo), now));
+        }
+        self.shown = GitShown::Known { state, at: now };
+        if request.is_none() || request != self.asking {
+            return None;
+        }
+        self.asking = None;
+        std::mem::take(&mut self.again).then(|| dir.to_owned())
+    }
+
+    /// The reply to ask `request`, which a `GIT` didn't answer: the core
+    /// refused it (shown as git's refusal), or it was lost with the link.
+    /// Gives the directory to ask about again when a trigger came
+    /// meanwhile; `None` for another request.
+    pub fn replied(&mut self, request: RequestId, outcome: &Result<(), ReplyError>, now: EpochSeconds) -> Option<String> {
+        if self.asking != Some(request) {
+            return None;
+        }
+        self.asking = None;
+        match outcome {
+            Err(ReplyError::Failed(message)) => {
+                self.shown = GitShown::Known { state: GitState::Refused { message: message.clone() }, at: now };
+            }
+            Err(ReplyError::Unanswered(_)) | Ok(()) => {}
+        }
+        let dir = self.dir.as_ref().map(|(dir, _)| dir.clone());
+        std::mem::take(&mut self.again).then_some(dir).flatten()
+    }
+
+    /// Whether `dir` isn't the directory the watch knows (none yet, or
+    /// another).
+    pub fn moved(&self, dir: &str) -> bool {
+        self.dir.as_ref().is_none_or(|(known, _)| known != dir)
+    }
+
+    /// Whether `request` is the ask waiting for its answer.
+    pub fn asks(&self, request: RequestId) -> bool {
+        self.asking == Some(request)
+    }
+
+    pub fn shown(&self) -> &GitShown {
+        &self.shown
+    }
+
+    /// What the row shows, `None` for no row.
+    pub fn view(&self) -> Option<GitView> {
+        let (dir, style) = self.dir.as_ref()?;
+        GitView::of(&self.shown, self.last_repo.as_ref(), dir, *style)
+    }
+}
+
+/// What a badge of the row says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadgeKind {
+    /// The repository's top-level directory name.
+    Repo,
+    /// The branch, `detached` and the short commit, or a branch with no
+    /// commits.
+    Branch,
+    /// The linked worktree's name.
+    Worktree,
+    /// Commits ahead and behind the upstream.
+    AheadBehind,
+    /// Lines added and removed against `HEAD`.
+    Lines,
+    /// The changed-files mark and its count.
+    Changed,
+    /// A muted state's word: `no git`, `git error`, `git slow`.
+    Muted,
+}
+
+/// One badge: what it says and its label.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitBadge {
+    pub kind: BadgeKind,
+    pub label: String,
+}
+
+/// The git row and its hover card (decision 6): the badges in order, whether
+/// they are muted (a state the user can act on, no repository shown) or
+/// stale (an earlier repository kept under a read that was too slow), the
+/// trigger's accessible name, and what the card says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitView {
+    pub badges: Vec<GitBadge>,
+    pub muted: bool,
+    pub stale: bool,
+    /// The trigger's name: "Repository brindle: main, 2 ahead, 5 changed
+    /// files", "Repository: …" when the row doesn't name it.
+    pub name: String,
+    facts: Card,
+}
+
+/// What the hover card says, before the read's age.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Card {
+    Repo { repo: Box<GitRepo>, at: EpochSeconds, slow: bool },
+    NoGit,
+    Refused(String),
+    Slow,
+}
+
+/// What a too-slow status says.
+const SLOW: &str = "git status took over 2 s in this directory";
+
+impl GitView {
+    /// The row for `shown`, `last_repo` the last repository read, the
+    /// zone in `dir` (its host's `style`): `None` (no row, no height) for
+    /// no repository, a core that can't read git state, and before the
+    /// first answer; a muted badge for no git, a refusal and a first read
+    /// too slow; the last repository marked stale under a later slow one.
+    pub fn of(shown: &GitShown, last_repo: Option<&(GitRepo, EpochSeconds)>, dir: &str, style: PathStyle) -> Option<GitView> {
+        let muted = |label: &str, facts: Card| GitView {
+            badges: vec![GitBadge { kind: BadgeKind::Muted, label: label.into() }],
+            muted: true,
+            stale: false,
+            name: format!("Repository: {label}"),
+            facts,
+        };
+        match shown {
+            GitShown::NotAsked | GitShown::Unsupported => None,
+            GitShown::Reading => last_repo.map(|(repo, at)| Self::repo(repo, *at, dir, style, false)),
+            GitShown::Known { state, at } => match state {
+                GitState::Repo(repo) => Some(Self::repo(repo, *at, dir, style, false)),
+                GitState::NotARepo => None,
+                GitState::NoGit => Some(muted("no git", Card::NoGit)),
+                GitState::Refused { message } => Some(muted("git error", Card::Refused(message.clone()))),
+                GitState::TimedOut => match last_repo {
+                    Some((repo, at)) => Some(Self::repo(repo, *at, dir, style, true)),
+                    None => Some(muted("git slow", Card::Slow)),
+                },
+            },
+        }
+    }
+
+    fn repo(repo: &GitRepo, at: EpochSeconds, dir: &str, style: PathStyle, stale: bool) -> GitView {
+        let mut badges = Vec::new();
+        let name = repo_name(dir, repo, style);
+        if let Some(name) = &name {
+            badges.push(GitBadge { kind: BadgeKind::Repo, label: name.clone() });
+        }
+        let branch = match &repo.head {
+            Head::Branch { name } => name.clone(),
+            Head::Detached { oid } => format!("detached {}", short(oid)),
+            Head::Unborn { name } => format!("{name} (no commits)"),
+        };
+        badges.push(GitBadge { kind: BadgeKind::Branch, label: branch.clone() });
+        if let Some(worktree) = &repo.worktree {
+            badges.push(GitBadge { kind: BadgeKind::Worktree, label: format!("wt {}", worktree.name) });
+        }
+        let (ahead, behind) = repo.upstream.as_ref().map_or((0, 0), |upstream| (upstream.ahead, upstream.behind));
+        let counts: Vec<String> =
+            [(ahead, "↑"), (behind, "↓")].into_iter().filter(|(n, _)| *n > 0).map(|(n, mark)| format!("{mark}{n}")).collect();
+        if !counts.is_empty() {
+            badges.push(GitBadge { kind: BadgeKind::AheadBehind, label: counts.join(" ") });
+        }
+        if let Some(lines) = repo.lines.filter(|lines| lines.added > 0 || lines.removed > 0) {
+            let parts: Vec<String> = [(lines.added, "+"), (lines.removed, "−")]
+                .into_iter()
+                .filter(|(n, _)| *n > 0)
+                .map(|(n, mark)| format!("{mark}{n}"))
+                .collect();
+            badges.push(GitBadge { kind: BadgeKind::Lines, label: parts.join(" ") });
+        }
+        let changed = changed_files(repo);
+        if changed > 0 {
+            badges.push(GitBadge { kind: BadgeKind::Changed, label: format!("● {changed}") });
+        }
+        let mut said = vec![branch];
+        if ahead > 0 {
+            said.push(format!("{ahead} ahead"));
+        }
+        if behind > 0 {
+            said.push(format!("{behind} behind"));
+        }
+        if changed > 0 {
+            said.push(format!("{changed} changed file{}", if changed == 1 { "" } else { "s" }));
+        }
+        let named = name.map_or(String::new(), |name| format!(" {name}"));
+        GitView {
+            badges,
+            muted: false,
+            stale,
+            name: format!("Repository{named}: {}", said.join(", ")),
+            facts: Card::Repo { repo: Box::new(repo.clone()), at, slow: stale },
+        }
+    }
+
+    /// The hover card's lines at `now`, the zone's host named `host`
+    /// ("this machine" for a local one).
+    pub fn card(&self, host: &str, now: EpochSeconds) -> Vec<String> {
+        match &self.facts {
+            Card::NoGit => vec![format!("git isn't installed on {host}, or isn't on its terminal server's PATH")],
+            Card::Refused(message) => vec![message.clone()],
+            Card::Slow => vec![SLOW.to_string()],
+            Card::Repo { repo, at, slow } => {
+                let mut lines = Vec::new();
+                if let Some(top) = &repo.top {
+                    lines.push(top.clone());
+                }
+                lines.push(match &repo.head {
+                    Head::Branch { name } => format!("branch {name}"),
+                    Head::Detached { oid } => format!("detached at {}", short(oid)),
+                    Head::Unborn { name } => format!("branch {name}, no commits yet"),
+                });
+                if let Some(oid) = &repo.oid {
+                    lines.push(format!("commit {}", short(oid)));
+                }
+                match &repo.upstream {
+                    Some(upstream) if upstream.gone => lines.push(format!("upstream {} is gone", upstream.name)),
+                    Some(upstream) => {
+                        lines.push(format!("upstream {}, {} ahead, {} behind", upstream.name, upstream.ahead, upstream.behind));
+                    }
+                    None => lines.push("no upstream".to_string()),
+                }
+                if let Some(worktree) = &repo.worktree {
+                    lines.push(format!("worktree {} at {}", worktree.name, worktree.path));
+                    lines.push(format!("main worktree {}", worktree.main));
+                }
+                let untracked = match repo.untracked {
+                    Some(untracked) => format!("untracked {untracked}"),
+                    None => "untracked not counted (git took over 2 s)".to_string(),
+                };
+                lines.push(format!(
+                    "staged {}, unstaged {}, {untracked}, conflicted {}",
+                    repo.staged, repo.unstaged, repo.conflicted
+                ));
+                if let Some(changes) = repo.lines {
+                    lines.push(format!("lines +{} −{}", changes.added, changes.removed));
+                }
+                if repo.partial {
+                    lines.push("partial: git printed more than was read".to_string());
+                }
+                lines.push(format!("read {} ago", age(*at, now)));
+                if *slow {
+                    lines.push(SLOW.to_string());
+                }
+                lines
+            }
+        }
+    }
+
+    /// Which badges a row `room` wide keeps (decision 7), each badge
+    /// `widths` wide (its gap included), in order: the changed-files mark
+    /// goes first, then the lines, ahead and behind, the worktree and the
+    /// repository's name; the branch (or a muted word) always stays, its
+    /// label cut with an ellipsis when it alone doesn't fit.
+    pub fn fit(&self, widths: &[f32], room: f32) -> Vec<bool> {
+        let mut kept = vec![true; self.badges.len()];
+        let mut total: f32 = widths.iter().take(self.badges.len()).sum();
+        for kind in [BadgeKind::Changed, BadgeKind::Lines, BadgeKind::AheadBehind, BadgeKind::Worktree, BadgeKind::Repo] {
+            if total <= room {
+                break;
+            }
+            if let Some(ix) = self.badges.iter().position(|badge| badge.kind == kind) {
+                kept[ix] = false;
+                total -= widths.get(ix).copied().unwrap_or(0.);
+            }
+        }
+        kept
+    }
+}
+
+/// The changed-files mark's count: the staged, unstaged, untracked and
+/// conflicted entries (a file both staged and changed again counts in
+/// each, as the wire counts them).
+fn changed_files(repo: &GitRepo) -> u32 {
+    repo.staged
+        .saturating_add(repo.unstaged)
+        .saturating_add(repo.untracked.unwrap_or(0))
+        .saturating_add(repo.conflicted)
+}
+
+/// A commit's first 7 hex digits.
+fn short(oid: &str) -> &str {
+    oid.get(..7).unwrap_or(oid)
+}
+
+/// How long ago `at` was at `now`: seconds, minutes, then hours.
+fn age(at: EpochSeconds, now: EpochSeconds) -> String {
+    let seconds = now.0.saturating_sub(at.0);
+    match seconds {
+        0..60 => format!("{seconds} s"),
+        60..3_600 => format!("{} min", seconds / 60),
+        _ => format!("{} h", seconds / 3_600),
+    }
+}
+
+/// The repository's name the row starts with (decision 6, the user's
+/// addition): the top level's last component, `None` when the zone's
+/// directory is the top level (git's empty prefix, which holds through a
+/// symlink, or the same directory in `style`), and without a top level.
+pub fn repo_name(dir: &str, repo: &GitRepo, style: PathStyle) -> Option<String> {
+    let top = repo.top.as_deref()?;
+    if repo.prefix.as_deref() == Some("") || same_dir(dir, top, style) {
+        return None;
+    }
+    let separators: &[char] = match style {
+        PathStyle::Posix => &['/'],
+        PathStyle::Windows => &['/', '\\'],
+    };
+    top.trim_end_matches(separators).rsplit(separators).next().filter(|name| !name.is_empty()).map(str::to_owned)
+}
+
+/// The `--- git` line's fields after `state=` (decision 6): `repo` only
+/// when the row names it, absent fields left out; `None` before any ask.
+pub fn dump_fields(watch: &GitWatch) -> Option<String> {
+    let (dir, style) = watch.dir.as_ref()?;
+    let repo_fields = |repo: &GitRepo| {
+        let mut out = String::new();
+        if let Some(name) = repo_name(dir, repo, *style) {
+            out.push_str(&format!(" repo={name:?}"));
+        }
+        match &repo.head {
+            Head::Branch { name } => out.push_str(&format!(" branch={name:?}")),
+            Head::Unborn { name } => out.push_str(&format!(" branch={name:?} unborn")),
+            Head::Detached { oid } => out.push_str(&format!(" detached={:?}", short(oid))),
+        }
+        if let Some(upstream) = &repo.upstream {
+            out.push_str(&format!(" ahead={} behind={}", upstream.ahead, upstream.behind));
+            if upstream.gone {
+                out.push_str(" gone");
+            }
+        }
+        out.push_str(&format!(" staged={} unstaged={}", repo.staged, repo.unstaged));
+        if let Some(untracked) = repo.untracked {
+            out.push_str(&format!(" untracked={untracked}"));
+        }
+        out.push_str(&format!(" conflicted={}", repo.conflicted));
+        if let Some(lines) = repo.lines {
+            out.push_str(&format!(" added={} removed={}", lines.added, lines.removed));
+        }
+        if let Some(worktree) = &repo.worktree {
+            out.push_str(&format!(" worktree={:?}", worktree.name));
+        }
+        out
+    };
+    Some(match &watch.shown {
+        GitShown::NotAsked => return None,
+        GitShown::Unsupported => "unsupported".to_string(),
+        GitShown::Reading => "reading".to_string(),
+        GitShown::Known { state, .. } => match state {
+            GitState::Repo(repo) => format!("repo{}", repo_fields(repo)),
+            GitState::NotARepo => "not-a-repo".to_string(),
+            GitState::NoGit => "no-git".to_string(),
+            GitState::Refused { message } => format!("refused message={message:?}"),
+            GitState::TimedOut => match &watch.last_repo {
+                Some((repo, _)) => format!("timed-out stale{}", repo_fields(repo)),
+                None => "timed-out".to_string(),
+            },
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brindle_remote_protocol::client::{GitLines, Upstream, Worktree};
+
+    const POSIX: PathStyle = PathStyle::Posix;
+    const WINDOWS: PathStyle = PathStyle::Windows;
+    const NOW: EpochSeconds = EpochSeconds(1_000_000);
+
+    fn repo_state(repo: GitRepo) -> GitState {
+        GitState::Repo(Box::new(repo))
+    }
+
+    fn repo(top: &str, prefix: &str) -> GitRepo {
+        GitRepo {
+            head: Head::Branch { name: "main".into() },
+            oid: Some("e8d58a52e671d21db4e9a04cab2ca6fbbbd7814f".into()),
+            upstream: Some(Upstream { name: "origin/main".into(), ahead: 2, behind: 0, gone: false }),
+            worktree: None,
+            top: Some(top.into()),
+            prefix: Some(prefix.into()),
+            staged: 1,
+            unstaged: 3,
+            conflicted: 0,
+            untracked: Some(1),
+            lines: Some(GitLines { added: 120, removed: 34 }),
+            partial: false,
+        }
+    }
+
+    fn labels(view: &GitView) -> Vec<&str> {
+        view.badges.iter().map(|badge| badge.label.as_str()).collect()
+    }
+
+    fn watching(dir: &str) -> GitWatch {
+        let mut watch = GitWatch::default();
+        assert_eq!(watch.trigger(Trigger::Opened, Some(dir), POSIX, true).as_deref(), Some(dir));
+        watch.sent(Ok(1));
+        watch
+    }
+
+    #[test]
+    fn each_trigger_asks_and_one_ask_waits_at_a_time() {
+        let mut watch = GitWatch::default();
+        assert_eq!(watch.trigger(Trigger::Opened, None, POSIX, true), None, "no directory yet");
+        assert_eq!(watch.trigger(Trigger::Opened, Some("/srv/app"), POSIX, true).as_deref(), Some("/srv/app"));
+        watch.sent(Ok(1));
+        assert_eq!(watch.shown(), &GitShown::Reading);
+        // A trigger while the ask waits asks once more on its answer.
+        assert_eq!(watch.trigger(Trigger::Focused, Some("/srv/app"), POSIX, true), None);
+        assert_eq!(watch.trigger(Trigger::Focused, Some("/srv/app"), POSIX, true), None);
+        let again = watch.answered(Some(1), "/srv/app", GitState::NotARepo, NOW);
+        assert_eq!(again.as_deref(), Some("/srv/app"));
+        watch.sent(Ok(2));
+        assert_eq!(watch.answered(Some(2), "/srv/app", GitState::NotARepo, NOW), None, "asked once more, not twice");
+        // Focus after the answer asks again.
+        assert_eq!(watch.trigger(Trigger::Focused, Some("/srv/app"), POSIX, true).as_deref(), Some("/srv/app"));
+    }
+
+    #[test]
+    fn nothing_is_asked_while_disconnected_or_unsupported() {
+        let mut watch = GitWatch::default();
+        assert_eq!(watch.trigger(Trigger::Opened, Some("/srv/app"), POSIX, false), None, "disconnected");
+        assert_eq!(watch.trigger(Trigger::Focused, Some("/srv/app"), POSIX, true).as_deref(), Some("/srv/app"));
+        watch.sent(Err(NotSent::NotOffered));
+        assert_eq!(watch.shown(), &GitShown::Unsupported);
+        assert_eq!(watch.trigger(Trigger::Focused, Some("/srv/app"), POSIX, true), None);
+        assert_eq!(watch.trigger(Trigger::DirectoryChanged, Some("/srv/web"), POSIX, true), None, "the host's core still can't");
+        assert_eq!(watch.view(), None);
+        // An ask that couldn't go for another reason asks on the next trigger.
+        let mut watch = GitWatch::default();
+        watch.trigger(Trigger::Opened, Some("/srv/app"), POSIX, true);
+        watch.sent(Err(NotSent::LinkDown));
+        assert_eq!(watch.shown(), &GitShown::NotAsked);
+        assert_eq!(watch.trigger(Trigger::Focused, Some("/srv/app"), POSIX, true).as_deref(), Some("/srv/app"));
+    }
+
+    #[test]
+    fn a_pushed_state_replaces_the_row_and_another_directorys_is_ignored() {
+        let mut watch = watching("/srv/app");
+        watch.answered(Some(1), "/srv/app", repo_state(repo("/srv/app", "")), NOW);
+        let mut later = repo("/srv/app", "");
+        later.unstaged = 4;
+        assert_eq!(watch.answered(None, "/srv/app", repo_state(later.clone()), EpochSeconds(NOW.0 + 9)), None);
+        assert_eq!(watch.shown(), &GitShown::Known { state: repo_state(later), at: EpochSeconds(NOW.0 + 9) });
+        assert_eq!(watch.answered(None, "/srv/web", GitState::NotARepo, NOW), None);
+        assert!(matches!(watch.shown(), GitShown::Known { state: GitState::Repo(_), .. }));
+        // A pushed state doesn't end the ask waiting.
+        watch.trigger(Trigger::Focused, Some("/srv/app"), POSIX, true);
+        watch.sent(Ok(5));
+        watch.answered(None, "/srv/app", GitState::NotARepo, NOW);
+        assert!(watch.asks(5));
+    }
+
+    #[test]
+    fn a_directory_change_forgets_the_other_directorys_state() {
+        let mut watch = watching("/srv/app");
+        watch.answered(Some(1), "/srv/app", repo_state(repo("/srv/app", "")), NOW);
+        assert_eq!(watch.trigger(Trigger::DirectoryChanged, Some("/tmp"), POSIX, true).as_deref(), Some("/tmp"));
+        assert_eq!(watch.shown(), &GitShown::NotAsked);
+        watch.sent(Ok(2));
+        assert_eq!(watch.view(), None, "nothing known of /tmp yet");
+        // The old directory's late answer is ignored.
+        watch.answered(Some(1), "/srv/app", repo_state(repo("/srv/app", "")), NOW);
+        assert_eq!(watch.shown(), &GitShown::Reading);
+    }
+
+    #[test]
+    fn a_refused_ask_shows_the_refusal_and_a_lost_one_asks_again() {
+        let mut watch = watching("/srv/app");
+        watch.trigger(Trigger::Focused, Some("/srv/app"), POSIX, true);
+        assert_eq!(watch.replied(9, &Err(ReplyError::Failed("x".into())), NOW), None, "another request");
+        let again = watch.replied(1, &Err(ReplyError::Unanswered("link".into())), NOW);
+        assert_eq!(again.as_deref(), Some("/srv/app"));
+        watch.sent(Ok(2));
+        watch.replied(2, &Err(ReplyError::Failed("a git state read takes a path of at most 4096 bytes, not 5000".into())), NOW);
+        assert!(matches!(watch.shown(), GitShown::Known { state: GitState::Refused { .. }, .. }));
+    }
+
+    #[test]
+    fn the_rows_parts_for_each_state() {
+        let view = |shown: &GitShown, last: Option<&(GitRepo, EpochSeconds)>| GitView::of(shown, last, "/srv/app", POSIX);
+        let known = |state: GitState| GitShown::Known { state, at: NOW };
+        // No row before an answer, outside a repository, and on an older host.
+        assert_eq!(view(&GitShown::NotAsked, None), None);
+        assert_eq!(view(&GitShown::Reading, None), None);
+        assert_eq!(view(&GitShown::Unsupported, None), None);
+        assert_eq!(view(&known(GitState::NotARepo), None), None);
+        // A repository at its top level: no name.
+        let top = view(&known(repo_state(repo("/srv/app", ""))), None).unwrap();
+        assert_eq!(labels(&top), ["main", "↑2", "+120 −34", "● 5"]);
+        assert_eq!(top.name, "Repository: main, 2 ahead, 5 changed files");
+        assert!(!top.muted && !top.stale);
+        // In a subdirectory, the name first.
+        let sub = GitView::of(&known(repo_state(repo("/home/u/src/brindle", "remote-agent"))), None, "/home/u/src/brindle/remote-agent", POSIX)
+            .unwrap();
+        assert_eq!(labels(&sub)[..2], ["brindle", "main"]);
+        assert_eq!(sub.name, "Repository brindle: main, 2 ahead, 5 changed files");
+        // A clean checkout level with its upstream: the branch alone.
+        let mut clean = repo("/srv/app", "");
+        clean.upstream = Some(Upstream { name: "origin/main".into(), ahead: 0, behind: 0, gone: false });
+        (clean.staged, clean.unstaged, clean.untracked, clean.lines) = (0, 0, Some(0), Some(GitLines::default()));
+        assert_eq!(labels(&view(&known(repo_state(clean)), None).unwrap()), ["main"]);
+        // Detached in a linked worktree's top level.
+        let mut detached = repo("/home/u/wt/feature-x", "");
+        detached.head = Head::Detached { oid: "a1b2c3d4e5".into() };
+        detached.worktree = Some(Worktree { name: "feature-x".into(), path: "/home/u/wt/feature-x".into(), main: "/srv/app".into() });
+        (detached.upstream, detached.staged, detached.unstaged, detached.untracked, detached.lines) = (None, 0, 0, Some(0), None);
+        let row = GitView::of(&known(repo_state(detached)), None, "/home/u/wt/feature-x", POSIX).unwrap();
+        assert_eq!(labels(&row), ["detached a1b2c3d", "wt feature-x"]);
+        // An unborn branch.
+        let mut unborn = repo("/srv/app", "");
+        unborn.head = Head::Unborn { name: "main".into() };
+        assert_eq!(labels(&view(&known(repo_state(unborn)), None).unwrap())[0], "main (no commits)");
+        // The muted states.
+        let no_git = view(&known(GitState::NoGit), None).unwrap();
+        assert_eq!((labels(&no_git), no_git.muted), (vec!["no git"], true));
+        assert_eq!(no_git.card("A8", NOW), ["git isn't installed on A8, or isn't on its terminal server's PATH"]);
+        let refused = view(&known(GitState::Refused { message: "detected dubious ownership".into() }), None).unwrap();
+        assert_eq!((labels(&refused), refused.card("A8", NOW)), (vec!["git error"], vec!["detected dubious ownership".to_string()]));
+        let slow = view(&known(GitState::TimedOut), None).unwrap();
+        assert_eq!(labels(&slow), ["git slow"]);
+        assert_eq!(slow.card("A8", NOW), [SLOW]);
+    }
+
+    #[test]
+    fn a_slow_read_after_a_repository_keeps_it_marked_stale() {
+        let mut watch = watching("/srv/app");
+        watch.answered(Some(1), "/srv/app", repo_state(repo("/srv/app", "")), NOW);
+        watch.answered(None, "/srv/app", GitState::TimedOut, EpochSeconds(NOW.0 + 30));
+        let view = watch.view().unwrap();
+        assert!(view.stale && !view.muted);
+        assert_eq!(labels(&view)[0], "main");
+        let card = view.card("this machine", EpochSeconds(NOW.0 + 40));
+        assert_eq!(card.last().map(String::as_str), Some(SLOW));
+        assert!(card.contains(&"read 40 s ago".to_string()), "{card:?}");
+        // A read under way after a known state keeps the known row.
+        watch.trigger(Trigger::Focused, Some("/srv/app"), POSIX, true);
+        watch.sent(Ok(2));
+        assert!(watch.view().is_some());
+    }
+
+    #[test]
+    fn the_hover_cards_lines() {
+        let mut found = repo("/srv/app", "src");
+        found.untracked = None;
+        let view = GitView::of(&GitShown::Known { state: repo_state(found), at: NOW }, None, "/srv/app/src", POSIX).unwrap();
+        assert_eq!(
+            view.card("A8", EpochSeconds(NOW.0 + 12)),
+            [
+                "/srv/app",
+                "branch main",
+                "commit e8d58a5",
+                "upstream origin/main, 2 ahead, 0 behind",
+                "staged 1, unstaged 3, untracked not counted (git took over 2 s), conflicted 0",
+                "lines +120 −34",
+                "read 12 s ago",
+            ]
+        );
+        let mut gone = repo("/srv/app", "");
+        gone.upstream = Some(Upstream { name: "origin/old".into(), ahead: 0, behind: 0, gone: true });
+        gone.worktree = Some(Worktree { name: "fx".into(), path: "/srv/fx".into(), main: "/srv/app".into() });
+        let card = GitView::of(&GitShown::Known { state: repo_state(gone), at: NOW }, None, "/srv/fx", POSIX)
+            .unwrap()
+            .card("A8", EpochSeconds(NOW.0 + 3_700));
+        assert!(card.contains(&"upstream origin/old is gone".to_string()));
+        assert!(card.contains(&"worktree fx at /srv/fx".to_string()) && card.contains(&"main worktree /srv/app".to_string()));
+        assert_eq!(card.last().map(String::as_str), Some("read 1 h ago"));
+    }
+
+    #[test]
+    fn the_repositorys_name_is_left_out_at_the_top_level() {
+        let at = |top: &str, prefix: Option<&str>| GitRepo { top: Some(top.into()), prefix: prefix.map(str::to_owned), ..repo(top, "") };
+        assert_eq!(repo_name("/home/u/src/brindle", &at("/home/u/src/brindle", Some("")), POSIX), None);
+        assert_eq!(repo_name("/home/u/src/brindle/ui", &at("/home/u/src/brindle", Some("ui")), POSIX).as_deref(), Some("brindle"));
+        // A linked worktree: none at its top level, its directory's name below.
+        assert_eq!(repo_name("/home/u/wt/feature-x", &at("/home/u/wt/feature-x", Some("")), POSIX), None);
+        assert_eq!(repo_name("/home/u/wt/feature-x/src", &at("/home/u/wt/feature-x", Some("src")), POSIX).as_deref(), Some("feature-x"));
+        // A Windows path in another case and separators, and a trailing one.
+        assert_eq!(repo_name("C:\\src\\brindle", &at("c:/src/brindle/", None), WINDOWS), None);
+        assert_eq!(repo_name("C:\\src\\brindle\\ui", &at("C:/src/brindle", Some("ui")), WINDOWS).as_deref(), Some("brindle"));
+        assert_eq!(repo_name("/home/u/src/brindle/", &at("/home/u/src/brindle", None), POSIX), None);
+        // A symlinked directory git resolved: its empty prefix says top level.
+        assert_eq!(repo_name("/home/u/link", &at("/srv/real/brindle", Some("")), POSIX), None);
+        // No top level, no name.
+        let topless = GitRepo { top: None, ..repo("/x", "") };
+        assert_eq!(repo_name("/srv/app/src", &topless, POSIX), None);
+    }
+
+    #[test]
+    fn a_narrow_row_drops_badges_in_order_and_keeps_the_branch() {
+        let mut found = repo("/home/u/src/brindle", "ui");
+        found.worktree = Some(Worktree { name: "fx".into(), path: "/home/u/src/brindle".into(), main: "/srv".into() });
+        let view =
+            GitView::of(&GitShown::Known { state: repo_state(found), at: NOW }, None, "/home/u/src/brindle/ui", POSIX).unwrap();
+        let kinds: Vec<BadgeKind> = view.badges.iter().map(|badge| badge.kind).collect();
+        assert_eq!(
+            kinds,
+            [BadgeKind::Repo, BadgeKind::Branch, BadgeKind::Worktree, BadgeKind::AheadBehind, BadgeKind::Lines, BadgeKind::Changed]
+        );
+        let widths = [10., 10., 10., 10., 10., 10.];
+        assert_eq!(view.fit(&widths, 60.), [true; 6]);
+        assert_eq!(view.fit(&widths, 55.), [true, true, true, true, true, false], "the changed-files mark first");
+        assert_eq!(view.fit(&widths, 45.), [true, true, true, true, false, false], "then the lines");
+        assert_eq!(view.fit(&widths, 35.), [true, true, true, false, false, false], "then ahead and behind");
+        assert_eq!(view.fit(&widths, 25.), [true, true, false, false, false, false], "then the worktree");
+        assert_eq!(view.fit(&widths, 15.), [false, true, false, false, false, false], "then the name");
+        assert_eq!(view.fit(&widths, 2.), [false, true, false, false, false, false], "never the branch");
+    }
+
+    #[test]
+    fn the_dump_fields_for_each_state() {
+        let mut watch = GitWatch::default();
+        assert_eq!(dump_fields(&watch), None);
+        watch.trigger(Trigger::Opened, Some("/home/u/src/brindle/ui"), POSIX, true);
+        watch.sent(Ok(1));
+        assert_eq!(dump_fields(&watch).as_deref(), Some("reading"));
+        watch.answered(Some(1), "/home/u/src/brindle/ui", repo_state(repo("/home/u/src/brindle", "ui")), NOW);
+        assert_eq!(
+            dump_fields(&watch).as_deref(),
+            Some(
+                "repo repo=\"brindle\" branch=\"main\" ahead=2 behind=0 staged=1 unstaged=3 untracked=1 conflicted=0 \
+                 added=120 removed=34"
+            )
+        );
+        watch.answered(None, "/home/u/src/brindle/ui", GitState::TimedOut, NOW);
+        assert!(dump_fields(&watch).unwrap().starts_with("timed-out stale repo=\"brindle\""));
+        for (state, word) in [
+            (GitState::NotARepo, "not-a-repo"),
+            (GitState::NoGit, "no-git"),
+            (GitState::Refused { message: "no".into() }, "refused message=\"no\""),
+        ] {
+            watch.answered(None, "/home/u/src/brindle/ui", state, NOW);
+            assert_eq!(dump_fields(&watch).as_deref(), Some(word));
+        }
+        let mut top = GitWatch::default();
+        top.trigger(Trigger::Opened, Some("/srv/app"), POSIX, true);
+        top.sent(Ok(1));
+        top.answered(Some(1), "/srv/app", repo_state(repo("/srv/app", "")), NOW);
+        assert!(dump_fields(&top).unwrap().starts_with("repo branch=\"main\""), "no repo= at the top level");
+        top.sent(Err(NotSent::NotOffered));
+        assert_eq!(dump_fields(&top).as_deref(), Some("unsupported"));
+    }
+}

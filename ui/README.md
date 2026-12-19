@@ -227,7 +227,10 @@ rule, not a convenience.
       (a table cell). `Badge::destructive(label)` is the reference's
       destructive badge (Vega's `bg-destructive/10 text-destructive`, the
       tokens' `destructive_tint` behind, the outline badge's pill), as a
-      breadcrumb item that waits shows it (G26).
+      breadcrumb item that waits shows it (G26). `Badge::secondary(label)`
+      is the reference's secondary badge (Vega's `bg-secondary
+      text-secondary-foreground`, its border transparent, the outline
+      badge's pill), as the git row's muted states show it (G35).
     - `Separator` (`Separator::horizontal()` / `vertical()`): a one-pixel
       rule in the border colour that takes no focus and no pointer events.
     - `Kbd` (`Kbd::new("ctrl-shift-t")`): keycaps from a keymap string, one
@@ -1527,6 +1530,18 @@ forces it), an *approved gap* (naming the change and gap id), or a
   (`ItemGroup::listbox`, `Item::option`). A `Command` list was the other
   proposal, and was set aside: it has listbox semantics, but a search model
   the list doesn't need.
+- **G35, a git row in the dock below the breadcrumb row**
+  (`agents-git-status`, approved by the user 2026-12-18): shadcn and AI
+  Elements have no status row above a prompt input, as G23 found, so an
+  agent zone's dock holds a row of its own directly below the breadcrumb's
+  row (the prompt input's place, the dock's last row while a subagent
+  shows): a plain flex row of `Badge`s (outline, `secondary` for a muted
+  state such as `no git`) as one `HoverCard` trigger that is one tab stop,
+  its card open on hover or focus, one line whose badges drop from its end
+  as the room shrinks, the branch's kept. Composed in the app
+  (`AgentView::git_row` in `src/agent/view.rs`) from `Badge`, `HoverCard`
+  and the dock column, so nothing joins "Brindle additions"; `Badge`'s
+  `secondary` is the reference's own variant.
 
 *Defects* (to be fixed by `agents-ui-ai-elements`, its task named):
 

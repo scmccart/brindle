@@ -3818,15 +3818,6 @@ impl Running {
         Ok(req)
     }
 
-    /// Whether the core reads git state (`WELCOME.git`), as the link that
-    /// is up, or was last, said.
-    pub fn offers_git(&self) -> bool {
-        match self.conn.state.lock().link {
-            LinkPhase::Up(Negotiated { git, .. }) | LinkPhase::Down(Negotiated { git, .. }) => git,
-            LinkPhase::NeverUp => false,
-        }
-    }
-
     /// Asks the agent to stop background task `task` (`AGENT_STOP_TASK`,
     /// decision 8): `OK` once the agent stopped it, else a refusal saying
     /// why; as [`Running::watch`], only where offered and never held.
@@ -4426,6 +4417,9 @@ pub(super) mod fake {
         }
         fn forked(&mut self, request: RequestId, forked: crate::server::agent::ForkedConversation) {
             self.0.send(format!("forked {request} {:?} {:?}", forked.id, forked.cwd)).ok();
+        }
+        fn git(&mut self, request: Option<RequestId>, dir: &str, state: client::GitState) {
+            self.0.send(format!("git {request:?} {dir} {state:?}")).ok();
         }
     }
 
@@ -5045,6 +5039,50 @@ mod tests {
 
         connection.state.lock().link = LinkPhase::Down(Negotiated { find_files: true, ..Negotiated::on(4) });
         assert_eq!(running.find_files("ma"), Err(NotSent::LinkDown), "never held for the next link");
+    }
+
+    /// `agents-git-status` 4.1: `GIT_STATUS` goes only to a core whose
+    /// `WELCOME` offered `git`, never held for the next link; the answer
+    /// reaches the asking session's sink with its request, a pushed `GIT`
+    /// for its directory reaches it with none, and one for another
+    /// directory doesn't; a refusal is the request's reply.
+    #[test]
+    fn a_git_ask_goes_only_where_offered_and_answers_and_pushes_reach_the_sink() {
+        let (connection, plan) = relay("A8");
+        let (link, far) = fake::link(&[], move |message, out| match message {
+            ToCore::GitStatus(ask) if ask.dir == "/refused" => out.send(ToClient::Error(client::ErrorMessage {
+                req: Some(ask.req),
+                session: None,
+                message: "GIT_STATUS: the directory must be absolute".into(),
+            })),
+            ToCore::GitStatus(ask) => {
+                out.send(ToClient::Git(client::Git { req: Some(ask.req), dir: ask.dir.clone(), state: client::GitState::NotARepo }));
+                out.send(ToClient::Git(client::Git { req: None, dir: ask.dir.clone(), state: client::GitState::NoGit }));
+                out.send(ToClient::Git(client::Git { req: None, dir: "/elsewhere".into(), state: client::GitState::NoGit }));
+            }
+            _ => fake::spawning(message, out),
+        });
+        plan.link(link);
+        let (sink, tab) = fake::sink();
+        let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+        far.next();
+        // The fake core's WELCOME offers none.
+        assert_eq!(running.ask_git("/w".into()), Err(NotSent::NotOffered));
+        assert!(connection.state.lock().requests.is_empty(), "nothing waits");
+
+        connection.state.lock().link = LinkPhase::Up(Negotiated { git: true, ..Negotiated::on(4) });
+        let req = running.ask_git("/w".into()).expect("offered");
+        let ToCore::GitStatus(ask) = far.next() else { panic!("not GIT_STATUS") };
+        assert_eq!((ask.req, ask.dir.as_str()), (req, "/w"));
+        assert_eq!(seen(&tab), format!("git Some({req}) /w NotARepo"));
+        assert_eq!(seen(&tab), "git None /w NoGit", "a pushed GIT for the session's directory");
+        assert!(connection.state.lock().requests.is_empty(), "answered");
+        let refused = running.ask_git("/refused".into()).expect("offered");
+        far.next();
+        assert_eq!(seen(&tab), format!("reply {refused} Err(Failed(\"GIT_STATUS: the directory must be absolute\"))"));
+
+        connection.state.lock().link = LinkPhase::Down(Negotiated { git: true, ..Negotiated::on(4) });
+        assert_eq!(running.ask_git("/w".into()), Err(NotSent::LinkDown), "never held for the next link");
     }
 
     /// `agents-air-background-work` 5.1: a watch goes only on a link whose
