@@ -36,6 +36,14 @@ Before starting:
 
 - [x] 6.1 Run `cargo test --workspace` and `cargo clippy --locked --workspace --all-targets -- -D warnings`. Verify both pass.
 
+## 7. Review fixes
+
+- [x] 7.1 Give `launch::recorded_dir` the `NewTabCwd`, so an agent that follows the active zone records nothing in pure code, not by a flag in `launch_on` (`fcis R1`); `agent_cwd` gives a `NewTabCwd`; one `AgentOpener` in `LaunchPlan::Agent` in place of `OpenedBy` and `Opener` (`types R1`). Verify with the `recorded_dir` rows for `FollowActive` and the `AgentOpener` unit test in `launch.rs`.
+- [x] 7.2 Move the terminal's palette-choice decision into `directory_palette::terminal_start` and `profile_dir` out of the shell (`fcis R1`, `R8`). Verify with unit tests: a choice is `Requested::Chosen` on either host, home is named (`~` on a remote) and unrequired; the `profile directory` row expands `~` only on this machine, and a blank or absent `cwd` has none.
+- [x] 7.3 Name the remote by its config name in a terminal's refused-directory line (`Host::label`, the user's decision of 2026-12-19), with one `server::named_place` for the tab and the agent alert. Verify with `Host::label`'s unit test (a remote's name, never its target; "this machine" locally), `named_place`'s, the Linux real-core Workspace test ("on this machine"), and the e2e case `remote-ssh-terminal-directory-gone` matching `on ssh-fixture`.
+- [x] 7.4 Start an unrequired missing directory in home on the Windows holder as on Linux (`platform::windows::pty::start_directory`, the shared pure `start_dir`), and assert the home on every host in `remote-agent/tests/core.rs`'s `a_required_terminal_directory_is_used_or_refused_never_swapped_for_home`. Verify with that test on Windows (the brindle-windows session) and Windows clippy for `brindle-remote-agent`.
+- [x] 7.5 Name the stop-while-the-holder-starts race the real-core Workspace test waits around as the follow-up change `server-stop-while-holder-starts`; reword the stale "an agent never follows the active zone" doc comments; add the terminal palette and the editor's description to `docs/manual-checks/README.md`.
+
 ## Workflow follow-up
 
 - Archive the change in the implementation PR once the review is done, syncing the six delta specs, after `remotes-default-directory` (its agent-zones requirement "The order of the directory palette's rows" is named here).

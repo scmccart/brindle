@@ -18,7 +18,7 @@ A terminal profile with `ask_cwd = true` opened from a window that already has a
 - **THEN** the tab is restored with its session and no directory palette opens
 
 ### Requirement: A chosen directory that is gone when a terminal starts
-A terminal started in a directory chosen in the directory palette that is no longer a directory on its host when it starts SHALL NOT be started anywhere else: its tab SHALL say that it can't start there, naming the directory and the host, and no program SHALL run.
+A terminal started in a directory chosen in the directory palette that is no longer a directory on its host when it starts SHALL NOT be started anywhere else: its tab SHALL say that it can't start there, naming the directory and the host (a remote by its name, this machine as "this machine"), and no program SHALL run.
 
 #### Scenario: Removed after the choice
 - **WHEN** the user chooses `/srv/app` for `Project` on `A8`, and `/srv/app` is removed on `A8` before the shell starts
