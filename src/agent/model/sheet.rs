@@ -1,10 +1,12 @@
 //! Which sheet an agent zone shows (OpenSpec change
 //! `agents-ui-reference-gaps`, decisions 1 and 5): one at a time, an
-//! attachment's, a tool call's or a relayed text's, so two open sheets, or
+//! attachment's, a tool call's, a relayed text's or a user message's, so two open sheets, or
 //! a tool sheet on an attachment row, can't be represented (`types R1`).
 //! What Previous and Next Tool Call open ([`step`]), and what a
 //! background task's own sheet shows ([`task_sheet`]). A whole pure module
 //! (`fcis R1`–`R3`): plain values in and out.
+
+use std::time::Duration;
 
 use crate::agent::tool;
 use crate::agent::transcript::{BackgroundTask, Entry, EntryId};
@@ -21,6 +23,9 @@ pub enum ZoneSheet {
     Tool { entry: EntryId },
     /// Relayed text `entry`, whole.
     Relayed { entry: EntryId },
+    /// User message `entry`, whole: what its bubble trims (OpenSpec change
+    /// `agents-user-bubble-one-part`, decision 6).
+    Message { entry: EntryId },
     /// Commentary `entry`, whole (OpenSpec change `agents-air-codex`,
     /// decision 4).
     Commentary { entry: EntryId },
@@ -41,6 +46,7 @@ impl ZoneSheet {
             Self::Attachment { entry, .. }
             | Self::Tool { entry }
             | Self::Relayed { entry }
+            | Self::Message { entry }
             | Self::Commentary { entry }
             | Self::Compaction { entry } => Some(*entry),
         }
@@ -105,6 +111,7 @@ pub fn step(entries: &[(EntryId, Entry)], open: &ZoneSheet, direction: Direction
         ZoneSheet::Closed
         | ZoneSheet::Attachment { .. }
         | ZoneSheet::Relayed { .. }
+        | ZoneSheet::Message { .. }
         | ZoneSheet::Commentary { .. }
         | ZoneSheet::Compaction { .. }
         | ZoneSheet::Task { .. } => {
@@ -121,10 +128,24 @@ pub fn step(entries: &[(EntryId, Entry)], open: &ZoneSheet, direction: Direction
     }
 }
 
+/// The debug line logged once a user message's sheet is out (OpenSpec
+/// change `agents-user-bubble-one-part`, decision 5): `took` is the time
+/// from the press on `Show whole message` to the end of the first frame
+/// that drew the sheet, in ms. The perf case `agent-user-paste` reads it.
+pub fn opened_line(entry: EntryId, took: Duration) -> String {
+    format!("agent sheet opened entry={entry} ms={:.1}", took.as_secs_f64() * 1000.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agent::transcript::{ToolItem, ToolKind, ToolStatus};
+
+    #[test]
+    fn the_opened_line_names_the_entry_and_the_milliseconds() {
+        assert_eq!(opened_line(EntryId(1), Duration::from_micros(370_400)), "agent sheet opened entry=1 ms=370.4");
+        assert_eq!(opened_line(EntryId(12), Duration::from_millis(5)), "agent sheet opened entry=12 ms=5.0");
+    }
 
     fn call(detail: bool) -> Entry {
         let content = if detail { vec![ToolItem::Text { text: "x".into(), cut: false }] } else { Vec::new() };
@@ -247,6 +268,19 @@ mod tests {
         let open = ZoneSheet::Compaction { entry: EntryId(5) };
         assert_eq!(open.entry(), Some(EntryId(5)));
         assert_eq!(kept(&open, |id| id == EntryId(5)), open);
+        assert_eq!(kept(&open, |_| false), ZoneSheet::Closed);
+        let entries = entries();
+        assert_eq!(step(&entries, &open, Direction::Previous), Some(EntryId(6)), "as closed");
+        assert_eq!(step(&entries, &open, Direction::Next), None);
+    }
+
+    /// `agents-user-bubble-one-part` 1.5: a message's sheet closes when its
+    /// entry leaves, and steps as closed.
+    #[test]
+    fn a_messages_sheet_closes_when_its_entry_leaves() {
+        let open = ZoneSheet::Message { entry: EntryId(1) };
+        assert_eq!(open.entry(), Some(EntryId(1)));
+        assert_eq!(kept(&open, |id| id == EntryId(1)), open);
         assert_eq!(kept(&open, |_| false), ZoneSheet::Closed);
         let entries = entries();
         assert_eq!(step(&entries, &open, Direction::Previous), Some(EntryId(6)), "as closed");

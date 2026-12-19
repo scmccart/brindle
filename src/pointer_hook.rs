@@ -182,11 +182,18 @@ pub enum AgentStop {
     /// `sheet:stop`: a background task's Stop in the sheet's footer
     /// (OpenSpec change `agents-air-background-work`).
     SheetStop,
+    /// `sheet:copy`: a user message's sheet's Copy, in its footer (OpenSpec
+    /// change `agents-user-bubble-one-part`).
+    SheetCopy,
     /// `conversation`: the shown subagent's conversation, in the prompt
     /// input's place.
     Conversation,
     /// `attachment:N:I`: entry N's I-th attachment row.
     Attachment(u64, usize),
+    /// `show-message:N`: user entry N's `Show whole message` button, on a
+    /// message its bubble trims (OpenSpec change
+    /// `agents-user-bubble-one-part`).
+    ShowMessage(u64),
     /// `question:N:PART`: a control of entry N's waiting question's card
     /// (OpenSpec change `agents-form-elicitation`).
     Question(u64, QuestionPart),
@@ -292,8 +299,10 @@ impl fmt::Display for AgentStop {
             AgentStop::Sheet => f.write_str("sheet"),
             AgentStop::SheetClose => f.write_str("sheet:close"),
             AgentStop::SheetStop => f.write_str("sheet:stop"),
+            AgentStop::SheetCopy => f.write_str("sheet:copy"),
             AgentStop::Conversation => f.write_str("conversation"),
             AgentStop::Attachment(entry, index) => write!(f, "attachment:{}:{index}", entry),
+            AgentStop::ShowMessage(entry) => write!(f, "show-message:{entry}"),
             AgentStop::Question(entry, part) => write!(f, "question:{entry}:{part}"),
             AgentStop::Stop => f.write_str("stop"),
         }
@@ -573,12 +582,14 @@ impl FromStr for HitName {
                 None => Ok(stop(AgentStop::Sheet)),
                 Some("close") => Ok(stop(AgentStop::SheetClose)),
                 Some("stop") => Ok(stop(AgentStop::SheetStop)),
-                Some(other) => Err(format!("sheet:{other} isn't sheet:close or sheet:stop")),
+                Some("copy") => Ok(stop(AgentStop::SheetCopy)),
+                Some(other) => Err(format!("sheet:{other} isn't sheet:close, sheet:stop or sheet:copy")),
             },
             "attachment" => {
                 let (entry, index) = entry_and("n:i")?;
                 Ok(stop(AgentStop::Attachment(entry, number(index)?)))
             }
+            "show-message" => Ok(stop(AgentStop::ShowMessage(entry("n")?))),
             "question" => {
                 let (entry, part) = entry_and("n:part")?;
                 Ok(stop(AgentStop::Question(entry, part.parse()?)))
@@ -1015,6 +1026,7 @@ mod tests {
             (stop(AgentStop::Sheet), "sheet"),
             (stop(AgentStop::SheetClose), "sheet:close"),
             (stop(AgentStop::Attachment(6, 1)), "attachment:6:1"),
+            (stop(AgentStop::ShowMessage(6)), "show-message:6"),
             (stop(AgentStop::Question(3, QuestionPart::Cancel)), "question:3:cancel"),
             (stop(AgentStop::Question(3, QuestionPart::Back)), "question:3:back"),
             (stop(AgentStop::Question(3, QuestionPart::Next)), "question:3:next"),
@@ -1048,6 +1060,7 @@ mod tests {
             (agent(AgentHit::Submit), "submit"),
             (agent(AgentHit::Option("model".into())), "option:model"),
             (stop(AgentStop::SheetStop), "sheet:stop"),
+            (stop(AgentStop::SheetCopy), "sheet:copy"),
             (stop(AgentStop::Conversation), "conversation"),
             (agent(AgentHit::Background), "background"),
             (agent(AgentHit::BackgroundItem(3)), "background-item:3"),

@@ -6,6 +6,7 @@
 //! entries through the list's own methods: a trim, a reset and a new log
 //! drop them together (decision 2).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::SharedString;
@@ -20,8 +21,8 @@ use super::failure::ZoneNow;
 use super::notices::{Details, notice_hidden};
 use super::phase::Session;
 use super::startup::{Start, StepRow, startup_rows};
-use super::selection::{ChatPoint, ChatSelection};
-use super::{Block, ChatModel, RenderStats, Splice, TailItem, ToolSheet, Which, suggestion};
+use super::selection::{ChatPoint, ChatSelection, Place};
+use super::{Block, BlockBody, ChatModel, RenderStats, Splice, TailItem, ToolSheet, UserShown, Which, suggestion};
 use blocks::{Rich, StepDraw};
 use change::{Due, Mark, Undrawn};
 use facts::Facts;
@@ -85,6 +86,13 @@ pub(super) struct ChatList {
     /// `agents-chat-selection`, decision 5): it follows the blocks, and a
     /// reset and a new log drop it.
     selection: ChatSelection,
+    /// The user message whose sheet is open, its whole text held once as a
+    /// shared string (OpenSpec change `agents-user-bubble-one-part`,
+    /// decision 6), so the sheet, a selection in it and a copy of it share
+    /// one allocation instead of copying a pasted megabyte at each step.
+    /// Taken by [`ChatList::hold_whole`], kept in step as copies are
+    /// applied.
+    whole: Option<(EntryId, SharedString)>,
 }
 
 /// What the list reads of the rest of the zone as it draws: the session's
@@ -191,19 +199,79 @@ impl ChatList {
         &self.selection
     }
 
+    /// The blocks a selection in `place` reads, for entry `entry`: the
+    /// list's own, or, in the sheet, the one that stands for the user
+    /// message the sheet shows whole ([`blocks::sheet_block`]).
+    fn selecting<'a>(blocks: &'a [Block], whole: Option<&(EntryId, SharedString)>, place: Place, entry: EntryId) -> Cow<'a, [Block]> {
+        match place {
+            Place::Chat => Cow::Borrowed(blocks),
+            Place::Sheet => Cow::Owned(blocks::sheet_block(whole, entry).into_iter().collect()),
+        }
+    }
+
+    /// Holds user message `entry`'s whole text for its sheet, or nothing
+    /// for `None`, or when this list has no such message.
+    pub(super) fn hold_whole(&mut self, entry: Option<EntryId>) {
+        self.whole = entry.and_then(|id| self.whole_of(id));
+    }
+
+    /// User message `id`'s whole text, as one shared string.
+    fn whole_of(&self, id: EntryId) -> Option<(EntryId, SharedString)> {
+        let at = self.entries.binary_search_by_key(&id, |(own, _)| *own).ok()?;
+        match &self.entries[at].1 {
+            Entry::User { text, .. } => Some((id, text.clone().into())),
+            Entry::Agent { .. }
+            | Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Question { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => None,
+        }
+    }
+
+    /// The whole text of the user message whose sheet is open, when it is
+    /// `id`: a clone of the shared string, not a copy of the text.
+    pub(super) fn whole_text(&self, id: EntryId) -> Option<SharedString> {
+        self.whole.as_ref().filter(|(held, _)| *held == id).map(|(_, text)| text.clone())
+    }
+
     /// A press on a text at `at` ([`ChatSelection::press`]).
     fn select_press(&mut self, at: ChatPoint, clicks: usize, shift: bool) {
-        self.selection.press(at, clicks, shift, &self.blocks);
+        let blocks = Self::selecting(&self.blocks, self.whole.as_ref(), at.place, at.entry);
+        self.selection.press(at, clicks, shift, &blocks);
     }
 
     /// The drag moved to `at`: whether the selection changed.
     fn select_drag(&mut self, at: ChatPoint) -> bool {
-        self.selection.drag_to(at, &self.blocks)
+        let blocks = Self::selecting(&self.blocks, self.whole.as_ref(), at.place, at.entry);
+        self.selection.drag_to(at, &blocks)
     }
 
     /// Drops the selection: whether there was one.
     pub(super) fn clear_selection(&mut self) -> bool {
         self.selection.clear()
+    }
+
+    /// Drops the selection when it is in the sheet's text: whether it was.
+    pub(super) fn clear_sheet_selection(&mut self) -> bool {
+        self.selection.clear_sheet()
+    }
+
+    /// While a drag is held, the first and last points it can reach.
+    fn selection_reach(&self) -> Option<(ChatPoint, ChatPoint)> {
+        let ChatSelection::Dragging { word, .. } = &self.selection else { return None };
+        let blocks = Self::selecting(&self.blocks, self.whole.as_ref(), word.0.place, word.0.entry);
+        self.selection.reach_ends(&blocks)
+    }
+
+    /// What a copy gives of the selection, wherever it is.
+    pub(super) fn selection_text(&self) -> Option<String> {
+        let anchor = self.selection.anchor()?;
+        let blocks = Self::selecting(&self.blocks, self.whole.as_ref(), anchor.place, anchor.entry);
+        self.selection.copy_text(&blocks)
     }
 
     /// The facts kept as copies are applied.
@@ -479,6 +547,18 @@ impl ChatModel {
         self.shown_list().permission_block(entry)
     }
 
+    /// The user messages of the conversation shown whose bubble is trimmed
+    /// (OpenSpec change `agents-user-bubble-one-part`, decision 6), in
+    /// order: each has a `Show whole message` button, a focus stop.
+    pub fn trimmed_messages(&self) -> Vec<EntryId> {
+        self.shown_list()
+            .blocks()
+            .iter()
+            .filter(|block| matches!(&block.body, BlockBody::UserText { shown: UserShown::Trimmed { .. }, .. }))
+            .map(|block| block.entry)
+            .collect()
+    }
+
     /// The block waiting question `entry`'s card is drawn in.
     pub fn question_block(&self, entry: EntryId) -> Option<usize> {
         self.list.question_block(entry)
@@ -541,15 +621,26 @@ impl ChatModel {
     /// While a drag is held in list `which`, the first and last points it
     /// can reach ([`ChatSelection::reach_ends`]).
     pub fn selection_reach(&self, which: Which) -> Option<(ChatPoint, ChatPoint)> {
-        let list = self.list_of(which);
-        list.selection.reach_ends(&list.blocks)
+        self.list_of(which).selection_reach()
     }
 
     /// What `Copy` gives from list `which` (decision 6): its selection's
     /// shown text, `None` with nothing selected.
     pub fn selection_text(&self, which: Which) -> Option<String> {
-        let list = self.list_of(which);
-        list.selection.copy_text(&list.blocks)
+        self.list_of(which).selection_text()
+    }
+
+    /// The whole text of user message `entry` of list `which` while its
+    /// sheet is open, one shared string held by the list.
+    pub fn sheet_message(&self, which: Which, entry: EntryId) -> Option<SharedString> {
+        self.list_of(which).whole_text(entry)
+    }
+
+    /// The range the sheet's text paints as selected, when list `which`'s
+    /// selection is in the sheet's message `entry` (a text `len` bytes
+    /// long).
+    pub fn sheet_selection(&self, which: Which, entry: EntryId, len: usize) -> Option<std::ops::Range<usize>> {
+        self.list_of(which).selection().sheet_range(entry, len)
     }
 }
 
@@ -641,7 +732,7 @@ mod tests {
 
     /// A point in text 0 of entry `entry`'s part `part`.
     fn at(entry: u64, part: usize, offset: usize) -> ChatPoint {
-        ChatPoint { entry: EntryId(entry), part, text: 0, offset }
+        ChatPoint { place: Place::Chat, entry: EntryId(entry), part, text: 0, offset }
     }
 
     /// Selects `from..to` in entry `entry`'s part `part`, through the
@@ -678,7 +769,7 @@ mod tests {
         list.draw(Due::All, &context);
         list.selection = ChatSelection::Made {
             anchor: at(2, 0, 4),
-            head: ChatPoint { entry: EntryId(2), part: 1, text: 3, offset: 1 },
+            head: ChatPoint { place: Place::Chat, entry: EntryId(2), part: 1, text: 3, offset: 1 },
         };
         let whole = Copied::Whole(agent("One two."));
         list.absorb(&Changes::default(), vec![(EntryId(2), whole)]);

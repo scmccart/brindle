@@ -1529,6 +1529,13 @@ impl Agent {
         match replied {
             Replied::ClearDraft => cx.emit(AgentUpdate::ClearDraft),
             Replied::SetDraft(text) => cx.emit(AgentUpdate::SetDraft(text)),
+            // Held by the server through a login the zone can't run: out
+            // of its queue and into the input, as `First::Unqueue` does.
+            Replied::Unqueue(text) => {
+                self.send(Sent::Unqueue, |requests| requests.unqueue(), cx);
+                cx.emit(AgentUpdate::SetDraft(text));
+                cx.notify();
+            }
             Replied::Listed(done) => self.apply_listed(done, cx),
             // Both go to the window's notice line.
             Replied::OptionRefused(text)

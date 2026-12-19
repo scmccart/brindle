@@ -111,6 +111,7 @@ fn cases() -> Vec<Case> {
         Case { name: "agent-latency-quiet", run: agent::latency_quiet },
         Case { name: "agent-latency-trickle", run: agent::latency_trickle },
         Case { name: "agent-latency-table", run: agent::latency_table },
+        Case { name: "agent-user-paste", run: agent::user_paste },
     ]
 }
 
@@ -250,6 +251,9 @@ fn main() {
         match outcome {
             Ok(Measured::Latency(result)) => {
                 println!("measured {} ({took:.0}s)", case.name);
+                if let Some(ms) = result.sheet_open_ms {
+                    println!("         opening the whole message took {ms:.0} ms, press to the end of the first frame");
+                }
                 summary.latency.insert(case.name.into(), result);
             }
             Ok(Measured::Throughput(result)) => {
@@ -346,6 +350,7 @@ fn self_test() -> i32 {
         ("agent tool output", agent::self_test_tool_output),
         ("agent tool heavy", agent::self_test_tool_heavy),
         ("agent latency", agent::self_test_latency),
+        ("agent user paste", agent::self_test_paste),
         ("fake agent lookup", common::fake_agent::self_test),
     ];
     let mut failed = 0;

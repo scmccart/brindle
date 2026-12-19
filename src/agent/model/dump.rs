@@ -29,13 +29,19 @@ use super::question::{Counter, FieldDraft, SingleChoice, StepTab};
 /// `agents-chat-selection`, decision 12), while there is one: each end as
 /// `N.P.K:B`, numbered as `--- block` lines and `text:` names number them
 /// (a long table's or list's parts one group, its texts counted on; a
-/// thought's texts in part 0; a user part's text 0 in its own part), the
+/// thought's texts in part 0; a user message's text 0 in its part 0), or
+/// `sheet:N.0.0:B` for a point in the sheet's whole user message, the
 /// byte offset after the colon, ` dragging` while the drag is held, then
 /// what `Copy` would give.
 fn selection_line(list: &ChatList) -> Option<String> {
     let selection = list.selection();
     let (from, to) = selection.ends()?;
     let name = |point: super::ChatPoint| {
+        // A point in the sheet's text: `sheet:N.0.0:B` (OpenSpec change
+        // `agents-user-bubble-one-part`, decision 6).
+        if point.place == super::Place::Sheet {
+            return format!("sheet:{}.0.0:{}", point.entry, point.offset);
+        }
         let thought = matches!(list.held(point.entry), Some(Entry::Thought { .. }));
         let (part, text) = match list.part_places(point.entry).get(point.part) {
             _ if thought => (0, point.text),
@@ -44,7 +50,7 @@ fn selection_line(list: &ChatList) -> Option<String> {
         };
         format!("{}.{part}.{text}:{}", point.entry, point.offset)
     };
-    let text = selection.copy_text(list.blocks()).unwrap_or_default();
+    let text = list.selection_text().unwrap_or_default();
     let dragging = if selection.dragging() { " dragging" } else { "" };
     Some(format!("--- agent-selection from={} to={}{dragging} {text:?}\n", name(from), name(to)))
 }
@@ -991,7 +997,10 @@ impl ChatModel {
                 let attachments =
                     if attachments.is_empty() { String::new() } else { format!(" attachments={}", attachments.len()) };
                 let point = point.as_ref().map(|point| format!(" point={}", super::points::point_word(point.uses))).unwrap_or_default();
-                format!("user{attachments}{point} {text:?}")
+                // `open=yes` while the zone's sheet shows the whole message
+                // (OpenSpec change `agents-user-bubble-one-part`).
+                let open = if self.sheet == (ZoneSheet::Message { entry: id }) { " open=yes" } else { "" };
+                format!("user{attachments}{point}{open} {text:?}")
             }
             // Its phase, and for a commentary step whether its sheet shows
             // (`agents-air-codex`); an unphased message as before.
@@ -1678,6 +1687,39 @@ mod tests {
         assert!(wait.contains("--- entry 7 agent \"Hello!\"\n"), "{wait}");
     }
 
+    /// OpenSpec change `agents-user-bubble-one-part`: a user entry's line
+    /// says `open=yes` while its message's sheet shows.
+    #[test]
+    fn a_user_line_says_while_its_message_sheet_is_open() {
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go")), added(2, agent("ok"))]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(dump.contains("--- entry 1 user \"go\"\n"), "{dump}");
+        assert!(zone.model.open_sheet(ZoneSheet::Message { entry: EntryId(1) }));
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
+        assert!(wait.contains("--- entry 1 user open=yes \"go\"\n"), "{wait}");
+        assert!(!wait.contains("--- entry 2 agent open"), "{wait}");
+    }
+
+    /// OpenSpec change `agents-user-bubble-one-part`, task 3.4: a selection
+    /// made in the message's sheet names its ends `sheet:N.0.0:B`, and its
+    /// text is what `Copy` would give; the line goes with the sheet.
+    #[test]
+    fn the_selection_line_names_a_point_in_the_messages_sheet() {
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go and see")), added(2, agent("ok"))]);
+        assert!(zone.model.open_sheet(ZoneSheet::Message { entry: EntryId(1) }));
+        let at = |offset| ChatPoint { place: crate::agent::model::Place::Sheet, entry: EntryId(1), part: 0, text: 0, offset };
+        zone.model.select_press(Which::Main, at(3), 1, false);
+        zone.model.select_drag(Which::Main, at(6));
+        zone.model.select_release(Which::Main);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
+        assert!(wait.contains("--- agent-selection from=sheet:1.0.0:3 to=sheet:1.0.0:6 \"and\"\n"), "{wait}");
+        zone.model.close_sheet();
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
+        assert!(!wait.contains("--- agent-selection"), "it went with the sheet: {wait}");
+    }
+
     /// OpenSpec change `agents-ui-reference-gaps`, decision 10: a relayed
     /// entry's line (nested, one line, open while its sheet shows), a
     /// citation line after its block's links, a tool call's `open=yes`
@@ -2204,7 +2246,7 @@ mod tests {
         zone.feed(&[added(1, user("say \"hi\" there")), added(2, agent("One.\n\nThe quick brown fox."))]);
         let dump = |zone: &Zone| zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(!dump(&zone).contains("--- agent-selection"), "no selection");
-        let at = |entry, part, offset| ChatPoint { entry: EntryId(entry), part, text: 0, offset };
+        let at = |entry, part, offset| ChatPoint { place: crate::agent::model::Place::Chat, entry: EntryId(entry), part, text: 0, offset };
         zone.model.select_press(Which::Main, at(2, 1, 4), 1, false);
         zone.model.select_drag(Which::Main, at(2, 1, 9));
         let text = dump(&zone);
@@ -2238,7 +2280,7 @@ mod tests {
         })
         .len();
         assert_eq!(first_texts, 2 + 2 * crate::agent::markdown::TABLE_ROWS, "the head and the first part's rows");
-        let at = |offset| ChatPoint { entry: EntryId(1), part: 1, text: 0, offset };
+        let at = |offset| ChatPoint { place: crate::agent::model::Place::Chat, entry: EntryId(1), part: 1, text: 0, offset };
         zone.model.select_press(Which::Main, at(0), 1, false);
         zone.model.select_drag(Which::Main, at(3));
         zone.model.select_release(Which::Main);
