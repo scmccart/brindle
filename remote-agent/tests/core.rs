@@ -432,7 +432,8 @@ fn a_required_terminal_directory_is_used_or_refused_never_swapped_for_home() {
     let (output, code) = client.output_and_exit(session);
     assert_eq!(code, Some(0));
     assert!(!said(&output).contains("gone-here"), "{}", said(&output));
-    #[cfg(unix)]
+    // On every host: the Windows holder swaps a missing directory for home
+    // as the Linux one does (`platform::windows::pty::start_directory`).
     assert!(said(&output).contains("home-here"), "{}", said(&output));
 }
 

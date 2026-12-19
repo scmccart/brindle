@@ -73,8 +73,9 @@ pub struct PipeCommand<'a> {
 }
 
 /// `~` for a request with environment `env`: its `USERPROFILE`, else its
-/// `HOME`, else this process's `USERPROFILE`.
-fn request_home(env: &BTreeMap<String, String>) -> Option<std::path::PathBuf> {
+/// `HOME`, else this process's `USERPROFILE`. A PTY session's home too
+/// (`pty::start_directory`).
+pub(super) fn request_home(env: &BTreeMap<String, String>) -> Option<std::path::PathBuf> {
     let own = std::env::var_os("USERPROFILE");
     ["USERPROFILE", "HOME"]
         .iter()
