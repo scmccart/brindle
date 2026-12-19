@@ -113,7 +113,8 @@ keeps the connection and the restored tabs. On this machine a directory that
 has gone (a profile's `cwd` that was removed) starts the program in your home
 directory. A directory chosen in the directory palette is never swapped so:
 when it isn't a directory on the host by the time the tab starts, the tab says
-"`<dir>` isn't a directory on HOST" and starts nothing.
+"`<dir>` isn't a directory on NAME" (the remote's name, or "this machine") and
+starts nothing.
 
 ```toml
 [remotes.build]
