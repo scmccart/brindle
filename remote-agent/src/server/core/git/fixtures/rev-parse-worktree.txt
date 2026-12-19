@@ -1,0 +1,4 @@
+/srv/wt/feature-x
+/srv/repo/.git/worktrees/feature-x
+/srv/repo/.git
+

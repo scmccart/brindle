@@ -130,6 +130,14 @@ pub trait SessionSink: Send {
     /// gets one.
     fn upload_progress(&mut self, _request: RequestId, _sent: u64) {}
 
+    /// `GIT`: directory `dir`'s git state (OpenSpec change
+    /// `agents-git-status`), for a zone whose `GIT_STATUS` named `dir`;
+    /// `request` is that ask's id when this read answers it, `None` when
+    /// the core pushed it after an agent's tool call or turn ended. A
+    /// terminal's sink never gets one.
+    fn git(&mut self, _request: Option<RequestId>, dir: &str, _state: brindle_remote_protocol::client::GitState) {
+        log::debug!("terminal server: git state of {dir} for terminal dropped");
+    }
     /// `AGENT_FILES` answering the agent request `request` (an
     /// `AGENT_FIND_FILES`, OpenSpec change `agents-file-mentions`): the
     /// files in the session's directory that match a query, best first. A

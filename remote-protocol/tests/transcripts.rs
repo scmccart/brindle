@@ -56,7 +56,11 @@ forms!(to_core_form, TO_CORE_FORMS, client::ToCore, "client::ToCore::":
     AgentResend, AgentRestart, AgentLogin, AgentFetch, AgentList, AgentChoose, AgentSetOption,
     AgentReadAttachment, AgentUploadBegin, AgentUploadChunk, AgentUploadEnd, AgentFindFiles,
     AgentSetTitle, AgentDismissPlan, FindDirs, AgentRetry, AgentClear, AgentReply, Usage,
-    AgentRewind, AgentFork, AgentArchive, AgentRename, AgentWatch, AgentStopTask, AgentGoal, QuotaRead);
+    AgentRewind, AgentFork, AgentArchive, AgentRename, AgentWatch, AgentStopTask, AgentGoal, QuotaRead,
+    GitStatus);
+forms!(git_state_form, GIT_STATE_FORMS, client::GitState, "client::GitState::":
+    Repo, NotARepo, NoGit, Refused, TimedOut);
+forms!(head_form, HEAD_FORMS, client::Head, "client::Head::": Branch, Detached, Unborn);
 forms!(goal_action_form, GOAL_ACTION_FORMS, client::GoalAction, "client::GoalAction::":
     Pause, Resume, Clear);
 forms!(row_state_form, ROW_STATE_FORMS, client::RowState, "client::RowState::":
@@ -72,7 +76,7 @@ forms!(upload_kind_form, UPLOAD_KIND_FORMS, client::UploadKind, "client::UploadK
 forms!(to_client_form, TO_CLIENT_FORMS, client::ToClient, "client::ToClient::":
     Welcome, Error, Spawned, Data, Exit, ReplayStart, ReplayEnd, Sessions, ServerStatus, Ok,
     Process, Transcript, AgentPage, AgentConversations, Attachment, AgentFiles, Dirs, UsageLedger,
-    AgentForked, Quota);
+    AgentForked, Quota, Git);
 forms!(to_holder_form, TO_HOLDER_FORMS, holder::ToHolder, "holder::ToHolder::":
     Hello, Spawn, Input, Resize, Hangup, CheckpointBegin, CheckpointChunk, CheckpointEnd, Drain,
     Goodbye, Reparent, Pause, Resume, SetMeta, SpawnPipes, CheckpointAppend, SpawnRecord);
@@ -135,6 +139,59 @@ fn quota_form(welcome: &client::Welcome) -> &'static str {
     }
 }
 const QUOTA_FORMS: &[&str] = &["client::Welcome.quota=true", "client::Welcome.quota=false"];
+
+/// Whether a `WELCOME` reads git state (`agents-git-status`).
+fn git_form(welcome: &client::Welcome) -> &'static str {
+    match welcome.git {
+        true => "client::Welcome.git=true",
+        false => "client::Welcome.git=false",
+    }
+}
+const GIT_FORMS: &[&str] = &["client::Welcome.git=true", "client::Welcome.git=false"];
+
+/// Whether a `GIT_STATUS` names the command its reads run
+/// (`agents-git-status`, the `[agent] git_command` key).
+fn git_command_form(status: &client::GitStatus) -> &'static str {
+    match status.command {
+        Some(_) => "client::GitStatus.command=Some",
+        None => "client::GitStatus.command=None",
+    }
+}
+const GIT_COMMAND_FORMS: &[&str] = &["client::GitStatus.command=Some", "client::GitStatus.command=None"];
+
+/// Whether a `GIT` answers an ask or is pushed, its state's kind, and a
+/// repository's head and optional parts (`agents-git-status`).
+fn git_answer_forms(git: &client::Git) -> Vec<&'static str> {
+    let mut forms = vec![
+        match git.req {
+            Some(_) => "client::Git.req=Some",
+            None => "client::Git.req=None",
+        },
+        git_state_form(&git.state),
+    ];
+    if let client::GitState::Repo(repo) = &git.state {
+        forms.push(head_form(&repo.head));
+        let every = repo.upstream.is_some()
+            && repo.worktree.is_some()
+            && repo.top.is_some()
+            && repo.prefix.as_ref().is_some_and(|prefix| !prefix.is_empty())
+            && repo.untracked.is_some()
+            && repo.lines.is_some();
+        if every {
+            forms.push("client::GitRepo=every");
+        }
+        if repo.untracked.is_none() && repo.lines.is_none() {
+            forms.push("client::GitRepo=partial");
+        }
+    }
+    forms
+}
+const GIT_ANSWER_FORMS: &[&str] = &[
+    "client::Git.req=Some",
+    "client::Git.req=None",
+    "client::GitRepo=every",
+    "client::GitRepo=partial",
+];
 
 /// The forms `agents-air-session-management` adds: whether a `WELCOME`
 /// takes the four requests, a fork names an entry, an archive archives or
@@ -474,6 +531,11 @@ fn expected_forms() -> Vec<&'static str> {
         USAGE_SINCE_FORMS,
         QUOTA_READ_FORMS,
         QUOTA_FAILED_FORMS,
+        GIT_FORMS,
+        GIT_COMMAND_FORMS,
+        GIT_STATE_FORMS,
+        HEAD_FORMS,
+        GIT_ANSWER_FORMS,
         USAGE_LEDGER_FORMS,
         MANAGE_FORMS,
         ROW_STATE_FORMS,
@@ -579,6 +641,9 @@ impl Step {
                 if let client::ToCore::QuotaRead(read) = message {
                     forms.extend(quota_read_forms(read));
                 }
+                if let client::ToCore::GitStatus(status) = message {
+                    forms.push(git_command_form(status));
+                }
                 if let client::ToCore::AgentFork(fork) = message {
                     forms.push(fork_entry_form(fork));
                 }
@@ -615,6 +680,10 @@ impl Step {
                     forms.push(manage_form(welcome));
                     forms.push(background_form(welcome));
                     forms.push(quota_form(welcome));
+                    forms.push(git_form(welcome));
+                }
+                if let client::ToClient::Git(git) = message {
+                    forms.extend(git_answer_forms(git));
                 }
                 if let client::ToClient::Transcript(transcript) = message {
                     forms.extend(thread_form(transcript.thread, "client::Transcript.thread=Some"));
@@ -1044,6 +1113,7 @@ fn welcome_2() -> Step {
         manage: false,
         background: false,
         quota: false,
+        git: false,
     }))
 }
 
@@ -1072,6 +1142,7 @@ fn welcome() -> Step {
         manage: false,
         background: false,
         quota: false,
+        git: false,
     }))
 }
 
@@ -1362,6 +1433,7 @@ fn transcripts() -> Vec<Transcript> {
                         manage: false,
                         background: false,
                         quota: false,
+                        git: false,
                     })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(0)) })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(1)) })),
@@ -2007,6 +2079,7 @@ fn transcripts() -> Vec<Transcript> {
     .chain(usage_transcripts())
     .chain(quota_transcripts())
     .chain(agy_quota_transcripts())
+    .chain(git_transcripts())
     .chain(manage_transcripts())
     .chain(background_transcripts())
     .chain(shared_process_transcripts())
@@ -2314,6 +2387,7 @@ fn welcome_4_usage() -> Step {
         manage: false,
         background: false,
         quota: false,
+        git: false,
     }))
 }
 
@@ -2463,6 +2537,7 @@ fn usage_transcripts() -> Vec<Transcript> {
                     manage: false,
                     background: false,
                     quota: false,
+                    git: false,
                 })),
                 usage(2, None),
                 error(Some(2), None, "USAGE needs client protocol 4"),
@@ -2487,6 +2562,7 @@ fn welcome_4_quota() -> Step {
         manage: true,
         background: true,
         quota: true,
+        git: false,
     }))
 }
 
@@ -2532,6 +2608,245 @@ fn codex_quota_value() -> serde_json::Value {
             {"id": "credits", "label": "Credits", "state": "exhausted"},
         ],
     }))
+}
+
+/// A protocol 4 `WELCOME` from a core that reads git state
+/// (`agents-git-status`).
+fn welcome_4_git() -> Step {
+    s(client::ToClient::Welcome(client::Welcome {
+        protocol: 4,
+        core_version: "0.7.0".into(),
+        core_build: "c7d2".into(),
+        pid: 4242,
+        holder_protocols: vec![3],
+        find_files: true,
+        find_dirs: true,
+        clear: true,
+        usage: true,
+        manage: true,
+        background: true,
+        quota: true,
+        git: true,
+    }))
+}
+
+fn git_status(req: u64, dir: &str) -> Step {
+    c(client::ToCore::GitStatus(client::GitStatus { req, dir: dir.into(), command: None }))
+}
+
+/// `GIT_STATUS` naming the command its reads run.
+fn git_status_running(req: u64, dir: &str, command: &[&str]) -> Step {
+    let command = Some(command.iter().map(|word| word.to_string()).collect());
+    c(client::ToCore::GitStatus(client::GitStatus { req, dir: dir.into(), command }))
+}
+
+fn git(req: Option<u64>, dir: &str, state: client::GitState) -> Step {
+    s(client::ToClient::Git(client::Git { req, dir: dir.into(), state }))
+}
+
+/// `repo` as the state of a directory in a repository.
+fn repo_state(repo: client::GitRepo) -> client::GitState {
+    client::GitState::Repo(Box::new(repo))
+}
+
+/// A repository on `head` at commit `a1b2c3d…`, read whole, with nothing
+/// changed and no upstream, at its top level `top`.
+fn git_repo(head: client::Head, top: &str) -> client::GitRepo {
+    client::GitRepo {
+        head,
+        oid: Some("a1b2c3d4e5f60718293a4b5c6d7e8f9012345678".into()),
+        upstream: None,
+        worktree: None,
+        top: Some(top.into()),
+        prefix: Some(String::new()),
+        staged: 0,
+        unstaged: 0,
+        conflicted: 0,
+        untracked: Some(0),
+        changed: 0,
+        lines: None,
+        partial: false,
+    }
+}
+
+fn branch(name: &str) -> client::Head {
+    client::Head::Branch { name: name.into() }
+}
+
+/// Added by `agents-git-status`, within protocol 4 (its design decision 4,
+/// the user's decision to amend it in place).
+fn git_transcripts() -> Vec<Transcript> {
+    vec![
+        Transcript {
+            name: "client-welcome-git",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 git state: a core that reads git state says so with git in its WELCOME.",
+            steps: vec![hello_4(TOKEN), welcome_4_git()],
+        },
+        Transcript {
+            name: "client-git-status",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 git state: GIT_STATUS of a clean checkout at its top level is answered with GIT carrying its req; a relative path is refused.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_git(),
+                git_status(1, "/srv/app"),
+                git(Some(1), "/srv/app", repo_state(git_repo(branch("main"), "/srv/app"))),
+                git_status(2, "src/app"),
+                error(Some(2), None, "src/app isn't an absolute path"),
+            ],
+        },
+        Transcript {
+            name: "client-git-repo",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 git state: a subdirectory of a linked worktree on a branch with its upstream, every count, lines and top level; then the worktree's top level detached.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_git(),
+                git_status(1, "/srv/app-wt/src/lib"),
+                git(
+                    Some(1),
+                    "/srv/app-wt/src/lib",
+                    repo_state(client::GitRepo {
+                        upstream: Some(client::Upstream { name: "origin/fix".into(), ahead: 1, behind: 2, gone: false }),
+                        worktree: Some(client::Worktree {
+                            name: "feature-x".into(),
+                            path: "/srv/app-wt".into(),
+                            main: "/srv/app".into(),
+                        }),
+                        prefix: Some("src/lib".into()),
+                        staged: 1,
+                        unstaged: 2,
+                        conflicted: 1,
+                        untracked: Some(3),
+                        // One file both staged and changed again.
+                        changed: 6,
+                        lines: Some(client::GitLines { added: 12, removed: 3 }),
+                        ..git_repo(branch("fix"), "/srv/app-wt")
+                    }),
+                ),
+                git_status(2, "/srv/app-wt"),
+                git(
+                    Some(2),
+                    "/srv/app-wt",
+                    repo_state(client::GitRepo {
+                        upstream: Some(client::Upstream { name: "origin/gone".into(), ahead: 0, behind: 0, gone: true }),
+                        worktree: Some(client::Worktree {
+                            name: "feature-x".into(),
+                            path: "/srv/app-wt".into(),
+                            main: "/srv/app".into(),
+                        }),
+                        ..git_repo(client::Head::Detached { oid: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678".into() }, "/srv/app-wt")
+                    }),
+                ),
+            ],
+        },
+        Transcript {
+            name: "client-git-repo-partial",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 git state: a status too slow with untracked files, read again without them, and past the output read (no untracked, no lines, partial); then an unborn branch with no commit.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_git(),
+                git_status(1, "/srv/big"),
+                git(
+                    Some(1),
+                    "/srv/big",
+                    repo_state(client::GitRepo {
+                        staged: 4,
+                        unstaged: 9000,
+                        untracked: None,
+                        changed: 9002,
+                        partial: true,
+                        ..git_repo(branch("main"), "/srv/big")
+                    }),
+                ),
+                git_status(2, "/srv/new"),
+                git(
+                    Some(2),
+                    "/srv/new",
+                    repo_state(client::GitRepo {
+                        oid: None,
+                        untracked: Some(1),
+                        changed: 1,
+                        ..git_repo(client::Head::Unborn { name: "main".into() }, "/srv/new")
+                    }),
+                ),
+            ],
+        },
+        Transcript {
+            name: "client-git-pushed",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 git state: after a client's GIT_STATUS, a read the agent's finished tool call brought is pushed to the watcher as GIT with no req.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_git(),
+                git_status(1, "/srv/app"),
+                git(Some(1), "/srv/app", repo_state(git_repo(branch("main"), "/srv/app"))),
+                git(
+                    None,
+                    "/srv/app",
+                    repo_state(client::GitRepo {
+                        untracked: Some(1),
+                        unstaged: 1,
+                        changed: 2,
+                        lines: Some(client::GitLines { added: 4, removed: 0 }),
+                        ..git_repo(branch("main"), "/srv/app")
+                    }),
+                ),
+            ],
+        },
+        Transcript {
+            name: "client-git-not-a-repo",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 git state: a directory in no repository.",
+            steps: vec![hello_4(TOKEN), welcome_4_git(), git_status(1, "/tmp"), git(Some(1), "/tmp", client::GitState::NotARepo)],
+        },
+        Transcript {
+            name: "client-git-no-git",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 git state: a host where git can't be started.",
+            steps: vec![hello_4(TOKEN), welcome_4_git(), git_status(1, "/srv/app"), git(Some(1), "/srv/app", client::GitState::NoGit)],
+        },
+        Transcript {
+            name: "client-git-refused",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 git state: git refusing a repository owned by another user, with its message.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_git(),
+                git_status(1, "/srv/app"),
+                git(
+                    Some(1),
+                    "/srv/app",
+                    client::GitState::Refused {
+                        message: "fatal: detected dubious ownership in repository at '/srv/app'".into(),
+                    },
+                ),
+            ],
+        },
+        Transcript {
+            name: "client-git-status-command",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 git state: GIT_STATUS naming the command its reads run, git with an option before its own arguments, answered; a program that can't be started answered no_git; an empty command refused.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_git(),
+                git_status_running(1, "/srv/app", &["git", "-c", "core.fsmonitor=false"]),
+                git(Some(1), "/srv/app", repo_state(git_repo(branch("main"), "/srv/app"))),
+                git_status_running(2, "/srv/web", &["/opt/missing/git"]),
+                git(Some(2), "/srv/web", client::GitState::NoGit),
+                git_status_running(3, "/srv/app", &[]),
+                error(Some(3), None, "a git command names its program first, and this one is empty"),
+            ],
+        },
+        Transcript {
+            name: "client-git-timed-out",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 git state: a status too slow even without untracked files.",
+            steps: vec![hello_4(TOKEN), welcome_4_git(), git_status(1, "/srv/huge"), git(Some(1), "/srv/huge", client::GitState::TimedOut)],
+        },
+    ]
 }
 
 /// Added by `agents-quota-status`, within protocol 4 (its design decision
@@ -2885,6 +3200,7 @@ fn reply_transcripts() -> Vec<Transcript> {
                     manage: false,
                     background: false,
                     quota: false,
+                    git: false,
                 })),
                 reply(2, 2, 1, client::Reply::Skip),
                 error(Some(2), Some(2), "AGENT_REPLY needs client protocol 4"),
@@ -2928,6 +3244,7 @@ fn clear_transcripts() -> Vec<Transcript> {
                     manage: false,
                     background: false,
                     quota: false,
+                    git: false,
                 })),
                 c(client::ToCore::SpawnAgent(client::SpawnAgent {
                     req: 1,
@@ -2991,6 +3308,7 @@ fn clear_transcripts() -> Vec<Transcript> {
                     manage: false,
                     background: false,
                     quota: false,
+                    git: false,
                 })),
                 clear(2, 2),
                 error(Some(2), Some(2), "AGENT_CLEAR needs client protocol 4"),
@@ -3013,6 +3331,7 @@ fn welcome_4_manage() -> Step {
         manage: true,
         background: false,
         quota: false,
+        git: false,
     }))
 }
 
@@ -3097,6 +3416,7 @@ fn welcome_4_background() -> Step {
         manage: true,
         background: true,
         quota: false,
+        git: false,
     }))
 }
 
@@ -3266,6 +3586,7 @@ fn background_transcripts() -> Vec<Transcript> {
                     manage: false,
                     background: false,
                     quota: false,
+                    git: false,
                 })),
                 watch(2, 2, Some(1)),
                 error(Some(2), Some(2), "AGENT_WATCH needs client protocol 4"),
@@ -3437,6 +3758,7 @@ fn manage_transcripts() -> Vec<Transcript> {
                     manage: false,
                     background: false,
                     quota: false,
+                    git: false,
                 })),
                 rewind(2, 2, 3),
                 error(Some(2), Some(2), "AGENT_REWIND needs client protocol 4"),
@@ -3600,6 +3922,7 @@ fn air_transcripts() -> Vec<Transcript> {
                     manage: false,
                     background: false,
                     quota: false,
+                    git: false,
                 })),
                 retry(2, 2, 1),
                 error(Some(2), Some(2), "AGENT_RETRY needs client protocol 4"),
@@ -3703,6 +4026,7 @@ fn plan_transcripts() -> Vec<Transcript> {
                     manage: false,
                     background: false,
                     quota: false,
+                    git: false,
                 })),
                 dismiss_plan(2, 2, None),
                 error(Some(2), Some(2), "AGENT_DISMISS_PLAN needs client protocol 4"),
@@ -4165,6 +4489,7 @@ fn welcome_4_files() -> Step {
         manage: false,
         background: false,
         quota: false,
+        git: false,
     }))
 }
 
@@ -4259,6 +4584,7 @@ fn file_search_transcripts() -> Vec<Transcript> {
                     manage: false,
                     background: false,
                     quota: false,
+                    git: false,
                 })),
                 find(2, 2, "ma"),
                 error(Some(2), Some(2), "AGENT_FIND_FILES needs client protocol 4"),
@@ -4307,6 +4633,7 @@ fn welcome_4_dirs() -> Step {
         manage: false,
         background: false,
         quota: false,
+        git: false,
     }))
 }
 
@@ -4375,6 +4702,7 @@ fn directory_transcripts() -> Vec<Transcript> {
                     manage: false,
                     background: false,
                     quota: false,
+                    git: false,
                 })),
                 find_dirs(2, &["/home/u"], None),
                 error(Some(2), None, "FIND_DIRS needs client protocol 4"),
@@ -4560,6 +4888,7 @@ fn title_transcripts() -> Vec<Transcript> {
                     manage: false,
                     background: false,
                     quota: false,
+                    git: false,
                 })),
                 set_title(2, 2, "Build"),
                 error(Some(2), Some(2), "AGENT_SET_TITLE needs client protocol 4"),
@@ -4835,6 +5164,7 @@ fn options_transcripts() -> Vec<Transcript> {
                     manage: false,
                     background: false,
                     quota: false,
+                    git: false,
                 })),
                 set_option(2, 2, "mode", choice_value("plan")),
                 error(Some(2), Some(2), "AGENT_SET_OPTION needs client protocol 4"),
@@ -5206,6 +5536,7 @@ fn session_list_transcripts() -> Vec<Transcript> {
                     manage: false,
                     background: false,
                     quota: false,
+                    git: false,
                 })),
                 list(2, 2, None),
                 error(Some(2), Some(2), "AGENT_LIST needs client protocol 4"),
@@ -5278,6 +5609,7 @@ fn welcome_4() -> Step {
         manage: false,
         background: false,
         quota: false,
+        git: false,
     }))
 }
 
@@ -5565,6 +5897,7 @@ fn paging_transcripts() -> Vec<Transcript> {
                     manage: false,
                     background: false,
                     quota: false,
+                    git: false,
                 })),
                 fetch(2, 2, 5, 262_144),
                 error(Some(2), Some(2), "AGENT_FETCH needs client protocol 4"),
@@ -6089,6 +6422,7 @@ fn agent_transcripts() -> Vec<Transcript> {
                     manage: false,
                     background: false,
                     quota: false,
+                    git: false,
                 })),
                 c(client::ToCore::List(client::Request { req: 1 })),
                 s(client::ToClient::Sessions(client::Sessions {

@@ -1335,6 +1335,7 @@ impl TestClient {
                 ToClient::Dirs(dirs) => dirs.req == req,
                 ToClient::UsageLedger(ledger) => ledger.req == req,
                 ToClient::Quota(quota) => quota.req == req,
+                ToClient::Git(git) => git.req == Some(req),
                 ToClient::AgentForked(forked) => forked.req == req,
                 _ => false,
             };
@@ -1807,6 +1808,54 @@ impl TestClient {
             ToClient::Quota(answer) => answer,
             other => panic!("expected QUOTA, got {other:?}"),
         }
+    }
+
+    /// `GIT_STATUS` for `dir` (OpenSpec change `agents-git-status`), sent
+    /// without waiting: gives its `req`, which [`TestClient::git_reply`]
+    /// waits for.
+    pub fn send_git_status(&mut self, dir: &str) -> RequestId {
+        let req = self.take_req();
+        self.send(client::ToCore::GitStatus(client::GitStatus { req, dir: dir.to_owned(), command: None }));
+        req
+    }
+
+    /// `GIT_STATUS` for `dir` naming the `command` its reads run (the
+    /// `[agent] git_command` key), sent without waiting: gives its `req`.
+    pub fn send_git_status_running(&mut self, dir: &str, command: &[&str]) -> RequestId {
+        let req = self.take_req();
+        let command = Some(command.iter().map(|word| word.to_string()).collect());
+        self.send(client::ToCore::GitStatus(client::GitStatus { req, dir: dir.to_owned(), command }));
+        req
+    }
+
+    /// The `GIT` answering `GIT_STATUS` `req`, or the `ERROR` refusing it.
+    pub fn git_reply(&mut self, req: RequestId) -> Result<client::Git, client::ErrorMessage> {
+        match self.reply(req) {
+            ToClient::Git(git) => Ok(git),
+            ToClient::Error(error) => Err(error),
+            other => panic!("expected GIT or ERROR, got {other:?}"),
+        }
+    }
+
+    /// `GIT_STATUS` for `dir` and its answer's state.
+    pub fn git_status(&mut self, dir: &str) -> Result<client::GitState, client::ErrorMessage> {
+        let req = self.send_git_status(dir);
+        self.git_reply(req).map(|git| git.state)
+    }
+
+    /// The next `GIT` for `dir` that answers no request: one the core
+    /// pushed. Other messages are kept for later.
+    pub fn pushed_git(&mut self, dir: &str) -> client::Git {
+        let mut kept = Vec::new();
+        let pushed = loop {
+            match self.recv() {
+                ToClient::Git(git) if git.req.is_none() && git.dir == dir => break git,
+                other => kept.push(other),
+            }
+        };
+        kept.extend(self.backlog.drain(..));
+        self.backlog = kept.into();
+        pushed
     }
 
     /// `QUOTA_READ` and its `QUOTA`.

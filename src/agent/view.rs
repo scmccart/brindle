@@ -44,7 +44,9 @@ use crate::agent::commands::{Completion, CompletionKey, ItemKind, MenuRow, Optio
 use brindle_ui::MenuEntry;
 use brindle_ui::{Badge, Breadcrumb, BreadcrumbItem, ChainOfThought, StepInset};
 use brindle_ui::{DropdownMenu, DropdownTrigger, MenuEvent};
-use brindle_ui::{CitationKey, Code, CodeBlock, CodeBlockSize, Diff, HoverCardState, Sheet, SheetFooter};
+use brindle_ui::{CitationKey, Code, CodeBlock, CodeBlockSize, Diff, HoverCard, HoverCardState, Sheet, SheetFooter};
+use brindle_ui::a11y::Semantic as _;
+use gpui::{AnyElement, px};
 use brindle_ui::{LinkKey, SelectableText, SelectionFrame, TextPress};
 use std::cell::RefCell;
 use brindle_ui::{
@@ -770,6 +772,23 @@ fn crumb_root_of(agent: &Agent) -> Option<(SharedString, SharedString)> {
     Some((text.into(), dir.into()))
 }
 
+/// What of the git row the dock's width keeps, as its last prepaint
+/// measured it: each badge kept or not, and the room in pixels.
+#[derive(Clone, Debug, PartialEq)]
+struct GitFit {
+    kept: Vec<bool>,
+    room: f32,
+}
+
+/// How wide a git row badge reading `label` takes in the row (OpenSpec
+/// change `agents-git-status`, decision 7): the badge's own width
+/// ([`Badge::label_width`]) and the row's `gap-1` after it. Measured in
+/// prepaint; no IO.
+fn git_badge_width(label: &SharedString, window: &mut Window, cx: &mut App) -> f32 {
+    let gap = window.rem_size() * 0.25;
+    f32::from(Badge::label_width(label.clone(), window, cx) + gap)
+}
+
 /// An agent zone's view.
 pub struct AgentView {
     agent: Entity<Agent>,
@@ -910,6 +929,15 @@ pub struct AgentView {
     /// A user message's sheet was just asked for: its entry and when, until
     /// the frame that draws it schedules the log line of how long it took.
     sheet_opening: Option<(EntryId, Instant)>,
+    /// The git row (OpenSpec change `agents-git-status`, decision 7): its
+    /// parts as the model last gave them, `None` for no row; its one stop;
+    /// its hover card's state and timer; and which badges the row's width
+    /// keeps, as its last prepaint measured them.
+    git_view: Option<model::GitView>,
+    git_focus: FocusHandle,
+    git_card: HoverCardState,
+    git_timer: Option<gpui::Task<()>>,
+    git_kept: Rc<RefCell<Option<GitFit>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -948,6 +976,9 @@ impl FocusStops for AgentView {
             let mut stops = vec![self.conversation_focus.clone()];
             stops.extend(self.permissions.iter().map(|(_, handle)| handle.clone()));
             stops.extend(self.messages.iter().map(|(_, handle)| handle.clone()));
+            // The git row's stop, just before the conversation going round
+            // (`agents-git-status`, decision 7).
+            stops.extend(self.git_view.is_some().then(|| self.git_focus.clone()));
             return stops;
         }
         let prompt = self.prompt.read(cx);
@@ -961,6 +992,9 @@ impl FocusStops for AgentView {
         stops.extend(self.failures.iter().map(|(_, handle)| handle.clone()));
         stops.extend(self.messages.iter().map(|(_, handle)| handle.clone()));
         stops.extend(prompt.stop_button());
+        // The git row's stop, just before the prompt going round: after the
+        // breadcrumb row's controls (`agents-git-status`, decision 7).
+        stops.extend(self.git_view.is_some().then(|| self.git_focus.clone()));
         stops
     }
 }
@@ -1053,7 +1087,21 @@ impl AgentView {
         };
         background_menu.update(cx, |menu, _| menu.set_hit_targets(|ix| hit_name(AgentHit::BackgroundItem(ix))));
         let area = prompt.read(cx).area().clone();
-        let subscriptions = vec![
+        let conversation_focus = cx.focus_handle();
+        let git_focus = cx.focus_handle();
+        let prompt_focus = prompt.focus_handle(cx);
+        // The zone gaining focus (its prompt, the shown subagent's
+        // conversation, or the git row) asks for its git state
+        // (`agents-git-status`, decision 5).
+        let focused_in = |handle: &FocusHandle, window: &mut Window, cx: &mut Context<Self>| {
+            cx.on_focus_in(handle, window, |this, _, cx| this.agent.update(cx, |agent, cx| agent.git_focused(cx)))
+        };
+        let mut subscriptions = vec![
+            focused_in(&prompt_focus, window, cx),
+            focused_in(&conversation_focus, window, cx),
+            focused_in(&git_focus, window, cx),
+        ];
+        subscriptions.extend([
             cx.subscribe_in(&agent, window, |this, _, update: &AgentUpdate, _, cx| this.on_update(update, cx)),
             cx.observe_in(&agent, window, |this, _, window, cx| this.sync(window, cx)),
             // The continue offer reads the config's profiles: an edit can
@@ -1083,7 +1131,7 @@ impl AgentView {
                 let id = cx.entity_id();
                 move |_, cx| Motion::want(id, false, cx)
             }),
-        ];
+        ]);
         let mut this = Self {
             agent,
             scroller,
@@ -1091,7 +1139,7 @@ impl AgentView {
             subagent_epoch: 0,
             subagent_earlier: Earlier::None,
             shown_which: Which::Main,
-            conversation_focus: cx.focus_handle(),
+            conversation_focus,
             background_menu,
             background_label,
             sheet_stop: cx.focus_handle(),
@@ -1141,6 +1189,11 @@ impl AgentView {
             sheet_head: None,
             sheet_description: None,
             sheet_opening: None,
+            git_view: None,
+            git_focus,
+            git_card: HoverCardState::closed(Instant::now()),
+            git_timer: None,
+            git_kept: Rc::new(RefCell::new(None)),
             _subscriptions: subscriptions,
         };
         this.refresh(cx);
@@ -1261,6 +1314,9 @@ impl AgentView {
         }
         if self.suggestion_focus.is_focused(window) {
             return Some(AgentStop::Suggestion);
+        }
+        if self.git_focus.is_focused(window) {
+            return Some(AgentStop::Git);
         }
         if let Some(((entry, action), _)) = self.failures.iter().find(|(_, handle)| handle.is_focused(window)) {
             return Some(AgentStop::Failure(entry.0, failure_word(*action)));
@@ -1963,6 +2019,11 @@ impl AgentView {
         let next_change = agent.model().limits_note(now).and_then(|view| view.next_change);
         let context = agent.model().context(now).map(context_values_of);
         let crumb_root = crumb_root_of(agent);
+        // The git row's parts, worked out when the model changes so drawing
+        // it builds nothing (`agents-git-status`, decision 7).
+        // Its stop goes with the row; the handle stays, with its focus
+        // listener, and `sync` moves focus left on it to the zone's home.
+        self.git_view = agent.model().git().view();
         let wanted = agent.model().drawn_images();
         let pictures = &self.pictures;
         let attachments = attachment_items(agent.model().attachments(), |bytes| pictures.get(bytes));
@@ -2394,6 +2455,114 @@ impl AgentView {
     fn citation_card_at(&mut self, now: Instant, cx: &mut Context<Self>) {
         let card = self.citation_card.at(now);
         self.set_citation_card(card, cx);
+    }
+
+    /// The git row's hover card follows the pointer over its trigger
+    /// (`over`) at `now`, past Radix's delays, as the citation card does.
+    fn set_git_card(&mut self, card: HoverCardState, cx: &mut Context<Self>) {
+        if self.git_card != card {
+            self.git_card = card;
+            cx.notify();
+        }
+        self.git_timer = card.next_change().map(|at| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(at.saturating_duration_since(Instant::now())).await;
+                let _ = this.update(cx, |this, cx| {
+                    let card = this.git_card.at(Instant::now());
+                    this.set_git_card(card, cx);
+                });
+            })
+        });
+    }
+
+    /// The git row (OpenSpec change `agents-git-status`, decision 7): the
+    /// badges `GitView` gives, those the row's width keeps, as one hover
+    /// card trigger and one stop, its card open while the pointer rests
+    /// on it or the stop has focus; `None` for no row, which takes no
+    /// height. The same whichever conversation the zone shows.
+    fn git_row(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let view = self.git_view.clone()?;
+        let fitted = self.git_kept.borrow().clone().filter(|fitted| fitted.kept.len() == view.badges.len());
+        let badges = view
+            .badges
+            .iter()
+            .enumerate()
+            .filter(|(ix, _)| fitted.as_ref().is_none_or(|fitted| fitted.kept[*ix]))
+            .map(|(_, badge)| match view.tone {
+                model::RowTone::Normal => Badge::outline(badge.label.clone()),
+                model::RowTone::Stale | model::RowTone::Muted => Badge::secondary(badge.label.clone()),
+            });
+        // Each badge's width, measured in prepaint across the dock's room;
+        // a change of what fits draws the row again.
+        let measure = {
+            let labels: Vec<SharedString> = view.badges.iter().map(|badge| SharedString::from(badge.label.clone())).collect();
+            let (stored, view_handle, fit) = (self.git_kept.clone(), cx.weak_entity(), view.clone());
+            gpui::canvas(
+                move |bounds, window, cx| {
+                    let widths: Vec<f32> = labels.iter().map(|label| git_badge_width(label, window, cx)).collect();
+                    let room = f32::from(bounds.size.width);
+                    let fitted = GitFit { kept: fit.fit(&widths, room), room };
+                    if stored.borrow().as_ref() != Some(&fitted) {
+                        *stored.borrow_mut() = Some(fitted);
+                        cx.defer(move |cx| {
+                            view_handle.update(cx, |_, cx| cx.notify()).ok();
+                        });
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full()
+        };
+        let open = self.git_card.open || self.git_focus.is_focused(window);
+        let host = {
+            let host = self.agent.read(cx).host();
+            if host.is_local() { "this machine".to_string() } else { host.name() }
+        };
+        // The card's lines while it shows, and as the trigger's description
+        // while assistive technology reads the tree (the card itself adds
+        // no node).
+        let lines = (open || window.is_a11y_active()).then(|| view.card(&host, wall_now()));
+        let semantics = brindle_ui::a11y::Semantics::new(brindle_ui::a11y::Role::Button)
+            .name(view.name.clone())
+            .maybe_description(lines.as_ref().map(|lines| SharedString::from(lines.join(". "))));
+        let lines = lines.filter(|_| open);
+        // The row as wide as its badges, at most the room, so the branch's
+        // label, last, is cut with an ellipsis when it alone doesn't fit.
+        let row = div()
+            .id("agent-git-row")
+            .debug_selector(|| "agent-git".into())
+            .track_focus(&self.git_focus)
+            .semantics(&semantics)
+            .flex()
+            .items_center()
+            .gap_1()
+            .min_w_0()
+            .overflow_hidden()
+            .when_some(fitted.as_ref().map(|fitted| fitted.room), |row, room| row.max_w(px(room)))
+            .children(badges)
+            .hit_target(hit_name(AgentStop::Git));
+        let card = HoverCard::new("agent-git-card", row).on_hover({
+            let view = cx.weak_entity();
+            move |over, _, cx| {
+                view.update(cx, |this, cx| {
+                    let card = this.git_card.hover(over, Instant::now());
+                    this.set_git_card(card, cx);
+                })
+                .ok();
+            }
+        });
+        let card = match lines {
+            Some(lines) => card.open(
+                div()
+                    .debug_selector(|| "agent-git-card".into())
+                    .flex()
+                    .flex_col()
+                    .children(lines.into_iter().map(|line| div().child(line))),
+            ),
+            None => card,
+        };
+        Some(div().relative().flex().w_full().min_w_0().child(measure).child(card).into_any_element())
     }
 
     /// Block `at`'s open citation card, if its citation's.
@@ -3916,6 +4085,7 @@ impl Render for AgentView {
         let suggestion =
             self.suggestion_row(cx.weak_entity()).map(|row| row.hit_target(hit_name(AgentStop::Suggestion)));
         let trail = self.trail(cx.weak_entity(), cx);
+        let git_row = self.git_row(window, cx);
         let family = Settings::get(cx).ui_font_family();
         // A subagent's conversation in its own scroller, the main one's kept
         // hidden with its place; no prompt input while it shows (decision
@@ -4061,6 +4231,9 @@ impl Render for AgentView {
                             // The breadcrumb, directly above the input
                             // (gap G23 of `agents-zone-breadcrumb`).
                             .children(trail)
+                            // The git row, a row of its own below the
+                            // breadcrumb's (gap G35 of `agents-git-status`).
+                            .children(git_row)
                             // Files hovering over the zone highlight the
                             // prompt input they would join.
                             .children(prompt),

@@ -1061,6 +1061,8 @@ pub(super) enum AgentRequest {
     Goal,
     /// `QUOTA_READ` (OpenSpec change `agents-quota-status`).
     QuotaRead,
+    /// `GIT_STATUS` (OpenSpec change `agents-git-status`).
+    GitStatus,
 }
 
 impl AgentRequest {
@@ -1098,6 +1100,7 @@ impl AgentRequest {
             Self::StopTask => "AGENT_STOP_TASK",
             Self::Goal => "AGENT_GOAL",
             Self::QuotaRead => "QUOTA_READ",
+            Self::GitStatus => "GIT_STATUS",
         }
     }
 }
@@ -1233,6 +1236,7 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
         }
         ToCore::AgentGoal(goal) => gated(AgentRequest::Goal, Some(goal.req), Some(goal.session)),
         ToCore::QuotaRead(read) => gated(AgentRequest::QuotaRead, Some(read.req), None),
+        ToCore::GitStatus(status) => gated(AgentRequest::GitStatus, Some(status.req), None),
     }
 }
 
@@ -1240,6 +1244,13 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
 /// `QUOTA_READ` (`WELCOME`'s `quota`, OpenSpec change
 /// `agents-quota-status`): only on [`AGENT_PROTOCOL`] and later.
 pub(super) fn offers_quota(protocol: u32) -> bool {
+    protocol >= AGENT_PROTOCOL
+}
+
+/// Whether a connection that negotiated `protocol` is told the core reads
+/// git state (`WELCOME`'s `git`, OpenSpec change `agents-git-status`): only
+/// on [`AGENT_PROTOCOL`] and later, where `GIT_STATUS` may be sent.
+pub(super) fn offers_git(protocol: u32) -> bool {
     protocol >= AGENT_PROTOCOL
 }
 
@@ -3340,6 +3351,7 @@ mod tests {
             (AgentRequest::StopTask, "AGENT_STOP_TASK needs client protocol 4"),
             (AgentRequest::Goal, "AGENT_GOAL needs client protocol 4"),
             (AgentRequest::QuotaRead, "QUOTA_READ needs client protocol 4"),
+            (AgentRequest::GitStatus, "GIT_STATUS needs client protocol 4"),
         ];
         for (request, text) in cases {
             for protocol in 1..AGENT_PROTOCOL {
@@ -3356,6 +3368,7 @@ mod tests {
     fn file_searches_are_offered_on_protocol_4_alone() {
         assert_eq!((1..=4).map(offers_file_search).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!((1..=4).map(offers_dir_lookup).collect::<Vec<_>>(), [false, false, false, true]);
+        assert_eq!((1..=4).map(offers_git).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!((1..=4).map(|protocol| offers_usage(protocol, true)).collect::<Vec<_>>(), [false, false, false, true]);
         assert!(!offers_usage(4, false), "a core with no ledger offers none");
         assert_eq!((1..=4).map(offers_clear).collect::<Vec<_>>(), [false, false, false, true]);
@@ -3454,6 +3467,12 @@ mod tests {
             (
                 ToCore::QuotaRead(client::QuotaRead { req: 5, ..Default::default() }),
                 AgentRequest::QuotaRead,
+                Some(5),
+                None,
+            ),
+            (
+                ToCore::GitStatus(client::GitStatus { req: 5, dir: "/srv/app".into(), command: None }),
+                AgentRequest::GitStatus,
                 Some(5),
                 None,
             ),

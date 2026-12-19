@@ -56,8 +56,9 @@
 //! |   76 | `AGENT_GOAL`    | client → core | `req, session, action` (protocol 4)                            |
 //! |   77 | `AGENT_REPLY`   | client → core | `req, session, entry, reply` (protocol 4)                      |
 //! |   78 | `USAGE`         | client → core | `req, since?` (protocol 4)                                     |
+//! |   79 | `GIT_STATUS`    | client → core | `req, dir` (protocol 4)                                        |
 //! |   81 | `QUOTA_READ`    | client → core | `req, session?, readers?: [{profile, program, env}]` (protocol 4) |
-//! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?, usage?, manage?, background?, quota?` |
+//! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?, usage?, manage?, background?, quota?, git?` |
 //! |   33 | `ERROR`         | core → client | `req?, session?, message`                                      |
 //! |   34 | `SPAWNED`       | core → client | `req, session, pid, key?`                                      |
 //! |   35 | `EXIT`          | core → client | `session, code?`                                               |
@@ -74,6 +75,7 @@
 //! |   46 | `AGENT_FILES`   | core → client | `req, session, query, paths, partial?` (protocol 4)            |
 //! |   48 | `AGENT_FORKED`  | core → client | `req, session, conversation: {id, cwd}` (protocol 4)           |
 //! |   49 | `USAGE_LEDGER`  | core → client | `req, rows, limits, conversations, more?, kept_aside?, unsaved?` (protocol 4) |
+//! |   50 | `GIT`           | core → client | `req?, dir, state: {kind, …}` (protocol 4)                     |
 //! |   51 | `QUOTA`         | core → client | `req, limits` (protocol 4)                                     |
 //!
 //! The two directions share one number space: clients' messages are below
@@ -339,6 +341,29 @@
 //!   of the profile's limits failed, and then may have no `value` when no
 //!   read ever succeeded. A core without this change ignores both fields
 //!   and answers with what it has.
+//! - Git state (OpenSpec change `agents-git-status`, its design decision 4,
+//!   amending the released protocol 4 in place, the user's decision as its
+//!   only consumer): a core that reads git state says so with `WELCOME`'s
+//!   `git`, set only on a connection that negotiated 4, and a client sends
+//!   `GIT_STATUS` only to such a core. `GIT_STATUS` asks, with no session,
+//!   for the git state of absolute directory `dir` on the core's host (at
+//!   most [`MAX_DIR_PATH`] bytes; a relative or longer one is refused with
+//!   `ERROR`), and makes the client a watcher of it. Its optional `command`
+//!   is the program and leading arguments each git read of the directory
+//!   runs, before the read's own arguments (`["git", "-c",
+//!   "core.fsmonitor=false"]`, or a wrapper script), `["git"]` when absent;
+//!   one that [`check_git_command`] refuses (empty, more than
+//!   [`MAX_GIT_COMMAND_WORDS`] words, a word over [`MAX_DIR_PATH`] bytes or
+//!   holding a NUL, an empty program) is refused with `ERROR`, and a program
+//!   that can't be started is `no_git`. The core answers with
+//!   `GIT` whenever a read of a directory ends, to every client watching it:
+//!   with the asker's `req` in the copy to a client whose `GIT_STATUS` the
+//!   read answers, without it in one pushed after an agent's tool call or
+//!   turn ended there. `state` ([`GitState`]) is tagged `kind`: `repo` with
+//!   [`GitRepo`]'s fields (absent ones left out; `changed` counts the
+//!   changed files, each once), `not_a_repo`, `no_git`, `refused` with
+//!   git's `message`, or `timed_out`; an unknown `kind` is refused. A core
+//!   from before it never sets `git`, so its client asks nothing.
 //! - Managing conversations (OpenSpec change
 //!   `agents-air-session-management`, its design decision 13, amending
 //!   protocol 4 in place before it shipped): a core that takes the four
@@ -493,6 +518,9 @@ pub const MSG_AGENT_REPLY: u8 = 77;
 /// Protocol 4 (`agents-usage-ledger`), sent only to a core whose `WELCOME`
 /// has `usage`.
 pub const MSG_USAGE: u8 = 78;
+/// Protocol 4 (`agents-git-status`), sent only to a core whose `WELCOME`
+/// has `git`.
+pub const MSG_GIT_STATUS: u8 = 79;
 /// Protocol 4 (`agents-quota-status`), sent only to a core whose `WELCOME`
 /// has `quota`: the first client number free after the designed changes'
 /// claims (79 and 80).
@@ -536,6 +564,8 @@ pub const MSG_AGENT_FORKED: u8 = 48;
 /// Protocol 4 (`agents-usage-ledger`): the first core number free after
 /// `agents-air-session-management`'s claim (48).
 pub const MSG_USAGE_LEDGER: u8 = 49;
+/// Protocol 4 (`agents-git-status`).
+pub const MSG_GIT: u8 = 50;
 /// Protocol 4 (`agents-quota-status`): the first core number free after
 /// `agents-git-status`'s claim (50).
 pub const MSG_QUOTA: u8 = 51;
@@ -615,6 +645,11 @@ pub struct Welcome {
     /// `agents-quota-status`); set only on a connection that negotiated 4.
     #[serde(default, skip_serializing_if = "is_false")]
     pub quota: bool,
+    /// The core reads git state and takes `GIT_STATUS` (protocol 4,
+    /// OpenSpec change `agents-git-status`); set only on a connection that
+    /// negotiated 4.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub git: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1884,6 +1919,211 @@ pub struct Quota {
     pub limits: Vec<UsageLimits>,
 }
 
+/// The longest text a `GIT`'s state holds (a branch, an upstream, a
+/// commit, a path), in bytes; the core cuts a longer one at a character's
+/// end.
+pub const MAX_GIT_TEXT: usize = MAX_DIR_PATH;
+
+/// The longest message a `GIT`'s `refused` state holds, in bytes; the core
+/// cuts a longer one at a character's end.
+pub const MAX_GIT_MESSAGE: usize = 4 * 1024;
+
+/// The most a `GIT` takes beside its texts, escaped: its numbers, field
+/// names and tags.
+const GIT_ENVELOPE: usize = 1024;
+
+// The largest `GIT`: its directory and, in a repository, its top level,
+// prefix, branch, commit twice, upstream and worktree's three texts, each
+// escaped to at most six times its bytes; a refusal's message is smaller.
+const _: () = assert!(6 * 10 * MAX_GIT_TEXT + GIT_ENVELOPE <= crate::MAX_FRAME_PAYLOAD_SIZE);
+const _: () = assert!(MAX_GIT_MESSAGE <= 9 * MAX_GIT_TEXT);
+
+/// `GIT_STATUS` (protocol 4, OpenSpec change `agents-git-status`, decision
+/// 4): the git state of absolute directory `dir` on the core's host,
+/// answered by `GIT` or `ERROR`, and a watch of it: each later read's `GIT`
+/// comes too. Sessionless; sent only to a core whose `WELCOME` has `git`.
+/// `command` is the program and leading arguments the directory's reads
+/// run ([`check_git_command`]), [`DEFAULT_GIT_COMMAND`] when absent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitStatus {
+    pub req: RequestId,
+    pub dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Vec<String>>,
+}
+
+/// The command a git read runs when `GIT_STATUS` names none: `git`, found
+/// on the core's `PATH`.
+pub const DEFAULT_GIT_COMMAND: &str = "git";
+
+/// The most words a `GIT_STATUS`'s `command` has, its program included.
+pub const MAX_GIT_COMMAND_WORDS: usize = 16;
+
+// The largest `GIT_STATUS`: its directory and its command's words, each
+// escaped to at most six times its bytes.
+const _: () = assert!(6 * (1 + MAX_GIT_COMMAND_WORDS) * MAX_DIR_PATH + GIT_ENVELOPE <= crate::MAX_FRAME_PAYLOAD_SIZE);
+
+/// Why `command`, a git read's program and leading arguments (the
+/// `GIT_STATUS` field and Brindle's `[agent] git_command`), is refused, or
+/// `Ok`: it has a program, at most [`MAX_GIT_COMMAND_WORDS`] words, none
+/// over [`MAX_DIR_PATH`] bytes and none holding a NUL (which no program's
+/// argument can), and its program is a bare name looked up on `PATH` or an
+/// absolute path, never a relative one with a separator in it. Pure; the client checks it when it reads its config and
+/// the core again, the field coming from outside the process.
+pub fn check_git_command(command: &[String]) -> Result<(), String> {
+    let Some(program) = command.first() else {
+        return Err("a git command names its program first, and this one is empty".into());
+    };
+    if program.is_empty() {
+        return Err("a git command's program is an empty string".into());
+    }
+    if program_is_relative_path(program) {
+        return Err(format!("a git command's program {program:?} is a relative path; name a program on PATH or give an absolute path"));
+    }
+    if command.len() > MAX_GIT_COMMAND_WORDS {
+        return Err(format!("a git command has at most {MAX_GIT_COMMAND_WORDS} words, not {}", command.len()));
+    }
+    if let Some(long) = command.iter().find(|word| word.len() > MAX_DIR_PATH) {
+        return Err(format!("a git command's word is at most {MAX_DIR_PATH} bytes, not {}", long.len()));
+    }
+    if command.iter().any(|word| word.contains('\0')) {
+        return Err("a git command's word holds a NUL".into());
+    }
+    Ok(())
+}
+
+/// Whether `program` is a path that isn't absolute (`./git`, `bin/git`,
+/// `C:git`): it has a separator (`/` or `\`, the value possibly being
+/// checked for a Windows host) or a drive prefix, and isn't led by `/`, `\\`
+/// or a drive and separator. A Unix child resolves such a path against the
+/// read's repository, a Windows one against the core's directory, so it
+/// would name a different file on each. A bare name (looked up on `PATH`)
+/// is not one. A string rule, since `std::path::Path` reads a Windows path
+/// by the host it runs on.
+fn program_is_relative_path(program: &str) -> bool {
+    let bytes = program.as_bytes();
+    let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    let absolute = program.starts_with('/')
+        || program.starts_with("\\\\")
+        || (drive && bytes.len() >= 3 && matches!(bytes[2], b'/' | b'\\'));
+    !absolute && (drive || program.contains(['/', '\\']))
+}
+
+/// `GIT` (protocol 4, `agents-git-status`): a read of directory `dir`
+/// ended with `state`. `req` is the asker's, only in the copy to a client
+/// whose `GIT_STATUS` this read answers; a read the agent's work brought is
+/// pushed to every watcher without one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Git {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub req: Option<RequestId>,
+    pub dir: String,
+    pub state: GitState,
+}
+
+/// What a read of a directory's git state came to (`types R1`), tagged
+/// `kind` on the wire; an unknown `kind` is refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GitState {
+    /// The directory is in a repository (boxed, so a `GIT` keeps
+    /// `ToClient` small; the wire is the same).
+    Repo(Box<GitRepo>),
+    /// Git says the directory is in no repository.
+    NotARepo,
+    /// `git` can't be started on the host (not installed, or not on the
+    /// core's `PATH`).
+    NoGit,
+    /// Git refused the directory, with its message (such as a repository
+    /// owned by another user), or printed what couldn't be read.
+    Refused { message: String },
+    /// `git status` ran past its time even without untracked files.
+    TimedOut,
+}
+
+/// A repository's state as one read saw it. A field left out wasn't read:
+/// `oid` for an unborn branch, `top` and `prefix` when `rev-parse` failed,
+/// `untracked` when the status was read without untracked files, `lines`
+/// when the diff failed or the branch is unborn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitRepo {
+    pub head: Head,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<Upstream>,
+    /// Set only for a linked worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<Worktree>,
+    /// The top-level directory, absolute, as git resolves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<String>,
+    /// The directory below `top`, `/` between names; empty at the top
+    /// level itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    #[serde(default)]
+    pub staged: u32,
+    #[serde(default)]
+    pub unstaged: u32,
+    #[serde(default)]
+    pub conflicted: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub untracked: Option<u32>,
+    /// The changed files, each once: the status's entries, so a file both
+    /// staged and changed again counts once (untracked files only when
+    /// `untracked` was counted).
+    #[serde(default)]
+    pub changed: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<GitLines>,
+    /// The status ran past the output the core reads: the counts are of
+    /// what it read.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub partial: bool,
+}
+
+/// What `HEAD` is, tagged `kind`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Head {
+    /// On branch `name`.
+    Branch { name: String },
+    /// At commit `oid`, on no branch.
+    Detached { oid: String },
+    /// On branch `name`, which has no commit yet.
+    Unborn { name: String },
+}
+
+/// The branch's upstream: its name, the commits ahead of and behind it,
+/// and whether it is gone (the branch names one its remote no longer has).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Upstream {
+    pub name: String,
+    #[serde(default)]
+    pub ahead: u32,
+    #[serde(default)]
+    pub behind: u32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub gone: bool,
+}
+
+/// A linked worktree: its name (under the main repository's `worktrees/`),
+/// its path, and the main worktree's path.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Worktree {
+    pub name: String,
+    pub path: String,
+    pub main: String,
+}
+
+/// Lines added and removed against `HEAD`, staged and unstaged together.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitLines {
+    pub added: u32,
+    pub removed: u32,
+}
+
 /// `AGENT_PERMISSION` (protocol 4): the answer to the permission request in
 /// entry `entry`, the option chosen, or none to answer it cancelled.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2306,6 +2546,9 @@ pub enum ToCore {
     Usage(Usage),
     /// Protocol 4, to a core that offers it: fresh limits from the agents.
     QuotaRead(QuotaRead),
+    /// Protocol 4, to a core that offers it: read a directory's git state,
+    /// and watch it.
+    GitStatus(GitStatus),
     /// Protocol 4, to a core that offers it: rewind the conversation.
     AgentRewind(AgentRewind),
     /// Protocol 4, to a core that offers it: fork the conversation.
@@ -2367,6 +2610,7 @@ impl ToCore {
             Self::AgentReply(m) => wire::json(MSG_AGENT_REPLY, m),
             Self::Usage(m) => wire::json(MSG_USAGE, m),
             Self::QuotaRead(m) => wire::json(MSG_QUOTA_READ, m),
+            Self::GitStatus(m) => wire::json(MSG_GIT_STATUS, m),
             Self::AgentRewind(m) => wire::json(MSG_AGENT_REWIND, m),
             Self::AgentFork(m) => wire::json(MSG_AGENT_FORK, m),
             Self::AgentArchive(m) => wire::json(MSG_AGENT_ARCHIVE, m),
@@ -2430,6 +2674,7 @@ impl ToCore {
             MSG_AGENT_REPLY => Self::AgentReply(wire::from_json("AGENT_REPLY", frame)?),
             MSG_USAGE => Self::Usage(wire::from_json("USAGE", frame)?),
             MSG_QUOTA_READ => Self::QuotaRead(wire::from_json("QUOTA_READ", frame)?),
+            MSG_GIT_STATUS => Self::GitStatus(wire::from_json("GIT_STATUS", frame)?),
             MSG_AGENT_REWIND => Self::AgentRewind(wire::from_json("AGENT_REWIND", frame)?),
             MSG_AGENT_FORK => Self::AgentFork(wire::from_json("AGENT_FORK", frame)?),
             MSG_AGENT_ARCHIVE => Self::AgentArchive(wire::from_json("AGENT_ARCHIVE", frame)?),
@@ -2477,6 +2722,8 @@ pub enum ToClient {
     AgentForked(AgentForked),
     /// Protocol 4: the answer to a `QUOTA_READ`.
     Quota(Quota),
+    /// Protocol 4: a read of a watched directory's git state ended.
+    Git(Git),
 }
 
 impl ToClient {
@@ -2510,6 +2757,7 @@ impl ToClient {
             Self::UsageLedger(m) => wire::json(MSG_USAGE_LEDGER, m),
             Self::AgentForked(m) => wire::json(MSG_AGENT_FORKED, m),
             Self::Quota(m) => wire::json(MSG_QUOTA, m),
+            Self::Git(m) => wire::json(MSG_GIT, m),
         }
     }
 
@@ -2545,6 +2793,7 @@ impl ToClient {
             MSG_USAGE_LEDGER => Self::UsageLedger(wire::from_json("USAGE_LEDGER", frame)?),
             MSG_AGENT_FORKED => Self::AgentForked(wire::from_json("AGENT_FORKED", frame)?),
             MSG_QUOTA => Self::Quota(wire::from_json("QUOTA", frame)?),
+            MSG_GIT => Self::Git(wire::from_json("GIT", frame)?),
             other => return Err(wire::unknown_type("core-to-client", other)),
         })
     }
@@ -2979,6 +3228,13 @@ pub(crate) mod samples {
                     env: BTreeMap::from([("HOME".into(), "/home/dev".into())]),
                 }],
             }),
+            // `agents-git-status`.
+            ToCore::GitStatus(GitStatus { req: 52, dir: "/srv/app".into(), command: None }),
+            ToCore::GitStatus(GitStatus {
+                req: 53,
+                dir: "/srv/app".into(),
+                command: Some(vec!["git".into(), "-c".into(), "core.fsmonitor=false".into()]),
+            }),
         ]
     }
 
@@ -3053,6 +3309,7 @@ pub(crate) mod samples {
                 manage: false,
                 background: false,
                 quota: false,
+                git: false,
             }),
             ToClient::Welcome(Welcome {
                 protocol: 4,
@@ -3067,6 +3324,7 @@ pub(crate) mod samples {
                 manage: true,
                 background: true,
                 quota: true,
+                git: true,
             }),
             ToClient::Error(ErrorMessage {
                 req: Some(2),
@@ -3312,7 +3570,55 @@ pub(crate) mod samples {
             // `agents-quota-status`.
             ToClient::Quota(Quota { req: 38, limits: usage_ledger().limits }),
             ToClient::Quota(Quota { req: 39, limits: Vec::new() }),
+            // `agents-git-status`.
+            ToClient::Git(Git { req: Some(40), dir: "/srv/app/src".into(), state: GitState::Repo(Box::new(git_repo())) }),
+            ToClient::Git(Git {
+                req: None,
+                dir: "/srv/new".into(),
+                state: GitState::Repo(Box::new(GitRepo {
+                    head: Head::Unborn { name: "main".into() },
+                    oid: None,
+                    upstream: None,
+                    worktree: None,
+                    top: None,
+                    prefix: None,
+                    staged: 0,
+                    unstaged: 0,
+                    conflicted: 0,
+                    untracked: None,
+                    changed: 0,
+                    lines: None,
+                    partial: false,
+                })),
+            }),
+            ToClient::Git(Git { req: Some(41), dir: "/tmp".into(), state: GitState::NotARepo }),
+            ToClient::Git(Git { req: None, dir: "/srv/app".into(), state: GitState::NoGit }),
+            ToClient::Git(Git {
+                req: Some(42),
+                dir: "/srv/app".into(),
+                state: GitState::Refused { message: "fatal: detected dubious ownership in repository at '/srv/app'".into() },
+            }),
+            ToClient::Git(Git { req: Some(43), dir: "/srv/big".into(), state: GitState::TimedOut }),
         ]
+    }
+
+    /// A repository's state with every field (`agents-git-status`).
+    pub fn git_repo() -> GitRepo {
+        GitRepo {
+            head: Head::Detached { oid: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678".into() },
+            oid: Some("a1b2c3d4e5f60718293a4b5c6d7e8f9012345678".into()),
+            upstream: Some(Upstream { name: "origin/main".into(), ahead: 2, behind: 1, gone: true }),
+            worktree: Some(Worktree { name: "feature-x".into(), path: "/srv/app-wt".into(), main: "/srv/app".into() }),
+            top: Some("/srv/app-wt".into()),
+            prefix: Some("src".into()),
+            staged: 1,
+            unstaged: 3,
+            conflicted: 1,
+            untracked: Some(2),
+            changed: 6,
+            lines: Some(GitLines { added: 120, removed: 34 }),
+            partial: true,
+        }
     }
 }
 
@@ -3344,7 +3650,7 @@ mod tests {
             .chain([MSG_AGENT_RETRY, MSG_AGENT_CLEAR, MSG_AGENT_REPLY, MSG_USAGE])
             .chain(MSG_AGENT_REWIND..=MSG_AGENT_RENAME)
             .chain(MSG_AGENT_WATCH..=MSG_AGENT_GOAL)
-            .chain([MSG_QUOTA_READ])
+            .chain([MSG_GIT_STATUS, MSG_QUOTA_READ])
         {
             assert!(types.contains(&expected), "no sample of type {expected}");
         }
@@ -3359,8 +3665,7 @@ mod tests {
             assert_eq!(&ToClient::decode(&frame).unwrap(), message);
         }
         assert!(types.contains(&MSG_DATA));
-        // 50 is `agents-git-status`'s.
-        for expected in (MSG_WELCOME..=MSG_USAGE_LEDGER).chain([MSG_QUOTA]) {
+        for expected in MSG_WELCOME..=MSG_QUOTA {
             assert!(types.contains(&expected), "no sample of type {expected}");
         }
     }
@@ -3582,9 +3887,130 @@ mod tests {
         }
     }
 
+    /// `agents-git-status` decision 4: `GIT`'s state is tagged `kind`, its
+    /// absent fields left out, an unknown kind refused, and the largest one
+    /// fits a frame.
+    #[test]
+    fn git_states_are_tagged_and_the_largest_fits_a_frame() {
+        assert_eq!(
+            ToCore::GitStatus(GitStatus { req: 4, dir: "/srv/app".into(), command: None }).encode().unwrap().payload,
+            br#"{"req":4,"dir":"/srv/app"}"#
+        );
+        let wrapped = GitStatus { req: 4, dir: "/a".into(), command: Some(vec!["git".into(), "-c".into(), "x=y".into()]) };
+        assert_eq!(ToCore::GitStatus(wrapped).encode().unwrap().payload, br#"{"req":4,"dir":"/a","command":["git","-c","x=y"]}"#);
+        let pushed = ToClient::Git(Git { req: None, dir: "/tmp".into(), state: GitState::NotARepo });
+        assert_eq!(pushed.encode().unwrap().payload, br#"{"dir":"/tmp","state":{"kind":"not_a_repo"}}"#);
+        let refused = ToClient::Git(Git { req: Some(2), dir: "/a".into(), state: GitState::Refused { message: "no".into() } });
+        assert_eq!(refused.encode().unwrap().payload, br#"{"req":2,"dir":"/a","state":{"kind":"refused","message":"no"}}"#);
+        let clean = GitRepo {
+            head: Head::Branch { name: "main".into() },
+            oid: Some("a1".into()),
+            upstream: None,
+            worktree: None,
+            top: Some("/a".into()),
+            prefix: Some(String::new()),
+            staged: 0,
+            unstaged: 0,
+            conflicted: 0,
+            untracked: Some(0),
+            changed: 0,
+            lines: None,
+            partial: false,
+        };
+        assert_eq!(
+            serde_json::to_string(&GitState::Repo(Box::new(clean.clone()))).unwrap(),
+            r#"{"kind":"repo","head":{"kind":"branch","name":"main"},"oid":"a1","top":"/a","prefix":"","staged":0,"unstaged":0,"conflicted":0,"untracked":0,"changed":0}"#
+        );
+        // Counts may be left out; the head is required.
+        let bare: GitState = serde_json::from_str(r#"{"kind":"repo","head":{"kind":"unborn","name":"main"}}"#).unwrap();
+        assert!(matches!(bare, GitState::Repo(repo) if matches!(*repo, GitRepo { staged: 0, untracked: None, changed: 0, .. })));
+        for payload in [
+            &br#"{"dir":"/a","state":{"kind":"stashed"}}"#[..],
+            br#"{"dir":"/a","state":{}}"#,
+            br#"{"dir":"/a","state":{"kind":"repo"}}"#,
+            br#"{"dir":"/a","state":{"kind":"repo","head":{"kind":"tag","name":"v1"}}}"#,
+            br#"{"dir":"/a","state":{"kind":"refused"}}"#,
+            br#"{"state":{"kind":"no_git"}}"#,
+            br#"{"dir":"/a","state":{"kind":"repo","head":{"kind":"branch","name":"m"},"staged":-1}}"#,
+        ] {
+            let frame = Frame::new(MSG_GIT, payload.to_vec()).unwrap();
+            let error = ToClient::decode(&frame).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{payload:?}");
+        }
+        for payload in [
+            &br#"{"req":1}"#[..],
+            br#"{"dir":"/a"}"#,
+            br#"{"req":1,"dir":1}"#,
+            br#"{"req":1,"dir":"/a","command":"git"}"#,
+            br#"{"req":1,"dir":"/a","command":[1]}"#,
+        ] {
+            assert!(ToCore::decode(&Frame::new(MSG_GIT_STATUS, payload.to_vec()).unwrap()).is_err(), "{payload:?}");
+        }
+        // The largest command at its bounds fits a frame with the largest
+        // directory.
+        let word = "\u{1}".repeat(MAX_DIR_PATH);
+        let largest_ask = ToCore::GitStatus(GitStatus {
+            req: RequestId::MAX,
+            dir: word.clone(),
+            command: Some(vec![word.clone(); MAX_GIT_COMMAND_WORDS]),
+        });
+        assert_eq!(ToCore::decode(&largest_ask.encode().unwrap()).unwrap(), largest_ask);
+        // Every text at its bound, of a character JSON escapes to six bytes.
+        let text = "\u{1}".repeat(MAX_GIT_TEXT);
+        let largest = ToClient::Git(Git {
+            req: Some(RequestId::MAX),
+            dir: text.clone(),
+            state: GitState::Repo(Box::new(GitRepo {
+                head: Head::Detached { oid: text.clone() },
+                oid: Some(text.clone()),
+                upstream: Some(Upstream { name: text.clone(), ahead: u32::MAX, behind: u32::MAX, gone: true }),
+                worktree: Some(Worktree { name: text.clone(), path: text.clone(), main: text.clone() }),
+                top: Some(text.clone()),
+                prefix: Some(text.clone()),
+                staged: u32::MAX,
+                unstaged: u32::MAX,
+                conflicted: u32::MAX,
+                untracked: Some(u32::MAX),
+                changed: u32::MAX,
+                lines: Some(GitLines { added: u32::MAX, removed: u32::MAX }),
+                partial: true,
+            })),
+        });
+        let frame = largest.encode().unwrap();
+        assert_eq!(ToClient::decode(&frame).unwrap(), largest);
+        let message = "\u{1}".repeat(MAX_GIT_MESSAGE);
+        let refusal = ToClient::Git(Git { req: Some(RequestId::MAX), dir: text, state: GitState::Refused { message } });
+        assert!(refusal.encode().is_ok());
+    }
+
+    /// `agents-git-status` decision 1: a git command has its program first,
+    /// at most its words, each within its bound and with no NUL.
+    #[test]
+    fn a_git_command_has_a_program_and_stays_within_its_bounds() {
+        let words = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+        assert_eq!(check_git_command(&words(&[DEFAULT_GIT_COMMAND])), Ok(()));
+        assert_eq!(check_git_command(&words(&["git", "-c", "core.fsmonitor=false"])), Ok(()));
+        assert_eq!(check_git_command(&words(&["/home/u/bin/git-wrapper", ""])), Ok(()), "an empty argument is an argument");
+        for program in ["/usr/bin/git", "C:\\Program Files\\Git\\cmd\\git.exe", "c:/git/git.exe", "\\\\host\\share\\git.exe", "git.exe", "git-wrapper"] {
+            assert_eq!(check_git_command(&words(&[program, "status"])), Ok(()), "{program}");
+        }
+        for program in ["./git", "bin/git-safe", "../git", "sub\\git.exe", ".\\git", "C:git", "C:"] {
+            let refused = check_git_command(&words(&[program]));
+            assert!(refused.as_ref().is_err_and(|why| why.contains("relative path")), "{program}: {refused:?}");
+        }
+        assert_eq!(check_git_command(&[]), Err("a git command names its program first, and this one is empty".into()));
+        assert_eq!(check_git_command(&words(&["", "status"])), Err("a git command's program is an empty string".into()));
+        let many = vec!["git".to_string(); MAX_GIT_COMMAND_WORDS + 1];
+        assert_eq!(check_git_command(&many), Err(format!("a git command has at most 16 words, not {}", MAX_GIT_COMMAND_WORDS + 1)));
+        assert_eq!(check_git_command(&many[1..]), Ok(()));
+        let long = vec!["git".to_string(), "x".repeat(MAX_DIR_PATH + 1)];
+        assert_eq!(check_git_command(&long), Err(format!("a git command's word is at most 4096 bytes, not {}", MAX_DIR_PATH + 1)));
+        assert_eq!(check_git_command(&words(&["git", "a\0b"])), Err("a git command's word holds a NUL".into()));
+    }
+
     #[test]
     fn unknown_and_wrong_direction_types_are_invalid_data() {
-        for msg_type in [0, 23, 25, 30, MSG_WELCOME, MSG_OK, MSG_PROCESS, MSG_TRANSCRIPT, 43, MSG_ATTACHMENT, 45, 46, MSG_AGENT_FORKED, MSG_USAGE_LEDGER, 63, 66, 79, 255] {
+        for msg_type in [0, 23, 25, 30, MSG_WELCOME, MSG_OK, MSG_PROCESS, MSG_TRANSCRIPT, 43, MSG_ATTACHMENT, 45, 46, MSG_AGENT_FORKED, MSG_USAGE_LEDGER, MSG_GIT, 63, 66, 80, 255] {
             let frame = Frame::new(msg_type, b"{}".to_vec()).unwrap();
             let error = ToCore::decode(&frame).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -3609,6 +4035,7 @@ mod tests {
             MSG_AGENT_DISMISS_PLAN,
             MSG_FIND_DIRS,
             MSG_USAGE,
+            MSG_GIT_STATUS,
             MSG_AGENT_REWIND,
             MSG_AGENT_RENAME,
             MSG_AGENT_WATCH,
@@ -4110,6 +4537,7 @@ mod tests {
             manage: false,
             background: false,
             quota: false,
+            git: false,
         };
         assert_eq!(
             ToClient::Welcome(welcome(false)).encode().unwrap().payload,
@@ -4176,6 +4604,12 @@ mod tests {
         assert_eq!(
             quota.payload,
             br#"{"protocol":4,"core_version":"0.4.0","core_build":"b","pid":1,"holder_protocols":[3],"quota":true}"#
+        );
+        // `git` (`agents-git-status`) is left out when false.
+        let git = ToClient::Welcome(Welcome { git: true, ..welcome(false) }).encode().unwrap();
+        assert_eq!(
+            git.payload,
+            br#"{"protocol":4,"core_version":"0.4.0","core_build":"b","pid":1,"holder_protocols":[3],"git":true}"#
         );
         assert_eq!(
             ToCore::QuotaRead(QuotaRead { req: 4, ..Default::default() }).encode().unwrap().payload,

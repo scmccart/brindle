@@ -476,6 +476,40 @@ pub struct AgentConfig {
     /// ends: [`ATTACHMENTS_KEEP_DAYS`] by default, clamped to
     /// 0–[`MAX_ATTACHMENTS_KEEP_DAYS`] with a finding.
     pub attachments_keep_days: i64,
+    /// The program and leading arguments of each read of an agent zone's
+    /// git state (OpenSpec change `agents-git-status`), before the read's
+    /// own arguments: `["git"]` by default; `["git", "-c",
+    /// "core.fsmonitor=false"]` or a wrapper script change what runs. Sent
+    /// with each ask, so the zone's host's terminal server runs it. Only in
+    /// the config file (no settings dialog row); a value
+    /// [`check_git_command`](brindle_remote_protocol::client::check_git_command)
+    /// refuses is a config error.
+    #[serde(deserialize_with = "git_command")]
+    pub git_command: Vec<String>,
+}
+
+/// `[agent] git_command`' default: `git`, found on the terminal server's
+/// `PATH`.
+pub fn default_git_command() -> Vec<String> {
+    vec![brindle_remote_protocol::client::DEFAULT_GIT_COMMAND.to_owned()]
+}
+
+/// `[agent] git_command`: an array of strings that
+/// [`check_git_command`](brindle_remote_protocol::client::check_git_command)
+/// takes, or an error naming the key (`railway R10`: the config line says
+/// it).
+fn git_command<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let value = toml::Value::deserialize(deserializer)?;
+    let words: Option<Vec<String>> =
+        value.as_array().and_then(|items| items.iter().map(|item| item.as_str().map(str::to_owned)).collect());
+    let Some(words) = words else {
+        return Err(serde::de::Error::custom(format!(
+            "agent.git_command is an array of strings, the program first (such as [\"git\", \"-c\", \"core.fsmonitor=false\"]), not {value}"
+        )));
+    };
+    brindle_remote_protocol::client::check_git_command(&words)
+        .map_err(|why| serde::de::Error::custom(format!("agent.git_command: {why}")))?;
+    Ok(words)
 }
 
 /// `[server]`: this machine's terminal server.
@@ -518,6 +552,7 @@ impl Default for AgentConfig {
             prompt_suggestions: None,
             attachments_dir: None,
             attachments_keep_days: ATTACHMENTS_KEEP_DAYS,
+            git_command: default_git_command(),
         }
     }
 }
@@ -2534,6 +2569,7 @@ mod tests {
             prompt_suggestions: None,
             attachments_dir: None,
             attachments_keep_days: 14,
+            git_command: vec!["git".into()],
         };
         assert_eq!(AgentConfig::default(), defaults);
         assert_eq!(parsed("").unwrap().agent, defaults);
@@ -2658,6 +2694,35 @@ mod tests {
             );
         }
         assert!(parsed("[agent]\nattachments_keep_days = \"soon\"").is_err());
+    }
+
+    /// `agents-git-status`, the spec's "The command a git read runs": the
+    /// default, a wrapper with leading arguments, and a value refused at
+    /// parse, which the config line says.
+    #[test]
+    fn git_command_is_an_argv_list_checked_at_parse() {
+        assert_eq!(parsed("").unwrap().agent.git_command, ["git"]);
+        let config = parsed("[agent]\ngit_command = [\"git\", \"-c\", \"core.fsmonitor=false\"]").unwrap();
+        assert_eq!(config.agent.git_command, ["git", "-c", "core.fsmonitor=false"]);
+        assert_eq!(parsed("[agent]\ngit_command = [\"/home/u/bin/git-quiet\"]").unwrap().agent.git_command, ["/home/u/bin/git-quiet"]);
+        assert_eq!(parsed("[agent]\ngit_command = ['C:\\Git\\cmd\\git.exe']").unwrap().agent.git_command, ["C:\\Git\\cmd\\git.exe"]);
+        assert_eq!(parsed("[agent]\ngit_command = [\"git-quiet\"]").unwrap().agent.git_command, ["git-quiet"]);
+        for (text, says) in [
+            ("[agent]\ngit_command = [\"bin/git-safe\"]", "agent.git_command: a git command's program \"bin/git-safe\" is a relative path"),
+            ("[agent]\ngit_command = [\"./git\", \"-c\", \"x=y\"]", "agent.git_command: a git command's program \"./git\" is a relative path"),
+            ("[agent]\ngit_command = \"git -c core.fsmonitor=false\"", "agent.git_command is an array of strings"),
+            ("[agent]\ngit_command = [\"git\", 1]", "agent.git_command is an array of strings"),
+            ("[agent]\ngit_command = []", "agent.git_command: a git command names its program first"),
+            ("[agent]\ngit_command = [\"\"]", "agent.git_command: a git command's program is an empty string"),
+        ] {
+            let err = format!("{:#}", parsed(text).unwrap_err());
+            assert!(err.contains(says), "{text}: {err}");
+            let line = config_line(Some(&err), &[], &[]).unwrap();
+            assert!(line.starts_with("Config error (using defaults): ") && line.contains(says), "{line}");
+        }
+        let many = vec!["\"-v\""; 17].join(", ");
+        let err = format!("{:#}", parsed(&format!("[agent]\ngit_command = [\"git\", {many}]")).unwrap_err());
+        assert!(err.contains("at most 16 words, not 18"), "{err}");
     }
 
     #[test]

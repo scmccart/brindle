@@ -30,6 +30,7 @@ use crate::server::agent::{AttachmentChunk, ConversationPage, ForkedConversation
 use crate::agent::shared::AgentShared;
 use crate::agent::transcript::ThreadId;
 use brindle_remote_protocol::RequestId;
+use brindle_remote_protocol::client::GitState;
 use crate::zone_feed::events::{Admit, EventGate, Kind, Merge, Recovered};
 
 /// What an agent session's sink tells its zone, in order.
@@ -82,6 +83,11 @@ pub enum AgentEvent {
     /// `agents-file-mentions`), in place of its reply; `partial` when a
     /// bound stopped the search.
     Files { request: RequestId, query: String, paths: Vec<String>, partial: bool },
+    /// Directory `dir`'s git state (`GIT`, OpenSpec change
+    /// `agents-git-status`), answering the zone's ask `request`, or pushed
+    /// by the core with none after an agent's tool call or turn ended. At
+    /// most one a read, and a directory is read at most once in 5 s.
+    Git { request: Option<RequestId>, dir: String, state: GitState },
     /// The core's word about the session that answers no request (a
     /// refused cancel, a holder's fault report).
     Note(String),
@@ -108,6 +114,7 @@ pub fn kind_of(event: &AgentEvent) -> Kind {
         | AgentEvent::Attachment { .. }
         | AgentEvent::UploadProgress { .. }
         | AgentEvent::Files { .. }
+        | AgentEvent::Git { .. }
         | AgentEvent::Note(_)
         | AgentEvent::EndpointNote(_) => Kind::Life,
     }
@@ -356,6 +363,12 @@ impl Sink {
         self.send(AgentEvent::Files { request, query, paths, partial });
     }
 
+    /// `GIT` for the directory the zone watches: to the zone, asked or
+    /// pushed.
+    pub fn git(&mut self, request: Option<RequestId>, dir: &str, state: GitState) {
+        self.send(AgentEvent::Git { request, dir: dir.to_owned(), state });
+    }
+
     pub fn link_down(&mut self) {
         self.send(AgentEvent::LinkDown);
     }
@@ -472,6 +485,10 @@ impl crate::server::SessionSink for Sink {
 
     fn files(&mut self, request: RequestId, found: FoundFiles) {
         Sink::files(self, request, found);
+    }
+
+    fn git(&mut self, request: Option<RequestId>, dir: &str, state: GitState) {
+        Sink::git(self, request, dir, state);
     }
 
     fn link_down(&mut self) {

@@ -581,6 +581,15 @@ impl ChatModel {
             out.push_str(&format!("--- pending-option key={:?} value={:?}\n", option.key, option.value));
         }
         out.push_str(&self.login_lines());
+        // The git row's state (OpenSpec change `agents-git-status`,
+        // decision 6), once the zone has asked.
+        if let Some(fields) = super::git::dump_fields(&self.git) {
+            out.push_str("--- git");
+            if let Some(zone) = zone {
+                out.push_str(&format!(" zone={zone}"));
+            }
+            out.push_str(&format!(" state={fields}\n"));
+        }
         for note in self.notes() {
             out.push_str(&format!("--- note {note:?}\n"));
         }
@@ -1258,6 +1267,28 @@ mod tests {
         );
         assert!(dump.contains("--- entry 2 notice level=warn \"a line was lost\"\n"), "{dump}");
         assert!(!dump.contains("notices-hidden"), "{dump}");
+    }
+
+    /// `agents-git-status` 4.3: no git line before the zone asks; once it
+    /// has, `--- git zone=ID state=…` (no zone in the wait text), the
+    /// state's fields after.
+    #[test]
+    fn the_dump_has_a_git_line_once_the_zone_asks() {
+        use brindle_remote_protocol::client::GitState;
+        let mut zone = Zone::ready();
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(!dump.contains("--- git"), "{dump}");
+
+        let style = brindle_term_core::shell_integration::PathStyle::Posix;
+        let dir = zone.model.git_mut().trigger(GitTrigger::Opened, Some("/w"), style, true).expect("asks");
+        zone.model.git_mut().sent(Ok(7));
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert_eq!(dir, "/w");
+        assert!(dump.contains("--- git zone=1 state=reading\n"), "{dump}");
+
+        zone.model.git_mut().answered(Some(7), "/w", GitState::NoGit, DUMP_NOW);
+        assert!(zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW).contains("--- git zone=1 state=no-git\n"));
+        assert!(zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW).contains("--- git state=no-git\n"));
     }
 
     /// `agents-form-elicitation` 4.4: a waiting question's card, each

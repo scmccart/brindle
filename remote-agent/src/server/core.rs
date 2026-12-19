@@ -70,6 +70,8 @@ mod commands;
 mod dirs;
 mod files;
 mod finder;
+mod git;
+mod git_reads;
 mod ignore;
 mod kept;
 mod holders;
@@ -351,6 +353,10 @@ pub(super) struct Core<L: EventLoop> {
     /// The reads of agents' limits by their own CLIs (OpenSpec change
     /// `agents-usage-antigravity`), on `children`; memory only.
     readers: usage::Readers,
+    /// The directories whose git state clients watch, their schedules and
+    /// the reads in flight (OpenSpec change `agents-git-status`), on
+    /// `children`; memory only.
+    git: git_reads::GitReads,
 }
 
 impl<L: EventLoop> Core<L> {
@@ -405,6 +411,7 @@ impl<L: EventLoop> Core<L> {
             quota_reads: policy::quota_reads::QuotaReads::default(),
             children: finder::ChildPlaces::default(),
             readers: usage::Readers::default(),
+            git: git_reads::GitReads::default(),
         })
     }
 
@@ -438,6 +445,7 @@ impl<L: EventLoop> Core<L> {
         self.answer_searches();
         self.take_reads();
         self.take_cli_reads();
+        self.take_git_reads();
         self.tend_ledger(Instant::now());
         self.reap_starters();
         self.tick(Instant::now());
@@ -538,6 +546,7 @@ impl<L: EventLoop> Core<L> {
         self.end_lingering(now);
         self.tick_agents(now);
         self.tick_quota(now);
+        self.tick_git(now);
         self.end_warm_processes(now, false);
         if now >= self.next_look {
             self.next_look = now + process::PROCESS_LOOK;
@@ -679,8 +688,10 @@ impl<L: EventLoop> Core<L> {
         let _ = endpoint::remove(&self.paths.endpoint);
         // A read of an agent's limits in flight is dropped, its program
         // killed with its tree (`agents-usage-antigravity`, decision 8):
-        // a process group outlives the worker that started it.
+        // a process group outlives the worker that started it. So is a read
+        // of a directory's git state (`agents-git-status`, decision 2).
         self.readers.end();
+        self.git.end();
         let stepped_down = self.stepping_down.take();
         if stepped_down.is_some() {
             // The checkpoints and GOODBYEs reach the holders before the
