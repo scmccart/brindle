@@ -503,8 +503,9 @@ pub enum LimitSource {
     /// Codex's rollout `rate_limits`.
     Codex,
     /// ACP's quota snapshot (OpenSpec change `agents-quota-status`,
-    /// decision 6): a `QuotaSnapshot`'s JSON, which no other source's
-    /// report replaces.
+    /// decision 6): a `QuotaSnapshot`'s JSON. A process offering quota
+    /// reports no other source; a later report from one that doesn't
+    /// replaces it, as any report replaces the last.
     Quota,
 }
 

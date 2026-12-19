@@ -368,12 +368,11 @@ impl Ledger {
             profile: profile.as_deref().map(bounded),
             agent: bounded(&agent),
         };
-        // A quota snapshot isn't replaced by another source's report
-        // (OpenSpec change `agents-quota-status`, decision 6).
-        let kept_quota = self.limits.get(&key).is_some_and(|kept| kept.source == LimitSource::Quota);
-        if kept_quota && source != LimitSource::Quota {
-            return Applied::Unchanged;
-        }
+        // The latest report stands, whatever its source: a process that
+        // offers quota reports no other source (OpenSpec change
+        // `agents-quota-status`, decision 6, gated in the reducer), so a
+        // fallback here comes from a process that doesn't, and it is what
+        // the agent says now.
         let limits = Limits { source, value, reported_at };
         if self.limits.get(&key) == Some(&limits) {
             return Applied::Unchanged;
@@ -938,10 +937,12 @@ pub(super) mod tests {
     }
 
     /// `agents-quota-status`, decision 6: a quota snapshot is kept per
-    /// profile's agent, within its own bound; another source's report
-    /// after it doesn't replace it, and a newer snapshot does.
+    /// profile's agent, within its own bound; the latest report stands
+    /// whatever its source, since only a process that doesn't offer quota
+    /// reports a fallback (the user's decision of 2026-12-19: no rule in
+    /// the ledger keeps a snapshot over a later fallback).
     #[test]
-    fn a_quota_snapshot_is_kept_and_no_fallback_replaces_it() {
+    fn a_quota_snapshot_is_kept_and_a_later_fallback_replaces_it() {
         let mut ledger = Ledger::default();
         let report = |source, value: serde_json::Value, at| {
             UsageReport::Limits(LimitsReport {
@@ -959,9 +960,12 @@ pub(super) mod tests {
         let snapshot = serde_json::json!({"source": "acp", "observed_at": 10, "pools": [{"id": "plan"}]});
         assert_eq!(ledger.apply(report(LimitSource::Quota, snapshot.clone(), 10), DAY), Applied::Changed);
         assert_eq!(ledger.limits[&key].source, LimitSource::Quota);
-        // A fallback after it is passed over.
-        assert_eq!(ledger.apply(report(LimitSource::Claude, fallback, 11), DAY), Applied::Unchanged);
-        assert_eq!((ledger.limits[&key].source, ledger.limits[&key].reported_at), (LimitSource::Quota, 10));
+        // A fallback after it (an adapter that no longer offers quota)
+        // replaces it, and a snapshot after that replaces the fallback.
+        assert_eq!(ledger.apply(report(LimitSource::Claude, fallback, 11), DAY), Applied::Changed);
+        assert_eq!((ledger.limits[&key].source, ledger.limits[&key].reported_at), (LimitSource::Claude, 11));
+        assert_eq!(ledger.apply(report(LimitSource::Quota, snapshot, 12), DAY), Applied::Changed);
+        assert_eq!(ledger.limits[&key].source, LimitSource::Quota);
         // A snapshot over 4 KiB but within its bound is kept.
         let large = serde_json::json!({"source": "acp", "pools": [{"id": "x".repeat(8 * 1024)}]});
         assert_eq!(ledger.apply(report(LimitSource::Quota, large.clone(), 12), DAY), Applied::Changed);
