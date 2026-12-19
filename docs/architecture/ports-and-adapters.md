@@ -89,7 +89,7 @@ The composition root is `src/main.rs`: it takes the instance lock and handles `-
     - Band 7 (Configuration, theme and low-level helpers): `config`, `config_edit`, `settings`, `theme`, `win`
   - **`brindle-remote-agent` bands (1 = top, 3 = bottom):**
     - Band 1 (Server roles and shared server plumbing): `server`
-    - Band 2 (ACP client, an agent's own files, the usage ledger, ConPTY, relay liveness): `acp`, `agent_files`, `usage`, `conpty`, `liveness`
+    - Band 2 (ACP client, an agent's own files, the usage ledger, a bounded program run's outcome, ConPTY, relay liveness): `acp`, `agent_files`, `usage`, `program`, `conpty`, `liveness`
     - Band 3 (PTY): `pty`
 
 ## Anti-patterns

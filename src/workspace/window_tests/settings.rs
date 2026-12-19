@@ -1289,6 +1289,12 @@ mod usage {
     /// under profile `Fake`), and a window on that core as this machine's
     /// server, under [`CONFIG`] (whose only profile is `Shell`).
     fn after_a_turn(tag: &str) -> Option<(RealCore, Window)> {
+        after_a_turn_under(tag, |_| CONFIG.to_string())
+    }
+
+    /// As [`after_a_turn`], the window under the config `config` writes,
+    /// given the core (whose work directory it may name).
+    fn after_a_turn_under(tag: &str, config: impl FnOnce(&RealCore) -> String) -> Option<(RealCore, Window)> {
         let core = RealCore::new(tag)?;
         let lines = [
             "expect initialize",
@@ -1308,8 +1314,84 @@ mod usage {
             connection.usage_within(None, Some(HEARD_LIMIT)).ok().filter(|ledger| !ledger.rows.is_empty())
         });
         let launch = Launch::Attach { session: 1, target: Box::new(Err("first".into())) };
-        let w = Window::launched_on(CONFIG, launch, Starts::Server, core.local_server());
+        let w = Window::launched_on(&config(&core), launch, Starts::Server, core.local_server());
         Some((core, w))
+    }
+
+    /// OpenSpec change `agents-usage-antigravity`, task 5.2, the spec's "A
+    /// failed read": the config's Antigravity profile runs a fake `agy`
+    /// (a shell script, so a Linux case) that fails offline. Opening
+    /// "Usage" names the profile in its `QUOTA_READ`, the core runs the
+    /// fake, and the section shows the failure as an Alert in the
+    /// profile's group, with Antigravity's own words and no read.
+    #[cfg(unix)]
+    #[test]
+    fn the_usage_section_shows_a_failed_antigravity_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use crate::settings_dialog::LimitsRead;
+        use brindle_ui::a11y::Role;
+        let Some((mut core, mut w)) = after_a_turn_under("usage-agy", |core| {
+            let bin = core.work().join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let agy = bin.join("agy");
+            let script = "#!/bin/sh\necho 'Error: retrieving quota summary: offline' >&2\nexit 1\n";
+            std::fs::write(&agy, script).unwrap();
+            std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+            format!(
+                "{CONFIG}\n[[profiles]]\nname = \"Antigravity\"\ntype = \"agent\"\ncommand = {:?}\nenv = {{ PATH = {:?} }}\n",
+                agy.display().to_string(),
+                format!("{}:/usr/bin:/bin", bin.display()),
+            )
+        }) else {
+            return;
+        };
+        w.actions(&["open_settings", "settings_section_last"]);
+        let limits = w.ws.read_with(w.cx, |ws, cx| ws.settings.view().expect("the dialog is open").read(cx).usage_limits());
+        let failed = limits.iter().find(|shown| shown.profile == "Antigravity");
+        let Some(failed) = failed else { panic!("the profile's failure: {limits:?}\n{}", core.logs()) };
+        assert_eq!(failed.read, LimitsRead::NoRead);
+        assert_eq!(failed.failed.as_ref().map(|failed| failed.reason.as_str()), Some("retrieving quota summary: offline"));
+        w.tree().find(Role::Alert, "Couldn't read Antigravity · agy's limits");
+        drop(w);
+        core.stop();
+    }
+
+    /// The spec's "No zone open": with no Antigravity zone open, the config's
+    /// Antigravity profile runs a fake `agy` printing the captured `agy
+    /// usage --json`; opening "Usage" shows its groups as the profile's
+    /// pools, with no failure.
+    #[cfg(unix)]
+    #[test]
+    fn the_usage_section_shows_antigravitys_groups_with_no_zone_open() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use crate::settings_dialog::LimitsRead;
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("remote-agent/src/usage/agy/fixtures/usage-json.stdout.txt");
+        let Some((mut core, mut w)) = after_a_turn_under("usage-agy-read", |core| {
+            let bin = core.work().join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let agy = bin.join("agy");
+            std::fs::write(&agy, format!("#!/bin/sh\n/bin/cat '{}'\n", fixture.display())).unwrap();
+            std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+            format!(
+                "{CONFIG}\n[[profiles]]\nname = \"Antigravity\"\ntype = \"agent\"\ncommand = {:?}\nenv = {{ PATH = {:?} }}\n",
+                agy.display().to_string(),
+                format!("{}:/usr/bin:/bin", bin.display()),
+            )
+        }) else {
+            return;
+        };
+        w.actions(&["open_settings", "settings_section_last"]);
+        let limits = w.ws.read_with(w.cx, |ws, cx| ws.settings.view().expect("the dialog is open").read(cx).usage_limits());
+        let read = limits.iter().find(|shown| shown.profile == "Antigravity");
+        let Some(read) = read else { panic!("the profile's read: {limits:?}\n{}", core.logs()) };
+        let LimitsRead::Pools { pools } = &read.read else { panic!("not its pools: {read:?}") };
+        let names: Vec<&str> = pools.iter().map(|pool| pool.pool.name.as_str()).collect();
+        assert_eq!(names, ["Gemini Models", "Claude and GPT models"], "{read:?}");
+        assert_eq!(read.failed, None);
+        drop(w);
+        core.stop();
     }
 
     /// The Usage section's host counts: how many it lists now.

@@ -14,11 +14,15 @@ An Antigravity zone SHALL show the windows read by its CLI of the group of model
 - **THEN** the card also shows `Claude and GPT models Week 90% · resets …` in the warning colour
 
 ### Requirement: An Antigravity zone asks for its limits when shown
-An Antigravity zone SHALL ask its host for fresh limits when it is shown and when a turn ends while it is shown, and SHALL NOT ask while hidden.
+An Antigravity zone SHALL ask its host for fresh limits when it is shown and when a turn ends while it is shown, and SHALL NOT ask while hidden. A zone is shown while its tab is the selected tab of an active window, whether or not it holds the focus; it is hidden while another tab is selected or its window isn't active.
 
 #### Scenario: Shown
 - **WHEN** the user selects the tab holding an Antigravity zone
 - **THEN** the zone asks its host for fresh limits for its agent session
+
+#### Scenario: A split's other zone
+- **WHEN** the user selects a tab split between an Antigravity zone and the zone holding the focus
+- **THEN** the Antigravity zone asks its host for fresh limits too
 
 #### Scenario: Hidden
 - **WHEN** an Antigravity zone's tab isn't shown and its turn ends

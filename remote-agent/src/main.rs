@@ -9,6 +9,7 @@ mod conpty;
 mod liveness;
 #[cfg(any(target_os = "linux", windows))]
 mod pty;
+mod program;
 #[cfg(any(target_os = "linux", windows))]
 mod server;
 #[cfg(test)]

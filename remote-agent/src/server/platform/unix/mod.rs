@@ -1,6 +1,8 @@
 //! The Linux platform layer: Unix sockets, `flock`, the double fork, PTYs,
 //! programs on plain pipes (`piped`) and `poll(2)`.
 
+mod bounded;
+pub use bounded::run_bounded;
 pub mod conn;
 pub mod daemon;
 pub mod dir;

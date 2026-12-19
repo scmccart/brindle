@@ -12,17 +12,27 @@
 //! - `query`: the totals since a day, by profile, agent and model (decision
 //!   11);
 //! - `file`: the ledger file's encoding and decoding (format 1) and where
-//!   it goes (decision 2).
+//!   it goes (decision 2);
+//! - `agy`: Antigravity's limits as `agy usage` prints them (OpenSpec
+//!   change `agents-usage-antigravity`, decisions 1 and 3): which program
+//!   is Antigravity's, the command, the JSON and text parsers, and the
+//!   outcome of a read (`program::RunOutcome` in, its closed outcome out);
+//! - `readers`: when a profile's limits may be read again, what a request
+//!   joins, what a `QUOTA_READ` reads and where a read goes (decisions 4
+//!   and 5).
 //!
 //! A Band 2 helper module beside `acp` and `agent_files` (`ports R15`):
 //! `acp` and `server` name it, and it names neither, taking the agent's
 //! name, the profile and the conversation as plain values. It names
 //! `agent_files`, beside it, for whose files a figure's agent is read as
-//! ([`kind_of`]).
+//! ([`kind_of`]), and `program`, beside it, for what a bounded run of `agy`
+//! came to.
 
+pub mod agy;
 pub mod file;
 pub mod fold;
 pub mod query;
+pub mod readers;
 
 use std::collections::BTreeMap;
 

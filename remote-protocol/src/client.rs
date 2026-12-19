@@ -56,7 +56,7 @@
 //! |   76 | `AGENT_GOAL`    | client → core | `req, session, action` (protocol 4)                            |
 //! |   77 | `AGENT_REPLY`   | client → core | `req, session, entry, reply` (protocol 4)                      |
 //! |   78 | `USAGE`         | client → core | `req, since?` (protocol 4)                                     |
-//! |   81 | `QUOTA_READ`    | client → core | `req` (protocol 4)                                             |
+//! |   81 | `QUOTA_READ`    | client → core | `req, session?, readers?: [{profile, program, env}]` (protocol 4) |
 //! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?, usage?, manage?, background?, quota?` |
 //! |   33 | `ERROR`         | core → client | `req?, session?, message`                                      |
 //! |   34 | `SPAWNED`       | core → client | `req, session, pid, key?`                                      |
@@ -326,6 +326,19 @@
 //!   its `Conversation` event's `details.quota`, and a turn refused at a
 //!   usage limit is a failed turn with `limit`, both optional fields of
 //!   the transcript.
+//! - Antigravity's limits (OpenSpec change `agents-usage-antigravity`, its
+//!   design decision 7, amending the released protocol 4 in place, the
+//!   user's decision as its only consumer): `QUOTA_READ` may name a
+//!   `session`, whose agent's limits the core reads when its program is
+//!   Antigravity's `agy`, and `readers` ([`QuotaReader`]), agent profiles
+//!   with their program and environment, at most [`MAX_QUOTA_READERS`],
+//!   whose limits the core reads with `agy usage` when the program is
+//!   `agy` ([`names_agy`]), at most once a minute per profile, and the
+//!   answer waits for those reads as for the agents asked. A
+//!   [`UsageLimits`] entry may carry `failed`, why and when the last read
+//!   of the profile's limits failed, and then may have no `value` when no
+//!   read ever succeeded. A core without this change ignores both fields
+//!   and answers with what it has.
 //! - Managing conversations (OpenSpec change
 //!   `agents-air-session-management`, its design decision 13, amending
 //!   protocol 4 in place before it shipped): a core that takes the four
@@ -1776,19 +1789,71 @@ pub struct UsageLimits {
     pub agent: String,
     pub source: String,
     pub reported_at: u64,
-    #[serde(default)]
+    /// Null, and left out, for an entry with only a failure (OpenSpec
+    /// change `agents-usage-antigravity`).
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub value: serde_json::Value,
+    /// Why and when the last read of the profile's limits failed
+    /// (`agents-usage-antigravity`, decision 5): beside the last kept
+    /// `value`, or alone when no read succeeded. Left out when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<LimitsFailure>,
 }
+
+/// A failed read of a profile's limits: when, in unix seconds, and why,
+/// as the reader said it (Antigravity's own `Error:` line, or that the
+/// program wasn't found, took too long, or printed what couldn't be read).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitsFailure {
+    pub at: u64,
+    pub reason: String,
+}
+
+/// The most [`QuotaReader`]s a `QUOTA_READ` names that the core reads; the
+/// rest are left out.
+pub const MAX_QUOTA_READERS: usize = 16;
 
 /// `QUOTA_READ` (protocol 4, OpenSpec change `agents-quota-status`,
 /// decision 7): fresh limits, answered by `QUOTA`. The core asks each of
 /// its agent processes that offers quota and wasn't asked or heard from in
 /// the last minute, and answers once each asked one has answered, or after
 /// 4 seconds. Sessionless, as `USAGE`; sent only to a core whose `WELCOME`
-/// has `quota`.
+/// has `quota`. `session` and `readers` (OpenSpec change
+/// `agents-usage-antigravity`, decision 7) name Antigravity's limits to
+/// read too, each left out when unset.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuotaRead {
     pub req: RequestId,
+    /// An agent session whose agent's limits to read: a zone's ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    /// Agent profiles whose limits to read, running or not: the Usage
+    /// section's ask. At most [`MAX_QUOTA_READERS`] are read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub readers: Vec<QuotaReader>,
+}
+
+/// An agent profile whose limits a `QUOTA_READ` asks for: its name, its
+/// program as configured, and the environment the client starts it with
+/// (sorted). The core reads only a program [`names_agy`] says is
+/// Antigravity's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuotaReader {
+    pub profile: String,
+    pub program: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+}
+
+/// Whether `program` is Antigravity's CLI, whose limits `agy usage` reads
+/// (OpenSpec change `agents-usage-antigravity`, decision 1): its file name,
+/// case aside and with `.exe` or `.cmd` dropped, is `agy`. The client
+/// names only such profiles in `readers`, and the core checks again, so a
+/// client never makes the core run another program this way. Pure.
+pub fn names_agy(program: &str) -> bool {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
+    let stem = name.strip_suffix(".exe").or_else(|| name.strip_suffix(".cmd")).unwrap_or(&name);
+    stem == "agy"
 }
 
 /// `QUOTA` (protocol 4, `agents-quota-status`): the answer to a
@@ -2869,7 +2934,17 @@ pub(crate) mod samples {
             ToCore::AgentGoal(AgentGoal { req: 48, session: 9, action: GoalAction::Resume }),
             ToCore::AgentGoal(AgentGoal { req: 49, session: 9, action: GoalAction::Clear }),
             // `agents-quota-status`.
-            ToCore::QuotaRead(QuotaRead { req: 50 }),
+            ToCore::QuotaRead(QuotaRead { req: 50, ..Default::default() }),
+            // `agents-usage-antigravity`.
+            ToCore::QuotaRead(QuotaRead {
+                req: 51,
+                session: Some(9),
+                readers: vec![QuotaReader {
+                    profile: "Antigravity".into(),
+                    program: "agy".into(),
+                    env: BTreeMap::from([("HOME".into(), "/home/dev".into())]),
+                }],
+            }),
         ]
     }
 
@@ -2900,13 +2975,25 @@ pub(crate) mod samples {
                     figures: UsageFigures { turns: Some(0), ..Default::default() },
                 },
             ],
-            limits: vec![UsageLimits {
-                profile: Some("Claude".into()),
-                agent: "@agentclientprotocol/claude-agent-acp".into(),
-                source: "claude".into(),
-                reported_at: 1_765_000_000,
-                value: serde_json::json!({"rateLimitType": "five_hour", "resetsAt": 1_765_010_000, "utilization": 0.42}),
-            }],
+            limits: vec![
+                UsageLimits {
+                    profile: Some("Claude".into()),
+                    agent: "@agentclientprotocol/claude-agent-acp".into(),
+                    source: "claude".into(),
+                    reported_at: 1_765_000_000,
+                    value: serde_json::json!({"rateLimitType": "five_hour", "resetsAt": 1_765_010_000, "utilization": 0.42}),
+                    failed: None,
+                },
+                // `agents-usage-antigravity`: a failure with no kept read.
+                UsageLimits {
+                    profile: Some("Antigravity".into()),
+                    agent: "agy".into(),
+                    source: "quota".into(),
+                    reported_at: 1_765_000_100,
+                    value: serde_json::Value::Null,
+                    failed: Some(LimitsFailure { at: 1_765_000_100, reason: "agy wasn't found on this host".into() }),
+                },
+            ],
             conversations: 3,
             more: Some(Box::new(UsageMore {
                 rows: 2,
@@ -4056,9 +4143,35 @@ mod tests {
             br#"{"protocol":4,"core_version":"0.4.0","core_build":"b","pid":1,"holder_protocols":[3],"quota":true}"#
         );
         assert_eq!(
-            ToCore::QuotaRead(QuotaRead { req: 4 }).encode().unwrap().payload,
+            ToCore::QuotaRead(QuotaRead { req: 4, ..Default::default() }).encode().unwrap().payload,
             br#"{"req":4}"#
         );
+        // `session` and `readers` (`agents-usage-antigravity`) are left
+        // out when unset, and an older core's decoder takes them.
+        let reading = ToCore::QuotaRead(QuotaRead {
+            req: 4,
+            session: Some(7),
+            readers: vec![QuotaReader { profile: "Antigravity".into(), program: "agy".into(), env: BTreeMap::new() }],
+        });
+        assert_eq!(
+            reading.encode().unwrap().payload,
+            br#"{"req":4,"session":7,"readers":[{"profile":"Antigravity","program":"agy"}]}"#
+        );
+        // A failure alone has no `value`; a kept value and a failure both go.
+        let failed = UsageLimits {
+            profile: Some("Antigravity".into()),
+            agent: "agy".into(),
+            source: "quota".into(),
+            reported_at: 5,
+            value: serde_json::Value::Null,
+            failed: Some(LimitsFailure { at: 5, reason: "too slow".into() }),
+        };
+        assert_eq!(
+            serde_json::to_string(&failed).unwrap(),
+            r#"{"profile":"Antigravity","agent":"agy","source":"quota","reported_at":5,"failed":{"at":5,"reason":"too slow"}}"#
+        );
+        let decoded: UsageLimits = serde_json::from_str(&serde_json::to_string(&failed).unwrap()).unwrap();
+        assert_eq!(decoded, failed);
         assert_eq!(
             ToClient::Quota(Quota { req: 4, limits: Vec::new() }).encode().unwrap().payload,
             br#"{"req":4,"limits":[]}"#
@@ -4761,6 +4874,16 @@ mod tests {
         ] {
             let frame = Frame::new(MSG_AGENT_CHOOSE, payload.to_vec()).unwrap();
             assert!(ToCore::decode(&frame).is_err(), "{}", String::from_utf8_lossy(payload));
+        }
+    }
+
+    #[test]
+    fn only_antigravitys_program_is_named_agy() {
+        for agy in ["agy", "AGY.EXE", "agy.cmd", "/opt/bin/agy", r"C:\Users\dev\AppData\Roaming\npm\agy.cmd", "Agy.Exe"] {
+            assert!(names_agy(agy), "{agy}");
+        }
+        for other in ["codex-acp", "npx", "agy-wrapper", "agy.sh", "/opt/agy/bin/run", "", "agy.exe.bak", "notagy"] {
+            assert!(!names_agy(other), "{other}");
         }
     }
 }

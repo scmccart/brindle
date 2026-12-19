@@ -356,6 +356,20 @@ impl Share {
         (tenths.is_finite() && tenths >= 0.0).then(|| Share(if tenths >= f64::from(u32::MAX) { u32::MAX } else { tenths as u32 }))
     }
 
+    /// The share used of a window a source states as what is left (the
+    /// one conversion from a remaining fraction, Antigravity's
+    /// `remaining_fraction`, OpenSpec change `agents-usage-antigravity`,
+    /// design decision 3): 1 less `remaining`, in tenths of a percent
+    /// rounded half up, clamped to 0–100%; `None` for a fraction that
+    /// isn't a finite number.
+    pub fn of_remaining(remaining: f64) -> Option<Share> {
+        if !remaining.is_finite() {
+            return None;
+        }
+        let tenths = ((1.0 - remaining.clamp(0.0, 1.0)) * 1000.0 + 0.5).floor();
+        Some(Share(tenths.clamp(0.0, 1000.0) as u32))
+    }
+
     /// The share `used` is of `limit` (the one conversion from amounts to a
     /// share), rounded to a tenth; `None` without a positive limit.
     pub fn of_amounts(used: Nano, limit: Nano) -> Option<Share> {
@@ -651,6 +665,52 @@ mod tests {
         assert_eq!(Share::of_amounts(nano(75), nano(50)), Some(Share::from_tenths(1500)));
         assert_eq!(Share::of_amounts(nano(0), nano(50)), Some(Share::from_tenths(0)));
         assert_eq!(Share::of_amounts(nano(1), Nano::new(0)), None);
+    }
+
+    #[test]
+    fn a_share_from_what_is_left_is_the_rest_clamped() {
+        assert_eq!(Share::of_remaining(0.7), Some(Share::from_tenths(300)));
+        assert_eq!(Share::of_remaining(0.25), Some(Share::from_tenths(750)));
+        assert_eq!(Share::of_remaining(1.0), Some(Share::from_tenths(0)));
+        assert_eq!(Share::of_remaining(0.0), Some(Share::from_tenths(1000)));
+        // Half a tenth rounds up: 0.26821… left is 73.2% used.
+        assert_eq!(Share::of_remaining(0.268_211_901_187_896_73), Some(Share::from_tenths(732)));
+        assert_eq!(Share::of_remaining(0.9994), Some(Share::from_tenths(1)));
+        assert_eq!(Share::of_remaining(1.2), Some(Share::from_tenths(0)));
+        assert_eq!(Share::of_remaining(-0.1), Some(Share::from_tenths(1000)));
+        assert_eq!(Share::of_remaining(f64::NAN), None);
+        assert_eq!(Share::of_remaining(f64::INFINITY), None);
+    }
+
+    #[test]
+    fn an_agy_snapshot_round_trips_with_its_source() {
+        let snapshot = QuotaSnapshot {
+            source: QuotaSource::AgyCli,
+            observed_at: 1_797_570_000,
+            pools: vec![QuotaPool {
+                id: "Gemini Models".into(),
+                label: Some("Gemini Models".into()),
+                description: None,
+                url: None,
+                state: PoolState::Available,
+                meters: vec![QuotaMeter {
+                    id: "gemini-5h".into(),
+                    label: Some("Five Hour Limit Remaining".into()),
+                    window: WindowLength::Minutes(300),
+                    share: Share::of_remaining(0.7),
+                    amounts: None,
+                    resets_at: Some(1_797_577_800),
+                    status: MeterStatus::Unstated,
+                    extra: Map::from_iter([("description".to_string(), json!("You have used some of your 5-hour limit."))]),
+                }],
+                extra: Map::new(),
+            }],
+            extra: Map::new(),
+            omitted: 0,
+        };
+        let value = snapshot.to_value();
+        assert_eq!(value["source"], json!("agy_cli"));
+        assert_eq!(QuotaSnapshot::from_value(&value), Ok(snapshot));
     }
 
     #[test]

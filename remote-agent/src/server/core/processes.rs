@@ -378,11 +378,16 @@ impl<L: EventLoop> Core<L> {
         self.settle_quota_reads(now);
     }
 
-    /// `QUOTA_READ` `req` of `client` (decision 7): every running process
-    /// that offers quota is asked (its watch's floor holds one asked or
-    /// heard from in the last minute back), and the read waits for those
-    /// with a request out, at most `QUOTA_WAIT`.
-    pub(super) fn client_quota_read(&mut self, client: Token, req: u64) {
+    /// `QUOTA_READ` `read` of `client` (decision 7): every running process
+    /// that offers quota is asked, or the one of the session it names
+    /// (`quota_reads::to_ask`; its watch's floor holds one asked or heard
+    /// from in the last minute back), the Antigravity reads it names start
+    /// or are joined (OpenSpec change `agents-usage-antigravity`, decision
+    /// 4), and the read waits for those with a request out and those
+    /// reads, at most `QUOTA_WAIT`.
+    pub(super) fn client_quota_read(&mut self, client: Token, read: client::QuotaRead) {
+        let req = read.req;
+        let reading = self.start_cli_reads(&read);
         let epoch = epoch_seconds();
         let offering: Vec<ProcessId> = self
             .processes
@@ -390,8 +395,9 @@ impl<L: EventLoop> Core<L> {
             .filter(|(_, entry)| entry.runs() && !entry.faulted && entry.connection.offers_quota())
             .map(|(&process, _)| process)
             .collect();
+        let named = read.session.map(|id| self.process_of(id));
         let mut asked = BTreeSet::new();
-        for process in offering {
+        for process in policy::quota_reads::to_ask(offering, named) {
             let Some(entry) = self.processes.get_mut(&process) else {
                 continue;
             };
@@ -402,8 +408,8 @@ impl<L: EventLoop> Core<L> {
                 asked.insert(process);
             }
         }
-        for req in self.quota_reads.read(client, req, asked, Instant::now()) {
-            let answer = self.usage.quota_answer(req);
+        for req in self.quota_reads.read(client, req, asked, reading, Instant::now()) {
+            let answer = self.quota_answer(req);
             self.send_client(client, answer);
         }
     }
@@ -411,17 +417,20 @@ impl<L: EventLoop> Core<L> {
     /// The `QUOTA_READ`s whose processes answered, ended, or let their
     /// request go, or that waited `QUOTA_WAIT`, answered with the ledger's
     /// limits.
-    fn settle_quota_reads(&mut self, now: Instant) {
+    pub(super) fn settle_quota_reads(&mut self, now: Instant) {
         if !self.quota_reads.any() {
             return;
         }
         let processes = &self.processes;
-        let done = self.quota_reads.settle(now, |process| {
-            processes.get(&process).is_some_and(|entry| entry.runs() && entry.connection.quota_in_flight())
-        });
+        let readers = &self.readers;
+        let done = self.quota_reads.settle(
+            now,
+            |process| processes.get(&process).is_some_and(|entry| entry.runs() && entry.connection.quota_in_flight()),
+            |key| readers.running(key),
+        );
         for (client, reqs) in done {
             for req in reqs {
-                let answer = self.usage.quota_answer(req);
+                let answer = self.quota_answer(req);
                 self.send_client(client, answer);
             }
         }

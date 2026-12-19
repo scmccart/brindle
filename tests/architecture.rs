@@ -1597,6 +1597,8 @@ const PURE_MODULES: &[&str] = &[
     "remote-agent/src/usage/fold.rs",
     "remote-agent/src/usage/file.rs",
     "remote-agent/src/usage/query.rs",
+    "remote-agent/src/usage/agy.rs",
+    "remote-agent/src/usage/readers.rs",
     "remote-agent/src/acp/uri.rs",
     "remote-agent/src/acp/base64.rs",
     "remote-agent/src/acp/plain.rs",
@@ -3568,6 +3570,7 @@ const HELPER_BANDS: &[(&str, usize)] = &[
     ("conpty", 2),
     ("liveness", 2),
     ("usage", 2),
+    ("program", 2),
     ("pty", 3),
 ];
 
