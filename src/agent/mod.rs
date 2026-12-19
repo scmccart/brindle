@@ -2482,9 +2482,12 @@ impl Agent {
         self.directory.as_ref()
     }
 
-    /// The profile's command, the endpoint's name: what the alerts name.
+    /// The profile's command, the endpoint as the config names it (its
+    /// remote's name, "this machine" locally; [`Host::label`]): what the
+    /// alerts name, as a terminal's refusal does (OpenSpec change
+    /// `profiles-ask-directory`, decision 4).
     pub fn names(&self) -> (&str, String) {
-        (&self.command, self.host.name())
+        (&self.command, self.host.label())
     }
 
     /// The session (id and key) a quit leaves for the next launch, while

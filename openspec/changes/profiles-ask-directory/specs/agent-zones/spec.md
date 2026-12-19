@@ -25,6 +25,16 @@ An agent profile that asks for its directory (see "An agent profile's ask_cwd"),
 - **WHEN** the default profile is the agent profile `A8 Claude` with no `cwd`, on remote `A8` with `cwd = "/srv/app"`, nothing is restored, and the user launches `brindle`
 - **THEN** the window opens with that profile's tab, its agent session on `A8` in `/srv/app`, and no directory palette
 
+### Requirement: A chosen directory that is gone when the agent starts
+An agent started in a directory chosen in the directory palette that is no longer a directory on its host when it starts SHALL NOT be started anywhere else: its zone SHALL say that it can't start there, naming the directory and the host, a remote by its name in the config (never its SSH target) and this machine as "this machine", as a terminal's refusal does.
+
+#### Scenario: Removed after the choice
+- **WHEN** the user chooses `/srv/app` for `A8 Claude`, and `/srv/app` is removed on `A8` before the agent starts
+- **THEN** the zone says the agent can't start because `/srv/app` isn't a directory on `A8`, and no agent runs
+
+#### Scenario: The remote's name, not its SSH target
+- **WHEN** the agent profile `A8 Claude` runs on the remote `a8`, whose target is `dev@A8:2222`, and an alert names its host
+- **THEN** the alert says `a8`, and not `dev@A8:2222`
 
 ## ADDED Requirements
 
