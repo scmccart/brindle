@@ -636,6 +636,23 @@ pub enum ReviewAnswer {
     Problem(FieldProblem),
 }
 
+impl ReviewAnswer {
+    /// The answer as a row reads it: the value, `No answer`, or the problem
+    /// as a phrase (`Required`, `Takes at most 8 characters`).
+    pub fn words(&self) -> String {
+        match self {
+            ReviewAnswer::Value(value) => value.clone(),
+            ReviewAnswer::NoAnswer => "No answer".to_string(),
+            ReviewAnswer::Problem(FieldProblem::Missing) => "Required".to_string(),
+            ReviewAnswer::Problem(problem) => {
+                let text = problem.to_string();
+                let mut chars = text.chars();
+                chars.next().map_or(text.clone(), |first| first.to_uppercase().chain(chars).collect())
+            }
+        }
+    }
+}
+
 /// One row of the review step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewRow {
@@ -1863,6 +1880,16 @@ mod tests {
         assert_eq!(answers(&draft)[1], ReviewAnswer::Value("Redis".into()), "Other's text");
         let rows = review_rows(&form, &draft);
         assert_eq!((rows[1].key.as_str(), rows[1].title.as_str()), ("question_0", "Database"));
+    }
+
+    /// A review row's answer as it reads: the value, `No answer`, and a
+    /// problem as a capitalised phrase (`Required` for a missing answer).
+    #[test]
+    fn a_review_answer_reads_as_words() {
+        assert_eq!(ReviewAnswer::Value("Ada".into()).words(), "Ada");
+        assert_eq!(ReviewAnswer::NoAnswer.words(), "No answer");
+        assert_eq!(ReviewAnswer::Problem(FieldProblem::Missing).words(), "Required");
+        assert_eq!(ReviewAnswer::Problem(FieldProblem::TooLong { max: 8 }).words(), "Takes at most 8 characters");
     }
 
     /// Decision 3: the buttons on the first, a middle and the last field's

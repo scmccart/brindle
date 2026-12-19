@@ -111,9 +111,9 @@ pub use phase::DisabledWhy;
 #[cfg(test)]
 pub use prompt::{ALREADY_QUEUED, UNSENT};
 pub use question::{
-    Back, CardButtons, Counter, FieldDraft, FieldEdit, FirstStop, Forward, HeldFocus, KeyPlace, Next, Placement,
-    QuestionCommand, QuestionDraft, QuestionPress, QuestionReply, QuestionStep, ReviewAnswer, ReviewRow, SingleChoice, StepMark,
-    StepTab, StepTabs, placement, question_key,
+    Back, CardButtons, FieldDraft, FieldEdit, FirstStop, Forward, HeldFocus, KeyPlace, Next, Placement,
+    QuestionCommand, QuestionDraft, QuestionPress, QuestionReply, QuestionStep, ReviewAnswer, SingleChoice, StepMark,
+    StepTab, StepTabs, placement, question_key, shown_fields,
     Direction as StepDirection,
 };
 pub use queue::{QueueRow, Resend, Unqueue, attachment_count};

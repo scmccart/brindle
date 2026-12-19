@@ -1313,10 +1313,13 @@ content below it. The differences, mostly what a terminal pane needs:
 - **The header always has a border line under it.** shadcn draws one only
   with `.border-b` on the header. Reason: the header and a terminal's
   first row would otherwise run together.
-- **No `CardFooter` or separate `CardTitle`.** The title is a
-  `CardHeader` property, laid out with plain truncation (one line,
-  ellipsis), and the content is the card's children (`CardContent` for
-  shadcn's padded content). Missing features nothing needs yet.
+- **No separate `CardTitle`, and a `CardFooter` with no padding.** The
+  title is a `CardHeader` property, laid out with plain truncation (one
+  line, ellipsis), and the content is the card's children (`CardContent`
+  for shadcn's padded content). `CardFooter` (`agents-question-steps`) is
+  shadcn's `flex items-center` row of a card's buttons without its `px-6`,
+  which `CardContent` already gives: the owner puts it inside the content.
+  Its `end` items are grouped at the row's end.
 - **A leading adornment** (an addition): before the title, a status dot.
 - **An edge bar** (an addition): `CardHeader::edge_bar`, the tab trigger's
   `EdgeBar` along the header's bottom edge, above its line, taking no room.

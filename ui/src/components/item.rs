@@ -605,7 +605,7 @@ mod tests {
     #[test]
     fn an_item_and_a_group_each_hold_one_role() {
         let focus = |cx: &mut gpui::App| cx.focus_handle();
-        let mut app = test_support::app();
+        let app = test_support::app();
         app.update(|cx| {
             let handle = focus(cx);
             let item = Item::new();
