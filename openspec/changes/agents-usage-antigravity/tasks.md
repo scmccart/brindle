@@ -10,12 +10,12 @@ Before starting:
 
 - [x] 1.1 Use `QuotaSource::AgyCli`, which `agents-quota-status` declares (add no value to the enum). Verify with a round-trip unit test of a snapshot with that source.
 - [x] 1.2 Add `QUOTA_READ.session?`, `QUOTA_READ.readers?` and `UsageLimits.failed?` (with `value` optional) to `remote-protocol/src/client.rs` with the protocol notes (decision 7). Verify with the transcripts `client-quota-read-session`, `client-quota-read-readers` and `client-quota-failed`, the existing quota and usage transcripts unchanged byte for byte, and the decoders in `fuzz.rs`.
-- [ ] 1.3 Derive fixtures from the JOB C capture (79e6c920, `quota/agy-*`): the JSON stdout, the text stdout, exit 1's stderr, exit 2's stderr, into `remote-agent/src/usage/agy/fixtures/`. Verify by reading them against the capture and checking no user name or path is in them.
+- [x] 1.3 Derive fixtures from the JOB C capture (79e6c920, `quota/agy-*`): the JSON stdout, the text stdout, exit 1's stderr, exit 2's stderr, into `remote-agent/src/usage/agy/fixtures/`. Verify by reading them against the capture and checking no user name or path is in them.
 
 ## 2. Pure code (`brindle-remote-agent`)
 
-- [ ] 2.1 Add `remote-agent/src/usage/agy.rs` (`reader_of`, the commands, `parse_json`, `parse_text`, `AgyRead`, `outcome`) and add it to `PURE_MODULES` and fcis's table (decisions 1 and 3). Verify with unit tests over the fixtures: four buckets in two groups as used shares (0.7 left → 30%), a full bucket with no reset, exit 2 then text, exit 1 with its `Error:` line, no such line, `NotFound`, `TimedOut`, empty stdout, a truncated JSON, remaining fractions 1.2 and −0.1 clamped, an unknown window kept as text, a bad text row counted; `reader_of` for `agy`, `AGY.EXE`, `agy.cmd`, `/opt/bin/agy`, `codex-acp` and `npx`; and a fuzz test of both parsers.
-- [ ] 2.2 Add `remote-agent/src/usage/readers.rs` with `ReaderFloor` (decision 4). Verify with unit tests: a second request within 60 s answered from the last outcome; a request during a read joined to it; a failure floored like a read.
+- [x] 2.1 Add `remote-agent/src/usage/agy.rs` (`reader_of`, the commands, `parse_json`, `parse_text`, `AgyRead`, `outcome`) and add it to `PURE_MODULES` and fcis's table (decisions 1 and 3). Verify with unit tests over the fixtures: four buckets in two groups as used shares (0.7 left → 30%), a full bucket with no reset, exit 2 then text, exit 1 with its `Error:` line, no such line, `NotFound`, `TimedOut`, empty stdout, a truncated JSON, remaining fractions 1.2 and −0.1 clamped, an unknown window kept as text, a bad text row counted; `reader_of` for `agy`, `AGY.EXE`, `agy.cmd`, `/opt/bin/agy`, `codex-acp` and `npx`; and a fuzz test of both parsers.
+- [x] 2.2 Add `remote-agent/src/usage/readers.rs` with `ReaderFloor` (decision 4). Verify with unit tests: a second request within 60 s answered from the last outcome; a request during a read joined to it; a failure floored like a read.
 
 ## 3. The core (shell)
 
