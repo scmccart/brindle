@@ -55,10 +55,16 @@ actions!(
         // Enter in a text area: kept from the owner while an input method
         // is composing, passed on to the owner's own enter otherwise.
         TextAreaEnter,
-        // A prompt input: enter asks the owner to submit, escape to stop
+        // A prompt input: enter and ctrl-enter ask the owner to submit,
+        // escape to stop
         // (each only when the input's status allows it).
         PromptSubmit,
         PromptStop,
+        // A prompt input's owner's edit of the current line (G33): enter,
+        // tab and shift-tab, before the keys they pass on to.
+        PromptLineEnter,
+        PromptLineIndent,
+        PromptLineOutdent,
         // A prompt input's suggestions while they show: the keys the
         // owner's list takes before the text area's own.
         PromptSuggestionUp,
@@ -173,13 +179,28 @@ pub fn default_bindings() -> Vec<KeyBinding> {
         // Enter goes on to the owner's binding, unless an input method is
         // composing.
         KeyBinding::new("enter", TextAreaEnter, a),
+        // Ctrl-enter always sends: it passes through the text area the same
+        // way, and no owner's edit sits between.
+        KeyBinding::new("ctrl-enter", TextAreaEnter, a),
         // Around a prompt input's text area: the enter it passed on, and
         // escape while a turn streams.
         KeyBinding::new("enter", PromptSubmit, p),
+        KeyBinding::new("ctrl-enter", PromptSubmit, p),
         KeyBinding::new("escape", PromptStop, p),
     ];
     bindings.extend(editing_bindings(i));
     bindings.extend(editing_bindings(a));
+    // The owner's edit of the current line, nearer the focus than the keys
+    // it passes on to (the text area's enter, the prompt's, and the focus
+    // scope's tab and shift-tab): bound after the text area's keys so that
+    // it comes first at their depth, and before the suggestions' so that
+    // the list's keys still win while it shows.
+    let line = Some("PromptInput > TextArea");
+    bindings.extend([
+        KeyBinding::new("enter", PromptLineEnter, line),
+        KeyBinding::new("tab", PromptLineIndent, line),
+        KeyBinding::new("shift-tab", PromptLineOutdent, line),
+    ]);
     // While a prompt input shows suggestions, its list takes up, down,
     // enter, tab and escape before the text area does: matched at the text
     // area's own depth and bound after its keys, these come first, and
@@ -251,7 +272,7 @@ mod tests {
         // binds no escape, tab, shift-tab or ctrl-shift-e (an agent zone's
         // Split Terminal Right), and enter only to pass it on.
         let text_area = in_context(&bindings, "TextArea");
-        assert_eq!(text_area.len(), 23 + 15);
+        assert_eq!(text_area.len(), 23 + 16);
         let named = |keys: &str| {
             bindings
                 .iter()
@@ -270,7 +291,11 @@ mod tests {
         }
         let prompt = in_context(&bindings, "PromptInput");
         let prompt: Vec<&str> = prompt.iter().map(|(_, name)| name.as_str()).collect();
-        assert_eq!(prompt, ["brindle_ui::PromptSubmit", "brindle_ui::PromptStop"]);
+        assert_eq!(prompt, ["brindle_ui::PromptSubmit", "brindle_ui::PromptSubmit", "brindle_ui::PromptStop"]);
+        // The owner's edit of the line: enter, tab and shift-tab (G33).
+        let line = in_context(&bindings, "PromptInput > TextArea");
+        let line: Vec<&str> = line.iter().map(|(_, name)| name.as_str()).collect();
+        assert_eq!(line, ["brindle_ui::PromptLineEnter", "brindle_ui::PromptLineIndent", "brindle_ui::PromptLineOutdent"]);
         let suggesting = in_context(&bindings, "PromptSuggesting > TextArea");
         assert_eq!(suggesting.len(), 5);
         // Every binding is in one of the crate's contexts.
@@ -284,6 +309,7 @@ mod tests {
                 + scope.len()
                 + list.len()
                 + prompt.len()
+                + line.len()
                 + suggesting.len()
         );
     }
@@ -317,12 +343,29 @@ mod tests {
         ] {
             assert_eq!(names(key, true)[0], format!("brindle_ui::{action}"), "{key}");
         }
+        // The owner's edit of the line comes after the suggestions' keys and
+        // before the keys it passes on to (G33).
         assert_eq!(
             names("enter", true),
-            ["brindle_ui::PromptSuggestionEnter", "brindle_ui::TextAreaEnter", "brindle_ui::PromptSubmit"]
+            [
+                "brindle_ui::PromptSuggestionEnter",
+                "brindle_ui::PromptLineEnter",
+                "brindle_ui::TextAreaEnter",
+                "brindle_ui::PromptSubmit"
+            ]
         );
+        assert_eq!(
+            names("enter", false),
+            ["brindle_ui::PromptLineEnter", "brindle_ui::TextAreaEnter", "brindle_ui::PromptSubmit"]
+        );
+        assert_eq!(names("tab", true), ["brindle_ui::PromptSuggestionTab", "brindle_ui::PromptLineIndent", "brindle_ui::FocusNext"]);
+        assert_eq!(names("tab", false), ["brindle_ui::PromptLineIndent", "brindle_ui::FocusNext"]);
+        assert_eq!(names("shift-tab", false), ["brindle_ui::PromptLineOutdent", "brindle_ui::FocusPrev"]);
+        // Ctrl-enter sends with or without suggestions, past no owner's edit.
+        for suggesting in [false, true] {
+            assert_eq!(names("ctrl-enter", suggesting), ["brindle_ui::TextAreaEnter", "brindle_ui::PromptSubmit"]);
+        }
         assert_eq!(names("up", false)[0], "brindle_ui::TextAreaUp");
-        assert_eq!(names("tab", false)[0], "brindle_ui::FocusNext");
         assert_eq!(names("escape", false)[0], "brindle_ui::PromptStop");
     }
 }

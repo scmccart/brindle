@@ -857,6 +857,41 @@ fn a_question_and_the_agents_own_turn_notify_in_a_background_tab() {
     assert_eq!(f.w.notices(), Vec::<String>::new(), "a replayed turn");
 }
 
+/// `agents-question-steps` 4.2: with focus in a question card, ctrl-pagedown
+/// and ctrl-pageup step the card and leave the window's active tab where it
+/// is; ctrl-tab, outside the card's keys, still switches tabs from there.
+#[test]
+fn ctrl_page_keys_in_a_question_card_step_it_and_not_the_windows_tabs() {
+    use crate::agent::transcript::{Field, FieldKind, Form};
+    let field = |key: &str, title: &str| Field {
+        key: key.into(),
+        title: Some(title.into()),
+        description: None,
+        required: false,
+        secret: false,
+        kind: FieldKind::Text { format: None, min_length: None, max_length: None, pattern: None, default: None },
+    };
+    let form = Form { title: None, description: None, fields: vec![field("engine", "Engine"), field("version", "Version")] };
+    let question = Entry::Question { call: None, message: "Which database?".into(), form, outcome: None };
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.activate();
+    f.w.launch_agent("Fake", "hi");
+    f.feed(0, &[ready(), added(1, user("hi")), working(), added(2, question), Event::Turn { state: TurnState::Blocked }]);
+    let tabs = f.w.tabs();
+    assert!(tabs.0 >= 2 && tabs.1.is_some(), "an agent tab beside another: {tabs:?}");
+    let step = |f: &mut FakeAgents| f.w.dump().lines().find(|line| line.starts_with("--- card ")).map(str::to_string).unwrap_or_default();
+    assert!(step(&mut f).contains("step=\"engine\" 1/2"), "{}", step(&mut f));
+    // Tab into the card: the step tabs, then the field.
+    f.w.keys("tab tab");
+    assert!(f.w.focus().contains("question:2:field:engine"), "{}", f.w.focus());
+    f.w.keys("ctrl-pagedown");
+    assert!(step(&mut f).contains("step=\"version\" 2/2"), "{}", step(&mut f));
+    assert_eq!(f.w.tabs(), tabs, "the window's tab is the same");
+    f.w.keys("ctrl-pageup");
+    assert!(step(&mut f).contains("step=\"engine\" 1/2"), "{}", step(&mut f));
+    assert_eq!(f.w.tabs(), tabs);
+}
+
 /// The title an agent gives its conversation in `agent-session-title`.
 const NAMED: &str = "Hello.txt file creation";
 

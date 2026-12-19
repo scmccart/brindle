@@ -58,6 +58,24 @@ Enter on a list item of the prompt input that holds text SHALL insert a line bre
 - **WHEN** the input holds a fenced code block whose last line is `- not a list`, the cursor at that line's end, and the user presses enter
 - **THEN** the prompt is sent
 
+### Requirement: Enter on the largest list number
+Enter on a numbered list item of the prompt input whose number is the largest an item holds (999999999) SHALL insert a plain line break, with no marker, and SHALL send nothing.
+
+#### Scenario: Past the largest number
+- **WHEN** the input holds `999999999. a` with the cursor at its end and the user presses enter
+- **THEN** the input holds `999999999. a\n` with the cursor at its end, and nothing is sent
+
+### Requirement: Enter inside a list item's marker
+Enter on a list item of the prompt input with the cursor in its marker or its indentation, before the item's text, SHALL insert a blank line above the item, moving the item down, with the cursor where it was in the item. It SHALL add no marker and send nothing.
+
+#### Scenario: In the marker
+- **WHEN** the input holds `x\n- a` with the cursor between `-` and the space, and the user presses enter
+- **THEN** the input holds `x\n\n- a` with the cursor between `-` and the space, and nothing is sent
+
+#### Scenario: In the indentation
+- **WHEN** the input holds `x\n  - a` with the cursor in the two leading spaces, and the user presses enter
+- **THEN** the input holds `x\n\n  - a`, and nothing is sent
+
 ### Requirement: Ending a list in the prompt input
 Enter on a list item of the prompt input that holds no text (its marker alone, or its marker and box alone) SHALL remove the marker and its indentation, leaving the line empty with the cursor on it, and SHALL send nothing. Enter on a line that isn't a list item SHALL send, as it does with no list.
 
@@ -92,6 +110,17 @@ Tab on a list item of the prompt input SHALL nest it under the item above it at 
 - **WHEN** the input holds `fix the build` and the user presses tab
 - **THEN** focus moves to the zone's next keyboard stop
 
+### Requirement: Nested lines move with a tabbed item
+Tab on a list item of the prompt input SHALL move the lines nested under it, the deeper-indented lines that follow it up to the next line at its depth or shallower, by as many columns as the item, so they stay its children. Shift-tab SHALL leave them where they are.
+
+#### Scenario: Nesting an item with its children
+- **WHEN** the input holds `1. a\n2. b\n   1. x\n3. c` with the cursor in `b` and the user presses tab
+- **THEN** the input holds `1. a\n   1. b\n      1. x\n2. c`, and `x` is still `b`'s child
+
+#### Scenario: Outdenting leaves the children
+- **WHEN** the input holds `- a\n  - b\n    - c` with the cursor in `b` and the user presses shift-tab
+- **THEN** the input holds `- a\n- b\n    - c`
+
 ### Requirement: Numbering lists in the prompt input
 After enter, tab or shift-tab changes a list in the prompt input, each numbered list the change touched SHALL be numbered from its first item's number, up by one per item at its level. A nested numbered list SHALL start at 1. Typing or deleting text SHALL renumber nothing.
 
@@ -107,6 +136,10 @@ After enter, tab or shift-tab changes a list in the prompt input, each numbered 
 - **WHEN** the input holds `3. a` with the cursor at its end and the user presses enter
 - **THEN** the input holds `3. a\n4. `
 
+#### Scenario: The items left behind by an outdent
+- **WHEN** the input holds `1. a\n   1. x\n   2. y\n   3. z` with the cursor in `y` and the user presses shift-tab
+- **THEN** the input holds `1. a\n   1. x\n2. y\n   1. z`
+
 ### Requirement: Keys the prompt's list editing leaves alone
 While an input method composes, or a `/` command or `@` mention list shows, enter, tab and shift-tab in the prompt input SHALL do what they do with no list. Pasted text SHALL NOT be changed. Shift-enter SHALL insert a plain line break on a list item.
 
@@ -114,9 +147,13 @@ While an input method composes, or a `/` command or `@` mention list shows, ente
 - **WHEN** the input holds `- caf` and an input method is composing `é`, and the user presses enter
 - **THEN** the composition is committed, the input holds `- café`, and no marker is inserted
 
-#### Scenario: A suggestion list
-- **WHEN** the input holds `- /mo` with the command list showing and the user presses enter
-- **THEN** the highlighted command replaces `/mo`, and no marker is inserted
+#### Scenario: A command list
+- **WHEN** the input holds `/mo` with the command list showing and the user presses enter or tab
+- **THEN** the highlighted command replaces `/mo`, no marker is inserted, and focus stays in the input
+
+#### Scenario: Ctrl-enter with a command list showing
+- **WHEN** the input holds `/mo` with the command list showing and the user presses ctrl-enter
+- **THEN** `/mo` is sent as typed, and the list closes
 
 #### Scenario: Shift-enter in an item
 - **WHEN** the input holds `- milk` with the cursor at its end and the user presses shift-enter

@@ -247,7 +247,7 @@ impl ChatModel {
     /// comes back as the draft, whichever of the handover and the login
     /// demand came first (the user's decision of 2026-12-15). Forgotten
     /// once the agent is past starting and logging in.
-    fn settle_queued(&mut self, text: String) -> Option<First> {
+    pub(super) fn settle_queued(&mut self, text: String) -> Option<First> {
         let waiting = matches!(self.session.slot(), Slot::Waiting { text: queued, .. } if queued.as_str() == text);
         let open = self.session.life() == SessionLife::Open;
         match self.session.phase() {

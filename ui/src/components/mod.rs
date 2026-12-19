@@ -125,7 +125,7 @@ pub use code_block::{
 pub use tool::Tool;
 pub use plan::{DISMISS_PLAN, Plan, PlanItem, PlanStatus};
 pub use button::Button;
-pub use card::{Card, CardContent, CardDescription, CardHeader, CornerCutout, corner_cutouts};
+pub use card::{Card, CardContent, CardDescription, CardFooter, CardHeader, CornerCutout, corner_cutouts};
 pub use checkbox::{Checkbox, CheckboxOther, toggle_request, toggles};
 pub use choice_preview::{ChoicePreview, PreviewPlacement};
 pub use combobox::{
@@ -141,15 +141,18 @@ pub use diff::{COPY_DIFF, Diff};
 pub use dropdown_menu::{DropdownMenu, DropdownTrigger, trigger_key_opens};
 pub use empty::Empty;
 pub use field::{
-    Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldLegendVariant, FieldOrientation, FieldSet,
-    field_set_semantics, label_text,
+    CheckboxKey, Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldLegendVariant, FieldOrientation, FieldSet,
+    checkbox_key, field_set_semantics, label_text,
 };
 pub use context::{CONTEXT_TITLE, COST, ContextLimit, ContextUsage, ContextValues};
 pub use hover_card::{HOVER_CLOSE_DELAY, HOVER_OPEN_DELAY, HoverCard, HoverCardState, Pointer as HoverPointer};
 pub use edge_bar::{EDGE_BAR_HEIGHT, EdgeBar};
 pub use input::Input;
 pub use input_group::{InputGroup, InputGroupAddon, InputGroupAlign, InputGroupText, InputGroupTextarea, input_group_button};
-pub use item::{Item, ItemGroup, ItemMedia, ItemOption, ItemSize, ItemVariant, item_listbox_semantics, item_option_semantics};
+pub use item::{
+    GroupRole, Item, ItemButton, ItemGroup, ItemMedia, ItemOption, ItemRole, ItemSize, ItemVariant, item_button_semantics, item_list_semantics,
+    item_listbox_semantics, item_option_semantics, list_item_semantics,
+};
 pub use kbd::{Kbd, KbdStyle, kbd_style, keycaps};
 pub use marker::{Marker, MarkerVariant};
 pub use menu::{
@@ -162,7 +165,7 @@ pub use message::{
 };
 pub use message_scroller::{Follow, MessageScroller, PageDirection, PageScroll, page_scroll};
 pub use prompt_input::{
-    ADD, AttachmentItem, FOOTER_OFF, FOOTER_ON, FooterItem, FooterTone, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptRequest,
+    ADD, AttachmentItem, FOOTER_OFF, FOOTER_ON, FooterItem, FooterTone, LineEdit, LineKey, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptRequest,
     PromptStatus, PromptTarget, Queued, Resend,
     Suggestion, SuggestionKey, SuggestionLine, Suggestions, button_request, enter_submits, suggestion_lines,
     escape_stops, first_line, is_blank,

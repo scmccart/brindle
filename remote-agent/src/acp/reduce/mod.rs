@@ -606,7 +606,7 @@ impl AgentSession {
             RouteKey::Session(id) => {
                 self.conversation_id() == Some(id.as_str())
                     || self.children.thread(id).is_some()
-                    || self.children.muted.contains(id)
+                    || self.children.is_muted(id)
             }
             RouteKey::Cancel(id) => self.rpc.waits_on(id),
             RouteKey::Everyone => true,
@@ -2477,7 +2477,7 @@ impl Step<'_> {
             if let Some(child) = self.child_of(&update.session_id) {
                 return self.child_update(child, update.update);
             }
-            if self.s.children.muted.contains(&update.session_id) {
+            if self.s.children.is_muted(&update.session_id) {
                 self.mute();
                 return;
             }

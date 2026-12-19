@@ -5,7 +5,9 @@
 //! a preview (an agent's question, `agents-form-elicitation`), and
 //! `CardDescription` its muted line, under the title in the header
 //! ([`CardHeader::description`]; a host's in the settings dialog's Usage
-//! section, `agents-usage-ledger`).
+//! section, `agents-usage-ledger`). `CardFooter` is shadcn's footer row of
+//! a card's buttons (a question's `Cancel`, `Back` and `Next`,
+//! `agents-question-steps`).
 //!
 //! A `RenderOnce` builder, like the other components: the owner passes the
 //! header, the content and the colours on each render. A card is a
@@ -347,6 +349,55 @@ impl RenderOnce for CardContent {
     }
 }
 
+/// shadcn's `CardFooter` (`flex items-center`): a row of a card's buttons
+/// and notes, the owner's at its start and, grouped apart from them, the
+/// ones at its end (as shadcn's examples push a confirming button).
+/// Without `px-6`, which this card's content already gives: the owner puts
+/// the footer in the content, under the card's other parts.
+#[derive(IntoElement, Default)]
+pub struct CardFooter {
+    start: Vec<AnyElement>,
+    end: Vec<AnyElement>,
+}
+
+impl CardFooter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Something at the row's end, after the others (a confirming button).
+    pub fn end(mut self, element: impl IntoElement) -> Self {
+        self.end.push(element.into_any_element());
+        self
+    }
+}
+
+impl ParentElement for CardFooter {
+    /// Children go at the row's start, in order.
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.start.extend(elements);
+    }
+}
+
+impl RenderOnce for CardFooter {
+    /// The start group, then the end group, in the tree as on screen
+    /// (`justify-between`): the accessibility order is the visual order.
+    /// The keyboard's order is the owner's stops, which may differ.
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+            .debug_selector(|| "card-footer".into())
+            .flex()
+            .flex_wrap()
+            .justify_between()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .min_w_0()
+            .child(div().flex().flex_wrap().items_center().gap_2().children(self.start))
+            .child(div().flex().items_center().gap_2().children(self.end))
+    }
+}
+
 /// shadcn's `CardDescription` (`cn-card-description`: muted `text-sm`),
 /// wrapping. As in shadcn's anatomy it sits in the header under the title
 /// ([`CardHeader::description`]), so it is no element of its own.
@@ -491,6 +542,32 @@ mod tests {
                 assert_eq!(dx.min(dy), px(0.), "{end:?} isn't on the arc round {centre:?}");
             }
         }
+    }
+
+    struct Footer;
+
+    impl gpui::Render for Footer {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let part = |name: &'static str| div().debug_selector(move || name.into()).w(px(60.)).h(px(24.));
+            div().w(px(400.)).child(
+                CardFooter::new().child(part("cancel")).child(part("note")).end(part("back")).end(part("next")),
+            )
+        }
+    }
+
+    /// The footer's start is at the row's left in order, its end group at
+    /// the right in order; the tree has the start's buttons, then the end's,
+    /// as they are drawn.
+    #[test]
+    fn a_footer_puts_its_start_left_and_its_end_group_right() {
+        let mut app = crate::test_support::app();
+        let (_, cx) = app.add_window_view(|_, _| Footer);
+        cx.run_until_parked();
+        let mut at = |name: &'static str| cx.debug_bounds(name).unwrap_or_else(|| panic!("{name}"));
+        let (cancel, note, back, next) = (at("cancel"), at("note"), at("back"), at("next"));
+        assert!(cancel.left() < note.left() && note.right() <= back.left(), "start first, in order");
+        assert!(back.right() <= next.left(), "the end group in order");
+        assert!(next.right() > px(300.) && cancel.left() < px(10.), "{cancel:?} {next:?}");
     }
 
     /// A radius larger than half the shorter side is clamped, as gpui

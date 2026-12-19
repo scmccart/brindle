@@ -12,7 +12,7 @@ use super::attach::{Draft, SendStep, same_attachments};
 use super::choosing::{LaunchChoice, ListDone, ListFor};
 use super::options::ClearProgress;
 use super::phase::AgentPhase;
-use super::prompt::{Early, Origin, UNSENT, holds_again};
+use super::prompt::{Early, First, Origin, UNSENT, holds_again};
 use super::queue::without_session;
 
 /// Why a list couldn't go while the zone's session is still being set up.
@@ -265,6 +265,11 @@ pub enum Replied {
     /// The first prompt was refused, or a rewind removed a message the
     /// empty input takes back: it becomes the draft.
     SetDraft(String),
+    /// The first prompt was taken by the server, which holds it as waiting
+    /// while the agent needs a login the zone can't run, the demand having
+    /// come before this answer: the shell takes it out of the queue
+    /// (`AGENT_UNQUEUE`) and makes it the draft, as [`First::Unqueue`] does.
+    Unqueue(String),
     /// A list was answered (OpenSpec change `agents-session-list`).
     Listed(ListDone),
     /// A set was refused (OpenSpec change `agents-commands`, flag 11):
@@ -621,12 +626,21 @@ impl ChatModel {
                 Replied::Nothing
             }
             // Taken: the server may hold it while the agent starts, which
-            // a login the zone can't run would strand.
+            // a login the zone can't run would strand. The queue event and
+            // the login demand may both have been heard before this answer,
+            // when the handover left nothing to settle: so it settles now.
             (Sent::FirstPrompt(PromptSent { text, .. }), Ok(())) => {
-                if self.early == Early::Handed(Origin::Launch) {
-                    self.early = Early::Queued(text);
+                if self.early != Early::Handed(Origin::Launch) {
+                    return Replied::Nothing;
                 }
-                Replied::Nothing
+                self.early = Early::Queued(text.clone());
+                match self.settle_queued(text) {
+                    Some(First::Unqueue(text)) => {
+                        self.queue = self.queue_now();
+                        Replied::Unqueue(text)
+                    }
+                    Some(First::Send(_) | First::SendTyped(_) | First::Draft(_)) | None => Replied::Nothing,
+                }
             }
             (Sent::Resend | Sent::Unqueue | Sent::Answer(_) | Sent::Reply(_) | Sent::Restart { .. } | Sent::Login, Ok(())) => {
                 Replied::Nothing
