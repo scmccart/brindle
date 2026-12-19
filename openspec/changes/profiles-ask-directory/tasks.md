@@ -34,7 +34,7 @@ Before starting:
 
 ## 6. Integration
 
-- [ ] 6.1 Run `cargo test --workspace` and `cargo clippy --locked --workspace --all-targets -- -D warnings`. Verify both pass.
+- [x] 6.1 Run `cargo test --workspace` and `cargo clippy --locked --workspace --all-targets -- -D warnings`. Verify both pass.
 
 ## Workflow follow-up
 
