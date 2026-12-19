@@ -168,7 +168,7 @@ Every key the card handles goes through one pure function, tested by table:
 ```rust
 pub enum KeyPlace {
     StepTabs,                        // the tab list (focus on the active trigger)
-    TextInput { last_field: bool },  // a field's input, the Other row's input, the note box
+    TextInput,                       // a field's input, the Other row's input, the note box
     Choices,                         // a single-select's radio group, or a multi-select's checkbox
     Button,                          // Back, Next, Submit, Cancel
     ReviewRow,
@@ -180,9 +180,14 @@ pub enum QuestionCommand {
     Leave,               // focus the prompt input; nothing sent
 }
 pub fn question_key(place: KeyPlace, keystroke: &Keystroke, composing: bool) -> Option<QuestionCommand>;
+
+// The keys the card's context binds to actions (escape, ctrl-pagedown, ctrl-pageup) reach the
+// model by the action, wherever focus is in the card, and share question_key's composing rule:
+pub enum CardAction { NextStep, PreviousStep, Escape }
+pub fn card_action(action: CardAction, composing: bool) -> Option<QuestionCommand>;
 ```
 
-`None` means the key goes on to the focused control (a text input's editing, a radio group's arrows, a button's enter and space, the tab list's own arrows and home/end). While an input method composes, every key is `None` (the composition keeps enter and escape, as today). What maps to what, and why:
+`question_key` maps those three keys through `card_action`, so the table below is one mapping. `None` means the key goes on to the focused control (a text input's editing, a radio group's arrows, a button's enter and space, the tab list's own arrows and home/end). While an input method composes, every key is `None` (the composition keeps enter and escape, as today). What maps to what, and why:
 
 | Key | Place | Command | Why |
 | --- | --- | --- | --- |
@@ -218,7 +223,7 @@ Escape anywhere in the card (but while an input method composes, which keeps it)
 ### 8. The view (`process R13`, `R14`; `design R5`)
 
 - `card()` is the one drawing path for every question card: the same `Card` > `FieldSet` with the agent's message as its legend; under the legend the step tabs when `step_tabs` gives them (`TabList`, a `TabTrigger` per `StepTab`, the counter beside it as a `FieldDescription`), then the step's panel (the fields of `shown_fields`, or on `Review` the review list), then the button row from `card_buttons`, and the refusal under it as today. A one-field card is that path with no step tabs and the buttons `Cancel` and `Submit`; nothing in the view asks how many fields there are. The panel takes `TabPanel` semantics only under a tab list.
-- The card's root gets the key context `AgentQuestion`, where `src/actions.rs` binds ctrl-pagedown and ctrl-pageup to `QuestionNextStep` and `QuestionPrevStep`; the existing `on_key_down` (enter) and `AgentCancel` (escape) handlers call `question_key` with the focused place and run its command. No handler decides anything itself.
+- The card's root gets the key context `AgentQuestion`, where `src/actions.rs` binds ctrl-pagedown and ctrl-pageup to `QuestionNextStep` and `QuestionPrevStep`; the existing `on_key_down` (enter) calls `question_key` with the focused place, and the three action handlers (`AgentCancel` for escape, `QuestionNextStep`, `QuestionPrevStep`) call `card_action` (decision 4), each running the command it returns. No handler decides anything itself, the composing rule included.
 - `TabActivate { index, by }` from the tab list calls `jump`; `by` the pointer moves focus into the step (decision 7), `by` the keyboard leaves it on the tabs.
 - No work moves onto the UI thread: a step change is a draft update and a re-measure.
 
@@ -228,13 +233,13 @@ Escape anywhere in the card (but while an input method composes, which keeps it)
 - The step tabs are a `TabList` named `Questions`; each tab a `Tab` named by its title, selected when active, in its set (`2 of 5`, `Review` included), described by its mark (`answered`, `needs an answer`) through `TabTrigger::description` (G32).
 - The step is a `TabPanel` named by its tab's title and described by the counter (`2 of 4`, `3 of 4 answered`), as the settings dialog names its panel. gpui 0.3.0 has no live region or labelled-by (`ui/README.md`, "Accessibility"), so the counter is read when focus enters the tab (its set position) or the panel (its description), not announced on its own: a constraint.
 - `Review`'s rows are a `List` of `ListItem`s, each holding one button named `Title: answer` (`Name: Ada`, `Shell: No answer`, `Reason: Required`).
-- `Back`, `Next`, `Submit` and `Cancel` are `brindle-ui` Buttons named by their words, in the tree in focus order (`Cancel` last), which differs from the drawn order as decision 14 says.
-- The tree test (`src/test_support/a11y.rs`) pins a stepped card's tree on its first step and on `Review`, and a one-field card's (the group, its field, `Submit` and `Cancel`, no tab list or tab panel).
+- `Back`, `Next`, `Submit` and `Cancel` are `brindle-ui` Buttons named by their words, in the tree in the drawn order (`Cancel`, `Back`, then `Next` or `Submit`), as `CardFooter` lays them out. The focus order differs (`Cancel` last, decision 14): a screen reader follows focus, and the tree keeps the order a sighted reader sees.
+- The tree tests (`src/agent/view/tests/question.rs`, where the card's fixture is, like the other agent views' tree tests) pin a stepped card's tree on its first step and on `Review`, and a one-field card's (the group, its field, `Submit` and `Cancel`, no tab list or tab panel).
 
 ### 10. The dump and the hit names (`testing R2`)
 
 - The card line gains ` step="KEY" N/M` on a field's step and ` step=review` on `Review` whenever `step_tabs` gives step tabs (none for a one-field card, so a one-field dump reads as before): `--- card entry=2 submit=enabled step="name" 2/3`. Every `--- field` line is still printed for every field. `submit=enabled|disabled` keeps its words and source (`can_submit`), now read as whether a press of `Submit` would send, since `Submit` is never disabled (decision 2); `docs/reference/debug-hooks.md` says so.
-- `QuestionPart::{Back, Next, Tab(key), ReviewTab, Row(key)}` print `back`, `next`, `tab:KEY`, `tab:review` and `row:KEY`, as focus words and as elements for `--click` (`@question:N:next`, `@question:N:tab:review`). `Next` is named whether or not its field is valid; `Back` only while enabled.
+- `QuestionPart::{Back, Next, Tab(key), ReviewTab, Row(key)}` print `back`, `next`, `tab:KEY`, `review` and `row:KEY`, as focus words and as elements for `--click` (`@question:N:next`, `@question:N:review`). The review step's tab is `review`, with no `tab:` prefix, so a field keyed `review` (`tab:review`) has a name of its own. `Next` is named whether or not its field is valid; `Back` only while enabled.
 - The button's words follow its new name (decision 14): `QuestionPart::Skip` becomes `QuestionPart::Cancel`, printed and parsed `cancel` (`question:N:cancel`; `skip` is no longer read), and a declined question's dump words become `declined`: `--- summary entry=N declined` and the entry line's `outcome=declined`. No e2e case uses `skip` or `skipped` today, and the user is the only consumer of the dump, so they are renamed, not aliased. The transcript's `QuestionOutcome::Skipped` and the model's `AnswerSummary::Skipped` keep their names (no transcript change); only the printed word moves.
 - `docs/reference/debug-hooks.md` gains them in the same change.
 
@@ -306,11 +311,11 @@ Rejected: a second pair of optional fields beside G34's (two roles at once), and
 | Part | Follows | Difference |
 | --- | --- | --- |
 | The card, legend and the one field shown (a one-field card is this with no step tabs) | Card, https://ui.shadcn.com/docs/components/card, and Field (`FieldSet`, `FieldLegend`, `FieldLabel`, `FieldDescription`, `FieldError`), https://ui.shadcn.com/docs/components/field | none (as today) |
-| The step tabs (G32's badges): a trigger per field labelled by its short title, then `Review` | Tabs (`TabsList`, `TabsTrigger`), https://ui.shadcn.com/docs/components/tabs, as `brindle-ui`'s `TabList` and `TabTrigger` | the tab list's listed deviations (`ui/README.md`, "Tabs"): a press moves no focus, so the owner focuses the step (constraint, already listed); triggers as wide as their label and cut with an ellipsis (`trigger_width`, already listed); an answered trigger led by a check icon and an invalid one by `circle-alert` through the existing leading-element slot (already listed); **approved gap G32** (the user, 2026-12-18): a tab list as a form's step row inside a card, with `Review` as its last tab; **Brindle addition (G32)**: `TabTrigger::description`, the trigger's accessible description (its mark in words) |
+| The step tabs (G32's badges): a trigger per field labelled by its short title, then `Review` | Tabs (`TabsList`, `TabsTrigger`), https://ui.shadcn.com/docs/components/tabs, as `brindle-ui`'s `TabList` and `TabTrigger` | the tab list's listed deviations (`ui/README.md`, "Tabs"): a press moves no focus, so the owner focuses the step (constraint, already listed); triggers as wide as their label and cut with an ellipsis (`trigger_width`, already listed); an answered trigger led by a check icon and an invalid one by `circle-alert` through the existing leading-element slot (already listed), which `TabTrigger::leading_icon` fills at the trigger's own icon size so the view sets no size (`design R5`); **approved gap G32** (the user, 2026-12-18): a tab list as a form's step row inside a card, with `Review` as its last tab; **Brindle addition (G32)**: `TabTrigger::description`, the trigger's accessible description (its mark in words) |
 | `2 of 4` beside the step tabs | Field's `FieldDescription`, https://ui.shadcn.com/docs/components/field | approved gap G32 (its place beside the tab list); no addition |
 | A step's panel | Tabs (`TabsContent`), https://ui.shadcn.com/docs/components/tabs | none: the panel's semantics as the settings dialog sets them |
 | The review list: a row per field with its title and answer, `No answer` muted, an error in the destructive colour, each row one button | Item (`ItemGroup`, `Item`, `ItemTitle`, `ItemDescription`), https://ui.shadcn.com/docs/components/item, a row as shadcn's Item rendered as a link (`asChild`); the error as Field's `FieldError` | **approved gap G32** (the review step); **Brindle addition (G32)**: `Item` as one focusable button (`ItemRole::Button`: a focus handle, a press, button semantics) and an item group's list semantics (`GroupRole::List`: `List`, `ListItem`), each a role arm beside G34's option and listbox (decision 15) |
-| The button row: `Cancel` at the start, `Back` and `Next` (or `Submit`) grouped at the end | Card's footer (`CardFooter`, actions spread with `justify-between`), https://ui.shadcn.com/docs/components/card | none (decision 14); the tab order puts `Cancel` last although it is drawn first, set by the card's stops, not by styling |
+| The button row: `Cancel` at the start, `Back` and `Next` (or `Submit`) grouped at the end | Card's footer (`CardFooter`, actions spread with `justify-between`), https://ui.shadcn.com/docs/components/card | none (decision 14); the tree reads in the drawn order (start group, then end group, no reversed row); the tab order puts `Cancel` last although it is drawn first, set by the card's stops, not by styling |
 | `Cancel` | Button `ghost`, https://ui.shadcn.com/docs/components/button | none (it answers ACP `decline`; the summary row reads `Declined`) |
 | `Back` and `Next` | Button (`outline` for Back, `default` for Next), https://ui.shadcn.com/docs/components/button | none |
 | `Submit` | Button `default`, https://ui.shadcn.com/docs/components/button | none (`Submit` shows only on the last step: `Review`, or a one-field card's only step, in `Next`'s place; never disabled, a held press shows the errors) |
@@ -327,7 +332,7 @@ Considered and not taken: `Progress` (https://ui.shadcn.com/docs/components/prog
 - [Ctrl-pagedown/ctrl-pageup in the card no longer switch the window's tabs] → only while focus is in the card; ctrl-tab, ctrl-shift-tab and alt-1…9 still do, and the settings dialog already shadows the same keys the same way.
 - [Escape no longer declines, so a person used to it finds the question still waiting] → focus is on the prompt input and the card still shows; `Cancel` is on its button row.
 - [`Cancel` answers `decline`, and a person may expect "cancel" to mean the turn stops] → the agent carries on and the row reads `Declined`, apart from `Cancelled` (a stopped turn); stopping the turn is still the stop button or escape in the prompt input.
-- [The tab order (`Cancel` last) differs from the drawn order (`Cancel` first)] → the forward button is the common next act and the order stays meaningful (WCAG 2.4.3); the view tests and the tree test pin it. Two escapes stop the turn, as two escapes always could.
+- [The tab order (`Cancel` last) differs from the drawn order (`Cancel` first)] → the forward button is the common next act and the order stays meaningful (WCAG 2.4.3); the view tests and the tree tests pin it, and the tree keeps the drawn order. Two escapes stop the turn, as two escapes always could.
 - [Jumping past an invalid field lets a person reach `Review` with errors] → each shows on its tab and its row, and `Submit` takes focus to the first.
 - [Many fields make a long tab row in a narrow zone] → triggers shrink to their minimum and cut their labels; Claude asks at most four questions.
 - [The e2e case and many view tests assume every field shows, or that escape skips] → tasks move them in the same group as the view change.

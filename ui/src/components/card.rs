@@ -380,24 +380,21 @@ impl ParentElement for CardFooter {
 }
 
 impl RenderOnce for CardFooter {
-    /// The end group comes first in the tree and is drawn first from the
-    /// right (`flex-row-reverse`, `justify-between`), so a screen reader
-    /// reaches the confirming buttons before the start's, which is the
-    /// order the keyboard takes them in (a Cancel drawn first is the last
-    /// stop).
+    /// The start group, then the end group, in the tree as on screen
+    /// (`justify-between`): the accessibility order is the visual order.
+    /// The keyboard's order is the owner's stops, which may differ.
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         div()
             .debug_selector(|| "card-footer".into())
             .flex()
-            .flex_row_reverse()
             .flex_wrap()
             .justify_between()
             .items_center()
             .gap_2()
             .w_full()
             .min_w_0()
-            .child(div().flex().items_center().gap_2().children(self.end))
             .child(div().flex().flex_wrap().items_center().gap_2().children(self.start))
+            .child(div().flex().items_center().gap_2().children(self.end))
     }
 }
 
@@ -559,8 +556,8 @@ mod tests {
     }
 
     /// The footer's start is at the row's left in order, its end group at
-    /// the right in order, and the end group comes first in the tree so
-    /// assistive technology reads the confirming buttons before the start's.
+    /// the right in order; the tree has the start's buttons, then the end's,
+    /// as they are drawn.
     #[test]
     fn a_footer_puts_its_start_left_and_its_end_group_right() {
         let mut app = crate::test_support::app();

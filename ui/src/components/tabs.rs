@@ -78,6 +78,10 @@ use crate::style::{
 };
 use crate::theme::{ActiveFont, ActiveTheme};
 
+/// The size of an icon in a trigger ([`TabTrigger::leading_icon`]): 14px
+/// at the root size, as the trigger's `text-sm` is.
+const LEADING_ICON_SIZE: gpui::Rems = gpui::rems(0.875);
+
 /// Where a key moves focus in a tab list: Radix's roving-focus intents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabKey {
@@ -369,6 +373,13 @@ impl TabTrigger {
     pub fn leading(mut self, element: impl IntoElement) -> Self {
         self.leading.push(element.into_any_element());
         self
+    }
+
+    /// An icon before the label, at the trigger's own size
+    /// ([`LEADING_ICON_SIZE`]) and in its text colour, as shadcn's trigger
+    /// sizes the svg it holds: the owner names the icon, not its size.
+    pub fn leading_icon(self, icon: Icon) -> Self {
+        self.leading(icon.size(LEADING_ICON_SIZE))
     }
 
     /// Something after the label and its badge, before the close button.
@@ -1225,6 +1236,41 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(width(&faces, 0), px(240.));
+    }
+
+    /// Three triggers: one with a leading icon, one with a blank leading
+    /// element of the icon's size, and one with neither.
+    struct Marked {
+        faces: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
+    }
+
+    impl Render for Marked {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let faces = self.faces.clone();
+            let blank = div().w(LEADING_ICON_SIZE).h(LEADING_ICON_SIZE);
+            let list = TabList::new("tabs")
+                .child(TabTrigger::new(("tab", 0usize), "Name").leading_icon(Icon::Check))
+                .child(TabTrigger::new(("tab", 1usize), "Name").leading(blank))
+                .child(TabTrigger::new(("tab", 2usize), "Name"))
+                .on_trigger_bounds(move |bounds, _, _| *faces.borrow_mut() = bounds.to_vec());
+            div().w(px(600.)).child(list)
+        }
+    }
+
+    /// A leading icon is drawn at the trigger's icon size, so it widens
+    /// the trigger as a blank element of that size does, and the owner
+    /// sets no size (`design R5`).
+    #[test]
+    fn a_leading_icon_is_the_triggers_icon_size() {
+        let faces: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>> = Rc::default();
+        let mut app = crate::test_support::app();
+        let laid = faces.clone();
+        let (_, cx) = app.add_window_view(move |_, _| Marked { faces: laid });
+        cx.run_until_parked();
+        let widths: Vec<Pixels> = faces.borrow().iter().map(|face| face.size.width).collect();
+        assert_eq!(widths[0], widths[1], "{widths:?}");
+        assert!(widths[0] > widths[2], "{widths:?}");
+        assert_eq!(LEADING_ICON_SIZE, gpui::rems(0.875));
     }
 
     #[test]

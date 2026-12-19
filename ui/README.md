@@ -1237,7 +1237,8 @@ needs:
   Reason: a tab strip's tabs have a menu (rename, move, close), and the list
   draws the triggers, so it is the only place that can hear the press.
 - **Adornments and a tooltip** (additions): leading elements (an icon,
-  status and bell dots), trailing adornments and a tooltip on the trigger and
+  status and bell dots; `leading_icon` sets an icon at the trigger's 14px
+  size, which shadcn's trigger gives the svg it holds), trailing adornments and a tooltip on the trigger and
   on its close button. Radix's trigger takes any children, so the slots are
   an API shape rather than a behaviour; the tooltip is gpui's (see Tooltip).
   Reason: a tab shows its program's state and its whole title.
@@ -1319,7 +1320,9 @@ content below it. The differences, mostly what a terminal pane needs:
   for shadcn's padded content). `CardFooter` (`agents-question-steps`) is
   shadcn's `flex items-center` row of a card's buttons without its `px-6`,
   which `CardContent` already gives: the owner puts it inside the content.
-  Its `end` items are grouped at the row's end.
+  Its `end` items are grouped at the row's end (`justify-between`); the
+  tree reads the start group, then the end group, as drawn, with no
+  reversed row, so the keyboard's order is the owner's stops.
 - **A leading adornment** (an addition): before the title, a status dot.
 - **An edge bar** (an addition): `CardHeader::edge_bar`, the tab trigger's
   `EdgeBar` along the header's bottom edge, above its line, taking no room.

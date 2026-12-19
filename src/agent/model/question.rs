@@ -814,21 +814,55 @@ pub enum QuestionCommand {
     Leave,
 }
 
-/// The one mapping of a key in a place of the card to its command; none
-/// means the focused control takes the key (a text input's editing, a
-/// group's arrows and digits, a button's enter and space, the tab list's
-/// arrows). While an input method composes every key is none.
-pub fn question_key(place: KeyPlace, keystroke: &Keystroke, composing: bool) -> Option<QuestionCommand> {
+/// A key the card's context binds to an action, whichever control has
+/// focus in it (decision 8): the view hands the action to [`card_action`]
+/// rather than deciding what it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardAction {
+    /// Ctrl-pagedown.
+    NextStep,
+    /// Ctrl-pageup.
+    PreviousStep,
+    /// Escape.
+    Escape,
+}
+
+/// What a bound action asks of the card, by the one composing rule
+/// [`question_key`] shares: while an input method composes it is none and
+/// the composition keeps the key.
+pub fn card_action(action: CardAction, composing: bool) -> Option<QuestionCommand> {
     if composing {
         return None;
     }
+    Some(match action {
+        CardAction::NextStep => QuestionCommand::Step(Direction::Following),
+        CardAction::PreviousStep => QuestionCommand::Step(Direction::Previous),
+        CardAction::Escape => QuestionCommand::Leave,
+    })
+}
+
+/// The one mapping of a key in a place of the card to its command; none
+/// means the focused control takes the key (a text input's editing, a
+/// group's arrows and digits, a button's enter and space, the tab list's
+/// arrows). While an input method composes every key is none. The bound
+/// keys map by [`card_action`].
+pub fn question_key(place: KeyPlace, keystroke: &Keystroke, composing: bool) -> Option<QuestionCommand> {
     let (key, modifiers) = (keystroke.key.as_str(), keystroke.modifiers);
     let only_control = modifiers.control && !modifiers.alt && !modifiers.shift && !modifiers.platform && !modifiers.function;
+    let bound = match key {
+        "pagedown" if only_control => Some(CardAction::NextStep),
+        "pageup" if only_control => Some(CardAction::PreviousStep),
+        "escape" if !modifiers.modified() => Some(CardAction::Escape),
+        _ => None,
+    };
+    if let Some(action) = bound {
+        return card_action(action, composing);
+    }
+    if composing {
+        return None;
+    }
     match key {
-        "pagedown" if only_control => Some(QuestionCommand::Step(Direction::Following)),
-        "pageup" if only_control => Some(QuestionCommand::Step(Direction::Previous)),
         _ if modifiers.modified() => None,
-        "escape" => Some(QuestionCommand::Leave),
         "enter" => match place {
             KeyPlace::TextInput | KeyPlace::Choices => Some(QuestionCommand::Next),
             KeyPlace::StepTabs => Some(QuestionCommand::EnterStep),
@@ -1993,6 +2027,22 @@ mod tests {
             for place in [KeyPlace::StepTabs, KeyPlace::TextInput, KeyPlace::Choices, KeyPlace::Button, KeyPlace::ReviewRow] {
                 assert_eq!(question_key(place, &Keystroke::parse(keystroke).unwrap(), true), None, "{keystroke} in {place:?}");
             }
+        }
+    }
+
+    /// The bound actions map as their keys do, and are the composition's
+    /// while it composes.
+    #[test]
+    fn a_bound_action_is_the_keys_command_unless_composing() {
+        use Direction::{Following, Previous};
+        for (action, keystroke, command) in [
+            (CardAction::NextStep, "ctrl-pagedown", QuestionCommand::Step(Following)),
+            (CardAction::PreviousStep, "ctrl-pageup", QuestionCommand::Step(Previous)),
+            (CardAction::Escape, "escape", QuestionCommand::Leave),
+        ] {
+            assert_eq!(card_action(action, false), Some(command), "{action:?}");
+            assert_eq!(card_action(action, true), None, "{action:?} while composing");
+            assert_eq!(key(KeyPlace::Button, keystroke), card_action(action, false), "{keystroke} is {action:?}");
         }
     }
 

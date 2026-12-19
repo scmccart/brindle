@@ -32,7 +32,7 @@
 
 use gpui::{
     App, AppContext as _, Entity, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke,
-    ParentElement as _, SharedString, Subscription, WeakEntity, Window, div, rems,
+    ParentElement as _, SharedString, Subscription, WeakEntity, Window, div,
 };
 
 use brindle_ui::a11y::{Role, Semantic as _, Semantics};
@@ -46,7 +46,7 @@ use brindle_ui::{
 use super::{AgentView, hit_name, response};
 use crate::actions::{AgentCancel, QuestionNextStep, QuestionPrevStep};
 use crate::agent::model::{
-    self, Back, CardButtons, FieldDraft, FieldEdit, FirstStop, Forward, HeldFocus, KeyPlace, Next, Placement, QuestionCommand,
+    self, Back, CardAction, CardButtons, FieldDraft, FieldEdit, FirstStop, Forward, HeldFocus, KeyPlace, Next, Placement, QuestionCommand,
     QuestionStep, SingleChoice, StepDirection, StepMark, StepTab,
 };
 use crate::agent::transcript::form::{FieldProblem, MAX_ANSWER_TEXT};
@@ -757,8 +757,8 @@ impl Drawn<'_> {
                 let trigger = TabTrigger::new(field_id("agent-question-tab", entry, &format!("field:{key}")), title.clone())
                     .maybe_description(mark_description(*mark));
                 match mark {
-                    StepMark::Answered => trigger.leading(Icon::Check.size(rems(0.875))),
-                    StepMark::Invalid => trigger.leading(Icon::CircleAlert.size(rems(0.875))),
+                    StepMark::Answered => trigger.leading_icon(Icon::Check),
+                    StepMark::Invalid => trigger.leading_icon(Icon::CircleAlert),
                     StepMark::Unanswered => trigger,
                 }
             }
@@ -909,18 +909,18 @@ pub(super) fn card(view: &WeakEntity<AgentView>, this: &AgentView, entry: EntryI
         .key_context("AgentQuestion")
         .on_action(move |_: &QuestionNextStep, window, cx| {
             cx.stop_propagation();
-            nexter.update(cx, |view, cx| view.step_by(entry, StepDirection::Following, window, cx)).ok();
+            nexter.update(cx, |view, cx| view.card_action(entry, CardAction::NextStep, window, cx)).ok();
         })
         .on_action(move |_: &QuestionPrevStep, window, cx| {
             cx.stop_propagation();
-            prever.update(cx, |view, cx| view.step_by(entry, StepDirection::Previous, window, cx)).ok();
+            prever.update(cx, |view, cx| view.card_action(entry, CardAction::PreviousStep, window, cx)).ok();
         })
         // Escape inside the card leaves it for the prompt input rather than
         // stopping the turn, except while an input method composes, which
         // keeps it; nothing is sent or declined (decision 6).
         .on_action(move |_: &AgentCancel, window, cx| {
             cx.stop_propagation();
-            escaper.update(cx, |view, cx| view.escape_question(entry, window, cx)).ok();
+            escaper.update(cx, |view, cx| view.card_action(entry, CardAction::Escape, window, cx)).ok();
         })
         // Enter, by the place it was pressed in.
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -1128,8 +1128,7 @@ impl AgentView {
         }
     }
 
-    /// Ctrl-pagedown and ctrl-pageup: the neighbouring step, wrapping, with
-    /// no check, focused.
+    /// The neighbouring step, wrapping, with no check, focused.
     fn step_by(&mut self, entry: EntryId, direction: StepDirection, window: &mut Window, cx: &mut gpui::Context<Self>) {
         if self.agent.update(cx, |agent, cx| agent.question_neighbour(entry, direction, cx)).is_some() {
             self.enter_step(entry, window, cx);
@@ -1179,30 +1178,43 @@ impl AgentView {
         }
     }
 
-    /// Escape inside question `entry`'s card: focus goes to the prompt
-    /// input and the question keeps waiting, its values and step kept;
-    /// while an input method composes escape ends the composition only
-    /// (decision 6).
-    fn escape_question(&mut self, entry: EntryId, window: &mut Window, cx: &mut gpui::Context<Self>) {
+    /// A bound action of question `entry`'s card (ctrl-pagedown, ctrl-pageup,
+    /// escape): the model's command for it, run (decision 8). Escape leaves
+    /// for the prompt input and the question keeps waiting, its values and
+    /// step kept; while an input method composes none of them does anything
+    /// but the composition's (decision 6).
+    fn card_action(&mut self, entry: EntryId, action: CardAction, window: &mut Window, cx: &mut gpui::Context<Self>) {
         let composing = self.questions.iter().find(|card| card.entry == entry).is_some_and(|card| card.composing(cx));
-        if !composing {
-            let home = self.home_focus(cx);
-            window.focus(&home, cx);
+        if let Some(command) = model::card_action(action, composing) {
+            self.run_question_command(entry, command, window, cx);
+        }
+    }
+
+    /// Run the model's `command` for question `entry`'s card.
+    fn run_question_command(&mut self, entry: EntryId, command: QuestionCommand, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        match command {
+            QuestionCommand::Next => self.step_next(entry, window, cx),
+            QuestionCommand::EnterStep => self.enter_step(entry, window, cx),
+            QuestionCommand::Step(direction) => self.step_by(entry, direction, window, cx),
+            QuestionCommand::Leave => {
+                let home = self.home_focus(cx);
+                window.focus(&home, cx);
+            }
         }
     }
 
     /// A key down inside question `entry`'s card: the model's command for
-    /// the place it was pressed in (decision 4). Escape and ctrl-pagedown
-    /// and ctrl-pageup are bound actions of the card's context, so they
+    /// the place it was pressed in (decision 4). The bound actions (escape,
+    /// ctrl-pagedown, ctrl-pageup) go through [`Self::card_action`] and
     /// don't come here. Whether the key was taken.
     fn question_key_down(&mut self, entry: EntryId, keystroke: &Keystroke, window: &mut Window, cx: &mut gpui::Context<Self>) -> bool {
         let Some(card) = self.questions.iter().find(|card| card.entry == entry) else { return false };
         let Some(place) = card.place(window, cx) else { return false };
-        match model::question_key(place, keystroke, card.composing(cx)) {
-            Some(QuestionCommand::Next) => self.step_next(entry, window, cx),
-            Some(QuestionCommand::EnterStep) => self.enter_step(entry, window, cx),
-            Some(QuestionCommand::Step(_) | QuestionCommand::Leave) | None => return false,
-        }
+        let Some(command @ (QuestionCommand::Next | QuestionCommand::EnterStep)) = model::question_key(place, keystroke, card.composing(cx))
+        else {
+            return false;
+        };
+        self.run_question_command(entry, command, window, cx);
         true
     }
 

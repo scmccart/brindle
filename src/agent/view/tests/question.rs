@@ -249,7 +249,7 @@ fn tab_walks_the_steps_tabs_controls_and_buttons_then_out() {
     );
 
     // `Review`: the rows, `Back`, `Submit`, `Cancel`.
-    f.press("question:3:tab:review");
+    f.press("question:3:review");
     f.focus_part(3, QuestionPart::ReviewTab);
     assert_eq!(
         f.walk(6),
@@ -281,9 +281,26 @@ fn a_one_field_card_has_its_field_submit_and_cancel() {
     for name in ["question:3:cancel", "question:3:submit", "question:3:field:name"] {
         assert!(draws.iter().any(|drawn| drawn == name), "{name} in {draws:?}");
     }
-    for name in ["question:3:back", "question:3:next", "question:3:tab:review"] {
+    for name in ["question:3:back", "question:3:next", "question:3:review"] {
         assert!(!draws.iter().any(|drawn| drawn == name), "{name} isn't drawn: {draws:?}");
     }
+}
+
+/// Decision 10: the review step's tab is `review` and a field's `tab:KEY`,
+/// so a field keyed `review` has a tab of its own beside it.
+#[test]
+fn a_field_keyed_review_has_its_own_tab_beside_the_review_steps() {
+    let mut f = Fixture::active();
+    let review = field("review", "Review it", true, text(None, None));
+    f.feed(&[ready(), added(1, user("hi")), working(), said(), added(3, ask(None, vec![name(), review]))]);
+    let draws = f.hit_names();
+    for tab in ["question:3:tab:name", "question:3:tab:review", "question:3:review"] {
+        assert_eq!(draws.iter().filter(|drawn| *drawn == tab).count(), 1, "{tab} once in {draws:?}");
+    }
+    f.press("question:3:tab:review");
+    assert_eq!(f.step(3), at("review"), "the field's tab shows the field");
+    f.press("question:3:review");
+    assert_eq!(f.step(3), Some(QuestionStep::Review), "the step's tab shows the review");
 }
 
 /// Decision 7, a select's stops: a pick shows the note box, a stop after the
@@ -334,6 +351,52 @@ fn escape_in_the_card_leaves_it_and_declines_nothing() {
     assert!(f.cx.debug_bounds("agent-question 3").is_some(), "its card still waits");
 }
 
+/// Decision 4, "While an input method composes, every key is none", and the
+/// spec's "Escape in a question card": escape and the step keys, bound
+/// actions of the card, leave a composition alone, from a text field and
+/// from a select's `Other` input; once it ends they act.
+#[test]
+fn escape_and_the_step_keys_while_composing_only_belong_to_the_composition() {
+    use gpui::EntityInputHandler as _;
+    let mut f = Fixture::active();
+    f.feed(&[ready(), added(1, user("hi")), working(), said(), added(3, ask(None, three()))]);
+    let compose = |f: &mut Fixture, input: &Entity<TextInput>| {
+        let handle = input.read_with(f.cx, |input, cx| input.focus_handle(cx));
+        f.focus(&handle);
+        f.cx.update(|window, cx| input.update(cx, |input, cx| input.replace_and_mark_text_in_range(None, "e", None, window, cx)));
+        assert!(input.read_with(f.cx, |input, _| input.composing()), "composing");
+        handle
+    };
+    f.calls();
+
+    let (Some(name), _) = f.inputs(3, "name") else { panic!("a text field's input") };
+    let handle = compose(&mut f, &name);
+    for keys in ["escape", "ctrl-pagedown", "ctrl-pageup"] {
+        f.keys(keys);
+        assert_eq!(f.focused(), Some(handle.clone()), "{keys} leaves focus in the input");
+        assert_eq!(f.step(3), at("name"), "{keys} keeps the step");
+    }
+
+    f.press("question:3:tab:db");
+    let (Some(typed), _) = f.inputs(3, "db") else { panic!("the select's Other input") };
+    let handle = compose(&mut f, &typed);
+    for keys in ["escape", "ctrl-pagedown", "ctrl-pageup"] {
+        f.keys(keys);
+        assert_eq!(f.focused(), Some(handle.clone()), "{keys} leaves focus in the Other input");
+        assert_eq!(f.step(3), at("db"), "{keys} keeps the step");
+    }
+    assert_eq!(f.calls(), [], "nothing sent");
+
+    // The compositions committed (the card holds both), the same keys act.
+    f.cx.update(|window, cx| typed.update(cx, |input, cx| input.unmark_text(window, cx)));
+    f.cx.update(|window, cx| name.update(cx, |input, cx| input.unmark_text(window, cx)));
+    f.keys("ctrl-pagedown");
+    assert_eq!(f.step(3), at("targets"));
+    f.keys("escape");
+    let prompt = f.prompt_handle();
+    assert_eq!(f.focused(), Some(prompt));
+}
+
 /// Decision 2 and decision 1's single step, "Out of bounds" and "Required
 /// and empty": on a one-field card `Submit` is never disabled; a press on it
 /// or enter on an invalid field sends nothing, shows the error and keeps
@@ -364,8 +427,9 @@ fn a_one_field_cards_submit_checks_and_enter_submits() {
 }
 
 /// The spec's "Tab to a question below the view" and "Scrolled away": tab
-/// from the prompt reveals the card with its first field focused; scrolled
-/// out of view, focus goes back to the prompt and the typed value stays.
+/// from the prompt reveals the card with its step tabs focused on the first
+/// step's tab, a tab more reaching its field; scrolled out of view, focus
+/// goes back to the prompt and the typed value stays.
 #[test]
 fn a_focused_question_control_is_revealed_and_given_back() {
     let mut f = Fixture::active();
@@ -373,15 +437,18 @@ fn a_focused_question_control_is_revealed_and_given_back() {
     for _ in 0..3 {
         page_up(&mut f);
     }
-    f.feed(&[added(22, ask(None, vec![name()]))]);
+    f.feed(&[added(22, ask(None, three()))]);
     let block = f.question_block(22).expect("waiting");
     assert_eq!(drawn(&mut f, block).0, None, "below the view");
     f.cx.simulate_keystrokes("tab");
     f.settle();
-    assert_eq!(f.stop().as_deref(), Some("question:22:field:name"));
+    assert_eq!(f.stop().as_deref(), Some("question:22:tab:name"));
     let (bounds, viewport) = drawn(&mut f, block);
     let bounds = bounds.expect("revealed");
     assert!(bounds.top() >= viewport.top() - px(0.5) && bounds.top() < viewport.bottom(), "{bounds:?} in {viewport:?}");
+    f.cx.simulate_keystrokes("tab");
+    f.settle();
+    assert_eq!(f.stop().as_deref(), Some("question:22:field:name"));
     f.cx.simulate_input("Ada");
     f.settle();
     for _ in 0..3 {
@@ -637,7 +704,7 @@ fn an_other_answer_and_a_note_go_under_the_custom_key() {
     f.type_into(&bsd, "BSD");
     assert!(matches!(f.draft_of(3, "targets"), Some(FieldDraft::Multi { other: Some(text), .. }) if text == "BSD"), "typing checked Other");
     // Submit from `Review`.
-    f.press("question:3:tab:review");
+    f.press("question:3:review");
     f.calls();
     f.press("question:3:submit");
     assert_eq!(f.calls(), [sent(&[("db_custom", json!("Redis")), ("targets_other", json!("BSD"))])]);
@@ -736,7 +803,7 @@ fn the_review_step_draws_its_rows_and_buttons() {
     let mut f = Fixture::active();
     f.feed(&[ready(), added(1, user("hi")), working(), said(), added(3, ask(None, three()))]);
     type_name(&mut f, "Ada");
-    f.press("question:3:tab:review");
+    f.press("question:3:review");
     tree::activate(f.cx);
     let read = A11yTree::read(f.cx);
     let rows: Vec<&str> = read.with_role(Role::Button).iter().map(|node| node.name()).filter(|name| name.contains(": ")).collect();
@@ -822,7 +889,7 @@ fn back_shows_the_previous_field_with_its_value_and_from_review_the_last() {
     assert_eq!(f.stop().as_deref(), Some("question:3:field:name"), "focused");
     let (Some(input), _) = f.inputs(3, "name") else { panic!("a text field's input") };
     assert_eq!(input.read_with(f.cx, |input, _| input.text().to_string()), "Ada", "its value");
-    f.press("question:3:tab:review");
+    f.press("question:3:review");
     f.press("question:3:back");
     assert_eq!(f.step(3), at("targets"), "the last field");
 }
@@ -870,7 +937,7 @@ fn the_step_tabs_keys_show_a_step_and_enter_or_a_click_goes_in() {
     assert_eq!(f.stop().as_deref(), Some("question:3:tab:db"), "focus stays on the tabs");
     f.keys("end");
     assert_eq!(f.step(3), Some(QuestionStep::Review));
-    assert_eq!(f.stop().as_deref(), Some("question:3:tab:review"));
+    assert_eq!(f.stop().as_deref(), Some("question:3:review"));
     f.keys("left");
     assert_eq!(f.step(3), at("targets"));
     f.keys("home");
@@ -925,7 +992,7 @@ fn review_rows_jump_and_submit_sends_every_value_or_holds_on_a_row() {
     let mut f = Fixture::active();
     f.feed(&[ready(), added(1, user("hi")), working(), said(), added(3, ask(None, three()))]);
     type_name(&mut f, "Ada");
-    f.press("question:3:tab:review");
+    f.press("question:3:review");
     f.calls();
     f.press("question:3:submit");
     assert_eq!(f.calls(), [], "a field breaks its rules");
@@ -936,11 +1003,11 @@ fn review_rows_jump_and_submit_sends_every_value_or_holds_on_a_row() {
     assert_eq!(f.step(3), at("db"), "enter on a row shows its field");
     assert_eq!(f.stop().as_deref(), Some("question:3:option:db=pg"));
     f.keys("space");
-    f.press("question:3:tab:review");
+    f.press("question:3:review");
     f.press("question:3:row:name");
     assert_eq!(f.step(3), at("name"), "a click on a row does too");
     assert_eq!(f.stop().as_deref(), Some("question:3:field:name"));
-    f.press("question:3:tab:review");
+    f.press("question:3:review");
     f.calls();
     f.press("question:3:submit");
     assert_eq!(f.calls(), [sent(&[("name", json!("Ada")), ("db", json!("pg"))])], "one accept with every value");
@@ -956,7 +1023,7 @@ fn cancel_declines_from_a_middle_step_review_and_a_one_field_card() {
             let mut f = Fixture::active();
             f.feed(&[ready(), added(1, user("hi")), working(), said(), added(3, ask(None, fields.clone()))]);
             if step == "review" {
-                f.press("question:3:tab:review");
+                f.press("question:3:review");
             } else if step != "name" {
                 f.press(&format!("question:3:tab:{step}"));
             }
@@ -982,7 +1049,8 @@ fn cancel_declines_from_a_middle_step_review_and_a_one_field_card() {
     assert_eq!(words.as_deref(), Some("Declined"));
 }
 
-/// A card scrolled away and back keeps its step.
+/// A card scrolled away and back keeps its step, and a tab from the prompt
+/// input then reaches its step tabs and the second step's first control.
 #[test]
 fn a_card_scrolled_away_and_back_keeps_its_step() {
     let mut f = Fixture::active();
@@ -999,6 +1067,9 @@ fn a_card_scrolled_away_and_back_keeps_its_step() {
         f.settle();
     }
     assert_eq!(f.step(22), at("db"), "and back");
+    let prompt = f.prompt_handle();
+    f.focus(&prompt);
+    assert_eq!(f.walk(2), ["question:22:tab:db", "question:22:option:db=pg"], "the step tabs, then the second step's first control");
 }
 
 /// What a node's children are, as `Role "name"` words.
@@ -1010,7 +1081,8 @@ fn outline_of(read: &crate::test_support::a11y::A11yTree, node: &crate::test_sup
 /// second step: the group named by the message; the tab list `Questions`
 /// with a tab per step (marks as descriptions, the selected one, set
 /// positions); the panel named by the tab and described by the counter,
-/// holding the field; then `Back`, `Next` and `Cancel` in the focus order.
+/// holding the field; then the footer in its drawn order: `Cancel`, `Back`
+/// and `Next` (the stops put `Cancel` last, decision 14).
 #[test]
 fn a_stepped_cards_tree_on_its_second_step() {
     use crate::test_support::a11y::{self as tree, A11yTree};
@@ -1024,7 +1096,7 @@ fn a_stepped_cards_tree_on_its_second_step() {
     let group = read.find(Role::Group, "Which database?");
     assert_eq!(
         outline_of(&read, group),
-        [r#"TabList "Questions""#, r#"TabPanel "Database""#, r#"Button "Back""#, r#"Button "Next""#, r#"Button "Cancel""#],
+        [r#"TabList "Questions""#, r#"TabPanel "Database""#, r#"Button "Cancel""#, r#"Button "Back""#, r#"Button "Next""#],
         "{}",
         read.outline()
     );
@@ -1052,7 +1124,7 @@ fn a_stepped_cards_tree_on_its_second_step() {
 }
 
 /// `Review`'s tree: the list of row buttons named `Title: answer`, then
-/// `Back`, `Submit` and `Cancel`.
+/// `Cancel`, `Back` and `Submit` in the drawn order.
 #[test]
 fn the_review_steps_tree_is_a_list_of_row_buttons_then_back_submit_and_cancel() {
     use crate::test_support::a11y::{self as tree, A11yTree};
@@ -1060,13 +1132,13 @@ fn the_review_steps_tree_is_a_list_of_row_buttons_then_back_submit_and_cancel() 
     let mut f = Fixture::active();
     f.feed(&[ready(), added(1, user("hi")), working(), said(), added(3, ask(None, three()))]);
     type_name(&mut f, "Ada");
-    f.press("question:3:tab:review");
+    f.press("question:3:review");
     tree::activate(f.cx);
     let read = A11yTree::read(f.cx);
     let group = read.find(Role::Group, "Which database?");
     assert_eq!(
         outline_of(&read, group),
-        [r#"TabList "Questions""#, r#"TabPanel "Review""#, r#"Button "Back""#, r#"Button "Submit""#, r#"Button "Cancel""#],
+        [r#"TabList "Questions""#, r#"TabPanel "Review""#, r#"Button "Cancel""#, r#"Button "Back""#, r#"Button "Submit""#],
         "{}",
         read.outline()
     );
@@ -1100,7 +1172,8 @@ fn a_one_field_cards_tree_has_no_tab_list_or_panel() {
     assert!(read.with_role(Role::TabList).is_empty() && read.with_role(Role::TabPanel).is_empty(), "{}", read.outline());
     let group = read.find(Role::Group, "Which database?");
     let outline = outline_of(&read, group);
-    assert_eq!(outline.last().map(String::as_str), Some(r#"Button "Cancel""#), "{outline:?}");
-    assert!(outline.contains(&r#"Button "Submit""#.to_string()) && outline.iter().any(|node| node.contains("Name")), "{outline:?}");
+    let buttons: Vec<&str> = outline.iter().map(String::as_str).filter(|node| node.starts_with("Button")).collect();
+    assert_eq!(buttons, [r#"Button "Cancel""#, r#"Button "Submit""#], "drawn order: {outline:?}");
+    assert!(outline.iter().any(|node| node.contains("Name")), "{outline:?}");
     assert!(read.try_find(Role::Button, "Skip").is_none() && read.try_find(Role::Button, "Next").is_none());
 }

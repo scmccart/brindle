@@ -196,8 +196,8 @@ pub enum AgentStop {
 
 /// A control of a question's card, by its field's key: `cancel` (the
 /// decline), `back`, `next`, `submit`, `tab:KEY` (a field's step tab) and
-/// `tab:review` (the review step's, so a field keyed `review` has no name
-/// of its own), `row:KEY` (a review row), `field:KEY` (a text, number or
+/// `review` (the review step's tab, which no field's key can take, since a
+/// field's parts carry a prefix), `row:KEY` (a review row), `field:KEY` (a text, number or
 /// boolean field, or a select's group with no option focused),
 /// `option:KEY=VALUE` (a select's option; the key ends at the first `=`),
 /// `other:KEY` (a select's `Other` input), `other-row:KEY` (its `Other`
@@ -226,7 +226,7 @@ impl fmt::Display for QuestionPart {
             QuestionPart::Next => f.write_str("next"),
             QuestionPart::Submit => f.write_str("submit"),
             QuestionPart::Tab(key) => write!(f, "tab:{key}"),
-            QuestionPart::ReviewTab => f.write_str("tab:review"),
+            QuestionPart::ReviewTab => f.write_str("review"),
             QuestionPart::Row(key) => write!(f, "row:{key}"),
             QuestionPart::Field(key) => write!(f, "field:{key}"),
             QuestionPart::Option(key, value) => write!(f, "option:{key}={value}"),
@@ -251,10 +251,8 @@ impl FromStr for QuestionPart {
             "back" if key("back").is_err() => Ok(QuestionPart::Back),
             "next" if key("next").is_err() => Ok(QuestionPart::Next),
             "submit" if key("submit").is_err() => Ok(QuestionPart::Submit),
-            "tab" => match key(part)? {
-                key if key == "review" => Ok(QuestionPart::ReviewTab),
-                key => Ok(QuestionPart::Tab(key)),
-            },
+            "review" if key("review").is_err() => Ok(QuestionPart::ReviewTab),
+            "tab" => Ok(QuestionPart::Tab(key(part)?)),
             "row" => Ok(QuestionPart::Row(key(part)?)),
             "field" => Ok(QuestionPart::Field(key(part)?)),
             "option" => match key(part)?.split_once('=') {
@@ -267,7 +265,7 @@ impl FromStr for QuestionPart {
             "other-row" => Ok(QuestionPart::OtherRow(key(part)?)),
             "note" => Ok(QuestionPart::Note(key(part)?)),
             other => Err(format!(
-                "question:N:{other} isn't cancel, back, next, submit, tab:KEY, tab:review, row:KEY, field:KEY, \
+                "question:N:{other} isn't cancel, back, next, submit, review, tab:KEY, row:KEY, field:KEY, \
                  option:KEY=VALUE, other:KEY, other-row:KEY or note:KEY"
             )),
         }
@@ -1022,7 +1020,9 @@ mod tests {
             (stop(AgentStop::Question(3, QuestionPart::Next)), "question:3:next"),
             (stop(AgentStop::Question(3, QuestionPart::Submit)), "question:3:submit"),
             (stop(AgentStop::Question(3, QuestionPart::Tab("name".into()))), "question:3:tab:name"),
-            (stop(AgentStop::Question(3, QuestionPart::ReviewTab)), "question:3:tab:review"),
+            (stop(AgentStop::Question(3, QuestionPart::ReviewTab)), "question:3:review"),
+            // A field keyed `review` has its own tab, not the review step's.
+            (stop(AgentStop::Question(3, QuestionPart::Tab("review".into()))), "question:3:tab:review"),
             (stop(AgentStop::Question(3, QuestionPart::Row("name".into()))), "question:3:row:name"),
             (stop(AgentStop::Question(3, QuestionPart::Field("name".into()))), "question:3:field:name"),
             (stop(AgentStop::Question(3, QuestionPart::Option("size".into(), "l".into()))), "question:3:option:size=l"),
@@ -1122,6 +1122,7 @@ mod tests {
             "question:2:next:x",
             "question:2:tab",
             "question:2:tab:",
+            "question:2:review:x",
             "question:2:row:",
             "question:2:field:",
             "question:2:option:size",
