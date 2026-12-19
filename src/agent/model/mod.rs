@@ -7,7 +7,7 @@
 //! The view owns the prompt input's text: nothing here writes it, apart
 //! from a launch's first prompt left as a draft when it can't be sent
 //! ([`First::Draft`]) and a refused send's text put back
-//! ([`Replied::SetDraft`]); nothing from the queue slot ever reaches it.
+//! ([`Replied::SetDraft`], [`Replied::Unqueue`]); nothing from the queue slot ever reaches it.
 
 
 use crate::FirstPrompt;
@@ -60,6 +60,7 @@ mod phase;
 mod plan;
 mod points;
 mod prompt;
+mod prompt_list;
 mod queue;
 mod question;
 mod quota;
@@ -109,12 +110,18 @@ pub use paging::{Earlier, Fetch};
 pub use phase::{AgentPhase, Link, PromptStatus, SessionHandle};
 pub use plan::{PlanParts, Plans, left_out, plan_status};
 pub use prompt::{First, Submit};
+pub use prompt_list::{on_enter, on_indent, on_outdent};
 pub use startup::{PendingOption, Start, StepRow, StepState};
 #[cfg(test)]
 pub use phase::DisabledWhy;
 #[cfg(test)]
 pub use prompt::{ALREADY_QUEUED, UNSENT};
-pub use question::{FieldDraft, FieldEdit, Placement, QuestionDraft, QuestionReply, SingleChoice, placement};
+pub use question::{
+    Back, CardAction, CardButtons, FieldDraft, FieldEdit, FirstStop, Forward, HeldFocus, KeyPlace, Next, Placement,
+    QuestionCommand, QuestionDraft, QuestionPress, QuestionReply, QuestionStep, ReviewAnswer, SingleChoice, StepMark,
+    StepTab, StepTabs, card_action, placement, question_key, shown_fields,
+    Direction as StepDirection,
+};
 pub use queue::{QueueRow, Resend, Unqueue, attachment_count};
 pub use recovery::{NoOffer, Offer, ProfileFound};
 pub use selection::{ChatPoint, Place};

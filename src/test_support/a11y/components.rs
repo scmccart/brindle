@@ -638,6 +638,29 @@ mod tabs {
         tree.find(Role::Button, "Close build");
     }
 
+    /// G32: a trigger's description is its node's, read after its name, and
+    /// a trigger with none has none.
+    #[test]
+    fn a_triggers_description_is_its_nodes() {
+        let (_, cx) = open(|handles, _, _| {
+            TabList::new("tabs")
+                .name("Questions")
+                .focus(&handles.a)
+                .active(0)
+                .children([
+                    TabTrigger::new("name", "Name").description("answered"),
+                    TabTrigger::new("editor", "Editor").description("needs an answer"),
+                    TabTrigger::new("review", "Review"),
+                ])
+                .on_activate(|_, _, _| {})
+                .into_any_element()
+        });
+        let tree = A11yTree::read(cx);
+        assert_eq!(tree.find(Role::Tab, "Name").description.as_deref(), Some("answered"));
+        assert_eq!(tree.find(Role::Tab, "Editor").description.as_deref(), Some("needs an answer"));
+        assert_eq!(tree.find(Role::Tab, "Review").description, None);
+    }
+
     /// Focus on the list reports the active trigger as its active
     /// descendant, where the list's focus rests.
     #[test]
@@ -657,5 +680,59 @@ mod tabs {
         let tree = A11yTree::read(cx);
         assert_eq!(tree.focused().map(|node| node.name().to_string()), Some("Tabs".into()));
         assert_eq!(tree.active_descendant().map(|node| node.name().to_string()), Some("logs".into()));
+    }
+}
+
+mod items {
+    use super::*;
+    use brindle_ui::{Item, ItemButton, ItemGroup, ItemOption, ItemSize};
+
+    /// G32: a list group is a list of list items, each holding one button
+    /// named by the owner (`Name: Ada`), at its place of the count, and a
+    /// focused row is the focused node.
+    #[test]
+    fn a_list_of_button_items_reads_as_a_list_of_buttons() {
+        let (host, cx) = open(|handles, _, _| {
+            let rows = [("Name", "Ada", &handles.a), ("Shell", "No answer", &handles.b)];
+            ItemGroup::new("rows")
+                .size(ItemSize::Sm)
+                .list()
+                .children(rows.map(|(title, answer, handle)| {
+                    Item::new()
+                        .title(title)
+                        .description(answer)
+                        .button(ItemButton::new(title, format!("{title}: {answer}"), handle, |_, _, _| {}))
+                }))
+                .into_any_element()
+        });
+        let tree = A11yTree::read(cx);
+        let list = tree.all().into_iter().find(|node| node.is(Role::List)).expect("a list");
+        let rows = tree.children_of(list);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.is(Role::ListItem)), "{}", tree.outline());
+        assert_eq!(rows[1].set(), Some((2, 2)));
+        let shell = tree.find(Role::Button, "Shell: No answer");
+        assert_eq!(tree.parent_of(shell).map(|node| node.key.clone()), Some(rows[1].key.clone()));
+        assert!(shell.offers("Click"), "an item button offers a click");
+        cx.update(|window, cx| {
+            let handle = host.read(cx).handles.a.clone();
+            window.focus(&handle, cx);
+        });
+        let tree = A11yTree::read(cx);
+        assert_eq!(tree.focused().map(|node| node.name().to_string()), Some("Name: Ada".into()));
+    }
+
+    /// G34 still reads as it did beside G32's arms: a listbox of options.
+    #[test]
+    fn a_listbox_of_option_items_still_reads_as_one() {
+        let (_host, cx) = open(|_, _, _| {
+            ItemGroup::new("remotes")
+                .listbox("Remotes")
+                .children([Item::new().title("A8").option(ItemOption::new("o", true, 0, 1))])
+                .into_any_element()
+        });
+        let tree = A11yTree::read(cx);
+        tree.find(Role::ListBox, "Remotes");
+        assert_eq!(tree.find(Role::ListBoxOption, "A8").selected, Some(true));
     }
 }

@@ -13,7 +13,8 @@
 # runs `scripts/run-throwaway.sh --config` on it with `agent Fake -p`. The
 # form holds a single-select with option previews and an `Other` answer, a
 # multi-select with an `Other` answer, a required text field and a
-# boolean. After an answer, a skip or a cancel the agent says what it
+# boolean, one step each (OpenSpec change `agents-question-steps`). After
+# an answer, a decline (Cancel) or a stopped turn the agent says what it
 # read; send any prompt for the next round.
 #
 # The binary is BRINDLE_BIN, else target/release/brindle, else

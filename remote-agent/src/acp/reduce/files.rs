@@ -27,7 +27,10 @@ impl Step<'_> {
     /// the ledger nothing. Nothing once the session's handling failed
     /// (`process R3`).
     pub(super) fn quota_read(&mut self, snapshot: &QuotaSnapshot) {
-        if matches!(self.s.phase, Phase::Broken) {
+        // A session still waiting for its process isn't greeted, so its
+        // ledger agent is unnamed: the snapshot it takes right after
+        // `Joined` (the core's `quota_joined`) is the one it reports.
+        if matches!(self.s.phase, Phase::Broken | Phase::Spawning { .. }) {
             return;
         }
         let Some(current) = self.s.transcript.conversation() else {

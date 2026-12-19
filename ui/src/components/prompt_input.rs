@@ -6,6 +6,8 @@
 //!
 //! Brindle addition (G22): `FooterTone::Destructive`, a footer select's value in the destructive colour, its label muted (an agent's full access mode).
 //!
+//! Brindle addition (G33): `PromptInput::set_line_edit`, the owner's edit of the current line on enter, tab and shift-tab (a Markdown list in an agent zone's prompt), and ctrl-enter always submitting.
+//!
 //! `PromptInput`: AI Elements' prompt input, a [`Textarea`] with a submit
 //! button, a queue row above it and a reason line above the text, which
 //! may end with an owner's action button (OpenSpec change
@@ -36,7 +38,20 @@
 //! while ready or streaming (the owner queues a prompt sent during a turn)
 //! with text that isn't blank, and is kept from the owner otherwise.
 //! Escape asks the owner to stop while streaming and goes on to the owner's
-//! own escape otherwise.
+//! own escape otherwise. Ctrl-enter asks the same as enter, past any owner's
+//! edit of enter ([`PromptInput::set_line_edit`], G33): it is bound to the
+//! text area's pass-through and [`PromptSubmit`] only, so it submits while
+//! suggestions show and does nothing while an input method composes.
+//!
+//! The owner's edit of the current line (G33): enter, tab and shift-tab
+//! reach [`PromptLineEnter`], [`PromptLineIndent`] and [`PromptLineOutdent`]
+//! before the keys they pass on to (submit, and the focus scope's next and
+//! previous stop). With a callback set, each is offered to it with the
+//! text and the selection ([`LineKey`]), and a returned [`LineEdit`] is
+//! applied as one replacement with the cursor where it says; `None` passes
+//! the key on. While an input method composes, while suggestions show
+//! (their own keys come first) and while the text is read-only, the key
+//! passes on unasked. With no callback the keys are as they were.
 //!
 //! Focus stops, for the owner's [`FocusStops`](crate::FocusStops): the text
 //! area ([`Focusable`]), the reason line's action while it shows
@@ -48,6 +63,7 @@
 //! focus back to the text area then.
 
 use std::cell::RefCell;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -59,7 +75,7 @@ use gpui::{
 };
 
 use crate::actions::{
-    PromptStop, PromptSubmit, PromptSuggestionDown, PromptSuggestionEnter, PromptSuggestionEscape, PromptSuggestionTab,
+    PromptLineEnter, PromptLineIndent, PromptLineOutdent, PromptStop, PromptSubmit, PromptSuggestionDown, PromptSuggestionEnter, PromptSuggestionEscape, PromptSuggestionTab,
     PromptSuggestionUp,
 };
 use crate::components::menu::{MenuEntry, MenuEvent, MenuItem};
@@ -237,6 +253,30 @@ pub enum SuggestionKey {
     Tab,
     Escape,
 }
+
+/// A key whose effect on the current line the owner can take
+/// ([`PromptInput::set_line_edit`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineKey {
+    Enter,
+    /// Tab.
+    Indent,
+    /// Shift-tab.
+    Outdent,
+}
+
+/// An owner's edit of the text: `range` of the text it was asked about
+/// becomes `text`, and the cursor goes to byte `cursor` of the result. A
+/// replacement of nothing by nothing is a key taken that changes nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineEdit {
+    pub range: Range<usize>,
+    pub text: String,
+    pub cursor: usize,
+}
+
+/// The owner's answer to a [`LineKey`], given the text and the selection.
+type LineEditFn = Rc<dyn Fn(LineKey, &str, Range<usize>) -> Option<LineEdit> + 'static>;
 
 /// An attachment the owner's next prompt takes, shown in a row above the
 /// text area: its icon, its name (cut with an ellipsis), an optional detail
@@ -475,6 +515,8 @@ pub struct PromptInput {
     footer_menus: Vec<FooterMenu>,
     /// How the owner names the parts as hit targets.
     hit_targets: Option<Rc<dyn Fn(PromptTarget) -> SharedString + 'static>>,
+    /// The owner's edit of the current line (G33), when it takes any.
+    line_edit: Option<LineEditFn>,
 }
 
 impl EventEmitter<PromptInputEvent> for PromptInput {}
@@ -553,7 +595,19 @@ impl PromptInput {
             _added: added,
             footer_menus: Vec::new(),
             hit_targets: None,
+            line_edit: None,
         }
+    }
+
+    /// Lets the owner take enter, tab and shift-tab in the text (G33): the
+    /// callback gets the key, the text and the selection, and answers with
+    /// one edit to apply, or `None` to leave the key to what it does with
+    /// no owner (enter submits, tab and shift-tab move focus). It is pure:
+    /// it reads and returns plain values. It isn't asked while an input
+    /// method composes, while a suggestion list shows, or while the text is
+    /// read-only.
+    pub fn set_line_edit(&mut self, edit: impl Fn(LineKey, &str, Range<usize>) -> Option<LineEdit> + 'static) {
+        self.line_edit = Some(Rc::new(edit));
     }
 
     /// Names the text area and the buttons as hit targets
@@ -949,6 +1003,27 @@ impl PromptInput {
         }
     }
 
+    /// Enter, tab or shift-tab, offered to the owner's edit of the current
+    /// line (G33): applied as one replacement, or passed on to what the key
+    /// does with no owner. Kept from the owner while an input method
+    /// composes (enter then reaches the input method), while suggestions
+    /// show and while the text is read-only, so a disabled input never
+    /// holds tab.
+    fn line_key(&mut self, key: LineKey, cx: &mut Context<Self>) {
+        let Some(owner) = self.line_edit.clone() else {
+            return cx.propagate();
+        };
+        let area = self.area.read(cx);
+        if area.composing() || area.read_only() || self.suggestions.is_some() {
+            return cx.propagate();
+        }
+        match owner(key, area.text(), area.selection()) {
+            Some(edit) if edit.range.is_empty() && edit.text.is_empty() => {}
+            Some(edit) => self.area.update(cx, |area, cx| area.replace(edit.range, &edit.text, edit.cursor, cx)),
+            None => cx.propagate(),
+        }
+    }
+
     /// A key the suggestions take: the owner's while they show. Enter while
     /// an input method composes goes on to the text area, which commits it.
     fn suggestion_key(&mut self, key: SuggestionKey, cx: &mut Context<Self>) {
@@ -1334,6 +1409,9 @@ impl Render for PromptInput {
             .key_context(context)
             .on_action(cx.listener(Self::on_submit))
             .on_action(cx.listener(Self::on_stop))
+            .on_action(cx.listener(|this, _: &PromptLineEnter, _, cx| this.line_key(LineKey::Enter, cx)))
+            .on_action(cx.listener(|this, _: &PromptLineIndent, _, cx| this.line_key(LineKey::Indent, cx)))
+            .on_action(cx.listener(|this, _: &PromptLineOutdent, _, cx| this.line_key(LineKey::Outdent, cx)))
             .on_action(cx.listener(|this, _: &PromptSuggestionUp, _, cx| this.suggestion_key(SuggestionKey::Up, cx)))
             .on_action(cx.listener(|this, _: &PromptSuggestionDown, _, cx| this.suggestion_key(SuggestionKey::Down, cx)))
             .on_action(cx.listener(|this, _: &PromptSuggestionEnter, _, cx| this.suggestion_key(SuggestionKey::Enter, cx)))
@@ -1389,7 +1467,7 @@ mod tests {
     use crate::components::{HOVER_CLOSE_DELAY, HOVER_OPEN_DELAY};
     use crate::test_support;
 
-    actions!(prompt_input_tests, [OwnerEscape]);
+    actions!(prompt_input_tests, [OwnerEscape, OwnerNext, OwnerPrevious]);
 
     #[test]
     fn the_button_and_the_keys_follow_the_status() {
@@ -1428,6 +1506,9 @@ mod tests {
         input: Entity<PromptInput>,
         events: Rc<RefCell<Vec<PromptInputEvent>>>,
         escapes: usize,
+        /// Where tab and shift-tab went on to, as a focus scope would send
+        /// them: the owner's next and previous stop.
+        moves: Vec<&'static str>,
         _events: Subscription,
     }
 
@@ -1436,6 +1517,8 @@ mod tests {
             div()
                 .key_context("Owner")
                 .on_action(cx.listener(|this, _: &OwnerEscape, _, _| this.escapes += 1))
+                .on_action(cx.listener(|this, _: &OwnerNext, _, _| this.moves.push("next")))
+                .on_action(cx.listener(|this, _: &OwnerPrevious, _, _| this.moves.push("previous")))
                 .w(px(600.))
                 .p(px(10.))
                 .child(self.input.clone())
@@ -1446,7 +1529,13 @@ mod tests {
 
     fn host() -> (Entity<Host>, Entity<PromptInput>, Events, &'static mut VisualTestContext) {
         let mut app = test_support::app();
-        app.update(|cx| cx.bind_keys([gpui::KeyBinding::new("escape", OwnerEscape, Some("Owner"))]));
+        app.update(|cx| {
+            cx.bind_keys([
+                gpui::KeyBinding::new("escape", OwnerEscape, Some("Owner")),
+                gpui::KeyBinding::new("tab", OwnerNext, Some("Owner")),
+                gpui::KeyBinding::new("shift-tab", OwnerPrevious, Some("Owner")),
+            ])
+        });
         let (host, cx) = app.add_window_view(|_, cx| {
             let input = cx.new(PromptInput::new);
             let events = Events::default();
@@ -1454,7 +1543,7 @@ mod tests {
             let subscription = cx.subscribe(&input, move |_, _, event: &PromptInputEvent, _| {
                 sink.borrow_mut().push(event.clone());
             });
-            Host { input, events, escapes: 0, _events: subscription }
+            Host { input, events, escapes: 0, moves: Vec::new(), _events: subscription }
         });
         let (input, events) = host.read_with(cx, |host, _| (host.input.clone(), host.events.clone()));
         let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
@@ -2006,6 +2095,164 @@ mod tests {
         cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window, cx));
         cx.simulate_keystrokes("escape");
         assert_eq!(take(&events), [PromptInputEvent::Stop], "escape stops again");
+    }
+
+    /// What the owner's edit was asked: the key, the text and the selection.
+    type Asked = Rc<RefCell<Vec<(LineKey, String, Range<usize>)>>>;
+
+    /// Gives `input` an owner's edit that records what it is asked and
+    /// answers with `answer`.
+    fn answering(
+        input: &Entity<PromptInput>,
+        cx: &mut VisualTestContext,
+        answer: impl Fn(LineKey, &str) -> Option<LineEdit> + 'static,
+    ) -> Asked {
+        let asked = Asked::default();
+        let sink = asked.clone();
+        update(input, cx, |input, _| {
+            input.set_line_edit(move |key, text, selection| {
+                sink.borrow_mut().push((key, text.to_string(), selection));
+                answer(key, text)
+            })
+        });
+        asked
+    }
+
+    /// The text area's text, and its selection.
+    fn text_and_selection(input: &Entity<PromptInput>, cx: &mut VisualTestContext) -> (String, Range<usize>) {
+        input.read_with(cx, |input, cx| (input.text(cx).to_string(), input.area().read(cx).selection()))
+    }
+
+    /// An owner's edit of enter: asked with the key, the text and the
+    /// selection, applied as one replacement with the cursor where it says,
+    /// and enter then submits nothing.
+    #[test]
+    fn an_owners_edit_is_applied_as_one_replacement() {
+        let (_, input, events, cx) = host();
+        let asked = answering(&input, cx, |key, text| {
+            (key == LineKey::Enter).then(|| LineEdit { range: text.len()..text.len(), text: "\n- ".into(), cursor: text.len() + 3 })
+        });
+        let changes = Rc::new(RefCell::new(0));
+        let counted = changes.clone();
+        let area = input.read_with(cx, |input, _| input.area().clone());
+        let _count = cx.update(|_, cx| cx.subscribe(&area, move |_, _: &TextAreaEvent, _| *counted.borrow_mut() += 1));
+        cx.simulate_input("- a");
+        assert_eq!(*changes.borrow(), 3, "three typed characters");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(text_and_selection(&input, cx), ("- a\n- ".to_string(), 6..6));
+        assert_eq!(*changes.borrow(), 4, "one replacement");
+        assert_eq!(asked.borrow().last().cloned(), Some((LineKey::Enter, "- a".to_string(), 3..3)));
+        assert!(take(&events).is_empty(), "nothing is submitted");
+    }
+
+    /// An owner that answers `None` leaves each key to what it does with no
+    /// owner, and so does an input with no owner's edit at all.
+    #[test]
+    fn no_edit_lets_enter_submit_and_tab_move_focus() {
+        let (host, input, events, cx) = host();
+        cx.simulate_input("go");
+        let keys = |cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("tab");
+            cx.simulate_keystrokes("shift-tab");
+            cx.simulate_keystrokes("enter");
+        };
+        keys(cx);
+        assert_eq!(take(&events), [PromptInputEvent::Submit("go".into())], "no owner");
+        assert_eq!(host.read_with(cx, |host, _| host.moves.clone()), ["next", "previous"]);
+        let asked = answering(&input, cx, |_, _| None);
+        keys(cx);
+        assert_eq!(take(&events), [PromptInputEvent::Submit("go".into())], "the owner declines");
+        assert_eq!(host.read_with(cx, |host, _| host.moves.clone()), ["next", "previous", "next", "previous"]);
+        let offered: Vec<LineKey> = asked.borrow().iter().map(|(key, ..)| *key).collect();
+        assert_eq!(offered, [LineKey::Indent, LineKey::Outdent, LineKey::Enter]);
+        assert_eq!(text_and_selection(&input, cx), ("go".to_string(), 2..2));
+    }
+
+    /// A key the owner takes with an edit of nothing changes nothing, not
+    /// even the selection, and moves no focus.
+    #[test]
+    fn an_edit_of_nothing_takes_the_key() {
+        let (host, input, events, cx) = host();
+        let _ = answering(&input, cx, |_, text| Some(LineEdit { range: text.len()..text.len(), text: String::new(), cursor: 0 }));
+        update(&input, cx, |input, cx| input.set_text("- a\n- b", cx));
+        update(&input, cx, |input, cx| input.area().update(cx, |area, cx| area.select(2..7, cx)));
+        assert_eq!(take(&events), [PromptInputEvent::Selected]);
+        cx.simulate_keystrokes("tab");
+        assert_eq!(text_and_selection(&input, cx), ("- a\n- b".to_string(), 2..7));
+        assert!(host.read_with(cx, |host, _| host.moves.is_empty()));
+        assert!(take(&events).is_empty());
+    }
+
+    /// While an input method composes, the owner isn't asked, and enter is
+    /// the input method's.
+    #[test]
+    fn composing_keeps_the_keys_from_the_owner() {
+        let (_, input, events, cx) = host();
+        let asked = answering(&input, cx, |_, text| Some(LineEdit { range: 0..0, text: "x".into(), cursor: text.len() }));
+        cx.simulate_input("- ab");
+        let area = input.read_with(cx, |input, _| input.area().clone());
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| area.replace_and_mark_text_in_range(None, "e", None, window, cx));
+        });
+        cx.simulate_keystrokes("enter");
+        assert!(asked.borrow().is_empty(), "{:?}", asked.borrow());
+        assert!(take(&events).is_empty());
+        assert_eq!(text_and_selection(&input, cx).0, "- abe", "no `x` inserted by the owner");
+    }
+
+    /// While suggestions show, enter and tab are the list's and the owner
+    /// isn't asked; shift-tab, which the list doesn't take, passes on.
+    #[test]
+    fn suggestions_keep_the_keys_from_the_owner() {
+        let (host, input, events, cx) = host();
+        let asked = answering(&input, cx, |_, text| Some(LineEdit { range: 0..0, text: "x".into(), cursor: text.len() }));
+        cx.simulate_input("/co");
+        update(&input, cx, |input, cx| input.set_suggestions(Some(suggestions(0)), cx));
+        for (key, asked_of) in [("enter", SuggestionKey::Enter), ("tab", SuggestionKey::Tab)] {
+            cx.simulate_keystrokes(key);
+            assert_eq!(take(&events), [PromptInputEvent::SuggestionKey(asked_of)], "{key}");
+        }
+        cx.simulate_keystrokes("shift-tab");
+        assert!(asked.borrow().is_empty(), "{:?}", asked.borrow());
+        assert_eq!(host.read_with(cx, |host, _| host.moves.clone()), ["previous"]);
+        assert_eq!(text_and_selection(&input, cx).0, "/co");
+    }
+
+    /// A read-only input (disabled) offers the owner nothing, so tab still
+    /// leaves it.
+    #[test]
+    fn a_disabled_input_never_holds_tab() {
+        let (host, input, _, cx) = host();
+        let asked = answering(&input, cx, |_, _| Some(LineEdit { range: 0..0, text: "x".into(), cursor: 1 }));
+        update(&input, cx, |input, cx| input.set_status(PromptStatus::Disabled, cx));
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("shift-tab");
+        assert!(asked.borrow().is_empty());
+        assert_eq!(host.read_with(cx, |host, _| host.moves.clone()), ["next", "previous"]);
+    }
+
+    /// Ctrl-enter asks the owner to submit, whatever the owner's edit does
+    /// with enter, and while suggestions show; while an input method
+    /// composes it asks nothing.
+    #[test]
+    fn ctrl_enter_always_submits() {
+        let (_, input, events, cx) = host();
+        let asked = answering(&input, cx, |_, text| Some(LineEdit { range: text.len()..text.len(), text: "\n- ".into(), cursor: text.len() + 3 }));
+        cx.simulate_input("- a");
+        cx.simulate_keystrokes("ctrl-enter");
+        assert_eq!(take(&events), [PromptInputEvent::Submit("- a".into())]);
+        assert!(asked.borrow().is_empty(), "the owner isn't asked");
+        update(&input, cx, |input, cx| input.set_suggestions(Some(suggestions(0)), cx));
+        cx.simulate_keystrokes("ctrl-enter");
+        assert_eq!(take(&events), [PromptInputEvent::Submit("- a".into())], "with suggestions showing");
+        update(&input, cx, |input, cx| input.set_suggestions(None, cx));
+        let area = input.read_with(cx, |input, _| input.area().clone());
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| area.replace_and_mark_text_in_range(None, "e", None, window, cx));
+        });
+        cx.simulate_keystrokes("ctrl-enter");
+        assert!(take(&events).is_empty(), "composing");
+        assert_eq!(text_and_selection(&input, cx).0, "- ae");
     }
 
     /// The spec's "Items" (OpenSpec change `agents-ui-reference-gaps`): the
