@@ -161,25 +161,113 @@ Apply SHALL write the Clipboard section's changed values to the config file, kee
 - **WHEN** the user turns on both switches and presses escape
 - **THEN** the switches show the config's values, and the config file is unchanged
 
+### Requirement: Live theme preview
+Selecting a theme in the list SHALL apply it at once to every tab in the window that follows the global theme, the settings tab among them. A tab follows the global theme when its profile sets no theme of its own. The preview SHALL also cover window chrome, the tab strip, and the settings tab's face. Tabs whose profile sets a theme SHALL keep it. The preview SHALL NOT change the config file or other windows, and a theme Apply wrote is no longer a preview.
+
+#### Scenario: Preview while browsing
+- **WHEN** the global theme is `brindle-dark` and the user moves the selection to `tokyo-night`
+- **THEN** the terminals and tab strip redraw in `tokyo-night` immediately, and so does the settings tab's face
+
+#### Scenario: Profile override untouched
+- **WHEN** one tab's profile sets `theme = "gruvbox-dark"` and the user previews `tokyo-night`
+- **THEN** that tab stays `gruvbox-dark` and the other tabs show `tokyo-night`
+
+#### Scenario: Applied theme is not a preview
+- **WHEN** the user applies `tokyo-night`, and the config's theme is later changed to `gruvbox-dark` while the settings tab is still open
+- **THEN** the tabs that follow the global theme show `gruvbox-dark`
+
+### Requirement: Font preview
+While the Fonts section is shown, a valid change to any of its fields SHALL apply at once in the settings tab's window: a terminal font, size or line height change to every tab's terminals, which re-fit their grids to the new cell size, and a UI font change to the chrome, the settings tab included. A profile's own font size SHALL still win over Size on that profile's tabs. Cancel, closing the settings tab, or leaving the Fonts section without applying SHALL restore the fonts the config gives.
+
+#### Scenario: Preview a terminal font
+- **WHEN** the user chooses another Terminal font
+- **THEN** every tab's terminal redraws in that family and its grid re-fits, before anything is written
+
+#### Scenario: Cancel restores
+- **WHEN** the user previews UI font "Inter" and size 18, then presses escape
+- **THEN** the chrome and the terminals return to the config's fonts, nothing is written, and the settings tab stays open
+
+#### Scenario: Closing the tab restores
+- **WHEN** the user previews size 18 in the Fonts section and closes the settings tab
+- **THEN** the terminals return to the config's size
+
+### Requirement: Dialog sections
+The settings tab SHALL show a list of sections beside the selected section's content. The sections SHALL be "Profiles", "Remotes", "Theme", "Fonts", "Clipboard" and "Usage", in that order, and the settings tab SHALL open on "Profiles". The section SHALL NOT change while an editor has unsaved edits, by any key or a click (see "Section list keyboard" and "Leaving a section").
+
+#### Scenario: Profiles section first
+- **WHEN** the settings tab opens
+- **THEN** the section list shows "Profiles", "Remotes", "Theme", "Fonts", "Clipboard" and "Usage", and "Profiles" is selected
+
+#### Scenario: Theme section
+- **WHEN** the settings tab opens and the user selects "Theme"
+- **THEN** the theme list is shown with the active theme selected
+
+#### Scenario: Editor holds the section
+- **WHEN** the profile editor has unsaved edits and the user clicks "Theme", or moves focus to the section list and presses down
+- **THEN** the profile editor stays open with its edits
+
+#### Scenario: Last section wraps
+- **WHEN** the section list has focus on "Usage" and the user presses down
+- **THEN** "Profiles" is shown
+
+#### Scenario: Keyboard-only section change
+- **WHEN** the user opens the settings tab, presses shift-tab, then down
+- **THEN** focus is on the section list with its focus indicator, Remotes is shown, and tab then moves focus into the Remotes section's list
+
+#### Scenario: Section shortcuts from anywhere
+- **WHEN** a choice field, a list, a text field or a button in the settings tab has focus and the user presses ctrl-tab
+- **THEN** the next tab of the window becomes active and the settings tab's section is unchanged
+
+#### Scenario: Switch to Profiles
+- **WHEN** the user previews `tokyo-night` in the theme list and then selects "Profiles"
+- **THEN** the tabs show the active theme again and the profile list is shown
+
+#### Scenario: Leave Fonts unapplied
+- **WHEN** the user previews size 18 in the Fonts section and then selects "Theme"
+- **THEN** the terminals return to the config's size and the theme list is shown
+
+#### Scenario: Leave Clipboard unapplied
+- **WHEN** the user turns on "Right-click pastes" in the Clipboard section and then selects "Profiles"
+- **THEN** nothing is written, and the Clipboard section shows the config's values when it is selected again
+
+### Requirement: Section list keyboard
+The section list SHALL be a vertical tab list: a single Tab stop, the first of the settings tab's, where up and down select the previous and next section (wrapping), and home and end the first and last, each shown at once while focus stays on the list, the shown section showing a focus indicator while the list has keyboard focus. ctrl-tab, ctrl-shift-tab, ctrl-pagedown and ctrl-pageup SHALL NOT change the section: as in any tab they switch the window's tabs, from every stop of the settings tab.
+
+#### Scenario: End reaches Usage
+- **WHEN** the section list has focus on "Profiles" and the user presses end
+- **THEN** "Usage" is shown and focus stays on the list
+
+#### Scenario: Tab keys switch tabs
+- **WHEN** the settings tab is active between two terminal tabs with focus in its profile editor's name field, and the user presses ctrl-pagedown
+- **THEN** the next tab is active, and switching back shows the profile editor as it was
+
 ## ADDED Requirements
 
 ### Requirement: Closing the settings tab
-Closing the settings tab (its `×` button, ctrl-shift-w or Close Tab while it is active, or a middle click on its face) SHALL end every preview, drop any editor's or form's unsaved changes, and write nothing. It SHALL then activate the tab that was active when settings opened, when that tab is still open, and otherwise the tab closing a tab activates. Nothing else SHALL close it: neither Apply, Save, escape, nor a click elsewhere.
+Closing the settings tab (its `×`, ctrl-shift-w or Close Tab while active, or a middle click on its face) SHALL end every preview, drop unsaved changes, and write nothing. If it was the active tab, the tab that was active when settings opened SHALL then be active, if still open, else the one closing a tab activates. Closing it in the background SHALL leave the active tab alone. Nothing else SHALL close it: neither Apply, Save, escape, nor a click elsewhere.
 
 #### Scenario: Close by shortcut
 - **WHEN** the settings tab is active and the user presses ctrl-shift-w
 - **THEN** the settings tab closes and nothing is written
+
+#### Scenario: Close while another tab is active
+- **WHEN** the settings tab is open behind a terminal tab and the user presses the settings tab's `×`
+- **THEN** the settings tab closes and the terminal tab stays active
 
 #### Scenario: Save keeps the tab
 - **WHEN** the user saves the profile editor
 - **THEN** the profile list is shown and the settings tab is still open
 
 ### Requirement: Palettes over the settings tab
-At most one palette SHALL be open at a time. A palette SHALL open over the settings tab as over any tab, and SHALL leave the settings tab's section, editor, edits and previews as they were. Window shortcuts SHALL act while the settings tab is active, as in any tab.
+At most one palette SHALL be open at a time. A palette SHALL open over the settings tab as over any tab, and SHALL leave the settings tab's section, editor, edits and previews as they were, with keyboard focus on the stop it had when the palette closes or the tab is shown again. Window shortcuts SHALL act while the settings tab is active, as in any tab.
 
 #### Scenario: Palette over the settings tab
 - **WHEN** the settings tab is previewing a theme and the user presses ctrl-shift-p
 - **THEN** the command palette opens, the preview stays, and closing the palette shows the settings tab as it was
+
+#### Scenario: Focus returns to its stop
+- **WHEN** the profile editor's Theme field has focus, and the user opens the command palette and closes it, or switches to another tab and back
+- **THEN** the Theme field has focus
 
 #### Scenario: New tab from settings
 - **WHEN** the settings tab is active and the user presses ctrl-shift-t

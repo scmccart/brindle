@@ -37,13 +37,13 @@ The settings dialog is a `UiOverlay<SettingsDialog>` that `Workspace` owns (`src
 
 ### 3. Closing
 
-Closing the settings tab, by any of the usual close paths since it's an ordinary tab now, runs `SettingsDialog::discard`. That ends previews, drops edits and writes nothing: the same path the overlay's close button used, then removes the tab.
+Closing the settings tab, by any of the usual close paths since it's an ordinary tab now, ends previews (`Workspace::end_previews`) and drops the dialog entity with its edits, writing nothing: the same result as the overlay's close button, then it removes the tab. There is no `SettingsDialog::discard`: the tab's subscriptions go with the entity.
 - **Removed:** the dialog's close button, the profile list's Close button, escape-closes and Apply-closes. Each section's "close on apply" becomes "stay, show the list or form with the saved values".
 - **Kept:** the sections' own escape behaviour, in a list or an editor, minus the final "close the dialog" step.
 
 ### 4. Overlays
 
-`OverlayKind::Settings` leaves `overlays.rs`, and the "window shortcuts held while open" guard goes. Palettes open over the settings tab as over a terminal tab, and the settings entity keeps its state underneath. Its focus handle is re-focused when a palette closes over it, as a terminal's is.
+`OverlayKind::Settings` leaves `overlays.rs`, and the "window shortcuts held while open" guard goes. Palettes open over the settings tab as over a terminal tab, and the settings entity keeps its state underneath. The stop that last had focus (its section's first stop when none did) is re-focused when a palette closes over it or the tab is shown again, as a terminal's focus handle is.
 
 ### 5. Previews across tabs
 
@@ -61,7 +61,7 @@ Previews already live on `Workspace` and apply to tabs that follow the previewed
 - **Shell:** `Workspace` (holding the entity, open, focus and close), `session.rs` (the skip) and the debug dump.
 - **UI:**
   - `SettingsDialog` renders as a tab body, without the overlay's backdrop, close button or modal frame.
-  - The face draws "Settings" in the global theme.
+  - The face draws "Settings" in the global theme as the live preview shows it (`Previews::global_theme`), like the tab's body and the strip.
 - **Platform and crates:** no platform code and no crate changes.
 - **Rules:** `fcis R1` (decisions in `tabs.rs`), `types R3` (ids, not positions), `railway R3` (no wildcard on `TabContent`) and `process R16` (closing the tab writes nothing, so it has no quit-path impact).
 
@@ -69,16 +69,17 @@ Previews already live on `Workspace` and apply to tabs that follow the previewed
 
 | Part | Follows (pinned reference) | Differences |
 |---|---|---|
-| Settings tab body (sections list beside content) | the existing settings panel, shadcn "Sidebar"-style section nav per `ui/README.md`; https://ui.shadcn.com/docs/components/sidebar | constraint: it fills the tab body where the dialog was a centred panel. Same components, no new ones. |
+| Settings tab body (sections list beside content) | the existing settings panel, shadcn "Sidebar"-style section nav per `ui/README.md`; https://ui.shadcn.com/docs/components/sidebar | constraint: it fills the tab body where the dialog was a centred panel. Same components, no new ones. `brindle-ui` has no Sidebar or page-surface component (its Tabs are horizontal only), so the body and section list keep the hand-set styling `design R5` lists for `src/settings_dialog.rs`; a Sidebar component is a gap for the user to answer (`design R3`), not part of this change. |
 | Removed close button | none | none |
 | Tab face "Settings" | existing tab face | none |
 
-No gaps to approve.
+One gap, named in the table: a Sidebar component for the settings tab, left to the user.
 
 ## Risks / Trade-offs
 
 - **[Many `.zones` call sites]** → The type change makes the compiler list every one. Each gets an explicit settings arm, and the Workspace window tests cover switching, moving and closing with the settings tab.
 - **[Previews persisting while you work in another tab]** could surprise. → Intended: it's how you see a theme on a real terminal. It ends when the settings tab closes or on Cancel.
+- **[The dialog's model is read once, when the tab opens]** It doesn't observe config reloads, so a long-lived settings tab can list stale profiles, themes or remotes after an external edit (Open Config now works while it is open). Writes stay surgical and the profile save guards its position and name. → Known limitation: closing and reopening the tab refreshes it. A refresh on reload when no editor is dirty is a follow-up.
 - **[Tests built around the overlay]** View tests, e2e cases and debug-hook docs reference the close button and `OverlayKind::Settings`. → They move to the tab in this change.
 
 ## Migration Plan

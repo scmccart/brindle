@@ -893,9 +893,9 @@ tab is not recorded when Brindle quits, so a restored window opens without it.
 The settings have six sections: Profiles, Remotes, Theme, Fonts, Clipboard and Usage. The section
 list is the first Tab stop (shift-tab from where the dialog opens):
 there up/down change the section at once (wrapping) and home/end go to the
-first or last, then tab goes into the section. ctrl-tab and ctrl-pagedown
-(next) and ctrl-shift-tab and ctrl-pageup (previous) change it from anywhere in
-the dialog. An editor with unsaved changes keeps its section until you save or
+first or last, then tab goes into the section. ctrl-tab, ctrl-pagedown,
+ctrl-shift-tab and ctrl-pageup switch the window's tabs there, as in any tab.
+An editor with unsaved changes keeps its section until you save or
 discard. It opens on Profiles.
 
 In the Theme section, the theme list has focus: up/down (and home/end) preview a

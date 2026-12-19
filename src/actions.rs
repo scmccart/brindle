@@ -794,10 +794,9 @@ pub(crate) fn default_bindings() -> Vec<KeyBinding> {
         // focused button reaches the button.
         KeyBinding::new("escape", brindle_ui::Dismiss, s),
         KeyBinding::new("enter", SettingsConfirm, s),
-        KeyBinding::new("ctrl-pagedown", SettingsSectionNext, s),
-        KeyBinding::new("ctrl-pageup", SettingsSectionPrev, s),
-        KeyBinding::new("ctrl-tab", SettingsSectionNext, s),
-        KeyBinding::new("ctrl-shift-tab", SettingsSectionPrev, s),
+        // ctrl-tab, ctrl-shift-tab, ctrl-pagedown and ctrl-pageup are the
+        // window's, here as in any tab: the sections change by up and down
+        // in the section list, or by a click.
         KeyBinding::new("alt-up", SettingsMoveUp, s),
         KeyBinding::new("alt-down", SettingsMoveDown, s),
         // The dialog's selects and checkbox keep their own keys (enter,
@@ -1698,17 +1697,18 @@ mod tests {
         for key in ["up", "down", "home", "end"] {
             assert_eq!(first(key, &button), None, "{key}");
         }
-        // The section list switches sections; the dialog's shortcuts stay.
+        // The section list switches sections; the window's tab keys reach
+        // the window from every stop of the dialog.
         let sections = stack(&["SettingsSections"]);
         assert_eq!(first("up", &sections), Some("brindle::SettingsSectionPrev"));
         assert_eq!(first("down", &sections), Some("brindle::SettingsSectionNext"));
         assert_eq!(first("home", &sections), Some("brindle::SettingsSectionFirst"));
         assert_eq!(first("end", &sections), Some("brindle::SettingsSectionLast"));
         for contexts in [&sections, &list, &button] {
-            assert_eq!(first("ctrl-tab", contexts), Some("brindle::SettingsSectionNext"));
-            assert_eq!(first("ctrl-shift-tab", contexts), Some("brindle::SettingsSectionPrev"));
-            assert_eq!(first("ctrl-pagedown", contexts), Some("brindle::SettingsSectionNext"));
-            assert_eq!(first("ctrl-pageup", contexts), Some("brindle::SettingsSectionPrev"));
+            assert_eq!(first("ctrl-tab", contexts), Some("brindle::NextTab"));
+            assert_eq!(first("ctrl-shift-tab", contexts), Some("brindle::PrevTab"));
+            assert_eq!(first("ctrl-pagedown", contexts), Some("brindle::NextTab"));
+            assert_eq!(first("ctrl-pageup", contexts), Some("brindle::PrevTab"));
         }
     }
 

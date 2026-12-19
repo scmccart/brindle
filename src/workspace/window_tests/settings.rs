@@ -83,7 +83,12 @@ fn opened(toml: &str) -> Window {
 /// The dialog opened and moved to the Theme section, the third (the e2e
 /// cases' `open_theme`).
 fn on_theme() -> Window {
-    let mut w = opened(CONFIG);
+    on_theme_of(CONFIG)
+}
+
+/// [`on_theme`] over the config `toml`.
+fn on_theme_of(toml: &str) -> Window {
+    let mut w = opened(toml);
     w.actions(&["settings_section_next", "settings_section_next"]);
     w
 }
@@ -292,15 +297,103 @@ fn the_window_stays_while_the_settings_are_its_last_tab_and_closes_with_them() {
     assert_eq!(w.windows_open(), 0, "the window closed with its last tab");
 }
 
+/// Ctrl-tab from the settings tab goes to the next tab, wrapping, as it does
+/// from any tab; ctrl-shift-tab goes to the previous one.
+#[test]
+fn ctrl_tab_from_the_settings_activates_the_next_tab() {
+    let mut w = Window::with_tabs(CONFIG, 2);
+    w.action("activate_tab_1");
+    w.action("open_settings");
+    assert_eq!(w.tabs(), (3, Some(1)));
+    w.keys("ctrl-tab");
+    assert_eq!(w.tabs(), (3, Some(2)), "ctrl-tab from the settings");
+    assert_eq!(w.focus(), "terminal");
+    w.action("activate_tab_2");
+    w.keys("ctrl-shift-tab");
+    assert_eq!(w.tabs(), (3, Some(0)), "ctrl-shift-tab from the settings");
+}
+
+/// The settings tab's face is the global theme's colours, as previewed: not
+/// a profile's own theme, and the preview's while one shows.
+#[test]
+fn the_settings_face_follows_the_global_theme_and_its_preview() {
+    let config = format!("{CONFIG}\n[[profiles]]\nname = \"Work\"\ntheme = \"gruvbox-dark\"\n");
+    let mut w = on_theme_of(&config);
+    let face = |w: &mut Window| -> Hsla {
+        w.ws.read_with(w.cx, |ws, cx| {
+            let tab = ws.tabs.iter().find(|tab| tab.settings_dialog().is_some()).expect("the settings tab");
+            tab.face_colors(&ws.previews, cx).0
+        })
+    };
+    let background = |theme: &str| -> Hsla { crate::theme::builtin_theme(theme).expect("a built-in theme").background.hsla() };
+    let custom = |hex: &str| -> Hsla { crate::theme::Color::parse(hex).expect("a color").hsla() };
+    assert_eq!(face(&mut w), custom(BACKGROUND), "the global theme, not the profile's");
+    assert_ne!(face(&mut w), background("gruvbox-dark"));
+    w.action("settings_down");
+    assert_eq!(face(&mut w), custom(ALT_BACKGROUND), "the preview");
+    w.action("settings_up");
+    assert_eq!(face(&mut w), custom(BACKGROUND), "the preview ended");
+}
+
+/// Ctrl-shift-pageup on the settings tab moves it one place left.
+#[test]
+fn the_settings_tab_moves_like_any_tab() {
+    let mut w = Window::with_tabs(CONFIG, 2);
+    w.action("open_settings");
+    assert_eq!(w.tab_titles(), ["Shell", "Shell", "Settings"].map(String::from));
+    w.keys("ctrl-shift-pageup");
+    assert_eq!(w.tab_titles(), ["Shell", "Settings", "Shell"].map(String::from));
+    assert_eq!(w.tabs(), (3, Some(1)), "it stays the active tab");
+}
+
+/// A split does nothing while the settings tab is active, and neither does
+/// Rename Tab, whose menu row is disabled.
+#[test]
+fn zone_and_rename_actions_do_nothing_on_the_settings_tab() {
+    let mut w = opened(CONFIG);
+    let before = w.shown();
+    for action in ["split_terminal_right", "split_terminal_down", "rename_tab"] {
+        w.action(action);
+        assert_eq!(w.tabs(), (2, Some(1)), "{action}");
+        assert_eq!(w.block("palette"), None, "{action} opened a prompt");
+        assert_eq!(w.shown(), before, "{action} changed the dialog");
+    }
+    w.action("activate_tab_1");
+    let zones = w.line("zones");
+    assert!(zones.as_deref().is_none_or(|zones| zones.contains("count=1")), "a zone opened: {zones:?}");
+    w.action("activate_tab_2");
+    w.action("open_tab_menu");
+    let header = w.block("menu").map(|(header, _)| header);
+    assert_eq!(
+        header.as_deref(),
+        Some("items=[Rename Tab]|Move Tab Left|[Move Tab Right]|-|Close Tab highlighted=none"),
+        "the settings tab's menu"
+    );
+}
+
+/// A new tab from the settings tab asks for no directory of its own: the
+/// profile's, else home, decides.
+#[test]
+fn a_new_tab_from_the_settings_asks_for_no_directory() {
+    use crate::zone_view::TestStarts;
+    let starts = TestStarts::fed();
+    let mut w = Window::with_starts(CONFIG, starts.starts());
+    w.action("open_settings");
+    w.keys("ctrl-shift-t");
+    let asked = starts.take_terminals();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(asked[0].cwd.is_none(), "a directory followed from the settings tab: {:?}", asked[0].cwd);
+}
+
 // ---- the dialog's sections, stops, and keys (task 7.3, e2e `settings-*`) ----
 
 /// `settings-sections`: the dialog opens on Profiles with the profile list
-/// focused, and nothing in its state names tmux; ctrl-tab, through the
-/// keymap, shows Remotes, then Theme, then Fonts with focus on its first field, then
+/// focused, and nothing in its state names tmux; the section-next action (down in the
+/// section list) shows Remotes, then Theme, then Fonts with focus on its first field, then
 /// Clipboard with focus on its first switch, then Usage with focus on its
 /// period, then wraps to Profiles.
 #[test]
-fn the_dialog_opens_on_profiles_and_ctrl_tab_steps_through_its_sections() {
+fn the_dialog_opens_on_profiles_and_the_section_action_steps_through_its_sections() {
     let mut w = opened(CONFIG);
     let shown = w.shown();
     assert!(
@@ -310,28 +403,28 @@ fn the_dialog_opens_on_profiles_and_ctrl_tab_steps_through_its_sections() {
     assert!(!shown.contains("tmux"), "the dialog's state names tmux: {shown}");
     assert_eq!(w.stop().as_deref(), Some("list"), "focus on open");
 
-    w.keys("ctrl-tab");
+    w.action("settings_section_next");
     let shown = w.shown();
-    assert!(shown.starts_with("section=Remotes mode=list selected=\"\" remotes=[]"), "after ctrl-tab: {shown}");
+    assert!(shown.starts_with("section=Remotes mode=list selected=\"\" remotes=[]"), "after the first step: {shown}");
     assert_eq!(w.stop().as_deref(), Some("list"), "focus on Remotes");
-    w.keys("ctrl-tab");
+    w.action("settings_section_next");
     let shown = w.shown();
-    assert!(shown.starts_with("section=Theme mode=list selected=\"e2e\""), "ctrl-tab twice: {shown}");
-    w.keys("ctrl-tab");
+    assert!(shown.starts_with("section=Theme mode=list selected=\"e2e\""), "step twice: {shown}");
+    w.action("settings_section_next");
     let shown = w.shown();
-    assert!(shown.starts_with("section=Fonts mode=form"), "ctrl-tab three times: {shown}");
+    assert!(shown.starts_with("section=Fonts mode=form"), "step three times: {shown}");
     assert_eq!(w.stop().as_deref(), Some("Terminal font"), "focus on Fonts");
-    w.keys("ctrl-tab");
+    w.action("settings_section_next");
     let shown = w.shown();
-    assert!(shown.starts_with("section=Clipboard mode=form"), "ctrl-tab four times: {shown}");
+    assert!(shown.starts_with("section=Clipboard mode=form"), "step four times: {shown}");
     assert_eq!(w.stop().as_deref(), Some("Copy on select"), "focus on Clipboard");
-    w.keys("ctrl-tab");
+    w.action("settings_section_next");
     let shown = w.shown();
-    assert!(shown.starts_with("section=Usage mode=form period=\"7 days\""), "ctrl-tab five times: {shown}");
+    assert!(shown.starts_with("section=Usage mode=form period=\"7 days\""), "step five times: {shown}");
     assert_eq!(w.stop().as_deref(), Some("Period"), "focus on Usage");
-    w.keys("ctrl-tab");
+    w.action("settings_section_next");
     let shown = w.shown();
-    assert!(shown.starts_with("section=Profiles mode=list"), "ctrl-tab six times: {shown}");
+    assert!(shown.starts_with("section=Profiles mode=list"), "step six times: {shown}");
 }
 
 /// `settings-tab-wrap`: in the profile editor, shift-tab from the name
@@ -673,44 +766,68 @@ fn a_built_in_theme_refuses_edit_and_delete_and_a_custom_one_edits() {
     assert_eq!(w.config_text(), CONFIG, "the theme list changed the config");
 }
 
-/// `settings-section-shortcuts`: ctrl-tab, ctrl-shift-tab, ctrl-pagedown,
-/// and ctrl-pageup, through the keymap, switch sections (wrapping) from
-/// every kind of stop, whose own key context could shadow them: the
-/// profile list, a select, a text field, the theme list, a button, the
-/// family combobox, the Size field, and two switches.
+/// `settings-tab-keys`: ctrl-tab, ctrl-shift-tab, ctrl-pagedown and
+/// ctrl-pageup, through the keymap, switch the window's tabs from every kind
+/// of stop in the settings tab, whose own key context could shadow them (the
+/// profile list, a select, a text field, the theme list, a button, the family
+/// combobox, the Size field and two switches), and leave the section as it
+/// was. The sections change with up and down in the section list.
 #[test]
-fn the_section_keys_switch_sections_from_every_kind_of_stop() {
+fn the_tab_keys_switch_tabs_from_every_kind_of_stop_in_the_settings() {
     // Fonts, two sections before the last, with focus on its first field;
     // Clipboard, the one before the last.
     const FONTS: [&str; 4] = ["open_settings", "settings_section_last", "settings_section_prev", "settings_section_prev"];
     const CLIPBOARD: [&str; 3] = ["open_settings", "settings_section_last", "settings_section_prev"];
     const THEME: [&str; 3] = ["open_settings", "settings_section_next", "settings_section_next"];
     let cases: [(&str, &[&str], &str, &str, &str); 11] = [
-        ("profile-list", &["open_settings"], "list", "ctrl-tab", "Remotes"),
-        ("select", &["open_settings", "settings_edit", "settings_next_field"], "Remote", "ctrl-tab", "Remotes"),
-        ("text-field", &["open_settings", "settings_edit"], "Name", "ctrl-pagedown", "Remotes"),
-        ("theme-list", &THEME, "list", "ctrl-shift-tab", "Remotes"),
-        ("theme-list-next", &THEME, "list", "ctrl-pagedown", "Fonts"),
-        ("button", &["open_settings", "settings_next_field"], "New", "ctrl-pageup", "Usage"),
-        ("combobox", &FONTS, "Terminal font", "ctrl-tab", "Clipboard"),
-        ("size-field", &[FONTS[0], FONTS[1], FONTS[2], FONTS[3], "settings_next_field"], "Size", "ctrl-shift-tab", "Theme"),
-        ("switch", &CLIPBOARD, "Copy on select", "ctrl-tab", "Usage"),
+        ("profile-list", &["open_settings"], "list", "ctrl-tab", "Profiles"),
+        ("select", &["open_settings", "settings_edit", "settings_next_field"], "Remote", "ctrl-tab", "Profiles"),
+        ("text-field", &["open_settings", "settings_edit"], "Name", "ctrl-pagedown", "Profiles"),
+        ("theme-list", &THEME, "list", "ctrl-shift-tab", "Theme"),
+        ("theme-list-next", &THEME, "list", "ctrl-pagedown", "Theme"),
+        ("button", &["open_settings", "settings_next_field"], "New", "ctrl-pageup", "Profiles"),
+        ("combobox", &FONTS, "Terminal font", "ctrl-tab", "Fonts"),
+        ("size-field", &[FONTS[0], FONTS[1], FONTS[2], FONTS[3], "settings_next_field"], "Size", "ctrl-shift-tab", "Fonts"),
+        ("switch", &CLIPBOARD, "Copy on select", "ctrl-tab", "Clipboard"),
         (
             "next-switch",
             &[CLIPBOARD[0], CLIPBOARD[1], CLIPBOARD[2], "settings_next_field"],
             "Right-click pastes",
             "ctrl-pageup",
-            "Fonts",
+            "Clipboard",
         ),
-        ("period", &["open_settings", "settings_section_last"], "Period", "ctrl-tab", "Profiles"),
+        ("period", &["open_settings", "settings_section_last"], "Period", "ctrl-tab", "Usage"),
     ];
-    for (label, actions, stop, key, want) in cases {
-        let mut w = Window::new(CONFIG);
+    for (label, actions, stop, key, section) in cases {
+        // Three tabs, the settings last and active: next wraps to the first,
+        // previous goes to the second.
+        let mut w = Window::with_tabs(CONFIG, 2);
+        w.action("activate_tab_2");
         w.actions(actions);
+        assert_eq!(w.tabs(), (3, Some(2)), "the {label}: the settings tab after the second");
         assert_eq!(w.stop().as_deref(), Some(stop), "the {label}'s stop before {key}");
         w.keys(key);
-        assert_eq!(w.section(), want, "{key} from the {label}: {}", w.shown());
+        let want = if matches!(key, "ctrl-tab" | "ctrl-pagedown") { 0 } else { 1 };
+        assert_eq!(w.tabs(), (3, Some(want)), "{key} from the {label}");
+        w.action("activate_tab_3");
+        assert_eq!(w.section(), section, "{key} from the {label} left the section: {}", w.shown());
+        assert_eq!(w.stop().as_deref(), Some(stop), "{key} from the {label} left the stop");
     }
+}
+
+/// The sections change with up and down in the section list (shift-tab from
+/// the first stop reaches it), and a click on a section.
+#[test]
+fn the_section_list_changes_sections_by_up_and_down() {
+    let mut w = opened(CONFIG);
+    w.keys("shift-tab");
+    assert_eq!(w.stop().as_deref(), Some("sections"));
+    w.keys("down");
+    assert_eq!(w.section(), "Remotes");
+    w.keys("end");
+    assert_eq!(w.section(), "Usage");
+    w.keys("up");
+    assert_eq!(w.section(), "Clipboard");
 }
 
 // ---- previews, cancel, and apply over the config file (task 7.4, e2e
@@ -719,7 +836,6 @@ fn the_section_keys_switch_sections_from_every_kind_of_stop() {
 // The tab's drawn colours are the terminal view's theme here; that a
 // restyle repaints the tab is `reload-theme-attached`'s, in e2e (design D6).
 
-/// The settings tab closed, with keyboard focus back on the terminal.
 /// The settings tab closed, as the tab's close does (`--action close_tab`).
 impl Window {
     fn close_settings(&mut self) {
@@ -814,6 +930,36 @@ fn apply_writes_the_theme_line_alone_and_the_reload_shows_it_on_the_tab() {
     assert!(w.shown().contains("section=Theme mode=list selected=\"e2e-alt\" active=\"e2e-alt\""), "after apply: {}", w.shown());
     assert_eq!(w.config_text(), CONFIG.replacen("theme = \"e2e\"", "theme = \"e2e-alt\"", 1), "the config after apply");
     assert_eq!(w.background(), ALT_BACKGROUND, "the tab after the reload");
+}
+
+/// An applied theme is the config's, no longer a preview: when the config's
+/// theme changes afterwards, the tabs that follow it show the new one.
+#[test]
+fn an_applied_theme_stops_being_a_preview() {
+    let mut w = on_theme();
+    w.actions(&["settings_down", "settings_confirm"]);
+    assert_eq!(w.background(), ALT_BACKGROUND, "applied");
+    assert!(w.ws.read_with(w.cx, |ws, _| ws.previews.theme.is_none()), "the applied theme is still a preview");
+    let light = crate::theme::builtin_theme("brindle-light").expect("a built-in theme");
+    w.rewrite_config(&CONFIG.replacen("theme = \"e2e\"", "theme = \"brindle-light\"", 1));
+    assert_eq!(w.background(), light.background.to_string(), "the config's new theme");
+}
+
+/// Choosing a theme in the profile editor, a palette over the tab and back:
+/// focus returns to the field it was on, not the editor's first.
+#[test]
+fn a_palette_over_an_editor_gives_focus_back_to_its_field() {
+    let mut w = editing_shell(CONFIG);
+    tab_to_theme(&mut w);
+    let stop = w.stop();
+    assert_eq!(stop.as_deref(), Some("Theme"));
+    w.keys("ctrl-shift-p");
+    assert!(w.block("palette").is_some());
+    w.keys("escape");
+    assert_eq!(w.stop(), stop, "focus after the palette");
+    w.action("activate_tab_1");
+    w.action("activate_tab_2");
+    assert_eq!(w.stop(), stop, "focus after another tab");
 }
 
 /// Picks `e2e-alt` in the profile editor's theme select, which has focus:

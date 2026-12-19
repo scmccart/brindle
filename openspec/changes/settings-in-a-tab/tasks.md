@@ -16,7 +16,7 @@
 ## 3. Settings in the tab
 
 - [x] 3.1 `OpenSettings` opens or focuses the settings tab (`settings_target`), remembering `opened_from`. Remove `OverlayKind::Settings`, its `Opens::Toggles` arm and the window-shortcut guard from `overlays.rs` and `workspace.rs`
-- [x] 3.2 Closing the settings tab runs the dialog's discard (end previews, drop edits, write nothing), then `remove_preferring(opened_from)`
+- [x] 3.2 Closing the settings tab ends the previews and drops the dialog with its edits (write nothing), then `remove_preferring(opened_from)`
 - [x] 3.3 `SettingsDialog` renders as a tab body: no backdrop, modal frame, close button or profile-list Close button. Escape in a list cancels or steps back without closing. Theme Apply, Fonts Apply and Clipboard Apply stay in their section
 - [x] 3.4 Re-focus the settings tab's focus handle when a palette closes over it. Its section, editor, edits and previews survive switching tabs and palettes
 - [x] 3.5 `--dump-screen-after` prints `--- settings` only while the settings tab is active. Rename `settings-field:close` out of the element names, and update `docs/reference/debug-hooks.md`
@@ -35,3 +35,11 @@
   - closing the only settings tab closes the window.
 - [x] 4.2 Update the existing settings view tests and e2e cases that use the close button, `OverlayKind::Settings` or "dialog closes" to the tab behaviour (`--action close_tab`)
 - [x] 4.3 Update `README.md` (settings), `docs/code-map.md` (`workspace.rs` tabs and overlays, the settings dialog entry) and `docs/manual-checks/README.md` if a check names the dialog
+
+## 5. Review findings
+
+- [x] 5.1 ctrl-tab, ctrl-shift-tab, ctrl-pagedown and ctrl-pageup switch tabs from the settings tab: drop their section bindings, update the keymap test, and add a window test for each key from every stop
+- [x] 5.2 Deltas for `profiles` and `accessibility`, and `settings-dialog` deltas for "Dialog sections", "Section list keyboard", "Live theme preview" and "Font preview"
+- [x] 5.3 The settings tab's face follows the live theme preview (`Previews::global_theme`); an applied theme stops being a preview once the reload holds it (`Previews::settle`)
+- [x] 5.4 A palette or another tab gives focus back to the stop that had it
+- [x] 5.5 Window tests for the face, Move Tab, split and Rename Tab doing nothing, the tab menu, and the new tab's directory

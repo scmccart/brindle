@@ -162,6 +162,8 @@ impl Tab {
     }
 
     /// The settings tab, which `subscriptions` keep in step with the window.
+    /// Its `origin` is not meaningful: `Message` only keeps it out of any
+    /// `Local` match, and the snapshot looks at the content first.
     fn settings(dialog: Entity<SettingsDialog>, subscriptions: Vec<Subscription>, cx: &mut App) -> Self {
         Self::of(TabContent::Settings(dialog), TabOrigin::Message, subscriptions, cx)
     }
@@ -169,7 +171,7 @@ impl Tab {
     fn of(content: TabContent, origin: TabOrigin, subscriptions: Vec<Subscription>, cx: &mut App) -> Self {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let mut tab = Self {
-id: TabId(NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
+            id: TabId(NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
             content,
             origin,
             bell: false,
@@ -247,22 +249,22 @@ id: TabId(NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
     }
 
     /// The active zone's theme, which the tab's face is drawn in; the global
-    /// theme for the settings tab.
-    fn theme(&self, cx: &App) -> Theme {
+    /// theme, as the preview shows it, for the settings tab.
+    fn theme(&self, previews: &Previews, cx: &App) -> Theme {
         match &self.content {
             TabContent::Zones(zones) => zones.read(cx).active_theme(),
-            TabContent::Settings(_) => Settings::get(cx).config.theme(None),
+            TabContent::Settings(_) => previews.global_theme(&Settings::get(cx).config),
         }
     }
 
     /// The colours of the tab's face in the strip, active or not: its
     /// active zone's background (the face's surface) and foreground (its
     /// text, icons and close button), following focus between zones; the
-    /// global theme's for the settings tab.
-    fn face_colors(&self, cx: &App) -> (Hsla, Hsla) {
+    /// global theme's, as previewed, for the settings tab.
+    fn face_colors(&self, previews: &Previews, cx: &App) -> (Hsla, Hsla) {
         match &self.content {
             TabContent::Zones(zones) => face_colors(zones.read(cx).active_zone().map(|zone| &zone.theme)),
-            TabContent::Settings(_) => face_colors(Some(&self.theme(cx))),
+            TabContent::Settings(_) => face_colors(Some(&self.theme(previews, cx))),
         }
     }
 
@@ -1107,19 +1109,36 @@ impl Workspace {
         self.insert_tab(tab, None, window, cx);
     }
 
+    /// The tab the next launch should show: the active one, or, while the
+    /// settings tab is active (it is not recorded), the tab it opened from
+    /// when that is still open.
+    fn restored_active(&self) -> Option<TabId> {
+        let active = self.active_tab()?;
+        match &active.content {
+            TabContent::Zones(_) => Some(active.id),
+            TabContent::Settings(_) => {
+                self.settings_from.filter(|from| self.tabs.iter().any(|tab| tab.id == *from)).or(Some(active.id))
+            }
+        }
+    }
+
     /// This window as session restore records it.
     pub fn snapshot(&self, window: &Window, cx: &App) -> WindowState {
         let mut tabs: Vec<SnapshotTab> = Vec::new();
         let mut active = None;
+        let shown = self.restored_active();
         for tab in &self.tabs {
-            if Some(tab.id) == self.strip.active() {
+            if Some(tab.id) == shown {
                 active = Some(tabs.len());
             }
             // The settings tab is never recorded (OpenSpec change
             // `settings-in-a-tab`, decision 6), whatever its origin.
-            let TabContent::Zones(zones) = &tab.content else {
-                tabs.push(SnapshotTab::Skip);
-                continue;
+            let zones = match &tab.content {
+                TabContent::Zones(zones) => zones,
+                TabContent::Settings(_) => {
+                    tabs.push(SnapshotTab::Skip);
+                    continue;
+                }
             };
             tabs.push(match tab.origin {
                 TabOrigin::Message => SnapshotTab::Skip,
@@ -1218,7 +1237,7 @@ impl Workspace {
 
     pub fn active_theme(&self, cx: &App) -> Theme {
         self.active_tab()
-            .map(|t| t.theme(cx))
+            .map(|t| t.theme(&self.previews, cx))
             .unwrap_or_else(|| Self::settings(cx).theme(None))
     }
 
@@ -3100,9 +3119,7 @@ impl Workspace {
         let dialog = cx.new(|cx| SettingsDialog::new(model, theme, window, cx));
         let subscription = cx.subscribe_in(&dialog, window, |this, _, event, _, cx| match event {
             SettingsEvent::Preview(theme) => {
-                // Selecting the config's own theme again (Cancel) previews
-                // nothing.
-                let preview = (*theme != Self::settings(cx).theme(None)).then(|| theme.clone());
+                let preview = Previews::theme_preview(theme, Self::settings(cx));
                 this.set_theme_preview(preview, cx)
             }
             // Deferred by GPUI, so the reload sees this window idle.
@@ -3272,6 +3289,8 @@ impl Workspace {
         for tab in &mut self.tabs {
             tab.refresh_title(cx);
         }
+        // An applied theme is no preview now the config holds it.
+        self.previews.settle(&config);
         self.apply_tab_themes(cx);
         // The reload made new settings, without the notices.
         self.put_notices_on_the_config_line(cx);
@@ -3447,9 +3466,9 @@ impl Workspace {
             }
             out.push_str(&agent);
         } else {
-            // The settings tab active: no screen or agent block, so the
-            // window's scale, which a check measuring pixels needs, stands
-            // in for the grid line's.
+            // No terminal and no agent block (the settings tab, or a tab
+            // that only shows a message), so the window's scale, which a
+            // check measuring pixels needs, stands in for the grid line's.
             out.push_str(&describe_fonts(cx));
             out.push_str(&format!("--- scale {scale}\n"));
         }
@@ -3610,7 +3629,7 @@ impl Workspace {
             .tabs
             .iter()
             .map(|tab| {
-                let (surface, text) = tab.face_colors(cx);
+                let (surface, text) = tab.face_colors(&self.previews, cx);
                 let mut trigger = TabTrigger::new(tab_trigger_id(tab.id), tab.title.clone())
                     .maybe_description(tab_description(tab.status, tab.bell, tab.progress, tab.badge.as_ref()))
                     .closable(true)
@@ -3638,7 +3657,7 @@ impl Workspace {
                 // face: a yellow warning icon for an elevation, its muted
                 // text otherwise.
                 if let Some(badge) = &tab.badge {
-                    trigger = trigger.badge(ui_badge(badge, &tab.theme(cx)));
+                    trigger = trigger.badge(ui_badge(badge, &tab.theme(&self.previews, cx)));
                 }
                 trigger
             })

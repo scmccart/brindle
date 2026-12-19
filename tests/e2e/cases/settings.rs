@@ -29,9 +29,9 @@ const LIST_RING: ((f32, f32), (f32, f32)) = ((300.0, 960.0), (100.0, 620.0));
 
 /// The profile list shows its ring when the dialog opens; a pointer press
 /// hides it and a key (tab to the first button, then shift-tab back) shows
-/// it again. After ctrl-pagedown to Theme, the theme list has focus with
-/// its ring, and after ctrl-pageup back to Profiles the profile list shows
-/// it again.
+/// it again. After the section action twice to Theme, the theme list has
+/// focus with its ring, and after the previous-section action twice back to
+/// Profiles and shift-tab, tab the profile list shows it again.
 // Holds the join for: settings-list-stop's ring share (docs/reference/e2e-audit-ledger.md).
 pub fn focus_rings(ctx: &Ctx) -> Result<Outcome> {
     let shots = Shots::default();
@@ -39,10 +39,13 @@ pub fn focus_rings(ctx: &Ctx) -> Result<Outcome> {
     run = shots.after(run, ctx, 1, "profiles-open");
     run = shots.after(run.modality("pointer"), ctx, 2, "profiles-pointer");
     run = shots.after(run.key("tab").key("shift-tab"), ctx, 4, "profiles-tabbed");
-    run = shots.after(run.key("ctrl-pagedown"), ctx, 5, "theme");
-    run = shots.after(run.modality("pointer"), ctx, 6, "theme-pointer");
-    run = shots.after(run.key("ctrl-pageup"), ctx, 7, "profiles-back");
-    let out = run.dump_at(step_time(7) + 0.8).run()?;
+    run = shots.after(run.action("settings_section_next").action("settings_section_next"), ctx, 6, "theme");
+    run = shots.after(run.modality("pointer"), ctx, 7, "theme-pointer");
+    // Actions leave the pointer modality as it is: shift-tab and tab (the
+    // section list and back to the list) are the key presses that show the ring.
+    run = run.action("settings_section_prev").action("settings_section_prev");
+    run = shots.after(run.key("shift-tab").key("tab"), ctx, 11, "profiles-back");
+    let out = run.dump_at(step_time(11) + 0.8).run()?;
     let settings = out.dump.settings.as_deref().unwrap_or("");
     ensure!(settings.starts_with("section=Profiles mode=list"), "dialog state: {settings:?}");
     ensure!(

@@ -28,6 +28,28 @@ impl Previews {
         }
     }
 
+    /// The global theme as the window shows it: the previewed one, else
+    /// `config`'s. The settings tab's face and the chrome follow it.
+    pub fn global_theme(&self, config: &Config) -> Theme {
+        self.theme.clone().unwrap_or_else(|| config.theme(None))
+    }
+
+    /// The preview a theme the dialog selects stands for: none when it is
+    /// the config's own theme (Cancel selects it again), so nothing is left
+    /// to end.
+    pub fn theme_preview(selected: &Theme, config: &Config) -> Option<Theme> {
+        (*selected != config.theme(None)).then(|| selected.clone())
+    }
+
+    /// Drops the theme preview a reloaded `config` has caught up with: the
+    /// theme Apply just wrote is no preview any more, so a later change of
+    /// the config's theme shows on the tabs that follow it.
+    pub fn settle(&mut self, config: &Config) {
+        if self.theme.as_ref().is_some_and(|theme| *theme == config.theme(None)) {
+            self.theme = None;
+        }
+    }
+
     /// A tab's profile, or the preview of it when it is the one being
     /// edited (names match ignoring case, as profile lookups do).
     pub fn profile_for<'a>(&'a self, profile: &'a Profile) -> &'a Profile {
@@ -84,6 +106,38 @@ mod tests {
         assert!(std::ptr::eq(Previews::default().profile_for(&work), &work));
         // Its theme then comes from the preview too.
         assert_eq!(previews.theme_for(previews.profile_for(&work), &config()), theme("solarized-dark"));
+    }
+
+    /// The settings tab's face and the chrome show the previewed global
+    /// theme, else the config's.
+    #[test]
+    fn the_global_theme_is_the_preview_else_the_configs() {
+        assert_eq!(Previews::default().global_theme(&config()), theme("brindle-dark"));
+        let previewing = Previews { theme: Some(theme("tokyo-night")), profile: None };
+        assert_eq!(previewing.global_theme(&config()), theme("tokyo-night"));
+    }
+
+    /// Selecting the config's own theme again is no preview.
+    #[test]
+    fn the_configs_own_theme_is_no_preview() {
+        assert_eq!(Previews::theme_preview(&theme("brindle-dark"), &config()), None);
+        assert_eq!(Previews::theme_preview(&theme("tokyo-night"), &config()), Some(theme("tokyo-night")));
+    }
+
+    /// After an Apply the reloaded config holds the previewed theme, which
+    /// then stops being a preview; a different preview stays.
+    #[test]
+    fn a_reload_that_caught_up_ends_the_theme_preview() {
+        let mut previews = Previews { theme: Some(theme("tokyo-night")), profile: None };
+        previews.settle(&config());
+        assert_eq!(previews.theme, Some(theme("tokyo-night")), "the config still differs");
+        let mut applied = config();
+        applied.theme = "tokyo-night".into();
+        previews.settle(&applied);
+        assert_eq!(previews.theme, None);
+        let mut other = config();
+        other.theme = "gruvbox-dark".into();
+        assert_eq!(previews.global_theme(&other), theme("gruvbox-dark"), "a later change shows");
     }
 
     #[test]

@@ -1031,6 +1031,9 @@ pub struct SettingsDialog {
     placed_for: View,
     /// The focused handle an editor last scrolled into view.
     scrolled_to: Option<FocusHandle>,
+    /// The stop that last had focus, which a palette or another tab over the
+    /// settings tab gives it back to ([`Self::resting_focus`]).
+    last_stop: Option<FocusHandle>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsDialog {}
@@ -1082,10 +1085,12 @@ impl FocusStops for SettingsDialog {
 
 impl SettingsDialog {
     /// Where focus goes when the settings tab is shown or a palette that
-    /// opened over it closes: its section's first stop (the profile list on
-    /// opening), as a list or an editor that opens later takes it.
+    /// opened over it closes: the stop that last had it, while that is still
+    /// a stop of the view shown, else the view's first stop (the profile
+    /// list on opening), as a list or an editor that opens later takes it.
     pub fn resting_focus(&self, cx: &App) -> FocusHandle {
-        self.default_focus(cx)
+        let stops = self.stops(cx);
+        self.last_stop.clone().filter(|stop| stops.contains(stop)).unwrap_or_else(|| self.default_focus(cx))
     }
 
     pub fn new(model: Model, theme: Theme, _window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -1135,6 +1140,7 @@ impl SettingsDialog {
             usage_scroll: ScrollHandle::new(),
             placed_for,
             scrolled_to: None,
+            last_stop: None,
         }
     }
 
@@ -1380,6 +1386,9 @@ impl SettingsDialog {
         let focused = window.focused(cx);
         if focused == self.scrolled_to {
             return;
+        }
+        if let Some(stop) = focused.clone().filter(|f| self.stops(cx).contains(f)) {
+            self.last_stop = Some(stop);
         }
         match brindle_ui::modality(window, cx) {
             brindle_ui::Modality::Pointer => {
