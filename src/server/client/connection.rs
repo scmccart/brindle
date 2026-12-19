@@ -3719,6 +3719,30 @@ impl Running {
         self.background_request(|req| ToCore::AgentWatch(client::AgentWatch { req, session, thread }))
     }
 
+    /// Asks the core to read the session's agent's limits by its own CLI
+    /// (`QUOTA_READ` naming the session, OpenSpec change
+    /// `agents-usage-antigravity`, decision 4): a read reaches the
+    /// conversation's `details.quota`, so the `QUOTA` answering is let go.
+    /// Only on a link up whose `WELCOME` offered quota
+    /// ([`NotSent::NotOffered`]), and never held for the next link
+    /// ([`NotSent::LinkDown`]): the zone asks again when it is next shown.
+    pub fn ask_quota(&self) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        let mut state = self.conn.state.lock();
+        state.shown(self.id, self.key.as_ref()).ok_or(NotSent::Gone)?;
+        match state.link {
+            LinkPhase::Up(Negotiated { quota: true, .. }) => {}
+            LinkPhase::Up(Negotiated { quota: false, .. }) => return Err(NotSent::NotOffered),
+            LinkPhase::NeverUp | LinkPhase::Down(_) => return Err(NotSent::LinkDown),
+        }
+        let req = self.conn.req();
+        // Nobody waits on the answer: its reply goes nowhere.
+        let (reply, _) = mpsc::sync_channel(1);
+        state.requests.insert(req, Pending::queued(Waiting::Quota(reply)));
+        self.conn.send(ToCore::QuotaRead(client::QuotaRead { req, session: Some(session), readers: Vec::new() }));
+        Ok(req)
+    }
+
     /// Asks the agent to stop background task `task` (`AGENT_STOP_TASK`,
     /// decision 8): `OK` once the agent stopped it, else a refusal saying
     /// why; as [`Running::watch`], only where offered and never held.

@@ -289,6 +289,10 @@ impl Real {
 
     /// As [`Real::with_request`], the zone as `zone` says.
     fn start(core: RealCore, files: Files, request: crate::agent::spawn::AgentSpawnRequest, zone: Setup) -> Self {
+        // A zone running Antigravity's `agy` says so, so it asks for its
+        // limits (`agents-usage-antigravity`); any other runs `fake-acp`.
+        let names_agy = brindle_remote_protocol::client::names_agy(&request.command);
+        let command = if names_agy { request.command.clone() } else { "fake-acp".to_string() };
         let mut app = app();
         let config = match zone.agent {
             Some(keys) => format!("[agent]\n{keys}\n\n{}", zone.profile),
@@ -314,7 +318,7 @@ impl Real {
         let agent = app.new(|cx| {
             let requests = Box::new(AgentLink::of(session)) as Box<dyn Requests>;
             let model = ChatModel::new("Fake", first);
-            Agent::from_parts(model, feed, Some(requests), "fake-acp".into(), Host::Local, None, connect, cx)
+            Agent::from_parts(model, feed, Some(requests), command, Host::Local, None, connect, cx)
         });
         let (view, cx) = Self::window(&mut app, &agent);
         Self { core, connection, files, kinds, ran, agent, view, cx }

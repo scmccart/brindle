@@ -23,12 +23,12 @@ Before starting:
 
 ## 4. Brindle's client and model
 
-- [ ] 4.1 Add `PoolScope::Group`, group matching and `QuotaAsk` to `src/agent/model/quota.rs` (decisions 4 and 6). Verify with unit tests: `gemini-3-pro` matches `Gemini Models`, `claude-sonnet-5-5` and `gpt-5` match `Claude and GPT models`; another group shown only when marked; a window with no reset left out of the zone; `QuotaAsk` asks when shown and at a shown turn's end, never hidden, at most once in 60 s.
+- [x] 4.1 Add `PoolScope::Group`, group matching and `QuotaAsk` to `src/agent/model/quota.rs` (decisions 4 and 6). Verify with unit tests: `gemini-3-pro` matches `Gemini Models`, `claude-sonnet-5-5` and `gpt-5` match `Claude and GPT models`; another group shown only when marked; a window with no reset left out of the zone; `QuotaAsk` asks when shown and at a shown turn's end, never hidden, at most once in 60 s.
 - [ ] 4.2 Name Antigravity profiles in the Usage section's `QUOTA_READ` (`reader_of` over the host's agent profiles) and show a profile's failure (`UsageModel`). Verify with unit tests of the readers chosen per host and of a failure entry with and without a kept read.
 
 ## 5. The views
 
-- [ ] 5.1 Send the zone's ask from `src/agent/view.rs` on show and on a shown turn's end, and draw the group windows through `ContextUsage` (approved gap G10). Verify with a view test in `src/agent/view/tests/` (a GPUI test window, the fake ACP agent named as Antigravity, the core with a fake `agy`): the card shows the current model's group; a hidden zone asks nothing.
+- [x] 5.1 Send the zone's ask from `src/agent/view.rs` on show and on a shown turn's end, and draw the group windows through `ContextUsage` (approved gap G10). Verify with a view test in `src/agent/view/tests/` (a GPUI test window, the fake ACP agent named as Antigravity, the core with a fake `agy`): the card shows the current model's group; a hidden zone asks nothing.
 - [ ] 5.2 Show a failed read as an Alert (https://ui.shadcn.com/docs/components/alert) inside the profile's ItemGroup in the Usage section. Verify with a view test on a real core with a fake `agy` that exits 1.
 
 ## 6. Manual checks and docs

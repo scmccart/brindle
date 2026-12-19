@@ -124,6 +124,8 @@ pub use limits::EpochSeconds;
 pub use limits::{LimitWindow, WindowStatus, claude_limits, codex_limits, time_left};
 // And the agent's quota, every pool (OpenSpec change `agents-quota-status`).
 pub use quota::{STALE_AFTER, SectionPool, section_pools};
+// When a zone asks for Antigravity's limits (`agents-usage-antigravity`).
+pub use quota::QuotaAsk;
 #[cfg(test)]
 pub use limits::LimitSection;
 #[cfg(test)]
@@ -465,7 +467,8 @@ impl ChatModel {
         self.session.life()
     }
 
-    #[cfg(test)]
+    /// The conversation's turn: a zone asking for its agent's limits at a
+    /// turn's end reads it (`agents-usage-antigravity`).
     pub fn turn(&self) -> &TurnState {
         self.session.turn()
     }

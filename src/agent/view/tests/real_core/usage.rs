@@ -361,3 +361,84 @@ fn copilot_credits_show_in_the_cost_row() {
     assert_eq!(real.prompts_sent(), ["one", "two"]);
     real.stop();
 }
+
+/// OpenSpec change `agents-usage-antigravity`, task 5.1: an agent named as
+/// Antigravity run through a fake `agy` (a shell script, so a Linux case),
+/// its model `gemini-3-pro`: a turn that ends while the window is
+/// inactive asks nothing; the window activated, the zone asks, the core
+/// runs `agy usage --json`, and the Context card shows the Gemini group's
+/// windows by its label, not the other group's.
+#[cfg(unix)]
+#[test]
+fn antigravitys_group_fills_the_context_card_once_shown_and_a_hidden_zone_asks_nothing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let (five, week) = (now + 2 * 3_600 + 600, now + 3 * 86_400 + 3_600);
+    let Some(core) = RealCore::new("agy") else {
+        return;
+    };
+    let files = Files { work: core.work().to_path_buf() };
+    let bucket = |id: &str, window: &str, remaining: f64, reset: u64| {
+        serde_json::json!({"id": id, "name": id, "window": window, "remaining_fraction": remaining, "reset_time": utc(reset)})
+    };
+    let usage = serde_json::json!({"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [
+        {"name": "Gemini Models", "buckets": [bucket("gemini-weekly", "weekly", 0.27, week), bucket("gemini-5h", "5h", 0.79, five)]},
+        {"name": "Claude and GPT models", "buckets": [bucket("3p-weekly", "weekly", 0.5, week)]},
+    ]}}});
+    std::fs::write(files.work.join("usage.json"), usage.to_string()).unwrap();
+    let bin = files.work.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let agy = bin.join("agy");
+    let calls = files.work.join("calls");
+    std::fs::write(
+        &agy,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in\nusage) echo \"$*\" >> '{}'; /bin/cat '{}'; exit 0;;\nesac\nexec '{}' \"$@\"\n",
+            calls.display(),
+            files.work.join("usage.json").display(),
+            core.fake_agent().display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let options = serde_json::json!([{"id": "model", "name": "Model", "category": "model", "type": "select",
+        "currentValue": "gemini-3-pro", "options": [{"value": "gemini-3-pro", "name": "Gemini 3 Pro"}]}]);
+    let script = core.agent_script(&[
+        format!("record {}", files.received().display()),
+        "expect initialize".into(),
+        r#"respond {"protocolVersion":1,"agentInfo":{"name":"Antigravity ACP Server","version":"1.0"}}"#.into(),
+        "expect session/new".into(),
+        format!("respond {}", serde_json::json!({"sessionId": "s1", "configOptions": options})),
+        "expect session/prompt".into(),
+        says("done"),
+        stop("end_turn"),
+        wait_file(&files.gate("never")),
+    ]);
+    let mut request = core.agent_request(&script);
+    request.command = agy.display().to_string();
+    request.env.insert("PATH".into(), format!("{}:/usr/bin:/bin", bin.display()));
+    let mut real = Real::with_request(core, files, request, Some("hi"), None);
+    real.cx.deactivate_window();
+    real.until_running();
+    real.until(&[ENDED]);
+    let agent = real.agent.clone();
+    assert!(!real.cx.update(|_, cx| agent.read(cx).quota_asked()), "a hidden zone asks nothing");
+    assert!(!calls.exists(), "nothing ran");
+
+    real.cx.update(|window, _| window.activate_window());
+    real.cx.run_until_parked();
+    real.until(&["source=quota"]);
+    let view = real.view.clone();
+    let card = real.cx.update(|_, cx| view.read(cx).agent.read(cx).model().context(wall_now()).map(context_values_of));
+    let sections: Vec<(String, String)> =
+        card.expect("a Context").limits.into_iter().map(|limit| (limit.name.to_string(), limit.label.to_string())).collect();
+    assert_eq!(
+        sections,
+        [
+            ("Gemini Models Week".to_string(), "73% \u{b7} resets 3d".to_string()),
+            ("Gemini Models 5h".to_string(), "21% \u{b7} resets 2h".to_string()),
+        ]
+    );
+    assert_eq!(std::fs::read_to_string(&calls).unwrap(), "usage --json\n");
+    real.stop();
+}

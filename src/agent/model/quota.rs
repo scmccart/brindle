@@ -10,8 +10,8 @@
 use super::limits::{EpochSeconds, LimitSection, LimitWindow, Limits, Share, WindowName, WindowStatus, claude_limits, codex_limits, time_left};
 use super::usage::{HIGH_USAGE_PERCENT, UsageLevel};
 use crate::agent::transcript::{
-    LimitHit, MeterStatus, Nano, PoolState, QuotaAmounts, QuotaMeter, QuotaPool, QuotaSnapshot, QuotaUnit, SessionDetails,
-    WindowLength,
+    LimitHit, MeterStatus, Nano, PoolState, QuotaAmounts, QuotaMeter, QuotaPool, QuotaSnapshot, QuotaSource, QuotaUnit,
+    SessionDetails, TurnState, WindowLength,
 };
 
 /// How old a quota read may be before its windows say when it was read,
@@ -32,8 +32,39 @@ pub enum PoolScope {
     Model(String),
     /// Use past the plan, paid by amount.
     Extra,
+    /// A group of models sharing their windows, named by its label
+    /// (`Gemini Models`): every pool Antigravity's CLI read (OpenSpec
+    /// change `agents-usage-antigravity`, decision 6).
+    Group(String),
     /// A pool the agent's table doesn't name: shown as `Plan` is.
     Other,
+}
+
+/// What `pool` of `quota` counts: a group's, for a read by Antigravity's
+/// CLI, else by the agent's table ([`scope_of`]).
+fn scope_in(quota: &QuotaSnapshot, agent: &str, pool: &QuotaPool) -> PoolScope {
+    match quota.source {
+        QuotaSource::AgyCli => PoolScope::Group(pool.label.clone().unwrap_or_else(|| pool.id.clone())),
+        QuotaSource::Acp | QuotaSource::Other(_) => scope_of(agent, pool),
+    }
+}
+
+/// The words a group's label names its models by: its words in lower
+/// case, `models` and `and` dropped (`Claude and GPT models`: `claude`,
+/// `gpt`).
+fn group_words(label: &str) -> Vec<String> {
+    label
+        .split(|c: char| !c.is_alphanumeric())
+        .map(str::to_lowercase)
+        .filter(|word| !word.is_empty() && word != "models" && word != "and")
+        .collect()
+}
+
+/// Whether model `model` (the conversation's current model value) is one
+/// of group `label`'s: it holds one of the group's words.
+pub fn in_group(label: &str, model: &str) -> bool {
+    let model = model.to_lowercase();
+    group_words(label).iter().any(|word| model.contains(word.as_str()))
 }
 
 /// The agents whose pools have a table.
@@ -129,7 +160,7 @@ pub fn zone_windows(from: &LimitsFrom, agent: &str, model: Option<&str>) -> Zone
     let mut windows = Vec::new();
     let mut extras = Vec::new();
     for pool in &quota.pools {
-        match scope_of(agent, pool) {
+        match scope_in(quota, agent, pool) {
             PoolScope::Plan | PoolScope::Other => {
                 windows.extend(pool.meters.iter().map(|meter| window_of(meter, window_name(meter))));
             }
@@ -137,6 +168,12 @@ pub fn zone_windows(from: &LimitsFrom, agent: &str, model: Option<&str>) -> Zone
                 let current = model.is_some_and(|model| model.to_lowercase().contains(&name.to_lowercase()));
                 if current || pool.meters.iter().any(marked) {
                     windows.extend(model_windows(pool, &name));
+                }
+            }
+            PoolScope::Group(label) => {
+                let current = model.is_some_and(|model| in_group(&label, model));
+                if current || pool.meters.iter().any(marked) {
+                    windows.extend(group_windows(pool, &label));
                 }
             }
             PoolScope::Extra => {
@@ -162,6 +199,12 @@ fn model_windows<'a>(pool: &'a QuotaPool, name: &str) -> impl Iterator<Item = Li
         let shown = if alone { label.clone() } else { format!("{label} {}", window_name(meter)) };
         window_of(meter, shown)
     })
+}
+
+/// A group's windows, read by its label and the window's length
+/// (`Gemini Models 5h`).
+fn group_windows<'a>(pool: &'a QuotaPool, label: &'a str) -> impl Iterator<Item = LimitWindow> + 'a {
+    pool.meters.iter().map(move |meter| window_of(meter, format!("{label} {}", window_name(meter))))
 }
 
 /// Whether a meter warns of itself: its status, or its share.
@@ -259,10 +302,12 @@ pub fn section_pools(quota: &QuotaSnapshot, agent: &str) -> Vec<SectionPool> {
         .iter()
         .map(|pool| {
             let timed = |window: &LimitWindow| window.used.is_some() || window.resets_at.is_some();
-            let windows: Vec<LimitWindow> = match scope_of(agent, pool) {
+            let windows: Vec<LimitWindow> = match scope_in(quota, agent, pool) {
                 PoolScope::Model(name) => model_windows(pool, &name).filter(timed).collect(),
-                // A meter read as an amount isn't a window too.
-                PoolScope::Plan | PoolScope::Extra | PoolScope::Other => pool
+                // A meter read as an amount isn't a window too. A group's
+                // windows are named by their length alone, under the
+                // pool's name.
+                PoolScope::Plan | PoolScope::Extra | PoolScope::Group(_) | PoolScope::Other => pool
                     .meters
                     .iter()
                     .filter(|meter| extra_section(meter).is_none())
@@ -280,6 +325,76 @@ pub fn section_pools(quota: &QuotaSnapshot, agent: &str) -> Vec<SectionPool> {
             }
         })
         .collect()
+}
+
+/// The shortest time between two of a zone's asks for its limits.
+pub const ASK_EVERY: u64 = 60;
+
+/// When a zone asks its host to read its agent's limits by the agent's
+/// own CLI (OpenSpec change `agents-usage-antigravity`, decision 4): only
+/// for Antigravity (its program is `agy`), when the zone is shown and when
+/// a turn ends while it is shown, never while hidden, and at most once an
+/// [`ASK_EVERY`]. Pure: the view says what happened and when (`fcis R2`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QuotaAsk {
+    /// The agent's limits are read this way.
+    reads: bool,
+    /// When it last asked.
+    last: Option<EpochSeconds>,
+    /// A turn runs, as the zone last saw.
+    running: bool,
+}
+
+impl QuotaAsk {
+    /// The asks of a zone whose agent runs `program`.
+    pub fn for_program(program: &str) -> Self {
+        Self { reads: brindle_remote_protocol::client::names_agy(program), last: None, running: false }
+    }
+
+    /// The zone's agent runs `program` now (a restart or a continue may
+    /// run another profile's).
+    pub fn set_program(&mut self, program: &str) {
+        self.reads = brindle_remote_protocol::client::names_agy(program);
+    }
+
+    /// The conversation's turn is `turn` now: whether a turn that ran
+    /// ended (or failed) since the last look, for an agent read this way.
+    pub fn turn_is(&mut self, turn: &TurnState) -> bool {
+        let (running, ended) = match turn {
+            TurnState::Working | TurnState::Blocked | TurnState::Cancelling => (true, false),
+            TurnState::Ended { .. } | TurnState::Failed { .. } => (false, self.running),
+            TurnState::Idle => (false, false),
+        };
+        self.running = running;
+        ended && self.reads
+    }
+
+    /// The zone was shown at `now`: whether it asks.
+    pub fn shown(&self, now: EpochSeconds) -> bool {
+        self.due(now)
+    }
+
+    /// A turn ended at `now`, the zone `shown` or not: whether it asks.
+    pub fn turn_ended(&self, shown: bool, now: EpochSeconds) -> bool {
+        shown && self.due(now)
+    }
+
+    /// Whether an ask went.
+    #[cfg(test)]
+    pub fn asked(&self) -> bool {
+        self.last.is_some()
+    }
+
+    /// The ask went at `now`: the next waits [`ASK_EVERY`]. One that
+    /// couldn't go (no link, no session yet) isn't counted.
+    pub fn sent(&mut self, now: EpochSeconds) {
+        self.last = Some(now);
+    }
+
+    fn due(&self, now: EpochSeconds) -> bool {
+        // A clock set back asks again rather than waiting it out.
+        self.reads && self.last.is_none_or(|last| now.0.checked_sub(last.0).is_none_or(|age| age >= ASK_EVERY))
+    }
 }
 
 /// What a window from a read at `observed_at` adds at `now` (spec "A limit
@@ -416,6 +531,87 @@ mod tests {
         assert_eq!(scope_of(CODEX, &pool("codex")), PoolScope::Plan);
         assert_eq!(scope_of("codex-acp", &pool("credits")), PoolScope::Extra);
         assert_eq!(scope_of("Copilot", &pool("plan")), PoolScope::Other, "a new agent's pools show in full");
+    }
+
+    /// Antigravity's two groups as `agy usage` reads them, Gemini's
+    /// five-hour window at `gemini` tenths, the other group's five-hour one
+    /// with no reset (its share is whole).
+    fn agy(gemini: u32) -> QuotaSnapshot {
+        let mut meter_without_reset = meter("Five Hour Limit Remaining", "PT5H", 0, 0, "");
+        meter_without_reset.as_object_mut().unwrap().remove("resets_at");
+        QuotaSnapshot::from_value(&json!({"source": "agy_cli", "observed_at": NOW, "pools": [
+            {"id": "Gemini Models", "label": "Gemini Models", "meters": [
+                meter("Weekly Limit Remaining", "P7D", 730, 4 * 86_400, ""),
+                meter("Five Hour Limit Remaining", "PT5H", gemini, 3_600, ""),
+            ]},
+            {"id": "Claude and GPT models", "label": "Claude and GPT models", "meters": [
+                meter("Weekly Limit Remaining", "P7D", 500, 86_400, ""),
+                meter_without_reset,
+            ]},
+        ]}))
+        .expect("a snapshot")
+    }
+
+    #[test]
+    fn a_models_group_is_named_by_its_labels_words() {
+        assert!(in_group("Gemini Models", "gemini-3-pro"));
+        assert!(in_group("Claude and GPT models", "claude-sonnet-5-5"));
+        assert!(in_group("Claude and GPT models", "gpt-5"));
+        assert!(!in_group("Gemini Models", "claude-opus-5-5-low"));
+        assert!(!in_group("Claude and GPT models", "gemini-4-neon-high"), "`and` and `models` name nothing");
+        assert_eq!(group_words("Claude and GPT models"), ["claude", "gpt"]);
+    }
+
+    #[test]
+    fn antigravitys_groups_show_under_their_model_or_when_marked() {
+        let quota = agy(210);
+        let under_gemini = zone_windows(&LimitsFrom::Quota(&quota), "Antigravity ACP Server", Some("gemini-3-pro"));
+        assert_eq!(names(&under_gemini), ["Gemini Models Week", "Gemini Models 5h"]);
+        assert_eq!(labels(&under_gemini), ["Gemini Models Week 73% · resets 4d", "Gemini Models 5h 21% · resets 1h"]);
+        // The other group's window with no reset is left out of the zone.
+        let under_claude = zone_windows(&LimitsFrom::Quota(&quota), "Antigravity ACP Server", Some("claude-sonnet-5-5"));
+        assert_eq!(names(&under_claude), ["Claude and GPT models Week", "Claude and GPT models 5h"]);
+        assert_eq!(labels(&under_claude), ["Claude and GPT models Week 50% · resets 1d"]);
+        // Another group shows only when marked.
+        let marked = zone_windows(&LimitsFrom::Quota(&agy(950)), "Antigravity ACP Server", Some("gpt-5"));
+        assert_eq!(names(&marked)[..2], ["Gemini Models Week", "Gemini Models 5h"]);
+        assert_eq!(names(&zone_windows(&LimitsFrom::Quota(&quota), "Antigravity ACP Server", None)), Vec::<String>::new());
+        // The section shows every group, its windows by their length.
+        let section = section_pools(&quota, "Antigravity ACP Server");
+        assert_eq!(section[0].name, "Gemini Models");
+        assert_eq!(section[0].windows.iter().map(|window| window.name.0.as_str()).collect::<Vec<_>>(), ["Week", "5h"]);
+        assert_eq!(section[1].windows.len(), 2, "the section shows the window with no reset");
+    }
+
+    #[test]
+    fn a_zone_asks_for_antigravitys_limits_when_shown_and_at_a_shown_turns_end_once_a_minute() {
+        let mut ask = QuotaAsk::for_program("/usr/local/bin/agy");
+        assert!(ask.shown(EpochSeconds(NOW)));
+        assert!(ask.shown(EpochSeconds(NOW + 1)), "an ask that couldn't go isn't counted");
+        ask.sent(EpochSeconds(NOW));
+        assert!(!ask.turn_ended(true, EpochSeconds(NOW + 59)), "at most once a minute");
+        assert!(!ask.turn_ended(false, EpochSeconds(NOW + 60)), "never while hidden");
+        assert!(ask.turn_ended(true, EpochSeconds(NOW + 60)));
+        ask.sent(EpochSeconds(NOW + 60));
+        assert!(!ask.shown(EpochSeconds(NOW + 61)));
+        assert!(ask.shown(EpochSeconds(NOW + 200)));
+        assert!(ask.shown(EpochSeconds(NOW)), "a clock set back asks again");
+        ask.set_program("claude-agent-acp");
+        assert!(!ask.shown(EpochSeconds(NOW + 500)), "another agent's limits aren't read this way");
+    }
+
+    #[test]
+    fn a_turn_end_is_a_turn_that_ran_and_ended_or_failed() {
+        let mut ask = QuotaAsk::for_program(r"C:\npm\agy.cmd");
+        assert!(!ask.turn_is(&TurnState::Ended { stop: crate::agent::transcript::StopReason::EndTurn }), "none ran");
+        assert!(!ask.turn_is(&TurnState::Working));
+        assert!(!ask.turn_is(&TurnState::Blocked));
+        assert!(ask.turn_is(&TurnState::failed("refused")));
+        assert!(!ask.turn_is(&TurnState::failed("refused")), "seen once");
+        assert!(!ask.turn_is(&TurnState::Idle));
+        let mut other = QuotaAsk::for_program("codex-acp");
+        other.turn_is(&TurnState::Working);
+        assert!(!other.turn_is(&TurnState::failed("x")), "not read this way");
     }
 
     #[test]

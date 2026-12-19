@@ -120,6 +120,9 @@ pub enum Call {
     Watch(Option<u32>),
     /// `AGENT_STOP_TASK` of a background task.
     StopTask(String),
+    /// `QUOTA_READ` naming the session (OpenSpec change
+    /// `agents-usage-antigravity`).
+    AskQuota,
     /// `AGENT_GOAL` with its action.
     Goal(GoalAction),
     /// `AGENT_PERMISSION` naming a subagent thread: the thread, the entry
@@ -306,6 +309,10 @@ impl Requests for FakeRequests {
 
     fn fetch_in(&self, thread: u32, before: u64, max_bytes: u32) -> Result<RequestId, NotSent> {
         self.record(Call::FetchIn(thread, before, max_bytes))
+    }
+
+    fn ask_quota(&self) -> Result<RequestId, NotSent> {
+        self.record(Call::AskQuota)
     }
 }
 

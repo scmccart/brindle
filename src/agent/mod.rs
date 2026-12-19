@@ -68,7 +68,7 @@ use crate::agent::login::{AgentCommand, TerminalLogin};
 use crate::agent::model::{
     Absorbed, AfterLogin, CancelLogin, ChatModel, Due, Fetch, First, KeyOutcome, LaunchChoice, Leaving, Link, ListDone,
     ListFor, Choose, LoginChoice, LoginZoneEnd, NotSent, Offer, OnChoosing, ProfileFound, QuestionReply, Replied, Sent, Splice,
-    Submit, Tidy, Unqueue, ActionsKey, MessageActions,
+    Submit, Tidy, Unqueue, ActionsKey, MessageActions, EpochSeconds,
 };
 use crate::server::agent::ForkedConversation;
 use crate::agent::commands::{CompletionKey, RenameRoute, ZoneCommand, ZoneRun};
@@ -211,6 +211,13 @@ pub trait Requests {
     /// `max_bytes` (`AGENT_FETCH` naming it): the page comes as a change
     /// of the watched copy before the reply; as [`Requests::watch`].
     fn fetch_in(&self, thread: u32, before: u64, max_bytes: u32) -> Result<RequestId, NotSent>;
+    /// Asks the host to read the agent's limits by its own CLI
+    /// (`QUOTA_READ` naming the session, OpenSpec change
+    /// `agents-usage-antigravity`, decision 4): the read reaches the
+    /// conversation, and the answer is let go. Never sent to a core that
+    /// doesn't offer quota ([`NotSent::NotOffered`]), nor held for the
+    /// next link.
+    fn ask_quota(&self) -> Result<RequestId, NotSent>;
 }
 
 /// Opens an agent zone's session on a host (`server::agent_link`), or a
@@ -385,6 +392,10 @@ impl Requests for crate::server::AgentLink {
     fn fetch_in(&self, thread: u32, before: u64, max_bytes: u32) -> Result<RequestId, NotSent> {
         crate::server::AgentLink::fetch_in(self, thread, before, max_bytes)
     }
+
+    fn ask_quota(&self) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::ask_quota(self)
+    }
 }
 
 /// What an [`Agent`] asks of its view, beside the status and title events
@@ -409,6 +420,10 @@ pub enum AgentUpdate {
     /// The completion list wrote into the input (OpenSpec change
     /// `agents-commands`): this text, the cursor at this byte.
     SetDraftAt(String, usize),
+    /// A turn of an agent whose limits its own CLI reads ended (OpenSpec
+    /// change `agents-usage-antigravity`, decision 4): the view, which
+    /// knows whether the zone is shown, says so ([`Agent::turn_ended`]).
+    TurnEnded,
 }
 
 /// What an agent zone asks of its tab for a terminal login (OpenSpec
@@ -599,6 +614,9 @@ pub struct Agent {
     actions_seen: Option<ActionsKey>,
     /// The user messages drawn with actions, and theirs.
     actions_drawn: Vec<(EntryId, MessageActions)>,
+    /// When the zone asks its host to read Antigravity's limits (OpenSpec
+    /// change `agents-usage-antigravity`, decision 4).
+    quota_ask: model::QuotaAsk,
     _events: Task<()>,
     /// Hands the model `[agent]`'s tool policy on every config reload.
     _settings: Subscription,
@@ -868,6 +886,7 @@ impl Agent {
             model,
             shared,
             hold: Hold::of(requests),
+            quota_ask: model::QuotaAsk::for_program(&command),
             command,
             host,
             directory,
@@ -1177,6 +1196,10 @@ impl Agent {
                     // whether the core manages (`WELCOME.manage`), which
                     // the message actions read.
                     this.follow_manages();
+                    this.quota_ask.set_program(&this.command);
+                    if this.quota_ask.turn_is(this.model.turn()) {
+                        cx.emit(AgentUpdate::TurnEnded);
+                    }
                     // What the update's changes marked, drawn once.
                     this.draw(cx);
                     cx.notify();
@@ -2176,6 +2199,38 @@ impl Agent {
             cx.notify();
         }
         changed
+    }
+
+    /// The zone was shown at `now` (its tab selected, or its window
+    /// focused while it shows): asks its host to read Antigravity's limits
+    /// when due (OpenSpec change `agents-usage-antigravity`, decision 4).
+    pub fn zone_shown(&mut self, now: EpochSeconds) {
+        self.quota_ask.set_program(&self.command);
+        if self.quota_ask.shown(now) {
+            self.ask_quota(now);
+        }
+    }
+
+    /// A turn ended at `now`, the zone `shown` or not: asks as
+    /// [`Self::zone_shown`] does, only while shown.
+    pub fn turn_ended(&mut self, shown: bool, now: EpochSeconds) {
+        if self.quota_ask.turn_ended(shown, now) {
+            self.ask_quota(now);
+        }
+    }
+
+    /// Whether the zone asked for its agent's limits.
+    #[cfg(test)]
+    pub fn quota_asked(&self) -> bool {
+        self.quota_ask.asked()
+    }
+
+    fn ask_quota(&mut self, now: EpochSeconds) {
+        match self.through(|requests| requests.ask_quota()) {
+            Ok(_) => self.quota_ask.sent(now),
+            // Asked again when next shown.
+            Err(why) => log::debug!("an agent zone didn't ask for its limits: {why:?}"),
+        }
     }
 
     /// The user typed into the prompt input: a `done` or `error` showing
