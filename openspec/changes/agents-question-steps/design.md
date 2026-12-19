@@ -7,7 +7,7 @@ See `proposal.md` for why. The question card is `agents-form-elicitation`'s (arc
 - **The form.** `brindle_transcript::Form { title, description, fields: Vec<Field> }` (`transcript/src/event.rs`). One question a person sees is one `Field`: Claude's `question_N` with its `question_N_custom` and Codex's `<id>` with its `<id>_note` are already folded into one select with its `Other` row by the decoder (`remote-agent/src/acp/air.rs`). A field's `title` is Claude's short header (`Editor`) and its `description` the question (`Which editor?`). So a field is the natural step, and its title the step's tab label.
 - **The model.** `src/agent/model/question.rs` is GPUI-free: `QuestionDraft { fields, touched, submitted, focused }`, `edit`, `touch`, `values`, `problems`, `shown_problems` (a field's problem once it was left, every one after `Submit`), `can_submit`, and `QuestionReply::{Submit(values), Skip}`. `Questions` on `ChatModel` keeps each waiting question's draft, previews and refusal by entry, made when the question is seen waiting and dropped when it gets its outcome.
 - **The view.** `src/agent/view/question.rs`: `card()` draws a `Card` holding a `FieldSet` whose legend is the agent's message, a `FieldGroup` of every field, and the button row `Skip` (outline) and `Submit` (default, disabled while any field breaks its rules) with the refusal's `FieldError`. Every text input in the card is one line (`Input`: text, number, the `Other` row's input and the note box). `QuestionCard::stops` lists every field's controls, then `Skip`, then `Submit` while enabled; the zone splices them after the permissions' stops (`src/agent/view.rs`). Escape in the card skips unless an input method composes (`escape_question`, on `AgentCancel`); enter in one of its text inputs submits when it can (`enter_question`, an `on_key_down`). The card is a list item in `MessageScroller`, re-measured by `remeasure_question` when its height changes.
-- **The components.** `brindle-ui`'s `TabList` and `TabTrigger` (`ui/src/components/tabs.rs`) are shadcn's Tabs over Radix's roving focus: one Tab stop resting on the active trigger, left and right activate the previous and next trigger (automatic activation, wrapping), home/PageUp and end/PageDown the ends, enter, space and escape left to the owner, a press activates without moving focus and tells the owner it was the pointer or the keyboard (`TabActivate::by`). `RadioGroup` is Radix's: one stop, up/left and down/right move and choose, space chooses. A multi-select is a column of `Checkbox`es, each its own stop. `Item` takes no focus and has no role.
+- **The components.** `brindle-ui`'s `TabList` and `TabTrigger` (`ui/src/components/tabs.rs`) are shadcn's Tabs over Radix's roving focus: one Tab stop resting on the active trigger, left and right activate the previous and next trigger (automatic activation, wrapping), home/PageUp and end/PageDown the ends, enter, space and escape left to the owner, a press activates without moving focus and tells the owner it was the pointer or the keyboard (`TabActivate::by`). `RadioGroup` is Radix's: one stop, up/left and down/right move and choose, space chooses. A multi-select is a column of `Checkbox`es, each its own stop. `Item` takes no focus and, plain, has no role; `remotes-named` (G34, landed) gave it two independent optional fields, `Item::option(ItemOption)` (an option of a listbox) and `ItemGroup::listbox(name)` (the listbox), which decision 15 folds with this change's additions into one closed role each.
 - **The keymap.** `src/actions.rs`: ctrl-pagedown and ctrl-pageup are `NextTab` and `PrevTab` in `Workspace`, and the settings dialog's section keys in `SettingsDialog`; alt-arrows are `FocusZone*` in `ZoneTree` (and `SettingsMove*` in the dialog); escape is `AgentCancel` in `AgentZone`. No binding in `brindle-ui`'s `TextInput` context uses ctrl-pageup, ctrl-pagedown or a digit with no modifier.
 - **The dump.** `src/agent/model/dump.rs`'s `question_lines`: `--- card entry=N submit=…`, then a `--- field …` per field and a `--- preview …` per select showing one.
 - **The hit names.** `pointer_hook::QuestionPart::{Skip, Submit, Field, Option, Other, OtherRow, Note}`, printed `question:N:PART`.
@@ -46,7 +46,7 @@ The words: "step group" is the zone's group of tool calls (`agent-zones`, "Quest
 | The `AgentQuestion` key context's actions and bindings | shell (keymap) | `src/actions.rs` |
 | Drawing one step, the step tabs, the review list, the button row, the keys' handlers, focus on a step change, re-measuring | shell (entity) | `src/agent/view/question.rs` |
 | `QuestionPart::{Back, Next, Tab, ReviewTab, Row}` and their printed words | shell (debug hooks) | `src/pointer_hook.rs` |
-| `TabTrigger::description`, `Item` as one button in a list, `RadioGroup`'s number keys, a checkbox group's keys (G32) | components | `brindle-ui`, `ui/src/components/` |
+| `TabTrigger::description`, `Item` as one button (the `ItemRole::Button` arm) and an item group as a list (the `GroupRole::List` arm), `RadioGroup`'s number keys, a checkbox group's keys (G32) | components | `brindle-ui`, `ui/src/components/` |
 
 No crate reference changes, no new module joins `PURE_MODULES` (`question.rs` is already a pure model file), and no band changes (`ports R15`). The additions are generic (a trigger's description, a button row, keys on a group): `brindle-ui` learns nothing of questions (`ports R2`).
 
@@ -269,6 +269,38 @@ Its proposal draws a URL request in "the same question card with Open and Declin
   `Cancel` alone at the start, Button `ghost` (quiet, so the forward button carries the weight); `Back` (Button `outline`) then `Next` (Button `default`, the primary) grouped at the end. On `Review`, `Submit` (`default`) stands in `Next`'s place. A one-field card shows `Cancel` at the start and `Submit` at the end, with no tabs and no `Back`. On a stepped card's first step `Back` is drawn disabled (`Back::Disabled`, decision 3), so the end group keeps its width from step to step.
 - **Focus order.** The step tabs, the step's controls (or `Review`'s rows), `Back` while enabled, `Next` or `Submit`, then `Cancel` (decision 7). Tab from a field reaches the forward button first, which is the common next act, and the decline is the last stop before the card is left. The drawn order (`Cancel` first) and the tab order differ; WCAG 2.4.3 asks that the order keep meaning and operability, which the forward-first order does.
 
+### 15. An item's role and a group's role are one enum each (`types R1`, `R2`; the user's decision of 2026-12-18)
+
+`remotes-named` landed G34 on `Item` and `ItemGroup` as two independent optional fields: `Item::option(ItemOption)` (`option: Option<ItemOption>`) and `ItemGroup::listbox(name)` (`listbox: Option<SharedString>`). G32 adds an `Item` that is one focusable button and an `ItemGroup` that is a list (`List`, `ListItem`). As two more optional fields, an item could be both an option and a button and a group both a listbox and a list: states with no meaning (`types R1`). So what an item is, and what a group is, becomes one closed enum each, with G34's builders folded into it:
+
+```rust
+/// What an item is to assistive technology and the keyboard.
+pub enum ItemRole {
+    /// shadcn's `div`: no role, no focus (every item before G34).
+    Plain,
+    /// An option of a `GroupRole::ListBox` group (G34).
+    Option(ItemOption),
+    /// One focusable button: a focus handle, a press, the owner's name (G32).
+    Button(ItemButton),
+}
+
+/// What a group is to assistive technology.
+pub enum GroupRole {
+    Plain,
+    /// A listbox named by the owner, its items options (G34).
+    ListBox(SharedString),
+    /// A list, its items list items (G32).
+    List,
+}
+```
+
+- `Item` holds `role: ItemRole` and `ItemGroup` holds `role: GroupRole`, both `Plain` by default. G34's `.option(ItemOption)` and `.listbox(name)` are kept as builders that set the role (the Remotes view and its tests need no change); G32's builders, `.button(ItemButton)` and `.list()`, set theirs. A role is set once, so the builders that set another replace it: an item cannot be two roles.
+- `ItemButton` carries what a button needs: the focus handle the owner keeps (a keyboard stop in the owner's `stops`, as `Button`'s are), the element id its node keeps across frames, the name (`Title: answer`), and the press handler called on enter, space and a primary click.
+- Every `match` on `ItemRole` and `GroupRole` names every arm, with no `_ =>` (`types R2`); the item's node and the group's node each come from one function of the role.
+- G32 and G34 stay approved as they are: only the code's shape changes, so `ui/README.md`'s "Brindle additions" lines for `Item::option` and `ItemGroup::listbox` stay, and G32's two are written for the `Button` and `List` arms.
+
+Rejected: a second pair of optional fields beside G34's (two roles at once), and a wrapper component for the button row (it would need its own copy of the item's layout, sizes and variants).
+
 ### Design system
 
 | Part | Follows | Difference |
@@ -277,7 +309,7 @@ Its proposal draws a URL request in "the same question card with Open and Declin
 | The step tabs (G32's badges): a trigger per field labelled by its short title, then `Review` | Tabs (`TabsList`, `TabsTrigger`), https://ui.shadcn.com/docs/components/tabs, as `brindle-ui`'s `TabList` and `TabTrigger` | the tab list's listed deviations (`ui/README.md`, "Tabs"): a press moves no focus, so the owner focuses the step (constraint, already listed); triggers as wide as their label and cut with an ellipsis (`trigger_width`, already listed); an answered trigger led by a check icon and an invalid one by `circle-alert` through the existing leading-element slot (already listed); **approved gap G32** (the user, 2026-12-18): a tab list as a form's step row inside a card, with `Review` as its last tab; **Brindle addition (G32)**: `TabTrigger::description`, the trigger's accessible description (its mark in words) |
 | `2 of 4` beside the step tabs | Field's `FieldDescription`, https://ui.shadcn.com/docs/components/field | approved gap G32 (its place beside the tab list); no addition |
 | A step's panel | Tabs (`TabsContent`), https://ui.shadcn.com/docs/components/tabs | none: the panel's semantics as the settings dialog sets them |
-| The review list: a row per field with its title and answer, `No answer` muted, an error in the destructive colour, each row one button | Item (`ItemGroup`, `Item`, `ItemTitle`, `ItemDescription`), https://ui.shadcn.com/docs/components/item, a row as shadcn's Item rendered as a link (`asChild`); the error as Field's `FieldError` | **approved gap G32** (the review step); **Brindle addition (G32)**: `Item` as one focusable button (a focus handle, a press, button semantics) and an item group's list semantics (`List`, `ListItem`) |
+| The review list: a row per field with its title and answer, `No answer` muted, an error in the destructive colour, each row one button | Item (`ItemGroup`, `Item`, `ItemTitle`, `ItemDescription`), https://ui.shadcn.com/docs/components/item, a row as shadcn's Item rendered as a link (`asChild`); the error as Field's `FieldError` | **approved gap G32** (the review step); **Brindle addition (G32)**: `Item` as one focusable button (`ItemRole::Button`: a focus handle, a press, button semantics) and an item group's list semantics (`GroupRole::List`: `List`, `ListItem`), each a role arm beside G34's option and listbox (decision 15) |
 | The button row: `Cancel` at the start, `Back` and `Next` (or `Submit`) grouped at the end | Card's footer (`CardFooter`, actions spread with `justify-between`), https://ui.shadcn.com/docs/components/card | none (decision 14); the tab order puts `Cancel` last although it is drawn first, set by the card's stops, not by styling |
 | `Cancel` | Button `ghost`, https://ui.shadcn.com/docs/components/button | none (it answers ACP `decline`; the summary row reads `Declined`) |
 | `Back` and `Next` | Button (`outline` for Back, `default` for Next), https://ui.shadcn.com/docs/components/button | none |
