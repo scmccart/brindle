@@ -33,8 +33,8 @@ Before starting:
 
 ## 6. Manual checks and docs
 
-- [ ] 6.1 Add manual checks to `docs/manual-checks/README.md`: a real Antigravity profile's windows in the zone and the Usage section matching `agy usage`, locally and over SSH, and offline showing the failure. Verify by reading the steps against the built views.
-- [ ] 6.2 Update `docs/code-map.md` (the reader, its floor, the zone's ask). Verify by reading it against the code.
+- [x] 6.1 Add manual checks to `docs/manual-checks/README.md`: a real Antigravity profile's windows in the zone and the Usage section matching `agy usage`, locally and over SSH, and offline showing the failure. Verify by reading the steps against the built views.
+- [x] 6.2 Update `docs/code-map.md` (the reader, its floor, the zone's ask). Verify by reading it against the code.
 
 ## 7. Integration
 
