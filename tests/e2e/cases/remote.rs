@@ -348,6 +348,41 @@ pub fn ssh_home_directory(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
+/// `ssh-terminal-directory-gone` (OpenSpec change `profiles-ask-directory`,
+/// `tabs` "The profile's directory chosen and gone"): an SSH terminal
+/// profile with `ask_cwd = true` and a `cwd` that isn't a directory in the
+/// container, opened from the window's local shell tab, asks first; enter
+/// on its highlighted profile row starts nothing in root's home: the tab
+/// says the directory isn't one on the remote, and no shell prompt comes.
+pub fn ssh_terminal_directory_gone(ctx: &Ctx) -> Result<Outcome> {
+    let needs = match Needs::check(ctx)? {
+        Ok(needs) => needs,
+        Err(skip) => return Ok(skip),
+    };
+    let ssh = Ssh::start(ctx, &needs.image, Net::Published)?;
+    let gone = "/srv/brindle-e2e-gone";
+    let config = ssh.profile_with(SSH_PROFILE, "ssh-gone", &format!("cwd = {gone:?}\nask_cwd = true\n"), "");
+    // The endpoint as messages name it (`Host::name`: the SSH target).
+    let refusal = format!("{gone} isn't a directory on root@");
+    let dump = needs
+        .run(ctx, "ssh-gone", &config)
+        .send("echo shell-$((6*7))\r")
+        .wait_for("shell-42")
+        // The test config's `Shell`, then the SSH profile.
+        .action("new_tab_with_profile_2")
+        .wait_for_dump(&format!("--- palette directory profile=\"{SSH_PROFILE}\""))
+        .action("list_confirm")
+        .dump_when(&refusal)
+        .dump_at(30.0)
+        .run()?
+        .dump;
+    ensure!(dump.screen.iter().any(|line| line.contains(&refusal)), "no refusal on the tab: {:?}", dump.screen);
+    ensure!(dump.screen.iter().all(|line| !line.contains(SSH_PROMPT)), "a shell started: {:?}", dump.screen);
+    ensure!(dump.tabs.len() == 2, "the refused tab is open beside the shell: {:?}", dump.tabs);
+    ensure!(ssh.container.exec(&["test", "-e", gone]).is_err(), "nothing made {gone}");
+    Ok(Outcome::Pass)
+}
+
 /// The agent profile [`agent_ssh`] opens.
 const AGENT_PROFILE: &str = "Remote Agent";
 

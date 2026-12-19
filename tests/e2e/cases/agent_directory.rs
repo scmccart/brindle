@@ -1,7 +1,9 @@
-//! The directory palette (OpenSpec change `agents-directory-picker`): an
-//! agent profile opened from the window with no `cwd` asks where first.
+//! The directory palette (OpenSpec changes `agents-directory-picker` and
+//! `profiles-ask-directory`): an agent profile opened from the window with
+//! no `cwd`, or a terminal profile with `ask_cwd = true`, asks where first.
 //! Each case keeps a shell tab open, since the palette asks only a window
-//! that has a tab, and plays the agent with the fake ACP agent.
+//! that has a tab, and the agent cases play the agent with the fake ACP
+//! agent.
 
 use std::path::{Path, PathBuf};
 
@@ -168,6 +170,57 @@ pub fn typed(ctx: &Ctx) -> Result<Outcome> {
     );
     ensure!(missing.dump.tabs.len() == 1, "enter on it started nothing: {:?}", missing.dump.tabs);
     ensure!(missing.dump.focus.as_deref() == Some("palette"), "the palette is still open: {:?}", missing.dump.focus);
+    Ok(Outcome::Pass)
+}
+
+/// `terminal-asks-directory` (OpenSpec change `profiles-ask-directory`): a
+/// terminal profile with `ask_cwd = true`, opened from the profile's
+/// shortcut in a window with a shell tab, shows the directory palette and
+/// no new tab; a typed directory chosen with enter starts a shell whose
+/// `pwd` prints it.
+pub fn terminal_asks(ctx: &Ctx) -> Result<Outcome> {
+    let shell = dir(ctx, "shell-dir")?;
+    let there = dir(ctx, "project-dir")?;
+    let profile = "\n[[profiles]]\nname = \"Project\"\ncommand = \"bash\"\nargs = [\"--norc\", \"--noprofile\"]\nask_cwd = true\n";
+    let asked = Run::new(ctx, "asks")
+        .config(profile)
+        .send(&format!("cd '{}' && echo moved-$((6*7))\r", shell.display()))
+        .wait_for("moved-42")
+        .action("new_tab_with_profile_2")
+        .wait_for_dump("--- palette directory profile=\"Project\"")
+        .dump_when("active zone")
+        .dump_when("--- focus palette")
+        .dump_at(20.0)
+        .run()?;
+    waited(&asked)?;
+    ensure!(asked.dump.tabs.len() == 1, "no tab before a choice: {:?}", asked.dump.tabs);
+    ensure!(asked.dump.focus.as_deref() == Some("palette"), "focus: {:?}", asked.dump.focus);
+    let rows = palette_rows(&asked);
+    ensure!(
+        rows.first().is_some_and(|row| row.starts_with(&shown(&shell)) && row.ends_with("active zone")),
+        "the shell's directory first: {rows:?}"
+    );
+
+    // The shell compares its `pwd` (a long path would wrap on screen), and
+    // the marker is assembled by the shell, so the wait can't match its
+    // echo of the command.
+    let printed = "pwd-is-chosen-42";
+    let chosen = Run::new(ctx, "chosen")
+        .config(profile)
+        .send(&format!("cd '{}' && echo moved-$((6*7))\r", shell.display()))
+        .wait_for("moved-42")
+        .action("new_tab_with_profile_2")
+        .wait_for_dump("--- palette directory profile=\"Project\"")
+        .send(&there.display().to_string())
+        .wait_for_dump("typed=dir")
+        .action("list_confirm")
+        .send(&format!("[ \"$(pwd)\" = '{}' ] && echo pwd-is-chosen-$((6*7))\r", there.display()))
+        .dump_when(printed)
+        .dump_at(20.0)
+        .run()?;
+    waited(&chosen)?;
+    ensure!(chosen.dump.tabs.len() == 2 && chosen.dump.tabs[1].1, "the new tab is the active second: {:?}", chosen.dump.tabs);
+    ensure!(chosen.dump.screen.iter().any(|line| line.trim_end() == printed), "the shell's directory: {:?}", chosen.dump.screen);
     Ok(Outcome::Pass)
 }
 
