@@ -14,6 +14,7 @@ use crate::agent::transcript::Conversation;
 use crate::agent_options::RememberedValue;
 use crate::config::{Config, OptionSetting, Profile, ProfileKind};
 use crate::server::Host;
+use crate::start_dir::{Inputs, Requested, Source, local_start, remote_start};
 pub use crate::server::agent::{AgentRestartRequest, AgentSpawnRequest, Keeping};
 use brindle_remote_protocol::client::{AgentConversation, KeptOption, MAX_STARTING_OPTIONS, StartingOption};
 use brindle_term_core::directory::normal_dir;
@@ -76,14 +77,18 @@ pub fn continuing_profile<'a>(name: &str, config: &'a Config) -> Option<&'a Prof
     config.profile(name).filter(|profile| profile.kind() == ProfileKind::Agent)
 }
 
-/// Where an agent of `profile` starts on `host`: `asked` (`-d`) wins, then
-/// the profile's `cwd` (with `~` as `home` on this machine; as written on
-/// a remote endpoint, whose server expands it), then, for `brindle agent`
-/// on this machine, the directory it ran in, else `home`. On a remote
+/// Where an agent of `profile` starts on `host`, in [`remote_start`]'s and
+/// [`local_start`]'s order:
+/// `asked` (`-d`) wins, then the profile's `cwd` (with `~` as `home` on this
+/// machine; as written on a remote endpoint, whose server expands it), then,
+/// on a remote, the remote's own `cwd` (`remote_cwd`), then, for `brindle
+/// agent` on this machine, the directory it ran in, else `home`. On a remote
 /// endpoint the launching command's directory and this machine's home mean
-/// nothing, so with neither `-d` nor a `cwd` the server starts the agent in
-/// the home directory there. `local` is this machine's path style (the
-/// shell's `LOCAL_PATH_STYLE`): the directory is written in
+/// nothing, so with none of the others the agent starts in `~` there: always
+/// a directory, which the core expands (OpenSpec change
+/// `remotes-default-directory`, decision 5). An agent never follows the
+/// active zone: it asks. `local` is this machine's path style (the shell's
+/// `LOCAL_PATH_STYLE`): the directory is written in
 /// `host.path_style(local)`'s normal form ([`normal_path`], OpenSpec
 /// change `directory-normalization`), so a zone keeps, shows and compares
 /// one spelling, and an older server is given it.
@@ -93,17 +98,31 @@ pub fn directory(
     asked: Option<PathBuf>,
     opened: &OpenedBy,
     home: Option<&Path>,
+    remote_cwd: Option<&str>,
     local: PathStyle,
 ) -> Option<PathBuf> {
-    let profile_dir =
-        profile.cwd.as_deref().filter(|dir| !dir.is_empty()).and_then(|_| profile.working_directory(home));
-    let fallback = || match (host.is_local(), opened) {
-        (true, OpenedBy::AgentCommand(Some(dir))) => Some(dir.clone()),
-        (true, OpenedBy::AgentCommand(None) | OpenedBy::Window) => home.map(Path::to_path_buf),
-        (false, OpenedBy::AgentCommand(_) | OpenedBy::Window) => None,
+    let text = |dir: &Path| dir.to_string_lossy().into_owned();
+    let requested = asked.map(Requested::path);
+    let profile_dir = profile.working_directory(home).filter(|_| profile.pins_directory()).map(|dir| text(&dir));
+    let inputs = Inputs { requested: requested.as_ref(), profile_cwd: profile_dir.as_deref() };
+    let dir = if host.is_local() {
+        let home_text = home.map(text);
+        match local_start(&inputs, home_text.as_deref()) {
+            Some(start) if start.source != Source::Home => Some(PathBuf::from(start.dir)),
+            // Nothing named a directory: `brindle agent`'s own, else home,
+            // or none when this machine has no home.
+            Some(_) | None => match opened {
+                OpenedBy::AgentCommand(Some(dir)) => Some(dir.clone()),
+                OpenedBy::AgentCommand(None) | OpenedBy::Window => home.map(Path::to_path_buf),
+            },
+        }
+    } else {
+        // On a remote the launching command's directory and this machine's
+        // home mean nothing: always a directory there.
+        Some(PathBuf::from(remote_start(&inputs, remote_cwd).dir))
     };
     let style = host.path_style(local);
-    asked.or(profile_dir).or_else(fallback).map(|dir| normal_path(dir, style))
+    dir.map(|dir| normal_path(dir, style))
 }
 
 /// The environment an agent of `profile` runs with. On this machine: as a
@@ -132,8 +151,9 @@ fn environment(
 
 /// The `SPAWN_AGENT` request for an agent of `profile` on `host`, opened by
 /// `opened` with `asked` as its `-d`; `vars`, `home`, `ignore_case` and
-/// `local` (its path style) are this machine's (see [`directory`] and
-/// [`environment`]).
+/// `local` (its path style) are this machine's, and `remote_cwd` is the
+/// remote's own default directory ([`crate::start_dir::remote_default`])
+/// (see [`directory`] and [`environment`]).
 #[allow(clippy::too_many_arguments, reason = "the profile, host and directory asked, and this machine's facts")]
 pub fn agent_spawn_request(
     profile: &Profile,
@@ -142,13 +162,14 @@ pub fn agent_spawn_request(
     opened: &OpenedBy,
     vars: impl IntoIterator<Item = (OsString, OsString)>,
     home: Option<&Path>,
+    remote_cwd: Option<&str>,
     ignore_case: bool,
     local: PathStyle,
 ) -> AgentSpawnRequest {
     AgentSpawnRequest {
         command: profile.command.clone().unwrap_or_default(),
         args: profile.args.clone(),
-        cwd: directory(profile, host, asked, opened, home, local).map(|dir| dir.to_string_lossy().into_owned()),
+        cwd: directory(profile, host, asked, opened, home, remote_cwd, local).map(|dir| dir.to_string_lossy().into_owned()),
         env: environment(profile, host, vars, ignore_case),
         profile: profile.name.clone(),
         conversation: None,
@@ -232,8 +253,14 @@ mod tests {
     const HOME: &str = "/home/u";
 
     fn request(profile: &Profile, host: &Host, asked: Option<&str>, opened: &OpenedBy) -> AgentSpawnRequest {
+        request_on(profile, host, asked, opened, None)
+    }
+
+    /// [`request`] on a remote whose own `cwd` is `remote_cwd`.
+    fn request_on(profile: &Profile, host: &Host, asked: Option<&str>, opened: &OpenedBy, remote_cwd: Option<&str>) -> AgentSpawnRequest {
         let own = vars(&[("PATH", "/usr/bin"), ("TERM", "xterm-256color"), ("LANG", "C.UTF-8")]);
-        agent_spawn_request(profile, host, asked.map(PathBuf::from), opened, own, Some(Path::new(HOME)), false, PathStyle::Posix)
+        let home = Some(Path::new(HOME));
+        agent_spawn_request(profile, host, asked.map(PathBuf::from), opened, own, home, remote_cwd, false, PathStyle::Posix)
     }
 
     /// `agents-shared-process` 5.2: `alone` is the profile's
@@ -270,7 +297,7 @@ mod tests {
     fn each_terminal_variable_is_removed() {
         for name in TERMINAL_ONLY {
             let own = vars(&[(name, "x"), ("PATH", "/usr/bin")]);
-            let request = agent_spawn_request(&agent(""), &Host::Local, None, &OpenedBy::Window, own, None, false, PathStyle::Posix);
+            let request = agent_spawn_request(&agent(""), &Host::Local, None, &OpenedBy::Window, own, None, None, false, PathStyle::Posix);
             assert_eq!(request.env.get(name), None, "{name}");
             assert_eq!(request.env.get("PATH").map(String::as_str), Some("/usr/bin"), "{name}");
         }
@@ -288,7 +315,7 @@ mod tests {
             ("XDG_ACTIVATION_TOKEN", "tok"),
         ]);
         let profile = agent("env = { MODEL = \"small\", EXTRA = \"1\" }\n");
-        let request = agent_spawn_request(&profile, &Host::Local, None, &OpenedBy::Window, own, None, false, PathStyle::Posix);
+        let request = agent_spawn_request(&profile, &Host::Local, None, &OpenedBy::Window, own, None, None, false, PathStyle::Posix);
         let env: Vec<(&str, &str)> = request.env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         assert_eq!(env, [("EXTRA", "1"), ("MODEL", "small"), ("PATH", "/usr/bin")]);
     }
@@ -299,7 +326,7 @@ mod tests {
     fn a_terminal_variable_the_profile_sets_is_kept() {
         let own = vars(&[("TERM", "xterm-256color")]);
         let profile = agent("env = { TERM = \"dumb\" }\n");
-        let request = agent_spawn_request(&profile, &Host::Local, None, &OpenedBy::Window, own, None, false, PathStyle::Posix);
+        let request = agent_spawn_request(&profile, &Host::Local, None, &OpenedBy::Window, own, None, None, false, PathStyle::Posix);
         assert_eq!(request.env.get("TERM").map(String::as_str), Some("dumb"));
     }
 
@@ -310,10 +337,10 @@ mod tests {
     fn the_windows_merge_ignores_case() {
         let own = vars(&[("Path", r"C:\Windows"), ("Term", "x"), ("colorterm", "y"), ("TEMP", r"C:\t")]);
         let profile = agent("env = { path = 'C:\\tools' }\n");
-        let request = agent_spawn_request(&profile, &Host::Local, None, &OpenedBy::Window, own.clone(), None, true, PathStyle::Posix);
+        let request = agent_spawn_request(&profile, &Host::Local, None, &OpenedBy::Window, own.clone(), None, None, true, PathStyle::Posix);
         let env: Vec<(&str, &str)> = request.env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         assert_eq!(env, [("TEMP", r"C:\t"), ("path", r"C:\tools")]);
-        let request = agent_spawn_request(&profile, &Host::Local, None, &OpenedBy::Window, own, None, false, PathStyle::Posix);
+        let request = agent_spawn_request(&profile, &Host::Local, None, &OpenedBy::Window, own, None, None, false, PathStyle::Posix);
         assert!(request.env.contains_key("Term"), "case counts elsewhere: {:?}", request.env);
     }
 
@@ -339,7 +366,7 @@ mod tests {
         assert_eq!(dir(&plain, None, &OpenedBy::AgentCommand(None)).as_deref(), Some(HOME));
         assert_eq!(dir(&with_cwd, None, &OpenedBy::Window).as_deref(), Some("/srv"));
         assert_eq!(dir(&agent("cwd = \"\"\n"), None, &OpenedBy::Window).as_deref(), Some(HOME), "an empty cwd is none");
-        let nowhere = agent_spawn_request(&plain, &Host::Local, None, &OpenedBy::Window, Vec::new(), None, false, PathStyle::Posix);
+        let nowhere = agent_spawn_request(&plain, &Host::Local, None, &OpenedBy::Window, Vec::new(), None, None, false, PathStyle::Posix);
         assert_eq!(nowhere.cwd, None, "no home: the server's own");
     }
 
@@ -357,13 +384,26 @@ mod tests {
 
     /// The launching command's directory and this machine's home mean
     /// nothing on another machine: the server there starts in its home.
+    /// `remotes-default-directory` 2.3: a remote agent with no directory is
+    /// sent the remote's `cwd`, else `~` (which the core expands); the
+    /// launching command's directory and this machine's home mean nothing
+    /// there, and the profile's own `cwd` and `-d` win.
     #[test]
-    fn a_remote_agent_without_a_directory_leaves_it_to_its_server() {
+    fn a_remote_agent_without_a_directory_starts_in_the_remotes_default_or_home() {
         let remote = agent("remote = { type = \"ssh\", host = \"A8\" }\n");
         let here = OpenedBy::AgentCommand(Some(PathBuf::from("/home/u/src")));
-        assert_eq!(request(&remote, &ssh(), None, &here).cwd, None);
-        assert_eq!(request(&remote, &ssh(), None, &OpenedBy::Window).cwd, None);
-        assert_eq!(request(&remote, &ssh(), Some("/srv"), &here).cwd.as_deref(), Some("/srv"), "-d is sent as given");
+        for opened in [&here, &OpenedBy::Window, &OpenedBy::AgentCommand(None)] {
+            assert_eq!(request(&remote, &ssh(), None, opened).cwd.as_deref(), Some("~"), "{opened:?}");
+            let defaulted = request_on(&remote, &ssh(), None, opened, Some("/srv/app"));
+            assert_eq!(defaulted.cwd.as_deref(), Some("/srv/app"), "{opened:?}");
+            let asked = request_on(&remote, &ssh(), Some("/srv"), opened, Some("/srv/app"));
+            assert_eq!(asked.cwd.as_deref(), Some("/srv"), "-d wins");
+        }
+        let pinned = agent("cwd = \"/var/log\"\nremote = { type = \"ssh\", host = \"A8\" }\n");
+        assert_eq!(request_on(&pinned, &ssh(), None, &OpenedBy::Window, Some("/srv/app")).cwd.as_deref(), Some("/var/log"));
+        // This machine ignores a remote's default: its own order is as it was.
+        let local = request_on(&agent(""), &Host::Local, None, &here, Some("/srv/app"));
+        assert_eq!(local.cwd.as_deref(), Some("/home/u/src"), "a local agent still prefers the launch's directory over home");
     }
 
     /// OpenSpec change `directory-normalization`, decision 4: a zone's
@@ -373,19 +413,19 @@ mod tests {
     fn the_directory_is_written_in_its_hosts_normal_form() {
         let plain = agent("");
         let windows = |asked: &str| {
-            directory(&plain, &Host::Local, Some(asked.into()), &OpenedBy::Window, None, PathStyle::Windows)
+            directory(&plain, &Host::Local, Some(asked.into()), &OpenedBy::Window, None, None, PathStyle::Windows)
         };
         assert_eq!(windows("c:/tmp/air7/proj/"), Some(PathBuf::from(r"C:\tmp\air7\proj")));
         assert_eq!(windows(r"C:\src\api\..\web\."), Some(PathBuf::from(r"C:\src\web")));
         // A remote endpoint is POSIX, whatever this machine is.
         let remote = agent("cwd = \"/srv/app/./api/\"\nremote = { type = \"ssh\", host = \"A8\" }\n");
-        let on_remote = |profile: &Profile| directory(profile, &ssh(), None, &OpenedBy::Window, None, PathStyle::Windows);
+        let on_remote = |profile: &Profile| directory(profile, &ssh(), None, &OpenedBy::Window, None, None, PathStyle::Windows);
         assert_eq!(on_remote(&remote), Some(PathBuf::from("/srv/app/api")));
         let tilde = agent("cwd = \"~/src\"\nremote = { type = \"ssh\", host = \"A8\" }\n");
         assert_eq!(on_remote(&tilde), Some(PathBuf::from("~/src")), "the endpoint expands ~");
-        let posix = directory(&plain, &Host::Local, Some("/home/u//src/./".into()), &OpenedBy::Window, None, PathStyle::Posix);
+        let posix = directory(&plain, &Host::Local, Some("/home/u//src/./".into()), &OpenedBy::Window, None, None, PathStyle::Posix);
         assert_eq!(posix, Some(PathBuf::from("/home/u/src")));
-        let link = directory(&plain, &Host::Local, Some("/home/u/link/..".into()), &OpenedBy::Window, None, PathStyle::Posix);
+        let link = directory(&plain, &Host::Local, Some("/home/u/link/..".into()), &OpenedBy::Window, None, None, PathStyle::Posix);
         assert_eq!(link, Some(PathBuf::from("/home/u/link/..")), "a link's parent is the file system's");
     }
 
@@ -427,7 +467,7 @@ mod tests {
         let own = vars(&[("PATH", "/usr/bin"), ("TERM", "xterm-256color"), ("MODEL", "big")]);
         let profile = agent("env = { MODEL = \"small\" }\ncwd = \"/srv\"\n");
         for host in [Host::Local, ssh()] {
-            let start = agent_spawn_request(&profile, &host, None, &OpenedBy::Window, own.clone(), None, false, PathStyle::Posix);
+            let start = agent_spawn_request(&profile, &host, None, &OpenedBy::Window, own.clone(), None, None, false, PathStyle::Posix);
             let restart = start.clone().restart();
             assert_eq!(
                 restart,
@@ -446,7 +486,7 @@ mod tests {
         // `agents-client-terminals` decision 1: the profile's `terminals`,
         // the same for the restart.
         let off = agent("terminals = false\n");
-        let start = agent_spawn_request(&off, &Host::Local, None, &OpenedBy::Window, own.clone(), None, false, PathStyle::Posix);
+        let start = agent_spawn_request(&off, &Host::Local, None, &OpenedBy::Window, own.clone(), None, None, false, PathStyle::Posix);
         assert!(!start.terminals);
         assert!(!start.restart().terminals);
     }

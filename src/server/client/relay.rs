@@ -23,7 +23,6 @@
 //! [`child_env`]: crate::session_env::child_env
 
 use std::io::{self, Read};
-use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -443,16 +442,18 @@ impl Drop for ChildWire {
 impl SpawnRequest {
     /// What a remote profile's session runs, for a relay connection: the
     /// profile's command, or none (the endpoint's login shell, as for an
-    /// empty one); its directory as given, or none (the holder expands `~`
-    /// and falls back to home for a directory that isn't there); and
-    /// [`child_env`] as the environment, which the connection puts over the
-    /// endpoint's.
+    /// empty one); `cwd`, the directory it starts in, always sent (the
+    /// resolved `start_dir::StartDir`'s `dir`: `~` when nothing names one,
+    /// which the holder expands, falling back to home for a directory that
+    /// isn't there; OpenSpec change `remotes-default-directory`, decision
+    /// 2); and [`child_env`] as the environment, which the connection puts
+    /// over the endpoint's.
     ///
     /// [`child_env`]: crate::session_env::child_env
     pub fn remote(
         profile: &Profile,
         command: Option<(String, Vec<String>)>,
-        cwd: Option<PathBuf>,
+        cwd: String,
         size: GridSize,
         scrollback: u32,
         policy: Policy,
@@ -462,14 +463,10 @@ impl SpawnRequest {
             None => (profile.command.clone(), profile.args.clone()),
         };
         let command = command.filter(|command| !command.is_empty());
-        let cwd = cwd
-            .map(|dir| dir.to_string_lossy().into_owned())
-            .or_else(|| profile.cwd.clone())
-            .filter(|dir| !dir.is_empty());
         Self {
             command,
             args,
-            cwd,
+            cwd: Some(cwd),
             env: crate::session_env::child_env(profile).into_iter().collect(),
             cols: size.cols,
             rows: size.rows,
@@ -509,35 +506,39 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_request_leaves_the_shell_and_directory_to_the_endpoint() {
+    fn a_remote_request_leaves_the_shell_to_the_endpoint_and_always_names_a_directory() {
         let size = GridSize::default();
-        let request = SpawnRequest::remote(&profile(), None, None, size, 1000, Policy::Detach);
+        let request = SpawnRequest::remote(&profile(), None, "~".into(), size, 1000, Policy::Detach);
         // No command: the holder runs the login shell.
         assert_eq!(request.command, None);
         assert!(request.args.is_empty());
-        assert_eq!(request.cwd, None);
+        // The home directory is sent as `~`, which the holder expands: never
+        // no directory, which would leave the shell in the holder's own.
+        assert_eq!(request.cwd.as_deref(), Some("~"));
         assert_eq!(request.env, crate::session_env::child_env(&profile()).into_iter().collect());
         assert_eq!((request.cols, request.rows, request.cell_w, request.cell_h), (80, 24, 8, 16));
         assert_eq!((request.scrollback, request.policy), (1000, Policy::Detach));
         assert_eq!(request.profile.as_deref(), Some("A8"));
 
-        // The profile's directory goes as written: `~` is the endpoint's.
+        // The directory goes as given: `~` is the endpoint's, and the profile's
+        // own `cwd` is `start_dir`'s to place, not this builder's.
         let mut with_dir = profile();
         with_dir.cwd = Some("~/src".into());
         with_dir.command = Some("htop".into());
         with_dir.args = vec!["-d".into(), "10".into()];
-        let request = SpawnRequest::remote(&with_dir, None, None, size, 0, Policy::Detach);
+        let request = SpawnRequest::remote(&with_dir, None, "~/src".into(), size, 0, Policy::Detach);
         assert_eq!((request.command.as_deref(), request.args.as_slice()), (Some("htop"), &["-d".to_string(), "10".to_string()][..]));
         assert_eq!(request.cwd.as_deref(), Some("~/src"));
+        let request = SpawnRequest::remote(&with_dir, None, "/srv/app".into(), size, 0, Policy::Detach);
+        assert_eq!(request.cwd.as_deref(), Some("/srv/app"));
 
         // An empty command is none.
         let empty = Profile { command: Some(String::new()), ..profile() };
-        assert_eq!(SpawnRequest::remote(&empty, None, None, size, 0, Policy::Detach).command, None);
+        assert_eq!(SpawnRequest::remote(&empty, None, "~".into(), size, 0, Policy::Detach).command, None);
 
-        // A split's directory wins, unchecked: it needn't exist here.
-        let missing = PathBuf::from("/srv/old");
+        // A split's directory is sent unchecked: it needn't exist here.
         let command = Some(("tail".to_string(), vec!["-f".to_string(), "syslog".to_string()]));
-        let request = SpawnRequest::remote(&with_dir, command, Some(missing), size, 0, Policy::Kill);
+        let request = SpawnRequest::remote(&with_dir, command, "/srv/old".into(), size, 0, Policy::Kill);
         assert_eq!(request.cwd.as_deref(), Some("/srv/old"));
         assert_eq!(request.command.as_deref(), Some("tail"));
         assert_eq!(request.policy, Policy::Kill);

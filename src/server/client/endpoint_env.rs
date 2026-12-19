@@ -515,7 +515,7 @@ mod tests {
         let profile = config.profiles[0].clone();
         let host = Host::of(&config, &profile).expect("a remote profile");
         let local = brindle_term_core::shell_integration::PathStyle::Posix;
-        let request = agent_spawn_request(&profile, &host, None, &OpenedBy::Window, Vec::new(), None, false, local);
+        let request = agent_spawn_request(&profile, &host, None, &OpenedBy::Window, Vec::new(), None, None, false, local);
         let again = request.clone().restart();
         for login in [captured(), Login::Failed("why".into()), Login::NotAsked] {
             let endpoint = endpoint(login);

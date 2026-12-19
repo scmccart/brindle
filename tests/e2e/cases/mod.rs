@@ -74,6 +74,7 @@ fn unix() -> Vec<Case> {
         display("remote-container-exec", remote::container_exec),
         display("remote-named-profile", remote::named_profile),
         display("remote-ssh-container", remote::ssh_container),
+        display("remote-ssh-home-directory", remote::ssh_home_directory),
         display("remote-agent-ssh", remote::agent_ssh),
         display("remote-agent-directory", remote::agent_directory),
         display("remote-agent-split-asks", remote::agent_split_asks),

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use crate::{FirstPrompt, LaunchOption};
 use crate::agent::model::LaunchChoice;
 use crate::agent::spawn::OpenedBy;
-use crate::config::{ProfileKind, RemoteProblem};
+use crate::config::{Profile, ProfileKind, RemoteProblem};
 use crate::server::Host;
 
 /// What a launch asks of its tab beyond its profile.
@@ -72,15 +72,12 @@ pub fn refused_text(problem: &RemoteProblem) -> String {
 }
 
 /// The directory an agent tab on `host` is asked to start in: the one the
-/// launch gave, when it means something there ([`new_tab_cwd`]). An agent
+/// launch gave, when it means something there ([`usable_cwd`]). An agent
 /// tab never follows the active tab's directory: without one, its profile's
 /// `cwd`, the launching command's directory or the home directory decide
 /// (`agent::spawn::directory`).
 pub fn agent_cwd(requested: Option<PathBuf>, host: &Host) -> Option<PathBuf> {
-    match new_tab_cwd(requested, host, true) {
-        NewTabCwd::Given(cwd) => Some(cwd),
-        NewTabCwd::FollowActive | NewTabCwd::ProfileDefault => None,
-    }
+    usable_cwd(requested, host)
 }
 
 /// What a window launch of an agent profile does about its directory
@@ -136,25 +133,30 @@ pub enum NewTabCwd {
     ProfileDefault,
 }
 
-/// The directory a new tab on `host` starts in, given the `requested` one
-/// and whether its profile `pins` one (its `cwd`). A remote endpoint takes a
-/// requested directory only when it means something there: an absolute
-/// POSIX path, `~` or `~/…`; this machine takes any. Without a usable
-/// request, the tab follows the active tab's directory unless its profile
-/// pins one.
-pub fn new_tab_cwd(requested: Option<PathBuf>, host: &Host, pins: bool) -> NewTabCwd {
-    let usable = requested.filter(|cwd| match host {
+/// The directory a new tab of `profile` on `host` starts in, given the
+/// `requested` one. A remote endpoint takes a requested directory only when
+/// it means something there: an absolute POSIX path, `~` or `~/…`; this
+/// machine takes any. Without a usable request, the tab follows the active
+/// tab's directory unless the profile pins one ([`Profile::pins_directory`]:
+/// a non-empty `cwd`).
+pub fn new_tab_cwd(requested: Option<PathBuf>, host: &Host, profile: &Profile) -> NewTabCwd {
+    match (usable_cwd(requested, host), profile.pins_directory()) {
+        (Some(cwd), _) => NewTabCwd::Given(cwd),
+        (None, false) => NewTabCwd::FollowActive,
+        (None, true) => NewTabCwd::ProfileDefault,
+    }
+}
+
+/// `requested`, when it means something on `host`: any path on this
+/// machine, an absolute POSIX path, `~` or `~/…` on a remote endpoint.
+fn usable_cwd(requested: Option<PathBuf>, host: &Host) -> Option<PathBuf> {
+    requested.filter(|cwd| match host {
         Host::Local => true,
         Host::Remote { .. } => {
             let cwd = cwd.to_string_lossy();
             cwd.starts_with('/') || cwd == "~" || cwd.starts_with("~/")
         }
-    });
-    match (usable, pins) {
-        (Some(cwd), _) => NewTabCwd::Given(cwd),
-        (None, false) => NewTabCwd::FollowActive,
-        (None, true) => NewTabCwd::ProfileDefault,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -176,6 +178,11 @@ mod tests {
         requested_cwd.or(if !pins { active } else { None })
     }
 
+    /// A profile that pins a directory, or one that doesn't.
+    fn pinning(pins: bool) -> Profile {
+        Profile { cwd: pins.then(|| "/pinned".to_string()), ..Default::default() }
+    }
+
     fn hosts() -> [Host; 3] {
         let ssh = RemoteTarget::Ssh { host: "A8".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() };
         let container = RemoteTarget::Container { engine: "docker".into(), container: "box".into(), user: None };
@@ -191,7 +198,7 @@ mod tests {
         for host in hosts() {
             for requested in requests.map(|r| r.map(PathBuf::from)) {
                 for pins in [false, true] {
-                    let applied = match new_tab_cwd(requested.clone(), &host, pins) {
+                    let applied = match new_tab_cwd(requested.clone(), &host, &pinning(pins)) {
                         NewTabCwd::Given(cwd) => Some(cwd),
                         NewTabCwd::FollowActive => Some(active.clone()),
                         NewTabCwd::ProfileDefault => None,
@@ -216,15 +223,15 @@ mod tests {
         let [local, ssh, container] = hosts();
         let given = |cwd: &str| NewTabCwd::Given(PathBuf::from(cwd));
         for host in [&ssh, &container] {
-            assert_eq!(new_tab_cwd(Some("/srv".into()), host, true), given("/srv"));
-            assert_eq!(new_tab_cwd(Some("~".into()), host, true), given("~"));
-            assert_eq!(new_tab_cwd(Some("~/src".into()), host, true), given("~/src"));
-            assert_eq!(new_tab_cwd(Some("src".into()), host, false), NewTabCwd::FollowActive);
-            assert_eq!(new_tab_cwd(Some(r"C:\src".into()), host, true), NewTabCwd::ProfileDefault);
-            assert_eq!(new_tab_cwd(Some("~other".into()), host, true), NewTabCwd::ProfileDefault);
+            assert_eq!(new_tab_cwd(Some("/srv".into()), host, &pinning(true)), given("/srv"));
+            assert_eq!(new_tab_cwd(Some("~".into()), host, &pinning(true)), given("~"));
+            assert_eq!(new_tab_cwd(Some("~/src".into()), host, &pinning(true)), given("~/src"));
+            assert_eq!(new_tab_cwd(Some("src".into()), host, &pinning(false)), NewTabCwd::FollowActive);
+            assert_eq!(new_tab_cwd(Some(r"C:\src".into()), host, &pinning(true)), NewTabCwd::ProfileDefault);
+            assert_eq!(new_tab_cwd(Some("~other".into()), host, &pinning(true)), NewTabCwd::ProfileDefault);
         }
-        assert_eq!(new_tab_cwd(Some("src".into()), &local, true), given("src"));
-        assert_eq!(new_tab_cwd(Some(r"C:\src".into()), &local, false), given(r"C:\src"));
+        assert_eq!(new_tab_cwd(Some("src".into()), &local, &pinning(true)), given("src"));
+        assert_eq!(new_tab_cwd(Some(r"C:\src".into()), &local, &pinning(false)), given(r"C:\src"));
     }
 
     /// The profile's kind decides the tab's: a terminal profile keeps a
@@ -319,8 +326,18 @@ mod tests {
     #[test]
     fn without_a_request_a_pin_wins_over_the_active_tab() {
         for host in hosts() {
-            assert_eq!(new_tab_cwd(None, &host, false), NewTabCwd::FollowActive);
-            assert_eq!(new_tab_cwd(None, &host, true), NewTabCwd::ProfileDefault);
+            assert_eq!(new_tab_cwd(None, &host, &pinning(false)), NewTabCwd::FollowActive);
+            assert_eq!(new_tab_cwd(None, &host, &pinning(true)), NewTabCwd::ProfileDefault);
+        }
+    }
+
+    /// A blank `cwd` is none: the tab follows the active tab, as the start
+    /// order's own rule has it (`start_dir`), and as an agent's does.
+    #[test]
+    fn a_blank_cwd_doesnt_pin_a_new_tab() {
+        let blank = Profile { cwd: Some(String::new()), ..Default::default() };
+        for host in hosts() {
+            assert_eq!(new_tab_cwd(None, &host, &blank), NewTabCwd::FollowActive, "{}", host.name());
         }
     }
 }

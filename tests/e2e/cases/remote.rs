@@ -307,6 +307,47 @@ pub fn ssh_container(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
+/// `remotes-default-directory`: a terminal profile on an SSH remote starts
+/// in the directory the order gives, never in `/`. With no directory
+/// anywhere, `pwd` prints root's home on the host (the client sends `~`);
+/// with the remote's `cwd = "/srv"` it prints `/srv`; and a profile with
+/// `cwd = "/tmp"` wins over the remote's.
+pub fn ssh_home_directory(ctx: &Ctx) -> Result<Outcome> {
+    let needs = match Needs::check(ctx)? {
+        Ok(needs) => needs,
+        Err(skip) => return Ok(skip),
+    };
+    let ssh = Ssh::start(ctx, &needs.image, Net::Published)?;
+    // (label, the profile's keys, the remote's keys, where `pwd` prints).
+    let cases = [
+        ("ssh-home", "", "", "/root"),
+        ("ssh-remote-cwd", "", "cwd = \"/srv\"\n", "/srv"),
+        ("ssh-profile-cwd", "cwd = \"/tmp\"\n", "cwd = \"/srv\"\n", "/tmp"),
+    ];
+    for (label, profile_keys, remote_keys, expected) in cases {
+        let config = ssh.profile_with(SSH_PROFILE, label, profile_keys, remote_keys);
+        // The marker is assembled by printf, so --wait-for can't match the
+        // shell's echo of the command.
+        let dump = needs
+            .run(ctx, label, &config)
+            .profile(SSH_PROFILE)
+            .default_profile(SSH_PROFILE)
+            .wait_for(SSH_PROMPT)
+            .send("printf 'HOME_DIR:%s' \"$PWD\"; echo\\r")
+            .dump_when("HOME_DIR:/")
+            .dump_at(12.0)
+            .run()?
+            .dump;
+        let line = format!("HOME_DIR:{expected}");
+        ensure!(
+            dump.screen.iter().any(|screen| screen == &line),
+            "{label}: the shell didn't start in {expected}: {:?}",
+            dump.screen
+        );
+    }
+    Ok(Outcome::Pass)
+}
+
 /// The agent profile [`agent_ssh`] opens.
 const AGENT_PROFILE: &str = "Remote Agent";
 
@@ -431,11 +472,32 @@ pub fn agent_directory(ctx: &Ctx) -> Result<Outcome> {
     let script_file = super::agent::Script::ready(Path::new(sent)).write(ctx, "agent")?;
     ssh.container.copy_to(&script_file, script)?;
 
-    let config = ssh.agent_profile(AGENT_PROFILE, agent, script);
+    // The remote's own `cwd` is a row of the palette, marked `remote
+    // directory` (OpenSpec change `remotes-default-directory`): a folder
+    // other than the one chosen below, so the choice is still the typed one.
+    let config = ssh.agent_profile_with(AGENT_PROFILE, agent, script, "cwd = \"/srv/brindle-e2e/beta\"\n");
+    // Opened by `brindle agent`, run from a directory this machine has and
+    // the container doesn't, with nothing asked and no `cwd` on the
+    // profile: the agent starts in the remote's `cwd` (the same order a
+    // window's first tab follows), as the zone's directory and as its
+    // `session/new`.
+    let first = needs.run(ctx, "first", &config).agent(AGENT_PROFILE).wait_for(super::agent::READY).dump_after_last_step(4.0).run()?;
+    super::agent::waited(&first)?;
+    ensure!(
+        first.dump.agent_field("cwd").is_some_and(|cwd| cwd.contains("/srv/brindle-e2e/beta")),
+        "the first zone's directory: {:?}",
+        first.dump.agent
+    );
+    let recorded = ssh.container.exec(&["cat", sent])?;
+    ensure!(
+        recorded.lines().any(|line| line.contains("\"session/new\"") && line.contains("\"cwd\":\"/srv/brindle-e2e/beta\"")),
+        "the agent's session/new wasn't in the remote's cwd: {recorded}"
+    );
     let out = needs
         .run(ctx, "directory", &config)
         .action("new_tab_with_profile_2")
         .wait_for_dump("--- palette directory profile=\"Remote Agent\"")
+        .wait_for_dump("/srv/brindle-e2e/beta  remote directory")
         .send("/srv/brindle-e2e/alph")
         .wait_for_dump("/srv/brindle-e2e/alpha")
         .action("list_down")
@@ -1884,12 +1946,20 @@ impl Ssh {
     /// `marker`, as TOML to append to the test config.
     fn profile(&self, name: &str, marker: &str, connect_at_launch: bool) -> String {
         let eager = if connect_at_launch { "connect_at_launch = true\n" } else { "" };
+        self.profile_with(name, marker, "", eager)
+    }
+
+    /// [`Self::profile`], with `profile_keys` (TOML lines, such as `cwd`)
+    /// added to the profile and `remote_keys` to the fixture's remote.
+    fn profile_with(&self, name: &str, marker: &str, profile_keys: &str, remote_keys: &str) -> String {
+        let eager = remote_keys;
         format!(
             "\n[[profiles]]\n\
              name = {name:?}\n\
              command = \"/bin/bash\"\n\
              args = [\"--norc\", \"--noprofile\", \"-i\"]\n\
              env = {{ SHELL = \"/bin/bash\", PS1 = \"{SSH_PROMPT} \", BRINDLE_E2E_MARKER = {marker:?} }}\n\
+             {profile_keys}\
              remote = \"{SSH_REMOTE}\"\n\
              \n[remotes.{SSH_REMOTE}]\n\
              type = \"ssh\"\n\

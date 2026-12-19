@@ -44,6 +44,10 @@ pub enum ConfigFinding {
     /// A profile naming a remote that no `[remotes.<name>]` defines: its
     /// launches are refused (`RemoteProblem::Unknown`).
     UnknownRemote { name: String, profile: String },
+    /// A `[remotes.<name>]` `cwd` that is neither absolute nor `~`-led: it
+    /// reads as absent, so its zones start in the home directory
+    /// (`remotes-default-directory`).
+    RemoteCwd { remote: String, value: String },
 }
 
 impl fmt::Display for ConfigFinding {
@@ -83,6 +87,9 @@ impl fmt::Display for ConfigFinding {
             ),
             Self::UnknownRemote { name, profile } => {
                 write!(f, "profile {profile:?}: remote {name:?} isn't defined under `[remotes]`; its tabs won't open")
+            }
+            Self::RemoteCwd { remote, value } => {
+                write!(f, "remote `{remote}`: cwd `{value}` must start with `/` or `~`; using `~`")
             }
         }
     }
@@ -576,7 +583,9 @@ fn default_container_engine() -> String {
 /// `connect_at_launch` (default false) makes Brindle connect to the remote at
 /// launch and keep that connection for as long as it runs, whether or not a
 /// profile names it. `attachments_dir` is where an agent on the remote keeps
-/// attached text. Neither is part of how it is reached.
+/// attached text. `cwd` is the directory its zones start in when nothing
+/// else names one (`~` when absent). None of these is part of how it is
+/// reached.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct Remote {
     #[serde(flatten)]
@@ -585,12 +594,30 @@ pub struct Remote {
     pub connect_at_launch: bool,
     #[serde(default)]
     pub attachments_dir: Option<String>,
+    /// As written; read through [`Remote::default_dir`], which leaves out a
+    /// value that isn't [`is_remote_dir`].
+    #[serde(default)]
+    pub cwd: Option<String>,
+}
+
+/// Whether `dir` names a directory on a remote host: absolute (`/…`), `~` or
+/// `~/…`, the forms that host's server reads. A relative path, a Windows
+/// path and `~user` mean nothing there.
+pub fn is_remote_dir(dir: &str) -> bool {
+    dir.starts_with('/') || dir == "~" || dir.starts_with("~/")
 }
 
 impl Remote {
     /// A remote that reaches `target` and has no other key set.
     pub fn new(target: RemoteTarget) -> Self {
-        Self { target, connect_at_launch: false, attachments_dir: None }
+        Self { target, connect_at_launch: false, attachments_dir: None, cwd: None }
+    }
+
+    /// The directory this remote's zones start in when nothing else names
+    /// one: its `cwd`, when that is set, non-empty and [`is_remote_dir`];
+    /// else none, which is the home directory.
+    pub fn default_dir(&self) -> Option<&str> {
+        self.cwd.as_deref().filter(|dir| !dir.is_empty() && is_remote_dir(dir))
     }
 
     /// Whether Brindle connects to the remote at launch and keeps the
@@ -1051,6 +1078,13 @@ impl Profile {
         format!("{target_prefix}{base}")
     }
 
+    /// Whether the profile pins a directory: it sets a non-empty `cwd` (a
+    /// blank one is none). A pin stops a new tab following the active
+    /// zone, and starts an agent without asking for a directory.
+    pub fn pins_directory(&self) -> bool {
+        self.cwd.as_deref().is_some_and(|dir| !dir.is_empty())
+    }
+
     /// The profile's `cwd`, with a leading `~` expanded to `home` for a local
     /// profile. A remote profile's is the endpoint's to expand.
     pub fn working_directory(&self, home: Option<&Path>) -> Option<PathBuf> {
@@ -1241,6 +1275,11 @@ impl Config {
                 ProfileRemote::Unusable(RemoteProblem::Unknown(name)) => {
                     found.push(ConfigFinding::UnknownRemote { name, profile: profile.name.clone() });
                 }
+            }
+        }
+        for (name, remote) in &self.remotes {
+            if let Some(value) = remote.cwd.as_deref().filter(|dir| !dir.is_empty() && !is_remote_dir(dir)) {
+                found.push(ConfigFinding::RemoteCwd { remote: name.to_string(), value: value.to_string() });
             }
         }
         found
@@ -1554,6 +1593,16 @@ mod tests {
         assert_eq!(theme.background.to_string(), "#000000");
     }
 
+    /// A blank `cwd` is none: it pins nothing, whichever code asks.
+    #[test]
+    fn a_profile_pins_a_directory_only_with_a_non_empty_cwd() {
+        let pins = |cwd: Option<&str>| Profile { cwd: cwd.map(Into::into), ..Default::default() }.pins_directory();
+        assert!(!pins(None));
+        assert!(!pins(Some("")), "a blank cwd doesn't pin");
+        assert!(pins(Some("/srv")));
+        assert!(pins(Some("~")));
+    }
+
     #[test]
     fn a_tilde_without_a_home_stays_as_written() {
         let home = Some(Path::new("/home/u"));
@@ -1863,6 +1912,9 @@ mod tests {
                 ("dev container (eager)", "container", true),
             ]
         );
+        // `remotes-default-directory`: the start-directory example's key is read.
+        let build = RemoteName::new("build").unwrap();
+        assert_eq!(config.remotes[&build].default_dir(), Some("/srv/app"));
     }
 
     #[test]
@@ -2594,6 +2646,35 @@ mod tests {
         let err = parsed("tmux_sesion_end = \"ask\"").unwrap_err();
         assert!(format!("{err:#}").contains("tmux_sesion_end"), "{err:#}");
         assert!(parsed("[[profiles]]\nname = \"x\"\ntmux_sesion = \"x\"").is_err());
+    }
+
+    /// `remotes-default-directory` 1.2: `cwd` on a remote is read when it is
+    /// absolute or `~`-led, and a value that isn't is a finding that reads
+    /// as absent.
+    #[test]
+    fn a_remotes_cwd_is_read_when_absolute_or_home_led() {
+        let remote_with = |cwd: &str| format!("[remotes.A8]\ntype = \"ssh\"\nhost = \"a8\"\n{cwd}\n");
+        for good in ["/srv/app", "~", "~/work"] {
+            let config = parsed(&remote_with(&format!("cwd = {good:?}"))).unwrap();
+            let remote = config.remote(&RemoteName::new("A8").unwrap()).unwrap();
+            assert_eq!(remote.default_dir(), Some(good));
+            assert!(config.findings().is_empty(), "{good}: {:?}", config.findings());
+        }
+        let config = parsed(&remote_with("")).unwrap();
+        assert_eq!(config.remote(&RemoteName::new("A8").unwrap()).unwrap().default_dir(), None);
+        assert!(config.findings().is_empty());
+        for bad in ["src", "C:\\x", "~other", "./x"] {
+            let config = parsed(&remote_with(&format!("cwd = {bad:?}"))).unwrap();
+            let remote = config.remote(&RemoteName::new("A8").unwrap()).unwrap();
+            assert_eq!(remote.default_dir(), None, "{bad} reads as absent");
+            assert_eq!(config.findings(), [ConfigFinding::RemoteCwd { remote: "A8".into(), value: bad.into() }]);
+        }
+        let relative = parsed(&remote_with("cwd = \"src\"")).unwrap();
+        assert_eq!(relative.findings()[0].to_string(), "remote `A8`: cwd `src` must start with `/` or `~`; using `~`");
+        // An empty value is none, not a finding.
+        let empty = parsed(&remote_with("cwd = \"\"")).unwrap();
+        assert_eq!(empty.remote(&RemoteName::new("A8").unwrap()).unwrap().default_dir(), None);
+        assert!(empty.findings().is_empty());
     }
 
     #[test]

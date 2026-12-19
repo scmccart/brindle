@@ -58,6 +58,8 @@ use crate::links;
 use crate::notify::osc::{Found, Notice};
 use crate::notify::{Notifier, kitty};
 use crate::server::Host;
+#[cfg(any(target_os = "linux", windows))]
+use crate::start_dir::{Inputs, Requested, local_start, remote_default, remote_start};
 use crate::settings::Settings;
 use crate::tab_note;
 use crate::theme::{Color, Theme};
@@ -521,7 +523,7 @@ impl Terminal {
         profile: &Profile,
         host: &Host,
         command_override: Option<(String, Vec<String>)>,
-        cwd_override: Option<std::path::PathBuf>,
+        cwd_override: Option<Requested>,
         config: &Config,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -556,7 +558,7 @@ impl Terminal {
         profile: &Profile,
         host: &Host,
         command_override: Option<(String, Vec<String>)>,
-        cwd_override: Option<std::path::PathBuf>,
+        cwd_override: Option<Requested>,
         config: &Config,
         connect: impl FnOnce() -> anyhow::Result<Arc<crate::server::client::Connection>> + Send + 'static,
         cx: &mut Context<Self>,
@@ -567,7 +569,8 @@ impl Terminal {
         // Brindle. Everything else keeps running when Brindle goes away
         // without closing it.
         let closing = Closing::new(command_override.is_some());
-        let (request, doing) = spawn_request(profile, host, command_override, cwd_override, config, dirs::home_dir());
+        let home = dirs::home_dir();
+        let (request, doing) = spawn_request(profile, host, command_override, cwd_override, config, home.clone());
         let (listener, rx) = Listener::channel();
         let size = GridSize::default();
         let term = Arc::new(FairMutex::new(Term::new(term_config(config), &size, listener.clone())));
@@ -580,7 +583,7 @@ impl Terminal {
                 connect,
                 move || {
                     let is_dir = request.cwd.as_deref().is_some_and(|dir| std::path::Path::new(dir).is_dir());
-                    with_checked_dir(request, is_dir)
+                    with_checked_dir(request, is_dir, home.as_deref())
                 },
                 Box::new(sink),
             ),
@@ -1861,15 +1864,18 @@ fn broken_line(reason: &str) -> String {
 }
 
 /// What a new terminal of `profile` on `host` asks that host's server to
-/// run, and what starting it is called in an error. A remote host's
-/// session is left to it: its login shell when the profile names no
-/// command, a directory as given (its holder expands `~` and falls back to
-/// home), and its own environment under the profile's
+/// run, and what starting it is called in an error. A remote host's session
+/// is left to it: its login shell when the profile names no command, a
+/// directory ([`remote_start`]: the asked one or the active zone's, else
+/// the profile's, else the remote's `cwd`, else `~`, which its holder
+/// expands, falling back to home for one that isn't there), and its own
+/// environment under the profile's
 /// ([`SpawnRequest::remote`](crate::server::client::SpawnRequest::remote)).
 /// This machine's is resolved here: the program, the directory it is to
-/// start in (the asked one, else the profile's with `~` as `home`, else
-/// `home`), and Brindle's own environment under the profile's. Which one
-/// depends on `host` alone, not on what the profile targets.
+/// start in ([`local_start`]: the asked one or the active zone's, else the
+/// profile's with `~` as `home`, else `home`), and Brindle's own
+/// environment under the profile's. Which one depends on `host` alone, not
+/// on what the profile targets.
 ///
 /// This machine's directory is named, not checked: whether it exists is
 /// found out on the thread that starts the session, and
@@ -1879,7 +1885,7 @@ pub(crate) fn spawn_request(
     profile: &Profile,
     host: &Host,
     command_override: Option<(String, Vec<String>)>,
-    cwd_override: Option<std::path::PathBuf>,
+    cwd_override: Option<Requested>,
     config: &Config,
     home: Option<std::path::PathBuf>,
 ) -> (crate::server::client::SpawnRequest, String) {
@@ -1887,8 +1893,10 @@ pub(crate) fn spawn_request(
     let size = GridSize::default();
     let scrollback = u32::try_from(config.scrollback_lines).unwrap_or(u32::MAX);
     if !host.is_local() {
+        let inputs = Inputs { requested: cwd_override.as_ref(), profile_cwd: profile.cwd.as_deref() };
+        let start = remote_start(&inputs, remote_default(config, host));
         let request =
-            crate::server::client::SpawnRequest::remote(profile, command_override, cwd_override, size, scrollback, policy);
+            crate::server::client::SpawnRequest::remote(profile, command_override, start.dir, size, scrollback, policy);
         let doing = match &request.command {
             None => format!("open a shell on {}", host.name()),
             Some(command) => format!("start {command:?} on {}", host.name()),
@@ -1901,13 +1909,19 @@ pub(crate) fn spawn_request(
         Some(program) => (program.clone(), profile.args.clone()),
         None => default_program(&profile.args),
     });
-    let working_directory = cwd_override.or_else(|| profile.working_directory(home.as_deref())).or(home);
+    // The profile's `~` is this machine's home. With no home known (none on
+    // this machine), a start that would have been in it names no directory,
+    // as it always did.
+    let profile_dir = profile.working_directory(home.as_deref()).map(|dir| dir.to_string_lossy().into_owned());
+    let home_text = home.as_deref().map(|home| home.to_string_lossy().into_owned());
+    let inputs = Inputs { requested: cwd_override.as_ref(), profile_cwd: profile_dir.as_deref() };
+    let start = local_start(&inputs, home_text.as_deref());
     let doing = format!("start {program:?}");
     let request = crate::server::client::SpawnRequest {
         // A profile's empty `command` is none.
         command: Some(program).filter(|program| !program.is_empty()),
         args,
-        cwd: working_directory.map(|dir| dir.to_string_lossy().into_owned()),
+        cwd: start.map(|start| start.dir),
         env: server_env(std::env::vars_os(), profile),
         cols: size.cols,
         rows: size.rows,
@@ -1922,16 +1936,18 @@ pub(crate) fn spawn_request(
 
 /// A request for this machine ([`spawn_request`]) as it is sent, once its
 /// directory has been looked at: `is_dir` is whether `request.cwd` is a
-/// directory here. One that isn't is left out, and the program starts in
-/// its server's default directory; no other directory is tried in its
-/// place.
+/// directory here. One that isn't is replaced by `home`, so the program
+/// starts in the home directory and not in its server's own (OpenSpec
+/// change `remotes-default-directory`, decision 3); with no home it is
+/// left out.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn with_checked_dir(
     mut request: crate::server::client::SpawnRequest,
     is_dir: bool,
+    home: Option<&std::path::Path>,
 ) -> crate::server::client::SpawnRequest {
     if !is_dir {
-        request.cwd = None;
+        request.cwd = home.map(|home| home.to_string_lossy().into_owned());
     }
     request
 }
@@ -2223,13 +2239,13 @@ mod tests {
         // is.
         let request = |profile: &Profile, host: &Host, command, cwd, here: &[&str]| {
             let home = Some(PathBuf::from("/home/me"));
-            let (request, doing) = spawn_request(profile, host, command, cwd, &config, home);
+            let (request, doing) = spawn_request(profile, host, command, cwd, &config, home.clone());
             let request = match host {
                 Host::Local => {
                     // As paths: Windows joins with `\`.
                     let is_dir =
                         request.cwd.as_deref().is_some_and(|dir| here.iter().any(|here| Path::new(dir) == Path::new(here)));
-                    with_checked_dir(request, is_dir)
+                    with_checked_dir(request, is_dir, home.as_deref())
                 }
                 Host::Remote { .. } => request,
             };
@@ -2243,11 +2259,11 @@ mod tests {
 
         let (local, doing) = request(&profile, &Host::Local, None, None, &["/home/me"]);
         assert_eq!((local.command.as_deref(), doing.as_str()), (Some("htop"), "start \"htop\""));
-        assert_eq!(local.cwd, None, "the profile's directory isn't here, and home isn't tried");
+        assert_eq!(local.cwd.as_deref(), Some("/home/me"), "the profile's directory isn't here, so home");
         assert_eq!(local.policy, Policy::Detach);
         let (local, _) = request(&profile, &Host::Local, None, None, &["/srv/logs"]);
         assert_eq!(local.cwd.as_deref(), Some("/srv/logs"));
-        let (split, _) = request(&profile, &Host::Local, None, Some("/srv/old".into()), &["/srv/old", "/srv/logs"]);
+        let (split, _) = request(&profile, &Host::Local, None, Some(Requested::path("/srv/old")), &["/srv/old", "/srv/logs"]);
         assert_eq!(split.cwd.as_deref(), Some("/srv/old"), "the asked directory wins");
 
         // A local profile's `~` is this machine's home, and with no
@@ -2257,7 +2273,7 @@ mod tests {
         assert_eq!(local.cwd.as_deref().map(Path::new), Some(Path::new("/home/me/src")));
         let no_dir = Profile { cwd: None, ..local_profile };
         assert_eq!(request(&no_dir, &Host::Local, None, None, &["/home/me"]).0.cwd.as_deref(), Some("/home/me"));
-        assert_eq!(request(&no_dir, &Host::Local, None, None, &[]).0.cwd, None);
+        assert_eq!(request(&no_dir, &Host::Local, None, None, &[]).0.cwd.as_deref(), Some("/home/me"));
 
         let shell = Profile { command: None, ..profile.clone() };
         let (_, doing) = request(&shell, &remote_host, None, None, &[]);
@@ -2273,33 +2289,115 @@ mod tests {
 
     /// A request for this machine names the directory it is to start in
     /// without looking at it. What the thread that starts the session then
-    /// finds decides whether it is sent: a directory that isn't there is
-    /// left out, and nothing else of the request changes.
+    /// finds decides what is sent: a directory that isn't there is
+    /// replaced by the home directory (OpenSpec change
+    /// `remotes-default-directory` 2.2), and nothing else of the request
+    /// changes.
     #[cfg(any(target_os = "linux", windows))]
     #[test]
-    fn a_local_requests_directory_is_named_unchecked_and_sent_only_if_it_is_there() {
-        use std::path::PathBuf;
+    fn a_local_requests_directory_is_named_unchecked_and_is_home_when_it_is_not_there() {
+        use std::path::{Path, PathBuf};
 
         let profile =
             Profile { name: "sh".into(), command: Some("sh".into()), cwd: Some("/srv/logs".into()), ..Default::default() };
+        let home = Some(PathBuf::from("/home/me"));
         let request = |cwd: Option<&str>| {
-            let home = Some(PathBuf::from("/home/me"));
-            spawn_request(&profile, &Host::Local, None, cwd.map(PathBuf::from), &Config::default(), home).0
+            spawn_request(&profile, &Host::Local, None, cwd.map(Requested::path), &Config::default(), home.clone())
         };
         // The asked directory, else the profile's: neither is looked at.
-        assert_eq!(request(Some("/gone/away")).cwd.as_deref(), Some("/gone/away"));
-        assert_eq!(request(None).cwd.as_deref(), Some("/srv/logs"));
+        let (asked, _) = request(Some("/gone/away"));
+        assert_eq!(asked.cwd.as_deref(), Some("/gone/away"));
+        let (pinned, _) = request(None);
+        assert_eq!(pinned.cwd.as_deref(), Some("/srv/logs"));
 
-        let there = with_checked_dir(request(Some("/gone/away")), true);
+        // A removed profile `cwd` gives home; a present one is kept.
+        let (there, _) = request(Some("/gone/away"));
+        let there = with_checked_dir(there, true, home.as_deref());
         assert_eq!(there.cwd.as_deref(), Some("/gone/away"));
-        let gone = with_checked_dir(request(Some("/gone/away")), false);
-        assert_eq!(gone.cwd, None, "the profile's directory isn't tried in its place");
-        assert_eq!((gone.command, gone.args, gone.profile), (there.command, there.args, there.profile));
-        // A request with no directory stays one.
+        let (gone, _) = request(None);
+        let gone = with_checked_dir(gone, false, home.as_deref());
+        assert_eq!(gone.cwd.as_deref().map(Path::new), Some(Path::new("/home/me")), "the profile's directory is gone, so home");
+        assert_eq!((gone.command.as_deref(), &gone.profile), (Some("sh"), &Some("sh".to_string())));
+        // A requested directory that isn't there is home too.
+        let (asked, _) = request(Some("/gone/away"));
+        let asked = with_checked_dir(asked, false, home.as_deref());
+        assert_eq!(asked.cwd.as_deref().map(Path::new), Some(Path::new("/home/me")));
+        // With no home there is nothing to fall back to: none, as before.
         let none = Profile { cwd: None, ..profile.clone() };
         let (bare, _) = spawn_request(&none, &Host::Local, None, None, &Config::default(), None);
-        assert_eq!(bare.cwd, None);
-        assert_eq!(with_checked_dir(bare, false).cwd, None);
+        assert_eq!(bare.cwd.as_deref(), None, "no home and nothing named: no directory, never a placeholder");
+        assert_eq!(with_checked_dir(bare, false, None).cwd, None);
+        let (bare, _) = spawn_request(&profile, &Host::Local, None, None, &Config::default(), None);
+        assert_eq!(with_checked_dir(bare, false, None).cwd, None);
+    }
+
+    /// `remotes-default-directory` decision 5: a new tab that follows the
+    /// active zone reaches the request as [`Requested::Active`], which the
+    /// order treats as a pin-stopped default: it wins over the remote's
+    /// `cwd` and home, and a profile that sets a `cwd` (a blank one is none)
+    /// keeps its own.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn a_new_tab_follows_the_active_zone_unless_its_profile_pins_a_directory() {
+        use std::path::PathBuf;
+
+        let config = Config::parse(
+            "[remotes.A8]\ntype = \"ssh\"\nhost = \"a8\"\ncwd = \"/srv/app\"\n\
+             [[profiles]]\nname = \"A8 shell\"\nremote = \"A8\"\n\
+             [[profiles]]\nname = \"A8 logs\"\nremote = \"A8\"\ncwd = \"/var/log\"\n\
+             [[profiles]]\nname = \"A8 blank\"\nremote = \"A8\"\ncwd = \"\"\n\
+             [[profiles]]\nname = \"here\"\n\
+             [[profiles]]\nname = \"here logs\"\ncwd = \"/var/log\"\n",
+        )
+        .unwrap()
+        .config;
+        let [shell, logs, blank, here, here_logs] = [0, 1, 2, 3, 4].map(|ix| config.profiles[ix].clone());
+        let home = Some(PathBuf::from("/home/me"));
+        let sent = |profile: &Profile| {
+            let host = Host::of(&config, profile).unwrap();
+            let active = Some(Requested::active("/srv/web"));
+            spawn_request(profile, &host, None, active, &config, home.clone()).0.cwd
+        };
+        let some = |dir: &str| Some(dir.to_string());
+        assert_eq!(sent(&shell), some("/srv/web"), "over the remote's default");
+        assert_eq!(sent(&blank), some("/srv/web"), "a blank `cwd` doesn't pin");
+        assert_eq!(sent(&logs), some("/var/log"), "a pin stops following");
+        assert_eq!(sent(&here), some("/srv/web"), "over home");
+        assert_eq!(sent(&here_logs), some("/var/log"));
+    }
+
+    /// `remotes-default-directory` 2.1 and 2.3: a remote terminal always
+    /// names a directory, in the order the change gives: the asked one (a
+    /// split's, a restore's), the profile's `cwd`, the remote's `cwd`, `~`.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn a_remote_request_always_names_a_directory_in_the_order_the_change_gives() {
+        let config = Config::parse(
+            "[remotes.A8]\ntype = \"ssh\"\nhost = \"a8\"\ncwd = \"/srv/app\"\n\
+             [remotes.plain]\ntype = \"ssh\"\nhost = \"plain\"\n\
+             [[profiles]]\nname = \"A8 shell\"\nremote = \"A8\"\n\
+             [[profiles]]\nname = \"A8 logs\"\nremote = \"A8\"\ncwd = \"/var/log\"\n\
+             [[profiles]]\nname = \"plain shell\"\nremote = \"plain\"\n",
+        )
+        .unwrap()
+        .config;
+        let [shell, logs, plain] = [0, 1, 2].map(|ix| config.profiles[ix].clone());
+        let host = |profile: &Profile| Host::of(&config, profile).unwrap();
+        let sent = |profile: &Profile, cwd: Option<&str>| {
+            let (request, _) = spawn_request(profile, &host(profile), None, cwd.map(Requested::path), &config, None);
+            request.cwd
+        };
+        let some = |dir: &str| Some(dir.to_string());
+        // The remote's default, the profile's over it, and what was asked over both.
+        assert_eq!(sent(&shell, None), some("/srv/app"));
+        assert_eq!(sent(&logs, None), some("/var/log"));
+        assert_eq!(sent(&shell, Some("/srv/web")), some("/srv/web"));
+        assert_eq!(sent(&logs, Some("/srv/web")), some("/srv/web"));
+        // Nothing at all: `~`, never no directory (which leaves `/`).
+        assert_eq!(sent(&plain, None), some("~"));
+        // An empty request is none (a restored zone with no record).
+        assert_eq!(sent(&plain, Some("")), some("~"));
+        assert_eq!(sent(&shell, Some("")), some("/srv/app"));
     }
 
     /// A local session's request carries Brindle's own environment, read

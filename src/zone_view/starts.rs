@@ -27,6 +27,7 @@ use crate::agent::spawn::OpenedBy;
 use crate::agent_options::RememberedValue;
 use crate::config::{Config, Profile};
 use crate::server::Host;
+use crate::start_dir::Requested;
 use crate::terminal::Terminal;
 #[cfg(test)]
 use crate::terminal::Sink;
@@ -101,8 +102,10 @@ pub struct NewTerminal {
     /// A program and its arguments run in place of the profile's
     /// (`brindle terminal -e`).
     pub command: Option<(String, Vec<String>)>,
-    /// The directory it starts in; `None`: as the profile says, else home.
-    pub cwd: Option<PathBuf>,
+    /// The directory it starts in, asked for or the active zone's
+    /// ([`Requested`]); `None`: as the profile says, else the remote's,
+    /// else home.
+    pub cwd: Option<Requested>,
 }
 
 impl Starts {
@@ -184,6 +187,17 @@ impl NewAgent {
         match self {
             Self::Spawn { first, .. } | Self::Choosing { first, .. } => first.as_ref(),
             Self::Chosen { .. } | Self::Continuing { .. } => None,
+        }
+    }
+}
+
+#[cfg(test)]
+impl NewTerminal {
+    /// The directory the start asked for, however it was given.
+    pub fn dir(&self) -> Option<&Path> {
+        match &self.cwd {
+            Some(Requested::Path(dir) | Requested::Active(dir)) => Some(Path::new(dir)),
+            None => None,
         }
     }
 }

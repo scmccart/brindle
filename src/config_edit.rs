@@ -823,6 +823,8 @@ pub fn upsert_remote(doc: &mut DocumentMut, name: &str, remote: &Remote) {
     // Written only when on: off is the default.
     set_or_remove(table, "connect_at_launch", remote.connect_at_launch.then(|| Value::from(true)));
     set_or_remove(table, "attachments_dir", remote.attachments_dir.as_deref().map(Value::from));
+    // Written only when set: absent is the home directory.
+    set_or_remove(table, "cwd", remote.cwd.as_deref().filter(|dir| !dir.is_empty()).map(Value::from));
 }
 
 /// Renames `[remotes.<old>]` and every profile's `remote = "<old>"`.
@@ -1491,6 +1493,7 @@ background = "nope"
             target: RemoteTarget::Container { engine: "podman".into(), container: "devbox".into(), user: Some("dev".into()) },
             connect_at_launch: true,
             attachments_dir: Some("~/att".into()),
+            cwd: Some("/srv/app".into()),
         };
         for remote in [ssh_remote(), container, Remote::new(RemoteTarget::Container { engine: "docker".into(), container: "c".into(), user: None })] {
             let mut doc = parse("[[profiles]]\nname = \"Shell\"\n").unwrap();
@@ -1499,6 +1502,7 @@ background = "nope"
             assert_eq!(reparse(&doc).remotes.get("lab"), Some(&remote), "{text}");
             assert_eq!(text.contains("connect_at_launch = true"), remote.connect_at_launch, "{text}");
             assert!(!text.contains("connect_at_launch = false"), "{text}");
+            assert_eq!(text.contains("cwd = \"/srv/app\""), remote.cwd.is_some(), "{text}");
             assert!(text.contains("[remotes.lab]\ntype = "), "type first: {text}");
         }
     }

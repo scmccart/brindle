@@ -8,6 +8,7 @@ use crate::agent::login::{self, TerminalLogin};
 use crate::agent::model::LoginZoneEnd;
 use crate::config::Config;
 use crate::settings::Settings;
+use crate::start_dir::Requested;
 use crate::terminal::TerminalEvent;
 use crate::zone_tree::{SplitAxis, ZoneId};
 
@@ -75,6 +76,7 @@ impl ZoneTreeView {
         if !self.tree.split(agent_zone, axis, new_id) {
             return;
         }
+        let cwd = cwd.map(Requested::path);
         let request = NewTerminal { profile, host: spec.host.clone(), command: Some((plan.command, plan.args)), cwd };
         let terminal = self.starts.terminal(request, &config, cx);
         self.refresh_zone_title(agent_zone, cx);

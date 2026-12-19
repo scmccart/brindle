@@ -37,6 +37,7 @@ mod server;
 mod session_env;
 mod settings;
 mod settings_dialog;
+mod start_dir;
 mod tab_note;
 mod terminal;
 mod terminal_element;

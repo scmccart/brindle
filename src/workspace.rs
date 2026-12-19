@@ -65,6 +65,7 @@ use crate::server::hosts::{HostState, Hosts};
 use brindle_remote_protocol::client::SessionInfo;
 use crate::session::{self, AgentOptionsStore, RestoredTab, RestoredZoneNode, SessionStore, SnapshotTab, WindowState};
 use crate::settings::{FontPreview, Settings};
+use crate::start_dir::Requested;
 use crate::settings_dialog::{self, SettingsDialog, SettingsEvent};
 use crate::terminal::process::{self, ElevationCache};
 use crate::terminal::context::{Badge, BadgeKind};
@@ -1212,17 +1213,16 @@ impl Workspace {
             LaunchPlan::Terminal { command } => {
                 // New tabs follow the current directory only on the same
                 // endpoint, unless the destination profile pins one.
-                let cwd = match new_tab_cwd(request.cwd, &host, profile.cwd.is_some()) {
-                    NewTabCwd::Given(cwd) => Some(cwd),
-                    NewTabCwd::FollowActive => self.active_cwd_for(&host, cx),
+                let cwd = match new_tab_cwd(request.cwd, &host, &profile) {
+                    NewTabCwd::Given(cwd) => Some(Requested::path(cwd)),
+                    NewTabCwd::FollowActive => self.active_cwd_for(&host, cx).map(Requested::active),
                     NewTabCwd::ProfileDefault => None,
                 };
                 let request = NewTerminal { profile: profile.clone(), host: host.clone(), command, cwd };
                 ZoneStart::Terminal(self.starts.terminal(request, &config, cx))
             }
             LaunchPlan::Agent { opened, first, choose: None, options } => {
-                let pins = profile.cwd.as_deref().is_some_and(|dir| !dir.is_empty());
-                let cwd = match agent_start(request.cwd, &host, pins, &opened, !self.tabs.is_empty()) {
+                let cwd = match agent_start(request.cwd, &host, profile.pins_directory(), &opened, !self.tabs.is_empty()) {
                     AgentStart::Start(cwd) => cwd,
                     // Nothing says where: the directory palette asks first.
                     AgentStart::Ask => {
@@ -1454,7 +1454,7 @@ impl Workspace {
         let _ = (recorded, gone);
         let start = match kind {
             TabKind::Terminal => {
-                let request = NewTerminal { profile: profile.clone(), host: host.clone(), command: None, cwd: Some(cwd) };
+                let request = NewTerminal { profile: profile.clone(), host: host.clone(), command: None, cwd: Some(Requested::path(cwd)) };
                 ZoneStart::Terminal(self.starts.terminal(request, config, cx))
             }
             TabKind::Agent => {
@@ -4631,7 +4631,7 @@ mod tests {
         let profile = &config.profiles[request.profile];
         let (spawn, doing) = crate::terminal::spawn_request(profile, &host, Some(editor()), None, config, None);
         // Nothing is here: what the thread that starts the session finds.
-        let spawn = crate::terminal::with_checked_dir(spawn, false);
+        let spawn = crate::terminal::with_checked_dir(spawn, false, None);
         let (program, args) = editor();
         assert_eq!((spawn.command, spawn.args), (Some(program), args));
         assert_eq!(doing, "start \"/bin/sh\"");
@@ -4768,12 +4768,12 @@ mod tests {
         let reloaded = followed_profile(&before, &[], &config).expect("the profile is still there");
         assert_eq!(reloaded.remote, moved.remote);
         let split = |profile: &Profile, host: &Host| {
-            let cwd = Some("/var/log/brindle-nowhere".into());
+            let cwd = Some(crate::start_dir::Requested::path("/var/log/brindle-nowhere"));
             let (request, doing) = crate::terminal::spawn_request(profile, host, None, cwd, &config, None);
             // Nothing is here: what the thread that starts a session on
             // this machine finds. A remote host's directory isn't checked.
             let request = match host {
-                Host::Local => crate::terminal::with_checked_dir(request, false),
+                Host::Local => crate::terminal::with_checked_dir(request, false, None),
                 Host::Remote { .. } => request,
             };
             (request, doing)

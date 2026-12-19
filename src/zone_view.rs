@@ -34,6 +34,7 @@ use crate::config::{Config, Profile, ProfileKey, ProfileKind, RemoteProblem};
 use crate::ids::TabId;
 use crate::server::Host;
 use crate::settings::Settings;
+use crate::start_dir::Requested;
 use crate::links;
 use crate::terminal::MIN_COLS;
 use crate::terminal::context::{Badge, BadgeKind};
@@ -1563,8 +1564,7 @@ impl ZoneTreeView {
                 return;
             }
         };
-        let pins = profile.cwd.as_deref().is_some_and(|dir| !dir.is_empty());
-        let cwd = match split_dir(dir, inherited == Some(&host), pins, profile.kind()) {
+        let cwd = match split_dir(dir, inherited == Some(&host), profile.pins_directory(), profile.kind()) {
             SplitDir::In(dir) => Some(dir),
             SplitDir::Default => None,
             // An agent with no directory to inherit and none pinned: the
@@ -1576,7 +1576,8 @@ impl ZoneTreeView {
         };
         let start = match profile.kind() {
             ProfileKind::Terminal => {
-                let request = NewTerminal { profile: profile.clone(), host: host.clone(), command: None, cwd };
+                let request =
+                    NewTerminal { profile: profile.clone(), host: host.clone(), command: None, cwd: cwd.map(Requested::path) };
                 ZoneStart::Terminal(self.starts.terminal(request, &config, cx))
             }
             ProfileKind::Agent => {

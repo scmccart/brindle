@@ -260,7 +260,9 @@ pub fn split_cwd(split_dir: Option<PathBuf>, same_host: bool) -> Option<PathBuf>
 pub enum SplitDir {
     /// Start in the split zone's directory, on its own host.
     In(PathBuf),
-    /// Start as the profile says: its `cwd`, else the session's default.
+    /// Start as the profile says: its `cwd`, else its remote's `cwd`, else
+    /// the home directory (`start_dir`'s order, which
+    /// `terminal::spawn_request` applies for a terminal).
     Default,
     /// Ask which directory in the directory palette first.
     Ask,

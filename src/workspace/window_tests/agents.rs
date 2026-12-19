@@ -461,7 +461,7 @@ fn shaped(asked: &NewAgent, request: AgentSpawnRequest) -> (ChatModel, AgentSpaw
         NewAgent::Continuing { .. } | NewAgent::Chosen { .. } => OpenedBy::Window,
     };
     let local = crate::terminal::process::LOCAL_PATH_STYLE;
-    let directory = spawn::directory(profile, &host, asked.cwd().map(Path::to_path_buf), &opened, None, local);
+    let directory = spawn::directory(profile, &host, asked.cwd().map(Path::to_path_buf), &opened, None, None, local);
     let cwd = directory.as_ref().map(|dir| dir.to_string_lossy().into_owned()).or(request.cwd);
     let request = AgentSpawnRequest { cwd, ..request };
     let name = profile.name.clone();
@@ -2553,7 +2553,7 @@ fn a_split_starts_in_its_zones_directory_whichever_their_kinds() {
     real.w.keys("ctrl-shift-e");
     let asked = real.starts.take_terminals();
     assert!(
-        matches!(asked.as_slice(), [split] if split.profile.name == "Shell" && split.cwd.as_deref() == Some(profile_dir.as_path())),
+        matches!(asked.as_slice(), [split] if split.profile.name == "Shell" && split.dir() == Some(profile_dir.as_path())),
         "{asked:?}"
     );
     real.w.send("printf 'pwd-is:%s:\\n' \"$(pwd -P)\"\r");
@@ -2651,7 +2651,7 @@ fn a_terminal_login_runs_the_agents_program_beside_it_with_the_methods_variables
     let (mut f, login, _sink) = FakeAgents::terminal_login(directory.clone());
     assert_eq!((login.profile.name.as_str(), &login.host), ("Fake", &Host::Local), "{login:?}");
     assert_eq!(login.command, Some(("fake-acp".to_string(), vec!["--acp".to_string(), "login".to_string()])), "{login:?}");
-    assert_eq!(login.cwd.as_deref(), Some(directory.as_path()), "the agent's directory");
+    assert_eq!(login.dir(), Some(directory.as_path()), "the agent's directory");
     let config = f.w.cx.update(|_, cx| Workspace::settings(cx).clone());
     let request = login.spawn_request(&config, None);
     assert_eq!((request.command.as_deref(), request.args.as_slice()), (Some("fake-acp"), ["--acp".to_string(), "login".to_string()].as_slice()));
@@ -2903,6 +2903,32 @@ fn a_profile_with_a_cwd_starts_without_asking_and_records_its_directory() {
     let style = crate::terminal::process::LOCAL_PATH_STYLE;
     let recorded = brindle_term_core::directory::normal_dir(&dir.to_string_lossy(), style);
     assert_eq!(f.recent(), [recorded]);
+}
+
+/// `remotes-default-directory` 4.1: the window's first tab of an agent
+/// profile with no `cwd` on a remote, whether or not the remote sets a
+/// `cwd`, asks for no directory palette and passes no directory on: the
+/// profile and the host say (`agent::spawn::directory`). That the agent
+/// then starts in the remote's `cwd` (and the palette's `remote directory`
+/// row) needs the real agent and an ssh relay, so the e2e case
+/// `remote-agent-directory` shows it.
+#[test]
+fn the_first_tab_of_an_agent_profile_on_a_remote_asks_for_no_directory() {
+    for remote_keys in ["cwd = \"/srv/app\"\n", ""] {
+        let toml = format!(
+            "default_profile = \"Fake\"\n\n{FAKE_PROFILE}remote = \"A8\"\n\n[remotes.A8]\ntype = \"ssh\"\nhost = \"a8.invalid\"\n{remote_keys}"
+        );
+        let starts = TestStarts::new(|asked, cx| Zone::started(&asked.profile().name, asked.first().cloned(), cx).agent.clone());
+        let config = Config::parse(&toml).expect("the test config").config;
+        let default = config.default_profile_index();
+        let mut w = Window::launched(&toml, Launch::Request(LaunchRequest::profile(default)), starts.starts());
+        w.settle();
+        assert_eq!(w.block("palette"), None, "the window's first tab asks for no directory: {remote_keys}");
+        let asked = starts.take_agents();
+        let [NewAgent::Spawn { host, cwd, opened, .. }] = asked.as_slice() else { panic!("one spawn: {asked:?}") };
+        assert!(!host.is_local(), "{host:?}");
+        assert_eq!((cwd, opened), (&None, &OpenedBy::Window), "nothing was asked: the profile and the host say");
+    }
 }
 
 // ---- named elements (`debug-pointer-hook`, task 4.4) ----

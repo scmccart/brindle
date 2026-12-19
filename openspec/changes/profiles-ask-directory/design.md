@@ -9,7 +9,7 @@ See `proposal.md` for why. The directory palette is `agents-directory-picker`'s 
 - **When.** `launch::agent_start(requested, host, pins, opened, has_tabs) -> AgentStart::{Start, Ask}` (`src/workspace/launch.rs`): ask only for `OpenedBy::Window`, no usable request, no pin, and a window that has a tab. `zone_tree::split_dir(split_dir, same_host, pins, kind) -> SplitDir::{In, Default, Ask}`: a split asks only for an agent with nothing to inherit and no pin.
 - **Lookups.** `FIND_DIRS`/`DIRS`, gated by `WELCOME.find_dirs`, answered by the core's finder workers (`process R8`), work for local, SSH and container hosts alike.
 - **Refusal.** `SPAWN_AGENT.cwd_required` makes the core call `platform::required_directory` and answer `ERROR "<dir> isn't a directory here"` rather than start in home (`remote-agent/src/server/core/agents.rs`). The terminal `SPAWN` has no such field: the holder's `start_directory` falls back to home for a missing directory.
-- **After `remotes-default-directory`:** `start_dir` (`src/start_dir.rs`) resolves requested > active zone > profile `cwd` > remote `cwd` > `~`, with `Requested::Chosen` for a palette choice, and the palette lists `active zone`, `remote directory`, `recent`, `home directory` in that order.
+- **After `remotes-default-directory`:** `remote_start` and `local_start` (`src/start_dir.rs`) resolve requested > active zone > profile `cwd` > remote `cwd` > `~`; this change adds `Requested::Chosen` (and its `Source`) for a palette choice, as it is the first to produce one, and the palette lists `active zone`, `remote directory`, `recent`, `home directory` in that order.
 
 ## Goals / Non-Goals
 
@@ -75,7 +75,7 @@ A directory chosen for either kind is recorded as the host's most recent (one li
 
 ### 4. A chosen directory is required (D7.3; `railway R6`)
 
-A palette choice reaches `start_dir` as `Requested::Chosen(dir)`. For a terminal, the spawn request carries `cwd_required = true` with that directory; `DirChoice::Home` is sent as `~` with `cwd_required = false` (home can't be gone). Locally, `with_checked_dir` leaves a chosen directory alone for the core to judge, so local and remote refuse the same way.
+A palette choice reaches `start_dir` as `Requested::Chosen(dir)`, a variant this change adds (`remotes-default-directory` has none). For a terminal, the spawn request carries `cwd_required = true` with that directory; `DirChoice::Home` is sent as `~` with `cwd_required = false` (home can't be gone). Locally, `with_checked_dir` (given the request's `Source` again, which this change restores in `spawn_request`'s result) leaves a chosen directory alone for the core to judge, so local and remote refuse the same way.
 
 The core's `client_spawn` (terminal) does what `client_spawn_agent` does: with `cwd_required`, `platform::required_directory(cwd, env)` gives the absolute directory sent to the holder, or the request is answered `ERROR { req, message: "<dir> isn't a directory here" }` and nothing starts. The check is one `stat` on the loop, as the agent's is today (not a walk; `process R8` needs no new worker kind). Brindle shows the refusal on the tab's notice line as a start failure, naming the directory and the host ("can't start: `/srv/app` isn't a directory on A8"), and the zone has no session; closing it is the way out, as for any start failure today.
 

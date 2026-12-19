@@ -113,13 +113,16 @@ name = "Shell"
 # Remotes are named tables that profiles pick with `remote = "<name>"`. A name
 # is the remote's identity: renaming one starts its restored tabs, recent
 # directories and remembered agent options afresh. Optional keys of any remote
-# are `connect_at_launch` and `attachments_dir`.
+# are `connect_at_launch`, `attachments_dir` and `cwd`: the directory a tab or
+# an agent on the remote starts in when nothing else says (absolute or `~`-led;
+# without it, the home directory there). A profile's own `cwd` wins over it.
 #
 # Remote Linux host over OpenSSH. `host` can be an SSH config alias; optional
 # fields are `user`, `port`, `identity_file` and `ssh_args`.
 # [remotes.server]
 # type = "ssh"
 # host = "server"
+# cwd = "~/src"
 #
 # [[profiles]]
 # name = "remote shell"

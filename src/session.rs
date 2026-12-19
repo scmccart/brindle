@@ -24,6 +24,7 @@ use crate::config::{Config, Profile, RemoteName, RemoteProblem};
 use crate::recent_dirs::{self, RecentDirs, RecentLoad};
 use crate::agent_options::{self, AgentOptionsLoad, Remembered, RememberedValue};
 use crate::server::Host;
+use crate::start_dir::{Inputs, Requested, remote_default, remote_start};
 use crate::zone_tree::{SplitAxis, ZoneId, ZoneTree};
 
 /// The state file format this build reads and writes.
@@ -656,7 +657,8 @@ pub enum RestoredTab {
 }
 
 /// A recorded directory on `host`, else `profile`'s own when the profile
-/// runs there, else home (a remote endpoint's default, the empty path).
+/// runs there, else a remote's own `cwd`, else home (`~` on a remote
+/// endpoint, which it expands).
 /// `is_dir` is the probe for a local directory (the shell passes
 /// `Path::is_dir`).
 ///
@@ -678,10 +680,12 @@ fn resolve_cwd(
     // The profile's directory is a path on its own endpoint.
     let own = Host::of(config, profile).is_ok_and(|own| own == *host).then_some(profile);
     if !host.is_local() {
-        return cwd
-            .map(Path::to_path_buf)
-            .or_else(|| own.and_then(|p| p.cwd.as_deref()).map(PathBuf::from))
-            .unwrap_or_default();
+        // The recorded directory, else the profile's, else the remote's
+        // `cwd`, else `~` (`start_dir`): a restored remote zone never
+        // starts with no directory, which would leave it in `/`.
+        let recorded = cwd.map(Requested::path);
+        let inputs = Inputs { requested: recorded.as_ref(), profile_cwd: own.and_then(|p| p.cwd.as_deref()) };
+        return PathBuf::from(remote_start(&inputs, remote_default(config, host)).dir);
     }
     cwd.filter(|d| is_absolute_path(&d.to_string_lossy(), style))
         .filter(|d| is_dir(d))
@@ -2273,6 +2277,48 @@ mod tests {
                 RecordedZones { profile: "Fake".into(), remote: None, cwd: Some("/d2".into()), zones: None, session: session(2) };
             assert_eq!(recorded, expected);
         }
+    }
+
+    /// `remotes-default-directory` 2.3: a restored remote zone with no
+    /// recorded directory resolves to the profile's `cwd`, else its
+    /// remote's, else `~`; a recorded one stays; and a restored local zone
+    /// is as it was.
+    #[test]
+    fn a_restored_remote_zone_with_no_directory_starts_in_the_remotes_default_or_home() {
+        let config = Config::parse(
+            "[remotes.A8]\ntype = \"ssh\"\nhost = \"a8\"\ncwd = \"/srv/app\"\n\
+             [remotes.plain]\ntype = \"ssh\"\nhost = \"plain\"\n\
+             [[profiles]]\nname = \"A8 shell\"\nremote = \"A8\"\n\
+             [[profiles]]\nname = \"A8 logs\"\nremote = \"A8\"\ncwd = \"/var/log\"\n\
+             [[profiles]]\nname = \"plain shell\"\nremote = \"plain\"\n\
+             [[profiles]]\nname = \"Local\"\n",
+        )
+        .unwrap()
+        .config;
+        let restored = |profile: &str, remote: Option<&str>, cwd: Option<&str>| {
+            let tab = TabState::Local {
+                profile: profile.into(),
+                remote: remote.map(ran_on),
+                cwd: cwd.map(PathBuf::from),
+                title: None,
+                zones: None,
+                session: None,
+            };
+            match resolve_tab(&tab, &config, Path::new("/local/home"), PathStyle::Posix, &none_exist) {
+                Some(RestoredTab::Local { cwd, .. }) => cwd,
+                other => panic!("{other:?}"),
+            }
+        };
+        // Nothing recorded: the remote's `cwd`, the profile's over it, else `~`.
+        assert_eq!(restored("A8 shell", None, None), PathBuf::from("/srv/app"));
+        assert_eq!(restored("A8 logs", None, None), PathBuf::from("/var/log"));
+        assert_eq!(restored("plain shell", None, None), PathBuf::from("~"));
+        // A recorded directory on the same remote is kept, unprobed.
+        assert_eq!(restored("A8 shell", Some("A8"), Some("/srv/web")), PathBuf::from("/srv/web"));
+        // One recorded on another remote means nothing here.
+        assert_eq!(restored("A8 shell", Some("plain"), Some("/secret")), PathBuf::from("/srv/app"));
+        // A local zone is as it was: its record if there, else home.
+        assert_eq!(restored("Local", None, None), PathBuf::from("/local/home"));
     }
 
     #[test]

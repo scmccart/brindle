@@ -13,7 +13,7 @@ use gpui::{App, AppContext as _, BorrowAppContext as _, Context, Subscription, T
 use brindle_term_core::shell_integration::PathStyle;
 use brindle_ui::TextInputEvent;
 
-use crate::agent::directory::{DirChoice, DirectoryModel, Opening, Unanswered};
+use crate::agent::directory::{DirChoice, DirectoryModel, Opening, Unanswered, home_start};
 use crate::agent::spawn::OpenedBy;
 use crate::config::Profile;
 use crate::ids::{TabId, ZoneId};
@@ -22,6 +22,7 @@ use crate::picker::Palette;
 use crate::server::Host;
 use crate::server::client::{DirsError, shared};
 use crate::session::{AgentOptionsStore, RecentStore};
+use crate::start_dir::remote_default;
 use crate::terminal::process::LOCAL_PATH_STYLE;
 use crate::zone_view::{NewAgent, SplitAxis, ZoneSpec, ZoneStart};
 
@@ -82,12 +83,14 @@ impl Workspace {
             DirThen::Split { .. } => None,
         };
         let recent = cx.global::<RecentStore>().for_host(&host).to_vec();
+        let remote_dir = remote_default(Self::settings(cx), &host).map(str::to_owned);
         let model = DirectoryModel::new(Opening {
             profile: profile.name.clone(),
             host: (!host.is_local()).then(|| host.name()),
             style,
             home,
             active,
+            remote_dir,
             recent,
         });
         let palette = cx.new(|cx| Palette::list_grouped(model.groups(), model.title(), None, cx).completing());
@@ -207,7 +210,11 @@ impl Workspace {
             DirChoice::Home => {
                 let (remembered, profile, host) = (AgentOptionsStore::starting(&profile, cx), profile.clone(), host.clone());
                 let opened = OpenedBy::Window;
-                NewAgent::Spawn { profile, host, cwd: None, opened, first: None, remembered, options: Vec::new() }
+                // This machine's start with no directory is its home; a
+                // remote's would be its own default directory, so home is
+                // named: `~`, which its core expands.
+                let cwd = home_start(host.is_local());
+                NewAgent::Spawn { profile, host, cwd, opened, first: None, remembered, options: Vec::new() }
             }
         };
         let agent = self.starts.agent(request, cx);
