@@ -239,7 +239,9 @@ impl Step<'_> {
 
     /// The agent's other limits as it sent them: kept with the conversation
     /// only, not reported, when its process offered quota (decision 6), so
-    /// a fallback never replaces the quota in the ledger.
+    /// that process's fallback never replaces its quota in the ledger. This
+    /// is the one guard: a process that doesn't offer quota reports its
+    /// fallback, which the ledger keeps as the latest.
     fn report_limits(&mut self, source: LimitSource, value: Value) {
         if self.s.quota_offered {
             return;
@@ -532,6 +534,105 @@ mod tests {
         assert!(agent.s.transcript.conversation().is_some_and(|conversation| {
             conversation.details.usage.get("_meta").is_some() && conversation.details.quota.is_some()
         }));
+    }
+
+    const CODEX_ANSWER: &str = include_str!("../../../tests/fixtures/acp/codex-acp-2.16.1-quota-answer.json");
+
+    /// A snapshot read from a fixture's `result` (or `params`) at `at`.
+    fn quota_at(fixture: &str, at: u64) -> brindle_transcript::QuotaSnapshot {
+        let line: Value = brindle_remote_protocol::serde_json::from_str(fixture).unwrap_or_default();
+        let body = if line.get("result").is_some() { &line["result"] } else { &line["params"] };
+        match crate::acp::dialect::Dialect::newest().quota_snapshot(body, at) {
+            crate::acp::forms::QuotaRead::Read(snapshot) => snapshot,
+            crate::acp::forms::QuotaRead::Unreadable => panic!("reads"),
+        }
+    }
+
+    fn conversations(out: &Output) -> Vec<&brindle_transcript::Conversation> {
+        out.events
+            .iter()
+            .filter_map(|event| {
+                if let brindle_transcript::Event::Conversation { conversation } = event { Some(conversation) } else { None }
+            })
+            .collect()
+    }
+
+    /// Codex answers the greeting's `quota/status` before `session/new` is
+    /// answered (JOB C's capture; review M2): the ledger is told then, and
+    /// the conversation opens holding the snapshot without telling it
+    /// again. The same values read `QUOTA_REFRESH` later, which the
+    /// connection passes on for their time (review M1), are told again.
+    #[test]
+    fn a_quota_before_the_conversation_opens_is_reported_and_the_conversation_opens_holding_it() {
+        const T: u64 = 1_797_570_000;
+        let mut agent = Agent::new();
+        agent.spawned();
+        agent.s.set_usage_run(RunId(1));
+        agent.feed(&result(
+            1,
+            json!({"protocolVersion": 1, "agentCapabilities": {"quota": {}},
+                   "agentInfo": {"name": "codex-acp", "title": "Codex", "version": "2.16.1"}}),
+        ));
+        agent.s.quota_offered = true;
+        assert!(agent.s.transcript.conversation().is_none());
+        let snapshot = quota_at(CODEX_ANSWER, T);
+        let out = agent.step(Input::Quota(&snapshot));
+        assert!(conversations(&out).is_empty());
+        let sent = limits_reports(&out);
+        assert_eq!(sent.len(), 1, "{:?}", out.usage);
+        assert_eq!((sent[0].source, sent[0].agent.as_str()), (LimitSource::Quota, "codex-acp"));
+        assert_eq!(sent[0].value, snapshot.to_value());
+        // The same again before the conversation: nothing more.
+        assert!(agent.step(Input::Quota(&snapshot)).usage.is_empty());
+        // `session/new` answered: the conversation holds it, and the
+        // ledger isn't told twice.
+        let out = agent.feed(&result(2, json!({"sessionId": "s1"})));
+        assert_eq!(conversations(&out).last().and_then(|conversation| conversation.details.quota.as_ref()), Some(&snapshot));
+        assert!(limits_reports(&out).is_empty(), "{:?}", out.usage);
+        // Read again later, saying the same: the conversation and the
+        // ledger take its time.
+        let later = brindle_transcript::QuotaSnapshot {
+            observed_at: T + crate::acp::quota::QUOTA_REFRESH,
+            ..snapshot.clone()
+        };
+        let out = agent.step(Input::Quota(&later));
+        assert_eq!(conversations(&out).len(), 1);
+        assert_eq!(conversations(&out)[0].details.quota.as_ref().map(|quota| quota.observed_at), Some(later.observed_at));
+        assert_eq!(limits_reports(&out).len(), 1);
+    }
+
+    /// The agent's exit and a new process continuing the conversation keep
+    /// its snapshot until the new process's first one (spec "A conversation
+    /// keeps the agent's quota"): through a restart in the same session,
+    /// and through one after a new core adopted the session, whose
+    /// process's snapshot was memory only, so only the log's conversation
+    /// holds it (decision 8).
+    #[test]
+    fn a_new_agent_process_continuing_the_conversation_keeps_its_quota_until_its_first_snapshot() {
+        const T: u64 = 1_797_570_000;
+        let snapshot = quota_at(CODEX_ANSWER, T);
+        let quota_of = |agent: &Agent| agent.s.transcript.conversation().and_then(|conversation| conversation.details.quota.clone());
+        for adopted in [false, true] {
+            let mut agent = Agent::ready_offering(both());
+            agent.step(Input::Quota(&snapshot));
+            agent.exit();
+            assert_eq!(quota_of(&agent).as_ref(), Some(&snapshot), "kept through the exit");
+            if adopted {
+                // As `acp::checkpoint::state` restores it.
+                agent.s.quota = None;
+            }
+            // Started again, continuing by load.
+            let id = agent.restart();
+            agent.feed(&initialized(id, load_only()));
+            let load = agent.load_id();
+            agent.feed(&result(load, json!(null)));
+            assert!(matches!(agent.s.phase(), Phase::Ready { .. }));
+            assert_eq!(quota_of(&agent).as_ref(), Some(&snapshot), "kept through the continue (adopted: {adopted})");
+            let newer = quota_at(CODEX_ANSWER, T + 60);
+            let newer = brindle_transcript::QuotaSnapshot { pools: newer.pools[..1].to_vec(), ..newer };
+            agent.step(Input::Quota(&newer));
+            assert_eq!(quota_of(&agent).as_ref(), Some(&newer), "replaced by the new process's first (adopted: {adopted})");
+        }
     }
 
     /// A load's replayed usage is an earlier process's: not reported.

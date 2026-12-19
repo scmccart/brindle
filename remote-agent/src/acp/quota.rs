@@ -34,6 +34,15 @@ pub const CLIENT_FLOOR: u64 = 60;
 /// How long a request may go unanswered before it is let go, in seconds.
 pub const QUOTA_TIMEOUT: u64 = 10;
 
+/// How old the snapshot the members hold may grow before a read saying the
+/// same is passed on anyway, for its new time, in seconds (30 minutes):
+/// well under the zone's and the section's 6-hour stale mark, so a
+/// window that sits at one share for hours of reads (Codex's whole
+/// percents) never reads as old, while an unchanged read sends the
+/// conversation, saves the checkpoint and reports to the ledger at most
+/// twice an hour.
+pub const QUOTA_REFRESH: u64 = 30 * 60;
+
 /// What may make the connection ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ask {

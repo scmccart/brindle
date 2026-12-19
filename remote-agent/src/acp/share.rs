@@ -45,7 +45,7 @@ use brindle_transcript::{MAX_PATH, QuotaSnapshot, clean};
 use super::dialect::{self, Dialect, Unsupported};
 use super::envelope::{self, Id, Malformed, Message};
 use super::forms::{Failure, Initialized, Methods, NotificationKind, QuotaRead, Request, RequestKind};
-use super::quota::{Ask, QuotaMark, QuotaWatch, SendQuota};
+use super::quota::{Ask, QUOTA_REFRESH, QuotaMark, QuotaWatch, SendQuota};
 use super::limits::MAX_SESSION_ID;
 use super::lines::{Lines, Piece};
 use super::reduce::{AgentSession, Answer, Unread};
@@ -940,15 +940,19 @@ impl Connection {
                 None
             }
         };
-        if let Some(QuotaRead::Read(snapshot)) = snapshot {
-            self.watch.received(now);
-            // The time it was read changes on every read; only what the
-            // agent said makes it new for the members.
-            let same = self.quota.as_ref().is_some_and(|kept| same_quota(kept, &snapshot));
-            if !same {
-                read.quota = Some(snapshot.clone());
+        match snapshot {
+            // No pools is "nothing yet" (Claude answers the greeting's ask
+            // so before its first session): not a snapshot that clears
+            // the kept one, and not a receipt.
+            Some(QuotaRead::Read(snapshot)) if snapshot.pools.is_empty() => {}
+            Some(QuotaRead::Read(snapshot)) => {
+                self.watch.received(now);
+                if passes_on(self.quota.as_ref(), &snapshot, now) {
+                    read.quota = Some(snapshot.clone());
+                    self.quota = Some(snapshot);
+                }
             }
-            self.quota = Some(snapshot);
+            Some(QuotaRead::Unreadable) | None => {}
         }
         read
     }
@@ -966,6 +970,18 @@ impl Connection {
 /// Whether two snapshots say the same, whenever each was read.
 pub fn same_quota(a: &QuotaSnapshot, b: &QuotaSnapshot) -> bool {
     QuotaSnapshot { observed_at: b.observed_at, ..a.clone() } == *b
+}
+
+/// Whether `read`, read at `now`, goes to the members in place of `kept`,
+/// the snapshot they hold: when it says something else, or when `kept` is
+/// [`QUOTA_REFRESH`] old, so the time it was read stays true (spec "The
+/// server keeps the agent's quota": "with the time it was received").
+/// Every read in between would only move the time, so it goes nowhere.
+pub fn passes_on(kept: Option<&QuotaSnapshot>, read: &QuotaSnapshot, now: u64) -> bool {
+    match kept {
+        Some(kept) => !same_quota(kept, read) || now >= kept.observed_at.saturating_add(QUOTA_REFRESH),
+        None => true,
+    }
 }
 
 /// A process's connection standing in for the core's in the reducer's and
@@ -1506,16 +1522,58 @@ mod tests {
         assert_eq!(snapshot.pools[0].meters[0].share, Some(brindle_transcript::Share::from_tenths(106)));
         assert_eq!(connection.quota(), Some(&snapshot), "kept for a member that joins");
         assert!(read.write.is_empty());
-        // The same push again, later, changes nothing for the members.
-        let (_, again) = read_quota(&mut connection, push, T + 30);
+        // The same push again, soon after, changes nothing for the members,
+        // who keep the time they were given.
+        let (_, again) = read_quota(&mut connection, push.clone(), T + 30);
         assert_eq!(again.quota, None);
-        assert_eq!(connection.quota().map(|kept| kept.observed_at), Some(T + 30));
+        assert_eq!(connection.quota().map(|kept| kept.observed_at), Some(T));
         // An unreadable one keeps the last.
         let (_, bad) = read_quota(&mut connection, json!({"jsonrpc": "2.0", "method": "quota/status_update", "params": "busy"}), T + 40);
-        assert_eq!((bad.quota, connection.quota().map(|kept| kept.observed_at)), (None, Some(T + 30)));
+        assert_eq!((bad.quota, connection.quota().map(|kept| kept.observed_at)), (None, Some(T)));
+        // Once what the members hold is `QUOTA_REFRESH` old, the same push
+        // reaches them for its new time.
+        let (_, early) = read_quota(&mut connection, push.clone(), T + QUOTA_REFRESH - 1);
+        assert_eq!(early.quota, None);
+        let (_, refreshed) = read_quota(&mut connection, push, T + QUOTA_REFRESH);
+        assert_eq!(refreshed.quota.map(|snapshot| snapshot.observed_at), Some(T + QUOTA_REFRESH));
+        assert_eq!(connection.quota().map(|kept| kept.observed_at), Some(T + QUOTA_REFRESH));
         // A new one replaces it whole.
-        let (_, newer) = read_quota(&mut connection, json!({"jsonrpc": "2.0", "method": "quota/status_update", "params": {"pools": []}}), T + 50);
-        assert_eq!(newer.quota.map(|snapshot| snapshot.pools.len()), Some(0));
+        let codex = json!({"pools": [{"poolId": "codex", "meters": [{"meterId": "primary", "usedPercent": 17}]}]});
+        let (_, newer) = read_quota(&mut connection, json!({"jsonrpc": "2.0", "method": "quota/status_update", "params": codex}), T + QUOTA_REFRESH + 1);
+        let pools: Option<Vec<String>> = newer.quota.map(|snapshot| snapshot.pools.into_iter().map(|pool| pool.id).collect());
+        assert_eq!(pools, Some(vec!["codex".to_owned()]));
+    }
+
+    /// Claude answers the greeting's `quota/status` with no pools before
+    /// its first session (the Windows session's probe of 0.118.1,
+    /// 2026-12-19): "nothing yet", neither a snapshot for the members nor
+    /// one that clears what a later push gave.
+    #[test]
+    fn an_answer_with_no_pools_is_nothing_yet_and_clears_nothing() {
+        let empty: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/acp/claude-agent-acp-0.118.1-quota-answer-empty.json"))
+                .unwrap_or_default();
+        assert_eq!(empty["result"], json!({"pools": []}));
+        let mut connection = offering();
+        let line = connection.ask_quota(Ask::Greeted, T);
+        let id = serde_json::from_slice::<Value>(&line).unwrap_or_default()["id"].as_u64().unwrap();
+        connection.wrote(&line);
+        let began = connection.quota_mark();
+        let (_, read) = read_quota(&mut connection, json!({"jsonrpc": "2.0", "id": id, "result": empty["result"].clone()}), T + 2);
+        assert_eq!(read, ConnectionRead::default());
+        assert!(connection.quota().is_none() && !connection.quota_in_flight());
+        // Not a receipt: a turn that began before it still asks.
+        assert_eq!(connection.quota_mark(), began);
+        // After a push, an empty answer keeps the push's snapshot.
+        let push = json!({"jsonrpc": "2.0", "method": "quota/status_update", "params": quota_pools(10.6)});
+        let (_, pushed) = read_quota(&mut connection, push, T + 100);
+        assert!(pushed.quota.is_some());
+        let line = connection.ask_quota(Ask::ClientAsked, T + 300);
+        let id = serde_json::from_slice::<Value>(&line).unwrap_or_default()["id"].as_u64().unwrap();
+        connection.wrote(&line);
+        let (_, read) = read_quota(&mut connection, json!({"jsonrpc": "2.0", "id": id, "result": empty["result"].clone()}), T + 301);
+        assert_eq!(read.quota, None);
+        assert_eq!(connection.quota().map(|kept| (kept.pools.len(), kept.observed_at)), Some((1, T + 100)));
     }
 
     #[test]

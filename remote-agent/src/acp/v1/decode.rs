@@ -722,12 +722,15 @@ const POOL_FIELDS: [&str; 6] = ["poolId", "label", "description", "url", "state"
 const METER_FIELDS: [&str; 10] =
     ["meterId", "label", "usedPercent", "used", "limit", "remaining", "unit", "window", "resetsAt", "status"];
 
-/// An id: a non-empty string within [`MAX_QUOTA_TEXT`].
+/// An id: a non-empty string within [`MAX_QUOTA_TEXT`], cleaned as a
+/// refusal's ids are ([`quota_exceeded`]), so a refusal names the pool and
+/// meter the snapshot holds, and no raw agent text reaches the zone where
+/// an id stands in for a missing label.
 fn quota_id(value: Option<&Value>) -> Option<String> {
     value
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty() && id.len() <= MAX_QUOTA_TEXT)
-        .map(str::to_owned)
+        .map(clean)
 }
 
 /// An optional text: absent or `null` is none; a string within
@@ -5418,11 +5421,16 @@ pub(crate) mod tests {
     #[test]
     fn mutated_lines_never_panic_the_decoders() {
         let mut rng = XorShift(0x9e37_79b9_7f4a_7c15);
-        let seeds: Vec<&[u8]> = CAPTURES
+        let mut seeds: Vec<&[u8]> = CAPTURES
             .iter()
             .flat_map(|(_, bytes)| capture_lines(bytes))
             .map(|(_, line)| line)
             .collect();
+        // The quota fixtures, a few times each so the mutations reach them
+        // among the captures' many lines (`agents-quota-status`, review M3).
+        for _ in 0..64 {
+            seeds.extend(QUOTA_FIXTURES.iter().map(|fixture| fixture.trim_end().as_bytes()));
+        }
         let alphabet = b"{}[]\":,0123456789-.eE \\ntrufalsjoic\xff\xc3";
         for _ in 0..20_000 {
             let mut line = seeds[rng.below(seeds.len())].to_vec();
@@ -5452,6 +5460,14 @@ pub(crate) mod tests {
                 let _ = load_result(value.clone());
                 let _ = prompt_result(&value);
                 let _ = cancel_request(&value);
+                let _ = quota_snapshot(&value, 0);
+                let _ = quota_snapshot(&value, u64::MAX);
+                let _ = offers_quota(&value);
+                let _ = failure(&RpcError {
+                    code: QUOTA_EXCEEDED,
+                    message: String::new(),
+                    data: Some(value.clone()),
+                });
             }
         }
     }
@@ -6974,6 +6990,21 @@ pub(crate) mod tests {
     const CLAUDE_INITIALIZE: &str =
         include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.118.1-quota-initialize.json");
     const QUOTA_EXCEEDED_ANSWER: &str = include_str!("../../../tests/fixtures/acp/quota-exceeded-synthetic.json");
+    const CLAUDE_EMPTY_ANSWER: &str =
+        include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.118.1-quota-answer-empty.json");
+    const CLAUDE_DECIMAL_PUSH: &str =
+        include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.118.1-quota-push-decimal-reconstructed.json");
+
+    /// Every quota fixture, the fuzz test's seeds.
+    const QUOTA_FIXTURES: [&str; 7] = [
+        CLAUDE_PUSH,
+        CLAUDE_ANSWER,
+        CODEX_ANSWER,
+        CLAUDE_INITIALIZE,
+        QUOTA_EXCEEDED_ANSWER,
+        CLAUDE_EMPTY_ANSWER,
+        CLAUDE_DECIMAL_PUSH,
+    ];
 
     fn read(params: &Value) -> QuotaSnapshot {
         match quota_snapshot(params, 1_797_570_000) {
@@ -7015,6 +7046,32 @@ pub(crate) mod tests {
         assert_eq!(extra.state, PoolState::Unavailable);
         assert_eq!(extra.description.as_deref(), Some("Disabled by your organization"));
         assert!(extra.meters.is_empty());
+    }
+
+    /// Claude's push during a turn under `haiku` (the Windows session's
+    /// probe, 2026-12-19): the Fable pool's share has decimals, and the
+    /// pool for another model than the current one is kept as sent; an
+    /// answer with no pools reads as a snapshot of none, which the
+    /// connection takes as "nothing yet" (`share.rs`).
+    #[test]
+    fn claudes_push_with_decimal_shares_keeps_every_pool_and_an_empty_answer_reads_empty() {
+        let Ok(Message::Notification { params, .. }) = decode(CLAUDE_DECIMAL_PUSH.trim().as_bytes()) else {
+            panic!("the push decodes");
+        };
+        let pushed = read(&params);
+        assert_eq!(pushed.omitted, 0);
+        let ids: Vec<&str> = pushed.pools.iter().map(|pool| pool.id.as_str()).collect();
+        assert_eq!(ids, ["plan", "seven_day_fable", "extra_usage"]);
+        let shares = |pool: &str| -> Vec<Option<Share>> {
+            pushed.pool(pool).map(|pool| pool.meters.iter().map(|meter| meter.share).collect()).unwrap_or_default()
+        };
+        assert_eq!(shares("plan"), [Some(Share::from_tenths(112)), Some(Share::from_tenths(16))]);
+        assert_eq!(shares("seven_day_fable"), [Some(Share::from_tenths(27))]);
+        let Ok(Message::Response { result, .. }) = decode(CLAUDE_EMPTY_ANSWER.trim().as_bytes()) else {
+            panic!("the answer decodes");
+        };
+        let empty = read(&result);
+        assert!(empty.pools.is_empty() && empty.omitted == 0, "{empty:?}");
     }
 
     #[test]
@@ -7064,6 +7121,26 @@ pub(crate) mod tests {
             let error = RpcError { code: QUOTA_EXCEEDED, message: "Usage limit reached".into(), data };
             assert_eq!(failure(&error), Failure::QuotaExceeded { pool: None, meter: None, resets_at: None });
         }
+    }
+
+    /// Ids are cleaned alike in a snapshot and a refusal (review L3): a
+    /// refusal still names the pool and meter the snapshot holds, and no
+    /// control character is kept.
+    #[test]
+    fn a_snapshots_ids_and_a_refusals_are_cleaned_alike() {
+        let (pool, meter) = ("pl\u{1b}[31man", "five\u{7}_hour");
+        let snapshot = read(&json!({"pools": [{"poolId": pool, "meters": [{"meterId": meter, "usedPercent": 100}]}]}));
+        let error = RpcError {
+            code: QUOTA_EXCEEDED,
+            message: "Usage limit reached".into(),
+            data: Some(json!({"poolId": pool, "meterId": meter})),
+        };
+        let Failure::QuotaExceeded { pool: Some(refused_pool), meter: Some(refused_meter), .. } = failure(&error) else {
+            panic!("names its limit");
+        };
+        assert_eq!(snapshot.pools[0].id, refused_pool);
+        assert_eq!(snapshot.pools[0].meters[0].id, refused_meter);
+        assert!(!refused_pool.chars().chain(refused_meter.chars()).any(char::is_control), "{refused_pool:?} {refused_meter:?}");
     }
 
     #[test]

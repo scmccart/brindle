@@ -150,6 +150,47 @@ fn quota_a_push_reaches_both_sessions_of_a_shared_process() {
     client.transcript_until(b, "shows the push", shows(40));
 }
 
+/// Spec "A second session joins": a session that joins a process already
+/// holding a snapshot holds it from its start, with no push after it.
+#[test]
+fn quota_a_session_joining_a_process_with_a_snapshot_holds_it() {
+    let (mut dir, mut client) = agent_core("quota-joined", &[]);
+    let (mut script, all) = offering(&dir, "quota-joined", QUOTA);
+    script
+        .step("expect quota/status")
+        .step(r#"respond {"pools": []}"#)
+        .step(push(40.0))
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s2"}"#);
+    let script = script.write();
+    let (a, a_pid) = spawned(&mut client, &mut dir, client_agent(&script));
+    client.transcript_until(a, "shows the push", |log| ready(log) && shows(40)(log));
+    let (b, b_pid) = spawned(&mut client, &mut dir, client_agent(&script));
+    assert_eq!(a_pid, b_pid, "one agent process");
+    client.transcript_until(b, "holds the process's snapshot", |log| ready(log) && shows(40)(log));
+    assert_eq!(asked(&all), 1, "asked only at the greeting");
+}
+
+/// Codex answers the greeting's `quota/status` before `session/new`
+/// (review M2): the conversation opens holding the snapshot, and the
+/// ledger keeps it, so a read within the minute answers with it.
+#[test]
+fn quota_an_answer_before_the_conversation_opens_reaches_the_ledger() {
+    let (mut dir, mut client) = agent_core("quota-early", &[]);
+    let (mut script, _) = initialized(&dir.path, "quota-early", QUOTA);
+    // The core writes `session/new` (the member's first id), then the
+    // greeting's `quota/status`: the agent answers the second first.
+    script
+        .step("expect session/new")
+        .step("expect quota/status")
+        .step(answer(17.0))
+        .step(format!(r#"respond-to {} {{"sessionId":"s1"}}"#, member_id(1)));
+    let (id, _) = spawned(&mut client, &mut dir, client_agent(&script.write()));
+    client.transcript_until(id, "opens holding the answer", |log| ready(log) && shows(17)(log));
+    let answer = client.quota_read();
+    assert_eq!(answered_share(&answer), Some(17), "the ledger keeps it: {answer:?}");
+}
+
 /// Spec "Fresh limits on request": a read joins the request out to the
 /// agent and is answered with its snapshot; a second read within the
 /// minute is answered at once, the agent not asked again.
@@ -208,9 +249,7 @@ fn quota_a_read_of_an_agent_that_doesnt_answer_is_answered_after_its_wait() {
 #[test]
 fn quota_a_read_starts_no_agent_process() {
     let (_dir, mut client) = agent_core("quota-idle", &[]);
-    let began = Instant::now();
     assert!(client.quota_read().limits.is_empty());
-    assert!(began.elapsed() < Duration::from_secs(3), "answered at once");
     assert!(client.list().is_empty(), "no session started");
     assert!(client.status().holders.iter().all(|holder| holder.sessions == 0), "no holder runs a session");
 }

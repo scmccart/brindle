@@ -19,17 +19,25 @@ impl Step<'_> {
     /// The agent's quota, from its process's connection (OpenSpec change
     /// `agents-quota-status`, decision 4): kept for a conversation that
     /// opens later, and set on the open one, whose conversation is sent
-    /// with it and its ledger report made, unless it holds that snapshot
-    /// already. A snapshot replaces the last whole. Nothing once the
-    /// session's handling failed (`process R3`).
+    /// with it, unless it holds that snapshot already. A snapshot replaces
+    /// the last whole. The ledger is told of each new one, conversation or
+    /// not (decision 6): Codex answers the greeting's `quota/status`
+    /// before `session/new` is answered, and a member joining a process
+    /// gets its snapshot before its own conversation opens, which tells
+    /// the ledger nothing. Nothing once the session's handling failed
+    /// (`process R3`).
     pub(super) fn quota_read(&mut self, snapshot: &QuotaSnapshot) {
         if matches!(self.s.phase, Phase::Broken) {
             return;
         }
-        self.s.quota = Some(snapshot.clone());
         let Some(current) = self.s.transcript.conversation() else {
+            if self.s.quota.as_ref() != Some(snapshot) {
+                self.s.quota = Some(snapshot.clone());
+                self.report_quota(snapshot);
+            }
             return;
         };
+        self.s.quota = Some(snapshot.clone());
         if current.details.quota.as_ref() == Some(snapshot) {
             return;
         }
