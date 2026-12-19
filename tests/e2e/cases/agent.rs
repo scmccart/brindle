@@ -1972,8 +1972,10 @@ fn response_to(received: &Path, id: &str) -> Result<serde_json::Value> {
 
 /// `agent-question-answered` (task 6.1): the agent's form shows as a card;
 /// the case picks `tracing` by a press on its row (its preview shows),
-/// types a note beside it and the required name with `--key`, checks the
-/// box, and presses Submit. The script's `expect-response` gates the rest
+/// types a note beside it, and moves on with Next; types the required
+/// name with `--key` and moves on; checks the box and moves on to Review
+/// (OpenSpec change `agents-question-steps`); and presses Submit there.
+/// The script's `expect-response` gates the rest
 /// of the turn on the answer, which reaches the agent as `accept` with
 /// every value, and the dump's summary replaces the card.
 pub fn question_answered(ctx: &Ctx) -> Result<Outcome> {
@@ -1990,20 +1992,26 @@ pub fn question_answered(ctx: &Ctx) -> Result<Outcome> {
         .config(&profile)
         .agent("Fake")
         .first_prompt("hi")
-        .wait_for_dump("--- card entry=2 submit=disabled")
+        .wait_for_dump("--- card entry=2 submit=disabled step=\"question_0\" 1/3")
         .click_element("question:2:option:question_0=tracing")
         .wait_for_dump("--- preview entry=2 key=\"question_0\" \"use tracing::info;\"")
         .click_element("question:2:note:question_0")
         .key("o")
         .key("k")
         .wait_for_dump("value=\"tracing\" note=\"ok\"")
+        .click_element("question:2:next")
+        .wait_for_dump("step=\"name\" 2/3")
         .click_element("question:2:field:name")
         .key("a")
         .key("d")
         .key("a")
         .wait_for_dump("key=\"name\" kind=text required value=\"ada\"")
+        .click_element("question:2:next")
+        .wait_for_dump("step=\"confirm\" 3/3")
         .click_element("question:2:field:confirm")
         .wait_for_dump("key=\"confirm\" kind=boolean value=yes")
+        .click_element("question:2:next")
+        .wait_for_dump("step=review")
         .click_element("question:2:submit")
         .dump_when("--- summary entry=2 \"Name\" \"ada\"")
         .dump_when(ENDED)

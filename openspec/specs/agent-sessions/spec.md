@@ -3828,3 +3828,163 @@ The server SHALL append an agent session's checkpoints to its holder whatever th
 - **THEN** the old core's step-down checkpoint and the new core's first checkpoint are whole, and every later one while the line arrives is appended to that holder
 - **AND** the bytes the new core writes to the holder while the rest of the line arrives are under that first checkpoint's length plus the rest of the line plus 1 MiB
 - **AND** the line is applied once
+
+### Requirement: The server keeps the agent's quota
+When an agent that offers `quota` in `initialize` sends `quota/status_update`, or answers `quota/status`, the server SHALL keep the snapshot as its agent process's quota, replacing the last one whole, with the time it was received, and send the conversation of every session the process serves with it. Each pool and meter SHALL keep every key the agent sent, `_meta` and keys ACP doesn't define included.
+
+#### Scenario: Claude pushes its quota
+- **WHEN** a fake ACP agent offering `quota` sends `quota/status_update` with pool `plan` holding meter `five_hour` at `usedPercent` 10.6 over `PT5H` resetting at `2026-12-18T07:10:00Z`
+- **THEN** the client receives the conversation holding that pool and meter, with the time the server received it
+
+#### Scenario: A shared agent process
+- **WHEN** one agent process serves two sessions and sends `quota/status_update`
+- **THEN** the clients of both sessions receive their conversation holding the same snapshot
+
+#### Scenario: A newer snapshot
+- **WHEN** the agent then sends `quota/status_update` holding only pool `codex`
+- **THEN** the conversation holds only pool `codex`
+
+#### Scenario: Shares in decimals
+- **WHEN** the agent pushes pool `seven_day_fable` with meter `seven_day` at `usedPercent` 2.7 while the conversation's model is `haiku`
+- **THEN** the conversation's snapshot holds that pool with a share of 2.7%
+
+#### Scenario: A key ACP doesn't define
+- **WHEN** a meter carries `"_meta": {"x": 1}` and `"tier": "pro"`
+- **THEN** the conversation's meter holds both as sent
+
+### Requirement: A quota read is passed on for what it says
+A snapshot that says what the conversation holds SHALL be sent with its new time once the held one is 30 minutes old, and SHALL NOT be sent before. A snapshot with no pools SHALL be read as nothing yet: it SHALL NOT replace the kept one.
+
+#### Scenario: The same quota read again
+- **WHEN** the conversation holds a snapshot received 10 minutes ago, and the agent answers `quota/status` with the same pools and meters
+- **THEN** the conversation keeps the snapshot with its first time, and no conversation is sent for it
+
+#### Scenario: The same quota read half an hour later
+- **WHEN** the conversation holds a snapshot received 30 minutes ago, and the agent answers `quota/status` with the same pools and meters
+- **THEN** the client receives the conversation holding that snapshot with the time of the answer
+
+#### Scenario: Nothing yet
+- **WHEN** a Claude agent answers the greeting's `quota/status` with `{"pools": []}`, then pushes `quota/status_update` with pool `plan`, and a later answer is again `{"pools": []}`
+- **THEN** the conversation holds pool `plan` from the push throughout
+
+### Requirement: An unreadable quota changes nothing else
+A quota snapshot the server can't read SHALL leave the kept one as it is, and a pool or meter in it the server can't read SHALL be left out while the rest are kept. A failed or unanswered `quota/status` SHALL keep the last snapshot. The session SHALL go on unchanged.
+
+#### Scenario: Not an object
+- **WHEN** the conversation holds a snapshot and the agent sends `quota/status_update` with params `"busy"`
+- **THEN** the conversation keeps its snapshot, and the session takes its next prompt
+
+#### Scenario: One bad meter
+- **WHEN** a pool holds meter `five_hour` with `usedPercent` `"high"` and meter `seven_day` at 40
+- **THEN** the conversation's pool holds `seven_day` alone, and counts one meter left out
+
+#### Scenario: An error answer
+- **WHEN** the agent answers `quota/status` with an error
+- **THEN** the conversation keeps its snapshot
+
+### Requirement: The server asks the agent for its quota
+The server SHALL send `quota/status` to an agent process that offers `quota` once its `initialize` is answered, after a turn of one of its sessions ends with no quota update received since the turn began, and when a client asks for fresh limits. It SHALL have at most one in flight per process, ask after a turn at most once a minute, a turn end inside that minute asking when it is out, and SHALL NOT ask an agent that doesn't offer `quota`.
+
+#### Scenario: Codex never pushes
+- **WHEN** an agent offering `quota` answers a prompt without sending `quota/status_update` during the turn
+- **THEN** the server sends `quota/status` and keeps the answer as the conversation's snapshot
+
+#### Scenario: Claude pushed during the turn
+- **WHEN** an agent offering `quota` sends `quota/status_update` during a turn and the turn ends
+- **THEN** the server sends no `quota/status` for that turn
+
+#### Scenario: Two turns in a minute
+- **WHEN** the server asked after a turn that ended 20 seconds ago, and another turn ends with no update
+- **THEN** the server asks once more 40 seconds later, not at once
+
+#### Scenario: No quota offered
+- **WHEN** an agent that doesn't offer `quota` answers a prompt
+- **THEN** the server sends it no `quota/status`
+
+### Requirement: The server reads limits only from running agents
+The server SHALL NOT start an agent process to read its quota, and SHALL NOT send an agent a prompt or a slash command to learn its limits.
+
+#### Scenario: No agent running
+- **WHEN** a client asks a host with no running agent process for fresh limits
+- **THEN** no agent process is started, and the answer holds the limits the host last kept
+
+### Requirement: A conversation keeps the agent's quota
+The conversation's quota SHALL survive a core restart and an upgrade, the agent's exit, and a new agent process that continues the conversation, until a new snapshot replaces it. A new session of a process that has a snapshot SHALL hold it from its start.
+
+#### Scenario: Core killed after a snapshot
+- **WHEN** the conversation holds a snapshot, the core is killed with SIGKILL, and a new core adopts the session
+- **THEN** a client attaching afterwards receives the conversation with that snapshot
+
+#### Scenario: A second session joins
+- **WHEN** an agent process holds a snapshot and a second session of it starts
+- **THEN** the second session's conversation holds the snapshot before the agent sends another
+
+#### Scenario: An answer before the conversation opens
+- **WHEN** a Codex agent answers the greeting's `quota/status` before it answers `session/new`
+- **THEN** the conversation opens holding the snapshot
+
+#### Scenario: A new agent process continues the conversation
+- **WHEN** the conversation holds a snapshot, the agent exits, and a new agent process continues the conversation (after a core restart too)
+- **THEN** the conversation holds the snapshot until the new process's first snapshot replaces it
+
+### Requirement: What the server keeps of a quota is bounded
+A snapshot SHALL keep at most 16 pools of at most 16 meters, each text at most 256 bytes, and at most 16 KiB encoded; what would pass a bound SHALL be left out and counted with the conversation as keys left out.
+
+#### Scenario: Too many pools
+- **WHEN** the agent sends a snapshot of 20 pools
+- **THEN** the conversation holds the first 16 and counts 4 left out
+
+### Requirement: The server reads Antigravity's limits with its own CLI
+For an agent profile whose program is `agy`, the server SHALL read the account's limits by running that program as `agy usage --json` on the profile's host with the profile's environment, and keep them as the quota of the profile's conversations there. It SHALL read at most once a minute per profile, answering a request inside the minute with the last read, and SHALL NOT start the agent's ACP process for it.
+
+#### Scenario: A read
+- **WHEN** a client asks for fresh limits naming profile `Antigravity`, whose program is `agy`, and `agy usage --json` prints group `Gemini Models` with bucket `gemini-5h` at `remaining_fraction` 0.7 over `5h` resetting at `2026-12-18T12:00:00Z`
+- **THEN** the conversations of that profile hold a pool `Gemini Models` with a `5h` window 30% used resetting at that time
+
+#### Scenario: Asked again inside a minute
+- **WHEN** the profile was read 20 seconds ago and a client asks again
+- **THEN** the server answers with that read and runs nothing
+
+#### Scenario: Another program
+- **WHEN** a client asks for fresh limits naming a profile whose program is `codex-acp`
+- **THEN** the server runs nothing for it
+
+### Requirement: Antigravity's limits are read as used shares
+Each group of `agy usage` SHALL be a pool named by the group, and each bucket a window of that pool named by its length (`5h`, a week for `weekly`) with the share used as 100% less its remaining fraction, and the reset it gives. A bucket without a reset SHALL have none. A bucket the server can't read SHALL be left out and the rest kept.
+
+#### Scenario: Remaining to used
+- **WHEN** bucket `3p-weekly` of group `Claude and GPT models` has `remaining_fraction` 0.25 over `weekly`
+- **THEN** pool `Claude and GPT models` holds a week window 75% used
+
+#### Scenario: A full bucket
+- **WHEN** a bucket has `remaining_fraction` 1 and no `reset_time`
+- **THEN** its window is 0% used with no reset
+
+### Requirement: An older agy is read in its text form
+When `agy usage --json` exits with 2, the server SHALL run `agy usage` once more and read its tab-separated rows (group, bucket name, remaining percent, reset or empty) the same way.
+
+#### Scenario: No json flag
+- **WHEN** `agy usage --json` exits with 2 saying the flag isn't defined, and `agy usage` prints `Gemini Models\tFive Hour Limit Remaining\t70%\t2026-12-18T12:00:00Z`
+- **THEN** the profile's conversations hold a `5h` window 30% used in pool `Gemini Models`
+
+### Requirement: A failed read of Antigravity's limits says why
+A read SHALL end as read, the program not found, an exit with Antigravity's own error line, too slow, or output it can't read, and the last good read SHALL stay kept. A failure SHALL be answered with its reason and time, never retried before the minute is out.
+
+#### Scenario: Offline
+- **WHEN** `agy usage --json` exits with 1 and stderr `Error: retrieving quota summary: failed to retrieve user quota summary`
+- **THEN** the answer says the read failed with `retrieving quota summary: failed to retrieve user quota summary`, and the conversations keep their last read
+
+#### Scenario: Not installed
+- **WHEN** the profile's program can't be found on the host
+- **THEN** the answer says `agy` wasn't found on the host
+
+### Requirement: Reading Antigravity's limits is bounded
+A read SHALL run at most 10 seconds per run, read at most 256 KiB of output and 16 KiB of errors, and SHALL be stopped and reaped past its bound, with every process it started. Reads SHALL run on the server's places for workers that start a program, apart from the file searches' places, at most one of them at once, and a read in flight when the core stops, restarts or is upgraded SHALL be dropped, its program stopped with every process it started.
+
+#### Scenario: Too slow
+- **WHEN** `agy usage --json` prints nothing for 10 seconds
+- **THEN** it is stopped, and the answer says the read took too long
+
+#### Scenario: The server stops mid-read
+- **WHEN** the server stops while `agy usage --json` runs, with a process it started
+- **THEN** both are stopped

@@ -23,7 +23,7 @@ use super::login::LoginRow;
 use super::paging::Earlier;
 use super::phase::{AgentPhase, Link, PromptStatus, SessionLife};
 use super::plan::{Plans, Summary};
-use super::question::{FieldDraft, SingleChoice};
+use super::question::{Counter, FieldDraft, SingleChoice, StepTab};
 
 /// The `--- agent-selection` line of `list`'s selection (OpenSpec change
 /// `agents-chat-selection`, decision 12), while there is one: each end as
@@ -755,7 +755,7 @@ impl ChatModel {
                         out.push_str(&format!("--- summary entry={id} {label:?} {value:?}\n"));
                     }
                 }
-                Some(AnswerSummary::Skipped) => out.push_str(&format!("--- summary entry={id} skipped\n")),
+                Some(AnswerSummary::Skipped) => out.push_str(&format!("--- summary entry={id} declined\n")),
                 Some(AnswerSummary::Cancelled) => out.push_str(&format!("--- summary entry={id} cancelled\n")),
                 Some(AnswerSummary::NoLongerNeeded) => out.push_str(&format!("--- summary entry={id} no-longer-needed\n")),
                 None => {}
@@ -765,6 +765,18 @@ impl ChatModel {
         let Some(draft) = self.question_draft(id) else { return out };
         let submit = if self.question_submits(id) { "enabled" } else { "disabled" };
         out.push_str(&format!("--- card entry={id} submit={submit}"));
+        // The step of a card that has step tabs (`agents-question-steps`,
+        // decision 10): a one-field card's line reads as it always did.
+        if let Some(tabs) = self.question_step_tabs(id) {
+            match (tabs.counter, tabs.tabs.get(tabs.active)) {
+                (Counter::Field { index, of }, Some(StepTab::Field { key, .. })) => {
+                    out.push_str(&format!(" step={key:?} {index}/{of}"));
+                }
+                (Counter::Field { .. }, Some(StepTab::Review) | None) | (Counter::Review { .. }, _) => {
+                    out.push_str(" step=review");
+                }
+            }
+        }
         if let Some(why) = self.question_refusal(id) {
             out.push_str(&format!(" refused={why:?}"));
         }
@@ -1126,7 +1138,7 @@ impl ChatModel {
                 let outcome = match outcome {
                     None => "waiting",
                     Some(QuestionOutcome::Answered { .. }) => "answered",
-                    Some(QuestionOutcome::Skipped) => "skipped",
+                    Some(QuestionOutcome::Skipped) => "declined",
                     Some(QuestionOutcome::Cancelled) => "cancelled",
                     Some(QuestionOutcome::Withdrawn) => "withdrawn",
                 };
@@ -1302,7 +1314,7 @@ mod tests {
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let card = [
             "--- entry 2 question call=\"call_1\" outcome=waiting \"Which size?\"",
-            "--- card entry=2 submit=disabled",
+            "--- card entry=2 submit=disabled step=\"size\" 1/3",
             "--- field entry=2 key=\"size\" kind=single required value=none \"Size\"",
             "--- field entry=2 key=\"name\" kind=text value=\"\" \"Name\"",
             "--- field entry=2 key=\"token\" kind=text secret value=\"\" \"Token\"",
@@ -1316,7 +1328,7 @@ mod tests {
         zone.model.edit_question(EntryId(2), "token", FieldEdit::Typed("s3cret".into()));
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let card = [
-            "--- card entry=2 submit=disabled",
+            "--- card entry=2 submit=disabled step=\"size\" 1/3",
             "--- field entry=2 key=\"size\" kind=single required value=\"l\" \"Size\"",
             "--- field entry=2 key=\"name\" kind=text value=\"Ada Lovelace\" problem=\"takes at most 8 characters\" \"Name\"",
             "--- field entry=2 key=\"token\" kind=text secret value=hidden \"Token\"",
@@ -1330,7 +1342,7 @@ mod tests {
         zone.model.sent(7, super::super::ledger::Sent::Reply(EntryId(2)));
         zone.model.replied(7, Err(crate::server::agent::ReplyError::Failed("question 2: no".into())));
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
-        assert!(dump.contains("--- card entry=2 submit=disabled refused=\"question 2: no\"\n"), "{dump}");
+        assert!(dump.contains("--- card entry=2 submit=disabled step=\"size\" 1/3 refused=\"question 2: no\"\n"), "{dump}");
 
         let values = BTreeMap::from([
             ("size".to_string(), FormValue::Text("l".into())),
@@ -1349,6 +1361,56 @@ mod tests {
         zone.feed(&[added(3, question(None, "And?")), replied(3, QuestionOutcome::Withdrawn)]);
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(dump.contains("--- entry 3 question outcome=withdrawn \"And?\"\n--- summary entry=3 no-longer-needed\n"), "{dump}");
+    }
+
+    /// `agents-question-steps` 1.6 and 1.7: the card line names the step of
+    /// a card with step tabs and nothing of a one-field card's; a declined
+    /// question reads `declined`, a cancelled one `cancelled`, a withdrawn
+    /// one `no-longer-needed`.
+    #[test]
+    fn the_dump_names_the_step_and_a_declined_question() {
+        use super::super::question::{Direction, QuestionStep};
+        use crate::agent::transcript::{Field, Form};
+        let one = Entry::Question {
+            call: None,
+            message: "Name?".into(),
+            form: Form {
+                title: None,
+                description: None,
+                fields: vec![Field {
+                    key: "name".into(),
+                    title: Some("Name".into()),
+                    description: None,
+                    required: false,
+                    secret: false,
+                    kind: FieldKind::Text { format: None, min_length: None, max_length: None, pattern: None, default: None },
+                }],
+            },
+            outcome: None,
+        };
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, one), added(2, question(None, "Which size?"))]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(dump.contains("--- card entry=1 submit=enabled\n"), "a one-field card reads as before: {dump}");
+        assert!(dump.contains("--- card entry=2 submit=disabled step=\"size\" 1/2\n"), "{dump}");
+        zone.model.question_neighbour(EntryId(2), Direction::Following);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(dump.contains("--- card entry=2 submit=disabled step=\"name\" 2/2\n"), "{dump}");
+        zone.model.question_jump(EntryId(2), QuestionStep::Review);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(dump.contains("--- card entry=2 submit=disabled step=review\n"), "{dump}");
+
+        zone.feed(&[
+            replied(1, QuestionOutcome::Skipped),
+            replied(2, QuestionOutcome::Cancelled),
+            added(3, question(None, "And?")),
+            replied(3, QuestionOutcome::Withdrawn),
+        ]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(dump.contains("outcome=declined \"Name?\"\n--- summary entry=1 declined\n"), "{dump}");
+        assert!(dump.contains("outcome=cancelled \"Which size?\"\n--- summary entry=2 cancelled\n"), "{dump}");
+        assert!(dump.contains("outcome=withdrawn \"And?\"\n--- summary entry=3 no-longer-needed\n"), "{dump}");
+        assert!(!dump.contains("skipped"), "{dump}");
     }
 
     /// `agents-form-elicitation` 4.6: the agent's own turn's line, after the

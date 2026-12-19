@@ -36,7 +36,7 @@ use brindle_ui::{
     TraceLine, TraceStatus, TraceText, RadioGroup, RadioItem, radio_focused,
 };
 use brindle_ui::{
-    AttachmentItem, ContextLimit, ContextValues, FooterItem, FooterTone, MenuItem, Suggestion, SuggestionKey, Suggestions, TextInputBackspace,
+    AttachmentItem, ContextLimit, ContextValues, FooterItem, FooterTone, LineEdit, LineKey, MenuItem, Suggestion, SuggestionKey, Suggestions, TextInputBackspace,
     TextInputPaste,
 };
 
@@ -597,6 +597,18 @@ pub fn completion_key_of(key: SuggestionKey) -> CompletionKey {
     }
 }
 
+/// The prompt input's list editing (OpenSpec change
+/// `agents-prompt-list-editing`): the pure module's answer to a key, as the
+/// component's edit.
+fn list_edit(key: LineKey, text: &str, selection: Range<usize>) -> Option<LineEdit> {
+    let edit = match key {
+        LineKey::Enter => model::on_enter(text, selection),
+        LineKey::Indent => model::on_indent(text, selection),
+        LineKey::Outdent => model::on_outdent(text, selection),
+    }?;
+    Some(LineEdit { range: edit.range, text: edit.text, cursor: edit.cursor })
+}
+
 /// A queued prompt's text as its row shows it, its attachments counted
 /// after it (`next · 2 attachments`).
 fn counted(text: &SharedString, attachments: usize) -> SharedString {
@@ -1008,6 +1020,7 @@ impl AgentView {
         prompt.update(cx, |prompt, cx| {
             prompt.set_held_color(theme.ansi[3].hsla(), cx);
             prompt.set_add_items(add_items(), cx);
+            prompt.set_line_edit(list_edit);
         });
         let count = agent.read(cx).model().item_count();
         let view = cx.weak_entity();

@@ -86,10 +86,31 @@ impl Default for Children {
     }
 }
 
+/// `BASE` of `BASE:generation:N` (`agents-subagent-spawn-line`, decision
+/// 3a), `N` a positive decimal integer with no sign or leading zero and
+/// `BASE` not empty; `None` for any other id. It splits at the last
+/// `:generation:` and reads nothing else as a generation.
+pub(super) fn generation_base(id: &str) -> Option<&str> {
+    const MARK: &str = ":generation:";
+    let (base, number) = id.rsplit_once(MARK)?;
+    let positive = number.bytes().all(|byte| byte.is_ascii_digit()) && !number.starts_with('0');
+    (!base.is_empty() && !number.is_empty() && positive).then_some(base)
+}
+
 impl Children {
-    /// The thread of child session `session`, when announced.
+    /// The thread of child session `session`, when announced: the exact
+    /// id's, else, for a generation id (`BASE:generation:N`), the held base
+    /// session's, since a generation is the base's own continuation
+    /// (decision 3a). Nothing is ever inserted for a generation id.
     pub(in crate::acp) fn thread(&self, session: &str) -> Option<ThreadId> {
-        self.sessions.get(session).map(|announced| announced.thread)
+        let held = |id: &str| self.sessions.get(id).map(|announced| announced.thread);
+        held(session).or_else(|| generation_base(session).and_then(held))
+    }
+
+    /// Whether `session`, or the base of a generation id, is a child
+    /// session a muted replay announced.
+    pub(in crate::acp) fn is_muted(&self, session: &str) -> bool {
+        self.muted.contains(session) || generation_base(session).is_some_and(|base| self.muted.contains(base))
     }
 
     /// The kept log of `thread`.
@@ -141,8 +162,12 @@ impl Children {
     /// [`MAX_CHILDREN`]; refused (false) for the conversation's own
     /// session `root`, or one already announced.
     pub(in crate::acp) fn mute(&mut self, session: String, root: Option<&str>) -> bool {
-        if root == Some(session.as_str()) || self.sessions.contains_key(&session) {
+        if root == Some(session.as_str()) || self.thread(&session).is_some() {
             return false;
+        }
+        // A generation of a muted child is counted with it, not kept apart.
+        if self.is_muted(&session) {
+            return true;
         }
         if self.muted.len() < MAX_CHILDREN {
             self.muted.insert(session);
@@ -209,14 +234,18 @@ impl Step<'_> {
     /// `subagent_spawned`, sent on `from`'s session (decisions 3 and 4): a
     /// new child gets a record, `Running`, a log, and its prompt as the
     /// log's first, relayed entry when sent; one already announced (a
-    /// resumed generation) takes the name and task again and runs again.
+    /// repeat, or a resumed generation `BASE:generation:N` of a held base,
+    /// `agents-subagent-spawn-line` decision 3a) keeps its first name,
+    /// takes the new task and runs again (decision 3b); a generation of a
+    /// base that isn't held keeps nothing.
     pub(super) fn subagent_spawned(&mut self, from: Thread, form: SpawnForm) {
         if !usable_session(&form.child) {
             return;
         }
-        // The conversation's own session, or one a muted replay announced,
-        // is never a subagent: its updates would leave the log.
-        if self.conversation_id() == Some(form.child.as_str()) || self.s.children.muted.contains(&form.child) {
+        // The conversation's own session, or one a muted replay announced
+        // (or a generation of one), is never a subagent: its updates would
+        // leave the log.
+        if self.conversation_id() == Some(form.child.as_str()) || self.s.children.is_muted(&form.child) {
             return self.unreadable(crate::acp::forms::BackgroundKind::SubagentSpawned);
         }
         let name = child_field(&form.name, MAX_CHILD_NAME);
@@ -226,7 +255,6 @@ impl Step<'_> {
                 return;
             };
             let child = Child {
-                name,
                 task,
                 state: ChildState::Running,
                 ..held.clone()
@@ -236,6 +264,11 @@ impl Step<'_> {
                 announced.ended = None;
             }
             self.child_turn(thread, TurnState::Working);
+            return;
+        }
+        // A generation is its base's continuation: with no base held it is
+        // an unannounced session, never a child of its own.
+        if generation_base(&form.child).is_some() {
             return;
         }
         if self.s.children.sessions.len() >= MAX_CHILDREN {
@@ -822,16 +855,219 @@ mod tests {
     }
 
     #[test]
-    fn a_spawn_again_runs_the_child_again_with_its_new_name() {
+    fn a_spawn_again_runs_the_child_again_with_its_first_name_and_the_new_task() {
         let mut agent = Agent::ready();
         agent.turn("go");
         agent.feed(&on("s1", spawned("c1", "Explore", None)));
         agent.feed(&on("s1", state("c1", "completed")));
         agent.feed(&on("s1", spawned("c1", "Explore again", None)));
         let child = agent.s.transcript.child(ThreadId(1)).expect("a record");
-        assert_eq!((child.name.as_str(), &child.state), ("Explore again", &ChildState::Running));
+        assert_eq!(
+            (child.name.as_str(), child.task.as_str(), &child.state),
+            ("Explore", "Explore again's task", &ChildState::Running)
+        );
         assert_eq!(*child_log(&agent, 1).turn(), TurnState::Working);
         assert_eq!(agent.s.transcript.children().len(), 1, "the same thread");
+    }
+
+    /// `agents-subagent-spawn-line` decision 3a: `BASE` of `BASE:generation:N`,
+    /// and nothing else.
+    #[test]
+    fn generation_base_reads_only_the_adapters_shape() {
+        assert_eq!(generation_base("a1:generation:2"), Some("a1"));
+        assert_eq!(generation_base("a:b:generation:10"), Some("a:b"));
+        assert_eq!(generation_base("a1:generation:2:generation:3"), Some("a1:generation:2"));
+        for id in [
+            "a1",
+            "a1:generation:",
+            "a1:generation:0",
+            "a1:generation:02",
+            "a1:generation:+2",
+            "a1:generation:2x",
+            "a1:Generation:2",
+            ":generation:2",
+            "",
+        ] {
+            assert_eq!(generation_base(id), None, "{id:?}");
+        }
+    }
+
+    #[test]
+    fn a_generation_spawn_of_a_held_child_resumes_it_and_costs_nothing() {
+        let mut agent = Agent::ready();
+        agent.turn("go");
+        agent.feed(&on("s1", spawned("c1", "lister", Some("List the files."))));
+        agent.feed(&on("c1", text("Found three.")));
+        agent.feed(&on("s1", state("c1", "completed")));
+        let before = child_log(&agent, 1).entries().count();
+        agent.feed(&on("s1", spawned("c1:generation:2", "List files in directory", Some("How many?"))));
+        let child = agent.s.transcript.child(ThreadId(1)).expect("a record");
+        assert_eq!(
+            (child.name.as_str(), child.task.as_str(), &child.state, child.log),
+            ("lister", "List files in directory's task", &ChildState::Running, ChildLog::Kept)
+        );
+        assert_eq!(*child_log(&agent, 1).turn(), TurnState::Working);
+        assert_eq!(agent.s.transcript.children().len(), 1, "no second record");
+        assert!(agent.s.transcript.child(ThreadId(2)).is_none());
+        assert_eq!(agent.s.children.sessions.len(), 1, "no session for the generation id");
+        assert_eq!(agent.s.children.next, ThreadId(2), "no thread spent");
+        assert_eq!(child_log(&agent, 1).entries().count(), before, "its prompt isn't relayed again");
+        assert!(agent.notices().is_empty());
+    }
+
+    #[test]
+    fn a_generation_spawn_of_a_held_child_takes_no_max_children_place() {
+        let mut agent = Agent::ready();
+        agent.turn("go");
+        for n in 0..MAX_CHILDREN {
+            agent.feed(&on("s1", spawned(&format!("c{n}"), &format!("n{n}"), None)));
+        }
+        assert_eq!(agent.s.children.sessions.len(), MAX_CHILDREN);
+        agent.feed(&on("s1", state("c0", "completed")));
+        agent.feed(&on("s1", spawned("c0:generation:2", "Again", None)));
+        agent.feed(&on("s1", spawned("c0:generation:3", "Again", None)));
+        assert_eq!(agent.s.children.sessions.len(), MAX_CHILDREN);
+        assert_eq!(agent.s.transcript.children().len(), MAX_CHILDREN);
+        let child = agent.s.transcript.child(ThreadId(1)).expect("a record");
+        assert_eq!((child.name.as_str(), &child.state), ("n0", &ChildState::Running));
+        assert!(agent.notices().is_empty(), "{:?}", agent.notices());
+    }
+
+    #[test]
+    fn a_generations_update_request_and_state_reach_the_bases_thread() {
+        let mut agent = Agent::ready();
+        agent.turn("go");
+        agent.feed(&on("s1", spawned("c1", "lister", None)));
+        agent.feed(&on("s1", state("c1", "completed")));
+        agent.feed(&on("s1", spawned("c1:generation:2", "Again", None)));
+        let out = agent.feed(&on("c1:generation:2", text("Three.")));
+        assert!(out.events.is_empty(), "{:?}", out.events);
+        assert_eq!(out.threads.len(), 1);
+        assert!(child_log(&agent, 1).entries().any(|(_, e)| *e == Entry::agent("Three.".to_owned())));
+        // Its session-level updates are ignored, as the base's are.
+        let options = json!({"sessionUpdate": "config_option_update", "configOptions": []});
+        let out = agent.feed(&on("c1:generation:2", options));
+        assert!(out.events.is_empty() && out.threads.is_empty(), "{out:?}");
+        // A permission request on it is the base's.
+        agent.feed(&child_permission("c1:generation:2", 7));
+        assert_eq!(agent.s.transcript.child(ThreadId(1)).map(|c| c.state.clone()), Some(ChildState::Blocked));
+        assert!(child_log(&agent, 1).entries().any(|(_, e)| matches!(e, Entry::Permission { .. })));
+        assert!(agent.entries().iter().all(|e| !matches!(e, Entry::Permission { .. })));
+        // Its state update ends the base's run.
+        agent.feed(&on("s1", state("c1:generation:2", "completed")));
+        let child = agent.s.transcript.child(ThreadId(1)).expect("a record");
+        assert_eq!(child.state, ChildState::Ended { end: ChildEnd::Completed });
+        assert_eq!(*child_log(&agent, 1).turn(), TurnState::Ended { stop: StopReason::EndTurn });
+        assert_eq!(agent.s.transcript.children().len(), 1);
+    }
+
+    #[test]
+    fn a_generation_of_an_unknown_base_keeps_nothing_and_its_traffic_is_dropped() {
+        let mut agent = Agent::ready();
+        agent.turn("go");
+        agent.feed(&on("s1", spawned("c1", "lister", None)));
+        let out = agent.feed(&on("s1", spawned("zz:generation:2", "Orphan", Some("hello"))));
+        assert!(out.events.is_empty() && out.threads.is_empty(), "{out:?}");
+        assert_eq!(agent.s.transcript.children().len(), 1);
+        assert_eq!(agent.s.children.sessions.len(), 1);
+        assert_eq!(agent.s.children.next, ThreadId(2));
+        assert!(agent.notices().is_empty(), "said nothing: {:?}", agent.notices());
+        let out = agent.feed(&on("zz:generation:2", text("late")));
+        assert!(out.events.is_empty() && out.threads.is_empty());
+        let out = agent.feed(&on("s1", state("zz:generation:2", "failed")));
+        assert!(out.events.is_empty() && out.threads.is_empty());
+        let child = agent.s.transcript.child(ThreadId(1)).expect("a record");
+        assert_eq!(child.state, ChildState::Running, "another base's run is untouched");
+    }
+
+    #[test]
+    fn a_generation_of_a_muted_replays_child_is_counted_with_the_replay() {
+        let mut agent = Agent::muted_load();
+        agent.feed(&on("s1", spawned("old", "Explore", None)));
+        let out = agent.feed(&on("s1", spawned("old:generation:2", "Again", None)));
+        assert!(out.events.is_empty());
+        let out = agent.feed(&on("old:generation:2", text("older")));
+        assert!(out.events.is_empty() && out.threads.is_empty());
+        assert_eq!(agent.s.children.muted.len(), 1, "the generation isn't kept apart");
+        assert!(agent.s.transcript.children().is_empty());
+        assert!(matches!(
+            agent.s.phase(),
+            Phase::Loading { replay: Replay::Muted { updates: 3 }, .. }
+        ), "{:?}", agent.s.phase());
+        // Live, a spawn naming one is refused as unreadable, like its base.
+        assert!(agent.s.children.is_muted("old:generation:2"));
+        assert!(!agent.s.children.is_muted("other:generation:2"));
+    }
+
+    #[test]
+    fn a_muted_replay_naming_a_generation_of_a_live_child_is_refused_and_not_muted() {
+        let mut agent = Agent::muted_load();
+        agent.s.children.sessions.insert("c1".into(), Announced { thread: ThreadId(1), log: None, ended: None });
+        agent.feed(&on("s1", spawned("c1:generation:2", "Again", None)));
+        assert!(agent.s.children.muted.is_empty(), "{:?}", agent.s.children.muted);
+        assert_eq!(agent.notices().last().map(String::as_str), Some(UNREAD_SPAWN));
+        // The same through the set itself.
+        let mut children = Children::default();
+        children.sessions.insert("c1".into(), Announced { thread: ThreadId(1), log: None, ended: None });
+        assert!(!children.mute("c1:generation:2".into(), Some("s1")));
+        assert!(children.muted.is_empty());
+    }
+
+    #[test]
+    fn a_live_spawn_naming_a_generation_of_a_muted_replays_child_is_refused_as_unreadable() {
+        let mut agent = Agent::ready();
+        agent.turn("go");
+        agent.feed(&on("s1", spawned("c1", "lister", None)));
+        agent.s.children.muted.insert("old".into());
+        agent.feed(&on("c1", spawned("old:generation:2", "Again", Some("hello"))));
+        assert_eq!(agent.notices(), [UNREAD_SPAWN]);
+        assert_eq!(agent.s.transcript.children().len(), 1, "no record for it");
+        assert_eq!(agent.s.children.sessions.len(), 1);
+        assert_eq!(agent.s.children.next, ThreadId(2), "no thread spent");
+    }
+
+    #[test]
+    fn a_generation_zero_is_an_ordinary_id_and_a_second_subagent() {
+        let mut agent = Agent::ready();
+        agent.turn("go");
+        agent.feed(&on("s1", spawned("a1", "lister", None)));
+        agent.feed(&on("s1", spawned("a1:generation:0", "Other", None)));
+        assert_eq!(agent.s.transcript.children().len(), 2);
+        let first = agent.s.transcript.child(ThreadId(1)).expect("a record");
+        let second = agent.s.transcript.child(ThreadId(2)).expect("a second record");
+        assert_eq!((first.name.as_str(), first.task.as_str()), ("lister", "lister's task"));
+        assert_eq!((second.name.as_str(), second.task.as_str()), ("Other", "Other's task"));
+        assert_eq!(agent.s.children.thread("a1:generation:0"), Some(ThreadId(2)));
+    }
+
+    #[test]
+    fn a_resume_with_no_task_blanks_the_records_task_and_keeps_its_name() {
+        let mut agent = Agent::ready();
+        agent.turn("go");
+        agent.feed(&on("s1", spawned("c1", "lister", None)));
+        agent.feed(&on("s1", state("c1", "completed")));
+        let no_task = json!({"sessionUpdate": "subagent_spawned", "subagentSessionId": "c1:generation:2",
+            "name": "Again", "task": "", "capabilities": {}});
+        agent.feed(&on("s1", no_task));
+        let child = agent.s.transcript.child(ThreadId(1)).expect("a record");
+        assert_eq!(
+            (child.name.as_str(), child.task.as_str(), &child.state),
+            ("lister", "", &ChildState::Running)
+        );
+        assert_eq!(agent.s.transcript.children().len(), 1);
+    }
+
+    #[test]
+    fn a_session_owns_a_held_bases_generation_id() {
+        use crate::acp::share::RouteKey;
+        let mut agent = Agent::ready();
+        agent.turn("go");
+        agent.feed(&on("s1", spawned("c1", "lister", None)));
+        assert!(agent.s.owns(&RouteKey::Session("c1:generation:2".into())));
+        assert!(!agent.s.owns(&RouteKey::Session("c2:generation:2".into())));
+        assert!(!agent.s.owns(&RouteKey::Session("c1:generation:0".into())));
+        agent.s.children.muted.insert("m1".into());
+        assert!(agent.s.owns(&RouteKey::Session("m1:generation:3".into())), "a muted replay's too");
     }
 
     #[test]

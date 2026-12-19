@@ -34,6 +34,9 @@ mod message;
 /// The git row below the breadcrumb's row (OpenSpec change
 /// `agents-git-status`, task 5.1).
 mod git;
+/// Lists in the prompt input: enter, ctrl-enter, tab and shift-tab
+/// (OpenSpec change `agents-prompt-list-editing`, tasks 3.1 and 3.2).
+mod list;
 
 struct Fixture {
     zone: Zone,

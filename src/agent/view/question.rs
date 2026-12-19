@@ -1,38 +1,54 @@
 //! A waiting question's card in an agent zone, and an answered one's row
-//! (OpenSpec change `agents-form-elicitation`, decision 10).
+//! (OpenSpec changes `agents-form-elicitation`, decision 10, and
+//! `agents-question-steps`, decisions 7 to 9 and 14).
 //!
 //! The card is a `Card` holding a `FieldSet` named and titled by the
-//! agent's message, a `Field` per field, then `Skip` (outline) and `Submit`
-//! (default, disabled while a field breaks its rules). A text, number or
-//! integer field is an `Input` (masked for a secret field; a `date` or
-//! `date-time` one with its format as the placeholder, gap G29), a boolean
-//! a `Checkbox`, a single-select a `RadioGroup` (its `Other` row and, once
-//! a real option is picked, an `Add a note` field under it, G28), a
-//! multi-select a checkbox group (its `Other` row, G28), and a select whose
-//! options carry previews sits in a `ChoicePreview` (G27). Answered, the
+//! agent's message. Every card is one stepped card: a form of two or more
+//! fields shows a tab list of its steps (a `TabTrigger` per field, then
+//! `Review`) with the counter beside it, one step's panel under it, and a
+//! `CardFooter` with `Cancel` at its start and `Back` and `Next` (or
+//! `Submit`) at its end; a form of one field is the single-step case, with
+//! no tabs, no counter, no `Back` and no `Next`. What shows is the model's
+//! ([`crate::agent::model`]: `step_tabs`, `card_buttons`, `shown_fields`,
+//! `review_rows`); nothing here asks how many fields there are.
+//!
+//! A step's field is a text, number or integer `Input` (masked for a secret
+//! field; a `date` or `date-time` one with its format as the placeholder,
+//! gap G29), a boolean a `Checkbox`, a single-select a `RadioGroup` (its
+//! `Other` row and, once a real option is picked, an `Add a note` field
+//! under it, G28), a multi-select a checkbox group (its `Other` row, G28),
+//! and a select whose options carry previews sits in a `ChoicePreview`
+//! (G27). `Review` is a list of `Item` buttons, one per field. Answered, the
 //! question is an `Item`: `message-circle`, the message, the summary.
 //!
 //! The view keeps each waiting question's controls ([`QuestionCard`]): the
-//! inputs, which hold what is typed, and the handles of its stops. The
-//! draft, its problems, the preview shown and what a press sends are the
-//! model's ([`crate::agent::model::ChatModel`]): every edit asks the agent,
-//! which asks the model (`fcis R1`). Nothing here reads or writes outside
-//! the zone (`process R14`).
+//! inputs, which hold what is typed, and the handles of every field's stops
+//! whichever step shows, so a hidden step's text and composition survive a
+//! step change. The draft, the step, its problems, the preview shown and
+//! what a press sends are the model's ([`crate::agent::model::ChatModel`]):
+//! every edit and every move asks the agent, which asks the model
+//! (`fcis R1`). Nothing here reads or writes outside the zone
+//! (`process R14`).
 
 use gpui::{
-    App, AppContext as _, Entity, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent,
+    App, AppContext as _, Entity, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke,
     ParentElement as _, SharedString, Subscription, WeakEntity, Window, div,
 };
 
+use brindle_ui::a11y::{Role, Semantic as _, Semantics};
 use brindle_ui::{
-    Button, ButtonVariant, Card, CardContent, Checkbox, CheckboxOther, ChoicePreview, Field, FieldDescription, FieldError,
-    FieldGroup, FieldLabel, FieldLegend, FieldLegendVariant, FieldOrientation, FieldSet, HitTargetExt as _, Icon, Input, Item,
-    PreviewPlacement, RadioGroup, RadioItem, RadioOther, TextInput, TextInputEvent,
+    Button, ButtonVariant, Card, CardContent, CardFooter, Checkbox, CheckboxOther, ChoicePreview, Field, FieldDescription,
+    FieldError, FieldGroup, FieldLabel, FieldLegend, FieldLegendVariant, FieldOrientation, FieldSet, HitTargetExt as _, Icon, Input,
+    Item, ItemButton, ItemGroup, Modality, PreviewPlacement, RadioGroup, RadioItem, RadioOther, TabActivate, TabList, TabPart,
+    TabTrigger, TextInput, TextInputEvent,
 };
 
 use super::{AgentView, hit_name, response};
-use crate::actions::AgentCancel;
-use crate::agent::model::{self, FieldDraft, FieldEdit, Placement, SingleChoice};
+use crate::actions::{AgentCancel, QuestionNextStep, QuestionPrevStep};
+use crate::agent::model::{
+    self, Back, CardAction, CardButtons, FieldDraft, FieldEdit, FirstStop, Forward, HeldFocus, KeyPlace, Next, Placement, QuestionCommand,
+    QuestionStep, SingleChoice, StepDirection, StepMark, StepTab,
+};
 use crate::agent::transcript::form::{FieldProblem, MAX_ANSWER_TEXT};
 use crate::agent::transcript::{EntryId, Field as FormField, FieldKind, Form, TextFormat};
 use crate::pointer_hook::{AgentStop, QuestionPart};
@@ -49,8 +65,13 @@ const OTHER_INPUT: &str = "\u{1}other-input";
 pub const ADD_A_NOTE: &str = "Add a note";
 
 /// The card's buttons' labels.
-pub const SKIP: &str = "Skip";
+pub const CANCEL: &str = "Cancel";
+pub const BACK: &str = "Back";
+pub const NEXT: &str = "Next";
 pub const SUBMIT: &str = "Submit";
+
+/// The step tabs' name, as a screen reader says the list (decision 9).
+pub const STEPS: &str = "Questions";
 
 /// A `date` field's placeholder, its format (G29).
 pub const DATE_FORMAT: &str = "YYYY-MM-DD";
@@ -76,6 +97,17 @@ pub fn preview_placement(placement: Placement) -> PreviewPlacement {
     }
 }
 
+/// What a step tab says to assistive technology beside its name
+/// (decision 9): `answered` or `needs an answer`, nothing for a field not
+/// yet answered.
+pub fn mark_description(mark: StepMark) -> Option<&'static str> {
+    match mark {
+        StepMark::Answered => Some("answered"),
+        StepMark::Invalid => Some("needs an answer"),
+        StepMark::Unanswered => None,
+    }
+}
+
 /// One field's controls.
 pub(super) enum Control {
     /// A text, number or integer field's input.
@@ -96,12 +128,35 @@ pub(super) struct CardField {
     pub control: Control,
 }
 
+impl CardField {
+    /// The handle focus goes to on entering the field: a select's chosen
+    /// option, else its first (`value`), else its control.
+    fn entry_handle(&self, value: Option<&str>, cx: &App) -> Option<FocusHandle> {
+        match &self.control {
+            Control::Text(input) => Some(input.focus_handle(cx)),
+            Control::Boolean(handle) => Some(handle.clone()),
+            Control::Single { group, .. } => Some(group.clone()),
+            Control::Multi { boxes, other } => value
+                .and_then(|value| boxes.iter().find(|(own, _)| own == value))
+                .or_else(|| boxes.first())
+                .map(|(_, handle)| handle.clone())
+                .or_else(|| other.as_ref().map(|(handle, _)| handle.clone())),
+        }
+    }
+}
+
 /// A waiting question's controls, kept while it waits.
 pub(super) struct QuestionCard {
     pub entry: EntryId,
     pub fields: Vec<CardField>,
-    pub skip: FocusHandle,
+    /// The step tab list's one stop.
+    pub tabs: FocusHandle,
+    /// Each field's row on `Review`, by the field's key.
+    pub rows: Vec<(String, FocusHandle)>,
+    pub back: FocusHandle,
+    pub next: FocusHandle,
     pub submit: FocusHandle,
+    pub cancel: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -197,52 +252,158 @@ impl QuestionCard {
             };
             fields.push(CardField { key, control });
         }
-        Self { entry, fields, skip: cx.focus_handle(), submit: cx.focus_handle(), _subscriptions: subscriptions }
+        let rows = form.fields.iter().map(|field| (field.key.clone(), cx.focus_handle())).collect();
+        Self {
+            entry,
+            fields,
+            tabs: cx.focus_handle(),
+            rows,
+            back: cx.focus_handle(),
+            next: cx.focus_handle(),
+            submit: cx.focus_handle(),
+            cancel: cx.focus_handle(),
+            _subscriptions: subscriptions,
+        }
     }
 
-    /// The card's stops in order, each with its name: each field's controls
-    /// (a select's group, its `Other` input, the note box once a real
-    /// option is picked; a multi-select's checkboxes, its `Other` checkbox
-    /// and input), then `Skip`, then `Submit` while it is enabled.
+    /// The card's stops in order, each with its name (decision 7): the
+    /// step tabs (one stop, on the active tab) while shown; the step's
+    /// controls (a select's group, its `Other` input, the note box once a
+    /// real option is picked; a multi-select's checkboxes, its `Other`
+    /// checkbox and input), or on `Review` each row; `Back` while enabled;
+    /// `Next` or `Submit`; then `Cancel`, which is drawn first and reached
+    /// last.
     pub fn stops(&self, model: &model::ChatModel, cx: &App) -> Vec<(QuestionPart, FocusHandle)> {
-        let draft = model.question_draft(self.entry);
+        let (Some(form), Some(draft), Some(buttons)) =
+            (model.question_form(self.entry), model.question_draft(self.entry), model.question_buttons(self.entry))
+        else {
+            return Vec::new();
+        };
         let mut stops = Vec::new();
-        for field in &self.fields {
-            let key = field.key.clone();
-            match &field.control {
-                Control::Text(input) => stops.push((QuestionPart::Field(key), input.focus_handle(cx))),
-                Control::Boolean(handle) => stops.push((QuestionPart::Field(key), handle.clone())),
-                Control::Single { group, other } => {
-                    let row = model.question_focused_row(self.entry, &key);
-                    let part = match row {
-                        Some(value) => QuestionPart::Option(key.clone(), value),
-                        None if draft.is_some_and(|draft| draft.other_chosen(&key)) => QuestionPart::OtherRow(key.clone()),
-                        None => QuestionPart::Field(key.clone()),
-                    };
-                    stops.push((part, group.clone()));
-                    if let Some((typed, note)) = other {
-                        stops.push((QuestionPart::Other(key.clone()), typed.focus_handle(cx)));
-                        if draft.is_some_and(|draft| draft.chosen(&key).is_some()) {
-                            stops.push((QuestionPart::Note(key.clone()), note.focus_handle(cx)));
-                        }
-                    }
-                }
-                Control::Multi { boxes, other } => {
-                    for (value, handle) in boxes {
-                        stops.push((QuestionPart::Option(key.clone(), value.clone()), handle.clone()));
-                    }
-                    if let Some((handle, typed)) = other {
-                        stops.push((QuestionPart::OtherRow(key.clone()), handle.clone()));
-                        stops.push((QuestionPart::Other(key.clone()), typed.focus_handle(cx)));
-                    }
+        if let Some(tabs) = model.question_step_tabs(self.entry) {
+            let part = match tabs.tabs.get(tabs.active) {
+                Some(StepTab::Field { key, .. }) => QuestionPart::Tab(key.clone()),
+                Some(StepTab::Review) | None => QuestionPart::ReviewTab,
+            };
+            stops.push((part, self.tabs.clone()));
+        }
+        match draft.step() {
+            QuestionStep::Review => {
+                stops.extend(self.rows.iter().map(|(key, handle)| (QuestionPart::Row(key.clone()), handle.clone())));
+            }
+            QuestionStep::Field(_) => {
+                let shown = model::shown_fields(form, draft);
+                for field in self.fields.iter().filter(|own| shown.iter().any(|field| field.key == own.key)) {
+                    self.field_stops(field, model, &mut stops, cx);
                 }
             }
         }
-        stops.push((QuestionPart::Skip, self.skip.clone()));
-        if model.question_submits(self.entry) {
-            stops.push((QuestionPart::Submit, self.submit.clone()));
+        match buttons {
+            CardButtons::Field { back, forward } => {
+                if back == Back::Enabled {
+                    stops.push((QuestionPart::Back, self.back.clone()));
+                }
+                match forward {
+                    Forward::Next => stops.push((QuestionPart::Next, self.next.clone())),
+                    Forward::Submit => stops.push((QuestionPart::Submit, self.submit.clone())),
+                }
+            }
+            CardButtons::Review => {
+                stops.push((QuestionPart::Back, self.back.clone()));
+                stops.push((QuestionPart::Submit, self.submit.clone()));
+            }
         }
+        stops.push((QuestionPart::Cancel, self.cancel.clone()));
         stops
+    }
+
+    /// One field's stops.
+    fn field_stops(&self, field: &CardField, model: &model::ChatModel, stops: &mut Vec<(QuestionPart, FocusHandle)>, cx: &App) {
+        let draft = model.question_draft(self.entry);
+        let key = field.key.clone();
+        match &field.control {
+            Control::Text(input) => stops.push((QuestionPart::Field(key), input.focus_handle(cx))),
+            Control::Boolean(handle) => stops.push((QuestionPart::Field(key), handle.clone())),
+            Control::Single { group, other } => {
+                let row = model.question_focused_row(self.entry, &key);
+                let part = match row {
+                    Some(value) => QuestionPart::Option(key.clone(), value),
+                    None if draft.is_some_and(|draft| draft.other_chosen(&key)) => QuestionPart::OtherRow(key.clone()),
+                    None => QuestionPart::Field(key.clone()),
+                };
+                stops.push((part, group.clone()));
+                if let Some((typed, note)) = other {
+                    stops.push((QuestionPart::Other(key.clone()), typed.focus_handle(cx)));
+                    if draft.is_some_and(|draft| draft.chosen(&key).is_some()) {
+                        stops.push((QuestionPart::Note(key.clone()), note.focus_handle(cx)));
+                    }
+                }
+            }
+            Control::Multi { boxes, other } => {
+                for (value, handle) in boxes {
+                    stops.push((QuestionPart::Option(key.clone(), value.clone()), handle.clone()));
+                }
+                if let Some((handle, typed)) = other {
+                    stops.push((QuestionPart::OtherRow(key.clone()), handle.clone()));
+                    stops.push((QuestionPart::Other(key.clone()), typed.focus_handle(cx)));
+                }
+            }
+        }
+    }
+
+    /// The handle for the model's first stop of the step shown
+    /// (decision 7).
+    fn first_handle(&self, first: &FirstStop, model: &model::ChatModel, cx: &App) -> Option<FocusHandle> {
+        let field = |key: &str, value: Option<&str>| self.fields.iter().find(|own| own.key == key)?.entry_handle(value, cx);
+        match first {
+            FirstStop::Field(key) => field(key, None),
+            FirstStop::Option(key, value) => field(key, Some(value)),
+            FirstStop::Row(key) => self.row(key),
+            FirstStop::Forward => match model.question_buttons(self.entry)? {
+                CardButtons::Field { forward: Forward::Next, .. } => Some(self.next.clone()),
+                CardButtons::Field { forward: Forward::Submit, .. } | CardButtons::Review => Some(self.submit.clone()),
+            },
+        }
+    }
+
+    /// Field `key`'s row on `Review`.
+    fn row(&self, key: &str) -> Option<FocusHandle> {
+        self.rows.iter().find(|(own, _)| own == key).map(|(_, handle)| handle.clone())
+    }
+
+    /// Where a key was pressed in the card, by the control with focus
+    /// (decision 4), none when focus is on none of them.
+    fn place(&self, window: &Window, cx: &App) -> Option<KeyPlace> {
+        if self.tabs.is_focused(window) {
+            return Some(KeyPlace::StepTabs);
+        }
+        if self.input_focused(window, cx) {
+            return Some(KeyPlace::TextInput);
+        }
+        if [&self.back, &self.next, &self.submit, &self.cancel].iter().any(|handle| handle.is_focused(window)) {
+            return Some(KeyPlace::Button);
+        }
+        if self.rows.iter().any(|(_, handle)| handle.is_focused(window)) {
+            return Some(KeyPlace::ReviewRow);
+        }
+        let choice = self.fields.iter().any(|field| match &field.control {
+            Control::Text(_) => false,
+            Control::Boolean(handle) => handle.is_focused(window),
+            Control::Single { group, .. } => group.is_focused(window),
+            Control::Multi { boxes, other } => {
+                boxes.iter().any(|(_, handle)| handle.is_focused(window)) || other.as_ref().is_some_and(|(handle, _)| handle.is_focused(window))
+            }
+        });
+        choice.then_some(KeyPlace::Choices)
+    }
+
+    /// Whether focus is on one of the shown step's controls (not a button,
+    /// a tab or a row).
+    fn controls_focused(&self, window: &Window, cx: &App) -> bool {
+        self.place(window, cx).is_some_and(|place| match place {
+            KeyPlace::TextInput | KeyPlace::Choices => true,
+            KeyPlace::StepTabs | KeyPlace::Button | KeyPlace::ReviewRow => false,
+        })
     }
 
     /// Whether an input method composes in one of the card's inputs.
@@ -351,21 +512,29 @@ fn error_text(field: &FormField, problems: &std::collections::BTreeMap<String, F
     problems.get(&field.key).map(|problem| format!("{} {problem}", field.label()).into())
 }
 
-/// The card of waiting question `entry` whose message is `message`, as the
-/// model and the view's [`QuestionCard`] hold it now.
-pub(super) fn card(view: &WeakEntity<AgentView>, this: &AgentView, entry: EntryId, message: &SharedString, cx: &App) -> gpui::AnyElement {
-    let model = this.agent.read(cx).model();
-    let (Some(form), Some(draft), Some(card)) =
-        (model.question_form(entry), model.question_draft(entry), this.questions.iter().find(|card| card.entry == entry))
-    else {
-        return div().into_any_element();
-    };
-    let problems = model.question_problems(entry);
-    let code_font = Settings::get(cx).font().family;
-    let name = |part: QuestionPart| hit_name(AgentStop::Question(entry.0, part));
-    let fields = form.fields.iter().zip(&card.fields).map(|(field, controls)| {
+/// What the card's fields are drawn from.
+struct Drawn<'a> {
+    view: &'a WeakEntity<AgentView>,
+    this: &'a AgentView,
+    entry: EntryId,
+    model: &'a model::ChatModel,
+    draft: &'a model::QuestionDraft,
+    problems: &'a std::collections::BTreeMap<String, FieldProblem>,
+    code_font: SharedString,
+}
+
+impl Drawn<'_> {
+    /// The hit name of one of the card's parts.
+    fn name(&self, part: QuestionPart) -> SharedString {
+        hit_name(AgentStop::Question(self.entry.0, part))
+    }
+
+    /// One field as the step shows it.
+    fn field(&self, field: &FormField, controls: &CardField) -> gpui::AnyElement {
+        let (view, entry, model, draft) = (self.view, self.entry, self.model, self.draft);
+        let name = |part: QuestionPart| self.name(part);
         let key = field.key.clone();
-        let error_text = error_text(field, &problems);
+        let error_text = error_text(field, self.problems);
         let error = error_text.clone().map(FieldError::new);
         let invalid = error.is_some();
         let description = field.description.clone().map(FieldDescription::new);
@@ -411,8 +580,8 @@ pub(super) fn card(view: &WeakEntity<AgentView>, this: &AgentView, entry: EntryI
                     Some(FieldDraft::Single(None) | FieldDraft::Text(_) | FieldDraft::Number(_) | FieldDraft::Boolean(_) | FieldDraft::Multi { .. })
                     | None => None,
                 };
-                let (chooser, focuser, named) = (view.clone(), view.clone(), key.clone());
-                let (choose_key, focus_key) = (key.clone(), key.clone());
+                let (chooser, focuser, digiter, named) = (view.clone(), view.clone(), view.clone(), key.clone());
+                let (choose_key, focus_key, digit_key) = (key.clone(), key.clone(), key.clone());
                 let mut radio = RadioGroup::new(field_id("agent-question-group", entry, &key), field.label().to_string(), group, items)
                     .chosen(chosen)
                     .required(field.required)
@@ -432,6 +601,14 @@ pub(super) fn card(view: &WeakEntity<AgentView>, this: &AgentView, entry: EntryI
                     .on_focus_row(move |row, _, cx| {
                         let focused = (row.as_ref() != OTHER_ROW).then(|| (focus_key.clone(), row.to_string()));
                         focuser.update(cx, |view, cx| view.focus_option(entry, focused, cx)).ok();
+                    })
+                    // A digit that chose the `Other` row moves focus to its
+                    // input, where its answer goes (decision 5).
+                    .number_keys(move |row, window, cx| {
+                        if row.as_ref() == OTHER_ROW {
+                            let key = digit_key.clone();
+                            digiter.update(cx, |view, cx| view.focus_other_input(entry, &key, window, cx)).ok();
+                        }
                     });
                 if let (Some((typed, _)), Some(answer)) = (other, answer) {
                     radio = radio.other(RadioOther {
@@ -445,13 +622,13 @@ pub(super) fn card(view: &WeakEntity<AgentView>, this: &AgentView, entry: EntryI
                 let preview = previews(field).then(|| {
                     model.question_preview_blocks(entry, &key).map(|blocks| {
                         let id = gpui::ElementId::Name(format!("agent-question-preview-{}-{key}", entry.0).into());
-                        response(view.clone(), id, blocks.iter().cloned(), code_font.clone())
+                        response(view.clone(), id, blocks.iter().cloned(), self.code_font.clone())
                     })
                 });
                 let choices = match preview {
                     Some(preview) => ChoicePreview::new(field_id("agent-question-preview", entry, &key), list)
                         .preview(preview)
-                        .placement(preview_placement(this.placement))
+                        .placement(preview_placement(self.this.placement))
                         .into_any_element(),
                     None => list.into_any_element(),
                 };
@@ -515,17 +692,34 @@ pub(super) fn card(view: &WeakEntity<AgentView>, this: &AgentView, entry: EntryI
                     }
                     (Some(_) | None, Some(_) | None) => None,
                 };
-                let group = FieldGroup::new().checkbox_group().children(rows).children(other_row);
+                // Down and up move between the checkboxes, and a digit
+                // toggles the Nth, the `Other` row's last (decision 5).
+                let mut handles: Vec<FocusHandle> = boxes.iter().map(|(_, handle)| handle.clone()).collect();
+                handles.extend(other_row.is_some().then(|| other.as_ref().map(|(handle, _)| handle.clone())).flatten());
+                let values: Vec<String> = boxes.iter().map(|(value, _)| value.clone()).collect();
+                let toggler = view.clone();
+                let toggled = key.clone();
+                let group = FieldGroup::new()
+                    .checkbox_group()
+                    .checkbox_keys(handles, move |at, _, cx| {
+                        let edit = match values.get(at) {
+                            Some(value) => FieldEdit::Toggled(value.clone()),
+                            None => FieldEdit::OtherToggled,
+                        };
+                        toggler.update(cx, |view, cx| view.edit_question(entry, &toggled, edit, cx)).ok();
+                    })
+                    .children(rows)
+                    .children(other_row);
                 let preview = previews(field).then(|| {
                     model.question_preview_blocks(entry, &key).map(|blocks| {
                         let id = gpui::ElementId::Name(format!("agent-question-preview-{}-{key}", entry.0).into());
-                        response(view.clone(), id, blocks.iter().cloned(), code_font.clone())
+                        response(view.clone(), id, blocks.iter().cloned(), self.code_font.clone())
                     })
                 });
                 let choices = match preview {
                     Some(preview) => ChoicePreview::new(field_id("agent-question-preview", entry, &key), group)
                         .preview(preview)
-                        .placement(preview_placement(this.placement))
+                        .placement(preview_placement(self.this.placement))
                         .into_any_element(),
                     None => group.into_any_element(),
                 };
@@ -541,49 +735,197 @@ pub(super) fn card(view: &WeakEntity<AgentView>, this: &AgentView, entry: EntryI
                     .into_any_element()
             }
         }
-    });
-    let (skipper, submitter) = (view.clone(), view.clone());
-    let skip = Button::new(("agent-question-skip", entry.0 as usize), SKIP)
-        .variant(ButtonVariant::Outline)
-        .focus(&card.skip)
-        .on_click(move |_, _, cx| {
-            skipper.update(cx, |view, cx| view.reply(entry, false, cx)).ok();
+    }
+
+    /// The step tabs, and the counter beside them (decisions 3, 8 and 9).
+    fn step_tabs(&self, card: &QuestionCard, tabs: &model::StepTabs) -> gpui::AnyElement {
+        let (view, entry) = (self.view.clone(), self.entry);
+        let id = ("agent-question-tabs", entry.0 as usize);
+        let names: Vec<SharedString> = tabs
+            .tabs
+            .iter()
+            .map(|tab| {
+                let part = match tab {
+                    StepTab::Field { key, .. } => QuestionPart::Tab(key.clone()),
+                    StepTab::Review => QuestionPart::ReviewTab,
+                };
+                self.name(part)
+            })
+            .collect();
+        let triggers = tabs.tabs.iter().map(|tab| match tab {
+            StepTab::Field { key, title, mark } => {
+                let trigger = TabTrigger::new(field_id("agent-question-tab", entry, &format!("field:{key}")), title.clone())
+                    .maybe_description(mark_description(*mark));
+                match mark {
+                    StepMark::Answered => trigger.leading_icon(Icon::Check),
+                    StepMark::Invalid => trigger.leading_icon(Icon::CircleAlert),
+                    StepMark::Unanswered => trigger,
+                }
+            }
+            StepTab::Review => TabTrigger::new(field_id("agent-question-tab", entry, "review"), REVIEW_TITLE),
         });
-    let submit = Button::new(("agent-question-submit", entry.0 as usize), SUBMIT)
-        .disabled(!model.question_submits(entry))
-        .focus(&card.submit)
-        .on_click(move |_, _, cx| {
-            submitter.update(cx, |view, cx| view.reply(entry, true, cx)).ok();
+        let list = TabList::new(id)
+            .name(STEPS)
+            .focus(&card.tabs)
+            .active(tabs.active)
+            .children(triggers)
+            .hit_targets(move |part| match part {
+                TabPart::Face(ix) | TabPart::Close(ix) => names.get(ix).cloned().unwrap_or_default(),
+            })
+            .on_activate(move |activate: &TabActivate, window, cx| {
+                view.update(cx, |view, cx| view.activate_step(entry, activate.index, activate.by, window, cx)).ok();
+            });
+        Field::new()
+            .orientation(FieldOrientation::Horizontal)
+            .child(list)
+            .child(FieldDescription::new(tabs.counter.words()))
+            .into_any_element()
+    }
+
+    /// `Review`: each field's answer as one button that shows its step,
+    /// a problem under it (decision 8).
+    fn review(&self, card: &QuestionCard) -> gpui::AnyElement {
+        let (entry, rows) = (self.entry, self.model.question_review(self.entry));
+        let items = rows.into_iter().filter_map(|row| {
+            let handle = card.row(&row.key)?;
+            let words = row.answer.words();
+            let (view, key) = (self.view.clone(), row.key.clone());
+            let button = ItemButton::new(field_id("agent-question-row", entry, &row.key), format!("{}: {words}", row.title), &handle, move |_, window, cx| {
+                let to = QuestionStep::Field(key.clone());
+                view.update(cx, |view, cx| view.jump_to(entry, to, window, cx)).ok();
+            });
+            let item = Item::new().button(button).title(row.title.clone());
+            let (item, problem) = match &row.answer {
+                model::ReviewAnswer::Problem(_) => (item, Some(FieldError::new(words))),
+                model::ReviewAnswer::Value(_) | model::ReviewAnswer::NoAnswer => (item.description(words), None),
+            };
+            Some(div().child(item.hit_target(self.name(QuestionPart::Row(row.key.clone())))).children(problem))
         });
+        ItemGroup::new(("agent-question-review", entry.0 as usize)).list().children(items).into_any_element()
+    }
+}
+
+/// `Review`'s tab and panel title.
+const REVIEW_TITLE: &str = "Review";
+
+/// The card of waiting question `entry` whose message is `message`, as the
+/// model and the view's [`QuestionCard`] hold it now.
+pub(super) fn card(view: &WeakEntity<AgentView>, this: &AgentView, entry: EntryId, message: &SharedString, cx: &App) -> gpui::AnyElement {
+    let model = this.agent.read(cx).model();
+    let (Some(form), Some(draft), Some(card), Some(buttons)) = (
+        model.question_form(entry),
+        model.question_draft(entry),
+        this.questions.iter().find(|card| card.entry == entry),
+        model.question_buttons(entry),
+    ) else {
+        return div().into_any_element();
+    };
+    let problems = model.question_problems(entry);
+    let drawn = Drawn { view, this, entry, model, draft, problems: &problems, code_font: Settings::get(cx).font().family };
+    let tabs = model.question_step_tabs(entry);
+    let step: Vec<gpui::AnyElement> = match draft.step() {
+        QuestionStep::Review => vec![drawn.review(card)],
+        QuestionStep::Field(_) => model::shown_fields(form, draft)
+            .into_iter()
+            .filter_map(|field| card.fields.iter().find(|own| own.key == field.key).map(|controls| drawn.field(field, controls)))
+            .collect(),
+    };
+    let step = FieldGroup::new().children(step);
+    // Under a tab list the step is its tab panel, named by the tab and
+    // read with the counter (decision 9).
+    let panel = match &tabs {
+        Some(tabs) => {
+            let title = match tabs.tabs.get(tabs.active) {
+                Some(StepTab::Field { title, .. }) => title.clone(),
+                Some(StepTab::Review) | None => REVIEW_TITLE.to_string(),
+            };
+            let semantics = Semantics::new(Role::TabPanel).name(title).description(tabs.counter.words());
+            div().id(("agent-question-panel", entry.0 as usize)).semantics(&semantics).child(step).into_any_element()
+        }
+        None => step.into_any_element(),
+    };
+
+    let cancel = {
+        let canceller = view.clone();
+        Button::new(("agent-question-cancel", entry.0 as usize), CANCEL)
+            .variant(ButtonVariant::Ghost)
+            .focus(&card.cancel)
+            .on_click(move |_, window, cx| {
+                canceller.update(cx, |view, cx| view.reply(entry, false, window, cx)).ok();
+            })
+            .hit_target(drawn.name(QuestionPart::Cancel))
+    };
+    let back = |disabled: bool| {
+        let backer = view.clone();
+        Button::new(("agent-question-back", entry.0 as usize), BACK)
+            .variant(ButtonVariant::Outline)
+            .disabled(disabled)
+            .focus(&card.back)
+            .on_click(move |_, window, cx| {
+                backer.update(cx, |view, cx| view.step_back(entry, window, cx)).ok();
+            })
+            .hit_target(drawn.name(QuestionPart::Back))
+    };
+    let next = || {
+        let nexter = view.clone();
+        Button::new(("agent-question-next", entry.0 as usize), NEXT)
+            .focus(&card.next)
+            .on_click(move |_, window, cx| {
+                nexter.update(cx, |view, cx| view.step_next(entry, window, cx)).ok();
+            })
+            .hit_target(drawn.name(QuestionPart::Next))
+    };
+    let submit = || {
+        let submitter = view.clone();
+        Button::new(("agent-question-submit", entry.0 as usize), SUBMIT)
+            .focus(&card.submit)
+            .on_click(move |_, window, cx| {
+                submitter.update(cx, |view, cx| view.reply(entry, true, window, cx)).ok();
+            })
+            .hit_target(drawn.name(QuestionPart::Submit))
+    };
     // A refused reply's reason, beside the buttons (decision 11).
     let refused = model.question_refusal(entry).map(|why| FieldError::new(why.to_string()));
-    let buttons = Field::new()
-        .orientation(FieldOrientation::Horizontal)
-        .child(skip.hit_target(name(QuestionPart::Skip)))
-        .child(submit.hit_target(name(QuestionPart::Submit)))
-        .children(refused);
+    let footer = CardFooter::new().child(cancel).children(refused);
+    let footer = match buttons {
+        CardButtons::Field { back: Back::Absent, forward: Forward::Submit } => footer.end(submit()),
+        CardButtons::Field { back: Back::Absent, forward: Forward::Next } => footer.end(next()),
+        CardButtons::Field { back: Back::Disabled, forward: Forward::Submit } => footer.end(back(true)).end(submit()),
+        CardButtons::Field { back: Back::Disabled, forward: Forward::Next } => footer.end(back(true)).end(next()),
+        CardButtons::Field { back: Back::Enabled, forward: Forward::Submit } => footer.end(back(false)).end(submit()),
+        CardButtons::Field { back: Back::Enabled, forward: Forward::Next } => footer.end(back(false)).end(next()),
+        CardButtons::Review => footer.end(back(false)).end(submit()),
+    };
     let set = FieldSet::new(("agent-question", entry.0 as usize))
         .name(message.clone())
         .child(FieldLegend::new(message.clone()))
         .children(form.description.clone().map(FieldDescription::new))
-        .child(FieldGroup::new().children(fields).child(buttons));
-    let (escaper, enterer) = (view.clone(), view.clone());
+        .child(FieldGroup::new().children(tabs.as_ref().map(|tabs| drawn.step_tabs(card, tabs))).child(panel).child(footer));
+    let (escaper, keyer, nexter, prever) = (view.clone(), view.clone(), view.clone(), view.clone());
     div()
         .debug_selector(move || format!("agent-question {}", entry.0))
-        // Escape inside the card skips the question rather than stopping
-        // the turn, except while an input method composes, which keeps it.
-        .on_action(move |_: &AgentCancel, _, cx| {
+        // The card's own keys (decision 4): ctrl-pagedown and ctrl-pageup
+        // are the steps' while focus is in it.
+        .key_context("AgentQuestion")
+        .on_action(move |_: &QuestionNextStep, window, cx| {
             cx.stop_propagation();
-            escaper.update(cx, |view, cx| view.escape_question(entry, cx)).ok();
+            nexter.update(cx, |view, cx| view.card_action(entry, CardAction::NextStep, window, cx)).ok();
         })
-        // Enter in one of its text inputs submits when it can.
+        .on_action(move |_: &QuestionPrevStep, window, cx| {
+            cx.stop_propagation();
+            prever.update(cx, |view, cx| view.card_action(entry, CardAction::PreviousStep, window, cx)).ok();
+        })
+        // Escape inside the card leaves it for the prompt input rather than
+        // stopping the turn, except while an input method composes, which
+        // keeps it; nothing is sent or declined (decision 6).
+        .on_action(move |_: &AgentCancel, window, cx| {
+            cx.stop_propagation();
+            escaper.update(cx, |view, cx| view.card_action(entry, CardAction::Escape, window, cx)).ok();
+        })
+        // Enter, by the place it was pressed in.
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            let keystroke = &event.keystroke;
-            if keystroke.key != "enter" || keystroke.modifiers.modified() {
-                return;
-            }
-            let pressed = enterer.update(cx, |view, cx| view.enter_question(entry, window, cx)).unwrap_or(false);
-            if pressed {
+            let handled = keyer.update(cx, |view, cx| view.question_key_down(entry, &event.keystroke, window, cx)).unwrap_or(false);
+            if handled {
                 cx.stop_propagation();
             }
         })
@@ -681,8 +1023,8 @@ impl AgentView {
     }
 
     /// Measures question `entry`'s card again, after a change of what it
-    /// shows (a value, a problem, the note box, the preview), its text
-    /// inputs reading their errors first.
+    /// shows (a value, a problem, the note box, the preview, the step), its
+    /// text inputs reading their errors first.
     pub(super) fn remeasure_question(&mut self, entry: EntryId, cx: &mut gpui::Context<Self>) {
         self.read_question_errors(entry, cx);
         if let Some(ix) = self.agent.read(cx).model().question_block(entry) {
@@ -719,31 +1061,160 @@ impl AgentView {
         }
     }
 
-    /// A press on question `entry`'s `Submit` (`submit`) or `Skip`.
-    pub(super) fn reply(&mut self, entry: EntryId, submit: bool, cx: &mut gpui::Context<Self>) {
-        self.agent.update(cx, |agent, cx| agent.reply(entry, submit, cx));
+    /// Focuses `handle`, and brings it into view as Tab would.
+    fn focus_question_control(&mut self, handle: &FocusHandle, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        window.focus(handle, cx);
+        self.reveal_permission(handle, cx);
+    }
+
+    /// The card's step changed: the card is measured again and focus goes
+    /// to the step's first control, or on `Review` its first row
+    /// (decision 7).
+    fn enter_step(&mut self, entry: EntryId, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        self.remeasure_question(entry, cx);
+        let model = self.agent.read(cx).model();
+        let handle = model
+            .question_first_stop(entry)
+            .zip(self.questions.iter().find(|card| card.entry == entry))
+            .and_then(|(first, card)| card.first_handle(&first, model, cx));
+        if let Some(handle) = handle {
+            self.focus_question_control(&handle, window, cx);
+        }
+    }
+
+    /// A move that held: its error now shows. Focus goes back to the
+    /// step's first control unless it is already on one of them.
+    fn keep_step(&mut self, entry: EntryId, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        self.remeasure_question(entry, cx);
+        if !self.questions.iter().find(|card| card.entry == entry).is_some_and(|card| card.controls_focused(window, cx)) {
+            self.enter_step(entry, window, cx);
+        }
+    }
+
+    /// A press on question `entry`'s `Submit` (`submit`) or `Cancel`: sends
+    /// the values or a decline; a submit that holds shows every problem and
+    /// focuses the first field's row on `Review`, the field itself on a
+    /// field's step (decision 2).
+    pub(super) fn reply(&mut self, entry: EntryId, submit: bool, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        let held = self.agent.update(cx, |agent, cx| agent.reply(entry, submit, cx));
         // A refused submit shows every problem.
         self.remeasure_question(entry, cx);
+        let Some((first, focus)) = held else { return };
+        match focus {
+            HeldFocus::Row => {
+                if let Some(handle) = self.questions.iter().find(|card| card.entry == entry).and_then(|card| card.row(&first)) {
+                    self.focus_question_control(&handle, window, cx);
+                }
+            }
+            HeldFocus::Field => self.keep_step(entry, window, cx),
+        }
     }
 
-    /// Escape inside question `entry`'s card: `Skip`, unless an input
-    /// method composes in one of its inputs.
-    fn escape_question(&mut self, entry: EntryId, cx: &mut gpui::Context<Self>) {
+    /// `Next`, and enter in a control: the step's field is checked, and the
+    /// card moves on, holds, or (a one-field form) submits (decision 2).
+    pub(super) fn step_next(&mut self, entry: EntryId, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        match self.agent.update(cx, |agent, cx| agent.question_next(entry, cx)) {
+            Some(Next::Moved(_)) => self.enter_step(entry, window, cx),
+            Some(Next::Held { .. }) => self.keep_step(entry, window, cx),
+            Some(Next::Submit) => self.reply(entry, true, window, cx),
+            None => {}
+        }
+    }
+
+    /// `Back`: the previous step, with its value, focused.
+    pub(super) fn step_back(&mut self, entry: EntryId, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        if self.agent.update(cx, |agent, cx| agent.question_back(entry, cx)).is_some() {
+            self.enter_step(entry, window, cx);
+        }
+    }
+
+    /// The neighbouring step, wrapping, with no check, focused.
+    fn step_by(&mut self, entry: EntryId, direction: StepDirection, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        if self.agent.update(cx, |agent, cx| agent.question_neighbour(entry, direction, cx)).is_some() {
+            self.enter_step(entry, window, cx);
+        }
+    }
+
+    /// A review row's press: its field's step, with no check, focused.
+    pub(super) fn jump_to(&mut self, entry: EntryId, to: QuestionStep, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        if self.agent.update(cx, |agent, cx| agent.question_jump(entry, to, cx)).is_some() {
+            self.enter_step(entry, window, cx);
+        }
+    }
+
+    /// The step tab at `index` was activated: a press shows the step and
+    /// focuses it, a key (the tab list's arrows, home and end) only shows
+    /// it, focus staying on the tabs (decision 4).
+    fn activate_step(&mut self, entry: EntryId, index: usize, by: Modality, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        let Some(tabs) = self.agent.read(cx).model().question_step_tabs(entry) else { return };
+        let to = match tabs.tabs.get(index) {
+            Some(StepTab::Field { key, .. }) => QuestionStep::Field(key.clone()),
+            Some(StepTab::Review) => QuestionStep::Review,
+            None => return,
+        };
+        if self.agent.update(cx, |agent, cx| agent.question_jump(entry, to, cx)).is_none() {
+            return;
+        }
+        match by {
+            Modality::Pointer => self.enter_step(entry, window, cx),
+            Modality::Keyboard => self.remeasure_question(entry, cx),
+        }
+    }
+
+    /// A digit chose the `Other` row of single-select `key`: its input has
+    /// focus, where the answer goes.
+    fn focus_other_input(&mut self, entry: EntryId, key: &str, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        let input = self
+            .questions
+            .iter()
+            .find(|card| card.entry == entry)
+            .and_then(|card| card.fields.iter().find(|field| field.key == key))
+            .and_then(|field| match &field.control {
+                Control::Single { other, .. } => other.as_ref().map(|(typed, _)| typed.focus_handle(cx)),
+                Control::Text(_) | Control::Boolean(_) | Control::Multi { .. } => None,
+            });
+        if let Some(handle) = input {
+            self.focus_question_control(&handle, window, cx);
+        }
+    }
+
+    /// A bound action of question `entry`'s card (ctrl-pagedown, ctrl-pageup,
+    /// escape): the model's command for it, run (decision 8). Escape leaves
+    /// for the prompt input and the question keeps waiting, its values and
+    /// step kept; while an input method composes none of them does anything
+    /// but the composition's (decision 6).
+    fn card_action(&mut self, entry: EntryId, action: CardAction, window: &mut Window, cx: &mut gpui::Context<Self>) {
         let composing = self.questions.iter().find(|card| card.entry == entry).is_some_and(|card| card.composing(cx));
-        if !composing {
-            self.reply(entry, false, cx);
+        if let Some(command) = model::card_action(action, composing) {
+            self.run_question_command(entry, command, window, cx);
         }
     }
 
-    /// Enter inside question `entry`'s card: `Submit`, when focus is in one
-    /// of its text inputs, nothing composes, and it can be sent. Whether
-    /// it was pressed.
-    fn enter_question(&mut self, entry: EntryId, window: &Window, cx: &mut gpui::Context<Self>) -> bool {
-        let Some(card) = self.questions.iter().find(|card| card.entry == entry) else { return false };
-        if !card.input_focused(window, cx) || card.composing(cx) || !self.agent.read(cx).model().question_submits(entry) {
-            return false;
+    /// Run the model's `command` for question `entry`'s card.
+    fn run_question_command(&mut self, entry: EntryId, command: QuestionCommand, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        match command {
+            QuestionCommand::Next => self.step_next(entry, window, cx),
+            QuestionCommand::EnterStep => self.enter_step(entry, window, cx),
+            QuestionCommand::Step(direction) => self.step_by(entry, direction, window, cx),
+            QuestionCommand::Leave => {
+                let home = self.home_focus(cx);
+                window.focus(&home, cx);
+            }
         }
-        self.reply(entry, true, cx);
+    }
+
+    /// A key down inside question `entry`'s card: the model's command for
+    /// the place it was pressed in (decision 4). The bound actions (escape,
+    /// ctrl-pagedown, ctrl-pageup) go through [`Self::card_action`] and
+    /// don't come here. Whether the key was taken.
+    fn question_key_down(&mut self, entry: EntryId, keystroke: &Keystroke, window: &mut Window, cx: &mut gpui::Context<Self>) -> bool {
+        let Some(card) = self.questions.iter().find(|card| card.entry == entry) else { return false };
+        let Some(place) = card.place(window, cx) else { return false };
+        let Some(command @ (QuestionCommand::Next | QuestionCommand::EnterStep)) = model::question_key(place, keystroke, card.composing(cx))
+        else {
+            return false;
+        };
+        self.run_question_command(entry, command, window, cx);
         true
     }
 
@@ -786,10 +1257,10 @@ impl AgentView {
     }
 }
 
-/// Whether `handle` is one of `card`'s controls, a stop now or not (the
-/// note box before a pick, `Submit` while disabled).
+/// Whether `handle` is one of `card`'s controls, a stop now or not (a
+/// hidden step's field, the note box before a pick, a disabled `Back`).
 fn card_holds(card: &QuestionCard, handle: &FocusHandle, cx: &App) -> bool {
-    if card.skip == *handle || card.submit == *handle {
+    if [&card.tabs, &card.back, &card.next, &card.submit, &card.cancel].contains(&handle) || card.rows.iter().any(|(_, own)| own == handle) {
         return true;
     }
     card.fields.iter().any(|field| match &field.control {
@@ -825,5 +1296,14 @@ mod tests {
     fn the_previews_place_follows_the_models() {
         assert_eq!(preview_placement(Placement::Beside), PreviewPlacement::Beside);
         assert_eq!(preview_placement(Placement::Below), PreviewPlacement::Below);
+    }
+
+    /// Decision 9: a tab's mark is its description, an unanswered field's
+    /// none.
+    #[test]
+    fn a_tabs_mark_is_its_description() {
+        assert_eq!(mark_description(StepMark::Answered), Some("answered"));
+        assert_eq!(mark_description(StepMark::Invalid), Some("needs an answer"));
+        assert_eq!(mark_description(StepMark::Unanswered), None);
     }
 }

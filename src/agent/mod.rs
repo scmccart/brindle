@@ -1602,6 +1602,13 @@ impl Agent {
         match replied {
             Replied::ClearDraft => cx.emit(AgentUpdate::ClearDraft),
             Replied::SetDraft(text) => cx.emit(AgentUpdate::SetDraft(text)),
+            // Held by the server through a login the zone can't run: out
+            // of its queue and into the input, as `First::Unqueue` does.
+            Replied::Unqueue(text) => {
+                self.send(Sent::Unqueue, |requests| requests.unqueue(), cx);
+                cx.emit(AgentUpdate::SetDraft(text));
+                cx.notify();
+            }
             Replied::Listed(done) => self.apply_listed(done, cx),
             // Both go to the window's notice line.
             Replied::OptionRefused(text)
@@ -2205,20 +2212,64 @@ impl Agent {
         cx.notify();
     }
 
-    /// A press on waiting question `entry`'s `Submit` (`submit`) or `Skip`
-    /// (OpenSpec change `agents-form-elicitation`): sends the card's values
-    /// or a skip (`AGENT_REPLY`) off the UI thread; a submit while a field
-    /// breaks its rules shows every field's problem and sends nothing.
-    pub fn reply(&mut self, entry: EntryId, submit: bool, cx: &mut Context<Self>) {
+    /// A press on waiting question `entry`'s `Submit` (`submit`) or
+    /// `Cancel` (OpenSpec changes `agents-form-elicitation` and
+    /// `agents-question-steps`): sends the card's values or a decline
+    /// (`AGENT_REPLY`) off the UI thread; a submit while a field breaks its
+    /// rules shows every field's problem and sends nothing, and says which
+    /// field to focus and how.
+    pub fn reply(&mut self, entry: EntryId, submit: bool, cx: &mut Context<Self>) -> Option<(String, model::HeldFocus)> {
         let reply = match self.model.question_reply(entry, submit) {
-            Some(QuestionReply::Submit(values)) => Reply::Submit { values },
-            Some(QuestionReply::Skip) => Reply::Skip,
+            Some(model::QuestionPress::Send(QuestionReply::Submit(values))) => Reply::Submit { values },
+            Some(model::QuestionPress::Send(QuestionReply::Skip)) => Reply::Skip,
+            Some(model::QuestionPress::Held { first, focus }) => {
+                cx.notify();
+                return Some((first, focus));
+            }
             None => {
                 cx.notify();
-                return;
+                return None;
             }
         };
         self.send(Sent::Reply(entry), |requests| requests.reply(entry.0, reply), cx);
+        None
+    }
+
+    /// Waiting question `entry`'s `Next` (decision 2 of
+    /// `agents-question-steps`): the card's step moves, or its field is held.
+    pub fn question_next(&mut self, entry: EntryId, cx: &mut Context<Self>) -> Option<model::Next> {
+        let moved = self.model.question_next(entry);
+        cx.notify();
+        moved
+    }
+
+    /// Waiting question `entry`'s `Back`: the step now shown, none on the
+    /// first.
+    pub fn question_back(&mut self, entry: EntryId, cx: &mut Context<Self>) -> Option<model::QuestionStep> {
+        let step = self.model.question_back(entry);
+        cx.notify();
+        step
+    }
+
+    /// Waiting question `entry` shows step `to` with no check: the step
+    /// shown now.
+    pub fn question_jump(&mut self, entry: EntryId, to: model::QuestionStep, cx: &mut Context<Self>) -> Option<model::QuestionStep> {
+        let step = self.model.question_jump(entry, to);
+        cx.notify();
+        step
+    }
+
+    /// Waiting question `entry` shows the step beside the one shown, with
+    /// no check: the step shown now.
+    pub fn question_neighbour(
+        &mut self,
+        entry: EntryId,
+        direction: model::StepDirection,
+        cx: &mut Context<Self>,
+    ) -> Option<model::QuestionStep> {
+        let step = self.model.question_neighbour(entry, direction);
+        cx.notify();
+        step
     }
 
     /// The card edited field `key` of waiting question `entry`: whether its

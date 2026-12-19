@@ -53,7 +53,7 @@ A `subagent_spawned` whose id is a held subagent's id, or that id followed by `:
 - **THEN** the session holds a second subagent, announced under that id
 
 ### Requirement: A subagent's resume is marked in its parent's log
-When the agent resumes a held subagent, the server SHALL add a subagent message entry to its parent's log, after what that log already holds, naming the subagent's number and carrying the name and the task the resume sent, each cleaned and bounded as a subagent's are, the task left out when empty. The subagent's record SHALL keep its name, take the new task and run again. A muted replay's resume SHALL add none.
+When the agent resumes a held subagent, the server SHALL add a subagent message entry to its parent's log, after what that log already holds, naming the subagent's number and carrying the name and the task the resume sent, each cleaned and bounded as a subagent's are, the task left out when empty. The subagent's record SHALL keep its name, take the new task (none, when the resume sent none) and run again. A muted replay's resume SHALL add none.
 
 #### Scenario: Resumed with a task
 - **WHEN** subagent `a1` named `lister` has ended, and the agent sends `subagent_spawned` for `a1:generation:2` named `List files in directory` with the task `Now count them`
