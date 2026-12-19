@@ -355,6 +355,8 @@ enum Waiting {
     Dirs(Reply<client::Dirs>),
     /// `USAGE_LEDGER` (OpenSpec change `agents-usage-ledger`).
     Usage(Reply<client::UsageLedger>),
+    /// `QUOTA` (OpenSpec change `agents-quota-status`).
+    Quota(Reply<client::Quota>),
     /// `OK`.
     Done(Reply<()>),
     /// The `OK` or `ERROR` answering an agent session's request `req`
@@ -405,6 +407,7 @@ impl Waiting {
             Self::List(reply) => reply.try_send(Err(anyhow::Error::msg(message))).ok(),
             Self::Dirs(reply) => reply.try_send(Err(anyhow::Error::msg(message))).ok(),
             Self::Usage(reply) => reply.try_send(Err(anyhow::Error::msg(message))).ok(),
+            Self::Quota(reply) => reply.try_send(Err(anyhow::Error::msg(message))).ok(),
             Self::Done(reply) => reply.try_send(Err(anyhow::Error::msg(message))).ok(),
             Self::Agent { req, session, sink, .. } => {
                 reply_to(session, &sink, req, Err(ReplyError::Failed(message)));
@@ -420,7 +423,13 @@ impl Waiting {
     fn unanswered(self, message: String) {
         match self {
             Self::Agent { req, session, sink, .. } => reply_to(session, &sink, req, Err(ReplyError::Unanswered(message))),
-            other @ (Self::Spawn { .. } | Self::Attach { .. } | Self::List(_) | Self::Dirs(_) | Self::Usage(_) | Self::Done(_)) => {
+            other @ (Self::Spawn { .. }
+            | Self::Attach { .. }
+            | Self::List(_)
+            | Self::Dirs(_)
+            | Self::Usage(_)
+            | Self::Quota(_)
+            | Self::Done(_)) => {
                 other.fail(message)
             }
         }
@@ -514,7 +523,7 @@ impl Pending {
             (Waiting::Agent { carry: Carry::Never, .. }, Sent::Written | Sent::Carried)
             | (Waiting::Agent { carry: Carry::NextLink, .. }, Sent::Queued | Sent::Written | Sent::Carried)
             | (
-                Waiting::Spawn { .. } | Waiting::Attach { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Done(_),
+                Waiting::Spawn { .. } | Waiting::Attach { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Quota(_) | Waiting::Done(_),
                 _,
             ) => false,
         }
@@ -527,7 +536,7 @@ impl Pending {
                 Awaits::Listing => true,
                 Awaits::Replay => false,
             },
-            Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Done(_) | Waiting::Agent { .. } => {
+            Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Quota(_) | Waiting::Done(_) | Waiting::Agent { .. } => {
                 false
             }
         }
@@ -638,6 +647,9 @@ struct Negotiated {
     /// and `AGENT_GOAL`, and a `thread` on its agent messages (OpenSpec
     /// change `agents-air-background-work`, decision 14).
     background: bool,
+    /// `WELCOME.quota`: the core takes `QUOTA_READ` (OpenSpec change
+    /// `agents-quota-status`, decision 7).
+    quota: bool,
 }
 
 impl Negotiated {
@@ -650,13 +662,23 @@ impl Negotiated {
             usage: welcome.usage,
             manage: welcome.manage,
             background: welcome.background,
+            quota: welcome.quota,
         }
     }
 
     /// A link on `protocol` that offers no optional request.
     #[cfg(test)]
     fn on(protocol: u32) -> Self {
-        Self { protocol, find_files: false, find_dirs: false, clear: false, usage: false, manage: false, background: false }
+        Self {
+            protocol,
+            find_files: false,
+            find_dirs: false,
+            clear: false,
+            usage: false,
+            manage: false,
+            background: false,
+            quota: false,
+        }
     }
 
     /// Whether the core takes `SET_LAYOUT`, which client protocol 3 added.
@@ -928,7 +950,7 @@ impl State {
                 }
                 Waiting::Spawn { .. }
                 | Waiting::Attach { .. }
-                | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_)
+                | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Quota(_)
                 | Waiting::Done(_)
                 | Waiting::Agent { .. } => None,
             })
@@ -1044,7 +1066,7 @@ impl State {
                 let displaced = self.show(session, Shown::new(sink.clone(), key.clone()));
                 Routed::Shown { sink, reply, answer: Started { session, pid: spawned.pid, key }, displaced }
             }
-            Some(other @ (Waiting::Attach { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Done(_) | Waiting::Agent { .. })) => {
+            Some(other @ (Waiting::Attach { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Quota(_) | Waiting::Done(_) | Waiting::Agent { .. })) => {
                 Routed::Close { session, fail: Some((other, "answered with SPAWNED")) }
             }
             None => Routed::Close { session, fail: None },
@@ -1061,7 +1083,7 @@ impl State {
                 let displaced = self.show(session, Shown::new(sink.clone(), key));
                 Routed::Shown { sink, reply, answer: pid, displaced }
             }
-            Some(other @ (Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Done(_) | Waiting::Agent { .. })) => {
+            Some(other @ (Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Quota(_) | Waiting::Done(_) | Waiting::Agent { .. })) => {
                 Routed::Detach { session, fail: Some((other, "answered with REPLAY_START")) }
             }
             None => Routed::Detach { session, fail: None },
@@ -1478,7 +1500,7 @@ impl Connection {
             };
             match state.requests.get(&req).map(|pending| &pending.waiting) {
                 Some(Waiting::Agent { session, sink, .. }) => Some((*session, sink.clone(), sent)),
-                Some(Waiting::Spawn { .. } | Waiting::Attach { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Done(_)) | None => None,
+                Some(Waiting::Spawn { .. } | Waiting::Attach { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Quota(_) | Waiting::Done(_)) | None => None,
             }
         };
         if let Some((session, sink, sent)) = told {
@@ -1762,6 +1784,24 @@ impl Connection {
         }
         self.ask("read its usage ledger", None, limit, |req, reply| {
             (Waiting::Usage(reply), Some(ToCore::Usage(client::Usage { req, since })))
+        })
+        .map_err(|failure| UsageError::Failed(format!("{failure:#}")))
+    }
+
+    /// Fresh limits from the core's agents (`QUOTA_READ`, OpenSpec change
+    /// `agents-quota-status`, decision 7): the core asks the agents that
+    /// offer their quota and answers with its ledger's limits, waiting at
+    /// most `limit`. [`UsageError::NotOffered`] when the link's `WELCOME`
+    /// didn't say the core takes it (`types R9`: only this module sends
+    /// it); any other failure is the core's `ERROR` or the link's, as
+    /// text. Blocks: not on the UI thread.
+    pub fn quota_within(&self, limit: Option<Duration>) -> Result<client::Quota, UsageError> {
+        match self.state.lock().link {
+            LinkPhase::Up(Negotiated { quota: false, .. }) => return Err(UsageError::NotOffered),
+            LinkPhase::Up(Negotiated { quota: true, .. }) | LinkPhase::NeverUp | LinkPhase::Down(_) => {}
+        }
+        self.ask("read its agents' limits", None, limit, |req, reply| {
+            (Waiting::Quota(reply), Some(ToCore::QuotaRead(client::QuotaRead { req })))
         })
         .map_err(|failure| UsageError::Failed(format!("{failure:#}")))
     }
@@ -2097,6 +2137,16 @@ impl Connection {
                     None => {}
                 }
             }
+            ToClient::Quota(quota) => {
+                let pending = self.state.lock().requests.remove(&quota.req);
+                match pending.map(|pending| pending.waiting) {
+                    Some(Waiting::Quota(reply)) => {
+                        reply.try_send(Ok(quota)).ok();
+                    }
+                    Some(other) => other.fail("answered with QUOTA".into()),
+                    None => {}
+                }
+            }
             // The answer to an `AGENT_FORK` (`agents-air-session-management`,
             // decision 5), in place of its `OK`: the asking session's sink
             // gets the new conversation; any other request it answers
@@ -2113,7 +2163,7 @@ impl Connection {
                             Waiting::Agent { .. }
                             | Waiting::Spawn { .. }
                             | Waiting::Attach { .. }
-                            | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_)
+                            | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Quota(_)
                             | Waiting::Done(_),
                         ) => state.requests.remove(&req).map(|pending| pending.waiting),
                         None => None,
@@ -2301,7 +2351,7 @@ impl Connection {
                             Waiting::Agent { .. }
                             | Waiting::Spawn { .. }
                             | Waiting::Attach { .. }
-                            | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_)
+                            | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Quota(_)
                             | Waiting::Done(_),
                         )
                         | None => None,
@@ -2326,7 +2376,7 @@ impl Connection {
                             Waiting::Agent { .. }
                             | Waiting::Spawn { .. }
                             | Waiting::Attach { .. }
-                            | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_)
+                            | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Quota(_)
                             | Waiting::Done(_),
                         )
                         | None => None,
@@ -2351,7 +2401,7 @@ impl Connection {
                             Waiting::Agent { .. }
                             | Waiting::Spawn { .. }
                             | Waiting::Attach { .. }
-                            | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_)
+                            | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Quota(_)
                             | Waiting::Done(_),
                         )
                         | None => None,
@@ -2375,7 +2425,7 @@ impl Connection {
                             Waiting::Agent { .. }
                             | Waiting::Spawn { .. }
                             | Waiting::Attach { .. }
-                            | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_)
+                            | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Quota(_)
                             | Waiting::Done(_),
                         )
                         | None => None,
@@ -2534,7 +2584,7 @@ impl Connection {
             },
             Waiting::Attach { .. }
             | Waiting::Spawn { .. }
-            | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_)
+            | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Quota(_)
             | Waiting::Done(_)
             | Waiting::Agent { .. } => None,
         })?;
@@ -2850,6 +2900,7 @@ impl Connection {
             | ToCore::AgentClear(client::AgentClear { req, .. })
             | ToCore::AgentReply(client::AgentReply { req, .. })
             | ToCore::Usage(client::Usage { req, .. })
+            | ToCore::QuotaRead(client::QuotaRead { req })
             | ToCore::AgentRewind(client::AgentRewind { req, .. })
             | ToCore::AgentFork(client::AgentFork { req, .. })
             | ToCore::AgentArchive(client::AgentArchive { req, .. })
@@ -3224,6 +3275,7 @@ fn session_of(message: &ToCore) -> Option<(SessionId, &'static str)> {
         | ToCore::AgentClear(_)
         | ToCore::AgentReply(_)
         | ToCore::Usage(_)
+        | ToCore::QuotaRead(_)
         | ToCore::AgentRewind(_)
         | ToCore::AgentFork(_)
         | ToCore::AgentArchive(_)
@@ -4132,6 +4184,7 @@ pub(super) mod fake {
                         usage: false,
                         manage: false,
                         background: false,
+                        quota: false,
                     };
                     far.send(ToClient::Welcome(welcome));
                     welcomed = true;
@@ -5059,6 +5112,7 @@ mod tests {
             usage: false,
             manage: false,
             background: false,
+            quota: false,
         };
         assert_eq!(Negotiated::of(&welcome(true)), Negotiated { find_files: true, ..Negotiated::on(4) });
         assert_eq!(Negotiated::of(&welcome(false)), Negotiated::on(4));
@@ -5068,6 +5122,8 @@ mod tests {
         assert_eq!(Negotiated::of(&manages), Negotiated { manage: true, ..Negotiated::on(4) });
         let background = client::Welcome { background: true, ..welcome(false) };
         assert_eq!(Negotiated::of(&background), Negotiated { background: true, ..Negotiated::on(4) });
+        let quota = client::Welcome { quota: true, ..welcome(false) };
+        assert_eq!(Negotiated::of(&quota), Negotiated { quota: true, ..Negotiated::on(4) });
     }
 
     /// `agents-usage-ledger` 5.1: a usage request goes only on a link whose
@@ -6743,7 +6799,7 @@ mod tests {
         fn awaits(&self, req: RequestId) -> Option<Awaits> {
             match &self.requests.get(&req)?.waiting {
                 Waiting::Attach { awaits, .. } => Some(*awaits),
-                Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Done(_) | Waiting::Agent { .. } => None,
+                Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Quota(_) | Waiting::Done(_) | Waiting::Agent { .. } => None,
             }
         }
     }
@@ -6751,7 +6807,7 @@ mod tests {
     fn req_of(pending: &Pending) -> RequestId {
         match &pending.waiting {
             Waiting::Attach { attach, .. } => attach.req,
-            Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Done(_) | Waiting::Agent { .. } => {
+            Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Quota(_) | Waiting::Done(_) | Waiting::Agent { .. } => {
                 panic!("not an attach")
             }
         }
@@ -6891,6 +6947,7 @@ mod tests {
             Waiting::List(_) => "list",
             Waiting::Dirs(_) => "dirs",
             Waiting::Usage(_) => "usage",
+            Waiting::Quota(_) => "quota",
             Waiting::Done(_) => "done",
             Waiting::Agent { .. } => "agent",
         }

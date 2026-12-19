@@ -3141,7 +3141,7 @@ fn every_name_kind_is_recorded_where_the_dump_numbers_it() {
     };
     f.feed(0, &[
         added(8, Entry::Failure(failure)),
-        Event::Turn { state: TurnState::Failed { message: "Rate limit reached".into() } },
+        Event::Turn { state: TurnState::failed("Rate limit reached") },
     ]);
     hit_kinds(&mut f.w, &mut kinds);
 

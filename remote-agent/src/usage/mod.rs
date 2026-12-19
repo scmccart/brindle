@@ -502,18 +502,36 @@ pub enum LimitSource {
     Claude,
     /// Codex's rollout `rate_limits`.
     Codex,
+    /// ACP's quota snapshot (OpenSpec change `agents-quota-status`,
+    /// decision 6): a `QuotaSnapshot`'s JSON, which no other source's
+    /// report replaces.
+    Quota,
 }
 
 impl LimitSource {
+    const ALL: [LimitSource; 3] = [LimitSource::Claude, LimitSource::Codex, LimitSource::Quota];
+
     pub fn key(self) -> &'static str {
         match self {
             LimitSource::Claude => "claude",
             LimitSource::Codex => "codex",
+            LimitSource::Quota => "quota",
         }
     }
 
     pub fn from_key(key: &str) -> Option<LimitSource> {
-        [LimitSource::Claude, LimitSource::Codex].into_iter().find(|source| source.key() == key)
+        LimitSource::ALL.into_iter().find(|source| source.key() == key)
+    }
+
+    /// The longest value of this source the ledger keeps, encoded, in
+    /// bytes: a quota snapshot within the conversation's own bound
+    /// ([`MAX_QUOTA`](crate::acp::limits::MAX_QUOTA)), the others within
+    /// [`MAX_LIMITS_VALUE`](fold::MAX_LIMITS_VALUE).
+    pub fn max_value(self) -> usize {
+        match self {
+            LimitSource::Claude | LimitSource::Codex => fold::MAX_LIMITS_VALUE,
+            LimitSource::Quota => crate::acp::limits::MAX_QUOTA,
+        }
     }
 }
 
@@ -724,9 +742,10 @@ mod tests {
 
     #[test]
     fn limit_sources_have_keys() {
-        for source in [LimitSource::Claude, LimitSource::Codex] {
+        for source in LimitSource::ALL {
             assert_eq!(LimitSource::from_key(source.key()), Some(source));
         }
+        assert_eq!(LimitSource::Quota.key(), "quota");
         assert_eq!(LimitSource::from_key("gemini"), None);
     }
 

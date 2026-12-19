@@ -289,7 +289,7 @@ mod tests {
     fn an_error_record_fails_the_turn_with_its_title_and_holds_the_waiting_prompt() {
         let (agent, out) = answered_with(record("i1", 1, "error", "Usage limit reached"));
         assert_eq!(shape(&out.events), ["added failure", "queue held", "turn failed"]);
-        assert_eq!(*agent.turn_state(), TurnState::Failed { message: "Usage limit reached".into() });
+        assert_eq!(*agent.turn_state(), TurnState::failed("Usage limit reached"));
         assert_eq!(*agent.slot(), held("next", HoldReason::Failed));
         assert_eq!(failure_count(&agent), 1);
     }
@@ -309,7 +309,7 @@ mod tests {
         meta["jetbrains"]["air"]["sessionFailure"]["revision"] = json!(0);
         let (agent, out) = answered_with(meta);
         assert_eq!(shape(&out.events), ["queue held", "turn failed"]);
-        assert_eq!(*agent.turn_state(), TurnState::Failed { message: UNREAD_FAILURE.into() });
+        assert_eq!(*agent.turn_state(), TurnState::failed(UNREAD_FAILURE));
         assert_eq!(*agent.slot(), held("next", HoldReason::Failed));
         assert_eq!(failure_count(&agent), 0);
     }

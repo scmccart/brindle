@@ -56,7 +56,7 @@ forms!(to_core_form, TO_CORE_FORMS, client::ToCore, "client::ToCore::":
     AgentResend, AgentRestart, AgentLogin, AgentFetch, AgentList, AgentChoose, AgentSetOption,
     AgentReadAttachment, AgentUploadBegin, AgentUploadChunk, AgentUploadEnd, AgentFindFiles,
     AgentSetTitle, AgentDismissPlan, FindDirs, AgentRetry, AgentClear, AgentReply, Usage,
-    AgentRewind, AgentFork, AgentArchive, AgentRename, AgentWatch, AgentStopTask, AgentGoal);
+    AgentRewind, AgentFork, AgentArchive, AgentRename, AgentWatch, AgentStopTask, AgentGoal, QuotaRead);
 forms!(goal_action_form, GOAL_ACTION_FORMS, client::GoalAction, "client::GoalAction::":
     Pause, Resume, Clear);
 forms!(row_state_form, ROW_STATE_FORMS, client::RowState, "client::RowState::":
@@ -72,7 +72,7 @@ forms!(upload_kind_form, UPLOAD_KIND_FORMS, client::UploadKind, "client::UploadK
 forms!(to_client_form, TO_CLIENT_FORMS, client::ToClient, "client::ToClient::":
     Welcome, Error, Spawned, Data, Exit, ReplayStart, ReplayEnd, Sessions, ServerStatus, Ok,
     Process, Transcript, AgentPage, AgentConversations, Attachment, AgentFiles, Dirs, UsageLedger,
-    AgentForked);
+    AgentForked, Quota);
 forms!(to_holder_form, TO_HOLDER_FORMS, holder::ToHolder, "holder::ToHolder::":
     Hello, Spawn, Input, Resize, Hangup, CheckpointBegin, CheckpointChunk, CheckpointEnd, Drain,
     Goodbye, Reparent, Pause, Resume, SetMeta, SpawnPipes, CheckpointAppend, SpawnRecord);
@@ -126,6 +126,15 @@ fn usage_form(welcome: &client::Welcome) -> &'static str {
     }
 }
 const USAGE_FORMS: &[&str] = &["client::Welcome.usage=true", "client::Welcome.usage=false"];
+
+/// Whether a `WELCOME` takes `QUOTA_READ` (`agents-quota-status`).
+fn quota_form(welcome: &client::Welcome) -> &'static str {
+    match welcome.quota {
+        true => "client::Welcome.quota=true",
+        false => "client::Welcome.quota=false",
+    }
+}
+const QUOTA_FORMS: &[&str] = &["client::Welcome.quota=true", "client::Welcome.quota=false"];
 
 /// The forms `agents-air-session-management` adds: whether a `WELCOME`
 /// takes the four requests, a fork names an entry, an archive archives or
@@ -415,6 +424,7 @@ fn expected_forms() -> Vec<&'static str> {
         SUGGESTIONS_FORMS,
         REPLY_FORMS,
         USAGE_FORMS,
+        QUOTA_FORMS,
         USAGE_SINCE_FORMS,
         USAGE_LEDGER_FORMS,
         MANAGE_FORMS,
@@ -552,6 +562,7 @@ impl Step {
                     forms.push(usage_form(welcome));
                     forms.push(manage_form(welcome));
                     forms.push(background_form(welcome));
+                    forms.push(quota_form(welcome));
                 }
                 if let client::ToClient::Transcript(transcript) = message {
                     forms.extend(thread_form(transcript.thread, "client::Transcript.thread=Some"));
@@ -977,6 +988,7 @@ fn welcome_2() -> Step {
         usage: false,
         manage: false,
         background: false,
+        quota: false,
     }))
 }
 
@@ -1004,6 +1016,7 @@ fn welcome() -> Step {
         usage: false,
         manage: false,
         background: false,
+        quota: false,
     }))
 }
 
@@ -1292,6 +1305,7 @@ fn transcripts() -> Vec<Transcript> {
                         usage: false,
                         manage: false,
                         background: false,
+                        quota: false,
                     })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(0)) })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(1)) })),
@@ -1934,6 +1948,7 @@ fn transcripts() -> Vec<Transcript> {
     .chain(clear_transcripts())
     .chain(reply_transcripts())
     .chain(usage_transcripts())
+    .chain(quota_transcripts())
     .chain(manage_transcripts())
     .chain(background_transcripts())
     .chain(shared_process_transcripts())
@@ -2240,6 +2255,7 @@ fn welcome_4_usage() -> Step {
         usage: true,
         manage: false,
         background: false,
+        quota: false,
     }))
 }
 
@@ -2386,9 +2402,138 @@ fn usage_transcripts() -> Vec<Transcript> {
                     usage: false,
                     manage: false,
                     background: false,
+                    quota: false,
                 })),
                 usage(2, None),
                 error(Some(2), None, "USAGE needs client protocol 4"),
+            ],
+        },
+    ]
+}
+
+/// A protocol 4 `WELCOME` from a core that keeps a usage ledger and takes
+/// `QUOTA_READ` (`agents-quota-status`).
+fn welcome_4_quota() -> Step {
+    s(client::ToClient::Welcome(client::Welcome {
+        protocol: 4,
+        core_version: "0.7.0".into(),
+        core_build: "b51c".into(),
+        pid: 4242,
+        holder_protocols: vec![3],
+        find_files: true,
+        find_dirs: true,
+        clear: true,
+        usage: true,
+        manage: true,
+        background: true,
+        quota: true,
+    }))
+}
+
+fn quota_read(req: u64) -> Step {
+    c(client::ToCore::QuotaRead(client::QuotaRead { req }))
+}
+
+/// Claude's quota snapshot as the ledger keeps it (`QuotaSnapshot`'s
+/// JSON): its plan's two windows and the extra usage its organization
+/// turned off.
+fn claude_quota_value() -> serde_json::Value {
+    sorted(json!({
+        "source": "acp",
+        "observed_at": 1_797_577_800,
+        "pools": [
+            {
+                "id": "plan",
+                "label": "Plan usage",
+                "url": "https://claude.ai/settings/usage",
+                "meters": [
+                    {"id": "five_hour", "label": "5-hour limit", "window": "PT5H", "share": 106, "resets_at": 1_797_588_000},
+                    {"id": "seven_day", "label": "Weekly limit", "window": "P7D", "share": 14, "resets_at": 1_798_000_000},
+                ],
+            },
+            {"id": "extra_usage", "label": "Extra usage", "description": "Disabled by your organization", "state": "unavailable"},
+        ],
+    }))
+}
+
+/// Codex's quota snapshot as the ledger keeps it: its 30-day window and
+/// its exhausted credits.
+fn codex_quota_value() -> serde_json::Value {
+    sorted(json!({
+        "source": "acp",
+        "observed_at": 1_797_578_100,
+        "pools": [
+            {
+                "id": "codex",
+                "meters": [
+                    {"id": "primary", "label": "30d limit", "window": "P30D", "share": 170, "resets_at": 1_798_167_105},
+                ],
+            },
+            {"id": "credits", "label": "Credits", "state": "exhausted"},
+        ],
+    }))
+}
+
+/// Added by `agents-quota-status`, within protocol 4 (its design decision
+/// 7, the user's decision to amend it in place).
+fn quota_transcripts() -> Vec<Transcript> {
+    vec![
+        Transcript {
+            name: "client-welcome-quota",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 quota: a core that takes QUOTA_READ says so with quota in its WELCOME.",
+            steps: vec![hello_4(TOKEN), welcome_4_quota()],
+        },
+        Transcript {
+            name: "client-quota-read",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 quota: QUOTA_READ on a host with no agent offering quota is answered with the limits the ledger keeps, here none.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_quota(),
+                quota_read(1),
+                s(client::ToClient::Quota(client::Quota { req: 1, limits: Vec::new() })),
+            ],
+        },
+        Transcript {
+            name: "client-quota",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 quota: QUOTA_READ is answered with the ledger's limits once the agents asked have answered: a Claude and a Codex quota snapshot (source quota) beside a Claude fallback report of another profile.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_quota(),
+                quota_read(2),
+                s(client::ToClient::Quota(client::Quota {
+                    req: 2,
+                    limits: vec![
+                        client::UsageLimits {
+                            profile: Some("Codex".into()),
+                            agent: "codex-acp".into(),
+                            source: "quota".into(),
+                            reported_at: 1_797_578_100,
+                            value: codex_quota_value(),
+                        },
+                        client::UsageLimits {
+                            profile: Some("Claude".into()),
+                            agent: CLAUDE_AGENT.into(),
+                            source: "quota".into(),
+                            reported_at: 1_797_577_800,
+                            value: claude_quota_value(),
+                        },
+                        client::UsageLimits {
+                            profile: Some("Claude (old)".into()),
+                            agent: CLAUDE_AGENT.into(),
+                            source: "claude".into(),
+                            reported_at: 1_797_000_000,
+                            value: sorted(json!({
+                                "rateLimitType": "five_hour",
+                                "resetsAt": 1_797_010_000,
+                                "status": "allowed",
+                                "utilization": 0.42,
+                            })),
+                        },
+                    ],
+                })),
             ],
         },
     ]
@@ -2530,6 +2675,7 @@ fn reply_transcripts() -> Vec<Transcript> {
                     usage: false,
                     manage: false,
                     background: false,
+                    quota: false,
                 })),
                 reply(2, 2, 1, client::Reply::Skip),
                 error(Some(2), Some(2), "AGENT_REPLY needs client protocol 4"),
@@ -2572,6 +2718,7 @@ fn clear_transcripts() -> Vec<Transcript> {
                     usage: false,
                     manage: false,
                     background: false,
+                    quota: false,
                 })),
                 c(client::ToCore::SpawnAgent(client::SpawnAgent {
                     req: 1,
@@ -2634,6 +2781,7 @@ fn clear_transcripts() -> Vec<Transcript> {
                     usage: false,
                     manage: false,
                     background: false,
+                    quota: false,
                 })),
                 clear(2, 2),
                 error(Some(2), Some(2), "AGENT_CLEAR needs client protocol 4"),
@@ -2655,6 +2803,7 @@ fn welcome_4_manage() -> Step {
         usage: true,
         manage: true,
         background: false,
+        quota: false,
     }))
 }
 
@@ -2738,6 +2887,7 @@ fn welcome_4_background() -> Step {
         usage: true,
         manage: true,
         background: true,
+        quota: false,
     }))
 }
 
@@ -2906,6 +3056,7 @@ fn background_transcripts() -> Vec<Transcript> {
                     usage: false,
                     manage: false,
                     background: false,
+                    quota: false,
                 })),
                 watch(2, 2, Some(1)),
                 error(Some(2), Some(2), "AGENT_WATCH needs client protocol 4"),
@@ -3076,6 +3227,7 @@ fn manage_transcripts() -> Vec<Transcript> {
                     usage: false,
                     manage: false,
                     background: false,
+                    quota: false,
                 })),
                 rewind(2, 2, 3),
                 error(Some(2), Some(2), "AGENT_REWIND needs client protocol 4"),
@@ -3238,6 +3390,7 @@ fn air_transcripts() -> Vec<Transcript> {
                     usage: false,
                     manage: false,
                     background: false,
+                    quota: false,
                 })),
                 retry(2, 2, 1),
                 error(Some(2), Some(2), "AGENT_RETRY needs client protocol 4"),
@@ -3340,6 +3493,7 @@ fn plan_transcripts() -> Vec<Transcript> {
                     usage: false,
                     manage: false,
                     background: false,
+                    quota: false,
                 })),
                 dismiss_plan(2, 2, None),
                 error(Some(2), Some(2), "AGENT_DISMISS_PLAN needs client protocol 4"),
@@ -3801,6 +3955,7 @@ fn welcome_4_files() -> Step {
         usage: false,
         manage: false,
         background: false,
+        quota: false,
     }))
 }
 
@@ -3893,6 +4048,7 @@ fn file_search_transcripts() -> Vec<Transcript> {
                     usage: false,
                     manage: false,
                     background: false,
+                    quota: false,
                 })),
                 find(2, 2, "ma"),
                 error(Some(2), Some(2), "AGENT_FIND_FILES needs client protocol 4"),
@@ -3940,6 +4096,7 @@ fn welcome_4_dirs() -> Step {
         usage: false,
         manage: false,
         background: false,
+        quota: false,
     }))
 }
 
@@ -4007,6 +4164,7 @@ fn directory_transcripts() -> Vec<Transcript> {
                     usage: false,
                     manage: false,
                     background: false,
+                    quota: false,
                 })),
                 find_dirs(2, &["/home/u"], None),
                 error(Some(2), None, "FIND_DIRS needs client protocol 4"),
@@ -4150,6 +4308,7 @@ fn title_transcripts() -> Vec<Transcript> {
                     usage: false,
                     manage: false,
                     background: false,
+                    quota: false,
                 })),
                 set_title(2, 2, "Build"),
                 error(Some(2), Some(2), "AGENT_SET_TITLE needs client protocol 4"),
@@ -4424,6 +4583,7 @@ fn options_transcripts() -> Vec<Transcript> {
                     usage: false,
                     manage: false,
                     background: false,
+                    quota: false,
                 })),
                 set_option(2, 2, "mode", choice_value("plan")),
                 error(Some(2), Some(2), "AGENT_SET_OPTION needs client protocol 4"),
@@ -4794,6 +4954,7 @@ fn session_list_transcripts() -> Vec<Transcript> {
                     usage: false,
                     manage: false,
                     background: false,
+                    quota: false,
                 })),
                 list(2, 2, None),
                 error(Some(2), Some(2), "AGENT_LIST needs client protocol 4"),
@@ -4865,6 +5026,7 @@ fn welcome_4() -> Step {
         usage: false,
         manage: false,
         background: false,
+        quota: false,
     }))
 }
 
@@ -5151,6 +5313,7 @@ fn paging_transcripts() -> Vec<Transcript> {
                     usage: false,
                     manage: false,
                     background: false,
+                    quota: false,
                 })),
                 fetch(2, 2, 5, 262_144),
                 error(Some(2), Some(2), "AGENT_FETCH needs client protocol 4"),
@@ -5674,6 +5837,7 @@ fn agent_transcripts() -> Vec<Transcript> {
                     usage: false,
                     manage: false,
                     background: false,
+                    quota: false,
                 })),
                 c(client::ToCore::List(client::Request { req: 1 })),
                 s(client::ToClient::Sessions(client::Sessions {

@@ -776,9 +776,7 @@ mod tests {
             },
             Event::Queue { slot: held.clone() },
             Event::Turn {
-                state: TurnState::Failed {
-                    message: "rate limited".into(),
-                },
+                state: TurnState::failed("rate limited"),
             },
         ])
         .unwrap();
@@ -816,9 +814,7 @@ mod tests {
                 },
                 Event::Queue { slot: held },
                 Event::Turn {
-                    state: TurnState::Failed {
-                        message: "rate limited".into()
-                    }
+                    state: TurnState::failed("rate limited")
                 },
                 Event::Agent {
                     state: AgentState::starting()

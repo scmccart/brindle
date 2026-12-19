@@ -1050,6 +1050,8 @@ pub(super) enum AgentRequest {
     StopTask,
     /// `AGENT_GOAL` (`agents-air-background-work`).
     Goal,
+    /// `QUOTA_READ` (OpenSpec change `agents-quota-status`).
+    QuotaRead,
 }
 
 impl AgentRequest {
@@ -1086,6 +1088,7 @@ impl AgentRequest {
             Self::Watch => "AGENT_WATCH",
             Self::StopTask => "AGENT_STOP_TASK",
             Self::Goal => "AGENT_GOAL",
+            Self::QuotaRead => "QUOTA_READ",
         }
     }
 }
@@ -1220,7 +1223,15 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
             gated(AgentRequest::StopTask, Some(stop.req), Some(stop.session))
         }
         ToCore::AgentGoal(goal) => gated(AgentRequest::Goal, Some(goal.req), Some(goal.session)),
+        ToCore::QuotaRead(read) => gated(AgentRequest::QuotaRead, Some(read.req), None),
     }
+}
+
+/// Whether a connection that negotiated `protocol` is told the core takes
+/// `QUOTA_READ` (`WELCOME`'s `quota`, OpenSpec change
+/// `agents-quota-status`): only on [`AGENT_PROTOCOL`] and later.
+pub(super) fn offers_quota(protocol: u32) -> bool {
+    protocol >= AGENT_PROTOCOL
 }
 
 /// Whether a connection that negotiated `protocol` is told the core takes
@@ -2348,6 +2359,150 @@ pub(super) mod processes {
     }
 }
 
+pub(super) mod quota_reads {
+    //! A client's `QUOTA_READ` waiting for the agent processes it asked
+    //! (OpenSpec change `agents-quota-status`, decision 7): answered once
+    //! no process it waits on has its `quota/status` out any more
+    //! (answered, let go, or ended), or after [`QUOTA_WAIT`]. One read in
+    //! flight per client: a second joins the first and is answered with it.
+
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::time::{Duration, Instant};
+
+    use brindle_remote_protocol::RequestId;
+
+    use super::processes::ProcessId;
+    use crate::server::event_loop::Token;
+
+    /// The longest a `QUOTA_READ` waits for the agents it asked.
+    pub(in super::super) const QUOTA_WAIT: Duration = Duration::from_secs(4);
+
+    /// One client's read: its requests, the processes it waits on, and
+    /// when it is answered whatever they do.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Waiting {
+        reqs: Vec<RequestId>,
+        asked: BTreeSet<ProcessId>,
+        until: Instant,
+    }
+
+    /// The reads waiting, by client.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub(in super::super) struct QuotaReads {
+        waiting: BTreeMap<Token, Waiting>,
+    }
+
+    impl QuotaReads {
+        /// `client` sent `QUOTA_READ` `req` at `now`, and `asked` are the
+        /// processes with a `quota/status` out after it was stepped: the
+        /// requests to answer now, none when it waits. A read while the
+        /// client's last waits joins it.
+        pub(in super::super) fn read(
+            &mut self,
+            client: Token,
+            req: RequestId,
+            asked: BTreeSet<ProcessId>,
+            now: Instant,
+        ) -> Vec<RequestId> {
+            if let Some(waiting) = self.waiting.get_mut(&client) {
+                waiting.reqs.push(req);
+                return Vec::new();
+            }
+            if asked.is_empty() {
+                return vec![req];
+            }
+            self.waiting.insert(client, Waiting { reqs: vec![req], asked, until: now + QUOTA_WAIT });
+            Vec::new()
+        }
+
+        /// Whether any read waits.
+        pub(in super::super) fn any(&self) -> bool {
+            !self.waiting.is_empty()
+        }
+
+        /// The reads to answer at `now`: those past [`QUOTA_WAIT`], and
+        /// those whose processes no longer have a request out
+        /// (`out(process)` false).
+        pub(in super::super) fn settle(
+            &mut self,
+            now: Instant,
+            out: impl Fn(ProcessId) -> bool,
+        ) -> Vec<(Token, Vec<RequestId>)> {
+            let mut done = Vec::new();
+            self.waiting.retain(|&client, waiting| {
+                waiting.asked.retain(|&process| out(process));
+                if waiting.asked.is_empty() || now >= waiting.until {
+                    done.push((client, std::mem::take(&mut waiting.reqs)));
+                    false
+                } else {
+                    true
+                }
+            });
+            done
+        }
+
+        /// `client` is gone: its read is answered to no one.
+        pub(in super::super) fn forget(&mut self, client: Token) {
+            self.waiting.remove(&client);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use brindle_remote_protocol::SessionId;
+
+        use super::*;
+
+        fn process(id: SessionId) -> ProcessId {
+            ProcessId::new(id)
+        }
+
+        const ONE: Token = 1;
+        const TWO: Token = 2;
+
+        #[test]
+        fn a_read_with_no_agent_asked_is_answered_at_once() {
+            let mut reads = QuotaReads::default();
+            assert_eq!(reads.read(ONE, 7, BTreeSet::new(), Instant::now()), vec![7]);
+            assert!(!reads.any());
+        }
+
+        #[test]
+        fn a_read_is_answered_once_every_asked_process_answered() {
+            let now = Instant::now();
+            let mut reads = QuotaReads::default();
+            assert!(reads.read(ONE, 7, BTreeSet::from([process(3), process(4)]), now).is_empty());
+            // 3 answered; 4 hasn't.
+            assert!(reads.settle(now, |p| p == process(4)).is_empty());
+            assert_eq!(reads.settle(now, |_| false), vec![(ONE, vec![7])]);
+            assert!(!reads.any());
+        }
+
+        #[test]
+        fn a_second_read_joins_the_first_and_both_go_after_the_wait() {
+            let now = Instant::now();
+            let mut reads = QuotaReads::default();
+            assert!(reads.read(ONE, 7, BTreeSet::from([process(3)]), now).is_empty());
+            assert!(reads.read(ONE, 8, BTreeSet::new(), now).is_empty());
+            // Another client's read waits on its own.
+            assert!(reads.read(TWO, 1, BTreeSet::from([process(3)]), now).is_empty());
+            assert!(reads.settle(now + QUOTA_WAIT - Duration::from_millis(1), |_| true).is_empty());
+            let mut done = reads.settle(now + QUOTA_WAIT, |_| true);
+            done.sort();
+            assert_eq!(done, vec![(ONE, vec![7, 8]), (TWO, vec![1])]);
+        }
+
+        #[test]
+        fn a_gone_clients_read_is_dropped() {
+            let now = Instant::now();
+            let mut reads = QuotaReads::default();
+            assert!(reads.read(ONE, 7, BTreeSet::from([process(3)]), now).is_empty());
+            reads.forget(ONE);
+            assert!(reads.settle(now + QUOTA_WAIT, |_| true).is_empty());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -3122,6 +3277,7 @@ mod tests {
             (AgentRequest::Watch, "AGENT_WATCH needs client protocol 4"),
             (AgentRequest::StopTask, "AGENT_STOP_TASK needs client protocol 4"),
             (AgentRequest::Goal, "AGENT_GOAL needs client protocol 4"),
+            (AgentRequest::QuotaRead, "QUOTA_READ needs client protocol 4"),
         ];
         for (request, text) in cases {
             for protocol in 1..AGENT_PROTOCOL {
@@ -3233,6 +3389,7 @@ mod tests {
                 None,
             ),
             (ToCore::Usage(client::Usage { req: 5, since: None }), AgentRequest::Usage, Some(5), None),
+            (ToCore::QuotaRead(client::QuotaRead { req: 5 }), AgentRequest::QuotaRead, Some(5), None),
             (
                 ToCore::AgentRewind(client::AgentRewind { req: 5, session: 9, entry: 3 }),
                 AgentRequest::Rewind,

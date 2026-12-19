@@ -40,9 +40,9 @@
 //! | `Queue` | a [`MAX_PROMPT`] prompt, a held slot's [`FIELD_LIMIT`] stop name, its attachments | [`QUEUE_EVENT`] |
 //! | `Added` of a prompt's user entry | one `chunks` piece, [`MAX_ATTACHMENTS`] attachments of a [`MAX_PATH`] path and a [`MAX_ATTACHMENT_NAME`] name ([`ATTACHMENTS_LEN`]), in a replay its point ([`POINT_LEN`], `agents-air-session-management`) | [`PROMPT_ADDED_EVENT`] |
 //! | `Pointed` (`agents-air-session-management`, decision 13) | a point: a [`MAX_CURSOR_ID`] cursor and its uses | [`POINTED_EVENT`] |
-//! | `Turn` | a failure message or stop name | 2T + F |
+//! | `Turn` | a failure message or stop name, and a refusal's limit: a pool and a meter of [`MAX_QUOTA_TEXT`] and a time (`agents-quota-status`) | 2T + F |
 //! | `Agent` | `LoginRequired`'s message and `MAX_LOGIN_METHODS_LEN` of methods, or `refuse`'s 6T | 2T + `MAX_LOGIN_METHODS_LEN` + F |
-//! | `Conversation` | a [`MAX_SESSION_ID`] id, the directory the agent was started in (at most 96 KiB as UTF-8), a 256-character title, the usage's two integers and `retitle`, and its details: three maps of at most [`DETAILS_LIMIT`] encoded (`info`, `usage`, and `files`, each of whose entries is at most [`MAX_FILES_ENTRY`]: `agents-usage-codex`), a [`MAX_UPDATED_AT`] time, a cost of a number and a [`MAX_CURRENCY`] code, a count (`agents-session-info`) | [`CONVERSATION_EVENT`] |
+//! | `Conversation` | a [`MAX_SESSION_ID`] id, the directory the agent was started in (at most 96 KiB as UTF-8), a 256-character title, the usage's two integers and `retitle`, and its details: three maps of at most [`DETAILS_LIMIT`] encoded (`info`, `usage`, and `files`, each of whose entries is at most [`MAX_FILES_ENTRY`]: `agents-usage-codex`), a [`MAX_UPDATED_AT`] time, a cost of a number and a [`MAX_CURRENCY`] code, a count (`agents-session-info`), and the agent's quota: [`MAX_QUOTA_POOLS`] pools of [`MAX_QUOTA_METERS`] meters, texts of [`MAX_QUOTA_TEXT`], at most [`MAX_QUOTA`] encoded (`agents-quota-status`) | [`CONVERSATION_EVENT`] |
 //! | `Commands`, `Options` | a page (`agents-bounds-no-silent-loss`, decision 5): entries in order within T encoded (`list_pages`), a command never split (its skill path and its option, three ids of `MAX_OPTION_ID`, `agents-air-codex`), a select's choices continued on the next page in `more`, a choice never split (its efforts at most `MAX_EFFORTS` values of `MAX_OPTION_ID`); the list's pages within `LIST_LIMIT` together and at most `MAX_LIST_PAGES` | a page: T + F |
 //! | `Plan` | a [`MAX_PLAN_ID`] id and [`MAX_PLAN_ITEMS`] items of a [`PLAN_ITEM_TEXT`] text and two [`MAX_PLAN_NAME`] names, or a [`PLAN_TEXT`] text and a [`MAX_PATH`] path (`agents-plans`) | [`PLAN_EVENT`] |
 //! | `PlanAppended` | a [`MAX_PLAN_ID`] id and one `chunks` piece of appended text (`agents-air-codex`) | [`PLAN_APPENDED_EVENT`] |
@@ -228,16 +228,36 @@ pub const MAX_UPDATED_AT: usize = 64;
 /// longer one keeps the whole cost raw.
 pub const MAX_CURRENCY: usize = 16;
 
+/// The most pools a quota snapshot keeps (OpenSpec change
+/// `agents-quota-status`, decision 7): the first ones, the rest left out
+/// and counted in its `omitted`. Claude sends three, Codex two.
+pub const MAX_QUOTA_POOLS: usize = 16;
+
+/// The most meters a pool of a quota snapshot keeps, as
+/// [`MAX_QUOTA_POOLS`].
+pub const MAX_QUOTA_METERS: usize = 16;
+
+/// The longest text a quota snapshot keeps (an id, a label, a
+/// description, a URL, a state, a status, a unit, a window), in bytes: a
+/// longer optional one is left out and counted, and a longer id leaves
+/// its pool or meter out.
+pub const MAX_QUOTA_TEXT: usize = 256;
+
+/// The most a quota snapshot encodes to (decision 7): the last pools go,
+/// counted, until it fits. Claude's real one is under 1 KiB.
+pub const MAX_QUOTA: usize = 16 * 1024;
+
 /// The most a `Conversation` encodes to: its id, the directory the agent
 /// was started in (at most 96 KiB as UTF-8) and a 256-character title,
 /// each escaped; the usage's integers and `retitle`; its details' three
-/// maps at [`DETAILS_LIMIT`], `updatedAt` and the cost escaped, and the
-/// count.
+/// maps at [`DETAILS_LIMIT`], `updatedAt` and the cost escaped, the
+/// count, and the agent's quota at [`MAX_QUOTA`] (`agents-quota-status`).
 pub const CONVERSATION_EVENT: usize = 2 * (MAX_SESSION_ID + 96 * 1024 + 1024)
     + 64
     + 3 * DETAILS_LIMIT
     + 2 * MAX_UPDATED_AT
     + 2 * MAX_CURRENCY
+    + MAX_QUOTA
     + 128
     + EVENT_FIELDS;
 
@@ -758,8 +778,9 @@ const _: () = assert!(LARGEST_CHECKPOINT <= MAX_CHECKPOINT_LEN);
 // The rest of the state at its parts' bounds is design decision 9's sum of
 // `agents-bounds-no-silent-loss`: a change to a part changes the figure
 // and the design with it.
-// With a member's slot and stream (`agents-shared-process`).
-const _: () = assert!(STATE_PARTS == 3_227_290);
+// With a member's slot and stream (`agents-shared-process`), and the
+// conversation's quota at `MAX_QUOTA` (`agents-quota-status`, decision 7).
+const _: () = assert!(STATE_PARTS == 3_243_674);
 // A shared process's connection checkpoint (`agents-shared-process`,
 // decision 14) is far under what a holder stores.
 const _: () = assert!(CONNECTION_CHECKPOINT as u64 <= MAX_CHECKPOINT_LEN / 3);
@@ -791,6 +812,7 @@ mod tests {
     };
     use super::*;
     use brindle_term_core::shell_integration::PathStyle;
+    use brindle_transcript::LimitHit;
     use std::collections::BTreeMap;
 
     /// `len` bytes of `"`, which escapes to twice its bytes.
@@ -1155,9 +1177,10 @@ mod tests {
         assert_eq!(PLAN_FILES_STATE, 82_176);
         assert_eq!(CHILDREN_CHECKPOINT, 6_624_448);
         assert_eq!(MAX_CHECKPOINT_LEN, 100_663_296);
-        // With a member's slot and stream (`agents-shared-process`).
-        assert_eq!(LARGEST_CHECKPOINT, 68_138_811);
-        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 32_524_485);
+        // With a member's slot and stream (`agents-shared-process`), and
+        // the conversation's quota (`agents-quota-status`, 16 KiB more).
+        assert_eq!(LARGEST_CHECKPOINT, 68_155_195);
+        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 32_508_101);
     }
 
     /// The largest tool hint: an MCP call's two fields at their bound.
@@ -1337,6 +1360,33 @@ mod tests {
         map
     }
 
+    /// The largest quota snapshot the decoder keeps (OpenSpec change
+    /// `agents-quota-status`, decision 7): more pools and meters than it
+    /// keeps, every text at [`MAX_QUOTA_TEXT`] of quotes, each escaped, and
+    /// an unknown key on each; what it keeps is at most [`MAX_QUOTA`].
+    fn largest_quota() -> brindle_transcript::QuotaSnapshot {
+        let text = quotes(MAX_QUOTA_TEXT);
+        let meter = json!({
+            "meterId": text, "label": text, "usedPercent": 1e300, "used": 1e15, "limit": 1e15,
+            "remaining": 1e15, "unit": "USD", "window": "P1Y2M", "resetsAt": "9999-12-31T23:59:59Z",
+            "status": text, "x": text,
+        });
+        let pool = json!({
+            "poolId": text, "label": text, "description": text, "url": text, "state": text, "x": text,
+            "meters": vec![meter; MAX_QUOTA_METERS + 4],
+        });
+        let params = json!({"pools": vec![pool; MAX_QUOTA_POOLS + 4], "_meta": {"x": text}});
+        match super::super::dialect::Dialect::newest().quota_snapshot(&params, u64::MAX) {
+            super::super::forms::QuotaRead::Read(snapshot) => {
+                let len = brindle_remote_protocol::serde_json::to_vec(&snapshot).map_or(usize::MAX, |v| v.len());
+                assert!(len <= MAX_QUOTA && len + 4 * 1024 > MAX_QUOTA, "{len}");
+                assert!(snapshot.omitted > 0);
+                snapshot
+            }
+            super::super::forms::QuotaRead::Unreadable => panic!("the largest snapshot reads"),
+        }
+    }
+
     /// Design decision 8's derivation test: each row of decision 1's table
     /// at its largest, every field at its bound and escaping to twice its
     /// bytes, within `MAX_EVENT`; the session of I2's sum encodes; and a
@@ -1449,7 +1499,16 @@ mod tests {
                     attachments: attachments.clone(),
                 },
             }),
-            ("turn", Event::Turn { state: TurnState::Failed { message: field.clone() } }),
+            ("turn", Event::Turn {
+                state: TurnState::Failed {
+                    message: field.clone(),
+                    limit: Some(LimitHit {
+                        pool: Some("\u{1}".repeat(MAX_QUOTA_TEXT)),
+                        meter: Some("\u{1}".repeat(MAX_QUOTA_TEXT)),
+                        resets_at: Some(u64::MAX),
+                    }),
+                },
+            }),
             ("refused", Event::Agent {
                 state: AgentState::Failed { message: "\u{1}".repeat(FIELD_LIMIT) },
             }),
@@ -1473,6 +1532,7 @@ mod tests {
                         usage: full_details(),
                         files: full_details(),
                         omitted: u64::MAX,
+                        quota: Some(largest_quota()),
                     }),
                 },
             }),

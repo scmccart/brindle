@@ -232,6 +232,8 @@ pub fn encode(request: Request<'_>) -> Vec<u8> {
             "session/close",
             &format!(r#"{{"sessionId":{}}}"#, quote(session)),
         ),
+        // No params: no session is needed (capture JOB C).
+        Request::QuotaStatus { id } => call(id, "quota/status", "{}"),
         Request::Cancel { session } => line(format!(
             r#"{{"jsonrpc":"2.0","method":"session/cancel","params":{{"sessionId":{}}}}}"#,
             quote(session)

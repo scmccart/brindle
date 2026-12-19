@@ -1,0 +1,1 @@
+{"jsonrpc": "2.0", "id": 8, "result": {"pools": [{"poolId": "codex", "state": "available", "meters": [{"meterId": "primary", "label": "30d limit", "usedPercent": 17, "window": "P30D", "resetsAt": "2026-12-25T02:51:45.000Z"}]}, {"poolId": "credits", "label": "Credits", "state": "exhausted", "meters": []}]}}

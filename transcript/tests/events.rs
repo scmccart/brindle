@@ -32,6 +32,10 @@ use brindle_transcript::{
 };
 use brindle_transcript::{Cost, SessionDetails};
 use brindle_transcript::{
+    Amounts, LimitHit, MeterStatus, Nano, PoolState, QuotaMeter, QuotaPool, QuotaSnapshot, QuotaSource, Share, Unit,
+    WindowLength,
+};
+use brindle_transcript::{
     ChoiceEfforts, CompactionFacts, CompactionStatus, CompactionTrigger, Failure, FailureAction,
     FailureCategory, ModeKind, Severity, SkillMark, ToolHint,
 };
@@ -875,8 +879,20 @@ fn fixtures() -> Vec<(&'static str, Event)> {
         ),
         (
             "turn-failed",
+            turn(TurnState::failed("rate limited")),
+        ),
+        // Added by `agents-quota-status` (its design decision 5), amending
+        // protocol 4 in place by the user's rule: a turn the agent refused
+        // at a usage limit, every part of the limit named.
+        (
+            "turn-failed-limit",
             turn(TurnState::Failed {
-                message: "rate limited".into(),
+                message: "Quota exceeded".into(),
+                limit: Some(LimitHit {
+                    pool: Some("plan".into()),
+                    meter: Some("five_hour".into()),
+                    resets_at: Some(1_797_577_800),
+                }),
             }),
         ),
         ("agent-starting", agent(AgentState::starting())),
@@ -1073,6 +1089,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                                 "rateLimitType": "seven_day", "utilization": 0.59}}})),
                         files: serde_json::Map::new(),
                         omitted: 2,
+                        quota: None,
                     }),
                     ..conversation_of("sess-8", Continuation::ResumeAndLoad)
                 },
@@ -1115,6 +1132,92 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                         ..SessionDetails::default()
                     }),
                     ..conversation_of("00000000-0000-4000-8000-000000000001", Continuation::Load)
+                },
+            },
+        ),
+        // Added by `agents-quota-status` (its design decision 3), amending
+        // protocol 4 in place by the user's rule: the agent's quota as the
+        // server keeps it, Claude's three pools from the JOB C capture,
+        // every field of a meter, its keys ACP doesn't define, and what was
+        // left out.
+        (
+            "conversation-quota",
+            Event::Conversation {
+                conversation: Conversation {
+                    details: Box::new(SessionDetails {
+                        quota: Some(QuotaSnapshot {
+                            source: QuotaSource::Acp,
+                            observed_at: 1_797_570_018,
+                            pools: vec![
+                                QuotaPool {
+                                    id: "plan".into(),
+                                    label: Some("Plan usage".into()),
+                                    description: None,
+                                    url: Some("https://claude.ai/settings/usage".into()),
+                                    state: PoolState::Available,
+                                    meters: vec![
+                                        QuotaMeter {
+                                            id: "five_hour".into(),
+                                            label: Some("5-hour limit".into()),
+                                            window: WindowLength::Minutes(300),
+                                            share: Some(Share::from_tenths(106)),
+                                            amounts: None,
+                                            resets_at: Some(1_797_577_800),
+                                            status: MeterStatus::Ok,
+                                            extra: object(json!({"_meta": {"x": 1}, "tier": "pro"})),
+                                        },
+                                        QuotaMeter {
+                                            id: "seven_day".into(),
+                                            label: Some("Weekly limit".into()),
+                                            window: WindowLength::Minutes(10_080),
+                                            share: Some(Share::from_tenths(14)),
+                                            amounts: None,
+                                            resets_at: Some(1_798_171_200),
+                                            status: MeterStatus::Warning,
+                                            extra: Map::new(),
+                                        },
+                                    ],
+                                    extra: Map::new(),
+                                },
+                                QuotaPool {
+                                    id: "seven_day_fable".into(),
+                                    label: Some("Fable weekly".into()),
+                                    description: None,
+                                    url: None,
+                                    state: PoolState::Exhausted,
+                                    meters: vec![QuotaMeter {
+                                        id: "seven_day".into(),
+                                        label: None,
+                                        window: WindowLength::Months(1),
+                                        share: Some(Share::from_tenths(1000)),
+                                        amounts: Some(Amounts {
+                                            used_nano: Some(Nano::new(12_400_000_000)),
+                                            limit_nano: Some(Nano::new(50_000_000_000)),
+                                            remaining_nano: Some(Nano::new(37_600_000_000)),
+                                            unit: Unit::Currency("USD".into()),
+                                        }),
+                                        resets_at: None,
+                                        status: MeterStatus::Exceeded,
+                                        extra: Map::new(),
+                                    }],
+                                    extra: object(json!({"_meta": {"y": true}})),
+                                },
+                                QuotaPool {
+                                    id: "extra_usage".into(),
+                                    label: Some("Extra usage".into()),
+                                    description: Some("Disabled by your organization".into()),
+                                    url: None,
+                                    state: PoolState::Unavailable,
+                                    meters: Vec::new(),
+                                    extra: Map::new(),
+                                },
+                            ],
+                            extra: object(json!({"_meta": {"z": 2}})),
+                            omitted: 1,
+                        }),
+                        ..SessionDetails::default()
+                    }),
+                    ..conversation_of("bae7940c-ab03-42e9-92ae-835b603794b9", Continuation::ResumeAndLoad)
                 },
             },
         ),
@@ -2458,12 +2561,18 @@ const MAP_FIELDS: [&str; 1] = ["env"];
 /// enum value.
 const RAW_FIELDS: [&str; 3] = ["info", "usage", "files"];
 
+/// The objects of a conversation's quota (`agents-quota-status` decision
+/// 3), under their parent's key: each one's `extra` holds the agent's keys
+/// as it sent them, raw JSON as `RAW_FIELDS` are.
+const QUOTA_PARENTS: [&str; 3] = ["quota", "pools", "meters"];
+
 /// Whether `key` in an object under `parent` is a map or raw JSON: also an
 /// answered question's `values` (`agents-form-elicitation`), every key a
 /// field's.
 fn opaque(parent: &str, key: &str) -> bool {
     MAP_FIELDS.contains(&key)
         || (parent == "details" && RAW_FIELDS.contains(&key))
+        || (QUOTA_PARENTS.contains(&parent) && key == "extra")
         || (parent == "outcome" && key == "values")
 }
 
@@ -2513,6 +2622,28 @@ fn an_unknown_field_anywhere_is_ignored() {
             "{name}"
         );
     }
+}
+
+/// `agents-quota-status` decisions 3 and 5: a conversation from before the
+/// quota decodes with none, and a failed turn's limit is a field a reader
+/// that ignores it reads past, the turn failed with the agent's words.
+#[test]
+fn a_quota_and_a_turns_limit_are_optional() {
+    let old = json!({"event": "conversation", "conversation": {"id": "s1", "cwd": "/home/u/src", "continuation": "load"}});
+    let Ok(Event::Conversation { conversation }) = Event::from_value(&old) else { panic!("{old}") };
+    assert_eq!(conversation.details.quota, None);
+    let failed = json!({"event": "turn", "state": {"turn": "failed", "message": "Quota exceeded"}});
+    assert_eq!(Event::from_value(&failed), Ok(turn(TurnState::failed("Quota exceeded"))));
+    let limited = json!({"event": "turn", "state": {"turn": "failed", "message": "Quota exceeded", "limit": {}}});
+    assert_eq!(
+        Event::from_value(&limited),
+        Ok(turn(TurnState::Failed { message: "Quota exceeded".into(), limit: Some(LimitHit::default()) }))
+    );
+    // A protocol 4 reader before the field sees the same turn: what it
+    // decodes, less `limit`, is the plain failed turn.
+    let mut stripped = limited.clone();
+    stripped["state"].as_object_mut().unwrap().remove("limit");
+    assert_eq!(Event::from_value(&stripped), Ok(turn(TurnState::failed("Quota exceeded"))));
 }
 
 #[test]
@@ -2568,7 +2699,15 @@ const ENUM_FIELDS: [&str; 24] = [
 /// The fields named as an enum field is whose strings are free text under
 /// their parent: a failure's `reason` (`agents-air-extensions` decision 7),
 /// the agent's own words, in an added entry and in a revision.
-const FREE_TEXT_FIELDS: [(&str, &str); 2] = [("entry", "reason"), ("failure", "reason")];
+const FREE_TEXT_FIELDS: [(&str, &str); 4] = [
+    ("entry", "reason"),
+    ("failure", "reason"),
+    // A quota's pool state and meter status are open values
+    // (`agents-quota-status` decision 3): one this build doesn't know
+    // decodes as `Other` and prints as sent.
+    ("pools", "state"),
+    ("meters", "status"),
+];
 
 /// Each copy of `value` with one enum-valued string replaced by `unknown`,
 /// none inside raw values ([`RAW_FIELDS`]).

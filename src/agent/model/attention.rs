@@ -329,7 +329,7 @@ impl ChatModel {
                 AgentState::Starting { .. } | AgentState::Ready { .. } | AgentState::LoggingIn { .. } | AgentState::Choosing { .. },
             ) => match self.session.turn()
             {
-                TurnState::Failed { message } => message.clone(),
+                TurnState::Failed { message, .. } => message.clone(),
                 TurnState::Ended { stop } => format!("the turn ended: {}", stop_word(stop)),
                 TurnState::Idle | TurnState::Working | TurnState::Blocked | TurnState::Cancelling => "error".into(),
             },
@@ -653,7 +653,7 @@ mod tests {
             absorbed.notice,
             Some(AgentNotice { title: "Fake — Hello.txt file creation".into(), body: "Done".into() })
         );
-        let absorbed = zone.feed(&[turn(TurnState::Failed { message: "rate limited".into() })]);
+        let absorbed = zone.feed(&[turn(TurnState::failed("rate limited"))]);
         assert_eq!(
             absorbed.notice,
             Some(AgentNotice { title: "Fake — Hello.txt file creation".into(), body: "rate limited".into() })
@@ -722,7 +722,7 @@ mod tests {
         let mut next = Zone::ready();
         next.feed(&[tool(1, "c1", "Old", ToolStatus::InProgress), added(2, user("again")), turn(TurnState::Working)]);
         assert_eq!(next.model.working_row(), Some(WorkingRow::Working));
-        assert_eq!(fed(&mut next, &[turn(TurnState::Failed { message: "x".into() })]), (None, Some(false)), "failed");
+        assert_eq!(fed(&mut next, &[turn(TurnState::failed("x"))]), (None, Some(false)), "failed");
         next.feed(&[turn(TurnState::Idle)]);
         assert_eq!(next.model.working_row(), None);
 

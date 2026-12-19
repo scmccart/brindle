@@ -31,6 +31,10 @@ pub enum Failure {
     /// agent no longer holds (OpenSpec change `agents-air-session-management`,
     /// decision 4).
     InvalidParams,
+    /// The agent refused the request at a usage limit (ACP's quota
+    /// exceeded; OpenSpec change `agents-quota-status`, decision 5), naming
+    /// the pool, the meter and when it resets (epoch seconds) when it said.
+    QuotaExceeded { pool: Option<String>, meter: Option<String>, resets_at: Option<u64> },
     /// Any other failure, shown by its message.
     Other,
 }
@@ -181,6 +185,10 @@ pub enum NotificationKind {
     SessionUpdate,
     /// `$/cancel_request`: the agent withdraws one of its requests.
     CancelRequest,
+    /// The agent's whole account limits, replacing the last (ACP's
+    /// `quota/status_update`; OpenSpec change `agents-quota-status`): the
+    /// process's, naming no session, read by its connection.
+    Quota,
     /// Anything else (`_auth/status_update` and the like): ignored, and
     /// never logged, since some carry the account's email.
     Other,
@@ -226,6 +234,20 @@ pub struct Initialized {
     /// (`agentCapabilities.sessionCapabilities.fork`, the same decision).
     /// Anything but an object reads as not offered.
     pub forks: bool,
+    /// Whether the agent states its account's limits (`agentCapabilities
+    /// .quota`; OpenSpec change `agents-quota-status`, decision 2), which
+    /// the connection then asks for. Anything but an object reads as not
+    /// offered.
+    pub quota: bool,
+}
+
+/// What a quota snapshot the agent sent came to (OpenSpec change
+/// `agents-quota-status`, decision 2): read, a bad pool or meter left out
+/// and counted, or unreadable whole, which changes nothing kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuotaRead {
+    Read(brindle_transcript::QuotaSnapshot),
+    Unreadable,
 }
 
 /// A page of the agent's conversations, as its answer to a list gave them,
@@ -1190,6 +1212,10 @@ pub enum Request<'a> {
     /// `agents-clear-rename`, decision 3): the agent ends its work and
     /// frees it.
     CloseSession { id: u64, session: &'a str },
+    /// Asks the agent for its account's limits (ACP's quota channel;
+    /// OpenSpec change `agents-quota-status`, decision 4): sessionless,
+    /// sent by the process's connection under slot 0.
+    QuotaStatus { id: u64 },
     /// Cancels `session`'s turn, a notification.
     Cancel { session: &'a str },
     /// Cancels the core's own request `id` (a login the user cancelled), a

@@ -77,6 +77,12 @@ use crate::acp::air::{self, AgentAir, AirRecord, CommandAction};
 use brindle_transcript::SetsOption;
 use crate::acp::envelope::{BadParams, Id, RpcError};
 use crate::acp::limits::{MAX_CITATION_TEXT, MAX_CITATION_URI, MAX_CURSOR_ID};
+use crate::acp::limits::{MAX_QUOTA, MAX_QUOTA_METERS, MAX_QUOTA_POOLS, MAX_QUOTA_TEXT};
+use crate::acp::forms::QuotaRead;
+use brindle_transcript::{
+    Amounts, MeterStatus, Nano, PoolState, QuotaMeter, QuotaPool, QuotaSnapshot, QuotaSource, Share, Unit, WindowLength,
+    parse_rfc3339,
+};
 use crate::acp::forms::{Anchor, AnchorKind, Cursor, CursorUses, Position};
 use crate::acp::patch::MAX_PATCH;
 use crate::acp::forms::{
@@ -378,6 +384,7 @@ pub fn notification_kind(method: &str) -> NotificationKind {
     match method {
         "session/update" => NotificationKind::SessionUpdate,
         "$/cancel_request" => NotificationKind::CancelRequest,
+        "quota/status_update" => NotificationKind::Quota,
         _ => NotificationKind::Other,
     }
 }
@@ -401,6 +408,8 @@ pub fn initialize_result(mut result: Value) -> Result<Initialized, BadParams> {
         .pointer("/agentCapabilities/sessionCapabilities/fork")
         .is_some_and(Value::is_object);
     let air = result.get("_meta").map_or_else(AgentAir::default, air::agent_capabilities);
+    // So is `quota` (`unstable_quota`, off; `agents-quota-status`).
+    let quota = offers_quota(&result);
     let response: acp::InitializeResponse =
         serde_json::from_value(result).map_err(|e| BadParams::from_serde(&e))?;
     let capabilities = &response.agent_capabilities;
@@ -420,6 +429,7 @@ pub fn initialize_result(mut result: Value) -> Result<Initialized, BadParams> {
         closes: capabilities.session_capabilities.close.is_some(),
         air,
         forks,
+        quota,
         agent: response.agent_info.map(|info| AgentInfo {
             name: info.name,
             title: info.title,
@@ -572,9 +582,13 @@ const UNSUPPORTED_VERSION: i64 = -32022;
 /// JSON-RPC's own: what a rewind to a cursor the agent no longer holds
 /// answers (OpenSpec change `agents-air-session-management`, decision 4).
 const INVALID_PARAMS: i64 = -32602;
+/// ACP's quota exceeded, from its "Quotas and limits" RFD (OpenSpec change
+/// `agents-quota-status`, decision 5).
+const QUOTA_EXCEEDED: i64 = -32003;
 
 /// What an error answer means: `-32000` is a login demand, `-32022` a
-/// version refused, anything else another failure.
+/// version refused, `-32003` a usage limit reached, anything else another
+/// failure.
 pub fn failure(error: &RpcError) -> Failure {
     match error.code {
         AUTH_REQUIRED => Failure::AuthRequired,
@@ -582,8 +596,273 @@ pub fn failure(error: &RpcError) -> Failure {
             supported: supported_versions(error),
         },
         INVALID_PARAMS => Failure::InvalidParams,
+        QUOTA_EXCEEDED => quota_exceeded(error.data.as_ref()),
         _ => Failure::Other,
     }
+}
+
+/// A `-32003`'s `data` (`QuotaExceededErrorData`): each of `poolId`,
+/// `meterId` and `resetsAt` when it is there and readable, a text within
+/// [`MAX_QUOTA_TEXT`] and cleaned.
+fn quota_exceeded(data: Option<&Value>) -> Failure {
+    let text = |key: &str| {
+        data.and_then(|data| data.get(key))
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty() && text.len() <= MAX_QUOTA_TEXT)
+            .map(clean)
+    };
+    Failure::QuotaExceeded {
+        pool: text("poolId"),
+        meter: text("meterId"),
+        resets_at: data
+            .and_then(|data| data.get("resetsAt"))
+            .and_then(Value::as_str)
+            .and_then(parse_rfc3339),
+    }
+}
+
+/// A quota snapshot (`quota/status_update`'s params, `quota/status`'s
+/// result) read by hand into the model, field by field (OpenSpec change
+/// `agents-quota-status`, decisions 2 and 3), at `observed_at` by the
+/// server's clock. Anything but an object holding a `pools` list is
+/// unreadable. A pool or meter without its id, with a known field of the
+/// wrong type, or past [`MAX_QUOTA_POOLS`] or [`MAX_QUOTA_METERS`], is left
+/// out and counted in `omitted`, as is an optional text past
+/// [`MAX_QUOTA_TEXT`]; every key ACP doesn't define (`_meta` included) is
+/// kept as sent; the last pools go, counted, while the snapshot encodes
+/// past [`MAX_QUOTA`]. `null` is absent, as ACP says.
+pub fn quota_snapshot(params: &Value, observed_at: u64) -> QuotaRead {
+    let Some(object) = params.as_object() else {
+        return QuotaRead::Unreadable;
+    };
+    let Some(pools) = object.get("pools").and_then(Value::as_array) else {
+        return QuotaRead::Unreadable;
+    };
+    let mut omitted: u32 = 0;
+    let mut kept = Vec::new();
+    for pool in pools {
+        if kept.len() == MAX_QUOTA_POOLS {
+            omitted = omitted.saturating_add(1);
+            continue;
+        }
+        match quota_pool(pool, &mut omitted) {
+            Some(pool) => kept.push(pool),
+            None => omitted = omitted.saturating_add(1),
+        }
+    }
+    let extra: Map<String, Value> = object.iter().filter(|(key, _)| *key != "pools").map(|(key, value)| (key.clone(), value.clone())).collect();
+    let mut snapshot = QuotaSnapshot {
+        source: QuotaSource::Acp,
+        observed_at,
+        pools: Vec::new(),
+        extra,
+        omitted,
+    };
+    if encoded_len(&snapshot) + QUOTA_RESERVE > MAX_QUOTA && !snapshot.extra.is_empty() {
+        snapshot.omitted = snapshot.omitted.saturating_add(u32::try_from(snapshot.extra.len()).unwrap_or(u32::MAX));
+        snapshot.extra.clear();
+    }
+    snapshot.pools = within_quota(kept, encoded_len(&snapshot), &mut snapshot.omitted);
+    // Each part was measured alone; what joins them is within the
+    // reserve, so this only guards the sum.
+    while encoded_len(&snapshot) > MAX_QUOTA && snapshot.pools.pop().is_some() {
+        snapshot.omitted = snapshot.omitted.saturating_add(1);
+    }
+    QuotaRead::Read(snapshot)
+}
+
+/// What a snapshot's parts take beside their own encodings: a pool's
+/// `"meters":[]` and the commas, with room to spare.
+const QUOTA_RESERVE: usize = 64;
+
+/// `pools` in order while the snapshot, `base` bytes without them, stays
+/// within [`MAX_QUOTA`]: each pool and meter measured once, and from the
+/// first that doesn't fit, it and everything after it left out and
+/// counted (a pool with its meters as one), so the last go.
+fn within_quota(pools: Vec<QuotaPool>, base: usize, omitted: &mut u32) -> Vec<QuotaPool> {
+    let mut spent = base;
+    let mut kept: Vec<QuotaPool> = Vec::new();
+    let mut full = false;
+    for mut pool in pools {
+        if full {
+            *omitted = omitted.saturating_add(1);
+            continue;
+        }
+        let meters = std::mem::take(&mut pool.meters);
+        let shell = serde_json::to_vec(&pool).map_or(usize::MAX, |bytes| bytes.len()).saturating_add(QUOTA_RESERVE);
+        if spent.saturating_add(shell) > MAX_QUOTA {
+            full = true;
+            *omitted = omitted.saturating_add(1);
+            continue;
+        }
+        spent += shell;
+        for meter in meters {
+            let len = serde_json::to_vec(&meter).map_or(usize::MAX, |bytes| bytes.len()).saturating_add(1);
+            if full || spent.saturating_add(len) > MAX_QUOTA {
+                full = true;
+                *omitted = omitted.saturating_add(1);
+                continue;
+            }
+            spent += len;
+            pool.meters.push(meter);
+        }
+        kept.push(pool);
+    }
+    kept
+}
+
+fn encoded_len(snapshot: &QuotaSnapshot) -> usize {
+    serde_json::to_vec(snapshot).map_or(usize::MAX, |bytes| bytes.len())
+}
+
+/// The fields ACP defines for a pool, which aren't kept in its `extra`.
+const POOL_FIELDS: [&str; 6] = ["poolId", "label", "description", "url", "state", "meters"];
+
+/// The fields ACP defines for a meter.
+const METER_FIELDS: [&str; 10] =
+    ["meterId", "label", "usedPercent", "used", "limit", "remaining", "unit", "window", "resetsAt", "status"];
+
+/// An id: a non-empty string within [`MAX_QUOTA_TEXT`].
+fn quota_id(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty() && id.len() <= MAX_QUOTA_TEXT)
+        .map(str::to_owned)
+}
+
+/// An optional text: absent or `null` is none; a string within
+/// [`MAX_QUOTA_TEXT`] is kept cleaned; a longer one is left out and
+/// counted; any other value is `Err`.
+fn quota_text(value: Option<&Value>, omitted: &mut u32) -> Result<Option<String>, ()> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) if text.len() <= MAX_QUOTA_TEXT => Ok(Some(clean(text))),
+        Some(Value::String(_)) => {
+            *omitted = omitted.saturating_add(1);
+            Ok(None)
+        }
+        Some(_) => Err(()),
+    }
+}
+
+/// The keys of `object` that aren't in `known`, as sent.
+fn unknown_keys(object: &Map<String, Value>, known: &[&str]) -> Map<String, Value> {
+    object
+        .iter()
+        .filter(|(key, _)| !known.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
+fn quota_pool(pool: &Value, omitted: &mut u32) -> Option<QuotaPool> {
+    let object = pool.as_object()?;
+    let id = quota_id(object.get("poolId"))?;
+    let label = quota_text(object.get("label"), omitted).ok()?;
+    let description = quota_text(object.get("description"), omitted).ok()?;
+    let url = quota_text(object.get("url"), omitted).ok()?;
+    let state = quota_text(object.get("state"), omitted)
+        .ok()?
+        .map_or(PoolState::Unstated, |state| PoolState::from_acp(&state));
+    let meters = match object.get("meters") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(meters)) => {
+            let mut kept = Vec::new();
+            for meter in meters {
+                if kept.len() == MAX_QUOTA_METERS {
+                    *omitted = omitted.saturating_add(1);
+                    continue;
+                }
+                match quota_meter(meter, omitted) {
+                    Some(meter) => kept.push(meter),
+                    None => *omitted = omitted.saturating_add(1),
+                }
+            }
+            kept
+        }
+        Some(_) => return None,
+    };
+    Some(QuotaPool {
+        id,
+        label,
+        description,
+        url,
+        state,
+        meters,
+        extra: unknown_keys(object, &POOL_FIELDS),
+    })
+}
+
+/// An amount: absent or `null` is none, a JSON number at least 0 in
+/// billionths (a negative one is none), any other value `Err`.
+fn quota_amount(value: Option<&Value>) -> Result<Option<Nano>, ()> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(number)) => Ok(crate::usage::Nano::from_decimal(&number.to_string()).map(|nano| Nano::new(nano.get()))),
+        Some(_) => Err(()),
+    }
+}
+
+fn quota_meter(meter: &Value, omitted: &mut u32) -> Option<QuotaMeter> {
+    let object = meter.as_object()?;
+    let id = quota_id(object.get("meterId"))?;
+    let label = quota_text(object.get("label"), omitted).ok()?;
+    let percent = match object.get("usedPercent") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(number)) => Some(number.as_f64().and_then(Share::of_percent)?),
+        Some(_) => return None,
+    };
+    let used = quota_amount(object.get("used")).ok()?;
+    let limit = quota_amount(object.get("limit")).ok()?;
+    let remaining = quota_amount(object.get("remaining")).ok()?;
+    let unit = quota_text(object.get("unit"), omitted).ok()?.map(|unit| Unit::parse(&unit));
+    let window = quota_text(object.get("window"), omitted)
+        .ok()?
+        .map_or(WindowLength::Unstated, |window| WindowLength::parse(&window));
+    let resets_at = match object.get("resetsAt") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => parse_rfc3339(text),
+        Some(_) => return None,
+    };
+    let status = quota_text(object.get("status"), omitted)
+        .ok()?
+        .map_or(MeterStatus::Unstated, |status| MeterStatus::from_acp(&status));
+    let share = percent.or_else(|| Share::of_amounts(used?, limit?));
+    let mut extra = unknown_keys(object, &METER_FIELDS);
+    let stated = used.is_some() || limit.is_some() || remaining.is_some();
+    let amounts = match unit {
+        Some(unit) if stated => Some(Amounts {
+            used_nano: used,
+            limit_nano: limit,
+            remaining_nano: remaining,
+            unit,
+        }),
+        // An amount is never kept without its unit, nor a unit without an
+        // amount: what the agent sent stays as sent.
+        Some(_) | None => {
+            for key in ["used", "limit", "remaining", "unit"] {
+                if let Some(value) = object.get(key).filter(|value| !value.is_null()) {
+                    extra.insert(key.to_owned(), value.clone());
+                }
+            }
+            None
+        }
+    };
+    Some(QuotaMeter {
+        id,
+        label,
+        window,
+        share,
+        amounts,
+        resets_at,
+        status,
+        extra,
+    })
+}
+
+/// Whether `initialize` offered the quota channel: `agentCapabilities
+/// .quota` an object (anything else, `true` included, is not offered).
+fn offers_quota(result: &Value) -> bool {
+    result.pointer("/agentCapabilities/quota").is_some_and(Value::is_object)
 }
 
 /// The versions a `-32022` says the agent supports: `None` when its
@@ -3404,7 +3683,7 @@ pub(crate) mod tests {
                         NotificationKind::SessionUpdate => session_update(params)
                             .map_or_else(|e| Decoded::Bad(e.0), |u| Decoded::Update(u.update)),
                         NotificationKind::CancelRequest => Decoded::Ignored,
-                        NotificationKind::Other => Decoded::Ignored,
+                        NotificationKind::Quota | NotificationKind::Other => Decoded::Ignored,
                     },
                     Message::Request { method, params, .. } => match request_kind(&method) {
                         RequestKind::Permission => permission_request(params)
@@ -6685,5 +6964,172 @@ pub(crate) mod tests {
             read += usize::from(!matches!(decoded, Update::Unreadable { .. }));
         }
         assert!(read > 1000 && unread > 1000, "{read} {unread}");
+    }
+
+    // --- the agents' quota (OpenSpec change `agents-quota-status`) -------
+
+    const CLAUDE_PUSH: &str = include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.118.1-quota-push.json");
+    const CLAUDE_ANSWER: &str = include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.118.1-quota-answer.json");
+    const CODEX_ANSWER: &str = include_str!("../../../tests/fixtures/acp/codex-acp-2.16.1-quota-answer.json");
+    const CLAUDE_INITIALIZE: &str =
+        include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.118.1-quota-initialize.json");
+    const QUOTA_EXCEEDED_ANSWER: &str = include_str!("../../../tests/fixtures/acp/quota-exceeded-synthetic.json");
+
+    fn read(params: &Value) -> QuotaSnapshot {
+        match quota_snapshot(params, 1_797_570_000) {
+            QuotaRead::Read(snapshot) => snapshot,
+            QuotaRead::Unreadable => panic!("unreadable: {params}"),
+        }
+    }
+
+    #[test]
+    fn claudes_push_and_answer_read_as_its_three_pools() {
+        let Ok(Message::Notification { method, params }) = decode(CLAUDE_PUSH.trim().as_bytes()) else {
+            panic!("the push decodes");
+        };
+        assert_eq!(notification_kind(&method), NotificationKind::Quota);
+        let pushed = read(&params);
+        let Ok(Message::Response { result, .. }) = decode(CLAUDE_ANSWER.trim().as_bytes()) else {
+            panic!("the answer decodes");
+        };
+        assert_eq!(read(&result), pushed, "a push and an answer carry the same snapshot");
+        assert_eq!(pushed.source, QuotaSource::Acp);
+        assert_eq!(pushed.observed_at, 1_797_570_000);
+        assert_eq!(pushed.omitted, 0);
+        let ids: Vec<&str> = pushed.pools.iter().map(|pool| pool.id.as_str()).collect();
+        assert_eq!(ids, ["plan", "seven_day_fable", "extra_usage"]);
+        let plan = pushed.pool("plan").unwrap();
+        assert_eq!(plan.label.as_deref(), Some("Plan usage"));
+        assert_eq!(plan.url.as_deref(), Some("https://claude.ai/settings/usage"));
+        assert_eq!(plan.state, PoolState::Available);
+        let five = &plan.meters[0];
+        assert_eq!((five.id.as_str(), five.label.as_deref()), ("five_hour", Some("5-hour limit")));
+        assert_eq!(five.window, WindowLength::Minutes(300));
+        assert_eq!(five.share, Some(Share::from_tenths(109)));
+        assert_eq!(five.resets_at, Some(1_797_577_800));
+        assert_eq!(five.status, MeterStatus::Ok);
+        assert_eq!(plan.meters[1].window, WindowLength::Minutes(7 * 24 * 60));
+        let fable = pushed.pool("seven_day_fable").unwrap();
+        assert_eq!((fable.meters[0].share, fable.meters[0].status.clone()), (Some(Share::from_tenths(0)), MeterStatus::Unstated));
+        let extra = pushed.pool("extra_usage").unwrap();
+        assert_eq!(extra.state, PoolState::Unavailable);
+        assert_eq!(extra.description.as_deref(), Some("Disabled by your organization"));
+        assert!(extra.meters.is_empty());
+    }
+
+    #[test]
+    fn codexs_answer_reads_as_its_window_and_exhausted_credits() {
+        let Ok(Message::Response { result, .. }) = decode(CODEX_ANSWER.trim().as_bytes()) else {
+            panic!("the answer decodes");
+        };
+        let snapshot = read(&result);
+        let codex = snapshot.pool("codex").unwrap();
+        assert_eq!(codex.label, None);
+        let primary = &codex.meters[0];
+        assert_eq!(primary.window, WindowLength::Minutes(30 * 24 * 60));
+        assert_eq!(primary.share, Some(Share::from_tenths(170)));
+        assert_eq!(primary.resets_at, Some(1_798_167_105));
+        let credits = snapshot.pool("credits").unwrap();
+        assert_eq!((credits.state.clone(), credits.meters.len()), (PoolState::Exhausted, 0));
+    }
+
+    #[test]
+    fn initialize_reads_quota_offered_only_as_an_object() {
+        let Ok(Message::Response { result, .. }) = decode(CLAUDE_INITIALIZE.trim().as_bytes()) else {
+            panic!("the answer decodes");
+        };
+        assert!(initialize_result(result.clone()).unwrap().quota);
+        let mut not = result.clone();
+        not["agentCapabilities"]["quota"] = json!(true);
+        assert!(!initialize_result(not).unwrap().quota, "`true` isn't the capability");
+        let mut absent = result;
+        absent["agentCapabilities"].as_object_mut().unwrap().remove("quota");
+        assert!(!initialize_result(absent).unwrap().quota);
+    }
+
+    #[test]
+    fn a_quota_exceeded_answer_names_its_limit_and_bad_data_names_none() {
+        let Ok(Message::Error { error, .. }) = decode(QUOTA_EXCEEDED_ANSWER.trim().as_bytes()) else {
+            panic!("the answer decodes");
+        };
+        assert_eq!(
+            failure(&error),
+            Failure::QuotaExceeded {
+                pool: Some("plan".into()),
+                meter: Some("five_hour".into()),
+                resets_at: Some(1_797_577_800),
+            }
+        );
+        for data in [None, Some(json!("busy")), Some(json!({"poolId": 7, "meterId": "", "resetsAt": "soon"}))] {
+            let error = RpcError { code: QUOTA_EXCEEDED, message: "Usage limit reached".into(), data };
+            assert_eq!(failure(&error), Failure::QuotaExceeded { pool: None, meter: None, resets_at: None });
+        }
+    }
+
+    #[test]
+    fn a_bad_meter_is_left_out_and_counted_and_bad_params_are_unreadable() {
+        let params = json!({"pools": [{"poolId": "plan", "meters": [
+            {"meterId": "five_hour", "usedPercent": "high"},
+            {"meterId": "seven_day", "usedPercent": 1.4},
+        ]}]});
+        let snapshot = read(&params);
+        let ids: Vec<&str> = snapshot.pools[0].meters.iter().map(|meter| meter.id.as_str()).collect();
+        assert_eq!((ids, snapshot.omitted), (vec!["seven_day"], 1));
+        for params in [json!("busy"), json!(null), json!({}), json!({"pools": "plan"})] {
+            assert_eq!(quota_snapshot(&params, 0), QuotaRead::Unreadable, "{params}");
+        }
+    }
+
+    #[test]
+    fn pools_past_the_bound_are_cut_and_counted_and_unknown_keys_kept() {
+        let pools: Vec<Value> = (0..20).map(|n| json!({"poolId": format!("p{n}"), "meters": [], "_meta": {"n": n}})).collect();
+        let snapshot = read(&json!({"pools": pools, "_meta": {"x": 1}, "later": true}));
+        assert_eq!((snapshot.pools.len(), snapshot.omitted), (MAX_QUOTA_POOLS, 4));
+        assert_eq!(snapshot.pools[15].id, "p15");
+        assert_eq!(snapshot.pools[3].extra.get("_meta"), Some(&json!({"n": 3})));
+        assert_eq!(snapshot.extra.get("_meta"), Some(&json!({"x": 1})));
+        assert_eq!(snapshot.extra.get("later"), Some(&json!(true)));
+        // `null` is absent.
+        let nulls = read(&json!({"pools": [{"poolId": "p", "label": null, "state": null, "meters": [
+            {"meterId": "m", "usedPercent": null, "window": null}
+        ]}]}));
+        assert_eq!((nulls.omitted, nulls.pools[0].label.clone(), nulls.pools[0].meters[0].share), (0, None, None));
+    }
+
+    #[test]
+    fn amounts_with_a_unit_give_a_share_and_without_one_stay_as_sent() {
+        let snapshot = read(&json!({"pools": [{"poolId": "extra_usage", "meters": [
+            {"meterId": "spend", "used": 12.4, "limit": 50, "unit": "USD", "window": "P1M", "status": "warning"},
+            {"meterId": "loose", "used": 3, "limit": 4},
+        ]}]}));
+        let spend = &snapshot.pools[0].meters[0];
+        let amounts = spend.amounts.as_ref().unwrap();
+        assert_eq!(amounts.used_nano, Some(Nano::new(12_400_000_000)));
+        assert_eq!(amounts.limit_nano, Some(Nano::new(50_000_000_000)));
+        assert_eq!(amounts.unit, Unit::Currency("USD".into()));
+        assert_eq!(spend.share, Some(Share::from_tenths(248)));
+        assert_eq!((spend.window.clone(), spend.status.clone()), (WindowLength::Months(1), MeterStatus::Warning));
+        let loose = &snapshot.pools[0].meters[1];
+        assert_eq!((loose.amounts.clone(), loose.extra.get("used")), (None, Some(&json!(3))));
+    }
+
+    #[test]
+    fn a_snapshot_past_its_size_keeps_its_first_parts_and_counts_the_rest() {
+        let text = "x".repeat(MAX_QUOTA_TEXT);
+        let meters: Vec<Value> = (0..MAX_QUOTA_METERS).map(|n| json!({"meterId": format!("m{n}"), "label": text, "x": text})).collect();
+        let pools: Vec<Value> = (0..MAX_QUOTA_POOLS).map(|n| json!({"poolId": format!("p{n}"), "meters": meters})).collect();
+        let snapshot = read(&json!({"pools": pools}));
+        let len = serde_json::to_vec(&snapshot).unwrap().len();
+        assert!(len <= MAX_QUOTA, "{len}");
+        assert_eq!(snapshot.pools[0].meters.len(), MAX_QUOTA_METERS, "the first pool whole");
+        // A pool left out counts once; the meters cut from a kept pool
+        // each count.
+        let cut_pools = MAX_QUOTA_POOLS - snapshot.pools.len();
+        let cut_meters: usize = snapshot.pools.iter().map(|pool| MAX_QUOTA_METERS - pool.meters.len()).sum();
+        assert!(cut_pools > 0);
+        assert_eq!(snapshot.omitted as usize, cut_pools + cut_meters);
+        // Leaving out the last parts kept it within, and no more: the next
+        // meter would not have fit.
+        assert!(len + 2 * MAX_QUOTA_TEXT + 64 > MAX_QUOTA - QUOTA_RESERVE, "{len}");
     }
 }

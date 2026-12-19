@@ -11,7 +11,7 @@ use brindle_remote_protocol::serde_json::Value;
 use super::envelope::{BadParams, Id, RpcError};
 use super::forms::{
     Answered, Continued, Elicitation, Failure, Initialized, Listing, Methods, NewSession, NotificationKind, Offered, OfferedOption, OptionKey,
-    PermissionRequest, Request, RequestKind, SessionUpdate, StopAnswer, TerminalMethod, TerminalRequest,
+    PermissionRequest, QuotaRead, Request, RequestKind, SessionUpdate, StopAnswer, TerminalMethod, TerminalRequest,
 };
 use super::v1;
 
@@ -228,6 +228,22 @@ impl Dialect {
     pub fn elicitation(self, params: Value) -> Result<Elicitation, BadParams> {
         match self {
             Self::V1 => v1::decode::elicitation(params),
+        }
+    }
+
+    /// The line that asks the agent for its account's limits under `id`
+    /// (OpenSpec change `agents-quota-status`, decision 2).
+    pub fn quota_status_request(self, id: u64) -> Vec<u8> {
+        match self {
+            Self::V1 => v1::encode::encode(Request::QuotaStatus { id }),
+        }
+    }
+
+    /// A quota snapshot the agent sent (a push's params or a request's
+    /// result), read at `observed_at` (epoch seconds).
+    pub fn quota_snapshot(self, params: &Value, observed_at: u64) -> QuotaRead {
+        match self {
+            Self::V1 => v1::decode::quota_snapshot(params, observed_at),
         }
     }
 

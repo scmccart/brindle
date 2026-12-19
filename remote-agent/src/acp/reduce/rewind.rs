@@ -121,7 +121,10 @@ impl Step<'_> {
                     self.rewind_needs_login(error);
                     Err(Refused::LoginRequired.to_string())
                 }
-                failure @ (Failure::InvalidParams | Failure::VersionRefused { .. } | Failure::Other) => {
+                failure @ (Failure::InvalidParams
+                | Failure::VersionRefused { .. }
+                | Failure::QuotaExceeded { .. }
+                | Failure::Other) => {
                     let words = error_words(error);
                     self.notice(
                         NoticeLevel::Warning,

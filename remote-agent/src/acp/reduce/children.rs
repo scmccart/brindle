@@ -186,15 +186,9 @@ pub(super) fn ended_turn(end: &ChildEnd) -> TurnState {
         ChildEnd::Cancelled => TurnState::Ended {
             stop: StopReason::Cancelled,
         },
-        ChildEnd::Failed => TurnState::Failed {
-            message: "the subagent failed".to_owned(),
-        },
-        ChildEnd::Disconnected => TurnState::Failed {
-            message: "the agent stopped reporting this subagent".to_owned(),
-        },
-        ChildEnd::Other { name } => TurnState::Failed {
-            message: format!("the subagent ended: {name}"),
-        },
+        ChildEnd::Failed => TurnState::failed("the subagent failed"),
+        ChildEnd::Disconnected => TurnState::failed("the agent stopped reporting this subagent"),
+        ChildEnd::Other { name } => TurnState::failed(format!("the subagent ended: {name}")),
     }
 }
 
@@ -650,14 +644,14 @@ mod tests {
     fn a_childs_end_ends_its_logs_turn_as_decision_5_says() {
         assert_eq!(ended_turn(&ChildEnd::Completed), TurnState::Ended { stop: StopReason::EndTurn });
         assert_eq!(ended_turn(&ChildEnd::Cancelled), TurnState::Ended { stop: StopReason::Cancelled });
-        assert_eq!(ended_turn(&ChildEnd::Failed), TurnState::Failed { message: "the subagent failed".into() });
+        assert_eq!(ended_turn(&ChildEnd::Failed), TurnState::failed("the subagent failed"));
         assert_eq!(
             ended_turn(&ChildEnd::Disconnected),
-            TurnState::Failed { message: "the agent stopped reporting this subagent".into() }
+            TurnState::failed("the agent stopped reporting this subagent")
         );
         assert_eq!(
             ended_turn(&ChildEnd::Other { name: "paused".into() }),
-            TurnState::Failed { message: "the subagent ended: paused".into() }
+            TurnState::failed("the subagent ended: paused")
         );
     }
 
@@ -1038,7 +1032,7 @@ mod tests {
             .any(|(_, entry)| matches!(entry, Entry::Permission { outcome: Some(_), .. })));
         assert_eq!(
             *child_log(&agent, 1).turn(),
-            TurnState::Failed { message: "the agent stopped reporting this subagent".into() }
+            TurnState::failed("the agent stopped reporting this subagent")
         );
     }
 

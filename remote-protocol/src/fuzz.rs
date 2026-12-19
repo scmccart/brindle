@@ -658,6 +658,19 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             client::MSG_WELCOME,
             format!(r#"{{"protocol":4,"core_version":"v","pid":1,"usage":{value}}}"#),
         ));
+        // Quota (`agents-quota-status`).
+        cases.push((client::MSG_QUOTA_READ, format!(r#"{{"req":{value}}}"#)));
+        cases.push((client::MSG_QUOTA, format!(r#"{{"req":{value},"limits":{value}}}"#)));
+        cases.push((
+            client::MSG_QUOTA,
+            format!(
+                r#"{{"req":1,"limits":[{{"profile":{value},"agent":{value},"source":{value},"reported_at":{value},"value":{value}}}]}}"#
+            ),
+        ));
+        cases.push((
+            client::MSG_WELCOME,
+            format!(r#"{{"protocol":4,"core_version":"v","pid":1,"quota":{value}}}"#),
+        ));
         // Managing conversations (`agents-air-session-management`).
         cases.push((
             client::MSG_WELCOME,

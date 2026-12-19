@@ -272,7 +272,8 @@ fn limits_lines(conversation: &Conversation, now: EpochSeconds) -> String {
 /// agent's own files, `agents-usage-codex` decision 9), then how many keys
 /// the bound left out.
 fn session_info_line(details: &SessionDetails) -> String {
-    let SessionDetails { updated_at, cost: _, info, usage, files, omitted } = details;
+    // The quota has its own `--- limits` line (`agents-quota-status`).
+    let SessionDetails { updated_at, cost: _, info, usage, files, quota: _, omitted } = details;
     if updated_at.is_none() && info.is_empty() && usage.is_empty() && files.is_empty() && *omitted == 0 {
         return String::new();
     }

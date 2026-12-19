@@ -2510,7 +2510,7 @@ mod air {
         );
         assert_eq!(actions, [], "none while the turn works");
         let range = zone.model.list.entry_blocks(EntryId(2));
-        let absorbed = zone.feed(&[turn(TurnState::Failed { message: "You've hit your usage limit".into() })]);
+        let absorbed = zone.feed(&[turn(TurnState::failed("You've hit your usage limit"))]);
         assert!(absorbed.splices.contains(&Splice { range, count: 1 }), "the alert alone: {:?}", absorbed.splices);
         assert_eq!(self::actions(&zone.model, 2), [ShownAction::Retry { prompt: EntryId(1) }, ShownAction::NewConversation]);
         assert_drawn_afresh(&zone.model);
@@ -2537,7 +2537,7 @@ mod air {
     #[test]
     fn only_the_newest_failure_offers_actions() {
         let mut zone = failed_zone();
-        zone.feed(&[turn(TurnState::Failed { message: "x".into() })]);
+        zone.feed(&[turn(TurnState::failed("x"))]);
         assert_eq!(actions(&zone.model, 2).len(), 2);
         let second = failure("i2", 1, Severity::Error, "Again", vec![FailureAction::Retry]);
         zone.feed(&[added(3, user("again")), added(4, Entry::Failure(second))]);

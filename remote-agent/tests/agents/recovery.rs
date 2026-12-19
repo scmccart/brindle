@@ -206,7 +206,7 @@ fn a_turn_in_flight_is_never_sent_again_and_a_held_prompt_is_once_ready() {
     prompted(&first, &["fix it"]);
     gate.open();
     let log = kept(&mut client, id, "has the agent's exit", agent_exited);
-    assert_eq!(*log.turn(), TurnState::Failed { message: "the agent exited".into() });
+    assert_eq!(*log.turn(), TurnState::failed("the agent exited"));
     assert_eq!(*log.slot(), held("next", HoldReason::AgentStopped));
 
     let (mut again, record) = initialized(&dir.path, "held-again", RESUME_AND_LOAD);

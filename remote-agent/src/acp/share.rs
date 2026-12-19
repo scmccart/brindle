@@ -40,11 +40,12 @@ use std::collections::{BTreeMap, VecDeque};
 use brindle_remote_protocol::SessionId;
 use brindle_remote_protocol::holder::PIPE_INPUT_QUEUE_LIMIT;
 use brindle_remote_protocol::serde_json::Value;
-use brindle_transcript::{MAX_PATH, clean};
+use brindle_transcript::{MAX_PATH, QuotaSnapshot, clean};
 
 use super::dialect::{self, Dialect, Unsupported};
 use super::envelope::{self, Id, Malformed, Message};
-use super::forms::{Failure, Initialized, Methods, NotificationKind, Request, RequestKind};
+use super::forms::{Failure, Initialized, Methods, NotificationKind, QuotaRead, Request, RequestKind};
+use super::quota::{Ask, QuotaWatch, SendQuota};
 use super::limits::MAX_SESSION_ID;
 use super::lines::{Lines, Piece};
 use super::reduce::{AgentSession, Answer, Unread};
@@ -172,7 +173,7 @@ impl Greeted {
                 Failure::VersionRefused { supported: None } => {
                     format!("the agent supports no ACP version Brindle speaks ({newest})")
                 }
-                Failure::AuthRequired | Failure::InvalidParams | Failure::Other => {
+                Failure::AuthRequired | Failure::InvalidParams | Failure::QuotaExceeded { .. } | Failure::Other => {
                     format!("the agent couldn't start: {}", clean(&error.message))
                 }
             }),
@@ -245,6 +246,10 @@ pub enum RouteKey {
     Session(String),
     /// `$/cancel_request` naming the agent's request.
     Cancel(Id),
+    /// A line for the process's connection itself that is no answer: the
+    /// agent's quota push (OpenSpec change `agents-quota-status`,
+    /// decision 4), which names no session.
+    Connection,
     /// Every member, which counts it as today.
     Everyone,
     /// No one: dropped, as today.
@@ -277,6 +282,7 @@ pub enum Target<M> {
 pub fn target<'a, M: Copy>(key: &RouteKey, members: impl IntoIterator<Item = (M, &'a AgentSession)>) -> Target<M> {
     match key {
         RouteKey::Response(slot) if *slot == Slot::CONNECTION => Target::Connection,
+        RouteKey::Connection => Target::Connection,
         RouteKey::Everyone => Target::Everyone,
         RouteKey::Nobody => Target::Nobody,
         RouteKey::Response(_) | RouteKey::Session(_) | RouteKey::Cancel(_) => members
@@ -344,6 +350,30 @@ pub struct Connection {
     held: VecDeque<Routed>,
     /// What [`Self::held`] costs ([`held_cost`]), at most [`HELD_BYTES`].
     held_bytes: u64,
+    /// The agent's last quota snapshot (OpenSpec change
+    /// `agents-quota-status`, decision 4): memory only, as the members'
+    /// conversations keep it through a restart.
+    quota: Option<QuotaSnapshot>,
+    /// When the agent is asked for its quota; memory only.
+    watch: QuotaWatch,
+}
+
+/// What a line for the connection itself came to (OpenSpec change
+/// `agents-quota-status`, decision 4): the agent's quota, when it changed,
+/// for every member, and a request to write now (an ask that fell due
+/// while one was out), when there is one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConnectionRead {
+    pub quota: Option<QuotaSnapshot>,
+    pub write: Vec<u8>,
+}
+
+/// Whether a greeting offered the agent's quota.
+fn greeting_offers_quota(greeting: &Greeting) -> bool {
+    match greeting {
+        Greeting::Greeted(greeted) => greeted.initialized.quota,
+        Greeting::Unsent | Greeting::Sent { .. } | Greeting::Failed { .. } => false,
+    }
 }
 
 /// The most a connection keeps of lines for sessions no member holds yet
@@ -383,6 +413,8 @@ impl Connection {
             retired: false,
             held: VecDeque::new(),
             held_bytes: 0,
+            quota: None,
+            watch: QuotaWatch::new(false),
         }
     }
 
@@ -402,6 +434,9 @@ impl Connection {
     ) -> Self {
         Self {
             offset: base,
+            // An adopted connection starts with an empty watch, and asks at
+            // the next turn's end (`agents-quota-status`, decision 8).
+            watch: QuotaWatch::new(greeting_offers_quota(&greeting)),
             greeting,
             next_id,
             next_slot,
@@ -738,7 +773,10 @@ impl Connection {
                 NotificationKind::CancelRequest => {
                     dialect.cancel_request(&params).map_or(RouteKey::Everyone, RouteKey::Cancel)
                 }
-                // Connection-wide notifications are ignored today.
+                // The agent's quota is the process's (`agents-quota-status`,
+                // decision 4): its connection reads it.
+                NotificationKind::Quota => RouteKey::Connection,
+                // Other connection-wide notifications are ignored.
                 NotificationKind::Other => RouteKey::Nobody,
             },
             Err(Malformed::BadAnswer { id }) => self.answer_key(&id, Answer::Unread(Unread::BadShape)),
@@ -787,9 +825,142 @@ impl Connection {
                     Greeting::Failed { message }
                 }
             };
+            self.watch = QuotaWatch::new(greeting_offers_quota(&self.greeting));
         }
         RouteKey::Response(slot)
     }
+
+    // --- the agent's quota (OpenSpec change `agents-quota-status`) -------
+
+    /// The agent's last quota snapshot, which a member joining is given.
+    pub fn quota(&self) -> Option<&QuotaSnapshot> {
+        self.quota.as_ref()
+    }
+
+    /// Whether the agent offered its quota in its greeting.
+    pub fn offers_quota(&self) -> bool {
+        self.watch.offered()
+    }
+
+    /// Whether a `quota/status` is out.
+    pub fn quota_in_flight(&self) -> bool {
+        self.watch.in_flight()
+    }
+
+    /// When [`Self::tick_quota`] is due, in epoch seconds.
+    pub fn quota_due(&self) -> Option<u64> {
+        self.watch.due()
+    }
+
+    /// `ask` happened at `now` (epoch seconds): the `quota/status` line to
+    /// write, or nothing.
+    pub fn ask_quota(&mut self, ask: Ask, now: u64) -> Vec<u8> {
+        match self.watch.on(ask, now) {
+            Some(send) => self.send_quota(send, now),
+            None => Vec::new(),
+        }
+    }
+
+    /// Time passed: a due ask's line, or nothing.
+    pub fn tick_quota(&mut self, now: u64) -> Vec<u8> {
+        match self.watch.tick(now) {
+            Some(send) => self.send_quota(send, now),
+            None => Vec::new(),
+        }
+    }
+
+    /// The request the watch said to send, under slot 0's next id. The
+    /// shell counts it as written when it writes it.
+    fn send_quota(&mut self, _send: SendQuota, now: u64) -> Vec<u8> {
+        let id = self.take_id();
+        self.watch.sent(id, now);
+        self.dialect().quota_status_request(id)
+    }
+
+    /// A line routed to the connection ([`Target::Connection`]), read at
+    /// `now` (epoch seconds) for the agent's quota: a push, or the answer
+    /// to the `quota/status` out. A snapshot replaces the last whole; an
+    /// unreadable one, an error answer, or one past `MAX_LINE` keeps it
+    /// (decision 4). Any other line for the connection (the greeting's
+    /// answer, a close's) is nothing here.
+    pub fn read_connection_line(&mut self, routed: &Routed, now: u64) -> ConnectionRead {
+        let dialect = self.dialect();
+        let mut read = ConnectionRead::default();
+        // Only a push, or an answer while a request is out, is decoded
+        // again: the greeting's answer and a close's are left alone.
+        let wanted = match &routed.key {
+            RouteKey::Connection => true,
+            RouteKey::Response(slot) => *slot == Slot::CONNECTION && self.watch.in_flight(),
+            RouteKey::Session(_) | RouteKey::Cancel(_) | RouteKey::Everyone | RouteKey::Nobody => false,
+        };
+        if !wanted {
+            return read;
+        }
+        let snapshot = match &routed.delivery {
+            Delivery::Line(line) => match envelope::decode(line) {
+                Ok(Message::Notification { method, params }) => match dialect.notification_kind(&method) {
+                    NotificationKind::Quota => Some(dialect.quota_snapshot(&params, now)),
+                    NotificationKind::SessionUpdate | NotificationKind::CancelRequest | NotificationKind::Other => None,
+                },
+                Ok(Message::Response { id, result }) => match id.as_u64().filter(|&id| self.watch.awaits(id)) {
+                    Some(id) => {
+                        read.write = self.answered_quota(id, now);
+                        Some(dialect.quota_snapshot(&result, now))
+                    }
+                    None => None,
+                },
+                Ok(Message::Error { id: Some(id), .. }) | Err(Malformed::BadAnswer { id }) => {
+                    if let Some(id) = id.as_u64().filter(|&id| self.watch.awaits(id)) {
+                        read.write = self.answered_quota(id, now);
+                    }
+                    None
+                }
+                Ok(Message::Error { id: None, .. } | Message::Request { .. })
+                | Err(
+                    Malformed::Blank
+                    | Malformed::NotJson
+                    | Malformed::Batch
+                    | Malformed::NotObject
+                    | Malformed::NotJsonRpc
+                    | Malformed::InvalidRequest
+                    | Malformed::BadShape,
+                ) => None,
+            },
+            Delivery::TooLong { head, .. } => {
+                if let Head::Answer { id } = head
+                    && let Some(id) = id.as_u64().filter(|&id| self.watch.awaits(id))
+                {
+                    read.write = self.answered_quota(id, now);
+                }
+                None
+            }
+        };
+        if let Some(QuotaRead::Read(snapshot)) = snapshot {
+            self.watch.received(now);
+            // The time it was read changes on every read; only what the
+            // agent said makes it new for the members.
+            let same = self.quota.as_ref().is_some_and(|kept| same_quota(kept, &snapshot));
+            if !same {
+                read.quota = Some(snapshot.clone());
+            }
+            self.quota = Some(snapshot);
+        }
+        read
+    }
+
+    /// Request `id` was answered: the slot is free, and an ask that fell
+    /// due meanwhile goes now.
+    fn answered_quota(&mut self, id: u64, now: u64) -> Vec<u8> {
+        match self.watch.answered(id, now) {
+            Some(send) => self.send_quota(send, now),
+            None => Vec::new(),
+        }
+    }
+}
+
+/// Whether two snapshots say the same, whenever each was read.
+pub fn same_quota(a: &QuotaSnapshot, b: &QuotaSnapshot) -> bool {
+    QuotaSnapshot { observed_at: b.observed_at, ..a.clone() } == *b
 }
 
 /// A process's connection standing in for the core's in the reducer's and
@@ -1287,5 +1458,119 @@ mod tests {
             key: RouteKey::Session("s4".into()),
         };
         assert_eq!(held_cost(&too_long), 256);
+    }
+
+    // --- the agent's quota (OpenSpec change `agents-quota-status`) -------
+
+    const T: u64 = 1_797_570_000;
+
+    fn quota_pools(used: f64) -> Value {
+        json!({"pools": [{"poolId": "plan", "state": "available", "meters": [
+            {"meterId": "five_hour", "usedPercent": used, "window": "PT5H"}
+        ]}]})
+    }
+
+    /// A connection greeted by an agent that offers its quota.
+    fn offering() -> Connection {
+        let mut connection = Connection::new(Sharing::Shared);
+        let id = greeting(&mut connection);
+        let mut answer = greeted_answer();
+        answer["agentCapabilities"]["quota"] = json!({});
+        connection.route(&line(json!({"jsonrpc": "2.0", "id": id, "result": answer})));
+        assert!(connection.offers_quota());
+        connection
+    }
+
+    /// Routes `value` and reads its one line for the quota at `now`.
+    fn read_quota(connection: &mut Connection, value: Value, now: u64) -> (RouteKey, ConnectionRead) {
+        let routed = connection.route(&line(value));
+        assert_eq!(routed.len(), 1);
+        let read = connection.read_connection_line(&routed[0], now);
+        (routed[0].key.clone(), read)
+    }
+
+    #[test]
+    fn a_push_is_routed_to_the_connection_and_kept_for_every_member_and_a_joiner() {
+        let mut connection = offering();
+        let push = json!({"jsonrpc": "2.0", "method": "quota/status_update", "params": quota_pools(10.6)});
+        let (key, read) = read_quota(&mut connection, push.clone(), T);
+        assert_eq!(key, RouteKey::Connection);
+        let members: [(u32, &AgentSession); 0] = [];
+        assert_eq!(target(&key, members), Target::Connection);
+        let snapshot = read.quota.expect("a new snapshot");
+        assert_eq!(snapshot.pools[0].meters[0].share, Some(brindle_transcript::Share::from_tenths(106)));
+        assert_eq!(connection.quota(), Some(&snapshot), "kept for a member that joins");
+        assert!(read.write.is_empty());
+        // The same push again, later, changes nothing for the members.
+        let (_, again) = read_quota(&mut connection, push, T + 30);
+        assert_eq!(again.quota, None);
+        assert_eq!(connection.quota().map(|kept| kept.observed_at), Some(T + 30));
+        // An unreadable one keeps the last.
+        let (_, bad) = read_quota(&mut connection, json!({"jsonrpc": "2.0", "method": "quota/status_update", "params": "busy"}), T + 40);
+        assert_eq!((bad.quota, connection.quota().map(|kept| kept.observed_at)), (None, Some(T + 30)));
+        // A new one replaces it whole.
+        let (_, newer) = read_quota(&mut connection, json!({"jsonrpc": "2.0", "method": "quota/status_update", "params": {"pools": []}}), T + 50);
+        assert_eq!(newer.quota.map(|snapshot| snapshot.pools.len()), Some(0));
+    }
+
+    #[test]
+    fn a_greeted_offering_agent_is_asked_under_slot_0_and_its_answer_read() {
+        let mut connection = offering();
+        let line = connection.ask_quota(Ask::Greeted, T);
+        let sent: Value = serde_json::from_slice(&line).unwrap_or_default();
+        assert_eq!((sent["method"].as_str(), sent["params"].clone()), (Some("quota/status"), json!({})));
+        let id = sent["id"].as_u64().unwrap();
+        assert_eq!(Slot::of(id), Some(Slot::CONNECTION));
+        connection.wrote(&line);
+        assert!(connection.quota_in_flight());
+        assert_eq!(connection.quota_due(), Some(T + super::super::quota::QUOTA_TIMEOUT));
+        // A second ask meanwhile is folded into it.
+        assert!(connection.ask_quota(Ask::ClientAsked, T + 1).is_empty());
+        let (key, read) = read_quota(&mut connection, json!({"jsonrpc": "2.0", "id": id, "result": quota_pools(17.0)}), T + 2);
+        assert_eq!(key, RouteKey::Response(Slot::CONNECTION));
+        assert!(read.quota.is_some());
+        assert!(!connection.quota_in_flight());
+        // Asked again later: an error answer frees the slot and keeps the
+        // snapshot.
+        let line = connection.ask_quota(Ask::ClientAsked, T + 200);
+        let id = serde_json::from_slice::<Value>(&line).unwrap_or_default()["id"].as_u64().unwrap();
+        let (_, read) = read_quota(&mut connection, json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": "down"}}), T + 201);
+        assert_eq!(read.quota, None);
+        assert!(!connection.quota_in_flight());
+        assert!(connection.quota().is_some());
+    }
+
+    #[test]
+    fn an_agent_that_doesnt_offer_quota_is_never_asked_and_other_lines_are_left_alone() {
+        let mut connection = greeted();
+        assert!(!connection.offers_quota());
+        for ask in [Ask::Greeted, Ask::TurnEnded { began: T }, Ask::ClientAsked] {
+            assert!(connection.ask_quota(ask, T).is_empty(), "{ask:?}");
+        }
+        assert!(connection.tick_quota(T + 1000).is_empty());
+        // A slot-0 answer with nothing out (a close's) isn't read.
+        let (_, read) = read_quota(&mut connection, json!({"jsonrpc": "2.0", "id": 2, "result": quota_pools(1.0)}), T);
+        assert_eq!(read, ConnectionRead::default());
+        // A push is still kept, offered or not.
+        let (_, read) = read_quota(&mut connection, json!({"jsonrpc": "2.0", "method": "quota/status_update", "params": quota_pools(1.0)}), T);
+        assert!(read.quota.is_some());
+    }
+
+    #[test]
+    fn an_adopted_connection_starts_with_an_empty_watch_and_asks_after_a_turn() {
+        let connection = offering();
+        let mut adopted = Connection::from_parts(
+            Sharing::Shared,
+            connection.greeting().clone(),
+            2,
+            1,
+            VecDeque::new(),
+            0,
+            0,
+            false,
+            0,
+        );
+        assert!(adopted.offers_quota() && adopted.quota().is_none() && !adopted.quota_in_flight());
+        assert!(!adopted.ask_quota(Ask::TurnEnded { began: T }, T + 5).is_empty());
     }
 }

@@ -96,7 +96,7 @@ mod tests {
         let shows = |turn: TurnState| shown(&turn, &ready(), &QueueRow::None, Suggestions::On).is_some();
         assert!(shows(TurnState::Idle));
         assert!(shows(TurnState::Ended { stop: StopReason::EndTurn }));
-        assert!(shows(TurnState::Failed { message: "boom".into() }));
+        assert!(shows(TurnState::failed("boom")));
         assert!(!shows(TurnState::Working));
         assert!(!shows(TurnState::Blocked));
         assert!(!shows(TurnState::Cancelling));

@@ -1602,6 +1602,7 @@ const PURE_MODULES: &[&str] = &[
     "remote-agent/src/acp/scan.rs",
     "remote-agent/src/acp/rpc.rs",
     "remote-agent/src/acp/share.rs",
+    "remote-agent/src/acp/quota.rs",
     "remote-agent/src/acp/reduce/mod.rs",
     "remote-agent/src/acp/reduce/attach.rs",
     "remote-agent/src/acp/reduce/lifecycle.rs",

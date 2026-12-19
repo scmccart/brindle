@@ -56,7 +56,8 @@
 //! |   76 | `AGENT_GOAL`    | client → core | `req, session, action` (protocol 4)                            |
 //! |   77 | `AGENT_REPLY`   | client → core | `req, session, entry, reply` (protocol 4)                      |
 //! |   78 | `USAGE`         | client → core | `req, since?` (protocol 4)                                     |
-//! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?, usage?, manage?, background?` |
+//! |   81 | `QUOTA_READ`    | client → core | `req` (protocol 4)                                             |
+//! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?, usage?, manage?, background?, quota?` |
 //! |   33 | `ERROR`         | core → client | `req?, session?, message`                                      |
 //! |   34 | `SPAWNED`       | core → client | `req, session, pid, key?`                                      |
 //! |   35 | `EXIT`          | core → client | `session, code?`                                               |
@@ -73,6 +74,7 @@
 //! |   46 | `AGENT_FILES`   | core → client | `req, session, query, paths, partial?` (protocol 4)            |
 //! |   48 | `AGENT_FORKED`  | core → client | `req, session, conversation: {id, cwd}` (protocol 4)           |
 //! |   49 | `USAGE_LEDGER`  | core → client | `req, rows, limits, conversations, more?, kept_aside?, unsaved?` (protocol 4) |
+//! |   51 | `QUOTA`         | core → client | `req, limits` (protocol 4)                                     |
 //!
 //! The two directions share one number space: clients' messages are below
 //! 32 and from 64, the core's from 32 to 63.
@@ -310,6 +312,20 @@
 //!   the ledger couldn't be saved. A figure no agent reported is left out
 //!   ([`UsageFigures`]), never zero, and a cost is per currency. `ERROR`
 //!   answers a host with no ledger (no folder to keep it in).
+//! - Quota (OpenSpec change `agents-quota-status`, its design decision 7,
+//!   amending protocol 4 in place, the user's decision as its only
+//!   consumer): a core that takes `QUOTA_READ` says so with `WELCOME`'s
+//!   `quota`, set only on a connection that negotiated 4, and a client
+//!   sends it only to such a core. `QUOTA_READ` → `QUOTA` asks, with no
+//!   session, for fresh limits: the core asks each agent process that
+//!   offers ACP's quota and wasn't asked or heard from in the last minute,
+//!   and answers once each asked one has answered, or after 4 seconds,
+//!   with `limits` ([`UsageLimits`]) as `USAGE_LEDGER` carries them. A
+//!   quota snapshot's entry has `source` `quota`, which an older client
+//!   reads as a source it doesn't know. The conversation's quota rides in
+//!   its `Conversation` event's `details.quota`, and a turn refused at a
+//!   usage limit is a failed turn with `limit`, both optional fields of
+//!   the transcript.
 //! - Managing conversations (OpenSpec change
 //!   `agents-air-session-management`, its design decision 13, amending
 //!   protocol 4 in place before it shipped): a core that takes the four
@@ -454,6 +470,10 @@ pub const MSG_AGENT_REPLY: u8 = 77;
 /// Protocol 4 (`agents-usage-ledger`), sent only to a core whose `WELCOME`
 /// has `usage`.
 pub const MSG_USAGE: u8 = 78;
+/// Protocol 4 (`agents-quota-status`), sent only to a core whose `WELCOME`
+/// has `quota`: the first client number free after the designed changes'
+/// claims (79 and 80).
+pub const MSG_QUOTA_READ: u8 = 81;
 /// Protocol 4 (`agents-air-session-management`), sent only to a core whose
 /// `WELCOME` has `manage`, as are the next three.
 pub const MSG_AGENT_REWIND: u8 = 70;
@@ -493,6 +513,9 @@ pub const MSG_AGENT_FORKED: u8 = 48;
 /// Protocol 4 (`agents-usage-ledger`): the first core number free after
 /// `agents-air-session-management`'s claim (48).
 pub const MSG_USAGE_LEDGER: u8 = 49;
+/// Protocol 4 (`agents-quota-status`): the first core number free after
+/// `agents-git-status`'s claim (50).
+pub const MSG_QUOTA: u8 = 51;
 
 /// Bytes for one session: input from the client, output from the core.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -565,6 +588,10 @@ pub struct Welcome {
     /// set only on a connection that negotiated 4.
     #[serde(default, skip_serializing_if = "is_false")]
     pub background: bool,
+    /// The core takes `QUOTA_READ` (protocol 4, OpenSpec change
+    /// `agents-quota-status`); set only on a connection that negotiated 4.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub quota: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1753,6 +1780,28 @@ pub struct UsageLimits {
     pub value: serde_json::Value,
 }
 
+/// `QUOTA_READ` (protocol 4, OpenSpec change `agents-quota-status`,
+/// decision 7): fresh limits, answered by `QUOTA`. The core asks each of
+/// its agent processes that offers quota and wasn't asked or heard from in
+/// the last minute, and answers once each asked one has answered, or after
+/// 4 seconds. Sessionless, as `USAGE`; sent only to a core whose `WELCOME`
+/// has `quota`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuotaRead {
+    pub req: RequestId,
+}
+
+/// `QUOTA` (protocol 4, `agents-quota-status`): the answer to a
+/// `QUOTA_READ`, the limits the ledger then keeps, the same entries
+/// `USAGE_LEDGER`'s `limits` carries and within its budget. A quota
+/// snapshot's entry has `source` `quota`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Quota {
+    pub req: RequestId,
+    #[serde(default)]
+    pub limits: Vec<UsageLimits>,
+}
+
 /// `AGENT_PERMISSION` (protocol 4): the answer to the permission request in
 /// entry `entry`, the option chosen, or none to answer it cancelled.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2173,6 +2222,8 @@ pub enum ToCore {
     AgentReply(AgentReply),
     /// Protocol 4, to a core that offers it: read the usage ledger.
     Usage(Usage),
+    /// Protocol 4, to a core that offers it: fresh limits from the agents.
+    QuotaRead(QuotaRead),
     /// Protocol 4, to a core that offers it: rewind the conversation.
     AgentRewind(AgentRewind),
     /// Protocol 4, to a core that offers it: fork the conversation.
@@ -2233,6 +2284,7 @@ impl ToCore {
             Self::AgentClear(m) => wire::json(MSG_AGENT_CLEAR, m),
             Self::AgentReply(m) => wire::json(MSG_AGENT_REPLY, m),
             Self::Usage(m) => wire::json(MSG_USAGE, m),
+            Self::QuotaRead(m) => wire::json(MSG_QUOTA_READ, m),
             Self::AgentRewind(m) => wire::json(MSG_AGENT_REWIND, m),
             Self::AgentFork(m) => wire::json(MSG_AGENT_FORK, m),
             Self::AgentArchive(m) => wire::json(MSG_AGENT_ARCHIVE, m),
@@ -2295,6 +2347,7 @@ impl ToCore {
             MSG_AGENT_CLEAR => Self::AgentClear(wire::from_json("AGENT_CLEAR", frame)?),
             MSG_AGENT_REPLY => Self::AgentReply(wire::from_json("AGENT_REPLY", frame)?),
             MSG_USAGE => Self::Usage(wire::from_json("USAGE", frame)?),
+            MSG_QUOTA_READ => Self::QuotaRead(wire::from_json("QUOTA_READ", frame)?),
             MSG_AGENT_REWIND => Self::AgentRewind(wire::from_json("AGENT_REWIND", frame)?),
             MSG_AGENT_FORK => Self::AgentFork(wire::from_json("AGENT_FORK", frame)?),
             MSG_AGENT_ARCHIVE => Self::AgentArchive(wire::from_json("AGENT_ARCHIVE", frame)?),
@@ -2340,6 +2393,8 @@ pub enum ToClient {
     UsageLedger(UsageLedger),
     /// Protocol 4: the answer to an `AGENT_FORK`.
     AgentForked(AgentForked),
+    /// Protocol 4: the answer to a `QUOTA_READ`.
+    Quota(Quota),
 }
 
 impl ToClient {
@@ -2372,6 +2427,7 @@ impl ToClient {
             Self::Dirs(m) => wire::json(MSG_DIRS, m),
             Self::UsageLedger(m) => wire::json(MSG_USAGE_LEDGER, m),
             Self::AgentForked(m) => wire::json(MSG_AGENT_FORKED, m),
+            Self::Quota(m) => wire::json(MSG_QUOTA, m),
         }
     }
 
@@ -2406,6 +2462,7 @@ impl ToClient {
             MSG_DIRS => Self::Dirs(wire::from_json("DIRS", frame)?),
             MSG_USAGE_LEDGER => Self::UsageLedger(wire::from_json("USAGE_LEDGER", frame)?),
             MSG_AGENT_FORKED => Self::AgentForked(wire::from_json("AGENT_FORKED", frame)?),
+            MSG_QUOTA => Self::Quota(wire::from_json("QUOTA", frame)?),
             other => return Err(wire::unknown_type("core-to-client", other)),
         })
     }
@@ -2811,6 +2868,8 @@ pub(crate) mod samples {
             ToCore::AgentGoal(AgentGoal { req: 47, session: 9, action: GoalAction::Pause }),
             ToCore::AgentGoal(AgentGoal { req: 48, session: 9, action: GoalAction::Resume }),
             ToCore::AgentGoal(AgentGoal { req: 49, session: 9, action: GoalAction::Clear }),
+            // `agents-quota-status`.
+            ToCore::QuotaRead(QuotaRead { req: 50 }),
         ]
     }
 
@@ -2872,6 +2931,7 @@ pub(crate) mod samples {
                 usage: false,
                 manage: false,
                 background: false,
+                quota: false,
             }),
             ToClient::Welcome(Welcome {
                 protocol: 4,
@@ -2885,6 +2945,7 @@ pub(crate) mod samples {
                 usage: true,
                 manage: true,
                 background: true,
+                quota: true,
             }),
             ToClient::Error(ErrorMessage {
                 req: Some(2),
@@ -3127,6 +3188,9 @@ pub(crate) mod samples {
             }),
             ToClient::UsageLedger(usage_ledger()),
             ToClient::UsageLedger(UsageLedger { req: 37, ..Default::default() }),
+            // `agents-quota-status`.
+            ToClient::Quota(Quota { req: 38, limits: usage_ledger().limits }),
+            ToClient::Quota(Quota { req: 39, limits: Vec::new() }),
         ]
     }
 }
@@ -3159,6 +3223,7 @@ mod tests {
             .chain([MSG_AGENT_RETRY, MSG_AGENT_CLEAR, MSG_AGENT_REPLY, MSG_USAGE])
             .chain(MSG_AGENT_REWIND..=MSG_AGENT_RENAME)
             .chain(MSG_AGENT_WATCH..=MSG_AGENT_GOAL)
+            .chain([MSG_QUOTA_READ])
         {
             assert!(types.contains(&expected), "no sample of type {expected}");
         }
@@ -3173,7 +3238,8 @@ mod tests {
             assert_eq!(&ToClient::decode(&frame).unwrap(), message);
         }
         assert!(types.contains(&MSG_DATA));
-        for expected in MSG_WELCOME..=MSG_USAGE_LEDGER {
+        // 50 is `agents-git-status`'s.
+        for expected in (MSG_WELCOME..=MSG_USAGE_LEDGER).chain([MSG_QUOTA]) {
             assert!(types.contains(&expected), "no sample of type {expected}");
         }
     }
@@ -3921,6 +3987,7 @@ mod tests {
             usage: false,
             manage: false,
             background: false,
+            quota: false,
         };
         assert_eq!(
             ToClient::Welcome(welcome(false)).encode().unwrap().payload,
@@ -3982,6 +4049,27 @@ mod tests {
             background.payload,
             br#"{"protocol":4,"core_version":"0.4.0","core_build":"b","pid":1,"holder_protocols":[3],"background":true}"#
         );
+        // `quota` (`agents-quota-status`) is left out when false.
+        let quota = ToClient::Welcome(Welcome { quota: true, ..welcome(false) }).encode().unwrap();
+        assert_eq!(
+            quota.payload,
+            br#"{"protocol":4,"core_version":"0.4.0","core_build":"b","pid":1,"holder_protocols":[3],"quota":true}"#
+        );
+        assert_eq!(
+            ToCore::QuotaRead(QuotaRead { req: 4 }).encode().unwrap().payload,
+            br#"{"req":4}"#
+        );
+        assert_eq!(
+            ToClient::Quota(Quota { req: 4, limits: Vec::new() }).encode().unwrap().payload,
+            br#"{"req":4,"limits":[]}"#
+        );
+        // `limits` may be left out; the id is required.
+        let bare = Frame::new(MSG_QUOTA, br#"{"req":4}"#.to_vec()).unwrap();
+        assert_eq!(ToClient::decode(&bare).unwrap(), ToClient::Quota(Quota { req: 4, limits: Vec::new() }));
+        for (kind, payload) in [(MSG_QUOTA_READ, &br#"{}"#[..]), (MSG_QUOTA, br#"{"limits":[]}"#)] {
+            let frame = Frame::new(kind, payload.to_vec()).unwrap();
+            assert!(ToCore::decode(&frame).is_err() && ToClient::decode(&frame).is_err());
+        }
         // A query left out is empty; the ids are required.
         let frame = Frame::new(MSG_AGENT_FIND_FILES, br#"{"req":4,"session":5}"#.to_vec()).unwrap();
         assert_eq!(

@@ -37,6 +37,10 @@
 //!   [`SetsOption`] `sets` on a command, and [`Event::PlanAppended`];
 //!   `agents-usage-codex`, its design decision 6: the optional
 //!   `files` map in a conversation's [`SessionDetails`];
+//!   `agents-quota-status`, its design decisions 3 and 5: the optional
+//!   [`QuotaSnapshot`] `quota` in a conversation's [`SessionDetails`] and
+//!   the optional [`LimitHit`] `limit` on a failed turn, amending the
+//!   released protocol 4 in place by the user's rule;
 //!   `agents-form-elicitation`, its design decision 7: [`Entry::Question`]
 //!   and [`Event::Replied`], and, its decision 14, [`Event::AgentTurn`];
 //!   `agents-air-session-management`, its design decision 13:
@@ -71,6 +75,7 @@ pub mod form;
 mod list_pages;
 mod output;
 mod page;
+mod quota;
 
 #[cfg(test)]
 mod fuzz;
@@ -95,6 +100,11 @@ pub use event::{
     MessagePhase, SetsOption,
     Choice, Field, FieldKind, Form, FormValue, OtherAnswer, QuestionOutcome, TextFormat,
     Point, PointUse,
+    LimitHit,
+};
+pub use quota::{
+    Amounts, MeterStatus, Nano, PoolState, QuotaMeter, QuotaPool, QuotaSnapshot, QuotaSource, Share, Unit,
+    WindowLength, parse_rfc3339,
 };
 pub use background::{
     BackgroundTask, Child, ChildEnd, ChildLog, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, Thread,

@@ -231,8 +231,23 @@ impl Step<'_> {
         }));
     }
 
-    /// The agent's limits as it sent them.
+    /// The agent's quota for the ledger (OpenSpec change
+    /// `agents-quota-status`, decision 6), as the conversation keeps it.
+    pub(super) fn report_quota(&mut self, snapshot: &brindle_transcript::QuotaSnapshot) {
+        self.push_limits(LimitSource::Quota, snapshot.to_value());
+    }
+
+    /// The agent's other limits as it sent them: kept with the conversation
+    /// only, not reported, when its process offered quota (decision 6), so
+    /// a fallback never replaces the quota in the ledger.
     fn report_limits(&mut self, source: LimitSource, value: Value) {
+        if self.s.quota_offered {
+            return;
+        }
+        self.push_limits(source, value);
+    }
+
+    fn push_limits(&mut self, source: LimitSource, value: Value) {
         self.out.usage.push(UsageReport::Limits(LimitsReport {
             profile: None,
             agent: self.s.usage.agent.clone(),
@@ -479,6 +494,44 @@ mod tests {
         let out = agent.feed(&usage_update(0.4553, &moved));
         assert!(figures_reports(&out).is_empty());
         assert_eq!(limits_reports(&out).len(), 1);
+    }
+
+    /// The agent's quota (OpenSpec change `agents-quota-status`, decision
+    /// 6): the conversation sent with it and the ledger told, once per
+    /// change; for a process offering quota, Claude's fallback is kept in
+    /// the conversation only.
+    #[test]
+    fn a_quota_snapshot_sets_the_conversation_and_reports_once_and_fallbacks_stay_out_of_the_ledger() {
+        let mut agent = named("@agentclientprotocol/claude-agent-acp", json!({}));
+        agent.s.quota_offered = true;
+        let params = json!({"pools": [{"poolId": "plan", "meters": [{"meterId": "five_hour", "usedPercent": 10.6}]}]});
+        let snapshot = match crate::acp::dialect::Dialect::newest().quota_snapshot(&params, 1_797_570_000) {
+            crate::acp::forms::QuotaRead::Read(snapshot) => snapshot,
+            crate::acp::forms::QuotaRead::Unreadable => panic!("reads"),
+        };
+        let out = agent.step(Input::Quota(&snapshot));
+        let conversations: Vec<&brindle_transcript::Conversation> = out
+            .events
+            .iter()
+            .filter_map(|event| {
+                if let brindle_transcript::Event::Conversation { conversation } = event { Some(conversation) } else { None }
+            })
+            .collect();
+        assert_eq!(conversations.len(), 1);
+        assert_eq!(conversations[0].details.quota.as_ref(), Some(&snapshot));
+        let sent = limits_reports(&out);
+        assert_eq!((sent.len(), sent[0].source), (1, LimitSource::Quota));
+        assert_eq!(sent[0].value, snapshot.to_value());
+        // The same snapshot: nothing.
+        let again = agent.step(Input::Quota(&snapshot));
+        assert!(again.events.is_empty() && again.usage.is_empty(), "{:?}", again.events);
+        // Claude's own limits go to the conversation, not the ledger.
+        let out = agent.feed(&update(json!({"sessionUpdate": "usage_update", "used": 1, "size": 2,
+            "_meta": {"_claude/rateLimit": {"status": "allowed"}}})));
+        assert!(limits_reports(&out).is_empty());
+        assert!(agent.s.transcript.conversation().is_some_and(|conversation| {
+            conversation.details.usage.get("_meta").is_some() && conversation.details.quota.is_some()
+        }));
     }
 
     /// A load's replayed usage is an earlier process's: not reported.

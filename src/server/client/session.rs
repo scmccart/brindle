@@ -858,6 +858,7 @@ mod tests {
                 usage: false,
                 manage: false,
                 background: false,
+                quota: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -914,6 +915,7 @@ mod tests {
                 usage: false,
                 manage: false,
                 background: false,
+                quota: false,
             };
             send(&mut stream, ToClient::Welcome(welcome));
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -1068,6 +1070,7 @@ mod tests {
                     usage: false,
                     manage: false,
                     background: false,
+                    quota: false,
                 };
                 send(stream, ToClient::Welcome(welcome));
             };

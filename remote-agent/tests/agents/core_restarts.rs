@@ -167,7 +167,7 @@ fn a_truncated_tail_fails_the_turn_and_holds_the_waiting_prompt() {
     let log = client.transcript_until(id, "has the prompt held", slot_is(held("two", HoldReason::OutputLost)));
     assert_eq!(
         *log.turn(),
-        TurnState::Failed { message: "output was lost while the terminal server restarted".into() }
+        TurnState::failed("output was lost while the terminal server restarted")
     );
     assert!(says(&log).iter().all(|line| !line.contains("lost words")), "{:?}", says(&log));
     let notices = notices(&log);
@@ -228,7 +228,7 @@ fn a_truncated_tail_cancels_the_turn_it_failed() {
     let log = client.transcript_until(id, "has the prompt held", slot_is(held("two", HoldReason::OutputLost)));
     assert_eq!(
         *log.turn(),
-        TurnState::Failed { message: "output was lost while the terminal server restarted".into() }
+        TurnState::failed("output was lost while the terminal server restarted")
     );
     assert!(permissions(&log).iter().all(|(_, entry)| !matches!(entry, Entry::Permission { outcome: None, .. })));
 

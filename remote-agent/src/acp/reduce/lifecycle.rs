@@ -1,7 +1,7 @@
 use brindle_remote_protocol::client::{OptionValue, Suggestions};
 use brindle_transcript::{
-    AgentState, Continuation, Conversation, Event, HoldReason, NoticeLevel, NoticeWeight, QuestionOutcome, Slot,
-    StartStage, StopReason, TurnState, clean,
+    AgentState, Continuation, Conversation, Event, HoldReason, LimitHit, NoticeLevel, NoticeWeight, QuestionOutcome,
+    Slot, StartStage, StopReason, TurnState, clean,
 };
 
 use crate::acp::forms::{Continued, Failure, Offered};
@@ -274,14 +274,20 @@ enum Opened {
 pub(super) enum Ending {
     Stop(StopReason),
     Failed(String),
+    /// The agent refused the prompt at a usage limit, with its message and
+    /// the limit it named (OpenSpec change `agents-quota-status`, decision
+    /// 5).
+    Refused(String, LimitHit),
 }
 
 impl Ending {
     pub(super) fn state(&self) -> TurnState {
         match self {
             Self::Stop(stop) => TurnState::Ended { stop: stop.clone() },
-            Self::Failed(message) => TurnState::Failed {
+            Self::Failed(message) => TurnState::failed(message.clone()),
+            Self::Refused(message, limit) => TurnState::Failed {
                 message: message.clone(),
+                limit: Some(limit.clone()),
             },
         }
     }
@@ -371,9 +377,7 @@ impl Step<'_> {
             self.hold_waiting(HoldReason::AgentStopped);
             if self.running() {
                 self.s.process.run = None;
-                self.turn(TurnState::Failed {
-                    message: "the agent exited".to_owned(),
-                });
+                self.turn(TurnState::failed("the agent exited"));
             }
             self.agent(state);
         }
@@ -583,9 +587,7 @@ impl Step<'_> {
         self.s.process.run = None;
         self.hold_waiting(HoldReason::AgentStopped);
         if self.running() {
-            self.turn(TurnState::Failed {
-                message: "ACP handling failed".to_owned(),
-            });
+            self.turn(TurnState::failed("ACP handling failed"));
         }
         self.agent(AgentState::Failed {
             message: bound(format!("ACP handling failed: {}", clean(reason))),
@@ -1074,7 +1076,7 @@ impl Step<'_> {
         // The same ACP session keeps its title, usage and details (a
         // login's restart, a continue by resume or load); a new one has
         // none yet (`agents-session-info` decisions 3 and 14).
-        let (title, usage, details) = self
+        let (title, usage, mut details) = self
             .s
             .transcript
             .conversation()
@@ -1082,6 +1084,9 @@ impl Step<'_> {
             .map_or_else(Default::default, |conversation| {
                 (conversation.title.clone(), conversation.usage, conversation.details.clone())
             });
+        // The agent's quota is the account's, whichever conversation
+        // (`agents-quota-status`, decision 8).
+        details.quota = self.opening_quota();
         // The plans are the conversation's too (`agents-plans` decisions 11
         // and 12): a new conversation, or a continue into another than the
         // log's, has none yet. A continue into a fresh log keeps what its
@@ -2330,9 +2335,7 @@ mod tests {
         agent.exit();
         assert_eq!(
             *agent.turn_state(),
-            TurnState::Failed {
-                message: "the agent exited".into()
-            }
+            TurnState::failed("the agent exited")
         );
         let before = agent.sent.len();
         let id = agent.restart();
@@ -2493,9 +2496,7 @@ mod tests {
         assert_eq!(*agent.slot(), held("next", HoldReason::AgentStopped));
         assert_eq!(
             *agent.turn_state(),
-            TurnState::Failed {
-                message: "the agent exited".into()
-            }
+            TurnState::failed("the agent exited")
         );
         assert_eq!(
             *agent.agent_state(),

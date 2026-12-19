@@ -26,7 +26,9 @@
 //!   session's dialect and takes each line from it.
 //! - [`share`]: one agent process's connection, shared by its members (OpenSpec
 //!   change `agents-shared-process`): the greeting sent once, request id
-//!   slots, each line routed to its member, fork records and the input room.
+//!   slots, each line routed to its member, fork records and the input room,
+//!   and the agent's quota (OpenSpec change `agents-quota-status`).
+//! - [`quota`]: when the process is asked for its quota ([`quota::QuotaWatch`]).
 //! - [`reduce`]: the reducer ([`reduce::step`] over a [`reduce::AgentSession`]),
 //!   which turns the agent's stdout, the client's commands and the holder's
 //!   events into transcript events, stdin bytes, replies and checkpoints.
@@ -47,6 +49,7 @@ pub mod forms;
 pub mod limits;
 pub mod lines;
 pub mod plain;
+pub mod quota;
 pub mod reduce;
 pub mod rpc;
 pub mod scan;

@@ -3291,7 +3291,7 @@ fn failed_turn(f: &mut Fixture) {
         added(1, user("hi")),
         working(),
         added(2, Entry::Failure(failure_record(1, "Rate limit reached", Some("Try again later.")))),
-        Event::Turn { state: TurnState::Failed { message: "Rate limit reached".into() } },
+        Event::Turn { state: TurnState::failed("Rate limit reached") },
     ]);
 }
 

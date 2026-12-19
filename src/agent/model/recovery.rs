@@ -336,7 +336,7 @@ mod tests {
         ]);
         zone.feed(&[
             queue(held(HoldReason::AgentStopped)),
-            turn(TurnState::Failed { message: "the agent exited".into() }),
+            turn(TurnState::failed("the agent exited")),
             agent_state(exited()),
         ]);
         let unavailable = |model: &ChatModel| match model.queue() {

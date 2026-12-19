@@ -530,8 +530,78 @@ fn turn(rng: &mut XorShift) -> TurnState {
         2 => TurnState::Blocked,
         3 => TurnState::Cancelling,
         4 => TurnState::Ended { stop: stop(rng) },
-        _ => TurnState::Failed { message: text(rng) },
+        _ => TurnState::Failed { message: text(rng), limit: limit_hit(rng) },
     }
+}
+
+/// A refused turn's limit, or none (`agents-quota-status` decision 5),
+/// drawn from a generator of its own seeded from `rng`'s state without
+/// advancing it, so the seeded streams other tests were tuned on stay.
+fn limit_hit(rng: &XorShift) -> Option<LimitHit> {
+    let mut own = XorShift::new(rng.0 ^ 0x1141_7000_0000_0001);
+    own.chance(2).then(|| LimitHit {
+        pool: own.chance(2).then(|| text(&mut own)),
+        meter: own.chance(2).then(|| text(&mut own)),
+        resets_at: own.chance(2).then(|| own.next() >> 20),
+    })
+}
+
+/// An agent's quota, or none (`agents-quota-status` decision 3), from its
+/// own generator as [`limit_hit`]'s.
+pub(crate) fn quota(rng: &XorShift) -> Option<QuotaSnapshot> {
+    let mut own = XorShift::new(rng.0 ^ 0x9407_a000_0000_0001);
+    if !own.chance(2) {
+        return None;
+    }
+    let own = &mut own;
+    let windows = |own: &mut XorShift| match own.below(5) {
+        0 => WindowLength::Unstated,
+        1 => WindowLength::Minutes(own.below(100_000) as u64 + 1),
+        2 => WindowLength::Months(own.below(24) as u32 + 1),
+        3 => WindowLength::parse(&text(own)),
+        _ => WindowLength::Minutes(300),
+    };
+    let extra = |own: &mut XorShift| {
+        let mut map = serde_json::Map::new();
+        if own.chance(3) {
+            map.insert(text(own), json!({"x": own.below(9)}));
+        }
+        map
+    };
+    let pools = (0..own.below(4))
+        .map(|_| QuotaPool {
+            id: text(own),
+            label: own.chance(2).then(|| text(own)),
+            description: own.chance(3).then(|| text(own)),
+            url: own.chance(3).then(|| text(own)),
+            state: PoolState::from(text(own)),
+            meters: (0..own.below(3))
+                .map(|_| QuotaMeter {
+                    id: text(own),
+                    label: own.chance(2).then(|| text(own)),
+                    window: windows(own),
+                    share: own.chance(2).then(|| Share::from_tenths(own.below(2000) as u32)),
+                    amounts: own.chance(3).then(|| Amounts {
+                        used_nano: own.chance(2).then(|| Nano::new(own.next() >> 8)),
+                        limit_nano: own.chance(2).then(|| Nano::new(own.next() >> 8)),
+                        remaining_nano: own.chance(2).then(|| Nano::new(own.next() >> 8)),
+                        unit: Unit::from(text(own)),
+                    }),
+                    resets_at: own.chance(2).then(|| own.next() >> 30),
+                    status: MeterStatus::from(text(own)),
+                    extra: extra(own),
+                })
+                .collect(),
+            extra: extra(own),
+        })
+        .collect();
+    Some(QuotaSnapshot {
+        source: QuotaSource::from(text(own)),
+        observed_at: own.next() >> 30,
+        pools,
+        extra: extra(own),
+        omitted: if own.chance(4) { own.below(8) as u32 } else { 0 },
+    })
 }
 
 fn agent_turn(rng: &mut XorShift) -> AgentTurn {
@@ -662,6 +732,7 @@ fn details(rng: &mut XorShift) -> SessionDetails {
         usage: raw(rng),
         files,
         omitted: if rng.chance(4) { rng.below(8) as u64 } else { 0 },
+        quota: quota(rng),
     }
 }
 
@@ -1484,6 +1555,36 @@ fn mutated(rng: &mut XorShift, value: &mut Value) {
         }
         _ => *value = random_json(rng, 2),
     }
+}
+
+/// `QuotaSnapshot::from_value` (`agents-quota-status`), as the client reads
+/// a ledger's limits: never a panic, and what decodes round-trips.
+#[test]
+fn the_quota_decoder_never_panics_on_random_or_mutated_values() {
+    let mut rng = XorShift::new(0x9407_0001);
+    let (mut decoded, mut refused) = (0usize, 0usize);
+    for _ in 0..3000 {
+        let value = match quota(&rng) {
+            Some(snapshot) if !rng.chance(4) => {
+                let mut value = snapshot.to_value();
+                mutated(&mut rng, &mut value);
+                value
+            }
+            Some(_) | None => random_json(&mut rng, 4),
+        };
+        rng.next();
+        match QuotaSnapshot::from_value(&value) {
+            Ok(snapshot) => {
+                assert_eq!(QuotaSnapshot::from_value(&snapshot.to_value()), Ok(snapshot));
+                decoded += 1;
+            }
+            Err(error) => {
+                assert!(!error.to_string().is_empty());
+                refused += 1;
+            }
+        }
+    }
+    assert!(decoded > 0 && refused > 0, "{decoded} decoded, {refused} refused");
 }
 
 #[test]

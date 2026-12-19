@@ -120,12 +120,10 @@ fn an_over_long_prompt_answer_fails_the_turn_with_its_size() {
     assert_eq!(recorded(&record).last().map(|sent| sent["id"].clone()), Some(json!(PROMPT_ID)));
     assert_eq!(
         *log.turn(),
-        TurnState::Failed {
-            message: format!(
-                "the agent's answer to the prompt was {} bytes, over the 8 MiB limit",
-                long_len(head, &tail)
-            )
-        }
+        TurnState::failed(format!(
+            "the agent's answer to the prompt was {} bytes, over the 8 MiB limit",
+            long_len(head, &tail)
+        ))
     );
     assert!(notices(&log).iter().all(|notice| !notice.contains("was dropped")), "{:?}", notices(&log));
 }
@@ -145,7 +143,7 @@ fn a_prompt_answered_with_both_result_and_error_fails_the_turn() {
     assert_eq!(recorded(&record).last().map(|sent| sent["id"].clone()), Some(json!(PROMPT_ID)));
     assert_eq!(
         *log.turn(),
-        TurnState::Failed { message: "the agent's answer to the prompt isn't one Brindle can read".into() }
+        TurnState::failed("the agent's answer to the prompt isn't one Brindle can read")
     );
 }
 
