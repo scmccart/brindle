@@ -11,7 +11,9 @@
 
 use std::collections::BTreeMap;
 
-use brindle_remote_protocol::client::{UsageFigures, UsageLedger, UsageLimits};
+use brindle_remote_protocol::client::{QuotaReader, UsageFigures, UsageLedger, UsageLimits, names_agy};
+
+use crate::config::{Config, ProfileKind};
 
 use crate::agent::model::{
     EpochSeconds, LimitWindow, STALE_AFTER, SectionPool, Spend, WindowStatus, claude_limits, codex_limits, cost_label,
@@ -199,6 +201,35 @@ pub enum LimitsRead {
     /// A source this build doesn't know, or a value its parser reads
     /// nothing from, named by its source.
     Unread { source: String },
+    /// No read of the profile's limits was ever kept: only its failure
+    /// (OpenSpec change `agents-usage-antigravity`, decision 5).
+    NoRead,
+}
+
+/// A profile's last read of its limits that failed, as the section shows
+/// it (`agents-usage-antigravity`, decision 5): when, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownFailure {
+    pub at: EpochSeconds,
+    pub reason: String,
+}
+
+/// The Antigravity profiles (their program is `agy`) of `config` whose
+/// agents run on `host`, as the readers the section's `QUOTA_READ` names
+/// (OpenSpec change `agents-usage-antigravity`, decision 4): each with its
+/// program and its own `env`, which the host puts over its own. A profile
+/// whose remote can't be used targets no host.
+pub fn quota_readers(config: &Config, host: &Host) -> Vec<QuotaReader> {
+    config
+        .profiles
+        .iter()
+        .filter(|profile| profile.kind() == ProfileKind::Agent)
+        .filter(|profile| Host::of(config, profile).is_ok_and(|on| on == *host))
+        .filter_map(|profile| {
+            let program = profile.command.as_deref().filter(|program| names_agy(program))?;
+            Some(QuotaReader { profile: profile.name.clone(), program: program.to_owned(), env: profile.env.clone() })
+        })
+        .collect()
 }
 
 /// One pool of a quota as the section shows it.
@@ -224,6 +255,8 @@ pub struct ShownLimits {
     /// decision 9).
     pub old: bool,
     pub read: LimitsRead,
+    /// The profile's last read that failed, beside what was last read.
+    pub failed: Option<ShownFailure>,
 }
 
 impl UsageModel {
@@ -347,13 +380,19 @@ impl UsageModel {
             let HostAnswer::Answered(ledger) = &host.answer else { continue };
             for limits in host.fresh.as_ref().unwrap_or(&ledger.limits) {
                 let title = ledger.rows.iter().find(|row| row.agent == limits.agent).and_then(|row| row.title.as_deref());
+                let read = read_limits(limits, now);
                 shown.push(ShownLimits {
                     host: index,
                     profile: profile_label(limits.profile.as_deref()),
                     agent: agent_label(&limits.agent, title),
                     reported_at: EpochSeconds(limits.reported_at),
-                    old: now.0.saturating_sub(limits.reported_at) > STALE_AFTER,
-                    read: read_limits(limits, now),
+                    // A failure alone has no read to be old.
+                    old: read != LimitsRead::NoRead && now.0.saturating_sub(limits.reported_at) > STALE_AFTER,
+                    read,
+                    failed: limits
+                        .failed
+                        .as_ref()
+                        .map(|failed| ShownFailure { at: EpochSeconds(failed.at), reason: failed.reason.clone() }),
                 });
             }
         }
@@ -370,6 +409,9 @@ type RowKey<'a> = (Option<&'a str>, &'a str, Option<&'a str>);
 fn read_limits(limits: &UsageLimits, now: EpochSeconds) -> LimitsRead {
     let unread = || LimitsRead::Unread { source: limits.source.clone() };
     let expired = |window: LimitWindow| ShownWindow { expired: window.resets_at.is_some_and(|reset| reset <= now), window };
+    if limits.value.is_null() && limits.failed.is_some() {
+        return LimitsRead::NoRead;
+    }
     if limits.source == "quota" {
         let Ok(quota) = QuotaSnapshot::from_value(&limits.value) else { return unread() };
         let pools = section_pools(&quota, &limits.agent)
@@ -1013,6 +1055,66 @@ mod tests {
         );
         let broken = UsageLimits { value: json!("not a snapshot"), ..quota_report(CLAUDE, NOW.0, 1) };
         assert_eq!(read_limits(&broken, NOW), LimitsRead::Unread { source: "quota".into() });
+    }
+
+    /// `agents-usage-antigravity` decision 5, the spec's "A failed read": a
+    /// failure beside the last kept read shows with it, the read still
+    /// shown; one with no read kept shows alone, never marked old.
+    #[test]
+    fn a_failed_read_shows_beside_the_last_read_or_alone() {
+        use brindle_remote_protocol::client::LimitsFailure;
+        let failure = LimitsFailure { at: NOW.0 - 30, reason: "retrieving quota summary: offline".into() };
+        let kept = UsageLimits {
+            profile: Some("Antigravity".into()),
+            failed: Some(failure.clone()),
+            ..quota_report("Antigravity ACP Server", NOW.0 - 8 * 3_600, 100)
+        };
+        let alone = UsageLimits {
+            profile: Some("Antigravity work".into()),
+            agent: "agy".into(),
+            source: "quota".into(),
+            reported_at: failure.at,
+            value: serde_json::Value::Null,
+            failed: Some(failure.clone()),
+        };
+        let answered = UsageLedger { limits: vec![kept, alone], ..UsageLedger::default() };
+        let mut model = UsageModel::default();
+        let asked = model.ask(vec![(Host::Local, HostAnswer::Waiting)]);
+        model.answer(asked, &Host::Local, HostAnswer::Answered(answered));
+        let limits = model.limits(NOW);
+        let shown = ShownFailure { at: EpochSeconds(failure.at), reason: failure.reason.clone() };
+        assert!(matches!(limits[0].read, LimitsRead::Pools { .. }), "the last read stays: {:?}", limits[0].read);
+        assert_eq!((limits[0].failed.as_ref(), limits[0].old), (Some(&shown), true));
+        assert_eq!((&limits[1].read, limits[1].failed.as_ref(), limits[1].old), (&LimitsRead::NoRead, Some(&shown), false));
+        assert_eq!(limits[1].profile, "Antigravity work");
+    }
+
+    /// `agents-usage-antigravity` decision 4: the section names each
+    /// Antigravity agent profile targeting the host, with its program and
+    /// `env`; not another agent's, a terminal's, or another host's.
+    #[test]
+    fn the_readers_are_the_hosts_antigravity_profiles() {
+        let config = crate::config::Config::parse(
+            "[remotes.a8]\ntype = \"ssh\"\nhost = \"a8\"\n\n\
+             [[profiles]]\nname = \"Antigravity\"\ntype = \"agent\"\ncommand = \"agy\"\nargs = [\"acp\"]\nenv = { AGY_HOME = \"/w\" }\n\n\
+             [[profiles]]\nname = \"Antigravity on A8\"\ntype = \"agent\"\ncommand = \"/opt/bin/agy\"\nremote = \"a8\"\n\n\
+             [[profiles]]\nname = \"Claude\"\ntype = \"agent\"\ncommand = \"claude-agent-acp\"\n\n\
+             [[profiles]]\nname = \"Shell\"\ncommand = \"agy\"\n",
+        )
+        .unwrap()
+        .config;
+        let local = quota_readers(&config, &Host::Local);
+        assert_eq!(
+            local,
+            [QuotaReader {
+                profile: "Antigravity".into(),
+                program: "agy".into(),
+                env: BTreeMap::from([("AGY_HOME".to_string(), "/w".to_string())]),
+            }]
+        );
+        let a8 = Host::of(&config, &config.profiles[1]).unwrap();
+        let remote = quota_readers(&config, &a8);
+        assert_eq!(remote.iter().map(|reader| reader.profile.as_str()).collect::<Vec<_>>(), ["Antigravity on A8"]);
     }
 
     /// `agents-quota-status` decision 10, the spec's "A fresh read" and

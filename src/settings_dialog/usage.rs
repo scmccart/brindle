@@ -92,12 +92,16 @@ fn read_ledger(host: &Host, local: &LocalServer, since: Option<u32>) -> HostAnsw
 /// read used (this machine's made by it, a remote's never made here);
 /// none from a core that doesn't offer it or didn't answer, whose ledger's
 /// limits then stand. Blocks: on the background executor only.
-fn read_quota(host: &Host, local: &LocalServer) -> Option<Vec<brindle_remote_protocol::client::UsageLimits>> {
+fn read_quota(
+    host: &Host,
+    local: &LocalServer,
+    readers: Vec<brindle_remote_protocol::client::QuotaReader>,
+) -> Option<Vec<brindle_remote_protocol::client::UsageLimits>> {
     let connection = match host {
         Host::Local => client::shared(host, local).ok()?,
         Host::Remote { .. } => client::existing(host)?,
     };
-    connection.quota_within(None, Vec::new(), Some(USAGE_WAIT)).ok().map(|quota| quota.limits)
+    connection.quota_within(None, readers, Some(USAGE_WAIT)).ok().map(|quota| quota.limits)
 }
 
 impl SettingsDialog {
@@ -117,6 +121,12 @@ impl SettingsDialog {
         let asked = self.model.usage.ask(hosts);
         let local = cx.try_global::<LocalServer>().cloned();
         for host in asking {
+            // The host's Antigravity profiles, whose limits it reads with
+            // `agy` (`agents-usage-antigravity`, decision 4).
+            let readers = cx
+                .try_global::<crate::settings::Settings>()
+                .map(|settings| usage_model::quota_readers(&settings.config, &host))
+                .unwrap_or_default();
             let (local, quota_local) = (local.clone(), local.clone());
             let ask = host.clone();
             let task = cx.background_executor().spawn(async move {
@@ -138,7 +148,7 @@ impl SettingsDialog {
                     current
                 });
                 let Some((ask, local)) = quota.filter(|_| current.unwrap_or(false)).zip(quota_local) else { return };
-                let limits = cx.background_executor().spawn(async move { read_quota(&ask, &local) }).await;
+                let limits = cx.background_executor().spawn(async move { read_quota(&ask, &local, readers) }).await;
                 if let Some(limits) = limits {
                     this.update(cx, |this, cx| {
                         if this.model.usage.quota_answer(asked, &host, limits) {
@@ -377,14 +387,35 @@ fn pool_items(ix: usize, at: usize, who: &str, when: &str, shown: &ShownPool, no
 
 /// The items for one profile's reported limits: one per window, its share
 /// as a bar, or one saying the report couldn't be read; Codex's balance
-/// when it sent a number.
+/// when it sent a number. A profile whose last read failed (OpenSpec change
+/// `agents-usage-antigravity`, decision 5) shows why in an Alert first,
+/// in one ItemGroup with what was last read.
 fn limit_items(ix: usize, shown: &ShownLimits, host: Option<&str>, now: EpochSeconds) -> Vec<AnyElement> {
     let on = host.map(|host| format!(" on {host}")).unwrap_or_default();
     let who = format!("{} · {}{on}", shown.profile, shown.agent);
+    let items = read_items(ix, shown, &who, now);
+    let Some(failed) = &shown.failed else { return items };
+    let alert = Alert::new(SharedString::from(format!("usage-limits-failed-{ix}")), format!("Couldn't read {who}'s limits"))
+        .variant(AlertVariant::Destructive)
+        .description(format!("{}; failed {}", failed.reason, reported_label(failed.at, now)));
+    vec![
+        ItemGroup::new(SharedString::from(format!("usage-limits-group-{ix}")))
+            .size(ItemSize::Sm)
+            .child(alert)
+            .children(items)
+            .into_any_element(),
+    ]
+}
+
+/// The items for what one profile's agent last reported, as
+/// [`limit_items`] shows them.
+fn read_items(ix: usize, shown: &ShownLimits, who: &str, now: EpochSeconds) -> Vec<AnyElement> {
+    let who = who.to_owned();
     let when = format!("reported {}", reported_label(shown.reported_at, now));
     // A report older than six hours is marked (`agents-quota-status`).
     let old = || shown.old.then(|| Badge::outline("old"));
     match &shown.read {
+        LimitsRead::NoRead => Vec::new(),
         LimitsRead::Pools { pools } => vec![
             ItemGroup::new(SharedString::from(format!("usage-quota-{ix}")))
                 .size(ItemSize::Sm)
