@@ -246,6 +246,21 @@ mod tests {
     use super::super::*;
     use super::*;
 
+    /// `agents-quota-status`, decision 5: a prompt held by a turn the agent
+    /// refused at a usage limit says so, naming the window when the
+    /// conversation's quota has it; any other failure keeps its words.
+    #[test]
+    fn a_prompt_held_by_a_refusal_at_a_limit_says_so() {
+        let mut zone = Zone::ready();
+        zone.feed(&[queue(held(HoldReason::Failed)), turn(TurnState::failed("boom"))]);
+        let QueueRow::Held { why, .. } = zone.model.queue() else { panic!("{:?}", zone.model.queue()) };
+        assert_eq!(why.as_ref(), "the turn failed");
+        let limit = crate::agent::transcript::LimitHit { pool: Some("plan".into()), meter: Some("five_hour".into()), resets_at: None };
+        zone.feed(&[turn(TurnState::Failed { message: "Usage limit reached".into(), limit: Some(limit) })]);
+        let QueueRow::Held { why, .. } = zone.model.queue() else { panic!("{:?}", zone.model.queue()) };
+        assert_eq!(why.as_ref(), "Usage limit reached", "no quota names the window");
+    }
+
     /// Decisions 8 and 9: every slot and hold reason with each phase, and
     /// the session's life.
     #[test]

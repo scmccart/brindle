@@ -122,6 +122,8 @@ pub use limits::EpochSeconds;
 // The settings dialog's Usage section reads a ledger's limits and figures
 // as the zone does (OpenSpec change `agents-usage-ledger`, decision 8).
 pub use limits::{LimitWindow, WindowStatus, claude_limits, codex_limits, time_left};
+// And the agent's quota, every pool (OpenSpec change `agents-quota-status`).
+pub use quota::{STALE_AFTER, SectionPool, section_pools};
 #[cfg(test)]
 pub use limits::LimitSection;
 #[cfg(test)]

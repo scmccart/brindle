@@ -135,12 +135,7 @@ pub fn zone_windows(from: &LimitsFrom, agent: &str, model: Option<&str>) -> Zone
             PoolScope::Model(name) => {
                 let current = model.is_some_and(|model| model.to_lowercase().contains(&name.to_lowercase()));
                 if current || pool.meters.iter().any(marked) {
-                    let label = pool.label.clone().unwrap_or_else(|| name.clone());
-                    let alone = pool.meters.len() == 1;
-                    windows.extend(pool.meters.iter().map(|meter| {
-                        let shown = if alone { label.clone() } else { format!("{label} {}", window_name(meter)) };
-                        window_of(meter, shown)
-                    }));
+                    windows.extend(model_windows(pool, &name));
                 }
             }
             PoolScope::Extra => {
@@ -155,6 +150,17 @@ pub fn zone_windows(from: &LimitsFrom, agent: &str, model: Option<&str>) -> Zone
         extras,
         observed_at: Some(EpochSeconds(quota.observed_at)),
     }
+}
+
+/// A model's pool's windows, read by its label (`Fable weekly`), with the
+/// window's length after it when the pool has more than one.
+fn model_windows<'a>(pool: &'a QuotaPool, name: &str) -> impl Iterator<Item = LimitWindow> + 'a {
+    let label = pool.label.clone().unwrap_or_else(|| name.to_owned());
+    let alone = pool.meters.len() == 1;
+    pool.meters.iter().map(move |meter| {
+        let shown = if alone { label.clone() } else { format!("{label} {}", window_name(meter)) };
+        window_of(meter, shown)
+    })
 }
 
 /// Whether a meter warns of itself: its status, or its share.
@@ -223,6 +229,56 @@ fn amount(nano: Nano, currency: &str) -> String {
     let cents = (u128::from(nano.get()) + 5_000_000) / 10_000_000;
     let number = format!("{}.{:02}", cents / 100, cents % 100);
     if currency == "USD" { format!("${number}") } else { format!("{number} {currency}") }
+}
+
+/// One pool of a quota as the settings dialog's Usage section shows it
+/// (decision 9): every pool and every meter, whatever the agent or model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SectionPool {
+    /// Its label, else its id.
+    pub name: String,
+    /// Its state as sent, when it said one.
+    pub state: Option<String>,
+    pub description: Option<String>,
+    /// Shown as plain text.
+    pub url: Option<String>,
+    /// Each meter with a share or a reset, named as the zone names it: by
+    /// its length, a model's pool's by its label.
+    pub windows: Vec<LimitWindow>,
+    /// Each meter with an amount used and a limit in a currency, as
+    /// `$12.40 / $50.00`.
+    pub amounts: Vec<String>,
+}
+
+/// Every pool of `agent`'s `quota` for the Usage section, in the agent's
+/// order, whatever the model.
+pub fn section_pools(quota: &QuotaSnapshot, agent: &str) -> Vec<SectionPool> {
+    quota
+        .pools
+        .iter()
+        .map(|pool| {
+            let timed = |window: &LimitWindow| window.used.is_some() || window.resets_at.is_some();
+            let windows: Vec<LimitWindow> = match scope_of(agent, pool) {
+                PoolScope::Model(name) => model_windows(pool, &name).filter(timed).collect(),
+                // A meter read as an amount isn't a window too.
+                PoolScope::Plan | PoolScope::Extra | PoolScope::Other => pool
+                    .meters
+                    .iter()
+                    .filter(|meter| extra_section(meter).is_none())
+                    .map(|meter| window_of(meter, window_name(meter)))
+                    .filter(timed)
+                    .collect(),
+            };
+            SectionPool {
+                name: pool.label.clone().unwrap_or_else(|| pool.id.clone()),
+                state: (!pool.state.is_unstated()).then(|| pool.state.as_str().to_owned()),
+                description: pool.description.clone(),
+                url: pool.url.clone(),
+                windows,
+                amounts: pool.meters.iter().filter_map(extra_section).map(|section| section.label).collect(),
+            }
+        })
+        .collect()
 }
 
 /// What a window from a read at `observed_at` adds at `now` (spec "A limit
@@ -430,6 +486,29 @@ mod tests {
         assert_eq!(named("P2M"), "P2M");
         assert_eq!(named("soon"), "soon");
         assert_eq!(window_name(&bare_meter(None)), "primary");
+    }
+
+    #[test]
+    fn the_section_shows_every_pool_and_meter_with_a_bare_pools_state() {
+        let pools = section_pools(&claude(120), CLAUDE);
+        let summary: Vec<(String, Option<String>, Vec<String>)> = pools
+            .iter()
+            .map(|pool| (pool.name.clone(), pool.state.clone(), pool.windows.iter().map(|window| window.name.0.clone()).collect()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("Plan usage".to_string(), Some("available".to_string()), vec!["5h".to_string(), "Week".to_string()]),
+                ("Fable weekly".to_string(), Some("available".to_string()), vec!["Fable weekly".to_string()]),
+                ("Extra usage".to_string(), Some("unavailable".to_string()), Vec::new()),
+            ]
+        );
+        assert_eq!(pools[1].windows[0].used.map(|used| used.percent()), Some(12), "whatever the model");
+        assert_eq!(pools[2].description.as_deref(), Some("Disabled by your organization"));
+        let extra = snapshot(json!([{"id": "extra_usage", "state": "available", "meters": [{"id": "spend",
+            "amounts": {"used_nano": 1_000_000_000_u64, "limit_nano": 20_000_000_000_u64, "unit": "EUR"}}]}]));
+        let extra = section_pools(&extra, CLAUDE);
+        assert_eq!((extra[0].amounts.as_slice(), extra[0].windows.len()), (["1.00 EUR / 20.00 EUR".to_string()].as_slice(), 0));
     }
 
     #[test]
