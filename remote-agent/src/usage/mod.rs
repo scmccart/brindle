@@ -16,15 +16,17 @@
 //! - `agy`: Antigravity's limits as `agy usage` prints them (OpenSpec
 //!   change `agents-usage-antigravity`, decisions 1 and 3): which program
 //!   is Antigravity's, the command, the JSON and text parsers, and the
-//!   outcome of a read ([`RunOutcome`] in, its closed outcome out);
-//! - `readers`: when a profile's limits may be read again, and what a
-//!   request joins (decision 4).
+//!   outcome of a read (`program::RunOutcome` in, its closed outcome out);
+//! - `readers`: when a profile's limits may be read again, what a request
+//!   joins, what a `QUOTA_READ` reads and where a read goes (decisions 4
+//!   and 5).
 //!
 //! A Band 2 helper module beside `acp` and `agent_files` (`ports R15`):
 //! `acp` and `server` name it, and it names neither, taking the agent's
 //! name, the profile and the conversation as plain values. It names
 //! `agent_files`, beside it, for whose files a figure's agent is read as
-//! ([`kind_of`]).
+//! ([`kind_of`]), and `program`, beside it, for what a bounded run of `agy`
+//! came to.
 
 pub mod agy;
 pub mod file;
@@ -500,26 +502,6 @@ pub struct FiguresReport {
     pub scope: Scope,
     pub kind: Kind,
     pub figures: Figures,
-}
-
-/// What a program the server ran with a bound came to (the platform
-/// seam's `run_bounded`, OpenSpec changes `agents-git-status` decision 2
-/// and `agents-usage-antigravity` decision 2): named here, with no platform
-/// type in it, so the pure readers ([`agy`]) read it and the seam (in the
-/// `server` band, above this one) returns it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RunOutcome {
-    /// It exited before its deadline: its code (none when a signal ended
-    /// it), at most the cap of its stdout and of its stderr, and whether
-    /// either was cut there.
-    Exited { code: Option<i32>, stdout: Vec<u8>, stderr: Vec<u8>, truncated: bool },
-    /// The program isn't there to start.
-    NotFound,
-    /// It ran past its deadline, and was killed with every process it
-    /// started, and reaped.
-    TimedOut,
-    /// It couldn't be started or watched, saying why.
-    Failed(String),
 }
 
 /// Whose limits a [`LimitsReport`] carries, which says the shape of its

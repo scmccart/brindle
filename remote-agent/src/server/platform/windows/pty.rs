@@ -375,7 +375,7 @@ impl Host {
 
 /// The process `pid`, opened with `access`, or `None` when it can't be (it
 /// has gone, with every handle to it, or isn't this user's).
-fn open_process(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> Option<OwnedHandle> {
+pub(super) fn open_process(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> Option<OwnedHandle> {
     // SAFETY: opens a process by pid; the handle is owned at once.
     let process = unsafe { OpenProcess(access, false, pid) }.ok()?;
     // SAFETY: the handle is new and owned by nothing else.
@@ -383,7 +383,7 @@ fn open_process(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> Option<OwnedHandle> 
 }
 
 /// The processes running now, from a Toolhelp snapshot.
-fn processes() -> io::Result<Vec<PROCESSENTRY32W>> {
+pub(super) fn processes() -> io::Result<Vec<PROCESSENTRY32W>> {
     // SAFETY: takes a snapshot of every process; the handle is owned below.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }
         .map_err(|error| os_error(win32(&error)))?;

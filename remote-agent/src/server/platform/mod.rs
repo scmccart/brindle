@@ -41,8 +41,10 @@
 //!   window, stdin null and exactly the environment given, in a process
 //!   group (Unix) or a kill-on-close job (Windows) of its own, its stdout
 //!   read to a cap and its stderr to [`RUN_ERRORS`], its whole tree killed
-//!   and reaped at a deadline; what it came to is
-//!   `crate::usage::RunOutcome`. The half both share is `bounded`.
+//!   and reaped at a deadline, or with every other run in [`Trees`] when
+//!   the core exits; what it came to is `crate::program::RunOutcome`. The
+//!   half both share is `bounded`, with what it decides (a run's verdict,
+//!   a batch file's `cmd` line).
 //!
 //! Both platforms implement every module. On Windows, `listen`'s paths are
 //! pipe names.
@@ -68,7 +70,7 @@
 // `agents-usage-antigravity`): reading a started program to its caps and
 // killing its tree at the deadline.
 mod bounded;
-pub use bounded::RUN_ERRORS;
+pub use bounded::{RUN_ERRORS, Trees};
 
 #[cfg_attr(
     windows,

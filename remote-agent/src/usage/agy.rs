@@ -34,7 +34,8 @@ use brindle_transcript::{
     MeterStatus, PoolState, QuotaMeter, QuotaPool, QuotaSnapshot, QuotaSource, Share, WindowLength, parse_rfc3339,
 };
 
-use super::{MAX_TEXT, RunOutcome, bounded};
+use super::{MAX_TEXT, bounded};
+use crate::program::RunOutcome;
 use crate::acp::limits::{MAX_QUOTA, MAX_QUOTA_METERS, MAX_QUOTA_POOLS, MAX_QUOTA_TEXT};
 
 // Every text is kept with the ledger's `bounded`, whose bound is the quota
@@ -101,8 +102,8 @@ pub enum AgyRead {
     /// It exited with an error: its code (none when a signal ended it or
     /// it couldn't be started), and Antigravity's own `Error:` line, the
     /// prefix dropped, at most [`MAX_QUOTA_TEXT`] bytes, control
-    /// characters replaced; empty when it printed none.
-    Failed { code: Option<i32>, message: String },
+    /// characters replaced; none when it printed none (`types R7`).
+    Failed { code: Option<i32>, message: Option<String> },
     /// It ran past [`AGY_TIME`].
     TimedOut,
     /// It printed what the parser can't read, saying why.
@@ -116,9 +117,9 @@ impl AgyRead {
         match self {
             AgyRead::Read(_) => None,
             AgyRead::NotFound => Some(format!("{program} wasn't found on this host")),
-            AgyRead::Failed { message, .. } if !message.is_empty() => Some(message.clone()),
-            AgyRead::Failed { code: Some(code), .. } => Some(format!("{program} usage exited with code {code}")),
-            AgyRead::Failed { code: None, .. } => Some(format!("{program} usage ended without an exit code")),
+            AgyRead::Failed { message: Some(message), .. } => Some(message.clone()),
+            AgyRead::Failed { code: Some(code), message: None } => Some(format!("{program} usage exited with code {code}")),
+            AgyRead::Failed { code: None, message: None } => Some(format!("{program} usage ended without an exit code")),
             AgyRead::TimedOut => Some(format!("{program} usage took longer than {} seconds", AGY_TIME.as_secs())),
             AgyRead::Unreadable(why) => Some(format!("{program} usage printed limits that can't be read: {why}")),
         }
@@ -144,18 +145,18 @@ fn one_run(run: RunOutcome, observed_at: u64, parse: fn(&[u8], u64) -> Result<Qu
         RunOutcome::Exited { code, stderr, .. } => AgyRead::Failed { code, message: error_line(&stderr) },
         RunOutcome::NotFound => AgyRead::NotFound,
         RunOutcome::TimedOut => AgyRead::TimedOut,
-        RunOutcome::Failed(why) => AgyRead::Failed { code: None, message: bounded(&why) },
+        RunOutcome::Failed(why) => AgyRead::Failed { code: None, message: Some(bounded(&why)) },
     }
 }
 
 /// The last stderr line starting `Error: `, that prefix dropped, bounded
-/// and printable; empty when there is none.
-fn error_line(stderr: &[u8]) -> String {
+/// and printable; none when there is none, or it says nothing after it.
+fn error_line(stderr: &[u8]) -> Option<String> {
     String::from_utf8_lossy(stderr)
         .lines()
         .rev()
         .find_map(|line| line.trim_end_matches('\r').strip_prefix("Error: ").map(bounded))
-        .unwrap_or_default()
+        .filter(|message| !message.is_empty())
 }
 
 /// `agy usage --json`'s stdout as a snapshot read at `observed_at`: its
@@ -441,7 +442,7 @@ mod tests {
         // An exit 2 with no text run yet is the flag's failure.
         assert_eq!(
             outcome(exited(2, b"", BAD_FLAG), None, NOW),
-            AgyRead::Failed { code: Some(2), message: "flags provided but not defined: -bogus".into() }
+            AgyRead::Failed { code: Some(2), message: Some("flags provided but not defined: -bogus".into()) }
         );
         // Only an exit 2 asks for the text form.
         for other in [exited(0, JSON, b""), exited(1, b"", OFFLINE), RunOutcome::NotFound, RunOutcome::TimedOut] {
@@ -452,17 +453,20 @@ mod tests {
     #[test]
     fn an_error_exit_says_antigravitys_words() {
         let failed = outcome(exited(1, b"", OFFLINE), None, NOW);
-        let AgyRead::Failed { code: Some(1), message } = &failed else { panic!("{failed:?}") };
+        let AgyRead::Failed { code: Some(1), message: Some(message) } = &failed else { panic!("{failed:?}") };
         assert!(message.starts_with("retrieving quota summary: failed to retrieve user quota summary"), "{message}");
         assert!(message.len() <= MAX_QUOTA_TEXT, "{}", message.len());
         assert_eq!(failed.reason("agy").as_deref(), Some(message.as_str()));
         // No `Error:` line: the code alone.
         let quiet = outcome(exited(3, b"", HELP), None, NOW);
-        assert_eq!(quiet, AgyRead::Failed { code: Some(3), message: String::new() });
+        assert_eq!(quiet, AgyRead::Failed { code: Some(3), message: None });
         assert_eq!(quiet.reason("agy").as_deref(), Some("agy usage exited with code 3"));
+        // An `Error:` line that says nothing is none.
+        let blank = outcome(exited(1, b"", b"Error: \n"), None, NOW);
+        assert_eq!(blank, AgyRead::Failed { code: Some(1), message: None });
         // Control characters are replaced; the last `Error:` line counts.
         let noisy = outcome(exited(1, b"", b"Error: first\nError: second\x1b[31m\r\n"), None, NOW);
-        assert_eq!(noisy, AgyRead::Failed { code: Some(1), message: "second\u{fffd}[31m".into() });
+        assert_eq!(noisy, AgyRead::Failed { code: Some(1), message: Some("second\u{fffd}[31m".into()) });
     }
 
     #[test]
@@ -476,7 +480,7 @@ mod tests {
         );
         assert_eq!(
             outcome(RunOutcome::Failed("permission denied".into()), None, NOW),
-            AgyRead::Failed { code: None, message: "permission denied".into() }
+            AgyRead::Failed { code: None, message: Some("permission denied".into()) }
         );
         // The text run's own failure is the read's.
         assert_eq!(outcome(exited(2, b"", BAD_FLAG), Some(RunOutcome::TimedOut), NOW), AgyRead::TimedOut);

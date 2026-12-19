@@ -137,10 +137,13 @@ pub(super) enum ChildKind {
 /// finder's: at most [`MAX_CHILD_READS`] at once, of which a usage reader
 /// holds at most one. The combined worst case (`agents-git-status`
 /// decision 2): file searches, lookups, agent file reads and ledger saves
-/// never wait on a child-process worker; a git read waits at most one
-/// other git read's bound; a usage read waits at most the longest usage
-/// read; and the core has at most two child processes (each with its
-/// tree) running for readers, each killed with its tree at its deadline.
+/// never wait on a child-process worker; a git or usage read waits only
+/// for a place to free (another git read, or a usage read, which may then
+/// be waiting on git reads holding both places), in turn with the others
+/// of its kind waiting, and whoever frees a place starts what waits for
+/// it; and the core has at most two child processes (each with its tree)
+/// running for readers, each killed with its tree at its deadline and at
+/// the core's exit.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct ChildPlaces {
     running: usize,

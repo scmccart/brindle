@@ -2381,6 +2381,18 @@ pub(super) mod quota_reads {
     /// The longest a `QUOTA_READ` waits for the agents it asked.
     pub(in super::super) const QUOTA_WAIT: Duration = Duration::from_secs(4);
 
+    /// The processes a `QUOTA_READ` asks, of those offering quota
+    /// (`offering`): every one, or, when it names a session (a zone's ask,
+    /// OpenSpec change `agents-usage-antigravity`, decision 4), only the
+    /// process that session runs in (`named`: none for a session in no
+    /// process, or none known), so a zone's ask pokes no other agent.
+    pub(in super::super) fn to_ask(offering: Vec<ProcessId>, named: Option<Option<ProcessId>>) -> Vec<ProcessId> {
+        match named {
+            None => offering,
+            Some(process) => offering.into_iter().filter(|&offered| Some(offered) == process).collect(),
+        }
+    }
+
     /// One client's read: its requests, the processes and the CLI reads
     /// it waits on, and when it is answered whatever they do.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2492,6 +2504,17 @@ pub(super) mod quota_reads {
             assert!(reads.settle(now, |p| p == process(4), |_| false).is_empty());
             assert_eq!(reads.settle(now, |_| false, |_| false), vec![(ONE, vec![7])]);
             assert!(!reads.any());
+        }
+
+        #[test]
+        fn a_read_asks_every_offering_process_and_a_sessions_read_its_own_alone() {
+            let offering = vec![process(3), process(4)];
+            assert_eq!(to_ask(offering.clone(), None), offering, "the Usage section's read");
+            assert_eq!(to_ask(offering.clone(), Some(Some(process(4)))), vec![process(4)], "a zone's");
+            // Its process offers no quota (an Antigravity zone's), or it
+            // runs in none known: none is asked.
+            assert_eq!(to_ask(offering.clone(), Some(Some(process(9)))), vec![]);
+            assert_eq!(to_ask(offering, Some(None)), vec![]);
         }
 
         #[test]

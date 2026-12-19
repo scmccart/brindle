@@ -3569,6 +3569,7 @@ const HELPER_BANDS: &[(&str, usize)] = &[
     ("conpty", 2),
     ("liveness", 2),
     ("usage", 2),
+    ("program", 2),
     ("pty", 3),
 ];
 

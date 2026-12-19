@@ -379,11 +379,12 @@ impl<L: EventLoop> Core<L> {
     }
 
     /// `QUOTA_READ` `read` of `client` (decision 7): every running process
-    /// that offers quota is asked (its watch's floor holds one asked or
-    /// heard from in the last minute back), the Antigravity reads it names
-    /// start or are joined (OpenSpec change `agents-usage-antigravity`,
-    /// decision 4), and the read waits for those with a request out and
-    /// those reads, at most `QUOTA_WAIT`.
+    /// that offers quota is asked, or the one of the session it names
+    /// (`quota_reads::to_ask`; its watch's floor holds one asked or heard
+    /// from in the last minute back), the Antigravity reads it names start
+    /// or are joined (OpenSpec change `agents-usage-antigravity`, decision
+    /// 4), and the read waits for those with a request out and those
+    /// reads, at most `QUOTA_WAIT`.
     pub(super) fn client_quota_read(&mut self, client: Token, read: client::QuotaRead) {
         let req = read.req;
         let reading = self.start_cli_reads(&read);
@@ -394,8 +395,9 @@ impl<L: EventLoop> Core<L> {
             .filter(|(_, entry)| entry.runs() && !entry.faulted && entry.connection.offers_quota())
             .map(|(&process, _)| process)
             .collect();
+        let named = read.session.map(|id| self.process_of(id));
         let mut asked = BTreeSet::new();
-        for process in offering {
+        for process in policy::quota_reads::to_ask(offering, named) {
             let Some(entry) = self.processes.get_mut(&process) else {
                 continue;
             };

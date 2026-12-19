@@ -677,6 +677,10 @@ impl<L: EventLoop> Core<L> {
         self.drop_source(LISTENER);
         self.listener = None;
         let _ = endpoint::remove(&self.paths.endpoint);
+        // A read of an agent's limits in flight is dropped, its program
+        // killed with its tree (`agents-usage-antigravity`, decision 8):
+        // a process group outlives the worker that started it.
+        self.readers.end();
         let stepped_down = self.stepping_down.take();
         if stepped_down.is_some() {
             // The checkpoints and GOODBYEs reach the holders before the

@@ -139,6 +139,30 @@ fn antigravity_a_read_past_its_time_is_stopped_and_reaped() {
     }
 }
 
+/// Design decision 8: a core that stops with a read in flight kills `agy`
+/// and what it started, long before the read's own deadline; a process
+/// group outlives the worker thread whose death signal reaches its leader
+/// alone.
+#[test]
+fn antigravity_a_core_that_stops_mid_read_leaves_no_reader_behind() {
+    let (dir, mut client) = agent_core("agy-stop", &[]);
+    let pids = dir.path.join("pids");
+    let path = fake_agy(&dir, &format!("sleep 600 & echo $$ $! > '{}'; wait; exit 0", pids.display()));
+    client.send_quota_read_naming(None, vec![reader("agy", &path)]);
+    let pids: Vec<u32> = until("agy and its sleep run", TIMEOUT, || {
+        let text = fs::read_to_string(&pids).ok().filter(|text| text.ends_with('\n'))?;
+        let pids: Vec<u32> = text.split_whitespace().filter_map(|pid| pid.parse().ok()).collect();
+        (pids.len() == 2).then_some(pids)
+    });
+    let core = client.core_pid();
+    client.send(client::ToCore::Stop(client::Request { req: 900 }));
+    assert!(client.closes());
+    assert!(gone(core), "the core stopped");
+    for pid in pids {
+        assert!(gone(pid), "process {pid} still runs");
+    }
+}
+
 /// Spec "Only agy runs": a reader whose program isn't named `agy` never
 /// runs, and the read is answered at once.
 #[test]

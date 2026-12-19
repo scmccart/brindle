@@ -41,7 +41,7 @@ use windows::Win32::Storage::FileSystem::{
     FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES, PIPE_ACCESS_INBOUND, PIPE_ACCESS_OUTBOUND,
 };
 use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    CreateJobObjectW, JOB_OBJECT_LIMIT, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
 };
 use windows::Win32::System::Threading::{
@@ -191,7 +191,8 @@ impl Piped {
 pub(super) struct Job(OwnedHandle);
 
 impl Job {
-    /// A new job with [`JOB_LIMITS`]; `run_bounded`'s too (`bounded.rs`).
+    /// A new job with [`JOB_LIMITS`]; `run_bounded`'s too (`bounded.rs`),
+    /// which starts its program in it as [`spawn_piped`] does.
     pub(super) fn new() -> io::Result<Self> {
         // SAFETY: an unnamed job with default security.
         let job = unsafe { CreateJobObjectW(None, PCWSTR::null()) }
@@ -214,15 +215,9 @@ impl Job {
         Ok(job)
     }
 
-    fn raw(&self) -> HANDLE {
+    /// The job's handle, for `PROC_THREAD_ATTRIBUTE_JOB_LIST`.
+    pub(super) fn raw(&self) -> HANDLE {
         HANDLE(self.0.as_raw_handle())
-    }
-
-    /// Puts the running process `process` (an open handle to it) in the
-    /// job, with whatever it starts from then on (`run_bounded`).
-    pub(super) fn assign(&self, process: HANDLE) -> io::Result<()> {
-        // SAFETY: both handles are open; the process joins the job.
-        unsafe { AssignProcessToJobObject(self.raw(), process) }.map_err(|error| os_error(win32(&error)))
     }
 
     /// Ends every process in the job. One that has none left, or whose
@@ -234,7 +229,7 @@ impl Job {
 }
 
 /// Makes `handle` inheritable, so a child named in its handle list gets it.
-fn inheritable(handle: &OwnedHandle) -> io::Result<()> {
+pub(super) fn inheritable(handle: &OwnedHandle) -> io::Result<()> {
     // SAFETY: the handle is open; only its inherit flag changes.
     unsafe {
         SetHandleInformation(
@@ -247,14 +242,14 @@ fn inheritable(handle: &OwnedHandle) -> io::Result<()> {
 }
 
 /// A process attribute list of `count` attributes, deleted on drop. The
-/// values it is given must outlive it.
-struct AttributeList {
+/// values it is given must outlive it. `run_bounded`'s too (`bounded.rs`).
+pub(super) struct AttributeList {
     _buffer: Vec<u8>,
-    list: LPPROC_THREAD_ATTRIBUTE_LIST,
+    pub(super) list: LPPROC_THREAD_ATTRIBUTE_LIST,
 }
 
 impl AttributeList {
-    fn new(count: u32) -> io::Result<Self> {
+    pub(super) fn new(count: u32) -> io::Result<Self> {
         let mut size = 0;
         // SAFETY: the first call only reports the size the list needs.
         let _ = unsafe { InitializeProcThreadAttributeList(None, count, None, &mut size) };
@@ -270,7 +265,7 @@ impl AttributeList {
     }
 
     /// Sets `attribute` to the array `values`, which must outlive the list.
-    fn set(&mut self, attribute: u32, values: &[HANDLE]) -> io::Result<()> {
+    pub(super) fn set(&mut self, attribute: u32, values: &[HANDLE]) -> io::Result<()> {
         // SAFETY: the list was initialized, and the array outlives it (the
         // caller keeps it until the process is created).
         unsafe {

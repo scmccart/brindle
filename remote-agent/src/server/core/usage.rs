@@ -50,10 +50,10 @@ use super::sessions::Session;
 use super::{Core, log};
 use crate::acp::reduce::Input;
 use crate::server::event_loop::EventLoop;
-use crate::server::platform::{self, store};
+use crate::server::platform::{self, Trees, store};
 use crate::usage::agy::{self, AgyRead};
 use crate::usage::fold::{Applied, Ledger};
-use crate::usage::readers::{Failed, Floor, ReaderFloor, ReaderKey, with_failures};
+use crate::usage::readers::{self, Failed, Floor, Keep, Named, Plan, ReaderFloor, ReaderKey, with_failures};
 use crate::usage::{Day, LimitSource, LimitsReport, RunId, UsageReport, file};
 
 /// The most often a save starts.
@@ -481,33 +481,23 @@ impl<L: EventLoop> Core<L> {
     }
 
     /// The reads of Antigravity's limits `read` names (OpenSpec change
-    /// `agents-usage-antigravity`, decision 4): its session's, when that
-    /// agent's program is `agy`, and its `readers`' (at most
-    /// `MAX_QUOTA_READERS`, each named `agy`). Each starts when the floor
-    /// lets it, waiting for a child place, or joins the one running; the
-    /// keys of those started or joined, which the `QUOTA_READ` waits for.
+    /// `agents-usage-antigravity`, decision 4; `readers::plans`). Each
+    /// starts when the floor lets it, waiting for a child place, or joins
+    /// the one running; the keys of those started or joined, which the
+    /// `QUOTA_READ` waits for.
     pub(super) fn start_cli_reads(&mut self, read: &client::QuotaRead) -> BTreeSet<ReaderKey> {
-        let mut plans = Vec::new();
-        if let Some(id) = read.session
-            && let Some((profile, program, env)) = self.sessions.get(&id).and_then(started_with)
-            && let Some(reader) = agy::reader_of(&program)
-        {
-            plans.push(Planned { key: ReaderKey::of(profile.as_deref(), &program, &env), reader, env, session: Some(id) });
-        }
-        for named in read.readers.iter().take(client::MAX_QUOTA_READERS) {
-            if let Some(reader) = agy::reader_of(&named.program) {
-                let profile = Some(named.profile.as_str()).filter(|profile| !profile.is_empty());
-                let key = ReaderKey::of(profile, &named.program, &named.env);
-                plans.push(Planned { key, reader, env: named.env.clone(), session: None });
-            }
-        }
+        let started = read.session.and_then(|id| Some((id, started_with(self.sessions.get(&id)?)?)));
+        let named = started.as_ref().map(|(id, (profile, program, env))| Named {
+            id: *id,
+            profile: profile.as_deref(),
+            program,
+            env,
+        });
+        let plans = readers::plans(named, &read.readers);
         let now = Instant::now();
         let mut reading = BTreeSet::new();
         for plan in plans {
-            if reading.contains(&plan.key) {
-                continue;
-            }
-            match self.readers.floor.ask(&plan.key, now) {
+            match self.readers.floor.ask(&plan.key, now, self.readers.waiting.len()) {
                 Floor::Start => {
                     reading.insert(plan.key.clone());
                     self.readers.waiting.push_back(plan);
@@ -516,6 +506,7 @@ impl<L: EventLoop> Core<L> {
                     reading.insert(plan.key);
                 }
                 Floor::Kept => {}
+                Floor::Busy => log!("a read of {}'s limits waits: too many reads wait", plan.key.profile().unwrap_or("an agent")),
             }
         }
         self.start_waiting_reads();
@@ -533,12 +524,13 @@ impl<L: EventLoop> Core<L> {
             let env = agy::run_env(&plan.env, std::env::vars());
             let dir = platform::agent_home(&env);
             let program = plan.reader.program.clone();
+            let trees = self.readers.trees.clone();
             let sender = self.readers.sender.clone();
             let waker = self.ev.waker();
             let ran = plan.clone();
             let worker = std::thread::Builder::new().name("usage-reader".into()).spawn(move || {
-                let read = catch_unwind(AssertUnwindSafe(|| read_limits(&program, dir.as_deref(), &env)))
-                    .unwrap_or_else(|_| AgyRead::Failed { code: None, message: "the read failed".into() });
+                let read = catch_unwind(AssertUnwindSafe(|| read_limits(&program, dir.as_deref(), &env, &trees)))
+                    .unwrap_or_else(|_| AgyRead::Failed { code: None, message: Some("the read failed".into()) });
                 // A core that went has nothing to note.
                 if sender.send((ran, read)).is_ok() {
                     let _ = waker.wake();
@@ -546,7 +538,7 @@ impl<L: EventLoop> Core<L> {
             });
             if let Err(failure) = worker {
                 self.children.free(ChildKind::Usage);
-                let read = AgyRead::Failed { code: None, message: format!("can't start a read: {failure}") };
+                let read = AgyRead::Failed { code: None, message: Some(format!("can't start a read: {failure}")) };
                 self.finish_cli_read(plan, read);
             }
         }
@@ -567,45 +559,31 @@ impl<L: EventLoop> Core<L> {
         }
     }
 
-    /// `plan`'s read ended with `read` (decision 5): a read goes on every
-    /// running conversation it is for and into the ledger, a failure is
-    /// kept in memory beside the last read; either is the floor's last
-    /// outcome.
-    fn finish_cli_read(&mut self, plan: Planned, read: AgyRead) {
-        let sessions: Vec<SessionId> = self
+    /// `plan`'s read ended with `read` (decision 5): where it goes is
+    /// `readers::keep`'s, over the running conversations of its profile
+    /// with their agents' names; a failure is kept in memory beside the
+    /// last read; either is the floor's last outcome.
+    fn finish_cli_read(&mut self, plan: Plan, read: AgyRead) {
+        let read_for: Vec<(SessionId, Option<String>)> = self
             .sessions
             .iter()
-            .filter(|(_, session)| session.agent_ref().and_then(|agent| agent.acp()).is_some())
-            .filter(|(_, session)| {
-                started_with(session).is_some_and(|(profile, program, env)| {
-                    names_agy(&program) && ReaderKey::of(profile.as_deref(), &program, &env) == plan.key
-                })
+            .filter_map(|(&id, session)| {
+                let acp = session.agent_ref()?.acp()?;
+                let (profile, program, env) = started_with(session)?;
+                let its = names_agy(&program) && ReaderKey::of(profile.as_deref(), &program, &env) == plan.key;
+                its.then(|| (id, Some(acp.usage_agent().to_owned()).filter(|agent| !agent.is_empty())))
             })
-            .map(|(&id, _)| id)
             .collect();
-        let named = |core: &Self, id: SessionId| {
-            core.sessions
-                .get(&id)
-                .and_then(|session| session.agent_ref())
-                .and_then(|agent| agent.acp())
-                .map(|acp| acp.usage_agent().to_owned())
-                .filter(|agent| !agent.is_empty())
-        };
-        let session_agent = plan.session.and_then(|id| named(self, id)).or_else(|| sessions.iter().find_map(|&id| named(self, id)));
-        let agent = session_agent
-            .clone()
-            .or_else(|| plan.key.profile().and_then(|profile| self.usage.limits_agent(profile)))
-            .unwrap_or_else(|| "agy".to_owned());
+        let ledger_agent = plan.key.profile().and_then(|profile| self.usage.limits_agent(profile));
+        let Keep { steps, agent, direct } = readers::keep(&read_for, plan.session, ledger_agent);
         let epoch = epoch_seconds();
         let reason = read.reason(&plan.reader.program);
         match read {
             AgyRead::Read(snapshot) => {
-                for &id in &sessions {
+                for &id in &steps {
                     self.agent_step(id, Input::Quota(&snapshot));
                 }
-                // No conversation running reported it under its agent's
-                // name: it is kept under the name chosen.
-                if session_agent.is_none() {
+                if direct {
                     self.usage.fold_read(plan.key.profile().map(str::to_owned), agent.clone(), snapshot.to_value(), epoch);
                 }
             }
@@ -639,27 +617,17 @@ fn started_with(session: &Session) -> Option<(Option<String>, String, BTreeMap<S
 /// One read of Antigravity's limits, on a worker: `agy usage --json`, and
 /// on an exit 2 `agy usage`, each through `run_bounded` (at most
 /// `AGY_TIME`, `MAX_AGY_OUTPUT` of stdout and `MAX_AGY_ERRORS` of stderr),
-/// in the user's home directory (`dir`), with `env` alone.
-fn read_limits(program: &str, dir: Option<&Path>, env: &BTreeMap<String, String>) -> AgyRead {
-    let json = platform::run_bounded(program, &agy::JSON_ARGS, dir, env, agy::AGY_TIME, agy::MAX_AGY_OUTPUT);
-    let text = agy::wants_text(&json)
-        .then(|| platform::run_bounded(program, &agy::TEXT_ARGS, dir, env, agy::AGY_TIME, agy::MAX_AGY_OUTPUT));
+/// in the user's home directory (`dir`), with `env` alone, each in `trees`
+/// while it runs.
+fn read_limits(program: &str, dir: Option<&Path>, env: &BTreeMap<String, String>, trees: &Trees) -> AgyRead {
+    let run = |args: &[&str]| platform::run_bounded(program, args, dir, env, agy::AGY_TIME, agy::MAX_AGY_OUTPUT, trees);
+    let json = run(&agy::JSON_ARGS);
+    let text = agy::wants_text(&json).then(|| run(&agy::TEXT_ARGS));
     agy::outcome(json, text, epoch_seconds())
 }
 
 // `run_bounded` reads at most this much of stderr.
 const _: () = assert!(platform::RUN_ERRORS == agy::MAX_AGY_ERRORS);
-
-/// A read waiting for a child place or running: whose limits, the reader,
-/// the environment the profile or session gave, and the session that
-/// asked, if one did.
-#[derive(Debug, Clone)]
-pub(super) struct Planned {
-    key: ReaderKey,
-    reader: agy::AgyReader,
-    env: BTreeMap<String, String>,
-    session: Option<SessionId>,
-}
 
 /// What the floor keeps of a profile's last read: whose limits, under
 /// which agent name, and its failure, none for a read.
@@ -672,19 +640,21 @@ pub(super) struct Kept {
 
 /// The reads of agents' limits by their own CLIs (OpenSpec change
 /// `agents-usage-antigravity`): the floor and last outcomes, the reads
-/// waiting for a child place, and the channel the workers answer on.
-/// Memory only.
+/// waiting for a child place (at most `MAX_WAITING_READS`), the trees of
+/// the programs running, and the channel the workers answer on. Memory
+/// only.
 pub(super) struct Readers {
     floor: ReaderFloor<Kept>,
-    waiting: VecDeque<Planned>,
-    sender: Sender<(Planned, AgyRead)>,
-    done: Receiver<(Planned, AgyRead)>,
+    waiting: VecDeque<Plan>,
+    trees: Trees,
+    sender: Sender<(Plan, AgyRead)>,
+    done: Receiver<(Plan, AgyRead)>,
 }
 
 impl Default for Readers {
     fn default() -> Self {
         let (sender, done) = mpsc::channel();
-        Self { floor: ReaderFloor::default(), waiting: VecDeque::new(), sender, done }
+        Self { floor: ReaderFloor::default(), waiting: VecDeque::new(), trees: Trees::default(), sender, done }
     }
 }
 
@@ -692,6 +662,13 @@ impl Readers {
     /// Whether `key`'s read runs or waits for a place.
     pub(super) fn running(&self, key: &ReaderKey) -> bool {
         self.floor.running(key)
+    }
+
+    /// The core exits (decision 8, `process R16`): every program a read
+    /// runs now is killed with its tree. The reads are dropped with the
+    /// core, unanswered.
+    pub(super) fn end(&self) {
+        self.trees.kill_all();
     }
 
     /// The profiles whose last read failed.
