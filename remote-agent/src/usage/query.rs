@@ -112,6 +112,7 @@ impl Ledger {
                 source: limits.source.key().into(),
                 reported_at: limits.reported_at,
                 value: limits.value.clone(),
+                failed: None,
             };
             let bytes = serde_json::to_vec(&entry).map_or(usize::MAX, |encoded| encoded.len() + 1);
             if spent + bytes > LIMITS_BUDGET {

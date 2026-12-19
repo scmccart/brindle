@@ -97,7 +97,7 @@ fn read_quota(host: &Host, local: &LocalServer) -> Option<Vec<brindle_remote_pro
         Host::Local => client::shared(host, local).ok()?,
         Host::Remote { .. } => client::existing(host)?,
     };
-    connection.quota_within(Some(USAGE_WAIT)).ok().map(|quota| quota.limits)
+    connection.quota_within(None, Vec::new(), Some(USAGE_WAIT)).ok().map(|quota| quota.limits)
 }
 
 impl SettingsDialog {

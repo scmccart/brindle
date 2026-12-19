@@ -671,6 +671,24 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             client::MSG_WELCOME,
             format!(r#"{{"protocol":4,"core_version":"v","pid":1,"quota":{value}}}"#),
         ));
+        // Antigravity's limits (`agents-usage-antigravity`).
+        cases.push((client::MSG_QUOTA_READ, format!(r#"{{"req":1,"session":{value},"readers":{value}}}"#)));
+        cases.push((
+            client::MSG_QUOTA_READ,
+            format!(r#"{{"req":1,"readers":[{{"profile":{value},"program":{value},"env":{value}}}]}}"#),
+        ));
+        cases.push((
+            client::MSG_QUOTA,
+            format!(
+                r#"{{"req":1,"limits":[{{"agent":"a","source":"quota","reported_at":1,"failed":{value}}}]}}"#
+            ),
+        ));
+        cases.push((
+            client::MSG_QUOTA,
+            format!(
+                r#"{{"req":1,"limits":[{{"agent":"a","source":"quota","reported_at":1,"failed":{{"at":{value},"reason":{value}}}}}]}}"#
+            ),
+        ));
         // Managing conversations (`agents-air-session-management`).
         cases.push((
             client::MSG_WELCOME,

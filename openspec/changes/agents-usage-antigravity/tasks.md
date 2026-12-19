@@ -8,8 +8,8 @@ Before starting:
 
 ## 1. Shared contracts
 
-- [ ] 1.1 Use `QuotaSource::AgyCli`, which `agents-quota-status` declares (add no value to the enum). Verify with a round-trip unit test of a snapshot with that source.
-- [ ] 1.2 Add `QUOTA_READ.session?`, `QUOTA_READ.readers?` and `UsageLimits.failed?` (with `value` optional) to `remote-protocol/src/client.rs` with the protocol notes (decision 7). Verify with the transcripts `client-quota-read-session`, `client-quota-read-readers` and `client-quota-failed`, the existing quota and usage transcripts unchanged byte for byte, and the decoders in `fuzz.rs`.
+- [x] 1.1 Use `QuotaSource::AgyCli`, which `agents-quota-status` declares (add no value to the enum). Verify with a round-trip unit test of a snapshot with that source.
+- [x] 1.2 Add `QUOTA_READ.session?`, `QUOTA_READ.readers?` and `UsageLimits.failed?` (with `value` optional) to `remote-protocol/src/client.rs` with the protocol notes (decision 7). Verify with the transcripts `client-quota-read-session`, `client-quota-read-readers` and `client-quota-failed`, the existing quota and usage transcripts unchanged byte for byte, and the decoders in `fuzz.rs`.
 - [ ] 1.3 Derive fixtures from the JOB C capture (79e6c920, `quota/agy-*`): the JSON stdout, the text stdout, exit 1's stderr, exit 2's stderr, into `remote-agent/src/usage/agy/fixtures/`. Verify by reading them against the capture and checking no user name or path is in them.
 
 ## 2. Pure code (`brindle-remote-agent`)

@@ -1794,14 +1794,22 @@ impl Connection {
     /// most `limit`. [`UsageError::NotOffered`] when the link's `WELCOME`
     /// didn't say the core takes it (`types R9`: only this module sends
     /// it); any other failure is the core's `ERROR` or the link's, as
-    /// text. Blocks: not on the UI thread.
-    pub fn quota_within(&self, limit: Option<Duration>) -> Result<client::Quota, UsageError> {
+    /// text. `session` and `readers` name Antigravity's limits to read too
+    /// (OpenSpec change `agents-usage-antigravity`, decision 4): a zone's
+    /// session, and the Usage section's Antigravity profiles. Blocks: not
+    /// on the UI thread.
+    pub fn quota_within(
+        &self,
+        session: Option<SessionId>,
+        readers: Vec<client::QuotaReader>,
+        limit: Option<Duration>,
+    ) -> Result<client::Quota, UsageError> {
         match self.state.lock().link {
             LinkPhase::Up(Negotiated { quota: false, .. }) => return Err(UsageError::NotOffered),
             LinkPhase::Up(Negotiated { quota: true, .. }) | LinkPhase::NeverUp | LinkPhase::Down(_) => {}
         }
         self.ask("read its agents' limits", None, limit, |req, reply| {
-            (Waiting::Quota(reply), Some(ToCore::QuotaRead(client::QuotaRead { req })))
+            (Waiting::Quota(reply), Some(ToCore::QuotaRead(client::QuotaRead { req, session, readers })))
         })
         .map_err(|failure| UsageError::Failed(format!("{failure:#}")))
     }
@@ -2900,7 +2908,7 @@ impl Connection {
             | ToCore::AgentClear(client::AgentClear { req, .. })
             | ToCore::AgentReply(client::AgentReply { req, .. })
             | ToCore::Usage(client::Usage { req, .. })
-            | ToCore::QuotaRead(client::QuotaRead { req })
+            | ToCore::QuotaRead(client::QuotaRead { req, .. })
             | ToCore::AgentRewind(client::AgentRewind { req, .. })
             | ToCore::AgentFork(client::AgentFork { req, .. })
             | ToCore::AgentArchive(client::AgentArchive { req, .. })
@@ -5188,6 +5196,7 @@ mod tests {
                 source: "quota".into(),
                 reported_at: 1_797_570_000,
                 value: serde_json::json!({"pools": []}),
+                failed: None,
             }]
         };
         let (link, far) = fake::link(&[], move |message, out| match message {
@@ -5200,11 +5209,11 @@ mod tests {
         plan.link(link);
         let limit = Some(Duration::from_secs(10));
         connection.state.lock().link = LinkPhase::Up(Negotiated { usage: true, ..Negotiated::on(4) });
-        assert_eq!(connection.quota_within(limit), Err(UsageError::NotOffered), "a core that takes no QUOTA_READ");
+        assert_eq!(connection.quota_within(None, Vec::new(), limit), Err(UsageError::NotOffered), "a core that takes no QUOTA_READ");
         assert!(connection.state.lock().requests.is_empty(), "nothing waits");
 
         connection.state.lock().link = LinkPhase::Up(Negotiated { quota: true, ..Negotiated::on(4) });
-        let answered = connection.quota_within(limit).unwrap();
+        let answered = connection.quota_within(None, Vec::new(), limit).unwrap();
         assert_eq!(answered.limits.len(), 1, "the answer to its own request: {answered:?}");
         assert_eq!(answered.limits[0].source, "quota");
         let read = loop {
@@ -5213,7 +5222,19 @@ mod tests {
             }
         };
         assert_eq!(read.req, answered.req);
+        assert_eq!((read.session, read.readers.len()), (None, 0), "a plain read names nothing");
         assert!(connection.state.lock().requests.is_empty(), "answered");
+
+        // `agents-usage-antigravity`: the session and readers go with it.
+        let readers = vec![client::QuotaReader { profile: "Antigravity".into(), program: "agy".into(), env: Default::default() }];
+        connection.state.lock().link = LinkPhase::Up(Negotiated { quota: true, ..Negotiated::on(4) });
+        connection.quota_within(Some(7), readers.clone(), limit).unwrap();
+        let read = loop {
+            if let ToCore::QuotaRead(read) = far.next() {
+                break read;
+            }
+        };
+        assert_eq!((read.session, read.readers), (Some(7), readers));
     }
 
     /// meanwhile goes out after the reconnect, and only the session the

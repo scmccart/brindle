@@ -3389,7 +3389,12 @@ mod tests {
                 None,
             ),
             (ToCore::Usage(client::Usage { req: 5, since: None }), AgentRequest::Usage, Some(5), None),
-            (ToCore::QuotaRead(client::QuotaRead { req: 5 }), AgentRequest::QuotaRead, Some(5), None),
+            (
+                ToCore::QuotaRead(client::QuotaRead { req: 5, ..Default::default() }),
+                AgentRequest::QuotaRead,
+                Some(5),
+                None,
+            ),
             (
                 ToCore::AgentRewind(client::AgentRewind { req: 5, session: 9, entry: 3 }),
                 AgentRequest::Rewind,

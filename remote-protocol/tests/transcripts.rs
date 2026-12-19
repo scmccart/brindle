@@ -241,6 +241,42 @@ fn usage_since_form(usage: &client::Usage) -> &'static str {
 }
 const USAGE_SINCE_FORMS: &[&str] = &["client::Usage.since=Some", "client::Usage.since=None"];
 
+/// Whether a `QUOTA_READ` names a session and readers
+/// (`agents-usage-antigravity`).
+fn quota_read_forms(read: &client::QuotaRead) -> [&'static str; 2] {
+    [
+        match read.session {
+            Some(_) => "client::QuotaRead.session=Some",
+            None => "client::QuotaRead.session=None",
+        },
+        match read.readers.is_empty() {
+            false => "client::QuotaRead.readers=some",
+            true => "client::QuotaRead.readers=none",
+        },
+    ]
+}
+const QUOTA_READ_FORMS: &[&str] = &[
+    "client::QuotaRead.session=Some",
+    "client::QuotaRead.session=None",
+    "client::QuotaRead.readers=some",
+    "client::QuotaRead.readers=none",
+];
+
+/// Whether a `QUOTA`'s limits carry a failure, with a kept value and alone
+/// (`agents-usage-antigravity`).
+fn quota_failed_forms(quota: &client::Quota) -> Vec<&'static str> {
+    quota
+        .limits
+        .iter()
+        .filter(|limits| limits.failed.is_some())
+        .map(|limits| match limits.value.is_null() {
+            false => "client::UsageLimits.failed=Some,value",
+            true => "client::UsageLimits.failed=Some,alone",
+        })
+        .collect()
+}
+const QUOTA_FAILED_FORMS: &[&str] = &["client::UsageLimits.failed=Some,value", "client::UsageLimits.failed=Some,alone"];
+
 /// Which of a `USAGE_LEDGER`'s optional parts it has: rows past the bound,
 /// a ledger kept aside, a failed save.
 fn usage_ledger_forms(ledger: &client::UsageLedger) -> [&'static str; 3] {
@@ -426,6 +462,8 @@ fn expected_forms() -> Vec<&'static str> {
         USAGE_FORMS,
         QUOTA_FORMS,
         USAGE_SINCE_FORMS,
+        QUOTA_READ_FORMS,
+        QUOTA_FAILED_FORMS,
         USAGE_LEDGER_FORMS,
         MANAGE_FORMS,
         ROW_STATE_FORMS,
@@ -527,6 +565,9 @@ impl Step {
                 if let client::ToCore::Usage(usage) = message {
                     forms.push(usage_since_form(usage));
                 }
+                if let client::ToCore::QuotaRead(read) = message {
+                    forms.extend(quota_read_forms(read));
+                }
                 if let client::ToCore::AgentFork(fork) = message {
                     forms.push(fork_entry_form(fork));
                 }
@@ -577,6 +618,9 @@ impl Step {
                 }
                 if let client::ToClient::UsageLedger(ledger) = message {
                     forms.extend(usage_ledger_forms(ledger));
+                }
+                if let client::ToClient::Quota(quota) = message {
+                    forms.extend(quota_failed_forms(quota));
                 }
                 if let client::ToClient::Dirs(dirs) = message
                     && let Some(completion) = &dirs.complete
@@ -1949,6 +1993,7 @@ fn transcripts() -> Vec<Transcript> {
     .chain(reply_transcripts())
     .chain(usage_transcripts())
     .chain(quota_transcripts())
+    .chain(agy_quota_transcripts())
     .chain(manage_transcripts())
     .chain(background_transcripts())
     .chain(shared_process_transcripts())
@@ -2343,6 +2388,7 @@ fn usage_transcripts() -> Vec<Transcript> {
                                 "status": "allowed",
                                 "utilization": 0.42,
                             })),
+                            failed: None,
                         },
                         client::UsageLimits {
                             profile: Some("Codex".into()),
@@ -2353,6 +2399,7 @@ fn usage_transcripts() -> Vec<Transcript> {
                                 "credits": {"balance": "12.5", "has_credits": true},
                                 "primary": {"resets_at": 1_765_018_000, "used_percent": 7.0, "window_minutes": 300},
                             })),
+                            failed: None,
                         },
                     ],
                     conversations: 4,
@@ -2431,7 +2478,7 @@ fn welcome_4_quota() -> Step {
 }
 
 fn quota_read(req: u64) -> Step {
-    c(client::ToCore::QuotaRead(client::QuotaRead { req }))
+    c(client::ToCore::QuotaRead(client::QuotaRead { req, ..Default::default() }))
 }
 
 /// Claude's quota snapshot as the ledger keeps it (`QuotaSnapshot`'s
@@ -2512,6 +2559,7 @@ fn quota_transcripts() -> Vec<Transcript> {
                             source: "quota".into(),
                             reported_at: 1_797_578_100,
                             value: codex_quota_value(),
+                            failed: None,
                         },
                         client::UsageLimits {
                             profile: Some("Claude".into()),
@@ -2519,6 +2567,7 @@ fn quota_transcripts() -> Vec<Transcript> {
                             source: "quota".into(),
                             reported_at: 1_797_577_800,
                             value: claude_quota_value(),
+                            failed: None,
                         },
                         client::UsageLimits {
                             profile: Some("Claude (old)".into()),
@@ -2531,6 +2580,153 @@ fn quota_transcripts() -> Vec<Transcript> {
                                 "status": "allowed",
                                 "utilization": 0.42,
                             })),
+                            failed: None,
+                        },
+                    ],
+                })),
+            ],
+        },
+    ]
+}
+
+/// Antigravity's agent name, as its `initialize` gives it (agy 1.5.27).
+const AGY_AGENT: &str = "Antigravity ACP Server";
+
+/// Antigravity's limits as the ledger keeps them (`QuotaSnapshot`'s JSON,
+/// source `agy_cli`), read by `agy usage --json`: two groups of models,
+/// each with its week and 5-hour buckets as used shares, a full bucket
+/// with no reset.
+fn agy_quota_value() -> serde_json::Value {
+    sorted(json!({
+        "source": "agy_cli",
+        "observed_at": 1_797_578_400,
+        "pools": [
+            {
+                "id": "Gemini Models",
+                "label": "Gemini Models",
+                "description": "Models within this group: Gemini 4 Neon, Gemini 4 Carbon",
+                "state": "available",
+                "meters": [
+                    {"id": "gemini-weekly", "label": "Weekly Limit Remaining", "window": "P7D", "share": 732, "resets_at": 1_797_961_389},
+                    {"id": "gemini-5h", "label": "Five Hour Limit Remaining", "window": "PT5H", "share": 300, "resets_at": 1_797_582_000},
+                ],
+            },
+            {
+                "id": "Claude and GPT models",
+                "label": "Claude and GPT models",
+                "state": "available",
+                "meters": [
+                    {"id": "3p-weekly", "label": "Weekly Limit Remaining", "window": "P7D", "share": 500, "resets_at": 1_797_610_022},
+                    {"id": "3p-5h", "label": "Five Hour Limit Remaining", "window": "PT5H", "share": 0},
+                ],
+            },
+        ],
+    }))
+}
+
+/// Added by `agents-usage-antigravity`, within the released protocol 4
+/// (its design decision 7, the user's decision to amend it in place).
+fn agy_quota_transcripts() -> Vec<Transcript> {
+    vec![
+        Transcript {
+            name: "client-quota-read-session",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 quota: a zone's QUOTA_READ names its session, and the answer holds the limits agy usage read for that session's Antigravity profile.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_quota(),
+                c(client::ToCore::QuotaRead(client::QuotaRead { req: 3, session: Some(1), readers: Vec::new() })),
+                s(client::ToClient::Quota(client::Quota {
+                    req: 3,
+                    limits: vec![client::UsageLimits {
+                        profile: Some("Antigravity".into()),
+                        agent: AGY_AGENT.into(),
+                        source: "quota".into(),
+                        reported_at: 1_797_578_400,
+                        value: agy_quota_value(),
+                        failed: None,
+                    }],
+                })),
+            ],
+        },
+        Transcript {
+            name: "client-quota-read-readers",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 quota: the Usage section's QUOTA_READ names each Antigravity profile with its program and environment, and the answer holds what agy usage read for it.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_quota(),
+                c(client::ToCore::QuotaRead(client::QuotaRead {
+                    req: 4,
+                    session: None,
+                    readers: vec![
+                        client::QuotaReader {
+                            profile: "Antigravity".into(),
+                            program: "agy".into(),
+                            env: BTreeMap::from([
+                                ("HOME".into(), "/home/dev".into()),
+                                ("PATH".into(), "/usr/local/bin:/usr/bin".into()),
+                            ]),
+                        },
+                        client::QuotaReader {
+                            profile: "Antigravity (work)".into(),
+                            program: "/opt/agy/bin/agy".into(),
+                            env: BTreeMap::new(),
+                        },
+                    ],
+                })),
+                s(client::ToClient::Quota(client::Quota {
+                    req: 4,
+                    limits: vec![client::UsageLimits {
+                        profile: Some("Antigravity".into()),
+                        agent: "agy".into(),
+                        source: "quota".into(),
+                        reported_at: 1_797_578_400,
+                        value: agy_quota_value(),
+                        failed: None,
+                    }],
+                })),
+            ],
+        },
+        Transcript {
+            name: "client-quota-failed",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 quota: a failed read of a profile's limits is answered with why and when, beside its last kept limits, or alone when no read succeeded.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_quota(),
+                c(client::ToCore::QuotaRead(client::QuotaRead {
+                    req: 5,
+                    session: None,
+                    readers: vec![
+                        client::QuotaReader { profile: "Antigravity".into(), program: "agy".into(), env: BTreeMap::new() },
+                        client::QuotaReader { profile: "Antigravity (laptop)".into(), program: "agy".into(), env: BTreeMap::new() },
+                    ],
+                })),
+                s(client::ToClient::Quota(client::Quota {
+                    req: 5,
+                    limits: vec![
+                        client::UsageLimits {
+                            profile: Some("Antigravity".into()),
+                            agent: AGY_AGENT.into(),
+                            source: "quota".into(),
+                            reported_at: 1_797_578_400,
+                            value: agy_quota_value(),
+                            failed: Some(client::LimitsFailure {
+                                at: 1_797_582_100,
+                                reason: "retrieving quota summary: failed to retrieve user quota summary".into(),
+                            }),
+                        },
+                        client::UsageLimits {
+                            profile: Some("Antigravity (laptop)".into()),
+                            agent: "agy".into(),
+                            source: "quota".into(),
+                            reported_at: 1_797_582_100,
+                            value: serde_json::Value::Null,
+                            failed: Some(client::LimitsFailure {
+                                at: 1_797_582_100,
+                                reason: "agy wasn't found on this host".into(),
+                            }),
                         },
                     ],
                 })),

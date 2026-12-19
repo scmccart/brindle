@@ -1790,8 +1790,14 @@ impl TestClient {
     /// waiting: gives its `req`, which [`TestClient::quota_answer`] waits
     /// for.
     pub fn send_quota_read(&mut self) -> RequestId {
+        self.send_quota_read_naming(None, Vec::new())
+    }
+
+    /// `QUOTA_READ` naming `session` and `readers` (OpenSpec change
+    /// `agents-usage-antigravity`), sent without waiting: gives its `req`.
+    pub fn send_quota_read_naming(&mut self, session: Option<SessionId>, readers: Vec<client::QuotaReader>) -> RequestId {
         let req = self.take_req();
-        self.send(client::ToCore::QuotaRead(client::QuotaRead { req }));
+        self.send(client::ToCore::QuotaRead(client::QuotaRead { req, session, readers }));
         req
     }
 

@@ -909,6 +909,7 @@ mod tests {
             source: source.into(),
             reported_at: NOW.0 - 7_200,
             value,
+            failed: None,
         };
         let answered = UsageLedger {
             rows: vec![titled],
@@ -969,6 +970,7 @@ mod tests {
                 {"id": "extra_usage", "label": "Extra usage", "description": "Disabled by your organization",
                  "state": "unavailable"},
             ]}),
+            failed: None,
         }
     }
 
