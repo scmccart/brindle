@@ -1334,6 +1334,7 @@ impl TestClient {
                 ToClient::AgentFiles(files) => files.req == req,
                 ToClient::Dirs(dirs) => dirs.req == req,
                 ToClient::UsageLedger(ledger) => ledger.req == req,
+                ToClient::Quota(quota) => quota.req == req,
                 ToClient::AgentForked(forked) => forked.req == req,
                 _ => false,
             };
@@ -1783,6 +1784,29 @@ impl TestClient {
             ToClient::Error(error) => Err(error),
             other => panic!("expected USAGE_LEDGER or ERROR, got {other:?}"),
         }
+    }
+
+    /// `QUOTA_READ` (OpenSpec change `agents-quota-status`), sent without
+    /// waiting: gives its `req`, which [`TestClient::quota_answer`] waits
+    /// for.
+    pub fn send_quota_read(&mut self) -> RequestId {
+        let req = self.take_req();
+        self.send(client::ToCore::QuotaRead(client::QuotaRead { req }));
+        req
+    }
+
+    /// The `QUOTA` answering read `req`.
+    pub fn quota_answer(&mut self, req: RequestId) -> client::Quota {
+        match self.reply(req) {
+            ToClient::Quota(answer) => answer,
+            other => panic!("expected QUOTA, got {other:?}"),
+        }
+    }
+
+    /// `QUOTA_READ` and its `QUOTA`.
+    pub fn quota_read(&mut self) -> client::Quota {
+        let req = self.send_quota_read();
+        self.quota_answer(req)
     }
 
     /// `AGENT_UNQUEUE`: the prompt in the slot is discarded.

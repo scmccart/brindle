@@ -135,9 +135,9 @@ use super::agent_files::{Reads, files_homes};
 use super::clients::error;
 use super::policy::{self, AgentCheckpoint, CheckpointForm, FetchView, Stored};
 use super::sessions::{Life, PendingReplay, Restart, RestartStage, SpawnRequest, command_line};
-use super::usage::epoch_seconds;
 use super::{Core, log};
 use crate::acp::checkpoint;
+use crate::acp::quota::QuotaMark;
 use crate::acp::lines::Partial;
 use crate::acp::reduce::{
     self, AgentSession, Command, Input, ListAnswer, Managed, Output, Refused, Release, Settled, Store, ThreadGone,
@@ -239,11 +239,11 @@ pub(super) struct Agent {
     /// still has the session. Memory only, as a watch is its connection's:
     /// a core restart or a reattach drops it, and the client watches again.
     watch: Option<(Token, ThreadId)>,
-    /// When its latest turn began, in epoch seconds by the wall clock
-    /// (OpenSpec change `agents-quota-status`, decision 4): its process's
-    /// quota watch asks after a turn only when nothing came since. Memory
-    /// only: a turn adopted by a new core counts as begun at its end.
-    turn_began: Option<u64>,
+    /// Its process's quota mark when its latest turn began (OpenSpec change
+    /// `agents-quota-status`, decision 4): the watch asks after a turn only
+    /// when no snapshot came since. Memory only: a turn adopted by a new
+    /// core counts as begun at its end.
+    turn_began: Option<QuotaMark>,
 }
 
 /// An `AGENT_RESTART` waiting for its agent's exit, and the directory the
@@ -1752,15 +1752,15 @@ impl<L: EventLoop> Core<L> {
     }
 
     /// Agent session `id`'s step began a turn, ended one, or both (the end
-    /// first): the end steps its process's quota watch with when the turn
-    /// began (a turn this core didn't see begin counts from now, so only a
-    /// snapshot received since holds the ask back), and a beginning is
-    /// noted by the wall clock.
+    /// first): the end steps its process's quota watch with its mark when
+    /// the turn began (a turn this core didn't see begin counts from now,
+    /// so only a snapshot received since holds the ask back), and a
+    /// beginning notes the mark.
     fn note_turn(&mut self, id: SessionId, began: bool, ended: bool) {
         if !began && !ended {
             return;
         }
-        let now = epoch_seconds();
+        let now = self.quota_mark(id);
         let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) else {
             return;
         };

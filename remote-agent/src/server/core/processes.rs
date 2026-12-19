@@ -77,7 +77,7 @@ use super::policy::{self, AgentCheckpoint, CheckpointForm, Mark};
 use super::sessions::{CHECKPOINT_AFTER, command_line, session_key, unix_now};
 use super::usage::epoch_seconds;
 use super::{Core, log};
-use crate::acp::quota::Ask;
+use crate::acp::quota::{Ask, QuotaMark};
 use crate::acp::checkpoint::connection as bacn;
 use crate::acp::lines::Partial;
 use crate::acp::reduce::{AgentSession, Input};
@@ -331,9 +331,18 @@ impl<L: EventLoop> Core<L> {
         }
     }
 
-    /// Member `id`'s step ended a turn that began at `began` (epoch
-    /// seconds, by this shell's clock): its process may be asked.
-    pub(super) fn quota_turn_ended(&mut self, id: SessionId, began: u64) {
+    /// Member `id`'s process's quota mark now ([`QuotaMark`]), the default
+    /// for a session with no process.
+    pub(super) fn quota_mark(&self, id: SessionId) -> QuotaMark {
+        self.process_of(id)
+            .and_then(|process| self.processes.get(&process))
+            .map(|entry| entry.connection.quota_mark())
+            .unwrap_or_default()
+    }
+
+    /// Member `id`'s step ended a turn that began when its process's watch
+    /// was at `began`: its process may be asked.
+    pub(super) fn quota_turn_ended(&mut self, id: SessionId, began: QuotaMark) {
         let Some(process) = self.process_of(id) else {
             return;
         };

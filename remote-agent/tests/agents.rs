@@ -82,6 +82,8 @@ mod plans;
 mod process_lifecycle;
 #[path = "agents/prompt_context.rs"]
 mod prompt_context;
+#[path = "agents/quota_status.rs"]
+mod quota_status;
 #[path = "agents/recovery.rs"]
 mod recovery;
 #[path = "agents/scenarios.rs"]

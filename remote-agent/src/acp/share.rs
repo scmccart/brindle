@@ -45,7 +45,7 @@ use brindle_transcript::{MAX_PATH, QuotaSnapshot, clean};
 use super::dialect::{self, Dialect, Unsupported};
 use super::envelope::{self, Id, Malformed, Message};
 use super::forms::{Failure, Initialized, Methods, NotificationKind, QuotaRead, Request, RequestKind};
-use super::quota::{Ask, QuotaWatch, SendQuota};
+use super::quota::{Ask, QuotaMark, QuotaWatch, SendQuota};
 use super::limits::MAX_SESSION_ID;
 use super::lines::{Lines, Piece};
 use super::reduce::{AgentSession, Answer, Unread};
@@ -852,6 +852,11 @@ impl Connection {
         self.watch.due()
     }
 
+    /// The mark a member's turn beginning now notes ([`QuotaWatch::mark`]).
+    pub fn quota_mark(&self) -> QuotaMark {
+        self.watch.mark()
+    }
+
     /// `ask` happened at `now` (epoch seconds): the `quota/status` line to
     /// write, or nothing.
     pub fn ask_quota(&mut self, ask: Ask, now: u64) -> Vec<u8> {
@@ -1544,7 +1549,7 @@ mod tests {
     fn an_agent_that_doesnt_offer_quota_is_never_asked_and_other_lines_are_left_alone() {
         let mut connection = greeted();
         assert!(!connection.offers_quota());
-        for ask in [Ask::Greeted, Ask::TurnEnded { began: T }, Ask::ClientAsked] {
+        for ask in [Ask::Greeted, Ask::TurnEnded { began: connection.quota_mark() }, Ask::ClientAsked] {
             assert!(connection.ask_quota(ask, T).is_empty(), "{ask:?}");
         }
         assert!(connection.tick_quota(T + 1000).is_empty());
@@ -1571,6 +1576,7 @@ mod tests {
             0,
         );
         assert!(adopted.offers_quota() && adopted.quota().is_none() && !adopted.quota_in_flight());
-        assert!(!adopted.ask_quota(Ask::TurnEnded { began: T }, T + 5).is_empty());
+        let began = adopted.quota_mark();
+        assert!(!adopted.ask_quota(Ask::TurnEnded { began }, T + 5).is_empty());
     }
 }

@@ -15,6 +15,10 @@
 //!   into it, and one unanswered after [`QUOTA_TIMEOUT`] is let go.
 //! - An agent that doesn't offer `quota` is never asked.
 //!
+//! "Since that turn began" is told by the count of snapshots received, not
+//! by the clock ([`QuotaMark`]): a push and a turn's start in the same
+//! second are still told apart.
+//!
 //! Memory only: an adopted connection starts with an empty watch
 //! (decision 8).
 //!
@@ -35,8 +39,8 @@ pub const QUOTA_TIMEOUT: u64 = 10;
 pub enum Ask {
     /// The process's `initialize` was answered.
     Greeted,
-    /// A member's turn ended; it began at the given time.
-    TurnEnded { began: u64 },
+    /// A member's turn ended; the watch's mark when it began.
+    TurnEnded { began: QuotaMark },
     /// A client asked for fresh limits (`QUOTA_READ`).
     ClientAsked,
 }
@@ -47,12 +51,18 @@ pub enum Ask {
 #[must_use]
 pub struct SendQuota;
 
-/// An ask after a turn put off to the floor's end: when, and when the
-/// latest turn it stands for began.
+/// How many snapshots a watch had received at some moment
+/// ([`QuotaWatch::mark`]): a turn's start notes it, and its end asks only
+/// when none came after.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct QuotaMark(u64);
+
+/// An ask after a turn put off to the floor's end: when, and the mark of
+/// the earliest turn it stands for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Due {
     at: u64,
-    began: u64,
+    began: QuotaMark,
 }
 
 /// When to ask one agent process for its quota.
@@ -64,6 +74,8 @@ pub struct QuotaWatch {
     last_asked: Option<u64>,
     last_turn_ask: Option<u64>,
     last_received: Option<u64>,
+    /// How many snapshots came, pushed or answered.
+    receipts: u64,
     due: Option<Due>,
 }
 
@@ -90,6 +102,11 @@ impl QuotaWatch {
         self.in_flight.is_some_and(|(out, _)| out == id)
     }
 
+    /// The mark a turn beginning now notes, for its [`Ask::TurnEnded`].
+    pub fn mark(&self) -> QuotaMark {
+        QuotaMark(self.receipts)
+    }
+
     /// `ask` happened at `now`: whether to send a request.
     pub fn on(&mut self, ask: Ask, now: u64) -> Option<SendQuota> {
         if !self.offered {
@@ -98,7 +115,7 @@ impl QuotaWatch {
         match ask {
             Ask::Greeted => self.ask(now),
             Ask::TurnEnded { began } => {
-                if self.received_since(began) {
+                if self.received_after(began) {
                     return None;
                 }
                 match self.last_turn_ask {
@@ -128,9 +145,9 @@ impl QuotaWatch {
         }
     }
 
-    /// Whether anything was received at or after `since`.
-    fn received_since(&self, since: u64) -> bool {
-        self.last_received.is_some_and(|received| received >= since)
+    /// Whether a snapshot came after the watch was at `mark`.
+    fn received_after(&self, mark: QuotaMark) -> bool {
+        self.receipts > mark.0
     }
 
     /// Asks now unless a request is out, which the ask is folded into.
@@ -151,6 +168,7 @@ impl QuotaWatch {
     /// A snapshot came at `now`, pushed or answered.
     pub fn received(&mut self, now: u64) {
         self.last_received = Some(now);
+        self.receipts = self.receipts.saturating_add(1);
     }
 
     /// Request `id` was answered at `now`, with a snapshot or not: the
@@ -186,7 +204,7 @@ impl QuotaWatch {
             return None;
         }
         self.due = None;
-        if self.received_since(due.began) {
+        if self.received_after(due.began) {
             return None;
         }
         self.last_turn_ask = Some(now);
@@ -210,7 +228,7 @@ mod tests {
         let mut watch = QuotaWatch::new(true);
         assert_eq!(watch.on(Ask::Greeted, T), Some(SendQuota));
         let mut none = QuotaWatch::new(false);
-        for ask in [Ask::Greeted, Ask::TurnEnded { began: T }, Ask::ClientAsked] {
+        for ask in [Ask::Greeted, Ask::TurnEnded { began: none.mark() }, Ask::ClientAsked] {
             assert_eq!(none.on(ask, T + 100), None, "{ask:?}");
         }
         assert_eq!(none.tick(T + 1000), None);
@@ -221,24 +239,31 @@ mod tests {
     fn a_turn_end_asks_only_when_nothing_came_during_the_turn() {
         let mut watch = QuotaWatch::new(true);
         // Codex: nothing pushed during the turn.
-        let send = watch.on(Ask::TurnEnded { began: T }, T + 5);
+        let began = watch.mark();
+        let send = watch.on(Ask::TurnEnded { began }, T + 5);
         sent(&mut watch, send, 7, T + 5);
         watch.received(T + 7);
         assert_eq!(watch.answered(7, T + 7), None);
-        // Claude: a push during the next turn.
-        watch.received(T + 100);
-        assert_eq!(watch.on(Ask::TurnEnded { began: T + 90 }, T + 110), None);
+        // Claude: a push during the next turn, in the second it began.
+        let began = watch.mark();
+        watch.received(T + 90);
+        assert_eq!(watch.on(Ask::TurnEnded { began }, T + 110), None);
+        // A snapshot in the second a later turn began, but before it, isn't
+        // one received during it.
+        watch.received(T + 200);
+        let began = watch.mark();
+        assert_eq!(watch.on(Ask::TurnEnded { began }, T + 200), Some(SendQuota));
     }
 
     #[test]
     fn a_second_turn_end_inside_the_floor_asks_at_its_end() {
         let mut watch = QuotaWatch::new(true);
-        let send = watch.on(Ask::TurnEnded { began: T }, T + 10);
+        let send = watch.on(Ask::TurnEnded { began: watch.mark() }, T + 10);
         sent(&mut watch, send, 1, T + 10);
         watch.received(T + 12);
         assert_eq!(watch.answered(1, T + 12), None);
         // Another turn, 20 s after the asked one, with no update.
-        assert_eq!(watch.on(Ask::TurnEnded { began: T + 25 }, T + 30), None);
+        assert_eq!(watch.on(Ask::TurnEnded { began: watch.mark() }, T + 30), None);
         assert_eq!(watch.due(), Some(T + 70));
         assert_eq!(watch.tick(T + 69), None);
         let send = watch.tick(T + 70);
@@ -249,11 +274,11 @@ mod tests {
     #[test]
     fn a_put_off_ask_is_dropped_when_a_snapshot_came_since() {
         let mut watch = QuotaWatch::new(true);
-        let send = watch.on(Ask::TurnEnded { began: T }, T + 10);
+        let send = watch.on(Ask::TurnEnded { began: watch.mark() }, T + 10);
         sent(&mut watch, send, 1, T + 10);
         watch.received(T + 12);
         let _ = watch.answered(1, T + 12);
-        assert_eq!(watch.on(Ask::TurnEnded { began: T + 25 }, T + 30), None);
+        assert_eq!(watch.on(Ask::TurnEnded { began: watch.mark() }, T + 30), None);
         watch.received(T + 40);
         assert_eq!(watch.tick(T + 70), None);
         assert_eq!(watch.due(), None);
@@ -279,7 +304,7 @@ mod tests {
         sent(&mut watch, send, 1, T);
         assert!(watch.in_flight() && watch.awaits(1) && !watch.awaits(2));
         assert_eq!(watch.on(Ask::ClientAsked, T + 100), None);
-        assert_eq!(watch.on(Ask::TurnEnded { began: T }, T + 5), None);
+        assert_eq!(watch.on(Ask::TurnEnded { began: watch.mark() }, T + 5), None);
         assert_eq!(watch.on(Ask::Greeted, T + 5), None);
         // An answer to another id frees nothing.
         let _ = watch.answered(9, T + 6);
