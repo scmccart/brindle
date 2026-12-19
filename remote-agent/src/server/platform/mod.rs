@@ -35,7 +35,14 @@
 //!   never through a link and never waiting (change
 //!   `agents-file-mentions-ignore-files`);
 //! - `PATH_STYLE` ([`PathStyle`]) and `home_directory`: how this host writes
-//!   its paths, and the user's home directory there.
+//!   its paths, and the user's home directory there;
+//! - `run_bounded`: a program the core runs to read something (OpenSpec
+//!   changes `agents-git-status` and `agents-usage-antigravity`), with no
+//!   window, stdin null and exactly the environment given, in a process
+//!   group (Unix) or a kill-on-close job (Windows) of its own, its stdout
+//!   read to a cap and its stderr to [`RUN_ERRORS`], its whole tree killed
+//!   and reaped at a deadline; what it came to is
+//!   `crate::usage::RunOutcome`. The half both share is `bounded`.
 //!
 //! Both platforms implement every module. On Windows, `listen`'s paths are
 //! pipe names.
@@ -56,6 +63,12 @@
 //!   limit, its program, command line and environment (through
 //!   `conpty::cmdline`) with the batch-file hint, and its hang-up steps
 //!   (both `piped`s).
+
+// `run_bounded`'s half both platforms share (`agents-git-status`,
+// `agents-usage-antigravity`): reading a started program to its caps and
+// killing its tree at the deadline.
+mod bounded;
+pub use bounded::RUN_ERRORS;
 
 #[cfg_attr(
     windows,

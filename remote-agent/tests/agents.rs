@@ -86,6 +86,9 @@ mod prompt_context;
 mod quota_status;
 #[path = "agents/recovery.rs"]
 mod recovery;
+#[cfg(target_os = "linux")]
+#[path = "agents/usage_antigravity.rs"]
+mod usage_antigravity;
 #[path = "agents/scenarios.rs"]
 mod scenarios;
 #[path = "agents/session_list.rs"]

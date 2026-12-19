@@ -13,6 +13,11 @@ use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::time::{Duration, Instant};
 
+use brindle_remote_protocol::client::{LimitsFailure, UsageLimits};
+use brindle_remote_protocol::serde_json;
+
+use super::LimitSource;
+
 /// The shortest time between two reads of one profile's limits.
 pub const READ_FLOOR: Duration = Duration::from_secs(60);
 
@@ -119,6 +124,7 @@ impl<O> ReaderFloor<O> {
     }
 
     /// The last outcome of `key`'s read.
+    #[cfg(test)]
     pub fn last(&self, key: &ReaderKey) -> Option<&O> {
         self.entries.get(key).and_then(|entry| entry.last.as_ref())
     }
@@ -144,6 +150,37 @@ impl<O> ReaderFloor<O> {
             };
         }
     }
+}
+
+/// A profile's last failed read, as `QUOTA` carries it (decision 5): whose
+/// limits (the profile, and the agent name the ledger keys them by) and
+/// the failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failed {
+    pub profile: Option<String>,
+    pub agent: String,
+    pub failure: LimitsFailure,
+}
+
+/// The limits `QUOTA` answers with: the ledger's (`limits`) with each
+/// failure set on its profile's quota entry, or, when no read of it was
+/// ever kept, as an entry of its own with no value.
+pub fn with_failures(mut limits: Vec<UsageLimits>, failed: impl IntoIterator<Item = Failed>) -> Vec<UsageLimits> {
+    for Failed { profile, agent, failure } in failed {
+        let quota = LimitSource::Quota.key();
+        match limits.iter_mut().find(|limits| limits.profile == profile && limits.agent == agent && limits.source == quota) {
+            Some(kept) => kept.failed = Some(failure),
+            None => limits.push(UsageLimits {
+                profile,
+                agent,
+                source: quota.to_owned(),
+                reported_at: failure.at,
+                value: serde_json::Value::Null,
+                failed: Some(failure),
+            }),
+        }
+    }
+    limits
 }
 
 #[cfg(test)]
@@ -224,5 +261,40 @@ mod tests {
         assert_eq!(floor.last(&ReaderKey::Profile("p0".into())), None, "the oldest went");
         assert_eq!(floor.last(&ReaderKey::Profile("p1".into())), Some(&1));
         assert!(floor.running(&newest));
+    }
+
+    #[test]
+    fn a_failure_goes_beside_its_kept_read_or_alone() {
+        let kept = UsageLimits {
+            profile: Some("Antigravity".into()),
+            agent: "Antigravity ACP Server".into(),
+            source: "quota".into(),
+            reported_at: 5,
+            value: serde_json::json!({"pools": []}),
+            failed: None,
+        };
+        let failure = LimitsFailure { at: 9, reason: "offline".into() };
+        let failed = |profile: &str, agent: &str| Failed {
+            profile: Some(profile.into()),
+            agent: agent.into(),
+            failure: failure.clone(),
+        };
+        let merged = with_failures(
+            vec![kept.clone()],
+            [failed("Antigravity", "Antigravity ACP Server"), failed("Antigravity work", "agy")],
+        );
+        assert_eq!(merged[0], UsageLimits { failed: Some(failure.clone()), ..kept });
+        assert_eq!(
+            merged[1],
+            UsageLimits {
+                profile: Some("Antigravity work".into()),
+                agent: "agy".into(),
+                source: "quota".into(),
+                reported_at: 9,
+                value: serde_json::Value::Null,
+                failed: Some(failure),
+            }
+        );
+        assert_eq!(merged.len(), 2);
     }
 }

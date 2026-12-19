@@ -343,9 +343,11 @@ mod tests {
         }
     }
 
-    /// Each pool's id and its meters' id, window, share in tenths and
-    /// reset.
-    fn shape(snapshot: &QuotaSnapshot) -> Vec<(String, Vec<(String, WindowLength, u32, Option<u64>)>)> {
+    /// A meter's id, window, share in tenths and reset.
+    type MeterShape = (String, WindowLength, u32, Option<u64>);
+
+    /// Each pool's id and its meters' shapes.
+    fn shape(snapshot: &QuotaSnapshot) -> Vec<(String, Vec<MeterShape>)> {
         snapshot
             .pools
             .iter()
@@ -607,11 +609,9 @@ mod tests {
                 bytes[at] = noise[rng.below(noise.len())];
             }
             bytes.extend_from_slice(&seeds[rng.below(seeds.len())][..rng.below(64)]);
-            for parsed in [parse_json(&bytes, NOW), parse_text(&bytes, NOW)] {
-                if let Ok(snapshot) = parsed {
-                    assert!(snapshot.pools.len() <= MAX_QUOTA_POOLS);
-                    assert!(serde_json::to_vec(&snapshot).unwrap().len() <= MAX_QUOTA);
-                }
+            for snapshot in [parse_json(&bytes, NOW), parse_text(&bytes, NOW)].into_iter().flatten() {
+                assert!(snapshot.pools.len() <= MAX_QUOTA_POOLS);
+                assert!(serde_json::to_vec(&snapshot).unwrap().len() <= MAX_QUOTA);
             }
             let _ = outcome(exited(1, &bytes, &bytes), None, NOW);
         }

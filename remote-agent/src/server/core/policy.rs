@@ -2363,8 +2363,11 @@ pub(super) mod quota_reads {
     //! A client's `QUOTA_READ` waiting for the agent processes it asked
     //! (OpenSpec change `agents-quota-status`, decision 7): answered once
     //! no process it waits on has its `quota/status` out any more
-    //! (answered, let go, or ended), or after [`QUOTA_WAIT`]. One read in
-    //! flight per client: a second joins the first and is answered with it.
+    //! (answered, let go, or ended), and no read of an agent's limits by
+    //! its own CLI it started or joined runs any more (OpenSpec change
+    //! `agents-usage-antigravity`, decision 4), or after [`QUOTA_WAIT`].
+    //! One read in flight per client: a second joins the first and is
+    //! answered with it.
 
     use std::collections::{BTreeMap, BTreeSet};
     use std::time::{Duration, Instant};
@@ -2373,16 +2376,18 @@ pub(super) mod quota_reads {
 
     use super::processes::ProcessId;
     use crate::server::event_loop::Token;
+    use crate::usage::readers::ReaderKey;
 
     /// The longest a `QUOTA_READ` waits for the agents it asked.
     pub(in super::super) const QUOTA_WAIT: Duration = Duration::from_secs(4);
 
-    /// One client's read: its requests, the processes it waits on, and
-    /// when it is answered whatever they do.
+    /// One client's read: its requests, the processes and the CLI reads
+    /// it waits on, and when it is answered whatever they do.
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct Waiting {
         reqs: Vec<RequestId>,
         asked: BTreeSet<ProcessId>,
+        reading: BTreeSet<ReaderKey>,
         until: Instant,
     }
 
@@ -2393,25 +2398,29 @@ pub(super) mod quota_reads {
     }
 
     impl QuotaReads {
-        /// `client` sent `QUOTA_READ` `req` at `now`, and `asked` are the
-        /// processes with a `quota/status` out after it was stepped: the
-        /// requests to answer now, none when it waits. A read while the
-        /// client's last waits joins it.
+        /// `client` sent `QUOTA_READ` `req` at `now`, `asked` are the
+        /// processes with a `quota/status` out after it was stepped, and
+        /// `reading` the CLI reads it started or joined: the requests to
+        /// answer now, none when it waits. A read while the client's last
+        /// waits joins it, with what it waits on.
         pub(in super::super) fn read(
             &mut self,
             client: Token,
             req: RequestId,
             asked: BTreeSet<ProcessId>,
+            reading: BTreeSet<ReaderKey>,
             now: Instant,
         ) -> Vec<RequestId> {
             if let Some(waiting) = self.waiting.get_mut(&client) {
                 waiting.reqs.push(req);
+                waiting.asked.extend(asked);
+                waiting.reading.extend(reading);
                 return Vec::new();
             }
-            if asked.is_empty() {
+            if asked.is_empty() && reading.is_empty() {
                 return vec![req];
             }
-            self.waiting.insert(client, Waiting { reqs: vec![req], asked, until: now + QUOTA_WAIT });
+            self.waiting.insert(client, Waiting { reqs: vec![req], asked, reading, until: now + QUOTA_WAIT });
             Vec::new()
         }
 
@@ -2422,16 +2431,19 @@ pub(super) mod quota_reads {
 
         /// The reads to answer at `now`: those past [`QUOTA_WAIT`], and
         /// those whose processes no longer have a request out
-        /// (`out(process)` false).
+        /// (`out(process)` false) and whose CLI reads no longer run
+        /// (`runs(key)` false).
         pub(in super::super) fn settle(
             &mut self,
             now: Instant,
             out: impl Fn(ProcessId) -> bool,
+            runs: impl Fn(&ReaderKey) -> bool,
         ) -> Vec<(Token, Vec<RequestId>)> {
             let mut done = Vec::new();
             self.waiting.retain(|&client, waiting| {
                 waiting.asked.retain(|&process| out(process));
-                if waiting.asked.is_empty() || now >= waiting.until {
+                waiting.reading.retain(|key| runs(key));
+                if (waiting.asked.is_empty() && waiting.reading.is_empty()) || now >= waiting.until {
                     done.push((client, std::mem::take(&mut waiting.reqs)));
                     false
                 } else {
@@ -2460,10 +2472,14 @@ pub(super) mod quota_reads {
         const ONE: Token = 1;
         const TWO: Token = 2;
 
+        fn none() -> BTreeSet<ReaderKey> {
+            BTreeSet::new()
+        }
+
         #[test]
         fn a_read_with_no_agent_asked_is_answered_at_once() {
             let mut reads = QuotaReads::default();
-            assert_eq!(reads.read(ONE, 7, BTreeSet::new(), Instant::now()), vec![7]);
+            assert_eq!(reads.read(ONE, 7, BTreeSet::new(), none(), Instant::now()), vec![7]);
             assert!(!reads.any());
         }
 
@@ -2471,23 +2487,36 @@ pub(super) mod quota_reads {
         fn a_read_is_answered_once_every_asked_process_answered() {
             let now = Instant::now();
             let mut reads = QuotaReads::default();
-            assert!(reads.read(ONE, 7, BTreeSet::from([process(3), process(4)]), now).is_empty());
+            assert!(reads.read(ONE, 7, BTreeSet::from([process(3), process(4)]), none(), now).is_empty());
             // 3 answered; 4 hasn't.
-            assert!(reads.settle(now, |p| p == process(4)).is_empty());
-            assert_eq!(reads.settle(now, |_| false), vec![(ONE, vec![7])]);
+            assert!(reads.settle(now, |p| p == process(4), |_| false).is_empty());
+            assert_eq!(reads.settle(now, |_| false, |_| false), vec![(ONE, vec![7])]);
             assert!(!reads.any());
+        }
+
+        #[test]
+        fn a_read_waits_for_the_cli_reads_it_started_or_joined() {
+            let now = Instant::now();
+            let agy = ReaderKey::Profile("Antigravity".into());
+            let mut reads = QuotaReads::default();
+            assert!(reads.read(ONE, 7, BTreeSet::new(), BTreeSet::from([agy.clone()]), now).is_empty());
+            assert!(reads.settle(now, |_| false, |key| *key == agy).is_empty());
+            assert_eq!(reads.settle(now, |_| false, |_| false), vec![(ONE, vec![7])]);
+            // Or the wait's end, whatever runs.
+            assert!(reads.read(ONE, 8, BTreeSet::new(), BTreeSet::from([agy]), now).is_empty());
+            assert_eq!(reads.settle(now + QUOTA_WAIT, |_| true, |_| true), vec![(ONE, vec![8])]);
         }
 
         #[test]
         fn a_second_read_joins_the_first_and_both_go_after_the_wait() {
             let now = Instant::now();
             let mut reads = QuotaReads::default();
-            assert!(reads.read(ONE, 7, BTreeSet::from([process(3)]), now).is_empty());
-            assert!(reads.read(ONE, 8, BTreeSet::new(), now).is_empty());
+            assert!(reads.read(ONE, 7, BTreeSet::from([process(3)]), none(), now).is_empty());
+            assert!(reads.read(ONE, 8, BTreeSet::new(), none(), now).is_empty());
             // Another client's read waits on its own.
-            assert!(reads.read(TWO, 1, BTreeSet::from([process(3)]), now).is_empty());
-            assert!(reads.settle(now + QUOTA_WAIT - Duration::from_millis(1), |_| true).is_empty());
-            let mut done = reads.settle(now + QUOTA_WAIT, |_| true);
+            assert!(reads.read(TWO, 1, BTreeSet::from([process(3)]), none(), now).is_empty());
+            assert!(reads.settle(now + QUOTA_WAIT - Duration::from_millis(1), |_| true, |_| true).is_empty());
+            let mut done = reads.settle(now + QUOTA_WAIT, |_| true, |_| true);
             done.sort();
             assert_eq!(done, vec![(ONE, vec![7, 8]), (TWO, vec![1])]);
         }
@@ -2496,9 +2525,9 @@ pub(super) mod quota_reads {
         fn a_gone_clients_read_is_dropped() {
             let now = Instant::now();
             let mut reads = QuotaReads::default();
-            assert!(reads.read(ONE, 7, BTreeSet::from([process(3)]), now).is_empty());
+            assert!(reads.read(ONE, 7, BTreeSet::from([process(3)]), none(), now).is_empty());
             reads.forget(ONE);
-            assert!(reads.settle(now + QUOTA_WAIT, |_| true).is_empty());
+            assert!(reads.settle(now + QUOTA_WAIT, |_| true, |_| true).is_empty());
         }
     }
 }

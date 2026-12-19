@@ -683,6 +683,13 @@ impl AgentSession {
         self.usage.run
     }
 
+    /// The agent's name as its `initialize` gave it (bounded), which the
+    /// ledger keys its reports by; empty before it answered or when it
+    /// sent none (OpenSpec change `agents-usage-antigravity`, decision 5).
+    pub fn usage_agent(&self) -> &str {
+        &self.usage.agent
+    }
+
     /// Where each source keeps its files for this agent, as the core's
     /// shell resolved them from its environment (`agents-usage-codex`,
     /// decision 7): set at the spawn and each restart.

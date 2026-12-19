@@ -345,6 +345,12 @@ pub(super) struct Core<L: EventLoop> {
     /// The clients' `QUOTA_READ`s waiting for the agents they asked
     /// (OpenSpec change `agents-quota-status`); memory only.
     quota_reads: policy::quota_reads::QuotaReads,
+    /// The places of the workers that start a program, apart from the
+    /// finder's (`agents-git-status` decision 2, `process R8`).
+    children: finder::ChildPlaces,
+    /// The reads of agents' limits by their own CLIs (OpenSpec change
+    /// `agents-usage-antigravity`), on `children`; memory only.
+    readers: usage::Readers,
 }
 
 impl<L: EventLoop> Core<L> {
@@ -397,6 +403,8 @@ impl<L: EventLoop> Core<L> {
             reader: agent_files::Reader::default(),
             usage,
             quota_reads: policy::quota_reads::QuotaReads::default(),
+            children: finder::ChildPlaces::default(),
+            readers: usage::Readers::default(),
         })
     }
 
@@ -429,6 +437,7 @@ impl<L: EventLoop> Core<L> {
         }
         self.answer_searches();
         self.take_reads();
+        self.take_cli_reads();
         self.tend_ledger(Instant::now());
         self.reap_starters();
         self.tick(Instant::now());

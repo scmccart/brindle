@@ -96,6 +96,17 @@ impl Ledger {
         }
     }
 
+    /// The agent whose limits the ledger last kept for `profile`, if any:
+    /// the name a read of the profile's limits with no session is kept
+    /// under (OpenSpec change `agents-usage-antigravity`, decision 5).
+    pub fn limits_agent(&self, profile: &str) -> Option<String> {
+        self.limits
+            .iter()
+            .filter(|(key, _)| key.profile.as_deref() == Some(profile))
+            .max_by_key(|(_, limits)| limits.reported_at)
+            .map(|(key, _)| key.agent.clone())
+    }
+
     /// The limits kept, newest report first while they fit
     /// [`LIMITS_BUDGET`], sorted by profile and agent: what a `QUOTA`
     /// answers (OpenSpec change `agents-quota-status`, decision 7) and a
@@ -218,6 +229,25 @@ mod tests {
         let bytes = serde_json::to_vec(&totals.rows).unwrap().len();
         assert!(bytes <= ROWS_BUDGET, "{bytes}");
         assert!(totals.more.is_some_and(|more| more.rows as usize + totals.rows.len() == MAX_USAGE_ROWS));
+    }
+
+    #[test]
+    fn a_profiles_limits_agent_is_the_one_last_kept() {
+        let mut ledger = Ledger::default();
+        let limits = |agent: &str, at| {
+            UsageReport::Limits(LimitsReport {
+                profile: Some("Antigravity".into()),
+                agent: agent.into(),
+                source: LimitSource::Quota,
+                value: serde_json::json!({}),
+                reported_at: at,
+            })
+        };
+        assert_eq!(ledger.limits_agent("Antigravity"), None);
+        ledger.apply(limits("old", 1), DAY);
+        ledger.apply(limits("Antigravity ACP Server", 5), DAY);
+        assert_eq!(ledger.limits_agent("Antigravity").as_deref(), Some("Antigravity ACP Server"));
+        assert_eq!(ledger.limits_agent("Codex"), None);
     }
 
     #[test]

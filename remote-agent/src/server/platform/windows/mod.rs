@@ -5,6 +5,8 @@
 //! (`piped`). The core and the holders listen at their pipe names
 //! (`brindle_remote_protocol::endpoint`).
 
+mod bounded;
+pub use bounded::run_bounded;
 pub mod conn;
 pub mod daemon;
 pub mod dir;

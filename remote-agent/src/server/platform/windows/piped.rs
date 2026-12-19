@@ -41,7 +41,7 @@ use windows::Win32::Storage::FileSystem::{
     FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES, PIPE_ACCESS_INBOUND, PIPE_ACCESS_OUTBOUND,
 };
 use windows::Win32::System::JobObjects::{
-    CreateJobObjectW, JOB_OBJECT_LIMIT, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
 };
 use windows::Win32::System::Threading::{
@@ -191,7 +191,8 @@ impl Piped {
 pub(super) struct Job(OwnedHandle);
 
 impl Job {
-    fn new() -> io::Result<Self> {
+    /// A new job with [`JOB_LIMITS`]; `run_bounded`'s too (`bounded.rs`).
+    pub(super) fn new() -> io::Result<Self> {
         // SAFETY: an unnamed job with default security.
         let job = unsafe { CreateJobObjectW(None, PCWSTR::null()) }
             .map_err(|error| os_error(win32(&error)))?;
@@ -215,6 +216,13 @@ impl Job {
 
     fn raw(&self) -> HANDLE {
         HANDLE(self.0.as_raw_handle())
+    }
+
+    /// Puts the running process `process` (an open handle to it) in the
+    /// job, with whatever it starts from then on (`run_bounded`).
+    pub(super) fn assign(&self, process: HANDLE) -> io::Result<()> {
+        // SAFETY: both handles are open; the process joins the job.
+        unsafe { AssignProcessToJobObject(self.raw(), process) }.map_err(|error| os_error(win32(&error)))
     }
 
     /// Ends every process in the job. One that has none left, or whose

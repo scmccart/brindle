@@ -115,6 +115,65 @@ impl Finder {
     }
 }
 
+/// The most workers that start a program run at once (OpenSpec change
+/// `agents-git-status`, decision 2, which `agents-usage-antigravity`
+/// shares): two places apart from [`files::MAX_SEARCHES`], so a slow
+/// program never holds a file search, a lookup, an agent file read or a
+/// ledger save.
+pub(super) const MAX_CHILD_READS: usize = 2;
+
+/// What a worker on [`ChildPlaces`] runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code, reason = "agents-git-status's git reads take the other kind"))]
+pub(super) enum ChildKind {
+    /// A read of an agent account's limits by its own CLI (`agy usage`):
+    /// at most one place, so one is always free of them.
+    Usage,
+    /// A read of a directory's git state (`agents-git-status`).
+    Git,
+}
+
+/// The places of the workers that start a program, apart from the
+/// finder's: at most [`MAX_CHILD_READS`] at once, of which a usage reader
+/// holds at most one. The combined worst case (`agents-git-status`
+/// decision 2): file searches, lookups, agent file reads and ledger saves
+/// never wait on a child-process worker; a git read waits at most one
+/// other git read's bound; a usage read waits at most the longest usage
+/// read; and the core has at most two child processes (each with its
+/// tree) running for readers, each killed with its tree at its deadline.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct ChildPlaces {
+    running: usize,
+    usage: usize,
+}
+
+impl ChildPlaces {
+    /// Takes a place for a `kind` worker: `false` when none is free for
+    /// it, and the worker waits for one.
+    pub(super) fn take(&mut self, kind: ChildKind) -> bool {
+        let free = self.running < MAX_CHILD_READS
+            && match kind {
+                ChildKind::Usage => self.usage == 0,
+                ChildKind::Git => true,
+            };
+        if free {
+            self.running += 1;
+            if kind == ChildKind::Usage {
+                self.usage += 1;
+            }
+        }
+        free
+    }
+
+    /// Frees a place a `kind` worker took.
+    pub(super) fn free(&mut self, kind: ChildKind) {
+        self.running = self.running.saturating_sub(1);
+        if kind == ChildKind::Usage {
+            self.usage = self.usage.saturating_sub(1);
+        }
+    }
+}
+
 impl<L: EventLoop> Core<L> {
     /// `AGENT_FIND_FILES` from `client`: a worker searches the attached
     /// agent session's directory, or the `ERROR` says why not.
@@ -368,6 +427,25 @@ fn below(root: &Path, dir: &str) -> PathBuf {
 mod tests {
     use super::*;
     use crate::server::dir::tests::TempDir;
+
+    #[test]
+    fn child_places_hold_two_and_a_usage_reader_at_most_one() {
+        let mut places = ChildPlaces::default();
+        assert!(places.take(ChildKind::Usage));
+        // A second usage reader waits while one place is free for git.
+        assert!(!places.take(ChildKind::Usage));
+        assert!(places.take(ChildKind::Git));
+        // A third child worker waits.
+        assert!(!places.take(ChildKind::Git));
+        places.free(ChildKind::Usage);
+        assert!(places.take(ChildKind::Git));
+        assert!(!places.take(ChildKind::Usage), "both taken by git");
+        places.free(ChildKind::Git);
+        assert!(places.take(ChildKind::Usage));
+        // The finder's places are their own.
+        let mut finder = Finder::default();
+        assert!((0..files::MAX_SEARCHES).all(|_| finder.take_place()));
+    }
 
     #[test]
     fn a_relative_directory_is_joined_name_by_name() {

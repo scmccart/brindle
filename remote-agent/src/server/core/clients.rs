@@ -449,7 +449,7 @@ impl<L: EventLoop> Core<L> {
             ToCore::AgentGoal(goal) => self.client_agent_command(client, AgentCommand::goal(goal)),
             // Fresh limits (`agents-quota-status`, decision 7): the agents
             // asked, answered once they answered or after `QUOTA_WAIT`.
-            ToCore::QuotaRead(read) => self.client_quota_read(client, read.req),
+            ToCore::QuotaRead(read) => self.client_quota_read(client, read),
         }
     }
 
