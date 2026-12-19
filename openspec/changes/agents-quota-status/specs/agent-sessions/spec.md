@@ -17,9 +17,28 @@ When an agent that offers `quota` in `initialize` sends `quota/status_update`, o
 - **WHEN** the agent then sends `quota/status_update` holding only pool `codex`
 - **THEN** the conversation holds only pool `codex`
 
+#### Scenario: Shares in decimals
+- **WHEN** the agent pushes pool `seven_day_fable` with meter `seven_day` at `usedPercent` 2.7 while the conversation's model is `haiku`
+- **THEN** the conversation's snapshot holds that pool with a share of 2.7%
+
 #### Scenario: A key ACP doesn't define
 - **WHEN** a meter carries `"_meta": {"x": 1}` and `"tier": "pro"`
 - **THEN** the conversation's meter holds both as sent
+
+### Requirement: A quota read is passed on for what it says
+A snapshot that says what the conversation holds SHALL be sent with its new time once the held one is 30 minutes old, and SHALL NOT be sent before. A snapshot with no pools SHALL be read as nothing yet: it SHALL NOT replace the kept one.
+
+#### Scenario: The same quota read again
+- **WHEN** the conversation holds a snapshot received 10 minutes ago, and the agent answers `quota/status` with the same pools and meters
+- **THEN** the conversation keeps the snapshot with its first time, and no conversation is sent for it
+
+#### Scenario: The same quota read half an hour later
+- **WHEN** the conversation holds a snapshot received 30 minutes ago, and the agent answers `quota/status` with the same pools and meters
+- **THEN** the client receives the conversation holding that snapshot with the time of the answer
+
+#### Scenario: Nothing yet
+- **WHEN** a Claude agent answers the greeting's `quota/status` with `{"pools": []}`, then pushes `quota/status_update` with pool `plan`, and a later answer is again `{"pools": []}`
+- **THEN** the conversation holds pool `plan` from the push throughout
 
 ### Requirement: An unreadable quota changes nothing else
 A quota snapshot the server can't read SHALL leave the kept one as it is, and a pool or meter in it the server can't read SHALL be left out while the rest are kept. A failed or unanswered `quota/status` SHALL keep the last snapshot. The session SHALL go on unchanged.
@@ -72,6 +91,14 @@ The conversation's quota SHALL survive a core restart and an upgrade, the agent'
 #### Scenario: A second session joins
 - **WHEN** an agent process holds a snapshot and a second session of it starts
 - **THEN** the second session's conversation holds the snapshot before the agent sends another
+
+#### Scenario: An answer before the conversation opens
+- **WHEN** a Codex agent answers the greeting's `quota/status` before it answers `session/new`
+- **THEN** the conversation opens holding the snapshot
+
+#### Scenario: A new agent process continues the conversation
+- **WHEN** the conversation holds a snapshot, the agent exits, and a new agent process continues the conversation (after a core restart too)
+- **THEN** the conversation holds the snapshot until the new process's first snapshot replaces it
 
 ### Requirement: What the server keeps of a quota is bounded
 A snapshot SHALL keep at most 16 pools of at most 16 meters, each text at most 256 bytes, and at most 16 KiB encoded; what would pass a bound SHALL be left out and counted with the conversation as keys left out.

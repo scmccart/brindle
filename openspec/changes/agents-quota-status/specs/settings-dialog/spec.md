@@ -9,6 +9,14 @@ For a profile whose last reported limits are the agent's quota, the section SHAL
 - **WHEN** a Claude profile's quota holds pool `plan` with `PT5H` at 10 and `P7D` at 3, pool `seven_day_fable` with `P7D` at 12, and pool `extra_usage` unavailable with no meters and description `Disabled by your organization`
 - **THEN** the section shows, under that profile, `5h 10%`, `Week 3%` and `Fable weekly 12%`, each with its reset, and `Extra usage` as unavailable with `Disabled by your organization`
 
+#### Scenario: Another model's pool
+- **WHEN** a Claude profile's quota, reported while the conversation's model was `haiku`, holds pool `seven_day_fable` at `usedPercent` 2.7
+- **THEN** the section shows `Fable weekly 2%` with its reset
+
+#### Scenario: An exhausted pool without windows
+- **WHEN** a Codex profile's quota holds pool `codex`'s `P30D` meter at 17 and pool `credits`, labelled `Credits`, with state `exhausted` and no meters
+- **THEN** the section shows `30d 17%` and `Credits` as exhausted, and nothing reads `limit reached`
+
 ### Requirement: Usage section marks old limits
 A profile's limits reported more than 6 hours before SHALL be marked as old beside their report's time. Newer ones SHALL NOT.
 
