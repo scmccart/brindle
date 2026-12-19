@@ -139,9 +139,29 @@ impl ChatModel {
         match (session.slot(), self.early.launch_text()) {
             (Slot::Empty, Some(text)) => QueueRow::Waiting { text: text.to_string().into(), attachments: 0 },
             (Slot::Empty | Slot::Waiting { .. } | Slot::Held { .. }, _) => {
-                queue_row(session.slot(), session.phase(), session.life())
+                let mut row = queue_row(session.slot(), session.phase(), session.life());
+                // A prompt held by a turn refused at a limit says which
+                // (OpenSpec change `agents-quota-status`, decision 5); no
+                // clock here, so without the time to the reset.
+                if let QueueRow::Held { reason: HoldReason::Failed, why, .. } = &mut row
+                    && let Some(words) = self.limit_failure(None)
+                {
+                    *why = words.into();
+                }
+                row
             }
         }
+    }
+
+    /// The words of the turn's failure when the agent refused it at a usage
+    /// limit (`agents-quota-status`, decision 5): the window it names, from
+    /// the conversation's quota, and with `now` the time to its reset.
+    pub fn limit_failure(&self, now: Option<super::EpochSeconds>) -> Option<String> {
+        let TurnState::Failed { limit: Some(limit), .. } = self.session.turn() else {
+            return None;
+        };
+        let quota = self.session.conversation().and_then(|conversation| conversation.details.quota.as_ref());
+        Some(super::quota::limit_reached_words(limit, quota, now))
     }
 }
 

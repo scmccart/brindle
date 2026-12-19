@@ -329,7 +329,9 @@ impl ChatModel {
                 AgentState::Starting { .. } | AgentState::Ready { .. } | AgentState::LoggingIn { .. } | AgentState::Choosing { .. },
             ) => match self.session.turn()
             {
-                TurnState::Failed { message, .. } => message.clone(),
+                // A refusal at a usage limit in its own words
+                // (`agents-quota-status`, decision 5).
+                TurnState::Failed { message, .. } => self.limit_failure(None).unwrap_or_else(|| message.clone()),
                 TurnState::Ended { stop } => format!("the turn ended: {}", stop_word(stop)),
                 TurnState::Idle | TurnState::Working | TurnState::Blocked | TurnState::Cancelling => "error".into(),
             },

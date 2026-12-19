@@ -5175,6 +5175,47 @@ mod tests {
         assert_eq!(refused, Err(UsageError::Failed("this host keeps no usage ledger".into())));
     }
 
+    /// `agents-quota-status` 4.1: a `QUOTA_READ` goes only on a link whose
+    /// `WELCOME` offered it (`types R9`), and its `QUOTA` is the caller's
+    /// answer; one for another request is passed over.
+    #[test]
+    fn a_quota_read_goes_only_where_it_is_offered_and_is_answered_by_its_request() {
+        let (connection, plan) = relay("A8");
+        let limits = || {
+            vec![client::UsageLimits {
+                profile: Some("Claude".into()),
+                agent: "claude".into(),
+                source: "quota".into(),
+                reported_at: 1_797_570_000,
+                value: serde_json::json!({"pools": []}),
+            }]
+        };
+        let (link, far) = fake::link(&[], move |message, out| match message {
+            ToCore::QuotaRead(read) => {
+                out.send(ToClient::Quota(client::Quota { req: read.req + 1000, limits: Vec::new() }));
+                out.send(ToClient::Quota(client::Quota { req: read.req, limits: limits() }));
+            }
+            _ => fake::spawning(message, out),
+        });
+        plan.link(link);
+        let limit = Some(Duration::from_secs(10));
+        connection.state.lock().link = LinkPhase::Up(Negotiated { usage: true, ..Negotiated::on(4) });
+        assert_eq!(connection.quota_within(limit), Err(UsageError::NotOffered), "a core that takes no QUOTA_READ");
+        assert!(connection.state.lock().requests.is_empty(), "nothing waits");
+
+        connection.state.lock().link = LinkPhase::Up(Negotiated { quota: true, ..Negotiated::on(4) });
+        let answered = connection.quota_within(limit).unwrap();
+        assert_eq!(answered.limits.len(), 1, "the answer to its own request: {answered:?}");
+        assert_eq!(answered.limits[0].source, "quota");
+        let read = loop {
+            if let ToCore::QuotaRead(read) = far.next() {
+                break read;
+            }
+        };
+        assert_eq!(read.req, answered.req);
+        assert!(connection.state.lock().requests.is_empty(), "answered");
+    }
+
     /// meanwhile goes out after the reconnect, and only the session the
     /// reconnected core's `LIST` lacks is lost.
     #[test]

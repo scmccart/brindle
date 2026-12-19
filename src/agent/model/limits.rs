@@ -9,8 +9,9 @@
 //! `agents-usage-codex`). Pure: values and `now` in, a note out (`fcis R2`).
 
 use super::ChatModel;
+use super::quota::{ZoneLimits, limits_of, stale_note, zone_windows};
 use super::usage::{HIGH_USAGE_PERCENT, UsageLevel};
-use crate::agent::transcript::SessionDetails;
+use crate::agent::transcript::{OptionCategory, OptionControl};
 
 /// A moment as whole seconds since the Unix epoch: a window's reset, or
 /// the caller's `now`. Its own type, so a reset time meets neither a token
@@ -36,6 +37,12 @@ impl Share {
         }
         // `as` saturates: a huge share reads as `u64::MAX` millionths.
         Some(Self((fraction.max(0.0) * PER_MILLION as f64).round() as u64))
+    }
+
+    /// The share a quota meter's tenths of a percent read as (OpenSpec
+    /// change `agents-quota-status`): exact, 106 tenths being 10.6%.
+    pub fn of_tenths(tenths: u32) -> Self {
+        Self(u64::from(tenths) * (PER_MILLION / 1_000))
     }
 
     /// The share as a percentage, rounded down.
@@ -226,13 +233,6 @@ pub fn codex_limits(files: &serde_json::Map<String, serde_json::Value>) -> Optio
     Some(Limits { windows, nearest_kind: None, overage: None })
 }
 
-/// The conversation's account limits (decision 8): Claude's when its usage
-/// holds them, else Codex's from what the server read of its files. The
-/// zone and the dump both read them here, so the two can't disagree.
-pub fn conversation_limits(details: &SessionDetails) -> Option<Limits> {
-    claude_limits(&details.usage).or_else(|| codex_limits(&details.files))
-}
-
 /// A non-negative whole number: an integer, or a number with no fraction
 /// (`300.0`); a fraction or anything else is `None`.
 fn whole_number(value: &serde_json::Value) -> Option<u64> {
@@ -393,22 +393,43 @@ pub fn limit_sections(limits: &Limits, now: EpochSeconds) -> Vec<LimitSection> {
 }
 
 impl ChatModel {
-    /// The account's limits in the conversation the zone last saw, so a
-    /// reattach, a respawn and a stopped agent keep them; none while the
+    /// What the zone shows of the account's limits in the conversation it
+    /// last saw, so a reattach, a respawn and a stopped agent keep them:
+    /// from the first source the conversation holds (`quota::limits_of`,
+    /// OpenSpec change `agents-quota-status`, decision 1), the quota's
+    /// pools picked for the agent and its current model. The zone and the
+    /// dump both read them here, so the two can't disagree. None while the
     /// agent hasn't sent any.
-    pub fn limits(&self) -> Option<Limits> {
-        conversation_limits(&self.session.conversation()?.details)
+    pub fn zone_limits(&self) -> Option<ZoneLimits> {
+        let from = limits_of(&self.session.conversation()?.details)?;
+        Some(zone_windows(&from, self.session.agent_name().unwrap_or_default(), self.current_model()))
     }
 
-    /// What the limits show at `now`, beside [`Self::usage_note`].
+    /// The current value of the agent's model option, when it has one.
+    pub(super) fn current_model(&self) -> Option<&str> {
+        self.options().iter().filter(|option| option.category == OptionCategory::Model).find_map(|option| match &option.kind {
+            OptionControl::Select { current, .. } => Some(current.as_str()),
+            OptionControl::Toggle { .. } => None,
+        })
+    }
+
+    /// What the limits show at `now`, beside [`Self::usage_note`]; a quota
+    /// read long ago says so after the shown window's reset.
     pub fn limits_note(&self, now: EpochSeconds) -> Option<LimitsView> {
-        self.limits().map(|limits| limits_note(&limits, now))
+        let zone = self.zone_limits()?;
+        let mut view = limits_note(&zone.limits, now);
+        if let (Some(shown), Some(note)) = (view.shown.as_mut(), stale_note(zone.observed_at, now)) {
+            shown.label.push_str(&note);
+        }
+        Some(view)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::quota::LimitsFrom;
     use super::*;
+    use crate::agent::transcript::SessionDetails;
 
     fn usage(rate_limit: &str) -> serde_json::Map<String, serde_json::Value> {
         let text = format!(r#"{{"_meta":{{"_claude/rateLimit":{rate_limit}}}}}"#);
@@ -725,10 +746,17 @@ mod tests {
         SessionDetails { usage, files, ..SessionDetails::default() }
     }
 
-    /// Claude's when its usage holds them (as before, and over Codex's when
-    /// both are present), else Codex's; neither, none.
+    /// With no quota (`agents-quota-status`, decision 1): Claude's when its
+    /// usage holds them (as before, and over Codex's when both are
+    /// present), else Codex's; neither, none.
     #[test]
     fn the_conversations_limits_are_claudes_else_codexs() {
+        let conversation_limits = |details: &SessionDetails| {
+            limits_of(details).map(|from| match from {
+                LimitsFrom::Claude(limits) | LimitsFrom::Codex(limits) => limits,
+                LimitsFrom::Quota(quota) => panic!("no quota here: {quota:?}"),
+            })
+        };
         let claude = serde_json::json!({"_meta": {"_claude/rateLimit": {"rateLimitType": "five_hour", "utilization": 0.3, "resetsAt": NOW.0 + HOUR}}});
         let files = codex(serde_json::json!({"primary": codex_window(42.0, 300, NOW.0 + HOUR)}));
         let claudes = claude_limits(&usage(&format!(r#"{{"rateLimitType":"five_hour","utilization":0.3,"resetsAt":{}}}"#, NOW.0 + HOUR)));

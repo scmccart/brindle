@@ -62,6 +62,7 @@ mod points;
 mod prompt;
 mod queue;
 mod question;
+mod quota;
 mod recovery;
 mod selection;
 mod sheet;

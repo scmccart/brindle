@@ -14,6 +14,12 @@ pub use brindle_transcript::{
     StartStage, Transcript, TurnState, Window, clean,
 };
 pub use brindle_transcript::SessionDetails;
+/// The agent's quota and a turn refused at a limit (OpenSpec change
+/// `agents-quota-status`).
+pub use brindle_transcript::{
+    Amounts as QuotaAmounts, LimitHit, MeterStatus, Nano, PoolState, QuotaMeter, QuotaPool, QuotaSnapshot, Share as QuotaShare,
+    Unit as QuotaUnit, WindowLength,
+};
 /// The agent's plans (OpenSpec change `agents-plans`).
 pub use brindle_transcript::{ItemStatus, Plan, PlanBody, Priority};
 /// AIR's failure records, compactions, tool hints and mode kinds (OpenSpec
