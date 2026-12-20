@@ -588,8 +588,11 @@ impl ThemesState {
                 }
                 self.select_index(ix);
             }
-            ConfigEdit::SetGlobalTheme { .. }
-            | ConfigEdit::SaveProfile { .. }
+            ConfigEdit::SetGlobalTheme { name } => {
+                // The applied theme is the active one now.
+                self.active = name.clone();
+            }
+            ConfigEdit::SaveProfile { .. }
             | ConfigEdit::DeleteProfile { .. }
             | ConfigEdit::MoveProfile { .. }
             | ConfigEdit::SaveRemote { .. }
@@ -599,11 +602,15 @@ impl ThemesState {
         }
     }
 
-    /// Escape: closes in the list, discards in the editor, keeps the theme
-    /// when asked about deleting it.
+    /// Escape: in the list, selects the active theme again (ending its
+    /// preview of another), discards in the editor, keeps the theme when
+    /// asked about deleting it.
     pub fn cancel(&mut self) -> Reply {
         match std::mem::replace(&mut self.mode, Mode::List) {
-            Mode::List => Reply::Done(Step::Close),
+            Mode::List => {
+                self.select_active();
+                Reply::Done(Step::Nothing)
+            }
             Mode::Editor(editor) => {
                 self.selected = editor.return_to;
                 Reply::Done(Step::Nothing)
@@ -725,7 +732,6 @@ impl ThemesState {
             | Btn::Down
             | Btn::Cancel
             | Btn::Apply
-            | Btn::Close
             | Btn::Keep
             | Btn::ConfirmDelete
             | Btn::Rename

@@ -1,6 +1,7 @@
-//! The settings dialog: an overlay over the window with a list of sections.
+//! The settings: a tab of their own with a list of sections (OpenSpec change
+//! `settings-in-a-tab`).
 //! Its sections are "Profiles" (list, edit, reorder and delete profiles),
-//! "Remotes" (the `[remotes.<name>]` tables profiles name), "Theme" (pick a theme with a live preview on the tabs behind the dialog,
+//! "Remotes" (the `[remotes.<name>]` tables profiles name), "Theme" (pick a theme with a live preview on the window's other tabs,
 //! and create, edit, rename or delete custom themes), "Fonts" (the
 //! terminal font's family, size and line height and the chrome's family,
 //! previewed as they change), "Clipboard" (copy on select and
@@ -22,13 +23,13 @@ use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, CursorStyle, DismissEvent, Entity, EventEmitter,
+    AnyElement, App, AppContext as _, ClickEvent, Context, CursorStyle, Entity, EventEmitter,
     FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, MouseButton, ParentElement, Render,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px, rems,
 };
 
 use brindle_ui::{
-    ActiveTheme as _, Button, ButtonSize, ButtonVariant, Combobox, Dialog, Dismiss, FocusRing as _, FocusStops, HitTarget,
+    ActiveTheme as _, Button, ButtonSize, ButtonVariant, Combobox, Dismiss, FocusRing as _, FocusScope, FocusStops, HitTarget,
     HitTargetExt as _, Icon, Input, Select, TextInput, TextInputEvent, Tokens, TooltipFor as _,
 };
 use crate::pointer_hook::HitName;
@@ -180,8 +181,6 @@ pub enum Step {
     /// Write this edit to the config file, then report it with
     /// [`Model::written`].
     Write(ConfigEdit),
-    /// Close the dialog.
-    Close,
 }
 
 /// A section's answer to an operation, which [`Model`] takes as its step
@@ -220,10 +219,8 @@ pub enum ListOp {
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
     Nothing,
-    /// The config file changed; reload it but keep the dialog open.
+    /// The config file changed; reload it. The settings tab stays open.
     Written,
-    /// The config file changed and the dialog is done.
-    Applied,
 }
 
 /// Where focus goes after the model changed.
@@ -454,11 +451,23 @@ impl Model {
         }
     }
 
-    /// Escape: closes the dialog from a list or a form; otherwise leaves
-    /// the editor or the confirmation for the list.
+    /// Escape or Cancel: steps back and never closes the settings tab. A
+    /// list selects the config's values again (the theme list its active
+    /// theme), a form drops its unapplied changes, and an editor or a
+    /// confirmation is left for the list.
     pub fn cancel(&mut self) -> Step {
         match self.section {
-            Section::Fonts | Section::Clipboard | Section::Usage => Step::Close,
+            Section::Fonts => {
+                self.fonts.reset();
+                self.error = None;
+                Step::Nothing
+            }
+            Section::Clipboard => {
+                self.clipboard.reset();
+                self.error = self.clipboard.note().cloned();
+                Step::Nothing
+            }
+            Section::Usage => Step::Nothing,
             Section::Profiles => {
                 self.error = None;
                 self.profiles.cancel()
@@ -472,14 +481,6 @@ impl Model {
                 self.reply(reply)
             }
         }
-    }
-
-    /// The close `X`: closes the whole dialog from every view, dropping an
-    /// editor's unsaved edits and an unanswered delete question, as
-    /// ctrl-shift-, and opening a palette do. Escape steps back
-    /// ([`Model::cancel`]).
-    pub fn close(&self) -> Step {
-        Step::Close
     }
 
     /// A Clipboard switch was flipped (by space or a click). The error line
@@ -742,8 +743,18 @@ impl Model {
         };
         self.error = None;
         match edit {
-            ConfigEdit::SetGlobalTheme { .. } | ConfigEdit::SetFonts(_) | ConfigEdit::SetClipboard(_) => {
-                Outcome::Applied
+            ConfigEdit::SetGlobalTheme { .. } => {
+                self.themes.written(edit, &self.config_path, text);
+                Outcome::Written
+            }
+            ConfigEdit::SetFonts(_) => {
+                self.fonts.reload(text);
+                Outcome::Written
+            }
+            ConfigEdit::SetClipboard(_) => {
+                self.clipboard.reload(text);
+                self.error = self.clipboard.note().cloned();
+                Outcome::Written
             }
             ConfigEdit::SaveTheme { .. } | ConfigEdit::DeleteTheme { .. } => {
                 self.themes.written(edit, &self.config_path, text);
@@ -860,7 +871,6 @@ pub enum Btn {
     Down,
     Cancel,
     Apply,
-    Close,
     Keep,
     ConfirmDelete,
     Clear,
@@ -870,7 +880,7 @@ pub enum Btn {
     Rename,
 }
 
-const BUTTONS: [Btn; 15] = [
+const BUTTONS: [Btn; 14] = [
     Btn::New,
     Btn::Duplicate,
     Btn::Edit,
@@ -879,7 +889,6 @@ const BUTTONS: [Btn; 15] = [
     Btn::Down,
     Btn::Cancel,
     Btn::Apply,
-    Btn::Close,
     Btn::Keep,
     Btn::ConfirmDelete,
     Btn::Clear,
@@ -900,7 +909,6 @@ impl Btn {
             Btn::Down => "move-down",
             Btn::Cancel => "cancel",
             Btn::Apply => "apply",
-            Btn::Close => "close",
             Btn::Keep => "delete-no",
             Btn::ConfirmDelete => "delete-yes",
             Btn::Clear => "clear-selection-fg",
@@ -921,7 +929,6 @@ impl Btn {
             Btn::Down => "Move down",
             Btn::Cancel => "Cancel",
             Btn::Apply => "Apply",
-            Btn::Close => "Close",
             Btn::Keep => "Keep",
             Btn::ConfirmDelete => "Delete",
             Btn::Clear => "Clear",
@@ -936,7 +943,7 @@ impl Btn {
 fn footer_buttons(view: View) -> &'static [Btn] {
     match view {
         View::Fonts | View::Clipboard => &[Btn::Cancel, Btn::Apply],
-        // Read only: escape or the close `X` leaves it.
+        // Read only: it shows nothing to apply or leave.
         View::Usage => &[],
         View::Theme(ListMode::ConfirmDelete)
         | View::Profiles(ListMode::ConfirmDelete)
@@ -946,10 +953,10 @@ fn footer_buttons(view: View) -> &'static [Btn] {
         View::Theme(ListMode::Editor) | View::Profiles(ListMode::Editor) | View::Remotes(ListMode::Editor) => {
             &[Btn::Discard, Btn::Save]
         }
-        View::Remotes(ListMode::List) => &[Btn::New, Btn::Edit, Btn::Delete, Btn::Close],
+        View::Remotes(ListMode::List) => &[Btn::New, Btn::Edit, Btn::Delete],
         View::Theme(ListMode::List) => &[Btn::New, Btn::Edit, Btn::Delete, Btn::Cancel, Btn::Apply],
         View::Profiles(ListMode::List) => {
-            &[Btn::New, Btn::Duplicate, Btn::Edit, Btn::Delete, Btn::Up, Btn::Down, Btn::Close]
+            &[Btn::New, Btn::Duplicate, Btn::Edit, Btn::Delete, Btn::Up, Btn::Down]
         }
     }
 }
@@ -965,8 +972,6 @@ fn enter_confirms(on_button: bool) -> bool {
 
 pub struct SettingsDialog {
     focus_handle: FocusHandle,
-    /// The close `X` in the corner.
-    close_handle: FocusHandle,
     /// The theme list or the profile list, whichever is shown: one Tab
     /// stop, whose keys move the selection.
     list_handle: FocusHandle,
@@ -1026,10 +1031,12 @@ pub struct SettingsDialog {
     placed_for: View,
     /// The focused handle an editor last scrolled into view.
     scrolled_to: Option<FocusHandle>,
+    /// The stop that last had focus, which a palette or another tab over the
+    /// settings tab gives it back to ([`Self::resting_focus`]).
+    last_stop: Option<FocusHandle>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsDialog {}
-impl EventEmitter<DismissEvent> for SettingsDialog {}
 
 impl Focusable for SettingsDialog {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -1065,7 +1072,6 @@ impl FocusStops for SettingsDialog {
             | View::Remotes(ListMode::ConfirmDelete) => {}
         }
         stops.extend(footer_buttons(view).iter().filter(|b| self.model.enabled(**b)).map(|b| self.button_handle(*b)));
-        stops.push(self.close_handle.clone());
         stops
     }
 
@@ -1078,6 +1084,15 @@ impl FocusStops for SettingsDialog {
 }
 
 impl SettingsDialog {
+    /// Where focus goes when the settings tab is shown or a palette that
+    /// opened over it closes: the stop that last had it, while that is still
+    /// a stop of the view shown, else the view's first stop (the profile
+    /// list on opening), as a list or an editor that opens later takes it.
+    pub fn resting_focus(&self, cx: &App) -> FocusHandle {
+        let stops = self.stops(cx);
+        self.last_stop.clone().filter(|stop| stops.contains(stop)).unwrap_or_else(|| self.default_focus(cx))
+    }
+
     pub fn new(model: Model, theme: Theme, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let theme = model.preview().unwrap_or(theme);
         let list_scroll = ScrollHandle::new();
@@ -1088,7 +1103,6 @@ impl SettingsDialog {
         let (usage_period, _usage_subscription) = usage::period_select(cx);
         Self {
             focus_handle: cx.focus_handle(),
-            close_handle: cx.focus_handle(),
             list_handle: cx.focus_handle(),
             sections_handle: cx.focus_handle(),
             buttons: BUTTONS.iter().map(|&b| (b, cx.focus_handle())).collect(),
@@ -1126,6 +1140,7 @@ impl SettingsDialog {
             usage_scroll: ScrollHandle::new(),
             placed_for,
             scrolled_to: None,
+            last_stop: None,
         }
     }
 
@@ -1224,9 +1239,6 @@ impl SettingsDialog {
         if let Some((b, _)) = self.buttons.iter().find(|(_, h)| h.is_focused(window)) {
             return Some(b.label());
         }
-        if self.close_handle.is_focused(window) {
-            return Some("close");
-        }
         None
     }
 
@@ -1234,10 +1246,9 @@ impl SettingsDialog {
         self.buttons.iter().find(|(btn, _)| *btn == b).map(|(_, h)| h.clone()).expect("every button has a handle")
     }
 
-    /// Whether a button (a footer's or an option row's) or the close `X` has focus.
+    /// Whether a button (a footer's or an option row's) has focus.
     fn button_focused(&self, window: &Window) -> bool {
-        self.close_handle.is_focused(window)
-            || self.buttons.iter().any(|(_, h)| h.is_focused(window))
+        self.buttons.iter().any(|(_, h)| h.is_focused(window))
             // The option rows' buttons take enter themselves, too.
             || self.add_option_handle.is_focused(window)
             || self.edit_remote_handle.is_focused(window)
@@ -1376,6 +1387,9 @@ impl SettingsDialog {
         if focused == self.scrolled_to {
             return;
         }
+        if let Some(stop) = focused.clone().filter(|f| self.stops(cx).contains(f)) {
+            self.last_stop = Some(stop);
+        }
         match brindle_ui::modality(window, cx) {
             brindle_ui::Modality::Pointer => {
                 self.scrolled_to = focused;
@@ -1450,7 +1464,6 @@ impl SettingsDialog {
                 let outcome = self.model.written(&edit, result, &text);
                 self.outcome(outcome, window, cx);
             }
-            Step::Close => cx.emit(DismissEvent),
         }
     }
 
@@ -1458,13 +1471,10 @@ impl SettingsDialog {
         match outcome {
             Outcome::Nothing => self.changed(window, cx),
             Outcome::Written => {
-                // The preview ends (the editor closed) before the reload.
+                // The preview ends (the editor closed, or the applied values
+                // are the config's now) before the reload.
                 self.changed(window, cx);
                 cx.emit(SettingsEvent::ConfigWritten(self.model.take_renames()));
-            }
-            Outcome::Applied => {
-                cx.emit(SettingsEvent::ConfigWritten(self.model.take_renames()));
-                cx.emit(DismissEvent);
             }
         }
     }
@@ -1550,23 +1560,15 @@ impl SettingsDialog {
         self.step(step, window, cx);
     }
 
-    /// Escape (through the overlay's `Dismiss`, after an open select menu
-    /// took its own): closes in a list, discards in an editor. Handling
-    /// `Dismiss` here keeps the dialog open unless the model says it is
-    /// done.
+    /// Escape (`Dismiss` in the dialog's key context, after an open select
+    /// menu took its own): steps back in the section, never closes the tab.
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         self.request_cancel(window, cx);
     }
 
-    /// Escape: closes in a list, discards in an editor.
+    /// Escape or Cancel: steps back, and never closes the settings tab.
     fn request_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let step = self.model.cancel();
-        self.step(step, window, cx);
-    }
-
-    /// The close `X`: closes the dialog whatever it shows.
-    fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let step = self.model.close();
         self.step(step, window, cx);
     }
 
@@ -1737,7 +1739,7 @@ impl SettingsDialog {
                     this.list_op(ListOp::Delete, window, cx)
                 }))
                 .child(div().flex_1())
-                .child(self.button(Btn::Cancel, "Cancel", ButtonVariant::Outline, cx, |_, _, cx| cx.emit(DismissEvent)))
+                .child(self.button(Btn::Cancel, "Cancel", ButtonVariant::Outline, cx, |this, window, cx| this.request_cancel(window, cx)))
                 .child(self.button(Btn::Apply, "Apply", ButtonVariant::Default, cx, |this, window, cx| {
                     let step = this.model.confirm();
                     this.step(step, window, cx);
@@ -1924,94 +1926,86 @@ impl Render for SettingsDialog {
                 .hit_target(HitName::SettingsSection(section.label().to_string()).to_string())
         });
         let sections_handle = self.sections_handle.clone();
-        div()
-            .key_context("SettingsDialog")
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::first))
-            .on_action(cx.listener(Self::last))
-            .on_action(cx.listener(Self::confirm))
-            .on_action(cx.listener(Self::dismiss))
-            .on_action(cx.listener(Self::new_theme))
-            .on_action(cx.listener(Self::edit_theme))
-            .on_action(cx.listener(Self::delete_theme))
-            .on_action(cx.listener(Self::section_next))
-            .on_action(cx.listener(Self::section_prev))
-            .on_action(cx.listener(Self::section_first))
-            .on_action(cx.listener(Self::section_last))
-            .on_action(cx.listener(Self::duplicate))
-            .on_action(cx.listener(Self::move_up))
-            .on_action(cx.listener(Self::move_down))
-            .on_key_down(cx.listener(Self::key_down))
-            // The overlay's backdrop already blocks the pointer and ignores
-            // presses outside; the cursor stays an arrow over the panel.
-            .cursor(CursorStyle::Arrow)
-            .text_sm()
-            .child(
-                Dialog::new("settings-dialog", "Settings")
-                    .title("Settings")
-                    .w(px(760.0))
-                    .h(px(460.0))
-                    .p_4()
-                    .gap_3()
-                    .close_focus(&self.close_handle)
-                    .close_hit_target(field_name("close"))
-                    .on_close(cx.listener(|this, _: &ClickEvent, window, cx| this.request_close(window, cx)))
-                    .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .id("settings-sections")
-                            .semantics(&sections_semantics())
-                            .key_context("SettingsSections")
-                            .track_focus(&self.sections_handle)
-                            // A press on a section focuses the list, as a
-                            // press on a tab focuses it, without a ring.
-                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                brindle_ui::focus_from_pointer(&sections_handle, window, cx)
-                            })
-                            .flex()
-                            .flex_col()
-                            .flex_none()
-                            .w(px(140.0))
-                            .p_2()
-                            .gap_1()
-                            .border_r_1()
-                            .border_color(t.border)
-                            .children(sections)
-                            .hit_target(field_name("sections")),
-                    )
-                    .child(
-                        div()
-                            .id("settings-panel")
-                            .semantics(&Semantics::new(Role::TabPanel).name(current.label()))
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .p_3()
-                            .gap_2()
-                            .child(content)
-                            .when_some(self.model.error.clone(), |d, e| {
-                                d.child(
-                                    div()
-                                        .flex_none()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_md()
-                                        .text_xs()
-                                        .bg(t.destructive.opacity(0.25))
-                                        .text_color(t.foreground)
-                                        .child(SharedString::from(e)),
-                                )
-                            }),
-                    ),
-            ),
-            )
+        // The settings tab's body: the section list beside the section, the
+        // whole tab. Tab stays inside it, as it did in the overlay, and
+        // escape steps back inside a section but never closes the tab.
+        FocusScope::new(&cx.entity()).size_full().child(
+            div()
+                .key_context("SettingsDialog")
+                .track_focus(&self.focus_handle)
+                .on_action(cx.listener(Self::up))
+                .on_action(cx.listener(Self::down))
+                .on_action(cx.listener(Self::first))
+                .on_action(cx.listener(Self::last))
+                .on_action(cx.listener(Self::confirm))
+                .on_action(cx.listener(Self::dismiss))
+                .on_action(cx.listener(Self::new_theme))
+                .on_action(cx.listener(Self::edit_theme))
+                .on_action(cx.listener(Self::delete_theme))
+                .on_action(cx.listener(Self::section_next))
+                .on_action(cx.listener(Self::section_prev))
+                .on_action(cx.listener(Self::section_first))
+                .on_action(cx.listener(Self::section_last))
+                .on_action(cx.listener(Self::duplicate))
+                .on_action(cx.listener(Self::move_up))
+                .on_action(cx.listener(Self::move_down))
+                .on_key_down(cx.listener(Self::key_down))
+                .cursor(CursorStyle::Arrow)
+                .size_full()
+                .flex()
+                .p_4()
+                .gap_3()
+                .bg(t.background)
+                .text_color(t.foreground)
+                .text_sm()
+                .child(
+                    div()
+                        .id("settings-sections")
+                        .semantics(&sections_semantics())
+                        .key_context("SettingsSections")
+                        .track_focus(&self.sections_handle)
+                        // A press on a section focuses the list, as a press
+                        // on a tab focuses it, without a ring.
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            brindle_ui::focus_from_pointer(&sections_handle, window, cx)
+                        })
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .w(px(140.0))
+                        .p_2()
+                        .gap_1()
+                        .border_r_1()
+                        .border_color(t.border)
+                        .children(sections)
+                        .hit_target(field_name("sections")),
+                )
+                .child(
+                    div()
+                        .id("settings-panel")
+                        .semantics(&Semantics::new(Role::TabPanel).name(current.label()))
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .p_3()
+                        .gap_2()
+                        .child(content)
+                        .when_some(self.model.error.clone(), |d, e| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .text_xs()
+                                    .bg(t.destructive.opacity(0.25))
+                                    .text_color(t.foreground)
+                                    .child(SharedString::from(e)),
+                            )
+                        }),
+                ),
+        )
     }
 }
 
@@ -2095,12 +2089,9 @@ background = "nope"
         }
 
         /// Takes `step` as the view does: writes its edit, then reports it.
-        /// A step that closes the dialog isn't one to take here: the tests
-        /// that expect one check the step itself.
         fn take(&mut self, model: &mut Model, step: Step) -> Outcome {
             match step {
                 Step::Nothing => Outcome::Nothing,
-                Step::Close => panic!("the dialog closed"),
                 Step::Write(edit) => {
                     let result = config_edit::edited(self.text.as_deref(), |doc| edit.apply(doc));
                     let result = result.map(|(text, applied)| {
@@ -2204,7 +2195,8 @@ background = "nope"
         assert!(!model.usage.answer(asked, &Host::Local, HostAnswer::NoLedger), "the late answer is dropped");
         assert!(model.usage.hosts().is_empty());
         assert!(f.section(&mut model, Section::Usage));
-        assert_eq!(model.cancel(), Step::Close);
+        assert_eq!(model.cancel(), Step::Nothing, "escape leaves the read-only section where it is");
+        assert_eq!(model.section(), Section::Usage);
     }
 
     #[test]
@@ -2212,8 +2204,10 @@ background = "nope"
         let mut f = File::new(CONFIG);
         let mut model = f.model("mine");
         model.move_selection(true);
-        assert_eq!(f.confirm(&mut model), Outcome::Applied);
+        assert_eq!(f.confirm(&mut model), Outcome::Written);
         assert_eq!(f.text(), CONFIG.replace("theme = \"mine\"", "theme = \"spare\""));
+        assert_eq!(model.active_row(), model.themes.selected_index(), "the applied theme is the active row now");
+        assert!(model.in_list(), "the list stays");
     }
 
     /// The Theme section's error line shows the note once the section is
@@ -2254,11 +2248,14 @@ background = "nope"
     }
 
     #[test]
-    fn cancel_closes_from_the_list() {
+    fn cancel_in_the_list_selects_the_active_theme_again() {
         let f = File::new(CONFIG);
         let mut model = f.model("mine");
         model.move_selection(true);
-        assert_eq!(model.cancel(), Step::Close);
+        assert_ne!(selected_theme(&model), "mine");
+        assert_eq!(model.cancel(), Step::Nothing);
+        assert_eq!(selected_theme(&model), "mine", "the previewed theme is dropped");
+        assert!(model.in_list());
         assert_eq!(f.text(), CONFIG);
     }
 
@@ -2282,9 +2279,9 @@ background = "nope"
         assert_eq!((model.mode_kind(), model.error.as_deref()), (ModeKind::Editor, Some("writing: denied")));
     }
 
-    /// Escape (the overlay's dismiss request) per section and mode: it
-    /// closes the dialog from a list, and otherwise leaves the editor or the
-    /// confirmation for the list, keeping the dialog.
+    /// Escape per section and mode: it steps back inside the section (a
+    /// list selects its saved values again, an editor or a confirmation
+    /// goes back to the list) and never closes the settings tab.
     #[test]
     fn escape_outcome_per_mode() {
         // A second profile, so one can be asked about deleting.
@@ -2294,7 +2291,7 @@ background = "nope"
         assert_eq!(model.mode_kind(), ModeKind::List);
 
         f.section(&mut model, Section::Theme);
-        assert_eq!(model.cancel(), Step::Close, "the theme list closes");
+        assert_eq!(model.cancel(), Step::Nothing, "the theme list stays");
         model.start_edit();
         model.set_field(FieldId::Color(1), "#123456");
         assert_eq!(model.mode_kind(), ModeKind::Editor);
@@ -2307,7 +2304,7 @@ background = "nope"
         assert_eq!(model.mode_kind(), ModeKind::List);
 
         f.section(&mut model, Section::Profiles);
-        assert_eq!(model.cancel(), Step::Close, "the profile list closes");
+        assert_eq!(model.cancel(), Step::Nothing, "the profile list stays");
         f.key(&mut model, "e");
         assert_eq!(model.mode_kind(), ModeKind::Editor);
         assert_eq!(model.cancel(), Step::Nothing, "the profile editor discards");
@@ -2318,10 +2315,14 @@ background = "nope"
         assert_eq!(model.mode_kind(), ModeKind::List);
 
         f.section(&mut model, Section::Fonts);
-        assert_eq!(model.cancel(), Step::Close, "the Fonts form closes");
+        model.fonts.set_text(fonts::FontField::Size, "20");
+        assert_eq!(model.cancel(), Step::Nothing, "the Fonts form drops its changes");
+        assert_eq!(model.font_preview(), None);
         f.section(&mut model, Section::Clipboard);
         model.toggle_clipboard(ClipboardField::RightClick);
-        assert_eq!(model.cancel(), Step::Close, "the Clipboard form closes");
+        assert_eq!(model.cancel(), Step::Nothing, "the Clipboard form drops its changes");
+        assert!(!model.clipboard.is_on(ClipboardField::RightClick));
+        assert_eq!(model.section(), Section::Clipboard, "and stays");
         // Nothing was written.
         assert_eq!(f.text(), config);
     }
@@ -2374,7 +2375,7 @@ background = "nope"
             assert_eq!(footer_buttons(view(ListMode::Editor)), [Btn::Discard, Btn::Save]);
             assert_eq!(footer_buttons(view(ListMode::ConfirmDelete)), [Btn::Keep, Btn::ConfirmDelete]);
         }
-        assert_eq!(footer_buttons(View::Profiles(ListMode::List)).last(), Some(&Btn::Close));
+        assert_eq!(footer_buttons(View::Profiles(ListMode::List)).last(), Some(&Btn::Down), "no Close button: the tab closes the settings");
         assert_eq!(footer_buttons(View::Fonts), [Btn::Cancel, Btn::Apply]);
         assert_eq!(footer_buttons(View::Clipboard), [Btn::Cancel, Btn::Apply]);
         // Ids are unique, so the shared handles never meet in one view.
@@ -2405,7 +2406,6 @@ background = "nope"
         for b in [Btn::New, Btn::Duplicate, Btn::Edit, Btn::Delete, Btn::Up, Btn::Down] {
             assert!(!read_only.enabled(b), "{b:?}");
         }
-        assert!(read_only.enabled(Btn::Close));
 
         f.section(&mut model, Section::Theme);
         assert!(model.enabled(Btn::Delete), "mine is custom");
@@ -2477,8 +2477,9 @@ background = "nope"
         assert_eq!(model.section(), Section::Profiles);
         assert_eq!(selected_theme(&model), "mine");
         assert!(model.describe("").starts_with("--- settings section=Profiles mode=list selected=\"Shell\""), "{}", model.describe(""));
-        // Escape in the profile list closes the dialog.
-        assert_eq!(model.cancel(), Step::Close);
+        // Escape in the profile list keeps the tab.
+        assert_eq!(model.cancel(), Step::Nothing);
+        assert_eq!(model.section(), Section::Profiles);
         // A dirty profile editor holds the section; a clean one doesn't.
         f.key(&mut model, "e");
         assert!(!model.in_list());
@@ -2595,18 +2596,20 @@ background = "nope"
         assert!(model.clipboard.is_on(ClipboardField::RightClick));
     }
 
-    /// Apply writes the changed switches and closes the dialog (the spec's
-    /// "Turn on right-click paste"); with nothing changed it closes without
-    /// writing.
+    /// Apply writes the changed switches and stays (the spec's "Turn on
+    /// right-click paste"); with nothing changed it writes nothing.
     #[test]
     fn applying_clipboard() {
         let mut f = File::new(CONFIG);
         let mut model = clipboard_model(&f);
-        assert_eq!(model.confirm(), Step::Close);
+        assert_eq!(model.confirm(), Step::Nothing);
         assert_eq!(f.text(), CONFIG);
         model.toggle_clipboard(ClipboardField::RightClick);
-        assert_eq!(f.confirm(&mut model), Outcome::Applied);
+        assert_eq!(f.confirm(&mut model), Outcome::Written);
         assert_eq!(model.error, None);
+        assert!(model.clipboard.is_on(ClipboardField::RightClick), "the section shows what was written");
+        assert_eq!(model.clipboard.saved.right_click, crate::config::RightClick::Paste);
+        assert_eq!(model.confirm(), Step::Nothing, "nothing left to write");
         assert_eq!(f.text(), CONFIG.replace("theme = \"mine\"\n", "theme = \"mine\"\nright_click = \"paste\"\n"));
         // The list keys do nothing in the form.
         let before = model.describe("");
@@ -2689,8 +2692,11 @@ background = "nope"
         assert_eq!(model.fonts.size, "13");
         assert_eq!(model.font_preview(), None);
         assert_eq!(f.text(), "[font]\nsize = 13\n");
-        // Escape closes the dialog; the view ends the preview.
-        assert_eq!(model.cancel(), Step::Close);
+        // Escape drops the changes and keeps the tab; the view ends the preview.
+        model.fonts.set_text(fonts::FontField::Size, "18");
+        assert_eq!(model.cancel(), Step::Nothing);
+        assert_eq!((model.fonts.size.as_str(), model.font_preview()), ("13", None));
+        assert_eq!(model.section(), Section::Fonts);
     }
 
     /// Fonts are reread from the file each time the section is shown.
@@ -2705,21 +2711,22 @@ background = "nope"
         assert_eq!(model.fonts.ui, crate::settings::FamilyChoice::Family("Inter".into()));
     }
 
-    /// Apply writes and closes; Apply with nothing changed closes without
-    /// writing; an invalid field keeps the dialog with the error.
+    /// Apply writes and stays; Apply with nothing changed writes nothing; an
+    /// invalid field keeps the error.
     #[test]
     fn applying_fonts() {
         let mut f = File::new("# mine\n[font]\nsize = 13\n");
         let mut model = fonts_model(&f);
-        assert_eq!(model.confirm(), Step::Close);
+        assert_eq!(model.confirm(), Step::Nothing);
         assert_eq!(f.text(), "# mine\n[font]\nsize = 13\n");
         model.fonts.set_text(fonts::FontField::Size, "200");
         assert_eq!(f.confirm(&mut model), Outcome::Nothing);
         assert!(model.error.is_some());
         assert_eq!(f.text(), "# mine\n[font]\nsize = 13\n");
         model.fonts.set_text(fonts::FontField::Size, "20");
-        assert_eq!(f.confirm(&mut model), Outcome::Applied);
+        assert_eq!(f.confirm(&mut model), Outcome::Written);
         assert_eq!(model.error, None);
+        assert_eq!((model.fonts.size.as_str(), model.font_preview()), ("20", None), "what was written is the file's now");
         assert_eq!(f.text(), "# mine\n[font]\nsize = 20\n");
         // The list keys do nothing in the form.
         let before = model.describe("");
@@ -2814,10 +2821,10 @@ background = "nope"
         assert!(model.profile_preview().is_none());
     }
 
-    /// What each write tells the view: a theme or profile edit keeps the
-    /// dialog, the global theme and the fonts close it.
+    /// What each write tells the view: every write keeps the settings tab
+    /// open, whatever the section.
     #[test]
-    fn writes_keep_or_close_the_dialog() {
+    fn writes_keep_the_tab() {
         let mut f = File::new(&two_profiles());
         let mut model = f.opened("mine");
         f.key(&mut model, "d");
@@ -2829,14 +2836,14 @@ background = "nope"
         assert_eq!(f.confirm(&mut model), Outcome::Written, "a theme deleted");
         assert_eq!(selected_theme(&model), "mine", "the one in its place, the last readable");
         model.select(0);
-        assert_eq!(f.confirm(&mut model), Outcome::Applied, "the global theme set");
+        assert_eq!(f.confirm(&mut model), Outcome::Written, "the global theme set");
         f.section(&mut model, Section::Fonts);
         model.fonts.set_text(fonts::FontField::Size, "20");
-        assert_eq!(f.confirm(&mut model), Outcome::Applied, "the fonts set");
+        assert_eq!(f.confirm(&mut model), Outcome::Written, "the fonts set");
         assert!(f.text().contains("theme = \"brindle-dark\"") && f.text().contains("size = 20"), "{}", f.text());
         f.section(&mut model, Section::Clipboard);
         model.toggle_clipboard(ClipboardField::CopyOnSelect);
-        assert_eq!(f.confirm(&mut model), Outcome::Applied, "the clipboard settings set");
+        assert_eq!(f.confirm(&mut model), Outcome::Written, "the clipboard settings set");
         assert!(f.text().contains("copy_on_select = true"), "{}", f.text());
     }
 
@@ -3044,46 +3051,48 @@ background = "nope"
         }
     }
 
-    /// The close `X` closes the whole dialog from every view, where escape
-    /// only steps back from an editor or the delete question.
+    /// Escape steps back from an editor or the delete question and drops a
+    /// form's changes, and from no view does it close the settings tab: the
+    /// model has no step that does. Closing the tab drops what it holds
+    /// (the window's job), and nothing is written.
     #[test]
-    fn the_close_button_closes_from_every_view() {
+    fn escape_never_closes_and_writes_nothing() {
         let f = File::new(&two_profiles());
         let mut model = f.opened("mine");
         // The profile list, and a profile editor with an unsaved rename.
         assert_eq!(model.view(), View::Profiles(ListMode::List));
-        assert_eq!(model.close(), Step::Close);
+        assert_eq!(model.cancel(), Step::Nothing);
         f.key(&mut model, "e");
         model.profiles.editor_mut().unwrap().set_text(profiles::Field::Name, "work");
         assert_eq!(model.view(), View::Profiles(ListMode::Editor));
-        assert_eq!(model.close(), Step::Close);
         assert_eq!(model.cancel(), Step::Nothing, "escape only leaves the editor");
+        assert_eq!(model.view(), View::Profiles(ListMode::List));
         // The theme list, a theme editor with an unsaved color, and the
         // delete question.
         f.section(&mut model, Section::Theme);
         assert_eq!(model.view(), View::Theme(ListMode::List));
-        assert_eq!(model.close(), Step::Close);
+        assert_eq!(model.cancel(), Step::Nothing);
         model.select(7);
         model.start_new();
         model.set_field(FieldId::Color(1), "#123456");
         assert_eq!(model.view(), View::Theme(ListMode::Editor));
-        assert_eq!(model.close(), Step::Close);
-        model.cancel();
+        assert_eq!(model.cancel(), Step::Nothing);
         f.key(&mut model, "d");
         assert_eq!(model.view(), View::Theme(ListMode::ConfirmDelete));
-        assert_eq!(model.close(), Step::Close);
         assert_eq!(model.cancel(), Step::Nothing, "escape keeps the theme");
         // Fonts with a changed field.
         f.section(&mut model, Section::Fonts);
         model.fonts.set_text(fonts::FontField::Size, "20");
         assert_eq!(model.view(), View::Fonts);
-        assert_eq!(model.close(), Step::Close);
+        assert_eq!(model.cancel(), Step::Nothing);
+        assert_eq!(model.view(), View::Fonts, "the form stays");
         // Clipboard with a switch flipped.
         f.section(&mut model, Section::Clipboard);
         model.toggle_clipboard(ClipboardField::CopyOnSelect);
         assert_eq!(model.view(), View::Clipboard);
-        assert_eq!(model.close(), Step::Close);
-        // Closing wrote nothing.
+        assert_eq!(model.cancel(), Step::Nothing);
+        assert_eq!(model.view(), View::Clipboard);
+        // Nothing was written.
         assert_eq!(f.text(), two_profiles());
     }
 

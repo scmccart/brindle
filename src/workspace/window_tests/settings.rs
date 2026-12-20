@@ -1,7 +1,7 @@
-//! The settings dialog in the `Workspace` test window (OpenSpec change
-//! `e2e-move-down`, design D6, tasks 7.2 and 7.3): the window's
-//! `open_settings` hosts it in its modal slot, as Brindle does, over the
-//! window's own config file (`Window::config_path`), so what the dialog
+//! The settings dialog in the `Workspace` test window (OpenSpec changes
+//! `e2e-move-down`, design D6, and `settings-in-a-tab`): the window's
+//! `open_settings` hosts it as the body of a tab of its own, as Brindle does,
+//! over the window's own config file (`Window::config_path`), so what the dialog
 //! reads and writes is the test's. A test opens it by its action, drives it
 //! with the dialog's actions (`--action`) and keys through the keymap and
 //! focus (`simulate_keystrokes`, as `--key` does), and reads the dump's
@@ -57,9 +57,14 @@ impl Window {
         self.terminal().read_with(self.cx, |t, _| t.theme.background.to_string())
     }
 
-    /// The laid-out line height of the active terminal's grid, in pixels.
+    /// The laid-out line height of the terminal tab's grid, in pixels. The
+    /// settings tab is active, so the terminal tab behind it is shown for a
+    /// frame (its dialog keeps its state) and the settings tab chosen again.
     fn line_height(&mut self) -> f32 {
-        f32::from(self.grid().expect("the terminal was painted").line_height)
+        self.action("activate_tab_1");
+        let height = f32::from(self.grid().expect("the terminal was painted").line_height);
+        self.action("activate_tab_2");
+        height
     }
 }
 
@@ -78,7 +83,12 @@ fn opened(toml: &str) -> Window {
 /// The dialog opened and moved to the Theme section, the third (the e2e
 /// cases' `open_theme`).
 fn on_theme() -> Window {
-    let mut w = opened(CONFIG);
+    on_theme_of(CONFIG)
+}
+
+/// [`on_theme`] over the config `toml`.
+fn on_theme_of(toml: &str) -> Window {
+    let mut w = opened(toml);
     w.actions(&["settings_section_next", "settings_section_next"]);
     w
 }
@@ -103,14 +113,14 @@ fn tab_to_theme(w: &mut Window) {
 
 // ---- hosting the dialog (task 7.2) ----
 
-/// Task 7.2: `open_settings` opens the dialog in the window, on Profiles
-/// with the profile list focused, over the window's config file; tab walks
-/// its stops (the list, the list's enabled buttons, the close `X`, then the
-/// section list, and the list again; `FocusStops`) and shift-tab walks
-/// them back; escape closes it with focus back on the terminal and the
-/// file untouched.
+/// Task 7.2: `open_settings` opens the dialog in a tab of the window, on
+/// Profiles with the profile list focused, over the window's config file;
+/// tab walks its stops (the list, the list's enabled buttons, then the
+/// section list, and the list again; `FocusStops`) and shift-tab walks them
+/// back; escape leaves it open, and closing the tab returns focus to the
+/// terminal with the file untouched.
 #[test]
-fn the_settings_dialog_opens_by_action_walks_its_stops_and_closes() {
+fn the_settings_dialog_opens_by_action_walks_its_stops_and_the_tab_closes() {
     let mut w = Window::new(CONFIG);
     assert_eq!(w.settings(), None, "the dialog is open before its action");
     w.action("open_settings");
@@ -129,8 +139,8 @@ fn the_settings_dialog_opens_by_action_walks_its_stops_and_closes() {
         }
     }
     // The lone profile can't be deleted or moved, so Delete, Up and Down
-    // are no stops; Close is the list's button, `close` the dialog's `X`.
-    assert_eq!(forward, ["New", "Duplicate", "Edit", "Close", "close", "sections", "list"], "tab from the list");
+    // are no stops.
+    assert_eq!(forward, ["New", "Duplicate", "Edit", "sections", "list"], "tab from the list");
     let mut backward = Vec::new();
     for _ in 0..forward.len() {
         w.keys("shift-tab");
@@ -141,20 +151,249 @@ fn the_settings_dialog_opens_by_action_walks_its_stops_and_closes() {
     assert_eq!(backward, reversed, "shift-tab from the list");
 
     w.keys("escape");
-    assert_eq!(w.settings(), None, "escape left the dialog open");
-    assert_eq!(w.focus(), "terminal", "focus after the dialog closed");
+    assert!(w.settings().is_some(), "escape closed the settings tab");
+    assert_eq!(w.stop().as_deref(), Some("list"), "focus after escape");
+    w.action("close_tab");
+    assert_eq!(w.settings(), None, "closing the tab left the dialog open");
+    assert_eq!(w.focus(), "terminal", "focus after the tab closed");
     assert_eq!(w.config_text(), CONFIG, "the dialog changed the config");
+}
+
+// ---- the settings as a tab (OpenSpec change `settings-in-a-tab`, task 4.1) ----
+
+impl Window {
+    /// The titles of the dump's `--- tab` lines, in strip order.
+    fn tab_titles(&mut self) -> Vec<String> {
+        self.dump()
+            .lines()
+            .filter_map(|line| line.strip_prefix("--- tab "))
+            .map(|rest| rest.split('"').nth(1).unwrap_or_default().to_string())
+            .collect()
+    }
+
+    /// How many windows the app has open: a window whose last tab closed
+    /// is gone.
+    fn windows_open(&mut self) -> usize {
+        self.cx.cx.windows().len()
+    }
+}
+
+/// `Open Settings` opens one tab named Settings after the active one, active,
+/// with the dialog's first stop focused; opening it again, from the other tab
+/// or from the settings, focuses that tab and opens no second.
+#[test]
+fn opening_the_settings_twice_focuses_the_one_tab() {
+    let mut w = Window::with_tabs(CONFIG, 2);
+    w.action("activate_tab_1");
+    w.action("open_settings");
+    assert_eq!(w.tabs(), (3, Some(1)), "the settings tab opens after the active one");
+    assert_eq!(w.tab_titles(), ["Shell", "Settings", "Shell"].map(String::from));
+    assert_eq!(w.stop().as_deref(), Some("list"), "focus on open");
+    w.action("activate_tab_3");
+    w.action("open_settings");
+    assert_eq!(w.tabs(), (3, Some(1)), "the second open focuses the first tab");
+    assert_eq!(w.stop().as_deref(), Some("list"), "focus after the second open");
+    w.action("open_settings");
+    assert_eq!(w.tabs().0, 3, "opening from the settings opens no second");
+}
+
+/// Apply and Save keep the tab open, and so does escape; only closing the
+/// tab ends it.
+#[test]
+fn saving_applying_and_escaping_keep_the_settings_tab() {
+    let mut w = editing_shell(CONFIG);
+    w.action("text_input_select_home");
+    w.send("work");
+    w.action("settings_confirm");
+    assert!(w.shown().contains("mode=list selected=\"work\""), "after Save: {}", w.shown());
+    assert_eq!(w.tabs(), (2, Some(1)), "Save kept the tab");
+    assert!(w.config_text().contains("name = \"work\""), "Save wrote");
+    w.actions(&["settings_section_next", "settings_section_next"]);
+    w.action("settings_down");
+    w.action("settings_confirm");
+    assert_eq!(w.tabs(), (2, Some(1)), "Apply kept the tab");
+    w.keys("escape");
+    assert_eq!(w.tabs(), (2, Some(1)), "escape kept the tab");
+    w.action("close_tab");
+    assert_eq!(w.tabs(), (1, Some(0)), "closing the tab ended it");
+}
+
+/// Closing the settings tab, while it is the active one, goes back to the
+/// tab it was opened from, not the neighbour the strip would pick (closing
+/// one that isn't active leaves the active tab alone: `Tabs`' test).
+#[test]
+fn closing_the_settings_returns_to_the_tab_they_opened_from() {
+    let mut w = Window::with_tabs(CONFIG, 3);
+    w.action("activate_tab_3");
+    w.action("open_settings");
+    assert_eq!(w.tabs(), (4, Some(3)));
+    // The strip would pick the previous neighbour; the tab it came from
+    // is the one before it here too, so go through another tab first.
+    w.action("activate_tab_1");
+    w.action("activate_tab_4");
+    w.action("close_tab");
+    assert_eq!(w.tabs(), (3, Some(2)), "back on the tab the settings opened from");
+
+    let mut w = Window::with_tabs(CONFIG, 3);
+    w.action("activate_tab_1");
+    w.action("open_settings");
+    assert_eq!(w.tab_titles(), ["Shell", "Settings", "Shell", "Shell"].map(String::from));
+    w.action("activate_tab_4");
+    w.action("activate_tab_2");
+    w.action("close_tab");
+    assert_eq!(w.tabs(), (3, Some(0)), "from the first tab, the first tab");
+
+}
+
+/// A palette opened over the settings tab leaves its state as it was: the
+/// section, the previewed theme, and focus on the same stop afterwards;
+/// so does going to another tab and back.
+#[test]
+fn a_palette_or_another_tab_over_the_settings_keeps_their_state() {
+    let mut w = on_theme();
+    w.action("settings_down");
+    let before = w.shown();
+    assert_eq!(w.background(), ALT_BACKGROUND, "the preview");
+    w.keys("ctrl-shift-p");
+    assert!(w.block("palette").is_some(), "no palette");
+    w.keys("escape");
+    assert_eq!(w.block("palette"), None);
+    assert_eq!(w.shown(), before, "the dialog after the palette");
+    assert_eq!(w.stop().as_deref(), Some("list"), "focus back in the dialog");
+    assert_eq!(w.background(), ALT_BACKGROUND, "the preview after the palette");
+
+    w.action("activate_tab_1");
+    assert_eq!(w.line("settings"), None, "the settings line is the settings tab's alone");
+    assert_eq!(w.background(), ALT_BACKGROUND, "the preview shows on the terminal tab");
+    w.action("activate_tab_2");
+    assert_eq!(w.shown(), before, "the dialog after another tab");
+    assert_eq!(w.config_text(), CONFIG);
+}
+
+/// A new tab from the settings tab (ctrl-shift-t) opens a terminal tab in
+/// the profile's directory or home, since the settings have none to follow,
+/// and leaves the settings open behind it.
+#[test]
+fn a_new_tab_from_the_settings_opens_a_terminal_tab() {
+    let mut w = opened(CONFIG);
+    w.keys("ctrl-shift-t");
+    assert_eq!(w.tabs(), (3, Some(2)), "a tab opened, active");
+    assert_eq!(w.tab_titles()[1], "Settings");
+    assert!(w.ws.read_with(w.cx, |ws, cx| ws.active_tab().and_then(|tab| tab.active_terminal(cx)).is_some()), "the new tab is a terminal");
+}
+
+/// Closing the terminal tabs leaves the settings as the window's only tab,
+/// and closing that closes the window.
+#[test]
+fn the_window_stays_while_the_settings_are_its_last_tab_and_closes_with_them() {
+    let mut w = opened(CONFIG);
+    w.action("activate_tab_1");
+    w.action("close_tab");
+    assert_eq!(w.tabs(), (1, Some(0)), "the settings tab remains");
+    assert_eq!(w.tab_titles(), ["Settings".to_string()]);
+    assert!(w.line("settings").is_some());
+    assert_eq!(w.windows_open(), 1);
+    w.action("close_tab");
+    assert_eq!(w.windows_open(), 0, "the window closed with its last tab");
+}
+
+/// Ctrl-tab from the settings tab goes to the next tab, wrapping, as it does
+/// from any tab; ctrl-shift-tab goes to the previous one.
+#[test]
+fn ctrl_tab_from_the_settings_activates_the_next_tab() {
+    let mut w = Window::with_tabs(CONFIG, 2);
+    w.action("activate_tab_1");
+    w.action("open_settings");
+    assert_eq!(w.tabs(), (3, Some(1)));
+    w.keys("ctrl-tab");
+    assert_eq!(w.tabs(), (3, Some(2)), "ctrl-tab from the settings");
+    assert_eq!(w.focus(), "terminal");
+    w.action("activate_tab_2");
+    w.keys("ctrl-shift-tab");
+    assert_eq!(w.tabs(), (3, Some(0)), "ctrl-shift-tab from the settings");
+}
+
+/// The settings tab's face is the global theme's colours, as previewed: not
+/// a profile's own theme, and the preview's while one shows.
+#[test]
+fn the_settings_face_follows_the_global_theme_and_its_preview() {
+    let config = format!("{CONFIG}\n[[profiles]]\nname = \"Work\"\ntheme = \"gruvbox-dark\"\n");
+    let mut w = on_theme_of(&config);
+    let face = |w: &mut Window| -> Hsla {
+        w.ws.read_with(w.cx, |ws, cx| {
+            let tab = ws.tabs.iter().find(|tab| tab.settings_dialog().is_some()).expect("the settings tab");
+            tab.face_colors(&ws.previews, cx).0
+        })
+    };
+    let background = |theme: &str| -> Hsla { crate::theme::builtin_theme(theme).expect("a built-in theme").background.hsla() };
+    let custom = |hex: &str| -> Hsla { crate::theme::Color::parse(hex).expect("a color").hsla() };
+    assert_eq!(face(&mut w), custom(BACKGROUND), "the global theme, not the profile's");
+    assert_ne!(face(&mut w), background("gruvbox-dark"));
+    w.action("settings_down");
+    assert_eq!(face(&mut w), custom(ALT_BACKGROUND), "the preview");
+    w.action("settings_up");
+    assert_eq!(face(&mut w), custom(BACKGROUND), "the preview ended");
+}
+
+/// Ctrl-shift-pageup on the settings tab moves it one place left.
+#[test]
+fn the_settings_tab_moves_like_any_tab() {
+    let mut w = Window::with_tabs(CONFIG, 2);
+    w.action("open_settings");
+    assert_eq!(w.tab_titles(), ["Shell", "Shell", "Settings"].map(String::from));
+    w.keys("ctrl-shift-pageup");
+    assert_eq!(w.tab_titles(), ["Shell", "Settings", "Shell"].map(String::from));
+    assert_eq!(w.tabs(), (3, Some(1)), "it stays the active tab");
+}
+
+/// A split does nothing while the settings tab is active, and neither does
+/// Rename Tab, whose menu row is disabled.
+#[test]
+fn zone_and_rename_actions_do_nothing_on_the_settings_tab() {
+    let mut w = opened(CONFIG);
+    let before = w.shown();
+    for action in ["split_terminal_right", "split_terminal_down", "rename_tab"] {
+        w.action(action);
+        assert_eq!(w.tabs(), (2, Some(1)), "{action}");
+        assert_eq!(w.block("palette"), None, "{action} opened a prompt");
+        assert_eq!(w.shown(), before, "{action} changed the dialog");
+    }
+    w.action("activate_tab_1");
+    let zones = w.line("zones");
+    assert!(zones.as_deref().is_none_or(|zones| zones.contains("count=1")), "a zone opened: {zones:?}");
+    w.action("activate_tab_2");
+    w.action("open_tab_menu");
+    let header = w.block("menu").map(|(header, _)| header);
+    assert_eq!(
+        header.as_deref(),
+        Some("items=[Rename Tab]|Move Tab Left|[Move Tab Right]|-|Close Tab highlighted=none"),
+        "the settings tab's menu"
+    );
+}
+
+/// A new tab from the settings tab asks for no directory of its own: the
+/// profile's, else home, decides.
+#[test]
+fn a_new_tab_from_the_settings_asks_for_no_directory() {
+    use crate::zone_view::TestStarts;
+    let starts = TestStarts::fed();
+    let mut w = Window::with_starts(CONFIG, starts.starts());
+    w.action("open_settings");
+    w.keys("ctrl-shift-t");
+    let asked = starts.take_terminals();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(asked[0].cwd.is_none(), "a directory followed from the settings tab: {:?}", asked[0].cwd);
 }
 
 // ---- the dialog's sections, stops, and keys (task 7.3, e2e `settings-*`) ----
 
 /// `settings-sections`: the dialog opens on Profiles with the profile list
-/// focused, and nothing in its state names tmux; ctrl-tab, through the
-/// keymap, shows Remotes, then Theme, then Fonts with focus on its first field, then
+/// focused, and nothing in its state names tmux; the section-next action (down in the
+/// section list) shows Remotes, then Theme, then Fonts with focus on its first field, then
 /// Clipboard with focus on its first switch, then Usage with focus on its
 /// period, then wraps to Profiles.
 #[test]
-fn the_dialog_opens_on_profiles_and_ctrl_tab_steps_through_its_sections() {
+fn the_dialog_opens_on_profiles_and_the_section_action_steps_through_its_sections() {
     let mut w = opened(CONFIG);
     let shown = w.shown();
     assert!(
@@ -164,43 +403,44 @@ fn the_dialog_opens_on_profiles_and_ctrl_tab_steps_through_its_sections() {
     assert!(!shown.contains("tmux"), "the dialog's state names tmux: {shown}");
     assert_eq!(w.stop().as_deref(), Some("list"), "focus on open");
 
-    w.keys("ctrl-tab");
+    w.action("settings_section_next");
     let shown = w.shown();
-    assert!(shown.starts_with("section=Remotes mode=list selected=\"\" remotes=[]"), "after ctrl-tab: {shown}");
+    assert!(shown.starts_with("section=Remotes mode=list selected=\"\" remotes=[]"), "after the first step: {shown}");
     assert_eq!(w.stop().as_deref(), Some("list"), "focus on Remotes");
-    w.keys("ctrl-tab");
+    w.action("settings_section_next");
     let shown = w.shown();
-    assert!(shown.starts_with("section=Theme mode=list selected=\"e2e\""), "ctrl-tab twice: {shown}");
-    w.keys("ctrl-tab");
+    assert!(shown.starts_with("section=Theme mode=list selected=\"e2e\""), "step twice: {shown}");
+    w.action("settings_section_next");
     let shown = w.shown();
-    assert!(shown.starts_with("section=Fonts mode=form"), "ctrl-tab three times: {shown}");
+    assert!(shown.starts_with("section=Fonts mode=form"), "step three times: {shown}");
     assert_eq!(w.stop().as_deref(), Some("Terminal font"), "focus on Fonts");
-    w.keys("ctrl-tab");
+    w.action("settings_section_next");
     let shown = w.shown();
-    assert!(shown.starts_with("section=Clipboard mode=form"), "ctrl-tab four times: {shown}");
+    assert!(shown.starts_with("section=Clipboard mode=form"), "step four times: {shown}");
     assert_eq!(w.stop().as_deref(), Some("Copy on select"), "focus on Clipboard");
-    w.keys("ctrl-tab");
+    w.action("settings_section_next");
     let shown = w.shown();
-    assert!(shown.starts_with("section=Usage mode=form period=\"7 days\""), "ctrl-tab five times: {shown}");
+    assert!(shown.starts_with("section=Usage mode=form period=\"7 days\""), "step five times: {shown}");
     assert_eq!(w.stop().as_deref(), Some("Period"), "focus on Usage");
-    w.keys("ctrl-tab");
+    w.action("settings_section_next");
     let shown = w.shown();
-    assert!(shown.starts_with("section=Profiles mode=list"), "ctrl-tab six times: {shown}");
+    assert!(shown.starts_with("section=Profiles mode=list"), "step six times: {shown}");
 }
 
 /// `settings-tab-wrap`: in the profile editor, shift-tab from the name
-/// reaches the section list, the first stop, and a second wraps to the
-/// close `X`, the last, focus still in the dialog; tab twice from there
-/// comes back to the name, where down does nothing.
+/// reaches the section list, the first stop, and a second wraps to Save,
+/// the last (no close button: the tab closes the settings), focus still in
+/// the dialog; tab twice from there comes back to the name, where down does
+/// nothing.
 #[test]
-fn shift_tab_from_the_profile_editor_wraps_to_the_close_button_and_tab_comes_back() {
+fn shift_tab_from_the_profile_editor_wraps_to_save_and_tab_comes_back() {
     let mut w = editing_shell(CONFIG);
     w.action("settings_prev_field");
     assert_eq!(w.stop().as_deref(), Some("sections"), "after shift-tab from the name");
     w.action("settings_prev_field");
     let shown = w.shown();
-    assert!(shown.contains("mode=editor name=\"Shell\" field=\"close\""), "after shift-tab twice: {shown}");
-    assert_eq!(w.focus(), "settings stop=\"close\"", "focus after shift-tab twice");
+    assert!(shown.contains("mode=editor name=\"Shell\" field=\"Save\""), "after shift-tab twice: {shown}");
+    assert_eq!(w.focus(), "settings stop=\"Save\"", "focus after shift-tab twice");
 
     w.actions(&["settings_next_field", "settings_next_field", "settings_down"]);
     let shown = w.shown();
@@ -526,44 +766,68 @@ fn a_built_in_theme_refuses_edit_and_delete_and_a_custom_one_edits() {
     assert_eq!(w.config_text(), CONFIG, "the theme list changed the config");
 }
 
-/// `settings-section-shortcuts`: ctrl-tab, ctrl-shift-tab, ctrl-pagedown,
-/// and ctrl-pageup, through the keymap, switch sections (wrapping) from
-/// every kind of stop, whose own key context could shadow them: the
-/// profile list, a select, a text field, the theme list, a button, the
-/// family combobox, the Size field, and two switches.
+/// `settings-tab-keys`: ctrl-tab, ctrl-shift-tab, ctrl-pagedown and
+/// ctrl-pageup, through the keymap, switch the window's tabs from every kind
+/// of stop in the settings tab, whose own key context could shadow them (the
+/// profile list, a select, a text field, the theme list, a button, the family
+/// combobox, the Size field and two switches), and leave the section as it
+/// was. The sections change with up and down in the section list.
 #[test]
-fn the_section_keys_switch_sections_from_every_kind_of_stop() {
+fn the_tab_keys_switch_tabs_from_every_kind_of_stop_in_the_settings() {
     // Fonts, two sections before the last, with focus on its first field;
     // Clipboard, the one before the last.
     const FONTS: [&str; 4] = ["open_settings", "settings_section_last", "settings_section_prev", "settings_section_prev"];
     const CLIPBOARD: [&str; 3] = ["open_settings", "settings_section_last", "settings_section_prev"];
     const THEME: [&str; 3] = ["open_settings", "settings_section_next", "settings_section_next"];
     let cases: [(&str, &[&str], &str, &str, &str); 11] = [
-        ("profile-list", &["open_settings"], "list", "ctrl-tab", "Remotes"),
-        ("select", &["open_settings", "settings_edit", "settings_next_field"], "Remote", "ctrl-tab", "Remotes"),
-        ("text-field", &["open_settings", "settings_edit"], "Name", "ctrl-pagedown", "Remotes"),
-        ("theme-list", &THEME, "list", "ctrl-shift-tab", "Remotes"),
-        ("theme-list-next", &THEME, "list", "ctrl-pagedown", "Fonts"),
-        ("button", &["open_settings", "settings_next_field"], "New", "ctrl-pageup", "Usage"),
-        ("combobox", &FONTS, "Terminal font", "ctrl-tab", "Clipboard"),
-        ("size-field", &[FONTS[0], FONTS[1], FONTS[2], FONTS[3], "settings_next_field"], "Size", "ctrl-shift-tab", "Theme"),
-        ("switch", &CLIPBOARD, "Copy on select", "ctrl-tab", "Usage"),
+        ("profile-list", &["open_settings"], "list", "ctrl-tab", "Profiles"),
+        ("select", &["open_settings", "settings_edit", "settings_next_field"], "Remote", "ctrl-tab", "Profiles"),
+        ("text-field", &["open_settings", "settings_edit"], "Name", "ctrl-pagedown", "Profiles"),
+        ("theme-list", &THEME, "list", "ctrl-shift-tab", "Theme"),
+        ("theme-list-next", &THEME, "list", "ctrl-pagedown", "Theme"),
+        ("button", &["open_settings", "settings_next_field"], "New", "ctrl-pageup", "Profiles"),
+        ("combobox", &FONTS, "Terminal font", "ctrl-tab", "Fonts"),
+        ("size-field", &[FONTS[0], FONTS[1], FONTS[2], FONTS[3], "settings_next_field"], "Size", "ctrl-shift-tab", "Fonts"),
+        ("switch", &CLIPBOARD, "Copy on select", "ctrl-tab", "Clipboard"),
         (
             "next-switch",
             &[CLIPBOARD[0], CLIPBOARD[1], CLIPBOARD[2], "settings_next_field"],
             "Right-click pastes",
             "ctrl-pageup",
-            "Fonts",
+            "Clipboard",
         ),
-        ("period", &["open_settings", "settings_section_last"], "Period", "ctrl-tab", "Profiles"),
+        ("period", &["open_settings", "settings_section_last"], "Period", "ctrl-tab", "Usage"),
     ];
-    for (label, actions, stop, key, want) in cases {
-        let mut w = Window::new(CONFIG);
+    for (label, actions, stop, key, section) in cases {
+        // Three tabs, the settings last and active: next wraps to the first,
+        // previous goes to the second.
+        let mut w = Window::with_tabs(CONFIG, 2);
+        w.action("activate_tab_2");
         w.actions(actions);
+        assert_eq!(w.tabs(), (3, Some(2)), "the {label}: the settings tab after the second");
         assert_eq!(w.stop().as_deref(), Some(stop), "the {label}'s stop before {key}");
         w.keys(key);
-        assert_eq!(w.section(), want, "{key} from the {label}: {}", w.shown());
+        let want = if matches!(key, "ctrl-tab" | "ctrl-pagedown") { 0 } else { 1 };
+        assert_eq!(w.tabs(), (3, Some(want)), "{key} from the {label}");
+        w.action("activate_tab_3");
+        assert_eq!(w.section(), section, "{key} from the {label} left the section: {}", w.shown());
+        assert_eq!(w.stop().as_deref(), Some(stop), "{key} from the {label} left the stop");
     }
+}
+
+/// The sections change with up and down in the section list (shift-tab from
+/// the first stop reaches it), and a click on a section.
+#[test]
+fn the_section_list_changes_sections_by_up_and_down() {
+    let mut w = opened(CONFIG);
+    w.keys("shift-tab");
+    assert_eq!(w.stop().as_deref(), Some("sections"));
+    w.keys("down");
+    assert_eq!(w.section(), "Remotes");
+    w.keys("end");
+    assert_eq!(w.section(), "Usage");
+    w.keys("up");
+    assert_eq!(w.section(), "Clipboard");
 }
 
 // ---- previews, cancel, and apply over the config file (task 7.4, e2e
@@ -572,24 +836,32 @@ fn the_section_keys_switch_sections_from_every_kind_of_stop() {
 // The tab's drawn colours are the terminal view's theme here; that a
 // restyle repaints the tab is `reload-theme-attached`'s, in e2e (design D6).
 
-/// The dialog closed, with keyboard focus back on the tab's terminal.
+/// The settings tab closed, as the tab's close does (`--action close_tab`).
+impl Window {
+    fn close_settings(&mut self) {
+        self.action("close_tab");
+    }
+}
+
 fn assert_closed(w: &mut Window, what: &str) {
     assert_eq!(w.settings(), None, "{what}: the dialog is still open");
     assert_eq!(w.focus(), "terminal", "{what}: focus");
 }
 
-/// `@settings-field:close` (`debug-pointer-hook`, task 4.3): a press on
-/// the `X`, where the frame recorded it, closes the dialog from a profile
-/// editor with an unsaved rename, writing nothing.
+/// `@tab-close:1` (`debug-pointer-hook`): a press on the settings tab's
+/// close button, where the frame recorded it, closes the tab from a profile
+/// editor with an unsaved rename, writing nothing; the dialog has no close
+/// field of its own.
 #[test]
-fn a_press_on_the_close_field_closes_the_dialog_from_an_editor() {
+fn a_press_on_the_settings_tabs_close_button_closes_it_from_an_editor() {
     let mut w = editing_shell(CONFIG);
     w.action("text_input_select_home");
     w.send("work");
     assert!(w.shown().contains("mode=editor"), "{}", w.shown());
-    w.press("settings-field:close");
-    assert_closed(&mut w, "@settings-field:close in a profile editor");
-    assert_eq!(w.config_text(), CONFIG, "the X in a profile editor changed the config");
+    assert_eq!(w.hit("settings-field:close"), Err(pointer_hook::Miss::Absent), "the dialog has no close field");
+    w.press("tab-close:1");
+    assert_closed(&mut w, "@tab-close:1 in a profile editor");
+    assert_eq!(w.config_text(), CONFIG, "the tab's close button in a profile editor changed the config");
 }
 
 /// `--double-click @settings-row:Shell` (task 4.3): a double click on the
@@ -617,39 +889,77 @@ fn a_theme_selected_in_the_list_previews_on_the_tab_and_writes_nothing() {
     assert_eq!(w.config_text(), CONFIG, "previewing changed the config");
 }
 
-/// `settings-cancel`: cancel after a preview closes the dialog, focus back
-/// on the terminal, and puts the config's theme back on the tab, writing
-/// nothing; the dialog opened over the command palette, which it
-/// replaces, closes to no overlay with focus on the terminal.
+/// `settings-cancel`: cancel after a preview puts the config's theme back
+/// on the tab, writing nothing, and leaves the settings tab open; closing
+/// the tab ends a preview as well; the settings opened over the command
+/// palette replace it, and closing them leaves no overlay, focus on the
+/// terminal.
 #[test]
-fn cancel_ends_the_preview_and_closes_to_the_terminal() {
+fn cancel_ends_the_preview_and_the_tab_stays_open() {
     let mut w = on_theme();
     w.action("settings_down");
     assert_eq!(w.background(), ALT_BACKGROUND, "the preview before cancel");
     w.action("settings_cancel");
-    assert_closed(&mut w, "after cancel");
+    assert!(w.settings().is_some(), "cancel closed the settings tab");
     assert_eq!(w.background(), BACKGROUND, "the tab after cancel");
     assert_eq!(w.config_text(), CONFIG, "cancelling changed the config");
 
+    let mut w = on_theme();
+    w.action("settings_down");
+    assert_eq!(w.background(), ALT_BACKGROUND, "the preview before closing");
+    w.action("close_tab");
+    assert_closed(&mut w, "after closing the tab");
+    assert_eq!(w.background(), BACKGROUND, "the tab after closing");
+    assert_eq!(w.config_text(), CONFIG, "closing the tab changed the config");
+
     let mut w = Window::new(CONFIG);
     w.actions(&["open_command_palette", "open_settings"]);
-    assert_eq!(w.block("palette"), None, "the palette is open under the dialog");
-    w.action("settings_cancel");
-    assert_closed(&mut w, "the dialog that replaced the palette, cancelled");
-    assert_eq!(w.block("palette"), None, "the palette came back");
+    assert_eq!(w.block("palette"), None, "the palette is open under the settings");
+    w.action("close_tab");
+    assert_closed(&mut w, "the settings that replaced the palette, closed");
+    assert_eq!(w.block("palette"), None, "the palette didn't come back");
 }
 
-/// `settings-apply`: confirming `e2e-alt` closes the dialog with focus on
-/// the terminal and writes the theme line alone, and the reload the write
-/// asks for (the app's reload worker reading the file) gives the tab the
-/// new theme.
+/// `settings-apply`: confirming `e2e-alt` writes the theme line alone and
+/// leaves the settings tab open, and the reload the write asks for (the
+/// app's reload worker reading the file) gives the tab the new theme.
 #[test]
 fn apply_writes_the_theme_line_alone_and_the_reload_shows_it_on_the_tab() {
     let mut w = on_theme();
     w.actions(&["settings_down", "settings_confirm"]);
-    assert_closed(&mut w, "after apply");
+    assert!(w.shown().contains("section=Theme mode=list selected=\"e2e-alt\" active=\"e2e-alt\""), "after apply: {}", w.shown());
     assert_eq!(w.config_text(), CONFIG.replacen("theme = \"e2e\"", "theme = \"e2e-alt\"", 1), "the config after apply");
     assert_eq!(w.background(), ALT_BACKGROUND, "the tab after the reload");
+}
+
+/// An applied theme is the config's, no longer a preview: when the config's
+/// theme changes afterwards, the tabs that follow it show the new one.
+#[test]
+fn an_applied_theme_stops_being_a_preview() {
+    let mut w = on_theme();
+    w.actions(&["settings_down", "settings_confirm"]);
+    assert_eq!(w.background(), ALT_BACKGROUND, "applied");
+    assert!(w.ws.read_with(w.cx, |ws, _| ws.previews.theme.is_none()), "the applied theme is still a preview");
+    let light = crate::theme::builtin_theme("brindle-light").expect("a built-in theme");
+    w.rewrite_config(&CONFIG.replacen("theme = \"e2e\"", "theme = \"brindle-light\"", 1));
+    assert_eq!(w.background(), light.background.to_string(), "the config's new theme");
+}
+
+/// Choosing a theme in the profile editor, a palette over the tab and back:
+/// focus returns to the field it was on, not the editor's first.
+#[test]
+fn a_palette_over_an_editor_gives_focus_back_to_its_field() {
+    let mut w = editing_shell(CONFIG);
+    tab_to_theme(&mut w);
+    let stop = w.stop();
+    assert_eq!(stop.as_deref(), Some("Theme"));
+    w.keys("ctrl-shift-p");
+    assert!(w.block("palette").is_some());
+    w.keys("escape");
+    assert_eq!(w.stop(), stop, "focus after the palette");
+    w.action("activate_tab_1");
+    w.action("activate_tab_2");
+    assert_eq!(w.stop(), stop, "focus after another tab");
 }
 
 /// Picks `e2e-alt` in the profile editor's theme select, which has focus:
@@ -668,11 +978,11 @@ fn shell_with_alt_theme() -> Window {
 }
 
 /// `settings-profile-preview`: `e2e-alt` picked as `Shell`'s theme in its
-/// editor shows on the tab of that profile at once, writing nothing; two
-/// cancels (the editor, then the dialog) put the config's theme back with
-/// focus on the terminal.
+/// editor shows on the tab of that profile at once, writing nothing; a
+/// cancel (the editor) puts the config's theme back, and a second changes
+/// nothing, the settings tab staying open.
 #[test]
-fn a_profile_theme_previews_on_its_tab_until_the_dialog_is_cancelled() {
+fn a_profile_theme_previews_on_its_tab_until_the_editor_is_cancelled() {
     let mut w = shell_with_alt_theme();
     let shown = w.shown();
     assert!(
@@ -683,7 +993,7 @@ fn a_profile_theme_previews_on_its_tab_until_the_dialog_is_cancelled() {
     assert_eq!(w.config_text(), CONFIG, "previewing changed the config");
 
     w.actions(&["settings_cancel", "settings_cancel"]);
-    assert_closed(&mut w, "after two cancels");
+    assert!(w.settings().is_some(), "two cancels closed the settings tab");
     assert_eq!(w.background(), BACKGROUND, "the tab after the cancels");
     assert_eq!(w.config_text(), CONFIG, "cancelling changed the config");
 }
@@ -726,17 +1036,17 @@ fn a_renamed_profiles_tab_follows_the_rename_and_takes_its_new_theme() {
 }
 
 /// `settings-enter-on-button`: enter, through the keymap, presses the
-/// focused button alone: Discard (four shift-tabs from the edited name:
-/// the section list, the close `X`, Save, Discard) discards the rename
-/// without writing; Cancel (four shift-tabs from the theme list after a
-/// preview: the section list, the `X`, Apply, Cancel) closes the dialog and
-/// ends the preview without writing.
+/// focused button alone: Discard (three shift-tabs from the edited name:
+/// the section list, Save, Discard) discards the rename without writing;
+/// Cancel (three shift-tabs from the theme list after a preview: the
+/// section list, Apply, Cancel) ends the preview without writing, and the
+/// settings tab stays open.
 #[test]
 fn enter_on_a_focused_button_presses_that_button() {
     let mut w = editing_shell(CONFIG);
     w.action("text_input_select_home");
     w.send("work");
-    w.keys("shift-tab shift-tab shift-tab shift-tab");
+    w.keys("shift-tab shift-tab shift-tab");
     assert_eq!(w.stop().as_deref(), Some("Discard"), "focus before enter");
     w.keys("enter");
     let shown = w.shown();
@@ -744,57 +1054,50 @@ fn enter_on_a_focused_button_presses_that_button() {
     assert_eq!(w.config_text(), CONFIG, "enter on Discard changed the config");
 
     let mut w = on_theme();
-    w.keys("down shift-tab shift-tab shift-tab shift-tab");
+    w.keys("down shift-tab shift-tab shift-tab");
     assert_eq!(w.stop().as_deref(), Some("Cancel"), "focus before enter");
     assert_eq!(w.background(), ALT_BACKGROUND, "the preview before enter");
     w.keys("enter");
-    assert_closed(&mut w, "after enter on Cancel");
+    assert!(w.shown().contains("section=Theme mode=list selected=\"e2e\""), "after enter on Cancel: {}", w.shown());
     assert_eq!(w.background(), BACKGROUND, "the tab after enter on Cancel");
     assert_eq!(w.config_text(), CONFIG, "enter on Cancel changed the config");
 }
 
-/// `settings-close-button`: the close `X`, reached by shift-tab, closes the
-/// whole dialog from a theme editor with a retyped background (ending its
-/// preview), from a profile editor with an unsaved rename, and from the
-/// delete question, where escape would only step back; nothing is written
-/// and `e2e-alt` is still there.
+/// Closing the settings tab, from a theme editor with a retyped background
+/// (ending its preview), from a profile editor with an unsaved rename, and
+/// from the delete question, drops what was open: nothing is written and
+/// `e2e-alt` is still there.
 #[test]
-fn the_close_button_closes_the_dialog_from_an_editor_and_the_delete_question() {
-    // The theme editor (New on `e2e`), its background retyped, then back
-    // four stops: Foreground, the name, the section list, the `X`.
+fn closing_the_tab_drops_an_editor_and_the_delete_question_and_writes_nothing() {
+    // The theme editor (New on `e2e`), its background retyped.
     let mut w = on_theme();
     w.actions(&["settings_new", "settings_next_field", "settings_next_field", "text_input_select_all"]);
     w.send("#123456");
-    w.keys("shift-tab shift-tab shift-tab shift-tab");
     let shown = w.shown();
-    assert!(shown.contains("mode=editor") && shown.contains("field=\"close\""), "the theme editor before enter: {shown}");
-    assert_eq!(w.background(), "#123456", "the edited theme's preview before enter");
-    w.keys("enter");
-    assert_closed(&mut w, "the X in a theme editor");
-    assert_eq!(w.background(), BACKGROUND, "the tab after the X in a theme editor");
-    assert_eq!(w.config_text(), CONFIG, "the X in a theme editor changed the config");
+    assert!(shown.contains("mode=editor"), "the theme editor: {shown}");
+    assert_eq!(w.background(), "#123456", "the edited theme's preview before closing");
+    w.action("close_tab");
+    assert_closed(&mut w, "closing the tab in a theme editor");
+    assert_eq!(w.background(), BACKGROUND, "the tab after closing in a theme editor");
+    assert_eq!(w.config_text(), CONFIG, "closing in a theme editor changed the config");
 
-    // The profile editor with `Shell` renamed: the name, back two stops.
+    // The profile editor with `Shell` renamed.
     let mut w = editing_shell(CONFIG);
     w.action("text_input_select_home");
     w.send("work");
-    w.keys("shift-tab shift-tab");
-    let shown = w.shown();
-    assert!(shown.contains("mode=editor") && shown.contains("field=\"close\""), "the profile editor before enter: {shown}");
-    w.keys("enter");
-    assert_closed(&mut w, "the X in a profile editor");
-    assert_eq!(w.config_text(), CONFIG, "the X in a profile editor changed the config");
+    assert!(w.shown().contains("mode=editor"), "the profile editor: {}", w.shown());
+    w.action("close_tab");
+    assert_closed(&mut w, "closing the tab in a profile editor");
+    assert_eq!(w.config_text(), CONFIG, "closing in a profile editor changed the config");
 
-    // The delete question for `e2e-alt`: focus is on the dialog itself, so
-    // one shift-tab wraps to the last stop, the `X`.
+    // The delete question for `e2e-alt`.
     let mut w = on_theme();
-    w.keys("down d shift-tab");
+    w.keys("down d");
     let shown = w.shown();
-    assert!(shown.contains("mode=confirm-delete theme=\"e2e-alt\""), "the delete question before enter: {shown}");
-    assert_eq!(w.stop().as_deref(), Some("close"), "focus before enter");
-    w.keys("enter");
-    assert_closed(&mut w, "the X on the delete question");
-    assert_eq!(w.config_text(), CONFIG, "the X on the delete question changed the config");
+    assert!(shown.contains("mode=confirm-delete theme=\"e2e-alt\""), "the delete question: {shown}");
+    w.action("close_tab");
+    assert_closed(&mut w, "closing the tab on the delete question");
+    assert_eq!(w.config_text(), CONFIG, "closing on the delete question changed the config");
 }
 
 /// `settings-section-list`'s moved share (its ring stays in e2e): the
@@ -886,7 +1189,7 @@ const LINE_HEIGHT_AT_20: f32 = 25.0;
 
 /// `settings-fonts`: a size typed into Fonts previews at once, the tab's
 /// grid laid out again at its line height with nothing written; cancel
-/// puts the config's back; Apply closes the dialog and writes `[font]`
+/// puts the config's back; Apply writes `[font]`
 /// with the size alone, and the reload keeps it.
 #[test]
 fn a_font_size_previews_on_the_grid_and_apply_writes_it_alone() {
@@ -900,13 +1203,13 @@ fn a_font_size_previews_on_the_grid_and_apply_writes_it_alone() {
 
     let mut w = typed_size();
     w.action("settings_cancel");
-    assert_closed(&mut w, "after cancel");
+    assert!(w.settings().is_some(), "cancel closed the settings tab");
     assert_eq!(w.line_height(), LINE_HEIGHT, "after cancel");
     assert_eq!(w.config_text(), CONFIG, "cancelling changed the config");
 
     let mut w = typed_size();
     w.action("settings_confirm");
-    assert_closed(&mut w, "after apply");
+    assert!(w.settings().is_some(), "apply closed the settings tab");
     assert_eq!(w.line_height(), LINE_HEIGHT_AT_20, "after apply and the reload");
     // The config has no `[font]`: Apply adds it with the size alone,
     // leaving the rest byte for byte.
@@ -1064,6 +1367,10 @@ fn wheel_to(w: &mut Window, name: &str, over: gpui::Point<gpui::Pixels>) {
 #[test]
 fn an_agent_profiles_type_options_and_run_commands_by_presses() {
     let mut w = opened(CONFIG);
+    // A window short enough that the editor scrolls: the tab's body has the
+    // window's height, where the dialog's modal frame once capped it.
+    w.cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(440.)));
+    w.settle();
     w.press("settings-field:New");
     assert!(w.shown().contains("mode=editor") && w.shown().contains("kind=terminal"), "{}", w.shown());
     w.press("settings-field:Type");
@@ -1180,10 +1487,11 @@ const COMMENT: &str = "# my clipboard settings\n";
 
 /// `settings-clipboard`: the Clipboard section shows the config's values,
 /// focus on its first switch; space flips the focused switch and tab goes
-/// on to the next, writing nothing, and escape closes the dialog without
-/// writing; tab, space, and enter turn on Right-click pastes and apply it,
+/// on to the next, writing nothing, and escape drops them and keeps the
+/// settings tab; tab, space, and enter turn on Right-click pastes and apply it,
 /// writing `right_click = "paste"` alone and keeping the comment, and after
-/// the reload a right-click on the tab pastes the clipboard.
+/// the reload (and closing the settings tab) a right-click on the tab
+/// pastes the clipboard.
 #[test]
 fn the_clipboard_section_writes_right_click_paste_and_the_tab_then_pastes() {
     let original = format!("{COMMENT}{CONFIG}");
@@ -1207,13 +1515,15 @@ fn the_clipboard_section_writes_right_click_paste_and_the_tab_then_pastes() {
     );
     assert_eq!(w.config_text(), original, "turning the switches on changed the config");
     w.keys("escape");
-    assert_closed(&mut w, "after escape");
+    assert!(w.settings().is_some(), "escape closed the settings tab");
     assert_eq!(w.config_text(), original, "escape changed the config");
 
     let mut w = open_section();
     copy(&mut w, CLIP);
     w.keys("tab space enter");
-    assert_closed(&mut w, "after apply");
+    assert!(w.settings().is_some(), "apply closed the settings tab");
+    w.close_settings();
+    assert_closed(&mut w, "after closing the tab");
     let want = original.replacen("theme = \"e2e\"\n", "theme = \"e2e\"\nright_click = \"paste\"\n", 1);
     assert_eq!(w.config_text(), want, "the config after apply");
     right_click(&mut w);
@@ -1238,14 +1548,14 @@ fn text_typed_in_a_theme_editor_goes_into_the_focused_field() {
 
 // ---- the dialog's accessibility tree (`ui-accessibility`, task 3.7) ----
 
-/// `Choosing a section`: the dialog is named `Settings`, its sections a
-/// vertical tab list; choosing Fonts selects its tab and names the panel.
+/// `Choosing a section`: the settings tab's panel is named `Settings`, its
+/// sections a vertical tab list; choosing Fonts selects its tab and names the panel.
 #[test]
 fn choosing_a_section_selects_its_tab_and_names_the_panel() {
     use brindle_ui::a11y::Role;
     let mut w = opened(CONFIG);
     let tree = w.tree();
-    let dialog = tree.find(Role::Dialog, "Settings");
+    let dialog = tree.find(Role::TabPanel, "Settings");
     let list = tree.descendants_of(dialog).into_iter().find(|node| node.is(Role::TabList)).expect("the section list");
     assert_eq!(list.orientation.as_deref(), Some("Vertical"));
     let tabs: Vec<&str> = tree.descendants_of(list).into_iter().filter(|node| node.is(Role::Tab)).map(|node| node.name()).collect();
@@ -1385,7 +1695,7 @@ mod usage {
             return;
         };
         w.actions(&["open_settings", "settings_section_last"]);
-        let limits = w.ws.read_with(w.cx, |ws, cx| ws.settings.view().expect("the dialog is open").read(cx).usage_limits());
+        let limits = w.ws.read_with(w.cx, |ws, cx| ws.settings_view().expect("the settings tab is open").read(cx).usage_limits());
         let failed = limits.iter().find(|shown| shown.profile == "Antigravity");
         let Some(failed) = failed else { panic!("the profile's failure: {limits:?}\n{}", core.logs()) };
         assert_eq!(failed.read, LimitsRead::NoRead);
@@ -1421,7 +1731,7 @@ mod usage {
             return;
         };
         w.actions(&["open_settings", "settings_section_last"]);
-        let limits = w.ws.read_with(w.cx, |ws, cx| ws.settings.view().expect("the dialog is open").read(cx).usage_limits());
+        let limits = w.ws.read_with(w.cx, |ws, cx| ws.settings_view().expect("the settings tab is open").read(cx).usage_limits());
         let read = limits.iter().find(|shown| shown.profile == "Antigravity");
         let Some(read) = read else { panic!("the profile's read: {limits:?}\n{}", core.logs()) };
         let LimitsRead::Pools { pools } = &read.read else { panic!("not its pools: {read:?}") };
@@ -1434,7 +1744,7 @@ mod usage {
 
     /// The Usage section's host counts: how many it lists now.
     fn hosts_listed(w: &mut Window) -> usize {
-        w.ws.read_with(w.cx, |ws, cx| ws.settings.view().expect("the dialog is open").read(cx).usage_hosts_listed())
+        w.ws.read_with(w.cx, |ws, cx| ws.settings_view().expect("the settings tab is open").read(cx).usage_hosts_listed())
     }
 
     const TOTALS: &str = "rows=[\"this machine Fake (no current profile) fake m1 input=1,200 output=80 turns=1\"] \
@@ -1543,7 +1853,7 @@ mod usage {
         let launch = Launch::Attach { session: 1, target: Box::new(Err("first".into())) };
         let mut w = Window::launched_on(CONFIG, launch, Starts::Server, core.local_server());
         w.actions(&["open_settings", "settings_section_last"]);
-        let limits = w.ws.read_with(w.cx, |ws, cx| ws.settings.view().expect("the dialog is open").read(cx).usage_limits());
+        let limits = w.ws.read_with(w.cx, |ws, cx| ws.settings_view().expect("the settings tab is open").read(cx).usage_limits());
         assert_eq!(limits.len(), 1, "{limits:?}\n{}", core.logs());
         let LimitsRead::Pools { pools } = &limits[0].read else { panic!("{:?}", limits[0].read) };
         let five = pools[0].windows[0].window.used.map(|used| used.percent());

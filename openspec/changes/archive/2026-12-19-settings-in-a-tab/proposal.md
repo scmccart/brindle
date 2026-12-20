@@ -23,6 +23,8 @@ The settings dialog is a modal overlay with six sections (Profiles, Remotes, The
 - `tabs`: a tab that holds settings.
 - `command-line`: the dump's report of the settings tab.
 - `session-restore`: the settings tab isn't recorded.
+- `profiles`: the profile menu's "Settings" item opens the settings tab, which adds a tab, and closing it returns focus to the tab it came from.
+- `accessibility`: the settings tab is the window's tab panel named `Settings`, not a dialog.
 
 ## Impact
 

@@ -264,9 +264,6 @@ impl SettingsDialog {
                     this.list_op(ListOp::Delete, window, cx)
                 }))
                 .child(div().flex_1())
-                .child(self.button(Btn::Close, "Close", ButtonVariant::Default, cx, |_, _, cx| {
-                    cx.emit(gpui::DismissEvent)
-                }))
         };
         // What the list asks or refuses, as an `Alert` above the buttons: the
         // delete question, or the profiles that keep a remote from going.

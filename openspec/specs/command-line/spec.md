@@ -1241,13 +1241,6 @@ An agent zone's entries SHALL be named `entry:N`, `copy-message:N`, `thought:N`,
 - **WHEN** agent message 2's second part is a code block, and Brindle runs with `--click @copy-code:2.1.0 --action text_input_paste --dump-screen-after 4`
 - **THEN** the dump's `--- input` line holds that block's code exactly
 
-### Requirement: Settings dialog element names
-The settings dialog's controls SHALL be named `settings-section:NAME` (a section by its name), `settings-row:NAME` (a list's row by the profile's or theme's name) and `settings-field:LABEL`, LABEL the word its `--- focus settings stop=` and `field=` print for that control, such as `Edit`, `Add option`, `option 1 remove` or `close`.
-
-#### Scenario: The settings dialog's close button
-- **WHEN** the settings dialog shows a profile's editor, and Brindle runs with `--click @settings-field:close --dump-screen-after 3`
-- **THEN** the dump has no `--- settings` line, and focus is back on the tab
-
 ### Requirement: Confirmation element names
 The close and link confirmations' buttons SHALL be named as their focus stops are, `confirm:cancel`, `confirm:close` and `confirm:open`, and an open modal's backdrop `backdrop`, whose bounds are the window's.
 
@@ -1465,3 +1458,14 @@ While text is selected in an agent zone's conversation, its dump SHALL print, af
 #### Scenario: No selection
 - **WHEN** nothing is selected in the conversation and the dump is taken
 - **THEN** the dump has no `--- agent-selection` line
+
+### Requirement: Settings tab element names
+The settings tab's controls SHALL be named `settings-section:NAME` (a section by its name), `settings-row:NAME` (a list's row by the profile's or theme's name) and `settings-field:LABEL`, LABEL the word its `--- focus settings stop=` and `field=` print for that control, such as `Edit`, `Add option` or `option 1 remove`. `--dump-screen-after` SHALL print the `--- settings` line while the settings tab is the active tab.
+
+#### Scenario: Closing the settings tab
+- **WHEN** the settings tab shows a profile's editor, and Brindle runs with `--action close_tab --dump-screen-after 3`
+- **THEN** the dump has no `--- settings` line, and the tab that was active before settings opened is active
+
+#### Scenario: Another tab active
+- **WHEN** the settings tab is open but a terminal tab is active, and Brindle runs with `--dump-screen-after 3`
+- **THEN** the dump has no `--- settings` line

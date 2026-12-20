@@ -996,3 +996,31 @@ fn a_restored_tab_of_a_gone_profile_and_directory_starts_as_the_default_in_home(
         "the restored tab doesn't say its profile is gone: {screen:?}"
     );
 }
+
+// ---- the settings tab is not recorded (OpenSpec change `settings-in-a-tab`) ----
+
+/// The recorded window leaves the settings tab out: its tabs are the
+/// terminals', and the active one is a terminal's even while the settings are
+/// the active tab, and a restore of it opens no settings.
+#[test]
+fn the_snapshot_leaves_the_settings_tab_out() {
+    let mut s = Started::new(SHELL);
+    s.action("new_tab");
+    let ws = s.w.ws.clone();
+    let before = s.w.cx.update(|window, cx| ws.read(cx).snapshot(window, cx));
+    assert_eq!(before.tabs.len(), 2, "the terminals are recorded");
+    assert_eq!(before.active, 1, "the second tab is active");
+
+    s.action("open_settings");
+    assert_eq!(s.w.tabs(), (3, Some(2)), "the settings sit after them, active");
+    let with = s.w.cx.update(|window, cx| ws.read(cx).snapshot(window, cx));
+    assert_eq!(with.tabs, before.tabs, "the settings tab was recorded");
+    assert!(with.active < with.tabs.len(), "the active tab is a recorded one: {}", with.active);
+    assert_eq!(with.active, before.active, "the next launch shows the tab the settings opened from");
+
+    let text = session::State::new(vec![with]).to_text().expect("the state's text");
+    let window = session::State::parse(&text).expect("the state").windows.remove(0);
+    let mut back = Started::launched(SHELL, Launch::Restore(window));
+    assert_eq!(back.w.tabs().0, 2, "restored from:\n{text}");
+    assert_eq!(back.w.line("settings"), None);
+}

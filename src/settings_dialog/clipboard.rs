@@ -144,7 +144,7 @@ impl ClipboardState {
     }
 
     /// Apply: the settings that differ from the file, and only those, to
-    /// write (keeping its comments), or closing when none does.
+    /// write (keeping its comments), or nothing when none does.
     pub fn apply(&self) -> Result<Step, String> {
         if let Some(e) = &self.read_only {
             return Err(e.clone());
@@ -156,7 +156,7 @@ impl ClipboardState {
         ];
         let changes: Vec<ClipboardChange> = changes.into_iter().flatten().collect();
         if changes.is_empty() {
-            return Ok(Step::Close);
+            return Ok(Step::Nothing);
         }
         Ok(Step::Write(ConfigEdit::SetClipboard(changes)))
     }
@@ -172,7 +172,6 @@ impl ClipboardState {
             | Btn::Up
             | Btn::Down
             | Btn::Cancel
-            | Btn::Close
             | Btn::Keep
             | Btn::ConfirmDelete
             | Btn::Clear
@@ -301,8 +300,8 @@ impl SettingsDialog {
                     .items_center()
                     .gap_2()
                     .child(div().flex_1())
-                    .child(self.button(Btn::Cancel, "Cancel", ButtonVariant::Outline, cx, |_, _, cx| {
-                        cx.emit(gpui::DismissEvent)
+                    .child(self.button(Btn::Cancel, "Cancel", ButtonVariant::Outline, cx, |this, window, cx| {
+                        this.request_cancel(window, cx)
                     }))
                     .child(self.button(Btn::Apply, "Apply", ButtonVariant::Default, cx, |this, window, cx| {
                         let step = this.model.confirm();
@@ -400,16 +399,15 @@ mod tests {
         assert!(state.describe(&None, "").contains(" can_apply=false "));
     }
 
-    /// Apply with nothing changed (or changed back) closes, writing
-    /// nothing.
+    /// Apply with nothing changed (or changed back) writes nothing.
     #[test]
-    fn apply_with_no_change_closes() {
+    fn apply_with_no_change_writes_nothing() {
         let mut f = Fixture::new("# mine\ncopy_on_select = true\n");
         let mut state = f.state();
-        assert_eq!(f.apply(&state), Ok(Step::Close));
+        assert_eq!(f.apply(&state), Ok(Step::Nothing));
         state.toggle(ClipboardField::RightClick);
         state.toggle(ClipboardField::RightClick);
-        assert_eq!(f.apply(&state), Ok(Step::Close));
+        assert_eq!(f.apply(&state), Ok(Step::Nothing));
         assert_eq!(f.text(), "# mine\ncopy_on_select = true\n");
     }
 

@@ -36,8 +36,6 @@ pub enum PaletteRole {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverlayKind {
     Palette(PaletteRole),
-    /// The settings dialog.
-    Settings,
     /// The strip's `⌄` menu.
     ProfileMenu,
     /// A tab's or a zone header's menu.
@@ -52,8 +50,8 @@ pub enum OverlayKind {
 /// How asking for an overlay treats the one open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Opens {
-    /// Asked for again while it is open, it closes (a palette's or the
-    /// settings dialog's key, the profile menu's).
+    /// Asked for again while it is open, it closes (a palette's key, the
+    /// profile menu's).
     Toggles,
     /// It takes the place of whatever is open (a prompt a command asks
     /// for, a tab or zone menu, the sessions palette once its listings are
@@ -85,7 +83,7 @@ pub fn toggle(open: Option<OverlayKind>, wanted: OverlayKind, how: Opens) -> Tog
 mod tests {
     use super::*;
 
-    const KINDS: [OverlayKind; 15] = [
+    const KINDS: [OverlayKind; 14] = [
         OverlayKind::Palette(PaletteRole::AgentPoints),
         OverlayKind::Palette(PaletteRole::NewTab),
         OverlayKind::Palette(PaletteRole::Commands),
@@ -96,7 +94,6 @@ mod tests {
         OverlayKind::Palette(PaletteRole::AgentOptions),
         OverlayKind::Palette(PaletteRole::AgentTarget),
         OverlayKind::Palette(PaletteRole::Directory),
-        OverlayKind::Settings,
         OverlayKind::ProfileMenu,
         OverlayKind::ContextMenu,
         OverlayKind::CloseConfirm,
@@ -105,7 +102,8 @@ mod tests {
 
     /// The workspace's rule before this function, for a palette asked for
     /// by its key (`close_palette_toggling`), the profile menu
-    /// (`open_profile_menu`) and the settings dialog (`open_settings`):
+    /// (`open_profile_menu`) (and, until it became a tab, the settings
+    /// dialog):
     /// with an overlay open, it closes, and the one asked for opens unless
     /// it was that one.
     fn before_toggling(open: Option<OverlayKind>, wanted: OverlayKind) -> Toggle {
@@ -128,8 +126,6 @@ mod tests {
             "another palette replaces it"
         );
         assert_eq!(toggle(Some(OverlayKind::ProfileMenu), OverlayKind::ProfileMenu, Opens::Toggles), Toggle::CloseOnly);
-        assert_eq!(toggle(Some(OverlayKind::Settings), OverlayKind::Settings, Opens::Toggles), Toggle::CloseOnly);
-        assert_eq!(toggle(None, OverlayKind::Settings, Opens::Toggles), Toggle::Open);
     }
 
     /// A prompt, a context menu, the close confirmation and the sessions

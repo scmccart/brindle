@@ -31,7 +31,7 @@ impl Workspace {
             .iter()
             .flat_map(|tab| {
                 let base = self.strip.recency(tab.id) << 32;
-                let zones = tab.zones.read(cx);
+                let Some(zones) = tab.zones().map(|zones| zones.read(cx)) else { return Vec::new() };
                 zones
                     .zone_facts(tab.id, base, cx)
                     .into_iter()

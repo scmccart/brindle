@@ -297,7 +297,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 ## Batch: chrome
 
 ### settings-focus-rings
-- Asserts: capture pairs show a focus ring of list size round the profile list on open, after a key following a pointer press, round the theme list after ctrl-pagedown, and round the profile list after ctrl-pageup; the final dump has focus on `list` with keyboard modality.
+- Asserts: capture pairs show a focus ring of list size round the profile list on open, after a key following a pointer press, round the theme list after the section action moves to Theme, and round the profile list after the actions move back and shift-tab, tab return to it; the final dump has focus on `list` with keyboard modality.
 - Verdict: KEEP
 - Why: Pixels: each `expect_ring` compares two window captures and measures the ring band's size; the ring decision is unit-tested (`ui/src/primitives/focus_visible.rs::ring_shows_for_keyboard_focus_and_on_any_focused_input`) but that the list frame draws it at that size is only seen in a capture.
 - Lower tier: none

@@ -298,7 +298,7 @@ impl FontsState {
 
     /// Apply: the fields that differ from the file, and only those, to
     /// write (keeping its comments; a chosen family goes to the front of
-    /// its table's `family` list, "Default" removes the list), or closing
+    /// its table's `family` list, "Default" removes the list), or nothing
     /// when none does.
     pub fn apply(&self) -> Result<Step, String> {
         if let Some(e) = &self.read_only {
@@ -307,7 +307,7 @@ impl FontsState {
         if !self.can_apply() {
             return Err("Fix the fields marked invalid first".into());
         }
-        let Some(changes) = self.preview() else { return Ok(Step::Close) };
+        let Some(changes) = self.preview() else { return Ok(Step::Nothing) };
         let name = |choice: FamilyChoice| match choice {
             FamilyChoice::Default => None,
             FamilyChoice::Family(name) => Some(name),
@@ -332,7 +332,6 @@ impl FontsState {
             | Btn::Up
             | Btn::Down
             | Btn::Cancel
-            | Btn::Close
             | Btn::Keep
             | Btn::ConfirmDelete
             | Btn::Clear
@@ -537,6 +536,7 @@ impl SettingsDialog {
             return;
         }
         if !self.font_inputs.is_empty() {
+            self.sync_font_values(cx);
             return;
         }
         let names = self.model.fonts.names().to_vec();
@@ -579,6 +579,30 @@ impl SettingsDialog {
             });
             self._font_subscriptions.push(changed);
             self.font_choices.push((field, combobox));
+        }
+    }
+
+    /// Shows the model's values in the Fonts section's fields, once they
+    /// are shown: Cancel drops the unapplied changes, and Apply reads the
+    /// file again, so the fields can differ from the model. A field that
+    /// already shows its value is left alone.
+    fn sync_font_values(&mut self, cx: &mut Context<Self>) {
+        for (field, input) in &self.font_inputs {
+            let text = self.model.fonts.text(*field);
+            if input.read(cx).text() != text {
+                input.update(cx, |input, cx| input.set_text(text, cx));
+            }
+        }
+        let monospace = cx.try_global::<MonospaceProbe>().and_then(|probe| probe.families.clone());
+        for (field, combobox) in &self.font_choices {
+            let choice = self.model.fonts.choice(*field);
+            let shown = combobox.read(cx).selected_label().is_some_and(|label| label.eq_ignore_ascii_case(choice_label(choice)));
+            if shown {
+                continue;
+            }
+            let groups = family_groups(*field, self.model.fonts.names(), monospace.as_deref());
+            let selected = option_index(&family_options(&groups), choice);
+            combobox.update(cx, |combobox, cx| combobox.set_selected(selected, cx));
         }
     }
 
@@ -706,8 +730,8 @@ impl SettingsDialog {
                     .items_center()
                     .gap_2()
                     .child(div().flex_1())
-                    .child(self.button(Btn::Cancel, "Cancel", ButtonVariant::Outline, cx, |_, _, cx| {
-                        cx.emit(gpui::DismissEvent)
+                    .child(self.button(Btn::Cancel, "Cancel", ButtonVariant::Outline, cx, |this, window, cx| {
+                        this.request_cancel(window, cx)
                     }))
                     .child(self.button(Btn::Apply, "Apply", ButtonVariant::Default, cx, |this, window, cx| {
                         let step = this.model.confirm();
@@ -900,7 +924,7 @@ mod tests {
         assert_eq!(f.text(), "[font]\nsize = 20 # mine\n");
         // Nothing changed: nothing written.
         let state = f.state();
-        assert_eq!(f.apply(&state), Ok(Step::Close));
+        assert_eq!(f.apply(&state), Ok(Step::Nothing));
         assert_eq!(f.text(), "[font]\nsize = 20 # mine\n");
     }
 

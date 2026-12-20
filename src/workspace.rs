@@ -33,7 +33,7 @@ use self::launch::{DirStart, LaunchPlan, NewTabCwd, agent_cwd, launch_plan, reco
 use self::notices::Notices;
 use self::overlays::{Opens, OverlayKind, PaletteRole, Toggle, toggle};
 use self::previews::Previews;
-use self::tabs::{Pick, Removed, Shift, Tabs};
+use self::tabs::{Pick, Removed, SettingsTarget, Shift, Tabs};
 use crate::actions::*;
 use crate::agent::conversations::ZoneAt;
 use crate::agent::commands::OptionPick;
@@ -111,16 +111,28 @@ pub enum TabOrigin {
     Message,
 }
 
+/// What a tab holds: zones, or the window's settings (OpenSpec change
+/// `settings-in-a-tab`). A tab of either kind switches, moves and closes
+/// alike; what only zones have (a terminal, a status, a directory) is asked
+/// of [`Tab::zones`], which has nothing for the settings tab.
+pub enum TabContent {
+    /// One zone, or a split tree of them, each of its own profile on its
+    /// own host.
+    Zones(Entity<ZoneTreeView>),
+    /// The settings, at most one per window.
+    Settings(Entity<SettingsDialog>),
+}
+
 pub struct Tab {
     pub id: TabId,
-    /// The tab's zones: one, or a split tree of them, each of its own
-    /// profile on its own host. The tab has no profile, kind or host of
-    /// its own: what it shows of one is its active zone's.
-    pub zones: Entity<ZoneTreeView>,
+    /// What the tab shows. The tab has no profile, kind or host of its own:
+    /// what it shows of one is its active zone's.
+    pub content: TabContent,
     pub origin: TabOrigin,
     pub bell: bool,
     /// The most pressing program status (OSC 7501) across the tab's
-    /// terminals; see [`Workspace::refresh_status`].
+    /// terminals; see [`Workspace::refresh_status`]. Never set on the
+    /// settings tab.
     pub status: Option<State>,
     /// One of the tab's working zones is an agent zone, so a `working`
     /// status is drawn as a spinner ([`mark::mark`]); refreshed with
@@ -141,12 +153,26 @@ pub struct Tab {
     _subscriptions: Vec<Subscription>,
 }
 
+/// The settings tab's title.
+const SETTINGS_TITLE: &str = "Settings";
+
 impl Tab {
     fn new(zones: Entity<ZoneTreeView>, origin: TabOrigin, subscriptions: Vec<Subscription>, cx: &mut App) -> Self {
+        Self::of(TabContent::Zones(zones), origin, subscriptions, cx)
+    }
+
+    /// The settings tab, which `subscriptions` keep in step with the window.
+    /// Its `origin` is not meaningful: `Message` only keeps it out of any
+    /// `Local` match, and the snapshot looks at the content first.
+    fn settings(dialog: Entity<SettingsDialog>, subscriptions: Vec<Subscription>, cx: &mut App) -> Self {
+        Self::of(TabContent::Settings(dialog), TabOrigin::Message, subscriptions, cx)
+    }
+
+    fn of(content: TabContent, origin: TabOrigin, subscriptions: Vec<Subscription>, cx: &mut App) -> Self {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let mut tab = Self {
             id: TabId(NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
-            zones,
+            content,
             origin,
             bell: false,
             status: None,
@@ -161,6 +187,27 @@ impl Tab {
         tab
     }
 
+    /// The tab's zones; `None` for the settings tab, which has none.
+    pub fn zones(&self) -> Option<&Entity<ZoneTreeView>> {
+        match &self.content {
+            TabContent::Zones(zones) => Some(zones),
+            TabContent::Settings(_) => None,
+        }
+    }
+
+    /// Whether `view` is this tab's zone tree.
+    fn holds(&self, view: &Entity<ZoneTreeView>) -> bool {
+        self.zones() == Some(view)
+    }
+
+    /// The settings dialog, for the settings tab.
+    pub fn settings_dialog(&self) -> Option<&Entity<SettingsDialog>> {
+        match &self.content {
+            TabContent::Settings(dialog) => Some(dialog),
+            TabContent::Zones(_) => None,
+        }
+    }
+
     /// Recomputes the zones' titles, then the tab's: its manual title, else
     /// its active zone's title (the program's own title, else the
     /// foreground process name, else the profile name; see
@@ -168,49 +215,72 @@ impl Tab {
     /// foreground name is read only when a title needs it (a program's own
     /// title, which can change thousands of times a second, never does),
     /// and on Windows is what the title tick last found off the UI thread
-    /// ([`Terminal::set_detected`]).
+    /// ([`Terminal::set_detected`]). The settings tab's is always "Settings".
     fn refresh_title(&mut self, cx: &mut App) -> bool {
-        let zone_changed = self.zones.update(cx, |v, cx| v.refresh_titles(cx));
-        let automatic = self.zones.read(cx).active_title();
+        let (zone_changed, automatic) = match &self.content {
+            TabContent::Zones(zones) => {
+                let zone_changed = zones.update(cx, |v, cx| v.refresh_titles(cx));
+                (zone_changed, zones.read(cx).active_title())
+            }
+            TabContent::Settings(_) => (false, SharedString::new_static(SETTINGS_TITLE)),
+        };
         let changed = refresh_displayed_title(&mut self.title, self.manual_title.as_deref(), &automatic);
         changed || zone_changed
     }
 
+    /// Renames the tab; the settings tab can't be (its menu disables Rename Tab).
     fn set_manual_title(&mut self, text: &str, cx: &mut App) -> bool {
-        self.manual_title = parse_manual_title(text);
-        self.refresh_title(cx)
+        match &self.content {
+            TabContent::Zones(_) => {
+                self.manual_title = parse_manual_title(text);
+                self.refresh_title(cx)
+            }
+            TabContent::Settings(_) => false,
+        }
     }
 
+    /// Where focus rests while the tab is active: the active zone's, or
+    /// where the settings tab's dialog starts.
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.zones.read(cx).focus_handle(cx)
+        match &self.content {
+            TabContent::Zones(zones) => zones.read(cx).focus_handle(cx),
+            TabContent::Settings(dialog) => dialog.read(cx).resting_focus(cx),
+        }
     }
 
-    /// The active zone's theme, which the tab's face is drawn in.
-    fn theme(&self, cx: &App) -> Theme {
-        self.zones.read(cx).active_theme()
+    /// The active zone's theme, which the tab's face is drawn in; the global
+    /// theme, as the preview shows it, for the settings tab.
+    fn theme(&self, previews: &Previews, cx: &App) -> Theme {
+        match &self.content {
+            TabContent::Zones(zones) => zones.read(cx).active_theme(),
+            TabContent::Settings(_) => previews.global_theme(&Settings::get(cx).config),
+        }
     }
 
     /// The colours of the tab's face in the strip, active or not: its
     /// active zone's background (the face's surface) and foreground (its
-    /// text, icons and close button), following focus between zones.
-    fn face_colors(&self, cx: &App) -> (Hsla, Hsla) {
-        let zones = self.zones.read(cx);
-        face_colors(zones.active_zone().map(|zone| &zone.theme))
+    /// text, icons and close button), following focus between zones; the
+    /// global theme's, as previewed, for the settings tab.
+    fn face_colors(&self, previews: &Previews, cx: &App) -> (Hsla, Hsla) {
+        match &self.content {
+            TabContent::Zones(zones) => face_colors(zones.read(cx).active_zone().map(|zone| &zone.theme)),
+            TabContent::Settings(_) => face_colors(Some(&self.theme(previews, cx))),
+        }
     }
 
-    /// The endpoints its zones run on.
+    /// The endpoints its zones run on; none for the settings tab.
     fn hosts(&self, cx: &App) -> Vec<Host> {
-        self.zones.read(cx).hosts()
+        self.zones().map_or_else(Vec::new, |zones| zones.read(cx).hosts())
     }
 
     fn active_terminal(&self, cx: &App) -> Option<Entity<Terminal>> {
-        self.zones.read(cx).active_terminal(cx)
+        self.zones()?.read(cx).active_terminal(cx)
     }
 
     /// The view of the terminal that has (or last had) focus in this tab;
-    /// `None` when that zone is an agent's.
+    /// `None` when that zone is an agent's, and for the settings tab.
     fn active_view(&self, cx: &App) -> Option<Entity<TerminalView>> {
-        self.zones.read(cx).active_terminal_view()
+        self.zones()?.read(cx).active_terminal_view()
     }
 
     /// Where the active terminal was last painted.
@@ -220,7 +290,7 @@ impl Tab {
 
     /// The most pressing program status across the tab's terminals.
     fn status_summary(&self, cx: &App) -> Option<State> {
-        self.zones.read(cx).status_summary(cx)
+        self.zones()?.read(cx).status_summary(cx)
     }
 }
 
@@ -442,8 +512,8 @@ impl PaletteKind {
 }
 
 /// The window's overlay, and what its slot needs while it is open. At most
-/// one of the palette, the settings dialog, the profile menu and the tab or
-/// zone menu shows. A menu and the settings dialog can close themselves
+/// one of the palette, the profile menu and the tab or zone menu shows (the
+/// settings are a tab, no overlay). A menu can close itself
 /// (escape, a press outside, a choice), leaving this behind until the next
 /// change, so what shows is this checked against its slot
 /// ([`Workspace::open_overlay`]).
@@ -455,7 +525,6 @@ enum Overlay {
     SessionsOpening(SessionsModel),
     /// What the open palette is for, and the subscription to its events.
     Palette { kind: PaletteKind, _subscription: Subscription },
-    Settings,
     ProfileMenu,
     /// A tab's or a zone header's menu: its entries and what its items
     /// run, and what it was opened on.
@@ -492,7 +561,6 @@ impl Overlay {
         match self {
             Self::Closed | Self::SessionsOpening(_) => None,
             Self::Palette { kind, .. } => Some(OverlayKind::Palette(kind.role())),
-            Self::Settings => Some(OverlayKind::Settings),
             Self::ProfileMenu => Some(OverlayKind::ProfileMenu),
             Self::ContextMenu { .. } => Some(OverlayKind::ContextMenu),
             Self::CloseConfirm { .. } => Some(OverlayKind::CloseConfirm),
@@ -662,16 +730,15 @@ pub struct Workspace {
     strip: Tabs,
     /// The open overlay, and what its slot needs ([`Overlay`]).
     overlay: Overlay,
-    /// The palettes' modal slot. At most one overlay, a palette, the
-    /// settings dialog or the profile menu, is open at a time.
+    /// The palettes' modal slot. At most one overlay, a palette or the
+    /// profile menu, is open at a time.
     palette: UiOverlay<Palette>,
     /// The sessions palette's latest round of listings: an older round's
     /// answers are dropped.
     sessions_listing: u64,
-    /// The settings dialog's modal slot. A press on its backdrop does
-    /// nothing, so a stray click never throws away a preview or an edit.
-    settings: UiOverlay<SettingsDialog>,
-    _settings_subscriptions: Vec<Subscription>,
+    /// The tab that was active when the settings tab opened, which takes
+    /// over once it closes while it is still open ([`Tabs::remove_preferring`]).
+    settings_from: Option<TabId>,
     /// The close confirmation's modal slot (design.md decision 12), open
     /// while `overlay` is [`Overlay::CloseConfirm`].
     confirm: UiOverlay<CloseConfirm>,
@@ -682,7 +749,7 @@ pub struct Workspace {
     /// (one overlay is open at most).
     _confirm_subscriptions: Vec<Subscription>,
     /// The strip's `⌄` button and its profile menu, the third overlay: at
-    /// most one of the palette, the settings dialog and this menu is open.
+    /// most one of the palette and this menu is open.
     /// Its items are rebuilt each time it opens (`refresh_profile_menu`),
     /// so they follow config reloads and keymap changes.
     profile_menu: Entity<DropdownMenu>,
@@ -795,8 +862,7 @@ impl Workspace {
             overlay: Overlay::Closed,
             palette: UiOverlay::modal(),
             sessions_listing: 0,
-            settings: UiOverlay::modal().ignore_outside_press(),
-            _settings_subscriptions: Vec::new(),
+            settings_from: None,
             confirm: UiOverlay::modal(),
             link_confirm: UiOverlay::modal(),
             _confirm_subscriptions: Vec::new(),
@@ -887,7 +953,8 @@ impl Workspace {
     fn detection_roots(&self, cx: &App) -> Vec<(WeakEntity<Terminal>, u32)> {
         self.tabs
             .iter()
-            .flat_map(|tab| tab.zones.read(cx).terminals(cx))
+            .filter_map(|tab| tab.zones())
+            .flat_map(|zones| zones.read(cx).terminals(cx))
             .filter_map(|terminal| Some((terminal.downgrade(), terminal.read(cx).detection_root()?)))
             .collect()
     }
@@ -972,8 +1039,8 @@ impl Workspace {
                         }
                     }
                     let Some(tab) = self.active_ix().and_then(|ix| self.tabs.get_mut(ix)) else { continue };
-                    if let Some(note) = &missing_note {
-                        tab.zones.update(cx, |zones, cx| zones.note_active(note, cx));
+                    if let (Some(note), Some(zones)) = (&missing_note, tab.zones()) {
+                        zones.update(cx, |zones, cx| zones.note_active(note, cx));
                     }
                     if let Some(title) = title {
                         tab.set_manual_title(&title, cx);
@@ -1042,18 +1109,41 @@ impl Workspace {
         self.insert_tab(tab, None, window, cx);
     }
 
+    /// The tab the next launch should show: the active one, or, while the
+    /// settings tab is active (it is not recorded), the tab it opened from
+    /// when that is still open.
+    fn restored_active(&self) -> Option<TabId> {
+        let active = self.active_tab()?;
+        match &active.content {
+            TabContent::Zones(_) => Some(active.id),
+            TabContent::Settings(_) => {
+                self.settings_from.filter(|from| self.tabs.iter().any(|tab| tab.id == *from)).or(Some(active.id))
+            }
+        }
+    }
+
     /// This window as session restore records it.
     pub fn snapshot(&self, window: &Window, cx: &App) -> WindowState {
         let mut tabs: Vec<SnapshotTab> = Vec::new();
         let mut active = None;
+        let shown = self.restored_active();
         for tab in &self.tabs {
-            if Some(tab.id) == self.strip.active() {
+            if Some(tab.id) == shown {
                 active = Some(tabs.len());
             }
+            // The settings tab is never recorded (OpenSpec change
+            // `settings-in-a-tab`, decision 6), whatever its origin.
+            let zones = match &tab.content {
+                TabContent::Zones(zones) => zones,
+                TabContent::Settings(_) => {
+                    tabs.push(SnapshotTab::Skip);
+                    continue;
+                }
+            };
             tabs.push(match tab.origin {
                 TabOrigin::Message => SnapshotTab::Skip,
                 TabOrigin::Local => {
-                    let z = tab.zones.read(cx);
+                    let z = zones.read(cx);
                     // Zones that only show a message (a failed attach) aren't
                     // recorded, and neither is a tab of nothing else.
                     match session::record_zones(z.tree(), z.active_id(), &z.zone_records(cx)) {
@@ -1119,9 +1209,9 @@ impl Workspace {
         // An agent the conversations palette started ends (decision 12).
         self.close_palette_chooser(cx);
         // Each tab's kept sessions are detached with its layout.
-        for (index, tab) in self.tabs.iter().enumerate() {
+        for (index, (tab, zones)) in self.tabs.iter().filter_map(|tab| Some((tab, tab.zones()?))).enumerate() {
             let title = tab.manual_title.clone();
-            tab.zones.update(cx, |zones, cx| zones.quit_all(&self.origin, index, title.as_deref(), cx));
+            zones.update(cx, |zones, cx| zones.quit_all(&self.origin, index, title.as_deref(), cx));
         }
     }
 
@@ -1133,9 +1223,10 @@ impl Workspace {
         if self.quitting {
             return;
         }
-        for (index, tab) in self.tabs.iter().enumerate() {
+        // The settings tab holds no zones: the layout's tab index counts the others.
+        for (index, (tab, zones)) in self.tabs.iter().filter_map(|tab| Some((tab, tab.zones()?))).enumerate() {
             if tab.origin == TabOrigin::Local {
-                tab.zones.read(cx).send_layout(&self.origin, index, tab.manual_title.as_deref(), cx);
+                zones.read(cx).send_layout(&self.origin, index, tab.manual_title.as_deref(), cx);
             }
         }
     }
@@ -1146,7 +1237,7 @@ impl Workspace {
 
     pub fn active_theme(&self, cx: &App) -> Theme {
         self.active_tab()
-            .map(|t| t.theme(cx))
+            .map(|t| t.theme(&self.previews, cx))
             .unwrap_or_else(|| Self::settings(cx).theme(None))
     }
 
@@ -1172,7 +1263,8 @@ impl Workspace {
     /// The active directory only has meaning to a new tab on the same host
     /// or container as the active zone ([`same_endpoint`]).
     fn active_cwd_for(&self, host: &Host, cx: &App) -> Option<PathBuf> {
-        let zones = self.active_tab()?.zones.read(cx);
+        // The settings tab has no zone, so a new tab opened from it follows nothing.
+        let zones = self.active_tab()?.zones()?.read(cx);
         let zone = zones.active_zone()?;
         if !same_endpoint(&zone.host, host) {
             return None;
@@ -1222,7 +1314,7 @@ impl Workspace {
                 // endpoint, unless the destination profile pins one.
                 let cwd = match zone_start(request.cwd, &host, kind, ask, pins, opener, has_tabs) {
                     DirStart::Start(NewTabCwd::Given(cwd)) => Some(Requested::path(cwd)),
-                    DirStart::Start(NewTabCwd::FollowActive) => self.active_cwd_for(&host, cx).map(Requested::active),
+                    DirStart::Start(NewTabCwd::FollowActive) => directory::followed(self.active_cwd_for(&host, cx)),
                     DirStart::Start(NewTabCwd::ProfileDefault) => None,
                     // The profile asks: the directory palette first.
                     DirStart::Ask => {
@@ -1551,13 +1643,13 @@ impl Workspace {
     /// needs from the window.
     #[cfg(any(target_os = "linux", windows))]
     fn profile_on(&self, host: &Host, cx: &App) -> Option<String> {
-        self.tabs.iter().find_map(|tab| tab.zones.read(cx).profile_on(host))
+        self.tabs.iter().filter_map(|tab| tab.zones()).find_map(|zones| zones.read(cx).profile_on(host))
     }
 
     /// The sessions this window's zones on `host` show (or are attaching).
     #[cfg(any(target_os = "linux", windows))]
     fn sessions_on(&self, host: &Host, cx: &App) -> Vec<session::ServerSession> {
-        self.tabs.iter().flat_map(|tab| tab.zones.read(cx).sessions_on(host, cx)).collect()
+        self.tabs.iter().filter_map(|tab| tab.zones()).flat_map(|zones| zones.read(cx).sessions_on(host, cx)).collect()
     }
 
     /// Inserts `tab` at `index` (default: after the active tab) and activates it.
@@ -1604,7 +1696,7 @@ impl Workspace {
                 this.open_zone_menu(view, request, window, cx)
             }),
             cx.subscribe_in(view, window, |this, view, ask: &CloseZoneAsk, window, cx| {
-                let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id) else { return };
+                let Some(tab) = this.tabs.iter().find(|t| t.holds(view)).map(|t| t.id) else { return };
                 this.open_close_confirm(CloseTarget::Zone { tab, zone: ask.zone }, ask.busy.clone(), window, cx);
             }),
             // From any tab: an opener can fail after its tab went to the
@@ -1614,11 +1706,11 @@ impl Workspace {
                 this.open_link_confirm(confirm.uri.clone(), confirm.back.clone(), window, cx);
             }),
             cx.subscribe_in(view, window, |this, view, ask: &SplitAsk, window, cx| {
-                let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id) else { return };
+                let Some(tab) = this.tabs.iter().find(|t| t.holds(view)).map(|t| t.id) else { return };
                 this.open_split_palette(tab, ask, window, cx);
             }),
             cx.subscribe_in(view, window, |this, view, ask: &DirectoryAsk, window, cx| {
-                let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id) else { return };
+                let Some(tab) = this.tabs.iter().find(|t| t.holds(view)).map(|t| t.id) else { return };
                 let then = directory::DirThen::Split { tab, zone: ask.zone, axis: ask.axis };
                 this.ask_directory(ask.profile.clone(), ask.host.clone(), then, ask.active.clone(), window, cx);
             }),
@@ -1626,13 +1718,13 @@ impl Workspace {
                 this.show_notice(refusal.text(), cx);
             }),
             cx.subscribe_in(view, window, |this, view, ask: &ConversationsAsk, window, cx| {
-                let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id) else { return };
+                let Some(tab) = this.tabs.iter().find(|t| t.holds(view)).map(|t| t.id) else { return };
                 this.open_zone_conversations(ZoneAt { tab, zone: ask.zone }, window, cx);
             }),
             // An agent zone's options palette and a set its server refused
             // (OpenSpec change `agents-commands`).
             cx.subscribe_in(view, window, |this, view, ask: &OptionsAsk, window, cx| {
-                let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id) else { return };
+                let Some(tab) = this.tabs.iter().find(|t| t.holds(view)).map(|t| t.id) else { return };
                 this.open_agent_options(ZoneAt { tab, zone: ask.zone }, ask.option.as_deref(), window, cx);
             }),
             cx.subscribe(view, |this, _, OptionRefused(text): &OptionRefused, cx| this.show_notice(text.clone(), cx)),
@@ -1640,16 +1732,16 @@ impl Workspace {
             // `agents-prompt-context`): Attach File…'s path, a terminal's
             // output for an agent zone, and a refused attachment.
             cx.subscribe_in(view, window, |this, view, ask: &AttachFileAsk, window, cx| {
-                let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id) else { return };
+                let Some(tab) = this.tabs.iter().find(|t| t.holds(view)).map(|t| t.id) else { return };
                 this.ask_attach_file(ZoneAt { tab, zone: ask.zone }, window, cx);
             }),
             cx.subscribe_in(view, window, |this, view, send: &SendOutput, window, cx| {
-                let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id) else { return };
+                let Some(tab) = this.tabs.iter().find(|t| t.holds(view)).map(|t| t.id) else { return };
                 this.send_output(tab, send, window, cx);
             }),
             cx.subscribe(view, |this, _, AttachRefused(text): &AttachRefused, cx| this.show_notice(text.clone(), cx)),
             cx.subscribe_in(view, window, |this, view, ask: &ConversationAsk, window, cx| {
-                let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id) else { return };
+                let Some(tab) = this.tabs.iter().find(|t| t.holds(view)).map(|t| t.id) else { return };
                 this.on_conversation_ask(tab, ask, window, cx);
             }),
         ]
@@ -1677,7 +1769,7 @@ impl Workspace {
     /// executor's in a test window), read here and passed in (`fcis R3`).
     /// The active zone's agent, when it is an agent zone.
     fn active_agent(&self, cx: &App) -> Option<Entity<Agent>> {
-        let view = self.active_tab()?.zones.read(cx).active_content()?.agent_view()?.clone();
+        let view = self.active_tab()?.zones()?.read(cx).active_content()?.agent_view()?.clone();
         Some(view.read(cx).agent().clone())
     }
 
@@ -1742,7 +1834,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let shown = self.active_tab().is_some_and(|t| &t.zones == view);
+        let shown = self.active_tab().is_some_and(|t| t.holds(view));
         if !shown {
             return;
         }
@@ -1758,7 +1850,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ix) = self.tabs.iter().position(|t| &t.zones == view) else {
+        let Some(ix) = self.tabs.iter().position(|t| t.holds(view)) else {
             return;
         };
         match event {
@@ -1797,7 +1889,7 @@ impl Workspace {
     /// Takes tab `ix`'s badge from its active zone's cached one; true when
     /// it changed.
     fn refresh_badge(&mut self, ix: usize, cx: &mut Context<Self>) -> bool {
-        let badge = self.tabs[ix].zones.read(cx).active_badge().cloned();
+        let badge = self.tabs[ix].zones().and_then(|zones| zones.read(cx).active_badge().cloned());
         let tab = &mut self.tabs[ix];
         let changed = tab.badge != badge;
         tab.badge = badge;
@@ -1840,9 +1932,10 @@ impl Workspace {
             return;
         }
         let tab = &self.tabs[ix];
+        let Some(zones) = tab.zones() else { return };
         let tab_title = notify::policy::TabTitle::of(tab.manual_title.as_deref(), &tab.title);
         // The zone it is about names its own profile.
-        let profile = tab.zones.read(cx).notifying_profile();
+        let profile = zones.read(cx).notifying_profile();
         let (summary, body) = notify::policy::layout(source, title, body, tab_title, &profile);
         let request = notify::Request {
             source,
@@ -1864,7 +1957,8 @@ impl Workspace {
     fn terminal_by_id(&self, source: gpui::EntityId, cx: &App) -> Option<Entity<Terminal>> {
         self.tabs
             .iter()
-            .flat_map(|tab| tab.zones.read(cx).terminals(cx))
+            .filter_map(|tab| tab.zones())
+            .flat_map(|zones| zones.read(cx).terminals(cx))
             .find(|terminal| terminal.entity_id() == source)
     }
 
@@ -1902,8 +1996,10 @@ impl Workspace {
     /// records do (a new report, a new prompt, the user typing).
     fn refresh_status(&mut self, ix: usize, cx: &mut Context<Self>) {
         let status = self.tabs[ix].status_summary(cx);
-        let agent_working = self.tabs[ix].zones.read(cx).agent_working();
-        let progress = self.tabs[ix].zones.read(cx).progress_summary();
+        let (agent_working, progress) = match self.tabs[ix].zones() {
+            Some(zones) => (zones.read(cx).agent_working(), zones.read(cx).progress_summary()),
+            None => (false, None),
+        };
         let badge = self.refresh_badge(ix, cx);
         let tab = &mut self.tabs[ix];
         if (tab.status, tab.agent_working, tab.progress) != (status, agent_working, progress) || badge {
@@ -1966,9 +2062,9 @@ impl Workspace {
     fn follow_shown_zones(&self, window: &Window, cx: &mut App) {
         let active = self.strip.active().filter(|_| window.is_window_active());
         let mut agents = Vec::new();
-        for tab in &self.tabs {
+        for (tab, zones) in self.tabs.iter().filter_map(|tab| Some((tab, tab.zones()?))) {
             let shown = Some(tab.id) == active;
-            for zone in tab.zones.read(cx).zones_in_order() {
+            for zone in zones.read(cx).zones_in_order() {
                 if let Some(view) = zone.content.agent_view() {
                     agents.push((view.read(cx).agent().clone(), shown));
                 }
@@ -2035,8 +2131,23 @@ impl Workspace {
         let before: Vec<Host> = self.tabs.iter().flat_map(|tab| tab.hosts(cx)).collect();
         let order = self.order();
         let tab = self.tabs.remove(ix);
-        let removed = self.strip.removed(&order, id);
-        tab.zones.update(cx, |v, cx| v.shutdown_all(cx));
+        let removed = match &tab.content {
+            TabContent::Zones(zones) => {
+                let removed = self.strip.removed(&order, id);
+                zones.update(cx, |v, cx| v.shutdown_all(cx));
+                removed
+            }
+            // Closing the settings tab discards them (OpenSpec change
+            // `settings-in-a-tab`, decision 3): the previews end, the
+            // dialog's edits go with it, and nothing is written. The tab
+            // it opened from takes over, while that is still open.
+            TabContent::Settings(_) => {
+                let from = self.settings_from.take();
+                let removed = self.strip.remove_preferring(&order, id, from);
+                self.end_previews(cx);
+                removed
+            }
+        };
         self.refresh_motion(cx);
         #[cfg(any(target_os = "linux", windows))]
         {
@@ -2097,7 +2208,8 @@ impl Workspace {
     /// zones is busy ([`close_plan`]). A background tab isn't activated.
     fn request_close_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.tab_ix(id) else { return };
-        let closing = self.tabs[ix].zones.read(cx).closing(cx);
+        // The settings tab has no agent to be busy: it closes at once.
+        let closing = self.tabs[ix].zones().map(|zones| zones.read(cx).closing(cx)).unwrap_or_default();
         match close_plan(&closing) {
             ClosePlan::Now => self.remove_tab(id, window, cx),
             ClosePlan::Ask(busy) => self.open_close_confirm(CloseTarget::Tab(id), busy, window, cx),
@@ -2142,17 +2254,17 @@ impl Workspace {
         match target {
             CloseTarget::Tab(id) => self.remove_tab(id, window, cx),
             CloseTarget::Zone { tab, zone } => {
-                if let Some(zones) = self.tab_ix(tab).map(|ix| self.tabs[ix].zones.clone()) {
+                if let Some(zones) = self.tab_zones(tab) {
                     zones.update(cx, |zones, cx| zones.close_zone_by_id(zone, window, cx));
                 }
             }
             CloseTarget::Clear { tab, zone } => {
-                if let Some(zones) = self.tab_ix(tab).map(|ix| self.tabs[ix].zones.clone()) {
+                if let Some(zones) = self.tab_zones(tab) {
                     zones.update(cx, |zones, cx| zones.clear_zone(zone, cx));
                 }
             }
             CloseTarget::Rewind { tab, zone, entry } => {
-                if let Some(zones) = self.tab_ix(tab).map(|ix| self.tabs[ix].zones.clone()) {
+                if let Some(zones) = self.tab_zones(tab) {
                     zones.update(cx, |zones, cx| zones.rewind_zone(zone, entry, cx));
                 }
             }
@@ -2176,7 +2288,7 @@ impl Workspace {
         let there = match *target {
             CloseTarget::Tab(id) => self.tab_ix(id).is_some(),
             CloseTarget::Zone { tab, zone } | CloseTarget::Clear { tab, zone } | CloseTarget::Rewind { tab, zone, .. } => {
-                self.tab_ix(tab).is_some_and(|ix| self.tabs[ix].zones.read(cx).has_zone(zone))
+                self.tab_zones(tab).is_some_and(|zones| zones.read(cx).has_zone(zone))
             }
         };
         if !there {
@@ -2277,6 +2389,10 @@ impl Workspace {
     /// moves meanwhile.
     fn rename_tab_at(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.iter().find(|tab| tab.id == tab_id) else { return };
+        // The settings tab has a name of its own; its menu disables this.
+        if tab.settings_dialog().is_some() {
+            return;
+        }
         let initial = tab.title.to_string();
         self.open_title_prompt(tab_id, "Rename tab", initial, window, cx);
     }
@@ -2308,8 +2424,8 @@ impl Workspace {
         // A manual title renames the active agent's conversation too
         // (`agents-session-info` decision 8); a cleared one sends
         // nothing, since ACP can't unset a title.
-        if let Some(title) = tab.manual_title.clone() {
-            tab.zones.update(cx, |zones, cx| zones.retitle_active(&title, cx));
+        if let (Some(title), Some(zones)) = (tab.manual_title.clone(), tab.zones().cloned()) {
+            zones.update(cx, |zones, cx| zones.retitle_active(&title, cx));
         }
     }
 
@@ -2326,7 +2442,8 @@ impl Workspace {
             }
             ConversationAsk::Cleared { zone, listed } => {
                 let Some(ix) = self.tab_ix(tab) else { return };
-                if self.tabs[ix].zones.read(cx).is_active(*zone) && self.tabs[ix].set_manual_title("", cx) {
+                let active_zone = self.tabs[ix].zones().is_some_and(|zones| zones.read(cx).is_active(*zone));
+                if active_zone && self.tabs[ix].set_manual_title("", cx) {
                     cx.notify();
                 }
                 if *listed {
@@ -2444,7 +2561,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(ix) = self.tab_ix(id) else { return };
-        let rows = tab_menu_rows(ix, self.tabs.len());
+        let rows = tab_menu_rows(ix, self.tabs.len(), self.tabs[ix].settings_dialog().is_none());
         let menu = ActionMenu::new(rows.clone(), &menu_shortcuts(&rows, cx));
         self.open_context_menu(menu, MenuFor::Tab(id), None, at, press, window, cx);
     }
@@ -2533,12 +2650,12 @@ impl Workspace {
         let types: std::collections::HashSet<std::any::TypeId> =
             window.available_actions(cx).iter().map(|a| a.as_any().type_id()).collect();
         // The palette lists what the tab can run: GPUI's answer, applied.
-        let agent = self.active_tab().is_some_and(|t| t.zones.read(cx).active_content().is_some_and(|c| c.agent_view().is_some()));
+        let agent = self.active_tab().and_then(|t| t.zones()).is_some_and(|zones| zones.read(cx).active_content().is_some_and(|c| c.agent_view().is_some()));
         // What the active agent zone's session offers (OpenSpec change
         // `agents-commands`, flag 8).
         let (agent_options, agent_modes) = self
             .active_tab()
-            .and_then(|t| t.zones.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
+            .and_then(|t| t.zones()?.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
             .map_or((false, false), |view| view.read(cx).agent().read(cx).model().has_options());
         // Forget Remembered Options, while the zone's profile remembers
         // (OpenSpec change `agents-option-memory`, decision 6).
@@ -2546,24 +2663,24 @@ impl Workspace {
         let profiles = &Self::settings(cx).profiles;
         let agent_attachments = self
             .active_tab()
-            .and_then(|t| t.zones.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
+            .and_then(|t| t.zones()?.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
             .is_some_and(|view| !view.read(cx).agent().read(cx).model().attachments().is_empty());
         let agent_plans = self
             .active_tab()
-            .and_then(|t| t.zones.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
+            .and_then(|t| t.zones()?.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
             .is_some_and(|view| !view.read(cx).agent().read(cx).model().plans().is_empty());
         // Rewind and Fork, each while its palette has a row (OpenSpec
         // change `agents-air-session-management`, decision 10).
         let agent_points = self
             .active_tab()
-            .and_then(|t| t.zones.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
+            .and_then(|t| t.zones()?.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
             .map(|view| view.read(cx).agent().read(cx).model().palette_actions())
             .unwrap_or_default();
         // Background work, each while it applies (OpenSpec change
         // `agents-air-background-work`, decisions 10, 12 and 13).
         let background = self
             .active_tab()
-            .and_then(|t| t.zones.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
+            .and_then(|t| t.zones()?.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
             .map(|view| view.read(cx).agent().read(cx).model().background_actions())
             .unwrap_or_default();
         let facts = PaletteFacts {
@@ -2765,7 +2882,7 @@ impl Workspace {
                 let (tab, zone, axis) = (*tab, *zone, *axis);
                 // Focus goes back to the tab first, then to the new zone.
                 self.dismiss_overlay(window, cx);
-                let Some(zones) = self.tabs.iter().find(|t| t.id == tab).map(|t| t.zones.clone()) else { return };
+                let Some(zones) = self.tab_zones(tab) else { return };
                 zones.update(cx, |zones, cx| zones.split_zone(zone, axis, SplitWith::Profile(key), window, cx));
             }
         }
@@ -2885,7 +3002,6 @@ impl Workspace {
                     | PaletteKind::RenameConversation(_),
                 ..
             }
-            | Overlay::Settings
             | Overlay::ProfileMenu
             | Overlay::ContextMenu { .. }
             | Overlay::CloseConfirm { .. }
@@ -2951,12 +3067,40 @@ impl Workspace {
         let _ = (host, info, window, cx);
     }
 
+    /// Opens the settings tab, or makes the window's one active and gives it
+    /// focus, keeping its section, editor, edits and previews (OpenSpec
+    /// change `settings-in-a-tab`, decision 2). A palette or menu that is
+    /// open closes first, with focus back on the tab.
     fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
-        let opening = toggle(self.open_overlay(cx), OverlayKind::Settings, Opens::Toggles);
-        if opening == Toggle::CloseOnly {
+        if self.open_overlay(cx).is_some() {
             self.dismiss_overlay(window, cx);
-            return;
         }
+        let open = self.tabs.iter().find(|tab| tab.settings_dialog().is_some()).map(|tab| tab.id);
+        match self.strip.settings_target(&self.order(), open) {
+            Some(SettingsTarget::Focus(id)) => self.activate(Pick::Tab(id), window, cx),
+            Some(SettingsTarget::InsertAfter(after)) => {
+                self.settings_from = Some(after);
+                let at = self.tab_ix(after).map(|ix| ix + 1);
+                let tab = self.settings_tab(window, cx);
+                self.insert_tab(tab, at, window, cx);
+            }
+            None => {
+                self.settings_from = None;
+                let tab = self.settings_tab(window, cx);
+                self.insert_tab(tab, None, window, cx);
+            }
+        }
+    }
+
+    /// The window's settings dialog, while it has a settings tab.
+    #[cfg(test)]
+    fn settings_view(&self) -> Option<&Entity<SettingsDialog>> {
+        self.tabs.iter().find_map(|tab| tab.settings_dialog())
+    }
+
+    /// A settings tab on the config file as it reads now, whose dialog's
+    /// previews and writes the window follows.
+    fn settings_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Tab {
         let settings = Settings::get(cx);
         let config = &settings.config;
         let path = settings.config_path().to_path_buf();
@@ -2974,7 +3118,10 @@ impl Workspace {
         let theme = config.theme(None);
         let dialog = cx.new(|cx| SettingsDialog::new(model, theme, window, cx));
         let subscription = cx.subscribe_in(&dialog, window, |this, _, event, _, cx| match event {
-            SettingsEvent::Preview(theme) => this.set_theme_preview(Some(theme.clone()), cx),
+            SettingsEvent::Preview(theme) => {
+                let preview = Previews::theme_preview(theme, Self::settings(cx));
+                this.set_theme_preview(preview, cx)
+            }
             // Deferred by GPUI, so the reload sees this window idle.
             SettingsEvent::ProfilePreview(preview) => this.set_profile_preview(preview.clone(), cx),
             SettingsEvent::FontPreview(preview) => this.set_font_preview(preview.clone(), cx),
@@ -2982,32 +3129,13 @@ impl Workspace {
             // update, after the reloads asked for before.
             SettingsEvent::ConfigWritten(renames) => crate::request_config_reload(renames.clone(), cx),
         });
-        // The slot closes itself on the dialog's `DismissEvent`; this ends
-        // the previews, as closing it any other way does.
-        let dismissed = cx.subscribe_in(&dialog, window, |this, _, _: &gpui::DismissEvent, _, cx| {
-            if matches!(this.overlay, Overlay::Settings) {
-                this.overlay = Overlay::Closed;
-            }
-            this.end_previews(cx)
-        });
-        // A palette or the profile menu goes first, with focus back on the
-        // tab, so that is the focus the dialog records and puts back when it
-        // closes (the palette's input is gone by then).
-        match opening {
-            Toggle::CloseThenOpen => self.dismiss_overlay(window, cx),
-            Toggle::Open | Toggle::CloseOnly => {}
-        }
-        self._settings_subscriptions = vec![subscription, dismissed];
-        self.overlay = Overlay::Settings;
-        self.settings.open(dialog, |this| &mut this.settings, window, cx);
-        cx.notify();
+        Tab::settings(dialog, vec![subscription], cx)
     }
 
-    /// Whether a palette, the settings dialog, the profile menu or a tab or
-    /// zone menu is open.
+    /// Whether a palette, the profile menu or a tab or zone menu is open,
+    /// or a confirmation.
     fn has_overlay(&self, cx: &App) -> bool {
         self.palette.is_open()
-            || self.settings.is_open()
             || self.confirm.is_open()
             || self.link_confirm.is_open()
             || self.profile_menu.read(cx).is_open()
@@ -3015,13 +3143,11 @@ impl Workspace {
     }
 
     /// The overlay open now: the one `overlay` records, while its slot is
-    /// still open (a menu or the settings dialog that closed itself leaves
-    /// the record behind).
+    /// still open (a menu that closed itself leaves the record behind).
     fn open_overlay(&self, cx: &App) -> Option<OverlayKind> {
         let kind = self.overlay.kind()?;
         let open = match kind {
             OverlayKind::Palette(_) => self.palette.is_open(),
-            OverlayKind::Settings => self.settings.is_open(),
             OverlayKind::ProfileMenu => self.profile_menu.read(cx).is_open(),
             OverlayKind::ContextMenu => self.context_menu.read(cx).is_open(),
             OverlayKind::CloseConfirm => self.confirm.is_open(),
@@ -3044,21 +3170,18 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Drops the open overlay. Closing the settings dialog this way cancels
-    /// it, ending any preview. A sessions palette still collecting answers
-    /// goes too, so it never opens over whatever replaces this overlay.
+    /// Drops the open overlay. The settings tab's previews stay: it is no
+    /// overlay. A sessions palette still collecting answers goes too, so it
+    /// never opens over whatever replaces this overlay.
     fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette.close(window, cx);
         self.close_palette_chooser(cx);
         self.overlay = Overlay::Closed;
-        self.settings.close(window, cx);
-        self._settings_subscriptions.clear();
         self.confirm.close(window, cx);
         self.link_confirm.close(window, cx);
         self._confirm_subscriptions.clear();
         self.profile_menu.update(cx, |menu, cx| menu.close(window, cx));
         self.context_menu.update(cx, |menu, cx| menu.close(window, cx));
-        self.end_previews(cx);
     }
 
     /// Stops the settings dialog's theme, profile and font previews.
@@ -3120,7 +3243,9 @@ impl Workspace {
     fn restyle_tab(&self, tab: &Tab, cx: &mut Context<Self>) {
         let config = Self::settings(cx).clone();
         let previews = &self.previews;
-        tab.zones.update(cx, |zones, cx| zones.restyle(&|profile| zone_look(previews, &config, profile), cx));
+        if let Some(zones) = tab.zones() {
+            zones.update(cx, |zones, cx| zones.restyle(&|profile| zone_look(previews, &config, profile), cx));
+        }
     }
 
     /// Shows the edited profile's theme and font size on its tabs, or, with
@@ -3150,20 +3275,22 @@ impl Workspace {
         let config = Self::settings(cx).clone();
         // A reload that turns the background indicator on starts one while
         // local zones run (one that is running finds its lock held).
-        let has_local = self.tabs.iter().any(|tab| tab.zones.read(cx).hosts().contains(&Host::Local));
+        let has_local = self.tabs.iter().any(|tab| tab.hosts(cx).contains(&Host::Local));
         if config.server.tray && has_local {
             crate::tray::ensure_soon(true, cx);
         }
         // A zone whose profile now targets another endpoint stays on its
         // own host (`Zone::host`): its splits of that profile start there.
-        for tab in &self.tabs {
-            tab.zones.update(cx, |zones, _| {
+        for zones in self.tabs.iter().filter_map(|tab| tab.zones()) {
+            zones.update(cx, |zones, _| {
                 zones.follow_profiles(&|profile| followed_profile(profile, renames, &config));
             });
         }
         for tab in &mut self.tabs {
             tab.refresh_title(cx);
         }
+        // An applied theme is no preview now the config holds it.
+        self.previews.settle(&config);
         self.apply_tab_themes(cx);
         // The reload made new settings, without the notices.
         self.put_notices_on_the_config_line(cx);
@@ -3178,8 +3305,8 @@ impl Workspace {
             let input = palette.read(cx).input(cx);
             return input.read(cx).is_focused(window).then_some(FocusedInput::Line(input));
         }
-        if self.settings.is_open() {
-            return self.settings.view()?.read(cx).focused_input(window, cx).map(FocusedInput::Line);
+        if let Some(dialog) = self.active_tab().and_then(|tab| tab.settings_dialog()) {
+            return dialog.read(cx).focused_input(window, cx).map(FocusedInput::Line);
         }
         if let Some(area) = self.active_prompt_area(cx) {
             return area.read(cx).is_focused(window).then_some(FocusedInput::Area(area));
@@ -3190,7 +3317,7 @@ impl Workspace {
 
     /// The active agent zone's prompt input's text area.
     fn active_prompt_area(&self, cx: &App) -> Option<Entity<brindle_ui::TextArea>> {
-        let zones = self.active_tab()?.zones.read(cx);
+        let zones = self.active_tab()?.zones()?.read(cx);
         let view = zones.active_content()?.agent_view()?;
         Some(view.read(cx).prompt().read(cx).area().clone())
     }
@@ -3225,7 +3352,7 @@ impl Workspace {
     /// when no terminal is painted there).
     pub fn pointer_context(&self, cell: Option<(usize, usize)>, cx: &App) -> (Option<ZoneId>, Option<Point<Pixels>>) {
         let tab = self.active_tab();
-        let zone = tab.map(|tab| tab.zones.read(cx).active_id());
+        let zone = tab.and_then(|tab| tab.zones()).map(|zones| zones.read(cx).active_id());
         let point = cell
             .zip(tab.and_then(|tab| tab.active_grid(cx)))
             .map(|((col, row), grid)| grid.cell_center(col, row));
@@ -3238,7 +3365,7 @@ impl Workspace {
     /// on it; a terminal zone says on the notice line that it takes none.
     pub fn attach_file_to_active(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         let agent = self.active_tab().and_then(|tab| {
-            let zones = tab.zones.read(cx);
+            let zones = tab.zones()?.read(cx);
             zones.active_content()?.agent_view().map(|view| view.read(cx).agent().clone())
         });
         match agent {
@@ -3256,7 +3383,7 @@ impl Workspace {
     /// What `--wait-for` matches in the active zone: the terminal's visible
     /// screen text, or the agent zone's dump lines.
     pub fn active_screen_text(&self, cx: &App) -> Option<String> {
-        let mut text = self.active_tab()?.zones.read(cx).active_content()?.wait_text(cx);
+        let mut text = self.active_tab()?.zones()?.read(cx).active_content()?.wait_text(cx);
         // The conversations palette's line too (`agents-session-list`), so a
         // step can wait for its list.
         if let Overlay::Palette { kind: PaletteKind::Conversations(palette), .. } = &self.overlay {
@@ -3302,44 +3429,48 @@ impl Workspace {
                 out.push_str(&format!("--- grid-pointer {}\n", crate::terminal::pointer::css_name(style)));
             }
             out.push_str(&describe_tab_progress(self.tabs.iter().map(|tab| tab.progress)));
-            if let Some(tab) = self.active_tab() {
-                out.push_str(&tab.zones.read(cx).describe_progress());
+            if let Some(zones) = self.active_tab().and_then(|tab| tab.zones()) {
+                out.push_str(&zones.read(cx).describe_progress());
             }
             out.push_str(&describe_tab_badges(self.tabs.iter().map(|tab| tab.badge.as_ref())));
-            if let Some(tab) = self.active_tab() {
-                out.push_str(&tab.zones.read(cx).describe_badges());
+            if let Some(zones) = self.active_tab().and_then(|tab| tab.zones()) {
+                out.push_str(&zones.read(cx).describe_badges());
             }
             out.push_str(&describe_tab_spinners(self.face_marks()));
-            if let Some(tab) = self.active_tab() {
-                out.push_str(&tab.zones.read(cx).describe_spinners());
+            if let Some(zones) = self.active_tab().and_then(|tab| tab.zones()) {
+                out.push_str(&zones.read(cx).describe_spinners());
             }
             if let Some(view) = view.as_ref() {
                 out.push_str(&view.read(cx).describe_feedback(std::time::Instant::now()));
             }
-            if let Some(tab) = self.active_tab() {
-                out.push_str(&tab.zones.read(cx).describe_zones());
+            if let Some(zones) = self.active_tab().and_then(|tab| tab.zones()) {
+                out.push_str(&zones.read(cx).describe_zones());
             }
             out.push_str(&terminal.screen_text());
-        } else if let Some(agent) = self.active_tab().and_then(|t| t.zones.read(cx).describe_active_agent(cx)) {
+        } else if let Some(agent) = self.active_tab().and_then(|t| t.zones()?.read(cx).describe_active_agent(cx)) {
             // An agent zone (design.md decision 15): the fonts, progress,
             // badges and zone lines, then its block in place of a screen.
             out.push_str(&describe_fonts(cx));
             out.push_str(&describe_tab_progress(self.tabs.iter().map(|tab| tab.progress)));
-            if let Some(tab) = self.active_tab() {
-                out.push_str(&tab.zones.read(cx).describe_progress());
+            if let Some(zones) = self.active_tab().and_then(|tab| tab.zones()) {
+                out.push_str(&zones.read(cx).describe_progress());
             }
             out.push_str(&describe_tab_badges(self.tabs.iter().map(|tab| tab.badge.as_ref())));
-            if let Some(tab) = self.active_tab() {
-                out.push_str(&tab.zones.read(cx).describe_badges());
+            if let Some(zones) = self.active_tab().and_then(|tab| tab.zones()) {
+                out.push_str(&zones.read(cx).describe_badges());
             }
             out.push_str(&describe_tab_spinners(self.face_marks()));
-            if let Some(tab) = self.active_tab() {
-                out.push_str(&tab.zones.read(cx).describe_spinners());
-                out.push_str(&tab.zones.read(cx).describe_zones());
+            if let Some(zones) = self.active_tab().and_then(|tab| tab.zones()) {
+                out.push_str(&zones.read(cx).describe_spinners());
+                out.push_str(&zones.read(cx).describe_zones());
             }
             out.push_str(&agent);
         } else {
+            // No terminal and no agent block (the settings tab, or a tab
+            // that only shows a message), so the window's scale, which a
+            // check measuring pixels needs, stands in for the grid line's.
             out.push_str(&describe_fonts(cx));
+            out.push_str(&format!("--- scale {scale}\n"));
         }
         if let Some(find) = self.active_tab().and_then(|t| t.active_view(cx)).and_then(|v| v.read(cx).describe_find(cx)) {
             out.push_str(&find);
@@ -3353,7 +3484,9 @@ impl Workspace {
             }
             out.push_str(&palette.read(cx).describe(cx));
         }
-        if let Some(dialog) = self.settings.view() {
+        // Only while the settings tab is the active one (OpenSpec change
+        // `settings-in-a-tab`, decision 6).
+        if let Some(dialog) = self.active_tab().and_then(|tab| tab.settings_dialog()) {
             out.push_str(&dialog.read(cx).describe(window, cx));
         }
         if let Some(menu) = self.open_menu(cx) {
@@ -3405,7 +3538,7 @@ impl Workspace {
     fn describe_focus(&self, window: &Window, cx: &App) -> String {
         let terminal = self.active_tab().and_then(|t| t.active_view(cx));
         let agent_stop = self.active_tab().and_then(|t| {
-            let zones = t.zones.read(cx);
+            let zones = t.zones()?.read(cx);
             zones.active_content()?.agent_view()?.read(cx).focused_stop(window, cx)
         });
         let place = if terminal.is_some_and(|v| v.read(cx).focus_handle.is_focused(window)) {
@@ -3414,8 +3547,10 @@ impl Workspace {
             format!("agent stop={stop}")
         } else if self.palette.view().is_some_and(|p| p.read(cx).focus_handle(cx).contains_focused(window, cx)) {
             "palette".to_string()
-        } else if let Some(dialog) =
-            self.settings.view().filter(|d| d.read(cx).focus_handle(cx).contains_focused(window, cx))
+        } else if let Some(dialog) = self
+            .active_tab()
+            .and_then(|tab| tab.settings_dialog())
+            .filter(|d| d.read(cx).focus_handle(cx).contains_focused(window, cx))
         {
             format!("settings stop={:?}", dialog.read(cx).focused_label(window, cx).unwrap_or_default())
         } else if let Some(dialog) = self.confirm.view().filter(|d| d.read(cx).contains_focused(window, cx)) {
@@ -3494,7 +3629,7 @@ impl Workspace {
             .tabs
             .iter()
             .map(|tab| {
-                let (surface, text) = tab.face_colors(cx);
+                let (surface, text) = tab.face_colors(&self.previews, cx);
                 let mut trigger = TabTrigger::new(tab_trigger_id(tab.id), tab.title.clone())
                     .maybe_description(tab_description(tab.status, tab.bell, tab.progress, tab.badge.as_ref()))
                     .closable(true)
@@ -3522,7 +3657,7 @@ impl Workspace {
                 // face: a yellow warning icon for an elevation, its muted
                 // text otherwise.
                 if let Some(badge) = &tab.badge {
-                    trigger = trigger.badge(ui_badge(badge, &tab.theme(cx)));
+                    trigger = trigger.badge(ui_badge(badge, &tab.theme(&self.previews, cx)));
                 }
                 trigger
             })
@@ -3754,14 +3889,11 @@ impl Workspace {
     /// The active tab's zones, in the strip's tab panel, named by the
     /// tab's title.
     fn render_content(&self) -> AnyElement {
-        match self.active_tab() {
-            Some(tab) => div()
-                .id("tab-panel")
-                .semantics(&tab_panel_semantics(&tab.title))
-                .size_full()
-                .child(tab.zones.clone())
-                .into_any_element(),
-            None => div().into_any_element(),
+        let Some(tab) = self.active_tab() else { return div().into_any_element() };
+        let panel = div().id("tab-panel").semantics(&tab_panel_semantics(&tab.title)).size_full();
+        match &tab.content {
+            TabContent::Zones(zones) => panel.child(zones.clone()).into_any_element(),
+            TabContent::Settings(dialog) => panel.child(dialog.clone()).into_any_element(),
         }
     }
 }
@@ -4003,7 +4135,7 @@ enum ProfileMenuChoice {
     /// Open a profile: the one the config has under `key` now, else the one
     /// at `listed`, its place in the menu when it was listed.
     Profile { key: Option<ProfileKey>, listed: usize },
-    /// Open the settings dialog.
+    /// Open the settings tab, or go to it.
     Settings,
 }
 
@@ -4047,9 +4179,9 @@ impl TabMenuItem {
     }
 }
 
-fn tab_menu_rows(ix: usize, count: usize) -> Vec<ActionRow> {
+fn tab_menu_rows(ix: usize, count: usize, renamable: bool) -> Vec<ActionRow> {
     vec![
-        ActionRow::item(RenameTab, true),
+        ActionRow::item(RenameTab, renamable),
         ActionRow::item(MoveTabLeft, ix > 0),
         ActionRow::item(MoveTabRight, ix + 1 < count),
         ActionRow::Separator,
@@ -4286,11 +4418,10 @@ impl Render for Workspace {
         let config_line = Settings::get(cx).config_line.clone();
         let dismissable = !self.notices.is_empty();
 
-        // While the settings dialog previews a theme, only the overlay
-        // toggles act, so nothing (such as a new tab) changes underneath it.
-        // The close confirmation holds them back the same way: its own
-        // buttons, escape and backdrop are what act.
-        let settings_open = self.settings.is_open() || self.confirm.is_open() || self.link_confirm.is_open();
+        // The close and link confirmations hold the window shortcuts back:
+        // their own buttons, escape and backdrop are what act. The settings
+        // tab holds nothing back (OpenSpec change `settings-in-a-tab`).
+        let confirming = self.confirm.is_open() || self.link_confirm.is_open();
         let body = div()
             .id("workspace")
             .key_context("Workspace")
@@ -4302,7 +4433,7 @@ impl Render for Workspace {
             // Only while a transient notice shows, so the palette lists it
             // only then.
             .when(dismissable, |d| d.on_action(cx.listener(Self::dismiss_notices)))
-            .when(!settings_open, |d| {
+            .when(!confirming, |d| {
                 d.on_action(cx.listener(Self::new_tab))
                     .on_action(cx.listener(Self::new_tab_with_profile))
                     .on_action(cx.listener(Self::close_tab))
@@ -4379,7 +4510,6 @@ impl Render for Workspace {
             // (one of the two is open at most; the profile menu is drawn
             // deferred from the strip, and only while neither is open).
             .children(self.palette.render(window, cx))
-            .children(self.settings.render(window, cx))
             .children(self.confirm.render(window, cx))
             .children(self.link_confirm.render(window, cx))
             // The tab and zone menus: drawn deferred, taking no room here.
@@ -5171,7 +5301,7 @@ mod tests {
     /// with the default keys.
     fn tab_menu_line(ix: usize, count: usize) -> String {
         let keymap = gpui::Keymap::new(default_bindings());
-        let rows = tab_menu_rows(ix, count);
+        let rows = tab_menu_rows(ix, count, true);
         let shortcuts: Vec<Option<SharedString>> =
             rows.iter().map(|row| row.action().and_then(|action| tab_keys(&keymap, action))).collect();
         let menu = ActionMenu::new(rows, &shortcuts);
@@ -5194,7 +5324,7 @@ mod tests {
     /// tab; a zone menu's action to none, so it is dispatched.
     #[test]
     fn tab_menu_items_act_on_the_menus_tab() {
-        let items: Vec<_> = tab_menu_rows(1, 3)
+        let items: Vec<_> = tab_menu_rows(1, 3, true)
             .iter()
             .filter_map(|row| match row {
                 ActionRow::Item { action, .. } => Some(TabMenuItem::of(&**action)),
@@ -5251,10 +5381,16 @@ mod tests {
         assert!(tab_menu_line(2, 4).starts_with("--- menu items=Rename Tab|Move Tab Left|Move Tab Right|-|Close Tab "));
         assert!(tab_menu_line(2, 3).starts_with("--- menu items=Rename Tab|Move Tab Left|[Move Tab Right]|-|Close Tab "));
         assert!(tab_menu_line(0, 1).starts_with("--- menu items=Rename Tab|[Move Tab Left]|[Move Tab Right]|-|Close Tab "));
-        let menu = ActionMenu::new(tab_menu_rows(0, 2), &[]);
+        let menu = ActionMenu::new(tab_menu_rows(0, 2, true), &[]);
         assert!(menu.action(0).is_some_and(|a| a.partial_eq(&RenameTab)));
         assert!(menu.action(1).is_none(), "Move Tab Left on the first tab runs nothing");
         assert!(menu.action(4).is_some_and(|a| a.partial_eq(&CloseTab)));
+        // The settings tab's menu: Rename Tab disabled, the rest as any tab's.
+        let settings = ActionMenu::new(tab_menu_rows(1, 3, false), &[]);
+        assert!(settings.action(0).is_none(), "Rename Tab on the settings tab runs nothing");
+        assert!(settings.action(1).is_some_and(|a| a.partial_eq(&MoveTabLeft)));
+        assert!(settings.action(2).is_some_and(|a| a.partial_eq(&MoveTabRight)));
+        assert!(settings.action(4).is_some_and(|a| a.partial_eq(&CloseTab)));
     }
 
     /// A tab menu's keys come from the keymap for the tab's own contexts,
@@ -5373,8 +5509,8 @@ mod tests {
             let tab1_id = ws.tabs[0].id;
             let tab2_id = ws.tabs[1].id;
             assert_eq!(ws.strip.active(), Some(tab2_id));
-            let t1_id = ws.tabs[0].zones.read(cx).terminals(cx)[0].entity_id();
-            let t2_id = ws.tabs[1].zones.read(cx).terminals(cx)[0].entity_id();
+            let t1_id = ws.tabs[0].zones().unwrap().read(cx).terminals(cx)[0].entity_id();
+            let t2_id = ws.tabs[1].zones().unwrap().read(cx).terminals(cx)[0].entity_id();
             assert!(ws.terminal_by_id(t1_id, cx).is_some());
             assert!(ws.terminal_by_id(t2_id, cx).is_some());
             assert!(ws.terminal_by_id(gpui::EntityId::from(999_999u64), cx).is_none());
