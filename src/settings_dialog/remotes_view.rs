@@ -136,7 +136,8 @@ impl SettingsDialog {
             | Field::Container
             | Field::ContainerUser
             | Field::Attachments
-            | Field::DefaultDir => self.remote_input(field).map(|i| i.focus_handle(cx)),
+            | Field::DefaultDir
+            | Field::Secrets => self.remote_input(field).map(|i| i.focus_handle(cx)),
         }
     }
 
@@ -346,7 +347,8 @@ impl SettingsDialog {
                 | Field::Container
                 | Field::ContainerUser
                 | Field::Attachments
-                | Field::DefaultDir => div()
+                | Field::DefaultDir
+                | Field::Secrets => div()
                     .children(this.remote_input(field).map(|input| Input::new(input).invalid(error.is_some())))
                     .hit_target(field_name(field.label()))
                     .into_any_element(),

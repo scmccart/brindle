@@ -1,0 +1,750 @@
+//! The settings dialog's Secrets section, the view half (OpenSpec change
+//! `env-secrets`, tasks 6.2): the secrets as an `ItemGroup` listbox of
+//! `Item` options (the approved gap G34, `ui/README.md`) with a
+//! `Badge::destructive` "missing" for a mapped name the store lacks, an
+//! `Empty` when there are none, `Alert`s for a store that is locked,
+//! unavailable or unreadable, the "Global mappings" `Field`, and two modal
+//! `Dialog`s: the Set and Replace form (a `Field` per input, the value in a
+//! masked `Input`, gap G-S1) and the delete confirmation. It composes
+//! `brindle-ui` components and sets no styling of its own (`design R5`,
+//! `agent_views_compose_only` in `tests/architecture.rs`).
+//!
+//! The rows and every rule are [`super::secrets_model`]'s. This shell reads
+//! the lock from the app's [`Secrets`], lists the store on the background
+//! executor once it is unlocked (`process R13`), and writes and deletes
+//! there too, unlocking first ([`Secrets::unlocked`]) as a start does. No
+//! value is kept: it is in the form's masked input until the write, and in
+//! [`SecretValue`], which wipes itself, from there to the store.
+//!
+//! Deviation: the delete confirmation is a `Dialog` with Cancel focused
+//! first, as the close and link confirmations are, because brindle-ui has no
+//! `AlertDialog` yet (OpenSpec change `ui-alert-dialog`).
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement, Render, StatefulInteractiveElement as _,
+    Styled, Subscription, Window, div,
+};
+
+use brindle_ui::{
+    Alert, AlertVariant, Badge, Button, ButtonVariant, Dialog, Empty, Field as UiField, FieldDescription, FieldError,
+    FieldLabel, FocusStops, HitTargetExt as _, Input, Item, ItemGroup, ItemOption, ItemSize, ItemVariant, TextInput,
+    TextInputEvent,
+};
+
+use super::secrets_model::{self, Dialog as Open, FormProblem, Row, StoreView};
+use super::{Btn, Section, SettingsDialog, SettingsConfirm, field_name};
+use crate::pointer_hook::HitName;
+use crate::secrets::Secrets;
+use crate::secrets::lock::{LockState, Unavailable};
+use crate::secrets::names::{SecretName, SecretValue};
+use crate::secrets::store::{Store, StoreError};
+
+/// The "Global mappings" field's name, which the dump's `field=` reports.
+pub const GLOBAL: &str = "Global mappings";
+/// The Set form's name field.
+const FORM_NAME: &str = "Secret name";
+/// The form's value field, masked.
+const FORM_VALUE: &str = "Secret value";
+
+// ---- the Set and Replace form ---------------------------------------------
+
+/// The user pressed Save in the form, with fields that parse.
+pub struct SecretSubmit {
+    pub name: SecretName,
+    pub value: SecretValue,
+}
+
+/// Set (a new secret, its name typed) or Replace (its name fixed): the
+/// modal `Dialog` the section opens.
+pub struct SecretForm {
+    /// The name a Replace keeps; none for Set.
+    fixed: Option<SecretName>,
+    name: Option<Entity<TextInput>>,
+    value: Entity<TextInput>,
+    problem: FormProblem,
+    /// Why the last write failed, which keeps the form open.
+    error: Option<String>,
+    /// A write is under way (it may wait for the unlock prompt).
+    busy: bool,
+    focus: FocusHandle,
+    cancel: FocusHandle,
+    save: FocusHandle,
+    close: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<DismissEvent> for SecretForm {}
+impl EventEmitter<SecretSubmit> for SecretForm {}
+
+impl Focusable for SecretForm {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl FocusStops for SecretForm {
+    /// The body (the name, then the value), the footer, then the close `X`.
+    fn stops(&self, cx: &App) -> Vec<FocusHandle> {
+        let mut stops: Vec<FocusHandle> = self.name.iter().map(|name| name.focus_handle(cx)).collect();
+        stops.extend([self.value.focus_handle(cx), self.cancel.clone(), self.save.clone(), self.close.clone()]);
+        stops
+    }
+
+    /// The name for Set, the value for Replace.
+    fn initial_focus(&self, cx: &App) -> Option<FocusHandle> {
+        Some(self.name.as_ref().map_or_else(|| self.value.focus_handle(cx), |name| name.focus_handle(cx)))
+    }
+}
+
+impl SecretForm {
+    pub fn new(fixed: Option<SecretName>, cx: &mut Context<Self>) -> Self {
+        let value = cx.new(|cx| TextInput::new("", cx).masked().with_name(FORM_VALUE));
+        let name = fixed.is_none().then(|| cx.new(|cx| TextInput::new("", cx).with_placeholder("openai").with_name(FORM_NAME)));
+        // Typing again clears what the last try said.
+        let subscriptions = name
+            .iter()
+            .chain(std::iter::once(&value))
+            .map(|input| {
+                cx.subscribe(input, |this, _, _: &TextInputEvent, cx| {
+                    this.problem = FormProblem::default();
+                    this.error = None;
+                    cx.notify();
+                })
+            })
+            .collect();
+        Self {
+            fixed,
+            name,
+            value,
+            problem: FormProblem::default(),
+            error: None,
+            busy: false,
+            focus: cx.focus_handle(),
+            cancel: cx.focus_handle(),
+            save: cx.focus_handle(),
+            close: cx.focus_handle(),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// The form's inputs, for the dump's `--- input` line and `--send`.
+    pub fn inputs(&self) -> impl Iterator<Item = &Entity<TextInput>> {
+        self.name.iter().chain(std::iter::once(&self.value))
+    }
+
+    /// The label of the control with focus, for the dump's `field=`.
+    pub fn focused_label(&self, window: &Window, cx: &App) -> Option<&'static str> {
+        if self.name.as_ref().is_some_and(|name| name.read(cx).is_focused(window)) {
+            Some(FORM_NAME)
+        } else if self.value.read(cx).is_focused(window) {
+            Some(FORM_VALUE)
+        } else if self.cancel.is_focused(window) {
+            Some("Cancel secret")
+        } else if self.save.is_focused(window) {
+            Some("Save secret")
+        } else if self.close.is_focused(window) {
+            Some("close")
+        } else {
+            None
+        }
+    }
+
+    /// Whether a button (not an input) has focus: it takes enter itself.
+    fn on_button(&self, window: &Window) -> bool {
+        self.cancel.is_focused(window) || self.save.is_focused(window) || self.close.is_focused(window)
+    }
+
+    /// What the form says of itself for the dump: its name, and how long the
+    /// masked value is. Never the value.
+    pub fn describe(&self, cx: &App) -> String {
+        let name = match (&self.fixed, &self.name) {
+            (Some(name), _) => name.to_string(),
+            (None, Some(input)) => input.read(cx).text().to_string(),
+            (None, None) => String::new(),
+        };
+        let length = self.value.read(cx).text().chars().count();
+        format!("name={name:?} value=masked({length}){}", if self.busy { " busy" } else { "" })
+    }
+
+    /// Save: tries the fields, and reports a submission when they parse.
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let name = self.name.as_ref().map(|name| name.read(cx).text().to_string()).unwrap_or_default();
+        let value = self.value.read(cx).text().to_string();
+        match secrets_model::submission(self.fixed.as_ref(), &name, &value) {
+            Ok((name, value)) => {
+                self.problem = FormProblem::default();
+                self.error = None;
+                cx.emit(SecretSubmit { name, value });
+            }
+            Err(problem) => self.problem = problem,
+        }
+        cx.notify();
+    }
+
+    /// The write is under way (or is over, and failed).
+    pub fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
+        self.busy = busy;
+        cx.notify();
+    }
+
+    /// The write failed: the form stays open and says why.
+    pub fn fail(&mut self, reason: String, cx: &mut Context<Self>) {
+        self.busy = false;
+        self.error = Some(reason);
+        cx.notify();
+    }
+}
+
+impl Render for SecretForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = match &self.fixed {
+            Some(name) => format!("Replace {name}"),
+            None => "Set a secret".to_string(),
+        };
+        let name_field = match (&self.fixed, &self.name) {
+            (Some(name), _) => UiField::new()
+                .child(FieldLabel::new("Name"))
+                .child(FieldDescription::new(name.to_string()))
+                .into_any_element(),
+            (None, Some(input)) => UiField::new()
+                .child(FieldLabel::new("Name"))
+                .child(
+                    div()
+                        .child(Input::new(input).invalid(self.problem.name.is_some()))
+                        .hit_target(field_name(FORM_NAME)),
+                )
+                .child(FieldDescription::new("Letters, digits, dots, underscores, and dashes. Profiles map a variable to it."))
+                .children(self.problem.name.clone().map(FieldError::new))
+                .into_any_element(),
+            (None, None) => div().into_any_element(),
+        };
+        let value_field = UiField::new()
+            .child(FieldLabel::new("Value"))
+            .child(div().child(Input::new(&self.value).invalid(self.problem.value.is_some())).hit_target(field_name(FORM_VALUE)))
+            .child(FieldDescription::new(
+                "It goes to the operating system's secret store, and Brindle never shows it again.",
+            ))
+            .children(self.problem.value.clone().map(FieldError::new));
+        div()
+            .track_focus(&self.focus)
+            // Enter in an input saves; on a button it is the button's.
+            .on_action(cx.listener(|this, _: &SettingsConfirm, window, cx| {
+                if this.on_button(window) {
+                    cx.propagate();
+                } else {
+                    this.submit(cx);
+                }
+            }))
+            .child(
+                Dialog::new("secret-form", title.clone())
+                    .title(title)
+                    .close_focus(&self.close)
+                    .on_close(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(DismissEvent)))
+                    .child(name_field)
+                    .child(value_field)
+                    .children(self.error.clone().map(|why| Alert::new("secret-form-error", "The secret wasn't stored").variant(AlertVariant::Destructive).description(why)))
+                    .footer(
+                        Button::new("secret-form-cancel", "Cancel")
+                            .variant(ButtonVariant::Outline)
+                            .focus(&self.cancel)
+                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(DismissEvent)))
+                            .hit_target(field_name("Cancel secret")),
+                    )
+                    .footer(
+                        Button::new("secret-form-save", if self.busy { "Saving" } else { "Save" })
+                            .disabled(self.busy)
+                            .focus(&self.save)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.submit(cx)))
+                            .hit_target(field_name("Save secret")),
+                    ),
+            )
+    }
+}
+
+// ---- the delete confirmation ----------------------------------------------
+
+/// The user confirmed the delete.
+pub struct DeleteConfirmed;
+
+/// The delete confirmation: the secret and each mapping it leaves behind.
+/// Cancel has focus when it opens, so an enter pressed by reflex keeps the
+/// secret.
+pub struct SecretDelete {
+    name: SecretName,
+    question: String,
+    focus: FocusHandle,
+    cancel: FocusHandle,
+    delete: FocusHandle,
+    close: FocusHandle,
+}
+
+impl EventEmitter<DismissEvent> for SecretDelete {}
+impl EventEmitter<DeleteConfirmed> for SecretDelete {}
+
+impl Focusable for SecretDelete {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl FocusStops for SecretDelete {
+    fn stops(&self, _: &App) -> Vec<FocusHandle> {
+        vec![self.cancel.clone(), self.delete.clone(), self.close.clone()]
+    }
+
+    fn initial_focus(&self, _: &App) -> Option<FocusHandle> {
+        Some(self.cancel.clone())
+    }
+}
+
+impl SecretDelete {
+    pub fn new(name: SecretName, question: String, cx: &mut Context<Self>) -> Self {
+        Self {
+            name,
+            question,
+            focus: cx.focus_handle(),
+            cancel: cx.focus_handle(),
+            delete: cx.focus_handle(),
+            close: cx.focus_handle(),
+        }
+    }
+
+    pub fn name(&self) -> &SecretName {
+        &self.name
+    }
+
+    /// The label of the control with focus, for the dump's `field=`.
+    pub fn focused_label(&self, window: &Window) -> Option<&'static str> {
+        if self.cancel.is_focused(window) {
+            Some("Cancel delete")
+        } else if self.delete.is_focused(window) {
+            Some("Delete secret")
+        } else if self.close.is_focused(window) {
+            Some("close")
+        } else {
+            None
+        }
+    }
+}
+
+impl Render for SecretDelete {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = format!("Delete {}?", self.name);
+        div().track_focus(&self.focus).child(
+            Dialog::new("secret-delete", title.clone())
+                .title(title)
+                .close_focus(&self.close)
+                .on_close(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(DismissEvent)))
+                .child(FieldDescription::new(self.question.clone()))
+                .footer(
+                    Button::new("secret-delete-cancel", "Cancel")
+                        .variant(ButtonVariant::Outline)
+                        .focus(&self.cancel)
+                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(DismissEvent)))
+                        .hit_target(field_name("Cancel delete")),
+                )
+                .footer(
+                    Button::new("secret-delete-confirm", "Delete")
+                        .variant(ButtonVariant::Destructive)
+                        .focus(&self.delete)
+                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(DeleteConfirmed)))
+                        .hit_target(field_name("Delete secret")),
+                ),
+        )
+    }
+}
+
+// ---- the section ------------------------------------------------------------
+
+impl SettingsDialog {
+    /// The section's stops after the list: the Global mappings input.
+    pub(super) fn secrets_field_stops(&self, cx: &App) -> Vec<FocusHandle> {
+        vec![self.secrets_input.focus_handle(cx)]
+    }
+
+    /// Whether the Global mappings input has focus.
+    pub(super) fn secrets_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.secrets_input.read(cx).is_focused(window)
+    }
+
+    /// Whether one of the section's dialogs is open.
+    pub(super) fn secret_dialog_open(&self) -> bool {
+        self.secret_form.is_open() || self.secret_delete.is_open()
+    }
+
+    /// The inputs of an open form, for `--send` and the dump.
+    pub(super) fn secret_form_inputs(&self, cx: &App) -> Vec<Entity<TextInput>> {
+        self.secret_form.view().map(|form| form.read(cx).inputs().cloned().collect()).unwrap_or_default()
+    }
+
+    /// The label of the focused control in an open dialog.
+    pub(super) fn focused_secret_label(&self, window: &Window, cx: &App) -> Option<&'static str> {
+        if let Some(form) = self.secret_form.view() {
+            return form.read(cx).focused_label(window, cx);
+        }
+        self.secret_delete.view()?.read(cx).focused_label(window)
+    }
+
+    /// What the open form says of itself, for the dump.
+    pub(super) fn secret_dialog_description(&self, cx: &App) -> Option<String> {
+        self.secret_form.view().map(|form| form.read(cx).describe(cx))
+    }
+
+    /// Enter in the Global mappings input saves it.
+    pub(super) fn confirm_secrets_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.model.section() != Section::Secrets || !self.secrets_input_focused(window, cx) {
+            return false;
+        }
+        self.save_global_secrets(window, cx);
+        true
+    }
+
+    /// Writes the Global mappings field to the config.
+    pub(super) fn save_global_secrets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.model.secrets.save_global() {
+            Ok(step) => self.step(step, window, cx),
+            Err(why) => {
+                self.model.error = Some(why);
+                self.changed(window, cx);
+            }
+        }
+    }
+
+    /// Shows the model's Global mappings text in its input, and keeps the
+    /// section's dialogs in step with the model.
+    pub(super) fn sync_secrets_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.model.secrets.global_text().to_string();
+        if self.secrets_input.read(cx).text() != text {
+            self.secrets_input.update(cx, |input, cx| input.set_text(&text, cx));
+        }
+        match self.model.secrets.dialog().clone() {
+            Open::None => {
+                self.secret_form.close(window, cx);
+                self.secret_delete.close(window, cx);
+                self._secret_subscriptions.clear();
+            }
+            Open::Set => self.open_secret_form(None, window, cx),
+            Open::Replace(name) => self.open_secret_form(Some(name), window, cx),
+            Open::Delete(name) => self.open_secret_delete(name, window, cx),
+        }
+    }
+
+    fn open_secret_form(&mut self, fixed: Option<SecretName>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.secret_form.is_open() {
+            return;
+        }
+        let form = cx.new(|cx| SecretForm::new(fixed, cx));
+        let submitted = cx.subscribe_in(&form, window, |this, form, submit: &SecretSubmit, window, cx| {
+            this.write_secret(form.clone(), submit.name.clone(), submit.value.clone(), window, cx)
+        });
+        let dismissed = cx.subscribe_in(&form, window, |this, _, _: &DismissEvent, window, cx| {
+            this.model.secrets.close_dialog();
+            this.changed(window, cx);
+        });
+        self._secret_subscriptions = vec![submitted, dismissed];
+        self.secret_form.open(form, |this| &mut this.secret_form, window, cx);
+    }
+
+    fn open_secret_delete(&mut self, name: SecretName, window: &mut Window, cx: &mut Context<Self>) {
+        if self.secret_delete.is_open() {
+            return;
+        }
+        let question = self.model.secrets.delete_question(&name);
+        let dialog = cx.new(|cx| SecretDelete::new(name, question, cx));
+        let confirmed = cx.subscribe_in(&dialog, window, |this, dialog, _: &DeleteConfirmed, window, cx| {
+            let name = dialog.read(cx).name().clone();
+            this.delete_secret(name, window, cx)
+        });
+        let dismissed = cx.subscribe_in(&dialog, window, |this, _, _: &DismissEvent, window, cx| {
+            this.model.secrets.close_dialog();
+            this.changed(window, cx);
+        });
+        self._secret_subscriptions = vec![confirmed, dismissed];
+        self.secret_delete.open(dialog, |this| &mut this.secret_delete, window, cx);
+    }
+
+    // ---- the store ----
+
+    /// Reads the lock's state into the section, and lists the store when it
+    /// is unlocked and not listed yet. Only while the section is shown.
+    pub(super) fn sync_secrets(&mut self, cx: &mut Context<Self>) {
+        if self.model.section() != Section::Secrets {
+            return;
+        }
+        let Some(secrets) = Secrets::global(cx) else {
+            self.model.secrets.set_store(StoreView::Unavailable(Unavailable::Unsupported));
+            return;
+        };
+        let (state, store) = {
+            let secrets = secrets.read(cx);
+            (secrets.state().clone(), secrets.store().clone())
+        };
+        match state {
+            LockState::Locked | LockState::Refused(_) => {
+                self.secrets_listing = None;
+                self.model.secrets.set_store(StoreView::Locked);
+            }
+            LockState::Unlocking { .. } => {
+                self.secrets_listing = None;
+                self.model.secrets.set_store(StoreView::Unlocking);
+            }
+            LockState::Unavailable(why) => {
+                self.secrets_listing = None;
+                self.model.secrets.set_store(StoreView::Unavailable(why));
+            }
+            LockState::Unlocked => {
+                if !matches!(self.model.secrets.store(), StoreView::Listed(_)) && self.secrets_listing.is_none() {
+                    self.model.secrets.set_store(StoreView::Reading);
+                    self.list_secrets(store, cx);
+                }
+            }
+        }
+    }
+
+    /// Lists the store again, after a write.
+    fn relist_secrets(&mut self, cx: &mut Context<Self>) {
+        if let Some(secrets) = Secrets::global(cx) {
+            let store = secrets.read(cx).store().clone();
+            self.list_secrets(store, cx);
+        }
+    }
+
+    /// Reads the store's names on the background executor; a later listing
+    /// drops this one.
+    fn list_secrets(&mut self, store: Store, cx: &mut Context<Self>) {
+        let listing = cx.background_executor().spawn(async move { store.list() });
+        self.secrets_listing = Some(cx.spawn(async move |this, cx| {
+            let listed = listing.await;
+            this.update(cx, |this, cx| {
+                this.secrets_listing = None;
+                let view = match listed {
+                    Ok(names) => StoreView::Listed(names),
+                    Err(StoreError::Locked) => StoreView::Locked,
+                    Err(StoreError::Unavailable(why)) => StoreView::Unavailable(why),
+                    Err(error @ (StoreError::Dismissed | StoreError::Undecryptable | StoreError::Failed(_))) => {
+                        StoreView::Failed(format!("The store's secrets couldn't be listed: {error}"))
+                    }
+                };
+                this.model.secrets.set_store(view);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Save in the form: unlocks the store if it is locked (the one prompt
+    /// every start shares), then writes the value in the background. A
+    /// refused prompt or a failed write keeps the form open with the
+    /// reason.
+    fn write_secret(
+        &mut self,
+        form: Entity<SecretForm>,
+        name: SecretName,
+        value: SecretValue,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        form.update(cx, |form, cx| form.set_busy(true, cx));
+        let unlocked = Secrets::unlocked(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = match unlocked.await {
+                Ok(Ok(store)) => {
+                    cx.background_executor().spawn(async move { store.set(&name, &value) }).await
+                }
+                Ok(Err(error)) => Err(error),
+                Err(_) => Err(StoreError::Failed("secrets were shut down".into())),
+            };
+            this.update_in(cx, |this, window, cx| match outcome {
+                Ok(()) => {
+                    this.model.secrets.close_dialog();
+                    this.model.error = None;
+                    this.relist_secrets(cx);
+                    this.changed(window, cx);
+                }
+                Err(error) => form.update(cx, |form, cx| form.fail(error.to_string(), cx)),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Confirm in the delete confirmation: removes the secret from the
+    /// store, unlocking first. The mappings stay in the config.
+    fn delete_secret(&mut self, name: SecretName, window: &mut Window, cx: &mut Context<Self>) {
+        self.model.secrets.close_dialog();
+        self.changed(window, cx);
+        let unlocked = Secrets::unlocked(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = match unlocked.await {
+                Ok(Ok(store)) => cx.background_executor().spawn(async move { store.delete(&name) }).await,
+                Ok(Err(error)) => Err(error),
+                Err(_) => Err(StoreError::Failed("secrets were shut down".into())),
+            };
+            this.update_in(cx, |this, window, cx| {
+                match outcome {
+                    Ok(()) => this.model.error = None,
+                    Err(error) => this.model.error = Some(format!("The secret wasn't deleted: {error}")),
+                }
+                this.relist_secrets(cx);
+                this.changed(window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The Unlock button: asks for the prompt the starts share.
+    fn unlock_secrets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        Secrets::ask_unlock(cx);
+        self.sync_secrets(cx);
+        self.changed(window, cx);
+    }
+
+    // ---- rendering ----
+
+    pub(super) fn render_secrets(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let state = &self.model.secrets;
+        let rows = state.rows();
+        let count = rows.len();
+        let items = rows
+            .into_iter()
+            .enumerate()
+            .map(|(ix, row)| self.secret_item(ix, count, row, state.selected_index() == Some(ix), cx))
+            .collect::<Vec<_>>();
+        let list: AnyElement = if items.is_empty() {
+            Empty::new("No secrets")
+                .description(match state.store() {
+                    StoreView::Locked | StoreView::Unlocking => "Unlock to list the secrets in the store.",
+                    StoreView::Reading => "Reading the store.",
+                    StoreView::Listed(_) | StoreView::Unavailable(_) | StoreView::Failed(_) => {
+                        "Set a secret, then map a variable to its name in a profile, a remote, or the global mappings."
+                    }
+                })
+                .into_any_element()
+        } else {
+            ItemGroup::new("secret-list").size(ItemSize::Sm).listbox("Secrets").children(items).into_any_element()
+        };
+
+        let notice = match state.store() {
+            StoreView::Unavailable(_) => state.unavailable().map(|why| {
+                Alert::new("secrets-unavailable", "The secret store isn't available")
+                    .variant(AlertVariant::Destructive)
+                    .description(why)
+            }),
+            StoreView::Failed(why) => Some(
+                Alert::new("secrets-failed", "The secrets couldn't be listed")
+                    .variant(AlertVariant::Destructive)
+                    .description(why.clone()),
+            ),
+            StoreView::Locked => Some(
+                Alert::new("secrets-locked", "Secrets are locked")
+                    .description("The list shows the names the config maps. Unlock to list the store's secrets and to set or delete them."),
+            ),
+            StoreView::Unlocking => Some(Alert::new("secrets-unlocking", "Waiting for the unlock prompt")),
+            StoreView::Reading | StoreView::Listed(_) => None,
+        };
+
+        let invalid = state.global_result().err();
+        let global = UiField::new()
+            .child(FieldLabel::new(GLOBAL))
+            .child(
+                div()
+                    .child(Input::new(&self.secrets_input).invalid(invalid.is_some() && state.global_dirty()))
+                    .hit_target(field_name(GLOBAL)),
+            )
+            .child(FieldDescription::new(
+                "VAR=secret-name …, for every program Brindle starts. A profile's or a remote's own mappings win. Saved with Save.",
+            ))
+            .children(invalid.filter(|_| state.global_dirty()).map(FieldError::new));
+
+        let outline = ButtonVariant::Outline;
+        let buttons = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(self.button(Btn::New, "Set (n)", outline, cx, |this, window, cx| this.list_op(super::ListOp::New, window, cx)))
+            .child(self.button(Btn::Edit, "Replace (e)", outline, cx, |this, window, cx| {
+                this.list_op(super::ListOp::Edit, window, cx)
+            }))
+            .child(self.button(Btn::Delete, "Delete (d)", ButtonVariant::Destructive, cx, |this, window, cx| {
+                this.list_op(super::ListOp::Delete, window, cx)
+            }))
+            .child(self.button(Btn::Unlock, "Unlock", outline, cx, |this, window, cx| this.unlock_secrets(window, cx)))
+            .child(div().flex_1())
+            .child(self.button(Btn::Save, "Save", ButtonVariant::Default, cx, |this, window, cx| {
+                this.save_global_secrets(window, cx)
+            }));
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap_2()
+            .child(FieldDescription::new(
+                "The secrets in the operating system's store, and where the config maps them. Brindle never shows a value.",
+            ))
+            .when_some(state.read_only().map(str::to_string), |d, e| d.child(FieldError::new(format!("Read-only: {e}"))))
+            .children(notice)
+            .child(self.list_frame(
+                div()
+                    .id("secret-list-scroll")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.secret_list_scroll)
+                    .child(list),
+                window,
+                cx,
+            ))
+            .child(global)
+            .child(buttons)
+            .into_any_element()
+    }
+
+    /// One row: the name, where it is mapped, and "missing" at its end.
+    fn secret_item(&self, ix: usize, count: usize, row: Row, selected: bool, cx: &mut Context<Self>) -> AnyElement {
+        let variant = if selected { ItemVariant::Muted } else { ItemVariant::Default };
+        let mapped = row.mapped();
+        let spoken = if row.missing { format!("{mapped}, missing") } else { mapped.clone() };
+        let name = row.name.to_string();
+        let option = ItemOption::new(("secret-option", ix), selected, ix, count).spoken(spoken);
+        let item = Item::new()
+            .variant(variant)
+            .size(ItemSize::Sm)
+            .title(name.clone())
+            .description(mapped)
+            .option(option)
+            .when(row.missing, |item| item.action(Badge::destructive("missing")));
+        div()
+            .id(("secret", ix))
+            .flex_none()
+            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                this.model.secrets.select(ix);
+                if e.click_count() >= 2 {
+                    this.list_op(super::ListOp::Edit, window, cx);
+                } else {
+                    this.changed(window, cx);
+                }
+            }))
+            .child(item)
+            .hit_target(HitName::SettingsRow(name).to_string())
+            .into_any_element()
+    }
+
+    /// The Global mappings input's events.
+    pub(super) fn secrets_input_changed(&mut self, cx: &mut Context<Self>) {
+        let text = self.secrets_input.read(cx).text().to_string();
+        self.model.secrets.set_global_text(&text);
+        self.model.error = None;
+        cx.notify();
+    }
+}

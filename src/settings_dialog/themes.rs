@@ -736,6 +736,7 @@ impl ThemesState {
             | Btn::Keep
             | Btn::ConfirmDelete
             | Btn::Rename
+            | Btn::Unlock
             | Btn::Discard => true,
         }
     }

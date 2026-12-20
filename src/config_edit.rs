@@ -102,15 +102,21 @@ pub enum ConfigEdit {
     /// A scope's `secrets` table (OpenSpec change `env-secrets`), variable
     /// to secret name. `opened` is the table as the editor read it: a save
     /// writes only the entries that differ from it, so the others keep
-    /// their comments. Kept apart from [`ConfigEdit::SaveProfile`] and
-    /// [`ConfigEdit::SaveRemote`], which leave `secrets` as the file has it.
-    #[cfg_attr(not(test), allow(dead_code, reason = "the settings' Secrets section and editor fields send it (env-secrets 6.2, 6.3)"))]
+    /// their comments. The settings' Secrets section sends the global one;
+    /// [`ConfigEdit::SaveProfile`] and [`ConfigEdit::SaveRemote`] write their
+    /// own scope's `secrets` with the rest of the table.
     SaveSecrets { scope: SecretsScope, opened: BTreeMap<String, String>, secrets: BTreeMap<String, String> },
 }
 
 /// Whose `secrets` table [`ConfigEdit::SaveSecrets`] writes.
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code, reason = "the settings' Secrets section and editor fields name them (env-secrets 6.2, 6.3)"))]
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "a remote's and a profile's tables are written by their editors' saves (`upsert_remote`, `upsert_profile`); only the global one is sent on its own"
+    )
+)]
 pub enum SecretsScope {
     /// The top-level `[secrets]`.
     Global,
@@ -676,6 +682,10 @@ fn write_profile(table: &mut dyn TableLike, opened: Option<&Profile>, p: &Profil
         set_or_remove(table, "ask_cwd", p.ask_cwd.key().map(Value::from));
     }
     write_entries(table, "env", opened.map(|o| &o.env), &p.env, |v| Value::from(v.as_str()));
+    // The profile's own secrets, as its editor's Secrets field gives them
+    // (`env-secrets` 6.3): the settings that differ from what it opened.
+    let opened_secrets = opened.map(|o| o.secrets.map().to_strings());
+    write_entries(table, "secrets", opened_secrets.as_ref(), &p.secrets.map().to_strings(), |v| Value::from(v.as_str()));
     if changed(&|o| o.theme == p.theme) {
         set_or_remove(table, "theme", p.theme.as_deref().map(Value::from));
     }
@@ -887,6 +897,16 @@ pub fn upsert_remote(doc: &mut DocumentMut, name: &str, remote: &Remote) {
     set_or_remove(table, "attachments_dir", remote.attachments_dir.as_deref().map(Value::from));
     // Written only when set: absent is the home directory.
     set_or_remove(table, "cwd", remote.cwd.as_deref().filter(|dir| !dir.is_empty()).map(Value::from));
+    // The remote's secrets, as its editor's Secrets field gives them: only
+    // the entries that differ from the table's own are written.
+    let current: BTreeMap<String, String> = table
+        .get("secrets")
+        .and_then(Item::as_table_like)
+        .into_iter()
+        .flat_map(|entries| entries.iter())
+        .filter_map(|(var, item)| Some((var.to_string(), item.as_str()?.to_string())))
+        .collect();
+    write_entries(table, "secrets", Some(&current), &remote.secrets.map().to_strings(), |v| Value::from(v.as_str()));
 }
 
 /// Renames `[remotes.<old>]` and every profile's `remote = "<old>"`.
@@ -959,6 +979,22 @@ pub fn named_remotes(doc: &DocumentMut) -> Result<NamedRemotes, Shape> {
         .iter()
         .map(|(name, value)| (name.clone(), value.clone().try_into::<Remote>().map_err(|e| e.message().to_string())))
         .collect())
+}
+
+/// The top-level `[secrets]` table (`env-secrets`), read on its own so an
+/// error elsewhere in the file doesn't hide it: none when the key is
+/// missing, or the reason it isn't mappings of variables to secret names.
+pub fn global_secrets(doc: &DocumentMut) -> Result<crate::config::SecretsTable, String> {
+    let root = root_table(doc).map_err(|shape| match shape {
+        Shape::Unparsable(why) => why,
+        Shape::NotAnArray(key) | Shape::NotATable(key) => format!("`{key}` has the wrong shape"),
+    })?;
+    let Some(table) = root.get("secrets") else { return Ok(Default::default()) };
+    let table: crate::config::SecretsTable = table.clone().try_into().map_err(|e: toml::de::Error| e.message().to_string())?;
+    match table.problem() {
+        Some(problem) => Err(format!("[secrets]: {problem}")),
+        None => Ok(table),
+    }
 }
 
 // ---- fonts --------------------------------------------------------------------
@@ -1235,8 +1271,15 @@ background = "nope"
         let remote = reparse(&doc).remote(&a8).unwrap().clone();
         let mut edited = Remote::new(remote.target.clone());
         edited.cwd = Some("/srv".into());
+        edited.secrets = remote.secrets.clone();
         upsert_remote(&mut doc, "a8", &edited);
-        assert_eq!(reparse(&doc).remote(&a8).unwrap().secrets.map().to_strings(), map);
+        assert_eq!(reparse(&doc).remote(&a8).unwrap().secrets.map().to_strings(), map, "kept by a save that keeps them");
+        // The editor's Secrets field: emptied, they go.
+        edited.secrets = Default::default();
+        upsert_remote(&mut doc, "a8", &edited);
+        assert!(reparse(&doc).remote(&a8).unwrap().secrets.is_empty());
+        assert!(!doc.to_string().contains("secrets"), "{doc}");
+        write_secrets(&mut doc, &scope, &BTreeMap::new(), &map).unwrap();
         assert_eq!(
             write_secrets(&mut doc, &SecretsScope::Remote("nope".into()), &BTreeMap::new(), &map),
             Err("no remote named \"nope\"".into())
@@ -1257,11 +1300,28 @@ background = "nope"
         let work = reparse(&doc).profiles.into_iter().find(|p| p.name == "Work").unwrap();
         assert_eq!(work.secrets.map().to_strings(), map);
         let mut renamed = work.clone();
-        renamed.secrets = Default::default();
         renamed.theme = None;
         upsert_profile(&mut doc, Some(&at), Some(&work), &renamed).unwrap();
         let work = reparse(&doc).profiles.into_iter().find(|p| p.name == "Work").unwrap();
-        assert_eq!(work.secrets.map().to_strings(), map);
+        assert_eq!(work.secrets.map().to_strings(), map, "a save that didn't change them keeps them");
+        // The editor's Secrets field: a changed map is written, an emptied one removed.
+        let mut changed = work.clone();
+        let two = strings(&[("OPENAI_API_KEY", "openai"), ("GITHUB_TOKEN", "github")]);
+        changed.secrets = crate::secrets::names::SecretMap::of(
+            two.iter().map(|(v, n)| {
+                (crate::secrets::names::EnvVar::parse(v).unwrap(), crate::secrets::names::SecretName::parse(n).unwrap())
+            }),
+        )
+        .into();
+        upsert_profile(&mut doc, Some(&at), Some(&work), &changed).unwrap();
+        let after = reparse(&doc).profiles.into_iter().find(|p| p.name == "Work").unwrap();
+        assert_eq!(after.secrets.map().to_strings(), two);
+        let mut emptied = after.clone();
+        emptied.secrets = Default::default();
+        upsert_profile(&mut doc, Some(&at), Some(&after), &emptied).unwrap();
+        let after = reparse(&doc).profiles.into_iter().find(|p| p.name == "Work").unwrap();
+        assert!(after.secrets.is_empty() && !doc.to_string().contains("secrets"), "{doc}");
+        write_secrets(&mut doc, &scope, &BTreeMap::new(), &map).unwrap();
         let edited = strings(&[("ANTHROPIC_API_KEY", "anthropic")]);
         ConfigEdit::SaveSecrets { scope: scope.clone(), opened: map, secrets: edited.clone() }.apply(&mut doc).unwrap();
         let work = reparse(&doc).profiles.into_iter().find(|p| p.name == "Work").unwrap();

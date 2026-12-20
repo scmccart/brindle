@@ -118,6 +118,13 @@ impl StandIn {
         self.0.lock().secrets.keys().map(|name| name.to_string()).collect()
     }
 
+    /// The value held under `name`: what a test reads after a write.
+    #[cfg(test)]
+    pub fn value(&self, name: &str) -> Option<String> {
+        let name = SecretName::parse(name).ok()?;
+        self.0.lock().secrets.get(&name).map(|value| value.expose().to_string())
+    }
+
     fn missing(state: &State) -> Result<(), Unavailable> {
         match state.unavailable {
             None => Ok(()),

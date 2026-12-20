@@ -38,6 +38,7 @@ mod remote;
 mod reload;
 mod renderer;
 mod search;
+mod secrets;
 mod settings;
 mod shell;
 mod status;
@@ -91,6 +92,7 @@ fn unix() -> Vec<Case> {
         display("remote-ssh-restored-closed", remote::ssh_restored_closed),
         display("remote-offline", remote::offline),
         display("remote-palette-slow-host", remote::palette_slow_host),
+        needing("secrets-locked-restore", &[TestSwitch::SecretStore], secrets::locked_restore),
         display("settings-focus-rings", settings::focus_rings),
         display("settings-editor-select-ring", settings::editor_select_ring),
         display("settings-section-list", settings::section_list),

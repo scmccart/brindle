@@ -47,6 +47,8 @@ pub struct Secrets {
     warning: Option<WindowWarning>,
     /// The unlock prompt, while one shows.
     prompt: Option<Task<()>>,
+    /// The settings' calls that wait for the lock to open ([`Secrets::unlocked`]).
+    unlock_waiters: Vec<oneshot::Sender<Result<Store, StoreError>>>,
     _watch: Task<()>,
     _availability: Task<()>,
 }
@@ -98,6 +100,7 @@ impl Secrets {
                 pending: BTreeMap::new(),
                 warning: None,
                 prompt: None,
+                unlock_waiters: Vec::new(),
                 _watch: watch,
                 _availability: availability,
             }
@@ -147,9 +150,24 @@ impl Secrets {
         }
     }
 
-    #[cfg(test)]
+    /// The lock's state: what the settings' Secrets section shows.
     pub fn state(&self) -> &LockState {
         &self.state
+    }
+
+    /// Asks for the unlock (the one prompt every waiting start shares) and
+    /// answers with the store once it is open, or with why it isn't: the
+    /// settings' Set and Delete need the store unlocked, and wait as a
+    /// start does. Without installed secrets there is no store.
+    pub fn unlocked(cx: &mut App) -> oneshot::Receiver<Result<Store, StoreError>> {
+        match Self::global(cx) {
+            Some(secrets) => secrets.update(cx, |secrets, cx| secrets.when_unlocked(cx)),
+            None => {
+                let (send, answer) = oneshot::channel();
+                let _ = send.send(Err(StoreError::Unavailable(lock::Unavailable::Unsupported)));
+                answer
+            }
+        }
     }
 
     /// The window warning, while one shows.
@@ -162,10 +180,33 @@ impl Secrets {
         self.state.offers_unlock()
     }
 
-    /// The store, for tests that read the stand-in.
-    #[cfg(test)]
+    /// The store: what the settings' Secrets section lists, off the UI
+    /// thread, once the lock says it is open.
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    fn when_unlocked(&mut self, cx: &mut Context<Self>) -> oneshot::Receiver<Result<Store, StoreError>> {
+        let (send, answer) = oneshot::channel();
+        self.unlock_waiters.push(send);
+        self.feed(LockEvent::UnlockAsked, cx);
+        answer
+    }
+
+    /// Answers the waiters for the unlock once the lock has settled: the
+    /// store when it is open, why it isn't when the prompt was refused or
+    /// there is no store.
+    fn settle_waiters(&mut self) {
+        let answer = match &self.state {
+            LockState::Unlocked => Ok(self.store.clone()),
+            LockState::Refused(UnlockFailure::Dismissed) => Err(StoreError::Dismissed),
+            LockState::Refused(UnlockFailure::Failed(why)) => Err(StoreError::Failed(why.clone())),
+            LockState::Unavailable(why) => Err(StoreError::Unavailable(why.clone())),
+            LockState::Locked | LockState::Unlocking { .. } => return,
+        };
+        for waiter in std::mem::take(&mut self.unlock_waiters) {
+            let _ = waiter.send(answer.clone());
+        }
     }
 
     fn wait_for(&mut self, wanted: Vec<(EnvVar, SecretName)>, cx: &mut Context<Self>) -> Resolution {
@@ -204,6 +245,7 @@ impl Secrets {
                 Effect::ClearWarning => self.warning = None,
             }
         }
+        self.settle_waiters();
         cx.notify();
     }
 
@@ -403,6 +445,40 @@ mod tests {
         // The debug action does the same, on the stand-in.
         cx.update(Secrets::simulate_workstation_lock);
         assert_eq!(secrets.read_with(cx, |s, _| s.state().clone()), LockState::Locked);
+    }
+
+    /// The settings' unlock wait: it prompts once, gets the store when the
+    /// prompt is accepted, shares a prompt with a waiting start, answers
+    /// at once when open already, and says why when refused or when there is
+    /// no store.
+    #[gpui::test]
+    fn the_settings_wait_for_the_unlock_and_get_the_store(cx: &mut TestAppContext) {
+        let (secrets, _locks) =
+            installed(fixture(true, vec![Outcome::Dismiss, Outcome::Accept], &[("openai", "sk-1")]), cx);
+        let mut refused = cx.update(Secrets::unlocked);
+        cx.run_until_parked();
+        assert!(matches!(refused.try_recv(), Ok(Some(Err(StoreError::Dismissed)))));
+        let mut start = cx.update(|cx| Secrets::resolve(wanted(&[("K", "openai")]), cx));
+        assert!(!start.waits, "refused: a start goes without");
+        let mut accepted = cx.update(Secrets::unlocked);
+        let mut also = cx.update(Secrets::unlocked);
+        cx.run_until_parked();
+        assert_eq!(prompts(&secrets, cx), 2, "one prompt for both waits");
+        for wait in [&mut accepted, &mut also] {
+            let store = wait.try_recv().ok().flatten().expect("answered").expect("the store");
+            assert_eq!(store.list().unwrap().len(), 1);
+        }
+        assert!(answered(&mut start.answer).is_some());
+        let mut open = cx.update(Secrets::unlocked);
+        assert!(matches!(open.try_recv(), Ok(Some(Ok(_)))), "open already: at once");
+        assert_eq!(prompts(&secrets, cx), 2);
+        // No store.
+        let mut missing = fixture(true, Vec::new(), &[]);
+        missing.unavailable = Some(Missing::NoSecretService);
+        let (_secrets, _locks) = installed(missing, cx);
+        let mut none = cx.update(Secrets::unlocked);
+        cx.run_until_parked();
+        assert!(matches!(none.try_recv(), Ok(Some(Err(StoreError::Unavailable(Unavailable::NoSecretService))))));
     }
 
     /// Without installed secrets a start goes without at once.

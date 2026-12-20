@@ -56,8 +56,8 @@ Prerequisite: `settings-in-a-tab` has landed (group 6 builds in the settings tab
 
 ## 6. UI (in the settings tab)
 
-- [ ] 6.1 G-S1: a masked mode on brindle-ui's text input, matching shadcn `Input type="password"` (`•` per grapheme, no reveal, copy and cut refused, paste and IME kept). Record it in `ui/README.md`. Verify with brindle-ui unit tests for painting, copy refusal, paste and IME commit
-- [ ] 6.2 `src/settings_dialog/secrets.rs`, the Secrets section:
+- [x] 6.1 G-S1: a masked mode on brindle-ui's text input, matching shadcn `Input type="password"` (`•` per grapheme, no reveal, copy and cut refused, paste and IME kept). Record it in `ui/README.md`. Verify with brindle-ui unit tests for painting, copy refusal, paste and IME commit
+- [x] 6.2 `src/settings_dialog/secrets.rs`, the Secrets section:
   - `Item` rows with name and mappings, and a `Badge::destructive` "missing";
   - Set and Replace in a `Dialog` with `Field` rows and the masked input;
   - Delete through an `AlertDialog` naming the mappings;
@@ -65,15 +65,15 @@ Prerequisite: `settings-in-a-tab` has landed (group 6 builds in the settings tab
   - the disabled state with its reason, and the locked state with Unlock;
   - its `--- settings section=Secrets …` dump line.
   Verify with view tests in a GPUI test window through the stand-in, one per scenario in the `settings-dialog` delta
-- [ ] 6.3 The Secrets field in the profile and remote editors (`VAR=secret-name …`), with validation and the clash with Environment blocking Save. Verify with view tests for map, clash and save
-- [ ] 6.4 Add "Secrets" to the section list after "Remotes". Verify with an update to the section-order view test
+- [x] 6.3 The Secrets field in the profile and remote editors (`VAR=secret-name …`), with validation and the clash with Environment blocking Save. Verify with view tests for map, clash and save
+- [x] 6.4 Add "Secrets" to the section list after "Remotes". Verify with an update to the section-order view test
 
 ## 7. End-to-end and docs
 
-- [ ] 7.1 e2e case `secrets_locked_restore`, through `BRINDLE_TEST_SECRET_STORE`: a mapped profile starts after the stand-in's unlock with the variable set (`--wait-for` on `env` output), and a dismissed prompt shows the unset line and the window warning. Verify with `BRINDLE_E2E=1 cargo test --test e2e secrets_locked_restore` under `scripts/with-xvfb`
-- [ ] 7.2 Manual checks in `docs/manual-checks/README.md`:
+- [x] 7.1 e2e case `secrets_locked_restore`, through `BRINDLE_TEST_SECRET_STORE`: a mapped profile starts after the stand-in's unlock with the variable set (`--wait-for` on `env` output), and a dismissed prompt shows the unset line and the window warning. Verify with `BRINDLE_E2E=1 cargo test --test e2e secrets_locked_restore` under `scripts/with-xvfb`
+- [x] 7.2 Manual checks in `docs/manual-checks/README.md`:
   - a real gnome-keyring unlock prompt and a KWallet or KeePassXC provider;
   - Windows Hello on set and on unlock;
   - the workstation lock relocking.
   Verify that the entries exist with steps
-- [ ] 7.3 `README.md` (a Secrets section: tables, precedence, `brindle secret`, the threat model) and `docs/code-map.md` (`secrets/`). Run `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --workspace`, both passing
+- [x] 7.3 `README.md` (a Secrets section: tables, precedence, `brindle secret`, the threat model) and `docs/code-map.md` (`secrets/`). Run `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --workspace`, both passing

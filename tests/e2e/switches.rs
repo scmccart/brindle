@@ -26,6 +26,9 @@ pub enum TestSwitch {
     /// A session's thread waits between the core's answer and the running
     /// session (OpenSpec change `agents-client-state-fixes`).
     SessionStartDelay,
+    /// The secret store is the stand-in a fixture file describes
+    /// (OpenSpec change `env-secrets`).
+    SecretStore,
     /// A holder panics handling input holding the marker.
     HolderPanic,
 }
@@ -44,13 +47,16 @@ impl TestSwitch {
             TestSwitch::SinkPanic => "BRINDLE_TEST_SINK_PANIC",
             TestSwitch::LaunchListing => "BRINDLE_TEST_LAUNCH_LISTING",
             TestSwitch::SessionStartDelay => "BRINDLE_TEST_SESSION_START_DELAY",
+            TestSwitch::SecretStore => "BRINDLE_TEST_SECRET_STORE",
             TestSwitch::HolderPanic => "BRINDLE_TEST_HOLDER_PANIC",
         }
     }
 
     pub fn host(self) -> SwitchHost {
         match self {
-            TestSwitch::SinkPanic | TestSwitch::LaunchListing | TestSwitch::SessionStartDelay => SwitchHost::Brindle,
+            TestSwitch::SinkPanic | TestSwitch::LaunchListing | TestSwitch::SessionStartDelay | TestSwitch::SecretStore => {
+                SwitchHost::Brindle
+            }
             TestSwitch::HolderPanic => SwitchHost::Helper,
         }
     }
@@ -134,12 +140,23 @@ pub fn self_test() -> Result {
     };
     let debug_brindle = listing(
         "/debug/brindle",
-        &["BRINDLE_TEST_SINK_PANIC", "BRINDLE_TEST_LAUNCH_LISTING", "BRINDLE_TEST_SESSION_START_DELAY"],
+        &[
+            "BRINDLE_TEST_SINK_PANIC",
+            "BRINDLE_TEST_LAUNCH_LISTING",
+            "BRINDLE_TEST_SESSION_START_DELAY",
+            "BRINDLE_TEST_SECRET_STORE",
+        ],
     );
     let debug_helper = listing("/debug/brindle-remote", &["BRINDLE_TEST_HOLDER_PANIC", "BRINDLE_TEST_FEED_PANIC"]);
     let release_brindle = listing("/release/brindle", &[]);
     let release_helper = listing("/release/brindle-remote", &[]);
-    let all = [TestSwitch::SinkPanic, TestSwitch::LaunchListing, TestSwitch::SessionStartDelay, TestSwitch::HolderPanic];
+    let all = [
+        TestSwitch::SinkPanic,
+        TestSwitch::LaunchListing,
+        TestSwitch::SessionStartDelay,
+        TestSwitch::SecretStore,
+        TestSwitch::HolderPanic,
+    ];
 
     // A listed switch runs, whatever the other host has; no needs always run.
     ensure!(readiness(&all, &debug_brindle, &debug_helper, true) == Readiness::Run, "debug binaries didn't run");

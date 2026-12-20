@@ -1023,10 +1023,6 @@ pub fn check_option_entry(key: &str, value: &OptionSetting) -> Option<OptionEntr
     }
 }
 
-/// Why profile `profile`'s `options` can't be sent (decision 10): the
-/// protocol's bounds, which the server enforces too. `None` when they
-/// can. Each entry is checked by [`check_option_entry`]; across entries an
-/// empty key is named first, then a length, then a control character.
 /// A scope's `secrets` table (OpenSpec change `env-secrets`): the global
 /// `[secrets]`, a remote's or a profile's, mapping variables to secret
 /// names. Reading it never fails; a table that isn't mappings keeps the
@@ -1050,7 +1046,7 @@ impl SecretsTable {
     }
 
     /// What isn't mappings in the table as written.
-    fn problem(&self) -> Option<&MapProblem> {
+    pub(crate) fn problem(&self) -> Option<&MapProblem> {
         self.problem.as_ref()
     }
 }
@@ -1110,6 +1106,10 @@ fn secrets_error(config: &Config) -> Option<String> {
     None
 }
 
+/// Why profile `profile`'s `options` can't be sent (decision 10): the
+/// protocol's bounds, which the server enforces too. `None` when they
+/// can. Each entry is checked by [`check_option_entry`]; across entries an
+/// empty key is named first, then a length, then a control character.
 fn options_error(profile: &Profile) -> Option<String> {
     use brindle_remote_protocol::client::MAX_STARTING_OPTIONS;
     let options = &profile.options;

@@ -1163,6 +1163,9 @@ pub struct Dump {
     /// target=zone:ID|tab:N busy=…`, or `--- confirm clear target=zone:ID
     /// busy=…` for `/clear`), without the `--- confirm `.
     pub confirm: Option<String>,
+    /// The window's secrets warning (`--- secrets warning="TEXT" unlock=BOOL`),
+    /// without the prefix, while one shows (OpenSpec change `env-secrets`).
+    pub secrets: Option<String>,
     /// The window's focus-visible modality (`modality=`): `keyboard` or
     /// `pointer`.
     pub modality: Option<String>,
@@ -1369,6 +1372,8 @@ impl Dump {
             } else if let Some(rest) = line.strip_prefix("--- confirm ") {
                 dump.confirm = Some(rest.to_string());
                 in_screen = false;
+            } else if let Some(rest) = line.strip_prefix("--- secrets ") {
+                dump.secrets = Some(rest.to_string());
             } else if let Some(rest) = line.strip_prefix("--- focus ") {
                 let (rest, modality) = rest.rsplit_once(" modality=").map_or((rest, None), |(r, m)| (r, Some(m)));
                 // The settings dialog quotes its stop (a label); an agent

@@ -67,9 +67,11 @@ pub enum Field {
     ConnectAtLaunch,
     Attachments,
     DefaultDir,
+    /// `VAR=secret-name …` (`secrets`, OpenSpec change `env-secrets`).
+    Secrets,
 }
 
-pub const FIELDS: [Field; 13] = [
+pub const FIELDS: [Field; 14] = [
     Field::Name,
     Field::Type,
     Field::Host,
@@ -83,10 +85,11 @@ pub const FIELDS: [Field; 13] = [
     Field::ConnectAtLaunch,
     Field::Attachments,
     Field::DefaultDir,
+    Field::Secrets,
 ];
 
 /// The fields edited as text, in [`Values::texts`] order.
-pub const TEXT_FIELDS: [Field; 10] = [
+pub const TEXT_FIELDS: [Field; 11] = [
     Field::Name,
     Field::Host,
     Field::User,
@@ -97,6 +100,7 @@ pub const TEXT_FIELDS: [Field; 10] = [
     Field::ContainerUser,
     Field::Attachments,
     Field::DefaultDir,
+    Field::Secrets,
 ];
 
 /// The fields shown as a select.
@@ -137,6 +141,7 @@ impl Field {
             Field::ConnectAtLaunch => "Connect at launch",
             Field::Attachments => "Attachments",
             Field::DefaultDir => "Default directory",
+            Field::Secrets => "Secrets",
         }
     }
 
@@ -144,6 +149,7 @@ impl Field {
     pub fn description(self) -> Option<&'static str> {
         match self {
             Field::DefaultDir => Some("Blank means the home directory"),
+            Field::Secrets => Some("VAR=secret-name, kept in the secret store: every program on this remote gets them"),
             Field::Name
             | Field::Type
             | Field::Host
@@ -171,6 +177,7 @@ impl Field {
             Field::Container => "name or id",
             Field::Attachments => "the remote user's cache directory",
             Field::DefaultDir => "~",
+            Field::Secrets => "VAR=secret-name …",
             Field::Type | Field::Engine | Field::ConnectAtLaunch => "",
         }
     }
@@ -223,6 +230,7 @@ impl Values {
         texts[at(Field::Attachments)] = remote.attachments_dir().map(str::to_owned).unwrap_or_default();
         // As written, so a relative value shows marked rather than blank.
         texts[at(Field::DefaultDir)] = remote.cwd.clone().unwrap_or_default();
+        texts[at(Field::Secrets)] = super::secrets_model::show_mappings(remote.secrets.map());
         let mut engine = ENGINES[0].to_string();
         let kind = match &remote.target {
             RemoteTarget::Ssh { host, user, port, identity_file, ssh_args } => {
@@ -381,6 +389,7 @@ impl RemoteEditor {
             | Field::ContainerUser
             | Field::ConnectAtLaunch
             | Field::Attachments
+            | Field::Secrets
             | Field::DefaultDir => Vec::new(),
         }
     }
@@ -400,6 +409,7 @@ impl RemoteEditor {
             | Field::ContainerUser
             | Field::ConnectAtLaunch
             | Field::Attachments
+            | Field::Secrets
             | Field::DefaultDir => None,
         }
     }
@@ -430,6 +440,7 @@ impl RemoteEditor {
             | Field::ContainerUser
             | Field::ConnectAtLaunch
             | Field::Attachments
+            | Field::Secrets
             | Field::DefaultDir => {}
         }
     }
@@ -504,6 +515,13 @@ impl RemoteEditor {
         if let Some(dir) = cwd.as_deref().filter(|dir| !is_remote_dir(dir)) {
             errors.push(Invalid::at(Field::DefaultDir, format!("{dir:?} must start with / or ~")));
         }
+        let secrets = match super::secrets_model::secrets_field(self.values.text(Field::Secrets), []) {
+            Ok(secrets) => secrets,
+            Err(why) => {
+                errors.push(Invalid::at(Field::Secrets, why));
+                Default::default()
+            }
+        };
         if !errors.is_empty() {
             return Err(errors);
         }
@@ -512,7 +530,7 @@ impl RemoteEditor {
             connect_at_launch: self.values.connect_at_launch,
             attachments_dir: optional(Field::Attachments),
             cwd,
-            secrets: Default::default(),
+            secrets,
         };
         Ok((name.to_string(), remote))
     }
@@ -931,6 +949,7 @@ impl RemotesState {
             | Btn::Keep
             | Btn::ConfirmDelete
             | Btn::Clear
+            | Btn::Unlock
             | Btn::Discard => true,
         }
     }
