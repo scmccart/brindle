@@ -39,6 +39,7 @@ use crate::agent::model::EpochSeconds;
 use crate::server::Host;
 use crate::server::client::{self, LocalServer};
 use crate::server::hosts::Hosts;
+use crate::terminal::start_secrets;
 
 /// The period choice's name, which the dump's `field=` reports.
 pub const PERIOD: &str = "Period";
@@ -122,11 +123,25 @@ impl SettingsDialog {
         let local = cx.try_global::<LocalServer>().cloned();
         for host in asking {
             // The host's Antigravity profiles, whose limits it reads with
-            // `agy` (`agents-usage-antigravity`, decision 4).
-            let readers = cx
+            // `agy` (`agents-usage-antigravity`, decision 4), each with the
+            // secrets its profile maps, as any program Brindle starts under
+            // a profile, read without a prompt (`env-secrets`).
+            let wanting: Vec<_> = cx
                 .try_global::<crate::settings::Settings>()
-                .map(|settings| usage_model::quota_readers(&settings.config, &host))
+                .map(|settings| {
+                    let config = &settings.config;
+                    usage_model::quota_readers(config, &host)
+                        .into_iter()
+                        .map(|reader| {
+                            let profile = config.profiles.iter().find(|profile| profile.name == reader.profile);
+                            let wanted = profile.and_then(|profile| start_secrets::wanted(config, profile, &host));
+                            (reader, wanted)
+                        })
+                        .collect()
+                })
                 .unwrap_or_default();
+            let readers: Vec<_> =
+                wanting.into_iter().map(|(reader, wanted)| (reader, wanted.map(|wanted| start_secrets::ask_quietly(wanted, cx)))).collect();
             let (local, quota_local) = (local.clone(), local.clone());
             let ask = host.clone();
             let task = cx.background_executor().spawn(async move {
@@ -148,6 +163,16 @@ impl SettingsDialog {
                     current
                 });
                 let Some((ask, local)) = quota.filter(|_| current.unwrap_or(false)).zip(quota_local) else { return };
+                let mut filled = Vec::with_capacity(readers.len());
+                for (mut reader, asked) in readers {
+                    if let Some((here, answer)) = asked
+                        && let Ok(resolved) = answer.await
+                    {
+                        here.fill(&mut reader.env, &resolved);
+                    }
+                    filled.push(reader);
+                }
+                let readers = filled;
                 let limits = cx.background_executor().spawn(async move { read_quota(&ask, &local, readers) }).await;
                 if let Some(limits) = limits {
                     this.update(cx, |this, cx| {

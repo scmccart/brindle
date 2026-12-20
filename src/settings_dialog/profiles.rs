@@ -868,7 +868,10 @@ impl ProfileEditor {
                 None => errors.push(Invalid::field(Field::Env, format!("{word:?} has no `=`"))),
             }
         }
-        let secrets = match super::secrets_model::secrets_field(self.values.text(Field::Secrets), env.keys().map(String::as_str)) {
+        // As the config checks it: a variable's case counts where this
+        // machine's variables' does.
+        let ignore_case = crate::session_env::LOCAL_ENV_IGNORES_CASE;
+        let secrets = match super::secrets_model::secrets_field(self.values.text(Field::Secrets), env.keys().map(String::as_str), ignore_case) {
             Ok(secrets) => secrets,
             Err(why) => {
                 errors.push(Invalid::field(Field::Secrets, why));

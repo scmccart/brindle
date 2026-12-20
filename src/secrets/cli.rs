@@ -45,11 +45,13 @@ pub fn parse(words: &[String]) -> Result<SecretCommand, String> {
             },
             "rm" => match rest {
                 [] | [_] => name(rest.first(), "rm").map(SecretCommand::Remove),
-                [_, extra, ..] => Err(format!("unexpected argument {extra:?}: secret rm takes one name")),
+                // The extra word isn't quoted: it may be a value typed by
+                // mistake, and this goes to standard error or a dialog.
+                [_, _, ..] => Err("secret rm takes one name, and nothing after it".to_string()),
             },
             "list" => match rest {
                 [] => Ok(SecretCommand::List),
-                [extra, ..] => Err(format!("unexpected argument {extra:?}: secret list takes none")),
+                [_, ..] => Err("secret list takes no arguments".to_string()),
             },
             other => Err(format!("unknown secret command {other:?}: {USAGE}")),
         },
@@ -169,8 +171,11 @@ mod tests {
         let error = parse(&["set".to_string(), "my key".to_string()]).unwrap_err();
         assert!(error.contains("may only hold letters, digits, `.`, `_` and `-`"), "{error}");
         assert!(parse(&words("set")).unwrap_err().contains("needs a secret's name"));
-        assert!(parse(&words("rm a b")).unwrap_err().contains("\"b\""));
-        assert!(parse(&words("list x")).unwrap_err().contains("\"x\""));
+        // N5: an extra word, perhaps a value, isn't echoed.
+        let error = parse(&words("rm a sk-123")).unwrap_err();
+        assert!(error.contains("takes one name") && !error.contains("sk-123"), "{error}");
+        let error = parse(&words("list sk-123")).unwrap_err();
+        assert!(error.contains("no arguments") && !error.contains("sk-123"), "{error}");
         assert!(parse(&words("show openai")).unwrap_err().contains("unknown secret command \"show\""));
         assert!(parse(&[]).unwrap_err().contains("set, rm or list"));
     }

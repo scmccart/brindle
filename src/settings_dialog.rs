@@ -1625,6 +1625,9 @@ impl SettingsDialog {
             self.ask_usage(cx);
         }
         if before != Section::Secrets && self.model.section() == Section::Secrets {
+            // A store that wasn't there may be now (S1); checked without a
+            // prompt.
+            Secrets::ask_recheck(cx);
             self.sync_secrets(cx);
         }
         self.changed(window, cx);

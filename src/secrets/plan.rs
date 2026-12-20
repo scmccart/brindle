@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use super::lock::Unavailable;
 use super::names::{EnvVar, SecretMap, SecretName, SecretValue};
+use super::store::StoreError;
 
 /// What a start sets in its program's environment beyond Brindle's own
 /// variables: `plain`, its profile's `env`, and `wanted`, the variables a
@@ -108,7 +109,45 @@ pub struct Unset {
 pub enum Lookup {
     Found(SecretValue),
     Missing,
+    /// The store was locked: the start waits for an unlock again
+    /// ([`answer`]), never an unreadable secret.
+    Locked,
     Unreadable(String),
+}
+
+/// What a store read is to a start.
+pub fn lookup(read: Result<Option<SecretValue>, StoreError>) -> Lookup {
+    match read {
+        Ok(Some(value)) => Lookup::Found(value),
+        Ok(None) => Lookup::Missing,
+        Err(StoreError::Locked) => Lookup::Locked,
+        Err(error @ (StoreError::Unavailable(_) | StoreError::Dismissed | StoreError::Undecryptable | StoreError::Failed(_))) => {
+            Lookup::Unreadable(error.to_string())
+        }
+    }
+}
+
+/// What a released start is answered: what it gets, or that one of its
+/// secrets found the store locked, so it waits for an unlock again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    Resolved(Resolved),
+    StoreLocked,
+}
+
+/// Whether any read of `looked_up` found the store locked.
+pub fn found_locked(looked_up: &BTreeMap<SecretName, Lookup>) -> bool {
+    looked_up.values().any(|lookup| matches!(lookup, Lookup::Locked))
+}
+
+/// The released start's answer from `looked_up`: [`Answer::StoreLocked`]
+/// when any secret it wants found the store locked.
+pub fn answer(wanted: &[(EnvVar, SecretName)], looked_up: &BTreeMap<SecretName, Lookup>) -> Answer {
+    if wanted.iter().any(|(_, secret)| matches!(looked_up.get(secret), Some(Lookup::Locked))) {
+        Answer::StoreLocked
+    } else {
+        Answer::Resolved(resolve(wanted, looked_up))
+    }
 }
 
 /// What a start gets: the variables its secrets fill, and those it goes
@@ -128,6 +167,7 @@ pub fn resolve(wanted: &[(EnvVar, SecretName)], looked_up: &BTreeMap<SecretName,
         match looked_up.get(secret) {
             Some(Lookup::Found(value)) => resolved.env.push((var.clone(), value.clone())),
             Some(Lookup::Missing) | None => resolved.unset.push(unset(UnsetReason::NotInStore)),
+            Some(Lookup::Locked) => resolved.unset.push(unset(UnsetReason::Locked)),
             Some(Lookup::Unreadable(why)) => resolved.unset.push(unset(UnsetReason::Unreadable(why.clone()))),
         }
     }
@@ -246,6 +286,26 @@ mod tests {
         let reasons: Vec<(&str, &UnsetReason)> = resolved.unset.iter().map(|u| (u.var.as_str(), &u.reason)).collect();
         assert_eq!(reasons, [("B", &UnsetReason::NotInStore), ("C", &UnsetReason::Unreadable("re-set it".into()))]);
         assert_eq!(secrets_of(&plan.wanted), [name("a"), name("b"), name("c")]);
+    }
+
+    /// B1: a read that found the store locked isn't an unreadable secret:
+    /// the start waits for an unlock again.
+    #[test]
+    fn a_read_that_found_the_store_locked_makes_the_start_wait_again() {
+        assert_eq!(lookup(Err(StoreError::Locked)), Lookup::Locked);
+        assert_eq!(lookup(Ok(None)), Lookup::Missing);
+        assert!(matches!(lookup(Err(StoreError::Undecryptable)), Lookup::Unreadable(_)));
+        assert_eq!(lookup(Ok(Some(SecretValue::new("v".into())))), Lookup::Found(SecretValue::new("v".into())));
+        let plan = merge(&map(&[("A", "a"), ("B", "b")]), None, &env(&[]), &map(&[]), false);
+        let locked = BTreeMap::from([(name("a"), Lookup::Found(SecretValue::new("va".into()))), (name("b"), Lookup::Locked)]);
+        assert_eq!(answer(&plan.wanted, &locked), Answer::StoreLocked);
+        assert!(found_locked(&locked));
+        // Resolved anyway (a read that may not prompt): the locked one is
+        // unset as locked.
+        let resolved = resolve(&plan.wanted, &locked);
+        assert_eq!(resolved.unset.iter().map(|u| &u.reason).collect::<Vec<_>>(), [&UnsetReason::Locked]);
+        let open = BTreeMap::from([(name("a"), Lookup::Found(SecretValue::new("va".into()))), (name("b"), Lookup::Missing)]);
+        assert!(matches!(answer(&plan.wanted, &open), Answer::Resolved(resolved) if resolved.env.len() == 1));
     }
 
     #[test]

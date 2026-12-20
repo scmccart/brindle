@@ -6,6 +6,7 @@ use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 
 use super::TempDir;
+use super::capability::{Capability, skip};
 
 const CONFIG: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
@@ -42,7 +43,7 @@ impl PrivateBus {
             .stderr(Stdio::null())
             .spawn();
         let Ok(mut daemon) = spawned else {
-            eprintln!("skipped: needs dbus-daemon");
+            skip(Capability::SecretService, "needs dbus-daemon");
             return None;
         };
         let mut line = String::new();

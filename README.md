@@ -1543,8 +1543,8 @@ log or debug dump holds a value.
 | | Linux | Windows |
 |---|---|---|
 | Store | the freedesktop Secret Service: gnome-keyring, KWallet, KeePassXC or whichever provider owns it | Credential Manager, each value encrypted with a key that only a Windows Hello verification (PIN or biometric) yields |
-| Unlock | the provider's own prompt, or none when the keyring is already open (a login at the desktop opens it) | Windows Hello, once a run |
-| Without it | a notice on the tab and a window warning; no fallback file keyring | the same, when Hello isn't set up |
+| Unlock | the provider's own prompt, or none when the keyring is already open (a login at the desktop opens it) | Windows Hello, once a run and after each workstation lock (the first ever may ask twice: once to make Brindle's key, once to use it) |
+| Without it | a notice on the tab and a window warning with Unlock, which checks again (a provider started after Brindle is found then, or at the next start); no fallback file keyring | the same, when Hello isn't set up |
 
 Secret names are 1 to 64 letters, digits, `.`, `_` and `-`, compared exactly.
 Mappings go in `secrets` tables, variable name to secret name:
@@ -1602,9 +1602,17 @@ then starts with the values. If you dismiss the prompt, or there is no store,
 the program starts without them: its tab says `NAME isn't set: secrets are
 locked`, and the window shows a warning with an Unlock action. Unlock Secrets
 is in the command palette too, and applies to the next start; a program
-already running keeps what it was started with. The unlock lasts until
-Brindle quits or the workstation locks (where Brindle can tell: logind on
-Linux, the session lock on Windows).
+already running keeps what it was started with. A mapped variable that
+isn't set is left out of a local program's environment, so a value Brindle
+itself inherited doesn't stand in for it (on a relay connection the remote's
+own exported value stays). The unlock lasts until Brindle quits or the
+workstation locks (where Brindle can tell: logind on Linux, the session lock
+on Windows); after a lock Windows asks for Hello again, and on Linux Brindle
+asks the store again and the provider decides whether that prompts. If the
+provider locks its store on its own (KeePassXC's idle lock, Seahorse), the
+next start that needs a secret prompts again. Antigravity's limit reader gets
+its profile's secrets too, but never prompts: while secrets are locked it runs
+without them.
 
 **What this protects.** Values aren't found at rest, and Brindle offers no way
 to show one: not in Settings, the command line, the palette, a log or a dump.

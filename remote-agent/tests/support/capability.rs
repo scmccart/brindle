@@ -38,16 +38,21 @@ pub enum Capability {
     /// A `git` on the test's `PATH`, for the tests that read the git state
     /// of temporary repositories (OpenSpec change `agents-git-status`).
     Git,
+    /// `dbus-daemon`, `gnome-keyring-daemon` and `busctl`, for the tests
+    /// that run a real Secret Service and a fake logind on a private bus
+    /// (OpenSpec change `env-secrets`).
+    SecretService,
 }
 
 impl Capability {
-    const ALL: [Capability; 6] = [
+    const ALL: [Capability; 7] = [
         Capability::Scopes,
         Capability::PackagedConpty,
         Capability::FaultSwitches,
         Capability::Elevated,
         Capability::BuiltHelpers,
         Capability::Git,
+        Capability::SecretService,
     ];
 
     /// Its name in [`REQUIRE_VAR`] and in `skipped.log`.
@@ -59,6 +64,7 @@ impl Capability {
             Capability::Elevated => "elevated",
             Capability::BuiltHelpers => "built-helpers",
             Capability::Git => "git",
+            Capability::SecretService => "secret-service",
         }
     }
 }
@@ -163,6 +169,7 @@ mod tests {
         );
         assert_eq!(parse_required(Some("elevated")), Ok(vec![Capability::Elevated]));
         assert_eq!(parse_required(Some("git")), Ok(vec![Capability::Git]));
+        assert_eq!(parse_required(Some("secret-service")), Ok(vec![Capability::SecretService]));
         assert_eq!(
             parse_required(Some("fault-switches,built-helpers")),
             Ok(vec![Capability::FaultSwitches, Capability::BuiltHelpers])

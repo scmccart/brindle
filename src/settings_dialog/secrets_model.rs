@@ -18,9 +18,10 @@ use std::path::Path;
 use super::{Btn, Step};
 use crate::config::SecretsTable;
 use crate::config_edit::{self, ConfigEdit, FileText, SecretsScope};
-use crate::secrets::lock::Unavailable;
+use crate::secrets::lock::{LockState, Unavailable};
 use crate::secrets::names::{EnvVar, SecretMap, SecretName, SecretValue};
 use crate::secrets::notices::unavailable_reason;
+use crate::secrets::store::StoreError;
 
 // ---- the mappings field -----------------------------------------------------
 
@@ -58,9 +59,9 @@ pub fn show_mappings(map: &SecretMap) -> String {
 /// its text parsed, with no variable that `env` (the Environment field's
 /// variables, none for a remote) also sets: one scope names a variable's
 /// source once.
-pub fn secrets_field<'e>(text: &str, env: impl IntoIterator<Item = &'e str>) -> Result<SecretsTable, String> {
+pub fn secrets_field<'e>(text: &str, env: impl IntoIterator<Item = &'e str>, ignore_case: bool) -> Result<SecretsTable, String> {
     let map = parse_mappings(text)?;
-    let clash: Vec<String> = clashes(&map, env).iter().map(|var| var.to_string()).collect();
+    let clash: Vec<String> = clashes(&map, env, ignore_case).iter().map(|var| var.to_string()).collect();
     match clash.as_slice() {
         [] => Ok(map.into()),
         [one] => Err(format!("{one} is also set in Environment: a variable has one source")),
@@ -69,10 +70,12 @@ pub fn secrets_field<'e>(text: &str, env: impl IntoIterator<Item = &'e str>) -> 
 }
 
 /// The variables of `map` that `env` also sets: a variable can't come
-/// from both a plain value and a secret in one scope.
-pub fn clashes<'m, 'e>(map: &'m SecretMap, env: impl IntoIterator<Item = &'e str>) -> Vec<&'m EnvVar> {
+/// from both a plain value and a secret in one scope. With `ignore_case`
+/// (this machine's variables on Windows) `key` and `KEY` are one.
+pub fn clashes<'m, 'e>(map: &'m SecretMap, env: impl IntoIterator<Item = &'e str>, ignore_case: bool) -> Vec<&'m EnvVar> {
     let env: Vec<&str> = env.into_iter().collect();
-    map.iter().map(|(var, _)| var).filter(|var| env.contains(&var.as_str())).collect()
+    let same = |a: &str, b: &str| if ignore_case { a.eq_ignore_ascii_case(b) } else { a == b };
+    map.iter().map(|(var, _)| var).filter(|var| env.iter().any(|key| same(key, var.as_str()))).collect()
 }
 
 // ---- the Set and Replace form -----------------------------------------------
@@ -206,6 +209,55 @@ pub enum StoreView {
     Unavailable(Unavailable),
     /// The names couldn't be read.
     Failed(String),
+}
+
+/// What the section does when the lock's state changes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StoreSync {
+    /// Show this, dropping any listing under way.
+    Show(StoreView),
+    /// Unlocked and not listed: show [`StoreView::Reading`] and list the
+    /// store.
+    List,
+    /// Unlocked and listed, or a listing under way: as it is.
+    Keep,
+}
+
+/// What the section does with the lock's `state`, given what it `shown`
+/// and whether a listing is under way.
+pub fn store_sync(state: &LockState, shown: &StoreView, listing: bool) -> StoreSync {
+    match state {
+        LockState::Locked | LockState::Refused(_) => StoreSync::Show(StoreView::Locked),
+        LockState::Unlocking { .. } => StoreSync::Show(StoreView::Unlocking),
+        LockState::Unavailable(why) => StoreSync::Show(StoreView::Unavailable(why.clone())),
+        LockState::Unlocked => match shown {
+            StoreView::Listed(_) => StoreSync::Keep,
+            StoreView::Reading | StoreView::Locked | StoreView::Unlocking | StoreView::Unavailable(_) | StoreView::Failed(_) => {
+                if listing { StoreSync::Keep } else { StoreSync::List }
+            }
+        },
+    }
+}
+
+/// What a listing of the store shows, and whether it found the store locked
+/// behind the lock's back (the shell then tells the lock, so Unlock works).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listing {
+    pub view: StoreView,
+    pub found_locked: bool,
+}
+
+/// The view a listing gives.
+pub fn after_listing(listed: Result<Vec<SecretName>, StoreError>) -> Listing {
+    let view = match listed {
+        Ok(names) => StoreView::Listed(names),
+        Err(StoreError::Locked) => return Listing { view: StoreView::Locked, found_locked: true },
+        Err(StoreError::Unavailable(why)) => StoreView::Unavailable(why),
+        Err(error @ (StoreError::Dismissed | StoreError::Undecryptable | StoreError::Failed(_))) => {
+            StoreView::Failed(format!("The store's secrets couldn't be listed: {error}"))
+        }
+    };
+    Listing { view, found_locked: false }
 }
 
 impl StoreView {
@@ -405,7 +457,13 @@ impl SecretsState {
             Btn::Edit => self.usable() && row.is_some(),
             // A listed store that lacks the name has nothing to delete.
             Btn::Delete => self.usable() && row.is_some_and(|row| !matches!(self.store, StoreView::Listed(_)) || row.stored),
-            Btn::Unlock => matches!(self.store, StoreView::Locked),
+            // While locked, or while the store is missing for a reason that
+            // can pass: Unlock then checks again.
+            Btn::Unlock => match &self.store {
+                StoreView::Locked => true,
+                StoreView::Unavailable(why) => why.passes(),
+                StoreView::Reading | StoreView::Listed(_) | StoreView::Unlocking | StoreView::Failed(_) => false,
+            },
             // The "Global mappings" field's own Save.
             Btn::Save => self.read_only.is_none() && self.global_dirty() && self.global_result().is_ok(),
             Btn::Duplicate
@@ -589,9 +647,14 @@ mod tests {
     #[test]
     fn a_variable_in_both_environment_and_secrets_is_a_clash() {
         let map = parse_mappings("OPENAI_API_KEY=openai GITHUB_TOKEN=github").unwrap();
-        let clash: Vec<String> = clashes(&map, ["OPENAI_API_KEY", "PATH"]).iter().map(|v| v.to_string()).collect();
+        let clash: Vec<String> = clashes(&map, ["OPENAI_API_KEY", "PATH"], false).iter().map(|v| v.to_string()).collect();
         assert_eq!(clash, ["OPENAI_API_KEY"]);
-        assert!(clashes(&map, ["PATH"]).is_empty());
+        assert!(clashes(&map, ["PATH"], false).is_empty());
+        // N6: where variables ignore case, another case clashes too.
+        assert!(clashes(&map, ["openai_api_key"], false).is_empty());
+        assert_eq!(clashes(&map, ["openai_api_key"], true).len(), 1);
+        assert!(secrets_field("OPENAI_API_KEY=openai", ["openai_api_key"], true).is_err());
+        assert!(secrets_field("OPENAI_API_KEY=openai", ["openai_api_key"], false).is_ok());
     }
 
     /// The spec's "Listing": the store's names and every mapped name,
@@ -619,6 +682,42 @@ mod tests {
 
     /// While locked the config's names are listed, none marked missing, and
     /// Unlock is offered; once unlocked the store's names join them.
+    /// S10: the lock's state as the section shows it, and when it lists.
+    #[test]
+    fn the_lock_decides_what_the_section_shows_and_when_it_lists() {
+        use crate::secrets::lock::UnlockFailure;
+        let listed = StoreView::Listed(vec![name("a")]);
+        for locked in [LockState::Locked, LockState::Refused(UnlockFailure::Dismissed)] {
+            assert_eq!(store_sync(&locked, &listed, false), StoreSync::Show(StoreView::Locked));
+        }
+        assert_eq!(
+            store_sync(&LockState::Unlocking { waiting: Vec::new() }, &listed, true),
+            StoreSync::Show(StoreView::Unlocking)
+        );
+        assert_eq!(
+            store_sync(&LockState::Unavailable(Unavailable::NoSecretService), &listed, false),
+            StoreSync::Show(StoreView::Unavailable(Unavailable::NoSecretService))
+        );
+        assert_eq!(store_sync(&LockState::Unlocked, &listed, false), StoreSync::Keep);
+        assert_eq!(store_sync(&LockState::Unlocked, &StoreView::Locked, false), StoreSync::List);
+        assert_eq!(store_sync(&LockState::Unlocked, &StoreView::Reading, true), StoreSync::Keep, "listing already");
+    }
+
+    /// S10 and B1: what a listing shows; one that found the store locked
+    /// says so, for the lock.
+    #[test]
+    fn a_listing_shows_the_names_or_why_not() {
+        assert_eq!(after_listing(Ok(vec![name("a")])), Listing { view: StoreView::Listed(vec![name("a")]), found_locked: false });
+        assert_eq!(after_listing(Err(StoreError::Locked)), Listing { view: StoreView::Locked, found_locked: true });
+        assert_eq!(
+            after_listing(Err(StoreError::Unavailable(Unavailable::NoSecretService))).view,
+            StoreView::Unavailable(Unavailable::NoSecretService)
+        );
+        let failed = after_listing(Err(StoreError::Failed("bus".into())));
+        assert_eq!(failed.view, StoreView::Failed("The store's secrets couldn't be listed: bus".into()));
+        assert!(!failed.found_locked);
+    }
+
     #[test]
     fn while_locked_only_the_configs_names_show() {
         let mut s = state(CONFIG);
@@ -640,8 +739,12 @@ mod tests {
     fn without_a_store_nothing_can_be_set_but_the_mappings_can() {
         let mut s = state(CONFIG);
         s.set_store(StoreView::Unavailable(Unavailable::NoSecretService));
-        assert!(!s.enabled(Btn::New) && !s.enabled(Btn::Edit) && !s.enabled(Btn::Delete) && !s.enabled(Btn::Unlock));
+        assert!(!s.enabled(Btn::New) && !s.enabled(Btn::Edit) && !s.enabled(Btn::Delete));
+        assert!(s.enabled(Btn::Unlock), "a reason that can pass: Unlock checks again");
         assert!(s.unavailable().is_some_and(|why| why.contains("Secret Service")));
+        s.set_store(StoreView::Unavailable(Unavailable::Unsupported));
+        assert!(!s.enabled(Btn::Unlock), "no store on this platform: nothing to check");
+        s.set_store(StoreView::Unavailable(Unavailable::NoSecretService));
         assert_eq!(s.rows().len(), 2);
         s.open_set();
         s.open_replace();

@@ -742,16 +742,19 @@ pub enum InputNode {
 
 /// A single-line input's node: named by its owner, its value the text, the
 /// placeholder kept apart, required when its form needs it answered; a
-/// search input's role for [`InputNode::Search`]. `None` for
-/// [`InputNode::Host`], whose owner carries the node.
+/// search input's role for [`InputNode::Search`], a password input's for a
+/// `masked` one (`text` is then its masks). `None` for [`InputNode::Host`],
+/// whose owner carries the node.
 pub fn text_input_semantics(
     node: InputNode,
     name: Option<&SharedString>,
     text: &str,
     placeholder: &SharedString,
     required: bool,
+    masked: bool,
 ) -> Option<Semantics> {
     let role = match node {
+        InputNode::Own if masked => Role::PasswordInput,
         InputNode::Own => Role::TextInput,
         InputNode::Search => Role::SearchInput,
         InputNode::Host => return None,
@@ -1077,6 +1080,21 @@ impl TextInput {
     }
 }
 
+/// The part of `asked` (byte offsets) a platform input method is handed
+/// by `text_for_range`: all of it, unless the input is `masked`, which hands
+/// only what lies in the text being composed (`marked`), so an IME's
+/// prediction and history never see a password's value, as a browser's
+/// password input keeps it from them. Commit still goes through
+/// `replace_text_in_range`. `None` hands nothing.
+fn ime_range(asked: Range<usize>, marked: Option<Range<usize>>, masked: bool) -> Option<Range<usize>> {
+    if !masked {
+        return Some(asked);
+    }
+    let marked = marked?;
+    let (start, end) = (asked.start.max(marked.start), asked.end.min(marked.end));
+    (start < end).then_some(start..end)
+}
+
 impl EntityInputHandler for TextInput {
     fn text_for_range(
         &mut self,
@@ -1085,7 +1103,8 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let range = self.state.range_from_utf16(&range_utf16);
+        let asked = self.state.range_from_utf16(&range_utf16);
+        let range = ime_range(asked, self.state.marked(), self.masked)?;
         actual_range.replace(self.state.range_to_utf16(&range));
         Some(self.state.text()[range].to_string())
     }
@@ -1201,7 +1220,7 @@ impl Render for TextInput {
             .child(TextInputElement { input: cx.entity() });
         // A fixed id: the entity's view scopes it.
         let shown = if self.masked { masked(self.state.text()) } else { self.state.text().to_string() };
-        match text_input_semantics(self.node, self.name.as_ref(), &shown, &self.placeholder, self.required) {
+        match text_input_semantics(self.node, self.name.as_ref(), &shown, &self.placeholder, self.required, self.masked) {
             Some(semantics) => input.id("ui-text-input").semantics(&semantics.error(self.error.clone())).into_any_element(),
             None => input.into_any_element(),
         }
@@ -1366,13 +1385,28 @@ mod tests {
     #[test]
     fn an_inputs_node_follows_who_carries_it() {
         let (name, placeholder) = (SharedString::from("Find"), SharedString::from("Find"));
-        let own = text_input_semantics(InputNode::Own, Some(&name), "abc", &placeholder, false).expect("a node");
+        let own = text_input_semantics(InputNode::Own, Some(&name), "abc", &placeholder, false, false).expect("a node");
         assert_eq!((own.role, own.name.as_deref(), own.state.required), (Role::TextInput, Some("Find"), None));
-        let search = text_input_semantics(InputNode::Search, Some(&name), "", &placeholder, false).expect("a node");
+        let search = text_input_semantics(InputNode::Search, Some(&name), "", &placeholder, false, false).expect("a node");
         assert_eq!(search.role, Role::SearchInput);
-        assert_eq!(text_input_semantics(InputNode::Host, Some(&name), "", &placeholder, true), None);
-        let required = text_input_semantics(InputNode::Own, Some(&name), "", &placeholder, true).expect("a node");
+        assert_eq!(text_input_semantics(InputNode::Host, Some(&name), "", &placeholder, true, false), None);
+        let required = text_input_semantics(InputNode::Own, Some(&name), "", &placeholder, true, false).expect("a node");
         assert_eq!(required.state.required, Some(true));
+        // N10: a masked input is a password input.
+        let password = text_input_semantics(InputNode::Own, Some(&name), "••", &placeholder, false, true).expect("a node");
+        assert_eq!(password.role, Role::PasswordInput);
+    }
+
+    /// S8: a masked input hands the input method only the text it is
+    /// composing, never the rest of its value; an unmasked one hands it
+    /// what it asks for.
+    #[test]
+    fn a_masked_input_hands_the_ime_only_its_composition() {
+        assert_eq!(ime_range(0..10, None, false), Some(0..10));
+        assert_eq!(ime_range(0..10, None, true), None, "no composition: nothing");
+        assert_eq!(ime_range(0..10, Some(4..6), true), Some(4..6), "only the marked text");
+        assert_eq!(ime_range(5..10, Some(4..6), true), Some(5..6));
+        assert_eq!(ime_range(7..10, Some(4..6), true), None, "outside the composition");
     }
 
     /// A limited input stops at its bytes: typing, a paste and a

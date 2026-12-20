@@ -37,6 +37,27 @@ pub fn target(name: &SecretName) -> String {
     format!("{TARGET_PREFIX}{name}")
 }
 
+/// The data a blob's AES-GCM tag also covers: its target and the layout's
+/// version, so a blob copied from one name to another, or read as another
+/// version, fails to authenticate.
+pub fn associated_data(name: &SecretName) -> Vec<u8> {
+    let mut data = target(name).into_bytes();
+    data.push(VERSION);
+    data
+}
+
+/// What a stored blob that isn't one means to a read: one from a newer
+/// Brindle is a failure that says so, so it isn't re-set (and lost) by
+/// this one; any other is undecryptable (re-set it).
+pub fn read_problem(problem: BlobProblem) -> super::StoreError {
+    match problem {
+        BlobProblem::Version(version) => {
+            super::StoreError::Failed(format!("the stored value was written by a newer Brindle (blob version {version})"))
+        }
+        BlobProblem::TooShort | BlobProblem::TooLong => super::StoreError::Undecryptable,
+    }
+}
+
 /// The secret a target names, or `None` for one that isn't Brindle's or
 /// whose name isn't valid.
 pub fn name_of(target: &str) -> Option<SecretName> {
@@ -134,5 +155,22 @@ mod tests {
         assert_eq!(name_of("other:openai"), None);
         assert_eq!(name_of("brindle-secret:bad name"), None);
         assert_eq!(MAX_VALUE, 2560 - 29);
+    }
+
+    /// N1: the tag covers the target and the version, so names' blobs
+    /// differ in what they authenticate.
+    #[test]
+    fn the_associated_data_names_the_target_and_the_version() {
+        let a = associated_data(&SecretName::parse("a").unwrap());
+        assert_eq!(a, b"brindle-secret:a\x01");
+        assert_ne!(a, associated_data(&SecretName::parse("b").unwrap()));
+    }
+
+    /// N2: a blob from a newer Brindle says so, rather than "re-set it".
+    #[test]
+    fn a_blob_from_a_newer_brindle_is_no_re_set() {
+        let newer = read_problem(BlobProblem::Version(2));
+        assert!(matches!(&newer, super::super::StoreError::Failed(why) if why.contains("newer Brindle")), "{newer:?}");
+        assert_eq!(read_problem(BlobProblem::TooShort), super::super::StoreError::Undecryptable);
     }
 }

@@ -20,9 +20,11 @@
 //! first, as the close and link confirmations are, because brindle-ui has no
 //! `AlertDialog` yet (OpenSpec change `ui-alert-dialog`).
 
+use std::sync::Arc;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
+    AnyElement, App, AppContext as _, AsyncWindowContext, ClickEvent, WeakEntity, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement, Render, StatefulInteractiveElement as _,
     Styled, Subscription, Window, div,
 };
@@ -33,11 +35,11 @@ use brindle_ui::{
     TextInputEvent,
 };
 
-use super::secrets_model::{self, Dialog as Open, FormProblem, Row, StoreView};
+use super::secrets_model::{self, Dialog as Open, FormProblem, Row, StoreSync, StoreView};
 use super::{Btn, Section, SettingsDialog, SettingsConfirm, field_name};
 use crate::pointer_hook::HitName;
 use crate::secrets::Secrets;
-use crate::secrets::lock::{LockState, Unavailable};
+use crate::secrets::lock::{self, Unavailable};
 use crate::secrets::names::{SecretName, SecretValue};
 use crate::secrets::store::{Store, StoreError};
 
@@ -164,7 +166,8 @@ impl SecretForm {
             (None, Some(input)) => input.read(cx).text().to_string(),
             (None, None) => String::new(),
         };
-        let length = self.value.read(cx).text().chars().count();
+        // Counted as the input masks it, a bullet per grapheme.
+        let length = brindle_ui::text_input::masked(self.value.read(cx).text()).chars().count();
         format!("name={name:?} value=masked({length}){}", if self.busy { " busy" } else { "" })
     }
 
@@ -359,6 +362,40 @@ impl Render for SecretDelete {
     }
 }
 
+// ---- the store, unlocked ----------------------------------------------------
+
+/// Runs `call` on the background executor once the store is unlocked (the
+/// one prompt every start shares, [`Secrets::unlocked`]). When the store
+/// turns out locked behind the lock's back (B1: a provider's own lock), it
+/// tells the lock and, as [`lock::asks_again`] decides, waits for the
+/// unlock and tries once more.
+async fn on_unlocked_store<T: Send + 'static>(
+    this: &WeakEntity<SettingsDialog>,
+    cx: &mut AsyncWindowContext,
+    call: impl Fn(&Store) -> Result<T, StoreError> + Send + Sync + 'static,
+) -> Result<T, StoreError> {
+    let gone = || StoreError::Failed("secrets were shut down".into());
+    let call = Arc::new(call);
+    let mut asked_again = false;
+    loop {
+        let unlocked = this.update(cx, |_, cx| Secrets::unlocked(cx)).map_err(|_| gone())?;
+        let store = match unlocked.await {
+            Ok(Ok(store)) => store,
+            Ok(Err(error)) => return Err(error),
+            Err(_) => return Err(gone()),
+        };
+        let run = call.clone();
+        let outcome = cx.background_executor().spawn(async move { run(&store) }).await;
+        match outcome {
+            Err(error) if !asked_again && lock::asks_again(&error) => {
+                asked_again = true;
+                this.update(cx, |_, cx| Secrets::store_found_locked(cx)).map_err(|_| gone())?;
+            }
+            outcome => return outcome,
+        }
+    }
+}
+
 // ---- the section ------------------------------------------------------------
 
 impl SettingsDialog {
@@ -480,29 +517,21 @@ impl SettingsDialog {
             self.model.secrets.set_store(StoreView::Unavailable(Unavailable::Unsupported));
             return;
         };
-        let (state, store) = {
+        let (sync, store) = {
             let secrets = secrets.read(cx);
-            (secrets.state().clone(), secrets.store().clone())
+            let sync = secrets_model::store_sync(secrets.state(), self.model.secrets.store(), self.secrets_listing.is_some());
+            (sync, secrets.store().clone())
         };
-        match state {
-            LockState::Locked | LockState::Refused(_) => {
+        match sync {
+            StoreSync::Show(view) => {
                 self.secrets_listing = None;
-                self.model.secrets.set_store(StoreView::Locked);
+                self.model.secrets.set_store(view);
             }
-            LockState::Unlocking { .. } => {
-                self.secrets_listing = None;
-                self.model.secrets.set_store(StoreView::Unlocking);
+            StoreSync::List => {
+                self.model.secrets.set_store(StoreView::Reading);
+                self.list_secrets(store, cx);
             }
-            LockState::Unavailable(why) => {
-                self.secrets_listing = None;
-                self.model.secrets.set_store(StoreView::Unavailable(why));
-            }
-            LockState::Unlocked => {
-                if !matches!(self.model.secrets.store(), StoreView::Listed(_)) && self.secrets_listing.is_none() {
-                    self.model.secrets.set_store(StoreView::Reading);
-                    self.list_secrets(store, cx);
-                }
-            }
+            StoreSync::Keep => {}
         }
     }
 
@@ -522,15 +551,11 @@ impl SettingsDialog {
             let listed = listing.await;
             this.update(cx, |this, cx| {
                 this.secrets_listing = None;
-                let view = match listed {
-                    Ok(names) => StoreView::Listed(names),
-                    Err(StoreError::Locked) => StoreView::Locked,
-                    Err(StoreError::Unavailable(why)) => StoreView::Unavailable(why),
-                    Err(error @ (StoreError::Dismissed | StoreError::Undecryptable | StoreError::Failed(_))) => {
-                        StoreView::Failed(format!("The store's secrets couldn't be listed: {error}"))
-                    }
-                };
-                this.model.secrets.set_store(view);
+                let listing = secrets_model::after_listing(listed);
+                this.model.secrets.set_store(listing.view);
+                if listing.found_locked {
+                    Secrets::store_found_locked(cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -550,15 +575,8 @@ impl SettingsDialog {
         cx: &mut Context<Self>,
     ) {
         form.update(cx, |form, cx| form.set_busy(true, cx));
-        let unlocked = Secrets::unlocked(cx);
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = match unlocked.await {
-                Ok(Ok(store)) => {
-                    cx.background_executor().spawn(async move { store.set(&name, &value) }).await
-                }
-                Ok(Err(error)) => Err(error),
-                Err(_) => Err(StoreError::Failed("secrets were shut down".into())),
-            };
+            let outcome = on_unlocked_store(&this, cx, move |store| store.set(&name, &value)).await;
             this.update_in(cx, |this, window, cx| match outcome {
                 Ok(()) => {
                     this.model.secrets.close_dialog();
@@ -578,13 +596,8 @@ impl SettingsDialog {
     fn delete_secret(&mut self, name: SecretName, window: &mut Window, cx: &mut Context<Self>) {
         self.model.secrets.close_dialog();
         self.changed(window, cx);
-        let unlocked = Secrets::unlocked(cx);
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = match unlocked.await {
-                Ok(Ok(store)) => cx.background_executor().spawn(async move { store.delete(&name) }).await,
-                Ok(Err(error)) => Err(error),
-                Err(_) => Err(StoreError::Failed("secrets were shut down".into())),
-            };
+            let outcome = on_unlocked_store(&this, cx, move |store| store.delete(&name)).await;
             this.update_in(cx, |this, window, cx| {
                 match outcome {
                     Ok(()) => this.model.error = None,

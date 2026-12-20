@@ -125,6 +125,20 @@ impl StandIn {
         self.0.lock().secrets.get(&name).map(|value| value.expose().to_string())
     }
 
+    /// The store locks itself behind Brindle's back, as a provider's idle
+    /// lock or a locker that bypasses logind does.
+    #[cfg(test)]
+    pub fn relock(&self) {
+        self.0.lock().locked = true;
+    }
+
+    /// A store that wasn't there is now, as a provider started after
+    /// Brindle is.
+    #[cfg(test)]
+    pub fn appear(&self) {
+        self.0.lock().unavailable = None;
+    }
+
     fn missing(state: &State) -> Result<(), Unavailable> {
         match state.unavailable {
             None => Ok(()),

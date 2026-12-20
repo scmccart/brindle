@@ -20,6 +20,8 @@ use crate::secrets::names::{SecretName, SecretValue};
 const APPLICATION: (&str, &str) = ("application", "brindle");
 /// The attribute naming the secret.
 const NAME: &str = "brindle-secret";
+/// The Secret Service's bus name.
+const SERVICE: &str = "org.freedesktop.secrets";
 
 /// The Secret Service, reached once and kept.
 pub struct OsStore {
@@ -77,13 +79,32 @@ impl OsStore {
         oo7::Keyring::host().await
     }
 
-    pub fn available(&self) -> Result<(), Unavailable> {
-        match self.with(async |_| Ok(())) {
-            Ok(()) => Ok(()),
-            Err(StoreError::Unavailable(why)) => Err(why),
-            // Reached, though the call failed: there is a store.
-            Err(StoreError::Dismissed | StoreError::Locked | StoreError::Undecryptable | StoreError::Failed(_)) => Ok(()),
+    /// The session bus (or the test's private one), for the availability
+    /// check alone.
+    async fn bus(&self) -> zbus::Result<zbus::Connection> {
+        #[cfg(test)]
+        if let Some(address) = &self.address {
+            return zbus::connection::Builder::address(address.as_str()).build().await;
         }
+        zbus::Connection::session().await
+    }
+
+    /// Whether a program owns the Secret Service's name, or the bus can
+    /// start one for it. Only asks the bus: it never reaches the keyring,
+    /// so it makes no collection and shows no prompt (OpenSpec change
+    /// `env-secrets`, S2 of its review), and it activates no provider.
+    pub fn available(&self) -> Result<(), Unavailable> {
+        futures::executor::block_on(async {
+            let Ok(connection) = self.bus().await else { return Err(Unavailable::NoSecretService) };
+            let asked = |error: zbus::Error| Unavailable::StoreFailed(format!("asking the session bus for the Secret Service: {error}"));
+            let bus = zbus::fdo::DBusProxy::new(&connection).await.map_err(asked)?;
+            let name = zbus::names::WellKnownName::from_static_str_unchecked(SERVICE);
+            if bus.name_has_owner(name.into()).await.map_err(|error| asked(error.into()))? {
+                return Ok(());
+            }
+            let activatable = bus.list_activatable_names().await.map_err(|error| asked(error.into()))?;
+            if activatable.iter().any(|name| name.as_str() == SERVICE) { Ok(()) } else { Err(Unavailable::NoSecretService) }
+        })
     }
 
     pub fn unlock(&self) -> Result<(), StoreError> {
@@ -111,10 +132,9 @@ impl OsStore {
         self.with(async |keyring| {
             let items = keyring.search_items(&attributes(name)).await?;
             let Some(item) = items.into_iter().next() else { return Ok(None) };
-            let secret = item.secret().await?;
-            // A value that isn't UTF-8 can't go in an environment.
-            Ok(Some(SecretValue::new(String::from_utf8_lossy(secret.as_bytes()).into_owned())))
+            Ok(Some(item.secret().await?))
         })
+        .and_then(|secret| secret.map(|secret| utf8_value(secret.as_bytes())).transpose())
     }
 
     pub fn set(&self, name: &SecretName, value: &SecretValue) -> Result<(), StoreError> {
@@ -128,6 +148,15 @@ impl OsStore {
 
     /// The provider keeps its own lock: nothing to forget.
     pub fn forget(&self) {}
+}
+
+/// A stored value as text: one that isn't UTF-8 can't go in an environment,
+/// and is unreadable rather than silently changed.
+fn utf8_value(bytes: &[u8]) -> Result<SecretValue, StoreError> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Ok(SecretValue::new(text.to_string())),
+        Err(_) => Err(StoreError::Failed("the stored value isn't UTF-8 text".into())),
+    }
 }
 
 /// The attributes of `name`'s item.
@@ -196,6 +225,9 @@ mod tests {
         let Some(bus) = support::Bus::start() else { return };
         let store = OsStore::on_bus(&bus.address);
         let name = SecretName::parse("brindle-test").unwrap();
+        // S2: the check asks the bus only; the keyring isn't reached yet.
+        assert_eq!(store.available(), Ok(()));
+        assert!(store.keyring.lock().is_none(), "the check reached the keyring");
         store.unlock().expect("unlock");
         store.set(&name, &SecretValue::new("sk-real".into())).expect("set");
         assert_eq!(store.list().expect("list"), std::slice::from_ref(&name));
@@ -205,6 +237,13 @@ mod tests {
         store.delete(&name).expect("delete");
         store.delete(&name).expect("a second delete");
         assert_eq!(store.get(&name).expect("get"), None);
+    }
+
+    /// N3: a value that isn't UTF-8 is unreadable, not silently changed.
+    #[test]
+    fn a_value_that_isnt_utf8_is_unreadable() {
+        assert_eq!(utf8_value(b"sk-1").map(|value| value.expose().to_string()), Ok("sk-1".into()));
+        assert!(matches!(utf8_value(&[0xff, 0xfe]), Err(StoreError::Failed(_))));
     }
 
     /// A bus with no Secret Service: no store.
@@ -219,6 +258,7 @@ mod tests {
         use std::process::{Child, Command, Stdio};
 
         use crate::test_support::bus::PrivateBus;
+        use crate::test_support::capability::{Capability, skip};
         use crate::test_support::wait;
 
         /// A private session bus, and a keyring on it when asked; the
@@ -244,7 +284,7 @@ mod tests {
 
             fn begin(keyring: bool) -> Option<Self> {
                 if keyring && (!installed("gnome-keyring-daemon") || !installed("busctl")) {
-                    eprintln!("skipped: needs gnome-keyring-daemon and busctl");
+                    skip(Capability::SecretService, "needs gnome-keyring-daemon and busctl");
                     return None;
                 }
                 let bus = PrivateBus::start("secrets-bus")?;
@@ -275,7 +315,7 @@ mod tests {
                     this.keyring = Some(daemon);
                     let address = this.address.clone();
                     if !wait::eventually(std::time::Duration::from_secs(10), || owner_of_secrets(&address)) {
-                        eprintln!("skipped: gnome-keyring-daemon didn't take the Secret Service's name");
+                        skip(Capability::SecretService, "gnome-keyring-daemon didn't take the Secret Service's name");
                         return None;
                     }
                 }

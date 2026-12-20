@@ -515,7 +515,7 @@ impl RemoteEditor {
         if let Some(dir) = cwd.as_deref().filter(|dir| !is_remote_dir(dir)) {
             errors.push(Invalid::at(Field::DefaultDir, format!("{dir:?} must start with / or ~")));
         }
-        let secrets = match super::secrets_model::secrets_field(self.values.text(Field::Secrets), []) {
+        let secrets = match super::secrets_model::secrets_field(self.values.text(Field::Secrets), [], false) {
             Ok(secrets) => secrets,
             Err(why) => {
                 errors.push(Invalid::at(Field::Secrets, why));

@@ -246,6 +246,43 @@ fn without_a_provider_the_section_says_why_and_still_edits_the_mappings() {
     assert!(w.config_text().starts_with("[secrets]\nGITHUB_TOKEN = \"github\"\nGH_TOKEN = \"github\"\n"), "{}", w.config_text());
 }
 
+/// S1: opening the section checks again, without a prompt, for a store
+/// that wasn't there; its Unlock checks too, while the reason can pass.
+#[test]
+fn opening_the_section_finds_a_provider_started_since() {
+    let mut missing = fixture(true, vec![Outcome::Accept]);
+    missing.unavailable = Some(Missing::NoSecretService);
+    let mut w = on_secrets(MAPPED, missing);
+    assert!(w.secrets_line().contains("state=unavailable"));
+    w.cx.update(|_, cx| crate::secrets::Secrets::global(cx).unwrap().read(cx).store().as_stand_in().unwrap().appear());
+    w.actions(&["settings_section_next", "settings_section_prev"]);
+    let shown = w.secrets_line();
+    assert!(shown.contains("state=locked"), "found, and locked: {shown}");
+    assert_eq!(w.prompts_shown(), 0, "the check prompts for nothing");
+    w.press_field("Unlock");
+    assert!(w.secrets_line().contains("state=listed"));
+}
+
+/// B1: the store locked itself behind the lock's back after the section
+/// listed it. Save finds it locked, asks for the one unlock, and stores the
+/// value once it succeeds.
+#[test]
+fn a_store_that_locked_itself_is_unlocked_again_by_save() {
+    let mut w = on_secrets(MAPPED, fixture(true, vec![Outcome::Accept]));
+    w.press_field("Unlock");
+    assert!(w.secrets_line().contains("state=listed"));
+    w.cx.update(|_, cx| crate::secrets::Secrets::global(cx).unwrap().read(cx).store().as_stand_in().unwrap().relock());
+    w.press_field("New");
+    w.send("brand-new");
+    w.keys("tab");
+    w.send("sk-9");
+    w.press_field("Save secret");
+    let shown = w.secrets_line();
+    assert!(shown.contains("dialog=\"none\""), "stored, and the form closed: {shown}");
+    assert_eq!(w.prompts_shown(), 2, "one more prompt");
+    assert_eq!(w.stored("brand-new").as_deref(), Some("sk-9"));
+}
+
 /// The Global mappings field marks an entry that isn't `VAR=secret-name`
 /// and refuses to save it.
 #[test]

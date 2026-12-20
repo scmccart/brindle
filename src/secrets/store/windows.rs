@@ -4,15 +4,23 @@
 //!
 //! - **The key:** Brindle's Hello key credential ([`blob::KEY_NAME`]),
 //!   opened, or made on first use, signs the fixed [`blob::CHALLENGE`];
-//!   PKCS#1 v1.5 signatures are deterministic, so the same key signs it to
-//!   the same bytes, and the AES key is their SHA-256 (CNG's `BCryptHash`).
-//!   A key just made signs twice and is refused when the two differ. The
-//!   derived key is kept in wiped memory until [`OsStore::forget`].
+//!   `RequestSignAsync` signs with RSASSA-PKCS1-v1_5 and SHA-256, which
+//!   Microsoft documents ("Windows Hello", Implementing Windows Hello) and
+//!   which is deterministic, so the same key signs it to the same bytes,
+//!   and the AES key is their SHA-256 (CNG's `BCryptHash`). The derived
+//!   key is kept in wiped memory until [`OsStore::forget`].
+//! - **Prompts:** an unlock signs once, so it is one Hello prompt. The
+//!   first, which also makes the key, may show two: `RequestCreateAsync`
+//!   verifies the person, and so does the sign. The API has no way to
+//!   make a key and sign in one verification.
 //! - **Values:** `BCryptEncrypt` with AES-GCM and a fresh 12-byte nonce per
-//!   write, laid out by [`blob`], written with `CredWriteW` under
-//!   `brindle-secret:<name>`, generic and `CRED_PERSIST_LOCAL_MACHINE`.
+//!   write, its tag also covering the target and the blob's version
+//!   ([`blob::associated_data`]), laid out by [`blob`], written with
+//!   `CredWriteW` under `brindle-secret:<name>`, generic and
+//!   `CRED_PERSIST_LOCAL_MACHINE`.
 //! - **Key loss:** a blob that fails to authenticate is
-//!   [`StoreError::Undecryptable`], never a panic (`railway R5`).
+//!   [`StoreError::Undecryptable`], never a panic (`railway R5`); one of a
+//!   newer blob version says so ([`blob::read_problem`]).
 //!
 //! What this module decides is in [`blob`], tested on every platform.
 
@@ -68,17 +76,8 @@ impl OsStore {
             return Ok(());
         }
         self.available().map_err(StoreError::Unavailable)?;
-        let (credential, made) = open_or_make()?;
+        let credential = open_or_make()?;
         let signature = sign(&credential)?;
-        if made {
-            // PKCS#1 v1.5 is deterministic: a key that signs the challenge
-            // two ways can't give the same AES key again.
-            if *sign(&credential)? != *signature {
-                return Err(StoreError::Unavailable(Unavailable::StoreFailed(
-                    "the Windows Hello key's signatures aren't deterministic".into(),
-                )));
-            }
-        }
         *kept = Some(sha256(&signature)?);
         Ok(())
     }
@@ -126,15 +125,21 @@ impl OsStore {
             Err(error) if error.code() == ERROR_NOT_FOUND.to_hresult() => return Ok(None),
             Err(error) => return Err(StoreError::Failed(format!("reading Credential Manager: {error}"))),
         }
-        // SAFETY: CredReadW gave a valid credential whose blob is that long.
+        // SAFETY: CredReadW gave a valid credential whose blob is that long;
+        // an empty one (another tool's credential with no password) may
+        // have a null blob, which is never made into a slice.
         let bytes = unsafe {
             let credential = &*read;
-            std::slice::from_raw_parts(credential.CredentialBlob, credential.CredentialBlobSize as usize).to_vec()
+            if credential.CredentialBlob.is_null() || credential.CredentialBlobSize == 0 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(credential.CredentialBlob, credential.CredentialBlobSize as usize).to_vec()
+            }
         };
         // SAFETY: the buffer CredReadW allocated, freed once.
         unsafe { CredFree(read as *const _) };
-        let sealed = blob::decode(&bytes).map_err(|_| StoreError::Undecryptable)?;
-        let plain = open_sealed(&key, &sealed)?;
+        let sealed = blob::decode(&bytes).map_err(blob::read_problem)?;
+        let plain = open_sealed(&key, &sealed, &blob::associated_data(name))?;
         let text = String::from_utf8(plain.to_vec()).map_err(|_| StoreError::Undecryptable)?;
         Ok(Some(SecretValue::new(text)))
     }
@@ -147,7 +152,7 @@ impl OsStore {
         let key = self.key()?;
         let mut nonce = [0u8; blob::NONCE];
         getrandom::fill(&mut nonce).map_err(|error| StoreError::Failed(format!("making a nonce: {error}")))?;
-        let sealed = seal(&key, nonce, value.expose().as_bytes())?;
+        let sealed = seal(&key, nonce, value.expose().as_bytes(), &blob::associated_data(name))?;
         let mut bytes = blob::encode(&sealed);
         let mut target: Vec<u16> = blob::target(name).encode_utf16().chain([0]).collect();
         let credential = CREDENTIALW {
@@ -184,14 +189,14 @@ impl OsStore {
     }
 }
 
-/// Brindle's Hello key, opened, or made when there is none (`true`).
-fn open_or_make() -> Result<(KeyCredential, bool), StoreError> {
+/// Brindle's Hello key, opened, or made when there is none.
+fn open_or_make() -> Result<KeyCredential, StoreError> {
     let name = HSTRING::from(blob::KEY_NAME);
     let failed = |what: &str, error: windows::core::Error| StoreError::Failed(format!("{what} the Windows Hello key: {error}"));
     let opened = KeyCredentialManager::OpenAsync(&name).and_then(|op| op.get()).map_err(|e| failed("opening", e))?;
     let status = opened.Status().map_err(|e| failed("opening", e))?;
     if status == KeyCredentialStatus::Success {
-        return Ok((opened.Credential().map_err(|e| failed("opening", e))?, false));
+        return opened.Credential().map_err(|e| failed("opening", e));
     }
     if status != KeyCredentialStatus::NotFound {
         return Err(status_error(status));
@@ -200,17 +205,18 @@ fn open_or_make() -> Result<(KeyCredential, bool), StoreError> {
         .and_then(|op| op.get())
         .map_err(|e| failed("making", e))?;
     match made.Status().map_err(|e| failed("making", e))? {
-        KeyCredentialStatus::Success => Ok((made.Credential().map_err(|e| failed("making", e))?, true)),
+        KeyCredentialStatus::Success => made.Credential().map_err(|e| failed("making", e)),
         other => Err(status_error(other)),
     }
 }
 
-/// `status`, which isn't success, in Brindle's terms.
+/// `status`, which isn't success, in Brindle's terms. Cancelling the Hello
+/// dialog, or choosing another sign-in option there (`UserPrefersPassword`),
+/// is a dismissal: Hello is set up, the person declined it this time. Only
+/// `IsSupportedAsync` answering false is no Hello ([`OsStore::available`]).
 fn status_error(status: KeyCredentialStatus) -> StoreError {
-    if status == KeyCredentialStatus::UserCanceled {
+    if status == KeyCredentialStatus::UserCanceled || status == KeyCredentialStatus::UserPrefersPassword {
         StoreError::Dismissed
-    } else if status == KeyCredentialStatus::UserPrefersPassword {
-        StoreError::Unavailable(Unavailable::NoWindowsHello)
     } else if status == KeyCredentialStatus::SecurityDeviceLocked {
         StoreError::Failed("the security device is locked".into())
     } else {
@@ -278,24 +284,32 @@ impl Drop for AesKey {
     }
 }
 
-/// The cipher mode's parameters over `nonce` and `tag`.
-fn mode_info(nonce: &mut [u8; blob::NONCE], tag: &mut [u8; blob::TAG]) -> BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO {
+/// The cipher mode's parameters over `nonce`, `tag` and the associated
+/// data `aad`, which the tag covers.
+fn mode_info(
+    nonce: &mut [u8; blob::NONCE],
+    tag: &mut [u8; blob::TAG],
+    aad: &mut [u8],
+) -> BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO {
     BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO {
         cbSize: std::mem::size_of::<BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO>() as u32,
         dwInfoVersion: BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO_VERSION,
         pbNonce: nonce.as_mut_ptr(),
         cbNonce: blob::NONCE as u32,
+        pbAuthData: aad.as_mut_ptr(),
+        cbAuthData: aad.len() as u32,
         pbTag: tag.as_mut_ptr(),
         cbTag: blob::TAG as u32,
         ..Default::default()
     }
 }
 
-/// `plain` encrypted under `key` with `nonce`.
-fn seal(key: &[u8; 32], mut nonce: [u8; blob::NONCE], plain: &[u8]) -> Result<Sealed, StoreError> {
+/// `plain` encrypted under `key` with `nonce`, its tag covering `aad`.
+fn seal(key: &[u8; 32], mut nonce: [u8; blob::NONCE], plain: &[u8], aad: &[u8]) -> Result<Sealed, StoreError> {
     let handle = AesKey::new(key)?;
     let mut tag = [0u8; blob::TAG];
-    let info = mode_info(&mut nonce, &mut tag);
+    let mut aad = aad.to_vec();
+    let info = mode_info(&mut nonce, &mut tag, &mut aad);
     let mut ciphertext = vec![0u8; plain.len()];
     let mut written = 0u32;
     // SAFETY: `info` points at `nonce` and `tag`, which outlive the call;
@@ -317,11 +331,12 @@ fn seal(key: &[u8; 32], mut nonce: [u8; blob::NONCE], plain: &[u8]) -> Result<Se
 }
 
 /// `sealed` decrypted under `key`: [`StoreError::Undecryptable`] when it
-/// fails to authenticate.
-fn open_sealed(key: &[u8; 32], sealed: &Sealed) -> Result<Zeroizing<Vec<u8>>, StoreError> {
+/// fails to authenticate, with `aad` too.
+fn open_sealed(key: &[u8; 32], sealed: &Sealed, aad: &[u8]) -> Result<Zeroizing<Vec<u8>>, StoreError> {
     let handle = AesKey::new(key)?;
     let (mut nonce, mut tag) = (sealed.nonce, sealed.tag);
-    let info = mode_info(&mut nonce, &mut tag);
+    let mut aad = aad.to_vec();
+    let info = mode_info(&mut nonce, &mut tag, &mut aad);
     let mut plain = Zeroizing::new(vec![0u8; sealed.ciphertext.len()]);
     let mut written = 0u32;
     // SAFETY: as in `seal`.
@@ -353,13 +368,17 @@ mod tests {
 
     #[test]
     fn a_value_sealed_under_a_key_opens_under_it_and_not_under_another() {
-        let sealed = seal(&KEY, [1; blob::NONCE], b"sk-123").expect("seal");
+        let a = blob::associated_data(&SecretName::parse("a").unwrap());
+        let b = blob::associated_data(&SecretName::parse("b").unwrap());
+        let sealed = seal(&KEY, [1; blob::NONCE], b"sk-123", &a).expect("seal");
         assert_ne!(sealed.ciphertext, b"sk-123");
         let stored = blob::encode(&sealed);
         assert!(!stored.windows(6).any(|w| w == b"sk-123"));
         let read = blob::decode(&stored).expect("decode");
-        assert_eq!(&*open_sealed(&KEY, &read).expect("open"), b"sk-123");
-        assert_eq!(open_sealed(&[0x43; 32], &read), Err(StoreError::Undecryptable));
+        assert_eq!(&*open_sealed(&KEY, &read, &a).expect("open"), b"sk-123");
+        assert_eq!(open_sealed(&[0x43; 32], &read, &a), Err(StoreError::Undecryptable));
+        // N1: a blob copied under another name doesn't open.
+        assert_eq!(open_sealed(&KEY, &read, &b), Err(StoreError::Undecryptable));
     }
 
     #[test]

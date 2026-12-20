@@ -633,6 +633,9 @@ pub struct Agent {
     /// The start's secrets on their way, while they are: dropped with the
     /// zone, or replaced by another start's, which drops the start.
     _secrets_wait: Option<Task<()>>,
+    /// The limit reader's secrets on their way, read without a prompt
+    /// ([`Agent::ask_quota`]).
+    _quota_secrets: Option<Task<()>>,
     _events: Task<()>,
     /// Hands the model `[agent]`'s tool policy on every config reload.
     _settings: Subscription,
@@ -921,6 +924,7 @@ impl Agent {
             actions_seen: None,
             actions_drawn: Vec::new(),
             _secrets_wait: None,
+            _quota_secrets: None,
             _events: Self::drain(events, taker, cx),
         }
     }
@@ -2404,7 +2408,7 @@ impl Agent {
     /// change `agents-usage-antigravity`, decision 4). A zone coming into
     /// view asks its host to read Antigravity's limits when due; one shown
     /// asks again when a turn ends.
-    pub fn set_shown(&mut self, shown: bool, now: EpochSeconds, cx: &App) {
+    pub fn set_shown(&mut self, shown: bool, now: EpochSeconds, cx: &mut Context<Self>) {
         let was = std::mem::replace(&mut self.shown, shown);
         self.quota_ask.set_program(&self.command);
         if shown && !was && self.quota_ask.shown(now) {
@@ -2459,9 +2463,30 @@ impl Agent {
         self.model.git_mut().sent(outcome);
     }
 
-    /// Asks for the agent's limits, naming the zone's profile's reader.
-    fn ask_quota(&mut self, now: EpochSeconds, cx: &App) {
-        let reader = self.profile_found(&Settings::get(cx).config).1.and_then(|profile| model::quota_reader(&profile));
+    /// Asks for the agent's limits, naming the zone's profile's reader. The
+    /// reader is a program Brindle starts under the profile, so it gets the
+    /// profile's secrets as any start does, read without a prompt: while
+    /// secrets are locked it runs without them (OpenSpec change
+    /// `env-secrets`).
+    fn ask_quota(&mut self, now: EpochSeconds, cx: &mut Context<Self>) {
+        let (reader, wanted) = {
+            let config = &Settings::get(cx).config;
+            let profile = self.profile_found(config).1;
+            let reader = profile.as_ref().and_then(model::quota_reader);
+            let wanted = profile.as_ref().filter(|_| reader.is_some()).and_then(|profile| start_secrets::wanted(config, profile, &self.host));
+            (reader, wanted)
+        };
+        let (Some(mut reader), Some(wanted)) = (reader.clone(), wanted) else { return self.send_quota(reader, now) };
+        let (here, answer) = start_secrets::ask_quietly(wanted, cx);
+        self._quota_secrets = Some(cx.spawn(async move |this, cx| {
+            let Ok(resolved) = answer.await else { return };
+            here.fill(&mut reader.env, &resolved);
+            this.update(cx, |this, _| this.send_quota(Some(reader), now)).ok();
+        }));
+    }
+
+    /// Sends the limits' ask.
+    fn send_quota(&mut self, reader: Option<QuotaReader>, now: EpochSeconds) {
         match self.through(|requests| requests.ask_quota(reader)) {
             Ok(_) => self.quota_ask.sent(now),
             // Asked again when next shown.

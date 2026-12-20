@@ -111,6 +111,15 @@ impl Here {
     }
 }
 
+/// Asks [`Secrets`], without a prompt, for what a program nobody started by
+/// hand wants (an Antigravity limit reader, OpenSpec change `env-secrets`):
+/// read while unlocked, else gone without ([`Secrets::resolve_quietly`]).
+/// It never waits for an unlock.
+pub fn ask_quietly(wanted: Wanted, cx: &mut App) -> (Here, oneshot::Receiver<Resolved>) {
+    let Wanted { wanted, ignore_case } = wanted;
+    (Here { waits: false, ignore_case }, Secrets::resolve_quietly(wanted, cx))
+}
+
 /// Asks [`Secrets`] for what a start sent from this thread wants, and
 /// gives the answer to come.
 pub fn ask_here(wanted: Wanted, cx: &mut App) -> (Here, oneshot::Receiver<Resolved>) {

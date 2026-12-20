@@ -71,11 +71,22 @@ Delete SHALL ask for confirmation, naming every mapping of the secret, then remo
 - **THEN** the store no longer holds `github`, and the list shows `github` marked missing (global `GITHUB_TOKEN`)
 
 ### Requirement: Secrets section without a store
-While secrets are unavailable, the Secrets section SHALL show the reason and disable Set, Replace and Delete. It SHALL still show the config's mappings and allow editing them. While secrets are locked, the section SHALL list the config's names, offer Unlock, and list the store's names once unlocked.
+While secrets are unavailable, the Secrets section SHALL show the reason and disable Set, Replace and Delete. It SHALL still show the config's mappings and allow editing them. Opening the section SHALL check again, without a prompt, whether the store is there, and while the reason can pass the section SHALL offer Unlock, which checks again. While secrets are locked, the section SHALL list the config's names, offer Unlock, and list the store's names once unlocked.
 
 #### Scenario: No provider
 - **WHEN** no Secret Service provider runs on Linux and the user opens the Secrets section
 - **THEN** the section says the secret store isn't available and why, and Set, Replace and Delete are disabled
+
+#### Scenario: Provider started since
+- **WHEN** secrets were unavailable because no provider ran, KeePassXC has started since, and the user opens the Secrets section
+- **THEN** the section shows secrets as locked with Unlock, and no prompt appears until the user chooses Unlock
+
+### Requirement: Secrets section with a store its provider locked
+When the section finds the store locked although secrets were unlocked (the provider locked it itself), it SHALL show secrets as locked and offer Unlock. A Save or Delete that finds it so SHALL ask for the unlock once and then complete.
+
+#### Scenario: Store locked by its provider
+- **WHEN** the section listed the store, the provider has locked it since, and the user saves a new secret
+- **THEN** one unlock prompt appears, and once it is passed the secret is stored
 
 ### Requirement: Secret mappings in the editors
 The profile editor and the remote editor SHALL each show a "Secrets" field beside the profile's "Environment" field, written `VAR=secret-name …` as "Environment" is written. The Secrets section's "Global mappings" field SHALL be written the same way. Invalid entries, and a variable also in the same scope's "Environment", SHALL be marked invalid and block saving. Saving SHALL write the scope's `secrets` table and keep the file's comments.

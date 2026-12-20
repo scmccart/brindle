@@ -67,6 +67,10 @@ pub fn warning_text(warning: &WindowWarning) -> String {
         WindowWarning::Locked(UnlockFailure::Failed(cause)) => {
             format!("Secrets are locked (the unlock failed: {cause}): programs start without them until they are unlocked")
         }
+        WindowWarning::Unavailable(why) if why.passes() => format!(
+            "Secrets aren't available: {}; programs start without them until a start or Unlock finds the store",
+            unavailable_reason(why)
+        ),
         WindowWarning::Unavailable(why) => {
             format!("Secrets aren't available: {}; programs start without them", unavailable_reason(why))
         }
@@ -126,6 +130,8 @@ mod tests {
         let hello = warning_text(&WindowWarning::Unavailable(Unavailable::NoWindowsHello));
         assert!(hello.contains("Windows Hello"), "{hello}");
         let service = warning_text(&WindowWarning::Unavailable(Unavailable::NoSecretService));
-        assert!(service.contains("Secret Service"), "{service}");
+        assert!(service.contains("Secret Service") && service.contains("Unlock finds"), "{service}");
+        let none = warning_text(&WindowWarning::Unavailable(Unavailable::Unsupported));
+        assert!(!none.contains("Unlock"), "{none}");
     }
 }

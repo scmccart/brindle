@@ -83,19 +83,36 @@ fn a_refused_prompt_warns_with_unlock_and_the_button_clears_it() {
     assert!(!w.palette_offers_unlock());
 }
 
-/// No store: the warning names why, without Unlock, and the palette
-/// doesn't offer Unlock Secrets.
+/// No store on a platform that has none: the warning names why, without
+/// Unlock, and the palette doesn't offer Unlock Secrets.
 #[test]
 fn no_store_warns_without_unlock() {
     let mut missing = fixture(Vec::new());
-    missing.unavailable = Some(Missing::NoSecretService);
+    missing.unavailable = Some(Missing::Unsupported);
     let mut w = window(missing);
     assert!(!w.start_wanting_a_secret(), "no store: the start doesn't wait");
     let warning = w.line("secrets").expect("the warning");
     assert!(warning.ends_with("unlock=false"), "{warning}");
-    assert!(warning.contains("Secret Service"), "{warning}");
+    assert!(warning.contains("no secret store"), "{warning}");
     assert!(!w.palette_offers_unlock(), "unavailable: no Unlock Secrets");
     assert_eq!(w.prompts(), 0);
+}
+
+/// No Secret Service (a provider not started yet): the warning offers
+/// Unlock, which checks again, and so does the palette (S1).
+#[test]
+fn no_secret_service_warns_with_unlock_that_checks_again() {
+    let mut missing = fixture(vec![Outcome::Accept]);
+    missing.unavailable = Some(Missing::NoSecretService);
+    let mut w = window(missing);
+    w.start_wanting_a_secret();
+    let warning = w.line("secrets").expect("the warning");
+    assert!(warning.contains("Secret Service") && warning.ends_with("unlock=true"), "{warning}");
+    assert!(w.palette_offers_unlock(), "a reason that can pass: Unlock Secrets is offered");
+    w.cx.update(|_, cx| Secrets::global(cx).unwrap().read(cx).store().as_stand_in().unwrap().appear());
+    w.press("unlock-secrets");
+    assert_eq!(w.prompts(), 1, "the store is there now: its prompt shows");
+    assert_eq!(w.line("secrets"), None, "unlocked: the warning went");
 }
 
 /// While the prompt shows (a start waits and the stand-in's prompt hasn't
