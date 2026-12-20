@@ -4,6 +4,21 @@
 //!
 //! Pure, so it builds and is tested on every platform.
 
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// An environment that prints as its names only, as `{"HOME", "PATH"}`:
+/// the `Debug` of every message that carries a program's environment uses
+/// it, so a value (a secret Brindle resolved, a token the user exported)
+/// never reaches a log or a dump.
+pub struct EnvNames<'a>(pub &'a BTreeMap<String, String>);
+
+impl fmt::Debug for EnvNames<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_set().entries(self.0.keys()).finish()
+    }
+}
+
 /// The environment block for `vars`: `name=value` entries in UTF-16, each
 /// NUL-terminated, sorted by name case-insensitively as `CreateProcessW`
 /// requires, and ended by one more NUL. The variables are used as given:
@@ -68,6 +83,13 @@ mod tests {
     fn environment_values_keep_non_ascii_text() {
         let block = environment_block([("NAME", "caf\u{e9} \u{1f600}")]);
         assert_eq!(entries(&block), ["NAME=caf\u{e9} \u{1f600}"]);
+    }
+
+    #[test]
+    fn an_environment_prints_its_names_and_no_value() {
+        let env = BTreeMap::from([("OPENAI_API_KEY".to_string(), "sk-123".to_string()), ("HOME".to_string(), "/h".to_string())]);
+        let printed = format!("{:?}", EnvNames(&env));
+        assert_eq!(printed, r#"{"HOME", "OPENAI_API_KEY"}"#);
     }
 
     #[test]

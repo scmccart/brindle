@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 
+use crate::secrets::names::{MapProblem, SecretMap, Written};
 use crate::theme::{Theme, builtin_theme};
 
 pub const DEFAULT_CONFIG: &str = include_str!("../assets/default-config.toml");
@@ -180,6 +181,9 @@ pub struct Config {
     pub profiles: Vec<Profile>,
     /// `[remotes.<name>]`: the remotes profiles name with `remote = "<name>"`.
     pub remotes: BTreeMap<RemoteName, Remote>,
+    /// `[secrets]`: variables every program gets from secrets in the store
+    /// (OpenSpec change `env-secrets`), under a remote's and a profile's.
+    pub secrets: SecretsTable,
     pub themes: BTreeMap<String, Theme>,
     /// Extra keybindings: `"ctrl-shift-x" = "action_name"`.
     pub keybindings: BTreeMap<String, String>,
@@ -206,6 +210,7 @@ impl Default for Config {
             server: ServerConfig::default(),
             profiles: Vec::new(),
             remotes: BTreeMap::new(),
+            secrets: SecretsTable::default(),
             themes: BTreeMap::new(),
             keybindings: BTreeMap::new(),
         }
@@ -633,6 +638,12 @@ pub struct Remote {
     /// value that isn't [`is_remote_dir`].
     #[serde(default)]
     pub cwd: Option<String>,
+    /// Variables every program on the remote gets from secrets in the
+    /// store on Brindle's machine (OpenSpec change `env-secrets`), over the
+    /// global `[secrets]` and under a profile's. Not part of how the remote
+    /// is reached.
+    #[serde(default)]
+    pub secrets: SecretsTable,
 }
 
 /// Whether `dir` names a directory on a remote host: absolute (`/…`), `~` or
@@ -645,7 +656,7 @@ pub fn is_remote_dir(dir: &str) -> bool {
 impl Remote {
     /// A remote that reaches `target` and has no other key set.
     pub fn new(target: RemoteTarget) -> Self {
-        Self { target, connect_at_launch: false, attachments_dir: None, cwd: None }
+        Self { target, connect_at_launch: false, attachments_dir: None, cwd: None, secrets: SecretsTable::default() }
     }
 
     /// The directory this remote's zones start in when nothing else names
@@ -838,6 +849,10 @@ pub struct Profile {
     /// Working directory. `~` is expanded. Defaults to the home directory.
     pub cwd: Option<String>,
     pub env: BTreeMap<String, String>,
+    /// Variables its programs get from secrets in the store (OpenSpec
+    /// change `env-secrets`), over the global and remote scopes; a variable
+    /// can't be in both this and `env`.
+    pub secrets: SecretsTable,
     /// Theme override for tabs opened with this profile.
     pub theme: Option<String>,
     /// Font size override.
@@ -1006,6 +1021,89 @@ pub fn check_option_entry(key: &str, value: &OptionSetting) -> Option<OptionEntr
     } else {
         None
     }
+}
+
+/// A scope's `secrets` table (OpenSpec change `env-secrets`): the global
+/// `[secrets]`, a remote's or a profile's, mapping variables to secret
+/// names. Reading it never fails; a table that isn't mappings keeps the
+/// first problem, which [`Config::parse`] turns into a config error naming
+/// the scope, so a parsed config's tables are all mappings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SecretsTable {
+    map: SecretMap,
+    problem: Option<MapProblem>,
+}
+
+impl SecretsTable {
+    /// The table's mappings (none while it has a problem, which a parsed
+    /// config's never has).
+    pub fn map(&self) -> &SecretMap {
+        &self.map
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    /// What isn't mappings in the table as written.
+    pub(crate) fn problem(&self) -> Option<&MapProblem> {
+        self.problem.as_ref()
+    }
+}
+
+impl From<SecretMap> for SecretsTable {
+    fn from(map: SecretMap) -> Self {
+        Self { map, problem: None }
+    }
+}
+
+impl<'de> Deserialize<'de> for SecretsTable {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        /// One value as written: a string, or what TOML calls its type.
+        struct Value(Written);
+        impl<'de> Deserialize<'de> for Value {
+            #[allow(
+                clippy::wildcard_enum_match_arm,
+                reason = "foreign enum: toml::Value, of which only a string is a secret's name"
+            )]
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+                let written = match toml::Value::deserialize(deserializer)? {
+                    toml::Value::String(text) => Written::Text(text),
+                    other => Written::Other(other.type_str()),
+                };
+                Ok(Value(written))
+            }
+        }
+        let written: BTreeMap<String, Value> = BTreeMap::deserialize(deserializer)?;
+        let written: BTreeMap<String, Written> = written.into_iter().map(|(var, Value(value))| (var, value)).collect();
+        Ok(match SecretMap::parse(&written) {
+            Ok(map) => Self { map, problem: None },
+            Err(problem) => Self { map: SecretMap::default(), problem: Some(problem) },
+        })
+    }
+}
+
+/// The first `secrets` table in `config` that isn't mappings, or a profile
+/// variable in both its `env` and its `secrets`, as a config error naming
+/// the scope and the variable.
+fn secrets_error(config: &Config) -> Option<String> {
+    if let Some(problem) = config.secrets.problem() {
+        return Some(format!("[secrets]: {problem}"));
+    }
+    for (name, remote) in &config.remotes {
+        if let Some(problem) = remote.secrets.problem() {
+            return Some(format!("remote {:?}: secrets: {problem}", name.as_str()));
+        }
+    }
+    for profile in &config.profiles {
+        if let Some(problem) = profile.secrets.problem() {
+            return Some(format!("profile {:?}: secrets: {problem}", profile.name));
+        }
+        if let Some((var, _)) = profile.secrets.map().iter().find(|(var, _)| profile.env.contains_key(var.as_str())) {
+            return Some(format!("profile {:?}: `{var}` is in both `env` and `secrets`", profile.name));
+        }
+    }
+    None
 }
 
 /// Why profile `profile`'s `options` can't be sent (decision 10): the
@@ -1255,6 +1353,9 @@ impl Config {
             bail!("profile {:?}: an agent profile needs a command", profile.name);
         }
         if let Some(error) = config.profiles.iter().find_map(options_error) {
+            bail!(error);
+        }
+        if let Some(error) = secrets_error(&config) {
             bail!(error);
         }
         let terminal_with_key = config.profiles.iter().find(|profile| {
@@ -2198,6 +2299,65 @@ mod tests {
         assert!(!profile.share_process());
         profile.set_share_process(None);
         assert!(profile.share_process());
+    }
+
+    /// The mappings a scope's table holds, as text.
+    fn mappings(table: &SecretsTable) -> Vec<(String, String)> {
+        table.map().to_strings().into_iter().collect()
+    }
+
+    /// `env-secrets` 3.1: the global `[secrets]`, a remote's and a
+    /// profile's `secrets` are read as mappings, absent being none.
+    #[test]
+    fn secrets_tables_are_read_at_each_scope() {
+        let config = parsed(
+            "[secrets]\nGITHUB_TOKEN = \"github\"\n\n\
+             [remotes.a8]\ntype = \"ssh\"\nhost = \"a8\"\nsecrets = { OPENAI_API_KEY = \"openai-work\" }\n\n\
+             [[profiles]]\nname = \"home\"\nremote = \"a8\"\nsecrets = { OPENAI_API_KEY = \"openai-personal\" }\n\n\
+             [[profiles]]\nname = \"plain\"\n",
+        )
+        .unwrap();
+        assert_eq!(mappings(&config.secrets), [("GITHUB_TOKEN".into(), "github".into())]);
+        let a8 = config.remote(&RemoteName::new("a8").unwrap()).unwrap();
+        assert_eq!(mappings(&a8.secrets), [("OPENAI_API_KEY".into(), "openai-work".into())]);
+        assert_eq!(mappings(&config.profiles[0].secrets), [("OPENAI_API_KEY".into(), "openai-personal".into())]);
+        assert!(config.profiles[1].secrets.is_empty());
+        assert!(parsed("").unwrap().secrets.is_empty());
+    }
+
+    /// `configuration`'s "Value instead of a name": a value that isn't a
+    /// name is an error naming the variable and the scope, and holds no
+    /// value; so is an invalid name or variable, at every scope.
+    #[test]
+    fn a_secrets_entry_that_isnt_a_mapping_is_an_error_naming_scope_and_variable() {
+        let error = format!("{:#}", parsed("[secrets]\nGITHUB_TOKEN = { value = \"ghp_1\" }").unwrap_err());
+        assert!(error.starts_with("[secrets]: `GITHUB_TOKEN`"), "{error}");
+        assert!(!error.contains("ghp_1"), "{error}");
+        let error = format!("{:#}", parsed("[secrets]\nGITHUB_TOKEN = 3").unwrap_err());
+        assert!(error.starts_with("[secrets]: `GITHUB_TOKEN` maps to a integer"), "{error}");
+        let error = format!("{:#}", parsed("[secrets]\nGITHUB_TOKEN = \"has space\"").unwrap_err());
+        assert!(error.starts_with("[secrets]: `GITHUB_TOKEN`"), "{error}");
+        let error = format!("{:#}", parsed("[secrets]\n\"A=B\" = \"github\"").unwrap_err());
+        assert!(error.starts_with("[secrets]: \"A=B\""), "{error}");
+        let error = format!("{:#}", parsed("[secrets]\n\"\" = \"github\"").unwrap_err());
+        assert!(error.starts_with("[secrets]: \"\""), "{error}");
+        let remote = "[remotes.a8]\ntype = \"ssh\"\nhost = \"a8\"\nsecrets = { KEY = \"no/slash\" }";
+        let error = format!("{:#}", parsed(remote).unwrap_err());
+        assert!(error.starts_with("remote \"a8\": secrets: `KEY`"), "{error}");
+        let profile = "[[profiles]]\nname = \"codex\"\nsecrets = { KEY = [\"a\"] }";
+        let error = format!("{:#}", parsed(profile).unwrap_err());
+        assert!(error.starts_with("profile \"codex\": secrets: `KEY`"), "{error}");
+    }
+
+    /// `configuration`'s "Both in one scope": a profile variable in both
+    /// `env` and `secrets` is an error naming the profile and the variable.
+    #[test]
+    fn a_variable_in_both_env_and_secrets_of_a_profile_is_an_error() {
+        let text = "[[profiles]]\nname = \"codex\"\nenv = { OPENAI_API_KEY = \"x\" }\nsecrets = { OPENAI_API_KEY = \"openai\" }";
+        let error = format!("{:#}", parsed(text).unwrap_err());
+        assert_eq!(error, "profile \"codex\": `OPENAI_API_KEY` is in both `env` and `secrets`");
+        // A plain value over a global mapping is no clash: scopes layer.
+        assert!(parsed("[secrets]\nMODEL_KEY = \"model\"\n\n[[profiles]]\nname = \"test\"\nenv = { MODEL_KEY = \"fake\" }").is_ok());
     }
 
     /// 1.1: the profile's `type` and its remote target's live apart: the

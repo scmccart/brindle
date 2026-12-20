@@ -85,6 +85,7 @@ use crate::server::{AgentStart, Host, SessionKey, Unsupported};
 use crate::settings::Settings;
 use crate::start_dir::remote_default;
 use crate::terminal::process::LOCAL_PATH_STYLE;
+use crate::terminal::start_secrets;
 use crate::zone_feed::pace::{self, Pace};
 use crate::zone_feed::ZoneEvent;
 use brindle_term_core::status::State;
@@ -629,6 +630,12 @@ pub struct Agent {
     /// The zone is shown: in the selected tab of an active window, as its
     /// workspace last said ([`Agent::set_shown`]).
     shown: bool,
+    /// The start's secrets on their way, while they are: dropped with the
+    /// zone, or replaced by another start's, which drops the start.
+    _secrets_wait: Option<Task<()>>,
+    /// The limit reader's secrets on their way, read without a prompt
+    /// ([`Agent::ask_quota`]).
+    _quota_secrets: Option<Task<()>>,
     _events: Task<()>,
     /// Hands the model `[agent]`'s tool policy on every config reload.
     _settings: Subscription,
@@ -777,10 +784,12 @@ impl Agent {
         // (`agents-option-flags` decisions 5, 7; `agents-option-memory`
         // decisions 3, 8).
         let starting = Self::starting_values(profile, starting.remembered, starting.launch);
+        let (asked, on_thread) = Self::ask_secrets(profile, host, cx);
         let request = {
             let (profile, host, options) = (profile.clone(), host.clone(), starting.clone());
             // Built on the session's thread, as a terminal's spawn request
-            // is: it reads Brindle's environment.
+            // is: it reads Brindle's environment, and waits there for the
+            // start's secrets.
             Box::new(move || {
                 let home = dirs::home_dir();
                 let request = agent_spawn_request(
@@ -794,12 +803,17 @@ impl Agent {
                     crate::session_env::LOCAL_ENV_IGNORES_CASE,
                     LOCAL_PATH_STYLE,
                 );
-                shape(AgentSpawnRequest { options, ..request }.keeping(keeping).suggesting(suggestions))
+                let mut request = shape(AgentSpawnRequest { options, ..request }.keeping(keeping).suggesting(suggestions));
+                if let Some(on_thread) = on_thread {
+                    on_thread.fill(&mut request.env)?;
+                }
+                Some(request)
             })
         };
         let connect = server_connect(crate::server::LocalServer::get(cx).clone());
         let link = connect(host.clone(), AgentStart::Spawn(request), sink);
         let mut agent = Self::linked(model, feed, link, profile, host, directory, connect, cx);
+        agent.wait_for_secrets(asked, cx);
         // The start's clock begins here, with the request (`agents-fast-start`,
         // decision 11); the list's first item is its connecting step.
         let endpoint = (!host.is_local()).then(|| host.name());
@@ -909,6 +923,8 @@ impl Agent {
             draw_timer: None,
             actions_seen: None,
             actions_drawn: Vec::new(),
+            _secrets_wait: None,
+            _quota_secrets: None,
             _events: Self::drain(events, taker, cx),
         }
     }
@@ -960,7 +976,79 @@ impl Agent {
     /// `AGENT_RESTART` with `profile`'s command, arguments and environment,
     /// built as a new zone's are; the zone says the agent is starting.
     fn restart(&mut self, profile: &Profile, cx: &mut Context<Self>) {
-        let request = self.restart_request(profile, cx);
+        self.with_restart(profile.clone(), |this, request, cx| this.send_restart(request, cx), cx);
+    }
+
+    /// Hands `then` `profile`'s restart request with the start's secrets
+    /// laid over its environment: at once when it wants none, else once
+    /// they come, the zone saying meanwhile that it waits for them
+    /// (OpenSpec change `env-secrets`).
+    fn with_restart(
+        &mut self,
+        profile: Profile,
+        then: impl FnOnce(&mut Self, AgentRestartRequest, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(wanted) = start_secrets::wanted(&Settings::get(cx).config, &profile, &self.host) else {
+            let request = self.restart_request(&profile, cx);
+            return then(self, request, cx);
+        };
+        let (here, answer) = start_secrets::ask_here(wanted, cx);
+        if here.waits {
+            self.note(crate::secrets::notices::WAITING, cx);
+        }
+        self._secrets_wait = Some(cx.spawn(async move |this, cx| {
+            let Ok(resolved) = answer.await else { return };
+            this.update(cx, |this, cx| {
+                this.secrets_answered(start_secrets::Here::unset_line(&resolved).as_deref(), cx);
+                let mut request = this.restart_request(&profile, cx);
+                here.fill(&mut request.env, &resolved);
+                then(this, request, cx);
+            })
+            .ok();
+        }));
+    }
+
+    /// Asks for the secrets a start of `profile` on `host` wants: what the
+    /// session's thread waits on, and what [`Self::wait_for_secrets`] then
+    /// passes on; none when it wants none.
+    fn ask_secrets(
+        profile: &Profile,
+        host: &Host,
+        cx: &mut Context<Self>,
+    ) -> (Option<start_secrets::Asked>, Option<start_secrets::OnThread>) {
+        match start_secrets::wanted(&Settings::get(cx).config, profile, host) {
+            Some(wanted) => {
+                let (asked, on_thread) = start_secrets::ask(wanted, cx);
+                (Some(asked), Some(on_thread))
+            }
+            None => (None, None),
+        }
+    }
+
+    /// Shows the waiting line while the start's secrets are to come, and
+    /// passes them on to its session's thread when they do.
+    fn wait_for_secrets(&mut self, asked: Option<start_secrets::Asked>, cx: &mut Context<Self>) {
+        let Some(asked) = asked else { return };
+        if asked.waits {
+            self.note(crate::secrets::notices::WAITING, cx);
+        }
+        let answered = |this: &mut Self, line: Option<&str>, cx: &mut Context<Self>| this.secrets_answered(line, cx);
+        self._secrets_wait = Some(start_secrets::forward(asked, answered, cx));
+    }
+
+    /// The start's secrets came: the waiting line goes, and `line` (the
+    /// variables it goes without) shows in its place.
+    fn secrets_answered(&mut self, line: Option<&str>, cx: &mut Context<Self>) {
+        self.model.clear_note(crate::secrets::notices::WAITING);
+        if let Some(line) = line {
+            self.model.set_note(line);
+        }
+        cx.notify();
+    }
+
+    /// Sends `request`, a restart; the zone says the agent is starting.
+    fn send_restart(&mut self, request: AgentRestartRequest, cx: &mut Context<Self>) {
         self.command = request.command.clone();
         match self.through(|requests| requests.restart(request)) {
             Ok(req) => {
@@ -1045,8 +1133,10 @@ impl Agent {
         feed.shared.lock().start_over();
         let keeping = spawn::Keeping::of(&self.host, &Settings::get(cx).config);
         let suggestions = written_suggestions(cx);
+        let host = self.host.clone();
+        let (asked, on_thread) = Self::ask_secrets(profile, &host, cx);
         let request = {
-            let (profile, host, cwd, options) = (profile.clone(), self.host.clone(), directory.clone(), starting.clone());
+            let (profile, cwd, options) = (profile.clone(), directory.clone(), starting.clone());
             // On the session's thread, as a new zone's start.
             Box::new(move || {
                 let home = dirs::home_dir();
@@ -1061,10 +1151,15 @@ impl Agent {
                     crate::session_env::LOCAL_ENV_IGNORES_CASE,
                     LOCAL_PATH_STYLE,
                 );
-                shape(AgentSpawnRequest { options, ..request }.keeping(keeping).suggesting(suggestions))
+                let mut request = shape(AgentSpawnRequest { options, ..request }.keeping(keeping).suggesting(suggestions));
+                if let Some(on_thread) = on_thread {
+                    on_thread.fill(&mut request.env)?;
+                }
+                Some(request)
             })
         };
         let link = (self.connect)(self.host.clone(), AgentStart::Spawn(request), sink);
+        self.wait_for_secrets(asked, cx);
         self.command = profile.command.clone().unwrap_or_default();
         self.model.set_command(agent_command(profile, &self.host));
         self.model.set_directory(Some(directory.to_string_lossy().into_owned()));
@@ -1738,11 +1833,17 @@ impl Agent {
     /// zone of the profile would run, should the agent refuse a second
     /// conversation; a refusal goes to the window's notice line.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
-        let restart = self.profile_found(&Settings::get(cx).config).1.map(|profile| self.restart_request(&profile, cx));
-        // Its steps show once the agent starts the new conversation; a
-        // clear not sent or refused drops them.
-        self.model.begin_clear(cx.background_executor().now());
-        self.send(Sent::Clear, |requests| requests.clear(restart), cx);
+        let send = |this: &mut Self, restart: Option<AgentRestartRequest>, cx: &mut Context<Self>| {
+            // Its steps show once the agent starts the new conversation; a
+            // clear not sent or refused drops them.
+            this.model.begin_clear(cx.background_executor().now());
+            this.send(Sent::Clear, |requests| requests.clear(restart), cx);
+        };
+        // The restart it carries gets the start's secrets, as a restart's.
+        match self.profile_found(&Settings::get(cx).config).1 {
+            Some(profile) => self.with_restart(profile, move |this, restart, cx| send(this, Some(restart), cx), cx),
+            None => send(self, None, cx),
+        }
     }
 
     /// Renames the conversation `title` (`/rename TITLE`, decision 7): the
@@ -2307,7 +2408,7 @@ impl Agent {
     /// change `agents-usage-antigravity`, decision 4). A zone coming into
     /// view asks its host to read Antigravity's limits when due; one shown
     /// asks again when a turn ends.
-    pub fn set_shown(&mut self, shown: bool, now: EpochSeconds, cx: &App) {
+    pub fn set_shown(&mut self, shown: bool, now: EpochSeconds, cx: &mut Context<Self>) {
         let was = std::mem::replace(&mut self.shown, shown);
         self.quota_ask.set_program(&self.command);
         if shown && !was && self.quota_ask.shown(now) {
@@ -2362,9 +2463,30 @@ impl Agent {
         self.model.git_mut().sent(outcome);
     }
 
-    /// Asks for the agent's limits, naming the zone's profile's reader.
-    fn ask_quota(&mut self, now: EpochSeconds, cx: &App) {
-        let reader = self.profile_found(&Settings::get(cx).config).1.and_then(|profile| model::quota_reader(&profile));
+    /// Asks for the agent's limits, naming the zone's profile's reader. The
+    /// reader is a program Brindle starts under the profile, so it gets the
+    /// profile's secrets as any start does, read without a prompt: while
+    /// secrets are locked it runs without them (OpenSpec change
+    /// `env-secrets`).
+    fn ask_quota(&mut self, now: EpochSeconds, cx: &mut Context<Self>) {
+        let (reader, wanted) = {
+            let config = &Settings::get(cx).config;
+            let profile = self.profile_found(config).1;
+            let reader = profile.as_ref().and_then(model::quota_reader);
+            let wanted = profile.as_ref().filter(|_| reader.is_some()).and_then(|profile| start_secrets::wanted(config, profile, &self.host));
+            (reader, wanted)
+        };
+        let (Some(mut reader), Some(wanted)) = (reader.clone(), wanted) else { return self.send_quota(reader, now) };
+        let (here, answer) = start_secrets::ask_quietly(wanted, cx);
+        self._quota_secrets = Some(cx.spawn(async move |this, cx| {
+            let Ok(resolved) = answer.await else { return };
+            here.fill(&mut reader.env, &resolved);
+            this.update(cx, |this, _| this.send_quota(Some(reader), now)).ok();
+        }));
+    }
+
+    /// Sends the limits' ask.
+    fn send_quota(&mut self, reader: Option<QuotaReader>, now: EpochSeconds) {
         match self.through(|requests| requests.ask_quota(reader)) {
             Ok(_) => self.quota_ask.sent(now),
             // Asked again when next shown.

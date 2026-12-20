@@ -93,8 +93,8 @@ pub fn not_installed(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// A theme previewed in the settings dialog (down in its Theme list, two
-/// sections on from Profiles, past Remotes, selects `e2e-alt`) is the dump's
+/// A theme previewed in the settings dialog (down in its Theme list, three
+/// sections on from Profiles, past Remotes and Secrets, selects `e2e-alt`) is the dump's
 /// icon, and the installed file keeps the config theme's colours.
 pub fn preview(ctx: &Ctx) -> Result<Outcome> {
     let data = desktop_dir(ctx);
@@ -103,6 +103,7 @@ pub fn preview(ctx: &Ctx) -> Result<Outcome> {
     let tile = format!("tile={},", theme::ALT_BACKGROUND.hex());
     let out = Run::new(ctx, "run")
         .action("open_settings")
+        .action("settings_section_next")
         .action("settings_section_next")
         .action("settings_section_next")
         .action("settings_down")

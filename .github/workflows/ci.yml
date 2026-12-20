@@ -96,7 +96,7 @@ jobs:
         run: |
           sudo apt-get update
           # shellcheck disable=SC2086 # a list of packages
-          sudo apt-get install -y --no-install-recommends $BUILD_PACKAGES
+          sudo apt-get install -y --no-install-recommends $BUILD_PACKAGES dbus-daemon gnome-keyring
       - name: Install Rust
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -124,8 +124,10 @@ jobs:
           # The runner builds debug binaries, which list their fault switches,
           # and --workspace builds the helper and the fake agent beside the
           # test executables; the runner has git, which the git state tests
-          # run in temporary repositories.
-          BRINDLE_TEST_REQUIRE: fault-switches,built-helpers,git
+          # run in temporary repositories; it installs dbus-daemon and
+          # gnome-keyring above, for the secret store's and the fake
+          # logind's real-process tests.
+          BRINDLE_TEST_REQUIRE: fault-switches,built-helpers,git,secret-service
       - name: Tests skipped for want of a capability
         if: always()
         run: cat target/tmp/skipped.log 2>/dev/null || echo "none"

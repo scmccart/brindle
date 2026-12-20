@@ -337,7 +337,7 @@ fn fake_connect(
 ) -> Connect {
     Box::new(move |_host, start, mut sink| {
         let start = match start {
-            AgentStart::Spawn(request) => Start::Spawn(Box::new(request())),
+            AgentStart::Spawn(request) => Start::Spawn(Box::new(request().expect("a start that wasn't dropped"))),
             AgentStart::Attach { session, .. } => Start::Attach(session),
         };
         starts.borrow_mut().push(start);

@@ -118,13 +118,14 @@ impl Phase {
 enum Start {
     /// What to spawn, said on the session's thread once it is connected:
     /// saying it may mean looking at this machine (whether the directory
-    /// to start in exists), which must not hold up the thread that opened
-    /// the tab.
-    Spawn(Box<dyn FnOnce() -> SpawnRequest + Send>),
+    /// to start in exists) or waiting for the start's secrets (OpenSpec
+    /// change `env-secrets`), which must not hold up the thread that
+    /// opened the tab. `None`: the start was dropped while it waited.
+    Spawn(Box<dyn FnOnce() -> Option<SpawnRequest> + Send>),
     /// An agent session's start (`SPAWN_AGENT`), said on the session's
     /// thread as a spawn's is. The connection's writer checks the link's
     /// protocol first ([`agent_start`](crate::server::agent::agent_start)).
-    SpawnAgent(Box<dyn FnOnce() -> AgentSpawnRequest + Send>),
+    SpawnAgent(Box<dyn FnOnce() -> Option<AgentSpawnRequest> + Send>),
     Attach(AttachRequest),
 }
 
@@ -163,6 +164,18 @@ impl Session {
         request: impl FnOnce() -> SpawnRequest + Send + 'static,
         sink: Box<dyn SessionSink>,
     ) -> Self {
+        Self::start_waiting(connect, move || Some(request()), sink)
+    }
+
+    /// [`Session::start`] for a `request` that may wait on the session's
+    /// thread (for the start's secrets) and give none when the start was
+    /// dropped meanwhile: then nothing is spawned. A tab closed while it
+    /// waited spawns nothing either.
+    pub fn start_waiting(
+        connect: impl FnOnce() -> Result<Arc<Connection>> + Send + 'static,
+        request: impl FnOnce() -> Option<SpawnRequest> + Send + 'static,
+        sink: Box<dyn SessionSink>,
+    ) -> Self {
         Self::begin(connect, Start::Spawn(Box::new(request)), sink, StartDelay::Switch)
     }
 
@@ -185,7 +198,7 @@ impl Session {
     pub fn start_agent(
         host: Host,
         local: LocalServer,
-        request: impl FnOnce() -> AgentSpawnRequest + Send + 'static,
+        request: impl FnOnce() -> Option<AgentSpawnRequest> + Send + 'static,
         sink: Box<dyn SessionSink>,
     ) -> Self {
         Self::begin(move || super::shared(&host, &local), Start::SpawnAgent(Box::new(request)), sink, StartDelay::Switch)
@@ -199,7 +212,7 @@ impl Session {
         request: AgentSpawnRequest,
         sink: Box<dyn SessionSink>,
     ) -> Self {
-        Self::begin(connect, Start::SpawnAgent(Box::new(move || request)), sink, StartDelay::Switch)
+        Self::begin(connect, Start::SpawnAgent(Box::new(move || Some(request))), sink, StartDelay::Switch)
     }
 
     /// [`Session::start_agent_with`], its thread holding the session
@@ -212,7 +225,7 @@ impl Session {
         sink: Box<dyn SessionSink>,
         delay: std::time::Duration,
     ) -> Self {
-        Self::begin(connect, Start::SpawnAgent(Box::new(move || request)), sink, StartDelay::Fixed(delay))
+        Self::begin(connect, Start::SpawnAgent(Box::new(move || Some(request))), sink, StartDelay::Fixed(delay))
     }
 
     /// Attaches a detached session on `host`, through the process's
@@ -689,13 +702,22 @@ fn run(
         // A tab closed while connecting needs no session: a spawn doesn't
         // start one, and an attach leaves it detached.
         Ok(_) if left() => Err(anyhow::anyhow!("closed before it started")),
+        // A request may wait (for the start's secrets), so a tab closed
+        // meanwhile, or a start dropped, spawns nothing.
         Ok(connection) => match start {
-            Start::Spawn(request) => connection.spawn(request(), sink.clone(), Some(abandon)),
-            Start::SpawnAgent(request) => {
-                let request = request();
-                let command = request.command.clone();
-                connection.spawn_agent(request, sink.clone(), Some(abandon)).map_err(|error| agent_refused(error, command))
-            }
+            Start::Spawn(request) => match request() {
+                Some(request) if !left() => connection.spawn(request, sink.clone(), Some(abandon)),
+                Some(_) | None => Err(anyhow::anyhow!("closed before it started")),
+            },
+            Start::SpawnAgent(request) => match request() {
+                Some(request) if !left() => {
+                    let command = request.command.clone();
+                    connection
+                        .spawn_agent(request, sink.clone(), Some(abandon))
+                        .map_err(|error| agent_refused(error, command))
+                }
+                Some(_) | None => Err(anyhow::anyhow!("closed before it started")),
+            },
             Start::Attach(request) => connection.attach(request, sink.clone(), Some(abandon)),
         },
     };

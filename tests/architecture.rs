@@ -1473,6 +1473,11 @@ const PURE_MODULES: &[&str] = &[
     "src/tab_note.rs",
     "src/pointer_hook.rs",
     "src/session_env/mod.rs",
+    "src/secrets/names.rs",
+    "src/secrets/plan.rs",
+    "src/secrets/lock.rs",
+    "src/secrets/notices.rs",
+    "src/secrets/store/blob.rs",
     "src/zone_feed/events.rs",
     "src/terminal/keys.rs",
     "src/terminal/mouse.rs",
@@ -1872,6 +1877,11 @@ const SEAMS: &[&str] = &[
     "src/links.rs",
     // small Windows helpers
     "src/win.rs",
+    // the secret store, and workstation-lock events
+    "src/secrets/store.rs",
+    "src/secrets/store/",
+    "src/secrets/session_lock.rs",
+    "src/secrets/session_lock/",
     // the background indicator: its icon, fallback notification, detached start, Windows copy and theme
     "src/tray/sys/",
     // the relay, which runs on Linux only
@@ -3560,6 +3570,7 @@ const APP_BANDS: &[(&str, usize)] = &[
     ("settings", 7),
     ("theme", 7),
     ("win", 7),
+    ("secrets", 7),
 ];
 
 /// `docs/architecture/ports-and-adapters.md` R15's band assignment for
@@ -4402,11 +4413,15 @@ fn styling_lines(text: &str) -> Vec<usize> {
 
 /// The views `design R5` binds; the rest are on the exceptions table in
 /// `docs/architecture/README.md` until they are next changed.
-const COMPOSING_VIEWS: [&str; 3] =
-    ["src/agent/view.rs", "src/settings_dialog/remotes_view.rs", "src/settings_dialog/usage.rs"];
+const COMPOSING_VIEWS: [&str; 4] = [
+    "src/agent/view.rs",
+    "src/settings_dialog/remotes_view.rs",
+    "src/settings_dialog/secrets.rs",
+    "src/settings_dialog/usage.rs",
+];
 
-/// design R5: the agent view and the settings dialog's Remotes and Usage
-/// sections compose `brindle-ui` components and set no styling of their own.
+/// design R5: the agent view and the settings dialog's Remotes, Secrets, and
+/// Usage sections compose `brindle-ui` components and set no styling of their own.
 #[test]
 fn agent_views_compose_only() {
     let mut files: Vec<PathBuf> = COMPOSING_VIEWS.iter().map(PathBuf::from).collect();

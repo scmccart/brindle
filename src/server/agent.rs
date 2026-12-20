@@ -135,8 +135,43 @@ impl Keeping {
     }
 }
 
+/// A `Debug` for a request that carries a program's environment, which
+/// holds resolved secret values once they are filled in: it prints the
+/// environment's names and never its values (OpenSpec change
+/// `env-secrets`, decision 6), as the wire messages' do. Every field is
+/// named, so a new one fails to compile until it is added here.
+macro_rules! debug_without_env_values {
+    ($ty:ident { $($field:ident),* $(,)? }) => {
+        impl std::fmt::Debug for $ty {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                let Self { env, $($field),* } = self;
+                f.debug_struct(stringify!($ty))
+                    $(.field(stringify!($field), $field))*
+                    .field("env", &brindle_remote_protocol::environment::EnvNames(env))
+                    .finish()
+            }
+        }
+    };
+}
+
+debug_without_env_values!(AgentSpawnRequest {
+    command,
+    args,
+    cwd,
+    profile,
+    conversation,
+    start,
+    keeping,
+    options,
+    terminals,
+    cwd_required,
+    suggestions,
+    alone,
+});
+debug_without_env_values!(AgentRestartRequest { command, args, terminals, suggestions, alone });
+
 /// An agent session's start, as `SPAWN_AGENT` sends it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AgentSpawnRequest {
     /// The profile's command (an agent profile always has one: the config
     /// is refused without it).
@@ -258,7 +293,7 @@ impl AgentSpawnRequest {
 /// An ended agent's restart, as `AGENT_RESTART` sends it: built from the
 /// profile as a new zone's start is (`agent_spawn_request`, then
 /// [`AgentSpawnRequest::restart`]), so the environment rules are one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AgentRestartRequest {
     pub command: String,
     pub args: Vec<String>,
@@ -368,6 +403,31 @@ mod tests {
         assert_eq!(of(&gone), keeping(None));
         let defaults = Config::default();
         assert_eq!(Keeping::of(&Host::Local, &defaults), Keeping { dir: None, keep_days: Some(14) });
+    }
+
+    /// S7: a request's Debug names the environment's variables and never
+    /// their values, which hold resolved secrets once filled in.
+    #[test]
+    fn a_requests_debug_holds_no_environment_value() {
+        let spawn = AgentSpawnRequest {
+            command: "fake-acp".into(),
+            args: Vec::new(),
+            cwd: None,
+            env: BTreeMap::from([("OPENAI_API_KEY".into(), "sk-secret-value".into())]),
+            profile: "Fake".into(),
+            conversation: None,
+            start: None,
+            keeping: Keeping::default(),
+            options: Vec::new(),
+            terminals: false,
+            cwd_required: false,
+            suggestions: Suggestions::On,
+            alone: false,
+        };
+        let printed = format!("{spawn:?} {:?}", spawn.clone().restart());
+        assert!(printed.contains("OPENAI_API_KEY"), "{printed}");
+        assert!(!printed.contains("sk-secret-value"), "{printed}");
+        assert!(printed.contains("AgentSpawnRequest") && printed.contains("AgentRestartRequest"), "{printed}");
     }
 
     #[test]

@@ -21,6 +21,10 @@ available) and its Direct3D 11 renderer on Windows.
   when you move by keyboard), and close a zone with ctrl-shift-x.
 - **Profiles**: command, args, working directory, environment, theme and font size per
   profile, editable in the settings dialog.
+- **Secrets**: API keys and tokens kept in the operating system's store (the Secret
+  Service on Linux, Windows Hello and Credential Manager on Windows), mapped to
+  environment variables per profile, remote or globally, and never written to a
+  file. See [Secrets](#secrets).
 - **Agent tabs**: a profile with `type = "agent"` runs an ACP (Agent Client
   Protocol) agent in the terminal server and shows its conversation in a zone:
   prompts, a queued prompt, tool calls, permission requests and thoughts, kept
@@ -783,6 +787,7 @@ brindle --attach ID                 # a detached terminal server session
 brindle --list-actions | --list-themes | --shell-integration bash|zsh|fish|pwsh
 brindle --export-ui-tokens          # the built-in themes' UI tokens as CSS
 brindle --install-desktop | --uninstall-desktop [--prefix DIR]
+brindle secret set NAME < FILE | rm NAME | list   # the OS store; see Secrets
 ```
 
 `brindle terminal` opens a terminal tab of PROFILE (matched without regard to
@@ -1525,6 +1530,96 @@ terminal access, or finding or selecting text in a conversation.
 agent profile (`type` is an unknown key to it): it shows the error on its
 config line and runs on the default settings. Keep agent profiles out of a
 config that an older Brindle also reads.
+
+### Secrets
+
+API keys and tokens that programs read from their environment belong in your
+operating system's secret store, not in the config, a profile's `env` table or
+a user-level variable. The config names a secret, and Brindle looks its value
+up each time it starts a program that maps it and puts it in that program's
+environment. No file Brindle writes (config, session state, checkpoints),
+log or debug dump holds a value.
+
+| | Linux | Windows |
+|---|---|---|
+| Store | the freedesktop Secret Service: gnome-keyring, KWallet, KeePassXC or whichever provider owns it | Credential Manager, each value encrypted with a key that only a Windows Hello verification (PIN or biometric) yields |
+| Unlock | the provider's own prompt, or none when the keyring is already open (a login at the desktop opens it) | Windows Hello, once a run and after each workstation lock (the first ever may ask twice: once to make Brindle's key, once to use it) |
+| Without it | a notice on the tab and a window warning with Unlock, which checks again (a provider started after Brindle is found then, or at the next start); no fallback file keyring | the same, when Hello isn't set up |
+
+Secret names are 1 to 64 letters, digits, `.`, `_` and `-`, compared exactly.
+Mappings go in `secrets` tables, variable name to secret name:
+
+```toml
+[secrets]                          # every program Brindle starts
+GITHUB_TOKEN = "github"
+
+[remotes.A8]
+type = "ssh"
+host = "A8"
+secrets = { OPENAI_API_KEY = "openai-work" }   # programs on this remote
+
+[[profiles]]
+name = "home"
+env = { MODEL = "small" }
+secrets = { OPENAI_API_KEY = "openai-personal" }   # this profile's programs
+```
+
+| Scope | Plain values | Secret mappings |
+|---|---|---|
+| Global | none | `[secrets]` |
+| Remote | none | `[remotes.NAME] secrets` |
+| Profile | `env` | `secrets` |
+
+A program's environment is built from the global `[secrets]`, then its
+remote's, then its profile's `env` and `secrets`, a later scope's variable
+replacing an earlier one's, so the profile above gets `openai-personal`'s
+value. A variable named in both `env` and `secrets` of one scope is a config
+error naming the scope and the variable, and so is a value where a secret's
+name belongs (`GITHUB_TOKEN = { value = "…" }`). Mappings reach local tabs,
+remote tabs and agent zones alike, and a Continue conversation or an agent
+restart looks the values up again.
+
+Store the values in Settings, in the Secrets section (Set, Replace and
+Delete; each secret's row shows its name and where it is mapped, and a
+mapped name the store doesn't hold is marked missing), or from a shell:
+
+```
+pass show openai | brindle secret set openai
+brindle secret list
+brindle secret rm openai
+```
+
+`secret set` reads the value from standard input only (never an argument,
+which a process listing would show), refuses a terminal and an empty input,
+and drops one trailing newline. Usage errors exit 2, a failed store 1. The
+command never touches a running Brindle: the Secrets section lists the store
+again when it opens, and values are looked up at each start.
+
+The store is locked until something needs it. A start that maps a secret
+shows `Waiting for secrets to unlock` on its tab while one prompt (the
+provider's, or Windows Hello) is up for every waiting tab in every window,
+then starts with the values. If you dismiss the prompt, or there is no store,
+the program starts without them: its tab says `NAME isn't set: secrets are
+locked`, and the window shows a warning with an Unlock action. Unlock Secrets
+is in the command palette too, and applies to the next start; a program
+already running keeps what it was started with. A mapped variable that
+isn't set is left out of a local program's environment, so a value Brindle
+itself inherited doesn't stand in for it (on a relay connection the remote's
+own exported value stays). The unlock lasts until Brindle quits or the
+workstation locks (where Brindle can tell: logind on Linux, the session lock
+on Windows); after a lock Windows asks for Hello again, and on Linux Brindle
+asks the store again and the provider decides whether that prompts. If the
+provider locks its store on its own (KeePassXC's idle lock, Seahorse), the
+next start that needs a secret prompts again. Antigravity's limit reader gets
+its profile's secrets too, but never prompts: while secrets are locked it runs
+without them.
+
+**What this protects.** Values aren't found at rest, and Brindle offers no way
+to show one: not in Settings, the command line, the palette, a log or a dump.
+It does not hide a value from the program that receives it: a program that
+has the variable can print it, and other processes of yours can read it from
+`/proc/<pid>/environ` or with a debugger. Syncing secrets between machines,
+and secrets in files or arguments, aren't covered.
 
 ### Clipboard
 

@@ -6,6 +6,9 @@
 //! is the entity around it: focus, key actions, mouse, clipboard, and the
 //! platform input handler that typed text and input methods arrive through.
 //! [`TextInputElement`] shapes the line and paints the selection and caret.
+//!
+//! Gap (G-S1, OpenSpec change `env-secrets`): [`TextInput::masked`] is
+//! shadcn's Input with `type="password"`, which gpui has no counterpart of.
 
 use std::ops::Range;
 
@@ -578,26 +581,117 @@ pub fn first_row_for_cursor(first: usize, cursor_row: usize, visible: usize, tot
     first.min(total.saturating_sub(visible))
 }
 
-/// What a masked input draws for each character of its text (a password
+/// What a masked input draws for each grapheme of its text (a password
 /// input's, shadcn's Input with `type="password"`: gpui has none).
 pub const MASK: char = '\u{2022}';
 
-/// `text` as a masked input draws it: a [`MASK`] per character.
+/// Whether `c` joins the character before it into one grapheme: a
+/// combining mark, a joiner, a variation selector, an emoji modifier or a
+/// tag. The common ranges only: `brindle-ui` names no segmentation crate
+/// (`ports R3`), so an exotic script's marks may draw their own mask.
+fn extends_grapheme(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x0300..=0x036F
+            | 0x0483..=0x0489
+            | 0x0591..=0x05C7
+            | 0x0610..=0x061A
+            | 0x064B..=0x065F
+            | 0x0E31
+            | 0x0E34..=0x0E3A
+            | 0x0E47..=0x0E4E
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x200C
+            | 0x200D
+            | 0x20D0..=0x20FF
+            | 0x3099..=0x309A
+            | 0xFE00..=0xFE0F
+            | 0xFE20..=0xFE2F
+            | 0x1F3FB..=0x1F3FF
+            | 0xE0020..=0xE007F
+            | 0xE0100..=0xE01EF
+    )
+}
+
+fn is_regional_indicator(c: char) -> bool {
+    matches!(u32::from(c), 0x1F1E6..=0x1F1FF)
+}
+
+/// Hangul's leading consonants.
+fn is_hangul_lead(c: char) -> bool {
+    matches!(u32::from(c), 0x1100..=0x115F)
+}
+
+/// A precomposed Hangul syllable, which a vowel or a final can follow.
+fn is_hangul_syllable(c: char) -> bool {
+    matches!(u32::from(c), 0xAC00..=0xD7A3)
+}
+
+fn is_hangul_vowel(c: char) -> bool {
+    matches!(u32::from(c), 0x1160..=0x11A7)
+}
+
+fn is_hangul_trail(c: char) -> bool {
+    matches!(u32::from(c), 0x11A8..=0x11FF)
+}
+
+/// The end of the grapheme that starts at byte `start` of `text` (at a char
+/// boundary, before the end of the text): the char there and the ones that
+/// join it, a pair of regional indicators (a flag), what follows a zero
+/// width joiner, and a Hangul syllable's jamo.
+fn grapheme_end(text: &str, start: usize) -> usize {
+    let mut chars = text[start..].char_indices();
+    let Some((_, first)) = chars.next() else { return start };
+    let (mut prev, mut indicators) = (first, usize::from(is_regional_indicator(first)));
+    let mut end = start + first.len_utf8();
+    for (at, c) in chars {
+        let joins = extends_grapheme(c)
+            || prev == '\u{200D}'
+            || (is_regional_indicator(c) && indicators % 2 == 1)
+            || (is_hangul_lead(prev) && (is_hangul_vowel(c) || is_hangul_lead(c)))
+            || (is_hangul_syllable(prev) && (is_hangul_vowel(c) || is_hangul_trail(c)))
+            || (is_hangul_vowel(prev) && (is_hangul_vowel(c) || is_hangul_trail(c)))
+            || (is_hangul_trail(prev) && is_hangul_trail(c));
+        if !joins {
+            break;
+        }
+        indicators = if is_regional_indicator(c) { indicators + 1 } else { 0 };
+        prev = c;
+        end = start + at + c.len_utf8();
+    }
+    end
+}
+
+/// `text`'s graphemes as byte ranges, in order.
+fn graphemes(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut start = 0;
+    std::iter::from_fn(move || {
+        (start < text.len()).then(|| {
+            let end = grapheme_end(text, start);
+            let range = start..end;
+            start = end;
+            range
+        })
+    })
+}
+
+/// `text` as a masked input draws it: a [`MASK`] per grapheme.
 pub fn masked(text: &str) -> String {
-    text.chars().map(|_| MASK).collect()
+    graphemes(text).map(|_| MASK).collect()
 }
 
 /// The offset in `text`'s masked form ([`masked`]) of byte offset
-/// `offset` in `text`.
+/// `offset` in `text`: after the graphemes that end at or before it, so an
+/// offset inside one is shown before it.
 pub fn masked_offset(text: &str, offset: usize) -> usize {
-    text.get(..offset).unwrap_or(text).chars().count() * MASK.len_utf8()
+    graphemes(text).take_while(|grapheme| grapheme.end <= offset).count() * MASK.len_utf8()
 }
 
 /// The byte offset in `text` of offset `shown` in its masked form, the
-/// character it falls in or before.
+/// grapheme it falls in or before.
 pub fn unmasked_offset(text: &str, shown: usize) -> usize {
-    let chars = shown / MASK.len_utf8();
-    text.char_indices().nth(chars).map_or(text.len(), |(at, _)| at)
+    graphemes(text).nth(shown / MASK.len_utf8()).map_or(text.len(), |grapheme| grapheme.start)
 }
 
 // ---- entity -----------------------------------------------------------------
@@ -648,16 +742,19 @@ pub enum InputNode {
 
 /// A single-line input's node: named by its owner, its value the text, the
 /// placeholder kept apart, required when its form needs it answered; a
-/// search input's role for [`InputNode::Search`]. `None` for
-/// [`InputNode::Host`], whose owner carries the node.
+/// search input's role for [`InputNode::Search`], a password input's for a
+/// `masked` one (`text` is then its masks). `None` for [`InputNode::Host`],
+/// whose owner carries the node.
 pub fn text_input_semantics(
     node: InputNode,
     name: Option<&SharedString>,
     text: &str,
     placeholder: &SharedString,
     required: bool,
+    masked: bool,
 ) -> Option<Semantics> {
     let role = match node {
+        InputNode::Own if masked => Role::PasswordInput,
         InputNode::Own => Role::TextInput,
         InputNode::Search => Role::SearchInput,
         InputNode::Host => return None,
@@ -701,9 +798,13 @@ impl TextInput {
         self
     }
 
-    /// A password input (shadcn's Input with `type="password"`): its text
-    /// is drawn as a [`MASK`] per character, read to assistive technology
-    /// the same way, and never copied or cut.
+    /// A password input (shadcn's Input with `type="password"`; the
+    /// approved gap G-S1 of `env-secrets`): its text is drawn as a [`MASK`]
+    /// per grapheme and read to assistive technology the same way, with no
+    /// control to reveal it. Copy and cut do nothing, and neither does any
+    /// word motion or double press show a word of it: they go to an end
+    /// or select all. Paste and an input method's commit work as in any
+    /// input. Its `describe` leaves the text out.
     pub fn masked(mut self) -> Self {
         self.masked = true;
         self
@@ -815,7 +916,19 @@ impl TextInput {
         self.focus_handle.is_focused(window)
     }
 
+    /// A debug description of the text and selection; a password input's
+    /// text is never in it, only its length in graphemes.
     pub fn describe(&self) -> String {
+        if self.masked {
+            let sel = self.state.selection();
+            return format!(
+                "masked={} cursor={} selection={}..{}",
+                graphemes(self.state.text()).count(),
+                masked_offset(self.state.text(), self.state.cursor()) / MASK.len_utf8(),
+                masked_offset(self.state.text(), sel.start) / MASK.len_utf8(),
+                masked_offset(self.state.text(), sel.end) / MASK.len_utf8(),
+            );
+        }
         self.state.describe()
     }
 
@@ -841,6 +954,13 @@ impl TextInput {
     }
 
     fn motion(&mut self, motion: Motion, extend: bool, cx: &mut Context<Self>) {
+        // A password input has no words: a word motion goes to an end, as a
+        // browser's does, so the motions show nothing of the text.
+        let motion = match (self.masked, motion) {
+            (true, Motion::WordLeft) => Motion::Home,
+            (true, Motion::WordRight) => Motion::End,
+            (_, motion) => motion,
+        };
         self.state.motion(motion, extend);
         cx.notify();
     }
@@ -892,6 +1012,15 @@ impl TextInput {
         self.edit(cx, EditState::delete);
     }
     fn delete_word_back(&mut self, _: &TextInputDeleteWordBack, _: &mut Window, cx: &mut Context<Self>) {
+        if self.masked {
+            self.edit(cx, |s| {
+                if s.selection().is_empty() {
+                    s.select(0..s.cursor(), false);
+                }
+                s.insert("");
+            });
+            return;
+        }
         self.edit(cx, EditState::delete_word_back);
     }
 
@@ -930,7 +1059,10 @@ impl TextInput {
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         focus_from_pointer(&self.focus_handle, window, cx);
         let offset = self.offset_for_position(e.position);
-        if self.state.press(offset, e.click_count, e.modifiers.shift) {
+        if self.masked && e.click_count >= 2 {
+            // No words in a password input: a double press selects it all.
+            self.state.select_all();
+        } else if self.state.press(offset, e.click_count, e.modifiers.shift) {
             self.selecting = true;
         }
         cx.notify();
@@ -948,6 +1080,21 @@ impl TextInput {
     }
 }
 
+/// The part of `asked` (byte offsets) a platform input method is handed
+/// by `text_for_range`: all of it, unless the input is `masked`, which hands
+/// only what lies in the text being composed (`marked`), so an IME's
+/// prediction and history never see a password's value, as a browser's
+/// password input keeps it from them. Commit still goes through
+/// `replace_text_in_range`. `None` hands nothing.
+fn ime_range(asked: Range<usize>, marked: Option<Range<usize>>, masked: bool) -> Option<Range<usize>> {
+    if !masked {
+        return Some(asked);
+    }
+    let marked = marked?;
+    let (start, end) = (asked.start.max(marked.start), asked.end.min(marked.end));
+    (start < end).then_some(start..end)
+}
+
 impl EntityInputHandler for TextInput {
     fn text_for_range(
         &mut self,
@@ -956,7 +1103,8 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let range = self.state.range_from_utf16(&range_utf16);
+        let asked = self.state.range_from_utf16(&range_utf16);
+        let range = ime_range(asked, self.state.marked(), self.masked)?;
         actual_range.replace(self.state.range_to_utf16(&range));
         Some(self.state.text()[range].to_string())
     }
@@ -1072,7 +1220,7 @@ impl Render for TextInput {
             .child(TextInputElement { input: cx.entity() });
         // A fixed id: the entity's view scopes it.
         let shown = if self.masked { masked(self.state.text()) } else { self.state.text().to_string() };
-        match text_input_semantics(self.node, self.name.as_ref(), &shown, &self.placeholder, self.required) {
+        match text_input_semantics(self.node, self.name.as_ref(), &shown, &self.placeholder, self.required, self.masked) {
             Some(semantics) => input.id("ui-text-input").semantics(&semantics.error(self.error.clone())).into_any_element(),
             None => input.into_any_element(),
         }
@@ -1228,6 +1376,8 @@ impl Element for TextInputElement {
 
 #[cfg(test)]
 mod tests {
+    use gpui::VisualTestContext;
+
     use super::*;
 
     /// An input's own node is a text or search input with its text and
@@ -1235,13 +1385,28 @@ mod tests {
     #[test]
     fn an_inputs_node_follows_who_carries_it() {
         let (name, placeholder) = (SharedString::from("Find"), SharedString::from("Find"));
-        let own = text_input_semantics(InputNode::Own, Some(&name), "abc", &placeholder, false).expect("a node");
+        let own = text_input_semantics(InputNode::Own, Some(&name), "abc", &placeholder, false, false).expect("a node");
         assert_eq!((own.role, own.name.as_deref(), own.state.required), (Role::TextInput, Some("Find"), None));
-        let search = text_input_semantics(InputNode::Search, Some(&name), "", &placeholder, false).expect("a node");
+        let search = text_input_semantics(InputNode::Search, Some(&name), "", &placeholder, false, false).expect("a node");
         assert_eq!(search.role, Role::SearchInput);
-        assert_eq!(text_input_semantics(InputNode::Host, Some(&name), "", &placeholder, true), None);
-        let required = text_input_semantics(InputNode::Own, Some(&name), "", &placeholder, true).expect("a node");
+        assert_eq!(text_input_semantics(InputNode::Host, Some(&name), "", &placeholder, true, false), None);
+        let required = text_input_semantics(InputNode::Own, Some(&name), "", &placeholder, true, false).expect("a node");
         assert_eq!(required.state.required, Some(true));
+        // N10: a masked input is a password input.
+        let password = text_input_semantics(InputNode::Own, Some(&name), "••", &placeholder, false, true).expect("a node");
+        assert_eq!(password.role, Role::PasswordInput);
+    }
+
+    /// S8: a masked input hands the input method only the text it is
+    /// composing, never the rest of its value; an unmasked one hands it
+    /// what it asks for.
+    #[test]
+    fn a_masked_input_hands_the_ime_only_its_composition() {
+        assert_eq!(ime_range(0..10, None, false), Some(0..10));
+        assert_eq!(ime_range(0..10, None, true), None, "no composition: nothing");
+        assert_eq!(ime_range(0..10, Some(4..6), true), Some(4..6), "only the marked text");
+        assert_eq!(ime_range(5..10, Some(4..6), true), Some(5..6));
+        assert_eq!(ime_range(7..10, Some(4..6), true), None, "outside the composition");
     }
 
     /// A limited input stops at its bytes: typing, a paste and a
@@ -1283,6 +1448,138 @@ mod tests {
         assert_eq!(unmasked_offset(text, 7), 3, "inside a mask, its character's start");
         assert_eq!(unmasked_offset(text, 12), text.len());
         assert_eq!(unmasked_offset(text, 99), text.len());
+    }
+
+    /// G-S1: a mask per grapheme, not per char: a base and its combining
+    /// marks, an emoji with a modifier, a joined family, a flag (two
+    /// regional indicators) and a Hangul syllable of jamo each draw one.
+    #[test]
+    fn a_masked_text_is_a_mask_per_grapheme() {
+        let mask = |n: usize| "\u{2022}".repeat(n);
+        assert_eq!(masked("e\u{301}"), mask(1), "e and a combining acute");
+        assert_eq!(masked("a\u{301}\u{323}b"), mask(2));
+        assert_eq!(masked("\u{1F44D}\u{1F3FD}"), mask(1), "thumbs up, a skin tone");
+        assert_eq!(masked("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"), mask(1), "a joined family");
+        assert_eq!(masked("\u{2764}\u{FE0F}"), mask(1), "a variation selector");
+        assert_eq!(masked("\u{1F1E9}\u{1F1EA}\u{1F1EB}\u{1F1F7}"), mask(2), "two flags, not one of four");
+        assert_eq!(masked("\u{1100}\u{1161}\u{11A8}"), mask(1), "a Hangul syllable of jamo");
+        assert_eq!(masked("\u{AC00}\u{11A8}"), mask(1), "a Hangul syllable and its final");
+        assert_eq!(masked("\u{301}"), mask(1), "a lone mark");
+        // Offsets: after the graphemes that end at or before the byte offset.
+        let text = "e\u{301}x";
+        assert_eq!(text.len(), 4);
+        assert_eq!(masked_offset(text, 0), 0);
+        assert_eq!(masked_offset(text, 1), 0, "inside the first grapheme: before it");
+        assert_eq!(masked_offset(text, 3), 3, "after e and its mark");
+        assert_eq!(masked_offset(text, 4), 6);
+        assert_eq!(unmasked_offset(text, 3), 3, "before `x`");
+        assert_eq!(unmasked_offset(text, 6), 4);
+        assert_eq!(unmasked_offset(text, 4), 3, "inside a mask: its start");
+    }
+
+    /// A focused empty masked input in a window.
+    fn masked_input() -> (Entity<TextInput>, &'static mut VisualTestContext) {
+        let mut app = crate::test_support::app();
+        let (input, cx) = app.add_window_view(|_, cx| TextInput::new("", cx).masked());
+        cx.update(|window, cx| window.focus(&input.focus_handle(cx), cx));
+        cx.run_until_parked();
+        // `add_window_view` keeps its context until the test ends.
+        let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
+        (input, cx)
+    }
+
+    fn text_of(input: &Entity<TextInput>, cx: &mut VisualTestContext) -> String {
+        input.read_with(cx, |input, _| input.text().to_string())
+    }
+
+    /// What the element last drew.
+    fn drawn(input: &Entity<TextInput>, cx: &mut VisualTestContext) -> Option<String> {
+        input.read_with(cx, |input, _| input.last_line.as_ref().map(|line| line.text.to_string()))
+    }
+
+    /// The spec's "Set": typed characters are drawn only as masks, and
+    /// the input and its description never hold them.
+    #[test]
+    fn a_masked_input_paints_masks_only() {
+        let (input, cx) = masked_input();
+        cx.simulate_input("sk-123");
+        cx.run_until_parked();
+        assert_eq!(text_of(&input, cx), "sk-123");
+        assert_eq!(drawn(&input, cx).as_deref(), Some("\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}"));
+        let described = input.read_with(cx, |input, _| input.describe());
+        assert!(!described.contains("sk-123") && described.starts_with("masked=6 "), "{described}");
+        // A combining mark typed after a letter adds no mask.
+        cx.simulate_input("e\u{301}");
+        cx.run_until_parked();
+        assert_eq!(drawn(&input, cx).map(|line| line.chars().count()), Some(7));
+        // Not masked: the text itself.
+        let (plain, cx) = {
+            let mut app = crate::test_support::app();
+            let (plain, cx) = app.add_window_view(|_, cx| TextInput::new("abc", cx));
+            cx.run_until_parked();
+            let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
+            (plain, cx)
+        };
+        assert_eq!(drawn(&plain, cx).as_deref(), Some("abc"));
+    }
+
+    /// The spec's "Copy refused": ctrl-c and ctrl-x leave the clipboard
+    /// alone, and cut leaves the text.
+    #[test]
+    fn a_masked_input_refuses_copy_and_cut() {
+        let (input, cx) = masked_input();
+        cx.simulate_input("sk-123");
+        cx.write_to_clipboard(ClipboardItem::new_string("before".to_string()));
+        cx.simulate_keystrokes("ctrl-a ctrl-c");
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("before"));
+        cx.simulate_keystrokes("ctrl-x");
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("before"));
+        assert_eq!(text_of(&input, cx), "sk-123", "cut removed nothing");
+    }
+
+    /// A paste goes in, replacing the selection, and is drawn as masks.
+    #[test]
+    fn a_masked_input_keeps_paste() {
+        let (input, cx) = masked_input();
+        cx.simulate_input("ab");
+        cx.write_to_clipboard(ClipboardItem::new_string("secret".to_string()));
+        cx.simulate_keystrokes("ctrl-a ctrl-v");
+        assert_eq!(text_of(&input, cx), "secret");
+        cx.run_until_parked();
+        assert_eq!(drawn(&input, cx).map(|line| line.chars().count()), Some(6));
+    }
+
+    /// An input method's composition and its commit work in a masked input:
+    /// the composition is drawn as masks too, and the commit replaces it.
+    #[test]
+    fn a_masked_input_keeps_ime_commit() {
+        let (input, cx) = masked_input();
+        cx.simulate_input("a");
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| input.replace_and_mark_text_in_range(None, "e", None, window, cx));
+        });
+        cx.run_until_parked();
+        assert!(input.read_with(cx, |input, _| input.composing()));
+        assert_eq!(drawn(&input, cx).map(|line| line.chars().count()), Some(2));
+        cx.update(|window, cx| input.update(cx, |input, cx| input.replace_text_in_range(None, "é", window, cx)));
+        cx.run_until_parked();
+        assert_eq!(text_of(&input, cx), "aé");
+        assert!(!input.read_with(cx, |input, _| input.composing()));
+        assert_eq!(drawn(&input, cx).map(|line| line.chars().count()), Some(2));
+    }
+
+    /// No word of a masked input shows: a word motion goes to an end, and
+    /// delete-word-back deletes to the start.
+    #[test]
+    fn a_masked_input_has_no_words() {
+        let (input, cx) = masked_input();
+        cx.simulate_input("one two three");
+        cx.simulate_keystrokes("ctrl-left");
+        assert_eq!(input.read_with(cx, |input, _| input.state.cursor()), 0);
+        cx.simulate_keystrokes("ctrl-right");
+        assert_eq!(input.read_with(cx, |input, _| input.state.cursor()), 13);
+        cx.simulate_keystrokes("ctrl-backspace");
+        assert_eq!(text_of(&input, cx), "");
     }
 
     /// A state with the cursor at the `|` in `marked`.

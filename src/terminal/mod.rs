@@ -20,6 +20,7 @@ pub mod mouse;
 pub mod pointer;
 pub mod process;
 pub mod search;
+pub mod start_secrets;
 #[cfg(any(target_os = "linux", windows))]
 mod server;
 /// The sink a fed terminal's output goes through ([`Terminal::fed`]).
@@ -325,6 +326,10 @@ pub struct Terminal {
     pub last_activity: Instant,
     /// Pending flush of a synchronized update (mode 2026).
     sync_flush: Option<Task<()>>,
+    /// The start's secrets on their way to its session's thread
+    /// ([`start_secrets`]), while they are: dropped with the terminal, which
+    /// drops the start.
+    _secrets_wait: Option<Task<()>>,
     /// What [`Terminal::write`] gave a message or fed terminal, which has
     /// no program to take it: the stand-in a unit test reads in place of a
     /// session's input ([`Terminal::written`]).
@@ -510,6 +515,7 @@ impl Terminal {
             theme,
             last_activity: Instant::now(),
             sync_flush: None,
+            _secrets_wait: None,
             #[cfg(test)]
             written: Mutex::default(),
         }
@@ -579,19 +585,64 @@ impl Terminal {
         let laid_out = Arc::new(AtomicBool::new(false));
         let sink = server::Sink::new(term.clone(), parser.clone(), marks.clone(), listener.clone(), doing, laid_out.clone())
             .on(host.label());
-        let session = match host {
-            Host::Local => crate::server::client::Session::start(
-                connect,
-                move || {
-                    let is_dir = request.cwd.as_deref().is_some_and(|dir| std::path::Path::new(dir).is_dir());
-                    with_checked_dir(request, is_dir, home.as_deref())
-                },
-                Box::new(sink),
+        // A start that wants secrets waits for them on the session's
+        // thread; one that wants none starts as it always did.
+        let secrets = start_secrets::wanted(config, profile, host).map(|wanted| start_secrets::ask(wanted, cx));
+        let (session, asked) = match (host, secrets) {
+            (Host::Local, None) => (
+                crate::server::client::Session::start(
+                    connect,
+                    move || {
+                        let is_dir = request.cwd.as_deref().is_some_and(|dir| std::path::Path::new(dir).is_dir());
+                        with_checked_dir(request, is_dir, home.as_deref())
+                    },
+                    Box::new(sink),
+                ),
+                None,
             ),
-            Host::Remote { .. } => crate::server::client::Session::start(connect, move || request, Box::new(sink)),
+            (Host::Remote { .. }, None) => {
+                (crate::server::client::Session::start(connect, move || request, Box::new(sink)), None)
+            }
+            (Host::Local, Some((asked, on_thread))) => (
+                crate::server::client::Session::start_waiting(
+                    connect,
+                    move || {
+                        let mut request = request;
+                        on_thread.fill(&mut request.env)?;
+                        let is_dir = request.cwd.as_deref().is_some_and(|dir| std::path::Path::new(dir).is_dir());
+                        Some(with_checked_dir(request, is_dir, home.as_deref()))
+                    },
+                    Box::new(sink),
+                ),
+                Some(asked),
+            ),
+            (Host::Remote { .. }, Some((asked, on_thread))) => (
+                crate::server::client::Session::start_waiting(
+                    connect,
+                    move || {
+                        let mut request = request;
+                        on_thread.fill(&mut request.env)?;
+                        Some(request)
+                    },
+                    Box::new(sink),
+                ),
+                Some(asked),
+            ),
         };
         let backend = Backend::Server { session, closing, host: host.clone(), laid_out };
-        Self::new(term, listener, rx, backend, parser, marks, size, theme, config, cx)
+        let mut this = Self::new(term, listener, rx, backend, parser, marks, size, theme, config, cx);
+        if let Some(asked) = asked {
+            if asked.waits {
+                this.note(crate::secrets::notices::WAITING, cx);
+            }
+            let answered = |this: &mut Self, line: Option<&str>, cx: &mut Context<Self>| {
+                if let Some(line) = line {
+                    this.note(line, cx);
+                }
+            };
+            this._secrets_wait = Some(start_secrets::forward(asked, answered, cx));
+        }
+        this
     }
 
     /// Attaches a detached session of `host`'s terminal server: its replay,

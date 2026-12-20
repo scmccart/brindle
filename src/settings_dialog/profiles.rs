@@ -91,6 +91,8 @@ pub enum Field {
     Args,
     Cwd,
     Env,
+    /// `VAR=secret-name …` (`secrets`, OpenSpec change `env-secrets`).
+    Secrets,
     Theme,
     FontSize,
     Default,
@@ -107,7 +109,7 @@ pub enum Field {
     AskCwd,
 }
 
-pub const FIELDS: [Field; 14] = [
+pub const FIELDS: [Field; 15] = [
     Field::Name,
     Field::Type,
     Field::Remote,
@@ -116,6 +118,7 @@ pub const FIELDS: [Field; 14] = [
     Field::Cwd,
     Field::AskCwd,
     Field::Env,
+    Field::Secrets,
     Field::Options,
     Field::Terminals,
     Field::ShareProcess,
@@ -125,8 +128,8 @@ pub const FIELDS: [Field; 14] = [
 ];
 
 /// The fields edited as text, in [`Values::texts`] order.
-pub const TEXT_FIELDS: [Field; 6] =
-    [Field::Name, Field::Command, Field::Args, Field::Cwd, Field::Env, Field::FontSize];
+pub const TEXT_FIELDS: [Field; 7] =
+    [Field::Name, Field::Command, Field::Args, Field::Cwd, Field::Env, Field::Secrets, Field::FontSize];
 
 /// The types a new profile can be, in the Type select's order.
 pub const PROFILE_KINDS: [ProfileKind; 2] = [ProfileKind::Terminal, ProfileKind::Agent];
@@ -186,6 +189,7 @@ impl Field {
             Field::Args => "Arguments",
             Field::Cwd => "Directory",
             Field::Env => "Environment",
+            Field::Secrets => "Secrets",
             Field::Theme => "Theme",
             Field::FontSize => "Font size",
             Field::Default => "Default",
@@ -204,6 +208,7 @@ impl Field {
             Field::Args => "shell words, e.g. -l",
             Field::Cwd => "default (home, or the current tab's directory)",
             Field::Env => "KEY=value …",
+            Field::Secrets => "VAR=secret-name …",
             Field::FontSize => "global size",
             Field::Name
             | Field::Type
@@ -376,12 +381,14 @@ impl Values {
         let env_plain = p.env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ");
         let args = shown(Field::Args, join_words(&p.args), p.args.join(" "));
         let env = shown(Field::Env, env, env_plain);
+        let secrets_text = super::secrets_model::show_mappings(p.secrets.map());
         let texts = [
             p.name.clone(),
             p.command.clone().unwrap_or_default(),
             args,
             p.cwd.clone().unwrap_or_default(),
             env,
+            secrets_text,
             p.font_size.map(|s| s.to_string()).unwrap_or_default(),
         ];
         let remote = match &p.remote {
@@ -536,6 +543,7 @@ impl ProfileEditor {
             | Field::Args
             | Field::Cwd
             | Field::Env
+            | Field::Secrets
             | Field::FontSize
             | Field::Default
             | Field::Options
@@ -661,6 +669,7 @@ impl ProfileEditor {
             | Field::Args
             | Field::Cwd
             | Field::Env
+            | Field::Secrets
             | Field::FontSize
             | Field::Default
             | Field::Options
@@ -682,6 +691,7 @@ impl ProfileEditor {
             | Field::Args
             | Field::Cwd
             | Field::Env
+            | Field::Secrets
             | Field::FontSize
             | Field::Default
             | Field::Options
@@ -719,6 +729,7 @@ impl ProfileEditor {
             | Field::Args
             | Field::Cwd
             | Field::Env
+            | Field::Secrets
             | Field::FontSize
             | Field::Default
             | Field::Options
@@ -857,6 +868,16 @@ impl ProfileEditor {
                 None => errors.push(Invalid::field(Field::Env, format!("{word:?} has no `=`"))),
             }
         }
+        // As the config checks it: a variable's case counts where this
+        // machine's variables' does.
+        let ignore_case = crate::session_env::LOCAL_ENV_IGNORES_CASE;
+        let secrets = match super::secrets_model::secrets_field(self.values.text(Field::Secrets), env.keys().map(String::as_str), ignore_case) {
+            Ok(secrets) => secrets,
+            Err(why) => {
+                errors.push(Invalid::field(Field::Secrets, why));
+                Default::default()
+            }
+        };
         let font_size = match optional(Field::FontSize) {
             None => None,
             Some(t) => match t.parse::<f32>() {
@@ -888,6 +909,7 @@ impl ProfileEditor {
         profile.args = args;
         profile.cwd = optional(Field::Cwd);
         profile.env = env;
+        profile.secrets = secrets;
         profile.theme = self.values.theme.clone();
         profile.font_size = font_size;
         profile.options = options;
@@ -1389,7 +1411,8 @@ impl ProfilesState {
             | ConfigEdit::SaveRemote { .. }
             | ConfigEdit::DeleteRemote { .. }
             | ConfigEdit::SetFonts(_)
-            | ConfigEdit::SetClipboard(_) => {}
+            | ConfigEdit::SetClipboard(_)
+            | ConfigEdit::SaveSecrets { .. } => {}
         }
     }
 
@@ -1412,6 +1435,7 @@ impl ProfilesState {
             | Btn::ConfirmDelete
             | Btn::Clear
             | Btn::Discard
+            | Btn::Unlock
             | Btn::Rename => true,
         }
     }
@@ -1657,7 +1681,7 @@ impl SettingsDialog {
             Field::Theme | Field::Type | Field::Remote | Field::AskCwd => self.profile_select(field).map(|s| s.focus_handle(cx)),
             // The rows' controls are stops of their own ([`Self::profile_field_stops`]).
             Field::Options => None,
-            Field::Name | Field::Command | Field::Args | Field::Cwd | Field::Env | Field::FontSize => {
+            Field::Name | Field::Command | Field::Args | Field::Cwd | Field::Env | Field::Secrets | Field::FontSize => {
                 self.profile_input(field).map(|i| i.focus_handle(cx))
             }
         }
@@ -1699,6 +1723,7 @@ impl SettingsDialog {
                 | Field::Args
                 | Field::Cwd
                 | Field::Env
+                | Field::Secrets
                 | Field::Theme
                 | Field::FontSize
                 | Field::Default
@@ -1932,7 +1957,7 @@ impl SettingsDialog {
                 Field::Terminals => this.render_terminals_toggle(editor, cx),
                 Field::ShareProcess => this.render_share_process_toggle(editor, cx),
                 Field::Options => this.render_options(editor, &errors, cx),
-                Field::Name | Field::Command | Field::Args | Field::Cwd | Field::Env | Field::FontSize => div()
+                Field::Name | Field::Command | Field::Args | Field::Cwd | Field::Env | Field::Secrets | Field::FontSize => div()
                     .flex_1()
                     .min_w_0()
                     .children(this.profile_input(field).map(|input| Input::new(input).invalid(error.is_some())))

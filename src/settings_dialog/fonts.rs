@@ -337,6 +337,7 @@ impl FontsState {
             | Btn::Clear
             | Btn::Discard
             | Btn::Rename
+            | Btn::Unlock
             | Btn::Save => true,
         }
     }

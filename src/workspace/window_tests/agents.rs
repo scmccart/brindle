@@ -490,7 +490,8 @@ fn connect_on(connection: Arc<Connection>) -> Connect {
     Box::new(move |_: Host, start: AgentStart, sink: Sink| -> Result<Box<dyn Requests>, Unsupported> {
         let AgentStart::Spawn(request) = start else { panic!("the zone attached a session") };
         let on = connection.clone();
-        let session = Session::start_agent_with(move || Ok(on), request(), Box::new(sink));
+        let request = request().expect("a start that wasn't dropped");
+        let session = Session::start_agent_with(move || Ok(on), request, Box::new(sink));
         Ok(Box::new(AgentLink::of(session)))
     })
 }
@@ -3032,6 +3033,7 @@ fn hit_kind(name: &crate::pointer_hook::HitName) -> &'static str {
         HitName::TabClose(_) => "tab-close",
         HitName::NewTab => "new-tab",
         HitName::ProfileMenu => "profile-menu",
+        HitName::UnlockSecrets => "unlock-secrets",
         HitName::MenuItem(_) => "menu-item",
         HitName::PaletteRow(_) => "palette-row",
         HitName::Zone(_) => "zone",

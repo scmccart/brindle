@@ -48,6 +48,9 @@ pub enum Role {
     MenuItemCheckBox,
     MultilineTextInput,
     Navigation,
+    /// A masked input's (`TextInput::masked`): a password field, whose
+    /// value assistive technology keeps to itself.
+    PasswordInput,
     ProgressIndicator,
     RadioButton,
     RadioGroup,
@@ -69,7 +72,7 @@ pub enum Role {
 
 impl Role {
     /// Every role, for the mapping's test.
-    pub const ALL: [Role; 37] = [
+    pub const ALL: [Role; 38] = [
         Role::Alert,
         Role::Article,
         Role::Button,
@@ -90,6 +93,7 @@ impl Role {
         Role::MenuItemCheckBox,
         Role::MultilineTextInput,
         Role::Navigation,
+        Role::PasswordInput,
         Role::ProgressIndicator,
         Role::RadioButton,
         Role::RadioGroup,
@@ -132,6 +136,7 @@ impl Role {
             Role::MenuItemCheckBox => accesskit::Role::MenuItemCheckBox,
             Role::MultilineTextInput => accesskit::Role::MultilineTextInput,
             Role::Navigation => accesskit::Role::Navigation,
+            Role::PasswordInput => accesskit::Role::PasswordInput,
             Role::ProgressIndicator => accesskit::Role::ProgressIndicator,
             Role::RadioButton => accesskit::Role::RadioButton,
             Role::RadioGroup => accesskit::Role::RadioGroup,

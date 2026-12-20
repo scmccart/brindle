@@ -274,7 +274,7 @@ impl Hello {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spawn {
     pub session: SessionId,
     /// `None` runs the user's login shell.
@@ -297,8 +297,10 @@ pub struct Spawn {
     pub meta: serde_json::Value,
 }
 
+debug_without_env_values!(Spawn { session, command, args, cwd, cols, rows, cell_w, cell_h, meta });
+
 /// `SPAWN_PIPES` (version 3): a program on plain pipes, with no terminal.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpawnPipes {
     pub session: SessionId,
     pub command: String,
@@ -312,6 +314,8 @@ pub struct SpawnPipes {
     #[serde(default)]
     pub meta: serde_json::Value,
 }
+
+debug_without_env_values!(SpawnPipes { session, command, args, cwd, meta });
 
 /// `SPAWN_RECORD` (version 3, OpenSpec change `agents-shared-process`,
 /// decision 3): a session the holder stores a meta and a checkpoint for,
@@ -1978,5 +1982,41 @@ mod tests {
         );
         let frame = Frame::new(MSG_SPAWN_PIPES, br#"{"session":1}"#.to_vec()).unwrap();
         assert!(ToHolder::decode(&frame).is_err());
+    }
+}
+
+/// OpenSpec change `env-secrets`, decision 6: the holder's start messages
+/// print their environment's names and never its values.
+#[cfg(test)]
+mod env_redaction {
+    use super::*;
+
+    #[test]
+    fn a_holder_start_prints_its_environment_names_and_no_value() {
+        let env = BTreeMap::from([("GITHUB_TOKEN".to_string(), "ghp_secret".to_string())]);
+        let spawn = Spawn {
+            session: 1,
+            command: None,
+            args: Vec::new(),
+            cwd: None,
+            env: env.clone(),
+            cols: 80,
+            rows: 24,
+            cell_w: 0,
+            cell_h: 0,
+            meta: serde_json::Value::Null,
+        };
+        let pipes = SpawnPipes {
+            session: 2,
+            command: "agent".into(),
+            args: Vec::new(),
+            cwd: None,
+            env,
+            meta: serde_json::Value::Null,
+        };
+        for printed in [format!("{spawn:?}"), format!("{pipes:#?}")] {
+            assert!(!printed.contains("ghp_secret"), "{printed}");
+            assert!(printed.contains("GITHUB_TOKEN"), "{printed}");
+        }
     }
 }

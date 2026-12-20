@@ -25,6 +25,8 @@ mod fed;
 mod live;
 /// Fed tabs whose output a real core's sessions send (task 5.5).
 mod served;
+/// The secrets' window warning and Unlock Secrets (`env-secrets` 5.3).
+mod secrets;
 /// The settings dialog over the window's own config file (tasks 7.2 and
 /// 7.3).
 mod settings;
@@ -76,6 +78,19 @@ impl Window {
     /// machine reach. [`Window::launched`]'s is a server no connection
     /// reaches, so a test window never reaches the user's.
     fn launched_on(toml: &str, launch: Launch, starts: Starts, local: LocalServer) -> Self {
+        Self::launched_with(toml, launch, starts, local, None)
+    }
+
+    /// As [`Window::launched_on`], with the app's secrets installed over
+    /// `secrets` (the test stand-in, OpenSpec change `env-secrets`) when
+    /// given, before the window opens, as `main` installs them.
+    fn launched_with(
+        toml: &str,
+        launch: Launch,
+        starts: Starts,
+        local: LocalServer,
+        secrets: Option<crate::secrets::store::Store>,
+    ) -> Self {
         let app = gpui::TestAppContext::single();
         let config_dir = crate::test_support::TempDir::new("window-config");
         let config_path = config_dir.join("config.toml");
@@ -103,6 +118,9 @@ impl Window {
             cx.set_global(crate::server::hosts::Hosts::default());
             crate::start_config_reloads(cx);
             cx.on_action(|_: &crate::actions::ReloadConfig, cx| crate::request_config_reload(Vec::new(), cx));
+            if let Some(store) = secrets {
+                crate::secrets::Secrets::install(store, futures::channel::mpsc::unbounded().1, cx);
+            }
             notices
         });
         let mut app = app;

@@ -465,6 +465,14 @@ impl ChatModel {
         self.note = Some(note.into());
     }
 
+    /// Drops the note when it is `note` (a start's waiting line, once its
+    /// secrets came), and leaves any other.
+    pub fn clear_note(&mut self, note: &str) {
+        if self.note.as_deref() == Some(note) {
+            self.note = None;
+        }
+    }
+
     /// The profile was renamed.
     pub fn set_profile_name(&mut self, profile: impl Into<String>) {
         self.profile = profile.into();

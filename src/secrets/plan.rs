@@ -1,0 +1,319 @@
+//! A start's environment plan (OpenSpec change `env-secrets`, decisions 1
+//! and 2): the scopes' mappings merged into what the start sets plainly and
+//! the secrets it wants ([`StartEnv`]), and the wanted secrets with what the
+//! store gave into the variables a start gets and those it goes without
+//! ([`Resolved`]).
+//!
+//! Pure: the store's answers come in as values.
+
+use std::collections::BTreeMap;
+
+use super::lock::Unavailable;
+use super::names::{EnvVar, SecretMap, SecretName, SecretValue};
+use super::store::StoreError;
+
+/// What a start sets in its program's environment beyond Brindle's own
+/// variables: `plain`, its profile's `env`, and `wanted`, the variables a
+/// secret fills, each with its secret's name. No variable is in both.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartEnv {
+    pub plain: BTreeMap<String, String>,
+    pub wanted: Vec<(EnvVar, SecretName)>,
+}
+
+impl StartEnv {
+    /// Whether the start needs the store: it wants a secret.
+    pub fn needs_secrets(&self) -> bool {
+        !self.wanted.is_empty()
+    }
+}
+
+/// A variable's value before the merge splits them: plain, or a secret's.
+#[derive(Clone)]
+enum Source {
+    Plain(String),
+    Secret(SecretName),
+}
+
+/// The environment plan of a start: the global `[secrets]`, then its
+/// remote's `secrets`, then its profile's `env` and `secrets`, a later
+/// scope's variable replacing an earlier one's. Within the profile's scope a
+/// variable is never in both (the config refuses it). With `ignore_case`
+/// (this machine's variables on Windows) a later scope's variable replaces
+/// an earlier one whatever its case.
+pub fn merge(
+    global: &SecretMap,
+    remote: Option<&SecretMap>,
+    profile_env: &BTreeMap<String, String>,
+    profile_secrets: &SecretMap,
+    ignore_case: bool,
+) -> StartEnv {
+    let mut layered: Vec<(String, Source)> = Vec::new();
+    let mut set = |var: &str, source: Source| {
+        let same = |seen: &String| if ignore_case { seen.eq_ignore_ascii_case(var) } else { seen == var };
+        layered.retain(|(seen, _)| !same(seen));
+        layered.push((var.to_string(), source));
+    };
+    let secrets = |map: &SecretMap| map.iter().map(|(var, name)| (var.clone(), name.clone())).collect::<Vec<_>>();
+    for (var, name) in secrets(global).into_iter().chain(remote.map(secrets).unwrap_or_default()) {
+        set(var.as_str(), Source::Secret(name));
+    }
+    for (var, value) in profile_env {
+        set(var, Source::Plain(value.clone()));
+    }
+    for (var, name) in secrets(profile_secrets) {
+        set(var.as_str(), Source::Secret(name));
+    }
+    let mut plan = StartEnv::default();
+    for (var, source) in layered {
+        match source {
+            Source::Plain(value) => {
+                plan.plain.insert(var, value);
+            }
+            Source::Secret(name) => {
+                // Every name in a `SecretMap` was a valid variable.
+                if let Ok(var) = EnvVar::parse(&var) {
+                    plan.wanted.push((var, name));
+                }
+            }
+        }
+    }
+    plan.wanted.sort();
+    plan
+}
+
+/// Why a start goes without a variable it maps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnsetReason {
+    /// The unlock was dismissed or failed, so secrets are locked.
+    Locked,
+    /// There is no store to read.
+    Unavailable(Unavailable),
+    /// The store holds no secret of that name.
+    NotInStore,
+    /// The store holds it but couldn't give it: a Windows value the Hello
+    /// key can't decrypt any more (re-set it), or the store's own failure.
+    Unreadable(String),
+}
+
+/// A variable a start goes without, its secret, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unset {
+    pub var: EnvVar,
+    pub secret: SecretName,
+    pub reason: UnsetReason,
+}
+
+/// What the store said of one secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lookup {
+    Found(SecretValue),
+    Missing,
+    /// The store was locked: the start waits for an unlock again
+    /// ([`answer`]), never an unreadable secret.
+    Locked,
+    Unreadable(String),
+}
+
+/// What a store read is to a start.
+pub fn lookup(read: Result<Option<SecretValue>, StoreError>) -> Lookup {
+    match read {
+        Ok(Some(value)) => Lookup::Found(value),
+        Ok(None) => Lookup::Missing,
+        Err(StoreError::Locked) => Lookup::Locked,
+        Err(error @ (StoreError::Unavailable(_) | StoreError::Dismissed | StoreError::Undecryptable | StoreError::Failed(_))) => {
+            Lookup::Unreadable(error.to_string())
+        }
+    }
+}
+
+/// What a released start is answered: what it gets, or that one of its
+/// secrets found the store locked, so it waits for an unlock again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    Resolved(Resolved),
+    StoreLocked,
+}
+
+/// Whether any read of `looked_up` found the store locked.
+pub fn found_locked(looked_up: &BTreeMap<SecretName, Lookup>) -> bool {
+    looked_up.values().any(|lookup| matches!(lookup, Lookup::Locked))
+}
+
+/// The released start's answer from `looked_up`: [`Answer::StoreLocked`]
+/// when any secret it wants found the store locked.
+pub fn answer(wanted: &[(EnvVar, SecretName)], looked_up: &BTreeMap<SecretName, Lookup>) -> Answer {
+    if wanted.iter().any(|(_, secret)| matches!(looked_up.get(secret), Some(Lookup::Locked))) {
+        Answer::StoreLocked
+    } else {
+        Answer::Resolved(resolve(wanted, looked_up))
+    }
+}
+
+/// What a start gets: the variables its secrets fill, and those it goes
+/// without, in its variables' order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Resolved {
+    pub env: Vec<(EnvVar, SecretValue)>,
+    pub unset: Vec<Unset>,
+}
+
+/// The wanted variables with the store's answer for each secret, from
+/// `looked_up`; a secret with no answer there is missing.
+pub fn resolve(wanted: &[(EnvVar, SecretName)], looked_up: &BTreeMap<SecretName, Lookup>) -> Resolved {
+    let mut resolved = Resolved::default();
+    for (var, secret) in wanted {
+        let unset = |reason| Unset { var: var.clone(), secret: secret.clone(), reason };
+        match looked_up.get(secret) {
+            Some(Lookup::Found(value)) => resolved.env.push((var.clone(), value.clone())),
+            Some(Lookup::Missing) | None => resolved.unset.push(unset(UnsetReason::NotInStore)),
+            Some(Lookup::Locked) => resolved.unset.push(unset(UnsetReason::Locked)),
+            Some(Lookup::Unreadable(why)) => resolved.unset.push(unset(UnsetReason::Unreadable(why.clone()))),
+        }
+    }
+    resolved
+}
+
+/// The wanted variables, every one unset for `reason`: a start released
+/// without its secrets.
+pub fn without(wanted: &[(EnvVar, SecretName)], reason: &UnsetReason) -> Resolved {
+    let unset = wanted
+        .iter()
+        .map(|(var, secret)| Unset { var: var.clone(), secret: secret.clone(), reason: reason.clone() })
+        .collect();
+    Resolved { env: Vec::new(), unset }
+}
+
+/// The distinct secrets `wanted` names, to look up once each.
+pub fn secrets_of<'a>(wanted: impl IntoIterator<Item = &'a (EnvVar, SecretName)>) -> Vec<SecretName> {
+    let mut names: Vec<SecretName> = wanted.into_iter().map(|(_, name)| name.clone()).collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(pairs: &[(&str, &str)]) -> SecretMap {
+        SecretMap::of(pairs.iter().map(|(v, n)| (EnvVar::parse(v).unwrap(), SecretName::parse(n).unwrap())))
+    }
+
+    fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    fn wanted(plan: &StartEnv) -> Vec<(String, String)> {
+        plan.wanted.iter().map(|(v, n)| (v.to_string(), n.to_string())).collect()
+    }
+
+    fn pair(var: &str, name: &str) -> (String, String) {
+        (var.to_string(), name.to_string())
+    }
+
+    /// `configuration`'s "Global mapping".
+    #[test]
+    fn a_global_mapping_applies_to_every_start() {
+        let plan = merge(&map(&[("GITHUB_TOKEN", "github")]), None, &env(&[]), &map(&[]), false);
+        assert_eq!(wanted(&plan), [pair("GITHUB_TOKEN", "github")]);
+        assert!(plan.plain.is_empty());
+    }
+
+    /// `configuration`'s "Profile wins".
+    #[test]
+    fn a_profile_mapping_wins_over_the_global_one() {
+        let plan = merge(
+            &map(&[("OPENAI_API_KEY", "openai-work")]),
+            None,
+            &env(&[]),
+            &map(&[("OPENAI_API_KEY", "openai-personal")]),
+            false,
+        );
+        assert_eq!(wanted(&plan), [pair("OPENAI_API_KEY", "openai-personal")]);
+    }
+
+    /// `configuration`'s "Plain value in a later scope wins": no secret is
+    /// looked up for it.
+    #[test]
+    fn a_plain_value_in_the_profile_wins_over_a_global_secret() {
+        let plan = merge(&map(&[("MODEL_KEY", "model")]), None, &env(&[("MODEL_KEY", "fake")]), &map(&[]), false);
+        assert!(!plan.needs_secrets(), "{plan:?}");
+        assert_eq!(plan.plain, env(&[("MODEL_KEY", "fake")]));
+    }
+
+    /// `remote-connections`' "Remote secret" and "Profile over remote".
+    #[test]
+    fn a_remote_mapping_sits_over_the_global_one_and_under_the_profiles() {
+        let global = map(&[("OPENAI_API_KEY", "openai-global"), ("GITHUB_TOKEN", "github")]);
+        let remote = map(&[("OPENAI_API_KEY", "openai-work")]);
+        let plan = merge(&global, Some(&remote), &env(&[]), &map(&[]), false);
+        assert_eq!(wanted(&plan), [pair("GITHUB_TOKEN", "github"), pair("OPENAI_API_KEY", "openai-work")]);
+        let home = merge(&global, Some(&remote), &env(&[]), &map(&[("OPENAI_API_KEY", "openai-personal")]), false);
+        assert_eq!(wanted(&home), [pair("GITHUB_TOKEN", "github"), pair("OPENAI_API_KEY", "openai-personal")]);
+    }
+
+    #[test]
+    fn a_later_scope_replaces_a_variable_of_another_case_where_case_is_ignored() {
+        let plan = merge(&map(&[("openai_api_key", "openai")]), None, &env(&[("OPENAI_API_KEY", "x")]), &map(&[]), true);
+        assert!(!plan.needs_secrets());
+        let both = merge(&map(&[("openai_api_key", "openai")]), None, &env(&[("OPENAI_API_KEY", "x")]), &map(&[]), false);
+        assert_eq!(wanted(&both), [pair("openai_api_key", "openai")]);
+    }
+
+    #[test]
+    fn a_profile_without_mappings_needs_no_secrets() {
+        let plan = merge(&map(&[]), None, &env(&[("A", "1")]), &map(&[]), false);
+        assert!(!plan.needs_secrets());
+        assert_eq!(plan.plain, env(&[("A", "1")]));
+    }
+
+    fn name(text: &str) -> SecretName {
+        SecretName::parse(text).unwrap()
+    }
+
+    #[test]
+    fn resolving_fills_what_the_store_has_and_names_what_it_lacks() {
+        let plan = merge(&map(&[("A", "a"), ("B", "b"), ("C", "c"), ("D", "a")]), None, &env(&[]), &map(&[]), false);
+        let looked_up = BTreeMap::from([
+            (name("a"), Lookup::Found(SecretValue::new("va".into()))),
+            (name("b"), Lookup::Missing),
+            (name("c"), Lookup::Unreadable("re-set it".into())),
+        ]);
+        let resolved = resolve(&plan.wanted, &looked_up);
+        let filled: Vec<(&str, &str)> = resolved.env.iter().map(|(v, s)| (v.as_str(), s.expose())).collect();
+        assert_eq!(filled, [("A", "va"), ("D", "va")]);
+        let reasons: Vec<(&str, &UnsetReason)> = resolved.unset.iter().map(|u| (u.var.as_str(), &u.reason)).collect();
+        assert_eq!(reasons, [("B", &UnsetReason::NotInStore), ("C", &UnsetReason::Unreadable("re-set it".into()))]);
+        assert_eq!(secrets_of(&plan.wanted), [name("a"), name("b"), name("c")]);
+    }
+
+    /// B1: a read that found the store locked isn't an unreadable secret:
+    /// the start waits for an unlock again.
+    #[test]
+    fn a_read_that_found_the_store_locked_makes_the_start_wait_again() {
+        assert_eq!(lookup(Err(StoreError::Locked)), Lookup::Locked);
+        assert_eq!(lookup(Ok(None)), Lookup::Missing);
+        assert!(matches!(lookup(Err(StoreError::Undecryptable)), Lookup::Unreadable(_)));
+        assert_eq!(lookup(Ok(Some(SecretValue::new("v".into())))), Lookup::Found(SecretValue::new("v".into())));
+        let plan = merge(&map(&[("A", "a"), ("B", "b")]), None, &env(&[]), &map(&[]), false);
+        let locked = BTreeMap::from([(name("a"), Lookup::Found(SecretValue::new("va".into()))), (name("b"), Lookup::Locked)]);
+        assert_eq!(answer(&plan.wanted, &locked), Answer::StoreLocked);
+        assert!(found_locked(&locked));
+        // Resolved anyway (a read that may not prompt): the locked one is
+        // unset as locked.
+        let resolved = resolve(&plan.wanted, &locked);
+        assert_eq!(resolved.unset.iter().map(|u| &u.reason).collect::<Vec<_>>(), [&UnsetReason::Locked]);
+        let open = BTreeMap::from([(name("a"), Lookup::Found(SecretValue::new("va".into()))), (name("b"), Lookup::Missing)]);
+        assert!(matches!(answer(&plan.wanted, &open), Answer::Resolved(resolved) if resolved.env.len() == 1));
+    }
+
+    #[test]
+    fn a_start_released_without_its_secrets_names_each_variable_and_the_reason() {
+        let plan = merge(&map(&[("A", "a"), ("B", "b")]), None, &env(&[]), &map(&[]), false);
+        let resolved = without(&plan.wanted, &UnsetReason::Locked);
+        assert!(resolved.env.is_empty());
+        assert_eq!(resolved.unset.len(), 2);
+        assert!(resolved.unset.iter().all(|u| u.reason == UnsetReason::Locked));
+    }
+}

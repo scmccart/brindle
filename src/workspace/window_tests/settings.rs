@@ -89,7 +89,7 @@ fn on_theme() -> Window {
 /// [`on_theme`] over the config `toml`.
 fn on_theme_of(toml: &str) -> Window {
     let mut w = opened(toml);
-    w.actions(&["settings_section_next", "settings_section_next"]);
+    w.actions(&["settings_section_next", "settings_section_next", "settings_section_next"]);
     w
 }
 
@@ -103,10 +103,10 @@ fn editing_shell(toml: &str) -> Window {
 }
 
 /// Tabs from the profile editor's name to its theme choice: Name, Remote,
-/// Command, Arguments, Directory, Ask for directory, Environment, then
+/// Command, Arguments, Directory, Ask for directory, Environment, Secrets, then
 /// Theme.
 fn tab_to_theme(w: &mut Window) {
-    for _ in 0..7 {
+    for _ in 0..8 {
         w.action("settings_next_field");
     }
 }
@@ -208,7 +208,7 @@ fn saving_applying_and_escaping_keep_the_settings_tab() {
     assert!(w.shown().contains("mode=list selected=\"work\""), "after Save: {}", w.shown());
     assert_eq!(w.tabs(), (2, Some(1)), "Save kept the tab");
     assert!(w.config_text().contains("name = \"work\""), "Save wrote");
-    w.actions(&["settings_section_next", "settings_section_next"]);
+    w.actions(&["settings_section_next", "settings_section_next", "settings_section_next"]);
     w.action("settings_down");
     w.action("settings_confirm");
     assert_eq!(w.tabs(), (2, Some(1)), "Apply kept the tab");
@@ -389,7 +389,7 @@ fn a_new_tab_from_the_settings_asks_for_no_directory() {
 
 /// `settings-sections`: the dialog opens on Profiles with the profile list
 /// focused, and nothing in its state names tmux; the section-next action (down in the
-/// section list) shows Remotes, then Theme, then Fonts with focus on its first field, then
+/// section list) shows Remotes, then Secrets, then Theme, then Fonts with focus on its first field, then
 /// Clipboard with focus on its first switch, then Usage with focus on its
 /// period, then wraps to Profiles.
 #[test]
@@ -409,22 +409,26 @@ fn the_dialog_opens_on_profiles_and_the_section_action_steps_through_its_section
     assert_eq!(w.stop().as_deref(), Some("list"), "focus on Remotes");
     w.action("settings_section_next");
     let shown = w.shown();
-    assert!(shown.starts_with("section=Theme mode=list selected=\"e2e\""), "step twice: {shown}");
+    assert!(shown.starts_with("section=Secrets mode=list state="), "step twice: {shown}");
+    assert_eq!(w.stop().as_deref(), Some("list"), "focus on Secrets");
     w.action("settings_section_next");
     let shown = w.shown();
-    assert!(shown.starts_with("section=Fonts mode=form"), "step three times: {shown}");
+    assert!(shown.starts_with("section=Theme mode=list selected=\"e2e\""), "step three times: {shown}");
+    w.action("settings_section_next");
+    let shown = w.shown();
+    assert!(shown.starts_with("section=Fonts mode=form"), "step four times: {shown}");
     assert_eq!(w.stop().as_deref(), Some("Terminal font"), "focus on Fonts");
     w.action("settings_section_next");
     let shown = w.shown();
-    assert!(shown.starts_with("section=Clipboard mode=form"), "step four times: {shown}");
+    assert!(shown.starts_with("section=Clipboard mode=form"), "step five times: {shown}");
     assert_eq!(w.stop().as_deref(), Some("Copy on select"), "focus on Clipboard");
     w.action("settings_section_next");
     let shown = w.shown();
-    assert!(shown.starts_with("section=Usage mode=form period=\"7 days\""), "step five times: {shown}");
+    assert!(shown.starts_with("section=Usage mode=form period=\"7 days\""), "step six times: {shown}");
     assert_eq!(w.stop().as_deref(), Some("Period"), "focus on Usage");
     w.action("settings_section_next");
     let shown = w.shown();
-    assert!(shown.starts_with("section=Profiles mode=list"), "step six times: {shown}");
+    assert!(shown.starts_with("section=Profiles mode=list"), "step seven times: {shown}");
 }
 
 /// `settings-tab-wrap`: in the profile editor, shift-tab from the name
@@ -778,7 +782,7 @@ fn the_tab_keys_switch_tabs_from_every_kind_of_stop_in_the_settings() {
     // Clipboard, the one before the last.
     const FONTS: [&str; 4] = ["open_settings", "settings_section_last", "settings_section_prev", "settings_section_prev"];
     const CLIPBOARD: [&str; 3] = ["open_settings", "settings_section_last", "settings_section_prev"];
-    const THEME: [&str; 3] = ["open_settings", "settings_section_next", "settings_section_next"];
+    const THEME: [&str; 4] = ["open_settings", "settings_section_next", "settings_section_next", "settings_section_next"];
     let cases: [(&str, &[&str], &str, &str, &str); 11] = [
         ("profile-list", &["open_settings"], "list", "ctrl-tab", "Profiles"),
         ("select", &["open_settings", "settings_edit", "settings_next_field"], "Remote", "ctrl-tab", "Profiles"),
@@ -1102,7 +1106,7 @@ fn closing_the_tab_drops_an_editor_and_the_delete_question_and_writes_nothing() 
 
 /// `settings-section-list`'s moved share (its ring stays in e2e): the
 /// section list is the dialog's first stop, keys through the keymap:
-/// shift-tab from the profile list reaches it; down shows Theme with focus
+/// shift-tab from the profile list reaches it; down three times shows Theme with focus
 /// staying on it, and tab goes into the theme list; end, home, and up wrap
 /// to Usage; an editor with unsaved edits holds the section; leaving
 /// Theme ends its preview without writing.
@@ -1116,7 +1120,9 @@ fn the_section_list_switches_sections_by_key_unless_an_editor_holds_it() {
     assert_eq!(w.stop().as_deref(), Some("sections"), "down from Profiles");
     assert!(w.shown().starts_with("section=Remotes mode=list"), "after down: {}", w.shown());
     w.keys("down");
-    assert!(w.shown().starts_with("section=Theme mode=list"), "after down twice: {}", w.shown());
+    assert!(w.shown().starts_with("section=Secrets mode=list"), "after down twice: {}", w.shown());
+    w.keys("down");
+    assert!(w.shown().starts_with("section=Theme mode=list"), "after down three times: {}", w.shown());
     w.keys("tab");
     assert!(w.shown().starts_with("section=Theme mode=list selected=\"e2e\""), "after down, tab: {}", w.shown());
     assert_eq!(w.stop().as_deref(), Some("list"), "tab from the section list");
@@ -1140,7 +1146,7 @@ fn the_section_list_switches_sections_by_key_unless_an_editor_holds_it() {
     let mut w = on_theme();
     w.keys("down");
     assert_eq!(w.background(), ALT_BACKGROUND, "the preview");
-    w.keys("shift-tab up up");
+    w.keys("shift-tab up up up");
     assert_eq!(w.stop().as_deref(), Some("sections"), "up from Theme");
     assert_eq!(w.section(), "Profiles", "after up from Theme");
     assert_eq!(w.background(), BACKGROUND, "the tab after leaving Theme");
@@ -1155,7 +1161,7 @@ fn the_section_list_switches_sections_by_key_unless_an_editor_holds_it() {
 fn a_config_whose_themes_isnt_a_table_says_so_in_the_theme_section() {
     let mut w = Window::new(CONFIG);
     w.rewrite_config("themes = 3\n");
-    w.actions(&["open_settings", "settings_section_next", "settings_section_next"]);
+    w.actions(&["open_settings", "settings_section_next", "settings_section_next", "settings_section_next"]);
     let shown = w.shown();
     assert!(shown.starts_with("section=Theme mode=list"), "the dialog: {shown}");
     // The dump quotes the error, so a Windows path's backslashes read doubled.
@@ -1172,6 +1178,7 @@ fn a_config_whose_themes_isnt_a_table_says_so_in_the_theme_section() {
 fn typed_size() -> Window {
     let mut w = opened(CONFIG);
     w.actions(&[
+        "settings_section_next",
         "settings_section_next",
         "settings_section_next",
         "settings_section_next",
@@ -1254,9 +1261,9 @@ fn an_agent_profile_is_edited_in_the_dialog_and_saved_as_changed_only() {
     }
     assert_eq!(w.stop().as_deref(), Some("Arguments"));
     w.send(" --verbose");
-    // Directory, Ask for directory, Environment, then the Starting
+    // Directory, Ask for directory, Environment, Secrets, then the Starting
     // options' Add option.
-    for _ in 0..4 {
+    for _ in 0..5 {
         w.action("settings_next_field");
     }
     assert_eq!(w.stop().as_deref(), Some("Add option"));
@@ -1312,7 +1319,7 @@ fn option_rows_with_problems_are_marked_and_block_save() {
     let mut w = opened(&config);
     w.actions(&["settings_last", "settings_edit"]);
     // To Add option, past Ask for directory.
-    for _ in 0..7 {
+    for _ in 0..8 {
         w.action("settings_next_field");
     }
     for key in ["mode", "mode"] {
@@ -1559,14 +1566,14 @@ fn choosing_a_section_selects_its_tab_and_names_the_panel() {
     let list = tree.descendants_of(dialog).into_iter().find(|node| node.is(Role::TabList)).expect("the section list");
     assert_eq!(list.orientation.as_deref(), Some("Vertical"));
     let tabs: Vec<&str> = tree.descendants_of(list).into_iter().filter(|node| node.is(Role::Tab)).map(|node| node.name()).collect();
-    assert_eq!(tabs, ["Profiles", "Remotes", "Theme", "Fonts", "Clipboard", "Usage"]);
+    assert_eq!(tabs, ["Profiles", "Remotes", "Secrets", "Theme", "Fonts", "Clipboard", "Usage"]);
     tree.find(Role::TabPanel, "Profiles");
 
-    w.actions(&["settings_section_next", "settings_section_next", "settings_section_next"]);
+    w.actions(&["settings_section_next", "settings_section_next", "settings_section_next", "settings_section_next"]);
     assert_eq!(w.section(), "Fonts");
     let tree = crate::test_support::a11y::A11yTree::read(w.cx);
     let fonts = tree.find(Role::Tab, "Fonts");
-    assert_eq!((fonts.selected, fonts.set()), (Some(true), Some((4, 6))));
+    assert_eq!((fonts.selected, fonts.set()), (Some(true), Some((5, 7))));
     assert_eq!(tree.find(Role::Tab, "Profiles").selected, Some(false));
     tree.find(Role::TabPanel, "Fonts");
 }
@@ -1894,3 +1901,7 @@ mod usage {
         core.stop();
     }
 }
+
+/// The Secrets section and the editors' Secrets fields (`env-secrets` 6.2
+/// to 6.4), over the secrets' stand-in store.
+mod secrets;

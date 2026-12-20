@@ -624,8 +624,13 @@ rule, not a convenience.
     holding the owner's preview beside it, or below it
     (`PreviewPlacement::Below`); no card without a preview.
   - A password input (`TextInput::masked`, shadcn's Input with
-    `type="password"`): its text drawn and read as a bullet per character
-    and never copied or cut. Constraint: gpui has no password input.
+    `type="password"`, gap G-S1): its text drawn and read as a bullet per
+    grapheme, with no reveal control, never copied or cut; paste and an
+    input method's commit work as in any input. Also, as a browser's
+    password field does, a word motion goes to an end and a double press
+    selects all, so no word boundary shows, `describe` omits the text, its
+    node is a password input, and an input method is handed only the text
+    it is composing.
   - `Marker` (`components/marker.rs`, the Chat pattern's marker): one
     line of muted `text-xs` in a conversation, with an optional `.spinner`
     and a `.shimmer`ing text, `MarkerVariant::Default` or `Separator` (the
@@ -1574,6 +1579,21 @@ forces it), an *approved gap* (naming the change and gap id), or a
   the app (`brindle-ui` reads no Markdown), which gives the prompt input a
   callback that answers one edit of the current line
   (`PromptInput::set_line_edit`).
+- **G-S1, a masked input** (`env-secrets`, approved by the user
+  2026-12-19): gpui has no password input, and the Secrets section's Set
+  and Replace form takes a value that must never show. `TextInput::masked`
+  matches shadcn's `Input type="password"`: a `•` per grapheme, copy and cut
+  refused, paste and an input method's commit kept, and no reveal control
+  (the reference has none either). A grapheme is a base character with its
+  combining marks, joiners, variation selectors and emoji modifiers, a flag
+  and a Hangul syllable's jamo (`text_input::masked`): `brindle-ui` names no
+  segmentation crate (`ports R3`), so segmentation is approximate and an
+  exotic script's marks may draw a mask of their own (one bullet too many,
+  never a character shown). Its node is a password input
+  (`Role::PasswordInput`) holding the masks, and it hands a platform input
+  method only the text being composed (`text_for_range`), never the rest of
+  the value, as a browser keeps a password field's value from IME
+  prediction. The agent form's secret field uses the same mode.
 
 *Defects* (to be fixed by `agents-ui-ai-elements`, its task named):
 

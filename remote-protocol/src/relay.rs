@@ -38,7 +38,7 @@ pub const fn is_relay_type(msg_type: u8) -> bool {
 }
 
 /// What the relay knows about its host, sent once the core is reached.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelayHost {
     /// The relay's release.
     #[serde(default)]
@@ -71,10 +71,12 @@ pub struct RelayHost {
     pub login: Option<LoginEnv>,
 }
 
+debug_without_env_values!(RelayHost { version, build, shell, home, server_dir, core_pid, login });
+
 /// What reading the login shell's environment came to.
 ///
 /// `{"captured":{"HOME":"/root",…}}` or `{"failed":"it took longer than 10 s"}`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LoginEnv {
     /// The environment the login shell exported, keys sorted.
@@ -82,6 +84,16 @@ pub enum LoginEnv {
     /// Why it wasn't read, as text to show beside the program that falls
     /// back (`railway R4`: its one consumer shows it).
     Failed(String),
+}
+
+impl std::fmt::Debug for LoginEnv {
+    /// The captured environment's names only, as for a start message's.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Captured(env) => f.debug_tuple("Captured").field(&crate::environment::EnvNames(env)).finish(),
+            Self::Failed(why) => f.debug_tuple("Failed").field(why).finish(),
+        }
+    }
 }
 
 /// The relay could not reach or start the core.
@@ -313,5 +325,24 @@ mod tests {
             let error = RelayMessage::decode(&frame).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
         }
+    }
+}
+
+/// OpenSpec change `env-secrets`, decision 6: the host's environments print
+/// their names and never their values.
+#[cfg(test)]
+mod env_redaction {
+    use super::*;
+
+    #[test]
+    fn a_relay_host_prints_its_environment_names_and_no_value() {
+        let host = RelayHost {
+            env: BTreeMap::from([("AWS_SECRET".to_string(), "hunter2".to_string())]),
+            login: Some(LoginEnv::Captured(BTreeMap::from([("NPM_TOKEN".to_string(), "npm_x".to_string())]))),
+            ..Default::default()
+        };
+        let printed = format!("{host:?}");
+        assert!(!printed.contains("hunter2") && !printed.contains("npm_x"), "{printed}");
+        assert!(printed.contains("AWS_SECRET") && printed.contains("NPM_TOKEN"), "{printed}");
     }
 }

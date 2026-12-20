@@ -35,6 +35,7 @@ mod recent_dirs;
 mod agent_options;
 mod session;
 mod server;
+mod secrets;
 mod session_env;
 mod settings;
 mod settings_dialog;
@@ -87,6 +88,11 @@ USAGE:
                                  Open an agent tab
     brindle --attach <ID> [OPTIONS]
                                  Open a tab on a detached session
+    brindle secret set NAME < FILE
+                                 Store a secret, its value read from standard
+                                 input
+    brindle secret rm NAME       Delete a secret
+    brindle secret list          Print the secrets' names
 
 TERMINAL:
     PROFILE                      A terminal profile's name (default: config's
@@ -822,6 +828,9 @@ enum Asked {
 enum Parsed {
     Run(Box<Args>),
     Print(Info),
+    /// `brindle secret …`: run against the store, with no window and no
+    /// hand-off (OpenSpec change `env-secrets`).
+    Secret(secrets::cli::SecretCommand),
 }
 
 /// The informational options' output.
@@ -986,8 +995,46 @@ fn parse_args() -> Args {
             print_info(info);
             std::process::exit(0);
         }
+        Ok(Parsed::Secret(command)) => std::process::exit(run_secret(&command)),
         Err(message) => usage_error(&message),
     }
+}
+
+/// Runs `brindle secret …` against the store this run uses (the stand-in
+/// in a debug build that names one), printing what it prints; its status.
+fn run_secret(command: &secrets::cli::SecretCommand) -> i32 {
+    use std::io::{IsTerminal as _, Read as _, Write as _};
+    console_output();
+    #[cfg(debug_assertions)]
+    let switch = std::env::var(secrets::store::stand_in::SWITCH).ok();
+    #[cfg(not(debug_assertions))]
+    let switch: Option<String> = None;
+    let store = match secrets::store::Store::for_run(cfg!(debug_assertions), switch.as_deref()) {
+        Ok(store) => store,
+        Err(error) => {
+            eprintln!("brindle: {error}");
+            return 1;
+        }
+    };
+    let input = || {
+        let stdin = std::io::stdin();
+        if stdin_absent() {
+            secrets::cli::Input::Absent
+        } else if stdin.is_terminal() {
+            secrets::cli::Input::Terminal
+        } else {
+            let mut bytes = Vec::new();
+            match stdin.lock().read_to_end(&mut bytes) {
+                Ok(_) => secrets::cli::Input::Read(bytes),
+                Err(_) => secrets::cli::Input::Absent,
+            }
+        }
+    };
+    let ran = secrets::cli::run(command, &store, input);
+    print!("{}", ran.stdout);
+    eprint!("{}", ran.stderr);
+    let _ = std::io::stdout().flush();
+    ran.status
 }
 
 /// Prints what an informational option asks for.
@@ -1239,6 +1286,11 @@ fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) ->
                 None => match word {
                     "terminal" => subcommand = Some(TabKind::Terminal),
                     "agent" => subcommand = Some(TabKind::Agent),
+                    // The rest of the line is the secret command's.
+                    "secret" => {
+                        let rest: Vec<String> = it.collect();
+                        return secrets::cli::parse(&rest).map(Parsed::Secret);
+                    }
                     other => {
                         return Err(format!(
                             "unknown argument {other:?}: to open a profile, run brindle terminal {}",
@@ -1857,10 +1909,39 @@ fn startup_launch(
 const LAUNCH_LISTING: &str = "BRINDLE_TEST_LAUNCH_LISTING";
 
 /// The fault switches (`process R20`) this build honours, as
-/// `--list-fault-switches` prints them: all three in a debug build, none in a
+/// `--list-fault-switches` prints them: all four in a debug build, none in a
 /// release build, which never reads them.
 fn fault_switches() -> &'static [&'static str] {
-    if cfg!(debug_assertions) { &[zone_feed::SINK_PANIC, LAUNCH_LISTING, server::SESSION_START_DELAY] } else { &[] }
+    if cfg!(debug_assertions) {
+        &[zone_feed::SINK_PANIC, LAUNCH_LISTING, server::SESSION_START_DELAY, secrets::store::stand_in::SWITCH]
+    } else {
+        &[]
+    }
+}
+
+/// Installs the instance's secrets (OpenSpec change `env-secrets`): over
+/// the operating system's store, or the `BRINDLE_TEST_SECRET_STORE`
+/// stand-in in a debug build, which alone reads it (`process R20`). The
+/// stand-in's run hears no real workstation lock, only the
+/// `simulate_workstation_lock` action. A fixture that can't be read ends
+/// the run, so a case never runs against the real store by mistake.
+fn install_secrets(cx: &mut App) {
+    #[cfg(debug_assertions)]
+    let switch = std::env::var(secrets::store::stand_in::SWITCH).ok();
+    #[cfg(not(debug_assertions))]
+    let switch: Option<String> = None;
+    let store = match secrets::store::Store::for_run(cfg!(debug_assertions), switch.as_deref()) {
+        Ok(store) => store,
+        Err(error) => {
+            console_output();
+            eprintln!("brindle: {error}");
+            std::process::exit(1);
+        }
+    };
+    let locks =
+        if store.as_stand_in().is_some() { futures::channel::mpsc::unbounded().1 } else { secrets::session_lock::watch() };
+    secrets::Secrets::install(store, locks, cx);
+    cx.on_action(|_: &actions::SimulateWorkstationLock, cx| secrets::Secrets::simulate_workstation_lock(cx));
 }
 
 /// `BRINDLE_TEST_LAUNCH_LISTING` (debug builds only, `process R20`): what
@@ -2356,6 +2437,7 @@ fn main() {
         Settings::apply_ui_theme(cx);
         apply_icon_theme(cx);
         notify::Notifier::init(desktop_stand_in.is_some(), cx);
+        install_secrets(cx);
         // The one stepped clock every spinner and shimmer follows.
         cx.set_global(motion::Motion::default());
         bind_keys(cx);
@@ -2870,6 +2952,7 @@ mod tests {
         match parsed(args) {
             Ok(Parsed::Run(parsed)) => *parsed,
             Ok(Parsed::Print(info)) => panic!("{args:?} prints {info:?}"),
+            Ok(Parsed::Secret(command)) => panic!("{args:?} runs {command:?}"),
             Err(why) => panic!("{args:?}: {why}"),
         }
     }
@@ -4246,11 +4329,36 @@ mod tests {
         }
     }
 
+    /// `brindle secret …` is its own command, parsed before any launch
+    /// (OpenSpec change `env-secrets`).
+    #[test]
+    fn the_secret_subcommand_is_parsed_before_any_launch() {
+        use secrets::cli::SecretCommand;
+        let parsed = |words: &[&str]| parse_args_from(words.iter().map(|word| word.to_string()), None);
+        assert!(matches!(parsed(&["secret", "list"]), Ok(Parsed::Secret(SecretCommand::List))));
+        assert!(matches!(parsed(&["secret", "set", "openai"]), Ok(Parsed::Secret(SecretCommand::Set(_)))));
+        assert!(matches!(parsed(&["secret", "rm", "openai"]), Ok(Parsed::Secret(SecretCommand::Remove(_)))));
+        let refused = |words: &[&str]| match parsed(words) {
+            Err(message) => message,
+            Ok(_) => panic!("{words:?} was taken"),
+        };
+        assert!(refused(&["secret", "set", "openai", "sk-123"]).contains("only from standard input"));
+        assert!(refused(&["secret", "set", "my key"]).contains("may only hold"));
+    }
+
     #[test]
     fn fault_switches_are_listed_only_in_debug_builds() {
         let listed = fault_switches();
         if cfg!(debug_assertions) {
-            assert_eq!(listed, ["BRINDLE_TEST_SINK_PANIC", "BRINDLE_TEST_LAUNCH_LISTING", "BRINDLE_TEST_SESSION_START_DELAY"]);
+            assert_eq!(
+                listed,
+                [
+                    "BRINDLE_TEST_SINK_PANIC",
+                    "BRINDLE_TEST_LAUNCH_LISTING",
+                    "BRINDLE_TEST_SESSION_START_DELAY",
+                    "BRINDLE_TEST_SECRET_STORE"
+                ]
+            );
         } else {
             assert!(listed.is_empty(), "{listed:?}");
         }

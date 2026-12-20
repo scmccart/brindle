@@ -55,7 +55,7 @@ use crate::picker::{
 use crate::settings::Zoom;
 use crate::motion::Motion;
 use brindle_ui::{
-    ActiveFont as _, ActiveTheme as _, Button, ButtonSize, ButtonVariant, ContextMenu, DropdownMenu, DropdownTrigger, EdgeBar, HitTargetExt as _, Icon, ItemKey,
+    ActiveFont as _, ActiveTheme as _, Alert, AlertAction, AlertVariant, Button, ButtonSize, ButtonVariant, ContextMenu, DropdownMenu, DropdownTrigger, EdgeBar, HitTargetExt as _, Icon, ItemKey,
     MenuEntry, MenuEvent, MenuItem, LEGIBLE_ICON_STROKE, Modality, Overlay as UiOverlay, Spinner, TabActivate, TabContextMenu, TabList, TabMenuVia,
     TabMove, TabPart, TabTrigger,
     TabWidth, TextInput, Tokens, Tooltip, TooltipFor as _, button_style, entry_keyed,
@@ -64,6 +64,7 @@ use crate::server::{Host, LocalServer};
 use crate::server::hosts::{HostState, Hosts};
 use brindle_remote_protocol::client::SessionInfo;
 use crate::session::{self, AgentOptionsStore, RestoredTab, RestoredZoneNode, SessionStore, SnapshotTab, WindowState};
+use crate::secrets::Secrets;
 use crate::settings::{FontPreview, Settings};
 use crate::start_dir::Requested;
 use crate::settings_dialog::{self, SettingsDialog, SettingsEvent};
@@ -799,6 +800,9 @@ pub struct Workspace {
     notice_expiry: Task<()>,
     /// Receives notification click and OSC 99 close-report outcomes.
     _notify_subscription: Option<Subscription>,
+    /// Redraws the window when the secrets' lock or warning changes
+    /// (OpenSpec change `env-secrets`).
+    _secrets_subscription: Option<Subscription>,
     /// Gives the window the app icon again when its scale changes (a move
     /// to another monitor), whose sizes follow it (`themed-app-icon`).
     _icon_scale_subscription: Subscription,
@@ -845,6 +849,7 @@ impl Workspace {
             });
         let notify_subscription =
             Notifier::events(cx).map(|events| cx.subscribe_in(&events, window, Self::on_notify_outcome));
+        let secrets_subscription = Secrets::global(cx).map(|secrets| cx.observe(&secrets, |_, _, cx| cx.notify()));
         // A closed window can't keep the motion clock running.
         let motion_id = cx.entity_id();
         cx.on_release(move |_, cx| Motion::want(motion_id, false, cx)).detach();
@@ -886,6 +891,7 @@ impl Workspace {
             notices: Notices::default(),
             notice_expiry: Task::ready(()),
             _notify_subscription: notify_subscription,
+            _secrets_subscription: secrets_subscription,
             _icon_scale_subscription: icon_scale_subscription,
             _activation_subscription: cx.observe_window_activation(window, |this, window, cx| this.follow_shown_zones(window, cx)),
             starts,
@@ -3904,6 +3910,34 @@ pub fn notice_semantics(line: &SharedString) -> Semantics {
     Semantics::new(Role::Status).name(line.clone())
 }
 
+/// What the window shows of the secrets (OpenSpec change `env-secrets`):
+/// the warning's text while one shows, and whether Unlock Secrets is
+/// offered (locked, with no prompt showing). Reads the entity, no store.
+fn secrets_shown(cx: &App) -> (Option<SharedString>, bool) {
+    let Some(secrets) = Secrets::global(cx) else { return (None, false) };
+    let secrets = secrets.read(cx);
+    let warning = secrets.warning().map(|warning| SharedString::from(crate::secrets::notices::warning_text(warning)));
+    (warning, secrets.offers_unlock())
+}
+
+/// The secrets' warning: an `Alert` with Unlock in its action slot while
+/// `unlock` (decision 7). Its button is the hit target `unlock-secrets`.
+fn render_secrets_warning(text: SharedString, unlock: bool) -> AnyElement {
+    Alert::untitled("secrets-warning")
+        .variant(AlertVariant::Destructive)
+        .description(text)
+        .when(unlock, |alert| {
+            alert
+                .action(AlertAction::new(UNLOCK).key(UNLOCK))
+                .hit_targets(|_| pointer_hook::HitName::UnlockSecrets.to_string().into())
+                .on_action(|_, _, cx| Secrets::ask_unlock(cx))
+        })
+        .into_any_element()
+}
+
+/// The secrets' warning's action.
+const UNLOCK: &str = "Unlock";
+
 /// The strip's tab list's name.
 pub const TABS: &str = "Tabs";
 
@@ -4261,12 +4295,21 @@ fn profile_menu_trigger(focus: FocusHandle) -> impl Fn(&DropdownTrigger, &mut Wi
 /// window's config line follows it when there is one.
 fn describe_fonts(cx: &App) -> String {
     let settings = Settings::get(cx);
+    let (warning, unlock) = secrets_shown(cx);
     format!(
-        "--- fonts terminal={:?} ui={:?}\n{}",
+        "--- fonts terminal={:?} ui={:?}\n{}{}",
         settings.font().family.to_string(),
         settings.ui_font_family().to_string(),
-        describe_config(settings.config_line.as_ref().map(|line| line.as_ref()))
+        describe_config(settings.config_line.as_ref().map(|line| line.as_ref())),
+        describe_secrets(warning.as_deref(), unlock)
     )
+}
+
+/// The secrets' window warning for `--dump-screen-after` (OpenSpec change
+/// `env-secrets`): `--- secrets warning="TEXT" unlock=BOOL`, whether it
+/// offers Unlock, or nothing while no warning shows.
+fn describe_secrets(warning: Option<&str>, unlock: bool) -> String {
+    warning.map_or_else(String::new, |text| format!("--- secrets warning={text:?} unlock={unlock}\n"))
 }
 
 /// The window's config line for `--dump-screen-after`: `--- config "TEXT"`,
@@ -4417,6 +4460,7 @@ impl Render for Workspace {
         let rounding = px(8.0);
         let config_line = Settings::get(cx).config_line.clone();
         let dismissable = !self.notices.is_empty();
+        let (secrets_warning, offers_unlock) = secrets_shown(cx);
 
         // The close and link confirmations hold the window shortcuts back:
         // their own buttons, escape and backdrop are what act. The settings
@@ -4433,6 +4477,9 @@ impl Render for Workspace {
             // Only while a transient notice shows, so the palette lists it
             // only then.
             .when(dismissable, |d| d.on_action(cx.listener(Self::dismiss_notices)))
+            // Only while secrets are locked and no prompt shows (OpenSpec
+            // change `env-secrets`), so the palette lists it only then.
+            .when(offers_unlock, |d| d.on_action(|_: &UnlockSecrets, _, cx| Secrets::ask_unlock(cx)))
             .when(!confirming, |d| {
                 d.on_action(cx.listener(Self::new_tab))
                     .on_action(cx.listener(Self::new_tab_with_profile))
@@ -4505,6 +4552,9 @@ impl Render for Workspace {
                         .when(dismissable, |d| d.child(self.render_dismiss_notices(&theme, cx))),
                 )
             })
+            // The secrets' warning (OpenSpec change `env-secrets`), where
+            // the window notices are, with Unlock while it offers one.
+            .when_some(secrets_warning, |d, text| d.child(render_secrets_warning(text, offers_unlock)))
             .child(div().flex_1().min_h_0().child(self.render_content()))
             // Last in the tree, so a modal backdrop paints above the rest
             // (one of the two is open at most; the profile menu is drawn
