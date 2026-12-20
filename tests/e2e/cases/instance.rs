@@ -43,7 +43,14 @@ impl Launcher {
     /// do with status 0 within 8 s (stretched). It passes no debug option,
     /// so it hands itself to the running Brindle.
     pub(super) fn launch(&self, cwd: &std::path::Path, args: &[&str]) -> Result {
-        let (status, _) = self.exit_of(cwd, args)?;
+        self.launch_with(cwd, args, &[])
+    }
+
+    /// [`Launcher::launch`] with the variables `vars` set for the launch
+    /// alone, such as the stand-in secret store, so a launch that fails to
+    /// hand itself over reads no store of the desktop.
+    pub(super) fn launch_with(&self, cwd: &std::path::Path, args: &[&str], vars: &[(&str, &std::path::Path)]) -> Result {
+        let (status, _) = self.exit_with(cwd, args, std::process::Stdio::null(), vars)?;
         ensure!(status == Some(0), "brindle {args:?} exited with {status:?}; see launches.log");
         Ok(())
     }
@@ -52,6 +59,66 @@ impl Launcher {
     /// returns its exit code once it has exited and what it printed to
     /// stderr (also appended to `launches.log`).
     fn exit_of(&self, cwd: &std::path::Path, args: &[&str]) -> Result<(Option<i32>, String)> {
+        self.exit_with(cwd, args, std::process::Stdio::null(), &[])
+    }
+
+    /// Runs `brindle secret ARGS` in `cwd` as [`Launcher::exit_of`] does,
+    /// with `stdin` as its standard input (none when `None`) and the
+    /// stand-in store the fixture `store` describes, never the desktop's
+    /// (`BRINDLE_TEST_SECRET_STORE`): its exit code and stderr.
+    pub(super) fn secret(
+        &self,
+        cwd: &std::path::Path,
+        args: &[&str],
+        stdin: Option<&std::path::Path>,
+        store: &std::path::Path,
+    ) -> Result<(Option<i32>, String)> {
+        let stdin = match stdin {
+            Some(path) => std::fs::File::open(path).map_err(|e| format!("opening {}: {e}", path.display()))?.into(),
+            None => std::process::Stdio::null(),
+        };
+        let args: Vec<&str> = ["secret"].into_iter().chain(args.iter().copied()).collect();
+        self.exit_with(cwd, &args, stdin, &[("BRINDLE_TEST_SECRET_STORE", store)])
+    }
+
+    /// `brindle secret list` in `cwd` over the stand-in store `store`, as
+    /// [`Launcher::secret`] runs it: its exit code, what it printed to
+    /// stdout (the names), and its stderr.
+    pub(super) fn secret_list(&self, cwd: &std::path::Path, store: &std::path::Path) -> Result<(Option<i32>, String, String)> {
+        let path = self.log.with_file_name("secret-list.stdout");
+        let file = std::fs::File::create(&path).map_err(|e| format!("creating {}: {e}", path.display()))?;
+        let (status, stderr) = self.exit_capturing(
+            cwd,
+            &["secret", "list"],
+            std::process::Stdio::null(),
+            file.into(),
+            &[("BRINDLE_TEST_SECRET_STORE", store)],
+        )?;
+        let stdout = std::fs::read_to_string(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+        Ok((status, stdout, stderr))
+    }
+
+    /// [`Launcher::exit_of`] with the standard input `stdin` and the
+    /// variables `vars` set for the launch alone.
+    fn exit_with(
+        &self,
+        cwd: &std::path::Path,
+        args: &[&str],
+        stdin: std::process::Stdio,
+        vars: &[(&str, &std::path::Path)],
+    ) -> Result<(Option<i32>, String)> {
+        self.exit_capturing(cwd, args, stdin, std::process::Stdio::null(), vars)
+    }
+
+    /// [`Launcher::exit_with`], its standard output going to `stdout`.
+    fn exit_capturing(
+        &self,
+        cwd: &std::path::Path,
+        args: &[&str],
+        stdin: std::process::Stdio,
+        stdout: std::process::Stdio,
+        vars: &[(&str, &std::path::Path)],
+    ) -> Result<(Option<i32>, String)> {
         let mut command = Command::new(&self.bin);
         isolate(
             &mut command,
@@ -63,11 +130,12 @@ impl Launcher {
                 display: &self.display,
             },
         );
+        command.envs(vars.iter().copied());
         let mut child = command
             .args(args)
             .current_dir(cwd)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
+            .stdin(stdin)
+            .stdout(stdout)
             .stderr(std::process::Stdio::piped())
             .spawn()
             .map_err(|e| format!("launching {args:?}: {e}"))?;

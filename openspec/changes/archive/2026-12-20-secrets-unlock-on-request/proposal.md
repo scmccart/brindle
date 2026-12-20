@@ -21,11 +21,11 @@ An authentication prompt nobody asked for trains people to answer prompts they d
   - the palette's Unlock Secrets;
   - the Secrets section's Unlock;
   - saving the first secret in an empty store, which has to open the store to write it.
-- **Unlock is offered only when the store holds a Brindle secret.** Brindle secret names can be listed without a prompt on both platforms. With none set, mappings report the secret as missing, and there is no warning and no Unlock.
+- **Unlock is offered only when the store holds a Brindle secret.** Windows lists Brindle secret names without a prompt. Linux never searches a locked keyring, since a provider may answer a search with its own unlock window: it reads a saved flag from the last listing of the open store, and with none, whether the config maps a secret. With none set, mappings report the secret as missing, and there is no warning and no Unlock.
 - **A workstation lock ends an unlock and cancels a prompt that is showing.** The result counts as a dismissed unlock.
 - **The Secrets section no longer unlocks on Save or Delete.** While locked, Set, Replace, and Delete are disabled behind the section's Unlock. The one exception is the first secret in an empty store.
 - **`brindle secret` never prompts.**
-  - `list` reads names without unlocking.
+  - `list` reads names without unlocking. On a locked Linux keyring it goes through the running Brindle as `set` and `rm` do.
   - `set` and `rm` use the store directly when it is open. Otherwise they go through the running Brindle while its secrets are unlocked.
   - Otherwise they exit 1 with "secrets are locked; unlock them in Brindle". **BREAKING** for scripts that relied on the CLI prompting.
 
@@ -43,8 +43,9 @@ An authentication prompt nobody asked for trains people to answer prompts they d
 - `src/secrets/` (lock model, `mod.rs`, store seams, CLI)
 - `src/terminal/start_secrets.rs` and the start paths that waited
 - `src/settings_dialog/secrets*.rs`
-- `src/instance.rs`: a new request kind for `secret set` and `secret rm`
-- `src/secrets/session_lock/*`
+- `src/instance.rs`: a new request kind for `secret set`, `secret rm` and `secret list`
+- the state directory: a `secrets-held` flag file (one word, no names or values)
+- `src/secrets/session_lock/*`, reused unchanged: the lock signal it reports now also cancels a showing prompt
 - e2e `secrets-locked-restore`
 - `docs/manual-checks/README.md`
 - `README.md`

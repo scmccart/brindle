@@ -141,7 +141,7 @@ impl SettingsDialog {
                 })
                 .unwrap_or_default();
             let readers: Vec<_> =
-                wanting.into_iter().map(|(reader, wanted)| (reader, wanted.map(|wanted| start_secrets::ask_quietly(wanted, cx)))).collect();
+                wanting.into_iter().map(|(reader, wanted)| (reader, wanted.map(|wanted| start_secrets::ask_here(wanted, cx)))).collect();
             let (local, quota_local) = (local.clone(), local.clone());
             let ask = host.clone();
             let task = cx.background_executor().spawn(async move {

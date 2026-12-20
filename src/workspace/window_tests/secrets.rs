@@ -1,9 +1,11 @@
-//! The secrets' window warning and Unlock Secrets (OpenSpec change
-//! `env-secrets`, task 5.3), over the test stand-in: the warning each lock
-//! state shows, its Unlock button, and the palette offering Unlock Secrets
-//! only while secrets are locked or the prompt was refused. A start's
-//! resolution is asked of the app's `Secrets` directly, as a tab's start
-//! asks it; what a real session's tab shows is `live.rs`'s.
+//! The secrets' window warning and Unlock Secrets (OpenSpec changes
+//! `env-secrets`, task 5.3, and `secrets-unlock-on-request`, task 4.2),
+//! over the test stand-in: the warning each lock state shows, its Unlock
+//! button, and the palette offering Unlock Secrets only while secrets are
+//! locked with one held, or the store is missing for a reason that can
+//! pass. No start prompts. A start's resolution is asked of the app's
+//! `Secrets` directly, as a tab's start asks it; what a real session's tab
+//! shows is `live.rs`'s.
 
 use super::*;
 use crate::secrets::Secrets;
@@ -18,23 +20,24 @@ fn window(fixture: Fixture) -> Window {
     Window::launched_with(SHELL, launch, Starts::Server, LocalServer::unused(), Some(Store::stand_in(fixture)))
 }
 
+/// A locked store holding `openai`, whose prompts go as `prompts` say.
 fn fixture(prompts: Vec<Outcome>) -> Fixture {
     Fixture {
         unavailable: None,
         locked: true,
         prompts,
         secrets: [("openai".to_string(), "sk-1".to_string())].into_iter().collect(),
+        ..Default::default()
     }
 }
 
 impl Window {
     /// A start that maps `OPENAI_API_KEY` to `openai`, as a tab's start
-    /// asks it; whether it waits.
-    fn start_wanting_a_secret(&mut self) -> bool {
+    /// asks it, settled.
+    fn start_wanting_a_secret(&mut self) {
         let wanted = vec![(EnvVar::parse("OPENAI_API_KEY").unwrap(), SecretName::parse("openai").unwrap())];
-        let waits = self.cx.update(|_, cx| Secrets::resolve(wanted, cx).waits);
+        let _answer = self.cx.update(|_, cx| Secrets::resolve(wanted, cx));
         self.settle();
-        waits
     }
 
     /// Whether the command palette lists Unlock Secrets; it is closed again.
@@ -53,34 +56,56 @@ impl Window {
     }
 }
 
-/// Before any start wants a secret, no warning shows and the palette
-/// doesn't offer Unlock Secrets (still locked, but nothing was refused).
-/// After an accepted prompt: unlocked, no warning, no Unlock Secrets.
+/// `secrets`' "Restore with the store locked", in the window: before any
+/// start wants a secret, nothing shows. A start that wants one goes
+/// without, with no prompt; the warning then says secrets are locked and
+/// offers Unlock, and so does the palette. The warning's Unlock prompts
+/// once, and passing it clears the warning and the palette's command.
 #[test]
-fn unlocked_shows_no_warning_and_no_unlock() {
+fn a_locked_start_warns_with_unlock_and_only_the_button_prompts() {
     let mut w = window(fixture(vec![Outcome::Accept]));
     assert_eq!(w.line("secrets"), None);
-    assert!(w.start_wanting_a_secret(), "locked: the start waits");
-    assert_eq!(w.prompts(), 1);
-    assert_eq!(w.line("secrets"), None, "unlocked: no warning");
-    assert!(!w.palette_offers_unlock(), "unlocked: no Unlock Secrets");
-}
-
-/// A dismissed prompt: the warning says secrets are locked and offers
-/// Unlock, and so does the palette; the warning's Unlock button prompts
-/// again, and passing it clears the warning and the palette's command.
-#[test]
-fn a_refused_prompt_warns_with_unlock_and_the_button_clears_it() {
-    let mut w = window(fixture(vec![Outcome::Dismiss, Outcome::Accept]));
+    assert!(!w.palette_offers_unlock(), "nothing asked for yet");
     w.start_wanting_a_secret();
+    assert_eq!(w.prompts(), 0, "a start never prompts");
     let warning = w.line("secrets").expect("the warning");
     assert!(warning.starts_with("warning=\"Secrets are locked"), "{warning}");
     assert!(warning.ends_with("unlock=true"), "{warning}");
-    assert!(w.palette_offers_unlock(), "refused: Unlock Secrets is offered");
+    assert!(w.palette_offers_unlock(), "locked with a secret held: Unlock Secrets is offered");
+    w.press("unlock-secrets");
+    assert_eq!(w.prompts(), 1);
+    assert_eq!(w.line("secrets"), None, "unlocked: the warning went");
+    assert!(!w.palette_offers_unlock(), "unlocked: no Unlock Secrets");
+}
+
+/// A dismissed Unlock leaves the warning and the palette's command; the
+/// next Unlock prompts again.
+#[test]
+fn a_dismissed_unlock_keeps_the_warning_and_the_palettes_command() {
+    let mut w = window(fixture(vec![Outcome::Dismiss, Outcome::Accept]));
+    w.start_wanting_a_secret();
+    w.press("unlock-secrets");
+    assert_eq!(w.prompts(), 1);
+    let warning = w.line("secrets").expect("the warning");
+    assert!(warning.starts_with("warning=\"Secrets are locked") && warning.ends_with("unlock=true"), "{warning}");
+    assert!(w.palette_offers_unlock());
     w.press("unlock-secrets");
     assert_eq!(w.prompts(), 2);
-    assert_eq!(w.line("secrets"), None, "unlocked: the warning went");
-    assert!(!w.palette_offers_unlock());
+    assert_eq!(w.line("secrets"), None);
+}
+
+/// `secrets`' "No secrets set": a locked store that holds no Brindle
+/// secret gives no warning and no Unlock Secrets, even after a start that
+/// maps one, and nothing prompts.
+#[test]
+fn a_locked_store_with_no_secrets_shows_no_warning_and_no_unlock() {
+    let mut empty = fixture(vec![Outcome::Accept]);
+    empty.secrets.clear();
+    let mut w = window(empty);
+    w.start_wanting_a_secret();
+    assert_eq!(w.line("secrets"), None, "no secret held: no warning");
+    assert!(!w.palette_offers_unlock(), "no secret held: no Unlock Secrets");
+    assert_eq!(w.prompts(), 0);
 }
 
 /// No store on a platform that has none: the warning names why, without
@@ -90,7 +115,7 @@ fn no_store_warns_without_unlock() {
     let mut missing = fixture(Vec::new());
     missing.unavailable = Some(Missing::Unsupported);
     let mut w = window(missing);
-    assert!(!w.start_wanting_a_secret(), "no store: the start doesn't wait");
+    w.start_wanting_a_secret();
     let warning = w.line("secrets").expect("the warning");
     assert!(warning.ends_with("unlock=false"), "{warning}");
     assert!(warning.contains("no secret store"), "{warning}");
@@ -99,7 +124,8 @@ fn no_store_warns_without_unlock() {
 }
 
 /// No Secret Service (a provider not started yet): the warning offers
-/// Unlock, which checks again, and so does the palette (S1).
+/// Unlock, which checks again, and so does the palette (S1). Once the
+/// provider is there and holds a secret, Unlock prompts.
 #[test]
 fn no_secret_service_warns_with_unlock_that_checks_again() {
     let mut missing = fixture(vec![Outcome::Accept]);
@@ -111,20 +137,20 @@ fn no_secret_service_warns_with_unlock_that_checks_again() {
     assert!(w.palette_offers_unlock(), "a reason that can pass: Unlock Secrets is offered");
     w.cx.update(|_, cx| Secrets::global(cx).unwrap().read(cx).store().as_stand_in().unwrap().appear());
     w.press("unlock-secrets");
-    assert_eq!(w.prompts(), 1, "the store is there now: its prompt shows");
+    assert_eq!(w.prompts(), 1, "the store is there now, holding a secret: its prompt shows");
     assert_eq!(w.line("secrets"), None, "unlocked: the warning went");
 }
 
-/// While the prompt shows (a start waits and the stand-in's prompt hasn't
+/// While the prompt shows (asked, and the stand-in's prompt hasn't
 /// answered yet), the palette doesn't offer Unlock Secrets: the prompt is
 /// already up.
 #[test]
 fn while_prompting_the_palette_doesnt_offer_unlock() {
-    let w = window(fixture(vec![Outcome::Dismiss]));
-    let wanted = vec![(EnvVar::parse("OPENAI_API_KEY").unwrap(), SecretName::parse("openai").unwrap())];
+    let mut w = window(fixture(vec![Outcome::Dismiss]));
+    w.start_wanting_a_secret();
     // Asked without letting the background prompt run.
     let offered = w.cx.update(|_, cx| {
-        let _waiting = Secrets::resolve(wanted, cx);
+        Secrets::ask_unlock(cx);
         Secrets::global(cx).expect("secrets installed").read(cx).offers_unlock()
     });
     assert!(!offered, "prompting: Unlock Secrets isn't offered");

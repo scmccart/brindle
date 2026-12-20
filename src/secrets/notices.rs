@@ -1,15 +1,11 @@
-//! What secrets say (OpenSpec change `env-secrets`, decision 7): the line a
-//! waiting start shows, the line naming the variables a start went without
-//! and why, and the window warning. They name variables and secrets, never
-//! a value.
+//! What secrets say (OpenSpec change `env-secrets`, decision 7): the line
+//! naming the variables a start went without and why, and the window
+//! warning. They name variables and secrets, never a value.
 //!
 //! Pure.
 
 use super::lock::{Unavailable, UnlockFailure, WindowWarning};
 use super::plan::{Unset, UnsetReason};
-
-/// What a terminal or zone shows while its start waits for the unlock.
-pub const WAITING: &str = "Waiting for secrets to unlock";
 
 /// Why the store isn't there, in words.
 pub fn unavailable_reason(why: &Unavailable) -> String {
@@ -61,10 +57,10 @@ fn reason_part(same: &[&Unset], reason: &UnsetReason) -> String {
 /// The window warning's text.
 pub fn warning_text(warning: &WindowWarning) -> String {
     match warning {
-        WindowWarning::Locked(UnlockFailure::Dismissed) => {
+        WindowWarning::Locked(None | Some(UnlockFailure::Dismissed)) => {
             "Secrets are locked: programs start without them until they are unlocked".into()
         }
-        WindowWarning::Locked(UnlockFailure::Failed(cause)) => {
+        WindowWarning::Locked(Some(UnlockFailure::Failed(cause))) => {
             format!("Secrets are locked (the unlock failed: {cause}): programs start without them until they are unlocked")
         }
         WindowWarning::Unavailable(why) if why.passes() => format!(
@@ -84,11 +80,6 @@ mod tests {
 
     fn unset(var: &str, secret: &str, reason: UnsetReason) -> Unset {
         Unset { var: EnvVar::parse(var).unwrap(), secret: SecretName::parse(secret).unwrap(), reason }
-    }
-
-    #[test]
-    fn the_waiting_line_says_what_it_waits_for() {
-        assert_eq!(WAITING, "Waiting for secrets to unlock");
     }
 
     #[test]
@@ -124,9 +115,12 @@ mod tests {
     #[test]
     fn the_window_warning_says_locked_or_why_there_is_no_store() {
         assert_eq!(
-            warning_text(&WindowWarning::Locked(UnlockFailure::Dismissed)),
+            warning_text(&WindowWarning::Locked(Some(UnlockFailure::Dismissed))),
             "Secrets are locked: programs start without them until they are unlocked"
         );
+        assert_eq!(warning_text(&WindowWarning::Locked(None)), warning_text(&WindowWarning::Locked(Some(UnlockFailure::Dismissed))));
+        let failed = warning_text(&WindowWarning::Locked(Some(UnlockFailure::Failed("bus".into()))));
+        assert!(failed.contains("the unlock failed: bus"), "{failed}");
         let hello = warning_text(&WindowWarning::Unavailable(Unavailable::NoWindowsHello));
         assert!(hello.contains("Windows Hello"), "{hello}");
         let service = warning_text(&WindowWarning::Unavailable(Unavailable::NoSecretService));

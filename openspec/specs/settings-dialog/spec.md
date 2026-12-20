@@ -986,14 +986,18 @@ The Secrets section SHALL list every secret in the store by name, sorted, and ev
 - **THEN** the list shows `github` (global `GITHUB_TOKEN`), `openai` (not mapped) and `openai-2` marked missing (`codex` `OPENAI_API_KEY`)
 
 ### Requirement: Setting a secret in settings
-Set and Replace SHALL open a form with the secret's name (fixed for Replace) and a value field whose characters are masked. The value field SHALL have no control that unmasks it and SHALL refuse copying. Save SHALL store the value, unlocking the store first when it is locked, and close the form. Cancel or a failed unlock SHALL store nothing. A failed write SHALL keep the form open and show the reason.
+Set and Replace SHALL open a form with the secret's name (fixed for Replace) and a masked value field that nothing unmasks and that refuses copying. Save SHALL store the value and close the form. While locked with a Brindle secret held, Set and Replace SHALL be disabled until the section's Unlock; while locked with none held, Save SHALL show the unlock prompt. Cancel or a failed unlock SHALL store nothing; a failed write SHALL keep the form open with the reason.
 
 #### Scenario: Set
 - **WHEN** the user chooses Set, types `openai` as the name and `sk-123` as the value, and saves
 - **THEN** the value field showed only mask characters, `openai` is listed, and the store holds `sk-123` for it
 
 #### Scenario: Locked store
-- **WHEN** secrets are locked, and the user saves a new value in the form
+- **WHEN** secrets are locked, the store holds `github`, and the user opens the Secrets section
+- **THEN** Set, Replace and Delete are disabled, the section offers Unlock, and no prompt appears until the user chooses it
+
+#### Scenario: First secret in a locked store
+- **WHEN** the store is locked and holds no Brindle secret, and the user chooses Set, fills the form and saves
 - **THEN** the unlock prompt appears, and the value is stored once it succeeds
 
 #### Scenario: Copy refused
@@ -1008,22 +1012,26 @@ Delete SHALL ask for confirmation, naming every mapping of the secret, then remo
 - **THEN** the store no longer holds `github`, and the list shows `github` marked missing (global `GITHUB_TOKEN`)
 
 ### Requirement: Secrets section without a store
-While secrets are unavailable, the Secrets section SHALL show the reason and disable Set, Replace and Delete. It SHALL still show the config's mappings and allow editing them. Opening the section SHALL check again, without a prompt, whether the store is there, and while the reason can pass the section SHALL offer Unlock, which checks again. While secrets are locked, the section SHALL list the config's names, offer Unlock, and list the store's names once unlocked.
+While secrets are unavailable, the Secrets section SHALL show the reason, disable Set, Replace and Delete, and still show and edit the config's mappings. Opening it SHALL check again, without a prompt, whether the store is there; while the reason can pass it SHALL offer Unlock, which checks again. While locked, it SHALL list the config's names, offer Unlock only when a Brindle secret is known to be held, and list the store's names once unlocked.
 
 #### Scenario: No provider
 - **WHEN** no Secret Service provider runs on Linux and the user opens the Secrets section
 - **THEN** the section says the secret store isn't available and why, and Set, Replace and Delete are disabled
 
 #### Scenario: Provider started since
-- **WHEN** secrets were unavailable because no provider ran, KeePassXC has started since, and the user opens the Secrets section
+- **WHEN** secrets were unavailable because no provider ran, KeePassXC has started since with a Brindle secret in its locked database, and the user opens the Secrets section
 - **THEN** the section shows secrets as locked with Unlock, and no prompt appears until the user chooses Unlock
 
+#### Scenario: Locked with nothing held
+- **WHEN** the store is locked, no Brindle secret is known to be held and the config maps none, and the user opens the Secrets section
+- **THEN** the section offers no Unlock, and no prompt appears
+
 ### Requirement: Secrets section with a store its provider locked
-When the section finds the store locked although secrets were unlocked (the provider locked it itself), it SHALL show secrets as locked and offer Unlock. A Save or Delete that finds it so SHALL ask for the unlock once and then complete.
+When the section finds the store locked although secrets were unlocked (the provider locked it itself), it SHALL show secrets as locked, disable Set, Replace and Delete, and offer Unlock. A Save or Delete that finds it so SHALL fail with "secrets are locked", keep its form or confirmation open, and show no prompt.
 
 #### Scenario: Store locked by its provider
 - **WHEN** the section listed the store, the provider has locked it since, and the user saves a new secret
-- **THEN** one unlock prompt appears, and once it is passed the secret is stored
+- **THEN** no prompt appears, the form stays open saying secrets are locked, and the section offers Unlock
 
 ### Requirement: Secret mappings in the editors
 The profile editor and the remote editor SHALL each show a "Secrets" field beside the profile's "Environment" field, written `VAR=secret-name …` as "Environment" is written. The Secrets section's "Global mappings" field SHALL be written the same way. Invalid entries, and a variable also in the same scope's "Environment", SHALL be marked invalid and block saving. Saving SHALL write the scope's `secrets` table and keep the file's comments.

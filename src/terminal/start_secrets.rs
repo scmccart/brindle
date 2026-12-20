@@ -5,8 +5,10 @@
 //!
 //! A start that wants no secret makes none of this, and keeps its
 //! synchronous path. One that does waits on the session's thread, never
-//! on this one (`process R13`); dropping its owner drops the answer, and
-//! the session's thread then spawns nothing.
+//! on this one (`process R13`), for a read of the store without a prompt
+//! (OpenSpec change `secrets-unlock-on-request`): while the store is
+//! locked it goes without, saying so. Dropping its owner drops the
+//! answer, and the session's thread then spawns nothing.
 
 use std::collections::BTreeMap;
 use std::sync::mpsc;
@@ -21,11 +23,8 @@ use crate::secrets::names::{EnvVar, SecretName};
 use crate::secrets::plan::Resolved;
 use crate::server::Host;
 
-/// The UI thread's side: whether the start waits for an unlock (its owner
-/// shows the waiting line meanwhile), the answer to come, and where it
-/// goes on.
+/// The UI thread's side: the answer to come, and where it goes on.
 pub struct Asked {
-    pub waits: bool,
     answer: oneshot::Receiver<Resolved>,
     forward: mpsc::Sender<Resolved>,
 }
@@ -66,9 +65,9 @@ pub fn wanted(config: &Config, profile: &Profile, host: &Host) -> Option<Wanted>
 /// Asks [`Secrets`] for what a start wants.
 pub fn ask(wanted: Wanted, cx: &mut App) -> (Asked, OnThread) {
     let Wanted { wanted, ignore_case } = wanted;
-    let resolution = Secrets::resolve(wanted, cx);
+    let answer = Secrets::resolve(wanted, cx);
     let (forward, receive) = mpsc::channel();
-    (Asked { waits: resolution.waits, answer: resolution.answer, forward }, OnThread { receive, ignore_case })
+    (Asked { answer, forward }, OnThread { receive, ignore_case })
 }
 
 /// Passes the answer on to the session's thread once it comes, after
@@ -80,7 +79,7 @@ pub fn forward<T: 'static>(
     answered: impl FnOnce(&mut T, Option<&str>, &mut Context<T>) + 'static,
     cx: &mut Context<T>,
 ) -> Task<()> {
-    let Asked { answer, forward, .. } = asked;
+    let Asked { answer, forward } = asked;
     cx.spawn(async move |this, cx| {
         let Ok(resolved) = answer.await else { return };
         let line = notices::unset_line(&resolved.unset);
@@ -92,10 +91,9 @@ pub fn forward<T: 'static>(
 }
 
 /// A start sent from this thread once its secrets come (an agent's
-/// restart, which goes through the running session): whether it waits,
-/// and how to lay the answer over the request's environment.
+/// restart, which goes through the running session, and a limit reader):
+/// how to lay the answer over the request's environment.
 pub struct Here {
-    pub waits: bool,
     ignore_case: bool,
 }
 
@@ -111,19 +109,10 @@ impl Here {
     }
 }
 
-/// Asks [`Secrets`], without a prompt, for what a program nobody started by
-/// hand wants (an Antigravity limit reader, OpenSpec change `env-secrets`):
-/// read while unlocked, else gone without ([`Secrets::resolve_quietly`]).
-/// It never waits for an unlock.
-pub fn ask_quietly(wanted: Wanted, cx: &mut App) -> (Here, oneshot::Receiver<Resolved>) {
-    let Wanted { wanted, ignore_case } = wanted;
-    (Here { waits: false, ignore_case }, Secrets::resolve_quietly(wanted, cx))
-}
-
-/// Asks [`Secrets`] for what a start sent from this thread wants, and
-/// gives the answer to come.
+/// Asks [`Secrets`] for what a start sent from this thread wants (an
+/// agent's restart, an Antigravity limit reader), and gives the answer to
+/// come: read without a prompt, as every start's is.
 pub fn ask_here(wanted: Wanted, cx: &mut App) -> (Here, oneshot::Receiver<Resolved>) {
     let Wanted { wanted, ignore_case } = wanted;
-    let resolution = Secrets::resolve(wanted, cx);
-    (Here { waits: resolution.waits, ignore_case }, resolution.answer)
+    (Here { ignore_case }, Secrets::resolve(wanted, cx))
 }

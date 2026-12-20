@@ -85,7 +85,8 @@ pub fn merge(
 /// Why a start goes without a variable it maps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnsetReason {
-    /// The unlock was dismissed or failed, so secrets are locked.
+    /// Secrets are locked, and the store holds a Brindle secret an unlock
+    /// would give.
     Locked,
     /// There is no store to read.
     Unavailable(Unavailable),
@@ -109,9 +110,12 @@ pub struct Unset {
 pub enum Lookup {
     Found(SecretValue),
     Missing,
-    /// The store was locked: the start waits for an unlock again
-    /// ([`answer`]), never an unreadable secret.
+    /// The store was locked, and was read without a prompt: the start goes
+    /// without it (the lock decides why, [`super::lock::after_read`]),
+    /// never an unreadable secret.
     Locked,
+    /// There is no store.
+    NoStore(Unavailable),
     Unreadable(String),
 }
 
@@ -121,18 +125,11 @@ pub fn lookup(read: Result<Option<SecretValue>, StoreError>) -> Lookup {
         Ok(Some(value)) => Lookup::Found(value),
         Ok(None) => Lookup::Missing,
         Err(StoreError::Locked) => Lookup::Locked,
-        Err(error @ (StoreError::Unavailable(_) | StoreError::Dismissed | StoreError::Undecryptable | StoreError::Failed(_))) => {
+        Err(StoreError::Unavailable(why)) => Lookup::NoStore(why),
+        Err(error @ (StoreError::Dismissed | StoreError::Undecryptable | StoreError::Failed(_))) => {
             Lookup::Unreadable(error.to_string())
         }
     }
-}
-
-/// What a released start is answered: what it gets, or that one of its
-/// secrets found the store locked, so it waits for an unlock again.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Answer {
-    Resolved(Resolved),
-    StoreLocked,
 }
 
 /// Whether any read of `looked_up` found the store locked.
@@ -140,14 +137,17 @@ pub fn found_locked(looked_up: &BTreeMap<SecretName, Lookup>) -> bool {
     looked_up.values().any(|lookup| matches!(lookup, Lookup::Locked))
 }
 
-/// The released start's answer from `looked_up`: [`Answer::StoreLocked`]
-/// when any secret it wants found the store locked.
-pub fn answer(wanted: &[(EnvVar, SecretName)], looked_up: &BTreeMap<SecretName, Lookup>) -> Answer {
-    if wanted.iter().any(|(_, secret)| matches!(looked_up.get(secret), Some(Lookup::Locked))) {
-        Answer::StoreLocked
-    } else {
-        Answer::Resolved(resolve(wanted, looked_up))
-    }
+/// `looked_up` once the locked store is known to hold no Brindle secret:
+/// each read that found it locked is a missing secret, since no unlock
+/// would give it.
+pub fn locked_as_missing(looked_up: BTreeMap<SecretName, Lookup>) -> BTreeMap<SecretName, Lookup> {
+    looked_up
+        .into_iter()
+        .map(|(name, lookup)| match lookup {
+            Lookup::Locked => (name, Lookup::Missing),
+            other @ (Lookup::Found(_) | Lookup::Missing | Lookup::NoStore(_) | Lookup::Unreadable(_)) => (name, other),
+        })
+        .collect()
 }
 
 /// What a start gets: the variables its secrets fill, and those it goes
@@ -168,6 +168,7 @@ pub fn resolve(wanted: &[(EnvVar, SecretName)], looked_up: &BTreeMap<SecretName,
             Some(Lookup::Found(value)) => resolved.env.push((var.clone(), value.clone())),
             Some(Lookup::Missing) | None => resolved.unset.push(unset(UnsetReason::NotInStore)),
             Some(Lookup::Locked) => resolved.unset.push(unset(UnsetReason::Locked)),
+            Some(Lookup::NoStore(why)) => resolved.unset.push(unset(UnsetReason::Unavailable(why.clone()))),
             Some(Lookup::Unreadable(why)) => resolved.unset.push(unset(UnsetReason::Unreadable(why.clone()))),
         }
     }
@@ -288,24 +289,31 @@ mod tests {
         assert_eq!(secrets_of(&plan.wanted), [name("a"), name("b"), name("c")]);
     }
 
-    /// B1: a read that found the store locked isn't an unreadable secret:
-    /// the start waits for an unlock again.
+    /// A read that found the store locked isn't an unreadable secret: the
+    /// start goes without it as locked, or as missing once the store is
+    /// known to hold no Brindle secret; no store is no store.
     #[test]
-    fn a_read_that_found_the_store_locked_makes_the_start_wait_again() {
+    fn a_read_that_found_the_store_locked_goes_without_as_locked_or_missing() {
         assert_eq!(lookup(Err(StoreError::Locked)), Lookup::Locked);
         assert_eq!(lookup(Ok(None)), Lookup::Missing);
         assert!(matches!(lookup(Err(StoreError::Undecryptable)), Lookup::Unreadable(_)));
+        assert_eq!(
+            lookup(Err(StoreError::Unavailable(Unavailable::NoSecretService))),
+            Lookup::NoStore(Unavailable::NoSecretService)
+        );
         assert_eq!(lookup(Ok(Some(SecretValue::new("v".into())))), Lookup::Found(SecretValue::new("v".into())));
         let plan = merge(&map(&[("A", "a"), ("B", "b")]), None, &env(&[]), &map(&[]), false);
         let locked = BTreeMap::from([(name("a"), Lookup::Found(SecretValue::new("va".into()))), (name("b"), Lookup::Locked)]);
-        assert_eq!(answer(&plan.wanted, &locked), Answer::StoreLocked);
         assert!(found_locked(&locked));
-        // Resolved anyway (a read that may not prompt): the locked one is
-        // unset as locked.
         let resolved = resolve(&plan.wanted, &locked);
         assert_eq!(resolved.unset.iter().map(|u| &u.reason).collect::<Vec<_>>(), [&UnsetReason::Locked]);
-        let open = BTreeMap::from([(name("a"), Lookup::Found(SecretValue::new("va".into()))), (name("b"), Lookup::Missing)]);
-        assert!(matches!(answer(&plan.wanted, &open), Answer::Resolved(resolved) if resolved.env.len() == 1));
+        let missing = locked_as_missing(locked);
+        assert!(!found_locked(&missing));
+        let resolved = resolve(&plan.wanted, &missing);
+        assert_eq!(resolved.unset.iter().map(|u| &u.reason).collect::<Vec<_>>(), [&UnsetReason::NotInStore]);
+        let gone = BTreeMap::from([(name("a"), Lookup::NoStore(Unavailable::NoSecretService))]);
+        let resolved = resolve(&plan.wanted, &gone);
+        assert_eq!(resolved.unset[0].reason, UnsetReason::Unavailable(Unavailable::NoSecretService));
     }
 
     #[test]

@@ -63,8 +63,11 @@ wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 # this feature is on, and Brindle loads fontconfig at run time (README).
 yeslogic-fontconfig-sys = { version = "6.0", features = ["dlopen"] }
 # The Secret Service, for secrets (OpenSpec change `env-secrets`), at the
-# version and with the features gpui_platform_linux builds.
-oo7 = { version = "0.7.3", default-features = false, features = ["async-std", "native_crypto"] }
+# version and with the features gpui_platform_linux builds, plus `unstable`
+# (no dependencies of its own): it exposes the D-Bus session and secret types
+# a write needs to call `CreateItem` itself, so a prompt the provider answers
+# with is dismissed rather than shown (`secrets-unlock-on-request`).
+oo7 = { version = "0.7.3", default-features = false, features = ["async-std", "native_crypto", "unstable"] }
 
 # The terminal server's pipes, process snapshots, shortcuts and toasts, and
 # the secret store (Hello, Credential Manager, CNG) and workstation locks. GPUI
@@ -101,6 +104,11 @@ windows = { version = "0.61", features = [
   "Win32_UI_Shell_PropertiesSystem",
   "Win32_UI_WindowsAndMessaging",
 ] }
+# The `windows` crate's WinRT operations as futures (`IntoFuture`, behind
+# this crate's `std`, which `windows` leaves off), so a Hello prompt can be
+# awaited beside a cancel (OpenSpec change `secrets-unlock-on-request`).
+# The version `windows` 0.61 builds.
+windows-future = "0.2.1"
 
 # `TestAppContext` for the agent zone's entity and view tests: gpui's own
 # feature, already in the lockfile through brindle-ui's tests.

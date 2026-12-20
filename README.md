@@ -1543,7 +1543,7 @@ log or debug dump holds a value.
 | | Linux | Windows |
 |---|---|---|
 | Store | the freedesktop Secret Service: gnome-keyring, KWallet, KeePassXC or whichever provider owns it | Credential Manager, each value encrypted with a key that only a Windows Hello verification (PIN or biometric) yields |
-| Unlock | the provider's own prompt, or none when the keyring is already open (a login at the desktop opens it) | Windows Hello, once a run and after each workstation lock (the first ever may ask twice: once to make Brindle's key, once to use it) |
+| Unlock | the provider's own prompt when you choose Unlock, or none when the keyring is already open (a login at the desktop opens it) | Windows Hello when you choose Unlock, once a run and again after each workstation lock (the first ever may ask twice: once to make Brindle's key, once to use it) |
 | Without it | a notice on the tab and a window warning with Unlock, which checks again (a provider started after Brindle is found then, or at the next start); no fallback file keyring | the same, when Hello isn't set up |
 
 Secret names are 1 to 64 letters, digits, `.`, `_` and `-`, compared exactly.
@@ -1581,7 +1581,11 @@ restart looks the values up again.
 
 Store the values in Settings, in the Secrets section (Set, Replace and
 Delete; each secret's row shows its name and where it is mapped, and a
-mapped name the store doesn't hold is marked missing), or from a shell:
+mapped name the store doesn't hold is marked missing). While secrets are
+locked the section still lists the store's names on Windows (on Linux only
+the names your config maps, since Brindle never searches a locked
+keyring), but Set, Replace and Delete wait for its Unlock; into a store holding no Brindle secret yet, the
+first Save asks for the unlock itself. You can also store them from a shell:
 
 ```
 pass show openai | brindle secret set openai
@@ -1592,27 +1596,38 @@ brindle secret rm openai
 `secret set` reads the value from standard input only (never an argument,
 which a process listing would show), refuses a terminal and an empty input,
 and drops one trailing newline. Usage errors exit 2, a failed store 1. The
-command never touches a running Brindle: the Secrets section lists the store
-again when it opens, and values are looked up at each start.
+command never shows an unlock prompt. On Windows `list` reads names from a
+locked store too. When the store is locked to it (on Windows, always, since a
+new process has no Hello key), `set` and `rm` hand the change to the running
+Brindle, which makes it only while its secrets are unlocked; otherwise they
+exit 1 with `secrets are locked; unlock them in Brindle`. So on Windows they
+work only beside a running, unlocked Brindle. On Linux a locked keyring is
+never searched (a provider such as KeePassXC may answer a search with its
+own unlock window), so `list` hands over the same way.
 
-The store is locked until something needs it. A start that maps a secret
-shows `Waiting for secrets to unlock` on its tab while one prompt (the
-provider's, or Windows Hello) is up for every waiting tab in every window,
-then starts with the values. If you dismiss the prompt, or there is no store,
-the program starts without them: its tab says `NAME isn't set: secrets are
-locked`, and the window shows a warning with an Unlock action. Unlock Secrets
-is in the command palette too, and applies to the next start; a program
-already running keeps what it was started with. A mapped variable that
-isn't set is left out of a local program's environment, so a value Brindle
-itself inherited doesn't stand in for it (on a relay connection the remote's
-own exported value stays). The unlock lasts until Brindle quits or the
+Brindle never asks for an unlock on its own: the prompt (the provider's, or
+Windows Hello) shows only when the store holds a Brindle secret and you
+choose Unlock, in the window's warning, the command palette's Unlock
+Secrets, or the Secrets section. Starts, session restores, reconnects,
+agents and limit reads read what they can without one. While secrets are
+locked a program that maps one starts at once without it: its tab says `NAME
+isn't set: secrets are locked`, and the window shows a warning with Unlock.
+A store holding no Brindle secret warns of nothing, since an unlock would
+give nothing. On Linux Brindle can't look into a locked keyring without
+risking a prompt, so it goes by what it last saw there open (saved, as
+`secrets` or `none` and nothing more, in its state directory's
+`secrets-held`), or, before it has seen it open, by whether your config maps
+a secret. The unlock applies to the next start; a program already
+running keeps what it was started with. A mapped variable that isn't set is
+left out of a local program's environment, so a value Brindle itself
+inherited doesn't stand in for it (on a relay connection the remote's own
+exported value stays). The unlock lasts until Brindle quits or the
 workstation locks (where Brindle can tell: logind on Linux, the session lock
-on Windows); after a lock Windows asks for Hello again, and on Linux Brindle
-asks the store again and the provider decides whether that prompts. If the
-provider locks its store on its own (KeePassXC's idle lock, Seahorse), the
-next start that needs a secret prompts again. Antigravity's limit reader gets
-its profile's secrets too, but never prompts: while secrets are locked it runs
-without them.
+on Windows), and a lock while the prompt shows closes it. After a lock,
+Windows needs Hello again at the next Unlock; on Linux the provider decides
+whether its store stays open. If the provider locks its store on its own
+(KeePassXC's idle lock, Seahorse), the next start goes without and the
+warning offers Unlock again.
 
 **What this protects.** Values aren't found at rest, and Brindle offers no way
 to show one: not in Settings, the command line, the palette, a log or a dump.

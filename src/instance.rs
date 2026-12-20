@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::model::LaunchChoice;
 use crate::config::OptionSetting;
+use crate::secrets::cli::{HandedOff, SECRETS_LOCKED, SecretAsk, SecretRequest};
+use crate::secrets::names::{SecretName, SecretValue};
+use crate::secrets::store::StoreError;
 use crate::{AgentLaunch, Command, FirstPrompt, LaunchOption, PromptArg, TabKind, TerminalLaunch};
 
 /// What an instance answers a request of the `agent` kind without its
@@ -63,6 +66,124 @@ pub struct Request {
     /// `DESKTOP_STARTUP_ID`), which lets the instance take focus on Wayland.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub activation_token: Option<String>,
+    /// `brindle secret set` or `rm` with the store locked, or `list` where
+    /// a locked store isn't listed (Linux), with `kind` [`SECRET_KIND`]
+    /// (OpenSpec change `secrets-unlock-on-request`, decision 6 and review
+    /// S5), so an older Brindle refuses it by kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret: Option<SecretLine>,
+}
+
+/// The kind of a request that sets, deletes or lists secrets.
+pub const SECRET_KIND: &str = "secret";
+
+/// What an instance answers a request of the `secret` kind without its
+/// `secret` fields.
+const NO_SECRET_FIELDS: &str = "a secret request needs its secret fields";
+
+/// A secret request on the line: the name as text, parsed by the instance
+/// ([`Request::asked`]), and a value that is wiped when dropped and never
+/// shown by `Debug` (requests are logged).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+pub enum SecretLine {
+    Set { name: String, value: WireValue },
+    Rm { name: String },
+    /// The names, answered by [`Answer::Listed`].
+    List,
+}
+
+/// A secret's value on the line: a JSON string, read into a value that
+/// wipes itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WireValue(SecretValue);
+
+impl Serialize for WireValue {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.0.expose())
+    }
+}
+
+impl<'de> Deserialize<'de> for WireValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(|text| Self(SecretValue::new(text)))
+    }
+}
+
+impl SecretLine {
+    /// The line for `ask`.
+    pub fn of(ask: &SecretAsk) -> Self {
+        match ask {
+            SecretAsk::Write(SecretRequest::Set { name, value }) => {
+                Self::Set { name: name.to_string(), value: WireValue(value.clone()) }
+            }
+            SecretAsk::Write(SecretRequest::Remove { name }) => Self::Rm { name: name.to_string() },
+            SecretAsk::List => Self::List,
+        }
+    }
+
+    /// What the line asks, its name parsed as the command line parses it
+    /// (`types R6`), or the usage error.
+    fn request(&self) -> Result<SecretAsk, Unasked> {
+        let parse = |name: &str| {
+            SecretName::parse(name).map_err(|problem| Unasked::Usage(format!("the secret request's name {name:?}: {problem}")))
+        };
+        match self {
+            Self::Set { name, value } => Ok(SecretAsk::Write(SecretRequest::Set { name: parse(name)?, value: value.0.clone() })),
+            Self::Rm { name } => Ok(SecretAsk::Write(SecretRequest::Remove { name: parse(name)? })),
+            Self::List => Ok(SecretAsk::List),
+        }
+    }
+}
+
+impl Request {
+    /// The request that hands `secret` to the instance.
+    pub fn secret(secret: &SecretAsk) -> Self {
+        Self { kind: Some(SECRET_KIND.to_string()), secret: Some(SecretLine::of(secret)), ..Self::default() }
+    }
+}
+
+/// The instance's answer once a list request `listed` its open store: the
+/// names, or `error:` with why not, [`SECRETS_LOCKED`] while its secrets
+/// are locked.
+pub fn list_reply(listed: Result<Vec<SecretName>, StoreError>) -> Answer {
+    match listed {
+        Ok(names) => Answer::Listed(names),
+        Err(error) => secret_reply(Err(error)),
+    }
+}
+
+/// The instance's answer once a secret request was `done`: `ok`, or
+/// `error:` with why not, [`SECRETS_LOCKED`] while its secrets are locked.
+pub fn secret_reply(done: Result<(), StoreError>) -> Answer {
+    match done {
+        Ok(()) => Answer::Accepted,
+        Err(StoreError::Locked) => Answer::Refused(SECRETS_LOCKED.into()),
+        Err(error @ (StoreError::Unavailable(_) | StoreError::Dismissed | StoreError::Undecryptable | StoreError::Failed(_))) => {
+            Answer::Refused(error.to_string())
+        }
+    }
+}
+
+/// How the instance's `answer` to a secret request reads to `brindle
+/// secret` ([`HandedOff`]): taken, refused because its secrets are locked
+/// (an older instance, which refuses the kind by name, reads the same: it
+/// can't help), or refused for another reason, a usage answer (a bad name)
+/// included, in its words; no answer at all is no instance.
+pub fn secret_answer(answer: Result<Answer, String>) -> HandedOff {
+    match answer {
+        Ok(Answer::Accepted) => HandedOff::Done,
+        Ok(Answer::Listed(names)) => HandedOff::Listed(names),
+        Ok(Answer::Usage(why)) => HandedOff::Failed(why),
+        Ok(Answer::Refused(why)) if why == SECRETS_LOCKED || why.contains(&format!("can't open {SECRET_KIND} tabs")) => {
+            HandedOff::Locked
+        }
+        Ok(Answer::Refused(why)) => HandedOff::Failed(why),
+        Err(why) => {
+            log::debug!("no running Brindle took the secret request: {why}");
+            HandedOff::NoInstance
+        }
+    }
 }
 
 /// `brindle agent [PROFILE] [-d DIR] [-p PROMPT]` in a request: the prompt
@@ -246,6 +367,10 @@ impl Request {
                     None => Err(Unasked::Refused(NO_AGENT_FIELDS.into())),
                 }
             }
+            Some(SECRET_KIND) => match &self.secret {
+                Some(secret) => secret.request().map(Forward::Secret),
+                None => Err(Unasked::Refused(NO_SECRET_FIELDS.into())),
+            },
             Some(kind) => Err(Unasked::Refused(format!(
                 "this Brindle ({}) can't open {kind} tabs; quit it and launch again",
                 env!("CARGO_PKG_VERSION")
@@ -285,15 +410,21 @@ pub enum Forward {
     Agent(AgentLaunch),
     /// `--attach`: a tab on that detached session.
     Attach(u32),
+    /// `brindle secret set`, `rm` or `list`, carried out only while secrets
+    /// are unlocked; nothing opens and the window isn't raised.
+    Secret(SecretAsk),
 }
 
-/// The instance's answer to one request, one line: `ok`, `error: TEXT` or
-/// `usage: TEXT`. A launch before `usage:` existed reads that line as an
-/// error, prints it and exits 1.
+/// The instance's answer to one request, one line: `ok`, `names: …`,
+/// `error: TEXT` or `usage: TEXT`. A launch before `usage:` existed reads
+/// that line as an error, prints it and exits 1.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
     /// The instance took the request.
     Accepted,
+    /// It listed its secrets' names for `brindle secret list`, separated by
+    /// spaces, which no name holds.
+    Listed(Vec<SecretName>),
     /// It didn't, for this reason; the launch exits 1.
     Refused(String),
     /// The launch's arguments are wrong for this instance (an unknown
@@ -306,6 +437,9 @@ impl Answer {
     pub fn line(&self) -> String {
         match self {
             Self::Accepted => "ok\n".to_string(),
+            Self::Listed(names) => {
+                format!("names:{}\n", names.iter().map(|name| format!(" {}", name.as_str())).collect::<String>())
+            }
             Self::Refused(why) => format!("error: {}\n", why.replace('\n', " ")),
             Self::Usage(why) => format!("usage: {}\n", why.replace('\n', " ")),
         }
@@ -401,10 +535,18 @@ fn parse_answer(line: &str) -> Answer {
     match line.trim_end() {
         "ok" => Answer::Accepted,
         "" => Answer::Refused("the running Brindle closed the connection without answering".into()),
-        other => match other.strip_prefix("usage: ") {
-            Some(why) => Answer::Usage(why.to_string()),
-            None => Answer::Refused(other.strip_prefix("error: ").unwrap_or(other).to_string()),
-        },
+        other => {
+            if let Some(names) = other.strip_prefix("names:") {
+                return match names.split_whitespace().map(SecretName::parse).collect::<Result<Vec<_>, _>>() {
+                    Ok(names) => Answer::Listed(names),
+                    Err(problem) => Answer::Refused(format!("the running Brindle listed a name that isn't one: {problem}")),
+                };
+            }
+            match other.strip_prefix("usage: ") {
+                Some(why) => Answer::Usage(why.to_string()),
+                None => Answer::Refused(other.strip_prefix("error: ").unwrap_or(other).to_string()),
+            }
+        }
     }
 }
 
@@ -721,6 +863,7 @@ mod tests {
             attach: Some(7),
             launch_dir: Some("/home/u".into()),
             activation_token: Some("tok".into()),
+            secret: Some(SecretLine::Rm { name: "openai".into() }),
         };
         let line = request.encode();
         assert!(line.ends_with('\n') && line.matches('\n').count() == 1, "{line:?}");
@@ -729,6 +872,82 @@ mod tests {
         assert_eq!(Request::default().encode(), "{}\n");
         assert_eq!(Request::decode("{\"future\": 1}\n"), Ok(Request::default()));
         assert!(Request::decode("nope").is_err());
+    }
+
+    fn secret_name(text: &str) -> SecretName {
+        SecretName::parse(text).unwrap()
+    }
+
+    /// `secrets-unlock-on-request` 1.2: a secret request goes as one line,
+    /// pinned (`process R6`), and comes back as the same request; its name
+    /// is parsed at the instance, a bad one being a usage error; one with
+    /// no secret fields is refused.
+    #[test]
+    fn secret_requests_round_trip_and_parse_their_name() {
+        let set = SecretAsk::Write(SecretRequest::Set { name: secret_name("openai"), value: SecretValue::new("sk-1".into()) });
+        let line = Request::secret(&set).encode();
+        assert_eq!(line, "{\"kind\":\"secret\",\"secret\":{\"op\":\"set\",\"name\":\"openai\",\"value\":\"sk-1\"}}\n");
+        assert_eq!(Request::decode(&line).unwrap().asked(), Ok(Forward::Secret(set)));
+        let rm = SecretAsk::Write(SecretRequest::Remove { name: secret_name("github") });
+        let line = Request::secret(&rm).encode();
+        assert_eq!(line, "{\"kind\":\"secret\",\"secret\":{\"op\":\"rm\",\"name\":\"github\"}}\n");
+        assert_eq!(Request::decode(&line).unwrap().asked(), Ok(Forward::Secret(rm)));
+        // Review S5: `list`, where a locked store isn't listed.
+        let line = Request::secret(&SecretAsk::List).encode();
+        assert_eq!(line, "{\"kind\":\"secret\",\"secret\":{\"op\":\"list\"}}\n");
+        assert_eq!(Request::decode(&line).unwrap().asked(), Ok(Forward::Secret(SecretAsk::List)));
+        let bad = Request::decode("{\"kind\":\"secret\",\"secret\":{\"op\":\"rm\",\"name\":\"my key\"}}").unwrap();
+        assert!(matches!(bad.asked(), Err(Unasked::Usage(why)) if why.contains("my key")));
+        let bare = Request { kind: Some(SECRET_KIND.into()), ..Default::default() };
+        assert_eq!(bare.asked(), Err(Unasked::Refused(NO_SECRET_FIELDS.into())));
+    }
+
+    /// Requests are logged: neither the request nor what it asks for shows
+    /// the value.
+    #[test]
+    fn a_secret_requests_debug_shows_no_value() {
+        let set = SecretAsk::Write(SecretRequest::Set { name: secret_name("openai"), value: SecretValue::new("sk-hidden".into()) });
+        let request = Request::secret(&set);
+        for shown in [format!("{request:?}"), format!("{:?}", request.asked())] {
+            assert!(shown.contains("openai") && !shown.contains("sk-hidden"), "{shown}");
+        }
+    }
+
+    /// How `brindle secret` reads the instance's answer: taken; locked,
+    /// from this version or as an older one's refusal by kind or usage
+    /// line; another refusal; no instance.
+    #[test]
+    fn a_secret_answer_reads_as_done_locked_failed_or_no_instance() {
+        assert_eq!(secret_answer(Ok(Answer::Accepted)), HandedOff::Done);
+        assert_eq!(secret_answer(Ok(Answer::Refused(SECRETS_LOCKED.into()))), HandedOff::Locked);
+        let older = "this Brindle (0.9.0) can't open secret tabs; quit it and launch again";
+        assert_eq!(secret_answer(Ok(Answer::Refused(older.into()))), HandedOff::Locked);
+        let bad_name = "the secret request's name \"my key\": bad";
+        assert_eq!(secret_answer(Ok(Answer::Usage(bad_name.into()))), HandedOff::Failed(bad_name.into()), "N2: in its words");
+        assert_eq!(secret_answer(Ok(Answer::Refused("bus".into()))), HandedOff::Failed("bus".into()));
+        assert_eq!(secret_answer(Err("could not reach".into())), HandedOff::NoInstance);
+        // This version's refusal, through its line.
+        assert_eq!(secret_answer(Ok(parse_answer(&secret_reply(Err(StoreError::Locked)).line()))), HandedOff::Locked);
+        assert_eq!(secret_reply(Err(StoreError::Locked)).line(), "error: secrets are locked; unlock them in Brindle\n");
+        assert_eq!(secret_reply(Ok(())), Answer::Accepted);
+        assert!(matches!(secret_reply(Err(StoreError::Failed("bus".into()))), Answer::Refused(why) if why == "bus"));
+    }
+
+    /// Review S5: a list's answer is one line of names, which reads back as
+    /// the same names; an empty list too. While locked it is the same
+    /// refusal as a write's.
+    #[test]
+    fn a_list_answer_carries_the_names_on_one_line() {
+        let names = vec![secret_name("github"), secret_name("openai")];
+        let line = list_reply(Ok(names.clone())).line();
+        assert_eq!(line, "names: github openai\n");
+        assert_eq!(secret_answer(Ok(parse_answer(&line))), HandedOff::Listed(names));
+        let none = list_reply(Ok(Vec::new())).line();
+        assert_eq!(none, "names:\n");
+        assert_eq!(secret_answer(Ok(parse_answer(&none))), HandedOff::Listed(Vec::new()));
+        let locked = list_reply(Err(StoreError::Locked)).line();
+        assert_eq!(secret_answer(Ok(parse_answer(&locked))), HandedOff::Locked);
+        assert!(matches!(parse_answer("names: b@d"), Answer::Refused(_)), "a bad name isn't passed on");
     }
 
     #[test]
