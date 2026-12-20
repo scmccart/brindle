@@ -49,6 +49,9 @@
   - the section shows a locked store it may not list as `locked-unlisted`.
 
   Tests: `lock.rs` and `mod.rs` units, the private-bus keyring test (no `SearchItems` while locked), `tests/cli.rs`, `window_tests/settings/secrets.rs`, and e2e `secrets-cli-hand-off`.
+- [x] 3.6 A provider the bus could start isn't started until Unlock: on Linux every call but the unlock asks the bus for the Secret Service's owner first (`GetNameOwner`) and calls nothing with none, which reads as a locked store, not listed; the writes' raw calls go to the owner's unique name; the unlock starts the provider (`StartServiceByName`).
+
+  Tests: a private bus that can start gnome-keyring (`PrivateBus::start_activating`): the quiet calls don't start it, and the unlock does.
 
 ## 4. UI
 

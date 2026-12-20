@@ -32,6 +32,18 @@
 //! there is no default collection) itself rather than through `oo7`, which
 //! keeps the prompt to itself: that way a workstation lock can `Dismiss`
 //! the prompt object and close its dialog.
+//!
+//! Only the unlock starts a provider. A call sent to
+//! `org.freedesktop.secrets` while nobody owns the name has the bus start
+//! the provider it can activate (KWallet's `ksecretd`, say), which may open
+//! its wallet with a prompt of its own, with nobody there. So every other
+//! call first asks the bus for the name's owner (`GetNameOwner`, which
+//! starts nothing), and while there is none it calls nothing: a provider
+//! the bus could start but nobody has counts as a locked store, which the
+//! saved flag speaks for, and each later call asks the bus again. The
+//! writes' own calls go to that owner's unique name, which the bus never
+//! starts anything for. The unlock, the person's own ask, starts it with
+//! `StartServiceByName`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -65,10 +77,14 @@ const DEFAULT: &str = "default";
 /// signal, which this doesn't bound.
 const CALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// The Secret Service as reached: the bus connection, `oo7`'s session on
-/// it, and Brindle's own session for writes.
+/// The Secret Service as reached: the bus connection, the provider that
+/// owned the name then, `oo7`'s session on it, and Brindle's own session
+/// for writes.
 struct Reached {
     connection: zbus::Connection,
+    /// The provider's unique name: a new owner (the provider restarted) is
+    /// reached afresh, since the sessions were the old one's.
+    owner: zbus::names::OwnedUniqueName,
     service: oo7::dbus::Service,
     writer: Writer,
 }
@@ -148,41 +164,70 @@ impl OsStore {
         Self { reached: Mutex::new(None), address: Some(address.to_string()) }
     }
 
-    /// Runs `call` on the service, reaching it first if need be. The lock
-    /// is held only while reaching, so a prompt that shows doesn't hold
-    /// back the calls that never prompt.
-    fn with<T>(&self, call: impl AsyncFnOnce(&Reached) -> Result<T, StoreError>) -> Result<T, StoreError> {
-        futures::executor::block_on(async {
-            let reached = {
-                let kept = self.reached.lock().clone();
-                match kept {
-                    Some(reached) => reached,
-                    None => {
-                        let reached = Arc::new(self.reach().await?);
-                        *self.reached.lock() = Some(reached.clone());
-                        reached
-                    }
+    /// Runs `call` on the provider that owns the Secret Service's name now,
+    /// and `None` without calling anything while nobody does: never starts
+    /// one (see the module's notes). Every call but the unlock goes this
+    /// way.
+    fn quietly<T>(&self, call: impl AsyncFnOnce(&Reached) -> Result<T, StoreError>) -> Result<Option<T>, StoreError> {
+        self.run(async || {
+            let connection = self.connection().await?;
+            let Some(owner) = owner(&connection).await? else { return Ok(None) };
+            let reached = self.reached_on(connection, owner).await?;
+            call(&reached).await.map(Some)
+        })
+    }
+
+    /// Runs `call` on the Secret Service, starting its provider first when
+    /// nobody owns the name and the bus can start one. Only the unlock, the
+    /// person's own ask, goes this way.
+    fn starting<T>(&self, call: impl AsyncFnOnce(&Reached) -> Result<T, StoreError>) -> Result<T, StoreError> {
+        self.run(async || {
+            let connection = self.connection().await?;
+            let owner = match owner(&connection).await? {
+                Some(owner) => owner,
+                None => {
+                    start(&connection).await?;
+                    owner(&connection).await?.ok_or(StoreError::Unavailable(Unavailable::NoSecretService))?
                 }
             };
-            let done = call(&reached).await;
-            // A service that went away is reached afresh next time.
+            let reached = self.reached_on(connection, owner).await?;
+            call(&reached).await
+        })
+    }
+
+    /// Runs `body`, after which a service that went away is reached afresh
+    /// next time. The lock is held only while reaching, so a prompt that
+    /// shows doesn't hold back the calls that never prompt.
+    fn run<T>(&self, body: impl AsyncFnOnce() -> Result<T, StoreError>) -> Result<T, StoreError> {
+        futures::executor::block_on(async {
+            let done = body().await;
             if let Err(StoreError::Unavailable(_)) = &done {
-                let mut kept = self.reached.lock();
-                if kept.as_ref().is_some_and(|kept| Arc::ptr_eq(kept, &reached)) {
-                    *kept = None;
-                }
+                *self.reached.lock() = None;
             }
             done
         })
     }
 
-    /// Connects and opens the sessions. Neither unlocks nor looks up, let
-    /// alone makes, a collection.
-    async fn reach(&self) -> Result<Reached, StoreError> {
-        let connection = self.bus().await.map_err(zbus_error)?;
-        let service = oo7::dbus::Service::new_with_connection(&connection).await.map_err(dbus_error)?;
-        let writer = Writer::open(&connection).await?;
-        Ok(Reached { connection, service, writer })
+    /// The kept connection, or a new one when none is kept. Connecting asks
+    /// the bus alone.
+    async fn connection(&self) -> Result<zbus::Connection, StoreError> {
+        let kept = self.reached.lock().as_ref().map(|reached| reached.connection.clone());
+        match kept {
+            Some(connection) => Ok(connection),
+            None => self.bus().await.map_err(zbus_error),
+        }
+    }
+
+    /// The service as reached on `owner`: the kept one if it was reached on
+    /// the same owner, else reached afresh and kept.
+    async fn reached_on(&self, connection: zbus::Connection, owner: zbus::names::OwnedUniqueName) -> Result<Arc<Reached>, StoreError> {
+        let kept = self.reached.lock().clone();
+        if let Some(kept) = kept.filter(|kept| kept.owner == owner) {
+            return Ok(kept);
+        }
+        let reached = Arc::new(reach(connection, owner).await?);
+        *self.reached.lock() = Some(reached.clone());
+        Ok(reached)
     }
 
     /// The session bus (or the test's private one).
@@ -197,14 +242,14 @@ impl OsStore {
     /// Whether a program owns the Secret Service's name, or the bus can
     /// start one for it. Only asks the bus: it never reaches the keyring,
     /// so it makes no collection and shows no prompt (OpenSpec change
-    /// `env-secrets`, S2 of its review), and it activates no provider.
+    /// `env-secrets`, S2 of its review), and it starts no provider (only
+    /// the unlock does).
     pub fn available(&self) -> Result<(), Unavailable> {
         futures::executor::block_on(async {
             let Ok(connection) = self.bus().await else { return Err(Unavailable::NoSecretService) };
             let asked = |error: zbus::Error| Unavailable::StoreFailed(format!("asking the session bus for the Secret Service: {error}"));
             let bus = zbus::fdo::DBusProxy::new(&connection).await.map_err(asked)?;
-            let name = zbus::names::WellKnownName::from_static_str_unchecked(SERVICE);
-            if bus.name_has_owner(name.into()).await.map_err(|error| asked(error.into()))? {
+            if bus.name_has_owner(service_name().into()).await.map_err(|error| asked(error.into()))? {
                 return Ok(());
             }
             let activatable = bus.list_activatable_names().await.map_err(|error| asked(error.into()))?;
@@ -215,9 +260,10 @@ impl OsStore {
     /// Unlocks the default collection: the provider's prompt, dismissed
     /// once `cancel` fires. With no default collection, makes one, which
     /// prompts for its password; the person asked, so the store can be
-    /// written.
+    /// written. With no provider running, has the bus start the one it
+    /// can, which may open its store with a prompt of its own.
     pub fn unlock(&self, cancel: Cancel) -> Result<(), StoreError> {
-        self.with(async |reached| {
+        self.starting(async |reached| {
             let prompt = match default_collection(reached).await? {
                 Some(collection) => {
                     if !collection.is_locked().await.map_err(dbus_error)? {
@@ -241,20 +287,21 @@ impl OsStore {
 
     /// Whether the default collection is there and unlocked (by the
     /// provider at login, or an earlier unlock). Reads its `Locked`
-    /// property only.
+    /// property only; with no provider running, it isn't open.
     pub fn is_open(&self) -> Result<bool, StoreError> {
-        self.with(async |reached| match default_collection(reached).await? {
+        let open = self.quietly(async |reached| match default_collection(reached).await? {
             Some(collection) => Ok(!collection.is_locked().await.map_err(dbus_error)?),
             None => Ok(false),
-        })
+        })?;
+        Ok(open.unwrap_or(false))
     }
 
     /// The names of Brindle's items in the open default collection, which
     /// is the only one Brindle writes. With none there is nothing to
     /// search, and none is held. A locked one is never searched (review
-    /// S5): [`StoreError::Locked`].
+    /// S5): [`StoreError::Locked`], as with no provider running.
     pub fn list(&self) -> Result<Vec<SecretName>, StoreError> {
-        let mut names = self.with(async |reached| {
+        let names = self.quietly(async |reached| {
             let Some(collection) = default_collection(reached).await? else { return Ok(Vec::new()) };
             if collection.is_locked().await.map_err(dbus_error)? {
                 return Err(StoreError::Locked);
@@ -268,6 +315,7 @@ impl OsStore {
             }
             Ok(names)
         })?;
+        let mut names = names.ok_or(StoreError::Locked)?;
         names.sort();
         names.dedup();
         Ok(names)
@@ -275,9 +323,10 @@ impl OsStore {
 
     /// The value of `name`, read from the open default collection. With
     /// none, the store isn't open (as [`OsStore::is_open`] says), so
-    /// [`StoreError::Locked`]: only the unlock makes one.
+    /// [`StoreError::Locked`]: only the unlock makes one, or starts a
+    /// provider that isn't running.
     pub fn get_quietly(&self, name: &SecretName) -> Result<Option<SecretValue>, StoreError> {
-        self.with(async |reached| {
+        self.quietly(async |reached| {
             let Some(collection) = default_collection(reached).await? else { return Err(StoreError::Locked) };
             if collection.is_locked().await.map_err(dbus_error)? {
                 return Err(StoreError::Locked);
@@ -285,30 +334,33 @@ impl OsStore {
             let items = collection.search_items(&attributes(name)).await.map_err(dbus_error)?;
             let Some(item) = items.into_iter().next() else { return Ok(None) };
             Ok(Some(item.secret().await.map_err(dbus_error)?))
-        })
+        })?
+        .ok_or(StoreError::Locked)
         .and_then(|secret| secret.map(|secret| utf8_value(secret.as_bytes())).transpose())
     }
 
-    /// Writes into the open default collection. With none, or a locked one,
-    /// [`StoreError::Locked`]: making or unlocking it is the unlock's. A
-    /// prompt the provider answers `CreateItem` with is dismissed unshown,
-    /// and the write is locked ([`create_item`]).
+    /// Writes into the open default collection. With none, a locked one,
+    /// or no provider running, [`StoreError::Locked`]: making, unlocking or
+    /// starting it is the unlock's. A prompt the provider answers
+    /// `CreateItem` with is dismissed unshown, and the write is locked
+    /// ([`create_item`]).
     pub fn set(&self, name: &SecretName, value: &SecretValue) -> Result<(), StoreError> {
-        self.with(async |reached| {
+        self.quietly(async |reached| {
             let Some(collection) = default_collection(reached).await? else { return Err(StoreError::Locked) };
             if collection.is_locked().await.map_err(dbus_error)? {
                 return Err(StoreError::Locked);
             }
             create_item(reached, collection.path().to_owned().into(), name, value).await
-        })
+        })?
+        .ok_or(StoreError::Locked)
     }
 
     /// Deletes `name` from the open default collection: [`StoreError::Locked`]
-    /// with a locked one, and nothing to do with none. A prompt the
-    /// provider answers `Delete` with is dismissed unshown, and the delete
-    /// is locked ([`delete_item`]).
+    /// with a locked one or no provider running, and nothing to do with
+    /// none. A prompt the provider answers `Delete` with is dismissed
+    /// unshown, and the delete is locked ([`delete_item`]).
     pub fn delete(&self, name: &SecretName) -> Result<(), StoreError> {
-        self.with(async |reached| {
+        self.quietly(async |reached| {
             let Some(collection) = default_collection(reached).await? else { return Ok(()) };
             if collection.is_locked().await.map_err(dbus_error)? {
                 return Err(StoreError::Locked);
@@ -317,11 +369,48 @@ impl OsStore {
                 delete_item(reached, item.path().to_owned().into()).await?;
             }
             Ok(())
-        })
+        })?
+        .ok_or(StoreError::Locked)
     }
 
     /// The provider keeps its own lock: nothing to forget.
     pub fn forget(&self) {}
+}
+
+/// Opens the sessions on `connection`, whose Secret Service name `owner`
+/// owns. Neither unlocks nor looks up, let alone makes, a collection.
+async fn reach(connection: zbus::Connection, owner: zbus::names::OwnedUniqueName) -> Result<Reached, StoreError> {
+    let service = oo7::dbus::Service::new_with_connection(&connection).await.map_err(dbus_error)?;
+    let writer = Writer::open(&connection).await?;
+    Ok(Reached { connection, owner, service, writer })
+}
+
+/// The Secret Service's bus name.
+fn service_name() -> zbus::names::WellKnownName<'static> {
+    zbus::names::WellKnownName::from_static_str_unchecked(SERVICE)
+}
+
+/// Who owns the Secret Service's name now, or `None`: asks the bus alone
+/// (`GetNameOwner`), which starts nothing.
+#[allow(
+    clippy::wildcard_enum_match_arm,
+    reason = "a foreign enum: zbus's errors, of which only the no-owner one is an answer"
+)]
+async fn owner(connection: &zbus::Connection) -> Result<Option<zbus::names::OwnedUniqueName>, StoreError> {
+    let bus = zbus::fdo::DBusProxy::new(connection).await.map_err(zbus_error)?;
+    match bus.get_name_owner(service_name().into()).await {
+        Ok(owner) => Ok(Some(owner)),
+        Err(zbus::fdo::Error::NameHasNoOwner(_)) => Ok(None),
+        Err(error) => Err(zbus_error(error.into())),
+    }
+}
+
+/// Has the bus start the Secret Service's provider (`StartServiceByName`):
+/// only for the person's unlock. No provider it can start is no store.
+async fn start(connection: &zbus::Connection) -> Result<(), StoreError> {
+    let bus = zbus::fdo::DBusProxy::new(connection).await.map_err(zbus_error)?;
+    bus.start_service_by_name(service_name(), 0).await.map_err(|error| zbus_error(error.into()))?;
+    Ok(())
 }
 
 /// The default collection, by its alias; `None` when there is none. Never
@@ -342,12 +431,18 @@ where
         .map_err(zbus_error)
 }
 
-/// Calls `method` of `interface` on the object at `path` with `body`.
+/// Calls `method` of `interface` on the object at `path` with `body`. Sent
+/// to the provider's unique name, which the bus never starts anything for:
+/// one that went away since is no store.
 async fn object_call<B>(reached: &Reached, path: &OwnedObjectPath, interface: &str, method: &str, body: &B) -> Result<zbus::Message, StoreError>
 where
     B: serde::Serialize + zbus::DynamicType,
 {
-    reached.connection.call_method(Some(SERVICE), path.as_str(), Some(interface), method, body).await.map_err(zbus_error)
+    reached
+        .connection
+        .call_method(Some(reached.owner.as_str()), path.as_str(), Some(interface), method, body)
+        .await
+        .map_err(zbus_error)
 }
 
 /// `CreateItem` on the collection at `collection`, replacing `name`'s item:
@@ -562,12 +657,13 @@ mod tests {
         assert_eq!(flag.load(), Some(true), "the set saved the flag");
         let item = store
             .backend_os()
-            .with(async |reached| {
+            .quietly(async |reached| {
                 let collection = default_collection(reached).await?.expect("the default collection");
                 let items = collection.search_items(&attributes(&name)).await.map_err(dbus_error)?;
                 Ok(OwnedObjectPath::from(items.first().expect("the item").path().to_owned()))
             })
-            .expect("the item's path");
+            .expect("the item's path")
+            .expect("a running provider");
         support::lock_default_collection(&bus.address);
         assert!(support::default_collection_locked(&bus.address), "the collection didn't lock");
 
@@ -599,12 +695,13 @@ mod tests {
         let monitor = support::Monitor::start(&bus.address);
         let (created, deleted) = store
             .backend_os()
-            .with(async |reached| {
+            .quietly(async |reached| {
                 let collection = default_collection(reached).await?.expect("the default collection");
                 let created = create_item(reached, collection.path().to_owned().into(), &name, &SecretValue::new("sk-3".into())).await;
                 Ok((created, delete_item(reached, item).await))
             })
-            .expect("reaching the service");
+            .expect("reaching the service")
+            .expect("a running provider");
         assert_eq!((created, deleted), (Err(StoreError::Locked), Err(StoreError::Locked)));
         let calls = monitor.calls_until_sentinel(&bus.address);
         assert!(calls.iter().any(|call| call == &format!("{COLLECTION_INTERFACE}.CreateItem")), "{calls:?}");
@@ -643,6 +740,43 @@ mod tests {
         );
     }
 
+    /// A provider the bus could start but nobody has (as KWallet's
+    /// `ksecretd`, which may open its wallet with a prompt of its own once
+    /// started): no quiet call starts it. It counts as a locked store that
+    /// isn't listed, so the look reads the saved flag, and the CLI's and
+    /// the instance's writes answer locked. The unlock, the person's own
+    /// ask, starts it; this keyring's login collection is open, so it
+    /// shows no prompt. Nothing here can show a dialog: the keyring runs
+    /// without a display, on a private bus with no prompter.
+    #[test]
+    fn only_the_unlock_starts_a_provider_the_bus_could_start() {
+        let Some(bus) = support::Bus::start_activatable() else { return };
+        let flag = super::super::held_flag::HeldFlag::memory(Some(true));
+        let store = super::super::Store::over(OsStore::on_bus(&bus.address), flag.clone());
+        let name = SecretName::parse("brindle-test").unwrap();
+        assert_eq!(store.available(), Ok(()), "a provider the bus can start is a store");
+        assert_eq!(store.is_open(), Ok(false));
+        assert_eq!(store.list(), Err(StoreError::Locked));
+        assert_eq!(store.look(), Ok(Seen::Locked { flag: Some(true) }), "the saved flag");
+        assert_eq!(store.get_quietly(&name), Err(StoreError::Locked));
+        assert_eq!(store.set(&name, &SecretValue::new("sk-1".into())), Err(StoreError::Locked));
+        assert_eq!(store.delete(&name), Err(StoreError::Locked));
+        assert!(!bus.keyring_started(), "a quiet call had the bus start the keyring");
+        assert!(!support::secrets_owned(&bus.address), "a quiet call started a provider");
+        assert_eq!(flag.load(), Some(true), "nothing changed the flag");
+
+        store.unlock(Cancel::never()).expect("the unlock starts the keyring, whose collection is open");
+        assert!(bus.keyring_started(), "the unlock didn't start the keyring");
+        assert!(support::secrets_owned(&bus.address));
+        let monitor = support::Monitor::start(&bus.address);
+        assert_eq!(store.is_open(), Ok(true));
+        store.set(&name, &SecretValue::new("sk-1".into())).expect("set once started");
+        assert_eq!(store.list(), Ok(vec![name.clone()]));
+        assert_eq!(store.get_quietly(&name).expect("get").map(|v| v.expose().to_string()), Some("sk-1".into()));
+        let calls = monitor.calls_until_sentinel(&bus.address);
+        assert!(!calls.iter().any(|call| call.starts_with(PROMPT_INTERFACE)), "{calls:?}");
+    }
+
     /// N3: a value that isn't UTF-8 is unreadable, not silently changed.
     #[test]
     fn a_value_that_isnt_utf8_is_unreadable() {
@@ -665,17 +799,22 @@ mod tests {
         use futures::StreamExt as _;
         use oo7::zbus;
 
-        use crate::test_support::bus::PrivateBus;
+        use crate::test_support::bus::{Activatable, PrivateBus};
         use crate::test_support::capability::{Capability, skip};
         use crate::test_support::wait;
 
         /// A private session bus, and a keyring on it when asked; the
-        /// keyring is killed before the bus goes.
+        /// keyring is killed before the bus goes, the one the bus started
+        /// too.
         pub struct Bus {
             keyring: Option<Child>,
             bus: PrivateBus,
             pub address: String,
         }
+
+        /// The file the keyring the bus starts writes its process id to,
+        /// in the bus's directory: there once the bus started it.
+        const STARTED: &str = "keyring-started";
 
         fn installed(program: &str) -> bool {
             Command::new(program).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok()
@@ -694,6 +833,49 @@ mod tests {
         impl Bus {
             pub fn start() -> Option<Self> {
                 Self::begin(Keyring::Login)
+            }
+
+            /// A bus that can start a keyring (with a login collection,
+            /// unlocked, the default) on the first call to the Secret
+            /// Service's name, and hasn't.
+            pub fn start_activatable() -> Option<Self> {
+                if !installed("gnome-keyring-daemon") {
+                    skip(Capability::SecretService, "needs gnome-keyring-daemon");
+                    return None;
+                }
+                let bus = PrivateBus::start_activating("secrets-activatable-bus", |dir| {
+                    let (home, runtime) = (dir.join("home"), dir.join("run"));
+                    std::fs::create_dir_all(home.join(".local/share/keyrings")).expect("the keyring's directory");
+                    std::fs::create_dir_all(&runtime).expect("the runtime directory");
+                    std::fs::write(dir.join("password"), "brindle-test").expect("the login password");
+                    // As `begin`'s keyring, with no display, on the bus that
+                    // started it; it records its process id, which also
+                    // tells the test it was started.
+                    let script = format!(
+                        "#!/bin/sh\n\
+                         echo $$ > '{dir}/{STARTED}'\n\
+                         unset DISPLAY WAYLAND_DISPLAY\n\
+                         export DBUS_SESSION_BUS_ADDRESS=\"$DBUS_STARTER_ADDRESS\"\n\
+                         export HOME='{home}' XDG_DATA_HOME='{home}/.local/share' XDG_RUNTIME_DIR='{runtime}'\n\
+                         exec gnome-keyring-daemon --foreground --components=secrets --unlock < '{dir}/password' > /dev/null 2>&1\n",
+                        dir = dir.display(),
+                        home = home.display(),
+                        runtime = runtime.display(),
+                    );
+                    let exec = dir.join("start-keyring.sh");
+                    std::fs::write(&exec, script).expect("the keyring's start script");
+                    let mut permissions = std::fs::metadata(&exec).expect("the script").permissions();
+                    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+                    std::fs::set_permissions(&exec, permissions).expect("the script's mode");
+                    vec![Activatable { name: super::SERVICE, exec }]
+                })?;
+                let address = bus.address.clone();
+                Some(Self { keyring: None, bus, address })
+            }
+
+            /// Whether the bus has started the keyring it can start.
+            pub fn keyring_started(&self) -> bool {
+                self.bus.dir.join(STARTED).exists()
             }
 
             pub fn start_empty() -> Option<Self> {
@@ -769,7 +951,22 @@ mod tests {
                     let _ = keyring.kill();
                     let _ = keyring.wait();
                 }
+                // The bus's own child, not this process's: killed by its id.
+                if let Ok(pid) = std::fs::read_to_string(self.bus.dir.join(STARTED)) {
+                    let _ = Command::new("kill").arg(pid.trim()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+                }
             }
+        }
+
+        /// Whether anything owns the Secret Service's name, asked of the
+        /// bus alone (`NameHasOwner`, which starts nothing).
+        pub fn secrets_owned(address: &str) -> bool {
+            futures::executor::block_on(async {
+                let connection = connect(address).await;
+                let bus = zbus::fdo::DBusProxy::new(&connection).await.expect("the bus's proxy");
+                let name = zbus::names::WellKnownName::from_static_str_unchecked(super::SERVICE);
+                bus.name_has_owner(name.into()).await.expect("NameHasOwner")
+            })
         }
 
         async fn connect(address: &str) -> zbus::Connection {

@@ -7,7 +7,11 @@ Brindle SHALL show an unlock prompt only as the result of the user's own action 
 - the Secrets section's Unlock;
 - saving a secret in the Secrets section while the store holds no Brindle secret.
 
-No start, restore, reconnect, timer, request from another process, or `brindle secret` command SHALL show one.
+No start, restore, reconnect, timer, request from another process, or `brindle secret` command SHALL show one or start a Secret Service provider that isn't running.
+
+#### Scenario: A provider the bus could start
+- **WHEN** no program owns the Secret Service on Linux but the bus could start one (KWallet's `ksecretd`), the saved flag says a Brindle secret is held, and a session restore starts a tab that maps one
+- **THEN** Brindle starts no provider and no prompt appears, the tab starts without its secret and says secrets are locked, and the window warning offers Unlock, which starts the provider
 
 #### Scenario: Restore with nobody there
 - **WHEN** Brindle restores a session at login while the store is locked, and three of its tabs' profiles map secrets
@@ -78,7 +82,7 @@ When no store can be reached (no Secret Service provider on Linux, no key creden
 - **THEN** secrets are locked as after a dismissed prompt, and the window warning offers Unlock
 
 #### Scenario: No provider on Linux
-- **WHEN** no program owns the Secret Service on Linux, and the user opens a tab whose profile maps `GITHUB_TOKEN`
+- **WHEN** no program owns the Secret Service on Linux and the bus can start none for it, and the user opens a tab whose profile maps `GITHUB_TOKEN`
 - **THEN** the tab's program starts without `GITHUB_TOKEN`, its terminal says the secret store isn't available, and the window warning names the missing Secret Service
 
 #### Scenario: Windows Hello not set up
