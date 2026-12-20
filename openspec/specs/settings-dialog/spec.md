@@ -6,30 +6,23 @@ Let users change Brindle's settings from inside the app, see the effect live on 
 ## Requirements
 
 ### Requirement: Opening the settings dialog
-ctrl-shift-,, the "Open Settings" command and the profile menu's "Settings" item SHALL open the settings dialog as a modal overlay over the current window. Keyboard focus SHALL move to the dialog. Pressing the shortcut while the dialog is open SHALL close it, as cancel does.
+ctrl-shift-,, the "Open Settings" command and the profile menu's "Settings" item SHALL open settings in a tab of their own, the settings tab, placed after the active tab and made active, with the Profiles section showing. Keyboard focus SHALL move into it. While the settings tab is open, these SHALL make it active and focus it, keeping its section, editor and edits; they SHALL NOT open a second one or close it.
 
 #### Scenario: Open from the shortcut
 - **WHEN** the user presses ctrl-shift-, in a tab
-- **THEN** the settings dialog opens over the window, with the Profiles section showing
+- **THEN** a "Settings" tab opens after it and is active, with the Profiles section showing
 
 #### Scenario: Open from the command palette
 - **WHEN** the user runs "Open Settings" from the command palette
-- **THEN** the palette closes and the settings dialog opens
+- **THEN** the palette closes and the settings tab opens
 
 #### Scenario: Open from the profile menu
 - **WHEN** the user chooses "Settings" in the strip's `⌄` menu
-- **THEN** the menu closes and the settings dialog opens, with the Profiles section showing
+- **THEN** the menu closes and the settings tab opens, with the Profiles section showing
 
-### Requirement: One overlay at a time
-At most one overlay, the settings dialog or a palette, SHALL be open at a time. Opening a palette SHALL cancel an open settings dialog, and opening the settings dialog SHALL close an open palette. While the dialog is open, window shortcuts other than its own and the palettes' SHALL NOT act, so nothing such as a new tab is created during a preview.
-
-#### Scenario: Palette replaces the dialog
-- **WHEN** the settings dialog is previewing a theme and the user presses ctrl-shift-p
-- **THEN** the dialog closes, the previous theme is restored, and the command palette opens
-
-#### Scenario: Shortcuts held while open
-- **WHEN** the settings dialog is open and the user presses ctrl-shift-t
-- **THEN** no tab is opened
+#### Scenario: Open again focuses it
+- **WHEN** the settings tab shows the profile editor with an unsaved rename, the user switches to a terminal tab, and presses ctrl-shift-,
+- **THEN** the settings tab is active again with the profile editor and its rename, and the strip still has one settings tab
 
 ### Requirement: Theme list
 The Theme section SHALL list every built-in theme followed by the user's custom themes, in a stable order. The active global theme SHALL be marked, and selected whenever the Theme section is shown. Each built-in theme SHALL be marked as built-in, with a lock icon whose tooltip says the theme is built in and New makes an editable copy, and each custom theme as custom. The custom themes SHALL be read from the config file even when another part of the file has an error. A custom theme that cannot be read SHALL be listed with its error and SHALL NOT be selectable. When the file can't be read, isn't valid TOML, or has a `themes` key that isn't a table, the section SHALL say so, naming the file and the cause, and list the custom themes of the config in effect.
@@ -51,42 +44,46 @@ The Theme section SHALL list every built-in theme followed by the user's custom 
 - **THEN** the section says `themes` in the config file is not a table, and lists the built-in themes
 
 ### Requirement: Live theme preview
-Selecting a theme in the list SHALL apply it at once to every tab in the window that follows the global theme. A tab follows the global theme when its profile sets no theme of its own. The preview SHALL also cover window chrome and the tab strip. Tabs whose profile sets a theme SHALL keep it. The preview SHALL NOT change the config file or other windows.
+Selecting a theme in the list SHALL apply it at once to every tab in the window that follows the global theme, the settings tab among them. A tab follows the global theme when its profile sets no theme of its own. The preview SHALL also cover window chrome, the tab strip, and the settings tab's face. Tabs whose profile sets a theme SHALL keep it. The preview SHALL NOT change the config file or other windows, and a theme Apply wrote is no longer a preview.
 
 #### Scenario: Preview while browsing
 - **WHEN** the global theme is `brindle-dark` and the user moves the selection to `tokyo-night`
-- **THEN** the terminals and tab strip behind the dialog redraw in `tokyo-night` immediately
+- **THEN** the terminals and tab strip redraw in `tokyo-night` immediately, and so does the settings tab's face
 
 #### Scenario: Profile override untouched
 - **WHEN** one tab's profile sets `theme = "gruvbox-dark"` and the user previews `tokyo-night`
 - **THEN** that tab stays `gruvbox-dark` and the other tabs show `tokyo-night`
 
+#### Scenario: Applied theme is not a preview
+- **WHEN** the user applies `tokyo-night`, and the config's theme is later changed to `gruvbox-dark` while the settings tab is still open
+- **THEN** the tabs that follow the global theme show `gruvbox-dark`
+
 ### Requirement: Apply and cancel
-Apply (enter in the theme list, or the Apply button) SHALL save the selected theme as the global `theme` in the config, close the dialog, and apply the theme to all windows without waiting for the file watcher. Cancel (escape in a list, the Cancel button, the profile list's Close button, or the dialog's close button in any view) SHALL close the dialog, restore every previewed tab to its theme and font size from before the preview, and leave the config file untouched by anything not already saved. A click outside the dialog SHALL NOT close it, in a list or an editor; only these explicit actions close it.
+Apply (enter in the theme list, or the Apply button) SHALL save the selected theme as the global `theme` in the config and apply it to all tabs without waiting for the file watcher. The settings tab SHALL stay open. Cancel (escape in a list, or the Cancel button) SHALL restore every previewed tab to its theme and font size from before the preview, select the config's theme again, and leave the config file untouched by anything not already saved. The settings tab SHALL stay open.
 
 #### Scenario: Apply
 - **WHEN** the user selects `gruvbox-dark` and presses enter
-- **THEN** the config's `theme` becomes `"gruvbox-dark"`, the dialog closes, and every window shows `gruvbox-dark`
+- **THEN** the config's `theme` becomes `"gruvbox-dark"`, every tab shows `gruvbox-dark`, and the settings tab stays open on the theme list
 
 #### Scenario: Cancel reverts
 - **WHEN** the user previews `tokyo-night` and presses escape
-- **THEN** the dialog closes, every tab shows its previous theme again, and the config file is unchanged
+- **THEN** every tab shows its previous theme again, the config's theme is selected, the config file is unchanged, and the settings tab stays open
 
 #### Scenario: Close button reverts an editor's preview
-- **WHEN** the theme editor has an unsaved background of `#000000` previewing on the tabs, and the user presses the dialog's close button
-- **THEN** the dialog closes, every tab shows its theme from before the dialog opened, and the config file is unchanged
+- **WHEN** the theme editor has an unsaved background of `#000000` previewing on the tabs, and the user closes the settings tab
+- **THEN** every tab shows its theme from before settings opened, and the config file is unchanged
 
 #### Scenario: Stray click in a list
-- **WHEN** the theme list is previewing `tokyo-night` and the user clicks on the terminal behind the dialog
-- **THEN** the dialog stays open and `tokyo-night` is still previewed
+- **WHEN** the theme list is previewing `tokyo-night` and the user clicks a terminal tab's face
+- **THEN** the terminal tab shows `tokyo-night`, and switching back shows the theme list still previewing it
 
 #### Scenario: Stray click while editing
-- **WHEN** the theme editor is open and the user clicks on the terminal behind the dialog
-- **THEN** the dialog stays open with the edits intact
+- **WHEN** the theme editor is open and the user clicks a terminal tab's face, then the settings tab's face
+- **THEN** the theme editor is shown with the edits intact
 
 #### Scenario: Stray click in the profile editor
-- **WHEN** the profile editor is open and the user clicks on the terminal behind the dialog
-- **THEN** the dialog stays open with the edits intact
+- **WHEN** the profile editor is open and the user switches to another tab and back
+- **THEN** the profile editor is shown with the edits intact
 
 ### Requirement: Creating a custom theme
 "New" SHALL open the theme editor with a copy of the selected theme's colors and an unused name based on it. Built-in themes SHALL NOT be editable: while a built-in theme is selected, Edit SHALL be unavailable, and its key `e` SHALL open nothing and say that the theme is built in and that New makes an editable copy.
@@ -174,11 +171,11 @@ Delete SHALL remove a custom theme's table from the config after the user confir
 - **THEN** no confirmation is asked, the Delete button is unavailable, and the dialog says `gruvbox-dark` is built in
 
 ### Requirement: Save failures are shown
-When a save, rename or delete cannot be written, the dialog SHALL stay open, keep the user's edits and preview, and show the reason. This includes a config file that is not valid TOML and a write error.
+When a save, rename or delete cannot be written, the settings tab SHALL keep the user's edits and preview, and show the reason. This includes a config file that is not valid TOML and a write error.
 
 #### Scenario: Malformed config file
 - **WHEN** the config file has a TOML syntax error and the user presses Apply
-- **THEN** the dialog stays open showing that the config file must be fixed first, and the file is unchanged
+- **THEN** the settings tab shows that the config file must be fixed first, and the file is unchanged
 
 ### Requirement: Profile list
 The Profiles section SHALL list every profile in config order, each with its ctrl-alt-N number (for the first nine), a short description of what it runs, and a marker on the default profile. When the config defines no profiles, the implicit "Shell" profile SHALL be listed. The profiles SHALL be read from the config file even when another part of the file has an error. A profile that cannot be read SHALL be listed with its error and SHALL NOT be editable. When the file can't be read, isn't valid TOML, or has a `profiles` key that isn't an array, the section SHALL be read-only and say so, naming what was being done, the file and the cause. A config file that doesn't exist SHALL read as an empty one.
@@ -347,14 +344,14 @@ The profile list SHALL show a remote profile's remote beside its name: the remot
 - **THEN** its row shows `lab` marked not defined
 
 ### Requirement: Dialog sections
-The dialog SHALL show a list of sections beside the selected section's content. The sections SHALL be "Profiles", "Remotes", "Theme", "Fonts", "Clipboard" and "Usage", in that order, and the dialog SHALL open on "Profiles". The section SHALL NOT change while an editor has unsaved edits, by any key or a click (see "Section list keyboard" and "Leaving a section").
+The settings tab SHALL show a list of sections beside the selected section's content. The sections SHALL be "Profiles", "Remotes", "Theme", "Fonts", "Clipboard" and "Usage", in that order, and the settings tab SHALL open on "Profiles". The section SHALL NOT change while an editor has unsaved edits, by any key or a click (see "Section list keyboard" and "Leaving a section").
 
 #### Scenario: Profiles section first
-- **WHEN** the dialog opens
+- **WHEN** the settings tab opens
 - **THEN** the section list shows "Profiles", "Remotes", "Theme", "Fonts", "Clipboard" and "Usage", and "Profiles" is selected
 
 #### Scenario: Theme section
-- **WHEN** the dialog opens and the user selects "Theme"
+- **WHEN** the settings tab opens and the user selects "Theme"
 - **THEN** the theme list is shown with the active theme selected
 
 #### Scenario: Editor holds the section
@@ -366,12 +363,12 @@ The dialog SHALL show a list of sections beside the selected section's content. 
 - **THEN** "Profiles" is shown
 
 #### Scenario: Keyboard-only section change
-- **WHEN** the user opens the dialog, presses shift-tab, then down
+- **WHEN** the user opens the settings tab, presses shift-tab, then down
 - **THEN** focus is on the section list with its focus indicator, Remotes is shown, and tab then moves focus into the Remotes section's list
 
 #### Scenario: Section shortcuts from anywhere
-- **WHEN** a choice field, a list, a text field or a button in the dialog has focus and the user presses ctrl-tab
-- **THEN** the next section is shown
+- **WHEN** a choice field, a list, a text field or a button in the settings tab has focus and the user presses ctrl-tab
+- **THEN** the next tab of the window becomes active and the settings tab's section is unchanged
 
 #### Scenario: Switch to Profiles
 - **WHEN** the user previews `tokyo-night` in the theme list and then selects "Profiles"
@@ -386,28 +383,26 @@ The dialog SHALL show a list of sections beside the selected section's content. 
 - **THEN** nothing is written, and the Clipboard section shows the config's values when it is selected again
 
 ### Requirement: Keyboard and mouse use
-The dialog SHALL be fully operable from the keyboard:
+The settings tab SHALL be fully operable from the keyboard:
 - the theme list and the profile list are each a single Tab stop: while one has focus, up and down (also ctrl-p and ctrl-n) move its selection, home and end select its first and last entry, and enter does its list action. Up and down also open the menu of a focused choice field. They do nothing in an editor's text fields: tab moves between fields;
 - alt-up and alt-down move the selected profile up or down in the profile list;
-- tab and shift-tab move keyboard focus through the dialog's controls (the section list; then the section's list, or an editor's fields; then the footer buttons; then the dialog's close button) and wrap from the last to the first without leaving the dialog. The section list and every list, choice field, text field, checkbox, switch and button in every section and mode is a stop;
+- tab and shift-tab move keyboard focus through the settings tab's controls (the section list; then the section's list, or an editor's fields; then the footer buttons) and wrap from the last to the first without leaving the settings tab. The section list and every list, choice field, text field, checkbox, switch and button in every section and mode is a stop;
 - a list, choice field, checkbox, switch or button that has focus SHALL show a visible focus indicator when focus came from the keyboard (a key press, Tab included, or a section change by key), and none after a pointer press until the next key press; a focused text field always shows it. When a list or an editor opens it takes focus on its first stop;
 - a choice field (theme, remote kind, engine) behaves as a select does: enter, space, up or down on it opens its menu on the current option, and in the menu up and down move, enter picks, and escape closes it. Left and right do nothing on a choice field. Space toggles the focused checkbox or switch;
 - enter does nothing on the section list (its section is already shown); it applies in the theme list, edits in the profile list, and saves in an editor from a text field or a checkbox; on a focused choice field it opens the menu instead;
-- escape closes an open choice menu first; otherwise it cancels in a list and discards in an editor.
-
-The dialog's close button SHALL close the dialog from any view, as the dialog's shortcut does: every preview ends, an editor's or a form's unsaved changes are dropped, and nothing is written. It SHALL NOT merely step back to the list as escape does.
+- escape closes an open choice menu first; otherwise it cancels in a list and discards in an editor. Escape SHALL NOT close the settings tab.
 
 Enter or space on a focused button SHALL activate that button alone: it SHALL NOT also run what enter does for the section (enter on a focused Cancel button cancels and does not save).
 
-The editors' text fields SHALL be text inputs, as defined by the `text-input` capability, including input-method support. Every list entry, button and field SHALL also work with the mouse, and clicking a field SHALL focus it. A click outside the dialog SHALL NOT close it.
+The editors' text fields SHALL be text inputs, as defined by the `text-input` capability, including input-method support. Every list entry, button and field SHALL also work with the mouse, and clicking a field SHALL focus it.
 
 #### Scenario: Keyboard only
-- **WHEN** the user opens the dialog, selects "Theme", presses down twice and then enter
+- **WHEN** the user opens settings, selects "Theme", presses down twice and then enter
 - **THEN** the theme two places below the active one becomes the global theme
 
 #### Scenario: Fix one digit of a color
 - **WHEN** the background field holds `#1e1e2e`, and the user presses home, right twice, shift-right and types `f`
-- **THEN** the field holds `#1f1e2e` and the terminals behind the dialog preview that background
+- **THEN** the field holds `#1f1e2e` and the window's terminals preview that background
 
 #### Scenario: Tab moves focus
 - **WHEN** the editor's name field has focus and the user presses tab
@@ -430,24 +425,32 @@ The editors' text fields SHALL be text inputs, as defined by the `text-input` ca
 - **THEN** the newly focused control shows its focus indicator
 
 #### Scenario: Tab wraps inside the dialog
-- **WHEN** the dialog's last control (its close button) has focus and the user presses tab
-- **THEN** its first control, the section list, has focus, and no tab behind the dialog is focused
+- **WHEN** the settings tab's last footer button has focus and the user presses tab
+- **THEN** its first control, the section list, has focus, and the tab strip is not focused
+
+#### Scenario: Close button in an editor
+- **WHEN** the profile editor has an unsaved rename of `Shell` to `work`, and the user closes the settings tab
+- **THEN** keyboard focus is on the tab that was active before settings opened, and the config file still names the profile `Shell`
+
+#### Scenario: Close button in the delete question
+- **WHEN** the settings tab asks whether to delete the custom theme `old` and the user closes the tab
+- **THEN** `[themes.old]` is still in the config
+
+#### Scenario: Focus returns to the tab
+- **WHEN** the user opens settings from the second tab, then closes the settings tab
+- **THEN** the second tab is active and has keyboard focus
 
 #### Scenario: Enter on a focused button
 - **WHEN** the theme editor has unsaved edits, the Discard button has focus, and the user presses enter
-- **THEN** the editor discards its edits and nothing is written, and the dialog does not also save
-
-#### Scenario: Close button in an editor
-- **WHEN** the profile editor has an unsaved rename of `Shell` to `work`, and the user presses the dialog's close button (or focuses it and presses enter)
-- **THEN** the dialog closes, keyboard focus is on the tab, and the config file still names the profile `Shell`
-
-#### Scenario: Close button in the delete question
-- **WHEN** the dialog asks whether to delete the custom theme `old` and the user presses the dialog's close button
-- **THEN** the dialog closes and `[themes.old]` is still in the config
+- **THEN** the editor discards its edits and nothing is written, and the settings tab does not also save
 
 #### Scenario: Escape still steps back
 - **WHEN** the theme editor is open and the user presses escape
-- **THEN** the editor closes and the theme list is shown, and the dialog stays open
+- **THEN** the editor closes and the theme list is shown, and the settings tab stays open
+
+#### Scenario: Escape in a list keeps the tab
+- **WHEN** the profile list has focus and the user presses escape
+- **THEN** the settings tab stays open and active
 
 #### Scenario: Profile editing by keyboard
 - **WHEN** the user selects "Profiles", moves to `Work`, presses enter, tabs to the theme field, presses enter to open its menu, then down and enter to pick the theme after the shown one, tabs to Save and presses enter
@@ -464,10 +467,6 @@ The editors' text fields SHALL be text inputs, as defined by the `text-input` ca
 #### Scenario: Escape closes the menu first
 - **WHEN** a choice menu is open in the profile editor and the user presses escape
 - **THEN** the menu closes, the editor stays open with its edits, and the field is unchanged
-
-#### Scenario: Focus returns to the tab
-- **WHEN** the dialog is closed by any means
-- **THEN** keyboard focus is on the tab that had it when the dialog opened
 
 ### Requirement: Profile editor field list
 The profile editor SHALL edit:
@@ -526,7 +525,7 @@ A size or line height that is not a number in its range SHALL be marked invalid 
 - **THEN** Size is marked invalid with "4 to 96", and Apply is disabled
 
 ### Requirement: Font preview
-While the Fonts section is shown, a valid change to any of its fields SHALL apply at once in the dialog's window: a terminal font, size or line height change to every tab's terminals, which re-fit their grids to the new cell size, and a UI font change to the chrome, the dialog included. A profile's own font size SHALL still win over Size on that profile's tabs. Cancel, closing the dialog, or leaving the Fonts section without applying SHALL restore the fonts the config gives.
+While the Fonts section is shown, a valid change to any of its fields SHALL apply at once in the settings tab's window: a terminal font, size or line height change to every tab's terminals, which re-fit their grids to the new cell size, and a UI font change to the chrome, the settings tab included. A profile's own font size SHALL still win over Size on that profile's tabs. Cancel, closing the settings tab, or leaving the Fonts section without applying SHALL restore the fonts the config gives.
 
 #### Scenario: Preview a terminal font
 - **WHEN** the user chooses another Terminal font
@@ -534,14 +533,18 @@ While the Fonts section is shown, a valid change to any of its fields SHALL appl
 
 #### Scenario: Cancel restores
 - **WHEN** the user previews UI font "Inter" and size 18, then presses escape
-- **THEN** the chrome and the terminals return to the config's fonts, and nothing is written
+- **THEN** the chrome and the terminals return to the config's fonts, nothing is written, and the settings tab stays open
+
+#### Scenario: Closing the tab restores
+- **WHEN** the user previews size 18 in the Fonts section and closes the settings tab
+- **THEN** the terminals return to the config's size
 
 ### Requirement: Applying fonts
-Apply SHALL write the Fonts section's changed values to the config file, keeping its comments and everything else in it, and close the dialog. A field left unchanged SHALL write nothing. When the config file can't be parsed, Apply SHALL write nothing and show the error.
+Apply SHALL write the Fonts section's changed values to the config file, keeping its comments and everything else in it. The settings tab SHALL stay open on the Fonts section. A field left unchanged SHALL write nothing. When the config file can't be parsed, Apply SHALL write nothing and show the error.
 
 #### Scenario: Choose a UI font
 - **WHEN** the config has no `[ui_font]` and the user chooses UI font "Inter" and applies
-- **THEN** the config gains `[ui_font]` with `family = ["Inter"]`, its comments are kept, and the chrome uses Inter after the dialog closes
+- **THEN** the config gains `[ui_font]` with `family = ["Inter"]`, its comments are kept, and the chrome uses Inter
 
 ### Requirement: Family lists on apply
 Applying a chosen family SHALL move it to the front of that font's `family` list (`[font]` for the terminal font, `[ui_font]` for the UI font), keeping the list's other entries after it as fallbacks. Applying "Default" SHALL remove that font's `family` key.
@@ -562,11 +565,11 @@ The Clipboard section SHALL show two switches: "Copy on select" (`copy_on_select
 - **THEN** the switches show the config in effect's values, the section says the file must be fixed first, and Apply is unavailable
 
 ### Requirement: Applying clipboard settings
-Apply SHALL write the Clipboard section's changed values to the config file, keeping its comments and everything else in it, and close the dialog; the reload SHALL apply them to every open tab. A switch left unchanged SHALL write nothing. Cancel, escape, the close button, or leaving the section SHALL drop the changes.
+Apply SHALL write the Clipboard section's changed values to the config file, keeping its comments and everything else in it. The settings tab SHALL stay open, and the reload SHALL apply them to every open tab. A switch left unchanged SHALL write nothing. Cancel, escape, closing the settings tab, or leaving the section SHALL drop the changes.
 
 #### Scenario: Turn on right-click paste
 - **WHEN** the config has no `right_click`, and the user turns on "Right-click pastes" and applies
-- **THEN** the config has `right_click = "paste"`, its comments are kept, the dialog closes, and a right-click in an open tab with no text selected pastes
+- **THEN** the config has `right_click = "paste"`, its comments are kept, the settings tab stays open, and a right-click in an open terminal tab with no text selected pastes
 
 #### Scenario: Unchanged switch
 - **WHEN** the user turns on "Copy on select" and applies, leaving "Right-click pastes" alone
@@ -574,7 +577,7 @@ Apply SHALL write the Clipboard section's changed values to the config file, kee
 
 #### Scenario: Cancel drops the change
 - **WHEN** the user turns on both switches and presses escape
-- **THEN** the dialog closes and the config file is unchanged
+- **THEN** the switches show the config's values, and the config file is unchanged
 
 ### Requirement: Agent profiles in the profile list
 The Profiles section SHALL list agent profiles in config order with the others, each row showing its agent description and marked as an agent. Edit, Duplicate, Delete and reordering SHALL work on an agent profile as on any profile, by their buttons, their keys and a double-click on its row, and it SHALL show the default marker when `default_profile` names it.
@@ -735,11 +738,15 @@ The remote editor SHALL show an "Attachments" field editing the remote's `attach
 - **THEN** `[remotes.A8]` still has `attachments_dir = "/data/brindle"`
 
 ### Requirement: Section list keyboard
-The section list SHALL be a vertical tab list: a single Tab stop, the first of the dialog's, where up and down select the previous and next section (wrapping), and home and end the first and last, each shown at once while focus stays on the list, the shown section showing a focus indicator while the list has keyboard focus. ctrl-tab and ctrl-pagedown (next) and ctrl-shift-tab and ctrl-pageup (previous) SHALL change the section from anywhere in the dialog.
+The section list SHALL be a vertical tab list: a single Tab stop, the first of the settings tab's, where up and down select the previous and next section (wrapping), and home and end the first and last, each shown at once while focus stays on the list, the shown section showing a focus indicator while the list has keyboard focus. ctrl-tab, ctrl-shift-tab, ctrl-pagedown and ctrl-pageup SHALL NOT change the section: as in any tab they switch the window's tabs, from every stop of the settings tab.
 
 #### Scenario: End reaches Usage
 - **WHEN** the section list has focus on "Profiles" and the user presses end
 - **THEN** "Usage" is shown and focus stays on the list
+
+#### Scenario: Tab keys switch tabs
+- **WHEN** the settings tab is active between two terminal tabs with focus in its profile editor's name field, and the user presses ctrl-pagedown
+- **THEN** the next tab is active, and switching back shows the profile editor as it was
 
 ### Requirement: Leaving a section
 Leaving the Theme section SHALL drop an unapplied theme preview and select the active theme again, leaving the Fonts section SHALL drop its unapplied changes and their preview, and leaving the Clipboard section SHALL drop its unapplied changes. Leaving the Usage section SHALL drop the answers it still waits for; it has nothing to apply.
@@ -940,3 +947,33 @@ The profile editor SHALL show an "Ask for directory" choice of `default`, `alway
 #### Scenario: What default means
 - **WHEN** the user edits an agent profile
 - **THEN** the Ask for directory field says `default` asks when no working directory is set
+
+### Requirement: Closing the settings tab
+Closing the settings tab (its `×`, ctrl-shift-w or Close Tab while active, or a middle click on its face) SHALL end every preview, drop unsaved changes, and write nothing. If it was the active tab, the tab that was active when settings opened SHALL then be active, if still open, else the one closing a tab activates. Closing it in the background SHALL leave the active tab alone. Nothing else SHALL close it: neither Apply, Save, escape, nor a click elsewhere.
+
+#### Scenario: Close by shortcut
+- **WHEN** the settings tab is active and the user presses ctrl-shift-w
+- **THEN** the settings tab closes and nothing is written
+
+#### Scenario: Close while another tab is active
+- **WHEN** the settings tab is open behind a terminal tab and the user presses the settings tab's `×`
+- **THEN** the settings tab closes and the terminal tab stays active
+
+#### Scenario: Save keeps the tab
+- **WHEN** the user saves the profile editor
+- **THEN** the profile list is shown and the settings tab is still open
+
+### Requirement: Palettes over the settings tab
+At most one palette SHALL be open at a time. A palette SHALL open over the settings tab as over any tab, and SHALL leave the settings tab's section, editor, edits and previews as they were, with keyboard focus on the stop it had when the palette closes or the tab is shown again. Window shortcuts SHALL act while the settings tab is active, as in any tab.
+
+#### Scenario: Palette over the settings tab
+- **WHEN** the settings tab is previewing a theme and the user presses ctrl-shift-p
+- **THEN** the command palette opens, the preview stays, and closing the palette shows the settings tab as it was
+
+#### Scenario: Focus returns to its stop
+- **WHEN** the profile editor's Theme field has focus, and the user opens the command palette and closes it, or switches to another tab and back
+- **THEN** the Theme field has focus
+
+#### Scenario: New tab from settings
+- **WHEN** the settings tab is active and the user presses ctrl-shift-t
+- **THEN** a tab with the default profile opens and is active, and the settings tab stays open

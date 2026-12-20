@@ -1,14 +1,14 @@
 ## MODIFIED Requirements
 
 ### Requirement: Dialog sections
-The dialog SHALL show a list of sections beside the selected section's content. The sections SHALL be "Profiles", "Remotes", "Secrets", "Theme", "Fonts", "Clipboard" and "Usage", in that order, and the dialog SHALL open on "Profiles". The section SHALL NOT change while an editor has unsaved edits, by any key or a click (see "Section list keyboard" and "Leaving a section").
+The settings tab SHALL show a list of sections beside the selected section's content. The sections SHALL be "Profiles", "Remotes", "Secrets", "Theme", "Fonts", "Clipboard" and "Usage", in that order, and the settings tab SHALL open on "Profiles". The section SHALL NOT change while an editor has unsaved edits, by any key or a click (see "Section list keyboard" and "Leaving a section").
 
 #### Scenario: Profiles section first
-- **WHEN** the dialog opens
+- **WHEN** the settings tab opens
 - **THEN** the section list shows "Profiles", "Remotes", "Secrets", "Theme", "Fonts", "Clipboard" and "Usage", and "Profiles" is selected
 
 #### Scenario: Theme section
-- **WHEN** the dialog opens and the user selects "Theme"
+- **WHEN** the settings tab opens and the user selects "Theme"
 - **THEN** the theme list is shown with the active theme selected
 
 #### Scenario: Editor holds the section
@@ -20,12 +20,12 @@ The dialog SHALL show a list of sections beside the selected section's content. 
 - **THEN** "Profiles" is shown
 
 #### Scenario: Keyboard-only section change
-- **WHEN** the user opens the dialog, presses shift-tab, then down
+- **WHEN** the user opens the settings tab, presses shift-tab, then down
 - **THEN** focus is on the section list with its focus indicator, Remotes is shown, and tab then moves focus into the Remotes section's list
 
 #### Scenario: Section shortcuts from anywhere
-- **WHEN** a choice field, a list, a text field or a button in the dialog has focus and the user presses ctrl-tab
-- **THEN** the next section is shown
+- **WHEN** a choice field, a list, a text field or a button in the settings tab has focus and the user presses ctrl-tab
+- **THEN** the next tab of the window becomes active and the settings tab's section is unchanged
 
 #### Scenario: Switch to Profiles
 - **WHEN** the user previews `tokyo-night` in the theme list and then selects "Profiles"

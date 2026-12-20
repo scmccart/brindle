@@ -142,19 +142,19 @@ Choosing an item in the profile menu SHALL open that profile exactly as choosing
 - **THEN** the key opens the menu below the `⌄` button
 
 ### Requirement: Settings from the profile menu
-Choosing "Settings" in the profile menu SHALL open the settings dialog as its shortcut does, with keyboard focus in the dialog, and SHALL open no tab. When the dialog closes, keyboard focus SHALL return to the tab that had it before the menu opened.
+Choosing "Settings" in the profile menu SHALL open settings as its shortcut does: the window's settings tab, opened after the active tab when there is none and otherwise made active, with keyboard focus in it. When the settings tab closes while it was the active tab, keyboard focus SHALL return to the tab that was active before it opened, when that is still open.
 
 #### Scenario: Open settings from the menu
 - **WHEN** the user presses `⌄` and chooses "Settings"
-- **THEN** the menu closes, the settings dialog opens on its first section with keyboard focus, and the window has as many tabs as before
+- **THEN** the menu closes, the settings tab opens after the active tab on its first section with keyboard focus, and the window has one tab more than before
 
 #### Scenario: Keyboard path to Settings
 - **WHEN** the profile menu is open and the user presses end, then enter
-- **THEN** the settings dialog opens
+- **THEN** the settings tab opens
 
 #### Scenario: Focus comes back
-- **WHEN** the user opens the dialog from the profile menu and presses escape in its first list
-- **THEN** the dialog closes and keyboard focus is on the tab's terminal
+- **WHEN** the user opens settings from the profile menu and then closes the settings tab
+- **THEN** the tab that was active before is active again and keyboard focus is on its terminal, and escape in the settings tab's first list closed nothing
 
 ### Requirement: Agent profiles
 A profile SHALL be able to set `type`: `"terminal"` (the default) or `"agent"`. An agent profile runs its command as an ACP agent in an agent zone (see `agent-zones`) instead of a terminal. It SHALL name a command; one that doesn't is a config error naming the profile. Its arguments, directory, environment, theme, font size and remote target SHALL keep their meaning. Any other `type` value is a config error.
