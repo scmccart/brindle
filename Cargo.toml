@@ -101,6 +101,11 @@ windows = { version = "0.61", features = [
   "Win32_UI_Shell_PropertiesSystem",
   "Win32_UI_WindowsAndMessaging",
 ] }
+# The `windows` crate's WinRT operations as futures (`IntoFuture`, behind
+# this crate's `std`, which `windows` leaves off), so a Hello prompt can be
+# awaited beside a cancel (OpenSpec change `secrets-unlock-on-request`).
+# The version `windows` 0.61 builds.
+windows-future = "0.2.1"
 
 # `TestAppContext` for the agent zone's entity and view tests: gpui's own
 # feature, already in the lockfile through brindle-ui's tests.

@@ -1166,6 +1166,10 @@ pub struct Dump {
     /// The window's secrets warning (`--- secrets warning="TEXT" unlock=BOOL`),
     /// without the prefix, while one shows (OpenSpec change `env-secrets`).
     pub secrets: Option<String>,
+    /// How many unlock prompts the test stand-in store showed (`---
+    /// secret-store prompts=N`), when the store is the stand-in (OpenSpec
+    /// change `secrets-unlock-on-request`).
+    pub secret_store_prompts: Option<usize>,
     /// The window's focus-visible modality (`modality=`): `keyboard` or
     /// `pointer`.
     pub modality: Option<String>,
@@ -1374,6 +1378,8 @@ impl Dump {
                 in_screen = false;
             } else if let Some(rest) = line.strip_prefix("--- secrets ") {
                 dump.secrets = Some(rest.to_string());
+            } else if let Some(rest) = line.strip_prefix("--- secret-store prompts=") {
+                dump.secret_store_prompts = rest.parse().ok();
             } else if let Some(rest) = line.strip_prefix("--- focus ") {
                 let (rest, modality) = rest.rsplit_once(" modality=").map_or((rest, None), |(r, m)| (r, Some(m)));
                 // The settings dialog quotes its stop (a label); an agent
@@ -1794,6 +1800,15 @@ pub fn self_test_dump() -> Result {
     let dump = Dump::parse("--- tab 1 \"x\" (active)\n--- fonts terminal=\"Cascadia Mono\" ui=\"Segoe UI\"\n");
     ensure!(dump.fonts().map(|f| f.ui.as_str()) == Ok("Segoe UI"), "fonts without a terminal {:?}", dump.fonts);
     ensure!(dump.screen.is_empty(), "screen without a terminal {:?}", dump.screen);
+    ensure!(dump.secret_store_prompts.is_none(), "secret-store {:?}", dump.secret_store_prompts);
+    // The secrets lines follow the fonts line, and are not screen text.
+    let dump = Dump::parse(
+        "--- screen 2x1 mode TermMode(SHOW_CURSOR)\n--- fonts terminal=\"A\" ui=\"B\"\n\
+         --- secrets warning=\"Secrets are locked\" unlock=true\n--- secret-store prompts=0\nhi\n",
+    );
+    ensure!(dump.secret_store_prompts == Some(0), "secret-store {:?}", dump.secret_store_prompts);
+    ensure!(dump.secrets.as_deref() == Some("warning=\"Secrets are locked\" unlock=true"), "secrets {:?}", dump.secrets);
+    ensure!(dump.screen == ["hi"], "screen after the secrets lines {:?}", dump.screen);
     ensure!(dump.selection.is_none(), "selection {:?}", dump.selection);
     ensure!(dump.config.is_none(), "config {:?}", dump.config);
     // The config line follows the fonts line, and is not screen text.

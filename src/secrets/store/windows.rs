@@ -12,7 +12,14 @@
 //! - **Prompts:** an unlock signs once, so it is one Hello prompt. The
 //!   first, which also makes the key, may show two: `RequestCreateAsync`
 //!   verifies the person, and so does the sign. The API has no way to
-//!   make a key and sign in one verification.
+//!   make a key and sign in one verification. Only [`OsStore::unlock`]
+//!   asks Hello (OpenSpec change `secrets-unlock-on-request`); it keeps
+//!   each prompting operation, and once its [`Cancel`] fires (a workstation
+//!   lock) it calls the operation's `Cancel` and answers dismissed. Every
+//!   other call works without the key or answers [`StoreError::Locked`]:
+//!   `is_open`, `has_secrets` and `list` need none, and reading, writing
+//!   and deleting need the key an unlock derived, so a new process (`brindle
+//!   secret`) never has it.
 //! - **Values:** `BCryptEncrypt` with AES-GCM and a fresh 12-byte nonce per
 //!   write, its tag also covering the target and the blob's version
 //!   ([`blob::associated_data`]), laid out by [`blob`], written with
@@ -42,8 +49,13 @@ use windows::Win32::Security::Cryptography::{
 use windows::core::{HSTRING, PWSTR};
 use zeroize::Zeroizing;
 
-use super::StoreError;
+use std::future::{Future, IntoFuture};
+use std::pin::Pin;
+
+use futures::future::Either;
+
 use super::blob::{self, Sealed};
+use super::{Cancel, StoreError};
 use crate::secrets::lock::Unavailable;
 use crate::secrets::names::{SecretName, SecretValue};
 
@@ -69,22 +81,40 @@ impl OsStore {
 
     /// Opens Brindle's Hello key, or makes it, and derives the AES key from
     /// its signature of the challenge: Hello asks for the PIN or a
-    /// biometric. Returns at once while a key is kept.
-    pub fn unlock(&self) -> Result<(), StoreError> {
-        let mut kept = self.key.lock();
-        if kept.is_some() {
+    /// biometric. Returns at once while a key is kept. Once `cancel` fires,
+    /// the Hello operation under way is cancelled and the answer is
+    /// [`StoreError::Dismissed`]. The key's lock isn't held meanwhile, so
+    /// the calls that need no key go on while Hello shows; the app asks for
+    /// one unlock at a time.
+    pub fn unlock(&self, cancel: Cancel) -> Result<(), StoreError> {
+        if self.key.lock().is_some() {
             return Ok(());
         }
         self.available().map_err(StoreError::Unavailable)?;
-        let credential = open_or_make()?;
-        let signature = sign(&credential)?;
-        *kept = Some(sha256(&signature)?);
+        let key = futures::executor::block_on(async {
+            let mut fired = std::pin::pin!(cancel.fired());
+            let credential = open_or_make(fired.as_mut()).await?;
+            let signature = sign(&credential, fired.as_mut()).await?;
+            sha256(&signature)
+        })?;
+        *self.key.lock() = Some(key);
         Ok(())
     }
 
     /// The key an unlock derived.
     fn key(&self) -> Result<Key, StoreError> {
         self.key.lock().clone().ok_or(StoreError::Locked)
+    }
+
+    /// Whether an unlock's key is held.
+    pub fn is_open(&self) -> Result<bool, StoreError> {
+        Ok(self.key.lock().is_some())
+    }
+
+    /// Whether Credential Manager holds a target under Brindle's prefix:
+    /// no Hello.
+    pub fn has_secrets(&self) -> Result<bool, StoreError> {
+        Ok(!self.list()?.is_empty())
     }
 
     /// Lists the targets under Brindle's prefix. Reads no value, and needs
@@ -115,7 +145,9 @@ impl OsStore {
         Ok(names)
     }
 
-    pub fn get(&self, name: &SecretName) -> Result<Option<SecretValue>, StoreError> {
+    /// The value of `name`, while an unlock's key is held: else
+    /// [`StoreError::Locked`], never Hello.
+    pub fn get_quietly(&self, name: &SecretName) -> Result<Option<SecretValue>, StoreError> {
         let key = self.key()?;
         let target = HSTRING::from(blob::target(name));
         let mut read: *mut CREDENTIALW = std::ptr::null_mut();
@@ -144,11 +176,12 @@ impl OsStore {
         Ok(Some(SecretValue::new(text)))
     }
 
+    /// Writes `name`, while an unlock's key is held: else
+    /// [`StoreError::Locked`], never Hello.
     pub fn set(&self, name: &SecretName, value: &SecretValue) -> Result<(), StoreError> {
         if value.expose().len() > blob::MAX_VALUE {
             return Err(StoreError::Failed(format!("a value is at most {} bytes on Windows", blob::MAX_VALUE)));
         }
-        self.unlock()?;
         let key = self.key()?;
         let mut nonce = [0u8; blob::NONCE];
         getrandom::fill(&mut nonce).map_err(|error| StoreError::Failed(format!("making a nonce: {error}")))?;
@@ -173,7 +206,11 @@ impl OsStore {
         unsafe { CredWriteW(&credential, 0) }.map_err(|error| StoreError::Failed(format!("writing Credential Manager: {error}")))
     }
 
+    /// Deletes `name`, while an unlock's key is held (Credential Manager
+    /// needs none, but a locked store removes nothing): else
+    /// [`StoreError::Locked`], never Hello.
     pub fn delete(&self, name: &SecretName) -> Result<(), StoreError> {
+        self.key()?;
         let target = HSTRING::from(blob::target(name));
         // SAFETY: a valid target name.
         match unsafe { CredDeleteW(&target, CRED_TYPE_GENERIC, None) } {
@@ -189,8 +226,29 @@ impl OsStore {
     }
 }
 
-/// Brindle's Hello key, opened, or made when there is none.
-fn open_or_make() -> Result<KeyCredential, StoreError> {
+/// Waits for the Hello operation `op` unless `fired` resolves first: then
+/// `cancel_op` cancels it, which closes its dialog where Windows does, and
+/// the answer is [`StoreError::Dismissed`]. `op` is the operation itself,
+/// kept until it answers or is cancelled.
+async fn until_cancelled<T>(
+    op: impl IntoFuture<Output = windows::core::Result<T>, IntoFuture: Unpin>,
+    cancel_op: impl FnOnce() -> windows::core::Result<()>,
+    fired: Pin<&mut impl Future<Output = ()>>,
+) -> Result<windows::core::Result<T>, StoreError> {
+    match futures::future::select(op.into_future(), fired).await {
+        Either::Left((answer, _)) => Ok(answer),
+        Either::Right(((), _)) => {
+            if let Err(error) = cancel_op() {
+                log::debug!("cancelling the Windows Hello operation: {error}");
+            }
+            Err(StoreError::Dismissed)
+        }
+    }
+}
+
+/// Brindle's Hello key, opened, or made when there is none; the making,
+/// which verifies the person, is cancelled once `fired` resolves.
+async fn open_or_make(fired: Pin<&mut impl Future<Output = ()>>) -> Result<KeyCredential, StoreError> {
     let name = HSTRING::from(blob::KEY_NAME);
     let failed = |what: &str, error: windows::core::Error| StoreError::Failed(format!("{what} the Windows Hello key: {error}"));
     let opened = KeyCredentialManager::OpenAsync(&name).and_then(|op| op.get()).map_err(|e| failed("opening", e))?;
@@ -201,9 +259,10 @@ fn open_or_make() -> Result<KeyCredential, StoreError> {
     if status != KeyCredentialStatus::NotFound {
         return Err(status_error(status));
     }
-    let made = KeyCredentialManager::RequestCreateAsync(&name, KeyCredentialCreationOption::FailIfExists)
-        .and_then(|op| op.get())
+    let making = KeyCredentialManager::RequestCreateAsync(&name, KeyCredentialCreationOption::FailIfExists)
         .map_err(|e| failed("making", e))?;
+    let kept = making.clone();
+    let made = until_cancelled(making, move || kept.Cancel(), fired).await?.map_err(|e| failed("making", e))?;
     match made.Status().map_err(|e| failed("making", e))? {
         KeyCredentialStatus::Success => made.Credential().map_err(|e| failed("making", e)),
         other => Err(status_error(other)),
@@ -225,11 +284,13 @@ fn status_error(status: KeyCredentialStatus) -> StoreError {
 }
 
 /// The key's signature of the challenge: Hello asks for the PIN or a
-/// biometric.
-fn sign(credential: &KeyCredential) -> Result<Zeroizing<Vec<u8>>, StoreError> {
+/// biometric, and is cancelled once `fired` resolves.
+async fn sign(credential: &KeyCredential, fired: Pin<&mut impl Future<Output = ()>>) -> Result<Zeroizing<Vec<u8>>, StoreError> {
     let failed = |error: windows::core::Error| StoreError::Failed(format!("signing with the Windows Hello key: {error}"));
     let challenge = buffer(blob::CHALLENGE).map_err(failed)?;
-    let signed = credential.RequestSignAsync(&challenge).and_then(|op| op.get()).map_err(failed)?;
+    let signing = credential.RequestSignAsync(&challenge).map_err(failed)?;
+    let kept = signing.clone();
+    let signed = until_cancelled(signing, move || kept.Cancel(), fired).await?.map_err(failed)?;
     match signed.Status().map_err(failed)? {
         KeyCredentialStatus::Success => bytes_of(&signed.Result().map_err(failed)?).map_err(failed),
         other => Err(status_error(other)),

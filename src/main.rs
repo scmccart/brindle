@@ -90,9 +90,11 @@ USAGE:
                                  Open a tab on a detached session
     brindle secret set NAME < FILE
                                  Store a secret, its value read from standard
-                                 input
-    brindle secret rm NAME       Delete a secret
+                                 input; with the store locked, through the
+                                 running Brindle while it has secrets unlocked
+    brindle secret rm NAME       Delete a secret, as set does
     brindle secret list          Print the secrets' names
+                                 (secret never asks for an unlock)
 
 TERMINAL:
     PROFILE                      A terminal profile's name (default: config's
@@ -1000,8 +1002,27 @@ fn parse_args() -> Args {
     }
 }
 
+/// Hands `brindle secret set` or `rm` to the running Brindle, when the
+/// store was locked (OpenSpec change `secrets-unlock-on-request`, decision
+/// 5). A free session lock means no instance runs: taking it for a moment
+/// says so without the hand-off's wait for one that is starting.
+fn hand_secret_off(request: &secrets::cli::SecretRequest) -> secrets::cli::HandedOff {
+    let Ok(dir) = launch_state_dir() else { return secrets::cli::HandedOff::NoInstance };
+    match session::Lock::acquire(&dir) {
+        Ok(_free) => secrets::cli::HandedOff::NoInstance,
+        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+            instance::secret_answer(instance::forward(&dir, &instance::Request::secret(request)))
+        }
+        Err(err) => {
+            log::debug!("the session lock in {}: {err}", dir.display());
+            secrets::cli::HandedOff::NoInstance
+        }
+    }
+}
+
 /// Runs `brindle secret …` against the store this run uses (the stand-in
 /// in a debug build that names one), printing what it prints; its status.
+/// It never shows an unlock prompt.
 fn run_secret(command: &secrets::cli::SecretCommand) -> i32 {
     use std::io::{IsTerminal as _, Read as _, Write as _};
     console_output();
@@ -1030,7 +1051,7 @@ fn run_secret(command: &secrets::cli::SecretCommand) -> i32 {
             }
         }
     };
-    let ran = secrets::cli::run(command, &store, input);
+    let ran = secrets::cli::run(command, &store, input, hand_secret_off);
     print!("{}", ran.stdout);
     eprint!("{}", ran.stderr);
     let _ = std::io::stdout().flush();
@@ -1743,6 +1764,15 @@ fn take_launches(
     use futures::StreamExt as _;
     cx.spawn(async move |cx| {
         while let Some(Forwarded { request, listing, reply }) = requests.next().await {
+            // `brindle secret`: carried out while secrets are unlocked, off
+            // the UI thread; nothing opens and the window stays where it is.
+            if let Ok(instance::Forward::Secret(secret)) = request.asked() {
+                let carried = cx.update(|cx| secrets::Secrets::carry_out(secret, cx));
+                let done =
+                    carried.await.unwrap_or_else(|_| Err(secrets::store::StoreError::Failed("secrets were shut down".into())));
+                reply.send(instance::secret_reply(done)).ok();
+                continue;
+            }
             let answer = window
                 .update(cx, |ws, window, cx| {
                     let settings = Settings::get(cx);
@@ -1803,6 +1833,10 @@ fn forwarded_launch(
                 options: launch.options.clone(),
             };
             Ok(Some(Launch::Request(LaunchRequest { profile, with, cwd: launch.cwd })))
+        }
+        // [`take_launches`] carries these out before it gets here.
+        instance::Forward::Secret(_) => {
+            Err(Refusal::Unasked(instance::Unasked::Refused("a secret request opens no tab".into())))
         }
     }
 }

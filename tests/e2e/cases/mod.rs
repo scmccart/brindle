@@ -93,6 +93,8 @@ fn unix() -> Vec<Case> {
         display("remote-offline", remote::offline),
         display("remote-palette-slow-host", remote::palette_slow_host),
         needing("secrets-locked-restore", &[TestSwitch::SecretStore], secrets::locked_restore),
+        needing("secrets-none-set", &[TestSwitch::SecretStore], secrets::none_set),
+        needing("secrets-cli-hand-off", &[TestSwitch::SecretStore], secrets::cli_hand_off),
         display("settings-focus-rings", settings::focus_rings),
         display("settings-editor-select-ring", settings::editor_select_ring),
         display("settings-section-list", settings::section_list),

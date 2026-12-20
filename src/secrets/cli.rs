@@ -1,13 +1,64 @@
-//! `brindle secret set|rm|list` (OpenSpec change `env-secrets`, decision
-//! 9): parsed before the instance hand-off, run against the store with no
-//! window, and never handed to a running Brindle.
+//! `brindle secret set|rm|list` (OpenSpec changes `env-secrets`, decision
+//! 9, and `secrets-unlock-on-request`, decision 5): parsed before the
+//! instance hand-off, run against the store with no window, and never
+//! with a prompt. `list` reads names, which needs no unlock. `set` and
+//! `rm` write the store when it is open; when it is locked they go to a
+//! running Brindle, which carries them out only while its secrets are
+//! unlocked, and otherwise exit 1 saying to unlock them in Brindle.
 //!
-//! [`parse`] is pure. [`run`] takes the store and standard input as values
-//! (main gathers them), so both are tested here; the built program is run
-//! in `tests/cli.rs`, through the `BRINDLE_TEST_SECRET_STORE` stand-in.
+//! [`parse`] is pure. [`run`] takes the store, standard input and the
+//! hand-off as values (main gathers them), so all are tested here; the
+//! built program is run in `tests/cli.rs`, through the
+//! `BRINDLE_TEST_SECRET_STORE` stand-in.
+
+use std::fmt;
 
 use super::names::{SecretName, SecretValue};
 use super::store::{Store, StoreError};
+
+/// What `set` and `rm` say, and the running instance answers, while
+/// secrets are locked.
+pub const SECRETS_LOCKED: &str = "secrets are locked; unlock them in Brindle";
+
+/// A `set` or `rm` handed to the running instance.
+#[derive(Clone, PartialEq, Eq)]
+pub enum SecretRequest {
+    Set { name: SecretName, value: SecretValue },
+    Remove { name: SecretName },
+}
+
+/// Names the secret, never its value: requests are logged.
+impl fmt::Debug for SecretRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Set { name, .. } => f.debug_struct("Set").field("name", name).field("value", &"<redacted>").finish(),
+            Self::Remove { name } => f.debug_struct("Remove").field("name", name).finish(),
+        }
+    }
+}
+
+impl SecretRequest {
+    /// Carries the request out on `store`, which never prompts.
+    pub fn apply(&self, store: &Store) -> Result<(), StoreError> {
+        match self {
+            Self::Set { name, value } => store.set(name, value),
+            Self::Remove { name } => store.delete(name),
+        }
+    }
+}
+
+/// How handing a request to the running instance went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HandedOff {
+    /// It carried the request out.
+    Done,
+    /// Its secrets are locked (or it is too old to take the request).
+    Locked,
+    /// It tried, and the store failed, for this reason.
+    Failed(String),
+    /// No instance runs.
+    NoInstance,
+}
 
 /// What `brindle secret …` asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,7 +139,7 @@ impl Ran {
     }
 
     /// A store failure (status 1).
-    fn failed(error: &StoreError) -> Self {
+    fn failed(error: &dyn fmt::Display) -> Self {
         Self { status: 1, stdout: String::new(), stderr: format!("brindle: {error}\n") }
     }
 }
@@ -113,32 +164,45 @@ pub fn value_of(input: Input) -> Result<SecretValue, &'static str> {
     Ok(SecretValue::new(text))
 }
 
-/// Runs `command` against `store`, unlocking it first as Brindle does (the
-/// provider's prompt, or Windows Hello). `input` is read only by `set`.
-pub fn run(command: &SecretCommand, store: &Store, input: impl FnOnce() -> Input) -> Ran {
-    let value = match command {
-        SecretCommand::Set(_) => match value_of(input()) {
-            Ok(value) => Some(value),
+/// How a `set` or `rm` ends once the store said `written`: done, or, when
+/// it was locked, what the running instance made of `hand_off` (pure).
+pub fn after_write(written: Result<(), StoreError>, hand_off: impl FnOnce() -> HandedOff) -> Ran {
+    match written {
+        Ok(()) => Ran::ok(String::new()),
+        Err(StoreError::Locked) => match hand_off() {
+            HandedOff::Done => Ran::ok(String::new()),
+            HandedOff::Locked | HandedOff::NoInstance => Ran::failed(&SECRETS_LOCKED),
+            HandedOff::Failed(why) => Ran::failed(&why),
+        },
+        Err(error @ (StoreError::Unavailable(_) | StoreError::Dismissed | StoreError::Undecryptable | StoreError::Failed(_))) => {
+            Ran::failed(&error)
+        }
+    }
+}
+
+/// Runs `command` against `store`, never with a prompt. `input` is read
+/// only by `set`; `hand_off` gives a `set` or `rm` to the running instance
+/// when the store is locked.
+pub fn run(
+    command: &SecretCommand,
+    store: &Store,
+    input: impl FnOnce() -> Input,
+    hand_off: impl FnOnce(&SecretRequest) -> HandedOff,
+) -> Ran {
+    let request = match command {
+        SecretCommand::List => {
+            return match store.list() {
+                Ok(names) => Ran::ok(names.iter().map(|name| format!("{}\n", name.as_str())).collect()),
+                Err(error) => Ran::failed(&error),
+            };
+        }
+        SecretCommand::Set(name) => match value_of(input()) {
+            Ok(value) => SecretRequest::Set { name: name.clone(), value },
             Err(why) => return Ran::usage(why),
         },
-        SecretCommand::Remove(_) | SecretCommand::List => None,
+        SecretCommand::Remove(name) => SecretRequest::Remove { name: name.clone() },
     };
-    if let Err(error) = store.unlock() {
-        return Ran::failed(&error);
-    }
-    let done = match (command, value) {
-        (SecretCommand::Set(name), Some(value)) => store.set(name, &value).map(|()| String::new()),
-        (SecretCommand::Remove(name), _) => store.delete(name).map(|()| String::new()),
-        (SecretCommand::List, _) => {
-            store.list().map(|names| names.iter().map(|name| format!("{}\n", name.as_str())).collect())
-        }
-        // `set` always has its value by here.
-        (SecretCommand::Set(_), None) => Ok(String::new()),
-    };
-    match done {
-        Ok(stdout) => Ran::ok(stdout),
-        Err(error) => Ran::failed(&error),
-    }
+    after_write(request.apply(store), || hand_off(&request))
 }
 
 #[cfg(test)]
@@ -206,41 +270,82 @@ mod tests {
         }
     }
 
-    /// `set`, `list` and `rm` through the stand-in: set unlocks, stores
-    /// and prints nothing; list prints names only; rm of a name not there
-    /// succeeds.
-    #[test]
-    fn set_list_and_rm_act_on_the_store() {
-        let store = store(fixture(vec![Outcome::Accept], &["github"]));
-        let set = run(&SecretCommand::Set(name("openai")), &store, || Input::Read(b"sk-123\n".to_vec()));
-        assert_eq!(set, Ran::ok(String::new()));
-        let stand_in = store.as_stand_in().unwrap();
-        assert_eq!(stand_in.prompts_shown(), 1);
-        let listed = run(&SecretCommand::List, &store, || unreachable!("list reads no input"));
-        assert_eq!(listed, Ran::ok("github\nopenai\n".into()));
-        assert!(!listed.stdout.contains("sk-123") && !listed.stdout.contains("value-of"));
-        assert_eq!(store.get(&name("openai")).unwrap().map(|v| v.expose().to_string()), Some("sk-123".into()));
-        assert_eq!(run(&SecretCommand::Remove(name("openai")), &store, || Input::Absent), Ran::ok(String::new()));
-        assert_eq!(run(&SecretCommand::Remove(name("openai")), &store, || Input::Absent).status, 0);
-        assert_eq!(stand_in.names(), ["github"]);
+    fn no_hand_off(request: &SecretRequest) -> HandedOff {
+        unreachable!("the store was open: nothing to hand off, yet {request:?}")
     }
 
-    /// A refused unlock and no store exit 1 with the reason; a refused
-    /// value exits 2 before the store is touched.
+    /// `set`, `list` and `rm` on an open store: set stores and prints
+    /// nothing; list prints names only; rm of a name not there succeeds.
+    /// Nothing prompts.
+    #[test]
+    fn set_list_and_rm_act_on_an_open_store() {
+        let mut open = fixture(vec![Outcome::Accept], &["github"]);
+        open.locked = false;
+        let store = store(open);
+        let set = run(&SecretCommand::Set(name("openai")), &store, || Input::Read(b"sk-123\n".to_vec()), no_hand_off);
+        assert_eq!(set, Ran::ok(String::new()));
+        let stand_in = store.as_stand_in().unwrap();
+        let listed = run(&SecretCommand::List, &store, || unreachable!("list reads no input"), no_hand_off);
+        assert_eq!(listed, Ran::ok("github\nopenai\n".into()));
+        assert!(!listed.stdout.contains("sk-123") && !listed.stdout.contains("value-of"));
+        assert_eq!(stand_in.value("openai"), Some("sk-123".into()));
+        let remove = || run(&SecretCommand::Remove(name("openai")), &store, || Input::Absent, no_hand_off);
+        assert_eq!(remove(), Ran::ok(String::new()));
+        assert_eq!(remove().status, 0);
+        assert_eq!(stand_in.names(), ["github"]);
+        assert_eq!(stand_in.prompts_shown(), 0);
+    }
+
+    /// `command-line`'s "List while locked", "Set while locked hands off"
+    /// and "Set while locked with no unlocked instance": list reads names
+    /// with no prompt; set and rm go to the running instance, and with
+    /// none, or one whose secrets are locked, exit 1 saying so. No prompt
+    /// shows at any point.
+    #[test]
+    fn a_locked_store_lists_and_hands_writes_to_the_instance_never_prompting() {
+        let store = store(fixture(vec![Outcome::Accept], &["github"]));
+        let listed = run(&SecretCommand::List, &store, || Input::Absent, no_hand_off);
+        assert_eq!(listed, Ran::ok("github\n".into()));
+        let mut handed = Vec::new();
+        let set = run(&SecretCommand::Set(name("openai")), &store, || Input::Read(b"sk-1".to_vec()), |request| {
+            handed.push(request.clone());
+            HandedOff::Done
+        });
+        assert_eq!(set, Ran::ok(String::new()));
+        assert_eq!(handed, [SecretRequest::Set { name: name("openai"), value: SecretValue::new("sk-1".into()) }]);
+        for answer in [HandedOff::Locked, HandedOff::NoInstance] {
+            let ran = run(&SecretCommand::Remove(name("github")), &store, || Input::Absent, |_| answer.clone());
+            assert_eq!(ran, Ran { status: 1, stdout: String::new(), stderr: format!("brindle: {SECRETS_LOCKED}\n") });
+        }
+        let ran = run(&SecretCommand::Remove(name("github")), &store, || Input::Absent, |_| HandedOff::Failed("bus".into()));
+        assert_eq!(ran.stderr, "brindle: bus\n");
+        assert_eq!(store.as_stand_in().unwrap().prompts_shown(), 0);
+        assert_eq!(store.as_stand_in().unwrap().names(), ["github"], "the store itself wasn't written");
+    }
+
+    /// No store exits 1 with the reason; a refused value exits 2 before
+    /// the store is touched.
     #[test]
     fn store_failures_exit_1_and_a_refused_value_exits_2() {
-        let dismissed = store(fixture(vec![Outcome::Dismiss], &[]));
-        let ran = run(&SecretCommand::List, &dismissed, || Input::Absent);
-        assert_eq!(ran.status, 1);
-        assert!(ran.stderr.contains("dismissed"), "{}", ran.stderr);
         let mut missing = fixture(Vec::new(), &[]);
         missing.unavailable = Some(Missing::NoSecretService);
-        let ran = run(&SecretCommand::List, &store(missing), || Input::Absent);
+        let missing = store(missing);
+        let ran = run(&SecretCommand::List, &missing, || Input::Absent, no_hand_off);
         assert_eq!(ran.status, 1);
         assert!(ran.stderr.contains("isn't available"), "{}", ran.stderr);
+        let ran = run(&SecretCommand::Remove(name("x")), &missing, || Input::Absent, no_hand_off);
+        assert_eq!(ran.status, 1);
         let untouched = store(fixture(vec![Outcome::Accept], &[]));
-        let ran = run(&SecretCommand::Set(name("openai")), &untouched, || Input::Terminal);
+        let ran = run(&SecretCommand::Set(name("openai")), &untouched, || Input::Terminal, no_hand_off);
         assert_eq!(ran, Ran::usage(FROM_STDIN));
         assert_eq!(untouched.as_stand_in().unwrap().prompts_shown(), 0);
+    }
+
+    /// Requests are logged: their Debug names the secret, never the value.
+    #[test]
+    fn a_requests_debug_shows_no_value() {
+        let set = SecretRequest::Set { name: name("openai"), value: SecretValue::new("sk-secret".into()) };
+        let shown = format!("{set:?}");
+        assert!(shown.contains("openai") && !shown.contains("sk-secret"), "{shown}");
     }
 }

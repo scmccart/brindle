@@ -4297,12 +4297,27 @@ fn describe_fonts(cx: &App) -> String {
     let settings = Settings::get(cx);
     let (warning, unlock) = secrets_shown(cx);
     format!(
-        "--- fonts terminal={:?} ui={:?}\n{}{}",
+        "--- fonts terminal={:?} ui={:?}\n{}{}{}",
         settings.font().family.to_string(),
         settings.ui_font_family().to_string(),
         describe_config(settings.config_line.as_ref().map(|line| line.as_ref())),
-        describe_secrets(warning.as_deref(), unlock)
+        describe_secrets(warning.as_deref(), unlock),
+        describe_secret_store(stand_in_prompts(cx))
     )
+}
+
+/// How many unlock prompts the test stand-in store showed, while the store
+/// is the stand-in (`BRINDLE_TEST_SECRET_STORE`).
+fn stand_in_prompts(cx: &App) -> Option<usize> {
+    let secrets = Secrets::global(cx)?;
+    secrets.read(cx).store().as_stand_in().map(|stand_in| stand_in.prompts_shown())
+}
+
+/// The test stand-in's prompt count for `--dump-screen-after` (OpenSpec
+/// change `secrets-unlock-on-request`): `--- secret-store prompts=N`, or
+/// nothing when the store isn't the stand-in.
+fn describe_secret_store(prompts: Option<usize>) -> String {
+    prompts.map_or_else(String::new, |prompts| format!("--- secret-store prompts={prompts}\n"))
 }
 
 /// The secrets' window warning for `--dump-screen-after` (OpenSpec change
@@ -5345,6 +5360,12 @@ mod tests {
             describe_config(Some("Config: unknown theme \"x\"\nfont.size 200")),
             "--- config \"Config: unknown theme \\\"x\\\"\\nfont.size 200\"\n"
         );
+    }
+
+    #[test]
+    fn the_dump_counts_the_stand_ins_prompts_only_for_the_stand_in() {
+        assert_eq!(describe_secret_store(None), "");
+        assert_eq!(describe_secret_store(Some(0)), "--- secret-store prompts=0\n");
     }
 
     /// The first line `--- menu` prints for the menu of tab `ix` of `count`,

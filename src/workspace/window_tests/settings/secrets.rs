@@ -64,31 +64,49 @@ impl Window {
     }
 }
 
-/// "Listing": while locked the section lists the config's names and offers
-/// Unlock; once unlocked it lists the store's too, sorted, each with where
-/// it is mapped, and the mapped name the store lacks marked missing.
+/// The store's and the config's names, as the section lists them for
+/// [`MAPPED`] over [`fixture`].
+const LISTED: &str =
+    "secrets=[github (global GITHUB_TOKEN), openai (not mapped), openai-2 missing (profile codex OPENAI_API_KEY)]";
+
+/// A locked store that holds no Brindle secret.
+fn empty_locked(prompts: Vec<Outcome>) -> Fixture {
+    let mut empty = fixture(true, prompts);
+    empty.secrets.clear();
+    empty
+}
+
+/// "Listing" and "Locked store": while locked the section lists the
+/// store's names and the config's, read with no prompt, and with a secret
+/// held Set, Replace and Delete are off until the section's Unlock. Once
+/// unlocked the list is the same, and they work.
 #[test]
 fn the_section_lists_the_stores_secrets_and_the_names_the_config_maps() {
     let mut w = on_secrets(MAPPED, fixture(true, vec![Outcome::Accept]));
     let shown = w.secrets_line();
-    assert!(shown.contains("state=locked"), "{shown}");
-    assert!(
-        shown.contains("secrets=[github (global GITHUB_TOKEN), openai-2 missing (profile codex OPENAI_API_KEY)]")
-            || shown.contains("secrets=[github (global GITHUB_TOKEN), openai-2 (profile codex OPENAI_API_KEY)]"),
-        "locked: the config's names: {shown}"
-    );
+    assert!(shown.contains("state=locked") && shown.contains(LISTED), "locked, and listed: {shown}");
+    for key in ["n", "e", "d"] {
+        w.keys(key);
+        assert!(w.secrets_line().contains("dialog=\"none\""), "{key} opened a dialog while locked: {}", w.shown());
+    }
     assert_eq!(w.prompts_shown(), 0, "opening the section prompts for nothing");
     w.press_field("Unlock");
     let shown = w.secrets_line();
-    assert!(shown.contains("state=listed"), "{shown}");
-    assert!(
-        shown.contains(
-            "secrets=[github (global GITHUB_TOKEN), openai (not mapped), openai-2 missing (profile codex OPENAI_API_KEY)]"
-        ),
-        "{shown}"
-    );
+    assert!(shown.contains("state=listed") && shown.contains(LISTED), "{shown}");
     assert_eq!(w.prompts_shown(), 1);
+    w.keys("n");
+    assert!(w.secrets_line().contains("dialog=\"set "), "unlocked: Set opens: {}", w.shown());
     assert_eq!(w.config_text(), MAPPED, "listing wrote nothing");
+}
+
+/// A store the provider unlocked at login is found open when the section
+/// opens: listed, with no Unlock needed and no prompt.
+#[test]
+fn a_store_open_already_is_listed_with_no_prompt() {
+    let mut w = on_secrets(MAPPED, fixture(false, vec![Outcome::Accept]));
+    let shown = w.secrets_line();
+    assert!(shown.contains("state=listed") && shown.contains(LISTED), "{shown}");
+    assert_eq!(w.prompts_shown(), 0);
 }
 
 /// "Set": the name and the value typed, the value masked wherever it shows;
@@ -96,7 +114,6 @@ fn the_section_lists_the_stores_secrets_and_the_names_the_config_maps() {
 #[test]
 fn set_stores_a_masked_value_and_lists_the_name() {
     let mut w = on_secrets(MAPPED, fixture(false, vec![Outcome::Accept]));
-    w.press_field("Unlock");
     w.press_field("New");
     let shown = w.secrets_line();
     assert!(shown.contains("dialog=\"set name=\\\"\\\" value=masked(0)\""), "{shown}");
@@ -116,12 +133,14 @@ fn set_stores_a_masked_value_and_lists_the_name() {
     assert_eq!(w.config_text(), MAPPED, "a value never reaches the config");
 }
 
-/// "Locked store": saving while secrets are locked shows the unlock prompt,
-/// and the value is stored once it succeeds.
+/// "First secret in a locked store": with no Brindle secret held there is
+/// nothing to unlock, so Set stays on and no Unlock is offered; Save shows
+/// the unlock prompt, and the value is stored once it succeeds.
 #[test]
-fn saving_while_locked_unlocks_first_and_stores_after() {
-    let mut w = on_secrets(MAPPED, fixture(true, vec![Outcome::Accept]));
-    assert!(w.secrets_line().contains("state=locked"));
+fn the_first_secrets_save_unlocks_first_and_stores_after() {
+    let mut w = on_secrets(MAPPED, empty_locked(vec![Outcome::Accept]));
+    let shown = w.secrets_line();
+    assert!(shown.contains("state=locked"), "{shown}");
     w.press_field("New");
     w.send("fresh");
     w.keys("tab");
@@ -133,18 +152,19 @@ fn saving_while_locked_unlocks_first_and_stores_after() {
     assert!(w.secrets_line().contains("state=listed"), "unlocked, so listed");
 }
 
-/// "Locked store", the other way: a dismissed prompt stores nothing and
-/// keeps the form open with the reason.
+/// "First secret in a locked store", the other way: a dismissed prompt
+/// stores nothing and keeps the form open with the reason.
 #[test]
 fn a_dismissed_unlock_stores_nothing_and_keeps_the_form_open() {
-    let mut w = on_secrets(MAPPED, fixture(true, vec![Outcome::Dismiss]));
+    let mut w = on_secrets(MAPPED, empty_locked(vec![Outcome::Dismiss]));
     w.press_field("New");
     w.send("fresh");
     w.keys("tab");
     w.send("v-1");
     w.press_field("Save secret");
     let shown = w.secrets_line();
-    assert!(shown.contains("dialog=\"set name=\\\"fresh\\\" value=masked(3)\""), "the form stayed open: {shown}");
+    assert!(shown.contains("dialog=\"set name=\\\"fresh\\\" value=masked(3) error="), "the form stayed open: {shown}");
+    assert!(shown.contains("dismissed"), "{shown}");
     assert_eq!(w.stored("fresh"), None, "nothing stored");
     assert_eq!(w.stop().as_deref(), Some("Save secret"), "focus stays in the form");
 }
@@ -170,7 +190,6 @@ fn copying_the_value_field_leaves_the_clipboard_as_it_was() {
 #[test]
 fn replace_keeps_the_name_and_gives_a_missing_name_a_value() {
     let mut w = on_secrets(MAPPED, fixture(false, vec![Outcome::Accept]));
-    w.press_field("Unlock");
     w.press("settings-row:openai-2");
     w.press_field("Edit");
     let shown = w.secrets_line();
@@ -189,7 +208,6 @@ fn replace_keeps_the_name_and_gives_a_missing_name_a_value() {
 #[test]
 fn delete_names_the_mappings_removes_the_secret_and_leaves_them_missing() {
     let mut w = on_secrets(MAPPED, fixture(false, vec![Outcome::Accept]));
-    w.press_field("Unlock");
     w.press("settings-row:github");
     w.press_field("Delete");
     let shown = w.secrets_line();
@@ -208,7 +226,6 @@ fn delete_names_the_mappings_removes_the_secret_and_leaves_them_missing() {
 #[test]
 fn cancelling_the_delete_keeps_the_secret() {
     let mut w = on_secrets(MAPPED, fixture(false, vec![Outcome::Accept]));
-    w.press_field("Unlock");
     w.press("settings-row:openai");
     w.keys("d");
     assert!(w.secrets_line().contains("dialog=\"delete openai\""));
@@ -263,13 +280,13 @@ fn opening_the_section_finds_a_provider_started_since() {
     assert!(w.secrets_line().contains("state=listed"));
 }
 
-/// B1: the store locked itself behind the lock's back after the section
-/// listed it. Save finds it locked, asks for the one unlock, and stores the
-/// value once it succeeds.
+/// "Store locked by its provider": the store locked itself behind the
+/// lock's back after the section listed it. Save finds it locked, shows no
+/// prompt, keeps the form open saying secrets are locked, and the section
+/// offers Unlock.
 #[test]
-fn a_store_that_locked_itself_is_unlocked_again_by_save() {
-    let mut w = on_secrets(MAPPED, fixture(true, vec![Outcome::Accept]));
-    w.press_field("Unlock");
+fn a_store_its_provider_locked_fails_the_save_with_no_prompt() {
+    let mut w = on_secrets(MAPPED, fixture(false, vec![Outcome::Accept]));
     assert!(w.secrets_line().contains("state=listed"));
     w.cx.update(|_, cx| crate::secrets::Secrets::global(cx).unwrap().read(cx).store().as_stand_in().unwrap().relock());
     w.press_field("New");
@@ -278,9 +295,14 @@ fn a_store_that_locked_itself_is_unlocked_again_by_save() {
     w.send("sk-9");
     w.press_field("Save secret");
     let shown = w.secrets_line();
-    assert!(shown.contains("dialog=\"none\""), "stored, and the form closed: {shown}");
-    assert_eq!(w.prompts_shown(), 2, "one more prompt");
-    assert_eq!(w.stored("brand-new").as_deref(), Some("sk-9"));
+    assert!(shown.contains("error=\\\"secrets are locked\\\"\""), "the form stayed open, saying why: {shown}");
+    assert!(shown.contains("state=locked"), "{shown}");
+    assert_eq!(w.prompts_shown(), 0, "no prompt");
+    assert_eq!(w.stored("brand-new"), None);
+    w.keys("escape");
+    w.press_field("Unlock");
+    assert_eq!(w.prompts_shown(), 1);
+    assert!(w.secrets_line().contains("state=listed"));
 }
 
 /// The Global mappings field marks an entry that isn't `VAR=secret-name`

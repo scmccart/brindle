@@ -980,9 +980,9 @@ impl Agent {
     }
 
     /// Hands `then` `profile`'s restart request with the start's secrets
-    /// laid over its environment: at once when it wants none, else once
-    /// they come, the zone saying meanwhile that it waits for them
-    /// (OpenSpec change `env-secrets`).
+    /// laid over its environment: at once when it wants none, else once the
+    /// store's read (which never prompts) comes (OpenSpec changes
+    /// `env-secrets` and `secrets-unlock-on-request`).
     fn with_restart(
         &mut self,
         profile: Profile,
@@ -994,9 +994,6 @@ impl Agent {
             return then(self, request, cx);
         };
         let (here, answer) = start_secrets::ask_here(wanted, cx);
-        if here.waits {
-            self.note(crate::secrets::notices::WAITING, cx);
-        }
         self._secrets_wait = Some(cx.spawn(async move |this, cx| {
             let Ok(resolved) = answer.await else { return };
             this.update(cx, |this, cx| {
@@ -1026,25 +1023,21 @@ impl Agent {
         }
     }
 
-    /// Shows the waiting line while the start's secrets are to come, and
-    /// passes them on to its session's thread when they do.
+    /// Passes the start's secrets on to its session's thread when they
+    /// come.
     fn wait_for_secrets(&mut self, asked: Option<start_secrets::Asked>, cx: &mut Context<Self>) {
         let Some(asked) = asked else { return };
-        if asked.waits {
-            self.note(crate::secrets::notices::WAITING, cx);
-        }
         let answered = |this: &mut Self, line: Option<&str>, cx: &mut Context<Self>| this.secrets_answered(line, cx);
         self._secrets_wait = Some(start_secrets::forward(asked, answered, cx));
     }
 
-    /// The start's secrets came: the waiting line goes, and `line` (the
-    /// variables it goes without) shows in its place.
+    /// The start's secrets came: `line` (the variables it goes without)
+    /// shows, when there are any.
     fn secrets_answered(&mut self, line: Option<&str>, cx: &mut Context<Self>) {
-        self.model.clear_note(crate::secrets::notices::WAITING);
         if let Some(line) = line {
             self.model.set_note(line);
+            cx.notify();
         }
-        cx.notify();
     }
 
     /// Sends `request`, a restart; the zone says the agent is starting.
@@ -2477,7 +2470,7 @@ impl Agent {
             (reader, wanted)
         };
         let (Some(mut reader), Some(wanted)) = (reader.clone(), wanted) else { return self.send_quota(reader, now) };
-        let (here, answer) = start_secrets::ask_quietly(wanted, cx);
+        let (here, answer) = start_secrets::ask_here(wanted, cx);
         self._quota_secrets = Some(cx.spawn(async move |this, cx| {
             let Ok(resolved) = answer.await else { return };
             here.fill(&mut reader.env, &resolved);

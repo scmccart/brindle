@@ -703,46 +703,28 @@ impl Live {
     }
 }
 
-/// `secrets`' "Restore with a locked store": a restore of five tabs, three
-/// mapping a secret, while the store is locked: the three each say they
-/// wait, one prompt shows, and each starts with the value; the two
-/// without secrets start at once and never say they wait.
+/// `secrets`' "Restore with the store locked": a restore of five tabs,
+/// three mapping a secret, while the store is locked: every tab starts at
+/// once, with no prompt. The three go without the variable, each saying it
+/// isn't set because secrets are locked, and the window shows one warning
+/// with Unlock; Unlock Secrets is in the palette. Choosing it prompts once
+/// and clears the warning, and the next tab starts with the value.
 #[cfg(unix)]
 #[test]
-fn a_restore_with_three_waiting_tabs_gets_one_prompt() {
+fn a_locked_restore_starts_every_tab_without_a_prompt_and_unlock_applies_to_the_next() {
     use crate::secrets::store::stand_in::Outcome;
     let tabs = ["Mapped", "Plain", "Mapped", "Plain", "Mapped"];
     let Some(mut s) = restored_with_secrets("sec-restore", &tabs, secrets_fixture(vec![Outcome::Accept])) else { return };
     let terminals = s.terminals();
     assert_eq!(terminals.len(), 5);
     for (profile, terminal) in tabs.iter().zip(&terminals) {
-        let waits = s.screen(terminal).contains(crate::secrets::notices::WAITING);
-        assert_eq!(waits, *profile == "Mapped", "{profile}'s tab:\n{}", s.screen(terminal));
-    }
-    for (profile, terminal) in tabs.iter().zip(&terminals) {
-        let shown = if *profile == "Mapped" { "got:v1:end" } else { "plain-started" };
+        let shown = if *profile == "Mapped" { "got::end" } else { "plain-started" };
         s.until_shown(terminal, shown);
+        let screen = s.screen(terminal);
+        let says_locked = screen.contains("SECRET_VAR isn't set: secrets are locked");
+        assert_eq!(says_locked, *profile == "Mapped", "{profile}'s tab:\n{screen}");
     }
-    assert_eq!(s.prompts(), 1, "one prompt for the three waiting tabs");
-    s.stop();
-}
-
-/// `secrets`' "Dismissed prompt": both waiting tabs start without the
-/// variable, each saying it isn't set because secrets are locked, and the
-/// window shows one warning with Unlock; Unlock Secrets is in the
-/// palette. Choosing it and passing the prompt clears the warning, and
-/// the next tab starts with the value.
-#[cfg(unix)]
-#[test]
-fn a_dismissal_starts_waiting_tabs_without_secrets_and_unlock_afterwards_applies_to_the_next() {
-    use crate::secrets::store::stand_in::Outcome;
-    let fixture = secrets_fixture(vec![Outcome::Dismiss, Outcome::Accept]);
-    let Some(mut s) = restored_with_secrets("sec-dismiss", &["Mapped", "Mapped"], fixture) else { return };
-    for terminal in s.terminals() {
-        s.until_shown(&terminal, "got::end");
-        let screen = s.screen(&terminal);
-        assert!(screen.contains("SECRET_VAR isn't set: secrets are locked"), "the tab:\n{screen}");
-    }
+    assert_eq!(s.prompts(), 0, "a restore never prompts");
     let warning = s.w.line("secrets").expect("the window warning");
     assert!(warning.starts_with("warning=\"Secrets are locked") && warning.ends_with("unlock=true"), "{warning}");
     s.w.action("open_command_palette");
@@ -751,10 +733,10 @@ fn a_dismissal_starts_waiting_tabs_without_secrets_and_unlock_afterwards_applies
     s.w.send("unlock secrets");
     s.w.action("picker_confirm");
     assert_eq!(s.w.line("secrets"), None, "the warning went");
-    assert_eq!(s.prompts(), 2);
+    assert_eq!(s.prompts(), 1);
     s.w.action("new_tab");
     let next = s.w.terminal();
     s.until_shown(&next, "got:v1:end");
-    assert!(!s.screen(&next).contains(crate::secrets::notices::WAITING), "unlocked: it didn't wait");
+    assert_eq!(s.prompts(), 1, "the next start reads the open store");
     s.stop();
 }

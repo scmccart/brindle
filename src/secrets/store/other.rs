@@ -1,7 +1,7 @@
 //! A platform with no store Brindle uses: every call says so (OpenSpec
-//! change `env-secrets`, task 4.3).
+//! change `env-secrets`, task 4.3), and it holds no secret.
 
-use super::StoreError;
+use super::{Cancel, StoreError};
 use crate::secrets::lock::Unavailable;
 use crate::secrets::names::{SecretName, SecretValue};
 
@@ -16,15 +16,23 @@ impl OsStore {
         Err(Unavailable::Unsupported)
     }
 
-    pub fn unlock(&self) -> Result<(), StoreError> {
+    pub fn unlock(&self, _cancel: Cancel) -> Result<(), StoreError> {
         Err(StoreError::Unavailable(Unavailable::Unsupported))
+    }
+
+    pub fn is_open(&self) -> Result<bool, StoreError> {
+        Ok(false)
+    }
+
+    pub fn has_secrets(&self) -> Result<bool, StoreError> {
+        Ok(false)
     }
 
     pub fn list(&self) -> Result<Vec<SecretName>, StoreError> {
         Err(StoreError::Unavailable(Unavailable::Unsupported))
     }
 
-    pub fn get(&self, _name: &SecretName) -> Result<Option<SecretValue>, StoreError> {
+    pub fn get_quietly(&self, _name: &SecretName) -> Result<Option<SecretValue>, StoreError> {
         Err(StoreError::Unavailable(Unavailable::Unsupported))
     }
 

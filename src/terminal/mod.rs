@@ -585,8 +585,9 @@ impl Terminal {
         let laid_out = Arc::new(AtomicBool::new(false));
         let sink = server::Sink::new(term.clone(), parser.clone(), marks.clone(), listener.clone(), doing, laid_out.clone())
             .on(host.label());
-        // A start that wants secrets waits for them on the session's
-        // thread; one that wants none starts as it always did.
+        // A start that wants secrets waits on the session's thread for
+        // the store's read, which never prompts; one that wants none
+        // starts as it always did.
         let secrets = start_secrets::wanted(config, profile, host).map(|wanted| start_secrets::ask(wanted, cx));
         let (session, asked) = match (host, secrets) {
             (Host::Local, None) => (
@@ -632,9 +633,6 @@ impl Terminal {
         let backend = Backend::Server { session, closing, host: host.clone(), laid_out };
         let mut this = Self::new(term, listener, rx, backend, parser, marks, size, theme, config, cx);
         if let Some(asked) = asked {
-            if asked.waits {
-                this.note(crate::secrets::notices::WAITING, cx);
-            }
             let answered = |this: &mut Self, line: Option<&str>, cx: &mut Context<Self>| {
                 if let Some(line) = line {
                     this.note(line, cx);

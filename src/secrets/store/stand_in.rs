@@ -9,9 +9,12 @@
 //! ```
 //!
 //! Every key is optional: a store that is there, locked, whose prompts are
-//! accepted, holding nothing. Each prompt takes the next outcome of
-//! `prompts`, and the last one repeats. Writes go to memory, never back to
-//! the file.
+//! accepted, holding nothing (`"secrets": {}` is the store that holds no
+//! Brindle secret). Each prompt takes the next outcome of `prompts`, and
+//! the last one repeats. Writes go to memory, never back to the file. As
+//! the real stores, it lists names and says whether it holds a secret
+//! while locked, and it counts its prompts, so a test can assert none
+//! showed.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -19,7 +22,7 @@ use std::path::PathBuf;
 use parking_lot::Mutex;
 use serde::Deserialize;
 
-use super::StoreError;
+use super::{Cancel, StoreError};
 use crate::secrets::lock::Unavailable;
 use crate::secrets::names::{SecretName, SecretValue};
 
@@ -85,6 +88,8 @@ struct State {
     secrets: BTreeMap<SecretName, SecretValue>,
     /// How many prompts showed.
     shown: usize,
+    /// How many of them a workstation lock cancelled.
+    cancelled: usize,
 }
 
 /// The stand-in store.
@@ -103,13 +108,20 @@ impl StandIn {
             prompts: fixture.prompts,
             secrets,
             shown: 0,
+            cancelled: 0,
         }))
     }
 
-    /// How many unlock prompts showed.
-    #[cfg(test)]
+    /// How many unlock prompts showed: what the dump's `--- secret-store`
+    /// line says, and what a test asserts.
     pub fn prompts_shown(&self) -> usize {
         self.0.lock().shown
+    }
+
+    /// How many prompts a workstation lock cancelled.
+    #[cfg(test)]
+    pub fn prompts_cancelled(&self) -> usize {
+        self.0.lock().cancelled
     }
 
     /// The secrets it holds, by name: what a test reads after a write.
@@ -152,13 +164,19 @@ impl StandIn {
         Self::missing(&self.0.lock())
     }
 
-    pub fn unlock(&self) -> Result<(), StoreError> {
+    /// The prompt: the fixture's next outcome, or a dismissal when `cancel`
+    /// fired before it answered.
+    pub fn unlock(&self, mut cancel: Cancel) -> Result<(), StoreError> {
         let mut state = self.0.lock();
         Self::missing(&state).map_err(StoreError::Unavailable)?;
         if !state.locked {
             return Ok(());
         }
         state.shown += 1;
+        if cancel.has_fired() {
+            state.cancelled += 1;
+            return Err(StoreError::Dismissed);
+        }
         let outcome = if state.prompts.len() > 1 { state.prompts.remove(0) } else { state.prompts.first().copied().unwrap_or(Outcome::Accept) };
         match outcome {
             Outcome::Accept => {
@@ -179,11 +197,26 @@ impl StandIn {
         Ok(state)
     }
 
+    /// Names while locked too, as both platforms' stores give them.
     pub fn list(&self) -> Result<Vec<SecretName>, StoreError> {
-        Ok(self.open()?.secrets.keys().cloned().collect())
+        let state = self.0.lock();
+        Self::missing(&state).map_err(StoreError::Unavailable)?;
+        Ok(state.secrets.keys().cloned().collect())
     }
 
-    pub fn get(&self, name: &SecretName) -> Result<Option<SecretValue>, StoreError> {
+    pub fn is_open(&self) -> Result<bool, StoreError> {
+        let state = self.0.lock();
+        Self::missing(&state).map_err(StoreError::Unavailable)?;
+        Ok(!state.locked)
+    }
+
+    pub fn has_secrets(&self) -> Result<bool, StoreError> {
+        let state = self.0.lock();
+        Self::missing(&state).map_err(StoreError::Unavailable)?;
+        Ok(!state.secrets.is_empty())
+    }
+
+    pub fn get_quietly(&self, name: &SecretName) -> Result<Option<SecretValue>, StoreError> {
         Ok(self.open()?.secrets.get(name).cloned())
     }
 
@@ -226,25 +259,55 @@ mod tests {
     #[test]
     fn an_empty_fixture_is_a_locked_store_that_accepts_and_holds_nothing() {
         let store = StandIn::new(Fixture::parse("{}").unwrap());
-        assert_eq!(store.list(), Err(StoreError::Locked));
-        assert_eq!(store.unlock(), Ok(()));
+        assert_eq!(store.has_secrets(), Ok(false));
+        assert_eq!(store.get_quietly(&name("openai")), Err(StoreError::Locked));
+        assert_eq!(store.unlock(Cancel::never()), Ok(()));
         assert_eq!(store.prompts_shown(), 1);
         assert_eq!(store.list(), Ok(Vec::new()));
         // Open now: no second prompt.
-        assert_eq!(store.unlock(), Ok(()));
+        assert_eq!(store.unlock(Cancel::never()), Ok(()));
         assert_eq!(store.prompts_shown(), 1);
+    }
+
+    /// Names and whether it holds a secret read while locked, with no
+    /// prompt; values and writes need it open.
+    #[test]
+    fn a_locked_store_lists_names_and_refuses_values_and_writes_without_a_prompt() {
+        let store = StandIn::new(Fixture::parse(r#"{"secrets": {"openai": "sk-1"}}"#).unwrap());
+        assert_eq!(store.list(), Ok(vec![name("openai")]));
+        assert_eq!(store.has_secrets(), Ok(true));
+        assert_eq!(store.get_quietly(&name("openai")), Err(StoreError::Locked));
+        assert_eq!(store.set(&name("x"), &SecretValue::new("v".into())), Err(StoreError::Locked));
+        assert_eq!(store.delete(&name("openai")), Err(StoreError::Locked));
+        assert_eq!(store.prompts_shown(), 0);
     }
 
     #[test]
     fn prompts_take_their_outcomes_in_turn_and_the_last_repeats() {
         let fixture = Fixture::parse(r#"{"prompts": ["dismiss", "accept"], "secrets": {"openai": "sk-1"}}"#).unwrap();
         let store = StandIn::new(fixture);
-        assert_eq!(store.unlock(), Err(StoreError::Dismissed));
-        assert_eq!(store.unlock(), Ok(()));
-        assert_eq!(store.get(&name("openai")).unwrap().map(|v| v.expose().to_string()), Some("sk-1".into()));
+        assert_eq!(store.unlock(Cancel::never()), Err(StoreError::Dismissed));
+        assert_eq!(store.unlock(Cancel::never()), Ok(()));
+        assert_eq!(store.get_quietly(&name("openai")).unwrap().map(|v| v.expose().to_string()), Some("sk-1".into()));
         store.forget();
-        assert_eq!(store.unlock(), Ok(()));
+        assert_eq!(store.unlock(Cancel::never()), Ok(()));
         assert_eq!(store.prompts_shown(), 3);
+    }
+
+    /// A prompt whose cancel fired (or whose canceller went) is dismissed,
+    /// and the store stays locked.
+    #[test]
+    fn a_cancelled_prompt_is_dismissed() {
+        let store = StandIn::new(Fixture::parse(r#"{"prompts": ["accept"]}"#).unwrap());
+        let (canceller, cancel) = Cancel::pair();
+        canceller.cancel();
+        assert_eq!(store.unlock(cancel), Err(StoreError::Dismissed));
+        let (canceller, cancel) = Cancel::pair();
+        drop(canceller);
+        assert_eq!(store.unlock(cancel), Err(StoreError::Dismissed));
+        assert_eq!((store.prompts_shown(), store.prompts_cancelled()), (2, 2));
+        let (_canceller, cancel) = Cancel::pair();
+        assert_eq!(store.unlock(cancel), Ok(()), "not fired: the prompt answers");
     }
 
     #[test]
@@ -261,7 +324,8 @@ mod tests {
     fn a_missing_store_says_why() {
         let store = StandIn::new(Fixture::parse(r#"{"unavailable": "no-secret-service"}"#).unwrap());
         assert_eq!(store.available(), Err(Unavailable::NoSecretService));
-        assert_eq!(store.unlock(), Err(StoreError::Unavailable(Unavailable::NoSecretService)));
+        assert_eq!(store.unlock(Cancel::never()), Err(StoreError::Unavailable(Unavailable::NoSecretService)));
+        assert_eq!(store.has_secrets(), Err(StoreError::Unavailable(Unavailable::NoSecretService)));
     }
 
     #[test]

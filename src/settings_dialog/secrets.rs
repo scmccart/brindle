@@ -10,17 +10,18 @@
 //! `agent_views_compose_only` in `tests/architecture.rs`).
 //!
 //! The rows and every rule are [`super::secrets_model`]'s. This shell reads
-//! the lock from the app's [`Secrets`], lists the store on the background
-//! executor once it is unlocked (`process R13`), and writes and deletes
-//! there too, unlocking first ([`Secrets::unlocked`]) as a start does. No
-//! value is kept: it is in the form's masked input until the write, and in
-//! [`SecretValue`], which wipes itself, from there to the store.
+//! the lock from the app's [`Secrets`], lists the store's names on the
+//! background executor, locked or not (`process R13`), and writes and
+//! deletes there too, while it is open (OpenSpec change
+//! `secrets-unlock-on-request`): only the first secret's Save in a store
+//! that holds none asks for the unlock ([`Secrets::unlocked`]); with one
+//! held, the section's Unlock comes first. No value is kept: it is in the
+//! form's masked input until the write, and in [`SecretValue`], which
+//! wipes itself, from there to the store.
 //!
 //! Deviation: the delete confirmation is a `Dialog` with Cancel focused
 //! first, as the close and link confirmations are, because brindle-ui has no
 //! `AlertDialog` yet (OpenSpec change `ui-alert-dialog`).
-
-use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -35,11 +36,11 @@ use brindle_ui::{
     TextInputEvent,
 };
 
-use super::secrets_model::{self, Dialog as Open, FormProblem, Row, StoreSync, StoreView};
+use super::secrets_model::{self, Dialog as Open, FormProblem, ListFor, Row, StoreSync, StoreView};
 use super::{Btn, Section, SettingsDialog, SettingsConfirm, field_name};
 use crate::pointer_hook::HitName;
 use crate::secrets::Secrets;
-use crate::secrets::lock::{self, Unavailable};
+use crate::secrets::lock::{LockState, Unavailable};
 use crate::secrets::names::{SecretName, SecretValue};
 use crate::secrets::store::{Store, StoreError};
 
@@ -168,7 +169,8 @@ impl SecretForm {
         };
         // Counted as the input masks it, a bullet per grapheme.
         let length = brindle_ui::text_input::masked(self.value.read(cx).text()).chars().count();
-        format!("name={name:?} value=masked({length}){}", if self.busy { " busy" } else { "" })
+        let error = self.error.as_ref().map(|error| format!(" error={error:?}")).unwrap_or_default();
+        format!("name={name:?} value=masked({length}){}{error}", if self.busy { " busy" } else { "" })
     }
 
     /// Save: tries the fields, and reports a submission when they parse.
@@ -362,38 +364,52 @@ impl Render for SecretDelete {
     }
 }
 
-// ---- the store, unlocked ----------------------------------------------------
+// ---- the store, open ------------------------------------------------------
 
-/// Runs `call` on the background executor once the store is unlocked (the
-/// one prompt every start shares, [`Secrets::unlocked`]). When the store
-/// turns out locked behind the lock's back (B1: a provider's own lock), it
-/// tells the lock and, as [`lock::asks_again`] decides, waits for the
-/// unlock and tries once more.
-async fn on_unlocked_store<T: Send + 'static>(
+/// Which write the section makes: a Set or Replace, which for the first
+/// secret asks for the unlock, or a Delete, which never does.
+#[derive(Clone, Copy)]
+enum Write {
+    Set,
+    Delete,
+}
+
+/// Runs `call` on the background executor on the open store
+/// ([`Secrets::unlocked`]: the first secret's Save in a store that holds
+/// none asks for the unlock; otherwise a locked store refuses, with no
+/// prompt). A store found locked behind the lock's back (B1: a provider's
+/// own lock) fails with "secrets are locked" and tells the lock, so the
+/// section offers Unlock; it isn't asked again. Afterwards the lock checks
+/// whether the store holds a Brindle secret.
+async fn on_open_store<T: Send + 'static>(
     this: &WeakEntity<SettingsDialog>,
     cx: &mut AsyncWindowContext,
-    call: impl Fn(&Store) -> Result<T, StoreError> + Send + Sync + 'static,
+    write: Write,
+    call: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
 ) -> Result<T, StoreError> {
     let gone = || StoreError::Failed("secrets were shut down".into());
-    let call = Arc::new(call);
-    let mut asked_again = false;
-    loop {
-        let unlocked = this.update(cx, |_, cx| Secrets::unlocked(cx)).map_err(|_| gone())?;
-        let store = match unlocked.await {
-            Ok(Ok(store)) => store,
-            Ok(Err(error)) => return Err(error),
-            Err(_) => return Err(gone()),
-        };
-        let run = call.clone();
-        let outcome = cx.background_executor().spawn(async move { run(&store) }).await;
-        match outcome {
-            Err(error) if !asked_again && lock::asks_again(&error) => {
-                asked_again = true;
-                this.update(cx, |_, cx| Secrets::store_found_locked(cx)).map_err(|_| gone())?;
+    let store = match write {
+        Write::Set => {
+            let unlocked = this.update(cx, |_, cx| Secrets::unlocked(cx)).map_err(|_| gone())?;
+            match unlocked.await {
+                Ok(Ok(store)) => store,
+                Ok(Err(error)) => return Err(error),
+                Err(_) => return Err(gone()),
             }
-            outcome => return outcome,
         }
-    }
+        Write::Delete => this.update(cx, |_, cx| Secrets::open(cx)).map_err(|_| gone())??,
+    };
+    let outcome = cx.background_executor().spawn(async move { call(&store) }).await;
+    let found_locked = matches!(outcome, Err(StoreError::Locked));
+    this.update(cx, |_, cx| {
+        if found_locked {
+            Secrets::store_found_locked(cx);
+        } else {
+            Secrets::ask_recheck(cx);
+        }
+    })
+    .map_err(|_| gone())?;
+    outcome
 }
 
 // ---- the section ------------------------------------------------------------
@@ -507,8 +523,9 @@ impl SettingsDialog {
 
     // ---- the store ----
 
-    /// Reads the lock's state into the section, and lists the store when it
-    /// is unlocked and not listed yet. Only while the section is shown.
+    /// Reads the lock's state into the section, and lists the store's names
+    /// when they aren't listed for the lock as it is (locked or open). Only
+    /// while the section is shown.
     pub(super) fn sync_secrets(&mut self, cx: &mut Context<Self>) {
         if self.model.section() != Section::Secrets {
             return;
@@ -519,7 +536,8 @@ impl SettingsDialog {
         };
         let (sync, store) = {
             let secrets = secrets.read(cx);
-            let sync = secrets_model::store_sync(secrets.state(), self.model.secrets.store(), self.secrets_listing.is_some());
+            let listing = self.secrets_listing.as_ref().map(|(of, _)| *of);
+            let sync = secrets_model::store_sync(secrets.state(), self.model.secrets.store(), listing);
             (sync, secrets.store().clone())
         };
         match sync {
@@ -527,44 +545,51 @@ impl SettingsDialog {
                 self.secrets_listing = None;
                 self.model.secrets.set_store(view);
             }
-            StoreSync::List => {
+            StoreSync::List(of) => {
                 self.model.secrets.set_store(StoreView::Reading);
-                self.list_secrets(store, cx);
+                self.list_secrets(of, store, cx);
             }
             StoreSync::Keep => {}
         }
     }
 
-    /// Lists the store again, after a write.
+    /// Lists the store again, after a write, for the lock as it is.
     fn relist_secrets(&mut self, cx: &mut Context<Self>) {
         if let Some(secrets) = Secrets::global(cx) {
-            let store = secrets.read(cx).store().clone();
-            self.list_secrets(store, cx);
+            let (of, store) = {
+                let secrets = secrets.read(cx);
+                let of = match secrets.state() {
+                    LockState::Unlocked { .. } => ListFor::Open,
+                    LockState::Locked { .. } | LockState::Unlocking { .. } | LockState::Unavailable(_) | LockState::Finding(_) => {
+                        ListFor::Locked
+                    }
+                };
+                (of, secrets.store().clone())
+            };
+            self.list_secrets(of, store, cx);
         }
     }
 
-    /// Reads the store's names on the background executor; a later listing
-    /// drops this one.
-    fn list_secrets(&mut self, store: Store, cx: &mut Context<Self>) {
+    /// Reads the store's names on the background executor, which needs no
+    /// unlock; a later listing drops this one.
+    fn list_secrets(&mut self, of: ListFor, store: Store, cx: &mut Context<Self>) {
         let listing = cx.background_executor().spawn(async move { store.list() });
-        self.secrets_listing = Some(cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let listed = listing.await;
             this.update(cx, |this, cx| {
                 this.secrets_listing = None;
-                let listing = secrets_model::after_listing(listed);
-                this.model.secrets.set_store(listing.view);
-                if listing.found_locked {
-                    Secrets::store_found_locked(cx);
-                }
+                this.model.secrets.set_store(secrets_model::after_listing(of, listed));
                 cx.notify();
             })
             .ok();
-        }));
+        });
+        self.secrets_listing = Some((of, task));
     }
 
-    /// Save in the form: unlocks the store if it is locked (the one prompt
-    /// every start shares), then writes the value in the background. A
-    /// refused prompt or a failed write keeps the form open with the
+    /// Save in the form: writes the value in the background while the
+    /// store is open, after the unlock it asks for when this is the first
+    /// secret in a locked store. A refused prompt or a failed write
+    /// (secrets locked meanwhile included) keeps the form open with the
     /// reason.
     fn write_secret(
         &mut self,
@@ -576,7 +601,7 @@ impl SettingsDialog {
     ) {
         form.update(cx, |form, cx| form.set_busy(true, cx));
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = on_unlocked_store(&this, cx, move |store| store.set(&name, &value)).await;
+            let outcome = on_open_store(&this, cx, Write::Set, move |store| store.set(&name, &value)).await;
             this.update_in(cx, |this, window, cx| match outcome {
                 Ok(()) => {
                     this.model.secrets.close_dialog();
@@ -592,12 +617,12 @@ impl SettingsDialog {
     }
 
     /// Confirm in the delete confirmation: removes the secret from the
-    /// store, unlocking first. The mappings stay in the config.
+    /// open store, never with a prompt. The mappings stay in the config.
     fn delete_secret(&mut self, name: SecretName, window: &mut Window, cx: &mut Context<Self>) {
         self.model.secrets.close_dialog();
         self.changed(window, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = on_unlocked_store(&this, cx, move |store| store.delete(&name)).await;
+            let outcome = on_open_store(&this, cx, Write::Delete, move |store| store.delete(&name)).await;
             this.update_in(cx, |this, window, cx| {
                 match outcome {
                     Ok(()) => this.model.error = None,
@@ -611,7 +636,7 @@ impl SettingsDialog {
         .detach();
     }
 
-    /// The Unlock button: asks for the prompt the starts share.
+    /// The Unlock button: asks for the unlock prompt.
     fn unlock_secrets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         Secrets::ask_unlock(cx);
         self.sync_secrets(cx);
@@ -632,9 +657,9 @@ impl SettingsDialog {
         let list: AnyElement = if items.is_empty() {
             Empty::new("No secrets")
                 .description(match state.store() {
-                    StoreView::Locked | StoreView::Unlocking => "Unlock to list the secrets in the store.",
+                    StoreView::Unlocking => "Waiting for the unlock prompt.",
                     StoreView::Reading => "Reading the store.",
-                    StoreView::Listed(_) | StoreView::Unavailable(_) | StoreView::Failed(_) => {
+                    StoreView::Listed(_) | StoreView::Locked(_) | StoreView::Unavailable(_) | StoreView::Failed(_) => {
                         "Set a secret, then map a variable to its name in a profile, a remote, or the global mappings."
                     }
                 })
@@ -654,10 +679,13 @@ impl SettingsDialog {
                     .variant(AlertVariant::Destructive)
                     .description(why.clone()),
             ),
-            StoreView::Locked => Some(
+            // Locked with a Brindle secret held: writes wait for Unlock.
+            // With none, nothing to unlock: Set's Save asks for it.
+            StoreView::Locked(held) if !held.is_empty() => Some(
                 Alert::new("secrets-locked", "Secrets are locked")
-                    .description("The list shows the names the config maps. Unlock to list the store's secrets and to set or delete them."),
+                    .description("Programs start without them. Unlock to set, replace or delete secrets, and to give them to the next start."),
             ),
+            StoreView::Locked(_) => None,
             StoreView::Unlocking => Some(Alert::new("secrets-unlocking", "Waiting for the unlock prompt")),
             StoreView::Reading | StoreView::Listed(_) => None,
         };

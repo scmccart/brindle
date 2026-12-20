@@ -1097,7 +1097,7 @@ pub struct SettingsDialog {
     secret_form: UiOverlay<secrets::SecretForm>,
     secret_delete: UiOverlay<secrets::SecretDelete>,
     secret_list_scroll: ScrollHandle,
-    secrets_listing: Option<gpui::Task<()>>,
+    secrets_listing: Option<(secrets_model::ListFor, gpui::Task<()>)>,
     _secret_subscriptions: Vec<Subscription>,
     _secrets_watch: Vec<Subscription>,
     /// The Fonts section's text inputs and family comboboxes; empty unless
@@ -1625,8 +1625,8 @@ impl SettingsDialog {
             self.ask_usage(cx);
         }
         if before != Section::Secrets && self.model.section() == Section::Secrets {
-            // A store that wasn't there may be now (S1); checked without a
-            // prompt.
+            // A store that wasn't there may be now (S1), and whether it
+            // holds a Brindle secret; checked without a prompt.
             Secrets::ask_recheck(cx);
             self.sync_secrets(cx);
         }

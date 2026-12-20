@@ -199,11 +199,13 @@ impl Mappings {
 pub enum StoreView {
     /// The names are being read.
     Reading,
-    /// The store's names, sorted.
+    /// The store's names, sorted, while it is open.
     Listed(Vec<SecretName>),
-    /// Locked: the config's names only, and Unlock offered.
-    Locked,
-    /// The unlock prompt shows.
+    /// Locked: the store's names, read without an unlock. While it holds
+    /// any, Set, Replace and Delete wait for the Unlock it offers; while it
+    /// holds none, Set's Save asks for the unlock itself.
+    Locked(Vec<SecretName>),
+    /// The unlock prompt shows, or the store is checked for an Unlock.
     Unlocking,
     /// There is no store: the reason, and nothing to set.
     Unavailable(Unavailable),
@@ -211,53 +213,52 @@ pub enum StoreView {
     Failed(String),
 }
 
+/// Which lock a listing of the store is for: names read while it is open,
+/// or while it is locked (which reads them without an unlock).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListFor {
+    Open,
+    Locked,
+}
+
 /// What the section does when the lock's state changes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StoreSync {
     /// Show this, dropping any listing under way.
     Show(StoreView),
-    /// Unlocked and not listed: show [`StoreView::Reading`] and list the
-    /// store.
-    List,
-    /// Unlocked and listed, or a listing under way: as it is.
+    /// Not listed for this lock yet: show [`StoreView::Reading`] and list
+    /// the store.
+    List(ListFor),
+    /// Listed for this lock, or a listing for it under way: as it is.
     Keep,
 }
 
 /// What the section does with the lock's `state`, given what it `shown`
-/// and whether a listing is under way.
-pub fn store_sync(state: &LockState, shown: &StoreView, listing: bool) -> StoreSync {
+/// and which listing is under way.
+pub fn store_sync(state: &LockState, shown: &StoreView, listing: Option<ListFor>) -> StoreSync {
+    let list = |wanted: ListFor, listed: bool| {
+        if listed || listing == Some(wanted) { StoreSync::Keep } else { StoreSync::List(wanted) }
+    };
     match state {
-        LockState::Locked | LockState::Refused(_) => StoreSync::Show(StoreView::Locked),
-        LockState::Unlocking { .. } => StoreSync::Show(StoreView::Unlocking),
+        LockState::Locked { .. } => list(ListFor::Locked, matches!(shown, StoreView::Locked(_)) && listing.is_none()),
+        LockState::Unlocked { .. } => list(ListFor::Open, matches!(shown, StoreView::Listed(_)) && listing.is_none()),
+        LockState::Unlocking { .. } | LockState::Finding(_) => StoreSync::Show(StoreView::Unlocking),
         LockState::Unavailable(why) => StoreSync::Show(StoreView::Unavailable(why.clone())),
-        LockState::Unlocked => match shown {
-            StoreView::Listed(_) => StoreSync::Keep,
-            StoreView::Reading | StoreView::Locked | StoreView::Unlocking | StoreView::Unavailable(_) | StoreView::Failed(_) => {
-                if listing { StoreSync::Keep } else { StoreSync::List }
-            }
-        },
     }
 }
 
-/// What a listing of the store shows, and whether it found the store locked
-/// behind the lock's back (the shell then tells the lock, so Unlock works).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Listing {
-    pub view: StoreView,
-    pub found_locked: bool,
-}
-
-/// The view a listing gives.
-pub fn after_listing(listed: Result<Vec<SecretName>, StoreError>) -> Listing {
-    let view = match listed {
-        Ok(names) => StoreView::Listed(names),
-        Err(StoreError::Locked) => return Listing { view: StoreView::Locked, found_locked: true },
-        Err(StoreError::Unavailable(why)) => StoreView::Unavailable(why),
-        Err(error @ (StoreError::Dismissed | StoreError::Undecryptable | StoreError::Failed(_))) => {
+/// The view a listing `of` the store gives.
+pub fn after_listing(of: ListFor, listed: Result<Vec<SecretName>, StoreError>) -> StoreView {
+    match (of, listed) {
+        (ListFor::Open, Ok(names)) => StoreView::Listed(names),
+        (ListFor::Locked, Ok(names)) => StoreView::Locked(names),
+        // A store that locked itself while being listed: no names known.
+        (ListFor::Open | ListFor::Locked, Err(StoreError::Locked)) => StoreView::Locked(Vec::new()),
+        (ListFor::Open | ListFor::Locked, Err(StoreError::Unavailable(why))) => StoreView::Unavailable(why),
+        (ListFor::Open | ListFor::Locked, Err(error @ (StoreError::Dismissed | StoreError::Undecryptable | StoreError::Failed(_)))) => {
             StoreView::Failed(format!("The store's secrets couldn't be listed: {error}"))
         }
-    };
-    Listing { view, found_locked: false }
+    }
 }
 
 impl StoreView {
@@ -266,7 +267,7 @@ impl StoreView {
         match self {
             StoreView::Reading => "reading",
             StoreView::Listed(_) => "listed",
-            StoreView::Locked => "locked",
+            StoreView::Locked(_) => "locked",
             StoreView::Unlocking => "unlocking",
             StoreView::Unavailable(_) => "unavailable",
             StoreView::Failed(_) => "failed",
@@ -378,7 +379,7 @@ impl SecretsState {
     pub fn unavailable(&self) -> Option<String> {
         match &self.store {
             StoreView::Unavailable(why) => Some(unavailable_reason(why)),
-            StoreView::Reading | StoreView::Listed(_) | StoreView::Locked | StoreView::Unlocking | StoreView::Failed(_) => None,
+            StoreView::Reading | StoreView::Listed(_) | StoreView::Locked(_) | StoreView::Unlocking | StoreView::Failed(_) => None,
         }
     }
 
@@ -387,13 +388,13 @@ impl SecretsState {
         self.read_only.as_deref()
     }
 
-    /// The rows: the store's names (while it is listed) and every name the
-    /// config maps, sorted, each with where it is mapped. A mapped name the
-    /// listed store lacks is missing.
+    /// The rows: the store's names (while it is listed, locked or not) and
+    /// every name the config maps, sorted, each with where it is mapped. A
+    /// mapped name the listed store lacks is missing.
     pub fn rows(&self) -> Vec<Row> {
         let stored: Option<&[SecretName]> = match &self.store {
-            StoreView::Listed(names) => Some(names),
-            StoreView::Reading | StoreView::Locked | StoreView::Unlocking | StoreView::Unavailable(_) | StoreView::Failed(_) => None,
+            StoreView::Listed(names) | StoreView::Locked(names) => Some(names),
+            StoreView::Reading | StoreView::Unlocking | StoreView::Unavailable(_) | StoreView::Failed(_) => None,
         };
         let mut names = self.mappings.names();
         names.extend(stored.into_iter().flatten().cloned());
@@ -441,26 +442,35 @@ impl SecretsState {
 
     // ---- what the buttons may do ----
 
-    /// Whether Set, Replace and Delete may work with the store at all.
-    fn usable(&self) -> bool {
+    /// Whether Set and Replace may write the store: while it is open, and
+    /// while it is locked holding no Brindle secret (the first secret's
+    /// Save asks for the unlock). Not while locked holding one: the
+    /// section's Unlock comes first.
+    fn writable(&self) -> bool {
         match &self.store {
-            StoreView::Unavailable(_) => false,
-            StoreView::Reading | StoreView::Listed(_) | StoreView::Locked | StoreView::Unlocking | StoreView::Failed(_) => true,
+            StoreView::Locked(held) => held.is_empty(),
+            StoreView::Unlocking | StoreView::Unavailable(_) => false,
+            StoreView::Reading | StoreView::Listed(_) | StoreView::Failed(_) => true,
         }
     }
 
     pub fn enabled(&self, b: Btn) -> bool {
         let row = self.selected_row();
         match b {
-            Btn::New => self.usable(),
+            Btn::New => self.writable(),
             // A name that is mapped and not stored can be given a value.
-            Btn::Edit => self.usable() && row.is_some(),
-            // A listed store that lacks the name has nothing to delete.
-            Btn::Delete => self.usable() && row.is_some_and(|row| !matches!(self.store, StoreView::Listed(_)) || row.stored),
-            // While locked, or while the store is missing for a reason that
-            // can pass: Unlock then checks again.
+            Btn::Edit => self.writable() && row.is_some(),
+            // Only while open, and a listed store that lacks the name has
+            // nothing to delete; never with a prompt.
+            Btn::Delete => match &self.store {
+                StoreView::Listed(_) => row.is_some_and(|row| row.stored),
+                StoreView::Reading | StoreView::Failed(_) => row.is_some(),
+                StoreView::Locked(_) | StoreView::Unlocking | StoreView::Unavailable(_) => false,
+            },
+            // While locked holding a Brindle secret, or while the store is
+            // missing for a reason that can pass: Unlock then checks again.
             Btn::Unlock => match &self.store {
-                StoreView::Locked => true,
+                StoreView::Locked(held) => !held.is_empty(),
                 StoreView::Unavailable(why) => why.passes(),
                 StoreView::Reading | StoreView::Listed(_) | StoreView::Unlocking | StoreView::Failed(_) => false,
             },
@@ -577,7 +587,7 @@ impl SecretsState {
         let reason = match &self.store {
             StoreView::Unavailable(why) => Some(unavailable_reason(why)),
             StoreView::Failed(why) => Some(why.clone()),
-            StoreView::Reading | StoreView::Listed(_) | StoreView::Locked | StoreView::Unlocking => None,
+            StoreView::Reading | StoreView::Listed(_) | StoreView::Locked(_) | StoreView::Unlocking => None,
         };
         let dialog = match (&self.dialog, dialog) {
             (Dialog::None, _) => "none".to_string(),
@@ -680,56 +690,71 @@ mod tests {
         assert!(line.starts_with("--- settings section=Secrets mode=list state=listed selected=\"github\""), "{line}");
     }
 
-    /// While locked the config's names are listed, none marked missing, and
-    /// Unlock is offered; once unlocked the store's names join them.
-    /// S10: the lock's state as the section shows it, and when it lists.
+    /// S10: the lock's state as the section shows it, and when it lists:
+    /// the names for the lock as it is, locked or open.
     #[test]
     fn the_lock_decides_what_the_section_shows_and_when_it_lists() {
-        use crate::secrets::lock::UnlockFailure;
         let listed = StoreView::Listed(vec![name("a")]);
-        for locked in [LockState::Locked, LockState::Refused(UnlockFailure::Dismissed)] {
-            assert_eq!(store_sync(&locked, &listed, false), StoreSync::Show(StoreView::Locked));
+        let locked = StoreView::Locked(vec![name("a")]);
+        for holds_secrets in [false, true] {
+            let state = LockState::Locked { holds_secrets };
+            assert_eq!(store_sync(&state, &listed, None), StoreSync::List(ListFor::Locked));
+            assert_eq!(store_sync(&state, &locked, None), StoreSync::Keep);
+            assert_eq!(store_sync(&state, &StoreView::Reading, Some(ListFor::Locked)), StoreSync::Keep, "listing already");
+            assert_eq!(store_sync(&state, &StoreView::Reading, Some(ListFor::Open)), StoreSync::List(ListFor::Locked));
+            let open = LockState::Unlocked { holds_secrets };
+            assert_eq!(store_sync(&open, &listed, None), StoreSync::Keep);
+            assert_eq!(store_sync(&open, &locked, None), StoreSync::List(ListFor::Open));
+            assert_eq!(store_sync(&open, &StoreView::Reading, Some(ListFor::Open)), StoreSync::Keep, "listing already");
+            assert_eq!(store_sync(&LockState::Unlocking { holds_secrets }, &listed, None), StoreSync::Show(StoreView::Unlocking));
         }
         assert_eq!(
-            store_sync(&LockState::Unlocking { waiting: Vec::new() }, &listed, true),
+            store_sync(&LockState::Finding(Unavailable::NoSecretService), &listed, None),
             StoreSync::Show(StoreView::Unlocking)
         );
         assert_eq!(
-            store_sync(&LockState::Unavailable(Unavailable::NoSecretService), &listed, false),
+            store_sync(&LockState::Unavailable(Unavailable::NoSecretService), &listed, None),
             StoreSync::Show(StoreView::Unavailable(Unavailable::NoSecretService))
         );
-        assert_eq!(store_sync(&LockState::Unlocked, &listed, false), StoreSync::Keep);
-        assert_eq!(store_sync(&LockState::Unlocked, &StoreView::Locked, false), StoreSync::List);
-        assert_eq!(store_sync(&LockState::Unlocked, &StoreView::Reading, true), StoreSync::Keep, "listing already");
     }
 
-    /// S10 and B1: what a listing shows; one that found the store locked
-    /// says so, for the lock.
+    /// S10: what a listing shows.
     #[test]
     fn a_listing_shows_the_names_or_why_not() {
-        assert_eq!(after_listing(Ok(vec![name("a")])), Listing { view: StoreView::Listed(vec![name("a")]), found_locked: false });
-        assert_eq!(after_listing(Err(StoreError::Locked)), Listing { view: StoreView::Locked, found_locked: true });
+        assert_eq!(after_listing(ListFor::Open, Ok(vec![name("a")])), StoreView::Listed(vec![name("a")]));
+        assert_eq!(after_listing(ListFor::Locked, Ok(vec![name("a")])), StoreView::Locked(vec![name("a")]));
+        assert_eq!(after_listing(ListFor::Open, Err(StoreError::Locked)), StoreView::Locked(Vec::new()));
         assert_eq!(
-            after_listing(Err(StoreError::Unavailable(Unavailable::NoSecretService))).view,
+            after_listing(ListFor::Locked, Err(StoreError::Unavailable(Unavailable::NoSecretService))),
             StoreView::Unavailable(Unavailable::NoSecretService)
         );
-        let failed = after_listing(Err(StoreError::Failed("bus".into())));
-        assert_eq!(failed.view, StoreView::Failed("The store's secrets couldn't be listed: bus".into()));
-        assert!(!failed.found_locked);
+        let failed = after_listing(ListFor::Open, Err(StoreError::Failed("bus".into())));
+        assert_eq!(failed, StoreView::Failed("The store's secrets couldn't be listed: bus".into()));
     }
 
+    /// `settings-dialog`'s "Locked store": the store's names show, read
+    /// without an unlock; with one held, Set, Replace and Delete are off
+    /// and Unlock is offered. With none held, Set and Replace stay on (the
+    /// first secret's Save asks for the unlock) and Unlock isn't offered.
     #[test]
-    fn while_locked_only_the_configs_names_show() {
+    fn while_locked_the_stores_names_show_and_writes_wait_for_unlock() {
         let mut s = state(CONFIG);
-        s.set_store(StoreView::Locked);
-        let names: Vec<String> = s.rows().iter().map(|r| r.name.to_string()).collect();
-        assert_eq!(names, ["github", "openai-2"]);
-        assert!(s.rows().iter().all(|r| !r.missing && !r.stored));
-        assert!(s.enabled(Btn::Unlock) && s.enabled(Btn::New) && s.enabled(Btn::Edit) && s.enabled(Btn::Delete));
+        s.set_store(StoreView::Locked(vec![name("github")]));
+        let rows: Vec<(String, bool, bool)> = s.rows().iter().map(|r| (r.name.to_string(), r.stored, r.missing)).collect();
+        assert_eq!(rows, [("github".into(), true, false), ("openai-2".into(), false, true)]);
+        assert!(s.enabled(Btn::Unlock));
+        assert!(!s.enabled(Btn::New) && !s.enabled(Btn::Edit) && !s.enabled(Btn::Delete));
+        s.open_set();
+        s.open_replace();
+        s.open_delete();
+        assert_eq!(s.dialog(), &Dialog::None);
+        s.set_store(StoreView::Locked(Vec::new()));
+        assert!(!s.enabled(Btn::Unlock), "no secret held: nothing to unlock");
+        assert!(s.enabled(Btn::New) && s.enabled(Btn::Edit) && !s.enabled(Btn::Delete));
         s.set_store(StoreView::Unlocking);
-        assert!(!s.enabled(Btn::Unlock), "the prompt shows");
+        assert!(!s.enabled(Btn::Unlock) && !s.enabled(Btn::New), "the prompt shows");
         listed(&mut s, &["github", "zed"]);
-        assert!(!s.enabled(Btn::Unlock));
+        assert!(!s.enabled(Btn::Unlock) && s.enabled(Btn::New));
         assert_eq!(s.rows().len(), 3);
     }
 

@@ -1310,10 +1310,11 @@ fn a_shown_subagent_is_answered_and_paged_back_in_its_thread() {
     });
 }
 
-/// `env-secrets` 5.2: Continue conversation resolves the profile's
-/// secrets at each restart. While locked it waits for the one prompt and
-/// sends `AGENT_RESTART` with the value; after the secret is replaced, the
-/// next Continue sends the new value, with no prompt.
+/// `env-secrets` 5.2 and `secrets-unlock-on-request`: Continue
+/// conversation resolves the profile's secrets at each restart, never with
+/// a prompt. While locked it sends `AGENT_RESTART` without the value; once
+/// the person unlocked, with it; after the secret is replaced, the next
+/// Continue sends the new value.
 #[test]
 fn continue_conversation_resolves_the_secrets_again() {
     use crate::secrets::Secrets;
@@ -1337,16 +1338,25 @@ fn continue_conversation_resolves_the_secrets_again() {
         let [Call::Restart(request)] = calls.as_slice() else { panic!("one restart: {calls:?}") };
         request.env.get("AGENT_KEY").cloned()
     };
-    assert_eq!(continued(&mut zone, &mut cx).as_deref(), Some("v1"));
     let prompts = |cx: &mut gpui::TestAppContext| {
         secrets.read_with(cx, |s, _| s.store().as_stand_in().expect("the stand-in").prompts_shown())
     };
-    assert_eq!(prompts(&mut cx), 1);
+    let restarted = |zone: &mut Zone, cx: &mut gpui::TestAppContext| {
+        zone.sink.reply(zone.last_request(), Ok(()));
+        zone.feed(&[Event::Agent { state: AgentState::starting() }, conversation(Continuation::Resume), ready(), exited()]);
+        settle(cx);
+    };
+    assert_eq!(continued(&mut zone, &mut cx), None, "locked: without the value");
+    assert_eq!(prompts(&mut cx), 0, "a restart never prompts");
 
-    zone.sink.reply(zone.last_request(), Ok(()));
-    zone.feed(&[Event::Agent { state: AgentState::starting() }, conversation(Continuation::Resume), ready(), exited()]);
+    restarted(&mut zone, &mut cx);
+    cx.update(Secrets::ask_unlock);
     settle(&cx);
+    assert_eq!(prompts(&mut cx), 1);
+    assert_eq!(continued(&mut zone, &mut cx).as_deref(), Some("v1"));
+
+    restarted(&mut zone, &mut cx);
     secrets.read_with(&cx, |s, _| s.store().set(&SecretName::parse("tok").unwrap(), &SecretValue::new("v2".into()))).unwrap();
     assert_eq!(continued(&mut zone, &mut cx).as_deref(), Some("v2"));
-    assert_eq!(prompts(&mut cx), 1, "unlocked: no second prompt");
+    assert_eq!(prompts(&mut cx), 1, "no second prompt");
 }

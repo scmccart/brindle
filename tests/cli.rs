@@ -316,17 +316,21 @@ fn install_writes_the_config_themes_icon_and_a_prefix_the_shipped_one() {
     assert!(!icon(&data).exists(), "the icon is still in {}", data.display());
 }
 
-/// `env-secrets` 5.4: `brindle secret` through the `BRINDLE_TEST_SECRET_STORE`
-/// stand-in (a debug build's, which alone reads it): `list` prints names
-/// and no value, `set` reads a piped value and `rm` succeeds, each with no
-/// window; a value as an argument, an invalid name and an empty standard
-/// input exit 2; a store that isn't there exits 1 naming why.
+/// `env-secrets` 5.4 and `secrets-unlock-on-request` 4.2: `brindle secret`
+/// through the `BRINDLE_TEST_SECRET_STORE` stand-in (a debug build's, which
+/// alone reads it), each with no window and no prompt. A locked store
+/// lists its names and no value; with no running Brindle to hand them to,
+/// `set` and `rm` exit 1 saying secrets are locked, which shows no prompt
+/// was raised, since the stand-in's prompt would accept. An open store
+/// takes a piped value, and `rm` of a name it lacks succeeds. A value as an
+/// argument, an invalid name and an empty standard input exit 2; a store
+/// that isn't there exits 1 naming why.
 #[cfg(debug_assertions)]
 #[test]
 fn the_secret_subcommand_acts_on_the_store_with_no_window() {
     let temp = TempDir::new("cli-secret");
     let fixture = temp.join("store.json");
-    std::fs::write(&fixture, r#"{"locked": true, "secrets": {"openai": "sk-123", "github": "ghp-1"}}"#).unwrap();
+    std::fs::write(&fixture, r#"{"locked": true, "prompts": ["accept"], "secrets": {"openai": "sk-123", "github": "ghp-1"}}"#).unwrap();
     let store = [("BRINDLE_TEST_SECRET_STORE", fixture.as_path())];
     let run = |args: &[&str], stdin: Stdio| run_in_with(&temp, SHELL, args, stdin, &store);
 
@@ -337,7 +341,16 @@ fn the_secret_subcommand_acts_on_the_store_with_no_window() {
 
     let value = temp.join("value");
     std::fs::write(&value, "sk-new\n").unwrap();
-    let set = run(&["secret", "set", "anthropic"], Stdio::from(std::fs::File::open(&value).unwrap()));
+    let piped = || Stdio::from(std::fs::File::open(&value).unwrap());
+    for (args, stdin) in [(&["secret", "set", "anthropic"][..], piped()), (&["secret", "rm", "openai"][..], Stdio::null())] {
+        let locked = run(args, stdin);
+        assert_eq!(locked.code, Some(1), "brindle {args:?} while locked; stderr:\n{}", locked.stderr);
+        assert!(locked.stderr.contains("secrets are locked; unlock them in Brindle"), "stderr:\n{}", locked.stderr);
+        assert!(!locked.stderr.contains("sk-new"), "stderr:\n{}", locked.stderr);
+    }
+
+    std::fs::write(&fixture, r#"{"locked": false, "secrets": {"openai": "sk-123"}}"#).unwrap();
+    let set = run(&["secret", "set", "anthropic"], piped());
     assert_eq!((set.code, set.stdout.as_str()), (Some(0), ""), "stderr:\n{}", set.stderr);
     let removed = run(&["secret", "rm", "nothing-here"], Stdio::null());
     assert_eq!(removed.code, Some(0), "stderr:\n{}", removed.stderr);
