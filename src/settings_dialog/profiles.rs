@@ -1389,7 +1389,8 @@ impl ProfilesState {
             | ConfigEdit::SaveRemote { .. }
             | ConfigEdit::DeleteRemote { .. }
             | ConfigEdit::SetFonts(_)
-            | ConfigEdit::SetClipboard(_) => {}
+            | ConfigEdit::SetClipboard(_)
+            | ConfigEdit::SaveSecrets { .. } => {}
         }
     }
 

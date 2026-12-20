@@ -1473,6 +1473,11 @@ const PURE_MODULES: &[&str] = &[
     "src/tab_note.rs",
     "src/pointer_hook.rs",
     "src/session_env/mod.rs",
+    "src/secrets/names.rs",
+    "src/secrets/plan.rs",
+    "src/secrets/lock.rs",
+    "src/secrets/notices.rs",
+    "src/secrets/store/blob.rs",
     "src/zone_feed/events.rs",
     "src/terminal/keys.rs",
     "src/terminal/mouse.rs",
@@ -1872,6 +1877,11 @@ const SEAMS: &[&str] = &[
     "src/links.rs",
     // small Windows helpers
     "src/win.rs",
+    // the secret store, and workstation-lock events
+    "src/secrets/store.rs",
+    "src/secrets/store/",
+    "src/secrets/session_lock.rs",
+    "src/secrets/session_lock/",
     // the background indicator: its icon, fallback notification, detached start, Windows copy and theme
     "src/tray/sys/",
     // the relay, which runs on Linux only
@@ -3560,6 +3570,7 @@ const APP_BANDS: &[(&str, usize)] = &[
     ("settings", 7),
     ("theme", 7),
     ("win", 7),
+    ("secrets", 7),
 ];
 
 /// `docs/architecture/ports-and-adapters.md` R15's band assignment for

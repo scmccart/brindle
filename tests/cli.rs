@@ -57,6 +57,11 @@ impl Ran {
 /// standard input `stdin`, and directories of its own in `temp`, with no
 /// display, and waits for it to exit.
 fn run_in(temp: &TempDir, config: &str, args: &[&str], stdin: Stdio) -> Ran {
+    run_in_with(temp, config, args, stdin, &[])
+}
+
+/// [`run_in`] with the variables `vars` set for the run alone.
+fn run_in_with(temp: &TempDir, config: &str, args: &[&str], stdin: Stdio, vars: &[(&str, &Path)]) -> Ran {
     let config_path = temp.join("config.toml");
     std::fs::write(&config_path, config).unwrap();
     let (stdout, stderr) = (temp.join("stdout"), temp.join("stderr"));
@@ -73,6 +78,7 @@ fn run_in(temp: &TempDir, config: &str, args: &[&str], stdin: Stdio) -> Ran {
         // A window would need a display: none is given.
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
+        .envs(vars.iter().copied())
         .stdin(stdin)
         .stdout(std::fs::File::create(&stdout).unwrap())
         .stderr(std::fs::File::create(&stderr).unwrap());
@@ -308,4 +314,43 @@ fn install_writes_the_config_themes_icon_and_a_prefix_the_shipped_one() {
     installed(run_in(&temp, THEMED, &["--uninstall-desktop"], Stdio::null()), &["--uninstall-desktop"]);
     assert!(!data.join("applications/brindle.desktop").exists(), "the entry is still in {}", data.display());
     assert!(!icon(&data).exists(), "the icon is still in {}", data.display());
+}
+
+/// `env-secrets` 5.4: `brindle secret` through the `BRINDLE_TEST_SECRET_STORE`
+/// stand-in (a debug build's, which alone reads it): `list` prints names
+/// and no value, `set` reads a piped value and `rm` succeeds, each with no
+/// window; a value as an argument, an invalid name and an empty standard
+/// input exit 2; a store that isn't there exits 1 naming why.
+#[cfg(debug_assertions)]
+#[test]
+fn the_secret_subcommand_acts_on_the_store_with_no_window() {
+    let temp = TempDir::new("cli-secret");
+    let fixture = temp.join("store.json");
+    std::fs::write(&fixture, r#"{"locked": true, "secrets": {"openai": "sk-123", "github": "ghp-1"}}"#).unwrap();
+    let store = [("BRINDLE_TEST_SECRET_STORE", fixture.as_path())];
+    let run = |args: &[&str], stdin: Stdio| run_in_with(&temp, SHELL, args, stdin, &store);
+
+    let listed = run(&["secret", "list"], Stdio::null());
+    assert_eq!(listed.code, Some(0), "stderr:\n{}", listed.stderr);
+    assert_eq!(listed.stdout, "github\nopenai\n");
+    assert!(!listed.stdout.contains("sk-123") && !listed.stderr.contains("sk-123"));
+
+    let value = temp.join("value");
+    std::fs::write(&value, "sk-new\n").unwrap();
+    let set = run(&["secret", "set", "anthropic"], Stdio::from(std::fs::File::open(&value).unwrap()));
+    assert_eq!((set.code, set.stdout.as_str()), (Some(0), ""), "stderr:\n{}", set.stderr);
+    let removed = run(&["secret", "rm", "nothing-here"], Stdio::null());
+    assert_eq!(removed.code, Some(0), "stderr:\n{}", removed.stderr);
+
+    let args = ["secret", "set", "openai", "sk-123"];
+    assert!(run(&args, Stdio::null()).refusal(&args).contains("only from standard input"));
+    let args = ["secret", "set", "my key"];
+    assert!(run(&args, Stdio::null()).refusal(&args).contains("may only hold letters, digits"));
+    let args = ["secret", "set", "openai"];
+    assert!(run(&args, Stdio::null()).refusal(&args).contains("standard input is empty"));
+
+    std::fs::write(&fixture, r#"{"unavailable": "no-secret-service"}"#).unwrap();
+    let missing = run(&["secret", "list"], Stdio::null());
+    assert_eq!(missing.code, Some(1), "stderr:\n{}", missing.stderr);
+    assert!(missing.stderr.contains("isn't available"), "stderr:\n{}", missing.stderr);
 }

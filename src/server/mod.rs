@@ -49,8 +49,9 @@ pub const SESSION_START_DELAY: &str = "BRINDLE_TEST_SESSION_START_DELAY";
 /// What an agent zone's session starts from ([`agent_link`]).
 pub enum AgentStart {
     /// A new agent session: what it runs, said on the session's own
-    /// thread, as a terminal spawn's request is.
-    Spawn(Box<dyn FnOnce() -> AgentSpawnRequest + Send>),
+    /// thread, as a terminal spawn's request is; `None` when the start was
+    /// dropped while it waited for its secrets.
+    Spawn(Box<dyn FnOnce() -> Option<AgentSpawnRequest> + Send>),
     /// A detached agent session, listed now (`recorded: false`: attached at
     /// once) or recorded by a restored zone (`recorded: true`: attached
     /// once the core's listing still has it).

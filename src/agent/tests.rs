@@ -1309,3 +1309,44 @@ fn a_shown_subagent_is_answered_and_paged_back_in_its_thread() {
         assert!(entries[0].contains("earlier"), "in front: {entries:?}");
     });
 }
+
+/// `env-secrets` 5.2: Continue conversation resolves the profile's
+/// secrets at each restart. While locked it waits for the one prompt and
+/// sends `AGENT_RESTART` with the value; after the secret is replaced, the
+/// next Continue sends the new value, with no prompt.
+#[test]
+fn continue_conversation_resolves_the_secrets_again() {
+    use crate::secrets::Secrets;
+    use crate::secrets::names::{SecretName, SecretValue};
+    use crate::secrets::store::Store;
+    use crate::secrets::store::stand_in::{Fixture, Outcome};
+    let mut cx = app();
+    let mut zone = ended_zone(Continuation::Resume, &mut cx);
+    set_config(&format!("{FAKE_PROFILE}secrets = {{ AGENT_KEY = \"tok\" }}\n"), &mut cx);
+    let fixture = Fixture {
+        unavailable: None,
+        locked: true,
+        prompts: vec![Outcome::Accept],
+        secrets: [("tok".to_string(), "v1".to_string())].into_iter().collect(),
+    };
+    let secrets = cx.update(|cx| Secrets::install(Store::stand_in(fixture), futures::channel::mpsc::unbounded().1, cx));
+    let continued = |zone: &mut Zone, cx: &mut gpui::TestAppContext| {
+        zone.agent.update(cx, |agent, cx| agent.continue_conversation(cx));
+        settle(cx);
+        let calls = zone.take_calls();
+        let [Call::Restart(request)] = calls.as_slice() else { panic!("one restart: {calls:?}") };
+        request.env.get("AGENT_KEY").cloned()
+    };
+    assert_eq!(continued(&mut zone, &mut cx).as_deref(), Some("v1"));
+    let prompts = |cx: &mut gpui::TestAppContext| {
+        secrets.read_with(cx, |s, _| s.store().as_stand_in().expect("the stand-in").prompts_shown())
+    };
+    assert_eq!(prompts(&mut cx), 1);
+
+    zone.sink.reply(zone.last_request(), Ok(()));
+    zone.feed(&[Event::Agent { state: AgentState::starting() }, conversation(Continuation::Resume), ready(), exited()]);
+    settle(&cx);
+    secrets.read_with(&cx, |s, _| s.store().set(&SecretName::parse("tok").unwrap(), &SecretValue::new("v2".into()))).unwrap();
+    assert_eq!(continued(&mut zone, &mut cx).as_deref(), Some("v2"));
+    assert_eq!(prompts(&mut cx), 1, "unlocked: no second prompt");
+}

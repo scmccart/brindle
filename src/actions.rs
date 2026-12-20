@@ -56,6 +56,15 @@ actions!(
         /// link Brindle didn't open), leaving the config's errors and
         /// findings. Available while one shows.
         DismissNotices,
+        /// Asks for the secret store's unlock (OpenSpec change
+        /// `env-secrets`): the window warning's Unlock. Available while
+        /// secrets are locked and no prompt shows.
+        UnlockSecrets,
+        /// Relocks secrets as a workstation lock does (OpenSpec change
+        /// `env-secrets`): a debug hook for `--action`, which acts only on
+        /// the `BRINDLE_TEST_SECRET_STORE` stand-in. Hidden (no label, no
+        /// default key).
+        SimulateWorkstationLock,
         /// Splits the active zone with a terminal zone to its right
         /// (OpenSpec change `zones-mixed-tabs`, decision 4); its profile as
         /// `zone_view::split_choice` gives it. `split_zone_right` is its
@@ -279,6 +288,10 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("open_config", Some("Open Config"), || Box::new(OpenConfig)),
     ("open_settings", Some("Open Settings"), || Box::new(OpenSettings)),
     ("dismiss_notices", Some("Dismiss Notices"), || Box::new(DismissNotices)),
+    // Listed only while secrets are locked and no prompt shows.
+    ("unlock_secrets", Some("Unlock Secrets"), || Box::new(UnlockSecrets)),
+    // A debug hook for `--action`: it acts on the test stand-in alone.
+    ("simulate_workstation_lock", None, || Box::new(SimulateWorkstationLock)),
     ("split_terminal_right", Some("Split Terminal Right"), || Box::new(SplitTerminalRight)),
     ("split_terminal_down", Some("Split Terminal Down"), || Box::new(SplitTerminalDown)),
     ("split_agent_right", Some("Split Agent Right"), || Box::new(SplitAgentRight)),

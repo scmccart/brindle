@@ -405,6 +405,9 @@ pub enum HitName {
     NewTab,
     /// `profile-menu`: the strip's `⌄`.
     ProfileMenu,
+    /// `unlock-secrets`: the secrets warning's Unlock button (OpenSpec
+    /// change `env-secrets`).
+    UnlockSecrets,
     /// `menu-item:N`: an open menu's entry N, from 0, separators counted.
     MenuItem(usize),
     /// `palette-row:N`: an open palette's row N, from 0.
@@ -447,6 +450,7 @@ impl HitName {
             | HitName::TabClose(_)
             | HitName::NewTab
             | HitName::ProfileMenu
+            | HitName::UnlockSecrets
             | HitName::MenuItem(_)
             | HitName::PaletteRow(_)
             | HitName::Zone(_)
@@ -484,6 +488,7 @@ impl fmt::Display for HitName {
             HitName::TabClose(n) => write!(f, "tab-close:{n}"),
             HitName::NewTab => f.write_str("new-tab"),
             HitName::ProfileMenu => f.write_str("profile-menu"),
+            HitName::UnlockSecrets => f.write_str("unlock-secrets"),
             HitName::MenuItem(n) => write!(f, "menu-item:{n}"),
             HitName::PaletteRow(n) => write!(f, "palette-row:{n}"),
             HitName::Zone(id) => write!(f, "zone:{}", id.0),
@@ -544,6 +549,7 @@ impl FromStr for HitName {
             "tab-close" => Ok(HitName::TabClose(number(with("n")?)?)),
             "new-tab" => none(HitName::NewTab),
             "profile-menu" => none(HitName::ProfileMenu),
+            "unlock-secrets" => none(HitName::UnlockSecrets),
             "menu-item" => Ok(HitName::MenuItem(number(with("n")?)?)),
             "palette-row" => Ok(HitName::PaletteRow(number(with("n")?)?)),
             "zone" => Ok(HitName::Zone(zone("id")?)),
@@ -1006,6 +1012,7 @@ mod tests {
             (HitName::TabClose(1), "tab-close:1"),
             (HitName::NewTab, "new-tab"),
             (HitName::ProfileMenu, "profile-menu"),
+            (HitName::UnlockSecrets, "unlock-secrets"),
             (HitName::MenuItem(3), "menu-item:3"),
             (HitName::PaletteRow(4), "palette-row:4"),
             (HitName::Zone(ZoneId(1)), "zone:1"),

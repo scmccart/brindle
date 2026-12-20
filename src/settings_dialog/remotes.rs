@@ -512,6 +512,7 @@ impl RemoteEditor {
             connect_at_launch: self.values.connect_at_launch,
             attachments_dir: optional(Field::Attachments),
             cwd,
+            secrets: Default::default(),
         };
         Ok((name.to_string(), remote))
     }
@@ -907,7 +908,8 @@ impl RemotesState {
             | ConfigEdit::DeleteProfile { .. }
             | ConfigEdit::MoveProfile { .. }
             | ConfigEdit::SetFonts(_)
-            | ConfigEdit::SetClipboard(_) => {}
+            | ConfigEdit::SetClipboard(_)
+            | ConfigEdit::SaveSecrets { .. } => {}
         }
     }
 
