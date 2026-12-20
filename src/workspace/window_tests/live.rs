@@ -64,6 +64,17 @@ impl Live {
     /// The window opening `launch` under [`LIVE`], every terminal it
     /// starts a real session on the test's connection.
     fn launched(tag: &str, launch: Launch) -> Option<Self> {
+        Self::launched_under(tag, LIVE, launch, None)
+    }
+
+    /// As [`Live::launched`], under the config `toml`, with the app's
+    /// secrets over `secrets` (the test stand-in) when given.
+    fn launched_under(
+        tag: &str,
+        toml: &str,
+        launch: Launch,
+        secrets: Option<crate::secrets::store::Store>,
+    ) -> Option<Self> {
         let core = RealCore::new(tag)?;
         let connection = core.connect(&format!("live-{tag}-{}", std::process::id()), OFFER);
         let on = connection.clone();
@@ -76,7 +87,7 @@ impl Live {
         // process's connection to it (an attach, the sessions palette).
         let local = core.local_server();
         let starts = starts.starts();
-        let w = Window::launched_on(LIVE, launch, starts.clone(), local.clone());
+        let w = Window::launched_with(toml, launch, starts.clone(), local.clone(), secrets);
         Some(Self { w, core, connection, starts, local, closed: false })
     }
 
@@ -642,5 +653,108 @@ fn a_tab_whose_program_runs_elevated_shows_the_privileged_badge() {
     let badges: Vec<&str> = dump.lines().filter_map(|line| line.strip_prefix("--- badge tab=")).collect();
     let want: &[&str] = if elevated { &["1 kind=privileged label=\"Administrator\" draw=icon"] } else { &[] };
     assert_eq!(badges, want, "the tabs' badges, elevated {elevated}:\n{dump}");
+    s.stop();
+}
+
+// ---- secrets at a start (OpenSpec change `env-secrets`, task 5.2) ----
+
+/// Profiles whose program prints the variable a secret fills, then waits:
+/// `Mapped` maps `SECRET_VAR` to the secret `tok`; `Plain` maps none.
+#[cfg(unix)]
+const SECRETS: &str = "default_profile = \"Mapped\"\n\n\
+    [[profiles]]\nname = \"Plain\"\ncommand = \"/bin/sh\"\nargs = [\"-c\", \"echo plain-started; exec sleep 1000\"]\n\n\
+    [[profiles]]\nname = \"Mapped\"\ncommand = \"/bin/sh\"\nargs = [\"-c\", \"echo got:${SECRET_VAR}:end; exec sleep 1000\"]\n\
+    secrets = { SECRET_VAR = \"tok\" }\n";
+
+/// A restored window of one tab of each profile in `tabs`, under
+/// [`SECRETS`], secrets over the stand-in `fixture`.
+#[cfg(unix)]
+fn restored_with_secrets(tag: &str, tabs: &[&str], fixture: crate::secrets::store::stand_in::Fixture) -> Option<Live> {
+    let tab = |profile: &&str| format!("[[windows.tabs]]\nkind = \"local\"\nprofile = \"{profile}\"\n");
+    let text = format!("version = 1\n\n[[windows]]\nactive = 0\n\n{}", tabs.iter().map(tab).collect::<Vec<_>>().join("\n"));
+    let window = session::State::parse(&text).expect("the state").windows.remove(0);
+    let store = crate::secrets::store::Store::stand_in(fixture);
+    Live::launched_under(tag, SECRETS, Launch::Restore(window), Some(store))
+}
+
+#[cfg(unix)]
+fn secrets_fixture(prompts: Vec<crate::secrets::store::stand_in::Outcome>) -> crate::secrets::store::stand_in::Fixture {
+    crate::secrets::store::stand_in::Fixture {
+        unavailable: None,
+        locked: true,
+        prompts,
+        secrets: [("tok".to_string(), "v1".to_string())].into_iter().collect(),
+    }
+}
+
+#[cfg(unix)]
+impl Live {
+    /// Every tab's terminal, in tab order.
+    fn terminals(&mut self) -> Vec<Entity<Terminal>> {
+        self.w.ws.read_with(self.w.cx, |ws, cx| ws.tabs.iter().filter_map(|tab| tab.active_terminal(cx)).collect())
+    }
+
+    /// The stand-in's prompts so far.
+    fn prompts(&mut self) -> usize {
+        self.w.cx.update(|_, cx| {
+            let secrets = crate::secrets::Secrets::global(cx).expect("secrets installed");
+            secrets.read(cx).store().as_stand_in().expect("the stand-in").prompts_shown()
+        })
+    }
+}
+
+/// `secrets`' "Restore with a locked store": a restore of five tabs, three
+/// mapping a secret, while the store is locked: the three each say they
+/// wait, one prompt shows, and each starts with the value; the two
+/// without secrets start at once and never say they wait.
+#[cfg(unix)]
+#[test]
+fn a_restore_with_three_waiting_tabs_gets_one_prompt() {
+    use crate::secrets::store::stand_in::Outcome;
+    let tabs = ["Mapped", "Plain", "Mapped", "Plain", "Mapped"];
+    let Some(mut s) = restored_with_secrets("sec-restore", &tabs, secrets_fixture(vec![Outcome::Accept])) else { return };
+    let terminals = s.terminals();
+    assert_eq!(terminals.len(), 5);
+    for (profile, terminal) in tabs.iter().zip(&terminals) {
+        let waits = s.screen(terminal).contains(crate::secrets::notices::WAITING);
+        assert_eq!(waits, *profile == "Mapped", "{profile}'s tab:\n{}", s.screen(terminal));
+    }
+    for (profile, terminal) in tabs.iter().zip(&terminals) {
+        let shown = if *profile == "Mapped" { "got:v1:end" } else { "plain-started" };
+        s.until_shown(terminal, shown);
+    }
+    assert_eq!(s.prompts(), 1, "one prompt for the three waiting tabs");
+    s.stop();
+}
+
+/// `secrets`' "Dismissed prompt": both waiting tabs start without the
+/// variable, each saying it isn't set because secrets are locked, and the
+/// window shows one warning with Unlock; Unlock Secrets is in the
+/// palette. Choosing it and passing the prompt clears the warning, and
+/// the next tab starts with the value.
+#[cfg(unix)]
+#[test]
+fn a_dismissal_starts_waiting_tabs_without_secrets_and_unlock_afterwards_applies_to_the_next() {
+    use crate::secrets::store::stand_in::Outcome;
+    let fixture = secrets_fixture(vec![Outcome::Dismiss, Outcome::Accept]);
+    let Some(mut s) = restored_with_secrets("sec-dismiss", &["Mapped", "Mapped"], fixture) else { return };
+    for terminal in s.terminals() {
+        s.until_shown(&terminal, "got::end");
+        let screen = s.screen(&terminal);
+        assert!(screen.contains("SECRET_VAR isn't set: secrets are locked"), "the tab:\n{screen}");
+    }
+    let warning = s.w.line("secrets").expect("the window warning");
+    assert!(warning.starts_with("warning=\"Secrets are locked") && warning.ends_with("unlock=true"), "{warning}");
+    s.w.action("open_command_palette");
+    let (_, rows) = s.w.block("palette").expect("the palette is open");
+    assert!(rows.iter().any(|row| row.starts_with("Unlock Secrets")), "the palette's rows: {rows:?}");
+    s.w.send("unlock secrets");
+    s.w.action("picker_confirm");
+    assert_eq!(s.w.line("secrets"), None, "the warning went");
+    assert_eq!(s.prompts(), 2);
+    s.w.action("new_tab");
+    let next = s.w.terminal();
+    s.until_shown(&next, "got:v1:end");
+    assert!(!s.screen(&next).contains(crate::secrets::notices::WAITING), "unlocked: it didn't wait");
     s.stop();
 }

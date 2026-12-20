@@ -14,6 +14,25 @@
 #![cfg_attr(not(test), warn(clippy::wildcard_enum_match_arm))]
 #![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]
 
+/// A `Debug` for a message struct that carries a program's environment,
+/// printing the environment's names and never its values (OpenSpec change
+/// `env-secrets`, decision 6). The struct's fields are named in full, so a
+/// new field fails to compile here until it is added; `env` is the field
+/// whose values are left out. The serialized form is not touched.
+macro_rules! debug_without_env_values {
+    ($ty:ident { $($field:ident),* $(,)? }) => {
+        impl ::std::fmt::Debug for $ty {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                let Self { env, $($field),* } = self;
+                f.debug_struct(stringify!($ty))
+                    $(.field(stringify!($field), $field))*
+                    .field("env", &$crate::environment::EnvNames(env))
+                    .finish()
+            }
+        }
+    };
+}
+
 pub mod access;
 pub mod build_id;
 pub mod client;

@@ -662,7 +662,7 @@ pub enum Policy {
     Detach,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spawn {
     pub req: RequestId,
     /// `None` runs the user's login shell.
@@ -697,6 +697,8 @@ pub struct Spawn {
     #[serde(default, skip_serializing_if = "is_false")]
     pub cwd_required: bool,
 }
+
+debug_without_env_values!(Spawn { req, command, args, cwd, cols, rows, cell_w, cell_h, scrollback, policy, profile, cwd_required });
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spawned {
@@ -895,7 +897,7 @@ pub enum AgentActivity {
 
 /// `SPAWN_AGENT` (protocol 4): an ACP agent run on plain pipes, with no
 /// grid. The core refuses an empty `command`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpawnAgent {
     pub req: RequestId,
     #[serde(default)]
@@ -962,6 +964,11 @@ pub struct SpawnAgent {
     #[serde(default, skip_serializing_if = "is_false")]
     pub alone: bool,
 }
+
+debug_without_env_values!(SpawnAgent {
+    req, command, args, cwd, policy, profile, conversation, start, attachments_dir, attachments_keep_days, options, terminals,
+    cwd_required, suggestions, alone,
+});
 
 /// Whether an agent session keeps the agent's predicted next prompt
 /// (`SPAWN_AGENT`'s, `AGENT_CHOOSE`'s and `AGENT_RESTART`'s
@@ -1151,7 +1158,7 @@ pub struct KeptOption {
 /// `AGENT_RESTART` (protocol 4): run the agent again for a session whose
 /// agent ended, continuing its conversation. The core refuses an empty
 /// `command`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentRestart {
     pub req: RequestId,
     pub session: SessionId,
@@ -1174,6 +1181,8 @@ pub struct AgentRestart {
     #[serde(default, skip_serializing_if = "is_false")]
     pub alone: bool,
 }
+
+debug_without_env_values!(AgentRestart { req, session, command, args, terminals, suggestions, alone });
 
 /// `AGENT_LOGIN` (protocol 4): log the agent in with the login method whose
 /// id is `method`, which the core runs.
@@ -1249,7 +1258,7 @@ pub enum Reply {
 /// `AGENT_RESTART` carries, used only when the agent refuses a second
 /// conversation and the core starts it again for the clear (decision 3's
 /// fallback): the core keeps no agent's environment.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentClear {
     pub req: RequestId,
     pub session: SessionId,
@@ -1264,6 +1273,8 @@ pub struct AgentClear {
     #[serde(default, skip_serializing_if = "Suggestions::is_on")]
     pub suggestions: Suggestions,
 }
+
+debug_without_env_values!(AgentClear { req, session, command, args, terminals, suggestions });
 
 impl AgentClear {
     /// The `AGENT_RESTART` a refused second conversation starts the agent
@@ -1889,13 +1900,15 @@ pub struct QuotaRead {
 /// program as configured, and the environment the client starts it with
 /// (sorted). The core reads only a program [`names_agy`] says is
 /// Antigravity's.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuotaReader {
     pub profile: String,
     pub program: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
 }
+
+debug_without_env_values!(QuotaReader { profile, program });
 
 /// Whether `program` is Antigravity's CLI, whose limits `agy usage` reads
 /// (OpenSpec change `agents-usage-antigravity`, decision 1): its file name,
@@ -5354,5 +5367,80 @@ mod tests {
         for other in ["codex-acp", "npx", "agy-wrapper", "agy.sh", "/opt/agy/bin/run", "", "agy.exe.bak", "notagy"] {
             assert!(!names_agy(other), "{other}");
         }
+    }
+}
+
+/// OpenSpec change `env-secrets`, decision 6: the messages that carry a
+/// program's environment print its names and never its values, and their
+/// bytes on the wire are what they were.
+#[cfg(test)]
+mod env_redaction {
+    use super::*;
+
+    const VALUE: &str = "sk-secret-123";
+
+    fn env() -> BTreeMap<String, String> {
+        BTreeMap::from([("OPENAI_API_KEY".to_string(), VALUE.to_string())])
+    }
+
+    fn spawn() -> Spawn {
+        Spawn {
+            req: 1,
+            command: Some("/bin/sh".into()),
+            args: Vec::new(),
+            cwd: None,
+            env: env(),
+            cols: 80,
+            rows: 24,
+            cell_w: 0,
+            cell_h: 0,
+            scrollback: 1000,
+            policy: Policy::Kill,
+            profile: None,
+            cwd_required: false,
+        }
+    }
+
+    fn every_message_with_an_environment() -> Vec<ToCore> {
+        vec![
+            ToCore::Spawn(spawn()),
+            ToCore::SpawnAgent(SpawnAgent { req: 2, command: "codex-acp".into(), env: env(), ..Default::default() }),
+            ToCore::AgentRestart(AgentRestart { req: 3, session: 4, command: "codex-acp".into(), env: env(), ..Default::default() }),
+            ToCore::AgentClear(AgentClear { req: 5, session: 6, command: "codex-acp".into(), env: env(), ..Default::default() }),
+            ToCore::QuotaRead(QuotaRead {
+                req: 7,
+                readers: vec![QuotaReader { profile: "Antigravity".into(), program: "agy".into(), env: env() }],
+                ..Default::default()
+            }),
+        ]
+    }
+
+    #[test]
+    fn a_start_message_prints_its_environment_names_and_no_value() {
+        for message in every_message_with_an_environment() {
+            for printed in [format!("{message:?}"), format!("{message:#?}")] {
+                assert!(!printed.contains(VALUE), "{printed}");
+                assert!(printed.contains("OPENAI_API_KEY"), "{printed}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_start_message_still_sends_its_environment_values() {
+        for message in every_message_with_an_environment() {
+            let frame = message.encode().unwrap();
+            let payload = String::from_utf8(frame.payload.clone()).unwrap();
+            assert!(payload.contains(r#""OPENAI_API_KEY":"sk-secret-123""#), "{payload}");
+            assert_eq!(ToCore::decode(&frame).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn a_spawn_encodes_byte_for_byte_as_before() {
+        let frame = ToCore::Spawn(spawn()).encode().unwrap();
+        assert_eq!(
+            String::from_utf8(frame.payload).unwrap(),
+            r#"{"req":1,"command":"/bin/sh","args":[],"cwd":null,"env":{"OPENAI_API_KEY":"sk-secret-123"},"cols":80,"rows":24,"cell_w":0,"cell_h":0,"scrollback":1000,"policy":"kill"}"#
+        );
     }
 }

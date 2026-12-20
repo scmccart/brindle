@@ -146,7 +146,8 @@ fn connect_on(connection: Arc<Connection>, kinds: Kinds, ran: Arc<AtomicBool>) -
         let AgentStart::Spawn(request) = start else { panic!("the zone attached a session") };
         let tap = Tap { sink, kinds: kinds.clone(), ran: ran.clone() };
         let connection = connection.clone();
-        let session = crate::server::client::Session::start_agent_with(move || Ok(connection), request(), Box::new(tap));
+        let request = request().expect("a start that wasn't dropped");
+        let session = crate::server::client::Session::start_agent_with(move || Ok(connection), request, Box::new(tap));
         Ok(Box::new(AgentLink::of(session)))
     })
 }

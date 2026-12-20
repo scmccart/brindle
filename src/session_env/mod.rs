@@ -9,7 +9,8 @@ mod platform;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 
-use crate::config::Profile;
+use crate::config::{Config, Profile, Remote};
+use crate::secrets::plan::{self, Resolved, StartEnv};
 
 pub use platform::LOCAL_ENV_IGNORES_CASE;
 
@@ -26,6 +27,37 @@ pub fn child_env(profile: &Profile) -> HashMap<String, String> {
     .collect();
     env.extend(profile.env.iter().map(|(k, v)| (k.clone(), v.clone())));
     env
+}
+
+/// The environment plan of a start of `profile` (OpenSpec change
+/// `env-secrets`, decision 2): `config`'s global `[secrets]`, then
+/// `remote`'s `secrets` (the remote the start runs on, `None` on this
+/// machine), then the profile's `env` and `secrets`. `ignore_case` is
+/// whether the start's machine compares names case-insensitively.
+pub fn start_env(config: &Config, remote: Option<&Remote>, profile: &Profile, ignore_case: bool) -> StartEnv {
+    plan::merge(
+        config.secrets.map(),
+        remote.map(|remote| remote.secrets.map()),
+        &profile.env,
+        profile.secrets.map(),
+        ignore_case,
+    )
+}
+
+/// `env`, a start's environment as built without secrets, with what
+/// `resolved` gives laid over it: each variable a secret filled set to its
+/// value, and each one it couldn't fill removed, so a variable a start maps
+/// is never left with an inherited value (the unset line says it isn't
+/// set). Names are compared case-insensitively when `ignore_case`.
+pub fn with_secrets(env: &mut BTreeMap<String, String>, resolved: &Resolved, ignore_case: bool) {
+    let same = |seen: &String, var: &str| if ignore_case { seen.eq_ignore_ascii_case(var) } else { seen == var };
+    for unset in &resolved.unset {
+        env.retain(|seen, _| !same(seen, unset.var.as_str()));
+    }
+    for (var, value) in &resolved.env {
+        env.retain(|seen, _| !same(seen, var.as_str()));
+        env.insert(var.as_str().to_string(), value.expose().to_string());
+    }
 }
 
 /// `vars` with `set` over them; see `terminal::server_env`. An
@@ -67,6 +99,52 @@ pub fn merge_environment<V>(inherited: Vec<(String, V)>, overrides: Vec<(String,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::secrets::names::{EnvVar, SecretName, SecretValue};
+    use crate::secrets::plan::{Unset, UnsetReason};
+
+    /// `env-secrets` 3.3: a start's plan comes from the config's scopes
+    /// (global, its remote, its profile), and the resolved values are laid
+    /// over the environment built without them: a found secret replaces an
+    /// inherited value, and one that couldn't be filled leaves the variable
+    /// unset.
+    #[test]
+    fn a_starts_environment_is_its_plain_one_with_the_resolved_secrets_over_it() {
+        let loaded = Config::parse(
+            "[secrets]\nGITHUB_TOKEN = \"github\"\nMODEL_KEY = \"model\"\n\n\
+             [remotes.a8]\ntype = \"ssh\"\nhost = \"a8\"\nsecrets = { OPENAI_API_KEY = \"openai-work\" }\n\n\
+             [[profiles]]\nname = \"home\"\nremote = \"a8\"\nenv = { MODEL_KEY = \"fake\" }\nsecrets = { OPENAI_API_KEY = \"openai-personal\" }\n",
+        )
+        .unwrap();
+        let config = loaded.config;
+        let profile = &config.profiles[0];
+        let a8 = config.remote(&crate::config::RemoteName::new("a8").unwrap());
+        let plan = start_env(&config, a8, profile, false);
+        let var = |name: &str| EnvVar::parse(name).unwrap();
+        let secret = |name: &str| SecretName::parse(name).unwrap();
+        assert_eq!(plan.plain, BTreeMap::from([("MODEL_KEY".to_string(), "fake".to_string())]));
+        assert_eq!(plan.wanted, [(var("GITHUB_TOKEN"), secret("github")), (var("OPENAI_API_KEY"), secret("openai-personal"))]);
+        let mut env: BTreeMap<String, String> = child_env(profile).into_iter().collect();
+        env.insert("GITHUB_TOKEN".into(), "inherited".into());
+        let resolved = Resolved {
+            env: vec![(var("OPENAI_API_KEY"), SecretValue::new("sk-personal".into()))],
+            unset: vec![Unset { var: var("GITHUB_TOKEN"), secret: secret("github"), reason: UnsetReason::Locked }],
+        };
+        with_secrets(&mut env, &resolved, false);
+        assert_eq!(env.get("OPENAI_API_KEY").map(String::as_str), Some("sk-personal"));
+        assert_eq!(env.get("MODEL_KEY").map(String::as_str), Some("fake"));
+        assert!(!env.contains_key("GITHUB_TOKEN"), "{env:?}");
+        assert_eq!(env.get("TERM").map(String::as_str), Some("xterm-256color"));
+    }
+
+    /// On Windows a secret replaces a variable whatever its case.
+    #[test]
+    fn a_secret_replaces_a_variable_whatever_its_case_when_names_ignore_case() {
+        let mut env = BTreeMap::from([("Openai_Api_Key".to_string(), "old".to_string())]);
+        let var = EnvVar::parse("OPENAI_API_KEY").unwrap();
+        let resolved = Resolved { env: vec![(var, SecretValue::new("sk".into()))], unset: Vec::new() };
+        with_secrets(&mut env, &resolved, true);
+        assert_eq!(env, BTreeMap::from([("OPENAI_API_KEY".to_string(), "sk".to_string())]));
+    }
 
     #[test]
     fn profile_entries_win_whatever_their_case() {

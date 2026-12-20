@@ -9,6 +9,8 @@
 #[path = "../../remote-agent/tests/support/capability.rs"]
 pub mod capability;
 pub mod a11y;
+#[cfg(target_os = "linux")]
+pub mod bus;
 mod dir;
 #[cfg(unix)]
 mod exec;

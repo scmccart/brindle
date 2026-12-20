@@ -786,6 +786,7 @@ dependencies = [
  "gpui_platform",
  "libc",
  "log",
+ "oo7",
  "parking_lot",
  "pulldown-cmark",
  "raw-window-handle",
@@ -805,6 +806,7 @@ dependencies = [
  "x11rb",
  "yeslogic-fontconfig-sys",
  "zbus 5.19.0",
+ "zeroize",
 ]
 
 [[package]]

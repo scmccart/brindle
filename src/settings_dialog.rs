@@ -767,6 +767,12 @@ impl Model {
                 self.profiles.written(edit, applied, &self.config_path, text);
                 Outcome::Written
             }
+            ConfigEdit::SaveSecrets { .. } => {
+                // The editors read each scope's mappings from the file.
+                self.profiles.reload(&self.config_path, text, None);
+                self.remotes.reload(&self.config_path, text);
+                Outcome::Written
+            }
             ConfigEdit::SaveRemote { .. } | ConfigEdit::DeleteRemote { .. } => {
                 self.remotes.written(edit, &self.config_path, text);
                 // A rename or a delete changes what the profiles name.
