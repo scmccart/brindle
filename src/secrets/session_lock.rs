@@ -31,6 +31,7 @@ pub fn watch() -> UnboundedReceiver<()> {
 /// signal, or a `PropertiesChanged` setting `LockedHint` to true
 /// (`locked_hint`, absent when the change leaves it out). Pure, so it is
 /// tested on every platform.
+#[cfg(any(target_os = "linux", test))]
 pub fn logind_locked(member: &str, locked_hint: Option<bool>) -> bool {
     match member {
         "Lock" => true,
