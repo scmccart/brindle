@@ -69,11 +69,11 @@ Previews already live on `Workspace` and apply to tabs that follow the previewed
 
 | Part | Follows (pinned reference) | Differences |
 |---|---|---|
-| Settings tab body (sections list beside content) | the existing settings panel, shadcn "Sidebar"-style section nav per `ui/README.md`; https://ui.shadcn.com/docs/components/sidebar | constraint: it fills the tab body where the dialog was a centred panel. Same components, no new ones. `brindle-ui` has no Sidebar or page-surface component (its Tabs are horizontal only), so the body and section list keep the hand-set styling `design R5` lists for `src/settings_dialog.rs`; a Sidebar component is a gap for the user to answer (`design R3`), not part of this change. |
+| Settings tab body (sections list beside content) | the existing settings panel, shadcn "Sidebar"-style section nav per `ui/README.md`; https://ui.shadcn.com/docs/components/sidebar | constraint: it fills the tab body where the dialog was a centred panel. Same components, no new ones. `brindle-ui` has no Sidebar or page-surface component (its Tabs are horizontal only), so the body and section list keep the hand-set styling `design R5` lists for `src/settings_dialog.rs`; the user chose (2026-12-19) to keep that exception here and build a Sidebar component in the follow-up change `ui-sidebar`. |
 | Removed close button | none | none |
 | Tab face "Settings" | existing tab face | none |
 
-One gap, named in the table: a Sidebar component for the settings tab, left to the user.
+One gap, named in the table: a Sidebar component for the settings tab, deferred by the user to the proposal-only change `ui-sidebar`.
 
 ## Risks / Trade-offs
 
