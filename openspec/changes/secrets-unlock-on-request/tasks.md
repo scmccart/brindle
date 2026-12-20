@@ -69,4 +69,4 @@
   - Unlock prompts once;
   - Win+L during the Hello dialog closes it;
   - `brindle secret set` with Brindle locked exits 1 without a prompt, and with Brindle unlocked it stores.
-- [ ] 5.4 Update `~/.cache/claude-tasks/brindle/secrets/QUEUE.md` to the new manual list.
+- [x] 5.4 Update `~/.cache/claude-tasks/brindle/secrets/QUEUE.md` to the new manual list.
