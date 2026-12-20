@@ -219,16 +219,20 @@ The command palette SHALL list `Agent Conversations…` while an agent zone has 
 - **THEN** it lists "Continue This Conversation", which continues that zone's conversation
 
 ### Requirement: Unlock Secrets command
-While secrets are locked, the command palette SHALL offer "Unlock Secrets", which asks for the unlock as a waiting start does. While secrets are unavailable for a reason that can pass (no Secret Service provider yet, Windows Hello not set up yet, a store failure), it SHALL offer it too, and choosing it checks for the store again. While secrets are unlocked, or unavailable because the platform has no store Brindle uses, or an unlock prompt is already showing, the palette SHALL NOT offer it.
+The command palette SHALL offer "Unlock Secrets", which shows the unlock prompt, while secrets are locked and the store holds a Brindle secret. It SHALL also offer it while secrets are unavailable for a reason that can pass; choosing it then checks for the store without a prompt, and prompts only if the store is locked and holds a Brindle secret. It SHALL NOT offer it while secrets are unlocked, the store holds none, the platform has no store, or a prompt shows.
 
 #### Scenario: Offered while the provider is missing
 - **WHEN** secrets are unavailable because no Secret Service provider ran, and the user types "unlock" in the command palette
-- **THEN** "Unlock Secrets" is listed, and choosing it checks for the store again, showing its unlock prompt once it is there
+- **THEN** "Unlock Secrets" is listed. Choosing it checks for the store again, and shows its unlock prompt only if the store is there, locked, and holds a Brindle secret
 
 #### Scenario: Offered while locked
-- **WHEN** an unlock prompt was dismissed and the user opens the command palette and types "unlock"
+- **WHEN** the store holds a Brindle secret, an unlock prompt was dismissed, and the user opens the command palette and types "unlock"
 - **THEN** "Unlock Secrets" is listed, and choosing it shows the unlock prompt
 
 #### Scenario: Not offered while unlocked
 - **WHEN** secrets are unlocked and the user types "unlock" in the command palette
+- **THEN** "Unlock Secrets" is not listed
+
+#### Scenario: Not offered with no secrets set
+- **WHEN** the store is locked and holds no Brindle secret, and the user types "unlock" in the command palette
 - **THEN** "Unlock Secrets" is not listed
