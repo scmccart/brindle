@@ -39,6 +39,10 @@ mod windows;
 #[cfg_attr(not(windows), allow(dead_code, reason = "the Windows store's"))]
 pub mod blob;
 
+/// What an unlock gained and the workstation locks it lost, pure: the
+/// Windows store's key and the stand-in's open state.
+pub mod key_slot;
+
 #[cfg(target_os = "linux")]
 use linux as platform;
 #[cfg(not(any(target_os = "linux", windows)))]
@@ -104,10 +108,11 @@ impl Cancel {
     }
 
     /// Resolves once it fires (or its [`Canceller`] is dropped); never for
-    /// [`Cancel::never`].
+    /// [`Cancel::never`]. It borrows the cancel, so [`Cancel::has_fired`]
+    /// can still be asked afterwards.
     #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code, reason = "the platform stores'"))]
-    pub async fn fired(self) {
-        match self.0 {
+    pub async fn fired(&mut self) {
+        match &mut self.0 {
             Some(receive) => {
                 let _ = receive.await;
             }
@@ -115,8 +120,10 @@ impl Cancel {
         }
     }
 
-    /// Whether it has fired already, without waiting: the stand-in's
-    /// prompt, which answers at once.
+    /// Whether it has fired already, without waiting: asked before each
+    /// step of an unlock that could show a prompt (and by the stand-in,
+    /// whose prompt answers at once), and again before an unlock keeps
+    /// what it gained.
     pub fn has_fired(&mut self) -> bool {
         match &mut self.0 {
             Some(receive) => !matches!(receive.try_recv(), Ok(None)),

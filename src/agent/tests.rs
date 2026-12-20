@@ -1314,7 +1314,9 @@ fn a_shown_subagent_is_answered_and_paged_back_in_its_thread() {
 /// conversation resolves the profile's secrets at each restart, never with
 /// a prompt. While locked it sends `AGENT_RESTART` without the value; once
 /// the person unlocked, with it; after the secret is replaced, the next
-/// Continue sends the new value.
+/// Continue sends the new value; after a workstation lock, the next goes
+/// without it again, with no prompt ("Agent restart while the workstation
+/// is locked").
 #[test]
 fn continue_conversation_resolves_the_secrets_again() {
     use crate::secrets::Secrets;
@@ -1330,7 +1332,8 @@ fn continue_conversation_resolves_the_secrets_again() {
         prompts: vec![Outcome::Accept],
         secrets: [("tok".to_string(), "v1".to_string())].into_iter().collect(),
     };
-    let secrets = cx.update(|cx| Secrets::install(Store::stand_in(fixture), futures::channel::mpsc::unbounded().1, cx));
+    let (locks, watch) = futures::channel::mpsc::unbounded();
+    let secrets = cx.update(|cx| Secrets::install(Store::stand_in(fixture), watch, cx));
     let continued = |zone: &mut Zone, cx: &mut gpui::TestAppContext| {
         zone.agent.update(cx, |agent, cx| agent.continue_conversation(cx));
         settle(cx);
@@ -1359,4 +1362,10 @@ fn continue_conversation_resolves_the_secrets_again() {
     secrets.read_with(&cx, |s, _| s.store().set(&SecretName::parse("tok").unwrap(), &SecretValue::new("v2".into()))).unwrap();
     assert_eq!(continued(&mut zone, &mut cx).as_deref(), Some("v2"));
     assert_eq!(prompts(&mut cx), 1, "no second prompt");
+
+    restarted(&mut zone, &mut cx);
+    locks.unbounded_send(()).unwrap();
+    settle(&cx);
+    assert_eq!(continued(&mut zone, &mut cx), None, "after a workstation lock: without the value");
+    assert_eq!(prompts(&mut cx), 1, "a restart after a workstation lock never prompts");
 }

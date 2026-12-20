@@ -1011,7 +1011,11 @@ fn hand_secret_off(request: &secrets::cli::SecretRequest) -> secrets::cli::Hande
     match session::Lock::acquire(&dir) {
         Ok(_free) => secrets::cli::HandedOff::NoInstance,
         Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-            instance::secret_answer(instance::forward(&dir, &instance::Request::secret(request)))
+            let request = instance::Request::secret(request);
+            if let Err(why) = instance::fits(&request.encode()) {
+                return secrets::cli::HandedOff::Failed(why);
+            }
+            instance::secret_answer(instance::forward(&dir, &request))
         }
         Err(err) => {
             log::debug!("the session lock in {}: {err}", dir.display());

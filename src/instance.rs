@@ -150,12 +150,13 @@ pub fn secret_reply(done: Result<(), StoreError>) -> Answer {
 
 /// How the instance's `answer` to a secret request reads to `brindle
 /// secret` ([`HandedOff`]): taken, refused because its secrets are locked
-/// (an older instance that doesn't know the kind reads the same: it can't
-/// help), or refused for another reason; no answer at all is no instance.
+/// (an older instance, which refuses the kind by name, reads the same: it
+/// can't help), or refused for another reason, a usage answer (a bad name)
+/// included, in its words; no answer at all is no instance.
 pub fn secret_answer(answer: Result<Answer, String>) -> HandedOff {
     match answer {
         Ok(Answer::Accepted) => HandedOff::Done,
-        Ok(Answer::Usage(_)) => HandedOff::Locked,
+        Ok(Answer::Usage(why)) => HandedOff::Failed(why),
         Ok(Answer::Refused(why)) if why == SECRETS_LOCKED || why.contains(&format!("can't open {SECRET_KIND} tabs")) => {
             HandedOff::Locked
         }
@@ -885,7 +886,8 @@ mod tests {
         assert_eq!(secret_answer(Ok(Answer::Refused(SECRETS_LOCKED.into()))), HandedOff::Locked);
         let older = "this Brindle (0.9.0) can't open secret tabs; quit it and launch again";
         assert_eq!(secret_answer(Ok(Answer::Refused(older.into()))), HandedOff::Locked);
-        assert_eq!(secret_answer(Ok(Answer::Usage("unknown".into()))), HandedOff::Locked);
+        let bad_name = "the secret request's name \"my key\": bad";
+        assert_eq!(secret_answer(Ok(Answer::Usage(bad_name.into()))), HandedOff::Failed(bad_name.into()), "N2: in its words");
         assert_eq!(secret_answer(Ok(Answer::Refused("bus".into()))), HandedOff::Failed("bus".into()));
         assert_eq!(secret_answer(Err("could not reach".into())), HandedOff::NoInstance);
         // This version's refusal, through its line.

@@ -242,7 +242,7 @@ pub fn store_sync(state: &LockState, shown: &StoreView, listing: Option<ListFor>
     match state {
         LockState::Locked { .. } => list(ListFor::Locked, matches!(shown, StoreView::Locked(_)) && listing.is_none()),
         LockState::Unlocked { .. } => list(ListFor::Open, matches!(shown, StoreView::Listed(_)) && listing.is_none()),
-        LockState::Unlocking { .. } | LockState::Finding(_) => StoreSync::Show(StoreView::Unlocking),
+        LockState::Unlocking { .. } | LockState::Finding(_) | LockState::CheckingFirst => StoreSync::Show(StoreView::Unlocking),
         LockState::Unavailable(why) => StoreSync::Show(StoreView::Unavailable(why.clone())),
     }
 }
@@ -616,6 +616,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::secrets::lock::Held;
 
     fn name(text: &str) -> SecretName {
         SecretName::parse(text).unwrap()
@@ -696,18 +697,19 @@ mod tests {
     fn the_lock_decides_what_the_section_shows_and_when_it_lists() {
         let listed = StoreView::Listed(vec![name("a")]);
         let locked = StoreView::Locked(vec![name("a")]);
-        for holds_secrets in [false, true] {
-            let state = LockState::Locked { holds_secrets };
+        for held in [Held::Unknown, Held::Empty, Held::Secrets] {
+            let state = LockState::Locked { held };
             assert_eq!(store_sync(&state, &listed, None), StoreSync::List(ListFor::Locked));
             assert_eq!(store_sync(&state, &locked, None), StoreSync::Keep);
             assert_eq!(store_sync(&state, &StoreView::Reading, Some(ListFor::Locked)), StoreSync::Keep, "listing already");
             assert_eq!(store_sync(&state, &StoreView::Reading, Some(ListFor::Open)), StoreSync::List(ListFor::Locked));
-            let open = LockState::Unlocked { holds_secrets };
+            let open = LockState::Unlocked { held };
             assert_eq!(store_sync(&open, &listed, None), StoreSync::Keep);
             assert_eq!(store_sync(&open, &locked, None), StoreSync::List(ListFor::Open));
             assert_eq!(store_sync(&open, &StoreView::Reading, Some(ListFor::Open)), StoreSync::Keep, "listing already");
-            assert_eq!(store_sync(&LockState::Unlocking { holds_secrets }, &listed, None), StoreSync::Show(StoreView::Unlocking));
+            assert_eq!(store_sync(&LockState::Unlocking { held }, &listed, None), StoreSync::Show(StoreView::Unlocking));
         }
+        assert_eq!(store_sync(&LockState::CheckingFirst, &listed, None), StoreSync::Show(StoreView::Unlocking));
         assert_eq!(
             store_sync(&LockState::Finding(Unavailable::NoSecretService), &listed, None),
             StoreSync::Show(StoreView::Unlocking)

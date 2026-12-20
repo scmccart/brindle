@@ -44,7 +44,7 @@ An authentication prompt nobody asked for trains people to answer prompts they d
 - `src/terminal/start_secrets.rs` and the start paths that waited
 - `src/settings_dialog/secrets*.rs`
 - `src/instance.rs`: a new request kind for `secret set` and `secret rm`
-- `src/secrets/session_lock/*`
+- `src/secrets/session_lock/*`, reused unchanged: the lock signal it reports now also cancels a showing prompt
 - e2e `secrets-locked-restore`
 - `docs/manual-checks/README.md`
 - `README.md`

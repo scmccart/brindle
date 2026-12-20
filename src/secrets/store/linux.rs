@@ -16,8 +16,13 @@
 //!   answers with locked items' paths and attributes without unlocking;
 //! - `get_quietly`, `set` and `delete` read the collection's `Locked`
 //!   property first, and answer [`StoreError::Locked`] rather than call
-//!   `GetSecret`, `CreateItem` or `Delete` on a locked one, any of which a
-//!   provider may answer with a prompt.
+//!   `GetSecret`, `CreateItem` or `Delete` on a locked one (or on none);
+//! - `set` and `delete` call `CreateItem` and `Delete` themselves rather
+//!   than through `oo7`, which follows a prompt the provider answers with:
+//!   the provider may lock the collection between the check and the call,
+//!   or ask to confirm a deletion. Such a prompt is dismissed unshown and
+//!   the write answers [`StoreError::Locked`], so neither `brindle secret`
+//!   nor a request handed to the instance ever shows one.
 //!
 //! The unlock calls the service's `Unlock` (or `CreateCollection`, when
 //! there is no default collection) itself rather than through `oo7`, which
@@ -29,6 +34,7 @@ use std::sync::Arc;
 
 use futures::StreamExt as _;
 use futures::future::Either;
+use oo7::dbus::api;
 use oo7::zbus;
 use oo7::zbus::{OwnedObjectPath, OwnedVariant, Variant};
 use parking_lot::Mutex;
@@ -46,6 +52,7 @@ const SERVICE: &str = "org.freedesktop.secrets";
 /// Its object and interfaces.
 const SERVICE_PATH: &str = "/org/freedesktop/secrets";
 const SERVICE_INTERFACE: &str = "org.freedesktop.Secret.Service";
+const COLLECTION_INTERFACE: &str = "org.freedesktop.Secret.Collection";
 const ITEM_INTERFACE: &str = "org.freedesktop.Secret.Item";
 const PROMPT_INTERFACE: &str = "org.freedesktop.Secret.Prompt";
 /// The default collection's alias.
@@ -54,11 +61,63 @@ const DEFAULT: &str = "default";
 /// signal, which this doesn't bound.
 const CALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// The Secret Service as reached: the bus connection and `oo7`'s session
-/// on it.
+/// The Secret Service as reached: the bus connection, `oo7`'s session on
+/// it, and Brindle's own session for writes.
 struct Reached {
     connection: zbus::Connection,
     service: oo7::dbus::Service,
+    writer: Writer,
+}
+
+/// A session of Brindle's own on the service, which a write's `CreateItem`
+/// sends its value in: encrypted, as `oo7` does, unless the provider offers
+/// only plain sessions.
+struct Writer {
+    session: Arc<api::Session>,
+    /// The session's AES key; `None` for a plain session.
+    key: Option<oo7::Key>,
+}
+
+impl Writer {
+    /// Opens the session: encrypted, or plain when the provider refuses an
+    /// encrypted one (as `oo7`'s own `Service::new_with_connection`).
+    async fn open(connection: &zbus::Connection) -> Result<Self, StoreError> {
+        let crypto = |error: oo7::crypto::Error| StoreError::Failed(format!("making the Secret Service session's key: {error}"));
+        let service = api::Service::new(connection).await.map_err(dbus_error)?;
+        let private = oo7::Key::generate_private_key().map_err(crypto)?;
+        let public = oo7::Key::generate_public_key(&private).map_err(crypto)?;
+        match service.open_session(Some(public)).await {
+            Ok((Some(theirs), session)) => {
+                let key = oo7::Key::generate_aes_key(&private, &theirs).map_err(crypto)?;
+                Ok(Self { session: Arc::new(session), key: Some(key) })
+            }
+            Ok((None, _)) => Err(StoreError::Failed("the Secret Service gave no key for an encrypted session".into())),
+            Err(error) if refused_encryption(&error) => {
+                let (_, session) = service.open_session(None).await.map_err(dbus_error)?;
+                Ok(Self { session: Arc::new(session), key: None })
+            }
+            Err(error) => Err(dbus_error(error)),
+        }
+    }
+
+    /// `value` as this session sends it.
+    fn secret(&self, value: &SecretValue) -> Result<api::DBusSecret, StoreError> {
+        match &self.key {
+            Some(key) => api::DBusSecret::new_encrypted(self.session.clone(), value.expose(), key).map_err(dbus_error),
+            None => Ok(api::DBusSecret::new(self.session.clone(), value.expose())),
+        }
+    }
+}
+
+/// Whether `error`, opening an encrypted session, is the provider refusing
+/// the algorithm (a method error), so a plain session is tried.
+fn refused_encryption(error: &oo7::dbus::Error) -> bool {
+    use oo7::dbus::{Error as DBus, ServiceError};
+    matches!(
+        error,
+        DBus::ZBus(zbus::Error::MethodError(..) | zbus::Error::FDO(_))
+            | DBus::Service(ServiceError::ZBus(zbus::Error::MethodError(..) | zbus::Error::FDO(_)))
+    )
 }
 
 /// The Secret Service, reached once and kept.
@@ -113,12 +172,13 @@ impl OsStore {
         })
     }
 
-    /// Connects and opens a session. Neither unlocks nor looks up, let
+    /// Connects and opens the sessions. Neither unlocks nor looks up, let
     /// alone makes, a collection.
     async fn reach(&self) -> Result<Reached, StoreError> {
         let connection = self.bus().await.map_err(zbus_error)?;
         let service = oo7::dbus::Service::new_with_connection(&connection).await.map_err(dbus_error)?;
-        Ok(Reached { connection, service })
+        let writer = Writer::open(&connection).await?;
+        Ok(Reached { connection, service, writer })
     }
 
     /// The session bus (or the test's private one).
@@ -220,9 +280,12 @@ impl OsStore {
         Ok(names)
     }
 
+    /// The value of `name`, read from the open default collection. With
+    /// none, the store isn't open (as [`OsStore::is_open`] says), so
+    /// [`StoreError::Locked`]: only the unlock makes one.
     pub fn get_quietly(&self, name: &SecretName) -> Result<Option<SecretValue>, StoreError> {
         self.with(async |reached| {
-            let Some(collection) = default_collection(reached).await? else { return Ok(None) };
+            let Some(collection) = default_collection(reached).await? else { return Err(StoreError::Locked) };
             if collection.is_locked().await.map_err(dbus_error)? {
                 return Err(StoreError::Locked);
             }
@@ -234,19 +297,23 @@ impl OsStore {
     }
 
     /// Writes into the open default collection. With none, or a locked one,
-    /// [`StoreError::Locked`]: making or unlocking it is the unlock's.
+    /// [`StoreError::Locked`]: making or unlocking it is the unlock's. A
+    /// prompt the provider answers `CreateItem` with is dismissed unshown,
+    /// and the write is locked ([`create_item`]).
     pub fn set(&self, name: &SecretName, value: &SecretValue) -> Result<(), StoreError> {
-        let label = format!("Brindle secret {name}");
         self.with(async |reached| {
             let Some(collection) = default_collection(reached).await? else { return Err(StoreError::Locked) };
             if collection.is_locked().await.map_err(dbus_error)? {
                 return Err(StoreError::Locked);
             }
-            collection.create_item(&label, &attributes(name), value.expose(), true, None).await.map_err(dbus_error)?;
-            Ok(())
+            create_item(reached, collection.path().to_owned().into(), name, value).await
         })
     }
 
+    /// Deletes `name` from the open default collection: [`StoreError::Locked`]
+    /// with a locked one, and nothing to do with none. A prompt the
+    /// provider answers `Delete` with is dismissed unshown, and the delete
+    /// is locked ([`delete_item`]).
     pub fn delete(&self, name: &SecretName) -> Result<(), StoreError> {
         self.with(async |reached| {
             let Some(collection) = default_collection(reached).await? else { return Ok(()) };
@@ -254,7 +321,7 @@ impl OsStore {
                 return Err(StoreError::Locked);
             }
             for item in collection.search_items(&attributes(name)).await.map_err(dbus_error)? {
-                item.delete(None).await.map_err(dbus_error)?;
+                delete_item(reached, item.path().to_owned().into()).await?;
             }
             Ok(())
         })
@@ -280,6 +347,46 @@ where
         .call_method(Some(SERVICE), SERVICE_PATH, Some(SERVICE_INTERFACE), method, body)
         .await
         .map_err(zbus_error)
+}
+
+/// Calls `method` of `interface` on the object at `path` with `body`.
+async fn object_call<B>(reached: &Reached, path: &OwnedObjectPath, interface: &str, method: &str, body: &B) -> Result<zbus::Message, StoreError>
+where
+    B: serde::Serialize + zbus::DynamicType,
+{
+    reached.connection.call_method(Some(SERVICE), path.as_str(), Some(interface), method, body).await.map_err(zbus_error)
+}
+
+/// `CreateItem` on the collection at `collection`, replacing `name`'s item:
+/// [`StoreError::Locked`] when the provider answers with a prompt, which is
+/// dismissed unshown ([`refuse_prompt`]).
+async fn create_item(reached: &Reached, collection: OwnedObjectPath, name: &SecretName, value: &SecretValue) -> Result<(), StoreError> {
+    let properties = api::Properties::for_item(&format!("Brindle secret {name}"), &attributes(name));
+    let secret = reached.writer.secret(value)?;
+    let reply = object_call(reached, &collection, COLLECTION_INTERFACE, "CreateItem", &(properties, &secret, true)).await?;
+    let (_item, prompt): (OwnedObjectPath, OwnedObjectPath) = reply.body().deserialize().map_err(zbus_error)?;
+    refuse_prompt(reached, prompt).await
+}
+
+/// `Delete` on the item at `item`: [`StoreError::Locked`] when the provider
+/// answers with a prompt, which is dismissed unshown ([`refuse_prompt`]).
+async fn delete_item(reached: &Reached, item: OwnedObjectPath) -> Result<(), StoreError> {
+    let reply = object_call(reached, &item, ITEM_INTERFACE, "Delete", &()).await?;
+    let prompt: OwnedObjectPath = reply.body().deserialize().map_err(zbus_error)?;
+    refuse_prompt(reached, prompt).await
+}
+
+/// A write's prompt (none at `/`): only an unlock may show one, so it is
+/// dismissed without its `Prompt` ever being called, and the write counts
+/// as locked.
+async fn refuse_prompt(reached: &Reached, prompt: OwnedObjectPath) -> Result<(), StoreError> {
+    if prompt.as_str() == "/" {
+        return Ok(());
+    }
+    if let Err(error) = object_call(reached, &prompt, PROMPT_INTERFACE, "Dismiss", &()).await {
+        log::debug!("dismissing a write's Secret Service prompt: {error}");
+    }
+    Err(StoreError::Locked)
 }
 
 /// The service's `SearchItems` for Brindle's items: unlocked and locked
@@ -316,6 +423,11 @@ async fn prompted(connection: &zbus::Connection, path: OwnedObjectPath, mut canc
         return dismiss(&prompt).await;
     }
     let mut completed = prompt.receive_signal("Completed").await.map_err(zbus_error)?;
+    // Asked again: the cancel may have fired while the signal was being
+    // subscribed to, and then the dialog never shows.
+    if cancel.has_fired() {
+        return dismiss(&prompt).await;
+    }
     // The window to put the dialog over: none, so the provider places it.
     prompt.call_method("Prompt", &"").await.map_err(zbus_error)?;
     let answer = completed.next();
@@ -422,6 +534,9 @@ mod tests {
         assert_eq!(store.has_secrets(), Ok(false));
         assert_eq!(store.is_open(), Ok(true), "the login collection starts unlocked");
         store.unlock(Cancel::never()).expect("an open collection unlocks at once");
+        // The writes' own `CreateItem` and `Delete`, with the value sent in
+        // Brindle's encrypted session, read back through `oo7`'s.
+        let monitor = support::Monitor::start(&bus.address);
         store.set(&name, &SecretValue::new("sk-real".into())).expect("set");
         assert_eq!(store.has_secrets(), Ok(true));
         assert_eq!(store.list().expect("list"), std::slice::from_ref(&name));
@@ -431,6 +546,10 @@ mod tests {
         store.delete(&name).expect("delete");
         store.delete(&name).expect("a second delete");
         assert_eq!(store.get_quietly(&name).expect("get"), None);
+        let calls = monitor.calls_until_sentinel(&bus.address);
+        assert!(calls.iter().any(|call| call == &format!("{COLLECTION_INTERFACE}.CreateItem")), "{calls:?}");
+        assert!(calls.iter().any(|call| call == &format!("{ITEM_INTERFACE}.Delete")), "{calls:?}");
+        assert!(!calls.iter().any(|call| call.starts_with(PROMPT_INTERFACE)), "a write prompted: {calls:?}");
     }
 
     /// `secrets-unlock-on-request` 2.1: against gnome-keyring with its
@@ -471,6 +590,25 @@ mod tests {
         // gnome-keyring gives locked items' attributes: the name is listed.
         assert_eq!(listed, std::slice::from_ref(&name));
 
+        // S4 of the change's review: the writes' own calls, made past the
+        // check on a locked collection (as when the provider locks it
+        // between the two), show no prompt and answer locked.
+        let monitor = support::Monitor::start(&bus.address);
+        let (created, deleted) = store
+            .with(async |reached| {
+                let collection = default_collection(reached).await?.expect("the default collection");
+                let created = create_item(reached, collection.path().to_owned().into(), &name, &SecretValue::new("sk-3".into())).await;
+                let (_, locked) = search(reached).await?;
+                let item = locked.into_iter().next().expect("the locked item");
+                Ok((created, delete_item(reached, item).await))
+            })
+            .expect("reaching the service");
+        assert_eq!((created, deleted), (Err(StoreError::Locked), Err(StoreError::Locked)));
+        let calls = monitor.calls_until_sentinel(&bus.address);
+        assert!(calls.iter().any(|call| call == &format!("{COLLECTION_INTERFACE}.CreateItem")), "{calls:?}");
+        assert!(!calls.iter().any(|call| call == &format!("{PROMPT_INTERFACE}.Prompt")), "a write prompted: {calls:?}");
+        assert!(support::default_collection_locked(&bus.address));
+
         let monitor = support::Monitor::start(&bus.address);
         let (canceller, cancel) = Cancel::pair();
         canceller.cancel();
@@ -493,7 +631,8 @@ mod tests {
         assert_eq!(store.is_open(), Ok(false));
         assert_eq!(store.has_secrets(), Ok(false));
         assert_eq!(store.list(), Ok(Vec::new()));
-        assert_eq!(store.get_quietly(&name), Ok(None));
+        // S6 of the change's review: no collection is no open store.
+        assert_eq!(store.get_quietly(&name), Err(StoreError::Locked));
         assert_eq!(store.set(&name, &SecretValue::new("v".into())), Err(StoreError::Locked));
         assert_eq!(store.delete(&name), Ok(()));
         let calls = monitor.calls_until_sentinel(&bus.address);

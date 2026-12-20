@@ -22,6 +22,7 @@ use std::path::PathBuf;
 use parking_lot::Mutex;
 use serde::Deserialize;
 
+use super::key_slot::KeySlot;
 use super::{Cancel, StoreError};
 use crate::secrets::lock::Unavailable;
 use crate::secrets::names::{SecretName, SecretValue};
@@ -83,13 +84,19 @@ impl Fixture {
 /// The stand-in's state: the fixture as writes and prompts changed it.
 struct State {
     unavailable: Option<Missing>,
-    locked: bool,
+    /// Open while it holds the unit "key": a workstation lock's forget
+    /// wins against a prompt under way, as on Windows ([`KeySlot`]).
+    open: KeySlot<()>,
     prompts: Vec<Outcome>,
     secrets: BTreeMap<SecretName, SecretValue>,
     /// How many prompts showed.
     shown: usize,
-    /// How many of them a workstation lock cancelled.
+    /// How many unlocks a workstation lock cancelled, before their prompt
+    /// showed or while it did.
     cancelled: usize,
+    /// A test's: the next prompt's answer comes after a workstation lock's
+    /// forget ran, as it can on a real store.
+    forget_during_prompt: bool,
 }
 
 /// The stand-in store.
@@ -104,12 +111,20 @@ impl StandIn {
             .collect();
         Self(Mutex::new(State {
             unavailable: fixture.unavailable,
-            locked: fixture.locked,
+            open: if fixture.locked { KeySlot::empty() } else { KeySlot::holding(()) },
             prompts: fixture.prompts,
             secrets,
             shown: 0,
             cancelled: 0,
+            forget_during_prompt: false,
         }))
+    }
+
+    /// The next prompt answers only after a workstation lock's forget ran
+    /// while it showed: the race B1 of the change's review names.
+    #[cfg(test)]
+    pub fn forget_during_next_prompt(&self) {
+        self.0.lock().forget_during_prompt = true;
     }
 
     /// How many unlock prompts showed: what the dump's `--- secret-store`
@@ -141,7 +156,7 @@ impl StandIn {
     /// lock or a locker that bypasses logind does.
     #[cfg(test)]
     pub fn relock(&self) {
-        self.0.lock().locked = true;
+        self.0.lock().open.forget();
     }
 
     /// A store that wasn't there is now, as a provider started after
@@ -164,24 +179,39 @@ impl StandIn {
         Self::missing(&self.0.lock())
     }
 
-    /// The prompt: the fixture's next outcome, or a dismissal when `cancel`
-    /// fired before it answered.
+    /// The prompt: the fixture's next outcome. A `cancel` that fired before
+    /// it showed dismisses it unshown (as the Windows and Linux stores
+    /// check theirs before each prompting call); one that fired, or a
+    /// workstation lock's forget that ran, while it showed dismisses it and
+    /// keeps the store locked ([`KeySlot::finish`]).
     pub fn unlock(&self, mut cancel: Cancel) -> Result<(), StoreError> {
+        let (ticket, outcome, forget_during) = {
+            let mut state = self.0.lock();
+            Self::missing(&state).map_err(StoreError::Unavailable)?;
+            let Some(ticket) = state.open.begin() else { return Ok(()) };
+            if cancel.has_fired() {
+                state.cancelled += 1;
+                return Err(StoreError::Dismissed);
+            }
+            state.shown += 1;
+            let outcome =
+                if state.prompts.len() > 1 { state.prompts.remove(0) } else { state.prompts.first().copied().unwrap_or(Outcome::Accept) };
+            (ticket, outcome, std::mem::take(&mut state.forget_during_prompt))
+        };
+        // The prompt shows with the state's lock released, so a workstation
+        // lock's forget can run meanwhile.
+        if forget_during {
+            self.forget();
+        }
         let mut state = self.0.lock();
-        Self::missing(&state).map_err(StoreError::Unavailable)?;
-        if !state.locked {
-            return Ok(());
-        }
-        state.shown += 1;
-        if cancel.has_fired() {
-            state.cancelled += 1;
-            return Err(StoreError::Dismissed);
-        }
-        let outcome = if state.prompts.len() > 1 { state.prompts.remove(0) } else { state.prompts.first().copied().unwrap_or(Outcome::Accept) };
         match outcome {
             Outcome::Accept => {
-                state.locked = false;
-                Ok(())
+                let cancelled = cancel.has_fired();
+                let kept = state.open.finish(ticket, (), cancelled);
+                if kept.is_err() {
+                    state.cancelled += 1;
+                }
+                kept
             }
             Outcome::Dismiss => Err(StoreError::Dismissed),
         }
@@ -191,7 +221,7 @@ impl StandIn {
     fn open(&self) -> Result<parking_lot::MutexGuard<'_, State>, StoreError> {
         let state = self.0.lock();
         Self::missing(&state).map_err(StoreError::Unavailable)?;
-        if state.locked {
+        if !state.open.is_held() {
             return Err(StoreError::Locked);
         }
         Ok(state)
@@ -207,7 +237,7 @@ impl StandIn {
     pub fn is_open(&self) -> Result<bool, StoreError> {
         let state = self.0.lock();
         Self::missing(&state).map_err(StoreError::Unavailable)?;
-        Ok(!state.locked)
+        Ok(state.open.is_held())
     }
 
     pub fn has_secrets(&self) -> Result<bool, StoreError> {
@@ -231,11 +261,11 @@ impl StandIn {
     }
 
     /// The workstation locked: the stand-in locks again, as Windows forgets
-    /// its key.
+    /// its key, and a prompt under way keeps nothing.
     pub fn forget(&self) {
         let mut state = self.0.lock();
         if state.unavailable.is_none() {
-            state.locked = true;
+            state.open.forget();
         }
     }
 }
@@ -294,10 +324,11 @@ mod tests {
         assert_eq!(store.prompts_shown(), 3);
     }
 
-    /// A prompt whose cancel fired (or whose canceller went) is dismissed,
-    /// and the store stays locked.
+    /// An unlock whose cancel fired (or whose canceller went) before its
+    /// prompt showed is dismissed without showing one, and the store stays
+    /// locked.
     #[test]
-    fn a_cancelled_prompt_is_dismissed() {
+    fn a_cancel_before_the_prompt_shows_dismisses_it_unshown() {
         let store = StandIn::new(Fixture::parse(r#"{"prompts": ["accept"]}"#).unwrap());
         let (canceller, cancel) = Cancel::pair();
         canceller.cancel();
@@ -305,9 +336,25 @@ mod tests {
         let (canceller, cancel) = Cancel::pair();
         drop(canceller);
         assert_eq!(store.unlock(cancel), Err(StoreError::Dismissed));
-        assert_eq!((store.prompts_shown(), store.prompts_cancelled()), (2, 2));
+        assert_eq!((store.prompts_shown(), store.prompts_cancelled()), (0, 2), "no prompt showed");
+        assert_eq!(store.is_open(), Ok(false));
         let (_canceller, cancel) = Cancel::pair();
         assert_eq!(store.unlock(cancel), Ok(()), "not fired: the prompt answers");
+        assert_eq!(store.prompts_shown(), 1);
+    }
+
+    /// B1 of the change's review: a workstation lock's forget that runs
+    /// while an accepted prompt is answering wins, and the store stays
+    /// locked.
+    #[test]
+    fn a_forget_while_the_prompt_shows_keeps_the_store_locked() {
+        let store = StandIn::new(Fixture::parse(r#"{"prompts": ["accept"], "secrets": {"openai": "sk-1"}}"#).unwrap());
+        store.forget_during_next_prompt();
+        let (_canceller, cancel) = Cancel::pair();
+        assert_eq!(store.unlock(cancel), Err(StoreError::Dismissed));
+        assert_eq!((store.prompts_shown(), store.prompts_cancelled()), (1, 1));
+        assert_eq!(store.is_open(), Ok(false));
+        assert_eq!(store.get_quietly(&name("openai")), Err(StoreError::Locked));
     }
 
     #[test]

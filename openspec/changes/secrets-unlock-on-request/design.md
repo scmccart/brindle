@@ -43,6 +43,8 @@ Why not keep the wait and only hold the prompt back? A start parked on a prompt 
 
 Each comes from a key or pointer action dispatched in a focused window. Nothing on a timer, a restore, a reconnect, or the instance pipe sends it. The model has no other route to `Prompt`, and its unit tests pin that: no event sequence without `UnlockAsked` yields `Prompt`.
 
+The model also enforces both halves of the rule rather than leaving them to the views (review S3). Whether the store holds a Brindle secret is a closed `Held::{Unknown, Empty, Secrets}`, and "not checked yet" is never read as "holds none" (types R1). The warning's, the palette's and the section's Unlock send `UnlockAsked`, which prompts only from `Locked { Secrets }`. The first secret's Save sends `FirstSecretAsked`, which prompts only from `Locked { Empty }`. From `Unknown`, either ask runs a check first: Unlock then waits to be offered, and the Save waits in `CheckingFirst`, whose check prompts only when it finds the store holding none. A no-store answer while a prompt shows cancels the prompt (review S2).
+
 ### 3. "The store holds a Brindle secret" without a prompt (seam)
 
 `OsStore::has_secrets() -> Result<bool, StoreError>` is added to every platform module (ports R4, R8):
@@ -60,6 +62,8 @@ The lock model gets `HoldsSecrets(bool)` and keeps it. `WindowWarning` and the p
 
 The prompt task is held as an abortable handle in `Secrets`, and the outcome is `UnlockFailed(Dismissed)`. A task verifies, on each platform, that cancelling closes the dialog. Where the platform can't close it, the manual check records that, and the result is still discarded.
 
+A lock can race an unlock whose prompt was just passed (review B1). So the entity fires the cancel before it spawns `forget`, and the unlock checks the cancel before each prompting call (on Windows, before `RequestCreateAsync`, before `RequestSignAsync`, and so between them). What the unlock gained is kept in a pure `KeySlot` with a generation that each `forget` bumps under the slot's mutex. The unlock takes the generation when it begins, and keeps its key only if no forget came since and its cancel hasn't fired. So no key outlives the lock, whichever runs first.
+
 ### 5. The Secrets section stops unlocking on write (shell)
 
 While locked, Set, Replace, and Delete are disabled, and the section shows Unlock. Save of a first secret into an empty store is the one write that prompts. It is the user's own action in the window, and the store can't be opened for it any other way. A write that finds the store locked by its provider fails with "secrets are locked" and keeps the form open. It no longer asks again.
@@ -69,7 +73,7 @@ While locked, Set, Replace, and Delete are disabled, and the section shows Unloc
 `brindle secret list` lists names with the no-prompt listing in decision 3.
 
 `set` and `rm` first try the store without a prompt:
-- **Linux:** an open collection.
+- **Linux:** an open collection. Its `CreateItem` and `Item.Delete` are called over raw zbus, not through `oo7`, which follows a prompt the provider answers with (review S4: the provider may lock the collection between the check and the call, or ask to confirm a deletion). Such a prompt is dismissed unshown, and the write answers locked. The value goes in Brindle's own encrypted session, through `oo7`'s `unstable` D-Bus types. No default collection counts as locked, never as open (review S6).
 - **Windows:** never, since a new process has no key.
 
 If that can't be done, they send the running instance a new request over the existing single-instance pipe: `Forward::Secret(SecretRequest::{Set { name, value }, Remove { name }})`.
@@ -77,7 +81,7 @@ If that can't be done, they send the running instance a new request over the exi
 - Otherwise it answers `error: secrets are locked; unlock them in Brindle`, and the CLI exits 1.
 - With no instance running, the CLI prints the same message.
 
-The pipe is already restricted to the user (process R5). The value travels in the request line, and the request's Debug redacts it, as protocol env maps do. An instance from before this change answers `usage:` to an unknown request, so the CLI exits 1 with the same "unlock in Brindle" message. The pipe is local and unreleased (process R4; the user's instances only).
+The pipe is already restricted to the user (process R5). The value travels in the request line, and the request's Debug redacts it, as protocol env maps do. An instance from before this change refuses the unknown `secret` kind by name, so the CLI exits 1 with the same "unlock in Brindle" message. A `usage:` answer from this version (a bad name) is passed through in its own words (review N2). The pipe is local and unreleased (process R4; the user's instances only).
 
 ### Layers
 

@@ -49,12 +49,12 @@ use windows::Win32::Security::Cryptography::{
 use windows::core::{HSTRING, PWSTR};
 use zeroize::Zeroizing;
 
-use std::future::{Future, IntoFuture};
-use std::pin::Pin;
+use std::future::IntoFuture;
 
 use futures::future::Either;
 
 use super::blob::{self, Sealed};
+use super::key_slot::KeySlot;
 use super::{Cancel, StoreError};
 use crate::secrets::lock::Unavailable;
 use crate::secrets::names::{SecretName, SecretValue};
@@ -63,12 +63,14 @@ use crate::secrets::names::{SecretName, SecretValue};
 type Key = Zeroizing<[u8; 32]>;
 
 pub struct OsStore {
-    key: Mutex<Option<Key>>,
+    /// The key an unlock derived, which a workstation lock's forget wins
+    /// against an unlock under way ([`KeySlot`]).
+    slot: Mutex<KeySlot<Key>>,
 }
 
 impl OsStore {
     pub fn new() -> Self {
-        Self { key: Mutex::new(None) }
+        Self { slot: Mutex::new(KeySlot::empty()) }
     }
 
     pub fn available(&self) -> Result<(), Unavailable> {
@@ -83,32 +85,37 @@ impl OsStore {
     /// its signature of the challenge: Hello asks for the PIN or a
     /// biometric. Returns at once while a key is kept. Once `cancel` fires,
     /// the Hello operation under way is cancelled and the answer is
-    /// [`StoreError::Dismissed`]. The key's lock isn't held meanwhile, so
-    /// the calls that need no key go on while Hello shows; the app asks for
-    /// one unlock at a time.
-    pub fn unlock(&self, cancel: Cancel) -> Result<(), StoreError> {
-        if self.key.lock().is_some() {
-            return Ok(());
+    /// [`StoreError::Dismissed`]; a cancel that fired before an operation
+    /// starts keeps it from starting, so no Hello dialog shows after a
+    /// workstation lock. The key's lock isn't held meanwhile, so the calls
+    /// that need no key go on while Hello shows; the app asks for one
+    /// unlock at a time. The key is kept only if no workstation lock's
+    /// forget came while Hello showed and the cancel hasn't fired
+    /// ([`KeySlot::finish`]).
+    pub fn unlock(&self, mut cancel: Cancel) -> Result<(), StoreError> {
+        let Some(ticket) = self.slot.lock().begin() else { return Ok(()) };
+        if cancel.has_fired() {
+            return Err(StoreError::Dismissed);
         }
         self.available().map_err(StoreError::Unavailable)?;
         let key = futures::executor::block_on(async {
-            let mut fired = std::pin::pin!(cancel.fired());
-            let credential = open_or_make(fired.as_mut()).await?;
-            let signature = sign(&credential, fired.as_mut()).await?;
+            let credential = open_or_make(&mut cancel).await?;
+            let signature = sign(&credential, &mut cancel).await?;
             sha256(&signature)
         })?;
-        *self.key.lock() = Some(key);
-        Ok(())
+        let mut slot = self.slot.lock();
+        let cancelled = cancel.has_fired();
+        slot.finish(ticket, key, cancelled)
     }
 
     /// The key an unlock derived.
     fn key(&self) -> Result<Key, StoreError> {
-        self.key.lock().clone().ok_or(StoreError::Locked)
+        self.slot.lock().key().cloned().ok_or(StoreError::Locked)
     }
 
     /// Whether an unlock's key is held.
     pub fn is_open(&self) -> Result<bool, StoreError> {
-        Ok(self.key.lock().is_some())
+        Ok(self.slot.lock().is_held())
     }
 
     /// Whether Credential Manager holds a target under Brindle's prefix:
@@ -220,21 +227,29 @@ impl OsStore {
         }
     }
 
-    /// The workstation locked: the derived key is wiped.
+    /// The workstation locked: the derived key is wiped, and an unlock
+    /// under way keeps none.
     pub fn forget(&self) {
-        self.key.lock().take();
+        self.slot.lock().forget();
     }
 }
 
-/// Waits for the Hello operation `op` unless `fired` resolves first: then
+/// [`StoreError::Dismissed`] once `cancel` has fired: asked right before
+/// each Hello operation starts.
+fn unless_fired(cancel: &mut Cancel) -> Result<(), StoreError> {
+    if cancel.has_fired() { Err(StoreError::Dismissed) } else { Ok(()) }
+}
+
+/// Waits for the Hello operation `op` unless `cancel` fires first: then
 /// `cancel_op` cancels it, which closes its dialog where Windows does, and
 /// the answer is [`StoreError::Dismissed`]. `op` is the operation itself,
 /// kept until it answers or is cancelled.
 async fn until_cancelled<T>(
     op: impl IntoFuture<Output = windows::core::Result<T>, IntoFuture: Unpin>,
     cancel_op: impl FnOnce() -> windows::core::Result<()>,
-    fired: Pin<&mut impl Future<Output = ()>>,
+    cancel: &mut Cancel,
 ) -> Result<windows::core::Result<T>, StoreError> {
+    let fired = std::pin::pin!(cancel.fired());
     match futures::future::select(op.into_future(), fired).await {
         Either::Left((answer, _)) => Ok(answer),
         Either::Right(((), _)) => {
@@ -247,8 +262,9 @@ async fn until_cancelled<T>(
 }
 
 /// Brindle's Hello key, opened, or made when there is none; the making,
-/// which verifies the person, is cancelled once `fired` resolves.
-async fn open_or_make(fired: Pin<&mut impl Future<Output = ()>>) -> Result<KeyCredential, StoreError> {
+/// which verifies the person, doesn't start once `cancel` has fired, and is
+/// cancelled when it fires meanwhile.
+async fn open_or_make(cancel: &mut Cancel) -> Result<KeyCredential, StoreError> {
     let name = HSTRING::from(blob::KEY_NAME);
     let failed = |what: &str, error: windows::core::Error| StoreError::Failed(format!("{what} the Windows Hello key: {error}"));
     let opened = KeyCredentialManager::OpenAsync(&name).and_then(|op| op.get()).map_err(|e| failed("opening", e))?;
@@ -259,10 +275,11 @@ async fn open_or_make(fired: Pin<&mut impl Future<Output = ()>>) -> Result<KeyCr
     if status != KeyCredentialStatus::NotFound {
         return Err(status_error(status));
     }
+    unless_fired(cancel)?;
     let making = KeyCredentialManager::RequestCreateAsync(&name, KeyCredentialCreationOption::FailIfExists)
         .map_err(|e| failed("making", e))?;
     let kept = making.clone();
-    let made = until_cancelled(making, move || kept.Cancel(), fired).await?.map_err(|e| failed("making", e))?;
+    let made = until_cancelled(making, move || kept.Cancel(), cancel).await?.map_err(|e| failed("making", e))?;
     match made.Status().map_err(|e| failed("making", e))? {
         KeyCredentialStatus::Success => made.Credential().map_err(|e| failed("making", e)),
         other => Err(status_error(other)),
@@ -284,13 +301,16 @@ fn status_error(status: KeyCredentialStatus) -> StoreError {
 }
 
 /// The key's signature of the challenge: Hello asks for the PIN or a
-/// biometric, and is cancelled once `fired` resolves.
-async fn sign(credential: &KeyCredential, fired: Pin<&mut impl Future<Output = ()>>) -> Result<Zeroizing<Vec<u8>>, StoreError> {
+/// biometric. It doesn't start once `cancel` has fired (on first use,
+/// between the making's prompt and this one), and is cancelled when it
+/// fires meanwhile.
+async fn sign(credential: &KeyCredential, cancel: &mut Cancel) -> Result<Zeroizing<Vec<u8>>, StoreError> {
     let failed = |error: windows::core::Error| StoreError::Failed(format!("signing with the Windows Hello key: {error}"));
     let challenge = buffer(blob::CHALLENGE).map_err(failed)?;
+    unless_fired(cancel)?;
     let signing = credential.RequestSignAsync(&challenge).map_err(failed)?;
     let kept = signing.clone();
-    let signed = until_cancelled(signing, move || kept.Cancel(), fired).await?.map_err(failed)?;
+    let signed = until_cancelled(signing, move || kept.Cancel(), cancel).await?.map_err(failed)?;
     match signed.Status().map_err(failed)? {
         KeyCredentialStatus::Success => bytes_of(&signed.Result().map_err(failed)?).map_err(failed),
         other => Err(status_error(other)),

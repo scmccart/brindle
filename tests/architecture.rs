@@ -1478,6 +1478,7 @@ const PURE_MODULES: &[&str] = &[
     "src/secrets/lock.rs",
     "src/secrets/notices.rs",
     "src/secrets/store/blob.rs",
+    "src/secrets/store/key_slot.rs",
     "src/zone_feed/events.rs",
     "src/terminal/keys.rs",
     "src/terminal/mouse.rs",

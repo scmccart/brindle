@@ -400,15 +400,7 @@ async fn on_open_store<T: Send + 'static>(
         Write::Delete => this.update(cx, |_, cx| Secrets::open(cx)).map_err(|_| gone())??,
     };
     let outcome = cx.background_executor().spawn(async move { call(&store) }).await;
-    let found_locked = matches!(outcome, Err(StoreError::Locked));
-    this.update(cx, |_, cx| {
-        if found_locked {
-            Secrets::store_found_locked(cx);
-        } else {
-            Secrets::ask_recheck(cx);
-        }
-    })
-    .map_err(|_| gone())?;
+    this.update(cx, |_, cx| Secrets::written(&outcome, cx)).map_err(|_| gone())?;
     outcome
 }
 
@@ -560,9 +552,11 @@ impl SettingsDialog {
                 let secrets = secrets.read(cx);
                 let of = match secrets.state() {
                     LockState::Unlocked { .. } => ListFor::Open,
-                    LockState::Locked { .. } | LockState::Unlocking { .. } | LockState::Unavailable(_) | LockState::Finding(_) => {
-                        ListFor::Locked
-                    }
+                    LockState::Locked { .. }
+                    | LockState::Unlocking { .. }
+                    | LockState::Unavailable(_)
+                    | LockState::Finding(_)
+                    | LockState::CheckingFirst => ListFor::Locked,
                 };
                 (of, secrets.store().clone())
             };
