@@ -18,11 +18,19 @@ No start, restore, reconnect, timer, request from another process, or `brindle s
 - **THEN** no prompt appears, and the agent starts without the secret
 
 ### Requirement: Unlock is offered only with secrets set
-Brindle SHALL check whether the store holds any Brindle secret without showing a prompt. While the store holds none, Brindle SHALL show no locked warning and offer no Unlock. Mappings to a missing secret SHALL report the secret as missing.
+Brindle SHALL check whether the store holds any Brindle secret without a prompt, and SHALL NOT search a locked Linux keyring. It SHALL use a listing where one can't prompt; else a saved flag, the outcome of the last listing of the open store (no names or values); else whether the config maps a secret. While none is held, or it isn't known, Brindle SHALL show no locked warning and offer no Unlock. Mappings to a missing secret SHALL report the secret as missing.
 
 #### Scenario: No secrets set
-- **WHEN** the store holds no Brindle secret, the store is locked, and the user opens a tab whose profile maps `OPENAI_API_KEY` to `openai`
+- **WHEN** the store holds no Brindle secret, which a listing of it or the saved flag shows, the store is locked, and the user opens a tab whose profile maps `OPENAI_API_KEY` to `openai`
 - **THEN** no prompt appears, no window warning appears, the palette doesn't offer Unlock Secrets, and the terminal says `OPENAI_API_KEY` isn't set because the secret `openai` doesn't exist
+
+#### Scenario: Locked keyring never searched
+- **WHEN** the Linux keyring is locked, its provider would answer a search with an unlock window, the saved flag says a Brindle secret is held, and a session restore starts a tab that maps one
+- **THEN** Brindle reads the collection's locked state without searching it, no prompt appears, and the window warning offers Unlock
+
+#### Scenario: No flag saved yet
+- **WHEN** the Linux keyring is locked and no flag is saved
+- **THEN** the window warning offers Unlock if the config maps a secret, and otherwise nothing offers Unlock
 
 ### Requirement: A workstation lock cancels a showing prompt
 When the workstation locks while an unlock prompt shows, Brindle SHALL cancel the prompt, close its dialog where the platform allows, and treat the unlock as dismissed.

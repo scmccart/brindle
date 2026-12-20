@@ -1003,10 +1003,11 @@ fn parse_args() -> Args {
 }
 
 /// Hands `brindle secret set` or `rm` to the running Brindle, when the
-/// store was locked (OpenSpec change `secrets-unlock-on-request`, decision
-/// 5). A free session lock means no instance runs: taking it for a moment
-/// says so without the hand-off's wait for one that is starting.
-fn hand_secret_off(request: &secrets::cli::SecretRequest) -> secrets::cli::HandedOff {
+/// store was locked, or `list`, where a locked store isn't listed (OpenSpec
+/// change `secrets-unlock-on-request`, decision 6 and review S5). A free
+/// session lock means no instance runs: taking it for a moment says so
+/// without the hand-off's wait for one that is starting.
+fn hand_secret_off(request: &secrets::cli::SecretAsk) -> secrets::cli::HandedOff {
     let Ok(dir) = launch_state_dir() else { return secrets::cli::HandedOff::NoInstance };
     match session::Lock::acquire(&dir) {
         Ok(_free) => secrets::cli::HandedOff::NoInstance,
@@ -1034,7 +1035,9 @@ fn run_secret(command: &secrets::cli::SecretCommand) -> i32 {
     let switch = std::env::var(secrets::store::stand_in::SWITCH).ok();
     #[cfg(not(debug_assertions))]
     let switch: Option<String> = None;
-    let store = match secrets::store::Store::for_run(cfg!(debug_assertions), switch.as_deref()) {
+    let state_dir = launch_state_dir().ok();
+    let flag = |name| held_flag(state_dir.as_deref(), name);
+    let store = match secrets::store::Store::for_run(cfg!(debug_assertions), switch.as_deref(), flag) {
         Ok(store) => store,
         Err(error) => {
             eprintln!("brindle: {error}");
@@ -1770,12 +1773,27 @@ fn take_launches(
         while let Some(Forwarded { request, listing, reply }) = requests.next().await {
             // `brindle secret`: carried out while secrets are unlocked, off
             // the UI thread; nothing opens and the window stays where it is.
-            if let Ok(instance::Forward::Secret(secret)) = request.asked() {
-                let carried = cx.update(|cx| secrets::Secrets::carry_out(secret, cx));
-                let done =
-                    carried.await.unwrap_or_else(|_| Err(secrets::store::StoreError::Failed("secrets were shut down".into())));
-                reply.send(instance::secret_reply(done)).ok();
-                continue;
+            let shut_down = || secrets::store::StoreError::Failed("secrets were shut down".into());
+            match request.asked() {
+                Ok(instance::Forward::Secret(secrets::cli::SecretAsk::Write(secret))) => {
+                    let carried = cx.update(|cx| secrets::Secrets::carry_out(secret, cx));
+                    let done = carried.await.unwrap_or_else(|_| Err(shut_down()));
+                    reply.send(instance::secret_reply(done)).ok();
+                    continue;
+                }
+                Ok(instance::Forward::Secret(secrets::cli::SecretAsk::List)) => {
+                    let listing = cx.update(secrets::Secrets::list_for_request);
+                    let listed = listing.await.unwrap_or_else(|_| Err(shut_down()));
+                    reply.send(instance::list_reply(listed)).ok();
+                    continue;
+                }
+                Ok(
+                    instance::Forward::Raise
+                    | instance::Forward::Terminal(_)
+                    | instance::Forward::Agent(_)
+                    | instance::Forward::Attach(_),
+                )
+                | Err(_) => {}
             }
             let answer = window
                 .update(cx, |ws, window, cx| {
@@ -1957,18 +1975,34 @@ fn fault_switches() -> &'static [&'static str] {
     }
 }
 
+/// The saved "holds a Brindle secret" flag (OpenSpec change
+/// `secrets-unlock-on-request`, review S5): the file `name` in `state_dir`,
+/// written as the other state files are (private, in one step); in memory
+/// with no state directory.
+fn held_flag(state_dir: Option<&Path>, name: &'static str) -> secrets::store::held_flag::HeldFlag {
+    match state_dir {
+        Some(dir) => {
+            let file = session::StateFile::new(dir.to_path_buf(), name);
+            let path = file.path();
+            secrets::store::held_flag::HeldFlag::file(path, move |text| file.write(text, file.ticket()))
+        }
+        None => secrets::store::held_flag::HeldFlag::memory(None),
+    }
+}
+
 /// Installs the instance's secrets (OpenSpec change `env-secrets`): over
 /// the operating system's store, or the `BRINDLE_TEST_SECRET_STORE`
 /// stand-in in a debug build, which alone reads it (`process R20`). The
 /// stand-in's run hears no real workstation lock, only the
 /// `simulate_workstation_lock` action. A fixture that can't be read ends
 /// the run, so a case never runs against the real store by mistake.
-fn install_secrets(cx: &mut App) {
+fn install_secrets(state_dir: Option<&Path>, cx: &mut App) {
     #[cfg(debug_assertions)]
     let switch = std::env::var(secrets::store::stand_in::SWITCH).ok();
     #[cfg(not(debug_assertions))]
     let switch: Option<String> = None;
-    let store = match secrets::store::Store::for_run(cfg!(debug_assertions), switch.as_deref()) {
+    let flag = |name| held_flag(state_dir, name);
+    let store = match secrets::store::Store::for_run(cfg!(debug_assertions), switch.as_deref(), flag) {
         Ok(store) => store,
         Err(error) => {
             console_output();
@@ -2284,7 +2318,9 @@ fn session_lock(state_dir: &Path, args: &Args) -> Option<session::Lock> {
                 std::process::exit(1);
             }
             let refused = match instance::forward(state_dir, &request) {
-                Ok(instance::Answer::Accepted) => std::process::exit(0),
+                // A launch asks for no list; a list answer took it all the
+                // same.
+                Ok(instance::Answer::Accepted | instance::Answer::Listed(_)) => std::process::exit(0),
                 Ok(instance::Answer::Usage(why)) => {
                     console_output();
                     eprintln!("brindle: {why}");
@@ -2475,7 +2511,7 @@ fn main() {
         Settings::apply_ui_theme(cx);
         apply_icon_theme(cx);
         notify::Notifier::init(desktop_stand_in.is_some(), cx);
-        install_secrets(cx);
+        install_secrets(state_dir.as_deref(), cx);
         // The one stepped clock every spinner and shimmer follows.
         cx.set_global(motion::Motion::default());
         bind_keys(cx);

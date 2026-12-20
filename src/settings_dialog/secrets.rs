@@ -40,7 +40,7 @@ use super::secrets_model::{self, Dialog as Open, FormProblem, ListFor, Row, Stor
 use super::{Btn, Section, SettingsDialog, SettingsConfirm, field_name};
 use crate::pointer_hook::HitName;
 use crate::secrets::Secrets;
-use crate::secrets::lock::{LockState, Unavailable};
+use crate::secrets::lock::{Held, LockState, Unavailable};
 use crate::secrets::names::{SecretName, SecretValue};
 use crate::secrets::store::{Store, StoreError};
 
@@ -572,7 +572,8 @@ impl SettingsDialog {
             let listed = listing.await;
             this.update(cx, |this, cx| {
                 this.secrets_listing = None;
-                this.model.secrets.set_store(secrets_model::after_listing(of, listed));
+                let held = Secrets::global(cx).map_or(Held::Unknown, |secrets| secrets.read(cx).state().held());
+                this.model.secrets.set_store(secrets_model::after_listing(of, listed, held));
                 cx.notify();
             })
             .ok();
@@ -653,7 +654,11 @@ impl SettingsDialog {
                 .description(match state.store() {
                     StoreView::Unlocking => "Waiting for the unlock prompt.",
                     StoreView::Reading => "Reading the store.",
-                    StoreView::Listed(_) | StoreView::Locked(_) | StoreView::Unavailable(_) | StoreView::Failed(_) => {
+                    StoreView::Listed(_)
+                    | StoreView::Locked(_)
+                    | StoreView::Unlisted(_)
+                    | StoreView::Unavailable(_)
+                    | StoreView::Failed(_) => {
                         "Set a secret, then map a variable to its name in a profile, a remote, or the global mappings."
                     }
                 })
@@ -679,7 +684,13 @@ impl SettingsDialog {
                 Alert::new("secrets-locked", "Secrets are locked")
                     .description("Programs start without them. Unlock to set, replace or delete secrets, and to give them to the next start."),
             ),
-            StoreView::Locked(_) => None,
+            // Not listed while locked (review S5): held by the saved flag
+            // or the config.
+            StoreView::Unlisted(Held::Secrets) => Some(
+                Alert::new("secrets-locked", "Secrets are locked")
+                    .description("Programs start without them. Unlock to see, set, replace or delete secrets, and to give them to the next start."),
+            ),
+            StoreView::Locked(_) | StoreView::Unlisted(Held::Empty | Held::Unknown) => None,
             StoreView::Unlocking => Some(Alert::new("secrets-unlocking", "Waiting for the unlock prompt")),
             StoreView::Reading | StoreView::Listed(_) => None,
         };

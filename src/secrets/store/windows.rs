@@ -17,7 +17,7 @@
 //!   each prompting operation, and once its [`Cancel`] fires (a workstation
 //!   lock) it calls the operation's `Cancel` and answers dismissed. Every
 //!   other call works without the key or answers [`StoreError::Locked`]:
-//!   `is_open`, `has_secrets` and `list` need none, and reading, writing
+//!   `is_open` and `list` need none, and reading, writing
 //!   and deleting need the key an unlock derived, so a new process (`brindle
 //!   secret`) never has it.
 //! - **Values:** `BCryptEncrypt` with AES-GCM and a fresh 12-byte nonce per
@@ -118,14 +118,9 @@ impl OsStore {
         Ok(self.slot.lock().is_held())
     }
 
-    /// Whether Credential Manager holds a target under Brindle's prefix:
-    /// no Hello.
-    pub fn has_secrets(&self) -> Result<bool, StoreError> {
-        Ok(!self.list()?.is_empty())
-    }
-
     /// Lists the targets under Brindle's prefix. Reads no value, and needs
-    /// no unlock.
+    /// no unlock: `CredEnumerateW` never prompts, so a locked store is
+    /// listed too (review S5 of `secrets-unlock-on-request`).
     pub fn list(&self) -> Result<Vec<SecretName>, StoreError> {
         let filter = HSTRING::from(format!("{}*", blob::TARGET_PREFIX));
         let mut count = 0u32;

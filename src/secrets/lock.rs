@@ -2,7 +2,7 @@
 //! decision 2, and `secrets-unlock-on-request`): its state, the events
 //! that move it and the effects each move asks of the shell ([`step`]),
 //! and how the store's answers read to it ([`unlock_event`],
-//! [`check_event`], [`after_read`]).
+//! [`check_events`], [`after_read`]).
 //!
 //! A prompt follows only the person's ask: [`LockEvent::UnlockAsked`]
 //! while the locked store is known to hold a Brindle secret, or
@@ -11,6 +11,12 @@
 //! the check's answer then prompts or not. Starts read the store without a
 //! prompt ([`read_plan`]), and go without their secrets when it is locked.
 //! No other route leads to [`Effect::Prompt`], and the tests pin that.
+//!
+//! Whether the store holds a Brindle secret is [`held_of`] (review S5): a
+//! listing says, where one can't prompt; a locked Linux keyring is never
+//! searched, so the flag the last listing saved says, else whether the
+//! config maps a secret, else it is [`Held::Unknown`], which warns of
+//! nothing and offers no Unlock.
 //!
 //! Pure and GPUI-free: the `Secrets` entity feeds it events and applies
 //! the effects (`fcis R1`). Every state handles every event, with no
@@ -77,6 +83,41 @@ impl Held {
     pub fn of(holds_secrets: bool) -> Self {
         if holds_secrets { Self::Secrets } else { Self::Empty }
     }
+
+    /// What is known once a check found `found`: a check that couldn't
+    /// tell keeps what was known before.
+    fn learned(self, found: Held) -> Held {
+        match found {
+            Held::Unknown => self,
+            Held::Empty | Held::Secrets => found,
+        }
+    }
+}
+
+/// What a look at the store without a prompt saw of whether it holds a
+/// Brindle secret (review S5). A locked store is never searched where a
+/// search could prompt (Linux, where a provider may answer `SearchItems`
+/// with its own unlock dialog): it is only seen locked, with the flag the
+/// last listing of the open store saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seen {
+    /// The store was listed (open, or a platform that lists a locked store
+    /// without a prompt), holding a Brindle secret or not.
+    Listed { holds_secrets: bool },
+    /// The store was locked and not listed; the saved flag, if any.
+    Locked { flag: Option<bool> },
+}
+
+/// Whether the store holds a Brindle secret, from what a look `seen`: the
+/// listing; else the saved flag; else, when the config maps any secret
+/// (`config_maps`), as if one is held; else not known, which warns of
+/// nothing and offers no Unlock (review S5).
+pub fn held_of(seen: Seen, config_maps: bool) -> Held {
+    match seen {
+        Seen::Listed { holds_secrets } | Seen::Locked { flag: Some(holds_secrets) } => Held::of(holds_secrets),
+        Seen::Locked { flag: None } if config_maps => Held::Secrets,
+        Seen::Locked { flag: None } => Held::Unknown,
+    }
 }
 
 /// The lock's state. `held` is whether the store holds any Brindle secret
@@ -136,8 +177,9 @@ pub enum LockEvent {
     /// tried it.
     NoStore(Unavailable),
     /// A check without a prompt found the store, holding a Brindle secret
-    /// or not.
-    HoldsSecrets(bool),
+    /// or not, or (a locked store with no saved flag and no secret mapped,
+    /// [`held_of`]) without telling which.
+    HoldsSecrets(Held),
     /// The settings' Secrets section opened, or a secret was set or
     /// deleted: check again, without a prompt, for the store and whether
     /// it holds a Brindle secret.
@@ -189,6 +231,15 @@ impl LockState {
     /// The state a run starts in, before its first check.
     pub const START: Self = Self::Locked { held: Held::Unknown };
 
+    /// What the lock knows of whether the store holds a Brindle secret;
+    /// not known in the states that don't keep it.
+    pub fn held(&self) -> Held {
+        match self {
+            Self::Locked { held } | Self::Unlocking { held } | Self::Unlocked { held } => *held,
+            Self::Unavailable(_) | Self::Finding(_) | Self::CheckingFirst => Held::Unknown,
+        }
+    }
+
     /// Whether the command palette and the window warning offer Unlock
     /// Secrets: while locked with a Brindle secret known to be in the
     /// store and no prompt showing, or while the store isn't there for a
@@ -239,9 +290,11 @@ pub fn step(state: LockState, event: LockEvent) -> (LockState, Vec<Effect>) {
         // Found at a check, before any start went without: no warning yet.
         (Locked { .. }, LockEvent::NoStore(why)) => (Missing(why), Vec::new()),
         // Every Brindle secret deleted: nothing to unlock, nothing to warn.
-        (Locked { .. }, LockEvent::HoldsSecrets(holds_secrets)) => {
-            let effects = if holds_secrets { Vec::new() } else { vec![ClearWarning] };
-            (Locked { held: Held::of(holds_secrets) }, effects)
+        // A check that couldn't tell keeps what was known.
+        (Locked { held }, LockEvent::HoldsSecrets(found)) => {
+            let held = held.learned(found);
+            let effects = if held == Held::Empty { vec![ClearWarning] } else { Vec::new() };
+            (Locked { held }, effects)
         }
         (state @ Locked { .. }, LockEvent::RecheckAsked) => (state, vec![Check]),
         (Locked { held }, LockEvent::Read(ReadFound::Open)) => (Unlocked { held }, vec![ClearWarning]),
@@ -261,7 +314,7 @@ pub fn step(state: LockState, event: LockEvent) -> (LockState, Vec<Effect>) {
         (Unlocking { .. }, LockEvent::NoStore(why)) => {
             (Missing(why.clone()), vec![CancelPrompt, Warn(WindowWarning::Unavailable(why))])
         }
-        (Unlocking { .. }, LockEvent::HoldsSecrets(holds_secrets)) => (Unlocking { held: Held::of(holds_secrets) }, Vec::new()),
+        (Unlocking { held }, LockEvent::HoldsSecrets(found)) => (Unlocking { held: held.learned(found) }, Vec::new()),
         // No prompt survives a workstation lock: it is cancelled, and ends
         // as a dismissed one would.
         (Unlocking { held }, LockEvent::WorkstationLocked) => {
@@ -275,7 +328,7 @@ pub fn step(state: LockState, event: LockEvent) -> (LockState, Vec<Effect>) {
             LockEvent::UnlockAsked | LockEvent::FirstSecretAsked | LockEvent::UnlockSucceeded | LockEvent::UnlockFailed(_),
         ) => (state, Vec::new()),
         (Unlocked { .. }, LockEvent::NoStore(why)) => (Missing(why.clone()), vec![Warn(WindowWarning::Unavailable(why))]),
-        (Unlocked { .. }, LockEvent::HoldsSecrets(holds_secrets)) => (Unlocked { held: Held::of(holds_secrets) }, Vec::new()),
+        (Unlocked { held }, LockEvent::HoldsSecrets(found)) => (Unlocked { held: held.learned(found) }, Vec::new()),
         (state @ Unlocked { .. }, LockEvent::RecheckAsked) => (state, vec![Check]),
         (state @ Unlocked { .. }, LockEvent::Read(ReadFound::Open)) => (state, Vec::new()),
         // The provider locked the store itself, or Windows forgot its key.
@@ -301,7 +354,7 @@ pub fn step(state: LockState, event: LockEvent) -> (LockState, Vec<Effect>) {
             | LockEvent::WorkstationLocked,
         ) => (state, Vec::new()),
         (Missing(_), LockEvent::NoStore(why)) => (Missing(why), Vec::new()),
-        (Missing(_), LockEvent::HoldsSecrets(holds_secrets)) => (Locked { held: Held::of(holds_secrets) }, vec![ClearWarning]),
+        (Missing(_), LockEvent::HoldsSecrets(held)) => (Locked { held }, vec![ClearWarning]),
         // It answered, so it is there after all; whether it holds a secret
         // is checked when next needed.
         (Missing(_), LockEvent::Read(ReadFound::Open)) => (Unlocked { held: Held::Unknown }, vec![ClearWarning]),
@@ -319,8 +372,9 @@ pub fn step(state: LockState, event: LockEvent) -> (LockState, Vec<Effect>) {
             | LockEvent::UnlockSucceeded
             | LockEvent::UnlockFailed(_),
         ) => (state, Vec::new()),
-        (Finding(_), LockEvent::HoldsSecrets(true)) => (Unlocking { held: Held::Secrets }, vec![ClearWarning, Prompt]),
-        (Finding(_), LockEvent::HoldsSecrets(false)) => (Locked { held: Held::Empty }, vec![ClearWarning]),
+        (Finding(_), LockEvent::HoldsSecrets(Held::Secrets)) => (Unlocking { held: Held::Secrets }, vec![ClearWarning, Prompt]),
+        // None, or not known (review S5): nothing to prompt for.
+        (Finding(_), LockEvent::HoldsSecrets(held @ (Held::Empty | Held::Unknown))) => (Locked { held }, vec![ClearWarning]),
         (Finding(_), LockEvent::NoStore(why) | LockEvent::Read(ReadFound::NoStore(why))) => {
             (Missing(why.clone()), vec![Warn(WindowWarning::Unavailable(why))])
         }
@@ -344,9 +398,13 @@ pub fn step(state: LockState, event: LockEvent) -> (LockState, Vec<Effect>) {
             | LockEvent::UnlockFailed(_)
             | LockEvent::Read(ReadFound::Locked { held: Held::Empty | Held::Unknown }),
         ) => (state, Vec::new()),
-        (CheckingFirst, LockEvent::HoldsSecrets(false)) => (Unlocking { held: Held::Empty }, vec![Prompt]),
+        // None, or not known: a locked store that can't be searched, with
+        // no saved flag and no secret mapped (review S5). The Save is the
+        // person's own, and it is the only way such a store gets its first
+        // secret.
+        (CheckingFirst, LockEvent::HoldsSecrets(held @ (Held::Empty | Held::Unknown))) => (Unlocking { held }, vec![Prompt]),
         // It holds one: the Save is refused, and the section offers Unlock.
-        (CheckingFirst, LockEvent::HoldsSecrets(true)) => (Locked { held: Held::Secrets }, Vec::new()),
+        (CheckingFirst, LockEvent::HoldsSecrets(Held::Secrets)) => (Locked { held: Held::Secrets }, Vec::new()),
         // A start went without, and it holds one.
         (CheckingFirst, LockEvent::Read(ReadFound::Locked { held: Held::Secrets })) => {
             (Locked { held: Held::Secrets }, vec![Warn(WindowWarning::Locked(None))])
@@ -390,19 +448,25 @@ fn unusable(error: StoreError) -> Unavailable {
 pub struct Found {
     /// Open already (a keyring unlocked at login, a key still held).
     pub open: bool,
-    pub holds_secrets: bool,
+    /// What the look saw of whether it holds a Brindle secret.
+    pub seen: Seen,
 }
 
 /// What a check without a prompt is to the lock: whether the store is
 /// there (`available`) and, when it is, whether it is open and holds a
-/// Brindle secret (`look`). An open store is told first, so a check an
-/// Unlock started finds nothing to prompt for.
-pub fn check_events(available: Result<(), Unavailable>, look: impl FnOnce() -> Result<Found, StoreError>) -> Vec<LockEvent> {
+/// Brindle secret (`look`, read with [`held_of`] and `config_maps`,
+/// whether the config maps any secret). An open store is told first, so a
+/// check an Unlock started finds nothing to prompt for.
+pub fn check_events(
+    available: Result<(), Unavailable>,
+    config_maps: bool,
+    look: impl FnOnce() -> Result<Found, StoreError>,
+) -> Vec<LockEvent> {
     match available.map(|()| look()) {
         Err(why) => vec![LockEvent::NoStore(why)],
-        Ok(Ok(Found { open, holds_secrets })) => {
+        Ok(Ok(Found { open, seen })) => {
             let open = open.then_some(LockEvent::Read(ReadFound::Open));
-            open.into_iter().chain([LockEvent::HoldsSecrets(holds_secrets)]).collect()
+            open.into_iter().chain([LockEvent::HoldsSecrets(held_of(seen, config_maps))]).collect()
         }
         Ok(Err(error)) => vec![LockEvent::NoStore(unusable(error))],
     }
@@ -436,15 +500,17 @@ pub fn read_plan(state: &LockState) -> ReadPlan {
 pub enum Read {
     /// A check first found no store.
     NoStore(Unavailable),
-    /// Each secret's lookup without a prompt; `holds`, whether the store
-    /// holds any Brindle secret, asked when a check came first or a lookup
-    /// found the store locked (`None` otherwise).
-    Looked { looked_up: BTreeMap<SecretName, Lookup>, holds: Option<Result<bool, StoreError>>, checked: bool },
+    /// Each secret's lookup without a prompt; `holds`, what a look saw of
+    /// whether the store holds any Brindle secret, asked when a check came
+    /// first or a lookup found the store locked (`None` otherwise).
+    Looked { looked_up: BTreeMap<SecretName, Lookup>, holds: Option<Result<Seen, StoreError>>, checked: bool },
 }
 
 /// What a start gets from its `read`, and what the read tells the lock. A
 /// read that found the store locked while it holds no Brindle secret is a
-/// missing secret: no Unlock would give it.
+/// missing secret: no Unlock would give it. A start wants a secret only
+/// because the config maps one, so a locked store with no saved flag
+/// counts as holding one ([`held_of`]).
 pub fn after_read(wanted: &[(EnvVar, SecretName)], read: Read) -> (Resolved, Vec<LockEvent>) {
     let (looked_up, holds, checked) = match read {
         Read::NoStore(why) => {
@@ -458,7 +524,7 @@ pub fn after_read(wanted: &[(EnvVar, SecretName)], read: Read) -> (Resolved, Vec
             let resolved = plan::without(wanted, &UnsetReason::Unavailable(why.clone()));
             return (resolved, vec![LockEvent::Read(ReadFound::NoStore(why))]);
         }
-        Some(Ok(holds)) => Some(holds),
+        Some(Ok(seen)) => Some(held_of(seen, !wanted.is_empty())),
         None => None,
     };
     let mut events: Vec<LockEvent> = holds.filter(|_| checked).map(LockEvent::HoldsSecrets).into_iter().collect();
@@ -469,7 +535,7 @@ pub fn after_read(wanted: &[(EnvVar, SecretName)], read: Read) -> (Resolved, Vec
     let open = looked_up.values().any(|lookup| matches!(lookup, Lookup::Found(_) | Lookup::Missing));
     // A lookup found it locked; whether it holds a secret is what the read
     // asked, or unknown when it didn't.
-    let held = holds.map_or(Held::Unknown, Held::of);
+    let held = holds.unwrap_or(Held::Unknown);
     let found = if let Some(why) = no_store {
         Some(ReadFound::NoStore(why))
     } else if plan::found_locked(&looked_up) {
@@ -574,6 +640,7 @@ mod tests {
     const EMPTY: LockState = LockState::Locked { held: Held::Empty };
     const UNKNOWN: LockState = LockState::Locked { held: Held::Unknown };
     const EVERY_HELD: [Held; 3] = [Held::Unknown, Held::Empty, Held::Secrets];
+    const LISTED_SECRETS: Seen = Seen::Listed { holds_secrets: true };
 
     fn every_state() -> Vec<LockState> {
         let mut states = Vec::new();
@@ -604,9 +671,8 @@ mod tests {
             LockEvent::Read(ReadFound::Open),
             LockEvent::Read(ReadFound::NoStore(Unavailable::NoSecretService)),
             LockEvent::WorkstationLocked,
-            LockEvent::HoldsSecrets(false),
-            LockEvent::HoldsSecrets(true),
         ];
+        events.extend(EVERY_HELD.map(LockEvent::HoldsSecrets));
         events.extend(EVERY_HELD.map(|held| LockEvent::Read(ReadFound::Locked { held })));
         events
     }
@@ -656,9 +722,9 @@ mod tests {
                 let allowed = matches!(
                     (&state, &event),
                     (LockState::Locked { held: Held::Secrets }, LockEvent::UnlockAsked)
-                        | (LockState::Finding(_), LockEvent::HoldsSecrets(true))
+                        | (LockState::Finding(_), LockEvent::HoldsSecrets(Held::Secrets))
                         | (LockState::Locked { held: Held::Empty }, LockEvent::FirstSecretAsked)
-                        | (LockState::CheckingFirst, LockEvent::HoldsSecrets(false))
+                        | (LockState::CheckingFirst, LockEvent::HoldsSecrets(Held::Empty | Held::Unknown))
                 );
                 assert_eq!(prompted, allowed, "{state:?} + {event:?}");
             }
@@ -702,7 +768,7 @@ mod tests {
         let (state, effects) = run(EMPTY, vec![LockEvent::FirstSecretAsked, LockEvent::UnlockFailed(UnlockFailure::Dismissed)]);
         assert_eq!((state, effects), (EMPTY, vec![Effect::Prompt, Effect::ClearWarning]));
         // Every secret deleted while a warning showed: it goes.
-        assert_eq!(step(HELD, LockEvent::HoldsSecrets(false)), (EMPTY, vec![Effect::ClearWarning]));
+        assert_eq!(step(HELD, LockEvent::HoldsSecrets(Held::Empty)), (EMPTY, vec![Effect::ClearWarning]));
     }
 
     /// With secrets held, a start's locked read warns with Unlock, and
@@ -734,16 +800,16 @@ mod tests {
         assert_eq!(step(checking.clone(), LockEvent::FirstSecretAsked), (LockState::CheckingFirst, Vec::new()));
         // It holds none: the prompt.
         assert_eq!(
-            step(checking.clone(), LockEvent::HoldsSecrets(false)),
+            step(checking.clone(), LockEvent::HoldsSecrets(Held::Empty)),
             (LockState::Unlocking { held: Held::Empty }, vec![Effect::Prompt])
         );
         // It holds one: refused, with no prompt, and the section offers
         // Unlock.
-        let (state, effects) = step(checking.clone(), LockEvent::HoldsSecrets(true));
+        let (state, effects) = step(checking.clone(), LockEvent::HoldsSecrets(Held::Secrets));
         assert_eq!((state.clone(), effects), (HELD, Vec::new()));
-        assert_eq!(waiter_answer(&state, &LockEvent::HoldsSecrets(true)), Some(Err(StoreError::Locked)));
+        assert_eq!(waiter_answer(&state, &LockEvent::HoldsSecrets(Held::Secrets)), Some(Err(StoreError::Locked)));
         // Open already: the Save writes.
-        let open = check_events(Ok(()), || Ok(Found { open: true, holds_secrets: true }));
+        let open = check_events(Ok(()), false, || Ok(Found { open: true, seen: LISTED_SECRETS }));
         let (state, effects) = run(checking.clone(), open);
         assert_eq!(state, LockState::Unlocked { held: Held::Secrets });
         assert!(!effects.contains(&Effect::Prompt));
@@ -812,14 +878,14 @@ mod tests {
             assert_eq!((finding.clone(), effects), (LockState::Finding(why.clone()), vec![Effect::Check]));
             assert!(!finding.offers_unlock());
             assert_eq!(
-                step(finding.clone(), LockEvent::HoldsSecrets(true)),
+                step(finding.clone(), LockEvent::HoldsSecrets(Held::Secrets)),
                 (LockState::Unlocking { held: Held::Secrets }, vec![Effect::ClearWarning, Effect::Prompt])
             );
-            assert_eq!(step(finding.clone(), LockEvent::HoldsSecrets(false)), (EMPTY, vec![Effect::ClearWarning]));
+            assert_eq!(step(finding.clone(), LockEvent::HoldsSecrets(Held::Empty)), (EMPTY, vec![Effect::ClearWarning]));
             let (state, effects) = step(finding, LockEvent::NoStore(why.clone()));
             assert_eq!((state, effects), (missing.clone(), vec![Effect::Warn(WindowWarning::Unavailable(why.clone()))]));
             assert_eq!(step(missing.clone(), LockEvent::RecheckAsked), (missing.clone(), vec![Effect::Check]));
-            assert_eq!(step(missing, LockEvent::HoldsSecrets(true)), (HELD, vec![Effect::ClearWarning]));
+            assert_eq!(step(missing, LockEvent::HoldsSecrets(Held::Secrets)), (HELD, vec![Effect::ClearWarning]));
         }
     }
 
@@ -851,7 +917,7 @@ mod tests {
             assert_eq!(step(state.clone(), LockEvent::RecheckAsked), (state, vec![Effect::Check]));
         }
         let unlocking = LockState::Unlocking { held: Held::Empty };
-        assert_eq!(step(unlocking.clone(), LockEvent::HoldsSecrets(true)), (LockState::Unlocking { held: Held::Secrets }, Vec::new()));
+        assert_eq!(step(unlocking.clone(), LockEvent::HoldsSecrets(Held::Secrets)), (LockState::Unlocking { held: Held::Secrets }, Vec::new()));
         assert_eq!(step(unlocking.clone(), LockEvent::RecheckAsked), (unlocking, Vec::new()));
     }
 
@@ -867,7 +933,7 @@ mod tests {
         let (state, effects) = run(LockState::Unlocked { held: Held::Secrets }, found_locked);
         assert_eq!((state.clone(), effects), (UNKNOWN, vec![Effect::Check]));
         assert!(!state.offers_unlock(), "not before the check answers");
-        let (state, effects) = step(state, LockEvent::HoldsSecrets(true));
+        let (state, effects) = step(state, LockEvent::HoldsSecrets(Held::Secrets));
         assert_eq!((state.clone(), effects), (HELD, Vec::new()));
         assert!(state.offers_unlock());
     }
@@ -895,31 +961,76 @@ mod tests {
             LockEvent::NoStore(Unavailable::NoWindowsHello)
         );
         assert!(matches!(unlock_event(Err(StoreError::Failed("x".into()))), LockEvent::UnlockFailed(UnlockFailure::Failed(_))));
-        let found = |open, holds_secrets| move || Ok(Found { open, holds_secrets });
-        assert_eq!(check_events(Ok(()), found(false, true)), [LockEvent::HoldsSecrets(true)]);
+        let found = |open, holds_secrets| move || Ok(Found { open, seen: Seen::Listed { holds_secrets } });
+        assert_eq!(check_events(Ok(()), false, found(false, true)), [LockEvent::HoldsSecrets(Held::Secrets)]);
         assert_eq!(
-            check_events(Ok(()), found(true, false)),
-            [LockEvent::Read(ReadFound::Open), LockEvent::HoldsSecrets(false)]
+            check_events(Ok(()), true, found(true, false)),
+            [LockEvent::Read(ReadFound::Open), LockEvent::HoldsSecrets(Held::Empty)],
+            "a listing wins over the config"
         );
         assert_eq!(
-            check_events(Err(Unavailable::NoSecretService), || unreachable!("no store: not asked")),
+            check_events(Err(Unavailable::NoSecretService), false, || unreachable!("no store: not asked")),
             [LockEvent::NoStore(Unavailable::NoSecretService)]
         );
         assert_eq!(
-            check_events(Ok(()), || Err(StoreError::Unavailable(Unavailable::NoSecretService))),
+            check_events(Ok(()), false, || Err(StoreError::Unavailable(Unavailable::NoSecretService))),
             [LockEvent::NoStore(Unavailable::NoSecretService)]
         );
         assert!(matches!(
-            check_events(Ok(()), || Err(StoreError::Failed("bus".into())))[..],
+            check_events(Ok(()), false, || Err(StoreError::Failed("bus".into())))[..],
             [LockEvent::NoStore(Unavailable::StoreFailed(_))]
         ));
+        // A locked store that wasn't listed: the flag, else the config.
+        let locked = |flag| move || Ok(Found { open: false, seen: Seen::Locked { flag } });
+        assert_eq!(check_events(Ok(()), true, locked(Some(false))), [LockEvent::HoldsSecrets(Held::Empty)]);
+        assert_eq!(check_events(Ok(()), true, locked(None)), [LockEvent::HoldsSecrets(Held::Secrets)]);
+        assert_eq!(check_events(Ok(()), false, locked(None)), [LockEvent::HoldsSecrets(Held::Unknown)]);
+    }
+
+    /// Review S5: whether the store holds a Brindle secret, without ever
+    /// searching a locked store. A listing says; a locked store that wasn't
+    /// listed has the flag the last listing saved; with none, a secret
+    /// mapped in the config counts as held; with neither, it isn't known.
+    #[test]
+    fn held_comes_from_the_listing_else_the_flag_else_the_config_else_is_unknown() {
+        for config_maps in [false, true] {
+            assert_eq!(held_of(Seen::Listed { holds_secrets: true }, config_maps), Held::Secrets);
+            assert_eq!(held_of(Seen::Listed { holds_secrets: false }, config_maps), Held::Empty, "the listing wins");
+            assert_eq!(held_of(Seen::Locked { flag: Some(true) }, config_maps), Held::Secrets);
+            assert_eq!(held_of(Seen::Locked { flag: Some(false) }, config_maps), Held::Empty, "the flag wins");
+        }
+        assert_eq!(held_of(Seen::Locked { flag: None }, true), Held::Secrets, "the config's fallback");
+        assert_eq!(held_of(Seen::Locked { flag: None }, false), Held::Unknown);
+    }
+
+    /// Not known: nothing warns, Unlock isn't offered, and no ask prompts
+    /// but the first secret's Save; a check that can't tell keeps what was
+    /// known before.
+    #[test]
+    fn a_check_that_cant_tell_offers_no_unlock_and_keeps_what_was_known() {
+        let unknown = LockEvent::HoldsSecrets(Held::Unknown);
+        assert_eq!(step(LockState::START, unknown.clone()), (UNKNOWN, Vec::new()));
+        assert!(!UNKNOWN.offers_unlock());
+        assert_eq!(step(HELD, unknown.clone()), (HELD, Vec::new()), "kept");
+        assert_eq!(step(EMPTY, unknown.clone()), (EMPTY, vec![Effect::ClearWarning]), "kept");
+        let missing = LockState::Unavailable(Unavailable::NoSecretService);
+        assert_eq!(step(missing.clone(), unknown.clone()), (UNKNOWN, vec![Effect::ClearWarning]));
+        // The person's Unlock while the store was missing finds it, but
+        // can't tell whether it holds a secret: no prompt.
+        let (finding, _) = step(missing, LockEvent::UnlockAsked);
+        assert_eq!(step(finding, unknown.clone()), (UNKNOWN, vec![Effect::ClearWarning]));
+        let (state, effects) = run(UNKNOWN, vec![LockEvent::UnlockAsked, unknown.clone()]);
+        assert_eq!((state, effects), (UNKNOWN, vec![Effect::Check]));
+        // The first secret's Save is the person's own: it prompts.
+        let (state, effects) = run(UNKNOWN, vec![LockEvent::FirstSecretAsked, unknown]);
+        assert_eq!((state, effects), (LockState::Unlocking { held: Held::Unknown }, vec![Effect::Check, Effect::Prompt]));
     }
 
     /// A check finding the store open moves the lock to unlocked, with no
     /// prompt: one an Unlock started (with the store missing before) too.
     #[test]
     fn a_check_that_finds_the_store_open_unlocks_without_a_prompt() {
-        let open = check_events(Ok(()), || Ok(Found { open: true, holds_secrets: true }));
+        let open = check_events(Ok(()), false, || Ok(Found { open: true, seen: LISTED_SECRETS }));
         for start in [HELD, LockState::Finding(Unavailable::NoSecretService), LockState::Unavailable(Unavailable::NoSecretService)] {
             let (state, effects) = run(start.clone(), open.clone());
             assert_eq!(state, LockState::Unlocked { held: Held::Secrets }, "from {start:?}");
@@ -951,12 +1062,22 @@ mod tests {
         assert_eq!((resolved.env.len(), events), (1, vec![LockEvent::Read(ReadFound::Open)]));
 
         let locked = |holds| Read::Looked { looked_up: looked(&[("openai", Lookup::Locked)]), holds, checked: false };
-        let (resolved, events) = after_read(&want, locked(Some(Ok(true))));
+        let listed = |holds_secrets| Some(Ok(Seen::Listed { holds_secrets }));
+        let (resolved, events) = after_read(&want, locked(listed(true)));
         assert_eq!(reasons(&resolved), [UnsetReason::Locked]);
         assert_eq!(events, [LockEvent::Read(ReadFound::Locked { held: Held::Secrets })]);
-        let (resolved, events) = after_read(&want, locked(Some(Ok(false))));
+        let (resolved, events) = after_read(&want, locked(listed(false)));
         assert_eq!(reasons(&resolved), [UnsetReason::NotInStore], "no secret set: it doesn't exist");
         assert_eq!(events, [LockEvent::Read(ReadFound::Locked { held: Held::Empty })]);
+        // Review S5: a locked store that wasn't listed. The flag says none:
+        // the secret doesn't exist. No flag: the start's own mapping counts
+        // as a secret held, and the start says locked.
+        let (resolved, events) = after_read(&want, locked(Some(Ok(Seen::Locked { flag: Some(false) }))));
+        assert_eq!(reasons(&resolved), [UnsetReason::NotInStore]);
+        assert_eq!(events, [LockEvent::Read(ReadFound::Locked { held: Held::Empty })]);
+        let (resolved, events) = after_read(&want, locked(Some(Ok(Seen::Locked { flag: None }))));
+        assert_eq!(reasons(&resolved), [UnsetReason::Locked]);
+        assert_eq!(events, [LockEvent::Read(ReadFound::Locked { held: Held::Secrets })]);
         // Not asked: unknown, and the start says locked.
         let (resolved, events) = after_read(&want, locked(None));
         assert_eq!(reasons(&resolved), [UnsetReason::Locked]);
@@ -970,10 +1091,10 @@ mod tests {
         assert_eq!(events, [LockEvent::Read(ReadFound::NoStore(Unavailable::NoSecretService))]);
 
         // A check came first: it tells what it found, then the read.
-        let read = Read::Looked { looked_up: looked(&[("openai", Lookup::Missing)]), holds: Some(Ok(false)), checked: true };
+        let read = Read::Looked { looked_up: looked(&[("openai", Lookup::Missing)]), holds: listed(false), checked: true };
         let (resolved, events) = after_read(&want, read);
         assert_eq!(reasons(&resolved), [UnsetReason::NotInStore]);
-        assert_eq!(events, [LockEvent::HoldsSecrets(false), LockEvent::Read(ReadFound::Open)]);
+        assert_eq!(events, [LockEvent::HoldsSecrets(Held::Empty), LockEvent::Read(ReadFound::Open)]);
 
         // Only unreadable answers tell nothing.
         let read = Read::Looked { looked_up: looked(&[("openai", Lookup::Unreadable("x".into()))]), holds: None, checked: false };

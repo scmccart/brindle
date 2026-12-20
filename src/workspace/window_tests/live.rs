@@ -684,6 +684,7 @@ fn secrets_fixture(prompts: Vec<crate::secrets::store::stand_in::Outcome>) -> cr
         locked: true,
         prompts,
         secrets: [("tok".to_string(), "v1".to_string())].into_iter().collect(),
+        ..Default::default()
     }
 }
 

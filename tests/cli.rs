@@ -321,7 +321,8 @@ fn install_writes_the_config_themes_icon_and_a_prefix_the_shipped_one() {
 /// alone reads it), each with no window and no prompt. A locked store
 /// lists its names and no value; with no running Brindle to hand them to,
 /// `set` and `rm` exit 1 saying secrets are locked, which shows no prompt
-/// was raised, since the stand-in's prompt would accept. An open store
+/// was raised, since the stand-in's prompt would accept; so does `list`
+/// over a store that isn't listed while locked (Linux). An open store
 /// takes a piped value, and `rm` of a name it lacks succeeds. A value as an
 /// argument, an invalid name and an empty standard input exit 2; a store
 /// that isn't there exits 1 naming why.
@@ -349,9 +350,24 @@ fn the_secret_subcommand_acts_on_the_store_with_no_window() {
         assert!(!locked.stderr.contains("sk-new"), "stderr:\n{}", locked.stderr);
     }
 
+    // `secrets-unlock-on-request` review S5: a store that, as Linux's, isn't
+    // listed while locked is never searched. With no running Brindle to
+    // hand the list to, it exits 1 saying secrets are locked, and prints
+    // no name; the stand-in's prompt would accept, so no prompt was raised.
+    std::fs::write(&fixture, r#"{"locked": true, "lists_while_locked": false, "secrets": {"openai": "sk-123"}}"#).unwrap();
+    let unlisted = run(&["secret", "list"], Stdio::null());
+    assert_eq!(unlisted.code, Some(1), "list while locked; stderr:\n{}", unlisted.stderr);
+    assert!(unlisted.stderr.contains("secrets are locked; unlock them in Brindle"), "stderr:\n{}", unlisted.stderr);
+    assert_eq!(unlisted.stdout, "", "no name printed");
+    assert!(!temp.join("state/secrets-held").exists(), "a stand-in never writes the real store's flag");
+
     std::fs::write(&fixture, r#"{"locked": false, "secrets": {"openai": "sk-123"}}"#).unwrap();
     let set = run(&["secret", "set", "anthropic"], piped());
     assert_eq!((set.code, set.stdout.as_str()), (Some(0), ""), "stderr:\n{}", set.stderr);
+    // The set saved the flag, in the state directory, under the stand-in's
+    // own name: one word, no name and no value.
+    let flag = std::fs::read_to_string(temp.join("state/secrets-held.stand-in")).unwrap();
+    assert_eq!(flag, "secrets\n");
     let removed = run(&["secret", "rm", "nothing-here"], Stdio::null());
     assert_eq!(removed.code, Some(0), "stderr:\n{}", removed.stderr);
 

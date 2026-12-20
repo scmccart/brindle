@@ -3,30 +3,36 @@
 //! platform's module ([`linux`] on the Secret Service through `oo7`,
 //! [`windows`] on Credential Manager, Hello and CNG, [`other`] with no
 //! store) exports an `OsStore` with the same items: `available`,
-//! `is_open`, `has_secrets`, `list`, `get_quietly`, `set`, `delete`,
-//! `unlock` and `forget`. They block, so they run on the background executor or the
+//! `is_open`, `list`, `get_quietly`, `set`, `delete`, `unlock` and
+//! `forget`. They block, so they run on the background executor or the
 //! CLI's own thread, never on the UI thread (`process R13`), and they
 //! return their failures in Brindle's terms ([`StoreError`], `ports R9`).
 //! Platform types stay inside (`ports R8`).
 //!
 //! Only `unlock` may show a prompt, and only the person's asked unlock
 //! calls it; it takes a [`Cancel`], which a workstation lock fires. The
-//! others never prompt: `is_open`, `has_secrets` and `list` answer while
-//! the store is locked, and `get_quietly`, `set` and `delete` answer
-//! [`StoreError::Locked`] rather than unlock.
+//! others never prompt: `is_open` answers while the store is locked;
+//! `list` does where listing a locked store can't prompt (Windows), and
+//! answers [`StoreError::Locked`] where it could (Linux, review S5); and
+//! `get_quietly`, `set` and `delete` answer [`StoreError::Locked`] rather
+//! than unlock.
 //!
 //! [`Store`] is what the rest of Brindle holds: the OS store, or the test
 //! stand-in [`stand_in`] (`BRINDLE_TEST_SECRET_STORE`, in builds that honour
-//! `BRINDLE_TEST_*`; a constructor argument in unit tests, `ports R10`).
+//! `BRINDLE_TEST_*`; a constructor argument in unit tests, `ports R10`),
+//! with the saved flag of whether it holds a Brindle secret
+//! ([`held_flag`]), which every listing that names the store's secrets
+//! updates, on every platform.
 
 use std::fmt;
 use std::sync::Arc;
 
 use futures::channel::oneshot;
 
-use super::lock::Unavailable;
+use super::lock::{Seen, Unavailable};
 use super::names::{SecretName, SecretValue};
 
+pub mod held_flag;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(not(any(target_os = "linux", windows)))]
@@ -133,9 +139,13 @@ impl Cancel {
 }
 
 /// Where secrets are kept: the operating system's store, or the test
-/// stand-in. Cheap to clone; every call blocks.
+/// stand-in, and the flag saved of whether it holds a Brindle secret. Cheap
+/// to clone; every call blocks.
 #[derive(Clone)]
-pub struct Store(Backend);
+pub struct Store {
+    backend: Backend,
+    flag: held_flag::HeldFlag,
+}
 
 #[derive(Clone)]
 enum Backend {
@@ -144,36 +154,49 @@ enum Backend {
 }
 
 impl Store {
-    /// The operating system's store.
-    pub fn os() -> Self {
-        Self(Backend::Os(Arc::new(platform::OsStore::new())))
+    /// The operating system's store, with its flag kept in `flag`.
+    pub fn os(flag: held_flag::HeldFlag) -> Self {
+        Self { backend: Backend::Os(Arc::new(platform::OsStore::new())), flag }
     }
 
-    /// The test stand-in over `fixture`.
+    /// The test stand-in over `fixture`, with its flag in memory.
+    #[cfg(test)]
     pub fn stand_in(fixture: stand_in::Fixture) -> Self {
-        Self(Backend::StandIn(Arc::new(stand_in::StandIn::new(fixture))))
+        Self::stand_in_with(fixture, held_flag::HeldFlag::memory(None))
+    }
+
+    /// The test stand-in over `fixture`, with its flag kept in `flag`.
+    pub fn stand_in_with(fixture: stand_in::Fixture, flag: held_flag::HeldFlag) -> Self {
+        Self { backend: Backend::StandIn(Arc::new(stand_in::StandIn::new(fixture))), flag }
     }
 
     /// The store this run uses: the stand-in the fixture file `switch`
     /// names when the build `honours` the `BRINDLE_TEST_*` switches
-    /// ([`stand_in::fixture_path`]), else the OS store. A fixture that can't
-    /// be read is an error naming the file.
-    pub fn for_run(honours: bool, switch: Option<&str>) -> Result<Self, String> {
+    /// ([`stand_in::fixture_path`]), else the OS store. `flag` gives the
+    /// saved flag's place for a file name: [`held_flag::FILE_NAME`] for the
+    /// OS store, [`held_flag::STAND_IN_FILE_NAME`] for the stand-in, so a
+    /// test store never writes the real one. A fixture that can't be read
+    /// is an error naming the file.
+    pub fn for_run(
+        honours: bool,
+        switch: Option<&str>,
+        flag: impl FnOnce(&'static str) -> held_flag::HeldFlag,
+    ) -> Result<Self, String> {
         match stand_in::fixture_path(honours, switch) {
-            None => Ok(Self::os()),
+            None => Ok(Self::os(flag(held_flag::FILE_NAME))),
             Some(path) => {
                 let text = std::fs::read_to_string(&path)
                     .map_err(|error| format!("{}: reading {}: {error}", stand_in::SWITCH, path.display()))?;
                 let fixture = stand_in::Fixture::parse(&text)
                     .map_err(|error| format!("{}: {}: {error}", stand_in::SWITCH, path.display()))?;
-                Ok(Self::stand_in(fixture))
+                Ok(Self::stand_in_with(fixture, flag(held_flag::STAND_IN_FILE_NAME)))
             }
         }
     }
 
     /// Whether there is a store to use, without a prompt.
     pub fn available(&self) -> Result<(), Unavailable> {
-        match &self.0 {
+        match &self.backend {
             Backend::Os(store) => store.available(),
             Backend::StandIn(store) => store.available(),
         }
@@ -186,79 +209,125 @@ impl Store {
     /// is [`StoreError::Dismissed`]. Only the person's asked unlock calls
     /// this.
     pub fn unlock(&self, cancel: Cancel) -> Result<(), StoreError> {
-        match &self.0 {
+        match &self.backend {
             Backend::Os(store) => store.unlock(cancel),
             Backend::StandIn(store) => store.unlock(cancel),
         }
     }
 
-    /// Whether the store holds any Brindle secret, without a prompt, and
-    /// while it is locked too: what decides whether Unlock is offered.
-    pub fn has_secrets(&self) -> Result<bool, StoreError> {
-        match &self.0 {
-            Backend::Os(store) => store.has_secrets(),
-            Backend::StandIn(store) => store.has_secrets(),
+    /// What a look without a prompt sees of whether the store holds any
+    /// Brindle secret (review S5): its listing, which saves the flag; or,
+    /// where a locked store isn't listed (Linux), that it is locked, with
+    /// the flag the last listing saved. Never searches a locked store
+    /// where that could prompt.
+    pub fn look(&self) -> Result<Seen, StoreError> {
+        match self.list() {
+            Ok(names) => Ok(Seen::Listed { holds_secrets: !names.is_empty() }),
+            Err(StoreError::Locked) => Ok(Seen::Locked { flag: self.flag.load() }),
+            Err(error @ (StoreError::Unavailable(_) | StoreError::Dismissed | StoreError::Undecryptable | StoreError::Failed(_))) => {
+                Err(error)
+            }
         }
     }
 
     /// Whether the store is open already, without a prompt: a keyring
     /// collection unlocked at login, or Windows Hello's key still held.
     pub fn is_open(&self) -> Result<bool, StoreError> {
-        match &self.0 {
+        match &self.backend {
             Backend::Os(store) => store.is_open(),
             Backend::StandIn(store) => store.is_open(),
         }
     }
 
-    /// The names of Brindle's secrets, sorted. Reads no value, and needs no
-    /// unlock.
+    /// The names of Brindle's secrets, sorted, read with no value and no
+    /// unlock, and saved as the flag of whether it holds any. Where listing
+    /// a locked store could prompt (Linux), [`StoreError::Locked`] while it
+    /// is locked (review S5).
     pub fn list(&self) -> Result<Vec<SecretName>, StoreError> {
-        match &self.0 {
+        let listed = match &self.backend {
             Backend::Os(store) => store.list(),
             Backend::StandIn(store) => store.list(),
+        };
+        if let Ok(names) = &listed {
+            self.flag.save(!names.is_empty());
         }
+        listed
     }
 
     /// The value of `name`, or `None` when the store has no such secret,
     /// read only if that needs no prompt: [`StoreError::Locked`] while the
     /// store is locked.
     pub fn get_quietly(&self, name: &SecretName) -> Result<Option<SecretValue>, StoreError> {
-        match &self.0 {
+        match &self.backend {
             Backend::Os(store) => store.get_quietly(name),
             Backend::StandIn(store) => store.get_quietly(name),
         }
     }
 
     /// Sets or replaces `name`'s value, only while the store is open:
-    /// [`StoreError::Locked`] otherwise, never a prompt.
+    /// [`StoreError::Locked`] otherwise, never a prompt. Saves the flag: it
+    /// holds a Brindle secret now.
     pub fn set(&self, name: &SecretName, value: &SecretValue) -> Result<(), StoreError> {
-        match &self.0 {
+        let set = match &self.backend {
             Backend::Os(store) => store.set(name, value),
             Backend::StandIn(store) => store.set(name, value),
+        };
+        if set.is_ok() {
+            self.flag.save(true);
         }
+        set
     }
 
     /// Deletes `name`, only while the store is open ([`StoreError::Locked`]
     /// otherwise, never a prompt); one the store doesn't have is no failure.
+    /// Then lists the store, which saves the flag.
     pub fn delete(&self, name: &SecretName) -> Result<(), StoreError> {
-        match &self.0 {
+        let deleted = match &self.backend {
             Backend::Os(store) => store.delete(name),
             Backend::StandIn(store) => store.delete(name),
+        };
+        if deleted.is_ok()
+            && let Err(error) = self.list()
+        {
+            log::debug!("listing the secret store after a delete: {error}");
         }
+        deleted
     }
 
     /// Forgets what an unlock gave (the workstation locked): on Windows the
     /// derived key; on Linux nothing, the provider keeps its own lock.
     pub fn forget(&self) {
-        match &self.0 {
+        match &self.backend {
             Backend::Os(store) => store.forget(),
             Backend::StandIn(store) => store.forget(),
         }
     }
 
+    /// The saved flag: what a test reads.
+    #[cfg(test)]
+    pub fn saved_flag(&self) -> Option<bool> {
+        self.flag.load()
+    }
+
+    /// `store`, with its flag in `flag`: the Linux store's private-bus
+    /// tests'.
+    #[cfg(all(test, target_os = "linux"))]
+    fn over(store: platform::OsStore, flag: held_flag::HeldFlag) -> Self {
+        Self { backend: Backend::Os(Arc::new(store)), flag }
+    }
+
+    /// The OS store beneath: the Linux store's private-bus tests'.
+    #[cfg(all(test, target_os = "linux"))]
+    fn backend_os(&self) -> &platform::OsStore {
+        match &self.backend {
+            Backend::Os(store) => store,
+            Backend::StandIn(_) => panic!("a stand-in, not the OS store"),
+        }
+    }
+
     /// The stand-in, when this store is one: what a test reads of it.
     pub fn as_stand_in(&self) -> Option<&stand_in::StandIn> {
-        match &self.0 {
+        match &self.backend {
             Backend::Os(_) => None,
             Backend::StandIn(store) => Some(store),
         }

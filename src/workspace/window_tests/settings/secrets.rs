@@ -22,6 +22,7 @@ fn fixture(locked: bool, prompts: Vec<Outcome>) -> Fixture {
         secrets: [("github".to_string(), "gh-1".to_string()), ("openai".to_string(), "sk-1".to_string())]
             .into_iter()
             .collect(),
+        ..Default::default()
     }
 }
 
@@ -150,6 +151,54 @@ fn the_first_secrets_save_unlocks_first_and_stores_after() {
     assert_eq!(w.prompts_shown(), 1, "the prompt showed");
     assert_eq!(w.stored("fresh").as_deref(), Some("v-1"));
     assert!(w.secrets_line().contains("state=listed"), "unlocked, so listed");
+}
+
+/// A locked store that, as Linux's, isn't listed while locked.
+fn unlisted(fixture: Fixture) -> Fixture {
+    Fixture { lists_while_locked: false, ..fixture }
+}
+
+/// Review S5 of `secrets-unlock-on-request`: a locked store that isn't
+/// listed while locked (searching it could make the provider prompt). The
+/// section shows the config's names only, as `state=locked-unlisted`; with
+/// a secret mapped and no flag saved, one counts as held, so Set, Replace
+/// and Delete wait for the section's Unlock, which prompts once and lists.
+#[test]
+fn a_locked_store_that_isnt_listed_shows_the_configs_names_and_offers_unlock() {
+    let mut w = on_secrets(MAPPED, unlisted(fixture(true, vec![Outcome::Accept])));
+    let shown = w.secrets_line();
+    assert!(shown.contains("state=locked-unlisted"), "{shown}");
+    let names = "secrets=[github (global GITHUB_TOKEN), openai-2 (profile codex OPENAI_API_KEY)]";
+    assert!(shown.contains(names), "the config's names, none missing: {shown}");
+    for key in ["n", "e", "d"] {
+        w.keys(key);
+        assert!(w.secrets_line().contains("dialog=\"none\""), "{key} opened a dialog while locked: {}", w.shown());
+    }
+    assert_eq!(w.prompts_shown(), 0, "opening the section prompts for nothing");
+    w.press_field("Unlock");
+    let shown = w.secrets_line();
+    assert!(shown.contains("state=listed") && shown.contains(LISTED), "{shown}");
+    assert_eq!(w.prompts_shown(), 1);
+}
+
+/// Review S5, with neither a saved flag nor a secret mapped: whether the
+/// locked store holds a secret isn't known, so no Unlock is offered and
+/// nothing prompts; Set stays on, and its Save, the person's own, asks for
+/// the unlock and stores the first secret.
+#[test]
+fn with_neither_flag_nor_mapping_only_the_first_secrets_save_prompts() {
+    let mut w = on_secrets("", unlisted(empty_locked(vec![Outcome::Accept])));
+    assert!(w.secrets_line().contains("state=locked-unlisted"), "{}", w.shown());
+    w.press_field("Unlock");
+    assert_eq!(w.prompts_shown(), 0, "no Unlock offered");
+    w.press_field("New");
+    w.send("fresh");
+    w.keys("tab");
+    w.send("v-1");
+    w.press_field("Save secret");
+    assert_eq!(w.prompts_shown(), 1, "the Save's prompt");
+    assert_eq!(w.stored("fresh").as_deref(), Some("v-1"));
+    assert!(w.secrets_line().contains("state=listed"), "unlocked, so listed: {}", w.shown());
 }
 
 /// "First secret in a locked store", the other way: a dismissed prompt

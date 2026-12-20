@@ -24,10 +24,6 @@ impl OsStore {
         Ok(false)
     }
 
-    pub fn has_secrets(&self) -> Result<bool, StoreError> {
-        Ok(false)
-    }
-
     pub fn list(&self) -> Result<Vec<SecretName>, StoreError> {
         Err(StoreError::Unavailable(Unavailable::Unsupported))
     }

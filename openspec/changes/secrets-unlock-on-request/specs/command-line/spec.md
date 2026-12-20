@@ -20,7 +20,7 @@ Brindle SHALL accept `secret set NAME`, `secret rm NAME` and `secret list`, whic
 - **THEN** Brindle prints `github` and `openai`, one per line, and no value
 
 ### Requirement: The secret subcommand without a store
-The `secret` subcommands SHALL NOT show an unlock prompt; `list` SHALL read names without unlocking. When the store is locked, `set` and `rm` SHALL send their request over the single-instance pipe to the running instance, which carries it out only while its secrets are unlocked; otherwise they SHALL exit 1 saying "secrets are locked; unlock them in Brindle". With no store, they SHALL exit 1 with the reason. The value SHALL NOT appear in debug output.
+The `secret` subcommands SHALL NOT show an unlock prompt or search a locked Linux keyring. When the store is locked to them, `set`, `rm` and a `list` that can't read names SHALL send their request over the single-instance pipe to the running instance, which carries it out only while unlocked; otherwise they SHALL exit 1 saying "secrets are locked; unlock them in Brindle". With no store, they SHALL exit 1 with the reason. The value SHALL NOT appear in debug output.
 
 #### Scenario: No store
 - **WHEN** no Secret Service provider runs on Linux, and the user runs `brindle secret list`
@@ -35,5 +35,9 @@ The `secret` subcommands SHALL NOT show an unlock prompt; `list` SHALL read name
 - **THEN** no prompt appears, nothing is removed, and the command exits with status 1 saying secrets are locked and to unlock them in Brindle
 
 #### Scenario: List while locked
-- **WHEN** the store is locked and holds `github`, and an agent runs `brindle secret list`
+- **WHEN** the Windows store is locked and holds `github`, and an agent runs `brindle secret list`
 - **THEN** no prompt appears, and Brindle prints `github`
+
+#### Scenario: List while a Linux keyring is locked
+- **WHEN** the Linux keyring is locked and holds `github`, and an agent runs `brindle secret list`
+- **THEN** no prompt appears and the keyring isn't searched; a running Brindle with its secrets unlocked lists its names and the command prints `github`; otherwise the command exits with status 1 saying secrets are locked and to unlock them in Brindle

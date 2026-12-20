@@ -125,20 +125,32 @@ pub fn none_set(ctx: &Ctx) -> Result<Outcome> {
 /// Brindle's secrets are locked it exits 1 saying so and nothing is stored;
 /// once its Unlock was asked for, the running Brindle stores the value, the
 /// command exits 0, and a `Shown` tab handed over after it starts with the
-/// value. No prompt shows but the one asked for.
+/// value. `brindle secret list` over a store that, as Linux's, isn't
+/// listed while locked (review S5) is handed over too: refused while the
+/// running Brindle is locked, its names once unlocked. No prompt shows but
+/// the one asked for.
 pub fn cli_hand_off(ctx: &Ctx) -> Result<Outcome> {
     let value = ctx.dir.join("handed-value");
     std::fs::write(&value, format!("{HANDED}\n")).map_err(|e| e.to_string())?;
     // The command's own store: locked, so it hands the write over.
     let own = fixture(ctx, "cli", "")?;
+    // A locked one that isn't listed while locked, so `list` hands over.
+    let unlisted = ctx.dir.join("cli-unlisted-secrets.json");
+    std::fs::write(&unlisted, "{\"locked\": true, \"lists_while_locked\": false, \"secrets\": {\"own\": \"x\"}}")
+        .map_err(|e| format!("writing {}: {e}", unlisted.display()))?;
     let cwd = ctx.dir.clone();
     let set = {
         let (launcher, cwd, value, own) = (Launcher::of(ctx), cwd.clone(), value.clone(), own.clone());
         move || launcher.secret(&cwd, &["set", "handed"], Some(&value), &own)
     };
+    let list = {
+        let (launcher, cwd, unlisted) = (Launcher::of(ctx), cwd.clone(), unlisted.clone());
+        move || launcher.secret_list(&cwd, &unlisted)
+    };
     let (launcher, scale) = (Launcher::of(ctx), ctx.scale());
 
     let refused = set.clone();
+    let refused_list = list.clone();
     let locked = Run::new(ctx, "locked")
         .config(&format!("{KEYED}{SHOWN}"))
         .profile("Keyed")
@@ -150,6 +162,10 @@ pub fn cli_hand_off(ctx: &Ctx) -> Result<Outcome> {
             ensure!(status == Some(1), "brindle secret set while locked exited with {status:?}: {stderr:?}");
             ensure!(stderr.contains("secrets are locked; unlock them in Brindle"), "it said {stderr:?}");
             ensure!(!stderr.contains(HANDED), "the value reached stderr: {stderr:?}");
+            let (status, stdout, stderr) = refused_list()?;
+            ensure!(status == Some(1), "brindle secret list while locked exited with {status:?}: {stderr:?}");
+            ensure!(stderr.contains("secrets are locked; unlock them in Brindle"), "list said {stderr:?}");
+            ensure!(stdout.is_empty(), "list printed {stdout:?}");
             Ok(())
         })
         .dump_at(5.0)
@@ -170,6 +186,10 @@ pub fn cli_hand_off(ctx: &Ctx) -> Result<Outcome> {
                 (Some(1), stderr) if stderr.contains("secrets are locked") => Ok(None),
                 (status, stderr) => Err(format!("brindle secret set exited with {status:?}: {stderr:?}")),
             })?;
+            // The running Brindle's names, not the command's own store's.
+            let (status, stdout, stderr) = list()?;
+            ensure!(status == Some(0), "brindle secret list while unlocked exited with {status:?}: {stderr:?}");
+            ensure!(stdout == "e2e-key\nhanded\n", "list printed {stdout:?}");
             launcher.launch_with(&cwd, &["terminal", "Shown"], &[("BRINDLE_TEST_SECRET_STORE", &own)])
         })
         .wait_for(&format!("shown-{HANDED}"))

@@ -81,6 +81,23 @@ impl Launcher {
         self.exit_with(cwd, &args, stdin, &[("BRINDLE_TEST_SECRET_STORE", store)])
     }
 
+    /// `brindle secret list` in `cwd` over the stand-in store `store`, as
+    /// [`Launcher::secret`] runs it: its exit code, what it printed to
+    /// stdout (the names), and its stderr.
+    pub(super) fn secret_list(&self, cwd: &std::path::Path, store: &std::path::Path) -> Result<(Option<i32>, String, String)> {
+        let path = self.log.with_file_name("secret-list.stdout");
+        let file = std::fs::File::create(&path).map_err(|e| format!("creating {}: {e}", path.display()))?;
+        let (status, stderr) = self.exit_capturing(
+            cwd,
+            &["secret", "list"],
+            std::process::Stdio::null(),
+            file.into(),
+            &[("BRINDLE_TEST_SECRET_STORE", store)],
+        )?;
+        let stdout = std::fs::read_to_string(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+        Ok((status, stdout, stderr))
+    }
+
     /// [`Launcher::exit_of`] with the standard input `stdin` and the
     /// variables `vars` set for the launch alone.
     fn exit_with(
@@ -88,6 +105,18 @@ impl Launcher {
         cwd: &std::path::Path,
         args: &[&str],
         stdin: std::process::Stdio,
+        vars: &[(&str, &std::path::Path)],
+    ) -> Result<(Option<i32>, String)> {
+        self.exit_capturing(cwd, args, stdin, std::process::Stdio::null(), vars)
+    }
+
+    /// [`Launcher::exit_with`], its standard output going to `stdout`.
+    fn exit_capturing(
+        &self,
+        cwd: &std::path::Path,
+        args: &[&str],
+        stdin: std::process::Stdio,
+        stdout: std::process::Stdio,
         vars: &[(&str, &std::path::Path)],
     ) -> Result<(Option<i32>, String)> {
         let mut command = Command::new(&self.bin);
@@ -106,7 +135,7 @@ impl Launcher {
             .args(args)
             .current_dir(cwd)
             .stdin(stdin)
-            .stdout(std::process::Stdio::null())
+            .stdout(stdout)
             .stderr(std::process::Stdio::piped())
             .spawn()
             .map_err(|e| format!("launching {args:?}: {e}"))?;

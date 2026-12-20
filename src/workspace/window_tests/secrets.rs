@@ -27,6 +27,7 @@ fn fixture(prompts: Vec<Outcome>) -> Fixture {
         locked: true,
         prompts,
         secrets: [("openai".to_string(), "sk-1".to_string())].into_iter().collect(),
+        ..Default::default()
     }
 }
 

@@ -47,12 +47,16 @@ The model also enforces both halves of the rule rather than leaving them to the 
 
 ### 3. "The store holds a Brindle secret" without a prompt (seam)
 
-`OsStore::has_secrets() -> Result<bool, StoreError>` is added to every platform module (ports R4, R8):
-- **Linux:** `SearchItems` on the application attribute. The Secret Service returns locked items' paths and attributes without unlocking. The current `list` already does this, but runs inside `with` → `reach`, which only connects. Verify that `oo7::Keyring::host()` doesn't unlock on connect (a task).
-- **Windows:** `CredEnumerateW` with filter `brindle-secret:*`. Credential Manager needs no Hello.
-- **Other platforms:** `false`.
+Each platform's `OsStore::list` answers without a prompt (ports R4, R8), and `Store::look` reads it:
+- **Linux:** the default collection's `Locked` property first, which never prompts. Only an open collection is searched (its own `SearchItems` on the application attribute); a locked one answers `StoreError::Locked` and is never searched (review S5). No default collection holds none, and nothing is searched.
+- **Windows:** `CredEnumerateW` with filter `brindle-secret:*`, locked or not. Credential Manager needs no Hello and never prompts.
+- **Other platforms:** no store.
 
-The lock model gets `HoldsSecrets(bool)` and keeps it. `WindowWarning` and the palette's offer read it. With no secrets, the warning is not shown and Unlock is not offered (types R1: `Locked { holds_secrets }` is not a separate bool beside the state). The check runs when the lock is first needed, when the Secrets section opens, and after each Set and Delete.
+**The saved flag (review S5).** KeePassXC's "unlock before search" option turns a `SearchItems` on a locked database into its unlock window, which would then appear at a restore, from the limit-read timer, or from `brindle secret list`, with nobody there. So a locked keyring is never searched, and Brindle keeps a flag instead: one bool, the outcome of the last listing of an open store, with no name and no value. It lives in the state directory beside the session file (`secrets-held`; the stand-in's is `secrets-held.stand-in`), written through the state files' private, atomic writer that main hands in (`store/held_flag.rs`), off the UI thread. `Store` updates it, on every platform, after each listing that names the store's secrets, each Set, and each Delete (which lists again).
+
+What a look saw is `Seen::{Listed { holds_secrets }, Locked { flag }}`, and the pure `lock::held_of(seen, config_maps)` decides: a listing says; else the flag; else, when the config maps any secret, one counts as held (for a start, its own mapping); else `Held::Unknown`. The lock model gets `HoldsSecrets(Held)` and keeps it (types R1). `WindowWarning` and the palette's offer read it: with none, or not known, the warning is not shown and Unlock is not offered. A check that can't tell keeps what was known. From `CheckingFirst`, a check that can't tell prompts, as one finding none does: the first secret's Save is the person's own action, and the only way such a store gets its first secret. The check runs when the lock is first needed, when the Secrets section opens, and after each Set and Delete.
+
+The section shows a locked store it may not list as `StoreView::Unlisted(held)`: the config's names alone, with Set, Replace and Delete behind Unlock while a secret is held.
 
 ### 4. A workstation lock cancels a showing prompt (seam)
 
@@ -70,7 +74,7 @@ While locked, Set, Replace, and Delete are disabled, and the section shows Unloc
 
 ### 6. The CLI never prompts; set and rm hand off to an unlocked instance
 
-`brindle secret list` lists names with the no-prompt listing in decision 3.
+`brindle secret list` lists names with the no-prompt listing in decision 3. Where that answers locked (a locked Linux keyring, review S5), it hands `SecretRequest`'s sibling `SecretAsk::List` to the running instance (op `list` on the same line), which lists its store only while its secrets are unlocked and answers `names: A B …`; otherwise it exits 1 with "secrets are locked; unlock them in Brindle". On Windows it stays direct.
 
 `set` and `rm` first try the store without a prompt:
 - **Linux:** an open collection. Its `CreateItem` and `Item.Delete` are called over raw zbus, not through `oo7`, which follows a prompt the provider answers with (review S4: the provider may lock the collection between the check and the call, or ask to confirm a deletion). Such a prompt is dismissed unshown, and the write answers locked. The value goes in Brindle's own encrypted session, through `oo7`'s `unstable` D-Bus types. No default collection counts as locked, never as open (review S6).
@@ -88,7 +92,9 @@ The pipe is already restricted to the user (process R5). The value travels in th
 | Part | Layer | Crate |
 |---|---|---|
 | Lock model without `StartNeeds`/`Unlocking.waiting`, plus `HoldsSecrets` | pure (`fcis R1`) | brindle `src/secrets/lock.rs` |
-| `has_secrets`, cancellable unlock | platform seam (`ports R4`) | `src/secrets/store/{linux,windows,other}.rs` |
+| `list` without a prompt, cancellable unlock | platform seam (`ports R4`) | `src/secrets/store/{linux,windows,other}.rs` |
+| `held_of` (listing, flag, config, or unknown) | pure (`fcis R1`) | `src/secrets/lock.rs` |
+| The saved flag, read and written off the UI thread | seam | `src/secrets/store/held_flag.rs`, written by `main::held_flag` |
 | `Secrets` entity: quiet reads, abortable prompt | shell | `src/secrets/mod.rs` |
 | Start paths use the quiet read | shell | `src/terminal/start_secrets.rs`, callers |
 | `Forward::Secret` parse and answer | pure parse, shell apply | `src/instance.rs` |
@@ -109,6 +115,7 @@ No new parts.
 
 - **A restore after login, with gnome-keyring locked, starts every tab without secrets.** That is the point: one Unlock click fixes later starts. Running programs keep the environment they started with.
 - **On Windows the CLI only works with Brindle running and unlocked.** This was accepted when choosing a CLI that never prompts.
+- **Without a flag, Linux guesses from the config (review S5).** Until Brindle has seen the keyring open once, a locked keyring with a secret mapped counts as holding one, so the warning may offer Unlock for a store that holds none; an Unlock then prompts once and saves the flag. With nothing mapped and no flag, no Unlock is offered until a listing of the open store, or the first secret's Save, settles it. A flag another program made stale (a secret deleted outside Brindle) is corrected by the next listing of the open store.
 - **oo7 may unlock implicitly somewhere.** The Linux task tests every read path against a locked gnome-keyring collection in CI's keyring, and asserts no prompt object is created.
 - **Prompt cancellation may not close the OS dialog everywhere.** Decision 4 discards the result anyway. The manual check records each platform's behaviour.
 

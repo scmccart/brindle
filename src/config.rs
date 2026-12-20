@@ -1083,6 +1083,18 @@ impl<'de> Deserialize<'de> for SecretsTable {
     }
 }
 
+impl Config {
+    /// Whether any scope maps a variable to a secret: the global
+    /// `[secrets]`, a remote's or a profile's. What says a locked store
+    /// holds a Brindle secret when it can't be listed and no flag was saved
+    /// (OpenSpec change `secrets-unlock-on-request`, review S5).
+    pub fn maps_secrets(&self) -> bool {
+        !self.secrets.is_empty()
+            || self.remotes.values().any(|remote| !remote.secrets.is_empty())
+            || self.profiles.iter().any(|profile| !profile.secrets.is_empty())
+    }
+}
+
 /// The first `secrets` table in `config` that isn't mappings, or a profile
 /// variable in both its `env` and its `secrets`, as a config error naming
 /// the scope and the variable.
@@ -2323,6 +2335,17 @@ mod tests {
         assert_eq!(mappings(&config.profiles[0].secrets), [("OPENAI_API_KEY".into(), "openai-personal".into())]);
         assert!(config.profiles[1].secrets.is_empty());
         assert!(parsed("").unwrap().secrets.is_empty());
+        // Review S5 of `secrets-unlock-on-request`: any scope's mapping
+        // counts.
+        assert!(config.maps_secrets());
+        assert!(!parsed("").unwrap().maps_secrets());
+        for scope in [
+            "[remotes.a8]\ntype = \"ssh\"\nhost = \"a8\"\nsecrets = { K = \"k\" }\n",
+            "[[profiles]]\nname = \"p\"\nsecrets = { K = \"k\" }\n",
+            "[secrets]\nK = \"k\"\n",
+        ] {
+            assert!(parsed(scope).unwrap().maps_secrets(), "{scope}");
+        }
     }
 
     /// `configuration`'s "Value instead of a name": a value that isn't a

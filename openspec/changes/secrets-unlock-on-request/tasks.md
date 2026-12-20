@@ -41,6 +41,14 @@
 
   `tests/cli.rs` cases go through the stand-in and a test instance. Assert zero prompts.
 - [x] 3.4 Instance side: apply `Forward::Secret` only while unlocked, on the background executor (process R13). Answer `ok` or `error: secrets are locked; unlock them in Brindle`.
+- [x] 3.5 Review S5, never search a locked keyring:
+  - Linux `list` reads the collection's `Locked` first and searches only an open one; `has_secrets` goes;
+  - a saved flag (`store/held_flag.rs`, the state directory's `secrets-held`, one word) is written after each listing, Set, and Delete, through the state files' writer main hands in;
+  - pure `lock::held_of` takes a listing, else the flag, else the config's mappings, else `Held::Unknown`, which offers no Unlock;
+  - `brindle secret list` on a locked Linux keyring hands `SecretAsk::List` to an unlocked instance (`names:` answer), else exits 1;
+  - the section shows a locked store it may not list as `locked-unlisted`.
+
+  Tests: `lock.rs` and `mod.rs` units, the private-bus keyring test (no `SearchItems` while locked), `tests/cli.rs`, `window_tests/settings/secrets.rs`, and e2e `secrets-cli-hand-off`.
 
 ## 4. UI
 

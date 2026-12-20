@@ -12,9 +12,10 @@
 //! accepted, holding nothing (`"secrets": {}` is the store that holds no
 //! Brindle secret). Each prompt takes the next outcome of `prompts`, and
 //! the last one repeats. Writes go to memory, never back to the file. As
-//! the real stores, it lists names and says whether it holds a secret
-//! while locked, and it counts its prompts, so a test can assert none
-//! showed.
+//! Windows' store, it lists names while locked; with
+//! `"lists_while_locked": false`, as the Linux store, a locked one answers
+//! locked instead (review S5). It counts its prompts, so a test can assert
+//! none showed.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -62,11 +63,21 @@ pub struct Fixture {
     pub locked: bool,
     pub prompts: Vec<Outcome>,
     pub secrets: BTreeMap<String, String>,
+    /// Whether it lists its names while locked, as Windows' store does
+    /// (the default); `false` is the Linux store, which never searches a
+    /// locked collection (review S5) and answers locked.
+    pub lists_while_locked: bool,
 }
 
 impl Default for Fixture {
     fn default() -> Self {
-        Self { unavailable: None, locked: true, prompts: vec![Outcome::Accept], secrets: BTreeMap::new() }
+        Self {
+            unavailable: None,
+            locked: true,
+            prompts: vec![Outcome::Accept],
+            secrets: BTreeMap::new(),
+            lists_while_locked: true,
+        }
     }
 }
 
@@ -89,6 +100,7 @@ struct State {
     open: KeySlot<()>,
     prompts: Vec<Outcome>,
     secrets: BTreeMap<SecretName, SecretValue>,
+    lists_while_locked: bool,
     /// How many prompts showed.
     shown: usize,
     /// How many unlocks a workstation lock cancelled, before their prompt
@@ -114,6 +126,7 @@ impl StandIn {
             open: if fixture.locked { KeySlot::empty() } else { KeySlot::holding(()) },
             prompts: fixture.prompts,
             secrets,
+            lists_while_locked: fixture.lists_while_locked,
             shown: 0,
             cancelled: 0,
             forget_during_prompt: false,
@@ -227,10 +240,14 @@ impl StandIn {
         Ok(state)
     }
 
-    /// Names while locked too, as both platforms' stores give them.
+    /// Names while locked too, as Windows' store gives them; or, as the
+    /// Linux store, locked while locked.
     pub fn list(&self) -> Result<Vec<SecretName>, StoreError> {
         let state = self.0.lock();
         Self::missing(&state).map_err(StoreError::Unavailable)?;
+        if !state.lists_while_locked && !state.open.is_held() {
+            return Err(StoreError::Locked);
+        }
         Ok(state.secrets.keys().cloned().collect())
     }
 
@@ -238,12 +255,6 @@ impl StandIn {
         let state = self.0.lock();
         Self::missing(&state).map_err(StoreError::Unavailable)?;
         Ok(state.open.is_held())
-    }
-
-    pub fn has_secrets(&self) -> Result<bool, StoreError> {
-        let state = self.0.lock();
-        Self::missing(&state).map_err(StoreError::Unavailable)?;
-        Ok(!state.secrets.is_empty())
     }
 
     pub fn get_quietly(&self, name: &SecretName) -> Result<Option<SecretValue>, StoreError> {
@@ -289,7 +300,7 @@ mod tests {
     #[test]
     fn an_empty_fixture_is_a_locked_store_that_accepts_and_holds_nothing() {
         let store = StandIn::new(Fixture::parse("{}").unwrap());
-        assert_eq!(store.has_secrets(), Ok(false));
+        assert_eq!(store.list(), Ok(Vec::new()));
         assert_eq!(store.get_quietly(&name("openai")), Err(StoreError::Locked));
         assert_eq!(store.unlock(Cancel::never()), Ok(()));
         assert_eq!(store.prompts_shown(), 1);
@@ -305,11 +316,23 @@ mod tests {
     fn a_locked_store_lists_names_and_refuses_values_and_writes_without_a_prompt() {
         let store = StandIn::new(Fixture::parse(r#"{"secrets": {"openai": "sk-1"}}"#).unwrap());
         assert_eq!(store.list(), Ok(vec![name("openai")]));
-        assert_eq!(store.has_secrets(), Ok(true));
         assert_eq!(store.get_quietly(&name("openai")), Err(StoreError::Locked));
         assert_eq!(store.set(&name("x"), &SecretValue::new("v".into())), Err(StoreError::Locked));
         assert_eq!(store.delete(&name("openai")), Err(StoreError::Locked));
         assert_eq!(store.prompts_shown(), 0);
+    }
+
+    /// As the Linux store (review S5): a locked one isn't listed, and
+    /// answers locked; open, it lists.
+    #[test]
+    fn a_store_that_doesnt_list_while_locked_answers_locked() {
+        let fixture = Fixture::parse(r#"{"lists_while_locked": false, "secrets": {"openai": "sk-1"}}"#).unwrap();
+        let store = StandIn::new(fixture);
+        assert_eq!(store.list(), Err(StoreError::Locked));
+        assert_eq!(store.unlock(Cancel::never()), Ok(()));
+        assert_eq!(store.list(), Ok(vec![name("openai")]));
+        store.forget();
+        assert_eq!(store.list(), Err(StoreError::Locked));
     }
 
     #[test]
@@ -372,7 +395,7 @@ mod tests {
         let store = StandIn::new(Fixture::parse(r#"{"unavailable": "no-secret-service"}"#).unwrap());
         assert_eq!(store.available(), Err(Unavailable::NoSecretService));
         assert_eq!(store.unlock(Cancel::never()), Err(StoreError::Unavailable(Unavailable::NoSecretService)));
-        assert_eq!(store.has_secrets(), Err(StoreError::Unavailable(Unavailable::NoSecretService)));
+        assert_eq!(store.list(), Err(StoreError::Unavailable(Unavailable::NoSecretService)));
     }
 
     #[test]

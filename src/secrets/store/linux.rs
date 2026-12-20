@@ -12,11 +12,15 @@
 //! - none goes through `Keyring::host()`, whose `default_collection` makes
 //!   a collection when there is no default one, which prompts for its
 //!   password; the default collection is looked up by its alias alone;
-//! - `has_secrets` and `list` use the service's `SearchItems`, which
-//!   answers with locked items' paths and attributes without unlocking;
-//! - `get_quietly`, `set` and `delete` read the collection's `Locked`
-//!   property first, and answer [`StoreError::Locked`] rather than call
-//!   `GetSecret`, `CreateItem` or `Delete` on a locked one (or on none);
+//! - every call reads the default collection's `Locked` property first,
+//!   which never prompts, and never searches a locked collection (review
+//!   S5): a provider may answer `SearchItems` with its own unlock dialog
+//!   (KeePassXC's "unlock before search"). `list` answers
+//!   [`StoreError::Locked`] for a locked one, and the store's saved flag
+//!   says whether it holds a Brindle secret ([`super::held_flag`]);
+//! - `get_quietly`, `set` and `delete` answer [`StoreError::Locked`]
+//!   rather than call `SearchItems`, `GetSecret`, `CreateItem` or `Delete`
+//!   on a locked collection (or on none);
 //! - `set` and `delete` call `CreateItem` and `Delete` themselves rather
 //!   than through `oo7`, which follows a prompt the provider answers with:
 //!   the provider may lock the collection between the check and the call,
@@ -245,30 +249,19 @@ impl OsStore {
         })
     }
 
-    /// Whether any collection holds an item of Brindle's, locked or not.
-    pub fn has_secrets(&self) -> Result<bool, StoreError> {
-        self.with(async |reached| {
-            let (unlocked, locked) = search(reached).await?;
-            Ok(!unlocked.is_empty() || !locked.is_empty())
-        })
-    }
-
-    /// The names of Brindle's items, locked ones too. An item whose
-    /// attributes the provider keeps back while locked isn't named.
+    /// The names of Brindle's items in the open default collection, which
+    /// is the only one Brindle writes. With none there is nothing to
+    /// search, and none is held. A locked one is never searched (review
+    /// S5): [`StoreError::Locked`].
     pub fn list(&self) -> Result<Vec<SecretName>, StoreError> {
         let mut names = self.with(async |reached| {
-            let (unlocked, locked) = search(reached).await?;
+            let Some(collection) = default_collection(reached).await? else { return Ok(Vec::new()) };
+            if collection.is_locked().await.map_err(dbus_error)? {
+                return Err(StoreError::Locked);
+            }
             let mut names = Vec::new();
-            for path in unlocked.into_iter().chain(locked) {
-                let item = zbus::proxy::Builder::<zbus::Proxy>::new(&reached.connection)
-                    .destination(SERVICE)
-                    .path(path)
-                    .interface(ITEM_INTERFACE)
-                    .cache_properties(zbus::proxy::CacheProperties::No)
-                    .build()
-                    .await
-                    .map_err(zbus_error)?;
-                let attributes: HashMap<String, String> = item.get_property("Attributes").await.map_err(zbus_error)?;
+            for item in collection.search_items(&HashMap::from([APPLICATION])).await.map_err(dbus_error)? {
+                let attributes = item.attributes().await.map_err(dbus_error)?;
                 if let Some(name) = attributes.get(NAME).and_then(|name| SecretName::parse(name).ok()) {
                     names.push(name);
                 }
@@ -389,14 +382,6 @@ async fn refuse_prompt(reached: &Reached, prompt: OwnedObjectPath) -> Result<(),
     Err(StoreError::Locked)
 }
 
-/// The service's `SearchItems` for Brindle's items: unlocked and locked
-/// paths. It has no prompt.
-async fn search(reached: &Reached) -> Result<(Vec<OwnedObjectPath>, Vec<OwnedObjectPath>), StoreError> {
-    let attributes = HashMap::from([APPLICATION]);
-    let reply = service_call(reached, "SearchItems", &(attributes,)).await?;
-    reply.body().deserialize().map_err(zbus_error)
-}
-
 /// What the prompt at `path` answers (none at `/`): shown with its
 /// `Prompt`, then its `Completed` signal, or `cancel`, which calls its
 /// `Dismiss` to close the dialog and counts as dismissed. A `cancel` that
@@ -498,6 +483,7 @@ fn store_error(error: &oo7::Error) -> StoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::secrets::lock::Seen;
 
     #[test]
     fn no_owner_of_the_secret_service_is_no_store() {
@@ -531,14 +517,13 @@ mod tests {
         // S2: the check asks the bus only; the keyring isn't reached yet.
         assert_eq!(store.available(), Ok(()));
         assert!(store.reached.lock().is_none(), "the check reached the keyring");
-        assert_eq!(store.has_secrets(), Ok(false));
+        assert_eq!(store.list(), Ok(Vec::new()));
         assert_eq!(store.is_open(), Ok(true), "the login collection starts unlocked");
         store.unlock(Cancel::never()).expect("an open collection unlocks at once");
         // The writes' own `CreateItem` and `Delete`, with the value sent in
         // Brindle's encrypted session, read back through `oo7`'s.
         let monitor = support::Monitor::start(&bus.address);
         store.set(&name, &SecretValue::new("sk-real".into())).expect("set");
-        assert_eq!(store.has_secrets(), Ok(true));
         assert_eq!(store.list().expect("list"), std::slice::from_ref(&name));
         assert_eq!(store.get_quietly(&name).expect("get").map(|v| v.expose().to_string()), Some("sk-real".into()));
         store.set(&name, &SecretValue::new("sk-new".into())).expect("replace");
@@ -550,13 +535,19 @@ mod tests {
         assert!(calls.iter().any(|call| call == &format!("{COLLECTION_INTERFACE}.CreateItem")), "{calls:?}");
         assert!(calls.iter().any(|call| call == &format!("{ITEM_INTERFACE}.Delete")), "{calls:?}");
         assert!(!calls.iter().any(|call| call.starts_with(PROMPT_INTERFACE)), "a write prompted: {calls:?}");
+        // The open collection is searched, and the monitor sees it: what
+        // the locked test's "no `SearchItems`" would catch.
+        assert!(calls.iter().any(|call| call == &format!("{COLLECTION_INTERFACE}.SearchItems")), "{calls:?}");
     }
 
     /// `secrets-unlock-on-request` 2.1: against gnome-keyring with its
     /// collection locked, every call but the unlock reads without a
     /// prompt. A monitor on the private bus sees every method call, and
     /// none is `Unlock`, `CreateCollection` or any call on a prompt
-    /// object; reaching the service doesn't unlock the collection. Then a
+    /// object; reaching the service doesn't unlock the collection. Review
+    /// S5: none is a `SearchItems` either, the service's or a
+    /// collection's, which a provider may answer with its unlock dialog;
+    /// the store's look reads the flag its last listing saved. Then a
     /// cancelled unlock creates its prompt object and dismisses it without
     /// ever showing it (no `Prompt` call), and the collection stays locked.
     /// Nothing here can show a dialog: the private bus has no prompter and
@@ -564,42 +555,53 @@ mod tests {
     #[test]
     fn a_locked_collection_is_read_without_a_prompt_and_a_cancelled_unlock_is_dismissed() {
         let Some(bus) = support::Bus::start() else { return };
-        let store = OsStore::on_bus(&bus.address);
+        let flag = super::super::held_flag::HeldFlag::memory(None);
+        let store = super::super::Store::over(OsStore::on_bus(&bus.address), flag.clone());
         let name = SecretName::parse("brindle-test").unwrap();
         store.set(&name, &SecretValue::new("sk-real".into())).expect("set while open");
+        assert_eq!(flag.load(), Some(true), "the set saved the flag");
+        let item = store
+            .backend_os()
+            .with(async |reached| {
+                let collection = default_collection(reached).await?.expect("the default collection");
+                let items = collection.search_items(&attributes(&name)).await.map_err(dbus_error)?;
+                Ok(OwnedObjectPath::from(items.first().expect("the item").path().to_owned()))
+            })
+            .expect("the item's path");
         support::lock_default_collection(&bus.address);
         assert!(support::default_collection_locked(&bus.address), "the collection didn't lock");
 
         let monitor = support::Monitor::start(&bus.address);
         assert_eq!(store.available(), Ok(()));
         assert_eq!(store.is_open(), Ok(false));
-        assert_eq!(store.has_secrets(), Ok(true), "found while locked");
-        let listed = store.list().expect("list while locked");
+        assert_eq!(store.list(), Err(StoreError::Locked), "a locked collection isn't listed");
+        assert_eq!(store.look(), Ok(Seen::Locked { flag: Some(true) }), "the saved flag, not a search");
         assert_eq!(store.get_quietly(&name), Err(StoreError::Locked));
         assert_eq!(store.set(&name, &SecretValue::new("sk-2".into())), Err(StoreError::Locked));
         assert_eq!(store.delete(&name), Err(StoreError::Locked));
         let calls = monitor.calls_until_sentinel(&bus.address);
         for call in &calls {
             assert!(
-                !call.starts_with(PROMPT_INTERFACE) && !call.ends_with(".Unlock") && !call.ends_with(".CreateCollection"),
-                "a quiet call prompted or unlocked: {call} in {calls:?}"
+                !call.starts_with(PROMPT_INTERFACE)
+                    && !call.ends_with(".Unlock")
+                    && !call.ends_with(".CreateCollection")
+                    && !call.ends_with(".SearchItems"),
+                "a quiet call prompted, unlocked or searched a locked collection: {call} in {calls:?}"
             );
         }
-        assert!(calls.iter().any(|call| call.ends_with(".SearchItems")), "the monitor saw nothing: {calls:?}");
+        assert!(calls.iter().any(|call| call == &format!("{SERVICE_INTERFACE}.ReadAlias")), "the monitor saw nothing: {calls:?}");
         assert!(support::default_collection_locked(&bus.address), "reaching the service unlocked the collection");
-        // gnome-keyring gives locked items' attributes: the name is listed.
-        assert_eq!(listed, std::slice::from_ref(&name));
+        assert_eq!(flag.load(), Some(true), "nothing changed the flag while locked");
 
         // S4 of the change's review: the writes' own calls, made past the
         // check on a locked collection (as when the provider locks it
         // between the two), show no prompt and answer locked.
         let monitor = support::Monitor::start(&bus.address);
         let (created, deleted) = store
+            .backend_os()
             .with(async |reached| {
                 let collection = default_collection(reached).await?.expect("the default collection");
                 let created = create_item(reached, collection.path().to_owned().into(), &name, &SecretValue::new("sk-3".into())).await;
-                let (_, locked) = search(reached).await?;
-                let item = locked.into_iter().next().expect("the locked item");
                 Ok((created, delete_item(reached, item).await))
             })
             .expect("reaching the service");
@@ -629,14 +631,16 @@ mod tests {
         let name = SecretName::parse("brindle-test").unwrap();
         let monitor = support::Monitor::start(&bus.address);
         assert_eq!(store.is_open(), Ok(false));
-        assert_eq!(store.has_secrets(), Ok(false));
-        assert_eq!(store.list(), Ok(Vec::new()));
+        assert_eq!(store.list(), Ok(Vec::new()), "no collection: none held, and nothing searched");
         // S6 of the change's review: no collection is no open store.
         assert_eq!(store.get_quietly(&name), Err(StoreError::Locked));
         assert_eq!(store.set(&name, &SecretValue::new("v".into())), Err(StoreError::Locked));
         assert_eq!(store.delete(&name), Ok(()));
         let calls = monitor.calls_until_sentinel(&bus.address);
-        assert!(!calls.iter().any(|call| call.ends_with(".CreateCollection") || call.starts_with(PROMPT_INTERFACE)), "{calls:?}");
+        assert!(
+            !calls.iter().any(|call| call.ends_with(".CreateCollection") || call.starts_with(PROMPT_INTERFACE) || call.ends_with(".SearchItems")),
+            "{calls:?}"
+        );
     }
 
     /// N3: a value that isn't UTF-8 is unreadable, not silently changed.

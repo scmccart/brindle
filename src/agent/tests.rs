@@ -1331,6 +1331,7 @@ fn continue_conversation_resolves_the_secrets_again() {
         locked: true,
         prompts: vec![Outcome::Accept],
         secrets: [("tok".to_string(), "v1".to_string())].into_iter().collect(),
+        ..Default::default()
     };
     let (locks, watch) = futures::channel::mpsc::unbounded();
     let secrets = cx.update(|cx| Secrets::install(Store::stand_in(fixture), watch, cx));

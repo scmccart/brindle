@@ -1,9 +1,11 @@
 //! `brindle secret set|rm|list` (OpenSpec changes `env-secrets`, decision
-//! 9, and `secrets-unlock-on-request`, decision 5): parsed before the
+//! 9, and `secrets-unlock-on-request`, decision 6): parsed before the
 //! instance hand-off, run against the store with no window, and never
-//! with a prompt. `list` reads names, which needs no unlock. `set` and
-//! `rm` write the store when it is open; when it is locked they go to a
-//! running Brindle, which carries them out only while its secrets are
+//! with a prompt. `list` reads names, which needs no unlock, where that
+//! can't prompt (Windows); where a locked store isn't listed (Linux,
+//! review S5) it goes to a running Brindle as `set` and `rm` do. `set`
+//! and `rm` write the store when it is open; when it is locked they go to
+//! a running Brindle, which carries them out only while its secrets are
 //! unlocked, and otherwise exit 1 saying to unlock them in Brindle.
 //!
 //! [`parse`] is pure. [`run`] takes the store, standard input and the
@@ -47,11 +49,22 @@ impl SecretRequest {
     }
 }
 
+/// What `brindle secret` hands to the running instance when the store is
+/// locked to it: a write, or (where a locked store isn't listed, Linux,
+/// review S5) the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretAsk {
+    Write(SecretRequest),
+    List,
+}
+
 /// How handing a request to the running instance went.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HandedOff {
-    /// It carried the request out.
+    /// It carried the write out.
     Done,
+    /// It listed its open store: these names.
+    Listed(Vec<SecretName>),
     /// Its secrets are locked (or it is too old to take the request).
     Locked,
     /// It tried, and the store failed, for this reason.
@@ -171,6 +184,26 @@ pub fn after_write(written: Result<(), StoreError>, hand_off: impl FnOnce() -> H
         Ok(()) => Ran::ok(String::new()),
         Err(StoreError::Locked) => match hand_off() {
             HandedOff::Done => Ran::ok(String::new()),
+            HandedOff::Listed(_) => Ran::failed(&"the running Brindle answered a write with a list"),
+            HandedOff::Locked | HandedOff::NoInstance => Ran::failed(&SECRETS_LOCKED),
+            HandedOff::Failed(why) => Ran::failed(&why),
+        },
+        Err(error @ (StoreError::Unavailable(_) | StoreError::Dismissed | StoreError::Undecryptable | StoreError::Failed(_))) => {
+            Ran::failed(&error)
+        }
+    }
+}
+
+/// How a `list` ends once the store `listed`: its names, or, where a locked
+/// store isn't listed (Linux, review S5), what the running instance made
+/// of `hand_off`: its open store's names, or "secrets are locked" (pure).
+pub fn after_list(listed: Result<Vec<SecretName>, StoreError>, hand_off: impl FnOnce() -> HandedOff) -> Ran {
+    let names = |names: Vec<SecretName>| Ran::ok(names.iter().map(|name| format!("{}\n", name.as_str())).collect());
+    match listed {
+        Ok(listed) => names(listed),
+        Err(StoreError::Locked) => match hand_off() {
+            HandedOff::Listed(listed) => names(listed),
+            HandedOff::Done => Ran::failed(&"the running Brindle answered a list with no names"),
             HandedOff::Locked | HandedOff::NoInstance => Ran::failed(&SECRETS_LOCKED),
             HandedOff::Failed(why) => Ran::failed(&why),
         },
@@ -181,28 +214,25 @@ pub fn after_write(written: Result<(), StoreError>, hand_off: impl FnOnce() -> H
 }
 
 /// Runs `command` against `store`, never with a prompt. `input` is read
-/// only by `set`; `hand_off` gives a `set` or `rm` to the running instance
-/// when the store is locked.
+/// only by `set`; `hand_off` gives a `set` or `rm`, or a `list` the store
+/// won't answer while locked, to the running instance.
 pub fn run(
     command: &SecretCommand,
     store: &Store,
     input: impl FnOnce() -> Input,
-    hand_off: impl FnOnce(&SecretRequest) -> HandedOff,
+    hand_off: impl FnOnce(&SecretAsk) -> HandedOff,
 ) -> Ran {
     let request = match command {
-        SecretCommand::List => {
-            return match store.list() {
-                Ok(names) => Ran::ok(names.iter().map(|name| format!("{}\n", name.as_str())).collect()),
-                Err(error) => Ran::failed(&error),
-            };
-        }
+        SecretCommand::List => return after_list(store.list(), || hand_off(&SecretAsk::List)),
         SecretCommand::Set(name) => match value_of(input()) {
             Ok(value) => SecretRequest::Set { name: name.clone(), value },
             Err(why) => return Ran::usage(why),
         },
         SecretCommand::Remove(name) => SecretRequest::Remove { name: name.clone() },
     };
-    after_write(request.apply(store), || hand_off(&request))
+    let written = request.apply(store);
+    let ask = SecretAsk::Write(request);
+    after_write(written, || hand_off(&ask))
 }
 
 #[cfg(test)]
@@ -267,11 +297,12 @@ mod tests {
             locked: true,
             prompts,
             secrets: secrets.iter().map(|name| (name.to_string(), format!("value-of-{name}"))).collect(),
+            ..Fixture::default()
         }
     }
 
-    fn no_hand_off(request: &SecretRequest) -> HandedOff {
-        unreachable!("the store was open: nothing to hand off, yet {request:?}")
+    fn no_hand_off(ask: &SecretAsk) -> HandedOff {
+        unreachable!("the store answered: nothing to hand off, yet {ask:?}")
     }
 
     /// `set`, `list` and `rm` on an open store: set stores and prints
@@ -312,7 +343,10 @@ mod tests {
             HandedOff::Done
         });
         assert_eq!(set, Ran::ok(String::new()));
-        assert_eq!(handed, [SecretRequest::Set { name: name("openai"), value: SecretValue::new("sk-1".into()) }]);
+        assert_eq!(
+            handed,
+            [SecretAsk::Write(SecretRequest::Set { name: name("openai"), value: SecretValue::new("sk-1".into()) })]
+        );
         for answer in [HandedOff::Locked, HandedOff::NoInstance] {
             let ran = run(&SecretCommand::Remove(name("github")), &store, || Input::Absent, |_| answer.clone());
             assert_eq!(ran, Ran { status: 1, stdout: String::new(), stderr: format!("brindle: {SECRETS_LOCKED}\n") });
@@ -321,6 +355,33 @@ mod tests {
         assert_eq!(ran.stderr, "brindle: bus\n");
         assert_eq!(store.as_stand_in().unwrap().prompts_shown(), 0);
         assert_eq!(store.as_stand_in().unwrap().names(), ["github"], "the store itself wasn't written");
+    }
+
+    /// Review S5: where a locked store isn't listed (Linux), `list` never
+    /// searches it. It goes to the running instance, which lists its open
+    /// store; with none, or one whose secrets are locked, it exits 1 saying
+    /// so. No prompt shows. Open, it lists directly.
+    #[test]
+    fn list_while_locked_where_it_isnt_listed_hands_off_never_prompting() {
+        let mut linux = fixture(vec![Outcome::Accept], &["github"]);
+        linux.lists_while_locked = false;
+        let store = store(linux);
+        let mut asked = Vec::new();
+        let listed = run(&SecretCommand::List, &store, || Input::Absent, |ask| {
+            asked.push(ask.clone());
+            HandedOff::Listed(vec![name("github"), name("openai")])
+        });
+        assert_eq!(listed, Ran::ok("github\nopenai\n".into()));
+        assert_eq!(asked, [SecretAsk::List]);
+        for answer in [HandedOff::Locked, HandedOff::NoInstance] {
+            let ran = run(&SecretCommand::List, &store, || Input::Absent, |_| answer.clone());
+            assert_eq!(ran, Ran { status: 1, stdout: String::new(), stderr: format!("brindle: {SECRETS_LOCKED}\n") });
+        }
+        let ran = run(&SecretCommand::List, &store, || Input::Absent, |_| HandedOff::Failed("bus".into()));
+        assert_eq!((ran.status, ran.stderr.as_str()), (1, "brindle: bus\n"));
+        assert_eq!(store.as_stand_in().unwrap().prompts_shown(), 0);
+        store.unlock(crate::secrets::store::Cancel::never()).unwrap();
+        assert_eq!(run(&SecretCommand::List, &store, || Input::Absent, no_hand_off), Ran::ok("github\n".into()));
     }
 
     /// No store exits 1 with the reason; a refused value exits 2 before

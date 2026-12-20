@@ -235,6 +235,23 @@ impl Secrets {
         }
     }
 
+    /// Lists the store's names for `brindle secret list` from another
+    /// process, where a locked store isn't listed (Linux, review S5): only
+    /// while the secrets are unlocked, never with a prompt and never by
+    /// searching a locked store, on the background executor. A store its
+    /// provider locked meanwhile answers locked, and locks the lock again
+    /// ([`lock::after_write`]). Without installed secrets there is no store.
+    pub fn list_for_request(cx: &mut App) -> oneshot::Receiver<Result<Vec<SecretName>, StoreError>> {
+        match Self::global(cx) {
+            Some(secrets) => secrets.update(cx, |secrets, cx| secrets.list_open(cx)),
+            None => {
+                let (send, answer) = oneshot::channel();
+                let _ = send.send(Err(StoreError::Unavailable(lock::Unavailable::Unsupported)));
+                answer
+            }
+        }
+    }
+
     /// The window warning, while one shows.
     pub fn warning(&self) -> Option<&WindowWarning> {
         self.warning.as_ref()
@@ -293,6 +310,31 @@ impl Secrets {
         answer
     }
 
+    fn list_open(&mut self, cx: &mut Context<Self>) -> oneshot::Receiver<Result<Vec<SecretName>, StoreError>> {
+        let (send, answer) = oneshot::channel();
+        if let Err(error) = lock::carries_out(&self.state) {
+            let _ = send.send(Err(error));
+            return answer;
+        }
+        let store = self.store.clone();
+        let listing = cx.background_spawn(async move { store.list() });
+        cx.spawn(async move |this, cx| {
+            let listed = listing.await;
+            if matches!(listed, Err(StoreError::Locked)) {
+                let events = lock::after_write(&listed);
+                this.update(cx, |this, cx| {
+                    for event in events {
+                        this.feed(event, cx);
+                    }
+                })
+                .ok();
+            }
+            let _ = send.send(listed);
+        })
+        .detach();
+        answer
+    }
+
     /// Answers the waiters for the unlock once the lock has settled after
     /// `event`: the store when it is open, why it isn't otherwise.
     fn settle_waiters(&mut self, event: &LockEvent) {
@@ -326,11 +368,15 @@ impl Secrets {
 
     /// Checks in the background, without a prompt, whether the store is
     /// there, open, and holding a Brindle secret, and feeds what it found.
+    /// A locked store that can't be listed without risking a prompt is
+    /// read through the saved flag, and with none, through whether the
+    /// config maps any secret (review S5, [`lock::held_of`]).
     fn check(&mut self, cx: &mut Context<Self>) {
         let store = self.store.clone();
+        let config_maps = cx.try_global::<crate::settings::Settings>().is_some_and(|settings| settings.config.maps_secrets());
         let check = cx.background_spawn(async move {
-            lock::check_events(store.available(), || {
-                Ok(lock::Found { open: store.is_open()?, holds_secrets: store.has_secrets()? })
+            lock::check_events(store.available(), config_maps, || {
+                Ok(lock::Found { open: store.is_open()?, seen: store.look()? })
             })
         });
         self.checking = Some(cx.spawn(async move |this, cx| {
@@ -429,16 +475,16 @@ impl Secrets {
 }
 
 /// A start's read of `names`, without a prompt: a check first when asked,
-/// then each value, and whether the store holds a Brindle secret when the
-/// check came first or a value found it locked. Blocks: the background
-/// executor's.
+/// then each value, and what a look sees of whether the store holds a
+/// Brindle secret when the check came first or a value found it locked.
+/// Blocks: the background executor's.
 fn read_store(store: &Store, names: Vec<SecretName>, check_first: bool) -> Read {
     if check_first && let Err(why) = store.available() {
         return Read::NoStore(why);
     }
     let looked_up: BTreeMap<SecretName, Lookup> =
         names.into_iter().map(|name| (name.clone(), plan::lookup(store.get_quietly(&name)))).collect();
-    let holds = (check_first || plan::found_locked(&looked_up)).then(|| store.has_secrets());
+    let holds = (check_first || plan::found_locked(&looked_up)).then(|| store.look());
     Read::Looked { looked_up, holds, checked: check_first }
 }
 
@@ -458,14 +504,31 @@ mod tests {
             locked,
             prompts,
             secrets: secrets.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect(),
+            ..Fixture::default()
         }
     }
 
     fn installed(fixture: Fixture, cx: &mut TestAppContext) -> (Entity<Secrets>, UnboundedSender<()>) {
+        installed_over(Store::stand_in(fixture), cx)
+    }
+
+    fn installed_over(store: Store, cx: &mut TestAppContext) -> (Entity<Secrets>, UnboundedSender<()>) {
         let (locks, watch) = unbounded();
-        let secrets = cx.update(|cx| Secrets::install(Store::stand_in(fixture), watch, cx));
+        let secrets = cx.update(|cx| Secrets::install(store, watch, cx));
         cx.run_until_parked();
         (secrets, locks)
+    }
+
+    /// A locked store holding `secrets` that, as the Linux store, isn't
+    /// listed while locked (review S5), with the saved flag `flag`.
+    fn unlisted(secrets: &[(&str, &str)], flag: Option<bool>) -> Store {
+        let mut linux = fixture(true, vec![Outcome::Accept], secrets);
+        linux.lists_while_locked = false;
+        Store::stand_in_with(linux, store::held_flag::HeldFlag::memory(flag))
+    }
+
+    fn saved_flag(secrets: &Entity<Secrets>, cx: &mut TestAppContext) -> Option<bool> {
+        secrets.read_with(cx, |secrets, _| secrets.store().saved_flag())
     }
 
     fn wanted(pairs: &[(&str, &str)]) -> Vec<(EnvVar, SecretName)> {
@@ -827,6 +890,89 @@ mod tests {
         assert!(matches!(done.try_recv(), Ok(Some(Ok(())))));
         assert_eq!(secrets.read_with(cx, |s, _| s.store().as_stand_in().unwrap().value("openai")), Some("sk-1".into()));
         assert_eq!(state(&secrets, cx), OPEN_HELD);
+    }
+
+    /// Review S5: a locked store that isn't listed (Linux) is never
+    /// searched. A start's read with no saved flag counts its own mapping
+    /// as a secret held: it goes without as locked, and the warning offers
+    /// Unlock. With the flag saying none, the secret is missing and nothing
+    /// warns.
+    #[gpui::test]
+    fn a_locked_store_that_isnt_listed_reads_the_flag_else_the_mapping(cx: &mut TestAppContext) {
+        let (secrets, _locks) = installed_over(unlisted(&[("openai", "sk-1")], None), cx);
+        let mut start = resolve(&[("OPENAI_API_KEY", "openai")], cx);
+        cx.run_until_parked();
+        assert_eq!(answered(&mut start), Some((Vec::new(), vec![("OPENAI_API_KEY".into(), UnsetReason::Locked)])));
+        assert_eq!(state(&secrets, cx), HELD);
+        assert_eq!(warning(&secrets, cx), Some(WindowWarning::Locked(None)));
+        assert!(offers(&secrets, cx));
+        assert_eq!(saved_flag(&secrets, cx), None, "nothing listed: nothing saved");
+
+        let (secrets, _locks) = installed_over(unlisted(&[], Some(false)), cx);
+        let mut start = resolve(&[("OPENAI_API_KEY", "openai")], cx);
+        cx.run_until_parked();
+        assert_eq!(answered(&mut start), Some((Vec::new(), vec![("OPENAI_API_KEY".into(), UnsetReason::NotInStore)])));
+        assert_eq!(state(&secrets, cx), LockState::Locked { held: Held::Empty });
+        assert_eq!(warning(&secrets, cx), None);
+        assert!(!offers(&secrets, cx));
+        assert_eq!(prompts(&secrets, cx), 0);
+    }
+
+    /// Review S5: with no flag and no secret mapped (no config here), a
+    /// check can't tell whether the locked store holds a secret: no Unlock
+    /// is offered, and the person's Unlock prompts nothing. The first
+    /// secret's Save is the person's own, and prompts. Once open, the
+    /// listing saves the flag, and a delete of the last secret saves it as
+    /// none.
+    #[gpui::test]
+    fn with_neither_flag_nor_mapping_nothing_is_offered_until_a_listing_saves_the_flag(cx: &mut TestAppContext) {
+        let (secrets, _locks) = installed_over(unlisted(&[("openai", "sk-1")], None), cx);
+        cx.update(Secrets::ask_recheck);
+        cx.run_until_parked();
+        assert_eq!(state(&secrets, cx), LockState::START);
+        assert!(!offers(&secrets, cx));
+        cx.update(Secrets::ask_unlock);
+        cx.run_until_parked();
+        assert_eq!((state(&secrets, cx), prompts(&secrets, cx)), (LockState::START, 0));
+
+        let mut save = cx.update(Secrets::unlocked);
+        cx.run_until_parked();
+        assert!(matches!(save.try_recv(), Ok(Some(Ok(_)))), "the Save's own prompt opened the store");
+        assert_eq!(prompts(&secrets, cx), 1);
+        cx.update(Secrets::ask_recheck);
+        cx.run_until_parked();
+        assert_eq!(saved_flag(&secrets, cx), Some(true), "the open store's listing saved it");
+        assert_eq!(state(&secrets, cx), LockState::Unlocked { held: Held::Secrets });
+        let store = secrets.read_with(cx, |secrets, _| secrets.store().clone());
+        store.delete(&SecretName::parse("openai").unwrap()).unwrap();
+        assert_eq!(store.saved_flag(), Some(false), "the delete's listing saved none");
+        store.set(&SecretName::parse("github").unwrap(), &SecretValue::new("ghp".into())).unwrap();
+        assert_eq!(store.saved_flag(), Some(true), "the set saved it");
+    }
+
+    /// Review S5: `brindle secret list` handed to the instance where a
+    /// locked store isn't listed: refused while locked, with no prompt;
+    /// listed while unlocked. A store its provider locked meanwhile answers
+    /// locked, never searched, and locks the lock again.
+    #[gpui::test]
+    fn a_list_from_another_process_is_answered_only_while_unlocked(cx: &mut TestAppContext) {
+        let (secrets, _locks) = installed_over(unlisted(&[("openai", "sk-1")], Some(true)), cx);
+        let mut locked = cx.update(Secrets::list_for_request);
+        assert!(matches!(locked.try_recv(), Ok(Some(Err(StoreError::Locked)))));
+        cx.update(Secrets::ask_recheck);
+        cx.run_until_parked();
+        assert_eq!(state(&secrets, cx), HELD, "the flag");
+        cx.update(Secrets::ask_unlock);
+        cx.run_until_parked();
+        let mut listed = cx.update(Secrets::list_for_request);
+        cx.run_until_parked();
+        assert_eq!(listed.try_recv().ok().flatten(), Some(Ok(vec![SecretName::parse("openai").unwrap()])));
+        secrets.read_with(cx, |s, _| s.store().as_stand_in().unwrap().relock());
+        let mut relocked = cx.update(Secrets::list_for_request);
+        cx.run_until_parked();
+        assert!(matches!(relocked.try_recv(), Ok(Some(Err(StoreError::Locked)))));
+        assert_eq!(state(&secrets, cx), HELD, "locked again, the flag still saying held");
+        assert_eq!(prompts(&secrets, cx), 1);
     }
 
     /// Without installed secrets a start goes without at once.
