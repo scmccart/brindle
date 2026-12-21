@@ -109,6 +109,12 @@ struct State {
     /// A test's: the next prompt's answer comes after a workstation lock's
     /// forget ran, as it can on a real store.
     forget_during_prompt: bool,
+    /// A test's: a workstation lock's forget leaves the store open, as
+    /// gnome-keyring's login collection stays open while the screen is
+    /// locked.
+    forget_keeps_open: bool,
+    /// How many times a start's read asked for a value ([`StandIn::get_quietly`]).
+    quiet_reads: usize,
 }
 
 /// The stand-in store.
@@ -130,7 +136,23 @@ impl StandIn {
             shown: 0,
             cancelled: 0,
             forget_during_prompt: false,
+            forget_keeps_open: false,
+            quiet_reads: 0,
         }))
+    }
+
+    /// How many values were asked for without a prompt: what a test bounds
+    /// to show no read loop runs.
+    #[cfg(test)]
+    pub fn quiet_reads(&self) -> usize {
+        self.0.lock().quiet_reads
+    }
+
+    /// A workstation lock leaves the store open from now on: the Linux
+    /// provider whose collection the screen lock doesn't lock.
+    #[cfg(test)]
+    pub fn keep_open_through_forget(&self) {
+        self.0.lock().forget_keeps_open = true;
     }
 
     /// The next prompt answers only after a workstation lock's forget ran
@@ -258,6 +280,7 @@ impl StandIn {
     }
 
     pub fn get_quietly(&self, name: &SecretName) -> Result<Option<SecretValue>, StoreError> {
+        self.0.lock().quiet_reads += 1;
         Ok(self.open()?.secrets.get(name).cloned())
     }
 
@@ -275,7 +298,7 @@ impl StandIn {
     /// its key, and a prompt under way keeps nothing.
     pub fn forget(&self) {
         let mut state = self.0.lock();
-        if state.unavailable.is_none() {
+        if state.unavailable.is_none() && !state.forget_keeps_open {
             state.open.forget();
         }
     }
