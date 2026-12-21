@@ -1,0 +1,59 @@
+# Design
+
+## Context
+
+Every local start builds its environment from `std::env::vars_os()`: the terminal's request (`src/terminal/mod.rs`, `server_env`), the agent's three start paths (`src/agent/mod.rs`), and the limit reader. That is Brindle's own environment, fixed at launch. The pure merge (`session_env::merged_env`, `merge_environment`, `child_env`) lays Brindle's defaults and the profile's `env` over it, case-insensitively on Windows (`LOCAL_ENV_IGNORES_CASE`). The SPAWN request carries the complete environment, so the terminal server's own environment never matters. See proposal.md for why this change is needed.
+
+## Goals / Non-Goals
+
+**Goals:**
+- A new local start on Windows sees the user's variables as they are now.
+- No work on the UI thread (`process R13`), and no platform `cfg` outside the seam (`ports R4`).
+
+**Non-Goals:**
+- No change to programs already running (impossible; see the conversation of 2026-12-21).
+- No listener for `WM_SETTINGCHANGE`: the registry is read at each start, so nothing needs a notification (decision 2).
+- No change on Linux or for remote endpoints.
+- No change to the environment of the terminal server's own processes (core, holders), nor to what the core runs itself (git reads).
+
+## Decisions
+
+### 1. The base comes from `CreateEnvironmentBlock`
+
+On Windows the seam calls `OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE)`, then `CreateEnvironmentBlock(&block, token, FALSE)`, then `DestroyEnvironmentBlock`. With `bInherit = FALSE`, Windows builds the block that a new sign-in gets. It holds the system variables, then the user's, with `Path` joined, `REG_EXPAND_SZ` values expanded, and the volatile per-session variables (`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE`, `HOMEPATH`, `LOGONSERVER`) included. This is the documented API that Windows Terminal uses for new tabs. Reading the registry keys by hand would mean redoing Windows' own joining and expansion rules.
+
+On other platforms the seam returns `std::env::vars_os()`, as now.
+
+The seam's function is `base_environment() -> Result<Vec<(OsString, OsString)>, BaseEnvError>`, in `src/session_env/platform.rs`. That file is already the `session_env` seam on `ports R4`'s list in `tests/architecture.rs`.
+
+### 2. Read at each start, on the start's thread
+
+The block is built for each start, so every start is current and no cache can go stale. A call takes a few milliseconds (a registry read and an expansion), so it runs where each start already runs off the UI thread: the terminal session's thread (beside `OnThread::fill` for secrets), the agent's spawn task on the background executor, and the limit reader's task. The UI thread passes no environment; the start's thread asks the seam.
+
+Alternative considered: cache the block and refresh it on `WM_SETTINGCHANGE` with `"Environment"`, as Windows Terminal does. Rejected: that needs a top-level hidden window, since message-only windows get no broadcasts. It also misses programs that write the registry without broadcasting. The per-start read costs too little to need a cache.
+
+### 3. Brindle's own `BRINDLE_*` variables are kept
+
+The pure `session_env::base_with_own(base, own)` lays every variable of Brindle's own environment whose name starts with `BRINDLE_` (case-insensitively on Windows) over the block. This carries Brindle's switches (`BRINDLE_LOG`, `BRINDLE_NOTIFY_LOG`) and the test harness's `BRINDLE_TEST_*` fault switches to the programs Brindle starts, as today. Nothing else from the launch environment is kept (the user's choice, 2026-12-21). Unit tests run on every platform with given lists, with no environment read (`fcis R2`).
+
+### 4. A failed block falls back to Brindle's own environment
+
+`BaseEnvError` is a closed enum (`Token(io::Error)`, `Block(io::Error)`). On a failure, the start uses `std::env::vars_os()` and the terminal shows a notice line saying the user's current variables couldn't be read, with the reason (`railway R1`, `R2`). The start still runs. This failure isn't expected on a signed-in desktop, but a service context could hit it.
+
+### 5. Windows e2e cases pass variables the new way
+
+Cases that set a variable on Brindle's launch environment for a program to see now name it `BRINDLE_TEST_…`, or set it in the case's config `env`. A new Windows e2e case sets a user variable, and checks it reaches a new tab without a restart. It writes `HKCU\Environment` in the case's own user, through `reg add` with `/f`, and removes the variable after the case. This touches the real user's registry, so the case runs only on CI's Windows runner and on the Windows peer when asked. It is skipped elsewhere, and named in `docs/reference/e2e.md`.
+
+## Risks / Trade-offs
+
+- **[A launcher's variables no longer reach tabs]** A shell, a script, or a `.lnk` that launches Brindle with extra variables expecting tabs to inherit them now loses them. → That is the change the user chose. The README says to put such variables in a profile's `env` or the user's variables.
+- **[Elevated Brindle]** An elevated process's token gives the elevated user's block, which matches what an elevated Windows Terminal does. → Accepted.
+- **[Real registry writes in an e2e case]** → One variable with a `BRINDLE_E2E_` prefix, removed in the case's cleanup, run only on Windows CI and the peer.
+
+## Migration Plan
+
+None. Windows users who relied on a launch-time variable reaching tabs move it to a profile's `env` or to their user variables.
+
+## Open Questions
+
+None.
