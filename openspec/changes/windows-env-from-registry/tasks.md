@@ -8,7 +8,7 @@
 ## 2. Starts read the base off the UI thread
 
 - [x] 2.1 Make the terminal's local start get its base from the seam on the session's thread, and drop the `std::env::vars_os()` call from the UI thread's request building (`src/terminal/mod.rs`) (design 2). Update the request tests to give the base as a value. Verify with `cargo test -p brindle terminal`.
-- [ ] 2.2 Do the same for the agent's three local start paths and the limit reader (`src/agent/mod.rs`, `src/agent/model/quota.rs`), on their background tasks. Verify with `cargo test -p brindle agent`. (Done for the three agent paths, which build on the session's thread and, for a restart, the background executor. Not done for the limit reader: it runs in the core with the core's environment under the profile's `env` (`remote-agent/src/usage/agy.rs`, `run_env`), and the client sends only that `env`, so it reads no Brindle environment to replace; see the implementation report.)
+- [x] 2.2 Do the same for the agent's three local start paths (`src/agent/mod.rs`), on the session's thread and, for a restart, the background executor. Verify with `cargo test -p brindle agent`. (The limit reader is out of scope: it runs in the core over the core's environment; follow-up `agents-limit-reads-start-env`.)
 - [x] 2.3 On a `BaseEnvError`, fall back to Brindle's own environment and show the notice line with the reason (design 4). Add a unit test for the notice text and a Workspace test with a failing seam stand-in. Verify with `cargo test -p brindle`.
 
 ## 3. Windows cases and docs
