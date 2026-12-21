@@ -635,16 +635,25 @@ impl Drop for RegistryVariable {
 /// kept) and not `E2E_LEAK` (any other launch variable is dropped). The
 /// variable is removed from the registry afterwards.
 ///
-/// This writes the real user's registry, so it runs only where asked: on
-/// CI (`CI` set) or with `BRINDLE_E2E_REGISTRY=1`, and is skipped
-/// elsewhere.
+/// This writes the real user's registry, which `testing R4` otherwise
+/// forbids (an exception in `docs/architecture/README.md`), so it runs only
+/// on CI's throwaway Windows runner (`GITHUB_ACTIONS` is `true`) and is
+/// skipped everywhere else, a person's machine included.
 fn env_from_registry(ctx: &Ctx) -> Result<Outcome> {
-    let asked = std::env::var_os("CI").is_some() || std::env::var_os("BRINDLE_E2E_REGISTRY").is_some_and(|v| v == "1");
-    if !asked {
+    if !std::env::var_os("GITHUB_ACTIONS").is_some_and(|v| v == "true") {
         return Ok(Outcome::Skip(
-            "writes the user's registry (HKCU\\Environment): set BRINDLE_E2E_REGISTRY=1 to run it outside CI".into(),
+            "writes the user's registry (HKCU\\Environment), so it runs only on CI's throwaway runner".into(),
         ));
     }
+    // `BRINDLE_*` is what the keep rule carries over from the launch's own
+    // environment: a copy of the variable already here (an earlier killed
+    // run left it in `HKCU` before this shell started) would reach the new
+    // tab with the registry read broken, and the case would pass.
+    ensure!(
+        std::env::var_os(REGISTRY_VARIABLE).is_none(),
+        "{REGISTRY_VARIABLE} is in this process's environment, so a new tab would have it without the registry read: \
+         remove it from HKCU\\Environment and start a new shell"
+    );
     let _cleanup = RegistryVariable::clean();
     let add = format!("reg add HKCU\\Environment /v {REGISTRY_VARIABLE} /t REG_SZ /d from-the-registry /f\r");
     let see = format!("echo fresh-%{REGISTRY_VARIABLE}%\r");
