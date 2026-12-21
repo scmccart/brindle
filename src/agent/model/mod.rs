@@ -465,6 +465,18 @@ impl ChatModel {
         self.note = Some(note.into());
     }
 
+    /// Adds `line` to the note, after what it says already (a start can say
+    /// more than one thing: the variables it goes without, and that its
+    /// base environment fell back); a line it holds already isn't added
+    /// twice.
+    pub fn add_note(&mut self, line: &str) {
+        self.note = match self.note.take() {
+            Some(held) if held.split("; ").any(|part| part == line) => Some(held),
+            Some(held) => Some(format!("{held}; {line}")),
+            None => Some(line.to_string()),
+        };
+    }
+
     /// Drops the note when it is `note` (a start's waiting line, once its
     /// secrets came), and leaves any other.
     pub fn clear_note(&mut self, note: &str) {

@@ -17,6 +17,9 @@ use super::phase::AgentPhase;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ClearProgress {
     None,
+    /// Chosen, its restart not built yet: the start's base environment, and
+    /// its secrets, are still being read (`windows-env-from-registry`).
+    Pending,
     /// Sent, not answered yet.
     Asked,
     /// The server took it: it ends with the cut, or when the agent next
@@ -68,7 +71,7 @@ impl ChatModel {
     pub fn zone_offers(&self) -> ZoneOffers {
         let clear = match (self.clears, self.clear) {
             (false, _) => ClearOffer::NotOnServer,
-            (true, ClearProgress::Asked | ClearProgress::Accepted) => ClearOffer::UnderWay,
+            (true, ClearProgress::Pending | ClearProgress::Asked | ClearProgress::Accepted) => ClearOffer::UnderWay,
             (true, ClearProgress::None) => ClearOffer::Offered,
         };
         ZoneOffers {
@@ -90,6 +93,25 @@ impl ChatModel {
     /// A clear sent from here is under way.
     pub fn clearing(&self) -> bool {
         self.clear != ClearProgress::None
+    }
+
+    /// A clear was chosen but its restart is still being built: it counts
+    /// as under way at once, so a second `/clear` is refused meanwhile
+    /// ([`Self::sent`] makes it asked).
+    pub fn clear_pending(&mut self) {
+        if self.clear == ClearProgress::None {
+            self.clear = ClearProgress::Pending;
+            self.refresh_completion();
+        }
+    }
+
+    /// A pending clear whose restart will never be built (the start's
+    /// secrets were cancelled, or another restart took its place) is over.
+    pub fn clear_abandoned(&mut self) {
+        if self.clear == ClearProgress::Pending {
+            self.clear = ClearProgress::None;
+            self.refresh_completion();
+        }
     }
 
     /// The session's options.
@@ -632,6 +654,28 @@ mod tests {
             Replied::ClearRefused(format!("the conversation wasn't cleared: {LINK_DOWN}"))
         );
         assert!(!zone.model.clearing());
+    }
+
+    /// `windows-env-from-registry` review S1: a clear chosen while its
+    /// restart is still being built is under way at once, so `/clear` isn't
+    /// offered again; sending it moves on, and abandoning it (its secrets
+    /// cancelled) ends it, but never ends one that was sent.
+    #[test]
+    fn a_clear_waiting_for_its_restart_is_under_way() {
+        let mut zone = with_lists();
+        zone.model.set_clears(true);
+        zone.model.clear_pending();
+        assert!(zone.model.clearing());
+        assert_eq!(zone.model.submit("/clear", false), Submit::Nothing(Why::NoClear));
+        assert_eq!(zone.model.refusal(), Some("a clear is under way"));
+        zone.model.clear_abandoned();
+        assert!(!zone.model.clearing());
+        assert_eq!(zone.model.submit("/clear", false), Submit::Zone(ZoneRun::Clear));
+
+        zone.model.clear_pending();
+        zone.model.sent(9, Sent::Clear);
+        zone.model.clear_abandoned();
+        assert!(zone.model.clearing(), "one that was sent goes on");
     }
 
     /// `agents-clear-rename` 4.2: `/rename TITLE` by the title when the

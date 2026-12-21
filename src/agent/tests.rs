@@ -32,11 +32,12 @@ fn exit_asks_to_close_the_zone_and_sends_nothing() {
 }
 
 /// `agents-clear-rename` 5.2: `/clear` in an idle zone empties the draft and
-/// sends `AGENT_CLEAR` with the profile's restart at once; a busy one asks
-/// the window first and sends nothing. A refusal goes to the notice line,
-/// and a core without `WELCOME.clear` doesn't offer it.
+/// sends `AGENT_CLEAR` with the profile's restart once that is built (after
+/// the base environment's read, `windows-env-from-registry`); a busy one
+/// asks the window first and sends nothing. A refusal goes to the notice
+/// line, and a core without `WELCOME.clear` doesn't offer it.
 #[test]
-fn clear_sends_at_once_when_idle_and_asks_the_window_when_busy() {
+fn clear_sends_once_its_restart_is_built_when_idle_and_asks_the_window_when_busy() {
     let mut cx = app();
     set_config(FAKE_PROFILE, &mut cx);
     let mut zone = Zone::new(None, &mut cx);
@@ -78,6 +79,70 @@ fn clear_sends_at_once_when_idle_and_asks_the_window_when_busy() {
     zone.agent.update(&mut cx, |agent, cx| agent.clear(cx));
     settle(&cx);
     assert!(matches!(zone.take_calls().as_slice(), [Call::Clear(Some(_))]));
+}
+
+/// `windows-env-from-registry` review S1, `agent-zones` "When /clear is
+/// available", scenario "Twice": a `/clear` is under way as soon as it is
+/// chosen, though its restart waits for the base environment, so a second
+/// one before that is refused with the reason and nothing more is sent.
+#[test]
+fn a_second_clear_before_the_first_ones_restart_is_built_is_refused() {
+    let mut cx = app();
+    set_config(FAKE_PROFILE, &mut cx);
+    let mut zone = Zone::new(None, &mut cx);
+    zone.clears.set(true);
+    zone.feed(&[ready()]);
+    settle(&cx);
+    zone.agent.update(&mut cx, |agent, cx| agent.prompt("/clear", false, cx));
+    zone.agent.read_with(&cx, |agent, _| assert!(agent.model().clearing(), "under way before anything is sent"));
+    assert!(zone.take_calls().is_empty(), "the restart isn't built yet");
+    zone.agent.update(&mut cx, |agent, cx| agent.prompt("/clear", false, cx));
+    zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().refusal(), Some("a clear is under way")));
+    settle(&cx);
+    let calls = zone.take_calls();
+    assert!(matches!(calls.as_slice(), [Call::Clear(Some(_))]), "one clear: {calls:?}");
+    zone.agent.read_with(&cx, |agent, _| assert!(agent.model().clearing()));
+}
+
+/// `windows-env-from-registry` review S2, decision 4: the line a start's
+/// thread says when it couldn't read the user's variables reaches the zone
+/// of a Continue in a new session (the same wiring as a new zone's start),
+/// and a later event of the new session doesn't wipe it.
+#[test]
+fn a_respawn_whose_base_couldnt_be_read_says_why_on_the_zone() {
+    use crate::session_env::{BaseEnvError, LocalBase};
+    let mut cx = app();
+    cx.update(|cx| {
+        cx.set_global(crate::terminal::start_base::BaseSource::standing_in(|| LocalBase {
+            vars: vec![("FROM_LAUNCH".into(), "1".into())],
+            failed: Some(BaseEnvError::Block(std::io::Error::other("no profile"))),
+        }));
+    });
+    let mut zone = ended_zone(Continuation::Load, &mut cx);
+    zone.sink.lost("the terminal server no longer has session 7");
+    settle(&cx);
+    zone.agent.update(&mut cx, |agent, cx| agent.continue_conversation(cx));
+    settle(&cx);
+    let starts = zone.take_starts();
+    let [Start::Spawn(request)] = starts.as_slice() else { panic!("one spawn: {starts:?}") };
+    assert_eq!(request.env.get("FROM_LAUNCH").map(String::as_str), Some("1"));
+    let line = "couldn't read your current environment variables, so this program got Brindle's own: \
+                building the environment block failed: no profile";
+    zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().note(), Some(line)));
+    zone.feed_new(&[conversation(Continuation::Load), ready()]);
+    settle(&cx);
+    zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().note(), Some(line), "kept"));
+}
+
+/// The zone has one note: what a start says about its secrets and about
+/// its base environment both show, once each.
+#[test]
+fn a_zones_note_holds_each_line_a_start_says_once() {
+    let mut model = crate::agent::model::ChatModel::new("Fake", None);
+    model.add_note("went without A");
+    model.add_note("fell back");
+    model.add_note("went without A");
+    assert_eq!(model.note(), Some("went without A; fell back"));
 }
 
 /// `agents-clear-rename` 5.2: a live clear asks the window to drop the
