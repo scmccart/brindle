@@ -330,6 +330,25 @@ fn opening_the_section_finds_a_provider_started_since() {
     assert!(w.secrets_line().contains("state=listed"));
 }
 
+/// "Provider started after Brindle", in the section: the unavailable
+/// alert's Check again finds the store without a prompt and shows the
+/// locked alert; only that alert's Unlock prompts.
+#[test]
+fn the_unavailable_alerts_check_again_finds_the_store_without_a_prompt() {
+    let mut missing = fixture(true, vec![Outcome::Accept]);
+    missing.unavailable = Some(Missing::NoSecretService);
+    let mut w = on_secrets(MAPPED, missing);
+    assert!(w.secrets_line().contains("state=unavailable"));
+    w.cx.update(|_, cx| crate::secrets::Secrets::global(cx).unwrap().read(cx).store().as_stand_in().unwrap().appear());
+    w.press_field("Unlock");
+    let shown = w.secrets_line();
+    assert!(shown.contains("state=locked"), "found, and locked: {shown}");
+    assert_eq!(w.prompts_shown(), 0, "Check again prompts nothing");
+    w.press_field("Unlock");
+    assert!(w.secrets_line().contains("state=listed"));
+    assert_eq!(w.prompts_shown(), 1);
+}
+
 /// "Store locked by its provider": the store locked itself behind the
 /// lock's back after the section listed it. Save finds it locked, shows no
 /// prompt, keeps the form open saying secrets are locked, and the section

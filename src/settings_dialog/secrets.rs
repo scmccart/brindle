@@ -628,6 +628,15 @@ impl SettingsDialog {
         self.changed(window, cx);
     }
 
+    /// The unavailable alert's Check again: looks for the store without a
+    /// prompt ([`Secrets::ask_recheck`]); the Unlock is offered once it is
+    /// found locked and holding a secret.
+    fn recheck_secrets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        Secrets::ask_recheck(cx);
+        self.sync_secrets(cx);
+        self.changed(window, cx);
+    }
+
     // ---- rendering ----
 
     pub(super) fn render_secrets(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -667,11 +676,21 @@ impl SettingsDialog {
                 .on_action(cx.listener(|this, _: &brindle_ui::ItemKey, window, cx| this.unlock_secrets(window, cx)))
         };
         let notice = match state.store() {
+            // Check again finds the store without a prompt, as the waiting
+            // overlay's does; the Unlock it then offers is the person's to
+            // choose.
             StoreView::Unavailable(why) => state.unavailable().map(|reason| {
                 let alert = Alert::new("secrets-unavailable", "The secret store isn't available")
                     .variant(AlertVariant::Destructive)
                     .description(reason);
-                if why.passes() { unlock(alert, "Check again", cx) } else { alert }
+                if why.passes() {
+                    alert
+                        .action(AlertAction::new("Check again").key(UNLOCK_KEY))
+                        .hit_targets(|_| field_name(UNLOCK_KEY))
+                        .on_action(cx.listener(|this, _: &brindle_ui::ItemKey, window, cx| this.recheck_secrets(window, cx)))
+                } else {
+                    alert
+                }
             }),
             StoreView::Failed(why) => Some(
                 Alert::new("secrets-failed", "The secrets couldn't be listed")

@@ -206,8 +206,40 @@ fn a_dismissed_unlock_keeps_the_tab_waiting_and_a_closed_tab_starts_nothing() {
     w.action("close_tab");
     w.settle();
     assert_eq!(w.waiting_line(), None, "closed");
-    let waiting = w.cx.update(|_, cx| Secrets::global(cx).unwrap().read(cx).waiting_len());
-    assert_eq!(waiting, 0, "a closed zone no longer waits");
+    let waiting = |w: &mut Window| w.cx.update(|_, cx| Secrets::global(cx).unwrap().read(cx).waiting_len());
+    assert_eq!(waiting(&mut w), 0, "a closed zone no longer waits");
+    // The unlock that comes after has no tab to start: it answers nothing
+    // and shows no overlay (that no program starts is `live.rs`'s).
+    w.action("unlock_secrets");
+    w.settle();
+    assert_eq!((w.prompts(), waiting(&mut w), w.waiting_line()), (2, 0, None));
+}
+
+/// "Two windows waiting": a tab waits in each of two windows of one app;
+/// one unlock prompts once and starts both.
+#[test]
+fn one_unlock_starts_the_waiting_zones_of_two_windows() {
+    let mut w = mapped_window(fixture(vec![Outcome::Accept]));
+    w.action("new_tab");
+    w.settle();
+    let launch = Launch::Attach { session: 2, target: Box::new(Err("second".into())) };
+    let mut app = w.cx.cx.clone();
+    let (second, second_cx) = app.add_window_view(|window, cx| Workspace::new(launch, "second".into(), Starts::Server, window, cx));
+    second.update_in(second_cx, |ws, window, cx| ws.new_tab(&crate::actions::NewTab, window, cx));
+    second_cx.run_until_parked();
+    let waits = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        let ws = ws.clone();
+        cx.update(|window, cx| ws.read(cx).dump_active_screen(window, cx).lines().any(|line| line.starts_with("--- waiting-secrets")))
+    };
+    let first = w.ws.clone();
+    assert!(waits(&first, w.cx) && waits(&second, second_cx), "a tab waits in each window");
+    assert_eq!(w.cx.update(|_, cx| Secrets::global(cx).unwrap().read(cx).waiting_len()), 2);
+    w.action("unlock_secrets");
+    w.settle();
+    second_cx.run_until_parked();
+    assert_eq!(w.prompts(), 1, "one prompt for both windows");
+    assert!(!waits(&first, w.cx) && !waits(&second, second_cx), "both zones started");
+    assert_eq!(w.cx.update(|_, cx| Secrets::global(cx).unwrap().read(cx).waiting_len()), 0);
 }
 
 /// The overlay's one action follows the reason it waits for
@@ -264,6 +296,16 @@ fn a_waiting_zone_is_recorded_without_a_session_and_its_split_waits_too() {
     let text = crate::session::State::new(vec![recorded(&mut w)]).to_text().expect("the state's text");
     assert!(text.contains("profile = \"Shell\""), "the profile is recorded:\n{text}");
     assert!(!text.contains("session"), "no session was started:\n{text}");
+    // Fed back through a restore, as the next run does, the zone waits again.
+    let window = crate::session::State::parse(&text).expect("the recorded state").windows.remove(0);
+    let toml = format!("global_secrets = [\"openai\"]\n{SHELL}");
+    let store = Store::stand_in(fixture(vec![Outcome::Accept]));
+    let mut restored = Window::launched_with(&toml, Launch::Restore(window), Starts::Server, LocalServer::unused(), Some(store));
+    assert!(
+        restored.waiting_line().is_some_and(|line| line.contains("vars=openai reason=locked")),
+        "the restored zone waits: {}",
+        restored.dump()
+    );
     w.action("split_terminal_right");
     w.settle();
     assert_eq!(waiting(&mut w), 2, "the split's start waits too");
