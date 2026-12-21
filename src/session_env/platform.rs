@@ -9,15 +9,28 @@
 
 use std::fmt;
 use std::io;
-use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 
-use super::{LocalBase, base_from, stand_in_read};
+use super::{LocalBase, base_from, base_read_can_fail, stand_in_fails, stand_in_read};
 
-/// The debug-only test stand-in (`process R20`): `BRINDLE_TEST_BASE_ENV=<file>`
-/// makes the base read fail until the file exists ([`stand_in_read`]), on
-/// every platform, so a case can open a waiting start and then let the read
-/// work. A release build never reads it.
+/// The debug-only test stand-in (`process R20`): `BRINDLE_TEST_BASE_ENV=<n>`
+/// makes the first `n` base reads fail ([`stand_in_read`]), on every
+/// platform, so a case can open a waiting start and then press Check again
+/// with the read working. A release build never reads it.
 pub const BASE_ENV_SWITCH: &str = "BRINDLE_TEST_BASE_ENV";
+
+/// The reads the stand-in has counted so far in this process.
+static STAND_IN_READS: AtomicU32 = AtomicU32::new(0);
+
+/// Whether this platform's base read goes to the system and can fail:
+/// Windows builds an environment block.
+#[cfg(windows)]
+const READS_THE_SYSTEM: bool = true;
+
+/// Whether this platform's base read goes to the system and can fail:
+/// elsewhere it is Brindle's own environment, which can't.
+#[cfg(not(windows))]
+const READS_THE_SYSTEM: bool = false;
 
 /// Whether a program's environment on this machine names its variables
 /// case-insensitively, as Windows does: an agent's environment is merged
@@ -40,9 +53,9 @@ pub enum BaseEnvError {
     Token(io::Error),
     /// Windows couldn't build the environment block for the token.
     Block(io::Error),
-    /// The test stand-in ([`BASE_ENV_SWITCH`]) fails the read until this
-    /// file exists.
-    StandIn(PathBuf),
+    /// The test stand-in ([`BASE_ENV_SWITCH`]) fails the first `fails`
+    /// reads; this is read number `read`.
+    StandIn { read: u32, fails: u32 },
 }
 
 impl fmt::Display for BaseEnvError {
@@ -50,7 +63,7 @@ impl fmt::Display for BaseEnvError {
         match self {
             Self::Token(error) => write!(f, "opening the process token failed: {error}"),
             Self::Block(error) => write!(f, "building the environment block failed: {error}"),
-            Self::StandIn(file) => write!(f, "{BASE_ENV_SWITCH} names {}, which doesn't exist yet", file.display()),
+            Self::StandIn { read, fails } => write!(f, "{BASE_ENV_SWITCH} fails the first {fails} reads; this is read {read}"),
         }
     }
 }
@@ -64,12 +77,21 @@ impl fmt::Display for BaseEnvError {
 pub fn local_base() -> Result<LocalBase, BaseEnvError> {
     let own: Vec<_> = std::env::vars_os().collect();
     // Only a debug build honours the stand-in.
-    let switch = own
-        .iter()
-        .find(|(name, _)| cfg!(debug_assertions) && name == BASE_ENV_SWITCH)
-        .map(|(_, file)| file.as_os_str());
-    stand_in_read(switch, |file| file.exists())?;
+    let honours = cfg!(debug_assertions);
+    let switch = own.iter().find(|(name, _)| name == BASE_ENV_SWITCH).map(|(_, count)| count.as_os_str());
+    if stand_in_fails(honours, switch).is_some() {
+        stand_in_read(honours, switch, STAND_IN_READS.fetch_add(1, Ordering::SeqCst))?;
+    }
     base_from(base_environment(), own, LOCAL_ENV_IGNORES_CASE)
+}
+
+/// Whether [`local_base`] can fail on this machine now: on Windows always,
+/// elsewhere only while the stand-in is on. A start whose base can't fail
+/// reads it inline on its session's thread, as it always did; one whose base
+/// can waits for a read that works (`wait`).
+pub fn local_base_can_fail() -> bool {
+    let switch = std::env::var_os(BASE_ENV_SWITCH);
+    base_read_can_fail(READS_THE_SYSTEM, cfg!(debug_assertions), switch.as_deref())
 }
 
 /// Brindle's own environment, as the process has it.

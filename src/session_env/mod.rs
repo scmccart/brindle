@@ -9,12 +9,11 @@ pub mod wait;
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
 
 use crate::config::{Config, Profile, Remote};
 use crate::secrets::plan::{self, Resolved, StartEnv};
 
-pub use platform::{BASE_ENV_SWITCH, BaseEnvError, LOCAL_ENV_IGNORES_CASE, local_base};
+pub use platform::{BASE_ENV_SWITCH, BaseEnvError, LOCAL_ENV_IGNORES_CASE, local_base, local_base_can_fail};
 
 /// The base environment a local start's variables go over (OpenSpec change
 /// `windows-env-from-registry`): [`local_base`] reads it, off the UI thread.
@@ -70,17 +69,33 @@ pub fn base_from(
     read.map(|base| LocalBase { vars: base_with_own(base, own, ignore_case) })
 }
 
-/// What the test stand-in `BRINDLE_TEST_BASE_ENV` (debug builds only,
-/// [`BASE_ENV_SWITCH`]) makes of a read: it fails until the file the switch
-/// names exists, so a case can open a waiting start, create the file, and
-/// press Check again. `switch` is the variable's value in Brindle's own
-/// environment, `None` when it isn't set or the build doesn't honour it;
-/// `exists` says whether a file is there.
-pub fn stand_in_read(switch: Option<&OsStr>, exists: impl Fn(&Path) -> bool) -> Result<(), BaseEnvError> {
-    match switch.filter(|file| !file.is_empty()).map(Path::new) {
-        Some(file) if !exists(file) => Err(BaseEnvError::StandIn(file.to_path_buf())),
+/// How many reads the test stand-in `BRINDLE_TEST_BASE_ENV` (debug builds
+/// only, [`BASE_ENV_SWITCH`]) fails: its value is that count (`1`: the first
+/// read fails, the next works), so a case can open a waiting start and press
+/// Check again with nothing ordered by a delay. `switch` is the variable's
+/// value in Brindle's own environment; `honours` is whether this build reads
+/// the stand-in at all (`process R20`: a release build never does). `None`
+/// when there is no stand-in: not set, not a count, or not honoured.
+pub fn stand_in_fails(honours: bool, switch: Option<&OsStr>) -> Option<u32> {
+    switch.filter(|_| honours)?.to_str()?.trim().parse().ok()
+}
+
+/// What the stand-in makes of a read, given that `reads_so_far` reads came
+/// before it: the first `n` fail ([`stand_in_fails`]), then they work.
+pub fn stand_in_read(honours: bool, switch: Option<&OsStr>, reads_so_far: u32) -> Result<(), BaseEnvError> {
+    match stand_in_fails(honours, switch) {
+        Some(fails) if reads_so_far < fails => Err(BaseEnvError::StandIn { read: reads_so_far + 1, fails }),
         Some(_) | None => Ok(()),
     }
+}
+
+/// Whether a local start's base read can fail on this machine: the platform
+/// reads the system for it (`reads_system`: Windows builds an environment
+/// block), or the stand-in is on ([`stand_in_fails`]). Where it can't, a
+/// start reads the base inline on its session's thread, as it always did;
+/// where it can, the start waits for a read that works (`wait`).
+pub fn base_read_can_fail(reads_system: bool, honours: bool, switch: Option<&OsStr>) -> bool {
+    reads_system || stand_in_fails(honours, switch).is_some()
 }
 
 /// Environment for programs started by Brindle.
@@ -300,19 +315,44 @@ mod tests {
         assert_eq!(error.to_string(), "building the environment block failed: no profile");
     }
 
-    /// The stand-in fails while the file the switch names is missing, and
-    /// reads normally once it is there, or when no switch is set.
+    /// The stand-in fails the first `n` reads its switch counts, then reads
+    /// normally; with no switch, or one that isn't a count, it is the real
+    /// read.
     #[test]
-    fn the_stand_in_fails_until_its_file_exists() {
-        let file = OsString::from("/tmp/ready");
-        let missing = stand_in_read(Some(&file), |_| false).expect_err("the file is missing");
-        assert_eq!(
-            missing.to_string(),
-            "BRINDLE_TEST_BASE_ENV names /tmp/ready, which doesn't exist yet"
-        );
-        assert!(stand_in_read(Some(&file), |path| path == Path::new("/tmp/ready")).is_ok());
-        assert!(stand_in_read(None, |_| false).is_ok(), "no switch: the real read");
-        assert!(stand_in_read(Some(OsStr::new("")), |_| false).is_ok(), "an empty switch is none");
+    fn the_stand_in_fails_its_first_reads() {
+        let two = OsString::from("2");
+        let first = stand_in_read(true, Some(&two), 0).expect_err("the first read fails");
+        assert_eq!(first.to_string(), "BRINDLE_TEST_BASE_ENV fails the first 2 reads; this is read 1");
+        assert!(stand_in_read(true, Some(&two), 1).is_err(), "the second too");
+        assert!(stand_in_read(true, Some(&two), 2).is_ok(), "the third works");
+        assert!(stand_in_read(true, None, 0).is_ok(), "no switch: the real read");
+        for other in ["", "ready", "-1"] {
+            assert!(stand_in_read(true, Some(OsStr::new(other)), 0).is_ok(), "{other:?} counts no reads");
+        }
+    }
+
+    /// `process R20`: a build that doesn't honour the stand-in (a release
+    /// build) reads normally with the switch set, and never takes a start
+    /// off its inline read for it.
+    #[test]
+    fn a_build_that_doesnt_honour_the_stand_in_ignores_it() {
+        let one = OsString::from("1");
+        assert_eq!(stand_in_fails(false, Some(&one)), None);
+        assert!(stand_in_read(false, Some(&one), 0).is_ok());
+        assert!(!base_read_can_fail(false, false, Some(&one)));
+        assert_eq!(stand_in_fails(true, Some(&one)), Some(1));
+    }
+
+    /// Where the platform's base can't fail a start reads it inline; it
+    /// waits for the entity where the platform reads the system, or the
+    /// stand-in is on.
+    #[test]
+    fn a_start_reads_inline_only_where_its_base_cant_fail() {
+        let one = OsString::from("1");
+        assert!(!base_read_can_fail(false, true, None), "Linux: Brindle's own environment");
+        assert!(base_read_can_fail(true, true, None), "Windows: the environment block");
+        assert!(base_read_can_fail(true, false, None), "Windows in a release build");
+        assert!(base_read_can_fail(false, true, Some(&one)), "the stand-in on");
     }
 
     /// Windows compares names case-insensitively, so a profile's `path`
