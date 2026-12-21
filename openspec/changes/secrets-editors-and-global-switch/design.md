@@ -72,7 +72,7 @@ A top-level `[secrets]` table is a `ConfigError::OldGlobalSecrets` on the config
 
 ### 6. Row lists are a GPUI-free model plus a compose-only view
 
-`src/settings_dialog/var_rows.rs` (pure) holds `VarRows { kind: RowKind::{Env, Secret}, rows: Vec<VarRow> }` with `validate(&self, env_vars: &[EnvVar]) -> Vec<RowCheck>`, `to_table()` and `from_table()`, all with unit tests: duplicate, bad name, bad secret name, clash with Environment, and empty rows dropped. It keeps the file's order.
+`src/settings_dialog/var_rows.rs` (pure) holds `VarRows { kind: RowKind::{Env, Secret}, rows: Vec<VarRow> }` with `validate(&self, env_vars: &[EnvVar]) -> Vec<RowCheck>`, `to_table()` and `from_table()`, all with unit tests: duplicate, bad name, bad secret name, clash with Environment, and empty rows dropped. Rows open sorted by variable (the config's tables are sorted maps; the user chose sorted over file order, 2026-12-21).
 
 `src/settings_dialog/var_list.rs` renders it by composing `brindle-ui` only, and joins `agent_views_compose_only` (`design R5`). The profile and remote editors embed it. `profiles.rs` stays on `design R5`'s exception list, since the rest of that file is unchanged. Saving writes the tables with `config_edit`, keeping comments as now.
 
