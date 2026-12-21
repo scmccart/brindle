@@ -61,6 +61,7 @@ pub mod input;
 pub mod input_group;
 pub mod item;
 pub mod kbd;
+pub mod label;
 pub mod marker;
 pub mod menu;
 pub mod message;
@@ -154,6 +155,7 @@ pub use item::{
     item_listbox_semantics, item_option_semantics, list_item_semantics,
 };
 pub use kbd::{Kbd, KbdStyle, kbd_style, keycaps};
+pub use label::{Label, LabelStyle, label_style};
 pub use marker::{Marker, MarkerVariant};
 pub use menu::{
     Menu, MenuAnchor, MenuEntry, MenuEvent, MenuItem, MenuJump, MenuNav, MenuPress, MenuTargets, chosen, entry_keyed, menu_item_release,
