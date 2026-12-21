@@ -172,9 +172,11 @@ impl SettingsDialog {
                 let Some((ask, local)) = quota.filter(|_| current.unwrap_or(false)).zip(quota_local) else { return };
                 let mut filled = Vec::with_capacity(readers.len());
                 for (mut reader, asked) in readers {
-                    if let Some((here, answer)) = asked
-                        && let Ok(resolved) = answer.await
-                    {
+                    if let Some((here, answer)) = asked {
+                        // No answer: the read found the store locked, and
+                        // a limit reader isn't held for an Unlock; it is
+                        // left out, and read the next time it is asked.
+                        let Ok(resolved) = answer.await else { continue };
                         here.fill(&mut reader.env, &resolved);
                     }
                     filled.push(reader);

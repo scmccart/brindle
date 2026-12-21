@@ -88,6 +88,10 @@ struct Waiting {
     id: StartId,
     wanted: Vec<(EnvVar, SecretName)>,
     send: oneshot::Sender<Resolved>,
+    /// Whether the start waits for an unlock. A limit reader's doesn't: it
+    /// is dropped instead, its receiver cancelled, and the reader skips
+    /// the read ([`Secrets::start_unheld`]).
+    patient: bool,
 }
 
 /// What a waiting start tells its zone: the variables it waits for, and
@@ -178,8 +182,20 @@ impl Secrets {
     /// Without installed secrets (a unit test's app) the start goes without
     /// them.
     pub fn start(wanted: Vec<(EnvVar, SecretName)>, cx: &mut App) -> (StartId, oneshot::Receiver<Resolved>) {
+        Self::start_as(wanted, true, cx)
+    }
+
+    /// [`Self::start`] for a limit reader, which never waits for an unlock
+    /// (`secrets` "Limit reads never ask for an unlock"): a start the store
+    /// would hold is dropped, so its receiver is cancelled and the reader
+    /// is skipped until its next trigger.
+    pub fn start_unheld(wanted: Vec<(EnvVar, SecretName)>, cx: &mut App) -> (StartId, oneshot::Receiver<Resolved>) {
+        Self::start_as(wanted, false, cx)
+    }
+
+    fn start_as(wanted: Vec<(EnvVar, SecretName)>, patient: bool, cx: &mut App) -> (StartId, oneshot::Receiver<Resolved>) {
         match Self::global(cx) {
-            Some(secrets) => secrets.update(cx, |secrets, cx| secrets.begin(wanted, cx)),
+            Some(secrets) => secrets.update(cx, |secrets, cx| secrets.begin(wanted, patient, cx)),
             None => {
                 let (send, answer) = oneshot::channel();
                 let reason = UnsetReason::Unavailable(lock::Unavailable::Unsupported);
@@ -476,12 +492,19 @@ impl Secrets {
     }
 
     /// Starts `wanted`: held while the gate says wait, else read now.
-    fn begin(&mut self, wanted: Vec<(EnvVar, SecretName)>, cx: &mut Context<Self>) -> (StartId, oneshot::Receiver<Resolved>) {
+    fn begin(
+        &mut self,
+        wanted: Vec<(EnvVar, SecretName)>,
+        patient: bool,
+        cx: &mut Context<Self>,
+    ) -> (StartId, oneshot::Receiver<Resolved>) {
         let (send, answer) = oneshot::channel();
         self.started += 1;
         let id = StartId(self.started);
-        let start = Waiting { id, wanted, send };
+        let start = Waiting { id, wanted, send, patient };
         match plan::gate(&self.state, !start.wanted.is_empty(), self.flag) {
+            // A start that doesn't wait is let go: its receiver is cancelled.
+            Gate::Wait(_) if !patient => {}
             Gate::Wait(reason) => {
                 self.waiting.push(start);
                 // A start that needs a store that isn't there says so in the
@@ -551,6 +574,8 @@ impl Secrets {
             return;
         }
         match plan::held_back(&resolved, self.flag) {
+            // A start that doesn't wait is let go, its receiver cancelled.
+            Some(_) if !start.patient => {}
             Some(_) => {
                 self.waiting.push(start);
                 cx.notify();

@@ -139,6 +139,10 @@ pub fn ask_reader(wanted: Wanted, cx: &mut App) -> Option<(Here, oneshot::Receiv
     if Secrets::gate_now(cx).waits() {
         return None;
     }
-    let (here, _, answer) = ask_here(wanted, cx);
-    Some((here, answer))
+    // A read that finds the store locked doesn't hold this start for an
+    // Unlock ([`Secrets::start_unheld`]): its answer is cancelled, and the
+    // caller skips the reader.
+    let Wanted { wanted, ignore_case } = wanted;
+    let (_, answer) = Secrets::start_unheld(wanted, cx);
+    Some((Here { ignore_case }, answer))
 }

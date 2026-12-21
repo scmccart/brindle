@@ -1359,6 +1359,8 @@ fn continue_conversation_resolves_the_secrets_again() {
     };
     zone.agent.update(&mut cx, |agent, cx| agent.continue_conversation(cx));
     assert_eq!(sent(&mut zone, &mut cx), None, "locked: the restart waits");
+    let waiting = zone.agent.read_with(&cx, |agent, cx| agent.waiting_for_secrets(cx));
+    assert_eq!(waiting.map(|waiting| waiting.reason), Some(crate::secrets::plan::WaitReason::Locked), "the zone shows the overlay");
     assert_eq!(prompts(&mut cx), 0, "a restart never prompts");
     cx.update(Secrets::ask_unlock);
     settle(&cx);
@@ -1378,4 +1380,48 @@ fn continue_conversation_resolves_the_secrets_again() {
     zone.agent.update(&mut cx, |agent, cx| agent.continue_conversation(cx));
     assert_eq!(sent(&mut zone, &mut cx), None, "after a workstation lock: the restart waits");
     assert_eq!(prompts(&mut cx), 1, "a restart after a workstation lock never prompts");
+}
+
+/// `secrets` "Limit reads never ask for an unlock", at the zone: an
+/// Antigravity zone whose profile maps a secret asks no limit reader while
+/// secrets are locked (nothing waits, nothing prompts), and asks at the
+/// next trigger once the person has unlocked.
+#[test]
+fn a_limit_reader_with_secrets_is_skipped_while_locked_and_asked_after_the_unlock() {
+    use crate::agent::model::EpochSeconds;
+    use crate::secrets::Secrets;
+    use crate::secrets::store::Store;
+    use crate::secrets::store::stand_in::{Fixture, Outcome};
+    let mut cx = app();
+    let profile_text = "[[profiles]]\nname = \"Antigravity\"\ntype = \"agent\"\ncommand = \"agy\"\nsecrets = { AGY_KEY = \"tok\" }\n";
+    set_config(profile_text, &mut cx);
+    let fixture = Fixture {
+        unavailable: None,
+        locked: true,
+        prompts: vec![Outcome::Accept],
+        secrets: [("tok".to_string(), "v1".to_string())].into_iter().collect(),
+        ..Default::default()
+    };
+    let secrets = cx.update(|cx| Secrets::install(Store::stand_in(fixture), futures::channel::mpsc::unbounded().1, cx));
+    let profile = cx.update(|cx| Settings::get(cx).config.profiles[0].clone());
+    let mut zone = cx.update(|cx| Zone::linked(&profile, None, None, cx));
+    settle(&cx);
+    zone.take_calls();
+    let shown = |zone: &mut Zone, cx: &mut gpui::TestAppContext, shown: bool, now: u64| {
+        zone.agent.update(cx, |agent, cx| agent.set_shown(shown, EpochSeconds(now), cx));
+        settle(cx);
+        zone.take_calls()
+    };
+    assert_eq!(shown(&mut zone, &mut cx, true, 1_000), [], "locked: the reader isn't started");
+    let (waiting, prompts) = secrets.read_with(&cx, |s, _| (s.waiting_len(), s.store().as_stand_in().unwrap().prompts_shown()));
+    assert_eq!((waiting, prompts), (0, 0), "a reader doesn't wait for an unlock, and prompts nothing");
+    assert!(zone.agent.read_with(&cx, |agent, cx| agent.waiting_for_secrets(cx)).is_none(), "no overlay for a reader");
+
+    // Unlocked by the person, the next trigger reads.
+    cx.update(Secrets::ask_recheck);
+    settle(&cx);
+    cx.update(Secrets::ask_unlock);
+    settle(&cx);
+    assert_eq!(shown(&mut zone, &mut cx, false, 1_001), []);
+    assert_eq!(shown(&mut zone, &mut cx, true, 1_002), [Call::AskQuota(Some("Antigravity".into()))]);
 }
