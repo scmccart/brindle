@@ -8,6 +8,7 @@ A local program's base environment is Brindle's own, as it was when Brindle laun
 
 - **BREAKING (Windows):** each new local start on Windows (a terminal, a split, an agent, an agent started again, and Continue conversation) builds its base environment afresh from the user's current system and user variables, as Windows builds a new sign-in's. `Path` is the system and user parts joined, and `%VAR%` references are expanded. The environment Brindle was launched with no longer leaks into programs.
 - Brindle's own `BRINDLE_*` variables from its launch environment are kept over that base, so Brindle's switches and the test harness still reach the programs it starts.
+- If Windows can't build that base, the start waits behind an overlay with Check again, as a start waits for a secrets unlock, and never falls back to Brindle's own environment (the user's choice, 2026-12-21).
 - Brindle's terminal defaults (`TERM`, `COLORTERM`, `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`), the profile's `env`, and the secrets go on top as now.
 - The Antigravity limit reader is unchanged: the terminal server's core runs it over the core's own environment and the profile's `env`, so a fresh base needs a protocol change. That is the proposal-only change `agents-limit-reads-start-env` (the user's choice, 2026-12-21).
 - A profile with no `command` still finds its default shell on Brindle's launch `PATH` (the user judged it an edge case, 2026-12-21).

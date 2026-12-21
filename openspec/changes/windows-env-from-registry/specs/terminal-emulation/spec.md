@@ -30,3 +30,24 @@ A local tab's program SHALL see a base environment, with the defaults and profil
 #### Scenario: Path joined and expanded
 - **WHEN** on Windows the system `Path` is `C:\Windows\system32` and the user `Path` is `%USERPROFILE%\bin`, and the user opens a tab
 - **THEN** the tab's `Path` holds `C:\Windows\system32` followed by the user's profile directory's `bin`, with no `%USERPROFILE%` left in it
+
+## ADDED Requirements
+
+### Requirement: A start waits while the Windows environment can't be read
+When Windows can't build the base environment for a local start, the start SHALL spawn nothing and SHALL wait, as a start waits for a secrets unlock (see `secrets`): its tab, split or zone SHALL show an overlay that says the user's current environment variables couldn't be read, with the reason Windows gave, and offers Check again. Check again SHALL read the base again. When a read succeeds, every start waiting for it, in every window, SHALL go on. When it fails again, the starts SHALL keep waiting and the overlay SHALL show the new reason. A restored tab SHALL wait in the same way. A start SHALL NOT fall back to Brindle's own environment. A start waiting for a secrets unlock as well SHALL show the secrets overlay first, and the environment overlay once secrets no longer hold it back.
+
+#### Scenario: The environment can't be read
+- **WHEN** on Windows the base environment can't be built, and the user opens a tab
+- **THEN** no program starts in the tab, and the tab shows an overlay naming the reason, with Check again
+
+#### Scenario: Check again after the read works
+- **WHEN** two tabs in two windows wait because the base environment couldn't be read, the read now works, and the user presses Check again in one of them
+- **THEN** both tabs' programs start, with the base environment as it is now
+
+#### Scenario: Check again while the read still fails
+- **WHEN** a tab waits because the base environment couldn't be read, and the user presses Check again while it still can't be read
+- **THEN** no program starts, and the overlay shows the reason from the new read
+
+#### Scenario: Never Brindle's own environment
+- **WHEN** on Windows the base environment can't be built and Brindle was launched with `FOO=1`
+- **THEN** no program is started with `FOO=1` from Brindle's environment

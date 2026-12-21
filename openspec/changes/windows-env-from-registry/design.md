@@ -36,9 +36,11 @@ Alternative considered: cache the block and refresh it on `WM_SETTINGCHANGE` wit
 
 The pure `session_env::base_with_own(base, own)` lays every variable of Brindle's own environment whose name starts with `BRINDLE_` (case-insensitively on Windows) over the block. This carries Brindle's switches (`BRINDLE_LOG`, `BRINDLE_NOTIFY_LOG`) and the test harness's `BRINDLE_TEST_*` fault switches to the programs Brindle starts, as today. Nothing else from the launch environment is kept (the user's choice, 2026-12-21). Unit tests run on every platform with given lists, with no environment read (`fcis R2`).
 
-### 4. A failed block falls back to Brindle's own environment
+### 4. A failed block holds the start, as a secrets lock does
 
-`BaseEnvError` is a closed enum (`Token(io::Error)`, `Block(io::Error)`). On a failure, the start uses `std::env::vars_os()` and the terminal shows a notice line saying the user's current variables couldn't be read, with the reason (`railway R1`, `R2`). The start still runs. This failure isn't expected on a signed-in desktop, but a service context could hit it.
+`BaseEnvError` is a closed enum (`Token(io::Error)`, `Block(io::Error)`). On a failure, the start spawns nothing and waits, shown and resumed the way a start waiting for a secrets unlock is (`secrets-editors-and-global-switch`, decisions 2 and 3): its zone holds the waiting start's id, an overlay (the same composing view as the secrets wait, `src/terminal_view/waiting.rs`) names the reason and offers Check again (`railway R1`, `R2`). Check again reads the base once more, off the UI thread. A success starts every start waiting on the base, in every window. A failure keeps them waiting and shows the new reason. Where the waiting starts are kept (beside the secrets waits in `Secrets`, or in a sibling entity) is the implementer's choice, so long as each zone reads its wait from one place and `render` reads only state. A start held by secrets takes its secrets first and reads the base after, so it shows the secrets overlay first. There is no fallback to `std::env::vars_os()`: the user chose to block (2026-12-21), judging a start with the wrong variables worse than a wait. This failure isn't expected on a signed-in desktop, but a service context could hit it. On Linux the base can't fail.
+
+For tests, the seam takes a stand-in source (`BaseSource`). For e2e, a debug-only `BRINDLE_TEST_BASE_ENV` (as `BRINDLE_TEST_SECRET_STORE` is) makes the seam fail until a named file exists, so a case can open a waiting tab, create the file, press Check again (`@check-env` or the overlay's existing hit name), and see the program start. It is read only in debug builds.
 
 ### 5. Windows e2e cases pass variables the new way
 
