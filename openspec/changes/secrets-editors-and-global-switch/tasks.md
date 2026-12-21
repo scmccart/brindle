@@ -35,8 +35,8 @@
 
 ## 6. Docs and integration
 
-- [ ] 6.1 Update README's secrets section (`global_secrets`, the overlay, moving an old `[secrets]` table) and `docs/code-map.md`'s `secrets`, settings and zone entries; verify that every key the README names parses in a unit test config.
-- [ ] 6.2 Add manual checks to `docs/manual-checks/README.md`: the overlay's Unlock raising Windows Hello after a workstation lock, a dismissed Hello keeping zones waiting, and a KeePassXC-locked store on Linux. Verify that each entry names its steps and expected result.
+- [x] 6.1 Update README's secrets section (`global_secrets`, the overlay, moving an old `[secrets]` table) and `docs/code-map.md`'s `secrets`, settings and zone entries; verify that every key the README names parses in a unit test config.
+- [x] 6.2 Add manual checks to `docs/manual-checks/README.md`: the overlay's Unlock raising Windows Hello after a workstation lock, a dismissed Hello keeping zones waiting, and a KeePassXC-locked store on Linux. Verify that each entry names its steps and expected result.
 - [ ] 6.3 Run `cargo test --workspace` and `cargo clippy --locked --workspace --all-targets -- -D warnings`, and have the brindle-windows session build and test the branch; verify all pass.
 
 ## Workflow follow-up

@@ -11,6 +11,10 @@
 //! the editors used to take is gone, so a value is written as typed, with
 //! no quoting.
 
+// Not wired in yet: the variable list view (task 5.1) and the editors
+// (task 5.2) of `secrets-editors-and-global-switch` are the callers.
+#![allow(dead_code)]
+
 use std::collections::BTreeMap;
 
 use crate::secrets::names::{EnvVar, SecretMap, SecretName};

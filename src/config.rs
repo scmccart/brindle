@@ -1142,7 +1142,12 @@ impl<'de> Deserialize<'de> for GlobalSecrets {
         for entry in written {
             let (text, parsed) = match &entry {
                 toml::Value::String(text) => (text.clone(), GlobalSecret::parse(text)),
-                other => (other.to_string(), Err(GlobalProblem::NotAString { kind: other.type_str() })),
+                other @ (toml::Value::Integer(_)
+                | toml::Value::Float(_)
+                | toml::Value::Boolean(_)
+                | toml::Value::Datetime(_)
+                | toml::Value::Array(_)
+                | toml::Value::Table(_)) => (other.to_string(), Err(GlobalProblem::NotAString { kind: other.type_str() })),
             };
             match parsed {
                 Ok(global) if !this.list.contains(&global) => this.list.push(global),
@@ -2460,6 +2465,21 @@ mod tests {
         assert!(error.starts_with("global_secrets: `3`: must be a secret's name, not a integer"), "{error}");
         let error = format!("{:#}", parsed("global_secrets = [\"a b\"]").unwrap_err());
         assert!(error.contains("`a b`"), "{error}");
+    }
+
+    /// The README's secrets example parses as it is written, and maps a
+    /// global secret, a remote's and a profile's.
+    #[test]
+    fn the_readmes_secrets_example_parses() {
+        let readme = include_str!("../README.md");
+        let from = readme.find("```toml\nglobal_secrets").expect("the example");
+        let block = &readme[from + "```toml\n".len()..];
+        let example = &block[..block.find("```").expect("its end")];
+        let loaded = Config::parse(example).unwrap_or_else(|e| panic!("{e:#}\n{example}"));
+        assert!(loaded.config.global_secrets.lists("GITHUB_TOKEN"));
+        assert!(loaded.config.maps_secrets());
+        assert!(loaded.findings.is_empty(), "{:?}", loaded.findings);
+        assert_eq!(loaded.config.profiles.iter().find(|p| p.name == "home").map(|p| p.secrets.map().iter().count()), Some(1));
     }
 
     /// `configuration`'s "Old table": the config loads, the table maps
