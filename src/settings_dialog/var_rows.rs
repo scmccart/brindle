@@ -213,7 +213,7 @@ impl VarRows {
                     Ok(_) if seen.iter().any(|earlier| context.same(earlier, var)) => {
                         check.var = Some(format!("{var} is already in this list"));
                     }
-                    Ok(_) if self.kind == RowKind::Env && !is_env_name(var) => {
+                    Ok(_) if !is_env_name(var) => {
                         check.var = Some(format!("{var:?} isn't a valid variable name"));
                     }
                     Ok(_) if self.kind == RowKind::Secret && context.env_vars.iter().any(|env| context.same(env, var)) => {
@@ -367,7 +367,9 @@ mod tests {
         let checks = words.validate(NONE);
         assert_eq!(checks[0].var.as_deref(), Some("\"MY VAR\" isn't a valid variable name"));
         assert!(checks[1].var.is_some() && checks[2].is_valid());
-        assert!(rows(RowKind::Secret, &[("MY VAR", "github")]).is_valid(NONE), "a secret's variable is only an EnvVar");
+        let secrets = rows(RowKind::Secret, &[("MY VAR", "github"), ("1X", "github"), ("_ok1", "github")]).validate(NONE);
+        assert_eq!(secrets[0].var.as_deref(), Some("\"MY VAR\" isn't a valid variable name"), "the same rule as Environment");
+        assert!(secrets[1].var.is_some() && secrets[2].is_valid());
         let nul = rows(RowKind::Env, &[("A", "x\0y")]);
         assert!(nul.validate(NONE)[0].value.as_deref().is_some_and(|why| why.contains("NUL")));
     }

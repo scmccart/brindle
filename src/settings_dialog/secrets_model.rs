@@ -383,6 +383,23 @@ impl SecretsState {
             .collect()
     }
 
+    /// The secrets a Secrets row of an editor offers to choose: the store's
+    /// while it is listed (locked or not), and, while it can't be listed,
+    /// the names the config already uses. A name the config maps and a
+    /// listed store lacks isn't offered; a row read from the file keeps it
+    /// as its own.
+    pub fn choosable_names(&self) -> Vec<SecretName> {
+        let rows = self.rows();
+        match &self.store {
+            StoreView::Listed(_) | StoreView::Locked(_) => rows.into_iter().filter(|row| row.stored).map(|row| row.name).collect(),
+            StoreView::Reading
+            | StoreView::Unlisted(_)
+            | StoreView::Unlocking
+            | StoreView::Unavailable(_)
+            | StoreView::Failed(_) => rows.into_iter().map(|row| row.name).collect(),
+        }
+    }
+
     pub fn selected_index(&self) -> Option<usize> {
         let selected = self.selected.as_ref()?;
         self.rows().iter().position(|row| row.name == *selected)
@@ -618,6 +635,24 @@ mod tests {
         let line = s.describe(&None, "list", None);
         assert!(line.contains("secrets=[GITHUB_TOKEN missing (global), github (remote a8 KEY), openai (not used), openai-2 missing (profile codex OPENAI_API_KEY)]"), "{line}");
         assert!(line.starts_with("--- settings section=Secrets mode=list state=listed selected=\"GITHUB_TOKEN\""), "{line}");
+    }
+
+    /// A Secrets row's field offers the store's secrets while it is listed
+    /// (a mapped name the store lacks isn't one), and the names the config
+    /// uses while it can't be listed.
+    #[test]
+    fn a_secrets_row_chooses_among_the_stores_names_or_the_configs_while_unlisted() {
+        let names = |s: &SecretsState| s.choosable_names().iter().map(ToString::to_string).collect::<Vec<_>>();
+        let mut s = state(CONFIG);
+        assert_eq!(names(&s), ["GITHUB_TOKEN", "github", "openai-2"], "reading: the config's");
+        listed(&mut s, &["github", "openai"]);
+        assert_eq!(names(&s), ["github", "openai"], "listed: the store's, not the missing ones");
+        s.set_store(StoreView::Locked(vec![name("openai")]));
+        assert_eq!(names(&s), ["openai"], "locked and listed: the store's");
+        s.set_store(StoreView::Unlisted(Held::Secrets));
+        assert_eq!(names(&s), ["GITHUB_TOKEN", "github", "openai-2"], "not listable: the config's");
+        s.set_store(StoreView::Unlocking);
+        assert_eq!(names(&s), ["GITHUB_TOKEN", "github", "openai-2"]);
     }
 
     /// S10: the lock's state as the section shows it, and when it lists:

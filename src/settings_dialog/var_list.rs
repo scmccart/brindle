@@ -4,7 +4,7 @@
 //! and the secret it takes its value from), and a remote's Secrets. Each is
 //! a `FieldGroup` of rows, as the approved gap G-SE1 says (`ui/README.md`):
 //! two controls side by side (a Secrets row's second a `Combobox` over the
-//! store's and the config's names, which also takes a typed name), a ghost
+//! store's secrets, or the config's names while it can't be listed), a ghost
 //! icon `Button` to Remove, an outline `Button` to Add under the last row,
 //! a `FieldError` under an invalid row, and a `FieldDescription` while there
 //! are no rows. It composes `brindle-ui` components and sets no styling of
@@ -140,9 +140,10 @@ fn labels(groups: &[CommandGroup]) -> Vec<String> {
 }
 
 /// The options of a Secrets row's combobox: the known secret `names`, and
-/// the row's own `value` when it is none of them (a name typed, or one the
-/// file has that the store lacks), so the choice always has its option; and
-/// which of them the row has.
+/// the row's own `value` when it is none of them (a name the file has that
+/// the store lacks: a row read from the file keeps its name), so the choice
+/// always has its option; and which of them the row has. No other name can
+/// be entered.
 fn secret_options(names: &[String], value: &str) -> (Vec<CommandGroup>, Option<usize>) {
     let value = value.trim();
     let mut options: Vec<String> = names.to_vec();
@@ -192,9 +193,10 @@ impl SettingsDialog {
         ListId::ALL.iter().any(|list| self.var_rows(*list).is_some())
     }
 
-    /// The secrets a Secrets row can name: the store's and the config's.
+    /// The secrets a Secrets row can choose: the store's while it is
+    /// listed, else the names the config uses.
     fn secret_names(&self) -> Vec<String> {
-        self.model.secrets.rows().iter().map(|row| row.name.to_string()).collect()
+        self.model.secrets.choosable_names().iter().map(ToString::to_string).collect()
     }
 
     /// Keeps a pair of controls per row of each open list, dropping those
@@ -264,9 +266,8 @@ impl SettingsDialog {
                     Combobox::new(groups, selected, cx)
                         .with_placeholder("secret")
                         .with_name(format!("{label} secret"))
-                        .with_search_placeholder("Search or type a secret's name…")
-                        .with_empty_message("No secrets: type a name")
-                        .with_custom_value()
+                        .with_search_placeholder("Search secrets…")
+                        .with_empty_message("No secrets")
                 });
                 let on_value = cx.subscribe_in(&combobox, window, move |this, _, event: &ComboboxEvent, window, cx| {
                     let ComboboxEvent::Changed(key) = event;
@@ -468,7 +469,7 @@ mod tests {
     use super::*;
 
     /// The options a Secrets row offers: the known names, and the row's own
-    /// value when it is none of them, chosen.
+    /// value when it is none of them, chosen (the file's name is kept).
     #[test]
     fn a_secret_row_offers_the_known_names_and_its_own() {
         let names = vec!["github".to_string(), "openai".to_string()];
@@ -478,8 +479,8 @@ mod tests {
         let (groups, selected) = secret_options(&names, "openai");
         assert_eq!(labels(&groups), ["github", "openai"]);
         assert_eq!(selected, Some(1));
-        let (groups, selected) = secret_options(&names, " my-key ");
-        assert_eq!(labels(&groups), ["github", "openai", "my-key"], "a typed name is an option, trimmed");
+        let (groups, selected) = secret_options(&names, "openai-2");
+        assert_eq!(labels(&groups), ["github", "openai", "openai-2"], "the file's name the store lacks is kept");
         assert_eq!(selected, Some(2));
     }
 }
