@@ -777,6 +777,25 @@ Uninstalling any of these ways keeps your config in
 builds the release zip from a release build, and `scripts/winget-manifest.ps1`
 writes its WinGet manifest.
 
+#### Where a Windows tab's variables come from
+
+Each new local program on Windows (a tab, a split, an agent, an agent started
+again, and Continue conversation) gets its environment built afresh from your
+system and user variables as they are at that moment, as Windows builds a new
+sign-in's: `Path` is the system and user parts joined, and `%VAR%` references
+are expanded. So a variable you add or change in the Environment Variables
+dialog (or with `setx`) reaches the next tab you open, with no restart of
+Brindle (which runs one instance for every window); tabs already open keep
+what they had. Variables of the shell or shortcut that launched Brindle don't
+reach its programs, except Brindle's own `BRINDLE_*` ones. To give programs a
+variable that only Brindle should set, put it in a profile's `env` or, for a
+key, in [Secrets](#secrets). Brindle's terminal defaults (`TERM`,
+`COLORTERM`, `TERM_PROGRAM`, and `TERM_PROGRAM_VERSION`), the profile's
+`env`, and its secrets go over your variables. If Windows can't build the block, the program gets the environment
+Brindle was launched with and the tab says so on a line of its own. On Linux a
+local program gets the environment of the Brindle that opened it, and a remote
+one the endpoint's.
+
 ## Usage
 
 ```
