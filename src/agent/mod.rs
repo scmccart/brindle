@@ -1001,15 +1001,19 @@ impl Agent {
     }
 
     /// Hands `then` `profile`'s restart request with the start's secrets
-    /// laid over its environment: at once when it wants none, else once the
-    /// store's read (which never prompts) comes (OpenSpec changes
-    /// `env-secrets` and `secrets-unlock-on-request`).
+    /// laid over its environment: once the base environment is read when it
+    /// wants none (off this thread, so not at once), else once the store's
+    /// read (which never prompts) comes too (OpenSpec changes `env-secrets`,
+    /// `secrets-unlock-on-request` and `windows-env-from-registry`).
     fn with_restart(
         &mut self,
         profile: Profile,
         then: impl FnOnce(&mut Self, AgentRestartRequest, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
+        // A clear waiting on an earlier restart request is replaced by this
+        // one, and goes with it.
+        self.model.clear_abandoned();
         // The base environment is read off this thread, for a local start
         // (`windows-env-from-registry`, decision 2): a restart waits for it,
         // and for the secrets, which come together.
@@ -1027,10 +1031,20 @@ impl Agent {
             }));
             return;
         };
+        // Another restart's read goes with the one this replaces it with.
+        self._restart_wait = None;
         let (here, id, answer) = start_secrets::ask_here(wanted, cx);
         self.watch_secrets(id, cx);
         self._secrets_wait = Some(cx.spawn(async move |this, cx| {
-            let Ok(resolved) = answer.await else { return };
+            let Ok(resolved) = answer.await else {
+                // The secrets were cancelled: no restart, so no clear.
+                this.update(cx, |this, cx| {
+                    this.model.clear_abandoned();
+                    cx.notify();
+                })
+                .ok();
+                return;
+            };
             let base = read.await;
             this.update(cx, |this, cx| {
                 this.secrets_answered(start_secrets::Here::unset_line(&resolved).as_deref(), cx);
@@ -1093,7 +1107,7 @@ impl Agent {
         self._base_note = Some(cx.spawn(async move |this, cx| {
             let Ok(line) = note.await else { return };
             this.update(cx, |this, cx| {
-                this.model.set_note(line);
+                this.model.add_note(&line);
                 cx.notify();
             })
             .ok();
@@ -1121,7 +1135,7 @@ impl Agent {
         self._secrets_watch = None;
         cx.notify();
         if let Some(line) = line {
-            self.model.set_note(line);
+            self.model.add_note(line);
         }
     }
 
@@ -1149,7 +1163,7 @@ impl Agent {
         let home = dirs::home_dir();
         let crate::session_env::LocalBase { vars, failed } = base;
         if let Some(error) = failed {
-            self.model.set_note(crate::session_env::base_failed_line(&error));
+            self.model.add_note(&crate::session_env::base_failed_line(&error));
         }
         agent_spawn_request(
             profile,
@@ -1929,7 +1943,14 @@ impl Agent {
         };
         // The restart it carries gets the start's secrets, as a restart's.
         match self.profile_found(&Settings::get(cx).config).1 {
-            Some(profile) => self.with_restart(profile, move |this, restart, cx| send(this, Some(restart), cx), cx),
+            Some(profile) => {
+                self.with_restart(profile, move |this, restart, cx| send(this, Some(restart), cx), cx);
+                // The restart waits for the base environment and the
+                // secrets: the clear is under way meanwhile, so a second
+                // `/clear` is refused.
+                self.model.clear_pending();
+                cx.notify();
+            }
             None => send(self, None, cx),
         }
     }
