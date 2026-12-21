@@ -730,8 +730,7 @@ impl SettingsDialog {
             }))
             .child(self.button(Btn::Delete, "Delete (d)", ButtonVariant::Destructive, cx, |this, window, cx| {
                 this.list_op(super::ListOp::Delete, window, cx)
-            }))
-            ;
+            }));
 
         div()
             .flex()

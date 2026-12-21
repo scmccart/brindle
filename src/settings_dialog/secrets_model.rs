@@ -1,7 +1,7 @@
 //! The settings dialog's Secrets section, the model half (OpenSpec change
 //! `env-secrets`, decisions 1 and 2 of the settings-dialog delta): the
 //! secrets in the store and the names the config maps, as the rows of one
-//! list, what each button may do, the "Global mappings" field, and which
+//! list, what each button may do, each row's Global switch, and which
 //! dialog is open. The view ([`super::secrets`]) gathers the store's
 //! names off the UI thread and the config's text, and applies what this
 //! decides (`fcis R1`).

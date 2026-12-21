@@ -30,7 +30,7 @@ pub fn child_env(profile: &Profile) -> HashMap<String, String> {
 }
 
 /// The environment plan of a start of `profile` (OpenSpec change
-/// `env-secrets`, decision 2): `config`'s global `[secrets]`, then
+/// `env-secrets`, decision 2): `config`'s `global_secrets`, then
 /// `remote`'s `secrets` (the remote the start runs on, `None` on this
 /// machine), then the profile's `env` and `secrets`. `ignore_case` is
 /// whether the start's machine compares names case-insensitively.

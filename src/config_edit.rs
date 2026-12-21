@@ -1286,6 +1286,19 @@ background = "nope"
         assert!(global_secrets(&bad).unwrap_err().contains("openai-work"));
     }
 
+    /// A `global_secrets` list left empty stays for a comment above its key
+    /// (the only comment), and goes when nothing is commented.
+    #[test]
+    fn an_emptied_global_secrets_list_keeps_a_comment_above_its_key() {
+        let mut doc = parse("# which secrets every start gets\nglobal_secrets = [\"GITHUB_TOKEN\"]\n").unwrap();
+        set_global_secret(&mut doc, "GITHUB_TOKEN", false);
+        let text = doc.to_string();
+        assert!(text.contains("# which secrets every start gets\nglobal_secrets = []"), "{text}");
+        let mut plain = parse("global_secrets = [\"GITHUB_TOKEN\"]\n").unwrap();
+        set_global_secret(&mut plain, "GITHUB_TOKEN", false);
+        assert!(!plain.to_string().contains("global_secrets"), "{plain}");
+    }
+
     /// `secrets-editors-and-global-switch` 1.6: a remote's `secrets` is
     /// written inline, and a save of the remote through its editor leaves
     /// it as it is.

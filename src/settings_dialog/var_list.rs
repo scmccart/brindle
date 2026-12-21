@@ -411,6 +411,12 @@ impl SettingsDialog {
                 let inputs = shown.row(row.id)?;
                 let id = row.id;
                 let name = move |part: &str| field_name(&format!("{label} {} {part}", ix + 1));
+                // Each Remove is named by its row, so a screen reader tells
+                // them apart.
+                let remove_name = match row.var.trim() {
+                    "" => format!("Remove {label} {}", ix + 1),
+                    var => format!("Remove {var}"),
+                };
                 let value: AnyElement = match &inputs.value {
                     ValueCell::Text(input) => Input::new(input).invalid(check.value.is_some()).into_any_element(),
                     ValueCell::Pick(combobox) => combobox.clone().into_any_element(),
@@ -420,7 +426,7 @@ impl SettingsDialog {
                     .child(div().w_1_3().flex_none().min_w_0().child(Input::new(&inputs.var).invalid(check.var.is_some())).hit_target(name("variable")))
                     .child(div().flex_1().min_w_0().child(value).hit_target(name("value")))
                     .child(
-                        Button::icon_only((list.element(), id.get()), Icon::X, "Remove")
+                        Button::icon_only((list.element(), id.get()), Icon::X, remove_name)
                             .variant(ButtonVariant::Ghost)
                             .size(ButtonSize::IconSm)
                             .focus(&inputs.remove)

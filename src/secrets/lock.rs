@@ -9,7 +9,8 @@
 //! [`LockEvent::FirstSecretAsked`] (the Secrets section's Save) while it is
 //! known to hold none. An ask made before that is known checks first, and
 //! the check's answer then prompts or not. Starts read the store without a
-//! prompt ([`read_plan`]), and go without their secrets when it is locked.
+//! prompt ([`read_plan`]), and wait for the person's Unlock when it is
+//! locked and holds a secret ([`super::plan::gate`]).
 //! No other route leads to [`Effect::Prompt`], and the tests pin that.
 //!
 //! Whether the store holds a Brindle secret is [`held_of`] (review S5): a
@@ -127,8 +128,8 @@ pub fn held_of(seen: Seen, config_maps: bool) -> Held {
 pub enum LockState {
     /// No unlock yet in this run, since the workstation locked, since a
     /// prompt was dismissed or failed, or since a read found the store
-    /// locked. Starts read the store without a prompt, and go without
-    /// their secrets while it stays locked.
+    /// locked. Starts read the store without a prompt, and wait for the
+    /// person's Unlock while it stays locked and holds a secret.
     Locked { held: Held },
     /// The person asked for an unlock, and its prompt shows.
     Unlocking { held: Held },

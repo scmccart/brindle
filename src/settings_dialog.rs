@@ -1088,9 +1088,9 @@ pub struct SettingsDialog {
     connect_handle: FocusHandle,
     remote_list_scroll: ScrollHandle,
     remote_editor_scroll: ScrollHandle,
-    /// The Secrets section's Global mappings input, its modal Set and
-    /// Replace form and delete confirmation, the listing of the store that
-    /// is under way, and what the section watches.
+    /// The Secrets section's modal Set and Replace form and delete
+    /// confirmation, the listing of the store that is under way, and what
+    /// the section watches.
     /// The selected secret row's Global switch: the section's one Tab stop
     /// after the list (the other rows' switches take the pointer).
     secret_global_focus: FocusHandle,

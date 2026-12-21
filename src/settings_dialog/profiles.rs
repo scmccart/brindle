@@ -595,6 +595,13 @@ impl ProfileEditor {
             .collect()
     }
 
+    /// Whether the profile's start sets variables whose case doesn't count:
+    /// only a profile on this machine, where the platform ignores it, as
+    /// `start_secrets::wanted` decides for a start.
+    fn env_ignores_case(&self) -> bool {
+        matches!(self.values.remote, RemotePick::Local) && crate::session_env::LOCAL_ENV_IGNORES_CASE
+    }
+
     /// The remote chosen, as the editor holds it.
     pub fn remote(&self) -> &RemotePick {
         &self.values.remote
@@ -677,7 +684,7 @@ impl ProfileEditor {
     /// (a variable's case counts where this machine's variables' does).
     pub fn var_checks(&self, field: Field) -> Vec<RowCheck> {
         let env_vars = self.values.env.vars();
-        let context = RowContext { env_vars: &env_vars, ignore_case: crate::session_env::LOCAL_ENV_IGNORES_CASE };
+        let context = RowContext { env_vars: &env_vars, ignore_case: self.env_ignores_case() };
         self.var_rows(field).map(|rows| rows.validate(context)).unwrap_or_default()
     }
 
@@ -931,7 +938,7 @@ impl ProfileEditor {
             }
         }
         let env_vars = self.values.env.vars();
-        let context = RowContext { env_vars: &env_vars, ignore_case: crate::session_env::LOCAL_ENV_IGNORES_CASE };
+        let context = RowContext { env_vars: &env_vars, ignore_case: self.env_ignores_case() };
         let env = self.values.env.to_env(RowContext { env_vars: &[], ..context }).unwrap_or_default();
         let secrets: crate::config::SecretsTable = self.values.secrets.to_secrets(context).map(Into::into).unwrap_or_default();
         let font_size = match optional(Field::FontSize) {
@@ -1531,7 +1538,7 @@ impl ProfilesState {
                     "-".to_string()
                 };
                 let env_vars = editor.values.env.vars();
-                let context = RowContext { env_vars: &env_vars, ignore_case: crate::session_env::LOCAL_ENV_IGNORES_CASE };
+                let context = RowContext { env_vars: &env_vars, ignore_case: editor.env_ignores_case() };
                 format!(
                     "--- settings section={section} mode=editor name={:?} field={:?} theme={:?} default={} remote={} kind={} terminals={} options={} share={} invalid={:?} can_save={} error={:?} env=[{}] secrets=[{}] ask={}\n",
                     editor.text(Field::Name),

@@ -109,8 +109,9 @@ impl fmt::Display for EnvVar {
     }
 }
 
-/// One scope's mappings, variable to secret: the global `[secrets]`, a
-/// remote's or a profile's `secrets`. Built only from valid names.
+/// One scope's mappings, variable to secret: the global ones (each secret
+/// in `global_secrets` under its own name), a remote's or a profile's
+/// `secrets`. Built only from valid names.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SecretMap(BTreeMap<EnvVar, SecretName>);
 

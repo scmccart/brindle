@@ -189,7 +189,7 @@ pub struct Config {
     /// mappings), still accepted whatever it holds so the rest of the config
     /// loads. Parsing reports that it's ignored.
     #[serde(rename = "secrets")]
-    removed_secrets: Option<toml::Value>,
+    removed_secrets: Option<serde::de::IgnoredAny>,
     pub themes: BTreeMap<String, Theme>,
     /// Extra keybindings: `"ctrl-shift-x" = "action_name"`.
     pub keybindings: BTreeMap<String, String>,
@@ -647,7 +647,7 @@ pub struct Remote {
     pub cwd: Option<String>,
     /// Variables every program on the remote gets from secrets in the
     /// store on Brindle's machine (OpenSpec change `env-secrets`), over the
-    /// global `[secrets]` and under a profile's. Not part of how the remote
+    /// `global_secrets` and under a profile's. Not part of how the remote
     /// is reached.
     #[serde(default)]
     pub secrets: SecretsTable,
@@ -1030,9 +1030,8 @@ pub fn check_option_entry(key: &str, value: &OptionSetting) -> Option<OptionEntr
     }
 }
 
-/// A scope's `secrets` table (OpenSpec change `env-secrets`): the global
-/// `[secrets]`, a remote's or a profile's, mapping variables to secret
-/// names. Reading it never fails; a table that isn't mappings keeps the
+/// A scope's `secrets` table (OpenSpec change `env-secrets`): a remote's or
+/// a profile's, mapping variables to secret names. Reading it never fails; a table that isn't mappings keeps the
 /// first problem, which [`Config::parse`] turns into a config error naming
 /// the scope, so a parsed config's tables are all mappings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

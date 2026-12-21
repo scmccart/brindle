@@ -6,8 +6,10 @@
 //! A start that wants no secret makes none of this, and keeps its
 //! synchronous path. One that does waits on the session's thread, never
 //! on this one (`process R13`), for a read of the store without a prompt
-//! (OpenSpec change `secrets-unlock-on-request`): while the store is
-//! locked it goes without, saying so. Dropping its owner drops the
+//! (OpenSpec changes `secrets-unlock-on-request` and
+//! `secrets-editors-and-global-switch`): while the store is locked and
+//! holds a secret the start waits for the person's Unlock, and a limit
+//! reader is skipped instead. Dropping its owner drops the
 //! answer, and the session's thread then spawns nothing.
 
 use std::collections::BTreeMap;

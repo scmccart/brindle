@@ -35,7 +35,7 @@ enum Source {
     Secret(SecretName),
 }
 
-/// The environment plan of a start: the global `[secrets]`, then its
+/// The environment plan of a start: the global `global_secrets`, then its
 /// remote's `secrets`, then its profile's `env` and `secrets`, a later
 /// scope's variable replacing an earlier one's. Within the profile's scope a
 /// variable is never in both (the config refuses it). With `ignore_case`
