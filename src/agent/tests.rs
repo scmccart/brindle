@@ -104,34 +104,65 @@ fn a_second_clear_before_the_first_ones_restart_is_built_is_refused() {
     zone.agent.read_with(&cx, |agent, _| assert!(agent.model().clearing()));
 }
 
-/// `windows-env-from-registry` review S2, decision 4: the line a start's
-/// thread says when it couldn't read the user's variables reaches the zone
-/// of a Continue in a new session (the same wiring as a new zone's start),
-/// and a later event of the new session doesn't wipe it.
-#[test]
-fn a_respawn_whose_base_couldnt_be_read_says_why_on_the_zone() {
+/// A base source that fails with "no profile" until `works` is set, then
+/// gives `FROM_BASE=1`.
+fn base_that_works_when(works: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> crate::terminal::start_base::BaseSource {
     use crate::session_env::{BaseEnvError, LocalBase};
+    use std::sync::atomic::Ordering;
+    let works = works.clone();
+    crate::terminal::start_base::BaseSource::standing_in(move || {
+        if works.load(Ordering::SeqCst) {
+            Ok(LocalBase::of(vec![("FROM_BASE".into(), "1".into())]))
+        } else {
+            Err(BaseEnvError::Block(std::io::Error::other("no profile")))
+        }
+    })
+}
+
+/// The reason an agent zone's overlay gives for waiting for the base
+/// environment, if that is what it shows.
+fn base_reason(zone: &Zone, cx: &gpui::TestAppContext) -> Option<String> {
+    use crate::terminal::start_wait::Waiting;
+    zone.agent.read_with(cx, |agent, cx| match agent.waiting(cx) {
+        Some(Waiting::Base(base)) => Some(base.reason),
+        Some(Waiting::Secrets(_)) | None => None,
+    })
+}
+
+/// `windows-env-from-registry` decision 4: a Continue in a new session
+/// (the same wiring as a new zone's start) whose base environment can't be
+/// read waits behind the overlay with Check again, and the session's thread
+/// spawns nothing; once a read works it goes on with the base.
+#[test]
+fn a_respawn_whose_base_couldnt_be_read_waits_and_goes_on_after_check_again() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let works = std::sync::Arc::new(AtomicBool::new(false));
     let mut cx = app();
-    cx.update(|cx| {
-        cx.set_global(crate::terminal::start_base::BaseSource::standing_in(|| LocalBase {
-            vars: vec![("FROM_LAUNCH".into(), "1".into())],
-            failed: Some(BaseEnvError::Block(std::io::Error::other("no profile"))),
-        }));
-    });
+    cx.update(|cx| cx.set_global(base_that_works_when(&works)));
     let mut zone = ended_zone(Continuation::Load, &mut cx);
     zone.sink.lost("the terminal server no longer has session 7");
     settle(&cx);
     zone.agent.update(&mut cx, |agent, cx| agent.continue_conversation(cx));
     settle(&cx);
+    let reason = base_reason(&zone, &cx).expect("the zone waits for the base");
+    assert!(reason.contains("no profile"), "{reason}");
+    assert_eq!(zone.agent.read_with(&cx, |agent, cx| agent.waiting(cx).map(|w| w.action().0)), Some(Some("Check again")));
+
+    // Still failing: still waiting, with the new reason.
+    cx.update(crate::terminal::start_base::BaseWaits::ask_recheck);
+    settle(&cx);
+    assert!(base_reason(&zone, &cx).is_some(), "still waiting");
+
+    works.store(true, Ordering::SeqCst);
+    cx.update(crate::terminal::start_base::BaseWaits::ask_recheck);
+    settle(&cx);
+    assert_eq!(base_reason(&zone, &cx), None, "no longer waiting");
     let starts = zone.take_starts();
     let [Start::Spawn(request)] = starts.as_slice() else { panic!("one spawn: {starts:?}") };
-    assert_eq!(request.env.get("FROM_LAUNCH").map(String::as_str), Some("1"));
-    let line = "couldn't read your current environment variables, so this program got Brindle's own: \
-                building the environment block failed: no profile";
-    zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().note(), Some(line)));
+    assert_eq!(request.env.get("FROM_BASE").map(String::as_str), Some("1"), "the base it waited for");
     zone.feed_new(&[conversation(Continuation::Load), ready()]);
     settle(&cx);
-    zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().note(), Some(line), "kept"));
+    zone.agent.read_with(&cx, |agent, cx| assert!(agent.waiting(cx).is_none()));
 }
 
 /// The zone has one note: what a start says about its secrets and about
@@ -617,7 +648,7 @@ fn a_restart_runs_over_the_base_environment_read_for_it() {
     let mut cx = app();
     cx.update(|cx| {
         cx.set_global(crate::terminal::start_base::BaseSource::standing_in(|| {
-            LocalBase::of(vec![("OPENAI_BASE_URL".into(), "https://example.test".into())])
+            Ok(LocalBase::of(vec![("OPENAI_BASE_URL".into(), "https://example.test".into())]))
         }));
     });
     let zone = ended_zone(Continuation::Resume, &mut cx);
@@ -629,71 +660,47 @@ fn a_restart_runs_over_the_base_environment_read_for_it() {
     zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().note(), None));
 }
 
-/// Decision 4: a restart whose base couldn't be read goes on with the
-/// environment the source fell back to, and the zone says why.
+/// Decision 4: a restart whose base can't be read isn't sent, and the zone
+/// shows the overlay with the reason (the Continue conversation button's
+/// scenario while the Windows environment can't be read); it is sent, with
+/// the base, once a read works.
 #[test]
-fn a_restart_whose_base_couldnt_be_read_goes_on_and_says_why() {
-    use crate::session_env::{BaseEnvError, LocalBase};
+fn a_restart_whose_base_couldnt_be_read_waits_and_goes_on_after_check_again() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let works = std::sync::Arc::new(AtomicBool::new(false));
     let mut cx = app();
-    cx.update(|cx| {
-        cx.set_global(crate::terminal::start_base::BaseSource::standing_in(|| LocalBase {
-            vars: vec![("FROM_LAUNCH".into(), "1".into())],
-            failed: Some(BaseEnvError::Block(std::io::Error::other("no profile"))),
-        }));
-    });
+    cx.update(|cx| cx.set_global(base_that_works_when(&works)));
     let zone = ended_zone(Continuation::Resume, &mut cx);
     zone.agent.update(&mut cx, |agent, cx| agent.continue_conversation(cx));
     settle(&cx);
+    assert!(zone.take_calls().is_empty(), "no restart is sent while the base can't be read");
+    assert!(base_reason(&zone, &cx).is_some_and(|reason| reason.contains("no profile")), "the overlay's reason");
+    // Pressing Continue again replaces the wait, and still sends nothing.
+    zone.agent.update(&mut cx, |agent, cx| agent.continue_conversation(cx));
+    settle(&cx);
+    assert!(zone.take_calls().is_empty());
+
+    works.store(true, Ordering::SeqCst);
+    cx.update(crate::terminal::start_base::BaseWaits::ask_recheck);
+    settle(&cx);
     let calls = zone.take_calls();
     let [Call::Restart(request)] = calls.as_slice() else { panic!("one restart: {calls:?}") };
-    assert_eq!(request.env.get("FROM_LAUNCH").map(String::as_str), Some("1"));
-    zone.agent.read_with(&cx, |agent, _| {
-        assert_eq!(
-            agent.model().note(),
-            Some(
-                "couldn't read your current environment variables, so this program got Brindle's own: \
-                 building the environment block failed: no profile"
-            )
-        );
-    });
+    assert_eq!(request.env.get("FROM_BASE").map(String::as_str), Some("1"), "the base it waited for");
+    assert_eq!(base_reason(&zone, &cx), None, "no longer waiting");
 }
 
-/// Decisions 2 and 4 for a new zone's start and a Continue in a new
-/// session, which read the base on their session's thread: a local start
-/// takes what the source gives and, when it couldn't read the user's
-/// variables, sends the zone the line saying so; another machine's start
-/// reads nothing.
+/// Another machine's start waits for no local base, and a local start's
+/// session thread waits for the base it was handed.
 #[test]
-fn a_start_on_its_thread_takes_the_base_and_tells_the_zone_when_it_fell_back() {
-    use crate::session_env::{BaseEnvError, LocalBase};
-    use crate::terminal::start_base::BaseSource;
-    let (told, mut note) = futures::channel::oneshot::channel();
-    let failing = BaseSource::standing_in(|| LocalBase {
-        vars: vec![("FROM_LAUNCH".into(), "1".into())],
-        failed: Some(BaseEnvError::Token(std::io::Error::other("access is denied"))),
-    });
-    let vars = Agent::base_vars(&failing, &Host::Local, told);
-    assert_eq!(vars, [("FROM_LAUNCH".into(), "1".into())]);
-    assert_eq!(
-        note.try_recv().unwrap().as_deref(),
-        Some(
-            "couldn't read your current environment variables, so this program got Brindle's own: \
-             opening the process token failed: access is denied"
-        )
-    );
-
-    let (told, mut note) = futures::channel::oneshot::channel();
-    let reads = BaseSource::standing_in(|| LocalBase::of(vec![("A".into(), "1".into())]));
-    assert_eq!(Agent::base_vars(&reads, &Host::Local, told), [("A".into(), "1".into())]);
-    assert!(note.try_recv().is_err(), "the sender went unsent: no note");
-
-    let (told, _note) = futures::channel::oneshot::channel();
-    let never = BaseSource::standing_in(|| panic!("another machine's start reads no local base"));
-    let remote = Host::named(
-        "A8",
-        crate::config::RemoteTarget::Ssh { host: "A8".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() },
-    );
-    assert!(Agent::base_vars(&never, &remote, told).is_empty());
+fn only_a_local_start_waits_for_a_base() {
+    use crate::terminal::start_base;
+    assert_eq!(Agent::base_vars(None), Some(Vec::new()), "a remote start has its own environment");
+    let (send, receive) = std::sync::mpsc::channel();
+    send.send(crate::session_env::LocalBase::of(vec![("A".into(), "1".into())])).unwrap();
+    assert_eq!(Agent::base_vars(Some(start_base::OnThread::for_test(receive))), Some(vec![("A".into(), "1".into())]));
+    let (send, receive) = std::sync::mpsc::channel::<crate::session_env::LocalBase>();
+    drop(send);
+    assert_eq!(Agent::base_vars(Some(start_base::OnThread::for_test(receive))), None, "a dropped start");
 }
 
 /// A refused restart shows the refusal and the ended agent again.
@@ -733,6 +740,7 @@ fn a_respawn_starts_a_new_session_continuing_the_conversation() {
         assert_eq!(agent.server_session(), None);
     });
     zone.agent.update(&mut cx, |agent, cx| agent.continue_conversation(cx));
+    settle(&cx);
     let starts = zone.take_starts();
     let [Start::Spawn(request)] = starts.as_slice() else { panic!("one spawn: {starts:?}") };
     assert_eq!(
@@ -774,6 +782,7 @@ fn a_stopped_zone_starts_anew_or_takes_a_listed_conversation() {
     let zone = ended_zone(Continuation::Resume, &mut cx);
     zone.agent.update(&mut cx, |agent, cx| agent.new_conversation(cx));
     assert_eq!(zone.take_calls(), [Call::Close]);
+    settle(&cx);
     let starts = zone.take_starts();
     let [Start::Spawn(request)] = starts.as_slice() else { panic!("one spawn: {starts:?}") };
     assert_eq!((request.conversation.as_ref(), request.start), (None, None));
@@ -786,6 +795,7 @@ fn a_stopped_zone_starts_anew_or_takes_a_listed_conversation() {
     let listed = ended_zone(Continuation::Resume, &mut cx);
     listed.agent.update(&mut cx, |agent, cx| agent.continue_listed("other", cx));
     assert_eq!(listed.take_calls(), [Call::Close]);
+    settle(&cx);
     let starts = listed.take_starts();
     let [Start::Spawn(request)] = starts.as_slice() else { panic!("one spawn: {starts:?}") };
     let conversation = request.conversation.as_ref().map(|c| (c.id.as_str(), c.cwd.as_str()));
@@ -1519,8 +1529,9 @@ fn continue_conversation_resolves_the_secrets_again() {
     };
     zone.agent.update(&mut cx, |agent, cx| agent.continue_conversation(cx));
     assert_eq!(sent(&mut zone, &mut cx), None, "locked: the restart waits");
-    let waiting = zone.agent.read_with(&cx, |agent, cx| agent.waiting_for_secrets(cx));
-    assert_eq!(waiting.map(|waiting| waiting.reason), Some(crate::secrets::plan::WaitReason::Locked), "the zone shows the overlay");
+    let waiting = zone.agent.read_with(&cx, |agent, cx| agent.waiting(cx));
+    let reason = waiting.as_ref().and_then(|waiting| waiting.secrets()).map(|secrets| secrets.reason.clone());
+    assert_eq!(reason, Some(crate::secrets::plan::WaitReason::Locked), "the zone shows the overlay");
     assert_eq!(prompts(&mut cx), 0, "a restart never prompts");
     cx.update(Secrets::ask_unlock);
     settle(&cx);
@@ -1575,7 +1586,7 @@ fn a_limit_reader_with_secrets_is_skipped_while_locked_and_asked_after_the_unloc
     assert_eq!(shown(&mut zone, &mut cx, true, 1_000), [], "locked: the reader isn't started");
     let (waiting, prompts) = secrets.read_with(&cx, |s, _| (s.waiting_len(), s.store().as_stand_in().unwrap().prompts_shown()));
     assert_eq!((waiting, prompts), (0, 0), "a reader doesn't wait for an unlock, and prompts nothing");
-    assert!(zone.agent.read_with(&cx, |agent, cx| agent.waiting_for_secrets(cx)).is_none(), "no overlay for a reader");
+    assert!(zone.agent.read_with(&cx, |agent, cx| agent.waiting(cx)).is_none(), "no overlay for a reader");
 
     // Unlocked by the person, the next trigger reads.
     cx.update(Secrets::ask_recheck);

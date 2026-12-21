@@ -336,9 +336,13 @@ fn fake_connect(
     sinks: Sinks,
 ) -> Connect {
     Box::new(move |_host, start, mut sink| {
+        // A spawn's request is built when the test takes the start: a
+        // local start's request waits for the base environment on its
+        // session's thread, which the UI thread delivers, so it can't be
+        // built here.
         let start = match start {
-            AgentStart::Spawn(request) => Start::Spawn(Box::new(request().expect("a start that wasn't dropped"))),
-            AgentStart::Attach { session, .. } => Start::Attach(session),
+            AgentStart::Spawn(request) => Pending::Spawn(request),
+            AgentStart::Attach { session, .. } => Pending::Attach(session),
         };
         starts.borrow_mut().push(start);
         sink.running();
@@ -362,7 +366,13 @@ pub enum Start {
     Attach(SessionId),
 }
 
-pub type Starts = Rc<RefCell<Vec<Start>>>;
+/// A start the fake connect was asked for, its request not built yet.
+pub enum Pending {
+    Spawn(Box<dyn FnOnce() -> Option<AgentSpawnRequest> + Send>),
+    Attach(SessionId),
+}
+
+pub type Starts = Rc<RefCell<Vec<Pending>>>;
 pub type Sinks = Rc<RefCell<Vec<Sink>>>;
 
 /// An agent zone's entity over a real sink, with fake requests.
@@ -539,8 +549,17 @@ impl Zone {
         self.sinks.borrow_mut().last_mut().expect("a new session").transcript(values).unwrap();
     }
 
+    /// What the zone's connect was asked to start since the last take, each
+    /// spawn's request built now: the base environment it waits for has
+    /// come by then, as far as the test settled the app first.
     pub fn take_starts(&self) -> Vec<Start> {
         std::mem::take(&mut *self.starts.borrow_mut())
+            .into_iter()
+            .map(|pending| match pending {
+                Pending::Spawn(request) => Start::Spawn(Box::new(request().expect("a start that wasn't dropped"))),
+                Pending::Attach(session) => Start::Attach(session),
+            })
+            .collect()
     }
 
     /// What the zone sent since the last take, its git asks left for

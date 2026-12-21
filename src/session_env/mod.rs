@@ -5,32 +5,30 @@
 //! case-sensitivity lives in [`platform`].
 
 mod platform;
+pub mod wait;
 
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
 
 use crate::config::{Config, Profile, Remote};
 use crate::secrets::plan::{self, Resolved, StartEnv};
 
-pub use platform::{BaseEnvError, LOCAL_ENV_IGNORES_CASE, local_base};
+pub use platform::{BASE_ENV_SWITCH, BaseEnvError, LOCAL_ENV_IGNORES_CASE, local_base};
 
 /// The base environment a local start's variables go over (OpenSpec change
-/// `windows-env-from-registry`): [`local_base`] reads it, on the start's own
-/// thread.
-#[derive(Debug, Default)]
+/// `windows-env-from-registry`): [`local_base`] reads it, off the UI thread.
+#[derive(Clone, Debug, Default)]
 pub struct LocalBase {
     /// The variables, `BRINDLE_*` of Brindle's own among them.
     pub vars: Vec<(OsString, OsString)>,
-    /// Why the user's current variables weren't read, when `vars` is
-    /// Brindle's own environment instead ([`base_failed_line`] says so).
-    pub failed: Option<BaseEnvError>,
 }
 
 impl LocalBase {
-    /// A base of exactly `vars`: a read that went well, for a test.
+    /// A base of exactly `vars`, for a test.
     #[cfg(test)]
     pub fn of(vars: Vec<(OsString, OsString)>) -> Self {
-        Self { vars, failed: None }
+        Self { vars }
     }
 }
 
@@ -61,24 +59,28 @@ pub fn base_with_own(
 
 /// The base of a local start from what the seam read: `read`, the user's
 /// current variables, with `own`'s `BRINDLE_*` over them
-/// ([`base_with_own`]); or, when it failed, all of `own` and the failure,
-/// so the start still runs and says why it got Brindle's own environment
-/// (OpenSpec change `windows-env-from-registry`, decision 4).
+/// ([`base_with_own`]). A read that failed gives no base, and never falls
+/// back to Brindle's own environment: the start waits for a read that works
+/// ([`wait`]; OpenSpec change `windows-env-from-registry`, decision 4).
 pub fn base_from(
     read: Result<Vec<(OsString, OsString)>, BaseEnvError>,
     own: Vec<(OsString, OsString)>,
     ignore_case: bool,
-) -> LocalBase {
-    match read {
-        Ok(base) => LocalBase { vars: base_with_own(base, own, ignore_case), failed: None },
-        Err(error) => LocalBase { vars: own, failed: Some(error) },
-    }
+) -> Result<LocalBase, BaseEnvError> {
+    read.map(|base| LocalBase { vars: base_with_own(base, own, ignore_case) })
 }
 
-/// The notice line of a start that got Brindle's own environment because the
-/// user's current variables couldn't be read: what it didn't get and why.
-pub fn base_failed_line(error: &BaseEnvError) -> String {
-    format!("couldn't read your current environment variables, so this program got Brindle's own: {error}")
+/// What the test stand-in `BRINDLE_TEST_BASE_ENV` (debug builds only,
+/// [`BASE_ENV_SWITCH`]) makes of a read: it fails until the file the switch
+/// names exists, so a case can open a waiting start, create the file, and
+/// press Check again. `switch` is the variable's value in Brindle's own
+/// environment, `None` when it isn't set or the build doesn't honour it;
+/// `exists` says whether a file is there.
+pub fn stand_in_read(switch: Option<&OsStr>, exists: impl Fn(&Path) -> bool) -> Result<(), BaseEnvError> {
+    match switch.filter(|file| !file.is_empty()).map(Path::new) {
+        Some(file) if !exists(file) => Err(BaseEnvError::StandIn(file.to_path_buf())),
+        Some(_) | None => Ok(()),
+    }
 }
 
 /// Environment for programs started by Brindle.
@@ -283,25 +285,34 @@ mod tests {
     }
 
     #[test]
-    fn a_base_read_has_brindles_own_over_it_and_no_failure() {
-        let base = base_from(Ok(os(&[("Path", "C:\\a")])), os(&[("FOO", "1"), ("BRINDLE_LOG", "x")]), true);
-        assert!(base.failed.is_none());
+    fn a_base_read_has_brindles_own_over_it() {
+        let base = base_from(Ok(os(&[("Path", "C:\\a")])), os(&[("FOO", "1"), ("BRINDLE_LOG", "x")]), true).expect("a read");
         assert_eq!(texts(&base.vars), [("BRINDLE_LOG", "x"), ("Path", "C:\\a")]);
     }
 
-    /// Decision 4: a failed read starts the program with Brindle's own
-    /// environment, whole, and keeps the failure for the notice.
+    /// Decision 4: a failed read gives no base at all, so nothing of
+    /// Brindle's own environment (`FOO`) can reach a program in its place.
     #[test]
-    fn a_failed_read_falls_back_to_brindles_own_environment() {
+    fn a_failed_read_gives_no_base_and_never_brindles_own_environment() {
         let error = BaseEnvError::Block(std::io::Error::other("no profile"));
-        let base = base_from(Err(error), os(&[("FOO", "1"), ("BRINDLE_LOG", "x")]), true);
-        assert_eq!(texts(&base.vars), [("BRINDLE_LOG", "x"), ("FOO", "1")]);
-        let line = base_failed_line(base.failed.as_ref().expect("the failure is kept"));
+        let read = base_from(Err(error), os(&[("FOO", "1"), ("BRINDLE_LOG", "x")]), true);
+        let error = read.expect_err("no base");
+        assert_eq!(error.to_string(), "building the environment block failed: no profile");
+    }
+
+    /// The stand-in fails while the file the switch names is missing, and
+    /// reads normally once it is there, or when no switch is set.
+    #[test]
+    fn the_stand_in_fails_until_its_file_exists() {
+        let file = OsString::from("/tmp/ready");
+        let missing = stand_in_read(Some(&file), |_| false).expect_err("the file is missing");
         assert_eq!(
-            line,
-            "couldn't read your current environment variables, so this program got Brindle's own: \
-             building the environment block failed: no profile"
+            missing.to_string(),
+            "BRINDLE_TEST_BASE_ENV names /tmp/ready, which doesn't exist yet"
         );
+        assert!(stand_in_read(Some(&file), |path| path == Path::new("/tmp/ready")).is_ok());
+        assert!(stand_in_read(None, |_| false).is_ok(), "no switch: the real read");
+        assert!(stand_in_read(Some(OsStr::new("")), |_| false).is_ok(), "an empty switch is none");
     }
 
     /// Windows compares names case-insensitively, so a profile's `path`

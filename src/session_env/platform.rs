@@ -9,8 +9,15 @@
 
 use std::fmt;
 use std::io;
+use std::path::PathBuf;
 
-use super::{LocalBase, base_from};
+use super::{LocalBase, base_from, stand_in_read};
+
+/// The debug-only test stand-in (`process R20`): `BRINDLE_TEST_BASE_ENV=<file>`
+/// makes the base read fail until the file exists ([`stand_in_read`]), on
+/// every platform, so a case can open a waiting start and then let the read
+/// work. A release build never reads it.
+pub const BASE_ENV_SWITCH: &str = "BRINDLE_TEST_BASE_ENV";
 
 /// Whether a program's environment on this machine names its variables
 /// case-insensitively, as Windows does: an agent's environment is merged
@@ -33,6 +40,9 @@ pub enum BaseEnvError {
     Token(io::Error),
     /// Windows couldn't build the environment block for the token.
     Block(io::Error),
+    /// The test stand-in ([`BASE_ENV_SWITCH`]) fails the read until this
+    /// file exists.
+    StandIn(PathBuf),
 }
 
 impl fmt::Display for BaseEnvError {
@@ -40,6 +50,7 @@ impl fmt::Display for BaseEnvError {
         match self {
             Self::Token(error) => write!(f, "opening the process token failed: {error}"),
             Self::Block(error) => write!(f, "building the environment block failed: {error}"),
+            Self::StandIn(file) => write!(f, "{BASE_ENV_SWITCH} names {}, which doesn't exist yet", file.display()),
         }
     }
 }
@@ -47,10 +58,18 @@ impl fmt::Display for BaseEnvError {
 /// The base environment of a local start, read now: Brindle's own
 /// environment elsewhere, and on Windows the user's variables as they are
 /// at this moment, with Brindle's own `BRINDLE_*` over them
-/// ([`base_from`]). Blocks for a registry read on Windows, so it runs on
-/// the start's own thread, never the UI thread (`process R13`).
-pub fn local_base() -> LocalBase {
-    base_from(base_environment(), std::env::vars_os().collect(), LOCAL_ENV_IGNORES_CASE)
+/// ([`base_from`]). A read that fails gives the reason and no base: the
+/// start waits (`wait`). Blocks for a registry read on Windows, so it runs
+/// off the UI thread (`process R13`).
+pub fn local_base() -> Result<LocalBase, BaseEnvError> {
+    let own: Vec<_> = std::env::vars_os().collect();
+    // Only a debug build honours the stand-in.
+    let switch = own
+        .iter()
+        .find(|(name, _)| cfg!(debug_assertions) && name == BASE_ENV_SWITCH)
+        .map(|(_, file)| file.as_os_str());
+    stand_in_read(switch, |file| file.exists())?;
+    base_from(base_environment(), own, LOCAL_ENV_IGNORES_CASE)
 }
 
 /// Brindle's own environment, as the process has it.
