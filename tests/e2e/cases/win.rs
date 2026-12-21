@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use super::local_server;
 use crate::brindle::{Dump, Run, Stdin};
 use crate::common::server::{Isolation, isolate};
+use crate::switches::TestSwitch;
 use crate::{Case, Ctx, Outcome, Result, ensure, winproc};
 
 pub fn all() -> Vec<Case> {
@@ -24,6 +25,9 @@ pub fn all() -> Vec<Case> {
         // reaches the next tab (`windows-env-from-registry`).
         display("windows-env-from-registry", env_from_registry),
         display("windows-caption", caption),
+        // A start waits while the base environment can't be read, until
+        // Check again reads it (`windows-env-from-registry`, decision 4).
+        Case::needing("base-env-check-again", &[TestSwitch::BaseEnv], super::base_env::check_again),
         display("clipboard-copy-to-app", super::clipboard::copy_to_app),
         display("clipboard-paste-from-app", super::clipboard::paste_from_app),
         display("clipboard-osc52-to-app", super::clipboard::osc52_to_app),
