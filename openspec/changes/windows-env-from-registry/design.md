@@ -42,7 +42,7 @@ The pure `session_env::base_with_own(base, own)` lays every variable of Brindle'
 
 ### 5. Windows e2e cases pass variables the new way
 
-Cases that set a variable on Brindle's launch environment for a program to see now name it `BRINDLE_TEST_…`, or set it in the case's config `env`. A new Windows e2e case sets a user variable, and checks it reaches a new tab without a restart. It writes `HKCU\Environment` in the case's own user, through `reg add` with `/f`, and removes the variable after the case. This touches the real user's registry, so the case runs only on CI's Windows runner and on the Windows peer when asked. It is skipped elsewhere, and named in `docs/reference/e2e.md`.
+Cases that set a variable on Brindle's launch environment for a program to see now name it `BRINDLE_TEST_…`, or set it in the case's config `env`. A new Windows e2e case sets a user variable, and checks it reaches a new tab without a restart. It writes `HKCU\Environment` in the case's own user, through `reg add` with `/f`, and removes the variable after the case. This touches the real user's registry, which `testing R4` forbids, so the case runs only on CI's throwaway Windows runner (`GITHUB_ACTIONS` is `true`), never on a person's machine, and has no switch to run it elsewhere. It is skipped elsewhere, named in `docs/reference/e2e.md`, and recorded as an exception to `testing R4` in `docs/architecture/README.md`, which ends with a registry seam the case could fake, or with dropping the case. It fails if its variable is already in the test's own environment, since a `BRINDLE_*` variable there would reach the new tab without the registry read.
 
 ## Risks / Trade-offs
 
