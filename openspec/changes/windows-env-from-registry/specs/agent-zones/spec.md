@@ -11,6 +11,10 @@ An agent started again in its session, after a terminal login or by Continue con
 - **WHEN** a local agent profile sets `env = { MODEL = "small" }`, its agent exited, and the user presses Continue conversation
 - **THEN** the agent started again runs with `MODEL=small` and the local base environment (see `terminal-emulation`) without the variables Brindle sets only for terminals, as a new zone's agent does
 
+#### Scenario: Continue while the Windows environment can't be read
+- **WHEN** on Windows a local agent's agent exited, the base environment can't be built, and the user presses Continue conversation
+- **THEN** no agent starts, and the zone shows the overlay of "A start waits while the Windows environment can't be read" (see `terminal-emulation`), with Check again; once a read works, the agent starts
+
 #### Scenario: Continue picks up a Windows variable added since
 - **WHEN** on Windows a local agent's agent exited, and the user has since added the user variable `OPENAI_BASE_URL` in the Environment Variables dialog, and presses Continue conversation
 - **THEN** the agent started again has `OPENAI_BASE_URL`
