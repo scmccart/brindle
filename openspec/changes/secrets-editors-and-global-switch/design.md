@@ -92,7 +92,7 @@ The section's "Secrets are locked" alert takes `AlertAction` Unlock, as `render_
 | Locked alert with Unlock, unavailable alert with Check again | `Alert` with an action, https://ui.shadcn.com/docs/components/alert, as the window warning | none |
 | Global switch on a secret row | `Switch` in the `Item`'s actions, https://ui.shadcn.com/docs/components/switch and https://ui.shadcn.com/docs/components/item | none |
 | Secret field in a Secrets row | `Combobox` over the known names, accepting a typed name, https://ui.shadcn.com/docs/components/combobox | none |
-| Variable list (rows of variable and value) | composed from `Field`, `Input`, `Button` (ghost, icon `X` for Remove; outline `sm` with `Plus` for Add), https://ui.shadcn.com/docs/components/field | **gap to approve (G-SE1):** shadcn has no repeatable key/value list. Proposed: a `FieldGroup` of rows. Each row is two `Input`s side by side (variable a third wide, value or secret the rest), then a ghost icon Remove. Add sits under the last row. An invalid row shows its `FieldError` beneath it. With no rows, a `FieldDescription` reads "No variables". Nothing is built until the user approves it. |
+| Variable list (rows of variable and value) | composed from `Field`, `Input`, `Button` (ghost, icon `X` for Remove; outline `sm` with `Plus` for Add), https://ui.shadcn.com/docs/components/field | **approved gap (G-SE1, approved by the user 2026-12-21):** shadcn has no repeatable key/value list. Proposed: a `FieldGroup` of rows. Each row is two `Input`s side by side (variable a third wide, value or secret the rest), then a ghost icon Remove. Add sits under the last row. An invalid row shows its `FieldError` beneath it. With no rows, a `FieldDescription` reads "No variables". Recorded in `ui/README.md`'s gap list when built. |
 
 ## Risks / Trade-offs
 
@@ -108,4 +108,4 @@ None in code. A config with a top-level `[secrets]` table reports a config error
 
 ## Open Questions
 
-- G-SE1 (the variable list's layout) waits for the user's approval before group 5 is built.
+None.

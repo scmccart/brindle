@@ -28,7 +28,7 @@
 - [ ] 4.2 Add each row's Global `Switch`, which writes `global_secrets` at once (design 7). It is disabled with its reason for a name that isn't a variable, and on for a missing listed name. Remove the "Global mappings" field and the section's Save. Rows say "global" where listed. Verify with settings window tests for the "Global switch per secret" and "Secrets section list" scenarios.
 - [ ] 4.3 Make Delete's confirmation name a global use, and keep the `global_secrets` entry after a delete; verify with a settings window test for "Delete a mapped secret".
 
-## 5. Variable list editors (after the user approves G-SE1)
+## 5. Variable list editors (G-SE1, approved 2026-12-21)
 
 - [ ] 5.1 Add `src/settings_dialog/var_list.rs`, composing `Field`, `Input`, `Combobox` and `Button` as G-SE1 approved, and add it to `agent_views_compose_only`. Verify with view tests: Add focuses the new row's variable, Remove drops the row, an invalid row shows its `FieldError`, and the Combobox offers the store's and the config's names.
 - [ ] 5.2 Replace the profile editor's Environment and Secrets fields, and the remote editor's Secrets field, with the list. Saving writes through 1.6. Verify with settings window tests for the "Variable list editors", "Variable list validation", "Profile field validation", "Profile editor field list" and "Secret mappings in the editors" scenarios.
