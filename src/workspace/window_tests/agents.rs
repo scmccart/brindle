@@ -3034,6 +3034,7 @@ fn hit_kind(name: &crate::pointer_hook::HitName) -> &'static str {
         HitName::NewTab => "new-tab",
         HitName::ProfileMenu => "profile-menu",
         HitName::UnlockSecrets => "unlock-secrets",
+        HitName::UnlockWaiting => "unlock-waiting",
         HitName::MenuItem(_) => "menu-item",
         HitName::PaletteRow(_) => "palette-row",
         HitName::Zone(_) => "zone",

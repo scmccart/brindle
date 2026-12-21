@@ -12,7 +12,7 @@ The config SHALL accept a top-level `global_secrets`, a list of secret names (se
 - **THEN** the config line reports an error naming `openai-work` in `global_secrets`, saying a global secret's name must be a variable name
 
 ### Requirement: The old global mappings table is refused
-A top-level `[secrets]` table SHALL be a config error saying global secrets are now listed in `global_secrets` under their own names. The rest of the config SHALL still load, and no mapping in the table SHALL apply.
+A top-level `[secrets]` table SHALL be reported on the config line, saying global secrets are now listed in `global_secrets` under their own names. The rest of the config SHALL still load, and no mapping in the table SHALL apply.
 
 #### Scenario: Old table
 - **WHEN** the config writes `[secrets]` with `GITHUB_TOKEN = "github"`

@@ -330,6 +330,11 @@ pub struct Terminal {
     /// ([`start_secrets`]), while they are: dropped with the terminal, which
     /// drops the start.
     _secrets_wait: Option<Task<()>>,
+    /// The start's id while its secrets haven't come ([`start_secrets`]):
+    /// what [`Terminal::waiting_for_secrets`] asks the secrets about.
+    secrets_start: Option<crate::secrets::StartId>,
+    /// Redraws the terminal as the lock changes while its start waits.
+    _secrets_watch: Option<gpui::Subscription>,
     /// What [`Terminal::write`] gave a message or fed terminal, which has
     /// no program to take it: the stand-in a unit test reads in place of a
     /// session's input ([`Terminal::written`]).
@@ -516,6 +521,8 @@ impl Terminal {
             last_activity: Instant::now(),
             sync_flush: None,
             _secrets_wait: None,
+            secrets_start: None,
+            _secrets_watch: None,
             #[cfg(test)]
             written: Mutex::default(),
         }
@@ -634,13 +641,26 @@ impl Terminal {
         let mut this = Self::new(term, listener, rx, backend, parser, marks, size, theme, config, cx);
         if let Some(asked) = asked {
             let answered = |this: &mut Self, line: Option<&str>, cx: &mut Context<Self>| {
+                this.secrets_start = None;
+                this._secrets_watch = None;
                 if let Some(line) = line {
                     this.note(line, cx);
                 }
+                cx.notify();
             };
+            this.secrets_start = Some(asked.id());
+            this._secrets_watch = crate::secrets::Secrets::global(cx).map(|secrets| cx.observe(&secrets, |_, _, cx| cx.notify()));
             this._secrets_wait = Some(start_secrets::forward(asked, answered, cx));
         }
         this
+    }
+
+    /// What this terminal's start waits for, and why, while its program
+    /// isn't started for want of secrets: what its overlay says
+    /// (`secrets-editors-and-global-switch`, decision 3). Reads the
+    /// secrets' entity, no store.
+    pub fn waiting_for_secrets(&self, cx: &gpui::App) -> Option<crate::secrets::WaitingFor> {
+        start_secrets::waiting(self.secrets_start?, cx)
     }
 
     /// Attaches a detached session of `host`'s terminal server: its replay,

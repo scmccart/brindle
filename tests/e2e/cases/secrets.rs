@@ -1,16 +1,18 @@
-//! Environment secrets (OpenSpec changes `env-secrets`, task 7.1, and
-//! `secrets-unlock-on-request`, task 5.1): no start shows an unlock
-//! prompt. A restore over a locked store starts every tab at once without
-//! the secrets, saying so on the tab, and the window warns with Unlock; the
-//! unlock asked for gives them to the next start. A locked store holding no
-//! Brindle secret warns of nothing. `brindle secret set` beside a running
-//! Brindle hands the value to it, which stores it only while unlocked. The
-//! store is the stand-in a fixture file describes
-//! (`BRINDLE_TEST_SECRET_STORE`, a debug build's fault switch), so no
-//! keyring or prompt of the desktop is touched, and the dump's `---
-//! secret-store prompts=N` counts the prompts it showed. What the unlock
-//! does to the settings, the palette and every waiting start is
-//! `src/workspace/window_tests/`'s.
+//! Environment secrets (OpenSpec changes `env-secrets`, task 7.1,
+//! `secrets-unlock-on-request`, task 5.1, and
+//! `secrets-editors-and-global-switch`, task 3.5): no start shows an unlock
+//! prompt. A restore over a locked store holding a secret the tabs map
+//! keeps their programs waiting, each tab's zone saying so, and the window
+//! warns with Unlock; the zone's Unlock, pressed with `--click
+//! @unlock-waiting`, shows the one prompt, and the program then starts with
+//! the variable. A locked store holding no Brindle secret warns of
+//! nothing. `brindle secret set` beside a running Brindle hands the value
+//! to it, which stores it only while unlocked. The store is the stand-in a
+//! fixture file describes (`BRINDLE_TEST_SECRET_STORE`, a debug build's
+//! fault switch), so no keyring or prompt of the desktop is touched, and
+//! the dump's `--- secret-store prompts=N` counts the prompts it showed.
+//! What the unlock does to the settings, the palette and every waiting
+//! start is `src/workspace/window_tests/`'s.
 
 use std::path::PathBuf;
 
@@ -31,8 +33,8 @@ const SHOWN: &str = "\n[[profiles]]\nname = \"Shown\"\ncommand = \"sh\"\nargs = 
 /// The value `brindle secret set handed` pipes in.
 const HANDED: &str = "sk-handed-2";
 
-/// The line a start prints while its secret is locked away.
-const UNSET: &str = "E2E_KEY isn't set: secrets are locked";
+/// The dump line of a start that waits for `E2E_KEY` while secrets are locked.
+const WAITING: &str = "--- waiting-secrets vars=E2E_KEY reason=locked";
 
 /// A fixture file of a locked store whose prompts accept, holding `secrets`
 /// (a JSON object's members).
@@ -49,11 +51,10 @@ fn holding(ctx: &Ctx, label: &str) -> Result<String> {
 }
 
 /// A restore of two `Keyed` tabs over a locked store holding their secret
-/// starts both at once without it: the active tab says `E2E_KEY isn't set:
-/// secrets are locked` and its `env` lacks the variable, no prompt showed,
-/// and the window warns with Unlock. In a second run, the Unlock asked for
-/// shows the one prompt, which accepts, and the next tab's shell has
-/// `E2E_KEY` set.
+/// starts neither: the active tab's zone waits (`--- waiting-secrets`), no
+/// program ran, no prompt showed, and the window warns with Unlock. In a
+/// second run, the zone's Unlock (`--click @unlock-waiting`) shows the one
+/// prompt, which accepts, and the program then starts with `E2E_KEY` set.
 pub fn locked_restore(ctx: &Ctx) -> Result<Outcome> {
     let dir = state_dir(ctx);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -65,13 +66,16 @@ pub fn locked_restore(ctx: &Ctx) -> Result<Outcome> {
         .restore()
         .default_profile("Keyed")
         .env("BRINDLE_TEST_SECRET_STORE", &holding(ctx, "restored")?)
-        .wait_for(UNSET)
-        .send("env | grep -c E2E_KEY\r")
+        .wait_for_dump(WAITING)
         .dump_at(8.0)
         .run()?;
     ensure!(restored.dump.tabs.len() == 2, "the restored tabs: {:?}", restored.dump.tabs);
+    ensure!(
+        restored.dump.waiting_secrets.as_deref() == Some("vars=E2E_KEY reason=locked"),
+        "the waiting line: {:?}",
+        restored.dump.waiting_secrets
+    );
     let screen = restored.dump.screen.join("\n");
-    ensure!(screen.contains(UNSET), "the unset line is missing:\n{screen}");
     ensure!(!screen.contains(VALUE), "the value reached the screen:\n{screen}");
     ensure!(restored.dump.secret_store_prompts == Some(0), "prompts shown: {:?}", restored.dump.secret_store_prompts);
     let warning = restored.dump.secrets.clone().unwrap_or_default();
@@ -82,11 +86,10 @@ pub fn locked_restore(ctx: &Ctx) -> Result<Outcome> {
         .profile("Keyed")
         .default_profile("Keyed")
         .env("BRINDLE_TEST_SECRET_STORE", &holding(ctx, "unlocked")?)
-        .wait_for(UNSET)
-        .action("unlock_secrets")
+        .wait_for_dump(WAITING)
+        .click_element("unlock-waiting")
         // The stand-in counts the prompt as it opens the store.
         .wait_for_dump("--- secret-store prompts=1")
-        .action("new_tab")
         .wait_for("$")
         .send("env | grep E2E_KEY\r")
         .wait_for(&format!("E2E_KEY={VALUE}"))
@@ -94,9 +97,10 @@ pub fn locked_restore(ctx: &Ctx) -> Result<Outcome> {
         .run()?;
     ensure!(
         unlocked.dump.screen.iter().any(|row| row.contains(&format!("E2E_KEY={VALUE}"))),
-        "the next tab's env lacks the variable: {:?}",
+        "the waiting tab's env lacks the variable: {:?}",
         unlocked.dump.screen
     );
+    ensure!(unlocked.dump.waiting_secrets.is_none(), "the tab waits after the unlock: {:?}", unlocked.dump.waiting_secrets);
     ensure!(unlocked.dump.secret_store_prompts == Some(1), "prompts shown: {:?}", unlocked.dump.secret_store_prompts);
     ensure!(unlocked.dump.secrets.is_none(), "a warning shows after the unlock: {:?}", unlocked.dump.secrets);
     Ok(Outcome::Pass)
@@ -156,7 +160,7 @@ pub fn cli_hand_off(ctx: &Ctx) -> Result<Outcome> {
         .profile("Keyed")
         .default_profile("Keyed")
         .env("BRINDLE_TEST_SECRET_STORE", &holding(ctx, "locked")?)
-        .wait_for(UNSET)
+        .wait_for_dump(WAITING)
         .call_at(2.0, move |_| {
             let (status, stderr) = refused()?;
             ensure!(status == Some(1), "brindle secret set while locked exited with {status:?}: {stderr:?}");
@@ -177,7 +181,7 @@ pub fn cli_hand_off(ctx: &Ctx) -> Result<Outcome> {
         .profile("Keyed")
         .default_profile("Keyed")
         .env("BRINDLE_TEST_SECRET_STORE", &holding(ctx, "unlocked")?)
-        .wait_for(UNSET)
+        .wait_for_dump(WAITING)
         .action("unlock_secrets")
         .call_at(2.0, move |_| {
             // Locked until the running Brindle's unlock has answered.

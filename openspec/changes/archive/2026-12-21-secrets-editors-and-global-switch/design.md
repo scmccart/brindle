@@ -23,7 +23,7 @@ The asynchronous path is already there. This change makes the answer wait instea
 
 ### 1. The gate is a pure decision
 
-`plan.rs` gains `gate(state: &LockState, wants_secrets: bool) -> Gate`:
+`plan.rs` gains `gate(state: &LockState, wants_secrets: bool, flag) -> Gate` (as built it also takes the saved flag, and `held_back(resolved, flag)` decides after a read whether the start waits):
 
 ```rust
 pub enum Gate {
@@ -54,7 +54,7 @@ The session's thread already blocks on the answer (`OnThread::fill`), so a waiti
 
 ### 3. The waiting zone shows its state from the model
 
-The terminal and the agent zone get `StartState::WaitingForSecrets { vars: Vec<EnvVar>, reason: WaitReason }`, set when their start's ask comes back as waiting and cleared when the answer arrives. They observe `Secrets` so the reason follows the lock (locked → unlocking → locked again after a dismissal). The view renders the overlay from that state alone, with no IO in `render` (`process R14`). The overlay's text comes from a pure `notices::waiting_text(vars, reason)`. Its action is a pure function of `reason`: `Locked` → Unlock (`Secrets::ask_unlock`), a passing `Unavailable` → Check again (`Secrets::ask_recheck`), `Unlocking` → none.
+The terminal and the agent zone each hold the waiting start's `StartId`, and read what it waits for (`WaitingFor { vars, reason }`) from the `Secrets` entity, so it lives in one place; the id is cleared when the answer arrives. (Planned as a `StartState::WaitingForSecrets` enum on each zone; review accepted the single-owner form.) They observe `Secrets` so the reason follows the lock (locked → unlocking → locked again after a dismissal). The view renders the overlay from that state alone, with no IO in `render` (`process R14`). The overlay's text comes from a pure `notices::waiting_text(vars, reason)`. Its action is a pure function of `reason`: `Locked` → Unlock (`Secrets::ask_unlock`), a passing `Unavailable` → Check again (`Secrets::ask_recheck`), `Unlocking` → none.
 
 A zone that waits is recorded for restore as its profile and directory with no session, so a quit while it waits restores it waiting again. A split of a waiting zone makes its own start, which waits too.
 
@@ -68,11 +68,11 @@ The tab's status stays as it is: the window's locked warning already says secret
 
 `Config` gains `global_secrets: Vec<GlobalSecret>`. `GlobalSecret` is parsed at the boundary from a string that is both a `SecretName` and an `EnvVar`, so the start plan can't meet a global secret whose name isn't a variable (`types R5`). `merge` takes the global list as `(EnvVar, SecretName)` pairs built from it, so precedence is unchanged.
 
-A top-level `[secrets]` table is a `ConfigError::OldGlobalSecrets` on the config line, and its entries are ignored. This is a breaking config change, marked `!`.
+A top-level `[secrets]` table is a `ConfigFinding::Removed` on the config line (the rest loads), and its entries are ignored. This is a breaking config change, marked `!`.
 
 ### 6. Row lists are a GPUI-free model plus a compose-only view
 
-`src/settings_dialog/var_rows.rs` (pure) holds `VarRows { kind: RowKind::{Env, Secret}, rows: Vec<VarRow> }` with `validate(&self, env_vars: &[EnvVar]) -> Vec<RowCheck>`, `to_table()` and `from_table()`, all with unit tests: duplicate, bad name, bad secret name, clash with Environment, and empty rows dropped. It keeps the file's order.
+`src/settings_dialog/var_rows.rs` (pure) holds `VarRows { kind: RowKind::{Env, Secret}, rows: Vec<VarRow> }` with `validate(&self, env_vars: &[EnvVar]) -> Vec<RowCheck>`, `to_table()` and `from_table()`, all with unit tests: duplicate, bad name, bad secret name, clash with Environment, and empty rows dropped. Rows open sorted by variable (the config's tables are sorted maps; the user chose sorted over file order, 2026-12-21).
 
 `src/settings_dialog/var_list.rs` renders it by composing `brindle-ui` only, and joins `agent_views_compose_only` (`design R5`). The profile and remote editors embed it. `profiles.rs` stays on `design R5`'s exception list, since the rest of that file is unchanged. Saving writes the tables with `config_edit`, keeping comments as now.
 
@@ -91,7 +91,7 @@ The section's "Secrets are locked" alert takes `AlertAction` Unlock, as `render_
 | Waiting overlay | `Empty` with media (lock icon), title, description and content holding one `Button`, https://ui.shadcn.com/docs/components/empty | none |
 | Locked alert with Unlock, unavailable alert with Check again | `Alert` with an action, https://ui.shadcn.com/docs/components/alert, as the window warning | none |
 | Global switch on a secret row | `Switch` in the `Item`'s actions, https://ui.shadcn.com/docs/components/switch and https://ui.shadcn.com/docs/components/item | none |
-| Secret field in a Secrets row | `Combobox` over the known names, accepting a typed name, https://ui.shadcn.com/docs/components/combobox | none |
+| Secret field in a Secrets row | `Combobox` over the store's secrets (while unlisted, the config's names), choosing only a listed name, https://ui.shadcn.com/docs/components/combobox | none (the user chose known names only, 2026-12-21, over a typed-name addition) |
 | Variable list (rows of variable and value) | composed from `Field`, `Input`, `Button` (ghost, icon `X` for Remove; outline `sm` with `Plus` for Add), https://ui.shadcn.com/docs/components/field | **approved gap (G-SE1, approved by the user 2026-12-21):** shadcn has no repeatable key/value list. Proposed: a `FieldGroup` of rows. Each row is two `Input`s side by side (variable a third wide, value or secret the rest), then a ghost icon Remove. Add sits under the last row. An invalid row shows its `FieldError` beneath it. With no rows, a `FieldDescription` reads "No variables". Recorded in `ui/README.md`'s gap list when built. |
 
 ## Risks / Trade-offs

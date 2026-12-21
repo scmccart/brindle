@@ -705,25 +705,33 @@ impl Live {
 }
 
 /// `secrets`' "Restore with the store locked": a restore of five tabs,
-/// three mapping a secret, while the store is locked: every tab starts at
-/// once, with no prompt. The three go without the variable, each saying it
-/// isn't set because secrets are locked, and the window shows one warning
-/// with Unlock; Unlock Secrets is in the palette. Choosing it prompts once
-/// and clears the warning, and the next tab starts with the value.
+/// three mapping a secret, while the store is locked: the two plain tabs
+/// start at once, and the three mapped ones wait, each saying so in its
+/// zone, with no prompt. The window shows one warning with Unlock; Unlock
+/// Secrets is in the palette. Choosing it prompts once, clears the warning,
+/// and starts the three with the value.
 #[cfg(unix)]
 #[test]
-fn a_locked_restore_starts_every_tab_without_a_prompt_and_unlock_applies_to_the_next() {
+fn a_locked_restore_holds_mapped_tabs_until_the_one_unlock_starts_them() {
     use crate::secrets::store::stand_in::Outcome;
     let tabs = ["Mapped", "Plain", "Mapped", "Plain", "Mapped"];
     let Some(mut s) = restored_with_secrets("sec-restore", &tabs, secrets_fixture(vec![Outcome::Accept])) else { return };
     let terminals = s.terminals();
     assert_eq!(terminals.len(), 5);
     for (profile, terminal) in tabs.iter().zip(&terminals) {
-        let shown = if *profile == "Mapped" { "got::end" } else { "plain-started" };
-        s.until_shown(terminal, shown);
-        let screen = s.screen(terminal);
-        let says_locked = screen.contains("SECRET_VAR isn't set: secrets are locked");
-        assert_eq!(says_locked, *profile == "Mapped", "{profile}'s tab:\n{screen}");
+        if *profile == "Plain" {
+            s.until_shown(terminal, "plain-started");
+        }
+    }
+    let waits = |s: &mut Live, terminal: &Entity<Terminal>| s.w.cx.update(|_, cx| terminal.read(cx).waiting_for_secrets(cx));
+    for (profile, terminal) in tabs.iter().zip(&terminals) {
+        let waiting = waits(&mut s, terminal);
+        assert_eq!(waiting.is_some(), *profile == "Mapped", "{profile}'s tab waits only if it maps a secret");
+        if let Some(waiting) = waiting {
+            assert_eq!(waiting.reason, crate::secrets::plan::WaitReason::Locked);
+            let session = terminal.read_with(s.w.cx, |t, _| t.server_session());
+            assert_eq!(session, None, "a waiting zone's program isn't started");
+        }
     }
     assert_eq!(s.prompts(), 0, "a restore never prompts");
     let warning = s.w.line("secrets").expect("the window warning");
@@ -735,9 +743,47 @@ fn a_locked_restore_starts_every_tab_without_a_prompt_and_unlock_applies_to_the_
     s.w.action("picker_confirm");
     assert_eq!(s.w.line("secrets"), None, "the warning went");
     assert_eq!(s.prompts(), 1);
+    for (profile, terminal) in tabs.iter().zip(&terminals) {
+        if *profile == "Mapped" {
+            s.until_shown(terminal, "got:v1:end");
+            assert_eq!(waits(&mut s, terminal), None, "started: no longer waiting");
+        }
+    }
+    assert_eq!(s.prompts(), 1, "one unlock for the three");
     s.w.action("new_tab");
     let next = s.w.terminal();
     s.until_shown(&next, "got:v1:end");
     assert_eq!(s.prompts(), 1, "the next start reads the open store");
+    s.stop();
+}
+
+/// `secrets-editors-and-global-switch`' "Tab opened while locked" and
+/// "Closed while waiting": two tabs opened while secrets are locked start
+/// no program (the core lists no new session) and prompt nothing; one is
+/// closed while it waits; the unlock starts the other with its value, and
+/// the closed tab's program never starts.
+#[cfg(unix)]
+#[test]
+fn a_tab_opened_while_locked_starts_no_program_and_a_closed_one_never_does() {
+    use crate::secrets::store::stand_in::Outcome;
+    let Some(mut s) = restored_with_secrets("sec-newtab", &["Plain"], secrets_fixture(vec![Outcome::Accept])) else { return };
+    let plain = s.terminals().remove(0);
+    s.until_shown(&plain, "plain-started");
+    let before = s.listed().len();
+    s.w.action("new_tab");
+    let kept = s.w.terminal();
+    s.w.action("new_tab");
+    let closed = s.w.terminal();
+    for terminal in [&kept, &closed] {
+        assert!(s.w.cx.update(|_, cx| terminal.read(cx).waiting_for_secrets(cx)).is_some(), "the new tab waits");
+        assert_eq!(terminal.read_with(s.w.cx, |t, _| t.server_session()), None, "no session before the unlock");
+    }
+    assert_eq!((s.listed().len(), s.prompts()), (before, 0), "no program started, nothing prompted");
+    s.w.action("close_tab");
+    s.w.action("unlock_secrets");
+    assert_eq!(s.prompts(), 1);
+    s.until_shown(&kept, "got:v1:end");
+    assert_eq!(s.listed().len(), before + 1, "only the open tab's program started");
+    assert_eq!(closed.read_with(s.w.cx, |t, _| t.server_session()), None, "the closed tab's never did");
     s.stop();
 }

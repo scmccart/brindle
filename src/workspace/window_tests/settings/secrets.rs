@@ -9,9 +9,9 @@ use super::*;
 use crate::secrets::store::Store;
 use crate::secrets::store::stand_in::{Fixture, Missing, Outcome};
 
-/// The config: `GITHUB_TOKEN` mapped globally to `github`, and the profile
-/// `codex` mapping `OPENAI_API_KEY` to `openai-2`, which the store lacks.
-const MAPPED: &str = "[secrets]\nGITHUB_TOKEN = \"github\"\n\n[[profiles]]\nname = \"codex\"\nsecrets = { OPENAI_API_KEY = \"openai-2\" }\n";
+/// The config: `github` a global secret, and the profile `codex` mapping
+/// `OPENAI_API_KEY` to `openai-2`, which the store lacks.
+const MAPPED: &str = "global_secrets = [\"github\"]\n\n[[profiles]]\nname = \"codex\"\nsecrets = { OPENAI_API_KEY = \"openai-2\" }\n";
 
 /// A store holding `github` and `openai`.
 fn fixture(locked: bool, prompts: Vec<Outcome>) -> Fixture {
@@ -26,11 +26,16 @@ fn fixture(locked: bool, prompts: Vec<Outcome>) -> Fixture {
     }
 }
 
+/// A window over `toml`, its app's secrets over `fixture`.
+fn window_over(toml: &str, fixture: Fixture) -> Window {
+    let launch = Launch::Attach { session: 1, target: Box::new(Err("first".into())) };
+    Window::launched_with(toml, launch, Starts::Server, LocalServer::unused(), Some(Store::stand_in(fixture)))
+}
+
 /// A window over `toml`, its app's secrets over `fixture`, with the
 /// dialog opened on its Secrets section.
 fn on_secrets(toml: &str, fixture: Fixture) -> Window {
-    let launch = Launch::Attach { session: 1, target: Box::new(Err("first".into())) };
-    let mut w = Window::launched_with(toml, launch, Starts::Server, LocalServer::unused(), Some(Store::stand_in(fixture)));
+    let mut w = window_over(toml, fixture);
     w.actions(&["open_settings", "settings_section_next", "settings_section_next"]);
     w
 }
@@ -68,7 +73,7 @@ impl Window {
 /// The store's and the config's names, as the section lists them for
 /// [`MAPPED`] over [`fixture`].
 const LISTED: &str =
-    "secrets=[github (global GITHUB_TOKEN), openai (not mapped), openai-2 missing (profile codex OPENAI_API_KEY)]";
+    "secrets=[github (global), openai (not used), openai-2 missing (profile codex OPENAI_API_KEY)]";
 
 /// A locked store that holds no Brindle secret.
 fn empty_locked(prompts: Vec<Outcome>) -> Fixture {
@@ -129,7 +134,7 @@ fn set_stores_a_masked_value_and_lists_the_name() {
     w.press_field("Save secret");
     let shown = w.secrets_line();
     assert!(shown.contains("dialog=\"none\""), "the form closed: {shown}");
-    assert!(shown.contains("brand-new (not mapped)"), "listed: {shown}");
+    assert!(shown.contains("brand-new (not used)"), "listed: {shown}");
     assert_eq!(w.stored("brand-new").as_deref(), Some("sk-123"));
     assert_eq!(w.config_text(), MAPPED, "a value never reaches the config");
 }
@@ -168,7 +173,7 @@ fn a_locked_store_that_isnt_listed_shows_the_configs_names_and_offers_unlock() {
     let mut w = on_secrets(MAPPED, unlisted(fixture(true, vec![Outcome::Accept])));
     let shown = w.secrets_line();
     assert!(shown.contains("state=locked-unlisted"), "{shown}");
-    let names = "secrets=[github (global GITHUB_TOKEN), openai-2 (profile codex OPENAI_API_KEY)]";
+    let names = "secrets=[github (global), openai-2 (profile codex OPENAI_API_KEY)]";
     assert!(shown.contains(names), "the config's names, none missing: {shown}");
     for key in ["n", "e", "d"] {
         w.keys(key);
@@ -189,8 +194,7 @@ fn a_locked_store_that_isnt_listed_shows_the_configs_names_and_offers_unlock() {
 fn with_neither_flag_nor_mapping_only_the_first_secrets_save_prompts() {
     let mut w = on_secrets("", unlisted(empty_locked(vec![Outcome::Accept])));
     assert!(w.secrets_line().contains("state=locked-unlisted"), "{}", w.shown());
-    w.press_field("Unlock");
-    assert_eq!(w.prompts_shown(), 0, "no Unlock offered");
+    assert_eq!(w.prompts_shown(), 0, "no Unlock offered, and nothing prompted");
     w.press_field("New");
     w.send("fresh");
     w.keys("tab");
@@ -267,7 +271,7 @@ fn delete_names_the_mappings_removes_the_secret_and_leaves_them_missing() {
     assert_eq!(w.stored("github"), None, "removed from the store");
     let shown = w.secrets_line();
     assert!(shown.contains("dialog=\"none\""), "{shown}");
-    assert!(shown.contains("github missing (global GITHUB_TOKEN)"), "{shown}");
+    assert!(shown.contains("github missing (global)"), "{shown}");
     assert_eq!(w.config_text(), MAPPED, "the mapping stays");
 }
 
@@ -287,29 +291,26 @@ fn cancelling_the_delete_keeps_the_secret() {
 }
 
 /// "No provider": the section says the store isn't available and why, Set,
-/// Replace, and Delete are off, and the config's mappings still list and
-/// save from the Global mappings field.
+/// Replace, and Delete are off, and the config's names still list, with
+/// their Global switches working.
 #[test]
-fn without_a_provider_the_section_says_why_and_still_edits_the_mappings() {
+fn without_a_provider_the_section_says_why_and_still_edits_the_global_list() {
     let mut missing = fixture(true, Vec::new());
     missing.unavailable = Some(Missing::NoSecretService);
     let mut w = on_secrets(MAPPED, missing);
     let shown = w.secrets_line();
     assert!(shown.contains("state=unavailable") && shown.contains("Secret Service"), "{shown}");
-    assert!(shown.contains("secrets=[github (global GITHUB_TOKEN), openai-2 (profile codex OPENAI_API_KEY)]"), "{shown}");
+    assert!(shown.contains("secrets=[github (global), openai-2 (profile codex OPENAI_API_KEY)]"), "{shown}");
     for key in ["n", "e", "d"] {
         w.keys(key);
         assert!(w.secrets_line().contains("dialog=\"none\""), "{key} opened a dialog: {}", w.shown());
     }
-    // The buttons are disabled, so they are no stops: list, the Global
-    // mappings input, then Save once it has an edit to write.
+    // The buttons are disabled, so they are no stops: the list, then the
+    // selected row's Global switch.
     w.keys("tab");
-    assert_eq!(w.stop().as_deref(), Some("Global mappings"));
-    w.send(" GH_TOKEN=github");
-    let shown = w.secrets_line();
-    assert!(shown.contains("global=\"GITHUB_TOKEN=github GH_TOKEN=github\""), "{shown}");
-    w.press_field("Save");
-    assert!(w.config_text().starts_with("[secrets]\nGITHUB_TOKEN = \"github\"\nGH_TOKEN = \"github\"\n"), "{}", w.config_text());
+    assert_eq!(w.stop().as_deref(), Some("Global"));
+    w.press_field("Global github");
+    assert!(!w.config_text().contains("global_secrets"), "{}", w.config_text());
 }
 
 /// S1: opening the section checks again, without a prompt, for a store
@@ -327,6 +328,25 @@ fn opening_the_section_finds_a_provider_started_since() {
     assert_eq!(w.prompts_shown(), 0, "the check prompts for nothing");
     w.press_field("Unlock");
     assert!(w.secrets_line().contains("state=listed"));
+}
+
+/// "Provider started after Brindle", in the section: the unavailable
+/// alert's Check again finds the store without a prompt and shows the
+/// locked alert; only that alert's Unlock prompts.
+#[test]
+fn the_unavailable_alerts_check_again_finds_the_store_without_a_prompt() {
+    let mut missing = fixture(true, vec![Outcome::Accept]);
+    missing.unavailable = Some(Missing::NoSecretService);
+    let mut w = on_secrets(MAPPED, missing);
+    assert!(w.secrets_line().contains("state=unavailable"));
+    w.cx.update(|_, cx| crate::secrets::Secrets::global(cx).unwrap().read(cx).store().as_stand_in().unwrap().appear());
+    w.press_field("Unlock");
+    let shown = w.secrets_line();
+    assert!(shown.contains("state=locked"), "found, and locked: {shown}");
+    assert_eq!(w.prompts_shown(), 0, "Check again prompts nothing");
+    w.press_field("Unlock");
+    assert!(w.secrets_line().contains("state=listed"));
+    assert_eq!(w.prompts_shown(), 1);
 }
 
 /// "Store locked by its provider": the store locked itself behind the
@@ -354,113 +374,298 @@ fn a_store_its_provider_locked_fails_the_save_with_no_prompt() {
     assert!(w.secrets_line().contains("state=listed"));
 }
 
-/// The Global mappings field marks an entry that isn't `VAR=secret-name`
-/// and refuses to save it.
+/// "Global switch per secret": turning a row's switch on writes
+/// `global_secrets` at once, comments and the rest of the file kept, and the
+/// row says it is global; turning it off takes the name out again.
 #[test]
-fn an_invalid_global_mapping_blocks_its_save() {
-    let mut w = on_secrets(MAPPED, fixture(false, vec![Outcome::Accept]));
-    w.keys("tab");
-    w.send(" oops");
+fn a_rows_global_switch_writes_global_secrets_at_once() {
+    let config = "# mine\nglobal_secrets = [\"github\"] # always\n\n[[profiles]]\nname = \"codex\"\n";
+    let mut w = on_secrets(config, fixture(false, vec![Outcome::Accept]));
     let shown = w.secrets_line();
-    assert!(shown.contains("global_invalid=Some("), "{shown}");
-    w.keys("enter");
-    assert_eq!(w.config_text(), MAPPED, "enter wrote nothing");
-    assert!(w.shown().contains("error=Some("), "{}", w.shown());
-}
-
-/// Typing `n`, `e`, or `d` in a field is text, not a list shortcut.
-#[test]
-fn letters_typed_in_the_global_field_are_text() {
-    let mut w = on_secrets(MAPPED, fixture(false, vec![Outcome::Accept]));
-    w.keys("tab");
-    w.keys("n e d");
-    let shown = w.secrets_line();
-    assert!(shown.contains("dialog=\"none\"") && shown.contains("global=\"GITHUB_TOKEN=githubned\""), "{shown}");
-}
-
-/// "Map a secret in a profile": the profile editor's Secrets field, saved,
-/// writes the profile's `secrets` table.
-#[test]
-fn the_profile_editors_secrets_field_writes_the_profiles_table() {
-    let mut w = Window::new("[[profiles]]\nname = \"codex\"\n");
-    w.actions(&["open_settings", "settings_edit"]);
-    // Name, Remote, Command, Arguments, Directory, Ask for directory,
-    // Environment, then Secrets.
-    for _ in 0..7 {
-        w.action("settings_next_field");
-    }
-    assert_eq!(w.stop().as_deref(), Some("Secrets"));
-    w.send("OPENAI_API_KEY=openai");
-    assert!(w.shown().contains("invalid=[] can_save=true"), "{}", w.shown());
-    w.action("settings_confirm");
-    assert!(
-        w.config_text().contains("name = \"codex\"") && w.config_text().contains("secrets = { OPENAI_API_KEY = \"openai\" }"),
-        "{}",
-        w.config_text()
+    assert!(shown.contains("openai (not used)"), "{shown}");
+    w.press_field("Global openai");
+    assert_eq!(
+        w.config_text(),
+        "# mine\nglobal_secrets = [\"github\", \"openai\"] # always\n\n[[profiles]]\nname = \"codex\"\n"
     );
+    assert!(w.secrets_line().contains("openai (global)"), "{}", w.shown());
+    w.press_field("Global github");
+    w.press_field("Global openai");
+    assert_eq!(w.config_text(), "# mine\nglobal_secrets = [] # always\n\n[[profiles]]\nname = \"codex\"\n", "the comments stay");
 }
 
-/// "Clash with Environment": a variable in both the Environment and Secrets
-/// fields marks Secrets invalid, naming it, and blocks Save.
+/// Each row's switch has a visible "Global" label beside it, and a click on
+/// the label runs the switch's handler: turning it on writes
+/// `global_secrets`, and again takes the name out.
 #[test]
-fn a_variable_in_environment_and_secrets_blocks_the_profiles_save() {
-    let config = "[[profiles]]\nname = \"codex\"\n";
+fn a_rows_global_label_turns_its_switch() {
+    let mut w = on_secrets("", fixture(false, vec![Outcome::Accept]));
+    assert!(w.cx.debug_bounds("label").is_some(), "no Global label drawn: {}", w.shown());
+    w.press_field("Global label openai");
+    assert_eq!(w.config_text(), "global_secrets = [\"openai\"]\n");
+    assert!(w.secrets_line().contains("openai (global)"), "{}", w.shown());
+    w.press_field("Global label openai");
+    assert_eq!(w.config_text(), "", "the last name out takes the key with it");
+    assert!(!w.secrets_line().contains("openai (global)"), "{}", w.shown());
+}
+
+/// A disabled switch's label asks nothing either.
+#[test]
+fn a_disabled_rows_global_label_writes_nothing() {
+    let mut store = fixture(false, vec![Outcome::Accept]);
+    store.secrets.insert("openai-work".to_string(), "sk-w".to_string());
+    let mut w = on_secrets("", store);
+    w.press_field("Global label openai-work");
+    assert_eq!(w.config_text(), "");
+}
+
+/// "Name that can't be global": `openai-work` isn't a variable name, so
+/// its row's switch is disabled and turning it on writes nothing.
+#[test]
+fn a_name_that_isnt_a_variable_has_its_global_switch_disabled() {
+    let mut store = fixture(false, vec![Outcome::Accept]);
+    store.secrets.insert("openai-work".to_string(), "sk-w".to_string());
+    let mut w = on_secrets("", store);
+    w.press_field("Global openai-work");
+    assert_eq!(w.config_text(), "", "a disabled switch writes nothing");
+    assert!(!w.secrets_line().contains("openai-work (global)"), "{}", w.shown());
+}
+
+impl Window {
+    /// Tabs forward until the dialog's focused stop is `label`.
+    fn tab_to(&mut self, label: &str) {
+        for _ in 0..40 {
+            if self.stop().as_deref() == Some(label) {
+                return;
+            }
+            self.action("settings_next_field");
+        }
+        panic!("no stop {label:?}: {}", self.dump());
+    }
+
+    /// Types `text` into the focused control: an input's text, or a
+    /// secret field's search, then chooses what the search finds (enter).
+    fn type_secret(&mut self, text: &str) {
+        self.keys("enter");
+        self.send(text);
+        self.keys("enter");
+    }
+
+    /// The names the first Secrets combobox of the editor offers.
+    fn secret_choices(&mut self) -> Vec<String> {
+        self.ws.read_with(self.cx, |ws, cx| ws.settings_view().expect("the settings tab is open").read(cx).secret_choices(cx))
+    }
+}
+
+/// The profile `codex` in its editor, over a store holding `github` and
+/// `openai`.
+fn editing_codex(toml: &str) -> Window {
+    let mut w = on_secrets(toml, fixture(false, vec![Outcome::Accept]));
+    w.actions(&["settings_section_first", "settings_edit"]);
+    assert!(w.shown().starts_with("section=Profiles mode=editor name=\"codex\""), "{}", w.shown());
+    w
+}
+
+/// "Add a variable" and "Value with spaces and quotes": Add under
+/// Environment, typed, saved; the value is written as typed.
+#[test]
+fn an_environment_row_is_added_and_written_as_typed() {
+    let mut w = Window::new("[[profiles]]\nname = \"Work\"\n");
+    w.actions(&["open_settings", "settings_edit"]);
+    w.tab_to("Add Environment");
+    w.keys("enter");
+    assert_eq!(w.stop().as_deref(), Some("Environment 1 variable"), "Add focuses the new row's variable");
+    w.send("PAGER");
+    w.action("settings_next_field");
+    assert_eq!(w.stop().as_deref(), Some("Environment 1 value"));
+    w.send("less -R");
+    assert!(w.shown().contains("env=[PAGER=value(7)] secrets=[]"), "{}", w.shown());
+    w.action("settings_confirm");
+    assert!(w.config_text().contains("env = { PAGER = \"less -R\" }"), "{}", w.config_text());
+
+    w.action("settings_edit");
+    w.tab_to("Add Environment");
+    w.keys("enter");
+    w.send("GREETING");
+    w.action("settings_next_field");
+    w.send("it's \"here\"");
+    w.action("settings_confirm");
+    assert!(w.config_text().contains(r#"GREETING = "it's \"here\"""#), "{}", w.config_text());
+}
+
+/// "Empty row": an Add left empty is dropped on save.
+#[test]
+fn an_empty_row_is_dropped_on_save() {
+    let config = "[[profiles]]\nname = \"Work\"\n";
     let mut w = Window::new(config);
     w.actions(&["open_settings", "settings_edit"]);
-    for _ in 0..6 {
-        w.action("settings_next_field");
-    }
-    assert_eq!(w.stop().as_deref(), Some("Environment"));
-    w.send("OPENAI_API_KEY=x");
-    w.action("settings_next_field");
-    w.send("OPENAI_API_KEY=openai");
+    w.tab_to("Add Environment");
+    w.keys("enter");
+    assert!(w.shown().contains("invalid=[] can_save=true"), "{}", w.shown());
+    w.action("settings_confirm");
+    assert!(!w.config_text().contains("env"), "{}", w.config_text());
+}
+
+/// "Duplicate variable" and "Bad environment word": a bad row is marked at
+/// its place in its list, and Save writes nothing.
+#[test]
+fn a_bad_environment_row_is_marked_and_blocks_save() {
+    let config = "[[profiles]]\nname = \"Work\"\nenv = { EDITOR = \"vi\" }\n";
+    let mut w = Window::new(config);
+    w.actions(&["open_settings", "settings_edit"]);
+    w.tab_to("Add Environment");
+    w.keys("enter");
+    w.send("EDITOR");
     let shown = w.shown();
-    assert!(shown.contains("invalid=[\"Secrets\"] can_save=false"), "{shown}");
+    assert!(shown.contains("invalid=[\"Environment 2 variable\"] can_save=false"), "{shown}");
     w.action("settings_confirm");
     assert_eq!(w.config_text(), config, "a refused save wrote");
-    // Unmapping the clash makes it savable again.
     w.action("text_input_select_all");
-    w.send("OTHER=openai");
+    w.send("MY VAR");
+    assert!(w.shown().contains("invalid=[\"Environment 2 variable\"] can_save=false"), "{}", w.shown());
+    w.action("text_input_select_all");
+    w.send("PAGER");
     assert!(w.shown().contains("invalid=[] can_save=true"), "{}", w.shown());
 }
 
-/// An entry that isn't `VAR=secret-name` blocks the profile's save too.
+/// "Variable list validation": a Secrets row's variable is held to the same
+/// rule as an Environment row's, and a bad one blocks Save.
 #[test]
-fn a_secrets_entry_without_a_name_blocks_the_profiles_save() {
-    let mut w = Window::new("[[profiles]]\nname = \"codex\"\n");
-    w.actions(&["open_settings", "settings_edit"]);
-    for _ in 0..7 {
-        w.action("settings_next_field");
-    }
+fn a_bad_secrets_variable_is_marked_and_blocks_save() {
+    let config = "[[profiles]]\nname = \"codex\"\n";
+    let mut w = editing_codex(config);
+    w.tab_to("Add Secrets");
+    w.keys("enter");
+    w.send("MY VAR");
+    w.action("settings_next_field");
+    w.type_secret("openai");
+    assert!(w.shown().contains("invalid=[\"Secrets 1 variable\"] can_save=false"), "{}", w.shown());
+    w.action("settings_confirm");
+    assert_eq!(w.config_text(), config, "a refused save wrote");
+    w.tab_to("Secrets 1 variable");
+    w.action("text_input_select_all");
     w.send("OPENAI_API_KEY");
-    assert!(w.shown().contains("invalid=[\"Secrets\"] can_save=false"), "{}", w.shown());
+    assert!(w.shown().contains("invalid=[] can_save=true"), "{}", w.shown());
 }
 
-/// The remote editor's Secrets field writes the remote's table, and its
-/// emptying removes it.
+/// "Pick a secret" and "Map a secret in a profile": a Secrets row's secret
+/// field offers the store's names, and typing one that isn't there chooses
+/// nothing; Save writes the profile's `secrets` table.
 #[test]
-fn the_remote_editors_secrets_field_writes_the_remotes_table() {
+fn a_secrets_row_offers_only_the_stores_names_and_is_written() {
+    let mut w = editing_codex("[[profiles]]\nname = \"codex\"\n");
+    w.tab_to("Add Secrets");
+    w.keys("enter");
+    assert_eq!(w.stop().as_deref(), Some("Secrets 1 variable"));
+    w.send("OPENAI_API_KEY");
+    w.action("settings_next_field");
+    assert_eq!(w.stop().as_deref(), Some("Secrets 1 value"));
+    assert_eq!(w.secret_choices(), ["github", "openai"], "the store's names");
+    // A name the store lacks offers nothing to choose: the row stays empty.
+    w.type_secret("other");
+    w.keys("escape");
+    assert!(w.shown().contains("invalid=[\"Secrets 1 value\"] can_save=false"), "{}", w.shown());
+    assert_eq!(w.secret_choices(), ["github", "openai"], "typing added no option");
+    w.type_secret("open");
+    assert!(w.shown().contains("secrets=[OPENAI_API_KEY=openai]"), "a name from the store: {}", w.shown());
+    w.action("settings_confirm");
+    assert!(w.config_text().contains("secrets = { OPENAI_API_KEY = \"openai\" }"), "{}", w.config_text());
+}
+
+/// "Missing secret read from the file": a row mapping a secret the store
+/// lacks shows it, the field offers it besides the store's names, and
+/// saving without changing it keeps the mapping.
+#[test]
+fn a_secrets_row_read_from_the_file_keeps_a_name_the_store_lacks() {
+    let mut w = editing_codex(MAPPED);
+    assert!(w.shown().contains("secrets=[OPENAI_API_KEY=openai-2]"), "{}", w.shown());
+    assert_eq!(w.secret_choices(), ["github", "openai", "openai-2"], "the store's names and the row's own");
+    w.tab_to("Name");
+    w.action("settings_confirm");
+    assert_eq!(w.config_text(), MAPPED, "a save of nothing changed nothing");
+}
+
+/// "Rows open sorted": the Environment list shows the variables sorted,
+/// whatever order the file has them in.
+#[test]
+fn environment_rows_open_sorted_by_variable() {
+    let mut w = Window::new("[[profiles]]\nname = \"Work\"\nenv = { PAGER = \"less\", EDITOR = \"nvim\" }\n");
+    w.actions(&["open_settings", "settings_edit"]);
+    assert!(w.shown().contains("env=[EDITOR=value(4), PAGER=value(4)]"), "{}", w.shown());
+}
+
+/// "Remove a mapping": the row's Remove, then Save, leaves no `secrets`.
+#[test]
+fn removing_the_last_secrets_row_writes_no_secrets_key() {
+    let mut w = editing_codex("[[profiles]]\nname = \"codex\"\nsecrets = { OPENAI_API_KEY = \"openai\" }\n");
+    assert!(w.shown().contains("secrets=[OPENAI_API_KEY=openai]"), "{}", w.shown());
+    w.tab_to("Secrets 1 remove");
+    w.keys("enter");
+    assert_eq!(w.stop().as_deref(), Some("Add Secrets"), "focus moves off the dropped row");
+    assert!(w.shown().contains("secrets=[]"), "{}", w.shown());
+    // Enter saves from a field, not from a button.
+    w.tab_to("Name");
+    w.action("settings_confirm");
+    assert!(!w.config_text().contains("secrets"), "{}", w.config_text());
+}
+
+/// "Clash with Environment": a variable in both lists marks the Secrets
+/// row, naming it, and blocks Save.
+#[test]
+fn a_variable_in_environment_and_secrets_blocks_the_profiles_save() {
+    let config = "[[profiles]]\nname = \"codex\"\nenv = { OPENAI_API_KEY = \"x\" }\n";
+    let mut w = editing_codex(config);
+    w.tab_to("Add Secrets");
+    w.keys("enter");
+    w.send("OPENAI_API_KEY");
+    w.action("settings_next_field");
+    w.type_secret("openai");
+    let shown = w.shown();
+    assert!(shown.contains("invalid=[\"Secrets 1 variable\"] can_save=false"), "{shown}");
+    assert!(shown.contains("!OPENAI_API_KEY is also set in Environment"), "{shown}");
+    w.action("settings_confirm");
+    assert_eq!(w.config_text(), config, "a refused save wrote");
+    // Naming another variable makes it savable again.
+    w.tab_to("Secrets 1 variable");
+    w.action("text_input_select_all");
+    w.send("OTHER");
+    assert!(w.shown().contains("invalid=[] can_save=true"), "{}", w.shown());
+}
+
+/// A Secrets row with no secret name blocks the profile's save too.
+#[test]
+fn a_secrets_row_without_a_name_blocks_the_profiles_save() {
+    let mut w = Window::new("[[profiles]]\nname = \"codex\"\n");
+    w.actions(&["open_settings", "settings_edit"]);
+    w.tab_to("Add Secrets");
+    w.keys("enter");
+    w.send("OPENAI_API_KEY");
+    assert!(w.shown().contains("invalid=[\"Secrets 1 value\"] can_save=false"), "{}", w.shown());
+}
+
+/// "Map a secret in a remote": the remote editor's Secrets list writes the
+/// remote's table, and removing its last row removes the key.
+#[test]
+fn the_remote_editors_secrets_list_writes_the_remotes_table() {
     let config = "[[profiles]]\nname = \"Shell\"\n\n[remotes.a8]\ntype = \"ssh\"\nhost = \"a8\"\n";
-    let mut w = Window::new(config);
+    let mut store = fixture(false, vec![Outcome::Accept]);
+    store.secrets.insert("openai-work".to_string(), "sk-w".to_string());
+    let mut w = window_over(config, store);
     w.actions(&["open_settings", "settings_section_next", "settings_edit"]);
     assert!(w.shown().starts_with("section=Remotes mode=editor name=\"a8\""), "{}", w.shown());
-    // Name, Type, Host, User, Port, Identity file, ssh arguments, Connect at
-    // launch, Attachments, Default directory, then Secrets (the Engine and
-    // container fields are hidden).
-    for _ in 0..10 {
-        w.action("settings_next_field");
-    }
-    assert_eq!(w.stop().as_deref(), Some("Secrets"));
-    w.send("OPENAI_API_KEY=openai-work");
+    w.tab_to("Add Secrets");
+    w.keys("enter");
+    w.send("OPENAI_API_KEY");
+    w.action("settings_next_field");
+    w.type_secret("openai-work");
+    assert!(w.shown().contains("secrets=[OPENAI_API_KEY=openai-work]"), "{}", w.shown());
     w.action("settings_confirm");
     assert!(w.config_text().contains("secrets = { OPENAI_API_KEY = \"openai-work\" }"), "{}", w.config_text());
-    // The list now shows the remote again, and editing and emptying removes it.
+    // The list shows the remote again; editing and removing the row removes the key.
     w.actions(&["settings_edit"]);
-    for _ in 0..10 {
-        w.action("settings_next_field");
-    }
-    w.action("text_input_select_all");
-    w.keys("backspace");
+    w.tab_to("Secrets 1 remove");
+    w.keys("enter");
+    w.tab_to("Name");
     w.action("settings_confirm");
     assert!(!w.config_text().contains("secrets"), "{}", w.config_text());
 }

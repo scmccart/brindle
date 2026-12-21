@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Variable list editors
-The profile editor's Environment and Secrets fields, and the remote editor's Secrets field, SHALL each be a list of rows. An Environment row SHALL hold a variable and a value; a Secrets row a variable and a secret name, chosen from the store's and the config's names or typed. Each row SHALL have Remove, and the list SHALL have Add, which appends an empty row and focuses its variable. Rows SHALL keep the order the scope's table has in the file.
+The profile editor's Environment and Secrets fields, and the remote editor's Secrets field, SHALL each be a list of rows. An Environment row SHALL hold a variable and a value; a Secrets row a variable and a secret chosen from the secrets the store holds (while the store can't be listed, the names the config already uses); no other name can be entered, and a row read from the file keeps its name. Each row SHALL have Remove, and the list SHALL have Add, which appends an empty row and focuses its variable. Rows SHALL open sorted by variable name, and a row added stays where it was added until the editor next opens.
 
 #### Scenario: Add a variable
 - **WHEN** the profile `Work` has no `env`, and the user chooses Add under Environment, types `PAGER` and `less -R`, and saves
@@ -13,7 +13,15 @@ The profile editor's Environment and Secrets fields, and the remote editor's Sec
 
 #### Scenario: Pick a secret
 - **WHEN** the store holds `openai` and `github`, and the user adds a Secrets row and opens its secret field
-- **THEN** the field offers `github` and `openai` to choose, and accepts a typed name
+- **THEN** the field offers `github` and `openai` to choose, and typing `other` offers no name to choose
+
+#### Scenario: Rows open sorted
+- **WHEN** the profile `Work` has `env = { PAGER = "less", EDITOR = "nvim" }` in that order, and the user edits `Work`
+- **THEN** the Environment list shows `EDITOR` and then `PAGER`
+
+#### Scenario: Missing secret read from the file
+- **WHEN** the profile `codex` maps `OPENAI_API_KEY` to `openai-2`, which the store lacks, and the user edits `codex`
+- **THEN** the row shows `openai-2`, and saving without changing it keeps the mapping
 
 #### Scenario: Value with spaces and quotes
 - **WHEN** the user adds an Environment row `GREETING` with the value `it's "here"` and saves

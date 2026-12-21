@@ -109,8 +109,9 @@ impl fmt::Display for EnvVar {
     }
 }
 
-/// One scope's mappings, variable to secret: the global `[secrets]`, a
-/// remote's or a profile's `secrets`. Built only from valid names.
+/// One scope's mappings, variable to secret: the global ones (each secret
+/// in `global_secrets` under its own name), a remote's or a profile's
+/// `secrets`. Built only from valid names.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SecretMap(BTreeMap<EnvVar, SecretName>);
 
@@ -184,6 +185,73 @@ impl SecretMap {
     pub fn to_strings(&self) -> BTreeMap<String, String> {
         self.0.iter().map(|(var, name)| (var.as_str().to_string(), name.as_str().to_string())).collect()
     }
+}
+
+/// A global secret (OpenSpec change `secrets-editors-and-global-switch`,
+/// decision 5): a secret that goes to every program under its own name, so
+/// its name is also a variable name, an ASCII letter or `_`, then letters,
+/// digits or `_`. Parsed once, so the start plan never meets a global
+/// secret whose name isn't a variable (`types R5`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GlobalSecret {
+    name: SecretName,
+    var: EnvVar,
+}
+
+/// Why a text is no global secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GlobalProblem {
+    NotAString { kind: &'static str },
+    Name(NameProblem),
+    /// A secret name, but not a variable name.
+    NotAVariable,
+}
+
+impl fmt::Display for GlobalProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAString { kind } => write!(f, "must be a secret's name, not a {kind}"),
+            Self::Name(problem) => write!(f, "{problem}"),
+            Self::NotAVariable => f.write_str(NOT_A_VARIABLE),
+        }
+    }
+}
+
+/// What the settings' Global switch says of a name that can't be global.
+pub const NOT_A_VARIABLE: &str =
+    "a global secret's name must be a variable name: a letter or `_`, then letters, digits or `_`";
+
+impl GlobalSecret {
+    /// The global secret `text` names, or why it isn't one.
+    pub fn parse(text: &str) -> Result<Self, GlobalProblem> {
+        let name = SecretName::parse(text).map_err(GlobalProblem::Name)?;
+        if !is_variable_name(text) {
+            return Err(GlobalProblem::NotAVariable);
+        }
+        let var = EnvVar::parse(text).map_err(|_| GlobalProblem::NotAVariable)?;
+        Ok(Self { name, var })
+    }
+
+    /// Whether the secret `name` could be global.
+    pub fn allows(name: &SecretName) -> bool {
+        is_variable_name(name.as_str())
+    }
+
+    pub fn name(&self) -> &SecretName {
+        &self.name
+    }
+
+    pub fn var(&self) -> &EnvVar {
+        &self.var
+    }
+}
+
+/// Whether `text` is a variable name in the narrow sense a global secret
+/// takes: an ASCII letter or `_`, then letters, digits or `_`.
+fn is_variable_name(text: &str) -> bool {
+    let mut chars = text.bytes();
+    chars.next().is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
+        && chars.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 /// A secret's value: kept in memory that is wiped when it is dropped, and
@@ -270,6 +338,23 @@ mod tests {
         assert_eq!(name, MapProblem::Name { var: "X".into(), problem: NameProblem::Character });
         let var = SecretMap::parse(&written(&[("A=B", Written::Text("ok".into()))])).unwrap_err();
         assert_eq!(var, MapProblem::Var { var: "A=B".into(), problem: VarProblem::Character });
+    }
+
+    /// `configuration`'s "Global secret" and "Name that isn't a variable".
+    #[test]
+    fn a_global_secret_is_named_like_a_variable() {
+        for good in ["GITHUB_TOKEN", "_x", "a1"] {
+            let global = GlobalSecret::parse(good).unwrap();
+            assert_eq!((global.name().as_str(), global.var().as_str()), (good, good));
+            assert!(GlobalSecret::allows(&SecretName::parse(good).unwrap()));
+        }
+        for bad in ["openai-work", "1abc", "a.b"] {
+            assert_eq!(GlobalSecret::parse(bad), Err(GlobalProblem::NotAVariable), "{bad:?}");
+            assert!(!GlobalSecret::allows(&SecretName::parse(bad).unwrap()));
+        }
+        assert_eq!(GlobalSecret::parse(""), Err(GlobalProblem::Name(NameProblem::Empty)));
+        assert_eq!(GlobalSecret::parse("a b"), Err(GlobalProblem::Name(NameProblem::Character)));
+        assert!(GlobalProblem::NotAVariable.to_string().contains("variable name"));
     }
 
     #[test]

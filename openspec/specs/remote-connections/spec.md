@@ -425,7 +425,7 @@ A remote zone that no requested directory, active zone, profile `cwd` or remote 
 - **THEN** its new shell on `A8` starts in the home directory
 
 ### Requirement: A remote's secret mappings
-A `[remotes.<name>]` table SHALL accept `secrets`, a table mapping variables to secret names, with the rules of the global `[secrets]` table (see `configuration`). Its mappings SHALL apply to every program started on that remote, over the global scope and under the profile's. Secrets SHALL be looked up on the machine running Brindle and reach the remote only as the program's environment. The remote SHALL need no secret store.
+A `[remotes.<name>]` table SHALL accept `secrets`, a table mapping variables to secret names, with the rules of a profile's `secrets` table (see `profiles`). Its mappings SHALL apply to every program started on that remote, over the global scope and under the profile's. Secrets SHALL be looked up on the machine running Brindle and reach the remote only as the program's environment. The remote SHALL need no secret store.
 
 #### Scenario: Remote secret
 - **WHEN** `[remotes.a8]` sets `secrets = { OPENAI_API_KEY = "openai-work" }`, and the user opens a tab of any profile on `a8`

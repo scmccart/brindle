@@ -408,6 +408,11 @@ pub enum HitName {
     /// `unlock-secrets`: the secrets warning's Unlock button (OpenSpec
     /// change `env-secrets`).
     UnlockSecrets,
+    /// `unlock-waiting`: the Unlock or Check again button of a zone that
+    /// waits for its secrets (OpenSpec change
+    /// `secrets-editors-and-global-switch`); apart from `unlock-secrets`,
+    /// which the window's warning has at the same time.
+    UnlockWaiting,
     /// `menu-item:N`: an open menu's entry N, from 0, separators counted.
     MenuItem(usize),
     /// `palette-row:N`: an open palette's row N, from 0.
@@ -442,10 +447,12 @@ pub enum HitName {
 }
 
 impl HitName {
-    /// Whether it is an agent zone's name, which alone takes a `ZONE/`.
+    /// Whether it is a name recorded in its zone's scope, which alone takes
+    /// a `ZONE/`: an agent zone's, and the overlay of a zone that waits for
+    /// its secrets (a terminal's too).
     pub fn agent(&self) -> bool {
         match self {
-            HitName::Agent(_) => true,
+            HitName::Agent(_) | HitName::UnlockWaiting => true,
             HitName::Tab(_)
             | HitName::TabClose(_)
             | HitName::NewTab
@@ -489,6 +496,7 @@ impl fmt::Display for HitName {
             HitName::NewTab => f.write_str("new-tab"),
             HitName::ProfileMenu => f.write_str("profile-menu"),
             HitName::UnlockSecrets => f.write_str("unlock-secrets"),
+            HitName::UnlockWaiting => f.write_str("unlock-waiting"),
             HitName::MenuItem(n) => write!(f, "menu-item:{n}"),
             HitName::PaletteRow(n) => write!(f, "palette-row:{n}"),
             HitName::Zone(id) => write!(f, "zone:{}", id.0),
@@ -550,6 +558,7 @@ impl FromStr for HitName {
             "new-tab" => none(HitName::NewTab),
             "profile-menu" => none(HitName::ProfileMenu),
             "unlock-secrets" => none(HitName::UnlockSecrets),
+            "unlock-waiting" => none(HitName::UnlockWaiting),
             "menu-item" => Ok(HitName::MenuItem(number(with("n")?)?)),
             "palette-row" => Ok(HitName::PaletteRow(number(with("n")?)?)),
             "zone" => Ok(HitName::Zone(zone("id")?)),
@@ -1013,6 +1022,7 @@ mod tests {
             (HitName::NewTab, "new-tab"),
             (HitName::ProfileMenu, "profile-menu"),
             (HitName::UnlockSecrets, "unlock-secrets"),
+            (HitName::UnlockWaiting, "unlock-waiting"),
             (HitName::MenuItem(3), "menu-item:3"),
             (HitName::PaletteRow(4), "palette-row:4"),
             (HitName::Zone(ZoneId(1)), "zone:1"),

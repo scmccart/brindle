@@ -30,13 +30,13 @@ pub fn child_env(profile: &Profile) -> HashMap<String, String> {
 }
 
 /// The environment plan of a start of `profile` (OpenSpec change
-/// `env-secrets`, decision 2): `config`'s global `[secrets]`, then
+/// `env-secrets`, decision 2): `config`'s `global_secrets`, then
 /// `remote`'s `secrets` (the remote the start runs on, `None` on this
 /// machine), then the profile's `env` and `secrets`. `ignore_case` is
 /// whether the start's machine compares names case-insensitively.
 pub fn start_env(config: &Config, remote: Option<&Remote>, profile: &Profile, ignore_case: bool) -> StartEnv {
     plan::merge(
-        config.secrets.map(),
+        &config.global_secrets.map(),
         remote.map(|remote| remote.secrets.map()),
         &profile.env,
         profile.secrets.map(),
@@ -110,7 +110,7 @@ mod tests {
     #[test]
     fn a_starts_environment_is_its_plain_one_with_the_resolved_secrets_over_it() {
         let loaded = Config::parse(
-            "[secrets]\nGITHUB_TOKEN = \"github\"\nMODEL_KEY = \"model\"\n\n\
+            "global_secrets = [\"GITHUB_TOKEN\", \"MODEL_KEY\"]\n\n\
              [remotes.a8]\ntype = \"ssh\"\nhost = \"a8\"\nsecrets = { OPENAI_API_KEY = \"openai-work\" }\n\n\
              [[profiles]]\nname = \"home\"\nremote = \"a8\"\nenv = { MODEL_KEY = \"fake\" }\nsecrets = { OPENAI_API_KEY = \"openai-personal\" }\n",
         )
@@ -122,12 +122,12 @@ mod tests {
         let var = |name: &str| EnvVar::parse(name).unwrap();
         let secret = |name: &str| SecretName::parse(name).unwrap();
         assert_eq!(plan.plain, BTreeMap::from([("MODEL_KEY".to_string(), "fake".to_string())]));
-        assert_eq!(plan.wanted, [(var("GITHUB_TOKEN"), secret("github")), (var("OPENAI_API_KEY"), secret("openai-personal"))]);
+        assert_eq!(plan.wanted, [(var("GITHUB_TOKEN"), secret("GITHUB_TOKEN")), (var("OPENAI_API_KEY"), secret("openai-personal"))]);
         let mut env: BTreeMap<String, String> = child_env(profile).into_iter().collect();
         env.insert("GITHUB_TOKEN".into(), "inherited".into());
         let resolved = Resolved {
             env: vec![(var("OPENAI_API_KEY"), SecretValue::new("sk-personal".into()))],
-            unset: vec![Unset { var: var("GITHUB_TOKEN"), secret: secret("github"), reason: UnsetReason::Locked }],
+            unset: vec![Unset { var: var("GITHUB_TOKEN"), secret: secret("GITHUB_TOKEN"), reason: UnsetReason::Locked }],
         };
         with_secrets(&mut env, &resolved, false);
         assert_eq!(env.get("OPENAI_API_KEY").map(String::as_str), Some("sk-personal"));

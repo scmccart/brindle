@@ -633,6 +633,11 @@ pub struct Agent {
     /// The start's secrets on their way, while they are: dropped with the
     /// zone, or replaced by another start's, which drops the start.
     _secrets_wait: Option<Task<()>>,
+    /// The start's (or a restart's) id while its secrets haven't come:
+    /// what [`Agent::waiting_for_secrets`] asks the secrets about.
+    secrets_start: Option<crate::secrets::StartId>,
+    /// Redraws the zone as the lock changes while its start waits.
+    _secrets_watch: Option<gpui::Subscription>,
     /// The limit reader's secrets on their way, read without a prompt
     /// ([`Agent::ask_quota`]).
     _quota_secrets: Option<Task<()>>,
@@ -924,6 +929,8 @@ impl Agent {
             actions_seen: None,
             actions_drawn: Vec::new(),
             _secrets_wait: None,
+            secrets_start: None,
+            _secrets_watch: None,
             _quota_secrets: None,
             _events: Self::drain(events, taker, cx),
         }
@@ -993,7 +1000,8 @@ impl Agent {
             let request = self.restart_request(&profile, cx);
             return then(self, request, cx);
         };
-        let (here, answer) = start_secrets::ask_here(wanted, cx);
+        let (here, id, answer) = start_secrets::ask_here(wanted, cx);
+        self.watch_secrets(id, cx);
         self._secrets_wait = Some(cx.spawn(async move |this, cx| {
             let Ok(resolved) = answer.await else { return };
             this.update(cx, |this, cx| {
@@ -1028,15 +1036,32 @@ impl Agent {
     fn wait_for_secrets(&mut self, asked: Option<start_secrets::Asked>, cx: &mut Context<Self>) {
         let Some(asked) = asked else { return };
         let answered = |this: &mut Self, line: Option<&str>, cx: &mut Context<Self>| this.secrets_answered(line, cx);
+        self.watch_secrets(asked.id(), cx);
         self._secrets_wait = Some(start_secrets::forward(asked, answered, cx));
+    }
+
+    /// Follows the start `id`, which waits for its secrets: the zone redraws
+    /// as the lock changes.
+    fn watch_secrets(&mut self, id: crate::secrets::StartId, cx: &mut Context<Self>) {
+        self.secrets_start = Some(id);
+        self._secrets_watch = crate::secrets::Secrets::global(cx).map(|secrets| cx.observe(&secrets, |_, _, cx| cx.notify()));
+    }
+
+    /// What this zone's start waits for, and why, while its program isn't
+    /// started for want of secrets: what its overlay says
+    /// (`secrets-editors-and-global-switch`, decision 3).
+    pub fn waiting_for_secrets(&self, cx: &App) -> Option<crate::secrets::WaitingFor> {
+        start_secrets::waiting(self.secrets_start?, cx)
     }
 
     /// The start's secrets came: `line` (the variables it goes without)
     /// shows, when there are any.
     fn secrets_answered(&mut self, line: Option<&str>, cx: &mut Context<Self>) {
+        self.secrets_start = None;
+        self._secrets_watch = None;
+        cx.notify();
         if let Some(line) = line {
             self.model.set_note(line);
-            cx.notify();
         }
     }
 
@@ -2459,8 +2484,9 @@ impl Agent {
     /// Asks for the agent's limits, naming the zone's profile's reader. The
     /// reader is a program Brindle starts under the profile, so it gets the
     /// profile's secrets as any start does, read without a prompt: while
-    /// secrets are locked it runs without them (OpenSpec change
-    /// `env-secrets`).
+    /// secrets are locked it isn't started, and is asked for again at the
+    /// next trigger (OpenSpec changes `env-secrets` and
+    /// `secrets-editors-and-global-switch`).
     fn ask_quota(&mut self, now: EpochSeconds, cx: &mut Context<Self>) {
         let (reader, wanted) = {
             let config = &Settings::get(cx).config;
@@ -2470,7 +2496,8 @@ impl Agent {
             (reader, wanted)
         };
         let (Some(mut reader), Some(wanted)) = (reader.clone(), wanted) else { return self.send_quota(reader, now) };
-        let (here, answer) = start_secrets::ask_here(wanted, cx);
+        // Held for an Unlock, the reader isn't asked: the next trigger asks.
+        let Some((here, answer)) = start_secrets::ask_reader(wanted, cx) else { return };
         self._quota_secrets = Some(cx.spawn(async move |this, cx| {
             let Ok(resolved) = answer.await else { return };
             here.fill(&mut reader.env, &resolved);

@@ -17,6 +17,7 @@ use crate::config::{
 };
 use crate::config_edit::{self, ConfigEdit, DefaultChange, FileText, IMPLICIT_PROFILE, ProfileRef};
 
+use super::var_rows::{Context as RowContext, RowCheck, RowId, VarPart, VarRows};
 use super::{ListMode, Step};
 
 /// A profile in the list.
@@ -90,8 +91,10 @@ pub enum Field {
     Command,
     Args,
     Cwd,
+    /// A list of variable and value rows (`env`).
     Env,
-    /// `VAR=secret-name …` (`secrets`, OpenSpec change `env-secrets`).
+    /// A list of variable and secret-name rows (`secrets`, OpenSpec change
+    /// `env-secrets`).
     Secrets,
     Theme,
     FontSize,
@@ -128,8 +131,10 @@ pub const FIELDS: [Field; 15] = [
 ];
 
 /// The fields edited as text, in [`Values::texts`] order.
-pub const TEXT_FIELDS: [Field; 7] =
-    [Field::Name, Field::Command, Field::Args, Field::Cwd, Field::Env, Field::Secrets, Field::FontSize];
+pub const TEXT_FIELDS: [Field; 5] = [Field::Name, Field::Command, Field::Args, Field::Cwd, Field::FontSize];
+
+/// The fields edited as lists of variable rows.
+pub const LIST_FIELDS: [Field; 2] = [Field::Env, Field::Secrets];
 
 /// The types a new profile can be, in the Type select's order.
 pub const PROFILE_KINDS: [ProfileKind; 2] = [ProfileKind::Terminal, ProfileKind::Agent];
@@ -207,11 +212,11 @@ impl Field {
             Field::Command => "your shell",
             Field::Args => "shell words, e.g. -l",
             Field::Cwd => "default (home, or the current tab's directory)",
-            Field::Env => "KEY=value …",
-            Field::Secrets => "VAR=secret-name …",
             Field::FontSize => "global size",
             Field::Name
             | Field::Type
+            | Field::Env
+            | Field::Secrets
             | Field::Theme
             | Field::Default
             | Field::Remote
@@ -250,12 +255,6 @@ fn quote(word: &str) -> Result<String, Unquotable> {
     shlex::try_quote(word).map(|q| q.into_owned()).map_err(|_| Unquotable { word: word.to_string() })
 }
 
-fn is_env_name(key: &str) -> bool {
-    let mut chars = key.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 pub(super) fn split_words(text: &str) -> Result<Vec<String>, String> {
     shlex::split(text).ok_or_else(|| "not valid shell words (an unclosed quote?)".to_string())
 }
@@ -278,6 +277,14 @@ impl OptionRowId {
 pub enum OptionPart {
     Key,
     Value,
+}
+
+/// What a row's part is called in the dump.
+pub(super) fn var_part_label(part: VarPart) -> &'static str {
+    match part {
+        VarPart::Var => "variable",
+        VarPart::Value => "value",
+    }
 }
 
 /// One row of the Starting options field.
@@ -311,6 +318,8 @@ impl OptionRow {
 pub enum At {
     Field(Field),
     Option(OptionRowId, OptionPart),
+    /// A part of a row of the Environment or Secrets list.
+    Var(Field, RowId, VarPart),
 }
 
 /// A problem with the editor's values, shown at its field or row.
@@ -342,6 +351,10 @@ struct Values {
     /// `ask_cwd`, of either kind.
     ask: AskCwd,
     texts: [String; TEXT_FIELDS.len()],
+    /// The Environment list (`env`).
+    env: VarRows,
+    /// The Secrets list (`secrets`).
+    secrets: VarRows,
     /// `None` follows the global theme.
     theme: Option<String>,
     remote: RemotePick,
@@ -372,23 +385,12 @@ impl Values {
                 plain
             }
         };
-        let env = p
-            .env
-            .iter()
-            .map(|(k, v)| quote(v).map(|v| format!("{k}={v}")))
-            .collect::<Result<Vec<_>, _>>()
-            .map(|env| env.join(" "));
-        let env_plain = p.env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ");
         let args = shown(Field::Args, join_words(&p.args), p.args.join(" "));
-        let env = shown(Field::Env, env, env_plain);
-        let secrets_text = super::secrets_model::show_mappings(p.secrets.map());
         let texts = [
             p.name.clone(),
             p.command.clone().unwrap_or_default(),
             args,
             p.cwd.clone().unwrap_or_default(),
-            env,
-            secrets_text,
             p.font_size.map(|s| s.to_string()).unwrap_or_default(),
         ];
         let remote = match &p.remote {
@@ -403,6 +405,8 @@ impl Values {
             share_process: p.share_process(),
             ask: p.ask_cwd,
             texts,
+            env: VarRows::from_env(&p.env),
+            secrets: VarRows::from_secrets(p.secrets.map()),
             theme: p.theme.clone(),
             remote,
             default,
@@ -591,6 +595,13 @@ impl ProfileEditor {
             .collect()
     }
 
+    /// Whether the profile's start sets variables whose case doesn't count:
+    /// only a profile on this machine, where the platform ignores it, as
+    /// `start_secrets::wanted` decides for a start.
+    fn env_ignores_case(&self) -> bool {
+        matches!(self.values.remote, RemotePick::Local) && crate::session_env::LOCAL_ENV_IGNORES_CASE
+    }
+
     /// The remote chosen, as the editor holds it.
     pub fn remote(&self) -> &RemotePick {
         &self.values.remote
@@ -624,6 +635,57 @@ impl ProfileEditor {
             }
             self.values.texts[ix] = text.to_string();
         }
+    }
+
+    /// The rows of the Environment or Secrets list `field`; none for any
+    /// other field.
+    pub fn var_rows(&self, field: Field) -> Option<&VarRows> {
+        match field {
+            Field::Env => Some(&self.values.env),
+            Field::Secrets => Some(&self.values.secrets),
+            Field::Name
+            | Field::Type
+            | Field::Command
+            | Field::Args
+            | Field::Cwd
+            | Field::Theme
+            | Field::FontSize
+            | Field::Default
+            | Field::Remote
+            | Field::Options
+            | Field::Terminals
+            | Field::ShareProcess
+            | Field::AskCwd => None,
+        }
+    }
+
+    pub fn var_rows_mut(&mut self, field: Field) -> Option<&mut VarRows> {
+        match field {
+            Field::Env => Some(&mut self.values.env),
+            Field::Secrets => Some(&mut self.values.secrets),
+            Field::Name
+            | Field::Type
+            | Field::Command
+            | Field::Args
+            | Field::Cwd
+            | Field::Theme
+            | Field::FontSize
+            | Field::Default
+            | Field::Remote
+            | Field::Options
+            | Field::Terminals
+            | Field::ShareProcess
+            | Field::AskCwd => None,
+        }
+    }
+
+    /// The checks of the list `field`'s rows, in order: a Secrets row also
+    /// clashes with the Environment's variables, as the config checks it
+    /// (a variable's case counts where this machine's variables' does).
+    pub fn var_checks(&self, field: Field) -> Vec<RowCheck> {
+        let env_vars = self.values.env.vars();
+        let context = RowContext { env_vars: &env_vars, ignore_case: self.env_ignores_case() };
+        self.var_rows(field).map(|rows| rows.validate(context)).unwrap_or_default()
     }
 
     pub fn theme(&self) -> Option<&str> {
@@ -819,6 +881,10 @@ impl ProfileEditor {
                 };
                 Cow::Owned(format!("option {} {part}", self.option_place(id).unwrap_or(0)))
             }
+            At::Var(field, id, part) => {
+                let place = self.var_rows(field).and_then(|rows| rows.place(id)).unwrap_or(0);
+                Cow::Owned(format!("{} {place} {}", field.label(), var_part_label(part)))
+            }
         }
     }
 
@@ -860,24 +926,21 @@ impl ProfileEditor {
             errors.push(Invalid::field(Field::Command, "an agent profile needs a command"));
         }
         let args = words(Field::Args, &mut errors);
-        let mut env = std::collections::BTreeMap::new();
-        for word in words(Field::Env, &mut errors) {
-            match word.split_once('=') {
-                Some((key, value)) if is_env_name(key) => _ = env.insert(key.to_string(), value.to_string()),
-                Some((key, _)) => errors.push(Invalid::field(Field::Env, format!("{key:?} isn't a valid variable name"))),
-                None => errors.push(Invalid::field(Field::Env, format!("{word:?} has no `=`"))),
+        // Each row of a list is checked alone and marked where it is.
+        for field in LIST_FIELDS {
+            let rows = self.var_rows(field).map(VarRows::rows).unwrap_or_default();
+            for (row, check) in rows.iter().zip(self.var_checks(field)) {
+                for (part, why) in [(VarPart::Var, check.var), (VarPart::Value, check.value)] {
+                    if let Some(why) = why {
+                        errors.push(Invalid { at: At::Var(field, row.id, part), why });
+                    }
+                }
             }
         }
-        // As the config checks it: a variable's case counts where this
-        // machine's variables' does.
-        let ignore_case = crate::session_env::LOCAL_ENV_IGNORES_CASE;
-        let secrets = match super::secrets_model::secrets_field(self.values.text(Field::Secrets), env.keys().map(String::as_str), ignore_case) {
-            Ok(secrets) => secrets,
-            Err(why) => {
-                errors.push(Invalid::field(Field::Secrets, why));
-                Default::default()
-            }
-        };
+        let env_vars = self.values.env.vars();
+        let context = RowContext { env_vars: &env_vars, ignore_case: self.env_ignores_case() };
+        let env = self.values.env.to_env(RowContext { env_vars: &[], ..context }).unwrap_or_default();
+        let secrets: crate::config::SecretsTable = self.values.secrets.to_secrets(context).map(Into::into).unwrap_or_default();
         let font_size = match optional(Field::FontSize) {
             None => None,
             Some(t) => match t.parse::<f32>() {
@@ -1412,7 +1475,7 @@ impl ProfilesState {
             | ConfigEdit::DeleteRemote { .. }
             | ConfigEdit::SetFonts(_)
             | ConfigEdit::SetClipboard(_)
-            | ConfigEdit::SaveSecrets { .. } => {}
+            | ConfigEdit::SetGlobalSecret { .. } => {}
         }
     }
 
@@ -1435,7 +1498,6 @@ impl ProfilesState {
             | Btn::ConfirmDelete
             | Btn::Clear
             | Btn::Discard
-            | Btn::Unlock
             | Btn::Rename => true,
         }
     }
@@ -1475,8 +1537,10 @@ impl ProfilesState {
                 } else {
                     "-".to_string()
                 };
+                let env_vars = editor.values.env.vars();
+                let context = RowContext { env_vars: &env_vars, ignore_case: editor.env_ignores_case() };
                 format!(
-                    "--- settings section={section} mode=editor name={:?} field={:?} theme={:?} default={} remote={} kind={} terminals={} options={} share={} invalid={:?} can_save={} error={:?} ask={}\n",
+                    "--- settings section={section} mode=editor name={:?} field={:?} theme={:?} default={} remote={} kind={} terminals={} options={} share={} invalid={:?} can_save={} error={:?} env=[{}] secrets=[{}] ask={}\n",
                     editor.text(Field::Name),
                     field,
                     editor.theme().unwrap_or("follow global"),
@@ -1493,6 +1557,8 @@ impl ProfilesState {
                     invalid,
                     invalid.is_empty(),
                     error,
+                    editor.values.env.describe(RowContext { env_vars: &[], ..context }),
+                    editor.values.secrets.describe(context),
                     ask_label(editor.ask()),
                 )
             }
@@ -1512,6 +1578,7 @@ use gpui::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 
+use super::var_list::ListId;
 use super::{Btn, ListOp, Section, SettingsDialog, field_name};
 use brindle_ui::HitTargetExt as _;
 use crate::pointer_hook::HitName;
@@ -1680,8 +1747,8 @@ impl SettingsDialog {
             Field::ShareProcess => Some(self.share_process_handle.clone()),
             Field::Theme | Field::Type | Field::Remote | Field::AskCwd => self.profile_select(field).map(|s| s.focus_handle(cx)),
             // The rows' controls are stops of their own ([`Self::profile_field_stops`]).
-            Field::Options => None,
-            Field::Name | Field::Command | Field::Args | Field::Cwd | Field::Env | Field::Secrets | Field::FontSize => {
+            Field::Options | Field::Env | Field::Secrets => None,
+            Field::Name | Field::Command | Field::Args | Field::Cwd | Field::FontSize => {
                 self.profile_input(field).map(|i| i.focus_handle(cx))
             }
         }
@@ -1709,6 +1776,8 @@ impl SettingsDialog {
         for field in editor.visible_fields() {
             match field {
                 Field::Options => stops.extend(self.option_stops(editor, cx)),
+                Field::Env => stops.extend(self.var_list_stops(ListId::ProfileEnv, cx)),
+                Field::Secrets => stops.extend(self.var_list_stops(ListId::ProfileSecrets, cx)),
                 // The choice, then Edit remote while the remote is one the
                 // file defines.
                 Field::Remote => {
@@ -1722,8 +1791,6 @@ impl SettingsDialog {
                 | Field::Command
                 | Field::Args
                 | Field::Cwd
-                | Field::Env
-                | Field::Secrets
                 | Field::Theme
                 | Field::FontSize
                 | Field::Default
@@ -1742,6 +1809,8 @@ impl SettingsDialog {
         let rows = editor.visible_fields();
         let focused = rows.iter().position(|&f| {
             (f == Field::Options && self.option_stops(editor, cx).iter().any(|h| h.is_focused(window)))
+                || (f == Field::Env && self.var_list_focused(ListId::ProfileEnv, window, cx))
+                || (f == Field::Secrets && self.var_list_focused(ListId::ProfileSecrets, window, cx))
                 || self.profile_field_handle(editor, f, cx).is_some_and(|h| h.is_focused(window))
                 || (SELECT_FIELDS.contains(&f) && self.profile_select(f).is_some_and(|s| s.read(cx).is_open()))
         });
@@ -1957,7 +2026,9 @@ impl SettingsDialog {
                 Field::Terminals => this.render_terminals_toggle(editor, cx),
                 Field::ShareProcess => this.render_share_process_toggle(editor, cx),
                 Field::Options => this.render_options(editor, &errors, cx),
-                Field::Name | Field::Command | Field::Args | Field::Cwd | Field::Env | Field::Secrets | Field::FontSize => div()
+                Field::Env => this.render_var_list(ListId::ProfileEnv, cx),
+                Field::Secrets => this.render_var_list(ListId::ProfileSecrets, cx),
+                Field::Name | Field::Command | Field::Args | Field::Cwd | Field::FontSize => div()
                     .flex_1()
                     .min_w_0()
                     .children(this.profile_input(field).map(|input| Input::new(input).invalid(error.is_some())))
@@ -2334,11 +2405,30 @@ theme = "gone"
             Err(errors) => errors
                 .into_iter()
                 .filter_map(|invalid| match invalid.at {
-                    At::Field(field) => Some(field),
+                    At::Field(field) | At::Var(field, ..) => Some(field),
                     At::Option(..) => None,
                 })
                 .collect(),
         }
+    }
+
+    /// Replaces the rows of list `field` with `pairs`.
+    fn set_rows(editor: &mut ProfileEditor, field: Field, pairs: &[(&str, &str)]) {
+        let rows = editor.var_rows_mut(field).unwrap();
+        let ids: Vec<RowId> = rows.rows().iter().map(|row| row.id).collect();
+        for id in ids {
+            rows.remove(id);
+        }
+        for (var, value) in pairs {
+            let id = rows.add();
+            rows.set_var(id, var);
+            rows.set_value(id, value);
+        }
+    }
+
+    /// The rows of list `field` as (variable, value) pairs.
+    fn rows_of(editor: &ProfileEditor, field: Field) -> Vec<(String, String)> {
+        editor.var_rows(field).unwrap().rows().iter().map(|row| (row.var.clone(), row.value.clone())).collect()
     }
 
     #[test]
@@ -2417,7 +2507,10 @@ theme = "gone"
         edit(&mut state, "Odd");
         assert_eq!(invalid(&state), [Field::Args, Field::Env]);
         let Err(errors) = state.editor_result().unwrap() else { panic!("saving must be refused") };
-        assert!(errors.iter().all(|e| e.why.contains("can't be written as a shell word")), "{errors:?}");
+        let args = errors.iter().find(|e| e.at == At::Field(Field::Args)).expect("the arguments are marked");
+        assert!(args.why.contains("can't be written as a shell word"), "{errors:?}");
+        let value = errors.iter().find(|e| matches!(e.at, At::Var(Field::Env, _, VarPart::Value))).expect("the NUL value is marked");
+        assert!(value.why.contains("NUL"), "{errors:?}");
         // The file is untouched by a refused save.
         let before = f.text();
         assert!(f.save(&mut state).is_err());
@@ -2427,7 +2520,7 @@ theme = "gone"
         editor.set_text(Field::Args, "-c ok");
         assert_eq!(invalid(&state), [Field::Env]);
         let editor = state.editor_mut().unwrap();
-        editor.set_text(Field::Env, "K=v");
+        set_rows(editor, Field::Env, &[("K", "v")]);
         assert_eq!(invalid(&state), []);
     }
 
@@ -2436,7 +2529,7 @@ theme = "gone"
         let mut f = Fixture::new(CONFIG);
         let mut state = f.state();
         let editor = edit(&mut state, "Work");
-        assert_eq!(editor.text(Field::Env), "PAGER='less -R'");
+        assert_eq!(rows_of(editor, Field::Env), [("PAGER".to_string(), "less -R".to_string())]);
         assert_eq!(editor.text(Field::Args), "-c 'echo hi; exec bash'");
         assert_eq!(editor.theme(), Some("gone"));
         // A missing theme stays choosable, after the known ones.
@@ -2461,13 +2554,13 @@ theme = "gone"
         let editor = state.editor_mut().unwrap();
         editor.set_text(Field::Name, "  ");
         editor.set_text(Field::Args, "-c \"echo hi");
-        editor.set_text(Field::Env, "EDITOR=nvim verbose");
+        set_rows(editor, Field::Env, &[("EDITOR", "nvim"), ("EDITOR", "vi")]);
         editor.set_text(Field::FontSize, "200");
         assert_eq!(invalid(&state), [Field::Name, Field::Args, Field::Env, Field::FontSize]);
         let editor = state.editor_mut().unwrap();
         editor.set_text(Field::Name, "Work");
         editor.set_text(Field::Args, "");
-        editor.set_text(Field::Env, "1X=a");
+        set_rows(editor, Field::Env, &[("1X", "a")]);
         editor.set_text(Field::FontSize, "x");
         assert_eq!(invalid(&state), [Field::Env, Field::FontSize]);
         let before = f.text();
@@ -2475,10 +2568,77 @@ theme = "gone"
         assert_eq!(f.text(), before);
         // Keeping its own name, in another case, is fine.
         let editor = state.editor_mut().unwrap();
-        editor.set_text(Field::Env, "");
+        set_rows(editor, Field::Env, &[]);
         editor.set_text(Field::FontSize, "13.5");
         editor.set_text(Field::Name, "WORK");
         assert!(invalid(&state).is_empty());
+    }
+
+    /// "Add a variable", "Value with spaces and quotes" and "Empty row": a
+    /// row added and typed is written as a plain `env` entry, a value as typed
+    /// with no shell quoting, and a row left empty writes nothing.
+    #[test]
+    fn environment_rows_are_written_as_typed() {
+        let mut f = Fixture::new("[[profiles]]\nname = \"Work\"\n");
+        let mut state = f.state();
+        let editor = edit(&mut state, "Work");
+        set_rows(editor, Field::Env, &[("PAGER", "less -R"), ("GREETING", "it's \"here\"")]);
+        editor.var_rows_mut(Field::Env).unwrap().add();
+        assert!(invalid(&state).is_empty(), "an empty row is valid");
+        f.save(&mut state).unwrap();
+        let work = f.config().profiles[0].clone();
+        assert_eq!(work.env["PAGER"], "less -R");
+        assert_eq!(work.env["GREETING"], "it's \"here\"");
+        assert_eq!(work.env.len(), 2, "the empty row wrote no variable");
+        assert!(f.text().contains(r#"GREETING = "it's \"here\"""#), "{}", f.text());
+    }
+
+    /// "Remove a mapping" and "Map a secret in a profile": a Secrets row
+    /// writes the profile's `secrets` table, and removing the last row
+    /// writes no `secrets` key.
+    #[test]
+    fn secrets_rows_write_and_remove_the_secrets_table() {
+        let mut f = Fixture::new("[[profiles]]\nname = \"codex\"\n");
+        let mut state = f.state();
+        let editor = edit(&mut state, "codex");
+        set_rows(editor, Field::Secrets, &[("OPENAI_API_KEY", "openai")]);
+        f.save(&mut state).unwrap();
+        assert!(f.text().contains("secrets = { OPENAI_API_KEY = \"openai\" }"), "{}", f.text());
+        let editor = edit(&mut state, "codex");
+        assert_eq!(rows_of(editor, Field::Secrets), [("OPENAI_API_KEY".to_string(), "openai".to_string())]);
+        let id = editor.var_rows(Field::Secrets).unwrap().rows()[0].id;
+        editor.var_rows_mut(Field::Secrets).unwrap().remove(id);
+        f.save(&mut state).unwrap();
+        assert!(!f.text().contains("secrets"), "{}", f.text());
+    }
+
+    /// "Duplicate variable", "Bad environment word" and "Clash with
+    /// Environment": each bad row is marked at its own part, and blocks Save.
+    #[test]
+    fn a_bad_row_is_marked_where_it_is_and_blocks_save() {
+        let mut f = Fixture::new("[[profiles]]\nname = \"codex\"\n");
+        let mut state = f.state();
+        let editor = edit(&mut state, "codex");
+        set_rows(editor, Field::Env, &[("EDITOR", "vi"), ("EDITOR", "nano"), ("MY VAR", "x")]);
+        set_rows(editor, Field::Secrets, &[("EDITOR", "ed"), ("TOKEN", "")]);
+        let ids = |editor: &ProfileEditor, field| -> Vec<RowId> {
+            editor.var_rows(field).unwrap().rows().iter().map(|row| row.id).collect()
+        };
+        let (env, secrets) = (ids(editor, Field::Env), ids(editor, Field::Secrets));
+        let Err(errors) = state.editor_result().unwrap() else { panic!("saving must be refused") };
+        let at = |at: At| errors.iter().find(|e| e.at == at).map(|e| e.why.as_str()).unwrap_or("");
+        assert!(at(At::Var(Field::Env, env[0], VarPart::Var)).is_empty(), "the first EDITOR is fine");
+        assert_eq!(at(At::Var(Field::Env, env[1], VarPart::Var)), "EDITOR is already in this list");
+        assert!(at(At::Var(Field::Env, env[2], VarPart::Var)).contains("MY VAR"), "{errors:?}");
+        assert!(at(At::Var(Field::Secrets, secrets[0], VarPart::Var)).contains("EDITOR is also set in Environment"), "{errors:?}");
+        assert!(at(At::Var(Field::Secrets, secrets[1], VarPart::Value)).contains("not empty"), "{errors:?}");
+        let editor = state.editor().unwrap();
+        let labels: Vec<_> = errors.iter().map(|e| editor.invalid_label(e).into_owned()).collect();
+        assert!(labels.contains(&"Environment 2 variable".to_string()), "{labels:?}");
+        assert!(labels.contains(&"Secrets 2 value".to_string()), "{labels:?}");
+        let before = f.text();
+        assert!(f.save(&mut state).is_err());
+        assert_eq!(f.text(), before);
     }
 
     /// A local profile's fields end with the font size, then the default

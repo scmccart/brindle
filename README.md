@@ -927,8 +927,9 @@ editor covers every profile setting, including its Remote (`none`, or one of
 the remotes under Remotes, with its target shown beneath and an Edit remote
 button that opens it) and Ask for directory (the `ask_cwd` key: `default`,
 `always` or `never`, with what `default` does for the profile's type beneath
-it); arguments and environment (`KEY=value`) are
-written as shell words. A profile's theme and font size show
+it); arguments are written as shell words, and environment and secrets are
+lists of rows, each a variable and its value (or the secret it takes its value
+from), added with Add and dropped with Remove. A profile's theme and font size show
 on its open tabs while you edit; the other settings apply to new tabs. Renaming
 a profile keeps its open tabs linked to it and updates `default_profile`.
 
@@ -1547,11 +1548,13 @@ log or debug dump holds a value.
 | Without it | a notice on the tab and a window warning with Unlock, which checks again (a provider started after Brindle is found then, or at the next start); no fallback file keyring | the same, when Hello isn't set up |
 
 Secret names are 1 to 64 letters, digits, `.`, `_` and `-`, compared exactly.
-Mappings go in `secrets` tables, variable name to secret name:
+A secret that every program Brindle starts should get is listed in the
+top-level `global_secrets`, and its variable is its own name, so it must be
+a variable name too (a letter or `_`, then letters, digits or `_`). A remote
+and a profile map variables to secret names in `secrets` tables:
 
 ```toml
-[secrets]                          # every program Brindle starts
-GITHUB_TOKEN = "github"
+global_secrets = ["GITHUB_TOKEN"]  # every program Brindle starts
 
 [remotes.A8]
 type = "ssh"
@@ -1566,22 +1569,28 @@ secrets = { OPENAI_API_KEY = "openai-personal" }   # this profile's programs
 
 | Scope | Plain values | Secret mappings |
 |---|---|---|
-| Global | none | `[secrets]` |
+| Global | none | `global_secrets` (a list of names) |
 | Remote | none | `[remotes.NAME] secrets` |
 | Profile | `env` | `secrets` |
 
-A program's environment is built from the global `[secrets]`, then its
-remote's, then its profile's `env` and `secrets`, a later scope's variable
+A program's environment is built from `global_secrets`, then its
+remote's `secrets`, then its profile's `env` and `secrets`, a later scope's variable
 replacing an earlier one's, so the profile above gets `openai-personal`'s
 value. A variable named in both `env` and `secrets` of one scope is a config
 error naming the scope and the variable, and so is a value where a secret's
-name belongs (`GITHUB_TOKEN = { value = "…" }`). Mappings reach local tabs,
+name belongs (`GITHUB_TOKEN = { value = "…" }`) or a `global_secrets` entry
+that isn't a name. The old top-level `[secrets]` table is gone: Brindle
+reports it on the config line and applies none of it, so move each entry
+`VAR = "name"` to `global_secrets = ["name"]` after naming the secret
+`VAR` (Set a secret under that name in Settings, or `brindle secret set VAR`),
+or into a profile's or a remote's `secrets` table, which keep their form. Mappings reach local tabs,
 remote tabs and agent zones alike, and a Continue conversation or an agent
 restart looks the values up again.
 
 Store the values in Settings, in the Secrets section (Set, Replace and
-Delete; each secret's row shows its name and where it is mapped, and a
-mapped name the store doesn't hold is marked missing). While secrets are
+Delete; each secret's row shows its name and where it is used, a Global
+switch that lists it in `global_secrets` at once, and a used name the store
+doesn't hold is marked missing). While secrets are
 locked the section still lists the store's names on Windows (on Linux only
 the names your config maps, since Brindle never searches a locked
 keyring), but Set, Replace and Delete wait for its Unlock; into a store holding no Brindle secret yet, the
@@ -1608,17 +1617,22 @@ own unlock window), so `list` hands over the same way.
 Brindle never asks for an unlock on its own: the prompt (the provider's, or
 Windows Hello) shows only when the store holds a Brindle secret and you
 choose Unlock, in the window's warning, the command palette's Unlock
-Secrets, or the Secrets section. Starts, session restores, reconnects,
-agents and limit reads read what they can without one. While secrets are
-locked a program that maps one starts at once without it: its tab says `NAME
-isn't set: secrets are locked`, and the window shows a warning with Unlock.
-A store holding no Brindle secret warns of nothing, since an unlock would
-give nothing. On Linux Brindle can't look into a locked keyring without
+Secrets, the Secrets section's alert, or the Unlock button of a waiting
+zone. Starts, session restores, reconnects, agents and limit reads read what
+they can without one. While secrets are locked and the store holds a
+Brindle secret, a program that maps one doesn't start: its zone shows an
+overlay naming the variables it waits for, with Unlock (Check again while
+the store is missing), and the window shows a warning with Unlock. One
+unlock starts every waiting zone, in every window; a dismissed or failed
+prompt leaves them waiting, and a zone you close starts nothing. A waiting
+zone is restored as one waiting again. A limit reader isn't waited for: it
+reads again at its next trigger once you unlocked. A store holding no
+Brindle secret warns of nothing, since an unlock would give nothing, and
+a mapped secret it lacks is simply unset. On Linux Brindle can't look into a locked keyring without
 risking a prompt, so it goes by what it last saw there open (saved, as
 `secrets` or `none` and nothing more, in its state directory's
 `secrets-held`), or, before it has seen it open, by whether your config maps
-a secret. The unlock applies to the next start; a program already
-running keeps what it was started with. A mapped variable that isn't set is
+a secret. A program already running keeps what it was started with. A mapped variable that isn't set is
 left out of a local program's environment, so a value Brindle itself
 inherited doesn't stand in for it (on a relay connection the remote's own
 exported value stays). The unlock lasts until Brindle quits or the
@@ -1626,8 +1640,8 @@ workstation locks (where Brindle can tell: logind on Linux, the session lock
 on Windows), and a lock while the prompt shows closes it. After a lock,
 Windows needs Hello again at the next Unlock; on Linux the provider decides
 whether its store stays open. If the provider locks its store on its own
-(KeePassXC's idle lock, Seahorse), the next start goes without and the
-warning offers Unlock again.
+(KeePassXC's idle lock, Seahorse), the next start waits and the warning
+offers Unlock again.
 
 **What this protects.** Values aren't found at rest, and Brindle offers no way
 to show one: not in Settings, the command line, the palette, a log or a dump.

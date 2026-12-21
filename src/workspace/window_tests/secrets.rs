@@ -155,3 +155,162 @@ fn while_prompting_the_palette_doesnt_offer_unlock() {
     });
     assert!(!offered, "prompting: Unlock Secrets isn't offered");
 }
+
+/// A window whose config maps a secret globally (the secret `openai` sets
+/// the variable `openai`), one message-terminal tab, its app's secrets over
+/// the stand-in `fixture`.
+fn mapped_window(fixture: Fixture) -> Window {
+    let launch = Launch::Attach { session: 1, target: Box::new(Err("first".into())) };
+    let toml = format!("global_secrets = [\"openai\"]\n{SHELL}");
+    Window::launched_with(&toml, launch, Starts::Server, LocalServer::unused(), Some(Store::stand_in(fixture)))
+}
+
+impl Window {
+    /// The active zone's overlay line, `--- waiting-secrets …`, if it waits.
+    fn waiting_line(&mut self) -> Option<String> {
+        self.dump().lines().find(|line| line.starts_with("--- waiting-secrets")).map(str::to_string)
+    }
+}
+
+/// `secrets-editors-and-global-switch` task 3.1 and 3.2: a tab opened while
+/// secrets are locked starts no program and shows an overlay naming the
+/// variable and offering Unlock only. The overlay's Unlock is a button
+/// `@unlock-waiting`; one unlock prompts once and starts the program, and the
+/// overlay goes.
+#[test]
+fn a_tab_opened_while_locked_waits_and_the_overlays_unlock_starts_it() {
+    let mut w = mapped_window(fixture(vec![Outcome::Accept]));
+    assert_eq!(w.waiting_line(), None, "a message terminal wants nothing");
+    w.action("new_tab");
+    w.settle();
+    assert_eq!(w.waiting_line().as_deref(), Some("--- waiting-secrets vars=openai reason=locked\n".trim_end()));
+    assert_eq!(w.prompts(), 0, "a start never prompts");
+    let warning = w.line("secrets").expect("the warning");
+    assert!(warning.ends_with("unlock=true"), "{warning}");
+    w.press("unlock-waiting");
+    assert_eq!(w.prompts(), 1);
+    assert_eq!(w.waiting_line(), None, "unlocked: the start went on");
+    assert_eq!(w.line("secrets"), None);
+}
+
+/// A dismissed unlock leaves the tab waiting, with Unlock still offered; the
+/// next one starts it. A tab closed while it waits starts nothing.
+#[test]
+fn a_dismissed_unlock_keeps_the_tab_waiting_and_a_closed_tab_starts_nothing() {
+    let mut w = mapped_window(fixture(vec![Outcome::Dismiss, Outcome::Accept]));
+    w.action("new_tab");
+    w.settle();
+    w.press("unlock-waiting");
+    assert_eq!(w.prompts(), 1);
+    assert_eq!(w.waiting_line().as_deref(), Some("--- waiting-secrets vars=openai reason=locked"), "still waiting");
+    w.action("close_tab");
+    w.settle();
+    assert_eq!(w.waiting_line(), None, "closed");
+    let waiting = |w: &mut Window| w.cx.update(|_, cx| Secrets::global(cx).unwrap().read(cx).waiting_len());
+    assert_eq!(waiting(&mut w), 0, "a closed zone no longer waits");
+    // The unlock that comes after has no tab to start: it answers nothing
+    // and shows no overlay (that no program starts is `live.rs`'s).
+    w.action("unlock_secrets");
+    w.settle();
+    assert_eq!((w.prompts(), waiting(&mut w), w.waiting_line()), (2, 0, None));
+}
+
+/// "Two windows waiting": a tab waits in each of two windows of one app;
+/// one unlock prompts once and starts both.
+#[test]
+fn one_unlock_starts_the_waiting_zones_of_two_windows() {
+    let mut w = mapped_window(fixture(vec![Outcome::Accept]));
+    w.action("new_tab");
+    w.settle();
+    let launch = Launch::Attach { session: 2, target: Box::new(Err("second".into())) };
+    let mut app = w.cx.cx.clone();
+    let (second, second_cx) = app.add_window_view(|window, cx| Workspace::new(launch, "second".into(), Starts::Server, window, cx));
+    second.update_in(second_cx, |ws, window, cx| ws.new_tab(&crate::actions::NewTab, window, cx));
+    second_cx.run_until_parked();
+    let waits = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        let ws = ws.clone();
+        cx.update(|window, cx| ws.read(cx).dump_active_screen(window, cx).lines().any(|line| line.starts_with("--- waiting-secrets")))
+    };
+    let first = w.ws.clone();
+    assert!(waits(&first, w.cx) && waits(&second, second_cx), "a tab waits in each window");
+    assert_eq!(w.cx.update(|_, cx| Secrets::global(cx).unwrap().read(cx).waiting_len()), 2);
+    w.action("unlock_secrets");
+    w.settle();
+    second_cx.run_until_parked();
+    assert_eq!(w.prompts(), 1, "one prompt for both windows");
+    assert!(!waits(&first, w.cx) && !waits(&second, second_cx), "both zones started");
+    assert_eq!(w.cx.update(|_, cx| Secrets::global(cx).unwrap().read(cx).waiting_len()), 0);
+}
+
+/// The overlay's one action follows the reason it waits for
+/// (`notices::wait_action`): Unlock while locked, none while the prompt
+/// shows, and Check again while the store is missing for a reason that can
+/// pass, which prompts nothing; once the store is there, Unlock does. No
+/// value is on the dump or the screen.
+#[test]
+fn the_overlays_action_follows_the_reason_and_shows_no_value() {
+    let mut w = mapped_window(fixture(vec![Outcome::Accept]));
+    w.action("new_tab");
+    w.settle();
+    assert!(w.hit("unlock-waiting").is_ok(), "locked: Unlock");
+    // Asked, with the prompt not answered yet: nothing to press.
+    w.cx.update(|_, cx| Secrets::ask_unlock(cx));
+    w.cx.update(|window, _| window.refresh());
+    assert_eq!(w.waiting_line().as_deref(), Some("--- waiting-secrets vars=openai reason=unlocking"));
+    assert!(w.hit("unlock-waiting").is_err(), "unlocking: no action");
+    w.settle();
+    assert_eq!(w.waiting_line(), None);
+    let dump = w.dump();
+    assert!(!dump.contains("sk-1"), "no value: {dump}");
+
+    let mut missing = fixture(vec![Outcome::Accept]);
+    missing.unavailable = Some(Missing::NoSecretService);
+    let mut w = mapped_window(missing);
+    w.action("new_tab");
+    w.settle();
+    assert_eq!(w.waiting_line().as_deref(), Some("--- waiting-secrets vars=openai reason=unavailable"));
+    w.cx.update(|_, cx| Secrets::global(cx).unwrap().read(cx).store().as_stand_in().unwrap().appear());
+    w.press("unlock-waiting");
+    assert_eq!(w.prompts(), 0, "Check again prompts nothing");
+    assert_eq!(w.waiting_line().as_deref(), Some("--- waiting-secrets vars=openai reason=locked"), "found, locked");
+    w.press("unlock-waiting");
+    assert_eq!(w.prompts(), 1);
+    assert_eq!(w.waiting_line(), None);
+}
+
+/// Task 3.3: a tab that waits is recorded for restore as its profile and
+/// directory with no session (none was started), so a quit while it waits
+/// restores it, waiting again; a split of a waiting zone waits too (its own
+/// start wants the same secret), and both are recorded the same way.
+#[test]
+fn a_waiting_zone_is_recorded_without_a_session_and_its_split_waits_too() {
+    let mut w = mapped_window(fixture(vec![Outcome::Accept]));
+    w.action("new_tab");
+    w.settle();
+    let waiting = |w: &mut Window| w.cx.update(|_, cx| Secrets::global(cx).unwrap().read(cx).waiting_len());
+    assert_eq!(waiting(&mut w), 1);
+    let recorded = |w: &mut Window| {
+        let ws = w.ws.clone();
+        w.cx.update(|window, cx| ws.read(cx).snapshot(window, cx))
+    };
+    let text = crate::session::State::new(vec![recorded(&mut w)]).to_text().expect("the state's text");
+    assert!(text.contains("profile = \"Shell\""), "the profile is recorded:\n{text}");
+    assert!(!text.contains("session"), "no session was started:\n{text}");
+    // Fed back through a restore, as the next run does, the zone waits again.
+    let window = crate::session::State::parse(&text).expect("the recorded state").windows.remove(0);
+    let toml = format!("global_secrets = [\"openai\"]\n{SHELL}");
+    let store = Store::stand_in(fixture(vec![Outcome::Accept]));
+    let mut restored = Window::launched_with(&toml, Launch::Restore(window), Starts::Server, LocalServer::unused(), Some(store));
+    assert!(
+        restored.waiting_line().is_some_and(|line| line.contains("vars=openai reason=locked")),
+        "the restored zone waits: {}",
+        restored.dump()
+    );
+    w.action("split_terminal_right");
+    w.settle();
+    assert_eq!(waiting(&mut w), 2, "the split's start waits too");
+    let text = crate::session::State::new(vec![recorded(&mut w)]).to_text().expect("the state's text");
+    assert!(!text.contains("session"), "still no session:\n{text}");
+    w.press("unlock-waiting");
+    assert_eq!(waiting(&mut w), 0, "one unlock answers both");
+}

@@ -29,6 +29,7 @@ use brindle_ui::{
     ActiveTheme, Button, ButtonSize, ButtonVariant, Card, CardColors, CardHeader, Checkbox, Combobox, ComboboxEvent, Command,
     CommandEvent, CommandGroup, CommandItem, ItemMenuVia,
     Badge, ContextMenu, ContextMenuTarget, Dialog, Dismiss, DropdownMenu, DropdownTrigger, EdgeBar, FocusScope, FocusStops, Icon, Input, ItemKey, Kbd,
+    Label,
     MenuEntry, MenuEvent, MenuItem, Modality, Overlay, Popover, PopoverContent, Select, SelectEvent, SelectOption,
     Separator,
     Switch, TabActivate, TabContextMenu, TabList, TabMenuVia, TabMove, TabTrigger, TabWidth, TextInput, Toggle, ToggleSize,
@@ -545,6 +546,8 @@ pub struct Gallery {
     scope_readings: ScopeReadings,
     checked: bool,
     switched: bool,
+    /// The Airplane Mode switch beside its `Label`.
+    airplane: bool,
     /// Each toggle's pressed state, by name (unpressed when missing).
     pressed: HashMap<String, bool>,
     name: Entity<TextInput>,
@@ -820,7 +823,7 @@ impl Gallery {
             [
                 "disabled", "icon-label", "behind", "open-dialog", "open-stubborn", "open-sticky", "open-command-dialog",
                 "command-popover", "corner-0", "corner-1", "corner-2", "corner-3", "checkbox", "checkbox-off", "switch",
-                "switch-off", "theme", "toggle", "toggle-off", "dropdown-trigger", "long-dropdown-trigger", "tabs-default",
+                "switch-off", "airplane", "theme", "toggle", "toggle-off", "dropdown-trigger", "long-dropdown-trigger", "tabs-default",
                 "tabs-plain", "tabs-strip", "confirm-allow", "confirm-reject", "login-group", "login-submit",
                 "alert-retry", "alert-new", "suggestion",
             ]
@@ -1098,6 +1101,7 @@ impl Gallery {
             scope_readings: ScopeReadings::default(),
             checked: false,
             switched: true,
+            airplane: false,
             pressed: HashMap::new(),
             name,
             email,
@@ -1608,6 +1612,46 @@ impl Gallery {
                     )
                     .child(Switch::new("switch-off", "Disabled switch", true).disabled(true).focus(&self.handle("switch-off")))
                     .child(Switch::new("switch-off-unchecked", "Disabled unchecked switch", false).disabled(true)),
+            )
+            .child(
+                // shadcn's Label demo beside a Switch: `flex items-center
+                // gap-2`, the label's click running the switch's.
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(label("Switch label", cx))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Switch::new("airplane", "Airplane Mode", self.airplane)
+                                    .focus(&self.handle("airplane"))
+                                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                        this.airplane = *on;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(recorded(
+                                Label::new("airplane-label", "Airplane Mode").on_click(cx.listener(|this, _, window, cx| {
+                                    window.focus(&this.handle("airplane"), cx);
+                                    this.airplane = !this.airplane;
+                                    cx.notify();
+                                })),
+                                "airplane-label",
+                                &self.records,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(Switch::new("airplane-off", "Disabled Airplane Mode", true).disabled(true))
+                            .child(Label::new("airplane-off-label", "Disabled").disabled(true).on_click(|_, _, _| {})),
+                    ),
             )
     }
 
@@ -2874,7 +2918,7 @@ impl FocusStops for Gallery {
         stops.extend(named(&["icon-label"]));
         stops.push(self.name.focus_handle(cx));
         stops.push(self.email.focus_handle(cx));
-        stops.extend(named(&["checkbox", "switch", "toggle", "tabs-default", "tabs-plain", "tabs-strip"]));
+        stops.extend(named(&["checkbox", "switch", "airplane", "toggle", "tabs-default", "tabs-plain", "tabs-strip"]));
         // The AI elements, as an agent's zone orders them: the prompt, the
         // reason line's action while it shows, its queue row's buttons, the
         // login choice's enabled actions (its disabled one is no stop), the
@@ -3908,6 +3952,8 @@ mod check {
         c.run_check("checkbox-space-toggles-enter-does-not", check).await;
         let check = switch_space_and_enter(&mut c).await;
         c.run_check("switch-space-and-enter-toggle", check).await;
+        let check = label_click_runs_the_switch(&mut c).await;
+        c.run_check("label-press-runs-its-switch", check).await;
         let check = checkbox_disabled(&mut c).await;
         c.run_check("checkbox-disabled-asks-nothing", check).await;
         let check = toggle_space_and_enter(&mut c).await;
@@ -4471,6 +4517,17 @@ mod check {
         c.key("enter").await?;
         c.key_up("enter").await?;
         ensure!(c.with(|gallery, _, _| gallery.switched)? == before, "enter again didn't flip it back (or flipped twice)");
+        Ok(())
+    }
+
+    async fn label_click_runs_the_switch(c: &mut Checker) -> Check {
+        let before = c.with(|gallery, _, _| gallery.airplane)?;
+        let at = center(c.reveal("airplane-label").await?);
+        c.press(at).await?;
+        ensure!(c.with(|gallery, _, _| gallery.airplane)? == !before, "a press on the label didn't run the switch's toggle");
+        ensure!(c.focused_name("airplane")?, "a press on the label didn't focus its switch");
+        c.press(at).await?;
+        ensure!(c.with(|gallery, _, _| gallery.airplane)? == before, "a second press on the label didn't flip it back");
         Ok(())
     }
 

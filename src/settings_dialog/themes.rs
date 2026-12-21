@@ -599,7 +599,7 @@ impl ThemesState {
             | ConfigEdit::DeleteRemote { .. }
             | ConfigEdit::SetFonts(_)
             | ConfigEdit::SetClipboard(_)
-            | ConfigEdit::SaveSecrets { .. } => {}
+            | ConfigEdit::SetGlobalSecret { .. } => {}
         }
     }
 
@@ -736,7 +736,6 @@ impl ThemesState {
             | Btn::Keep
             | Btn::ConfirmDelete
             | Btn::Rename
-            | Btn::Unlock
             | Btn::Discard => true,
         }
     }

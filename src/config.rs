@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 
-use crate::secrets::names::{MapProblem, SecretMap, Written};
+use crate::secrets::names::{GlobalProblem, GlobalSecret, MapProblem, SecretMap, Written};
 use crate::theme::{Theme, builtin_theme};
 
 pub const DEFAULT_CONFIG: &str = include_str!("../assets/default-config.toml");
@@ -181,9 +181,15 @@ pub struct Config {
     pub profiles: Vec<Profile>,
     /// `[remotes.<name>]`: the remotes profiles name with `remote = "<name>"`.
     pub remotes: BTreeMap<RemoteName, Remote>,
-    /// `[secrets]`: variables every program gets from secrets in the store
-    /// (OpenSpec change `env-secrets`), under a remote's and a profile's.
-    pub secrets: SecretsTable,
+    /// `global_secrets`: secrets every program gets under their own names
+    /// (OpenSpec change `secrets-editors-and-global-switch`), under a
+    /// remote's and a profile's mappings.
+    pub global_secrets: GlobalSecrets,
+    /// The removed top-level `[secrets]` table (global `VAR = "secret"`
+    /// mappings), still accepted whatever it holds so the rest of the config
+    /// loads. Parsing reports that it's ignored.
+    #[serde(rename = "secrets")]
+    removed_secrets: Option<serde::de::IgnoredAny>,
     pub themes: BTreeMap<String, Theme>,
     /// Extra keybindings: `"ctrl-shift-x" = "action_name"`.
     pub keybindings: BTreeMap<String, String>,
@@ -210,7 +216,8 @@ impl Default for Config {
             server: ServerConfig::default(),
             profiles: Vec::new(),
             remotes: BTreeMap::new(),
-            secrets: SecretsTable::default(),
+            global_secrets: GlobalSecrets::default(),
+            removed_secrets: None,
             themes: BTreeMap::new(),
             keybindings: BTreeMap::new(),
         }
@@ -640,7 +647,7 @@ pub struct Remote {
     pub cwd: Option<String>,
     /// Variables every program on the remote gets from secrets in the
     /// store on Brindle's machine (OpenSpec change `env-secrets`), over the
-    /// global `[secrets]` and under a profile's. Not part of how the remote
+    /// `global_secrets` and under a profile's. Not part of how the remote
     /// is reached.
     #[serde(default)]
     pub secrets: SecretsTable,
@@ -1023,9 +1030,8 @@ pub fn check_option_entry(key: &str, value: &OptionSetting) -> Option<OptionEntr
     }
 }
 
-/// A scope's `secrets` table (OpenSpec change `env-secrets`): the global
-/// `[secrets]`, a remote's or a profile's, mapping variables to secret
-/// names. Reading it never fails; a table that isn't mappings keeps the
+/// A scope's `secrets` table (OpenSpec change `env-secrets`): a remote's or
+/// a profile's, mapping variables to secret names. Reading it never fails; a table that isn't mappings keeps the
 /// first problem, which [`Config::parse`] turns into a config error naming
 /// the scope, so a parsed config's tables are all mappings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1083,13 +1089,84 @@ impl<'de> Deserialize<'de> for SecretsTable {
     }
 }
 
+/// `global_secrets` (OpenSpec change `secrets-editors-and-global-switch`):
+/// the secrets every program gets under their own names, in the file's
+/// order, a name listed twice once. Reading it never fails; an entry that
+/// isn't a global secret keeps the first problem, which [`Config::parse`]
+/// turns into a config error naming it, so a parsed config's list holds
+/// global secrets only.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GlobalSecrets {
+    list: Vec<GlobalSecret>,
+    problem: Option<(String, GlobalProblem)>,
+}
+
+impl GlobalSecrets {
+    /// The global secrets, in the file's order.
+    pub fn list(&self) -> &[GlobalSecret] {
+        &self.list
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// Whether `name` is listed.
+    pub fn lists(&self, name: &str) -> bool {
+        self.list.iter().any(|global| global.name().as_str() == name)
+    }
+
+    /// The list as the start plan's global scope: each secret to the
+    /// variable of its own name.
+    pub fn map(&self) -> SecretMap {
+        SecretMap::of(self.list.iter().map(|global| (global.var().clone(), global.name().clone())))
+    }
+
+    /// The first entry as written that isn't a global secret.
+    pub(crate) fn problem(&self) -> Option<&(String, GlobalProblem)> {
+        self.problem.as_ref()
+    }
+
+    /// The names of `list`, which are valid already, as a list.
+    #[cfg(test)]
+    pub fn of(names: &[&str]) -> Self {
+        Self { list: names.iter().map(|name| GlobalSecret::parse(name).unwrap()).collect(), problem: None }
+    }
+}
+
+impl<'de> Deserialize<'de> for GlobalSecrets {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let written: Vec<toml::Value> = Vec::deserialize(deserializer)?;
+        let mut this = Self::default();
+        for entry in written {
+            let (text, parsed) = match &entry {
+                toml::Value::String(text) => (text.clone(), GlobalSecret::parse(text)),
+                other @ (toml::Value::Integer(_)
+                | toml::Value::Float(_)
+                | toml::Value::Boolean(_)
+                | toml::Value::Datetime(_)
+                | toml::Value::Array(_)
+                | toml::Value::Table(_)) => (other.to_string(), Err(GlobalProblem::NotAString { kind: other.type_str() })),
+            };
+            match parsed {
+                Ok(global) if !this.list.contains(&global) => this.list.push(global),
+                Ok(_) => {}
+                Err(problem) => {
+                    this.problem.get_or_insert((text, problem));
+                }
+            }
+        }
+        Ok(this)
+    }
+}
+
 impl Config {
-    /// Whether any scope maps a variable to a secret: the global
-    /// `[secrets]`, a remote's or a profile's. What says a locked store
+    /// Whether any scope maps a variable to a secret or lists a global one:
+    /// the global list, a remote's or a profile's. What says a locked store
     /// holds a Brindle secret when it can't be listed and no flag was saved
     /// (OpenSpec change `secrets-unlock-on-request`, review S5).
     pub fn maps_secrets(&self) -> bool {
-        !self.secrets.is_empty()
+        !self.global_secrets.is_empty()
             || self.remotes.values().any(|remote| !remote.secrets.is_empty())
             || self.profiles.iter().any(|profile| !profile.secrets.is_empty())
     }
@@ -1099,8 +1176,8 @@ impl Config {
 /// variable in both its `env` and its `secrets`, as a config error naming
 /// the scope and the variable.
 fn secrets_error(config: &Config) -> Option<String> {
-    if let Some(problem) = config.secrets.problem() {
-        return Some(format!("[secrets]: {problem}"));
+    if let Some((entry, problem)) = config.global_secrets.problem() {
+        return Some(format!("global_secrets: `{entry}`: {problem}"));
     }
     for (name, remote) in &config.remotes {
         if let Some(problem) = remote.secrets.problem() {
@@ -1416,6 +1493,15 @@ impl Config {
         }
         if self.removed_tmux_session_end.is_some() {
             found.push(ConfigFinding::Removed { key: "tmux_session_end".into(), profile: None, hint: Some(GONE) });
+        }
+        if self.removed_secrets.is_some() {
+            found.push(ConfigFinding::Removed {
+                key: "[secrets]".into(),
+                profile: None,
+                hint: Some(
+                    "global secrets are now listed in `global_secrets` under their own names (name the secret after its variable), or mapped in a profile's or a remote's `secrets`",
+                ),
+            });
         }
         let agent = [
             ("agent.tool_details", self.agent.removed_tool_details),
@@ -2318,23 +2404,26 @@ mod tests {
         table.map().to_strings().into_iter().collect()
     }
 
-    /// `env-secrets` 3.1: the global `[secrets]`, a remote's and a
-    /// profile's `secrets` are read as mappings, absent being none.
+    /// `secrets-editors-and-global-switch` 1.3: `global_secrets` is a list
+    /// of names, a remote's and a profile's `secrets` are read as mappings,
+    /// absent being none.
     #[test]
-    fn secrets_tables_are_read_at_each_scope() {
+    fn secrets_are_read_at_each_scope() {
         let config = parsed(
-            "[secrets]\nGITHUB_TOKEN = \"github\"\n\n\
+            "global_secrets = [\"GITHUB_TOKEN\", \"GITHUB_TOKEN\", \"_X\"]\n\n\
              [remotes.a8]\ntype = \"ssh\"\nhost = \"a8\"\nsecrets = { OPENAI_API_KEY = \"openai-work\" }\n\n\
              [[profiles]]\nname = \"home\"\nremote = \"a8\"\nsecrets = { OPENAI_API_KEY = \"openai-personal\" }\n\n\
              [[profiles]]\nname = \"plain\"\n",
         )
         .unwrap();
-        assert_eq!(mappings(&config.secrets), [("GITHUB_TOKEN".into(), "github".into())]);
+        let global: Vec<&str> = config.global_secrets.list().iter().map(|g| g.name().as_str()).collect();
+        assert_eq!(global, ["GITHUB_TOKEN", "_X"], "a name listed twice counts once");
+        assert_eq!(config.global_secrets.map().to_strings().get("GITHUB_TOKEN").map(String::as_str), Some("GITHUB_TOKEN"));
         let a8 = config.remote(&RemoteName::new("a8").unwrap()).unwrap();
         assert_eq!(mappings(&a8.secrets), [("OPENAI_API_KEY".into(), "openai-work".into())]);
         assert_eq!(mappings(&config.profiles[0].secrets), [("OPENAI_API_KEY".into(), "openai-personal".into())]);
         assert!(config.profiles[1].secrets.is_empty());
-        assert!(parsed("").unwrap().secrets.is_empty());
+        assert!(parsed("").unwrap().global_secrets.is_empty());
         // Review S5 of `secrets-unlock-on-request`: any scope's mapping
         // counts.
         assert!(config.maps_secrets());
@@ -2342,34 +2431,69 @@ mod tests {
         for scope in [
             "[remotes.a8]\ntype = \"ssh\"\nhost = \"a8\"\nsecrets = { K = \"k\" }\n",
             "[[profiles]]\nname = \"p\"\nsecrets = { K = \"k\" }\n",
-            "[secrets]\nK = \"k\"\n",
+            "global_secrets = [\"K\"]\n",
         ] {
             assert!(parsed(scope).unwrap().maps_secrets(), "{scope}");
         }
     }
 
-    /// `configuration`'s "Value instead of a name": a value that isn't a
-    /// name is an error naming the variable and the scope, and holds no
-    /// value; so is an invalid name or variable, at every scope.
+    /// `configuration`'s "Value instead of a name" for a remote's and a
+    /// profile's table: a value that isn't a name is an error naming the
+    /// variable and the scope, and holds no value; so is an invalid name or
+    /// variable.
     #[test]
     fn a_secrets_entry_that_isnt_a_mapping_is_an_error_naming_scope_and_variable() {
-        let error = format!("{:#}", parsed("[secrets]\nGITHUB_TOKEN = { value = \"ghp_1\" }").unwrap_err());
-        assert!(error.starts_with("[secrets]: `GITHUB_TOKEN`"), "{error}");
-        assert!(!error.contains("ghp_1"), "{error}");
-        let error = format!("{:#}", parsed("[secrets]\nGITHUB_TOKEN = 3").unwrap_err());
-        assert!(error.starts_with("[secrets]: `GITHUB_TOKEN` maps to a integer"), "{error}");
-        let error = format!("{:#}", parsed("[secrets]\nGITHUB_TOKEN = \"has space\"").unwrap_err());
-        assert!(error.starts_with("[secrets]: `GITHUB_TOKEN`"), "{error}");
-        let error = format!("{:#}", parsed("[secrets]\n\"A=B\" = \"github\"").unwrap_err());
-        assert!(error.starts_with("[secrets]: \"A=B\""), "{error}");
-        let error = format!("{:#}", parsed("[secrets]\n\"\" = \"github\"").unwrap_err());
-        assert!(error.starts_with("[secrets]: \"\""), "{error}");
         let remote = "[remotes.a8]\ntype = \"ssh\"\nhost = \"a8\"\nsecrets = { KEY = \"no/slash\" }";
         let error = format!("{:#}", parsed(remote).unwrap_err());
         assert!(error.starts_with("remote \"a8\": secrets: `KEY`"), "{error}");
         let profile = "[[profiles]]\nname = \"codex\"\nsecrets = { KEY = [\"a\"] }";
         let error = format!("{:#}", parsed(profile).unwrap_err());
         assert!(error.starts_with("profile \"codex\": secrets: `KEY`"), "{error}");
+        let value = "[[profiles]]\nname = \"codex\"\nsecrets = { KEY = { value = \"ghp_1\" } }";
+        let error = format!("{:#}", parsed(value).unwrap_err());
+        assert!(error.starts_with("profile \"codex\": secrets: `KEY`") && !error.contains("ghp_1"), "{error}");
+    }
+
+    /// `configuration`'s "Name that isn't a variable": an entry that isn't a
+    /// global secret is an error naming it in `global_secrets`.
+    #[test]
+    fn a_global_secret_that_isnt_a_variable_name_is_an_error_naming_it() {
+        let error = format!("{:#}", parsed("global_secrets = [\"openai-work\"]").unwrap_err());
+        assert!(error.starts_with("global_secrets: `openai-work`: a global secret's name must be a variable name"), "{error}");
+        let error = format!("{:#}", parsed("global_secrets = [3]").unwrap_err());
+        assert!(error.starts_with("global_secrets: `3`: must be a secret's name, not a integer"), "{error}");
+        let error = format!("{:#}", parsed("global_secrets = [\"a b\"]").unwrap_err());
+        assert!(error.contains("`a b`"), "{error}");
+    }
+
+    /// The README's secrets example parses as it is written, and maps a
+    /// global secret, a remote's and a profile's.
+    #[test]
+    fn the_readmes_secrets_example_parses() {
+        let readme = include_str!("../README.md");
+        let from = readme.find("```toml\nglobal_secrets").expect("the example");
+        let block = &readme[from + "```toml\n".len()..];
+        let example = &block[..block.find("```").expect("its end")];
+        let loaded = Config::parse(example).unwrap_or_else(|e| panic!("{e:#}\n{example}"));
+        assert!(loaded.config.global_secrets.lists("GITHUB_TOKEN"));
+        assert!(loaded.config.maps_secrets());
+        assert!(loaded.findings.is_empty(), "{:?}", loaded.findings);
+        assert_eq!(loaded.config.profiles.iter().find(|p| p.name == "home").map(|p| p.secrets.map().iter().count()), Some(1));
+    }
+
+    /// `configuration`'s "Old table": the config loads, the table maps
+    /// nothing, and a finding names `[secrets]` and `global_secrets`.
+    #[test]
+    fn the_old_global_secrets_table_is_a_finding_and_maps_nothing() {
+        let loaded = Config::parse("theme = \"gruvbox-dark\"\n\n[secrets]\nGITHUB_TOKEN = \"github\"\n\n[[profiles]]\nname = \"p\"\n").unwrap();
+        assert!(loaded.config.global_secrets.is_empty() && !loaded.config.maps_secrets());
+        assert_eq!(loaded.config.theme, "gruvbox-dark");
+        let line = loaded.findings.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
+        assert!(line.contains("[secrets] is ignored") && line.contains("global_secrets"), "{line}");
+        // Whatever it holds, so the rest of the config still loads.
+        assert!(Config::parse("[secrets]\nA = 1\n").is_ok());
+        let none = Config::parse("global_secrets = [\"A\"]\n").unwrap();
+        assert!(none.findings.is_empty());
     }
 
     /// `configuration`'s "Both in one scope": a profile variable in both
@@ -2380,7 +2504,7 @@ mod tests {
         let error = format!("{:#}", parsed(text).unwrap_err());
         assert_eq!(error, "profile \"codex\": `OPENAI_API_KEY` is in both `env` and `secrets`");
         // A plain value over a global mapping is no clash: scopes layer.
-        assert!(parsed("[secrets]\nMODEL_KEY = \"model\"\n\n[[profiles]]\nname = \"test\"\nenv = { MODEL_KEY = \"fake\" }").is_ok());
+        assert!(parsed("global_secrets = [\"MODEL_KEY\"]\n\n[[profiles]]\nname = \"test\"\nenv = { MODEL_KEY = \"fake\" }").is_ok());
     }
 
     /// 1.1: the profile's `type` and its remote target's live apart: the

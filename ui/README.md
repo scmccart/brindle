@@ -236,6 +236,14 @@ rule, not a convenience.
       (the git row) without knowing the badge's metrics.
     - `Separator` (`Separator::horizontal()` / `vertical()`): a one-pixel
       rule in the border colour that takes no focus and no pointer events.
+    - `Label` (`components/label.rs`, shadcn's Label: `Label::new(id,
+      text)`): `flex items-center gap-2 text-sm leading-none font-medium`,
+      drawn beside its control as shadcn's Switch demo does. `.disabled(true)`
+      is `peer-disabled`: half opacity, the not-allowed cursor, no click.
+      `.on_click(…)` is the one difference: Radix forwards a click to the
+      control `htmlFor` names, and gpui has no `htmlFor`, so the owner runs
+      the control's own handler (and focuses it) there. It sets no node:
+      the control carries the name. `FieldLabel` doesn't compose it.
     - `Kbd` (`Kbd::new("ctrl-shift-t")`): keycaps from a keymap string, one
       per key with the names unchanged. Strokes separated by a space
       (`ctrl-k ctrl-c`) are groups with a wider gap between them. `keycaps`
@@ -915,7 +923,7 @@ Everywhere:
   example a dialog's footer is always a row. Reason: these are desktop
   windows.
 
-Button, Checkbox, Switch, Toggle:
+Button, Checkbox, Label, Switch, Toggle:
 
 - **A checkbox has no indeterminate state** (`checked` is a `bool`). It is a
   missing feature, not a different behaviour.
@@ -928,6 +936,11 @@ Button, Checkbox, Switch, Toggle:
   press still bubbles to an ancestor that tracks focus.
 - **A toggle has no `aria-invalid` state**, so shadcn's invalid ring and
   border aren't drawn. A missing feature.
+- **A `Label` has no `htmlFor`: its click goes to the owner's `on_click`,
+  which runs the control's own handler and focuses it.** Radix's label
+  forwards the click itself. Reason: gpui has no element-to-element
+  reference (nor `aria-labelledby`), so the owner names the control and
+  routes the click.
 
 Tooltip (shadcn's is Radix's Tooltip; ours is gpui's `tooltip` with the
 crate's look):
@@ -1549,6 +1562,17 @@ forces it), an *approved gap* (naming the change and gap id), or a
   (`ItemGroup::listbox`, `Item::option`). A `Command` list was the other
   proposal, and was set aside: it has listbox semantics, but a search model
   the list doesn't need.
+- **G-SE1, a list of variable rows** (`secrets-editors-and-global-switch`,
+  approved by the user 2026-12-21): shadcn has no repeatable key/value list,
+  and the settings dialog's profile and remote editors need one for an
+  Environment (a variable and its value) and for Secrets (a variable and a
+  secret's name). The list is a `FieldGroup` of rows: two `Input`s side by
+  side (a Secrets row's second field a `Combobox` over the store's secrets),
+  then a ghost icon `Button` to Remove; an outline `sm` `Button` with a
+  `Plus` to Add sits under the last row; an invalid row shows its
+  `FieldError` beneath it; with no rows a `FieldDescription` reads "No
+  variables". Composed in the app (`src/settings_dialog/var_list.rs`) from
+  those components.
 - **G35, a git row in the dock below the breadcrumb row**
   (`agents-git-status`, approved by the user 2026-12-18): shadcn and AI
   Elements have no status row above a prompt input, as G23 found, so an
