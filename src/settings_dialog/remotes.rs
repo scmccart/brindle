@@ -17,7 +17,8 @@ use std::path::Path;
 use crate::config::{Remote, RemoteTarget, is_remote_dir};
 use crate::config_edit::{self, ConfigEdit, FileText};
 
-use super::profiles::{Unquotable, join_words, split_words};
+use super::profiles::{Unquotable, join_words, split_words, var_part_label};
+use super::var_rows::{Context as RowContext, RowCheck, RowId, VarPart, VarRows};
 use super::{Btn, ListMode, Step};
 
 /// A remote in the list.
@@ -89,7 +90,7 @@ pub const FIELDS: [Field; 14] = [
 ];
 
 /// The fields edited as text, in [`Values::texts`] order.
-pub const TEXT_FIELDS: [Field; 11] = [
+pub const TEXT_FIELDS: [Field; 10] = [
     Field::Name,
     Field::Host,
     Field::User,
@@ -100,7 +101,6 @@ pub const TEXT_FIELDS: [Field; 11] = [
     Field::ContainerUser,
     Field::Attachments,
     Field::DefaultDir,
-    Field::Secrets,
 ];
 
 /// The fields shown as a select.
@@ -149,7 +149,7 @@ impl Field {
     pub fn description(self) -> Option<&'static str> {
         match self {
             Field::DefaultDir => Some("Blank means the home directory"),
-            Field::Secrets => Some("VAR=secret-name, kept in the secret store: every program on this remote gets them"),
+            Field::Secrets => Some("A variable and the secret it takes its value from, kept in the secret store: every program on this remote gets them"),
             Field::Name
             | Field::Type
             | Field::Host
@@ -177,8 +177,7 @@ impl Field {
             Field::Container => "name or id",
             Field::Attachments => "the remote user's cache directory",
             Field::DefaultDir => "~",
-            Field::Secrets => "VAR=secret-name …",
-            Field::Type | Field::Engine | Field::ConnectAtLaunch => "",
+            Field::Type | Field::Engine | Field::ConnectAtLaunch | Field::Secrets => "",
         }
     }
 
@@ -195,16 +194,22 @@ impl Field {
     }
 }
 
+/// What a remote's Secrets rows are checked against: a remote has no
+/// Environment, and its variables are the remote's own, so case counts.
+const SECRET_CONTEXT: RowContext<'static> = RowContext { env_vars: &[], ignore_case: false };
+
 /// A problem with the editor's values, shown at its field.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Invalid {
     pub field: Field,
     pub why: String,
+    /// The part of a Secrets row the problem is at; `None` for a field's.
+    pub row: Option<(RowId, VarPart)>,
 }
 
 impl Invalid {
     fn at(field: Field, why: impl Into<String>) -> Self {
-        Self { field, why: why.into() }
+        Self { field, why: why.into(), row: None }
     }
 }
 
@@ -213,6 +218,8 @@ impl Invalid {
 #[derive(Clone, Debug, PartialEq)]
 struct Values {
     texts: [String; TEXT_FIELDS.len()],
+    /// The Secrets list (`secrets`).
+    secrets: VarRows,
     kind: Kind,
     /// `docker` or `podman`.
     engine: String,
@@ -230,7 +237,6 @@ impl Values {
         texts[at(Field::Attachments)] = remote.attachments_dir().map(str::to_owned).unwrap_or_default();
         // As written, so a relative value shows marked rather than blank.
         texts[at(Field::DefaultDir)] = remote.cwd.clone().unwrap_or_default();
-        texts[at(Field::Secrets)] = super::secrets_model::show_mappings(remote.secrets.map());
         let mut engine = ENGINES[0].to_string();
         let kind = match &remote.target {
             RemoteTarget::Ssh { host, user, port, identity_file, ssh_args } => {
@@ -254,7 +260,8 @@ impl Values {
                 Kind::Container
             }
         };
-        (Self { texts, kind, engine, connect_at_launch: remote.connects_at_launch() }, unquotable)
+        let secrets = VarRows::from_secrets(remote.secrets.map());
+        (Self { texts, secrets, kind, engine, connect_at_launch: remote.connects_at_launch() }, unquotable)
     }
 
     fn text(&self, field: Field) -> &str {
@@ -329,6 +336,34 @@ impl RemoteEditor {
 
     pub fn text(&self, field: Field) -> &str {
         self.values.text(field)
+    }
+
+    /// The Secrets list's rows.
+    pub fn secrets(&self) -> &VarRows {
+        &self.values.secrets
+    }
+
+    /// The Secrets list, to edit: an edit takes back a rename's warning,
+    /// as editing a field does.
+    pub fn secrets_mut(&mut self) -> &mut VarRows {
+        self.pending = None;
+        &mut self.values.secrets
+    }
+
+    /// The Secrets rows' checks: a remote has no Environment to clash with.
+    pub fn secret_checks(&self) -> Vec<RowCheck> {
+        self.values.secrets.validate(SECRET_CONTEXT)
+    }
+
+    /// What `invalid` is called in the dump: a field's label, or
+    /// `Secrets N variable|value` by the row's place.
+    pub fn invalid_label(&self, invalid: &Invalid) -> String {
+        match invalid.row {
+            None => invalid.field.label().to_string(),
+            Some((id, part)) => {
+                format!("{} {} {}", invalid.field.label(), self.values.secrets.place(id).unwrap_or(0), var_part_label(part))
+            }
+        }
     }
 
     /// Sets a text field. Editing a field whose words couldn't be written
@@ -515,13 +550,14 @@ impl RemoteEditor {
         if let Some(dir) = cwd.as_deref().filter(|dir| !is_remote_dir(dir)) {
             errors.push(Invalid::at(Field::DefaultDir, format!("{dir:?} must start with / or ~")));
         }
-        let secrets = match super::secrets_model::secrets_field(self.values.text(Field::Secrets), [], false) {
-            Ok(secrets) => secrets,
-            Err(why) => {
-                errors.push(Invalid::at(Field::Secrets, why));
-                Default::default()
+        for (row, check) in self.values.secrets.rows().iter().zip(self.secret_checks()) {
+            for (part, why) in [(VarPart::Var, check.var), (VarPart::Value, check.value)] {
+                if let Some(why) = why {
+                    errors.push(Invalid { field: Field::Secrets, why, row: Some((row.id, part)) });
+                }
             }
-        };
+        }
+        let secrets: crate::config::SecretsTable = self.values.secrets.to_secrets(SECRET_CONTEXT).map(Into::into).unwrap_or_default();
         if !errors.is_empty() {
             return Err(errors);
         }
@@ -973,7 +1009,7 @@ impl RemotesState {
             ),
             Mode::Editor(editor) => {
                 let invalid = match self.editor_result() {
-                    Some(Err(errors)) => errors.iter().map(|i| i.field.label()).collect::<Vec<_>>(),
+                    Some(Err(errors)) => errors.iter().map(|i| editor.invalid_label(i)).collect::<Vec<_>>(),
                     Some(Ok(_)) | None => Vec::new(),
                 };
                 let (mode, rename) = match editor.pending() {
@@ -981,7 +1017,7 @@ impl RemotesState {
                     None => ("editor", "-".to_string()),
                 };
                 format!(
-                    "--- settings section={section} mode={mode} name={:?} field={:?} type={} connect_at_launch={} rename={:?} invalid={:?} can_save={} error={:?}\n",
+                    "--- settings section={section} mode={mode} name={:?} field={:?} type={} connect_at_launch={} rename={:?} invalid={:?} can_save={} error={:?} secrets=[{}]\n",
                     editor.text(Field::Name),
                     field,
                     editor.kind().label(),
@@ -989,7 +1025,8 @@ impl RemotesState {
                     rename,
                     invalid,
                     invalid.is_empty(),
-                    error
+                    error,
+                    editor.secrets().describe(SECRET_CONTEXT)
                 )
             }
             Mode::ConfirmDelete => format!(

@@ -9,74 +9,18 @@
 //! No secret value is ever in it: a value lives in the form's masked input
 //! until it is written to the store, and nowhere else.
 //!
-//! The mappings of a profile or a remote are edited in their editors
-//! ([`parse_mappings`] is the field both use).
+//! The mappings of a profile or a remote are edited in their editors, as
+//! lists of rows ([`super::var_rows`]).
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::{Btn, Step};
-use crate::config::SecretsTable;
 use crate::config_edit::{self, ConfigEdit, FileText};
 use crate::secrets::lock::{Held, LockState, Unavailable};
-use crate::secrets::names::{EnvVar, GlobalSecret, NOT_A_VARIABLE, SecretMap, SecretName, SecretValue};
+use crate::secrets::names::{GlobalSecret, NOT_A_VARIABLE, SecretMap, SecretName, SecretValue};
 use crate::secrets::notices::unavailable_reason;
 use crate::secrets::store::StoreError;
-
-// ---- the mappings field -----------------------------------------------------
-
-/// The mappings `text` writes as `VAR=secret-name …` (shell words, as the
-/// Environment field is written), or why it isn't: the first entry that is
-/// no mapping, a variable named twice.
-pub fn parse_mappings(text: &str) -> Result<SecretMap, String> {
-    let words = shlex::split(text).ok_or_else(|| "not valid shell words (an unclosed quote?)".to_string())?;
-    let mut pairs: Vec<(EnvVar, SecretName)> = Vec::new();
-    for word in words {
-        let Some((var, name)) = word.split_once('=') else {
-            return Err(format!("{word:?} has no `=`: write VAR=secret-name"));
-        };
-        let var = EnvVar::parse(var).map_err(|problem| format!("{var:?}: {problem}"))?;
-        let name = SecretName::parse(name).map_err(|problem| format!("{name:?}: {problem}"))?;
-        if pairs.iter().any(|(seen, _)| *seen == var) {
-            return Err(format!("`{var}` is mapped twice"));
-        }
-        pairs.push((var, name));
-    }
-    Ok(SecretMap::of(pairs))
-}
-
-/// `map` as the field shows it: `VAR=secret-name …`, a variable quoted
-/// when it needs it.
-pub fn show_mappings(map: &SecretMap) -> String {
-    let word = |var: &EnvVar, name: &SecretName| {
-        let var = shlex::try_quote(var.as_str()).map_or_else(|_| var.to_string(), |quoted| quoted.into_owned());
-        format!("{var}={name}")
-    };
-    map.iter().map(|(var, name)| word(var, name)).collect::<Vec<_>>().join(" ")
-}
-
-/// The `secrets` table the Secrets field of a profile or remote editor writes:
-/// its text parsed, with no variable that `env` (the Environment field's
-/// variables, none for a remote) also sets: one scope names a variable's
-/// source once.
-pub fn secrets_field<'e>(text: &str, env: impl IntoIterator<Item = &'e str>, ignore_case: bool) -> Result<SecretsTable, String> {
-    let map = parse_mappings(text)?;
-    let clash: Vec<String> = clashes(&map, env, ignore_case).iter().map(|var| var.to_string()).collect();
-    match clash.as_slice() {
-        [] => Ok(map.into()),
-        [one] => Err(format!("{one} is also set in Environment: a variable has one source")),
-        several => Err(format!("{} are also set in Environment: a variable has one source", several.join(", "))),
-    }
-}
-
-/// The variables of `map` that `env` also sets: a variable can't come
-/// from both a plain value and a secret in one scope. With `ignore_case`
-/// (this machine's variables on Windows) `key` and `KEY` are one.
-pub fn clashes<'m, 'e>(map: &'m SecretMap, env: impl IntoIterator<Item = &'e str>, ignore_case: bool) -> Vec<&'m EnvVar> {
-    let env: Vec<&str> = env.into_iter().collect();
-    let same = |a: &str, b: &str| if ignore_case { a.eq_ignore_ascii_case(b) } else { a == b };
-    map.iter().map(|(var, _)| var).filter(|var| env.iter().any(|key| same(key, var.as_str()))).collect()
-}
 
 // ---- the Set and Replace form -----------------------------------------------
 
@@ -649,42 +593,6 @@ mod tests {
 
     fn listed(state: &mut SecretsState, names: &[&str]) {
         state.set_store(StoreView::Listed(names.iter().map(|n| name(n)).collect()));
-    }
-
-    #[test]
-    fn mappings_parse_as_shell_words_and_show_back() {
-        let map = parse_mappings("OPENAI_API_KEY=openai GITHUB_TOKEN=github").unwrap();
-        assert_eq!(map.to_strings().len(), 2);
-        assert_eq!(show_mappings(&map), "GITHUB_TOKEN=github OPENAI_API_KEY=openai");
-        assert_eq!(parse_mappings("").unwrap().iter().count(), 0);
-        assert_eq!(parse_mappings("  ").unwrap().iter().count(), 0);
-        assert!(parse_mappings("'A B'=x").is_ok(), "a variable with a space, quoted");
-        assert_eq!(show_mappings(&parse_mappings("'A B'=x").unwrap()), "'A B'=x");
-        for (bad, why) in [
-            ("OPENAI", "has no `=`"),
-            ("A=b c", "has no `=`"),
-            ("A=bad/name", "a secret's name may only hold"),
-            ("A=", "empty"),
-            ("=x", "empty"),
-            ("A=x A=y", "`A` is mapped twice"),
-            ("A='x", "unclosed quote"),
-        ] {
-            let error = parse_mappings(bad).unwrap_err();
-            assert!(error.contains(why), "{bad:?}: {error}");
-        }
-    }
-
-    #[test]
-    fn a_variable_in_both_environment_and_secrets_is_a_clash() {
-        let map = parse_mappings("OPENAI_API_KEY=openai GITHUB_TOKEN=github").unwrap();
-        let clash: Vec<String> = clashes(&map, ["OPENAI_API_KEY", "PATH"], false).iter().map(|v| v.to_string()).collect();
-        assert_eq!(clash, ["OPENAI_API_KEY"]);
-        assert!(clashes(&map, ["PATH"], false).is_empty());
-        // N6: where variables ignore case, another case clashes too.
-        assert!(clashes(&map, ["openai_api_key"], false).is_empty());
-        assert_eq!(clashes(&map, ["openai_api_key"], true).len(), 1);
-        assert!(secrets_field("OPENAI_API_KEY=openai", ["openai_api_key"], true).is_err());
-        assert!(secrets_field("OPENAI_API_KEY=openai", ["openai_api_key"], false).is_ok());
     }
 
     /// The spec's "Listing": the store's names and every mapped name,

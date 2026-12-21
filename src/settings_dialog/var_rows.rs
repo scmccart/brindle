@@ -11,10 +11,6 @@
 //! the editors used to take is gone, so a value is written as typed, with
 //! no quoting.
 
-// Not wired in yet: the variable list view (task 5.1) and the editors
-// (task 5.2) of `secrets-editors-and-global-switch` are the callers.
-#![allow(dead_code)]
-
 use std::collections::BTreeMap;
 
 use crate::secrets::names::{EnvVar, SecretMap, SecretName};
@@ -27,9 +23,30 @@ pub enum RowKind {
     Secret,
 }
 
+/// The identity of one row, minted by its list and never reused: the view
+/// keeps its controls by it, so removing a row can't hand its neighbour's
+/// controls to another (`types R3`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RowId(u32);
+
+impl RowId {
+    /// The id as a number, for an element id.
+    pub fn get(self) -> u32 {
+        self.0
+    }
+}
+
+/// Which field of a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VarPart {
+    Var,
+    Value,
+}
+
 /// One row: the variable, and its value or its secret's name, as typed.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VarRow {
+    pub id: RowId,
     pub var: String,
     pub value: String,
 }
@@ -51,6 +68,7 @@ pub struct RowCheck {
 }
 
 impl RowCheck {
+    #[cfg(test)]
     pub fn is_valid(&self) -> bool {
         self.var.is_none() && self.value.is_none()
     }
@@ -62,11 +80,30 @@ impl RowCheck {
     }
 }
 
+/// Whether `key` is a variable name an Environment row can have: a letter
+/// or `_`, then letters, digits and `_`, as the Environment field has always
+/// required. A Secrets row's variable is only an [`EnvVar`], as the config
+/// reads a `secrets` table.
+fn is_env_name(key: &str) -> bool {
+    let mut chars = key.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// A list of rows.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct VarRows {
     kind: RowKind,
     rows: Vec<VarRow>,
+    /// The next row's id.
+    next: u32,
+}
+
+/// Lists are equal when their rows are: adding a row and removing it again
+/// leaves the list as it was.
+impl PartialEq for VarRows {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.rows == other.rows
+    }
 }
 
 /// The variables of a scope's other list, and whether this machine's
@@ -88,60 +125,67 @@ impl Context<'_> {
 impl VarRows {
     /// No rows.
     pub fn new(kind: RowKind) -> Self {
-        Self { kind, rows: Vec::new() }
+        Self { kind, rows: Vec::new(), next: 0 }
+    }
+
+    /// A list of `kind` showing `pairs`, in order.
+    fn of(kind: RowKind, pairs: impl Iterator<Item = (String, String)>) -> Self {
+        let mut list = Self::new(kind);
+        for (var, value) in pairs {
+            let id = list.add();
+            list.set_var(id, &var);
+            list.set_value(id, &value);
+        }
+        list
     }
 
     /// An Environment list showing `env`.
     pub fn from_env(env: &BTreeMap<String, String>) -> Self {
-        let rows = env.iter().map(|(var, value)| VarRow { var: var.clone(), value: value.clone() }).collect();
-        Self { kind: RowKind::Env, rows }
+        Self::of(RowKind::Env, env.iter().map(|(var, value)| (var.clone(), value.clone())))
     }
 
     /// A Secrets list showing `secrets`.
     pub fn from_secrets(secrets: &SecretMap) -> Self {
-        let rows = secrets.iter().map(|(var, name)| VarRow { var: var.to_string(), value: name.to_string() }).collect();
-        Self { kind: RowKind::Secret, rows }
-    }
-
-    pub fn kind(&self) -> RowKind {
-        self.kind
+        Self::of(RowKind::Secret, secrets.iter().map(|(var, name)| (var.to_string(), name.to_string())))
     }
 
     pub fn rows(&self) -> &[VarRow] {
         &self.rows
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.rows.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
+    /// Add: appends an empty row, and says which it is.
+    pub fn add(&mut self) -> RowId {
+        let id = RowId(self.next);
+        self.next = self.next.saturating_add(1);
+        self.rows.push(VarRow { id, var: String::new(), value: String::new() });
+        id
     }
 
-    /// Add: appends an empty row, and says where it is.
-    pub fn add(&mut self) -> usize {
-        self.rows.push(VarRow::default());
-        self.rows.len() - 1
+    /// Remove: drops the row `id` names, if the list has it.
+    pub fn remove(&mut self, id: RowId) {
+        self.rows.retain(|row| row.id != id);
     }
 
-    /// Remove: drops the row at `ix`, if there is one.
-    pub fn remove(&mut self, ix: usize) {
-        if ix < self.rows.len() {
-            self.rows.remove(ix);
-        }
-    }
-
-    pub fn set_var(&mut self, ix: usize, text: &str) {
-        if let Some(row) = self.rows.get_mut(ix) {
+    pub fn set_var(&mut self, id: RowId, text: &str) {
+        if let Some(row) = self.rows.iter_mut().find(|row| row.id == id) {
             row.var = text.to_string();
         }
     }
 
-    pub fn set_value(&mut self, ix: usize, text: &str) {
-        if let Some(row) = self.rows.get_mut(ix) {
+    pub fn set_value(&mut self, id: RowId, text: &str) {
+        if let Some(row) = self.rows.iter_mut().find(|row| row.id == id) {
             row.value = text.to_string();
         }
+    }
+
+    /// The row's place, counted from 1, as the dump numbers it.
+    pub fn place(&self, id: RowId) -> Option<usize> {
+        self.rows.iter().position(|row| row.id == id).map(|ix| ix + 1)
     }
 
     /// The rows' variables, trimmed, blank rows left out: what another
@@ -169,6 +213,9 @@ impl VarRows {
                     Ok(_) if seen.iter().any(|earlier| context.same(earlier, var)) => {
                         check.var = Some(format!("{var} is already in this list"));
                     }
+                    Ok(_) if self.kind == RowKind::Env && !is_env_name(var) => {
+                        check.var = Some(format!("{var:?} isn't a valid variable name"));
+                    }
                     Ok(_) if self.kind == RowKind::Secret && context.env_vars.iter().any(|env| context.same(env, var)) => {
                         check.var = Some(format!("{var} is also set in Environment: a variable has one source"));
                     }
@@ -187,6 +234,7 @@ impl VarRows {
     }
 
     /// Whether every row is valid.
+    #[cfg(test)]
     pub fn is_valid(&self, context: Context<'_>) -> bool {
         self.validate(context).iter().all(RowCheck::is_valid)
     }
@@ -245,7 +293,7 @@ mod tests {
     const NONE: Context<'static> = Context { env_vars: &[], ignore_case: false };
 
     fn rows(kind: RowKind, pairs: &[(&str, &str)]) -> VarRows {
-        VarRows { kind, rows: pairs.iter().map(|(var, value)| VarRow { var: var.to_string(), value: value.to_string() }).collect() }
+        VarRows::of(kind, pairs.iter().map(|(var, value)| (var.to_string(), value.to_string())))
     }
 
     /// `settings-dialog`'s "Existing values shown as shell words": a table's
@@ -258,7 +306,8 @@ mod tests {
         assert_eq!(list.to_env(NONE), Ok(env));
         let secrets = SecretMap::of([(EnvVar::parse("OPENAI_API_KEY").unwrap(), SecretName::parse("openai").unwrap())]);
         let list = VarRows::from_secrets(&secrets);
-        assert_eq!(list.rows(), [VarRow { var: "OPENAI_API_KEY".into(), value: "openai".into() }]);
+        let shown: Vec<(&str, &str)> = list.rows().iter().map(|row| (row.var.as_str(), row.value.as_str())).collect();
+        assert_eq!(shown, [("OPENAI_API_KEY", "openai")]);
         assert_eq!(list.to_secrets(NONE), Ok(secrets));
     }
 
@@ -266,18 +315,32 @@ mod tests {
     #[test]
     fn add_appends_an_empty_row_and_remove_drops_one() {
         let mut list = VarRows::new(RowKind::Env);
-        let ix = list.add();
-        assert_eq!(ix, 0);
-        list.set_var(ix, "PAGER");
-        list.set_value(ix, "less -R");
+        let first = list.add();
+        assert_eq!(list.place(first), Some(1));
+        list.set_var(first, "PAGER");
+        list.set_value(first, "less -R");
         assert_eq!(list.to_env(NONE), Ok(BTreeMap::from([("PAGER".to_string(), "less -R".to_string())])));
         let second = list.add();
-        assert_eq!(second, 1, "at the end, the file's order kept");
-        list.remove(0);
+        assert_eq!(list.place(second), Some(2), "at the end, the file's order kept");
+        list.remove(first);
         assert_eq!(list.len(), 1);
-        list.remove(9);
+        assert_eq!(list.place(second), Some(1), "a row keeps its identity as the one before it goes");
+        list.remove(first);
         assert_eq!(list.len(), 1);
         assert!(list.to_env(NONE).unwrap().is_empty(), "the empty row writes nothing");
+        let third = list.add();
+        assert_ne!(third, first, "ids are never reused");
+    }
+
+    /// Adding a row and removing it again leaves nothing unsaved.
+    #[test]
+    fn adding_and_removing_a_row_leaves_the_list_equal() {
+        let mut list = rows(RowKind::Env, &[("A", "1")]);
+        let before = list.clone();
+        let added = list.add();
+        assert_ne!(list, before);
+        list.remove(added);
+        assert_eq!(list, before);
     }
 
     /// "Empty row": both fields empty is dropped, valid, and no clash.
@@ -300,6 +363,11 @@ mod tests {
         assert!(checks[3].var.as_deref().is_some_and(|why| why.contains("not empty")), "{:?}", checks[3]);
         assert!(!list.is_valid(NONE));
         assert!(list.to_env(NONE).unwrap_err().contains("`=`"));
+        let words = rows(RowKind::Env, &[("MY VAR", "x"), ("1X", "x"), ("_ok1", "x")]);
+        let checks = words.validate(NONE);
+        assert_eq!(checks[0].var.as_deref(), Some("\"MY VAR\" isn't a valid variable name"));
+        assert!(checks[1].var.is_some() && checks[2].is_valid());
+        assert!(rows(RowKind::Secret, &[("MY VAR", "github")]).is_valid(NONE), "a secret's variable is only an EnvVar");
         let nul = rows(RowKind::Env, &[("A", "x\0y")]);
         assert!(nul.validate(NONE)[0].value.as_deref().is_some_and(|why| why.contains("NUL")));
     }

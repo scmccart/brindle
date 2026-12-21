@@ -508,7 +508,8 @@ impl SettingsDialog {
     /// when they aren't listed for the lock as it is (locked or open). Only
     /// while the section is shown.
     pub(super) fn sync_secrets(&mut self, cx: &mut Context<Self>) {
-        if self.model.section() != Section::Secrets {
+        // The editors' Secrets lists offer the store's names too.
+        if self.model.section() != Section::Secrets && !self.var_lists_shown() {
             return;
         }
         let Some(secrets) = Secrets::global(cx) else {

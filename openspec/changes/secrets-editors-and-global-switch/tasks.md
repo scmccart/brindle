@@ -30,8 +30,8 @@
 
 ## 5. Variable list editors (G-SE1, approved 2026-12-21)
 
-- [ ] 5.1 Add `src/settings_dialog/var_list.rs`, composing `Field`, `Input`, `Combobox` and `Button` as G-SE1 approved, and add it to `agent_views_compose_only`. Verify with view tests: Add focuses the new row's variable, Remove drops the row, an invalid row shows its `FieldError`, and the Combobox offers the store's and the config's names.
-- [ ] 5.2 Replace the profile editor's Environment and Secrets fields, and the remote editor's Secrets field, with the list. Saving writes through 1.6. Verify with settings window tests for the "Variable list editors", "Variable list validation", "Profile field validation", "Profile editor field list" and "Secret mappings in the editors" scenarios.
+- [x] 5.1 Add `src/settings_dialog/var_list.rs`, composing `Field`, `Input`, `Combobox` and `Button` as G-SE1 approved, and add it to `agent_views_compose_only`. Verify with view tests: Add focuses the new row's variable, Remove drops the row, an invalid row shows its `FieldError`, and the Combobox offers the store's and the config's names.
+- [x] 5.2 Replace the profile editor's Environment and Secrets fields, and the remote editor's Secrets field, with the list. Saving writes through 1.6. Verify with settings window tests for the "Variable list editors", "Variable list validation", "Profile field validation", "Profile editor field list" and "Secret mappings in the editors" scenarios.
 
 ## 6. Docs and integration
 

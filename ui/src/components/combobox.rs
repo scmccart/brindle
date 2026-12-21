@@ -25,6 +25,8 @@
 //! or a press outside it closes it without a change; focus goes back to the
 //! trigger either way, through the overlay.
 //!
+//! Brindle addition (G-SE1): `Combobox::with_custom_value`, a combobox that accepts a typed value: while the search text names no option, the list ends with one that holds the text ([`with_typed`]), and choosing it is a choice like any other (the settings dialog's secret field).
+//!
 //! The panel is a non-modal [`Overlay`] placed with [`Anchored`], like a
 //! select's menu: deferred, so it paints above a dialog's body, flipping
 //! above the trigger when it doesn't fit below, and blocking the pointer
@@ -57,6 +59,7 @@ use crate::primitives::focus_visible::{Modality, focus_from_pointer, modality, s
 use crate::primitives::overlay::{Overlay, OverlayKind};
 use crate::primitives::placement::{Align, Anchored, Side, anchor_trigger};
 use crate::style::{MUTED_ICON_OPACITY, SELECT_MENU_MIN_WIDTH, focus_ring, select_style};
+use crate::text_input::TextInputEvent;
 use crate::theme::ActiveTheme;
 
 // ---- pure --------------------------------------------------------------------
@@ -87,6 +90,18 @@ pub fn checked_groups(groups: &[CommandGroup], selected: Option<usize>) -> Vec<C
             group
         })
         .collect()
+}
+
+/// What a custom-value combobox's list holds for the search `query`: `groups`,
+/// and, when the trimmed query is not empty and no option is keyed by it, a
+/// last group with one option holding it, keyed by the trimmed text.
+pub fn with_typed(groups: &[CommandGroup], query: &str) -> Vec<CommandGroup> {
+    let typed = query.trim();
+    let mut shown = groups.to_vec();
+    if !typed.is_empty() && item_keyed(groups, &ItemKey::from(typed)).is_none() {
+        shown.push(CommandGroup::unnamed([CommandItem::new(typed.to_string()).detail("Use this name")]));
+    }
+    shown
 }
 
 /// The panel's width: the trigger's, but at least `min` (a select menu's
@@ -137,6 +152,8 @@ pub struct Combobox {
     /// The accessible name ([`Combobox::with_name`]).
     name: Option<SharedString>,
     disabled: bool,
+    /// Whether a typed value is a choice ([`Combobox::with_custom_value`]).
+    custom_value: bool,
     /// The trigger's handle, the combobox's own.
     focus: FocusHandle,
     panel: Overlay<ComboboxPanel>,
@@ -144,6 +161,8 @@ pub struct Combobox {
     trigger: Option<Bounds<Pixels>>,
     /// The open panel's picks.
     _picks: Option<Subscription>,
+    /// The open panel's search, while a typed value is a choice.
+    _typed: Option<Subscription>,
 }
 
 impl EventEmitter<ComboboxEvent> for Combobox {}
@@ -168,11 +187,30 @@ impl Combobox {
             empty_message: None,
             name: None,
             disabled: false,
+            custom_value: false,
             focus: cx.focus_handle(),
             panel: Overlay::new(OverlayKind::NonModal { blocks_outside: true }),
             trigger: None,
             _picks: None,
+            _typed: None,
         }
+    }
+
+    /// Lets the user choose a value that is no option: while the search
+    /// text names no option, the list ends with one holding the text, and
+    /// choosing it reports [`ComboboxEvent::Changed`] with the text as its
+    /// key. The trigger then shows that key until the owner replaces the
+    /// options.
+    pub fn with_custom_value(mut self) -> Self {
+        self.custom_value = true;
+        self
+    }
+
+    /// The chosen key as the trigger's text when it is a typed value that
+    /// no option has.
+    fn custom_label(&self) -> Option<SharedString> {
+        let key = self.selection.selected()?;
+        (self.custom_value && item_keyed(&self.groups, key).is_none()).then(|| SharedString::from(key.as_str().to_string()))
     }
 
     /// What the trigger shows while nothing is chosen.
@@ -318,7 +356,8 @@ impl Combobox {
             self.trigger.map(|bounds| bounds.size.width),
             SELECT_MENU_MIN_WIDTH.to_pixels(window.rem_size()),
         );
-        let panel =cx.new(|cx| ComboboxPanel::new(command, width, name, cx));
+        let filter = command.read(cx).filter_input().clone();
+        let panel = cx.new(|cx| ComboboxPanel::new(command, width, name, cx));
         self._picks = Some(cx.subscribe_in(&panel, window, |this, _, event: &PanelEvent, window, cx| {
             let PanelEvent::Picked(key) = event;
             // Close first, so focus is back on the trigger when the owner
@@ -327,6 +366,15 @@ impl Combobox {
             this.choose(key, cx);
         }));
         self.panel.open(panel, |combobox| &mut combobox.panel, window, cx);
+        self._typed = self.custom_value.then(|| {
+            cx.subscribe(&filter, move |combobox, filter, _: &TextInputEvent, cx| {
+                let query = filter.read(cx).text().to_string();
+                let groups = with_typed(&checked_groups(&combobox.groups, combobox.selected()), &query);
+                if let Some(command) = combobox.command(cx) {
+                    command.update(cx, |command, cx| command.set_groups(groups, None, cx));
+                }
+            })
+        });
     }
 
     /// Closes the panel without changing the choice; focus returns to the
@@ -415,7 +463,7 @@ impl Render for Combobox {
         let disabled = self.disabled;
         let focused = !disabled && self.focus.is_focused(window);
         let ring_shown = shows_ring(focused, modality(window, cx), false);
-        let label = self.selected_label().cloned();
+        let label = self.selected_label().cloned().or_else(|| self.custom_label());
         let text_color = if label.is_some() { style.foreground } else { style.placeholder };
         let semantics = select_trigger_semantics(self.name.as_ref(), label.as_ref(), &self.placeholder, self.panel.is_open());
         let text = label.unwrap_or_else(|| self.placeholder.clone());
@@ -634,6 +682,20 @@ mod tests {
         assert_eq!(panel_width(Some(px(300.)), px(128.)), px(300.));
         assert_eq!(panel_width(Some(px(90.)), px(128.)), px(128.));
         assert_eq!(panel_width(None, px(128.)), px(128.));
+    }
+
+    /// A custom-value combobox's list ends with the typed text unless an
+    /// option already is it.
+    #[test]
+    fn a_typed_value_is_offered_unless_an_option_is_it() {
+        let groups = vec![CommandGroup::unnamed(["github", "openai"])];
+        assert_eq!(with_typed(&groups, ""), groups);
+        assert_eq!(with_typed(&groups, "  "), groups);
+        assert_eq!(with_typed(&groups, "openai"), groups, "an option is not offered twice");
+        let shown = with_typed(&groups, " my-key ");
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[1].items[0].key, ItemKey::from("my-key"), "trimmed, and keyed by its text");
+        assert_eq!(shown[0], groups[0]);
     }
 
     /// A character on the closed trigger searches for it; a space opens;

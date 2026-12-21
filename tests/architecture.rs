@@ -4414,12 +4414,13 @@ fn styling_lines(text: &str) -> Vec<usize> {
 
 /// The views `design R5` binds; the rest are on the exceptions table in
 /// `docs/architecture/README.md` until they are next changed.
-const COMPOSING_VIEWS: [&str; 5] = [
+const COMPOSING_VIEWS: [&str; 6] = [
     "src/agent/view.rs",
     "src/terminal_view/waiting.rs",
     "src/settings_dialog/remotes_view.rs",
     "src/settings_dialog/secrets.rs",
     "src/settings_dialog/usage.rs",
+    "src/settings_dialog/var_list.rs",
 ];
 
 /// design R5: the agent view and the settings dialog's Remotes, Secrets, and

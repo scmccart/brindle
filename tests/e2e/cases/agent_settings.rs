@@ -73,7 +73,8 @@ pub fn new_profile(ctx: &Ctx) -> Result<Outcome> {
     let line = before.dump.settings.clone().unwrap_or_default();
     ensure!(line.contains("kind=agent") && line.contains("invalid=[\"Command\"] can_save=false"), "the new agent: {line}");
 
-    // Directory, Ask for directory, Environment, Secrets, then Add option.
+    // Directory, Ask for directory, the Environment and Secrets lists' Add
+    // buttons (a new profile has no rows), then Add option.
     let out = new_agent(Run::new(ctx, "new"), &ctx.fake_agent, &script)
         .action("settings_next_field")
         .action("settings_next_field")

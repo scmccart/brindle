@@ -60,6 +60,7 @@ mod secrets_model;
 mod themes;
 mod usage;
 mod usage_model;
+mod var_list;
 mod var_rows;
 
 use crate::config::{FontConfig, Profile, UiFontConfig};
@@ -1067,6 +1068,9 @@ pub struct SettingsDialog {
     _profile_subscriptions: Vec<Subscription>,
     /// The inputs and remove button of each option row, by row id.
     profile_options: Vec<profiles::OptionInputs>,
+    /// The controls of the variable lists of the profile and remote
+    /// editors, one entry per list.
+    var_lists: Vec<var_list::VarList>,
     terminals_handle: FocusHandle,
     share_process_handle: FocusHandle,
     add_option_handle: FocusHandle,
@@ -1213,6 +1217,7 @@ impl SettingsDialog {
             profile_selects: Vec::new(),
             _profile_subscriptions: Vec::new(),
             profile_options: Vec::new(),
+            var_lists: var_list::ListId::ALL.iter().map(|&list| var_list::VarList::new(list, cx)).collect(),
             terminals_handle: cx.focus_handle(),
             share_process_handle: cx.focus_handle(),
             add_option_handle: cx.focus_handle(),
@@ -1270,13 +1275,20 @@ impl SettingsDialog {
         if let Some(input) = self.secret_form_inputs(cx).into_iter().find(|input| input.read(cx).is_focused(window)) {
             return Some(input);
         }
-        inputs.find(|f| f.read(cx).is_focused(window)).cloned().or_else(|| self.focused_font_input(window, cx))
+        inputs
+            .find(|f| f.read(cx).is_focused(window))
+            .cloned()
+            .or_else(|| self.var_inputs(cx).into_iter().find(|input| input.read(cx).is_focused(window)))
+            .or_else(|| self.focused_font_input(window, cx))
     }
 
     /// The name of the focused control: an editor field's label, a
     /// button's, `list` for a list, `close` for the `X`; `None` for none.
     pub fn focused_label(&self, window: &Window, cx: &App) -> Option<Cow<'static, str>> {
-        self.focused_static_label(window, cx).map(Cow::Borrowed).or_else(|| self.focused_option_label(window, cx))
+        self.focused_static_label(window, cx)
+            .map(Cow::Borrowed)
+            .or_else(|| self.focused_option_label(window, cx))
+            .or_else(|| self.focused_var_label(window, cx))
     }
 
     /// The focused option row's control, `option N key|value|remove` by
@@ -1369,6 +1381,7 @@ impl SettingsDialog {
             || self.add_option_handle.is_focused(window)
             || self.edit_remote_handle.is_focused(window)
             || self.profile_options.iter().any(|o| o.remove.is_focused(window))
+            || self.var_button_focused(window)
     }
 
     /// The theme editor's input for `field`.
@@ -1411,6 +1424,7 @@ impl SettingsDialog {
         self.profile_selects.iter().any(|(_, s)| s.read(cx).is_open())
             || self.remote_menu_open(cx)
             || self.font_list_open(cx)
+            || self.var_menu_open(cx)
             || self.usage_period.read(cx).is_open()
     }
 
@@ -1441,6 +1455,8 @@ impl SettingsDialog {
         self.preview(cx);
         self.sync_fields(window, cx);
         self.sync_secrets_fields(window, cx);
+        self.sync_secrets(cx);
+        self.sync_var_lists(window, cx);
         self.sync_selects(cx);
         self.place_focus(window, cx);
         match self.model.view() {

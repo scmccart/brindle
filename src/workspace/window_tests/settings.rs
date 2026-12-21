@@ -103,8 +103,8 @@ fn editing_shell(toml: &str) -> Window {
 }
 
 /// Tabs from the profile editor's name to its theme choice: Name, Remote,
-/// Command, Arguments, Directory, Ask for directory, Environment, Secrets, then
-/// Theme.
+/// Command, Arguments, Directory, Ask for directory, Add variable (the
+/// Environment list has no rows), Add secret, then Theme.
 fn tab_to_theme(w: &mut Window) {
     for _ in 0..8 {
         w.action("settings_next_field");
@@ -1261,9 +1261,10 @@ fn an_agent_profile_is_edited_in_the_dialog_and_saved_as_changed_only() {
     }
     assert_eq!(w.stop().as_deref(), Some("Arguments"));
     w.send(" --verbose");
-    // Directory, Ask for directory, Environment, Secrets, then the Starting
-    // options' Add option.
-    for _ in 0..5 {
+    // Directory, Ask for directory, the Environment row's variable, value
+    // and Remove, Add variable, Add secret, then the Starting options' Add
+    // option.
+    for _ in 0..8 {
         w.action("settings_next_field");
     }
     assert_eq!(w.stop().as_deref(), Some("Add option"));
@@ -1318,8 +1319,9 @@ fn option_rows_with_problems_are_marked_and_block_save() {
     let config = format!("{CONFIG}\n{AGENT_TABLE}");
     let mut w = opened(&config);
     w.actions(&["settings_last", "settings_edit"]);
-    // To Add option, past Ask for directory.
-    for _ in 0..8 {
+    // To Add option, past Ask for directory and the Environment and Secrets
+    // lists (the Environment row's three controls, then each list's Add).
+    for _ in 0..11 {
         w.action("settings_next_field");
     }
     for key in ["mode", "mode"] {

@@ -22,6 +22,7 @@ use brindle_ui::{
 };
 
 use super::remotes::{Field, RemoteEditor, SELECT_FIELDS, TEXT_FIELDS, rename_warning};
+use super::var_list::ListId;
 use super::{Btn, ListMode, ListOp, Section, SettingsDialog, field_name};
 use crate::pointer_hook::HitName;
 
@@ -136,15 +137,36 @@ impl SettingsDialog {
             | Field::Container
             | Field::ContainerUser
             | Field::Attachments
-            | Field::DefaultDir
-            | Field::Secrets => self.remote_input(field).map(|i| i.focus_handle(cx)),
+            | Field::DefaultDir => self.remote_input(field).map(|i| i.focus_handle(cx)),
+            // The rows' controls are stops of their own ([`Self::remote_field_stops`]).
+            Field::Secrets => None,
         }
     }
 
-    /// The remote editor's field stops: its shown fields, in order.
+    /// The remote editor's field stops: its shown fields, in order, the
+    /// Secrets list's rows' controls and Add among them.
     pub(super) fn remote_field_stops(&self, cx: &App) -> Vec<FocusHandle> {
         let Some(editor) = self.model.remotes.editor() else { return Vec::new() };
-        editor.visible_fields().into_iter().filter_map(|field| self.remote_field_handle(field, cx)).collect()
+        let mut stops = Vec::new();
+        for field in editor.visible_fields() {
+            match field {
+                Field::Secrets => stops.extend(self.var_list_stops(ListId::RemoteSecrets, cx)),
+                Field::Name
+                | Field::Type
+                | Field::Host
+                | Field::User
+                | Field::Port
+                | Field::Identity
+                | Field::SshArgs
+                | Field::Engine
+                | Field::Container
+                | Field::ContainerUser
+                | Field::ConnectAtLaunch
+                | Field::Attachments
+                | Field::DefaultDir => stops.extend(self.remote_field_handle(field, cx)),
+            }
+        }
+        stops
     }
 
     /// Scrolls the remote editor's focused field into view.
@@ -153,6 +175,7 @@ impl SettingsDialog {
         let rows = editor.visible_fields();
         let focused = rows.iter().position(|&f| {
             self.remote_field_handle(f, cx).is_some_and(|h| h.is_focused(window))
+                || (f == Field::Secrets && self.var_list_focused(ListId::RemoteSecrets, window, cx))
                 || (SELECT_FIELDS.contains(&f) && self.remote_select(f).is_some_and(|s| s.read(cx).is_open()))
         });
         // The name sits above the scrolling body.
@@ -313,11 +336,13 @@ impl SettingsDialog {
             Some(Err(errors)) => errors,
             Some(Ok(_)) | None => Vec::new(),
         };
-        let error_for = |field: Field| errors.iter().find(|e| e.field == field).map(|e| e.why.clone());
+        // A Secrets row's problem shows under the row, not under the field.
+        let error_for = |field: Field| errors.iter().find(|e| e.field == field && e.row.is_none()).map(|e| e.why.clone());
 
         let row = |this: &Self, field: Field, cx: &mut Context<Self>| -> AnyElement {
             let error = error_for(field);
             let control: AnyElement = match field {
+                Field::Secrets => this.render_var_list(ListId::RemoteSecrets, cx),
                 Field::Type | Field::Engine => div()
                     .children(this.remote_select(field).cloned())
                     .hit_target(field_name(field.label()))
@@ -347,8 +372,7 @@ impl SettingsDialog {
                 | Field::Container
                 | Field::ContainerUser
                 | Field::Attachments
-                | Field::DefaultDir
-                | Field::Secrets => div()
+                | Field::DefaultDir => div()
                     .children(this.remote_input(field).map(|input| Input::new(input).invalid(error.is_some())))
                     .hit_target(field_name(field.label()))
                     .into_any_element(),

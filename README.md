@@ -927,8 +927,9 @@ editor covers every profile setting, including its Remote (`none`, or one of
 the remotes under Remotes, with its target shown beneath and an Edit remote
 button that opens it) and Ask for directory (the `ask_cwd` key: `default`,
 `always` or `never`, with what `default` does for the profile's type beneath
-it); arguments and environment (`KEY=value`) are
-written as shell words. A profile's theme and font size show
+it); arguments are written as shell words, and environment and secrets are
+lists of rows, each a variable and its value (or the secret it takes its value
+from), added with Add and dropped with Remove. A profile's theme and font size show
 on its open tabs while you edit; the other settings apply to new tabs. Renaming
 a profile keeps its open tabs linked to it and updates `default_profile`.
 

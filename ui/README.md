@@ -1549,6 +1549,18 @@ forces it), an *approved gap* (naming the change and gap id), or a
   (`ItemGroup::listbox`, `Item::option`). A `Command` list was the other
   proposal, and was set aside: it has listbox semantics, but a search model
   the list doesn't need.
+- **G-SE1, a list of variable rows** (`secrets-editors-and-global-switch`,
+  approved by the user 2026-12-21): shadcn has no repeatable key/value list,
+  and the settings dialog's profile and remote editors need one for an
+  Environment (a variable and its value) and for Secrets (a variable and a
+  secret's name). The list is a `FieldGroup` of rows: two `Input`s side by
+  side (a Secrets row's second field a `Combobox` over the store's and the
+  config's names, which accepts a typed name), then a ghost icon `Button`
+  to Remove; an outline `sm` `Button` with a `Plus` to Add sits under the
+  last row; an invalid row shows its `FieldError` beneath it; with no rows a
+  `FieldDescription` reads "No variables". Composed in the app
+  (`src/settings_dialog/var_list.rs`) from those components. The typed name
+  is `Combobox::with_custom_value` under "Brindle additions".
 - **G35, a git row in the dock below the breadcrumb row**
   (`agents-git-status`, approved by the user 2026-12-18): shadcn and AI
   Elements have no status row above a prompt input, as G23 found, so an
@@ -1783,6 +1795,11 @@ the additions listed for it.
   on enter, tab and shift-tab (`LineKey`, `LineEdit`), which the agent
   zone uses for Markdown lists, and ctrl-enter, which always submits
   (`agents-prompt-list-editing`).
+- `Combobox::with_custom_value` (G-SE1): a combobox that accepts a typed
+  value: while the search text names no option, the list ends with one
+  holding the text (`with_typed`), and choosing it reports
+  `ComboboxEvent::Changed` with the text as its key (a Secrets row's secret
+  field, `secrets-editors-and-global-switch`).
 
 What an `Item` is and what an `ItemGroup` is are one closed enum each
 (`ItemRole::{Plain, Option, Button}`, `GroupRole::{Plain, ListBox, List}`),
