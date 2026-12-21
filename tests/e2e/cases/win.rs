@@ -20,6 +20,9 @@ pub fn all() -> Vec<Case> {
         display("windows-pwsh-integration", pwsh_integration),
         display("windows-pwsh-line", pwsh_line),
         display("windows-dump-when", dump_when),
+        // A user variable written to the registry after Brindle launched
+        // reaches the next tab (`windows-env-from-registry`).
+        display("windows-env-from-registry", env_from_registry),
         display("windows-caption", caption),
         display("clipboard-copy-to-app", super::clipboard::copy_to_app),
         display("clipboard-paste-from-app", super::clipboard::paste_from_app),
@@ -588,6 +591,104 @@ fn dump_when(ctx: &Ctx) -> Result<Outcome> {
     ensure!(ran.log.contains(": matched"), "no matched note in run.log:\n{}", ran.log);
     let deadline = Duration::from_secs_f64(ctx.secs(30.0));
     ensure!(took < deadline, "the run took {took:?}, not less than its {deadline:?} deadline");
+    Ok(Outcome::Pass)
+}
+
+/// The user variable `windows-env-from-registry` writes: named
+/// `BRINDLE_E2E_` so nothing else reads it, and removed after the case.
+const REGISTRY_VARIABLE: &str = "BRINDLE_E2E_FRESH";
+
+/// Removes [`REGISTRY_VARIABLE`] from the user's variables (`HKCU\Environment`)
+/// when it goes, so the case leaves nothing behind whichever way it ends.
+struct RegistryVariable;
+
+impl RegistryVariable {
+    /// Removes any left by an earlier run, and hands the guard that removes
+    /// it again.
+    fn clean() -> Self {
+        Self::remove();
+        Self
+    }
+
+    /// `reg delete`, whose failure for a variable that isn't there is fine.
+    fn remove() {
+        let _ = Command::new("reg")
+            .args(["delete", r"HKCU\Environment", "/v", REGISTRY_VARIABLE, "/f"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+impl Drop for RegistryVariable {
+    fn drop(&mut self) {
+        Self::remove();
+    }
+}
+
+/// A user variable set after Brindle launched reaches the next tab, and
+/// the launch's other variables don't (OpenSpec change
+/// `windows-env-from-registry`): the first tab writes
+/// [`REGISTRY_VARIABLE`] into `HKCU\Environment` with `reg add`, then a new
+/// tab, of the same Brindle, sees it with no restart; it also has the
+/// `BRINDLE_E2E_KEPT` Brindle was launched with (a `BRINDLE_*` variable is
+/// kept) and not `E2E_LEAK` (any other launch variable is dropped). The
+/// variable is removed from the registry afterwards.
+///
+/// This writes the real user's registry, so it runs only where asked: on
+/// CI (`CI` set) or with `BRINDLE_E2E_REGISTRY=1`, and is skipped
+/// elsewhere.
+fn env_from_registry(ctx: &Ctx) -> Result<Outcome> {
+    let asked = std::env::var_os("CI").is_some() || std::env::var_os("BRINDLE_E2E_REGISTRY").is_some_and(|v| v == "1");
+    if !asked {
+        return Ok(Outcome::Skip(
+            "writes the user's registry (HKCU\\Environment): set BRINDLE_E2E_REGISTRY=1 to run it outside CI".into(),
+        ));
+    }
+    let _cleanup = RegistryVariable::clean();
+    let add = format!("reg add HKCU\\Environment /v {REGISTRY_VARIABLE} /t REG_SZ /d from-the-registry /f\r");
+    let see = format!("echo fresh-%{REGISTRY_VARIABLE}%\r");
+    // Each answer is told from its typed line: `%ERRORLEVEL%` and the
+    // variables are unexpanded there, and `set` names no variable's absence.
+    let args = [
+        "terminal",
+        "cmd",
+        "--wait-for",
+        ">",
+        "--send",
+        &add,
+        "--send",
+        "echo regexit-%ERRORLEVEL%\r",
+        "--wait-for",
+        "regexit-0",
+        "--action",
+        "new_tab",
+        "--wait-for",
+        ">",
+        "--send",
+        &see,
+        "--wait-for",
+        "fresh-from-the-registry",
+        "--send",
+        "echo kept-%BRINDLE_E2E_KEPT%\r",
+        "--wait-for",
+        "kept-own",
+        "--send",
+        "set E2E_LEAK\r",
+        "--dump-when",
+        "Environment variable E2E_LEAK not defined",
+    ];
+    let env = [("BRINDLE_E2E_KEPT", "own"), ("E2E_LEAK", "from-the-launch")];
+    let ran = run_with(ctx, CONFIG, "run", &args, &env, 30.0, None)?;
+    let screen = screen(&ran.dump);
+    ensure!(
+        ran.dump.wait_timeouts.is_empty() && ran.dump.wait_pending.is_empty(),
+        "waits left in {:?}\nthe screen:\n{screen}",
+        ran.dump
+    );
+    for want in ["fresh-from-the-registry", "kept-own", "Environment variable E2E_LEAK not defined"] {
+        ensure!(screen.contains(want), "the new tab's screen lacks {want:?}:\n{screen}");
+    }
     Ok(Outcome::Pass)
 }
 
