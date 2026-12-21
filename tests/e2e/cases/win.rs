@@ -1035,6 +1035,10 @@ fn unelevated_beside(
 // Holds the join for: windows-agent-markdown (docs/reference/e2e-audit-ledger.md).
 fn agent_prompt_stdin(ctx: &Ctx) -> Result<Outcome> {
     let (profile, received) = super::agent::hello_agent(ctx)?;
+    // Each half starts its own fake agent: its script serves one session, and
+    // with the same start environment the second half would join the first's
+    // warm agent process.
+    let profile = super::agent::alone(profile);
     let file = ctx.dir.join("prompt.txt");
     std::fs::write(&file, "from a file\r\n").map_err(|e| format!("writing {}: {e}", file.display()))?;
     let wanted = ["user \"from a file\"", "agent \"Hello!\""];
