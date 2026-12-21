@@ -14,10 +14,10 @@
 
 ## 3. Windows cases and docs
 
-- [ ] 3.1 Rename the variables the Windows e2e cases pass through Brindle's launch environment to `BRINDLE_TEST_…`, or move them to the case's config `env` (design 5). Add the case that writes and then removes a `BRINDLE_E2E_` user variable and checks a new tab sees it without a restart, skipped off Windows and off CI's throwaway runner (no switch to run it elsewhere; the `testing R4` exception row is in `docs/architecture/README.md`). Verify it by CI's `windows-e2e` run on the branch, not on the Windows peer.
+- [x] 3.1 Rename the variables the Windows e2e cases pass through Brindle's launch environment to `BRINDLE_TEST_…`, or move them to the case's config `env` (design 5). Add the case that writes and then removes a `BRINDLE_E2E_` user variable and checks a new tab sees it without a restart, skipped off Windows and off CI's throwaway runner (no switch to run it elsewhere; the `testing R4` exception row is in `docs/architecture/README.md`). Verify it by CI's `windows-e2e` run on the branch, not on the Windows peer.
 - [x] 3.2 Update `docs/code-map.md` (`session_env`), `docs/reference/windows.md`, `docs/reference/e2e.md` (the registry case), and README (where a Windows tab's variables come from). Verify that the README's statement matches the `terminal-emulation` delta.
 - [x] 3.3 Add a manual check to `docs/manual-checks/README.md`: set a user variable in the Environment Variables dialog, open a new tab, and see it; delete it, open another tab, and see it gone. Verify that the entry names its steps and expected result.
-- [ ] 3.4 Run `cargo test --workspace` and clippy on Linux, and have the brindle-windows session build, test, and run the Windows e2e cases on the branch; verify all pass.
+- [x] 3.4 Run `cargo test --workspace` and clippy on Linux, and have the brindle-windows session build, test, and run the Windows e2e cases on the branch; verify all pass.
 
 ## Workflow follow-up
 
