@@ -303,8 +303,8 @@ impl Store {
         }
     }
 
-    /// The saved flag: what a test reads.
-    #[cfg(test)]
+    /// The saved flag: whether the store last held a Brindle secret, a file
+    /// read, so off the UI thread.
     pub fn saved_flag(&self) -> Option<bool> {
         self.flag.load()
     }

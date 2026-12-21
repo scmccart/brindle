@@ -140,8 +140,15 @@ impl SettingsDialog {
                         .collect()
                 })
                 .unwrap_or_default();
-            let readers: Vec<_> =
-                wanting.into_iter().map(|(reader, wanted)| (reader, wanted.map(|wanted| start_secrets::ask_here(wanted, cx)))).collect();
+            // A reader whose secrets wait for an Unlock is left out: the
+            // section reads it the next time it asks.
+            let readers: Vec<_> = wanting
+                .into_iter()
+                .filter_map(|(reader, wanted)| match wanted {
+                    Some(wanted) => start_secrets::ask_reader(wanted, cx).map(|asked| (reader, Some(asked))),
+                    None => Some((reader, None)),
+                })
+                .collect();
             let (local, quota_local) = (local.clone(), local.clone());
             let ask = host.clone();
             let task = cx.background_executor().spawn(async move {

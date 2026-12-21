@@ -1166,6 +1166,11 @@ pub struct Dump {
     /// The window's secrets warning (`--- secrets warning="TEXT" unlock=BOOL`),
     /// without the prefix, while one shows (OpenSpec change `env-secrets`).
     pub secrets: Option<String>,
+    /// The active zone's waiting overlay (`--- waiting-secrets vars=A,B
+    /// reason=locked|unlocking|unavailable`), without the prefix, while its
+    /// program waits for its secrets (OpenSpec change
+    /// `secrets-editors-and-global-switch`).
+    pub waiting_secrets: Option<String>,
     /// How many unlock prompts the test stand-in store showed (`---
     /// secret-store prompts=N`), when the store is the stand-in (OpenSpec
     /// change `secrets-unlock-on-request`).
@@ -1378,6 +1383,8 @@ impl Dump {
                 in_screen = false;
             } else if let Some(rest) = line.strip_prefix("--- secrets ") {
                 dump.secrets = Some(rest.to_string());
+            } else if let Some(rest) = line.strip_prefix("--- waiting-secrets ") {
+                dump.waiting_secrets = Some(rest.to_string());
             } else if let Some(rest) = line.strip_prefix("--- secret-store prompts=") {
                 dump.secret_store_prompts = rest.parse().ok();
             } else if let Some(rest) = line.strip_prefix("--- focus ") {

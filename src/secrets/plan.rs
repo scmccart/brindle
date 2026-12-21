@@ -212,6 +212,18 @@ pub enum Gate {
     Without(UnsetReason),
 }
 
+impl Gate {
+    /// Whether the start would wait for an unlock: what a limit reader
+    /// (not a program the person waits on) skips for, to ask again at its
+    /// next trigger (`secrets-editors-and-global-switch`, decision 4).
+    pub fn waits(&self) -> bool {
+        match self {
+            Gate::Wait(_) => true,
+            Gate::Read | Gate::Without(_) => false,
+        }
+    }
+}
+
 /// What a start does in `state`. `wants_secrets` is whether it wants any;
 /// `flag` is the saved "holds a Brindle secret" flag, which says whether a
 /// store that isn't there held one ([`held_of`]: with no flag, a mapped
@@ -277,6 +289,17 @@ mod tests {
 
     fn pair(var: &str, name: &str) -> (String, String) {
         (var.to_string(), name.to_string())
+    }
+
+    /// A limit reader skips where a start would wait, and reads otherwise.
+    #[test]
+    fn a_limit_reader_skips_only_where_a_start_waits() {
+        assert!(gate(&LockState::Locked { held: Held::Secrets }, true, None).waits());
+        assert!(gate(&LockState::Unlocking { held: Held::Secrets }, true, None).waits());
+        assert!(!gate(&LockState::Unlocked { held: Held::Secrets }, true, None).waits());
+        assert!(!gate(&LockState::Locked { held: Held::Empty }, true, None).waits());
+        assert!(!gate(&LockState::Unavailable(Unavailable::Unsupported), true, None).waits());
+        assert!(!gate(&LockState::Locked { held: Held::Secrets }, false, None).waits(), "nothing wanted");
     }
 
     /// `configuration`'s "Global mapping".

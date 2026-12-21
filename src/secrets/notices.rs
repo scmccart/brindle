@@ -110,6 +110,18 @@ pub fn waiting_text(vars: &[EnvVar], reason: &WaitReason) -> WaitingText {
     WaitingText { title, description: format!("{names} {verb} from a secret, and {why}. It starts once the secret can be read.") }
 }
 
+/// The dump's line for a zone that waits: `--- waiting-secrets vars=A,B
+/// reason=locked|unlocking|unavailable`, which names no value.
+pub fn describe_waiting(vars: &[EnvVar], reason: &WaitReason) -> String {
+    let names = vars.iter().map(EnvVar::as_str).collect::<Vec<_>>().join(",");
+    let reason = match reason {
+        WaitReason::Locked => "locked",
+        WaitReason::Unlocking => "unlocking",
+        WaitReason::Unavailable(_) => "unavailable",
+    };
+    format!("--- waiting-secrets vars={names} reason={reason}\n")
+}
+
 /// The window warning's text.
 pub fn warning_text(warning: &WindowWarning) -> String {
     match warning {
@@ -120,7 +132,7 @@ pub fn warning_text(warning: &WindowWarning) -> String {
             format!("Secrets are locked (the unlock failed: {cause}): programs that need them wait until they are unlocked")
         }
         WindowWarning::Unavailable(why) if why.passes() => format!(
-            "Secrets aren't available: {}; programs start without them until a start or Unlock finds the store",
+            "Secrets aren't available: {}; programs that need them wait until Unlock finds the store",
             unavailable_reason(why)
         ),
         WindowWarning::Unavailable(why) => {
@@ -183,6 +195,7 @@ mod tests {
         assert!(one.description.contains("unlock is in progress"), "{}", one.description);
         assert_eq!(wait_action(&WaitReason::Unlocking), WaitAction::None);
         assert_eq!(WaitAction::None.label(), None);
+        assert_eq!(describe_waiting(&vars, &WaitReason::Locked), "--- waiting-secrets vars=OPENAI_API_KEY,GITHUB_TOKEN reason=locked\n");
         let gone = WaitReason::Unavailable(Unavailable::NoSecretService);
         let text = waiting_text(&vars, &gone);
         assert!(text.description.contains("no program provides the Secret Service"), "{}", text.description);

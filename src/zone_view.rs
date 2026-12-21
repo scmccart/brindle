@@ -1987,7 +1987,9 @@ impl ZoneTreeView {
             return div().size_full().into_any_element();
         };
         let view = match &zone.content {
-            ZoneContent::Terminal(_) => zone.content.element(),
+            // The overlay of a terminal that waits for its secrets records
+            // its button in the zone's scope (`2/unlock-waiting`).
+            ZoneContent::Terminal(_) => hit_scope(id.0.to_string(), zone.content.element()).into_any_element(),
             // A terminal focuses itself on a press. A press anywhere in an
             // inactive agent zone makes it the active one first (`active`,
             // `last_focused`, its title), before a button it reached takes

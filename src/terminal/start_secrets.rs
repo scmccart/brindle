@@ -17,16 +17,30 @@ use futures::channel::oneshot;
 use gpui::{App, Context, Task};
 
 use crate::config::{Config, Profile};
-use crate::secrets::Secrets;
 use crate::secrets::notices;
+use crate::secrets::{Secrets, StartId, WaitingFor};
 use crate::secrets::names::{EnvVar, SecretName};
 use crate::secrets::plan::Resolved;
 use crate::server::Host;
 
 /// The UI thread's side: the answer to come, and where it goes on.
 pub struct Asked {
+    id: StartId,
     answer: oneshot::Receiver<Resolved>,
     forward: mpsc::Sender<Resolved>,
+}
+
+impl Asked {
+    /// Which start this is, for [`waiting`].
+    pub fn id(&self) -> StartId {
+        self.id
+    }
+}
+
+/// What the start `id` waits for, while it waits: what its zone's overlay
+/// says. Reads the entity; no store, no IO.
+pub fn waiting(id: StartId, cx: &App) -> Option<WaitingFor> {
+    Secrets::global(cx)?.read(cx).waiting_for(id)
 }
 
 /// The session's thread's side.
@@ -65,9 +79,9 @@ pub fn wanted(config: &Config, profile: &Profile, host: &Host) -> Option<Wanted>
 /// Asks [`Secrets`] for what a start wants.
 pub fn ask(wanted: Wanted, cx: &mut App) -> (Asked, OnThread) {
     let Wanted { wanted, ignore_case } = wanted;
-    let answer = Secrets::resolve(wanted, cx);
+    let (id, answer) = Secrets::start(wanted, cx);
     let (forward, receive) = mpsc::channel();
-    (Asked { answer, forward }, OnThread { receive, ignore_case })
+    (Asked { id, answer, forward }, OnThread { receive, ignore_case })
 }
 
 /// Passes the answer on to the session's thread once it comes, after
@@ -79,7 +93,7 @@ pub fn forward<T: 'static>(
     answered: impl FnOnce(&mut T, Option<&str>, &mut Context<T>) + 'static,
     cx: &mut Context<T>,
 ) -> Task<()> {
-    let Asked { answer, forward } = asked;
+    let Asked { answer, forward, .. } = asked;
     cx.spawn(async move |this, cx| {
         let Ok(resolved) = answer.await else { return };
         let line = notices::unset_line(&resolved.unset);
@@ -110,9 +124,21 @@ impl Here {
 }
 
 /// Asks [`Secrets`] for what a start sent from this thread wants (an
-/// agent's restart, an Antigravity limit reader), and gives the answer to
-/// come: read without a prompt, as every start's is.
-pub fn ask_here(wanted: Wanted, cx: &mut App) -> (Here, oneshot::Receiver<Resolved>) {
+/// agent's restart), and gives the answer to come: read without a prompt
+/// as every start's is, and held for an Unlock while secrets are locked.
+pub fn ask_here(wanted: Wanted, cx: &mut App) -> (Here, StartId, oneshot::Receiver<Resolved>) {
     let Wanted { wanted, ignore_case } = wanted;
-    (Here { ignore_case }, Secrets::resolve(wanted, cx))
+    let (id, answer) = Secrets::start(wanted, cx);
+    (Here { ignore_case }, id, answer)
+}
+
+/// [`ask_here`] for a limit reader (an Antigravity zone's, the Usage
+/// section's), which doesn't wait: `None` while the start would wait for
+/// an Unlock, and the reader is asked for again at its next trigger.
+pub fn ask_reader(wanted: Wanted, cx: &mut App) -> Option<(Here, oneshot::Receiver<Resolved>)> {
+    if Secrets::gate_now(cx).waits() {
+        return None;
+    }
+    let (here, _, answer) = ask_here(wanted, cx);
+    Some((here, answer))
 }

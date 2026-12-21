@@ -1312,11 +1312,11 @@ fn a_shown_subagent_is_answered_and_paged_back_in_its_thread() {
 
 /// `env-secrets` 5.2 and `secrets-unlock-on-request`: Continue
 /// conversation resolves the profile's secrets at each restart, never with
-/// a prompt. While locked it sends `AGENT_RESTART` without the value; once
-/// the person unlocked, with it; after the secret is replaced, the next
-/// Continue sends the new value; after a workstation lock, the next goes
-/// without it again, with no prompt ("Agent restart while the workstation
-/// is locked").
+/// a prompt. While locked it sends no `AGENT_RESTART` and waits; once the
+/// person unlocked, it sends it with the value; after the secret is
+/// replaced, the next Continue sends the new value; after a workstation
+/// lock, the next waits again, with no prompt ("Agent restart while the
+/// workstation is locked").
 #[test]
 fn continue_conversation_resolves_the_secrets_again() {
     use crate::secrets::Secrets;
@@ -1335,12 +1335,19 @@ fn continue_conversation_resolves_the_secrets_again() {
     };
     let (locks, watch) = futures::channel::mpsc::unbounded();
     let secrets = cx.update(|cx| Secrets::install(Store::stand_in(fixture), watch, cx));
-    let continued = |zone: &mut Zone, cx: &mut gpui::TestAppContext| {
-        zone.agent.update(cx, |agent, cx| agent.continue_conversation(cx));
+    // The restart's value, or `None` while the restart waits for an unlock.
+    let sent = |zone: &mut Zone, cx: &mut gpui::TestAppContext| {
         settle(cx);
         let calls = zone.take_calls();
-        let [Call::Restart(request)] = calls.as_slice() else { panic!("one restart: {calls:?}") };
-        request.env.get("AGENT_KEY").cloned()
+        match calls.as_slice() {
+            [] => None,
+            [Call::Restart(request)] => Some(request.env.get("AGENT_KEY").cloned()),
+            other => panic!("one restart or none: {other:?}"),
+        }
+    };
+    let continued = |zone: &mut Zone, cx: &mut gpui::TestAppContext| {
+        zone.agent.update(cx, |agent, cx| agent.continue_conversation(cx));
+        sent(zone, cx).expect("a restart")
     };
     let prompts = |cx: &mut gpui::TestAppContext| {
         secrets.read_with(cx, |s, _| s.store().as_stand_in().expect("the stand-in").prompts_shown())
@@ -1350,13 +1357,14 @@ fn continue_conversation_resolves_the_secrets_again() {
         zone.feed(&[Event::Agent { state: AgentState::starting() }, conversation(Continuation::Resume), ready(), exited()]);
         settle(cx);
     };
-    assert_eq!(continued(&mut zone, &mut cx), None, "locked: without the value");
+    zone.agent.update(&mut cx, |agent, cx| agent.continue_conversation(cx));
+    assert_eq!(sent(&mut zone, &mut cx), None, "locked: the restart waits");
     assert_eq!(prompts(&mut cx), 0, "a restart never prompts");
-
-    restarted(&mut zone, &mut cx);
     cx.update(Secrets::ask_unlock);
     settle(&cx);
     assert_eq!(prompts(&mut cx), 1);
+    assert_eq!(sent(&mut zone, &mut cx), Some(Some("v1".to_string())), "the unlock sent it, with the value");
+    restarted(&mut zone, &mut cx);
     assert_eq!(continued(&mut zone, &mut cx).as_deref(), Some("v1"));
 
     restarted(&mut zone, &mut cx);
@@ -1367,6 +1375,7 @@ fn continue_conversation_resolves_the_secrets_again() {
     restarted(&mut zone, &mut cx);
     locks.unbounded_send(()).unwrap();
     settle(&cx);
-    assert_eq!(continued(&mut zone, &mut cx), None, "after a workstation lock: without the value");
+    zone.agent.update(&mut cx, |agent, cx| agent.continue_conversation(cx));
+    assert_eq!(sent(&mut zone, &mut cx), None, "after a workstation lock: the restart waits");
     assert_eq!(prompts(&mut cx), 1, "a restart after a workstation lock never prompts");
 }

@@ -11,16 +11,16 @@
 
 ## 2. The lock holds waiting starts
 
-- [ ] 2.1 Give `Secrets` its `waiting` list (design 2). `resolve` consults `gate`. An unlock answers every live waiter with one background read per secret. A dismissal or failure leaves them waiting. A dropped receiver starts nothing. Add entity tests in a GPUI test app with the stand-in store: wait while locked, answer on unlock, keep waiting on dismissal, skip a dropped waiter, two waiters answered by one unlock. Verify with `cargo test -p brindle secrets`.
-- [ ] 2.2 Make the Antigravity limit reader skip on `Gate::Wait` and read at the next trigger after an unlock (design 4), with a unit test on the quota model; verify with `cargo test -p brindle agent::model::quota`.
+- [x] 2.1 Give `Secrets` its `waiting` list (design 2). `resolve` consults `gate`. An unlock answers every live waiter with one background read per secret. A dismissal or failure leaves them waiting. A dropped receiver starts nothing. Add entity tests in a GPUI test app with the stand-in store: wait while locked, answer on unlock, keep waiting on dismissal, skip a dropped waiter, two waiters answered by one unlock. Verify with `cargo test -p brindle secrets`.
+- [x] 2.2 Make the Antigravity limit reader skip on `Gate::Wait` and read at the next trigger after an unlock (design 4), with a unit test on the quota model; verify with `cargo test -p brindle agent::model::quota`.
 
 ## 3. Waiting zones
 
-- [ ] 3.1 Add `StartState::WaitingForSecrets` to the terminal's and the agent zone's start paths, set from a waiting ask and cleared by the answer, with the terminal session thread parked as now (design 3). Verify with a Workspace test: a tab opened while locked spawns no program until an unlock.
-- [ ] 3.2 Render the waiting overlay as a `brindle-ui` `Empty` with an Unlock or Check again `Button` (design system table), in a compose-only module added to `agent_views_compose_only` in `tests/architecture.rs`, with a hit target for `--click`. Verify with view tests in a GPUI test window: locked shows Unlock only, unlocking shows no action, a passing unavailability shows Check again, and no value appears.
-- [ ] 3.3 Record a waiting zone for restore as its profile and directory with no session, and make a split of a waiting zone wait too; verify with Workspace tests for quit-while-waiting restore and the split.
-- [ ] 3.4 Cover one unlock starting waiting zones in two windows, and a closed tab starting nothing, with Workspace tests; verify with `cargo test -p brindle workspace`.
-- [ ] 3.5 Add an e2e case under `tests/e2e/cases/secrets.rs` with the stand-in store locked: a tab waits, `--click @unlock-secrets` in the overlay unlocks the stand-in, and the program then has the variable (dump checked). Verify with `BRINDLE_E2E=1 scripts/with-xvfb cargo test --test e2e secrets`, run in a `systemd-run --user --scope`.
+- [x] 3.1 Add `StartState::WaitingForSecrets` to the terminal's and the agent zone's start paths, set from a waiting ask and cleared by the answer, with the terminal session thread parked as now (design 3). Verify with a Workspace test: a tab opened while locked spawns no program until an unlock.
+- [x] 3.2 Render the waiting overlay as a `brindle-ui` `Empty` with an Unlock or Check again `Button` (design system table), in a compose-only module added to `agent_views_compose_only` in `tests/architecture.rs`, with a hit target for `--click`. Verify with view tests in a GPUI test window: locked shows Unlock only, unlocking shows no action, a passing unavailability shows Check again, and no value appears.
+- [x] 3.3 Record a waiting zone for restore as its profile and directory with no session, and make a split of a waiting zone wait too; verify with Workspace tests for quit-while-waiting restore and the split.
+- [x] 3.4 Cover one unlock starting waiting zones in two windows, and a closed tab starting nothing, with Workspace tests; verify with `cargo test -p brindle workspace`.
+- [x] 3.5 Add an e2e case under `tests/e2e/cases/secrets.rs` with the stand-in store locked: a tab waits, `--click @unlock-secrets` in the overlay unlocks the stand-in, and the program then has the variable (dump checked). Verify with `BRINDLE_E2E=1 scripts/with-xvfb cargo test --test e2e secrets`, run in a `systemd-run --user --scope`.
 
 ## 4. Secrets section
 

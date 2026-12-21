@@ -516,6 +516,7 @@ impl SecretsState {
     /// Whether the section offers Unlock (the alert's action): while
     /// locked holding a Brindle secret, or while the store is missing for a
     /// reason that can pass (Unlock then checks again, as Check again).
+    #[cfg(test)]
     pub fn offers_unlock(&self) -> bool {
         match &self.store {
             StoreView::Locked(held) => !held.is_empty(),

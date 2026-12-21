@@ -3426,6 +3426,9 @@ impl Workspace {
             if let Some(text) = terminal.selection_text() {
                 out.push_str(&format!("--- selection {text:?}\n"));
             }
+            if let Some(waiting) = terminal.waiting_for_secrets(cx) {
+                out.push_str(&crate::secrets::notices::describe_waiting(&waiting.vars, &waiting.reason));
+            }
             out.push_str(&terminal.status().describe());
             out.push_str(&terminal.contexts().describe());
             out.push_str(&terminal.pointer().describe(terminal.pointer_screen()));

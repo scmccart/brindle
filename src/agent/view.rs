@@ -4091,9 +4091,15 @@ impl Render for AgentView {
         // hidden with its place; no prompt input while it shows (decision
         // 13), its conversation the zone's stop in the input's place.
         let subagent = self.agent.read(cx).model().shown_which() == Which::Subagent;
-        let conversation = match self.choosing_screen(cx.weak_entity(), cx) {
-            Some(screen) => screen.into_any_element(),
-            None if subagent => div()
+        let waiting = self.agent.read(cx).waiting_for_secrets(cx);
+        let conversation = match (waiting, self.choosing_screen(cx.weak_entity(), cx)) {
+            (Some(waiting), _) => div()
+                .debug_selector(|| "agent-waiting-for-secrets".into())
+                .size_full()
+                .child(crate::terminal_view::waiting::overlay(&waiting))
+                .into_any_element(),
+            (None, Some(screen)) => screen.into_any_element(),
+            (None, None) if subagent => div()
                 .debug_selector(|| "agent-subagent-conversation".into())
                 .track_focus(&self.conversation_focus)
                 .flex_1()
@@ -4102,7 +4108,7 @@ impl Render for AgentView {
                 .flex_col()
                 .child(self.subagent_scroller.clone())
                 .into_any_element(),
-            None => self.scroller.clone().into_any_element(),
+            (None, None) => self.scroller.clone().into_any_element(),
         };
         let prompt = (!subagent).then(|| {
             drop_frame::<ExternalPaths>(cx).debug_selector(|| "agent-prompt-drop".into()).child(self.prompt.clone())
