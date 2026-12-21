@@ -2,7 +2,7 @@
 
 ## Context
 
-Every local start builds its environment from `std::env::vars_os()`: the terminal's request (`src/terminal/mod.rs`, `server_env`), the agent's three start paths (`src/agent/mod.rs`), and the limit reader. That is Brindle's own environment, fixed at launch. The pure merge (`session_env::merged_env`, `merge_environment`, `child_env`) lays Brindle's defaults and the profile's `env` over it, case-insensitively on Windows (`LOCAL_ENV_IGNORES_CASE`). The SPAWN request carries the complete environment, so the terminal server's own environment never matters. See proposal.md for why this change is needed.
+Every local start builds its environment from `std::env::vars_os()`: the terminal's request (`src/terminal/mod.rs`, `server_env`), and the agent's three start paths (`src/agent/mod.rs`). (The limit reader runs in the core over the core's environment and is out of scope: see proposal.md.) That is Brindle's own environment, fixed at launch. The pure merge (`session_env::merged_env`, `merge_environment`, `child_env`) lays Brindle's defaults and the profile's `env` over it, case-insensitively on Windows (`LOCAL_ENV_IGNORES_CASE`). The SPAWN request carries the complete environment, so the terminal server's own environment never matters. See proposal.md for why this change is needed.
 
 ## Goals / Non-Goals
 
@@ -28,7 +28,7 @@ The seam's function is `base_environment() -> Result<Vec<(OsString, OsString)>, 
 
 ### 2. Read at each start, on the start's thread
 
-The block is built for each start, so every start is current and no cache can go stale. A call takes a few milliseconds (a registry read and an expansion), so it runs where each start already runs off the UI thread: the terminal session's thread (beside `OnThread::fill` for secrets), the agent's spawn task on the background executor, and the limit reader's task. The UI thread passes no environment; the start's thread asks the seam.
+The block is built for each start, so every start is current and no cache can go stale. A call takes a few milliseconds (a registry read and an expansion), so it runs where each start already runs off the UI thread: the terminal session's thread (beside `OnThread::fill` for secrets), and the agent's spawn task on the background executor. The UI thread passes no environment; the start's thread asks the seam.
 
 Alternative considered: cache the block and refresh it on `WM_SETTINGCHANGE` with `"Environment"`, as Windows Terminal does. Rejected: that needs a top-level hidden window, since message-only windows get no broadcasts. It also misses programs that write the registry without broadcasting. The per-start read costs too little to need a cache.
 
