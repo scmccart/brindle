@@ -29,6 +29,9 @@ pub enum TestSwitch {
     /// The secret store is the stand-in a fixture file describes
     /// (OpenSpec change `env-secrets`).
     SecretStore,
+    /// A local start's base environment can't be read until a file exists
+    /// (OpenSpec change `windows-env-from-registry`).
+    BaseEnv,
     /// A holder panics handling input holding the marker.
     HolderPanic,
 }
@@ -48,15 +51,18 @@ impl TestSwitch {
             TestSwitch::LaunchListing => "BRINDLE_TEST_LAUNCH_LISTING",
             TestSwitch::SessionStartDelay => "BRINDLE_TEST_SESSION_START_DELAY",
             TestSwitch::SecretStore => "BRINDLE_TEST_SECRET_STORE",
+            TestSwitch::BaseEnv => "BRINDLE_TEST_BASE_ENV",
             TestSwitch::HolderPanic => "BRINDLE_TEST_HOLDER_PANIC",
         }
     }
 
     pub fn host(self) -> SwitchHost {
         match self {
-            TestSwitch::SinkPanic | TestSwitch::LaunchListing | TestSwitch::SessionStartDelay | TestSwitch::SecretStore => {
-                SwitchHost::Brindle
-            }
+            TestSwitch::SinkPanic
+            | TestSwitch::LaunchListing
+            | TestSwitch::SessionStartDelay
+            | TestSwitch::SecretStore
+            | TestSwitch::BaseEnv => SwitchHost::Brindle,
             TestSwitch::HolderPanic => SwitchHost::Helper,
         }
     }
@@ -145,6 +151,7 @@ pub fn self_test() -> Result {
             "BRINDLE_TEST_LAUNCH_LISTING",
             "BRINDLE_TEST_SESSION_START_DELAY",
             "BRINDLE_TEST_SECRET_STORE",
+            "BRINDLE_TEST_BASE_ENV",
         ],
     );
     let debug_helper = listing("/debug/brindle-remote", &["BRINDLE_TEST_HOLDER_PANIC", "BRINDLE_TEST_FEED_PANIC"]);
@@ -155,6 +162,7 @@ pub fn self_test() -> Result {
         TestSwitch::LaunchListing,
         TestSwitch::SessionStartDelay,
         TestSwitch::SecretStore,
+        TestSwitch::BaseEnv,
         TestSwitch::HolderPanic,
     ];
 
