@@ -394,6 +394,31 @@ fn a_rows_global_switch_writes_global_secrets_at_once() {
     assert_eq!(w.config_text(), "# mine\nglobal_secrets = [] # always\n\n[[profiles]]\nname = \"codex\"\n", "the comments stay");
 }
 
+/// Each row's switch has a visible "Global" label beside it, and a click on
+/// the label runs the switch's handler: turning it on writes
+/// `global_secrets`, and again takes the name out.
+#[test]
+fn a_rows_global_label_turns_its_switch() {
+    let mut w = on_secrets("", fixture(false, vec![Outcome::Accept]));
+    assert!(w.cx.debug_bounds("label").is_some(), "no Global label drawn: {}", w.shown());
+    w.press_field("Global label openai");
+    assert_eq!(w.config_text(), "global_secrets = [\"openai\"]\n");
+    assert!(w.secrets_line().contains("openai (global)"), "{}", w.shown());
+    w.press_field("Global label openai");
+    assert_eq!(w.config_text(), "", "the last name out takes the key with it");
+    assert!(!w.secrets_line().contains("openai (global)"), "{}", w.shown());
+}
+
+/// A disabled switch's label asks nothing either.
+#[test]
+fn a_disabled_rows_global_label_writes_nothing() {
+    let mut store = fixture(false, vec![Outcome::Accept]);
+    store.secrets.insert("openai-work".to_string(), "sk-w".to_string());
+    let mut w = on_secrets("", store);
+    w.press_field("Global label openai-work");
+    assert_eq!(w.config_text(), "");
+}
+
 /// "Name that can't be global": `openai-work` isn't a variable name, so
 /// its row's switch is disabled and turning it on writes nothing.
 #[test]

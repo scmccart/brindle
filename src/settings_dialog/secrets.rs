@@ -34,7 +34,7 @@ use gpui::{
 use brindle_ui::{
     Alert, AlertAction, AlertVariant, Badge, Button, ButtonVariant, Dialog, Empty, Field as UiField, FieldDescription,
     FieldError, FieldLabel, FocusStops, HitTargetExt as _, Input, Item, ItemGroup, ItemOption, ItemSize, ItemVariant,
-    Switch, TextInput, TextInputEvent,
+    Label, Switch, TextInput, TextInputEvent,
 };
 
 use super::secrets_model::{self, Dialog as Open, FormProblem, ListFor, Row, StoreSync, StoreView};
@@ -791,17 +791,32 @@ impl SettingsDialog {
             .into_any_element()
     }
 
-    /// A row's Global switch: on while `global_secrets` lists the name;
-    /// disabled, saying why, for a name that isn't a variable name. The
-    /// selected row's is the section's Tab stop.
+    /// A row's Global switch beside its "Global" `Label` (shadcn's Switch
+    /// demo): on while `global_secrets` lists the name; disabled, saying
+    /// why, for a name that isn't a variable name. The label's click runs
+    /// the switch's handler. The selected row's switch is the section's Tab
+    /// stop.
     fn global_switch(&self, ix: usize, row: &Row, selected: bool, cx: &mut Context<Self>) -> AnyElement {
         let name = row.name.clone();
         let blocked = row.global_blocked().is_some() || self.model.secrets.read_only().is_some();
-        let switch = Switch::new(("secret-global", ix), format!("Global: {}", row.name), row.global)
+        let on = row.global;
+        let switch = Switch::new(("secret-global", ix), format!("Global: {}", row.name), on)
             .description(row.global_blocked())
             .disabled(blocked)
             .when(selected, |switch| switch.focus(&self.secret_global_focus))
-            .on_click(cx.listener(move |this, on: &bool, window, cx| this.set_global_secret(name.clone(), *on, window, cx)));
-        div().child(switch).hit_target(field_name(&format!("Global {}", row.name))).into_any_element()
+            .on_click({
+                let name = name.clone();
+                cx.listener(move |this, on: &bool, window, cx| this.set_global_secret(name.clone(), *on, window, cx))
+            });
+        let label = Label::new(("secret-global-label", ix), "Global").disabled(blocked).on_click(cx.listener(
+            move |this, _: &ClickEvent, window, cx| this.set_global_secret(name.clone(), !on, window, cx),
+        ));
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().child(switch).hit_target(field_name(&format!("Global {}", row.name))))
+            .child(div().child(label).hit_target(field_name(&format!("Global label {}", row.name))))
+            .into_any_element()
     }
 }
