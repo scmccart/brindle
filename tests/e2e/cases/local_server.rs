@@ -854,7 +854,7 @@ pub fn palette(ctx: &Ctx) -> Result<Outcome> {
         .action("new_tab")
         .prompt()
         .send(&format!("{}\r", save_pid(&newer)))
-        .dump_at(later(5.0))
+        .dump_at(later(10.0))
         .run()?;
     detached_pids(&srv, 10.0, 2)?;
     let out = Run::new(ctx, "run")
