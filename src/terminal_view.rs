@@ -792,9 +792,10 @@ impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let find_bar = self.render_find_bar(window, cx);
         let feedback = self.render_feedback(cx);
-        // A program that waits for its secrets isn't started: its zone
-        // shows why, and what to do, in place of an empty terminal.
-        let waiting = self.terminal.read(cx).waiting_for_secrets(cx);
+        // A program that waits for its secrets or for the base environment
+        // isn't started: its zone shows why, and what to do, in place of an
+        // empty terminal.
+        let waiting = self.terminal.read(cx).waiting(cx);
         let semantics = terminal_semantics(&self.zone_title, self.terminal.read(cx).status().summary());
         div()
             .id("terminal")

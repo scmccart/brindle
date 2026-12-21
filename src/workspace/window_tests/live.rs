@@ -723,7 +723,9 @@ fn a_locked_restore_holds_mapped_tabs_until_the_one_unlock_starts_them() {
             s.until_shown(terminal, "plain-started");
         }
     }
-    let waits = |s: &mut Live, terminal: &Entity<Terminal>| s.w.cx.update(|_, cx| terminal.read(cx).waiting_for_secrets(cx));
+    let waits = |s: &mut Live, terminal: &Entity<Terminal>| {
+        s.w.cx.update(|_, cx| terminal.read(cx).waiting(cx).and_then(|waiting| waiting.secrets().cloned()))
+    };
     for (profile, terminal) in tabs.iter().zip(&terminals) {
         let waiting = waits(&mut s, terminal);
         assert_eq!(waiting.is_some(), *profile == "Mapped", "{profile}'s tab waits only if it maps a secret");
@@ -775,7 +777,7 @@ fn a_tab_opened_while_locked_starts_no_program_and_a_closed_one_never_does() {
     s.w.action("new_tab");
     let closed = s.w.terminal();
     for terminal in [&kept, &closed] {
-        assert!(s.w.cx.update(|_, cx| terminal.read(cx).waiting_for_secrets(cx)).is_some(), "the new tab waits");
+        assert!(s.w.cx.update(|_, cx| terminal.read(cx).waiting(cx)).is_some(), "the new tab waits");
         assert_eq!(terminal.read_with(s.w.cx, |t, _| t.server_session()), None, "no session before the unlock");
     }
     assert_eq!((s.listed().len(), s.prompts()), (before, 0), "no program started, nothing prompted");

@@ -592,17 +592,22 @@ fn a_chosen_directory_that_is_gone_is_refused_on_the_tab() {
 }
 
 /// `windows-env-from-registry` 2.3 (decisions 2 and 4): a tab's shell, a
-/// real session on a real core, gets the base environment its start's
-/// thread reads from the window's source, and when that source couldn't read
-/// the user's current variables (a failing seam stood in) the tab says so on
-/// a line of its own and the shell still starts, with the environment the
-/// source fell back to.
+/// real session on a real core, gets the base environment read from the
+/// window's source; while that source can't read the user's current
+/// variables (a failing seam stood in) the tab, a second tab, and a split
+/// wait behind the overlay with Check again and start no session; Check
+/// again with the read still failing keeps them waiting with the new
+/// reason; once it works they all start, the shell with the base.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_tab_whose_base_environment_couldnt_be_read_says_so_and_still_starts() {
+fn a_tab_whose_base_environment_couldnt_be_read_waits_until_check_again_works() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
     use crate::server::client::real_core::{HEARD_LIMIT, OFFER, RealCore};
     use crate::session_env::{BaseEnvError, LocalBase};
     use crate::terminal::start_base::BaseSource;
+    use crate::terminal::start_wait::Waiting;
     use crate::test_support::wait::eventually;
 
     let Some(mut core) = RealCore::new("base-env") else { return };
@@ -614,28 +619,67 @@ fn a_tab_whose_base_environment_couldnt_be_read_says_so_and_still_starts() {
         cx.new(|cx| Terminal::spawn_with(profile, host, command, cwd, config, move || Ok(on), cx))
     });
     let toml = "[[profiles]]\nname = \"Shell\"\ncommand = \"/bin/sh\"\n";
-    // The source fails, falling back to what a launch would give plus a
-    // variable only this stand-in knows.
+    // The source fails, with a read's number in the reason, until it is let
+    // work; then it gives this machine's variables plus one only this
+    // stand-in knows.
     let mut w = Window::launched(toml, Launch::Request(LaunchRequest::profile(0)), starts.starts());
+    let works = Arc::new(AtomicBool::new(false));
+    let reads = Arc::new(AtomicU32::new(0));
     w.cx.update(|_, cx| {
-        cx.set_global(BaseSource::standing_in(|| {
-            let mut vars: Vec<_> = std::env::vars_os().collect();
-            vars.push(("FROM_THE_FALLBACK".into(), "seen-by-the-tab".into()));
-            LocalBase { vars, failed: Some(BaseEnvError::Block(std::io::Error::other("no profile"))) }
+        let (works, reads) = (works.clone(), reads.clone());
+        cx.set_global(BaseSource::standing_in(move || {
+            let read = reads.fetch_add(1, Ordering::SeqCst) + 1;
+            if works.load(Ordering::SeqCst) {
+                let mut vars: Vec<_> = std::env::vars_os().collect();
+                vars.push(("FROM_THE_BASE".into(), "seen-by-the-tab".into()));
+                Ok(LocalBase { vars })
+            } else {
+                Err(BaseEnvError::Block(std::io::Error::other(format!("no profile (read {read})"))))
+            }
         }));
     });
     starts.take_terminals();
     w.action("new_tab");
     starts.take_terminals();
+    w.action("split_terminal_right");
+    starts.take_terminals();
+    w.settle();
+    let split = w.terminal();
+    w.action("focus_zone_left");
     let terminal = w.terminal();
-    let line = "couldn't read your current environment variables, so this program got Brindle's own: \
-                building the environment block failed: no profile";
-    let held = eventually(HEARD_LIMIT, || {
+    assert_ne!(terminal, split, "the split is another zone");
+    let waits = |w: &mut Window, terminal: &Entity<Terminal>| {
+        w.cx.update(|_, cx| match terminal.read(cx).waiting(cx) {
+            Some(Waiting::Base(base)) => Some(base.reason),
+            Some(Waiting::Secrets(_)) | None => None,
+        })
+    };
+    for zone in [&terminal, &split] {
+        let reason = waits(&mut w, zone).expect("the zone waits for the base");
+        assert!(reason.contains("no profile (read"), "{reason}");
+        assert_eq!(zone.read_with(w.cx, |t, _| t.server_session()), None, "no program is started");
+    }
+    // Check again with the read still failing: still waiting, the reason is
+    // a later read's.
+    let before = reads.load(Ordering::SeqCst);
+    w.press("unlock-waiting");
+    assert!(reads.load(Ordering::SeqCst) > before, "Check again read the base again");
+    for zone in [&terminal, &split] {
+        assert!(waits(&mut w, zone).is_some(), "still waiting");
+        assert_eq!(zone.read_with(w.cx, |t, _| t.server_session()), None, "still no program");
+    }
+    // Once the read works, one Check again starts both.
+    works.store(true, Ordering::SeqCst);
+    w.press("unlock-waiting");
+    for zone in [&terminal, &split] {
+        assert_eq!(waits(&mut w, zone), None, "no longer waiting");
+    }
+    let running = eventually(HEARD_LIMIT, || {
         w.settle();
-        terminal.read_with(w.cx, |t, _| t.screen_text().lines().collect::<String>().contains(line))
+        [&terminal, &split].iter().all(|zone| zone.read_with(w.cx, |t, _| t.server_session()).is_some())
     });
-    assert!(held, "no notice; the dump:\n{}\n{}", w.dump(), core.logs());
-    w.send("printf 'base:%s:\\n' \"$FROM_THE_FALLBACK\"\r");
+    assert!(running, "the programs never started; the dump:\n{}\n{}", w.dump(), core.logs());
+    w.send("printf 'base:%s:\\n' \"$FROM_THE_BASE\"\r");
     let held = eventually(HEARD_LIMIT, || {
         w.settle();
         terminal.read_with(w.cx, |t, _| t.screen_text().lines().collect::<String>().contains("base:seen-by-the-tab:"))

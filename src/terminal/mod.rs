@@ -22,6 +22,7 @@ pub mod process;
 pub mod search;
 pub mod start_base;
 pub mod start_secrets;
+pub mod start_wait;
 #[cfg(any(target_os = "linux", windows))]
 mod server;
 /// The sink a fed terminal's output goes through ([`Terminal::fed`]).
@@ -59,7 +60,7 @@ use crate::latency::Latency;
 use crate::links;
 use crate::notify::osc::{Found, Notice};
 use crate::notify::{Notifier, kitty};
-use crate::server::{Host, SessionSink};
+use crate::server::Host;
 #[cfg(any(target_os = "linux", windows))]
 use crate::start_dir::{Inputs, Requested, Source, local_start, remote_default, remote_start};
 use crate::settings::Settings;
@@ -332,10 +333,19 @@ pub struct Terminal {
     /// drops the start.
     _secrets_wait: Option<Task<()>>,
     /// The start's id while its secrets haven't come ([`start_secrets`]):
-    /// what [`Terminal::waiting_for_secrets`] asks the secrets about.
+    /// what [`Terminal::waiting`] asks the secrets about.
     secrets_start: Option<crate::secrets::StartId>,
     /// Redraws the terminal as the lock changes while its start waits.
     _secrets_watch: Option<gpui::Subscription>,
+    /// The base environment on its way to the session's thread
+    /// ([`start_base`]), while it is: dropped with the terminal, which drops
+    /// the start.
+    _base_wait: Option<Task<()>>,
+    /// The start's id while its base environment hasn't come: what
+    /// [`Terminal::waiting`] asks the waits about.
+    base_start: Option<start_base::BaseStartId>,
+    /// Redraws the terminal as the read's outcome changes while it waits.
+    _base_watch: Option<gpui::Subscription>,
     /// What [`Terminal::write`] gave a message or fed terminal, which has
     /// no program to take it: the stand-in a unit test reads in place of a
     /// session's input ([`Terminal::written`]).
@@ -524,6 +534,9 @@ impl Terminal {
             _secrets_wait: None,
             secrets_start: None,
             _secrets_watch: None,
+            _base_wait: None,
+            base_start: None,
+            _base_watch: None,
             #[cfg(test)]
             written: Mutex::default(),
         }
@@ -593,48 +606,37 @@ impl Terminal {
         let laid_out = Arc::new(AtomicBool::new(false));
         let sink = server::Sink::new(term.clone(), parser.clone(), marks.clone(), listener.clone(), doing, laid_out.clone())
             .on(host.label());
-        // A local start reads its base environment on the session's thread
-        // (`windows-env-from-registry`, decision 2), and tells the tab
-        // there when it couldn't read the user's variables: the thread
-        // writes that line through a sink of its own, ahead of the
-        // program's output.
-        let base = start_base::BaseSource::get(cx);
-        let mut notes =
-            server::Sink::new(term.clone(), parser.clone(), marks.clone(), listener.clone(), String::new(), laid_out.clone());
         // A start that wants secrets waits on the session's thread for
-        // the store's read, which never prompts; one that wants none
-        // starts as it always did.
+        // the store's read, which never prompts; a local one waits there
+        // for its base environment too, which is read off every thread
+        // (`windows-env-from-registry`, decisions 2 and 4); a remote one
+        // that wants none starts as it always did.
         let secrets = start_secrets::wanted(config, profile, host).map(|wanted| start_secrets::ask(wanted, cx));
-        let (session, asked) = match (host, secrets) {
-            (Host::Local, None) => (
-                crate::server::client::Session::start(
-                    connect,
-                    move || {
-                        let request = on_session_thread(request, &base, &Host::Local, |text| SessionSink::note(&mut notes, text));
-                        let is_dir = request.cwd.as_deref().is_some_and(|dir| std::path::Path::new(dir).is_dir());
-                        with_checked_dir(request, is_dir, home.as_deref())
-                    },
-                    Box::new(sink),
-                ),
-                None,
-            ),
-            (Host::Remote { .. }, None) => {
-                (crate::server::client::Session::start(connect, move || request, Box::new(sink)), None)
-            }
-            (Host::Local, Some((asked, on_thread))) => (
-                crate::server::client::Session::start_waiting(
+        let (session, secrets_asked, base_asked) = match (host, secrets) {
+            (Host::Local, secrets) => {
+                let (base_asked, base) = start_base::ask(cx);
+                let (secrets_asked, secrets) = match secrets {
+                    Some((asked, on_thread)) => (Some(asked), Some(on_thread)),
+                    None => (None, None),
+                };
+                let session = crate::server::client::Session::start_waiting(
                     connect,
                     move || {
                         // The base first, the secrets over it.
-                        let mut request = on_session_thread(request, &base, &Host::Local, |text| SessionSink::note(&mut notes, text));
-                        on_thread.fill(&mut request.env)?;
+                        let mut request = with_local_env(request, base.take()?.vars);
+                        if let Some(secrets) = secrets {
+                            secrets.fill(&mut request.env)?;
+                        }
                         let is_dir = request.cwd.as_deref().is_some_and(|dir| std::path::Path::new(dir).is_dir());
                         Some(with_checked_dir(request, is_dir, home.as_deref()))
                     },
                     Box::new(sink),
-                ),
-                Some(asked),
-            ),
+                );
+                (session, secrets_asked, Some(base_asked))
+            }
+            (Host::Remote { .. }, None) => {
+                (crate::server::client::Session::start(connect, move || request, Box::new(sink)), None, None)
+            }
             (Host::Remote { .. }, Some((asked, on_thread))) => (
                 crate::server::client::Session::start_waiting(
                     connect,
@@ -646,11 +648,12 @@ impl Terminal {
                     Box::new(sink),
                 ),
                 Some(asked),
+                None,
             ),
         };
         let backend = Backend::Server { session, closing, host: host.clone(), laid_out };
         let mut this = Self::new(term, listener, rx, backend, parser, marks, size, theme, config, cx);
-        if let Some(asked) = asked {
+        if let Some(asked) = secrets_asked {
             let answered = |this: &mut Self, line: Option<&str>, cx: &mut Context<Self>| {
                 this.secrets_start = None;
                 this._secrets_watch = None;
@@ -663,15 +666,26 @@ impl Terminal {
             this._secrets_watch = crate::secrets::Secrets::global(cx).map(|secrets| cx.observe(&secrets, |_, _, cx| cx.notify()));
             this._secrets_wait = Some(start_secrets::forward(asked, answered, cx));
         }
+        if let Some(asked) = base_asked {
+            let answered = |this: &mut Self, cx: &mut Context<Self>| {
+                this.base_start = None;
+                this._base_watch = None;
+                cx.notify();
+            };
+            this.base_start = Some(asked.id());
+            this._base_watch = start_base::BaseWaits::global(cx).map(|waits| cx.observe(&waits, |_, _, cx| cx.notify()));
+            this._base_wait = Some(start_base::forward(asked, answered, cx));
+        }
         this
     }
 
     /// What this terminal's start waits for, and why, while its program
-    /// isn't started for want of secrets: what its overlay says
-    /// (`secrets-editors-and-global-switch`, decision 3). Reads the
-    /// secrets' entity, no store.
-    pub fn waiting_for_secrets(&self, cx: &gpui::App) -> Option<crate::secrets::WaitingFor> {
-        start_secrets::waiting(self.secrets_start?, cx)
+    /// isn't started: what its overlay says (`secrets-editors-and-global-switch`,
+    /// decision 3, and `windows-env-from-registry`, decision 4). Secrets
+    /// first, then the base environment. Reads the entities, no store and
+    /// no read.
+    pub fn waiting(&self, cx: &gpui::App) -> Option<start_wait::Waiting> {
+        start_wait::waiting(self.secrets_start, self.base_start, cx)
     }
 
     /// Attaches a detached session of `host`'s terminal server: its replay,
@@ -2105,7 +2119,7 @@ fn default_program(args: &[String]) -> (String, Vec<String>) {
 }
 
 /// The whole environment of a local server session's program: `base` (the
-/// start's base environment, [`start_base::BaseSource`]) with `request`'s own
+/// start's base environment, which the start waited for: [`start_base`]) with `request`'s own
 /// entries (what [`spawn_request`] put there: [`crate::session_env::child_env`],
 /// the terminal defaults and the profile's `env`) laid over it. The server
 /// adds nothing, so this is what the program sees. Variables that aren't
@@ -2122,26 +2136,6 @@ pub(crate) fn with_local_env(
     let own = std::mem::take(&mut request.env).into_iter().collect();
     request.env = crate::session_env::merged_env(base, own, crate::session_env::LOCAL_ENV_IGNORES_CASE);
     request
-}
-
-/// What the thread that starts a local session does with its `request`:
-/// reads the base environment from `source` and lays the request's entries
-/// over it ([`with_local_env`]). When the user's current variables couldn't
-/// be read, the program gets Brindle's own environment, and `note` is told
-/// why, to show on the tab (OpenSpec change `windows-env-from-registry`,
-/// decision 4).
-#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
-pub(crate) fn on_session_thread(
-    request: crate::server::client::SpawnRequest,
-    source: &start_base::BaseSource,
-    host: &Host,
-    note: impl FnOnce(&str),
-) -> crate::server::client::SpawnRequest {
-    let crate::session_env::LocalBase { vars, failed } = source.read_for(host);
-    if let Some(error) = &failed {
-        note(&crate::session_env::base_failed_line(error));
-    }
-    with_local_env(request, vars)
 }
 
 /// How lines are joined in text copied from the grid: what the platform's
@@ -2577,7 +2571,8 @@ mod tests {
 
         // On its thread, over the real base: this machine's `PATH`, by any
         // case (Windows names it `Path`), and the profile's entry.
-        let sent = on_session_thread(request, &start_base::BaseSource::real(), &Host::Local, |text| panic!("noted: {text}"));
+        let base = start_base::BaseSource::real().read().expect("this machine's base");
+        let sent = with_local_env(request, base.vars);
         let path = |mut vars: Box<dyn Iterator<Item = (String, String)> + '_>| {
             vars.find(|(name, _)| name.eq_ignore_ascii_case("PATH")).map(|(_, value)| value)
         };
@@ -2585,49 +2580,19 @@ mod tests {
         assert_eq!(sent.env.get("FROM_THE_PROFILE").map(String::as_str), Some("1"));
     }
 
-    /// Decisions 2 and 4: the base comes from the source on the thread, the
-    /// request's entries go over it, and a base that couldn't be read is
-    /// Brindle's own environment, with the reason told for the tab.
+    /// Decision 2: the request's entries go over the base the start waited
+    /// for.
     #[cfg(any(target_os = "linux", windows))]
     #[test]
-    fn a_start_on_its_thread_lays_its_entries_over_the_base_and_tells_why_one_fell_back() {
-        use crate::session_env::{BaseEnvError, LocalBase};
-        use start_base::BaseSource;
-        let os = |pairs: &[(&str, &str)]| -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-            pairs.iter().map(|(k, v)| (k.into(), v.into())).collect()
-        };
+    fn a_start_lays_its_entries_over_the_base() {
+        use crate::session_env::LocalBase;
         let profile = Profile { env: [("MODE".into(), "profile".into())].into(), ..Profile::default_shell() };
-        let request = || spawn_request(&profile, &Host::Local, None, None, &Config::default(), None).0;
-
-        let read = BaseSource::standing_in(|| LocalBase::of(vec![("FROM_BASE".into(), "1".into()), ("MODE".into(), "base".into())]));
-        let mut told = Vec::new();
-        let sent = on_session_thread(request(), &read, &Host::Local, |text| told.push(text.to_owned()));
+        let request = spawn_request(&profile, &Host::Local, None, None, &Config::default(), None).0;
+        let base = LocalBase::of(vec![("FROM_BASE".into(), "1".into()), ("MODE".into(), "base".into())]);
+        let sent = with_local_env(request, base.vars);
         assert_eq!(sent.env.get("FROM_BASE").map(String::as_str), Some("1"));
         assert_eq!(sent.env.get("MODE").map(String::as_str), Some("profile"), "the profile over the base");
         assert_eq!(sent.env.get("TERM").map(String::as_str), Some("xterm-256color"));
-        assert!(told.is_empty(), "{told:?}");
-
-        let failing = BaseSource::standing_in(move || LocalBase {
-            vars: os(&[("OWN", "launch")]),
-            failed: Some(BaseEnvError::Token(std::io::Error::other("access is denied"))),
-        });
-        let sent = on_session_thread(request(), &failing, &Host::Local, |text| told.push(text.to_owned()));
-        assert_eq!(sent.env.get("OWN").map(String::as_str), Some("launch"), "Brindle's own environment");
-        assert_eq!(sent.env.get("MODE").map(String::as_str), Some("profile"));
-        assert_eq!(
-            told,
-            ["couldn't read your current environment variables, so this program got Brindle's own: \
-              opening the process token failed: access is denied"]
-        );
-
-        // Nothing is read for another machine's start.
-        let never = BaseSource::standing_in(|| panic!("a remote start reads no local base"));
-        let remote = Host::named(
-            "A8",
-            crate::config::RemoteTarget::Ssh { host: "A8".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() },
-        );
-        let sent = on_session_thread(request(), &never, &remote, |text| panic!("noted: {text}"));
-        assert_eq!(sent.env.get("MODE").map(String::as_str), Some("profile"));
     }
 
     /// What reaches the event task through a listener: its waiting merged

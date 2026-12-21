@@ -16,6 +16,9 @@ use crate::terminal::Sink;
 mod a11y;
 /// The window's agent zones, over fake requests or a real core (task 4.2).
 mod agents;
+/// A start that waits while the Windows environment can't be read
+/// (`windows-env-from-registry` 2.3).
+mod base_env;
 /// The window's fed terminals: program output through a session's sink
 /// (task 5.2).
 mod fed;

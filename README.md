@@ -792,8 +792,11 @@ variable that only Brindle should set, put it in a profile's `env` or, for a
 key, in [Secrets](#secrets). Brindle's terminal defaults (`TERM`,
 `COLORTERM`, `TERM_PROGRAM`, and `TERM_PROGRAM_VERSION`), the profile's
 `env`, and its secrets go over your variables. If Windows can't build the
-block, the program gets the environment Brindle was launched with and the tab
-says so on a line of its own. A profile's bare `command` (`pwsh.exe`, an
+block, nothing starts: the tab, split, or agent zone (a restored tab and
+Continue conversation too) shows why with a Check again button, and its
+program starts once a read works, in every window that waits. It never runs
+with the environment Brindle was launched with; a start that also waits for
+[Secrets](#secrets) shows that first. A profile's bare `command` (`pwsh.exe`, an
 agent's `claude`) is found on that same `Path`, so a program that only the
 `PATH` of the shell or CI step that launched Brindle names isn't found: put its
 directory in your user `Path`, or give the profile the program's full path.
