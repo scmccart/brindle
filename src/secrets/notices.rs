@@ -5,7 +5,8 @@
 //! Pure.
 
 use super::lock::{Unavailable, UnlockFailure, WindowWarning};
-use super::plan::{Unset, UnsetReason};
+use super::names::EnvVar;
+use super::plan::{Unset, UnsetReason, WaitReason};
 
 /// Why the store isn't there, in words.
 pub fn unavailable_reason(why: &Unavailable) -> String {
@@ -54,14 +55,69 @@ fn reason_part(same: &[&Unset], reason: &UnsetReason) -> String {
     }
 }
 
+/// What a zone's waiting overlay says (OpenSpec change
+/// `secrets-editors-and-global-switch`, decision 3): a title, and a line
+/// naming the variables it waits for and why. Never a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingText {
+    pub title: &'static str,
+    pub description: String,
+}
+
+/// What a waiting overlay offers: its one action, or none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitAction {
+    /// Locked: Unlock, [`crate::secrets::Secrets::ask_unlock`].
+    Unlock,
+    /// No store, for a reason that can pass: Check again,
+    /// [`crate::secrets::Secrets::ask_recheck`].
+    CheckAgain,
+    /// An unlock is in progress.
+    None,
+}
+
+impl WaitAction {
+    /// The action's button label, if it has one.
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            Self::Unlock => Some("Unlock"),
+            Self::CheckAgain => Some("Check again"),
+            Self::None => None,
+        }
+    }
+}
+
+/// The action a waiting zone's overlay offers while it waits for `reason`.
+pub fn wait_action(reason: &WaitReason) -> WaitAction {
+    match reason {
+        WaitReason::Locked => WaitAction::Unlock,
+        WaitReason::Unavailable(_) => WaitAction::CheckAgain,
+        WaitReason::Unlocking => WaitAction::None,
+    }
+}
+
+/// The overlay's words for a start waiting for `vars`, for `reason`.
+pub fn waiting_text(vars: &[EnvVar], reason: &WaitReason) -> WaitingText {
+    let names = vars.iter().map(EnvVar::as_str).collect::<Vec<_>>().join(", ");
+    let (title, why) = match reason {
+        WaitReason::Locked => ("Waiting for secrets", "secrets are locked".to_string()),
+        WaitReason::Unlocking => ("Waiting for the unlock", "an unlock is in progress".to_string()),
+        WaitReason::Unavailable(why) => {
+            ("The secret store isn't available", format!("the secret store isn't available ({})", unavailable_reason(why)))
+        }
+    };
+    let verb = if vars.len() == 1 { "comes" } else { "come" };
+    WaitingText { title, description: format!("{names} {verb} from a secret, and {why}. It starts once the secret can be read.") }
+}
+
 /// The window warning's text.
 pub fn warning_text(warning: &WindowWarning) -> String {
     match warning {
         WindowWarning::Locked(None | Some(UnlockFailure::Dismissed)) => {
-            "Secrets are locked: programs start without them until they are unlocked".into()
+            "Secrets are locked: programs that need them wait until they are unlocked".into()
         }
         WindowWarning::Locked(Some(UnlockFailure::Failed(cause))) => {
-            format!("Secrets are locked (the unlock failed: {cause}): programs start without them until they are unlocked")
+            format!("Secrets are locked (the unlock failed: {cause}): programs that need them wait until they are unlocked")
         }
         WindowWarning::Unavailable(why) if why.passes() => format!(
             "Secrets aren't available: {}; programs start without them until a start or Unlock finds the store",
@@ -112,11 +168,33 @@ mod tests {
         assert_eq!(unset_line(&[]), None);
     }
 
+    /// The overlay names each variable and why, and its action follows the
+    /// reason alone (`secrets`' "The waiting overlay").
+    #[test]
+    fn the_waiting_overlay_names_the_variables_and_offers_the_action_of_its_reason() {
+        let vars = [EnvVar::parse("OPENAI_API_KEY").unwrap(), EnvVar::parse("GITHUB_TOKEN").unwrap()];
+        let locked = waiting_text(&vars, &WaitReason::Locked);
+        assert_eq!(locked.title, "Waiting for secrets");
+        assert!(locked.description.starts_with("OPENAI_API_KEY, GITHUB_TOKEN come from a secret"), "{}", locked.description);
+        assert!(locked.description.contains("secrets are locked"), "{}", locked.description);
+        assert_eq!(wait_action(&WaitReason::Locked), WaitAction::Unlock);
+        let one = waiting_text(&vars[..1], &WaitReason::Unlocking);
+        assert!(one.description.starts_with("OPENAI_API_KEY comes from"), "{}", one.description);
+        assert!(one.description.contains("unlock is in progress"), "{}", one.description);
+        assert_eq!(wait_action(&WaitReason::Unlocking), WaitAction::None);
+        assert_eq!(WaitAction::None.label(), None);
+        let gone = WaitReason::Unavailable(Unavailable::NoSecretService);
+        let text = waiting_text(&vars, &gone);
+        assert!(text.description.contains("no program provides the Secret Service"), "{}", text.description);
+        assert_eq!(wait_action(&gone), WaitAction::CheckAgain);
+        assert_eq!((WaitAction::Unlock.label(), WaitAction::CheckAgain.label()), (Some("Unlock"), Some("Check again")));
+    }
+
     #[test]
     fn the_window_warning_says_locked_or_why_there_is_no_store() {
         assert_eq!(
             warning_text(&WindowWarning::Locked(Some(UnlockFailure::Dismissed))),
-            "Secrets are locked: programs start without them until they are unlocked"
+            "Secrets are locked: programs that need them wait until they are unlocked"
         );
         assert_eq!(warning_text(&WindowWarning::Locked(None)), warning_text(&WindowWarning::Locked(Some(UnlockFailure::Dismissed))));
         let failed = warning_text(&WindowWarning::Locked(Some(UnlockFailure::Failed("bus".into()))));

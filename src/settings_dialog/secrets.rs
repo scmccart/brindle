@@ -1,9 +1,10 @@
 //! The settings dialog's Secrets section, the view half (OpenSpec change
 //! `env-secrets`, tasks 6.2): the secrets as an `ItemGroup` listbox of
 //! `Item` options (the approved gap G34, `ui/README.md`) with a
-//! `Badge::destructive` "missing" for a mapped name the store lacks, an
-//! `Empty` when there are none, `Alert`s for a store that is locked,
-//! unavailable or unreadable, the "Global mappings" `Field`, and two modal
+//! `Badge::destructive` "missing" for a mapped name the store lacks, a
+//! Global `Switch` in each row's actions, an `Empty` when there are none,
+//! `Alert`s for a store that is locked (with Unlock), unavailable (with
+//! Check again) or unreadable, and two modal
 //! `Dialog`s: the Set and Replace form (a `Field` per input, the value in a
 //! masked `Input`, gap G-S1) and the delete confirmation. It composes
 //! `brindle-ui` components and sets no styling of its own (`design R5`,
@@ -31,9 +32,9 @@ use gpui::{
 };
 
 use brindle_ui::{
-    Alert, AlertVariant, Badge, Button, ButtonVariant, Dialog, Empty, Field as UiField, FieldDescription, FieldError,
-    FieldLabel, FocusStops, HitTargetExt as _, Input, Item, ItemGroup, ItemOption, ItemSize, ItemVariant, TextInput,
-    TextInputEvent,
+    Alert, AlertAction, AlertVariant, Badge, Button, ButtonVariant, Dialog, Empty, Field as UiField, FieldDescription,
+    FieldError, FieldLabel, FocusStops, HitTargetExt as _, Input, Item, ItemGroup, ItemOption, ItemSize, ItemVariant,
+    Switch, TextInput, TextInputEvent,
 };
 
 use super::secrets_model::{self, Dialog as Open, FormProblem, ListFor, Row, StoreSync, StoreView};
@@ -44,8 +45,10 @@ use crate::secrets::lock::{Held, LockState, Unavailable};
 use crate::secrets::names::{SecretName, SecretValue};
 use crate::secrets::store::{Store, StoreError};
 
-/// The "Global mappings" field's name, which the dump's `field=` reports.
-pub const GLOBAL: &str = "Global mappings";
+/// The selected row's Global switch, which the dump's `field=` reports.
+pub const GLOBAL: &str = "Global";
+/// The locked alert's action: its key and its hit target's label.
+const UNLOCK_KEY: &str = "Unlock";
 /// The Set form's name field.
 const FORM_NAME: &str = "Secret name";
 /// The form's value field, masked.
@@ -407,14 +410,11 @@ async fn on_open_store<T: Send + 'static>(
 // ---- the section ------------------------------------------------------------
 
 impl SettingsDialog {
-    /// The section's stops after the list: the Global mappings input.
-    pub(super) fn secrets_field_stops(&self, cx: &App) -> Vec<FocusHandle> {
-        vec![self.secrets_input.focus_handle(cx)]
-    }
-
-    /// Whether the Global mappings input has focus.
-    pub(super) fn secrets_input_focused(&self, window: &Window, cx: &App) -> bool {
-        self.secrets_input.read(cx).is_focused(window)
+    /// The section's stops after the list: the selected row's Global
+    /// switch, while that row has one that works.
+    pub(super) fn secrets_field_stops(&self, _: &App) -> Vec<FocusHandle> {
+        let enabled = self.model.secrets.selected_row().is_some_and(|row| row.global_blocked().is_none());
+        if enabled && self.model.secrets.read_only().is_none() { vec![self.secret_global_focus.clone()] } else { Vec::new() }
     }
 
     /// Whether one of the section's dialogs is open.
@@ -440,19 +440,13 @@ impl SettingsDialog {
         self.secret_form.view().map(|form| form.read(cx).describe(cx))
     }
 
-    /// Enter in the Global mappings input saves it.
-    pub(super) fn confirm_secrets_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.model.section() != Section::Secrets || !self.secrets_input_focused(window, cx) {
-            return false;
-        }
-        self.save_global_secrets(window, cx);
-        true
-    }
-
-    /// Writes the Global mappings field to the config.
-    pub(super) fn save_global_secrets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.model.secrets.save_global() {
-            Ok(step) => self.step(step, window, cx),
+    /// A row's Global switch was turned `on` or off: written at once.
+    fn set_global_secret(&mut self, name: SecretName, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.model.secrets.set_global(&name, on) {
+            Ok(step) => {
+                self.model.error = None;
+                self.step(step, window, cx);
+            }
             Err(why) => {
                 self.model.error = Some(why);
                 self.changed(window, cx);
@@ -460,13 +454,8 @@ impl SettingsDialog {
         }
     }
 
-    /// Shows the model's Global mappings text in its input, and keeps the
-    /// section's dialogs in step with the model.
+    /// Keeps the section's dialogs in step with the model.
     pub(super) fn sync_secrets_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.model.secrets.global_text().to_string();
-        if self.secrets_input.read(cx).text() != text {
-            self.secrets_input.update(cx, |input, cx| input.set_text(&text, cx));
-        }
         match self.model.secrets.dialog().clone() {
             Open::None => {
                 self.secret_form.close(window, cx);
@@ -659,7 +648,7 @@ impl SettingsDialog {
                     | StoreView::Unlisted(_)
                     | StoreView::Unavailable(_)
                     | StoreView::Failed(_) => {
-                        "Set a secret, then map a variable to its name in a profile, a remote, or the global mappings."
+                        "Set a secret, then map a variable to its name in a profile or a remote, or turn on its Global switch."
                     }
                 })
                 .into_any_element()
@@ -667,11 +656,21 @@ impl SettingsDialog {
             ItemGroup::new("secret-list").size(ItemSize::Sm).listbox("Secrets").children(items).into_any_element()
         };
 
+        // The Unlock is the alert's own action (OpenSpec change
+        // `secrets-editors-and-global-switch`, decision 8), keyed as the
+        // pointer steps name it.
+        let unlock = |alert: Alert, label: &'static str, cx: &mut Context<Self>| {
+            alert
+                .action(AlertAction::new(label).key(UNLOCK_KEY))
+                .hit_targets(|_| field_name(UNLOCK_KEY))
+                .on_action(cx.listener(|this, _: &brindle_ui::ItemKey, window, cx| this.unlock_secrets(window, cx)))
+        };
         let notice = match state.store() {
-            StoreView::Unavailable(_) => state.unavailable().map(|why| {
-                Alert::new("secrets-unavailable", "The secret store isn't available")
+            StoreView::Unavailable(why) => state.unavailable().map(|reason| {
+                let alert = Alert::new("secrets-unavailable", "The secret store isn't available")
                     .variant(AlertVariant::Destructive)
-                    .description(why)
+                    .description(reason);
+                if why.passes() { unlock(alert, "Check again", cx) } else { alert }
             }),
             StoreView::Failed(why) => Some(
                 Alert::new("secrets-failed", "The secrets couldn't be listed")
@@ -680,33 +679,24 @@ impl SettingsDialog {
             ),
             // Locked with a Brindle secret held: writes wait for Unlock.
             // With none, nothing to unlock: Set's Save asks for it.
-            StoreView::Locked(held) if !held.is_empty() => Some(
+            StoreView::Locked(held) if !held.is_empty() => Some(unlock(
                 Alert::new("secrets-locked", "Secrets are locked")
-                    .description("Programs start without them. Unlock to set, replace or delete secrets, and to give them to the next start."),
-            ),
+                    .description("Programs that need them wait. Unlock to set, replace or delete secrets, and to give them to the next start."),
+                "Unlock",
+                cx,
+            )),
             // Not listed while locked (review S5): held by the saved flag
             // or the config.
-            StoreView::Unlisted(Held::Secrets) => Some(
+            StoreView::Unlisted(Held::Secrets) => Some(unlock(
                 Alert::new("secrets-locked", "Secrets are locked")
-                    .description("Programs start without them. Unlock to see, set, replace or delete secrets, and to give them to the next start."),
-            ),
+                    .description("Programs that need them wait. Unlock to see, set, replace or delete secrets, and to give them to the next start."),
+                "Unlock",
+                cx,
+            )),
             StoreView::Locked(_) | StoreView::Unlisted(Held::Empty | Held::Unknown) => None,
             StoreView::Unlocking => Some(Alert::new("secrets-unlocking", "Waiting for the unlock prompt")),
             StoreView::Reading | StoreView::Listed(_) => None,
         };
-
-        let invalid = state.global_result().err();
-        let global = UiField::new()
-            .child(FieldLabel::new(GLOBAL))
-            .child(
-                div()
-                    .child(Input::new(&self.secrets_input).invalid(invalid.is_some() && state.global_dirty()))
-                    .hit_target(field_name(GLOBAL)),
-            )
-            .child(FieldDescription::new(
-                "VAR=secret-name …, for every program Brindle starts. A profile's or a remote's own mappings win. Saved with Save.",
-            ))
-            .children(invalid.filter(|_| state.global_dirty()).map(FieldError::new));
 
         let outline = ButtonVariant::Outline;
         let buttons = div()
@@ -721,11 +711,7 @@ impl SettingsDialog {
             .child(self.button(Btn::Delete, "Delete (d)", ButtonVariant::Destructive, cx, |this, window, cx| {
                 this.list_op(super::ListOp::Delete, window, cx)
             }))
-            .child(self.button(Btn::Unlock, "Unlock", outline, cx, |this, window, cx| this.unlock_secrets(window, cx)))
-            .child(div().flex_1())
-            .child(self.button(Btn::Save, "Save", ButtonVariant::Default, cx, |this, window, cx| {
-                this.save_global_secrets(window, cx)
-            }));
+            ;
 
         div()
             .flex()
@@ -751,7 +737,6 @@ impl SettingsDialog {
                 window,
                 cx,
             ))
-            .child(global)
             .child(buttons)
             .into_any_element()
     }
@@ -769,7 +754,8 @@ impl SettingsDialog {
             .title(name.clone())
             .description(mapped)
             .option(option)
-            .when(row.missing, |item| item.action(Badge::destructive("missing")));
+            .when(row.missing, |item| item.action(Badge::destructive("missing")))
+            .action(self.global_switch(ix, &row, selected, cx));
         div()
             .id(("secret", ix))
             .flex_none()
@@ -786,11 +772,17 @@ impl SettingsDialog {
             .into_any_element()
     }
 
-    /// The Global mappings input's events.
-    pub(super) fn secrets_input_changed(&mut self, cx: &mut Context<Self>) {
-        let text = self.secrets_input.read(cx).text().to_string();
-        self.model.secrets.set_global_text(&text);
-        self.model.error = None;
-        cx.notify();
+    /// A row's Global switch: on while `global_secrets` lists the name;
+    /// disabled, saying why, for a name that isn't a variable name. The
+    /// selected row's is the section's Tab stop.
+    fn global_switch(&self, ix: usize, row: &Row, selected: bool, cx: &mut Context<Self>) -> AnyElement {
+        let name = row.name.clone();
+        let blocked = row.global_blocked().is_some() || self.model.secrets.read_only().is_some();
+        let switch = Switch::new(("secret-global", ix), format!("Global: {}", row.name), row.global)
+            .description(row.global_blocked())
+            .disabled(blocked)
+            .when(selected, |switch| switch.focus(&self.secret_global_focus))
+            .on_click(cx.listener(move |this, on: &bool, window, cx| this.set_global_secret(name.clone(), *on, window, cx)));
+        div().child(switch).hit_target(field_name(&format!("Global {}", row.name))).into_any_element()
     }
 }

@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use super::lock::Unavailable;
+use super::lock::{Held, LockState, Seen, Unavailable, held_of};
 use super::names::{EnvVar, SecretMap, SecretName, SecretValue};
 use super::store::StoreError;
 
@@ -185,6 +185,72 @@ pub fn without(wanted: &[(EnvVar, SecretName)], reason: &UnsetReason) -> Resolve
     Resolved { env: Vec::new(), unset }
 }
 
+/// Why a start that needs a secret waits instead of starting
+/// (OpenSpec change `secrets-editors-and-global-switch`, decision 1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitReason {
+    /// Secrets are locked, and the store holds a Brindle secret an unlock
+    /// would give.
+    Locked,
+    /// An unlock (or a check an Unlock started) is in progress.
+    Unlocking,
+    /// There is no store, for a reason that can pass, while a Brindle
+    /// secret is known to be held.
+    Unavailable(Unavailable),
+}
+
+/// What a start that wants secrets does in a lock state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Gate {
+    /// Read the store now, without a prompt (a store that is open, or
+    /// whose lock isn't known to hold anything yet: what the read finds
+    /// settles it, [`held_back`]).
+    Read,
+    /// Hold the start until the store can give its secrets.
+    Wait(WaitReason),
+    /// Go without, saying why: there is no store on this platform.
+    Without(UnsetReason),
+}
+
+/// What a start does in `state`. `wants_secrets` is whether it wants any;
+/// `flag` is the saved "holds a Brindle secret" flag, which says whether a
+/// store that isn't there held one ([`held_of`]: with no flag, a mapped
+/// secret counts as held).
+pub fn gate(state: &LockState, wants_secrets: bool, flag: Option<bool>) -> Gate {
+    if !wants_secrets {
+        return Gate::Read;
+    }
+    let held_when_gone = held_of(Seen::Locked { flag }, true) == Held::Secrets;
+    match state {
+        LockState::Locked { held: Held::Secrets } => Gate::Wait(WaitReason::Locked),
+        LockState::Unlocking { held: Held::Secrets } => Gate::Wait(WaitReason::Unlocking),
+        LockState::Locked { held: Held::Empty | Held::Unknown }
+        | LockState::Unlocking { held: Held::Empty | Held::Unknown }
+        | LockState::Unlocked { .. }
+        | LockState::CheckingFirst => Gate::Read,
+        LockState::Unavailable(why) | LockState::Finding(why) if !why.passes() => {
+            Gate::Without(UnsetReason::Unavailable(why.clone()))
+        }
+        LockState::Unavailable(why) if held_when_gone => Gate::Wait(WaitReason::Unavailable(why.clone())),
+        LockState::Finding(_) if held_when_gone => Gate::Wait(WaitReason::Unlocking),
+        // Not held: a read checks for the store first, and goes without if
+        // it still isn't there.
+        LockState::Unavailable(_) | LockState::Finding(_) => Gate::Read,
+    }
+}
+
+/// Whether a read's `resolved` leaves the start waiting: the store was found
+/// locked (an unlock would give the secret), or isn't there for a reason
+/// that can pass while a Brindle secret is held (`flag`, as [`gate`]).
+pub fn held_back(resolved: &Resolved, flag: Option<bool>) -> Option<WaitReason> {
+    let held_when_gone = held_of(Seen::Locked { flag }, true) == Held::Secrets;
+    resolved.unset.iter().find_map(|unset| match &unset.reason {
+        UnsetReason::Locked => Some(WaitReason::Locked),
+        UnsetReason::Unavailable(why) if why.passes() && held_when_gone => Some(WaitReason::Unavailable(why.clone())),
+        UnsetReason::Unavailable(_) | UnsetReason::NotInStore | UnsetReason::Unreadable(_) => None,
+    })
+}
+
 /// The distinct secrets `wanted` names, to look up once each.
 pub fn secrets_of<'a>(wanted: impl IntoIterator<Item = &'a (EnvVar, SecretName)>) -> Vec<SecretName> {
     let mut names: Vec<SecretName> = wanted.into_iter().map(|(_, name)| name.clone()).collect();
@@ -314,6 +380,83 @@ mod tests {
         let gone = BTreeMap::from([(name("a"), Lookup::NoStore(Unavailable::NoSecretService))]);
         let resolved = resolve(&plan.wanted, &gone);
         assert_eq!(resolved.unset[0].reason, UnsetReason::Unavailable(Unavailable::NoSecretService));
+    }
+
+    const EVERY_HELD: [Held; 3] = [Held::Unknown, Held::Empty, Held::Secrets];
+
+    /// `secrets`' "A start waits while secrets are locked": each lock state
+    /// with each held knowledge, for a start that wants a secret.
+    #[test]
+    fn a_start_waits_only_where_an_unlock_would_give_its_secret() {
+        for held in EVERY_HELD {
+            let waits = held == Held::Secrets;
+            assert_eq!(
+                gate(&LockState::Locked { held }, true, None),
+                if waits { Gate::Wait(WaitReason::Locked) } else { Gate::Read },
+                "locked, {held:?}"
+            );
+            assert_eq!(
+                gate(&LockState::Unlocking { held }, true, None),
+                if waits { Gate::Wait(WaitReason::Unlocking) } else { Gate::Read },
+                "unlocking, {held:?}"
+            );
+            assert_eq!(gate(&LockState::Unlocked { held }, true, None), Gate::Read, "unlocked, {held:?}");
+        }
+        assert_eq!(gate(&LockState::CheckingFirst, true, None), Gate::Read);
+    }
+
+    /// A start that wants no secret never waits, whatever the lock says.
+    #[test]
+    fn a_start_that_wants_nothing_reads_nothing_and_never_waits() {
+        for state in [HELD_STATE, LockState::Unavailable(Unavailable::NoSecretService), LockState::Unavailable(Unavailable::Unsupported)] {
+            assert_eq!(gate(&state, false, Some(true)), Gate::Read);
+        }
+    }
+
+    /// `secrets`' "No store": a reason that can pass waits while a secret
+    /// is held (the flag says so, or says nothing and a secret is mapped),
+    /// and reads (checking first) when the flag says none; a platform with
+    /// no store goes without.
+    #[test]
+    fn an_absent_store_waits_only_for_a_reason_that_passes_while_a_secret_is_held() {
+        for why in [Unavailable::NoSecretService, Unavailable::NoWindowsHello, Unavailable::StoreFailed("x".into())] {
+            for (flag, waits) in [(Some(true), true), (None, true), (Some(false), false)] {
+                let expected = if waits { Gate::Wait(WaitReason::Unavailable(why.clone())) } else { Gate::Read };
+                assert_eq!(gate(&LockState::Unavailable(why.clone()), true, flag), expected, "{why:?} {flag:?}");
+                let finding = if waits { Gate::Wait(WaitReason::Unlocking) } else { Gate::Read };
+                assert_eq!(gate(&LockState::Finding(why.clone()), true, flag), finding, "finding {why:?} {flag:?}");
+            }
+        }
+        for flag in [None, Some(true), Some(false)] {
+            let without = Gate::Without(UnsetReason::Unavailable(Unavailable::Unsupported));
+            assert_eq!(gate(&LockState::Unavailable(Unavailable::Unsupported), true, flag), without);
+            assert_eq!(gate(&LockState::Finding(Unavailable::Unsupported), true, flag), without);
+        }
+    }
+
+    const HELD_STATE: LockState = LockState::Locked { held: Held::Secrets };
+
+    /// A read that found the store locked leaves the start waiting, and so
+    /// does one that found no store for a reason that passes while a secret
+    /// is held; a missing or unreadable secret never does. A missing secret
+    /// in an unlocked store reads (`configuration`'s "missing" line).
+    #[test]
+    fn a_read_that_found_the_store_locked_or_gone_leaves_the_start_waiting() {
+        let wanted = vec![(EnvVar::parse("A").unwrap(), name("a"))];
+        let locked = resolve(&wanted, &BTreeMap::from([(name("a"), Lookup::Locked)]));
+        assert_eq!(held_back(&locked, Some(false)), Some(WaitReason::Locked));
+        let gone = without(&wanted, &UnsetReason::Unavailable(Unavailable::NoWindowsHello));
+        assert_eq!(held_back(&gone, Some(true)), Some(WaitReason::Unavailable(Unavailable::NoWindowsHello)));
+        assert_eq!(held_back(&gone, None), Some(WaitReason::Unavailable(Unavailable::NoWindowsHello)));
+        assert_eq!(held_back(&gone, Some(false)), None);
+        let unsupported = without(&wanted, &UnsetReason::Unavailable(Unavailable::Unsupported));
+        assert_eq!(held_back(&unsupported, Some(true)), None);
+        let missing = resolve(&wanted, &BTreeMap::from([(name("a"), Lookup::Missing)]));
+        assert_eq!(held_back(&missing, Some(true)), None);
+        let unreadable = resolve(&wanted, &BTreeMap::from([(name("a"), Lookup::Unreadable("x".into()))]));
+        assert_eq!(held_back(&unreadable, Some(true)), None);
+        let found = resolve(&wanted, &BTreeMap::from([(name("a"), Lookup::Found(SecretValue::new("v".into())))]));
+        assert_eq!(held_back(&found, Some(true)), None);
     }
 
     #[test]

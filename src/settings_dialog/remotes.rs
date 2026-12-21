@@ -927,7 +927,7 @@ impl RemotesState {
             | ConfigEdit::MoveProfile { .. }
             | ConfigEdit::SetFonts(_)
             | ConfigEdit::SetClipboard(_)
-            | ConfigEdit::SaveSecrets { .. } => {}
+            | ConfigEdit::SetGlobalSecret { .. } => {}
         }
     }
 
@@ -949,7 +949,6 @@ impl RemotesState {
             | Btn::Keep
             | Btn::ConfirmDelete
             | Btn::Clear
-            | Btn::Unlock
             | Btn::Discard => true,
         }
     }

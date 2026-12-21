@@ -99,31 +99,12 @@ pub enum ConfigEdit {
     SetFonts(Vec<FontChange>),
     /// The Clipboard section's changed settings, in this order.
     SetClipboard(Vec<ClipboardChange>),
-    /// A scope's `secrets` table (OpenSpec change `env-secrets`), variable
-    /// to secret name. `opened` is the table as the editor read it: a save
-    /// writes only the entries that differ from it, so the others keep
-    /// their comments. The settings' Secrets section sends the global one;
-    /// [`ConfigEdit::SaveProfile`] and [`ConfigEdit::SaveRemote`] write their
-    /// own scope's `secrets` with the rest of the table.
-    SaveSecrets { scope: SecretsScope, opened: BTreeMap<String, String>, secrets: BTreeMap<String, String> },
-}
-
-/// Whose `secrets` table [`ConfigEdit::SaveSecrets`] writes.
-#[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "a remote's and a profile's tables are written by their editors' saves (`upsert_remote`, `upsert_profile`); only the global one is sent on its own"
-    )
-)]
-pub enum SecretsScope {
-    /// The top-level `[secrets]`.
-    Global,
-    /// `[remotes.<name>]`'s.
-    Remote(String),
-    /// The profile's at this place.
-    Profile(ProfileRef),
+    /// One name's Global switch in the Secrets section (OpenSpec change
+    /// `secrets-editors-and-global-switch`): the top-level `global_secrets`
+    /// lists `name` or doesn't, the rest of the list and the file's comments
+    /// kept. A remote's and a profile's `secrets` are written with the rest
+    /// of their own tables ([`ConfigEdit::SaveRemote`], [`ConfigEdit::SaveProfile`]).
+    SetGlobalSecret { name: String, on: bool },
 }
 
 /// What saving a profile does to `default_profile`.
@@ -211,48 +192,59 @@ impl ConfigEdit {
                     set_clipboard(doc, *change);
                 }
             }
-            ConfigEdit::SaveSecrets { scope, opened, secrets } => write_secrets(doc, scope, opened, secrets)?,
+            ConfigEdit::SetGlobalSecret { name, on } => set_global_secret(doc, name, *on),
         }
         Ok(Applied::Done)
     }
 }
 
-/// Writes `scope`'s `secrets` table: the entries of `new`, those of
-/// `opened` it no longer has removed and only the changed ones set, so
-/// untouched entries keep their comments. A new global table is a
-/// `[secrets]` table; a remote's or a profile's is inline. A table left
-/// empty is removed.
-pub fn write_secrets(
-    doc: &mut DocumentMut,
-    scope: &SecretsScope,
-    opened: &BTreeMap<String, String>,
-    new: &BTreeMap<String, String>,
-) -> Result<(), String> {
-    let value = |name: &String| Value::from(name.as_str());
-    let table: &mut dyn TableLike = match scope {
-        SecretsScope::Global => {
-            let root = doc.as_table_mut();
-            if !new.is_empty() && !root.get("secrets").is_some_and(Item::is_table_like) {
-                let mut fresh = Table::new();
-                for (var, name) in new {
-                    fresh.insert(var, Item::Value(value(name)));
-                }
-                root.insert("secrets", Item::Table(fresh));
-                return Ok(());
-            }
-            root
+/// Whether `key`'s line holds a comment: above the key, after its value, or
+/// inside its array.
+fn has_comment(table: &dyn TableLike, key: &str) -> bool {
+    let commented = |text: Option<&str>| text.is_some_and(|text| text.contains('#'));
+    let above = table.key(key).and_then(|key| key.leaf_decor().prefix().and_then(|p| p.as_str()));
+    let value = table.get(key).and_then(Item::as_value);
+    let after = value.and_then(|value| value.decor().suffix().and_then(|s| s.as_str()));
+    let inside = value.and_then(Value::as_array).and_then(|array| array.trailing().as_str());
+    [above, after, inside].into_iter().any(commented)
+}
+
+/// Lists `name` in the top-level `global_secrets`, or takes it out: the other
+/// entries keep their places and comments. A list left empty goes, as a
+/// table of secrets does.
+pub fn set_global_secret(doc: &mut DocumentMut, name: &str, on: bool) {
+    let root = doc.as_table_mut();
+    let Some(array) = root.get_mut("global_secrets").and_then(Item::as_value_mut).and_then(Value::as_array_mut) else {
+        if on {
+            let mut list = Array::new();
+            list.push(name);
+            set_value(root, "global_secrets", Value::Array(list));
         }
-        SecretsScope::Remote(name) => remotes_table_mut(doc)
-            .get_mut(name)
-            .and_then(Item::as_table_like_mut)
-            .ok_or_else(|| format!("no remote named {name:?}"))?,
-        SecretsScope::Profile(at) => {
-            materialize_implicit(doc);
-            profile_at(doc, at)?
-        }
+        return;
     };
-    write_entries(table, "secrets", Some(opened), new, value);
-    Ok(())
+    let listed = array.iter().any(|entry| entry.as_str() == Some(name));
+    match (on, listed) {
+        (true, false) => {
+            // A comment after the last entry's comma stays with it: the new
+            // entry goes on the line below.
+            let comment = array.trailing().as_str().filter(|text| text.contains('#')).map(str::to_string);
+            let mut entry = Value::from(name);
+            if let Some(comment) = comment {
+                entry.decor_mut().set_prefix(format!("{comment}  "));
+                array.set_trailing("\n");
+            }
+            array.push_formatted(entry);
+        }
+        (false, true) => {
+            array.retain(|entry| entry.as_str() != Some(name));
+            // A list left empty goes, unless a comment is on it: the empty
+            // list keeps the comment where the person put it.
+            if array.is_empty() && !has_comment(root, "global_secrets") {
+                root.remove("global_secrets");
+            }
+        }
+        (true, true) | (false, false) => {}
+    }
 }
 
 /// Sets the top-level `theme`.
@@ -600,6 +592,27 @@ pub fn upsert_profile(
     Ok(())
 }
 
+/// `text` as a TOML basic string (`"…"` with escapes), whatever quotes it
+/// holds: what an environment value is written as, never in the single-quoted
+/// or triple-quoted forms `toml_edit` would pick for it.
+fn basic_string(text: &str) -> Value {
+    let mut written = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => written.push_str("\\\""),
+            '\\' => written.push_str("\\\\"),
+            '\n' => written.push_str("\\n"),
+            '\t' => written.push_str("\\t"),
+            '\r' => written.push_str("\\r"),
+            c if c.is_control() => written.push_str(&format!("\\u{:04X}", c as u32)),
+            c => written.push(c),
+        }
+    }
+    written.push('"');
+    // Parsed, so the value keeps the representation written here.
+    written.parse::<Value>().unwrap_or_else(|_| Value::from(text))
+}
+
 /// Writes the entries of `new` under `key`, those of `opened` it no longer
 /// has removed and only the changed ones set, through the table-like the
 /// file has (an inline table or a sub-table), so untouched entries keep
@@ -681,7 +694,7 @@ fn write_profile(table: &mut dyn TableLike, opened: Option<&Profile>, p: &Profil
     if changed(&|o| o.ask_cwd == p.ask_cwd) {
         set_or_remove(table, "ask_cwd", p.ask_cwd.key().map(Value::from));
     }
-    write_entries(table, "env", opened.map(|o| &o.env), &p.env, |v| Value::from(v.as_str()));
+    write_entries(table, "env", opened.map(|o| &o.env), &p.env, |v| basic_string(v));
     // The profile's own secrets, as its editor's Secrets field gives them
     // (`env-secrets` 6.3): the settings that differ from what it opened.
     let opened_secrets = opened.map(|o| o.secrets.map().to_strings());
@@ -981,19 +994,20 @@ pub fn named_remotes(doc: &DocumentMut) -> Result<NamedRemotes, Shape> {
         .collect())
 }
 
-/// The top-level `[secrets]` table (`env-secrets`), read on its own so an
-/// error elsewhere in the file doesn't hide it: none when the key is
-/// missing, or the reason it isn't mappings of variables to secret names.
-pub fn global_secrets(doc: &DocumentMut) -> Result<crate::config::SecretsTable, String> {
+/// The top-level `global_secrets` (OpenSpec change
+/// `secrets-editors-and-global-switch`), read on its own so an error
+/// elsewhere in the file doesn't hide it: none when the key is missing, or
+/// the reason it isn't a list of global secrets.
+pub fn global_secrets(doc: &DocumentMut) -> Result<crate::config::GlobalSecrets, String> {
     let root = root_table(doc).map_err(|shape| match shape {
         Shape::Unparsable(why) => why,
         Shape::NotAnArray(key) | Shape::NotATable(key) => format!("`{key}` has the wrong shape"),
     })?;
-    let Some(table) = root.get("secrets") else { return Ok(Default::default()) };
-    let table: crate::config::SecretsTable = table.clone().try_into().map_err(|e: toml::de::Error| e.message().to_string())?;
-    match table.problem() {
-        Some(problem) => Err(format!("[secrets]: {problem}")),
-        None => Ok(table),
+    let Some(list) = root.get("global_secrets") else { return Ok(Default::default()) };
+    let list: crate::config::GlobalSecrets = list.clone().try_into().map_err(|e: toml::de::Error| e.message().to_string())?;
+    match list.problem() {
+        Some((entry, problem)) => Err(format!("global_secrets: `{entry}`: {problem}")),
+        None => Ok(list),
     }
 }
 
@@ -1236,69 +1250,84 @@ background = "nope"
         parse(&SAMPLE.replace("[themes.broken]\nbackground = \"nope\"\n", "")).unwrap()
     }
 
-    /// `env-secrets` 3.2: the global `[secrets]` table is made as a table,
-    /// then edited in place with its comments kept, and removed when left
-    /// empty.
-    #[test]
-    fn global_secrets_are_written_with_comments_kept() {
-        let mut doc = valid_doc();
-        let global = SecretsScope::Global;
-        let first = strings(&[("GITHUB_TOKEN", "github")]);
-        write_secrets(&mut doc, &global, &BTreeMap::new(), &first).unwrap();
-        assert!(doc.to_string().contains("[secrets]\nGITHUB_TOKEN = \"github\"\n"), "{doc}");
-        assert_eq!(reparse(&doc).secrets.map().to_strings(), first);
-        let mut doc = parse(&doc.to_string().replace("GITHUB_TOKEN = \"github\"", "GITHUB_TOKEN = \"github\" # mine")).unwrap();
-        let second = strings(&[("GITHUB_TOKEN", "github"), ("OPENAI_API_KEY", "openai")]);
-        write_secrets(&mut doc, &global, &first, &second).unwrap();
-        let text = doc.to_string();
-        assert!(text.contains("GITHUB_TOKEN = \"github\" # mine\n"), "{text}");
-        assert_eq!(reparse(&doc).secrets.map().to_strings(), second);
-        write_secrets(&mut doc, &global, &second, &BTreeMap::new()).unwrap();
-        assert!(!doc.to_string().contains("secrets"), "{doc}");
-        assert!(reparse(&doc).secrets.is_empty());
+    fn secret_map(pairs: &BTreeMap<String, String>) -> crate::config::SecretsTable {
+        crate::secrets::names::SecretMap::of(pairs.iter().map(|(v, n)| {
+            (crate::secrets::names::EnvVar::parse(v).unwrap(), crate::secrets::names::SecretName::parse(n).unwrap())
+        }))
+        .into()
     }
 
-    /// `env-secrets` 3.2: a remote's `secrets` is written inline, and a
-    /// save of the remote through its editor leaves it as it is.
+    /// `secrets-editors-and-global-switch` 1.6: a name is listed in
+    /// `global_secrets` and taken out again, the other entries and the
+    /// file's comments kept, and the key goes when its list is left empty.
+    #[test]
+    fn global_secrets_are_listed_and_unlisted_with_comments_kept() {
+        let mut doc = valid_doc();
+        set_global_secret(&mut doc, "GITHUB_TOKEN", true);
+        assert!(doc.to_string().contains("global_secrets = [\"GITHUB_TOKEN\"]\n"), "{doc}");
+        assert_eq!(reparse(&doc).global_secrets.list().len(), 1);
+        set_global_secret(&mut doc, "GITHUB_TOKEN", true);
+        assert_eq!(reparse(&doc).global_secrets.list().len(), 1, "listed once");
+        let mut doc = parse(&doc.to_string().replace("[\"GITHUB_TOKEN\"]", "[\n  \"GITHUB_TOKEN\", # mine\n]")).unwrap();
+        set_global_secret(&mut doc, "OPENAI_API_KEY", true);
+        let text = doc.to_string();
+        assert!(text.contains("\"GITHUB_TOKEN\", # mine"), "{text}");
+        let listed = reparse(&doc);
+        let names: Vec<&str> = listed.global_secrets.list().iter().map(|g| g.name().as_str()).collect();
+        assert_eq!(names, ["GITHUB_TOKEN", "OPENAI_API_KEY"]);
+        set_global_secret(&mut doc, "GITHUB_TOKEN", false);
+        set_global_secret(&mut doc, "NOT_THERE", false);
+        assert_eq!(reparse(&doc).global_secrets.list().len(), 1);
+        set_global_secret(&mut doc, "OPENAI_API_KEY", false);
+        assert!(!doc.to_string().contains("global_secrets"), "{doc}");
+        assert!(reparse(&doc).global_secrets.is_empty());
+        assert!(global_secrets(&doc).unwrap().is_empty());
+        let bad = parse("global_secrets = [\"openai-work\"]\n").unwrap();
+        assert!(global_secrets(&bad).unwrap_err().contains("openai-work"));
+    }
+
+    /// `secrets-editors-and-global-switch` 1.6: a remote's `secrets` is
+    /// written inline, and a save of the remote through its editor leaves
+    /// it as it is.
     #[test]
     fn a_remotes_secrets_are_written_and_kept_by_a_remote_save() {
         let mut doc = parse("[remotes.a8]\ntype = \"ssh\"\nhost = \"a8\"\n").unwrap();
-        let scope = SecretsScope::Remote("a8".into());
         let map = strings(&[("OPENAI_API_KEY", "openai-work")]);
-        write_secrets(&mut doc, &scope, &BTreeMap::new(), &map).unwrap();
         let a8 = crate::config::RemoteName::new("a8").unwrap();
+        let target = reparse(&doc).remote(&a8).unwrap().target.clone();
+        let mut edited = Remote::new(target);
+        edited.secrets = secret_map(&map);
+        upsert_remote(&mut doc, "a8", &edited);
         assert_eq!(reparse(&doc).remote(&a8).unwrap().secrets.map().to_strings(), map);
-        let remote = reparse(&doc).remote(&a8).unwrap().clone();
-        let mut edited = Remote::new(remote.target.clone());
         edited.cwd = Some("/srv".into());
-        edited.secrets = remote.secrets.clone();
         upsert_remote(&mut doc, "a8", &edited);
         assert_eq!(reparse(&doc).remote(&a8).unwrap().secrets.map().to_strings(), map, "kept by a save that keeps them");
-        // The editor's Secrets field: emptied, they go.
+        // The editor's Secrets list: emptied, they go.
         edited.secrets = Default::default();
         upsert_remote(&mut doc, "a8", &edited);
         assert!(reparse(&doc).remote(&a8).unwrap().secrets.is_empty());
         assert!(!doc.to_string().contains("secrets"), "{doc}");
-        write_secrets(&mut doc, &scope, &BTreeMap::new(), &map).unwrap();
-        assert_eq!(
-            write_secrets(&mut doc, &SecretsScope::Remote("nope".into()), &BTreeMap::new(), &map),
-            Err("no remote named \"nope\"".into())
-        );
     }
 
-    /// `env-secrets` 3.2: a profile's `secrets` is written inline beside its
-    /// `env`, edited entry by entry, and kept by a save through the profile
-    /// editor.
+    /// `secrets-editors-and-global-switch` 1.6: a profile's `env` and
+    /// `secrets` are written inline, edited entry by entry (a value with
+    /// quotes as a TOML string, no shell quoting), and kept by a save that
+    /// leaves them.
     #[test]
-    fn a_profiles_secrets_are_written_and_kept_by_a_profile_save() {
+    fn a_profiles_env_and_secrets_are_written_and_kept_by_a_profile_save() {
         let mut doc = valid_doc();
         let at = ProfileRef { index: 1, name: Some("Work".into()) };
-        let scope = SecretsScope::Profile(at.clone());
         let map = strings(&[("OPENAI_API_KEY", "openai")]);
-        write_secrets(&mut doc, &scope, &BTreeMap::new(), &map).unwrap();
+        let opened = reparse(&doc).profiles.into_iter().find(|p| p.name == "Work").unwrap();
+        let mut with_secrets = opened.clone();
+        with_secrets.secrets = secret_map(&map);
+        with_secrets.env.insert("GREETING".into(), "it's \"here\"".into());
+        upsert_profile(&mut doc, Some(&at), Some(&opened), &with_secrets).unwrap();
         assert!(doc.to_string().contains("secrets = { OPENAI_API_KEY = \"openai\" }"), "{doc}");
+        assert!(doc.to_string().contains(r#"GREETING = "it's \"here\"""#), "{doc}");
         let work = reparse(&doc).profiles.into_iter().find(|p| p.name == "Work").unwrap();
         assert_eq!(work.secrets.map().to_strings(), map);
+        assert_eq!(work.env.get("GREETING").map(String::as_str), Some("it's \"here\""));
         let mut renamed = work.clone();
         renamed.theme = None;
         upsert_profile(&mut doc, Some(&at), Some(&work), &renamed).unwrap();
@@ -1321,13 +1350,16 @@ background = "nope"
         upsert_profile(&mut doc, Some(&at), Some(&after), &emptied).unwrap();
         let after = reparse(&doc).profiles.into_iter().find(|p| p.name == "Work").unwrap();
         assert!(after.secrets.is_empty() && !doc.to_string().contains("secrets"), "{doc}");
-        write_secrets(&mut doc, &scope, &BTreeMap::new(), &map).unwrap();
-        let edited = strings(&[("ANTHROPIC_API_KEY", "anthropic")]);
-        ConfigEdit::SaveSecrets { scope: scope.clone(), opened: map, secrets: edited.clone() }.apply(&mut doc).unwrap();
-        let work = reparse(&doc).profiles.into_iter().find(|p| p.name == "Work").unwrap();
-        assert_eq!(work.secrets.map().to_strings(), edited);
-        let moved = SecretsScope::Profile(ProfileRef { index: 1, name: Some("Other".into()) });
-        assert!(write_secrets(&mut doc, &moved, &BTreeMap::new(), &edited).is_err());
+    }
+
+    /// An environment value is written as a basic string, escapes and all.
+    #[test]
+    fn a_value_with_quotes_is_a_basic_string() {
+        let value = "it's \"here\"\\ \n\u{7}";
+        let written = basic_string(value);
+        assert_eq!(written.to_string(), r#""it's \"here\"\\ \n\u0007""#);
+        let doc = parse(&format!("a = {written}")).unwrap();
+        assert_eq!(doc["a"].as_str(), Some(value));
     }
 
     #[test]
@@ -2458,7 +2490,7 @@ mode = "plan" # the mode
             ConfigEdit::MoveProfile { .. } => "MoveProfile",
             ConfigEdit::SetFonts(_) => "SetFonts",
             ConfigEdit::SetClipboard(_) => "SetClipboard",
-            ConfigEdit::SaveSecrets { .. } => "SaveSecrets",
+            ConfigEdit::SetGlobalSecret { .. } => "SetGlobalSecret",
         }
     }
 
@@ -2511,11 +2543,7 @@ mode = "plan" # the mode
                 ClipboardChange::CopyOnSelect(true),
                 ClipboardChange::RightClick(RightClick::Paste),
             ]),
-            ConfigEdit::SaveSecrets {
-                scope: SecretsScope::Global,
-                opened: BTreeMap::new(),
-                secrets: BTreeMap::from([("GITHUB_TOKEN".to_string(), "github".to_string())]),
-            },
+            ConfigEdit::SetGlobalSecret { name: "GITHUB_TOKEN".into(), on: true },
         ];
         let mut seen = std::collections::BTreeSet::new();
         for edit in &edits {
@@ -2547,11 +2575,11 @@ mode = "plan" # the mode
                 | ConfigEdit::SaveProfile { .. }
                 | ConfigEdit::SetFonts(_)
                 | ConfigEdit::SetClipboard(_)
-                | ConfigEdit::SaveSecrets { .. } => 1,
+                | ConfigEdit::SetGlobalSecret { .. } => 1,
             };
             assert_eq!(names.iter().position(|n| *n == "Agent"), Some(want_at), "{edit:?}: {names:?}");
         }
-        let all = ["DeleteProfile", "DeleteRemote", "DeleteTheme", "MoveProfile", "SaveProfile", "SaveRemote", "SaveSecrets", "SaveTheme", "SetClipboard", "SetFonts", "SetGlobalTheme"];
+        let all = ["DeleteProfile", "DeleteRemote", "DeleteTheme", "MoveProfile", "SaveProfile", "SaveRemote", "SaveTheme", "SetClipboard", "SetFonts", "SetGlobalSecret", "SetGlobalTheme"];
         assert_eq!(seen.into_iter().collect::<Vec<_>>(), all);
     }
 

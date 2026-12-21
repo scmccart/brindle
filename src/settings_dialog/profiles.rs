@@ -1412,7 +1412,7 @@ impl ProfilesState {
             | ConfigEdit::DeleteRemote { .. }
             | ConfigEdit::SetFonts(_)
             | ConfigEdit::SetClipboard(_)
-            | ConfigEdit::SaveSecrets { .. } => {}
+            | ConfigEdit::SetGlobalSecret { .. } => {}
         }
     }
 
@@ -1435,7 +1435,6 @@ impl ProfilesState {
             | Btn::ConfirmDelete
             | Btn::Clear
             | Btn::Discard
-            | Btn::Unlock
             | Btn::Rename => true,
         }
     }

@@ -9,9 +9,9 @@ use super::*;
 use crate::secrets::store::Store;
 use crate::secrets::store::stand_in::{Fixture, Missing, Outcome};
 
-/// The config: `GITHUB_TOKEN` mapped globally to `github`, and the profile
-/// `codex` mapping `OPENAI_API_KEY` to `openai-2`, which the store lacks.
-const MAPPED: &str = "[secrets]\nGITHUB_TOKEN = \"github\"\n\n[[profiles]]\nname = \"codex\"\nsecrets = { OPENAI_API_KEY = \"openai-2\" }\n";
+/// The config: `github` a global secret, and the profile `codex` mapping
+/// `OPENAI_API_KEY` to `openai-2`, which the store lacks.
+const MAPPED: &str = "global_secrets = [\"github\"]\n\n[[profiles]]\nname = \"codex\"\nsecrets = { OPENAI_API_KEY = \"openai-2\" }\n";
 
 /// A store holding `github` and `openai`.
 fn fixture(locked: bool, prompts: Vec<Outcome>) -> Fixture {
@@ -68,7 +68,7 @@ impl Window {
 /// The store's and the config's names, as the section lists them for
 /// [`MAPPED`] over [`fixture`].
 const LISTED: &str =
-    "secrets=[github (global GITHUB_TOKEN), openai (not mapped), openai-2 missing (profile codex OPENAI_API_KEY)]";
+    "secrets=[github (global), openai (not used), openai-2 missing (profile codex OPENAI_API_KEY)]";
 
 /// A locked store that holds no Brindle secret.
 fn empty_locked(prompts: Vec<Outcome>) -> Fixture {
@@ -129,7 +129,7 @@ fn set_stores_a_masked_value_and_lists_the_name() {
     w.press_field("Save secret");
     let shown = w.secrets_line();
     assert!(shown.contains("dialog=\"none\""), "the form closed: {shown}");
-    assert!(shown.contains("brand-new (not mapped)"), "listed: {shown}");
+    assert!(shown.contains("brand-new (not used)"), "listed: {shown}");
     assert_eq!(w.stored("brand-new").as_deref(), Some("sk-123"));
     assert_eq!(w.config_text(), MAPPED, "a value never reaches the config");
 }
@@ -168,7 +168,7 @@ fn a_locked_store_that_isnt_listed_shows_the_configs_names_and_offers_unlock() {
     let mut w = on_secrets(MAPPED, unlisted(fixture(true, vec![Outcome::Accept])));
     let shown = w.secrets_line();
     assert!(shown.contains("state=locked-unlisted"), "{shown}");
-    let names = "secrets=[github (global GITHUB_TOKEN), openai-2 (profile codex OPENAI_API_KEY)]";
+    let names = "secrets=[github (global), openai-2 (profile codex OPENAI_API_KEY)]";
     assert!(shown.contains(names), "the config's names, none missing: {shown}");
     for key in ["n", "e", "d"] {
         w.keys(key);
@@ -189,8 +189,7 @@ fn a_locked_store_that_isnt_listed_shows_the_configs_names_and_offers_unlock() {
 fn with_neither_flag_nor_mapping_only_the_first_secrets_save_prompts() {
     let mut w = on_secrets("", unlisted(empty_locked(vec![Outcome::Accept])));
     assert!(w.secrets_line().contains("state=locked-unlisted"), "{}", w.shown());
-    w.press_field("Unlock");
-    assert_eq!(w.prompts_shown(), 0, "no Unlock offered");
+    assert_eq!(w.prompts_shown(), 0, "no Unlock offered, and nothing prompted");
     w.press_field("New");
     w.send("fresh");
     w.keys("tab");
@@ -267,7 +266,7 @@ fn delete_names_the_mappings_removes_the_secret_and_leaves_them_missing() {
     assert_eq!(w.stored("github"), None, "removed from the store");
     let shown = w.secrets_line();
     assert!(shown.contains("dialog=\"none\""), "{shown}");
-    assert!(shown.contains("github missing (global GITHUB_TOKEN)"), "{shown}");
+    assert!(shown.contains("github missing (global)"), "{shown}");
     assert_eq!(w.config_text(), MAPPED, "the mapping stays");
 }
 
@@ -287,29 +286,26 @@ fn cancelling_the_delete_keeps_the_secret() {
 }
 
 /// "No provider": the section says the store isn't available and why, Set,
-/// Replace, and Delete are off, and the config's mappings still list and
-/// save from the Global mappings field.
+/// Replace, and Delete are off, and the config's names still list, with
+/// their Global switches working.
 #[test]
-fn without_a_provider_the_section_says_why_and_still_edits_the_mappings() {
+fn without_a_provider_the_section_says_why_and_still_edits_the_global_list() {
     let mut missing = fixture(true, Vec::new());
     missing.unavailable = Some(Missing::NoSecretService);
     let mut w = on_secrets(MAPPED, missing);
     let shown = w.secrets_line();
     assert!(shown.contains("state=unavailable") && shown.contains("Secret Service"), "{shown}");
-    assert!(shown.contains("secrets=[github (global GITHUB_TOKEN), openai-2 (profile codex OPENAI_API_KEY)]"), "{shown}");
+    assert!(shown.contains("secrets=[github (global), openai-2 (profile codex OPENAI_API_KEY)]"), "{shown}");
     for key in ["n", "e", "d"] {
         w.keys(key);
         assert!(w.secrets_line().contains("dialog=\"none\""), "{key} opened a dialog: {}", w.shown());
     }
-    // The buttons are disabled, so they are no stops: list, the Global
-    // mappings input, then Save once it has an edit to write.
+    // The buttons are disabled, so they are no stops: the list, then the
+    // selected row's Global switch.
     w.keys("tab");
-    assert_eq!(w.stop().as_deref(), Some("Global mappings"));
-    w.send(" GH_TOKEN=github");
-    let shown = w.secrets_line();
-    assert!(shown.contains("global=\"GITHUB_TOKEN=github GH_TOKEN=github\""), "{shown}");
-    w.press_field("Save");
-    assert!(w.config_text().starts_with("[secrets]\nGITHUB_TOKEN = \"github\"\nGH_TOKEN = \"github\"\n"), "{}", w.config_text());
+    assert_eq!(w.stop().as_deref(), Some("Global"));
+    w.press_field("Global github");
+    assert!(!w.config_text().contains("global_secrets"), "{}", w.config_text());
 }
 
 /// S1: opening the section checks again, without a prompt, for a store
@@ -354,28 +350,36 @@ fn a_store_its_provider_locked_fails_the_save_with_no_prompt() {
     assert!(w.secrets_line().contains("state=listed"));
 }
 
-/// The Global mappings field marks an entry that isn't `VAR=secret-name`
-/// and refuses to save it.
+/// "Global switch per secret": turning a row's switch on writes
+/// `global_secrets` at once, comments and the rest of the file kept, and the
+/// row says it is global; turning it off takes the name out again.
 #[test]
-fn an_invalid_global_mapping_blocks_its_save() {
-    let mut w = on_secrets(MAPPED, fixture(false, vec![Outcome::Accept]));
-    w.keys("tab");
-    w.send(" oops");
+fn a_rows_global_switch_writes_global_secrets_at_once() {
+    let config = "# mine\nglobal_secrets = [\"github\"] # always\n\n[[profiles]]\nname = \"codex\"\n";
+    let mut w = on_secrets(config, fixture(false, vec![Outcome::Accept]));
     let shown = w.secrets_line();
-    assert!(shown.contains("global_invalid=Some("), "{shown}");
-    w.keys("enter");
-    assert_eq!(w.config_text(), MAPPED, "enter wrote nothing");
-    assert!(w.shown().contains("error=Some("), "{}", w.shown());
+    assert!(shown.contains("openai (not used)"), "{shown}");
+    w.press_field("Global openai");
+    assert_eq!(
+        w.config_text(),
+        "# mine\nglobal_secrets = [\"github\", \"openai\"] # always\n\n[[profiles]]\nname = \"codex\"\n"
+    );
+    assert!(w.secrets_line().contains("openai (global)"), "{}", w.shown());
+    w.press_field("Global github");
+    w.press_field("Global openai");
+    assert_eq!(w.config_text(), "# mine\nglobal_secrets = [] # always\n\n[[profiles]]\nname = \"codex\"\n", "the comments stay");
 }
 
-/// Typing `n`, `e`, or `d` in a field is text, not a list shortcut.
+/// "Name that can't be global": `openai-work` isn't a variable name, so
+/// its row's switch is disabled and turning it on writes nothing.
 #[test]
-fn letters_typed_in_the_global_field_are_text() {
-    let mut w = on_secrets(MAPPED, fixture(false, vec![Outcome::Accept]));
-    w.keys("tab");
-    w.keys("n e d");
-    let shown = w.secrets_line();
-    assert!(shown.contains("dialog=\"none\"") && shown.contains("global=\"GITHUB_TOKEN=githubned\""), "{shown}");
+fn a_name_that_isnt_a_variable_has_its_global_switch_disabled() {
+    let mut store = fixture(false, vec![Outcome::Accept]);
+    store.secrets.insert("openai-work".to_string(), "sk-w".to_string());
+    let mut w = on_secrets("", store);
+    w.press_field("Global openai-work");
+    assert_eq!(w.config_text(), "", "a disabled switch writes nothing");
+    assert!(!w.secrets_line().contains("openai-work (global)"), "{}", w.shown());
 }
 
 /// "Map a secret in a profile": the profile editor's Secrets field, saved,

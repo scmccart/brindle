@@ -17,9 +17,9 @@ use std::path::Path;
 
 use super::{Btn, Step};
 use crate::config::SecretsTable;
-use crate::config_edit::{self, ConfigEdit, FileText, SecretsScope};
+use crate::config_edit::{self, ConfigEdit, FileText};
 use crate::secrets::lock::{Held, LockState, Unavailable};
-use crate::secrets::names::{EnvVar, SecretMap, SecretName, SecretValue};
+use crate::secrets::names::{EnvVar, GlobalSecret, NOT_A_VARIABLE, SecretMap, SecretName, SecretValue};
 use crate::secrets::notices::unavailable_reason;
 use crate::secrets::store::StoreError;
 
@@ -121,21 +121,21 @@ pub struct Use {
 }
 
 impl Use {
-    /// `global VAR`, `remote NAME VAR` or `profile NAME VAR`.
+    /// `global`, `remote NAME VAR` or `profile NAME VAR`.
     pub fn text(&self) -> String {
         match &self.scope {
-            Scope::Global => format!("global {}", self.var),
+            Scope::Global => "global".to_string(),
             Scope::Remote(name) => format!("remote {name} {}", self.var),
             Scope::Profile(name) => format!("profile {name} {}", self.var),
         }
     }
 }
 
-/// The config's mappings: the global table, each remote's and each
-/// profile's.
+/// The config's uses of secrets: the global list, each remote's mappings
+/// and each profile's.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mappings {
-    global: SecretMap,
+    global: Vec<SecretName>,
     remotes: Vec<(String, SecretMap)>,
     profiles: Vec<(String, SecretMap)>,
 }
@@ -146,7 +146,7 @@ impl Mappings {
     /// one that can't be read hides only its own.
     pub fn read(path: &Path, text: &FileText) -> Result<Self, String> {
         let doc = config_edit::document_in(path, text)?;
-        let global = config_edit::global_secrets(&doc)?.map().clone();
+        let global = config_edit::global_secrets(&doc)?.list().iter().map(|global| global.name().clone()).collect();
         let remotes = config_edit::named_remotes(&doc)
             .map_err(|shape| shape.describe(path))?
             .into_iter()
@@ -160,13 +160,13 @@ impl Mappings {
         Ok(Self { global, remotes, profiles })
     }
 
-    /// The global table's mappings.
-    pub fn global(&self) -> &SecretMap {
-        &self.global
+    /// Whether `name` is a global secret.
+    pub fn is_global(&self, name: &SecretName) -> bool {
+        self.global.contains(name)
     }
 
-    /// Every mapping of `name`: the global ones, then each remote's, then
-    /// each profile's, in the file's order.
+    /// Every use of `name`: global, then each remote's mappings, then each
+    /// profile's, in the file's order.
     pub fn uses(&self, name: &SecretName) -> Vec<Use> {
         let of = |scope: Scope, map: &SecretMap| -> Vec<Use> {
             map.iter()
@@ -174,7 +174,8 @@ impl Mappings {
                 .map(|(var, _)| Use { scope: scope.clone(), var: var.to_string() })
                 .collect()
         };
-        let mut uses = of(Scope::Global, &self.global);
+        let mut uses: Vec<Use> =
+            self.is_global(name).then(|| Use { scope: Scope::Global, var: name.to_string() }).into_iter().collect();
         for (remote, map) in &self.remotes {
             uses.extend(of(Scope::Remote(remote.clone()), map));
         }
@@ -184,11 +185,12 @@ impl Mappings {
         uses
     }
 
-    /// Every name any scope maps.
+    /// Every name the config lists as global or any scope maps.
     pub fn names(&self) -> BTreeSet<SecretName> {
         let remotes = self.remotes.iter().map(|(_, map)| map);
         let profiles = self.profiles.iter().map(|(_, map)| map);
-        std::iter::once(&self.global).chain(remotes).chain(profiles).flat_map(|map| map.iter().map(|(_, name)| name.clone())).collect()
+        let mapped = remotes.chain(profiles).flat_map(|map| map.iter().map(|(_, name)| name.clone()));
+        self.global.iter().cloned().chain(mapped).collect()
     }
 }
 
@@ -296,17 +298,27 @@ impl StoreView {
 pub struct Row {
     pub name: SecretName,
     pub uses: Vec<Use>,
-    /// Mapped, and not in the store (known only while the store is listed).
+    /// Mapped or listed as global, and not in the store (known only while
+    /// the store is listed).
     pub missing: bool,
+    /// Whether the config lists it in `global_secrets`.
+    pub global: bool,
     /// Whether the store holds it (known only while the store is listed).
     pub stored: bool,
 }
 
 impl Row {
-    /// Where the name is mapped, or that it isn't.
+    /// Why the row's Global switch is disabled, or `None` when it works: a
+    /// name that isn't a variable name can't be global, unless the config
+    /// lists it already (then the switch is on, and turns it off).
+    pub fn global_blocked(&self) -> Option<&'static str> {
+        (!self.global && !GlobalSecret::allows(&self.name)).then_some(NOT_A_VARIABLE)
+    }
+
+    /// Where the name is used, or that it isn't.
     pub fn mapped(&self) -> String {
         if self.uses.is_empty() {
-            "not mapped".to_string()
+            "not used".to_string()
         } else {
             self.uses.iter().map(Use::text).collect::<Vec<_>>().join(", ")
         }
@@ -335,9 +347,6 @@ pub struct SecretsState {
     store: StoreView,
     /// The selected row, by its name: it survives the list changing.
     selected: Option<SecretName>,
-    /// The "Global mappings" field's text now, and as it was read.
-    global: String,
-    global_read: String,
     dialog: Dialog,
 }
 
@@ -350,16 +359,14 @@ impl SecretsState {
             read_only: None,
             store: StoreView::Reading,
             selected: None,
-            global: String::new(),
-            global_read: String::new(),
             dialog: Dialog::None,
         };
         state.reload(path, text);
         state
     }
 
-    /// Rereads the config's mappings from `text`, dropping unsaved edits to
-    /// the global field. The selection stays on its name while it is listed.
+    /// Rereads the config's mappings from `text`. The selection stays on its
+    /// name while it is listed.
     pub fn reload(&mut self, path: &Path, text: &FileText) {
         match Mappings::read(path, text) {
             Ok(mappings) => {
@@ -371,8 +378,6 @@ impl SecretsState {
                 self.mappings = Mappings::default();
             }
         }
-        self.global_read = show_mappings(self.mappings.global());
-        self.global = self.global_read.clone();
         if self.selected_index().is_none() {
             self.selected = self.rows().first().map(|row| row.name.clone());
         }
@@ -428,7 +433,8 @@ impl SecretsState {
             .map(|name| {
                 let uses = self.mappings.uses(&name);
                 let held = stored.map(|stored| stored.contains(&name));
-                Row { missing: held == Some(false) && !uses.is_empty(), stored: held == Some(true), uses, name }
+                let global = self.mappings.is_global(&name);
+                Row { missing: held == Some(false) && !uses.is_empty(), stored: held == Some(true), global, uses, name }
             })
             .collect()
     }
@@ -493,17 +499,8 @@ impl SecretsState {
                 StoreView::Reading | StoreView::Failed(_) => row.is_some(),
                 StoreView::Locked(_) | StoreView::Unlisted(_) | StoreView::Unlocking | StoreView::Unavailable(_) => false,
             },
-            // While locked holding a Brindle secret, or while the store is
-            // missing for a reason that can pass: Unlock then checks again.
-            Btn::Unlock => match &self.store {
-                StoreView::Locked(held) => !held.is_empty(),
-                StoreView::Unlisted(held) => *held == Held::Secrets,
-                StoreView::Unavailable(why) => why.passes(),
-                StoreView::Reading | StoreView::Listed(_) | StoreView::Unlocking | StoreView::Failed(_) => false,
-            },
-            // The "Global mappings" field's own Save.
-            Btn::Save => self.read_only.is_none() && self.global_dirty() && self.global_result().is_ok(),
-            Btn::Duplicate
+            Btn::Save
+            | Btn::Duplicate
             | Btn::Up
             | Btn::Down
             | Btn::Cancel
@@ -513,6 +510,18 @@ impl SecretsState {
             | Btn::Clear
             | Btn::Discard
             | Btn::Rename => false,
+        }
+    }
+
+    /// Whether the section offers Unlock (the alert's action): while
+    /// locked holding a Brindle secret, or while the store is missing for a
+    /// reason that can pass (Unlock then checks again, as Check again).
+    pub fn offers_unlock(&self) -> bool {
+        match &self.store {
+            StoreView::Locked(held) => !held.is_empty(),
+            StoreView::Unlisted(held) => *held == Held::Secrets,
+            StoreView::Unavailable(why) => why.passes(),
+            StoreView::Reading | StoreView::Listed(_) | StoreView::Unlocking | StoreView::Failed(_) => false,
         }
     }
 
@@ -551,53 +560,35 @@ impl SecretsState {
         self.dialog = Dialog::None;
     }
 
-    /// What the delete confirmation says: the secret, and each mapping that
-    /// will stay behind.
+    /// What the delete confirmation says: the secret, and each use (global
+    /// included) that will stay behind.
     pub fn delete_question(&self, name: &SecretName) -> String {
         let uses = self.mappings.uses(name);
         if uses.is_empty() {
-            format!("Delete the secret {name}? It isn't mapped.")
+            format!("Delete the secret {name}? It isn't used.")
         } else {
             let mapped = uses.iter().map(Use::text).collect::<Vec<_>>().join(", ");
-            format!("Delete the secret {name}? It is mapped by {mapped}. The mappings stay in the config, and show it as missing.")
+            format!("Delete the secret {name}? It is used by {mapped}. The uses stay in the config, and show it as missing.")
         }
     }
 
-    // ---- the global mappings ----
+    // ---- the Global switch ----
 
-    pub fn global_text(&self) -> &str {
-        &self.global
-    }
-
-    pub fn set_global_text(&mut self, text: &str) {
-        self.global = text.to_string();
-    }
-
-    pub fn global_dirty(&self) -> bool {
-        self.global != self.global_read
-    }
-
-    /// The mappings the field writes, or why it isn't.
-    pub fn global_result(&self) -> Result<SecretMap, String> {
-        parse_mappings(&self.global)
-    }
-
-    /// Writes the field's mappings to the global `[secrets]` table.
-    pub fn save_global(&self) -> Result<Step, String> {
+    /// Turning `name`'s Global switch `on` or off, written at once: the
+    /// edit to `global_secrets`, or why not (the config can't be read, or
+    /// the name isn't a variable name).
+    pub fn set_global(&self, name: &SecretName, on: bool) -> Result<Step, String> {
         if let Some(why) = &self.read_only {
             return Err(why.clone());
         }
-        let secrets = self.global_result()?.to_strings();
-        Ok(Step::Write(ConfigEdit::SaveSecrets {
-            scope: SecretsScope::Global,
-            opened: self.mappings.global().to_strings(),
-            secrets,
-        }))
-    }
-
-    /// Drops unsaved edits of the field.
-    pub fn discard_global(&mut self) {
-        self.global = self.global_read.clone();
+        let row = self.rows().into_iter().find(|row| row.name == *name);
+        if on && !GlobalSecret::allows(name) {
+            return Err(NOT_A_VARIABLE.to_string());
+        }
+        if row.is_some_and(|row| row.global == on) {
+            return Ok(Step::Nothing);
+        }
+        Ok(Step::Write(ConfigEdit::SetGlobalSecret { name: name.to_string(), on }))
     }
 
     // ---- the dump ----
@@ -625,12 +616,10 @@ impl SecretsState {
             (Dialog::Delete(name), _) => format!("delete {name}"),
         };
         format!(
-            "--- settings section=Secrets mode=list state={} selected={:?} secrets=[{}] global={:?} global_invalid={:?} dialog={:?} reason={:?} read_only={:?} field={:?} error={:?}\n",
+            "--- settings section=Secrets mode=list state={} selected={:?} secrets=[{}] dialog={:?} reason={:?} read_only={:?} field={:?} error={:?}\n",
             self.store.word(),
             self.selected.as_ref().map(SecretName::as_str).unwrap_or(""),
             rows.join(", "),
-            self.global,
-            self.global_result().err(),
             dialog,
             reason,
             self.read_only,
@@ -651,7 +640,7 @@ mod tests {
         SecretName::parse(text).unwrap()
     }
 
-    const CONFIG: &str = "[secrets]\nGITHUB_TOKEN = \"github\"\n\n[remotes.a8]\ntype = \"ssh\"\nhost = \"a8\"\nsecrets = { KEY = \"github\" }\n\n[[profiles]]\nname = \"codex\"\nsecrets = { OPENAI_API_KEY = \"openai-2\" }\n";
+    const CONFIG: &str = "global_secrets = [\"GITHUB_TOKEN\"]\n\n[remotes.a8]\ntype = \"ssh\"\nhost = \"a8\"\nsecrets = { KEY = \"github\" }\n\n[[profiles]]\nname = \"codex\"\nsecrets = { OPENAI_API_KEY = \"openai-2\" }\n";
 
     fn state(text: &str) -> SecretsState {
         SecretsState::new(&PathBuf::from("/c/config.toml"), &Ok(Some(text.to_string())))
@@ -710,14 +699,16 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("github".to_string(), false, "global GITHUB_TOKEN, remote a8 KEY".to_string()),
-                ("openai".to_string(), false, "not mapped".to_string()),
+                ("GITHUB_TOKEN".to_string(), true, "global".to_string()),
+                ("github".to_string(), false, "remote a8 KEY".to_string()),
+                ("openai".to_string(), false, "not used".to_string()),
                 ("openai-2".to_string(), true, "profile codex OPENAI_API_KEY".to_string()),
             ]
         );
+        assert_eq!(rows.iter().map(|r| r.global).collect::<Vec<_>>(), [true, false, false, false]);
         let line = s.describe(&None, "list", None);
-        assert!(line.contains("secrets=[github (global GITHUB_TOKEN, remote a8 KEY), openai (not mapped), openai-2 missing (profile codex OPENAI_API_KEY)]"), "{line}");
-        assert!(line.starts_with("--- settings section=Secrets mode=list state=listed selected=\"github\""), "{line}");
+        assert!(line.contains("secrets=[GITHUB_TOKEN missing (global), github (remote a8 KEY), openai (not used), openai-2 missing (profile codex OPENAI_API_KEY)]"), "{line}");
+        assert!(line.starts_with("--- settings section=Secrets mode=list state=listed selected=\"GITHUB_TOKEN\""), "{line}");
     }
 
     /// S10: the lock's state as the section shows it, and when it lists:
@@ -779,12 +770,16 @@ mod tests {
         let mut s = state(CONFIG);
         s.set_store(StoreView::Unlisted(Held::Secrets));
         let rows: Vec<(String, bool, bool)> = s.rows().iter().map(|r| (r.name.to_string(), r.stored, r.missing)).collect();
-        assert_eq!(rows, [("github".into(), false, false), ("openai-2".into(), false, false)], "the config's names only");
-        assert!(s.enabled(Btn::Unlock));
+        assert_eq!(
+            rows,
+            [("GITHUB_TOKEN".into(), false, false), ("github".into(), false, false), ("openai-2".into(), false, false)],
+            "the config's names only"
+        );
+        assert!(s.offers_unlock());
         assert!(!s.enabled(Btn::New) && !s.enabled(Btn::Edit) && !s.enabled(Btn::Delete));
         for held in [Held::Empty, Held::Unknown] {
             s.set_store(StoreView::Unlisted(held));
-            assert!(!s.enabled(Btn::Unlock), "{held:?}: nothing offered");
+            assert!(!s.offers_unlock(), "{held:?}: nothing offered");
             assert!(s.enabled(Btn::New) && !s.enabled(Btn::Delete), "{held:?}: the first secret's Save");
         }
         let shown = StoreView::Unlisted(Held::Unknown);
@@ -805,21 +800,24 @@ mod tests {
         let mut s = state(CONFIG);
         s.set_store(StoreView::Locked(vec![name("github")]));
         let rows: Vec<(String, bool, bool)> = s.rows().iter().map(|r| (r.name.to_string(), r.stored, r.missing)).collect();
-        assert_eq!(rows, [("github".into(), true, false), ("openai-2".into(), false, true)]);
-        assert!(s.enabled(Btn::Unlock));
+        assert_eq!(
+            rows,
+            [("GITHUB_TOKEN".into(), false, true), ("github".into(), true, false), ("openai-2".into(), false, true)]
+        );
+        assert!(s.offers_unlock());
         assert!(!s.enabled(Btn::New) && !s.enabled(Btn::Edit) && !s.enabled(Btn::Delete));
         s.open_set();
         s.open_replace();
         s.open_delete();
         assert_eq!(s.dialog(), &Dialog::None);
         s.set_store(StoreView::Locked(Vec::new()));
-        assert!(!s.enabled(Btn::Unlock), "no secret held: nothing to unlock");
+        assert!(!s.offers_unlock(), "no secret held: nothing to unlock");
         assert!(s.enabled(Btn::New) && s.enabled(Btn::Edit) && !s.enabled(Btn::Delete));
         s.set_store(StoreView::Unlocking);
-        assert!(!s.enabled(Btn::Unlock) && !s.enabled(Btn::New), "the prompt shows");
+        assert!(!s.offers_unlock() && !s.enabled(Btn::New), "the prompt shows");
         listed(&mut s, &["github", "zed"]);
-        assert!(!s.enabled(Btn::Unlock) && s.enabled(Btn::New));
-        assert_eq!(s.rows().len(), 3);
+        assert!(!s.offers_unlock() && s.enabled(Btn::New));
+        assert_eq!(s.rows().len(), 4);
     }
 
     /// The spec's "No provider": the reason, and Set, Replace and Delete off,
@@ -829,18 +827,17 @@ mod tests {
         let mut s = state(CONFIG);
         s.set_store(StoreView::Unavailable(Unavailable::NoSecretService));
         assert!(!s.enabled(Btn::New) && !s.enabled(Btn::Edit) && !s.enabled(Btn::Delete));
-        assert!(s.enabled(Btn::Unlock), "a reason that can pass: Unlock checks again");
+        assert!(s.offers_unlock(), "a reason that can pass: Unlock checks again");
         assert!(s.unavailable().is_some_and(|why| why.contains("Secret Service")));
         s.set_store(StoreView::Unavailable(Unavailable::Unsupported));
-        assert!(!s.enabled(Btn::Unlock), "no store on this platform: nothing to check");
+        assert!(!s.offers_unlock(), "no store on this platform: nothing to check");
         s.set_store(StoreView::Unavailable(Unavailable::NoSecretService));
-        assert_eq!(s.rows().len(), 2);
+        assert_eq!(s.rows().len(), 3);
         s.open_set();
         s.open_replace();
         s.open_delete();
         assert_eq!(s.dialog(), &Dialog::None);
-        s.set_global_text("GITHUB_TOKEN=github NEW=other");
-        assert!(s.enabled(Btn::Save));
+        assert!(matches!(s.set_global(&name("OPENAI"), true), Ok(Step::Write(_))), "the config is still editable");
         assert!(s.describe(&None, "", None).contains("state=unavailable"));
     }
 
@@ -849,18 +846,21 @@ mod tests {
     fn replace_gives_a_missing_name_a_value_and_delete_needs_it_stored() {
         let mut s = state(CONFIG);
         listed(&mut s, &["github"]);
-        s.select(1);
+        s.select(2);
         assert_eq!(s.selected_row().map(|r| r.missing), Some(true));
         assert!(s.enabled(Btn::Edit) && !s.enabled(Btn::Delete));
         s.open_replace();
         assert_eq!(s.dialog(), &Dialog::Replace(name("openai-2")));
         s.close_dialog();
-        s.select(0);
+        s.select(1);
         s.open_delete();
         assert_eq!(s.dialog(), &Dialog::Delete(name("github")));
         let question = s.delete_question(&name("github"));
-        assert!(question.contains("global GITHUB_TOKEN") && question.contains("remote a8 KEY"), "{question}");
-        assert!(s.delete_question(&name("zed")).contains("isn't mapped"));
+        assert!(question.contains("remote a8 KEY"), "{question}");
+        // `settings-dialog`'s "Delete a mapped secret": a global use is named.
+        let global = s.delete_question(&name("GITHUB_TOKEN"));
+        assert!(global.contains("global"), "{global}");
+        assert!(s.delete_question(&name("zed")).contains("isn't used"));
     }
 
     /// Up and down wrap, the selection stays on its name when the list
@@ -870,7 +870,7 @@ mod tests {
         let mut s = state(CONFIG);
         listed(&mut s, &["github", "openai", "zed"]);
         s.move_selection(true);
-        assert_eq!(s.selected_row().map(|r| r.name.to_string()).as_deref(), Some("openai"));
+        assert_eq!(s.selected_row().map(|r| r.name.to_string()).as_deref(), Some("github"));
         s.move_selection(false);
         s.move_selection(false);
         assert_eq!(s.selected_row().map(|r| r.name.to_string()).as_deref(), Some("zed"), "wrapped up from the first");
@@ -879,42 +879,44 @@ mod tests {
         listed(&mut s, &["aaa", "github", "openai", "zed"]);
         assert_eq!(s.selected_row().map(|r| r.name.to_string()).as_deref(), Some("zed"));
         listed(&mut s, &["github"]);
-        assert_eq!(s.selected_row().map(|r| r.name.to_string()).as_deref(), Some("github"), "its name went: the first row");
+        assert_eq!(s.selected_row().map(|r| r.name.to_string()).as_deref(), Some("GITHUB_TOKEN"), "its name went: the first row");
     }
 
-    /// The "Global mappings" field: dirty when edited, valid or not, saved
-    /// as a `SaveSecrets` of the global scope against what was read, and
-    /// refused while the config can't be read.
+    /// `settings-dialog`'s "Global switch per secret": turning it on writes
+    /// `global_secrets` at once, off writes it again, a switch already in
+    /// that state writes nothing, a name that isn't a variable can't be
+    /// global, and an unreadable config refuses.
     #[test]
-    fn the_global_mappings_field_saves_a_secrets_edit() {
+    fn the_global_switch_writes_global_secrets() {
         let mut s = state(CONFIG);
-        assert_eq!(s.global_text(), "GITHUB_TOKEN=github");
-        assert!(!s.global_dirty() && !s.enabled(Btn::Save));
-        s.set_global_text("GITHUB_TOKEN=github OPENAI_API_KEY=openai");
-        assert!(s.global_dirty() && s.enabled(Btn::Save));
-        let Ok(Step::Write(ConfigEdit::SaveSecrets { scope, opened, secrets })) = s.save_global() else { panic!("a save") };
-        assert_eq!(scope, SecretsScope::Global);
-        assert_eq!(opened.len(), 1);
-        assert_eq!(secrets.get("OPENAI_API_KEY").map(String::as_str), Some("openai"));
-        s.set_global_text("NOPE");
-        assert!(!s.enabled(Btn::Save));
-        assert!(s.save_global().is_err());
-        assert!(s.describe(&None, "", None).contains("global_invalid=Some("));
-        s.discard_global();
-        assert!(!s.global_dirty());
-        let broken = state("[secrets]\nA = 1\n");
-        assert!(broken.read_only().is_some_and(|why| why.contains("not a secret's name")), "{:?}", broken.read_only());
-        assert!(broken.save_global().is_err());
+        listed(&mut s, &["GITHUB_TOKEN", "openai-work", "OPENAI_API_KEY"]);
+        let row = |s: &SecretsState, n: &str| s.rows().into_iter().find(|r| r.name == name(n)).unwrap();
+        assert!(row(&s, "GITHUB_TOKEN").global && row(&s, "GITHUB_TOKEN").global_blocked().is_none());
+        assert!(!row(&s, "OPENAI_API_KEY").global && row(&s, "OPENAI_API_KEY").global_blocked().is_none());
+        let on = s.set_global(&name("OPENAI_API_KEY"), true);
+        assert_eq!(on, Ok(Step::Write(ConfigEdit::SetGlobalSecret { name: "OPENAI_API_KEY".into(), on: true })));
+        let off = s.set_global(&name("GITHUB_TOKEN"), false);
+        assert_eq!(off, Ok(Step::Write(ConfigEdit::SetGlobalSecret { name: "GITHUB_TOKEN".into(), on: false })));
+        assert_eq!(s.set_global(&name("GITHUB_TOKEN"), true), Ok(Step::Nothing), "already on");
+        // "Name that can't be global".
+        let blocked = row(&s, "openai-work").global_blocked();
+        assert!(blocked.is_some_and(|why| why.contains("variable name")), "{blocked:?}");
+        assert!(s.set_global(&name("openai-work"), true).is_err());
+        // A listed name stays switchable, so it can be turned off; a listed
+        // secret the store lacks shows on.
+        listed(&mut s, &[]);
+        assert!(row(&s, "GITHUB_TOKEN").global && row(&s, "GITHUB_TOKEN").missing);
+        let broken = state("global_secrets = [\"a b\"]\n");
+        assert!(broken.read_only().is_some_and(|why| why.contains("a b")), "{:?}", broken.read_only());
+        assert!(broken.set_global(&name("A"), true).is_err());
     }
 
-    /// A reload takes the file's mappings and drops unsaved field edits.
+    /// A reload takes the file's list and mappings.
     #[test]
     fn a_reload_rereads_the_mappings() {
         let mut s = state(CONFIG);
-        s.set_global_text("X=y");
-        s.reload(&PathBuf::from("/c/config.toml"), &Ok(Some("[secrets]\nA = \"b\"\n".to_string())));
-        assert_eq!((s.global_text(), s.global_dirty()), ("A=b", false));
-        assert_eq!(s.rows().len(), 1);
+        s.reload(&PathBuf::from("/c/config.toml"), &Ok(Some("global_secrets = [\"A\"]\n".to_string())));
+        assert_eq!(s.rows().iter().map(|r| (r.name.to_string(), r.global)).collect::<Vec<_>>(), [("A".to_string(), true)]);
     }
 
     /// A missing file reads as no mappings.

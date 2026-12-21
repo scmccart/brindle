@@ -2,12 +2,12 @@
 
 ## 1. Pure decisions and config parsing
 
-- [ ] 1.1 Add `Gate`, `WaitReason` and `gate(state, wants_secrets)` to `src/secrets/plan.rs` (design 1), with a unit test for each `LockState` × `Held` pair, `Unavailable::Unsupported` going without, and a missing secret reading; verify with `cargo test -p brindle secrets::plan`.
-- [ ] 1.2 Add `notices::waiting_text(vars, reason)` and the overlay's action as a pure function of `WaitReason` in `src/secrets/notices.rs`, with unit tests naming each variable and each reason; verify with `cargo test -p brindle secrets::notices`.
-- [ ] 1.3 Parse `global_secrets` into `GlobalSecret` (valid secret name and variable name, duplicates counted once), and report a top-level `[secrets]` table as `ConfigError::OldGlobalSecrets` on the config line, ignoring its entries (design 5). Add unit tests for the scenarios in the `configuration` delta. Verify with `cargo test -p brindle settings`.
-- [ ] 1.4 Build the start plan's global scope from `global_secrets` in `merge`, keeping precedence (`configuration` "Secret mappings take precedence by scope"), with the existing merge tests moved to it; verify with `cargo test -p brindle secrets::plan`.
-- [ ] 1.5 Add `src/settings_dialog/var_rows.rs` (design 6: `VarRows`, `RowKind`, `validate`, `from_table`, `to_table`), with unit tests for duplicates, bad names, bad secret names, a clash with Environment, order kept, and empty rows dropped; verify with `cargo test -p brindle settings_dialog::var_rows`.
-- [ ] 1.6 Add `config_edit` writers for `global_secrets` and for `env`/`secrets` tables from rows, keeping comments, with unit tests on a commented file, an emptied table removed, and a value holding quotes; verify with `cargo test -p brindle config_edit`.
+- [x] 1.1 Add `Gate`, `WaitReason` and `gate(state, wants_secrets)` to `src/secrets/plan.rs` (design 1), with a unit test for each `LockState` × `Held` pair, `Unavailable::Unsupported` going without, and a missing secret reading; verify with `cargo test -p brindle secrets::plan`.
+- [x] 1.2 Add `notices::waiting_text(vars, reason)` and the overlay's action as a pure function of `WaitReason` in `src/secrets/notices.rs`, with unit tests naming each variable and each reason; verify with `cargo test -p brindle secrets::notices`.
+- [x] 1.3 Parse `global_secrets` into `GlobalSecret` (valid secret name and variable name, duplicates counted once), and report a top-level `[secrets]` table as `ConfigError::OldGlobalSecrets` on the config line, ignoring its entries (design 5). Add unit tests for the scenarios in the `configuration` delta. Verify with `cargo test -p brindle settings`.
+- [x] 1.4 Build the start plan's global scope from `global_secrets` in `merge`, keeping precedence (`configuration` "Secret mappings take precedence by scope"), with the existing merge tests moved to it; verify with `cargo test -p brindle secrets::plan`.
+- [x] 1.5 Add `src/settings_dialog/var_rows.rs` (design 6: `VarRows`, `RowKind`, `validate`, `from_table`, `to_table`), with unit tests for duplicates, bad names, bad secret names, a clash with Environment, order kept, and empty rows dropped; verify with `cargo test -p brindle settings_dialog::var_rows`.
+- [x] 1.6 Add `config_edit` writers for `global_secrets` and for `env`/`secrets` tables from rows, keeping comments, with unit tests on a commented file, an emptied table removed, and a value holding quotes; verify with `cargo test -p brindle config_edit`.
 
 ## 2. The lock holds waiting starts
 
@@ -24,9 +24,9 @@
 
 ## 4. Secrets section
 
-- [ ] 4.1 Put Unlock in the locked alert's `AlertAction` and Check again in the unavailable alert's, and remove `Btn::Unlock` from the bottom row (design 8). Verify with a settings window test: a locked store with `github` held shows Unlock only in the alert.
-- [ ] 4.2 Add each row's Global `Switch`, which writes `global_secrets` at once (design 7). It is disabled with its reason for a name that isn't a variable, and on for a missing listed name. Remove the "Global mappings" field and the section's Save. Rows say "global" where listed. Verify with settings window tests for the "Global switch per secret" and "Secrets section list" scenarios.
-- [ ] 4.3 Make Delete's confirmation name a global use, and keep the `global_secrets` entry after a delete; verify with a settings window test for "Delete a mapped secret".
+- [x] 4.1 Put Unlock in the locked alert's `AlertAction` and Check again in the unavailable alert's, and remove `Btn::Unlock` from the bottom row (design 8). Verify with a settings window test: a locked store with `github` held shows Unlock only in the alert.
+- [x] 4.2 Add each row's Global `Switch`, which writes `global_secrets` at once (design 7). It is disabled with its reason for a name that isn't a variable, and on for a missing listed name. Remove the "Global mappings" field and the section's Save. Rows say "global" where listed. Verify with settings window tests for the "Global switch per secret" and "Secrets section list" scenarios.
+- [x] 4.3 Make Delete's confirmation name a global use, and keep the `global_secrets` entry after a delete; verify with a settings window test for "Delete a mapped secret".
 
 ## 5. Variable list editors (G-SE1, approved 2026-12-21)
 

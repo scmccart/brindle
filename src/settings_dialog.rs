@@ -60,6 +60,7 @@ mod secrets_model;
 mod themes;
 mod usage;
 mod usage_model;
+mod var_rows;
 
 use crate::config::{FontConfig, Profile, UiFontConfig};
 use crate::config_edit::ClipboardValues;
@@ -522,7 +523,6 @@ impl Model {
             Section::Secrets => {
                 self.error = None;
                 self.secrets.close_dialog();
-                self.secrets.discard_global();
                 Step::Nothing
             }
             Section::Theme => {
@@ -702,8 +702,7 @@ impl Model {
             Section::Theme => self.themes.dirty(),
             Section::Profiles => self.profiles.editor().is_some_and(|e| e.dirty()),
             Section::Remotes => self.remotes.dirty(),
-            Section::Secrets => self.secrets.global_dirty(),
-            Section::Fonts | Section::Clipboard | Section::Usage => false,
+            Section::Fonts | Section::Clipboard | Section::Usage | Section::Secrets => false,
         };
         if dirty {
             self.error = Some("Save or discard the edits first".into());
@@ -823,7 +822,7 @@ impl Model {
                 self.profiles.written(edit, applied, &self.config_path, text);
                 Outcome::Written
             }
-            ConfigEdit::SaveSecrets { .. } => {
+            ConfigEdit::SetGlobalSecret { .. } => {
                 // The editors read each scope's mappings from the file.
                 self.profiles.reload(&self.config_path, text, None);
                 self.remotes.reload(&self.config_path, text);
@@ -945,14 +944,12 @@ pub enum Btn {
     ConfirmDelete,
     Clear,
     Discard,
-    /// The Secrets section's Unlock.
-    Unlock,
     Save,
     /// The Remotes editor's rename warning: write the rename.
     Rename,
 }
 
-const BUTTONS: [Btn; 15] = [
+const BUTTONS: [Btn; 14] = [
     Btn::New,
     Btn::Duplicate,
     Btn::Edit,
@@ -965,7 +962,6 @@ const BUTTONS: [Btn; 15] = [
     Btn::ConfirmDelete,
     Btn::Clear,
     Btn::Discard,
-    Btn::Unlock,
     Btn::Save,
     Btn::Rename,
 ];
@@ -986,7 +982,6 @@ impl Btn {
             Btn::ConfirmDelete => "delete-yes",
             Btn::Clear => "clear-selection-fg",
             Btn::Discard => "discard",
-            Btn::Unlock => "unlock",
             Btn::Save => "save",
             Btn::Rename => "rename",
         }
@@ -1007,7 +1002,6 @@ impl Btn {
             Btn::ConfirmDelete => "Delete",
             Btn::Clear => "Clear",
             Btn::Discard => "Discard",
-            Btn::Unlock => "Unlock",
             Btn::Save => "Save",
             Btn::Rename => "Rename",
         }
@@ -1029,8 +1023,8 @@ fn footer_buttons(view: View) -> &'static [Btn] {
             &[Btn::Discard, Btn::Save]
         }
         View::Remotes(ListMode::List) => &[Btn::New, Btn::Edit, Btn::Delete],
-        // Set, Replace, Delete, Unlock, and the Global mappings' Save.
-        View::Secrets => &[Btn::New, Btn::Edit, Btn::Delete, Btn::Unlock, Btn::Save],
+        // Set, Replace and Delete: Unlock is the locked alert's action.
+        View::Secrets => &[Btn::New, Btn::Edit, Btn::Delete],
         View::Theme(ListMode::List) => &[Btn::New, Btn::Edit, Btn::Delete, Btn::Cancel, Btn::Apply],
         View::Profiles(ListMode::List) => {
             &[Btn::New, Btn::Duplicate, Btn::Edit, Btn::Delete, Btn::Up, Btn::Down]
@@ -1093,7 +1087,9 @@ pub struct SettingsDialog {
     /// The Secrets section's Global mappings input, its modal Set and
     /// Replace form and delete confirmation, the listing of the store that
     /// is under way, and what the section watches.
-    secrets_input: Entity<TextInput>,
+    /// The selected secret row's Global switch: the section's one Tab stop
+    /// after the list (the other rows' switches take the pointer).
+    secret_global_focus: FocusHandle,
     secret_form: UiOverlay<secrets::SecretForm>,
     secret_delete: UiOverlay<secrets::SecretDelete>,
     secret_list_scroll: ScrollHandle,
@@ -1192,14 +1188,15 @@ impl SettingsDialog {
         }
         let placed_for = model.view();
         let (usage_period, _usage_subscription) = usage::period_select(cx);
-        let secrets_input = cx.new(|cx| TextInput::new(model.secrets.global_text(), cx).with_placeholder("VAR=secret-name …").with_name(secrets::GLOBAL));
-        let mut secrets_watch = vec![cx.subscribe(&secrets_input, |this, _, _: &TextInputEvent, cx| this.secrets_input_changed(cx))];
-        secrets_watch.extend(Secrets::global(cx).map(|secrets| {
-            cx.observe(&secrets, |this, _, cx| {
-                this.sync_secrets(cx);
-                cx.notify();
+        let secrets_watch: Vec<Subscription> = Secrets::global(cx)
+            .into_iter()
+            .map(|secrets| {
+                cx.observe(&secrets, |this, _, cx| {
+                    this.sync_secrets(cx);
+                    cx.notify();
+                })
             })
-        }));
+            .collect();
         Self {
             focus_handle: cx.focus_handle(),
             list_handle: cx.focus_handle(),
@@ -1229,7 +1226,7 @@ impl SettingsDialog {
             connect_handle: cx.focus_handle(),
             remote_list_scroll: ScrollHandle::new(),
             remote_editor_scroll: ScrollHandle::new(),
-            secrets_input,
+            secret_global_focus: cx.focus_handle(),
             secret_form: UiOverlay::modal(),
             secret_delete: UiOverlay::modal(),
             secret_list_scroll: ScrollHandle::new(),
@@ -1269,8 +1266,7 @@ impl SettingsDialog {
             .map(|(_, i)| i)
             .chain(self.profile_inputs.iter().map(|(_, i)| i))
             .chain(self.remote_inputs.iter().map(|(_, i)| i))
-            .chain(self.profile_options.iter().flat_map(|o| [&o.key, &o.value]))
-            .chain(std::iter::once(&self.secrets_input));
+            .chain(self.profile_options.iter().flat_map(|o| [&o.key, &o.value]));
         if let Some(input) = self.secret_form_inputs(cx).into_iter().find(|input| input.read(cx).is_focused(window)) {
             return Some(input);
         }
@@ -1312,7 +1308,7 @@ impl SettingsDialog {
         if self.sections_handle.is_focused(window) {
             return Some("sections");
         }
-        if self.secrets_input_focused(window, cx) {
+        if self.secret_global_focus.is_focused(window) {
             return Some(secrets::GLOBAL);
         }
         if self.list_handle.is_focused(window) {
@@ -1673,7 +1669,6 @@ impl SettingsDialog {
     fn move_up_down(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.model.mode_kind(), ModeKind::Editor | ModeKind::Form)
             || self.secret_dialog_open()
-            || self.secrets_input_focused(window, cx)
         {
             // Nothing to move: the key goes on, unhandled.
             cx.propagate();
@@ -1694,9 +1689,6 @@ impl SettingsDialog {
         if self.secret_dialog_open() {
             // The dialog's own enter, nearer the focus, ran first.
             cx.propagate();
-            return;
-        }
-        if self.confirm_secrets_input(window, cx) {
             return;
         }
         if !enter_confirms(self.button_focused(window)) {
@@ -1733,9 +1725,8 @@ impl SettingsDialog {
     }
 
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // Letters typed into the Global mappings input or a Secrets dialog
-        // are text, not list shortcuts.
-        if self.secret_dialog_open() || self.secrets_input_focused(window, cx) {
+        // Letters typed into a Secrets dialog are text, not list shortcuts.
+        if self.secret_dialog_open() {
             return;
         }
         if let Some(op) = self.model.list_key(&e.keystroke) {
