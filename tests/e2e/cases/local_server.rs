@@ -853,7 +853,9 @@ pub fn palette(ctx: &Ctx) -> Result<Outcome> {
         .wait_for("older-2")
         .action("new_tab")
         .prompt()
-        .send(&format!("{}\r", save_pid(&newer)))
+        .send(&format!("{}; {}\r", save_pid(&newer), echo_sum("saved", 1, 1)))
+        // Its output shows the pid is saved, which the typed line's echo doesn't.
+        .dump_when("saved-2")
         .dump_at(later(10.0))
         .run()?;
     detached_pids(&srv, 10.0, 2)?;
