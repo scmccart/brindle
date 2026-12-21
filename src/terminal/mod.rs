@@ -341,11 +341,11 @@ pub struct Terminal {
     /// ([`start_base`]), while it is: dropped with the terminal, which drops
     /// the start.
     _base_wait: Option<Task<()>>,
-    /// The start's id while its base environment hasn't come: what
-    /// [`Terminal::waiting`] asks the waits about.
-    base_start: Option<start_base::BaseStartId>,
-    /// Redraws the terminal as the read's outcome changes while it waits.
-    _base_watch: Option<gpui::Subscription>,
+    /// The start's wait for its base environment while it hasn't come (the
+    /// start asks once its secrets, if any, have): what
+    /// [`Terminal::waiting`] asks the waits about, and what redraws the
+    /// terminal as the read's outcome changes.
+    base: Option<start_base::BaseFollow>,
     /// What [`Terminal::write`] gave a message or fed terminal, which has
     /// no program to take it: the stand-in a unit test reads in place of a
     /// session's input ([`Terminal::written`]).
@@ -535,8 +535,7 @@ impl Terminal {
             secrets_start: None,
             _secrets_watch: None,
             _base_wait: None,
-            base_start: None,
-            _base_watch: None,
+            base: None,
             #[cfg(test)]
             written: Mutex::default(),
         }
@@ -608,13 +607,15 @@ impl Terminal {
             .on(host.label());
         // A start that wants secrets waits on the session's thread for
         // the store's read, which never prompts; a local one waits there
-        // for its base environment too, which is read off every thread
-        // (`windows-env-from-registry`, decisions 2 and 4); a remote one
-        // that wants none starts as it always did.
+        // for its base environment too, which is read off the UI thread
+        // when it can fail, and asked for only once its secrets have come
+        // (`windows-env-from-registry`, decisions 2 and 4), or inline on
+        // that thread when it can't; a remote one that wants none starts as
+        // it always did.
         let secrets = start_secrets::wanted(config, profile, host).map(|wanted| start_secrets::ask(wanted, cx));
-        let (session, secrets_asked, base_asked) = match (host, secrets) {
+        let (session, secrets_asked, deferred) = match (host, secrets) {
             (Host::Local, secrets) => {
-                let (base_asked, base) = start_base::ask(cx);
+                let (base, deferred) = start_base::plan(cx);
                 let (secrets_asked, secrets) = match secrets {
                     Some((asked, on_thread)) => (Some(asked), Some(on_thread)),
                     None => (None, None),
@@ -632,7 +633,7 @@ impl Terminal {
                     },
                     Box::new(sink),
                 );
-                (session, secrets_asked, Some(base_asked))
+                (session, secrets_asked, deferred)
             }
             (Host::Remote { .. }, None) => {
                 (crate::server::client::Session::start(connect, move || request, Box::new(sink)), None, None)
@@ -653,30 +654,48 @@ impl Terminal {
         };
         let backend = Backend::Server { session, closing, host: host.clone(), laid_out };
         let mut this = Self::new(term, listener, rx, backend, parser, marks, size, theme, config, cx);
-        if let Some(asked) = secrets_asked {
-            let answered = |this: &mut Self, line: Option<&str>, cx: &mut Context<Self>| {
-                this.secrets_start = None;
-                this._secrets_watch = None;
-                if let Some(line) = line {
-                    this.note(line, cx);
+        match secrets_asked {
+            // The base is read once the secrets no longer hold the start
+            // back, so the program gets the variables as they are then
+            // (decision 4).
+            Some(asked) => {
+                let answered = move |this: &mut Self, line: Option<&str>, cx: &mut Context<Self>| {
+                    this.secrets_start = None;
+                    this._secrets_watch = None;
+                    if let Some(line) = line {
+                        this.note(line, cx);
+                    }
+                    if let Some(deferred) = deferred {
+                        this.wait_for_base(deferred, cx);
+                    }
+                    cx.notify();
+                };
+                this.secrets_start = Some(asked.id());
+                this._secrets_watch = crate::secrets::Secrets::global(cx).map(|secrets| cx.observe(&secrets, |_, _, cx| cx.notify()));
+                this._secrets_wait = Some(start_secrets::forward(asked, answered, cx));
+            }
+            None => {
+                if let Some(deferred) = deferred {
+                    this.wait_for_base(deferred, cx);
                 }
-                cx.notify();
-            };
-            this.secrets_start = Some(asked.id());
-            this._secrets_watch = crate::secrets::Secrets::global(cx).map(|secrets| cx.observe(&secrets, |_, _, cx| cx.notify()));
-            this._secrets_wait = Some(start_secrets::forward(asked, answered, cx));
-        }
-        if let Some(asked) = base_asked {
-            let answered = |this: &mut Self, cx: &mut Context<Self>| {
-                this.base_start = None;
-                this._base_watch = None;
-                cx.notify();
-            };
-            this.base_start = Some(asked.id());
-            this._base_watch = start_base::BaseWaits::global(cx).map(|waits| cx.observe(&waits, |_, _, cx| cx.notify()));
-            this._base_wait = Some(start_base::forward(asked, answered, cx));
+            }
         }
         this
+    }
+
+    /// The start asks for its base environment now, and follows the wait
+    /// until it comes.
+    fn wait_for_base(&mut self, deferred: start_base::Deferred, cx: &mut Context<Self>) {
+        let asked = deferred.ask(cx);
+        self.base = Some(start_base::BaseFollow::new(asked.id(), cx));
+        self._base_wait = Some(start_base::forward(
+            asked,
+            |this: &mut Self, cx: &mut Context<Self>| {
+                this.base = None;
+                cx.notify();
+            },
+            cx,
+        ));
     }
 
     /// What this terminal's start waits for, and why, while its program
@@ -685,7 +704,7 @@ impl Terminal {
     /// first, then the base environment. Reads the entities, no store and
     /// no read.
     pub fn waiting(&self, cx: &gpui::App) -> Option<start_wait::Waiting> {
-        start_wait::waiting(self.secrets_start, self.base_start, cx)
+        start_wait::waiting(self.secrets_start, self.base.as_ref().map(start_base::BaseFollow::id), cx)
     }
 
     /// Attaches a detached session of `host`'s terminal server: its replay,

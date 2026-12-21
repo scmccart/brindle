@@ -425,6 +425,33 @@ impl Zone {
         })
     }
 
+    /// A new zone of `profile` on this machine started as `Agent::spawn`
+    /// starts one, its session made by the fake connect: [`Zone::starts`]
+    /// holds the spawn it asked for, whose request is built on the
+    /// session's thread once the base environment (and the secrets) it
+    /// waits for have come. The zone's own `sink` isn't the spawned
+    /// session's: the new session's is in [`Zone::sinks`].
+    pub fn spawning(profile: &Profile, cx: &mut TestAppContext) -> Self {
+        let profile = profile.clone();
+        cx.update(|cx| {
+            Self::assembled(cx, move |_feed, _requests, connect, cx| {
+                let model = ChatModel::new(profile.name.clone(), None);
+                let starting = crate::agent::Starting { remembered: &[], launch: &[] };
+                Agent::spawned_through(
+                    connect,
+                    model,
+                    &profile,
+                    &Host::Local,
+                    None,
+                    crate::agent::spawn::OpenedBy::Window,
+                    starting,
+                    |request| request,
+                    cx,
+                )
+            })
+        })
+    }
+
     /// A zone whose start failed: it has no requests to send through, as
     /// when the server is too old.
     pub fn no_server(cx: &mut TestAppContext) -> Self {

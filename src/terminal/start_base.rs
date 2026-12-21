@@ -6,20 +6,27 @@
 //! behind a global, so a window test can stand in a source that fails or
 //! gives chosen variables; a window without one reads the real thing.
 //!
-//! A local start asks [`BaseWaits`], the app's one entity, for the base
-//! ([`ask`], [`ask_here`]): it reads in the background and answers every
-//! start waiting for it. When the read fails nothing starts: each start
-//! stays held, its zone shows the reason with Check again
+//! A local start whose base can fail ([`BaseSource::reads_inline`] says
+//! it can't) asks [`BaseWaits`], the app's one entity, for the base
+//! ([`plan`], [`Deferred::ask`], [`ask_here`]): it reads in the background
+//! and answers every start waiting for it. When the read fails nothing
+//! starts: each start stays held, its zone shows the reason with Check again
 //! ([`BaseWaits::ask_recheck`]), and a read that works answers every start
-//! waiting, in every window (decision 4). The thread that starts the
-//! session lays the request's own entries (Brindle's terminal defaults, the
-//! profile's `env`, then the secrets) over what it gets.
+//! waiting, in every window (decision 4). A start held by secrets asks only
+//! once they come, so the program gets the variables as they are then, and
+//! any overlay shows a read made after the unlock. The thread that starts
+//! the session lays the request's own entries (Brindle's terminal defaults,
+//! the profile's `env`, then the secrets) over what it gets.
+//!
+//! A start whose base can't fail (Linux: Brindle's own environment) never
+//! asks: its session's thread reads it inline, as it always did, with no
+//! round trip through the UI thread.
 
 use std::sync::Arc;
 use std::sync::mpsc;
 
 use futures::channel::oneshot;
-use gpui::{App, AppContext as _, Context, Entity, Global, Task};
+use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
 
 use crate::session_env::wait::{StartId, Waits};
 use crate::session_env::{self, BaseEnvError, LocalBase};
@@ -29,7 +36,12 @@ pub type BaseStartId = StartId;
 
 /// Where a start gets its base environment.
 #[derive(Clone)]
-pub struct BaseSource(Arc<dyn Fn() -> Result<LocalBase, BaseEnvError> + Send + Sync>);
+pub struct BaseSource {
+    read: Arc<dyn Fn() -> Result<LocalBase, BaseEnvError> + Send + Sync>,
+    /// Whether the read can't fail, so a start reads it inline on its
+    /// session's thread instead of waiting for the entity.
+    inline: bool,
+}
 
 impl Global for BaseSource {}
 
@@ -40,21 +52,30 @@ impl BaseSource {
     }
 
     /// The seam's read: Brindle's own environment on Linux, the user's
-    /// current variables on Windows.
+    /// current variables on Windows. Where the seam says it can't fail, a
+    /// start reads it inline ([`BaseSource::reads_inline`]).
     pub fn real() -> Self {
-        Self(Arc::new(session_env::local_base))
+        Self { read: Arc::new(session_env::local_base), inline: !session_env::local_base_can_fail() }
     }
 
-    /// A source that gives what `read` does, for a test.
+    /// A source that gives what `read` does, for a test. It can fail, so a
+    /// start waits for the entity's read.
     #[cfg(test)]
     pub fn standing_in(read: impl Fn() -> Result<LocalBase, BaseEnvError> + Send + Sync + 'static) -> Self {
-        Self(Arc::new(read))
+        Self { read: Arc::new(read), inline: false }
+    }
+
+    /// Whether a start reads this source inline on its session's thread: its
+    /// read can't fail, so nothing waits and nothing goes through the UI
+    /// thread.
+    pub fn reads_inline(&self) -> bool {
+        self.inline
     }
 
     /// Reads the base now. Blocks for a registry read on Windows: call it
     /// off the UI thread.
     pub fn read(&self) -> Result<LocalBase, BaseEnvError> {
-        (self.0)()
+        (self.read)()
     }
 }
 
@@ -69,10 +90,11 @@ pub struct BaseWaiting {
 /// environment. It reads in the background, one read at a time: each start's
 /// ask and each Check again begin one when none runs, and a read that works
 /// answers every start held, while one that fails keeps them held with its
-/// reason.
+/// reason. An ask made while a read runs is followed by another read if that
+/// one fails ([`Waits::want_read`]), so a press is never lost to it.
 pub struct BaseWaits {
     waits: Waits<oneshot::Sender<LocalBase>>,
-    /// The read under way, while one is.
+    /// The read under way, while one is: [`Waits`] says whether one runs.
     reading: Option<Task<()>>,
 }
 
@@ -129,12 +151,16 @@ impl BaseWaits {
         (id, answer)
     }
 
-    /// Starts a read in the background unless one runs; a start that asked
-    /// meanwhile is answered by it.
+    /// A read is asked for: begins one in the background unless one runs, in
+    /// which case another follows it should it fail.
     fn read(&mut self, cx: &mut Context<Self>) {
-        if self.reading.is_some() {
-            return;
+        if self.waits.want_read() {
+            self.begin_read(cx);
         }
+    }
+
+    /// Reads the base in the background, then settles.
+    fn begin_read(&mut self, cx: &mut Context<Self>) {
         let source = BaseSource::get(cx);
         let reading = cx.background_spawn(async move { source.read() });
         self.reading = Some(cx.spawn(async move |this, cx| {
@@ -143,21 +169,28 @@ impl BaseWaits {
         }));
     }
 
-    /// A read ended: starts go on with the base, or keep waiting with why.
+    /// A read ended: starts go on with the base, or keep waiting with why,
+    /// and a read asked for meanwhile follows a failure.
     fn settle(&mut self, read: Result<LocalBase, BaseEnvError>, cx: &mut Context<Self>) {
-        self.reading = None;
         let live = |send: &oneshot::Sender<LocalBase>| !send.is_canceled();
-        match read {
-            Ok(base) => {
-                for start in self.waits.settled(Ok(()), live) {
-                    // A start dropped since is no longer there to answer.
-                    let _ = start.send(base.clone());
-                }
-            }
+        let (outcome, base) = match read {
+            Ok(base) => (Ok(()), Some(base)),
             Err(error) => {
                 log::warn!("couldn't read the user's environment variables; local starts wait: {error}");
-                self.waits.settled(Err(error.to_string()), live);
+                (Err(error.to_string()), None)
             }
+        };
+        let settled = self.waits.settled(outcome, live);
+        if let Some(base) = base {
+            for start in settled.go_on {
+                // A start dropped since is no longer there to answer.
+                let _ = start.send(base.clone());
+            }
+        }
+        if settled.read_again {
+            self.begin_read(cx);
+        } else {
+            self.reading = None;
         }
         cx.notify();
     }
@@ -184,7 +217,7 @@ impl Asked {
     }
 }
 
-/// The session's thread's side: waits for the base.
+/// The session's thread's side of a start that waits for the entity.
 pub struct OnThread {
     receive: mpsc::Receiver<LocalBase>,
 }
@@ -202,12 +235,82 @@ impl OnThread {
     }
 }
 
-/// A local start asks for its base ([`BaseWaits::start`]), to be handed to
-/// the session's thread.
-pub fn ask(cx: &mut App) -> (Asked, OnThread) {
-    let (id, answer) = BaseWaits::start(cx);
+/// How a local start's session thread gets its base: it reads it itself
+/// when that can't fail, and otherwise waits for the one the entity read.
+pub enum Base {
+    /// The read can't fail ([`BaseSource::reads_inline`]): the thread reads
+    /// the source, as it always did.
+    Inline(BaseSource),
+    /// The read can fail: the thread waits for the base the zone's start
+    /// was answered with ([`Deferred::ask`], [`forward`]).
+    Held(OnThread),
+}
+
+impl Base {
+    /// The base, on the session's thread: read here, or waited for. `None`
+    /// when the start was dropped meanwhile. An inline read that fails
+    /// after all (the stand-in switched on since the start was planned) ends
+    /// the start with an error in the log: it never falls back to Brindle's
+    /// own environment.
+    pub fn take(self) -> Option<LocalBase> {
+        match self {
+            Self::Inline(source) => source
+                .read()
+                .inspect_err(|error| log::error!("couldn't read the user's environment variables, which couldn't fail: {error}"))
+                .ok(),
+            Self::Held(on_thread) => on_thread.take(),
+        }
+    }
+}
+
+/// A start planned to wait for the base, which hasn't asked for it yet: it
+/// asks once nothing else holds it back ([`Deferred::ask`]), so its read
+/// is made then.
+pub struct Deferred {
+    forward: mpsc::Sender<LocalBase>,
+}
+
+impl Deferred {
+    /// The start asks for its base now ([`BaseWaits::start`]), to be handed
+    /// to the session's thread.
+    pub fn ask(self, cx: &mut App) -> Asked {
+        let (id, answer) = BaseWaits::start(cx);
+        Asked { id, answer, forward: self.forward }
+    }
+}
+
+/// Plans how a local start gets its base: [`Base::Inline`] when it can't
+/// fail, nothing more to do; otherwise the session thread's side, and a
+/// [`Deferred`] ask the zone makes when its secrets (if any) no longer hold
+/// the start back.
+pub fn plan(cx: &App) -> (Base, Option<Deferred>) {
+    let source = BaseSource::get(cx);
+    if source.reads_inline() {
+        return (Base::Inline(source), None);
+    }
     let (forward, receive) = mpsc::channel();
-    (Asked { id, answer, forward }, OnThread { receive })
+    (Base::Held(OnThread { receive }), Some(Deferred { forward }))
+}
+
+/// A zone's follow of its start's wait for the base: the start's id, and the
+/// subscription that redraws the zone as a read fails or works. They come
+/// and go together.
+pub struct BaseFollow {
+    id: BaseStartId,
+    _watch: Option<Subscription>,
+}
+
+impl BaseFollow {
+    /// Follows the start `id` from the zone `cx` belongs to.
+    pub fn new<T: 'static>(id: BaseStartId, cx: &mut Context<T>) -> Self {
+        let _watch = BaseWaits::global(cx).map(|waits| cx.observe(&waits, |_, _, cx| cx.notify()));
+        Self { id, _watch }
+    }
+
+    /// Which start the zone follows, for [`waiting`].
+    pub fn id(&self) -> BaseStartId {
+        self.id
+    }
 }
 
 /// Passes the base on to the session's thread once it comes, after

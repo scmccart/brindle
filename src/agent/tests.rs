@@ -689,6 +689,125 @@ fn a_restart_whose_base_couldnt_be_read_waits_and_goes_on_after_check_again() {
     assert_eq!(base_reason(&zone, &cx), None, "no longer waiting");
 }
 
+/// Task 2.3, "new agent zones": a new zone's start whose base can't be read
+/// is made, but its session's thread builds no request and spawns nothing
+/// while the zone shows the overlay with Check again; once a read works
+/// the one spawn it makes carries the base.
+#[test]
+fn a_new_zone_whose_base_couldnt_be_read_waits_and_spawns_once_after_check_again() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let works = std::sync::Arc::new(AtomicBool::new(false));
+    let mut cx = app();
+    cx.update(|cx| cx.set_global(base_that_works_when(&works)));
+    set_config(FAKE_PROFILE, &mut cx);
+    let profile = cx.update(|cx| Settings::get(cx).config.profile("Fake").expect("the Fake profile").clone());
+    let zone = Zone::spawning(&profile, &mut cx);
+    settle(&cx);
+    let reason = base_reason(&zone, &cx).expect("the zone waits for the base");
+    assert!(reason.contains("no profile"), "{reason}");
+    assert_eq!(zone.agent.read_with(&cx, |agent, cx| agent.waiting(cx).map(|w| w.action().0)), Some(Some("Check again")));
+    assert_eq!(zone.starts.borrow().len(), 1, "the start was made; its thread waits for the base");
+
+    // Still failing: still waiting, nothing sent.
+    cx.update(crate::terminal::start_base::BaseWaits::ask_recheck);
+    settle(&cx);
+    assert!(base_reason(&zone, &cx).is_some(), "still waiting");
+
+    works.store(true, Ordering::SeqCst);
+    cx.update(crate::terminal::start_base::BaseWaits::ask_recheck);
+    settle(&cx);
+    assert_eq!(base_reason(&zone, &cx), None, "no longer waiting");
+    let starts = zone.take_starts();
+    let [Start::Spawn(request)] = starts.as_slice() else { panic!("one spawn: {starts:?}") };
+    assert_eq!(request.env.get("FROM_BASE").map(String::as_str), Some("1"), "the base it waited for");
+}
+
+/// Task 2.3, "agent restarts": `/clear` whose restart can't be built for
+/// want of the base sends no `AGENT_CLEAR` and keeps the clear under way
+/// behind the overlay; once a read works it sends one, with the base.
+#[test]
+fn a_clear_whose_base_couldnt_be_read_waits_and_is_sent_once_after_check_again() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let works = std::sync::Arc::new(AtomicBool::new(false));
+    let mut cx = app();
+    cx.update(|cx| cx.set_global(base_that_works_when(&works)));
+    set_config(FAKE_PROFILE, &mut cx);
+    let mut zone = Zone::new(None, &mut cx);
+    zone.clears.set(true);
+    zone.feed(&[ready()]);
+    settle(&cx);
+    zone.agent.update(&mut cx, |agent, cx| agent.prompt("/clear", false, cx));
+    settle(&cx);
+    assert!(base_reason(&zone, &cx).is_some_and(|reason| reason.contains("no profile")), "the overlay's reason");
+    assert!(zone.take_calls().is_empty(), "no AGENT_CLEAR while the base can't be read");
+    zone.agent.read_with(&cx, |agent, _| assert!(agent.model().clearing(), "the clear is still under way"));
+
+    works.store(true, Ordering::SeqCst);
+    cx.update(crate::terminal::start_base::BaseWaits::ask_recheck);
+    settle(&cx);
+    let calls = zone.take_calls();
+    let [Call::Clear(Some(restart))] = calls.as_slice() else { panic!("one clear with the restart: {calls:?}") };
+    assert_eq!(restart.env.get("FROM_BASE").map(String::as_str), Some("1"), "the base it waited for");
+    assert_eq!(base_reason(&zone, &cx), None, "no longer waiting");
+    zone.agent.read_with(&cx, |agent, _| assert!(agent.model().clearing(), "a clear is under way until the agent answers"));
+}
+
+/// Design 4, "a start held by secrets takes its secrets first and reads the
+/// base after", for a restart: while the store is locked the restart shows
+/// the secrets overlay and has read nothing; after the unlock it reads the
+/// base once, shows that read's reason, and goes on, with the secret and the
+/// base, once a read works.
+#[test]
+fn a_restart_held_by_secrets_reads_the_base_only_after_them() {
+    use crate::secrets::Secrets;
+    use crate::secrets::store::Store;
+    use crate::secrets::store::stand_in::{Fixture, Outcome};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    let (works, reads) = (std::sync::Arc::new(AtomicBool::new(false)), std::sync::Arc::new(AtomicU32::new(0)));
+    let mut cx = app();
+    cx.update(|cx| {
+        let (works, reads) = (works.clone(), reads.clone());
+        cx.set_global(crate::terminal::start_base::BaseSource::standing_in(move || {
+            let read = reads.fetch_add(1, Ordering::SeqCst) + 1;
+            if works.load(Ordering::SeqCst) {
+                Ok(crate::session_env::LocalBase::of(vec![("FROM_BASE".into(), "1".into())]))
+            } else {
+                Err(crate::session_env::BaseEnvError::Block(std::io::Error::other(format!("no profile (read {read})"))))
+            }
+        }));
+    });
+    let zone = ended_zone(Continuation::Resume, &mut cx);
+    set_config(&format!("{FAKE_PROFILE}secrets = {{ AGENT_KEY = \"tok\" }}\n"), &mut cx);
+    let fixture = Fixture {
+        unavailable: None,
+        locked: true,
+        prompts: vec![Outcome::Accept],
+        secrets: [("tok".to_string(), "v1".to_string())].into_iter().collect(),
+        ..Default::default()
+    };
+    let (_locks, watch) = futures::channel::mpsc::unbounded();
+    cx.update(|cx| Secrets::install(Store::stand_in(fixture), watch, cx));
+    zone.agent.update(&mut cx, |agent, cx| agent.continue_conversation(cx));
+    settle(&cx);
+    let secrets_first = zone.agent.read_with(&cx, |agent, cx| agent.waiting(cx).is_some_and(|waiting| waiting.secrets().is_some()));
+    assert!(secrets_first, "the secrets overlay while locked");
+    assert_eq!(reads.load(Ordering::SeqCst), 0, "no base read while secrets hold the restart");
+
+    cx.update(Secrets::ask_unlock);
+    settle(&cx);
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "one read, after the unlock");
+    assert!(base_reason(&zone, &cx).is_some_and(|reason| reason.contains("read 1")), "the reason of that read");
+    assert!(zone.take_calls().is_empty(), "nothing sent while the base can't be read");
+
+    works.store(true, Ordering::SeqCst);
+    cx.update(crate::terminal::start_base::BaseWaits::ask_recheck);
+    settle(&cx);
+    let calls = zone.take_calls();
+    let [Call::Restart(request)] = calls.as_slice() else { panic!("one restart: {calls:?}") };
+    assert_eq!(request.env.get("AGENT_KEY").map(String::as_str), Some("v1"), "the secret");
+    assert_eq!(request.env.get("FROM_BASE").map(String::as_str), Some("1"), "the base");
+}
+
 /// Another machine's start waits for no local base, and a local start's
 /// session thread waits for the base it was handed.
 #[test]
@@ -697,10 +816,11 @@ fn only_a_local_start_waits_for_a_base() {
     assert_eq!(Agent::base_vars(None), Some(Vec::new()), "a remote start has its own environment");
     let (send, receive) = std::sync::mpsc::channel();
     send.send(crate::session_env::LocalBase::of(vec![("A".into(), "1".into())])).unwrap();
-    assert_eq!(Agent::base_vars(Some(start_base::OnThread::for_test(receive))), Some(vec![("A".into(), "1".into())]));
+    let held = |receive| Some(start_base::Base::Held(start_base::OnThread::for_test(receive)));
+    assert_eq!(Agent::base_vars(held(receive)), Some(vec![("A".into(), "1".into())]));
     let (send, receive) = std::sync::mpsc::channel::<crate::session_env::LocalBase>();
     drop(send);
-    assert_eq!(Agent::base_vars(Some(start_base::OnThread::for_test(receive))), None, "a dropped start");
+    assert_eq!(Agent::base_vars(held(receive)), None, "a dropped start");
 }
 
 /// A refused restart shows the refusal and the ended agent again.

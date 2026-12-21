@@ -18,17 +18,24 @@ use crate::session_env::{BaseEnvError, LocalBase};
 use crate::terminal::start_base::{BaseSource, BaseWaits};
 
 /// A base source that fails, each read with its own number in the reason,
-/// until `works` is set.
-fn reads_that_fail_until(works: &Arc<AtomicBool>) -> BaseSource {
-    let (works, reads) = (works.clone(), AtomicU32::new(0));
-    BaseSource::standing_in(move || {
-        let read = reads.fetch_add(1, Ordering::SeqCst) + 1;
+/// until `works` is set, and how many reads it has made.
+fn counting_reads_that_fail_until(works: &Arc<AtomicBool>) -> (BaseSource, Arc<AtomicU32>) {
+    let (works, reads) = (works.clone(), Arc::new(AtomicU32::new(0)));
+    let counted = reads.clone();
+    let source = BaseSource::standing_in(move || {
+        let read = counted.fetch_add(1, Ordering::SeqCst) + 1;
         if works.load(Ordering::SeqCst) {
             Ok(LocalBase::of(vec![("FROM_BASE".into(), "1".into())]))
         } else {
             Err(BaseEnvError::Block(std::io::Error::other(format!("read {read} failed"))))
         }
-    })
+    });
+    (source, reads)
+}
+
+/// A base source that fails until `works` is set.
+fn reads_that_fail_until(works: &Arc<AtomicBool>) -> BaseSource {
+    counting_reads_that_fail_until(works).0
 }
 
 /// A window of one message-terminal tab, the base source failing until the
@@ -164,12 +171,10 @@ fn a_restored_tab_waits_too() {
     assert_eq!(w.waiting_for_base(), 0, "it went on once a read worked");
 }
 
-/// "A start held by secrets shows the secrets overlay first": a start that
-/// maps a secret while the store is locked shows the secrets overlay, with
-/// Unlock, though the base can't be read either; after the unlock it shows
-/// the environment overlay, and Check again once the read works starts it.
-#[test]
-fn a_start_held_by_secrets_shows_the_secrets_overlay_first() {
+/// A window of a locked store, a profile mapping a secret, and one
+/// message-terminal tab, the base source failing until the returned flag is
+/// set, and the count of the reads it has made.
+fn locked_window() -> (Window, Arc<AtomicBool>, Arc<AtomicU32>) {
     let fixture = Fixture {
         locked: true,
         prompts: vec![Outcome::Accept],
@@ -178,24 +183,90 @@ fn a_start_held_by_secrets_shows_the_secrets_overlay_first() {
     };
     let launch = Launch::Attach { session: 1, target: Box::new(Err("first".into())) };
     let toml = format!("global_secrets = [\"openai\"]\n{SHELL}");
-    let mut w = Window::launched_with(&toml, launch, Starts::Server, LocalServer::unused(), Some(Store::stand_in(fixture)));
+    let w = Window::launched_with(&toml, launch, Starts::Server, LocalServer::unused(), Some(Store::stand_in(fixture)));
     let works = Arc::new(AtomicBool::new(false));
-    w.cx.update(|_, cx| cx.set_global(reads_that_fail_until(&works)));
+    let (source, reads) = counting_reads_that_fail_until(&works);
+    w.cx.update(|_, cx| cx.set_global(source));
+    (w, works, reads)
+}
+
+/// "A start held by secrets shows the secrets overlay first" and design 4,
+/// "reads the base after": a start that maps a secret while the store is
+/// locked shows the secrets overlay, with Unlock, and has read nothing yet,
+/// so a base that came back meanwhile is the one it starts with, with no
+/// Check again.
+#[test]
+fn a_start_held_by_secrets_reads_the_base_after_them_and_starts_with_what_it_reads_then() {
+    let (mut w, works, reads) = locked_window();
     w.action("new_tab");
     w.settle();
     let dump = w.dump();
     assert!(dump.contains("--- waiting-secrets vars=openai reason=locked"), "{dump}");
     assert!(!dump.contains("--- waiting-env"), "the secrets overlay first: {dump}");
-    assert_eq!(w.waiting_for_base(), 1, "the base was asked for all the same");
+    assert_eq!((reads.load(Ordering::SeqCst), w.waiting_for_base()), (0, 0), "the base isn't asked for while secrets hold it");
+
+    // The base can be read by the time the person unlocks.
+    works.store(true, Ordering::SeqCst);
+    w.press("unlock-waiting");
+    let dump = w.dump();
+    assert!(!dump.contains("--- waiting-"), "unlocked, read, started: {dump}");
+    assert!(w.cx.update(|_, cx| Secrets::global(cx).unwrap().read(cx).waiting_len()) == 0);
+    assert_eq!((reads.load(Ordering::SeqCst), w.waiting_for_base()), (1, 0), "one read, made after the unlock");
+}
+
+/// The same start where the base still can't be read after the unlock: the
+/// environment overlay shows the reason of the read made after the unlock,
+/// not an older one, and Check again once the read works starts it.
+#[test]
+fn after_the_unlock_the_overlay_shows_the_reason_of_a_read_made_then() {
+    let (mut w, works, reads) = locked_window();
+    w.action("new_tab");
+    w.settle();
+    assert_eq!(reads.load(Ordering::SeqCst), 0, "nothing read while locked");
 
     w.press("unlock-waiting");
     let dump = w.dump();
     assert!(!dump.contains("--- waiting-secrets"), "unlocked: {dump}");
-    assert!(dump.contains("--- waiting-env reason="), "the environment overlay now: {dump}");
+    assert!(dump.contains("--- waiting-env reason=") && dump.contains("read 1 failed"), "the first read's reason: {dump}");
     assert!(w.cx.update(|_, cx| Secrets::global(cx).unwrap().read(cx).waiting_len()) == 0);
 
     works.store(true, Ordering::SeqCst);
     w.press("unlock-waiting");
     let dump = w.dump();
     assert!(!dump.contains("--- waiting-"), "started: {dump}");
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+}
+
+/// Review S2, "Check again SHALL read the base again": a press while a read
+/// is under way isn't lost to it. Two asks before the first read ends make
+/// the first's failure followed by another read, whose reason is shown.
+#[test]
+fn a_check_again_pressed_while_a_read_runs_reads_again() {
+    let (mut w, _) = window();
+    w.action("new_tab");
+    w.settle();
+    assert!(w.waiting_env().is_some_and(|line| line.contains("read 1 failed")));
+    // The press that begins read 2, and a second one before it ends.
+    w.cx.update(|_, cx| {
+        BaseWaits::ask_recheck(cx);
+        BaseWaits::ask_recheck(cx);
+    });
+    w.settle();
+    let line = w.waiting_env().expect("still waiting");
+    assert!(line.contains("read 3 failed"), "the second press made its own read: {line}");
+}
+
+/// "Linux is unchanged": a start whose base can't fail reads it inline on its
+/// session's thread and never asks the entity, so it takes no round trip
+/// through the UI thread. A source that can fail (every stand-in) does ask.
+#[cfg(not(windows))]
+#[test]
+fn a_start_whose_base_cant_fail_never_asks_the_entity() {
+    let launch = Launch::Attach { session: 1, target: Box::new(Err("first".into())) };
+    let mut w = Window::launched_with(SHELL, launch, Starts::Server, LocalServer::unused(), None);
+    assert!(w.cx.update(|_, cx| BaseSource::real().reads_inline() && BaseSource::get(cx).reads_inline()));
+    w.action("new_tab");
+    w.settle();
+    assert_eq!(w.waiting_env(), None);
+    assert!(w.cx.update(|_, cx| BaseWaits::global(cx).is_none()), "nothing asked");
 }
