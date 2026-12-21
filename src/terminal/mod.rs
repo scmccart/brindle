@@ -20,6 +20,7 @@ pub mod mouse;
 pub mod pointer;
 pub mod process;
 pub mod search;
+pub mod start_base;
 pub mod start_secrets;
 #[cfg(any(target_os = "linux", windows))]
 mod server;
@@ -58,7 +59,7 @@ use crate::latency::Latency;
 use crate::links;
 use crate::notify::osc::{Found, Notice};
 use crate::notify::{Notifier, kitty};
-use crate::server::Host;
+use crate::server::{Host, SessionSink};
 #[cfg(any(target_os = "linux", windows))]
 use crate::start_dir::{Inputs, Requested, Source, local_start, remote_default, remote_start};
 use crate::settings::Settings;
@@ -592,6 +593,14 @@ impl Terminal {
         let laid_out = Arc::new(AtomicBool::new(false));
         let sink = server::Sink::new(term.clone(), parser.clone(), marks.clone(), listener.clone(), doing, laid_out.clone())
             .on(host.label());
+        // A local start reads its base environment on the session's thread
+        // (`windows-env-from-registry`, decision 2), and tells the tab
+        // there when it couldn't read the user's variables: the thread
+        // writes that line through a sink of its own, ahead of the
+        // program's output.
+        let base = start_base::BaseSource::get(cx);
+        let mut notes =
+            server::Sink::new(term.clone(), parser.clone(), marks.clone(), listener.clone(), String::new(), laid_out.clone());
         // A start that wants secrets waits on the session's thread for
         // the store's read, which never prompts; one that wants none
         // starts as it always did.
@@ -601,6 +610,7 @@ impl Terminal {
                 crate::server::client::Session::start(
                     connect,
                     move || {
+                        let request = on_session_thread(request, &base, &Host::Local, |text| SessionSink::note(&mut notes, text));
                         let is_dir = request.cwd.as_deref().is_some_and(|dir| std::path::Path::new(dir).is_dir());
                         with_checked_dir(request, is_dir, home.as_deref())
                     },
@@ -615,7 +625,8 @@ impl Terminal {
                 crate::server::client::Session::start_waiting(
                     connect,
                     move || {
-                        let mut request = request;
+                        // The base first, the secrets over it.
+                        let mut request = on_session_thread(request, &base, &Host::Local, |text| SessionSink::note(&mut notes, text));
                         on_thread.fill(&mut request.env)?;
                         let is_dir = request.cwd.as_deref().is_some_and(|dir| std::path::Path::new(dir).is_dir());
                         Some(with_checked_dir(request, is_dir, home.as_deref()))
@@ -2003,7 +2014,10 @@ pub(crate) fn spawn_request(
         command: Some(program).filter(|program| !program.is_empty()),
         args,
         cwd: start.map(|start| start.dir),
-        env: server_env(std::env::vars_os(), profile),
+        // Only what Brindle sets over the base environment: the thread
+        // that starts the session reads the base and lays this over it
+        // ([`with_local_env`]).
+        env: crate::session_env::child_env(profile).into_iter().collect(),
         cols: size.cols,
         rows: size.rows,
         cell_w: size.cell_width,
@@ -2090,24 +2104,44 @@ fn default_program(args: &[String]) -> (String, Vec<String>) {
     (program, own)
 }
 
-/// The whole environment of a local server session's program: `vars`
-/// (Brindle's own environment) with [`crate::session_env::child_env`] applied
-/// over it. The server adds nothing, so this is what the program sees.
-/// Variables that aren't UTF-8 can't travel in `SPAWN` and are left out, as
-/// are the startup-notification tokens that were for Brindle's own launch.
+/// The whole environment of a local server session's program: `base` (the
+/// start's base environment, [`start_base::BaseSource`]) with `request`'s own
+/// entries (what [`spawn_request`] put there: [`crate::session_env::child_env`],
+/// the terminal defaults and the profile's `env`) laid over it. The server
+/// adds nothing, so this is what the program sees. Variables that aren't
+/// UTF-8 can't travel in `SPAWN` and are left out, as are the
+/// startup-notification tokens that were for Brindle's own launch.
 ///
 /// On Windows names are compared case-insensitively, as Windows does: a
-/// profile's `path` replaces Brindle's `Path`, under the profile's spelling.
+/// profile's `path` replaces the base's `Path`, under the profile's spelling.
 #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
-pub fn server_env(
-    vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
-    profile: &Profile,
-) -> std::collections::BTreeMap<String, String> {
-    crate::session_env::merged_env(
-        vars,
-        crate::session_env::child_env(profile),
-        crate::session_env::LOCAL_ENV_IGNORES_CASE,
-    )
+pub(crate) fn with_local_env(
+    mut request: crate::server::client::SpawnRequest,
+    base: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> crate::server::client::SpawnRequest {
+    let own = std::mem::take(&mut request.env).into_iter().collect();
+    request.env = crate::session_env::merged_env(base, own, crate::session_env::LOCAL_ENV_IGNORES_CASE);
+    request
+}
+
+/// What the thread that starts a local session does with its `request`:
+/// reads the base environment from `source` and lays the request's entries
+/// over it ([`with_local_env`]). When the user's current variables couldn't
+/// be read, the program gets Brindle's own environment, and `note` is told
+/// why, to show on the tab (OpenSpec change `windows-env-from-registry`,
+/// decision 4).
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+pub(crate) fn on_session_thread(
+    request: crate::server::client::SpawnRequest,
+    source: &start_base::BaseSource,
+    host: &Host,
+    note: impl FnOnce(&str),
+) -> crate::server::client::SpawnRequest {
+    let crate::session_env::LocalBase { vars, failed } = source.read_for(host);
+    if let Some(error) = &failed {
+        note(&crate::session_env::base_failed_line(error));
+    }
+    with_local_env(request, vars)
 }
 
 /// How lines are joined in text copied from the grid: what the platform's
@@ -2524,25 +2558,76 @@ mod tests {
         assert_eq!(asked.cwd.as_deref().map(Path::new), Some(Path::new("/home/me")), "not chosen: home");
     }
 
-    /// A local session's request carries Brindle's own environment, read
-    /// from this process (never set here), with the profile's over it: a
-    /// program in a tab finds its terminal server through it, as
-    /// `brindle-remote list` does (e2e `local-server-manage`, now
-    /// `remote-agent/tests/manage.rs`'s
+    /// A local session's request is built with only what Brindle sets (its
+    /// terminal defaults and the profile's `env`), reading no environment
+    /// on the UI thread; the thread that starts the session lays it over
+    /// the base environment it reads there (`windows-env-from-registry`,
+    /// decision 2). A program in a tab finds its terminal server through
+    /// that base, as `brindle-remote list` does (e2e `local-server-manage`,
+    /// now `remote-agent/tests/manage.rs`'s
     /// `the_helper_run_in_a_session_lists_that_session_attached`).
     #[cfg(any(target_os = "linux", windows))]
     #[test]
-    fn a_local_request_carries_this_processs_environment() {
+    fn a_local_request_holds_only_what_brindle_sets_until_its_thread_reads_the_base() {
         let profile = Profile { env: [("FROM_THE_PROFILE".into(), "1".into())].into(), ..Profile::default_shell() };
         let (request, _) = spawn_request(&profile, &Host::Local, None, None, &Config::default(), None);
-        assert_eq!(request.env, server_env(std::env::vars_os(), &profile));
-        // `PATH` by any case, as Windows names it `Path`.
+        assert_eq!(request.env.get("FROM_THE_PROFILE").map(String::as_str), Some("1"));
+        assert_eq!(request.env.get("TERM_PROGRAM").map(String::as_str), Some("Brindle"));
+        assert!(!request.env.keys().any(|name| name.eq_ignore_ascii_case("PATH")), "{:?}", request.env);
+
+        // On its thread, over the real base: this machine's `PATH`, by any
+        // case (Windows names it `Path`), and the profile's entry.
+        let sent = on_session_thread(request, &start_base::BaseSource::real(), &Host::Local, |text| panic!("noted: {text}"));
         let path = |mut vars: Box<dyn Iterator<Item = (String, String)> + '_>| {
             vars.find(|(name, _)| name.eq_ignore_ascii_case("PATH")).map(|(_, value)| value)
         };
-        let own = path(Box::new(std::env::vars())).expect("this process has a PATH");
-        assert_eq!(path(Box::new(request.env.clone().into_iter())), Some(own), "the request's PATH");
-        assert_eq!(request.env.get("FROM_THE_PROFILE").map(String::as_str), Some("1"));
+        assert!(path(Box::new(sent.env.clone().into_iter())).is_some_and(|path| !path.is_empty()), "the request's PATH");
+        assert_eq!(sent.env.get("FROM_THE_PROFILE").map(String::as_str), Some("1"));
+    }
+
+    /// Decisions 2 and 4: the base comes from the source on the thread, the
+    /// request's entries go over it, and a base that couldn't be read is
+    /// Brindle's own environment, with the reason told for the tab.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn a_start_on_its_thread_lays_its_entries_over_the_base_and_tells_why_one_fell_back() {
+        use crate::session_env::{BaseEnvError, LocalBase};
+        use start_base::BaseSource;
+        let os = |pairs: &[(&str, &str)]| -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+            pairs.iter().map(|(k, v)| (k.into(), v.into())).collect()
+        };
+        let profile = Profile { env: [("MODE".into(), "profile".into())].into(), ..Profile::default_shell() };
+        let request = || spawn_request(&profile, &Host::Local, None, None, &Config::default(), None).0;
+
+        let read = BaseSource::standing_in(|| LocalBase::of(vec![("FROM_BASE".into(), "1".into()), ("MODE".into(), "base".into())]));
+        let mut told = Vec::new();
+        let sent = on_session_thread(request(), &read, &Host::Local, |text| told.push(text.to_owned()));
+        assert_eq!(sent.env.get("FROM_BASE").map(String::as_str), Some("1"));
+        assert_eq!(sent.env.get("MODE").map(String::as_str), Some("profile"), "the profile over the base");
+        assert_eq!(sent.env.get("TERM").map(String::as_str), Some("xterm-256color"));
+        assert!(told.is_empty(), "{told:?}");
+
+        let failing = BaseSource::standing_in(move || LocalBase {
+            vars: os(&[("OWN", "launch")]),
+            failed: Some(BaseEnvError::Token(std::io::Error::other("access is denied"))),
+        });
+        let sent = on_session_thread(request(), &failing, &Host::Local, |text| told.push(text.to_owned()));
+        assert_eq!(sent.env.get("OWN").map(String::as_str), Some("launch"), "Brindle's own environment");
+        assert_eq!(sent.env.get("MODE").map(String::as_str), Some("profile"));
+        assert_eq!(
+            told,
+            ["couldn't read your current environment variables, so this program got Brindle's own: \
+              opening the process token failed: access is denied"]
+        );
+
+        // Nothing is read for another machine's start.
+        let never = BaseSource::standing_in(|| panic!("a remote start reads no local base"));
+        let remote = Host::named(
+            "A8",
+            crate::config::RemoteTarget::Ssh { host: "A8".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() },
+        );
+        let sent = on_session_thread(request(), &never, &remote, |text| panic!("noted: {text}"));
+        assert_eq!(sent.env.get("MODE").map(String::as_str), Some("profile"));
     }
 
     /// What reaches the event task through a listener: its waiting merged
@@ -2755,9 +2840,21 @@ mod tests {
         assert_eq!(quiet(TerminalEvent::Exited), Some(TerminalEvent::Exited));
     }
 
+    /// The environment a local start sends for `profile` over the base
+    /// `vars`, as its thread builds it ([`with_local_env`]).
+    #[cfg(any(target_os = "linux", windows))]
+    fn server_env(
+        vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+        profile: &Profile,
+    ) -> std::collections::BTreeMap<String, String> {
+        let (request, _) = spawn_request(profile, &Host::Local, None, None, &Config::default(), None);
+        with_local_env(request, vars).env
+    }
+
+    /// A local program gets the base environment with the profile's over it.
     #[cfg(unix)]
     #[test]
-    fn server_sessions_get_brindles_environment_with_the_profiles_over_it() {
+    fn server_sessions_get_the_base_environment_with_the_profiles_over_it() {
         use std::ffi::OsString;
         use std::os::unix::ffi::OsStringExt as _;
         let profile = Profile {
@@ -2787,13 +2884,14 @@ mod tests {
         assert_eq!(env.get("FOO").map(String::as_str), Some("2"));
     }
 
-    /// The Windows twin of the test above: Brindle's own variables reach
-    /// the session, `BRINDLE_CONPTY=inbox` among them (so every tab asks the
-    /// holder for the inbox host, e2e `windows-conpty-fallback`), and a
-    /// profile's variable replaces Brindle's of the same name in any case.
+    /// The Windows twin of the test above: the base's variables reach the
+    /// session, a `BRINDLE_CONPTY=inbox` kept from Brindle's own among them
+    /// (so every tab asks the holder for the inbox host, e2e
+    /// `windows-conpty-fallback`), and a profile's variable replaces the
+    /// base's of the same name in any case.
     #[cfg(windows)]
     #[test]
-    fn windows_server_sessions_get_brindles_environment_with_the_profiles_over_it() {
+    fn windows_server_sessions_get_the_base_environment_with_the_profiles_over_it() {
         use std::ffi::OsString;
         let profile = Profile {
             env: [("foo".into(), "profile".into()), ("EXTRA".into(), "1".into())].into(),

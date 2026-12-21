@@ -12,7 +12,74 @@ use std::ffi::OsString;
 use crate::config::{Config, Profile, Remote};
 use crate::secrets::plan::{self, Resolved, StartEnv};
 
-pub use platform::LOCAL_ENV_IGNORES_CASE;
+pub use platform::{BaseEnvError, LOCAL_ENV_IGNORES_CASE, local_base};
+
+/// The base environment a local start's variables go over (OpenSpec change
+/// `windows-env-from-registry`): [`local_base`] reads it, on the start's own
+/// thread.
+#[derive(Debug, Default)]
+pub struct LocalBase {
+    /// The variables, `BRINDLE_*` of Brindle's own among them.
+    pub vars: Vec<(OsString, OsString)>,
+    /// Why the user's current variables weren't read, when `vars` is
+    /// Brindle's own environment instead ([`base_failed_line`] says so).
+    pub failed: Option<BaseEnvError>,
+}
+
+impl LocalBase {
+    /// A base of exactly `vars`: a read that went well, for a test.
+    #[cfg(test)]
+    pub fn of(vars: Vec<(OsString, OsString)>) -> Self {
+        Self { vars, failed: None }
+    }
+}
+
+/// `base` with every variable of `own` (Brindle's own environment) whose name
+/// starts with `BRINDLE_` laid over it, so Brindle's switches (`BRINDLE_LOG`,
+/// `BRINDLE_NOTIFY_LOG`) and the test harness's `BRINDLE_TEST_*` reach the
+/// programs it starts. Nothing else of `own` is kept. Names compare
+/// case-insensitively (ASCII) when `ignore_case`, as Windows does: the prefix
+/// and the variable a kept one replaces.
+pub fn base_with_own(
+    base: Vec<(OsString, OsString)>,
+    own: impl IntoIterator<Item = (OsString, OsString)>,
+    ignore_case: bool,
+) -> Vec<(OsString, OsString)> {
+    const PREFIX: &[u8] = b"BRINDLE_";
+    let ours = |name: &OsString| {
+        let bytes = name.as_encoded_bytes();
+        bytes.len() >= PREFIX.len()
+            && if ignore_case { bytes[..PREFIX.len()].eq_ignore_ascii_case(PREFIX) } else { &bytes[..PREFIX.len()] == PREFIX }
+    };
+    let same = |a: &OsString, b: &OsString| if ignore_case { a.eq_ignore_ascii_case(b) } else { a == b };
+    let kept: Vec<(OsString, OsString)> = own.into_iter().filter(|(name, _)| ours(name)).collect();
+    let mut vars: Vec<(OsString, OsString)> =
+        base.into_iter().filter(|(name, _)| !kept.iter().any(|(own, _)| same(own, name))).collect();
+    vars.extend(kept);
+    vars
+}
+
+/// The base of a local start from what the seam read: `read`, the user's
+/// current variables, with `own`'s `BRINDLE_*` over them
+/// ([`base_with_own`]); or, when it failed, all of `own` and the failure,
+/// so the start still runs and says why it got Brindle's own environment
+/// (OpenSpec change `windows-env-from-registry`, decision 4).
+pub fn base_from(
+    read: Result<Vec<(OsString, OsString)>, BaseEnvError>,
+    own: Vec<(OsString, OsString)>,
+    ignore_case: bool,
+) -> LocalBase {
+    match read {
+        Ok(base) => LocalBase { vars: base_with_own(base, own, ignore_case), failed: None },
+        Err(error) => LocalBase { vars: own, failed: Some(error) },
+    }
+}
+
+/// The notice line of a start that got Brindle's own environment because the
+/// user's current variables couldn't be read: what it didn't get and why.
+pub fn base_failed_line(error: &BaseEnvError) -> String {
+    format!("couldn't read your current environment variables, so this program got Brindle's own: {error}")
+}
 
 /// Environment for programs started by Brindle.
 pub fn child_env(profile: &Profile) -> HashMap<String, String> {
@@ -163,6 +230,78 @@ mod tests {
         ];
         let names: Vec<String> = merge_environment(inherited, vec![("TERM".to_string(), 5)]).into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, ["=C:", "ALLUSERSPROFILE", "Path", "TERM", "windir"]);
+    }
+
+    fn os(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+        pairs.iter().map(|(k, v)| (OsString::from(k), OsString::from(v))).collect()
+    }
+
+    fn texts(vars: &[(OsString, OsString)]) -> Vec<(&str, &str)> {
+        let mut texts: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.to_str().unwrap(), v.to_str().unwrap())).collect();
+        texts.sort_unstable();
+        texts
+    }
+
+    /// `windows-env-from-registry` 1.1: Brindle's switches and the harness's
+    /// fault switches go over the user's variables.
+    #[test]
+    fn brindles_own_variables_are_kept_over_the_base() {
+        let base = os(&[("Path", "C:\\Windows"), ("BRINDLE_LOG", "old")]);
+        let own = os(&[("BRINDLE_LOG", "debug"), ("BRINDLE_TEST_FAULT", "1"), ("Path", "C:\\launcher")]);
+        assert_eq!(
+            texts(&base_with_own(base, own, false)),
+            [("BRINDLE_LOG", "debug"), ("BRINDLE_TEST_FAULT", "1"), ("Path", "C:\\Windows")]
+        );
+    }
+
+    /// The launch's other variables (`FOO` set in the launching shell) don't
+    /// reach the programs.
+    #[test]
+    fn the_launch_environment_is_dropped_but_for_brindles_own() {
+        let own = os(&[("FOO", "1"), ("PATH", "/launcher"), ("BRINDLE_NOTIFY_LOG", "/tmp/n"), ("BRINDLEX", "2"), ("brindle_low", "3")]);
+        assert_eq!(texts(&base_with_own(os(&[("USERPROFILE", "C:\\Users\\a")]), own, false)), [
+            ("BRINDLE_NOTIFY_LOG", "/tmp/n"),
+            ("USERPROFILE", "C:\\Users\\a"),
+        ]);
+    }
+
+    /// On Windows a name is `BRINDLE_` in any case, and a kept variable
+    /// replaces the base's of the same name in any case.
+    #[test]
+    fn brindle_names_compare_case_insensitively_when_names_do() {
+        let base = os(&[("brindle_log", "from-registry"), ("TEMP", "C:\\t")]);
+        let own = os(&[("Brindle_Log", "debug"), ("BRINDLE_X", "1")]);
+        assert_eq!(
+            texts(&base_with_own(base.clone(), own.clone(), true)),
+            [("BRINDLE_X", "1"), ("Brindle_Log", "debug"), ("TEMP", "C:\\t")]
+        );
+        // Where names differ by case, `Brindle_Log` isn't Brindle's own.
+        assert_eq!(
+            texts(&base_with_own(base, own, false)),
+            [("BRINDLE_X", "1"), ("TEMP", "C:\\t"), ("brindle_log", "from-registry")]
+        );
+    }
+
+    #[test]
+    fn a_base_read_has_brindles_own_over_it_and_no_failure() {
+        let base = base_from(Ok(os(&[("Path", "C:\\a")])), os(&[("FOO", "1"), ("BRINDLE_LOG", "x")]), true);
+        assert!(base.failed.is_none());
+        assert_eq!(texts(&base.vars), [("BRINDLE_LOG", "x"), ("Path", "C:\\a")]);
+    }
+
+    /// Decision 4: a failed read starts the program with Brindle's own
+    /// environment, whole, and keeps the failure for the notice.
+    #[test]
+    fn a_failed_read_falls_back_to_brindles_own_environment() {
+        let error = BaseEnvError::Block(std::io::Error::other("no profile"));
+        let base = base_from(Err(error), os(&[("FOO", "1"), ("BRINDLE_LOG", "x")]), true);
+        assert_eq!(texts(&base.vars), [("BRINDLE_LOG", "x"), ("FOO", "1")]);
+        let line = base_failed_line(base.failed.as_ref().expect("the failure is kept"));
+        assert_eq!(
+            line,
+            "couldn't read your current environment variables, so this program got Brindle's own: \
+             building the environment block failed: no profile"
+        );
     }
 
     /// Windows compares names case-insensitively, so a profile's `path`

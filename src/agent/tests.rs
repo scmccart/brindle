@@ -56,6 +56,7 @@ fn clear_sends_at_once_when_idle_and_asks_the_window_when_busy() {
     zone.agent.update(&mut cx, |agent, cx| agent.prompt("/clear", false, cx));
     assert_eq!(drained(&mut updates), [AgentUpdate::ClearDraft]);
     assert!(drained(&mut asks).is_empty());
+    settle(&cx);
     let calls = zone.take_calls();
     let [Call::Clear(Some(restart))] = calls.as_slice() else { panic!("one clear with the restart: {calls:?}") };
     assert_eq!(restart.command, "fake-acp");
@@ -75,6 +76,7 @@ fn clear_sends_at_once_when_idle_and_asks_the_window_when_busy() {
     assert!(zone.take_calls().is_empty());
     // Confirmed: the window clears.
     zone.agent.update(&mut cx, |agent, cx| agent.clear(cx));
+    settle(&cx);
     assert!(matches!(zone.take_calls().as_slice(), [Call::Clear(Some(_))]));
 }
 
@@ -511,6 +513,8 @@ fn a_restart_sends_agent_restart_and_the_agent_comes_back_on_the_same_session() 
     let mut zone = ended_zone(Continuation::Resume, &mut cx);
     zone.agent.read_with(&cx, |agent, cx| assert_eq!(agent.offer(cx), Offer::Restart));
     zone.agent.update(&mut cx, |agent, cx| agent.continue_conversation(cx));
+    // The restart's base environment is read off the UI thread first.
+    settle(&cx);
     let calls = zone.take_calls();
     let [Call::Restart(request)] = calls.as_slice() else { panic!("one restart: {calls:?}") };
     assert_eq!((request.command.as_str(), request.args.as_slice()), ("fake-acp", &["--acp".to_string()][..]));
@@ -539,12 +543,101 @@ fn a_restart_sends_agent_restart_and_the_agent_comes_back_on_the_same_session() 
     assert_eq!(zone.take_calls(), [Call::Prompt("again".into())]);
 }
 
+/// `windows-env-from-registry` 2.2: a restart is built over the base
+/// environment its source gives, read off the UI thread, so a variable added
+/// since Brindle launched reaches an agent started again.
+#[test]
+fn a_restart_runs_over_the_base_environment_read_for_it() {
+    use crate::session_env::LocalBase;
+    let mut cx = app();
+    cx.update(|cx| {
+        cx.set_global(crate::terminal::start_base::BaseSource::standing_in(|| {
+            LocalBase::of(vec![("OPENAI_BASE_URL".into(), "https://example.test".into())])
+        }));
+    });
+    let zone = ended_zone(Continuation::Resume, &mut cx);
+    zone.agent.update(&mut cx, |agent, cx| agent.continue_conversation(cx));
+    settle(&cx);
+    let calls = zone.take_calls();
+    let [Call::Restart(request)] = calls.as_slice() else { panic!("one restart: {calls:?}") };
+    assert_eq!(request.env.get("OPENAI_BASE_URL").map(String::as_str), Some("https://example.test"), "{:?}", request.env);
+    zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().note(), None));
+}
+
+/// Decision 4: a restart whose base couldn't be read goes on with the
+/// environment the source fell back to, and the zone says why.
+#[test]
+fn a_restart_whose_base_couldnt_be_read_goes_on_and_says_why() {
+    use crate::session_env::{BaseEnvError, LocalBase};
+    let mut cx = app();
+    cx.update(|cx| {
+        cx.set_global(crate::terminal::start_base::BaseSource::standing_in(|| LocalBase {
+            vars: vec![("FROM_LAUNCH".into(), "1".into())],
+            failed: Some(BaseEnvError::Block(std::io::Error::other("no profile"))),
+        }));
+    });
+    let zone = ended_zone(Continuation::Resume, &mut cx);
+    zone.agent.update(&mut cx, |agent, cx| agent.continue_conversation(cx));
+    settle(&cx);
+    let calls = zone.take_calls();
+    let [Call::Restart(request)] = calls.as_slice() else { panic!("one restart: {calls:?}") };
+    assert_eq!(request.env.get("FROM_LAUNCH").map(String::as_str), Some("1"));
+    zone.agent.read_with(&cx, |agent, _| {
+        assert_eq!(
+            agent.model().note(),
+            Some(
+                "couldn't read your current environment variables, so this program got Brindle's own: \
+                 building the environment block failed: no profile"
+            )
+        );
+    });
+}
+
+/// Decisions 2 and 4 for a new zone's start and a Continue in a new
+/// session, which read the base on their session's thread: a local start
+/// takes what the source gives and, when it couldn't read the user's
+/// variables, sends the zone the line saying so; another machine's start
+/// reads nothing.
+#[test]
+fn a_start_on_its_thread_takes_the_base_and_tells_the_zone_when_it_fell_back() {
+    use crate::session_env::{BaseEnvError, LocalBase};
+    use crate::terminal::start_base::BaseSource;
+    let (told, mut note) = futures::channel::oneshot::channel();
+    let failing = BaseSource::standing_in(|| LocalBase {
+        vars: vec![("FROM_LAUNCH".into(), "1".into())],
+        failed: Some(BaseEnvError::Token(std::io::Error::other("access is denied"))),
+    });
+    let vars = Agent::base_vars(&failing, &Host::Local, told);
+    assert_eq!(vars, [("FROM_LAUNCH".into(), "1".into())]);
+    assert_eq!(
+        note.try_recv().unwrap().as_deref(),
+        Some(
+            "couldn't read your current environment variables, so this program got Brindle's own: \
+             opening the process token failed: access is denied"
+        )
+    );
+
+    let (told, mut note) = futures::channel::oneshot::channel();
+    let reads = BaseSource::standing_in(|| LocalBase::of(vec![("A".into(), "1".into())]));
+    assert_eq!(Agent::base_vars(&reads, &Host::Local, told), [("A".into(), "1".into())]);
+    assert!(note.try_recv().is_err(), "the sender went unsent: no note");
+
+    let (told, _note) = futures::channel::oneshot::channel();
+    let never = BaseSource::standing_in(|| panic!("another machine's start reads no local base"));
+    let remote = Host::named(
+        "A8",
+        crate::config::RemoteTarget::Ssh { host: "A8".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new() },
+    );
+    assert!(Agent::base_vars(&never, &remote, told).is_empty());
+}
+
 /// A refused restart shows the refusal and the ended agent again.
 #[test]
 fn a_refused_restart_shows_why() {
     let mut cx = app();
     let mut zone = ended_zone(Continuation::Resume, &mut cx);
     zone.agent.update(&mut cx, |agent, cx| agent.continue_conversation(cx));
+    settle(&cx);
     assert!(matches!(zone.take_calls().as_slice(), [Call::Restart(_)]));
     zone.sink.reply(zone.last_request(), Err("session 7: the agent can't continue this conversation".into()));
     settle(&cx);
@@ -556,6 +649,7 @@ fn a_refused_restart_shows_why() {
     // One that couldn't go says so.
     zone.refuse.set(Some(NotSent::Gone));
     zone.agent.update(&mut cx, |agent, cx| agent.continue_conversation(cx));
+    settle(&cx);
     zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().refusal(), Some(UNSENT)));
 }
 
@@ -771,6 +865,7 @@ fn a_terminal_login_opens_a_zone_and_its_success_restarts_the_agent() {
         agent.choose_login("cli", cx);
         agent.login_zone_ended(model::LoginZoneEnd::Exited { code: Some(0) }, cx);
     });
+    settle(&cx);
     let calls = zone.take_calls();
     let [Call::Restart(request)] = calls.as_slice() else { panic!("one restart: {calls:?}") };
     assert_eq!((request.command.as_str(), request.args.as_slice()), ("fake-acp", &["--acp".to_string()][..]));

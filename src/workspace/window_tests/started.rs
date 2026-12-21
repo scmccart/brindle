@@ -591,6 +591,65 @@ fn a_chosen_directory_that_is_gone_is_refused_on_the_tab() {
     core.stop();
 }
 
+/// `windows-env-from-registry` 2.3 (decisions 2 and 4): a tab's shell, a
+/// real session on a real core, gets the base environment its start's
+/// thread reads from the window's source, and when that source couldn't read
+/// the user's current variables (a failing seam stood in) the tab says so on
+/// a line of its own and the shell still starts, with the environment the
+/// source fell back to.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tab_whose_base_environment_couldnt_be_read_says_so_and_still_starts() {
+    use crate::server::client::real_core::{HEARD_LIMIT, OFFER, RealCore};
+    use crate::session_env::{BaseEnvError, LocalBase};
+    use crate::terminal::start_base::BaseSource;
+    use crate::test_support::wait::eventually;
+
+    let Some(mut core) = RealCore::new("base-env") else { return };
+    let connection = core.connect(&format!("base-env-{}", std::process::id()), OFFER);
+    let on = connection.clone();
+    let starts = TestStarts::terminals(move |asked, config, cx| {
+        let on = on.clone();
+        let (profile, host, command, cwd) = (&asked.profile, &asked.host, asked.command.clone(), asked.cwd.clone());
+        cx.new(|cx| Terminal::spawn_with(profile, host, command, cwd, config, move || Ok(on), cx))
+    });
+    let toml = "[[profiles]]\nname = \"Shell\"\ncommand = \"/bin/sh\"\n";
+    // The source fails, falling back to what a launch would give plus a
+    // variable only this stand-in knows.
+    let mut w = Window::launched(toml, Launch::Request(LaunchRequest::profile(0)), starts.starts());
+    w.cx.update(|_, cx| {
+        cx.set_global(BaseSource::standing_in(|| {
+            let mut vars: Vec<_> = std::env::vars_os().collect();
+            vars.push(("FROM_THE_FALLBACK".into(), "seen-by-the-tab".into()));
+            LocalBase { vars, failed: Some(BaseEnvError::Block(std::io::Error::other("no profile"))) }
+        }));
+    });
+    starts.take_terminals();
+    w.action("new_tab");
+    starts.take_terminals();
+    let terminal = w.terminal();
+    let line = "couldn't read your current environment variables, so this program got Brindle's own: \
+                building the environment block failed: no profile";
+    let held = eventually(HEARD_LIMIT, || {
+        w.settle();
+        terminal.read_with(w.cx, |t, _| t.screen_text().lines().collect::<String>().contains(line))
+    });
+    assert!(held, "no notice; the dump:\n{}\n{}", w.dump(), core.logs());
+    w.send("printf 'base:%s:\\n' \"$FROM_THE_FALLBACK\"\r");
+    let held = eventually(HEARD_LIMIT, || {
+        w.settle();
+        terminal.read_with(w.cx, |t, _| t.screen_text().lines().collect::<String>().contains("base:seen-by-the-tab:"))
+    });
+    assert!(held, "the shell never saw the base; the dump:\n{}\n{}", w.dump(), core.logs());
+
+    let Window { ws, cx, .. } = w;
+    cx.update(|window, _| window.remove_window());
+    drop(ws);
+    cx.run_until_parked();
+    drop((starts, connection));
+    core.stop();
+}
+
 /// `zones-close`: Close Zone on the second of two zones leaves one tab of
 /// one zone, no zones line, zone 1's output on its screen; a split zone
 /// whose program exits closes alone, the same way; and Close Tab on a split
