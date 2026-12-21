@@ -28,6 +28,6 @@ None.
 ## Impact
 
 - `src/session_env/platform.rs` (the platform seam gains the base environment: `CreateEnvironmentBlock` on Windows, `std::env::vars_os()` elsewhere), `src/session_env/mod.rs` (the pure merge keeping `BRINDLE_*`), and the start paths in `src/terminal/mod.rs` and `src/agent/mod.rs` that call `std::env::vars_os()` today.
-- `windows-sys` features: `Win32_System_Environment`, and the token call's feature, if not already on.
+- `windows` crate features (the brindle crate's existing `windows` 0.61 dependency): `Win32_System_Environment`, and the token call's feature, if not already on.
 - Windows e2e cases that set a variable on Brindle's own environment for its programs to see.
 - `docs/code-map.md` (`session_env`), `docs/reference/windows.md`, and README.
