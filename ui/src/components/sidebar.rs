@@ -222,6 +222,10 @@ impl Default for SidebarFacts {
 pub(crate) struct Inside {
     pub(crate) presentation: SidebarPresentation,
     pub(crate) side: SidebarSide,
+    /// How far the sidebar's inner edge is from its side of the provider's
+    /// area (its column's width: nothing off-canvas collapsed), where the
+    /// rail straddles it.
+    pub(crate) edge: Rems,
 }
 
 /// What the provider makes readable to the parts inside it (the
@@ -237,7 +241,10 @@ pub(crate) struct SidebarContext {
     /// The narrow-window sheet the [`Sidebar`] built this frame, which the
     /// provider's last child draws (so it is over the inset and under any
     /// modal view).
-    sheet: Rc<RefCell<Option<AnyElement>>>,
+    sheet: Layer,
+    /// The [`SidebarRail`] built this frame, drawn as the provider's last
+    /// child too, so it is over the inset beside it (the reference's `z-20`).
+    rail: Layer,
     /// Set by the [`Sidebar`] for what it holds.
     pub(crate) inside: Option<Inside>,
 }
@@ -254,6 +261,7 @@ impl SidebarContext {
             icon_width: SIDEBAR_WIDTH_ICON,
             facts: Rc::default(),
             sheet: Rc::default(),
+            rail: Rc::default(),
             inside: None,
         })
     }
@@ -359,9 +367,10 @@ impl RenderOnce for SidebarProvider {
             icon_width: self.width_icon,
             facts: Rc::default(),
             sheet: Rc::default(),
+            rail: Rc::default(),
             inside: None,
         };
-        let sheet = SheetSlot(context.sheet.clone());
+        let (rail, sheet) = (LayerSlot(context.rail.clone()), LayerSlot(context.sheet.clone()));
         // `flex w-full`, and as tall as its owner's area (a tab's body
         // sits under the tab strip, so not `min-h-svh`).
         let mut area = div()
@@ -371,22 +380,28 @@ impl RenderOnce for SidebarProvider {
             .size_full()
             .min_h_0()
             .children(self.children)
+            .child(rail)
             .child(sheet);
         area.style().refine(&self.style);
         Scope::new(context, area)
     }
 }
 
-/// The provider's last child: draws the sheet the [`Sidebar`] built, when
-/// there is one. Rendered after the sidebar and the inset, as the facts the
-/// inset reads are set by the sidebar before it.
-#[derive(IntoElement)]
-struct SheetSlot(Rc<RefCell<Option<AnyElement>>>);
+/// An element a part built for the provider to draw as one of its last
+/// children, where tree order puts it over the inset and under any modal
+/// view: the rail, then the sheet.
+type Layer = Rc<RefCell<Option<AnyElement>>>;
 
-impl RenderOnce for SheetSlot {
+/// A provider's last child: draws what the [`Sidebar`] or its rail put in
+/// its [`Layer`] this frame, if anything. Rendered after the sidebar and the
+/// inset, as the facts the inset reads are set by the sidebar before it.
+#[derive(IntoElement)]
+struct LayerSlot(Layer);
+
+impl RenderOnce for LayerSlot {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         match self.0.borrow_mut().take() {
-            Some(sheet) => sheet,
+            Some(layer) => layer,
             None => div().into_any_element(),
         }
     }
@@ -465,7 +480,8 @@ impl RenderOnce for Sidebar {
             presentation,
             reserved_right: if out_of_flow { column_width.unwrap_or(rems(0.)) } else { rems(0.) },
         });
-        let inside = SidebarContext { inside: Some(Inside { presentation, side: self.side }), ..context.clone() };
+        let edge = column_width.unwrap_or(rems(0.));
+        let inside = SidebarContext { inside: Some(Inside { presentation, side: self.side, edge }), ..context.clone() };
         let body = div().size_full().min_h_0().flex().flex_col().children(self.children);
 
         match presentation {
@@ -760,7 +776,7 @@ impl RenderOnce for SidebarRail {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let context = SidebarContext::current();
         // No rail in the sheet, nor outside a sidebar.
-        let Some(Inside { presentation, side }) = context.inside else {
+        let Some(Inside { presentation, side, edge }) = context.inside else {
             return div().into_any_element();
         };
         if matches!(presentation, SidebarPresentation::Sheet { .. }) {
@@ -792,10 +808,12 @@ impl RenderOnce for SidebarRail {
             .top_0()
             .bottom_0()
             .w(style.width)
-            // `-right-4` and `-translate-x-1/2`, so it straddles the edge.
+            // `-right-4` and `-translate-x-1/2`, so it straddles the
+            // sidebar's inner edge, `edge` from the side of the provider's
+            // area (the provider draws it, over the inset: `z-20`).
             .map(|d| match side {
-                SidebarSide::Left => d.right(rems(-0.5)),
-                SidebarSide::Right => d.left(rems(-0.5)),
+                SidebarSide::Left => d.left(rems(edge.0 - 0.5)),
+                SidebarSide::Right => d.right(rems(edge.0 - 0.5)),
             })
             .cursor(rail_cursor(side, presentation))
             .when_some(style.hover_strip, |d, strip| d.hover(move |s| s.bg(strip)))
@@ -804,7 +822,10 @@ impl RenderOnce for SidebarRail {
             Some(toggle) => activates(rail, &ACTIVATION_KEYS, Box::new(move |_: &ClickEvent, window, cx| toggle(window, cx))),
             None => rail,
         };
-        rail.maybe_hit_target(self.hit_name)
+        // Drawn by the provider after the inset, which is opaque and would
+        // paint over the rail's line and hover strip beside it.
+        *context.rail.borrow_mut() = Some(rail.maybe_hit_target(self.hit_name).into_any_element());
+        div().into_any_element()
     }
 }
 
@@ -1263,6 +1284,48 @@ mod view_tests {
         cx.update(|window, cx| window.focus(&button, cx));
         cx.simulate_keystrokes("ctrl-b");
         assert!(cx.update(|_, cx| page.read(cx).asked.borrow().is_empty()));
+    }
+
+    /// The rail's press asks the owner for the toggled state: to collapse
+    /// an expanded sidebar, and, pressed off-canvas collapsed, to bring it
+    /// back.
+    #[test]
+    fn the_rail_asks_for_the_toggled_state_by_a_press() {
+        let mut app = test_support::app();
+        let (page, cx) = open(&mut app, |_| {});
+        let rail = cx.debug_bounds("ui-sidebar-rail").expect("drawn");
+        cx.simulate_click(rail.center(), Modifiers::none());
+        let asked = cx.update(|_, cx| page.read(cx).asked.borrow().clone());
+        assert_eq!(asked, vec![SidebarState { open: false, open_mobile: false }], "expanded: asks to collapse");
+
+        let mut app = test_support::app();
+        let (page, cx) = open(&mut app, collapsed_to(SidebarCollapsible::Offcanvas));
+        let rail = cx.debug_bounds("ui-sidebar-rail").expect("drawn");
+        cx.simulate_click(rail.center(), Modifiers::none());
+        let asked = cx.update(|_, cx| page.read(cx).asked.borrow().clone());
+        assert_eq!(asked, vec![SidebarState { open: true, open_mobile: false }], "collapsed: asks to expand");
+    }
+
+    /// The rail is a 1rem strip straddling the sidebar's inner edge, drawn
+    /// by the provider over the inset beside it: at the edge of whatever
+    /// the sidebar draws, on either side.
+    #[test]
+    fn the_rail_straddles_the_sidebars_inner_edge() {
+        let strip = |cx: &mut VisualTestContext| cx.debug_bounds("ui-sidebar-rail").expect("drawn");
+        let mut app = test_support::app();
+        let (_, cx) = open(&mut app, |_| {});
+        let rail = strip(cx);
+        assert_eq!((rail.left(), rail.size.width), (px(248.), px(16.)), "expanded, left");
+        let mut app = test_support::app();
+        let (_, cx) = open(&mut app, collapsed_to(SidebarCollapsible::Offcanvas));
+        assert_eq!(strip(cx).left(), px(-8.), "collapsed off-canvas, left");
+        let mut app = test_support::app();
+        let (_, cx) = open(&mut app, collapsed_to(SidebarCollapsible::Icon));
+        assert_eq!(strip(cx).left(), px(40.), "collapsed to icons, left");
+        let mut app = test_support::app();
+        let (_, cx) = open(&mut app, |page| page.side = SidebarSide::Right);
+        let window = cx.update(|window, _| window.viewport_size());
+        assert_eq!(strip(cx).right(), window.width - px(248.), "expanded, right");
     }
 
     /// Tab walks the trigger and the enabled buttons without activating
