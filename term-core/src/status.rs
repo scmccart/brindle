@@ -287,6 +287,12 @@ fn decode_text(encoded: &[u8], max_encoded: usize, max_decoded: usize) -> Option
     Some(Some(text).filter(|t| !t.is_empty()))
 }
 
+/// Whether `c` acts on the text around it instead of being shown: a control
+/// character, or one that turns the text's direction.
+pub fn is_text_control(c: char) -> bool {
+    c.is_control() || is_bidi_control(c)
+}
+
 fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{061c}')
 }

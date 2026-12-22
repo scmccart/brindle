@@ -19,7 +19,7 @@ use crate::agent::spawn::{AgentRestartRequest, AgentSpawnRequest};
 use crate::agent::transcript::{AgentState, Entry, EntryId, Event, GoalAction};
 use crate::agent::{Agent, Connect, Requests};
 use crate::config::{Config, ConfigReport, Profile};
-use crate::server::{AgentStart, Host};
+use crate::server::{AgentStart, Host, HostHome};
 use crate::server::SessionKey;
 use brindle_remote_protocol::client::{OptionValue, PromptAttachment, Reply, UploadKind};
 use brindle_remote_protocol::{RequestId, SessionId};
@@ -151,7 +151,13 @@ pub struct FakeRequests {
     pub clears: Rc<Cell<bool>>,
     /// Whether the fake core takes the four management requests.
     pub manages: Rc<Cell<bool>>,
+    /// The home directory the fake core said.
+    pub home: SaidHome,
 }
+
+/// The home directory a fake core said, none until a test says one
+/// (OpenSpec change `agents-remote-home-paths`).
+pub type SaidHome = Rc<RefCell<Option<HostHome>>>;
 
 impl FakeRequests {
     fn record(&self, call: Call) -> Result<RequestId, NotSent> {
@@ -295,6 +301,10 @@ impl Requests for FakeRequests {
         self.manages.get()
     }
 
+    fn home(&self) -> Option<HostHome> {
+        self.home.borrow().clone()
+    }
+
     fn watch(&self, thread: Option<u32>) -> Result<RequestId, NotSent> {
         self.record(Call::Watch(thread))
     }
@@ -331,7 +341,7 @@ impl Requests for FakeRequests {
 fn fake_connect(
     calls: Calls,
     refuse: Rc<Cell<Option<NotSent>>>,
-    (clears, manages): (Rc<Cell<bool>>, Rc<Cell<bool>>),
+    (clears, manages, home): (Rc<Cell<bool>>, Rc<Cell<bool>>, SaidHome),
     starts: Starts,
     sinks: Sinks,
 ) -> Connect {
@@ -354,6 +364,7 @@ fn fake_connect(
             session: 8,
             clears: clears.clone(),
             manages: manages.clone(),
+            home: home.clone(),
         };
         Ok(Box::new(requests) as Box<dyn Requests>)
     })
@@ -387,6 +398,9 @@ pub struct Zone {
     /// Whether the fake core takes the four management requests (off
     /// until a test says).
     pub manages: Rc<Cell<bool>>,
+    /// The home directory the fake core said, which the zone reads as it
+    /// takes its next event.
+    pub home: SaidHome,
     pub shared: Arc<Mutex<AgentShared>>,
     /// What the zone's connect started (a continue in a new session), and
     /// the new sessions' sinks.
@@ -472,10 +486,16 @@ impl Zone {
     /// zone's command, the one a terminal login runs again, is the
     /// profile's.
     pub fn linked(profile: &Profile, first: Option<FirstPrompt>, directory: Option<PathBuf>, cx: &mut App) -> Self {
-        let profile = profile.clone();
+        Self::linked_on(&Host::Local, profile, first, directory, cx)
+    }
+
+    /// As [`Zone::linked`], on `host`.
+    pub fn linked_on(host: &Host, profile: &Profile, first: Option<FirstPrompt>, directory: Option<PathBuf>, cx: &mut App) -> Self {
+        let (host, profile) = (host.clone(), profile.clone());
         let mut zone = Self::assembled(cx, move |feed, requests, connect, cx| {
             let model = ChatModel::new(profile.name.clone(), first);
-            linked(model, feed, Box::new(requests), &profile, directory, connect, cx)
+            let requests = Ok(Box::new(requests) as Box<dyn Requests>);
+            Agent::linked(model, feed, requests, &profile, &host, directory, connect, cx)
         });
         zone.sink.running();
         zone
@@ -542,7 +562,7 @@ impl Zone {
         let shared = feed.shared.clone();
         let calls = Calls::default();
         let refuse = Rc::new(Cell::new(None));
-        let (clears, manages) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        let (clears, manages, home) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)), SaidHome::default());
         let next = Rc::new(Cell::new(1));
         let requests = FakeRequests {
             calls: calls.clone(),
@@ -551,12 +571,13 @@ impl Zone {
             session: 7,
             clears: clears.clone(),
             manages: manages.clone(),
+            home: home.clone(),
         };
         let (starts, sinks) = (Starts::default(), Sinks::default());
-        let offers = (clears.clone(), manages.clone());
+        let offers = (clears.clone(), manages.clone(), home.clone());
         let connect = fake_connect(calls.clone(), refuse.clone(), offers, starts.clone(), sinks.clone());
         let agent = cx.new(|cx| agent(feed, requests, connect, cx));
-        Self { sink, agent, calls, refuse, clears, manages, shared, starts, sinks, next }
+        Self { sink, agent, calls, refuse, clears, manages, home, shared, starts, sinks, next }
     }
 
     /// The id the zone's fake requests answered their last request with.

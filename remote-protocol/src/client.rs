@@ -58,7 +58,7 @@
 //! |   78 | `USAGE`         | client → core | `req, since?, until?, conversations?` (protocol 4)             |
 //! |   79 | `GIT_STATUS`    | client → core | `req, dir` (protocol 4)                                        |
 //! |   81 | `QUOTA_READ`    | client → core | `req, session?, readers?: [{profile, program, env}]` (protocol 4) |
-//! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?, usage?, manage?, background?, quota?, git?` |
+//! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?, usage?, manage?, background?, quota?, git?, home?` |
 //! |   33 | `ERROR`         | core → client | `req?, session?, message`                                      |
 //! |   34 | `SPAWNED`       | core → client | `req, session, pid, key?`                                      |
 //! |   35 | `EXIT`          | core → client | `session, code?`                                               |
@@ -381,6 +381,15 @@
 //!   changed files, each once), `not_a_repo`, `no_git`, `refused` with
 //!   git's `message`, or `timed_out`; an unknown `kind` is refused. A core
 //!   from before it never sets `git`, so its client asks nothing.
+//! - The home directory (OpenSpec change `agents-remote-home-paths`, its
+//!   design decision 2, an optional field of protocol 4): `WELCOME`'s
+//!   `home` is the directory the core expands `~` with, an absolute path in
+//!   its host's form, set only on a connection that negotiated 4 and left
+//!   out when the core knows none. A client takes one that isn't absolute
+//!   on that host, is over [`MAX_DIR_PATH`] bytes, or has a control
+//!   character (one that turns the text's direction included) as not said,
+//!   as it does a core's from before it. It is said anew on every
+//!   connection.
 //! - Managing conversations (OpenSpec change
 //!   `agents-air-session-management`, its design decision 13, amending
 //!   protocol 4 in place before it shipped): a core that takes the four
@@ -667,6 +676,12 @@ pub struct Welcome {
     /// negotiated 4.
     #[serde(default, skip_serializing_if = "is_false")]
     pub git: bool,
+    /// The home directory the core expands `~` with, an absolute path in
+    /// its host's form (protocol 4, OpenSpec change
+    /// `agents-remote-home-paths`); left out when it knows none, and set
+    /// only on a connection that negotiated 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3486,6 +3501,7 @@ pub(crate) mod samples {
                 background: false,
                 quota: false,
                 git: false,
+                home: None,
             }),
             ToClient::Welcome(Welcome {
                 protocol: 4,
@@ -3501,6 +3517,7 @@ pub(crate) mod samples {
                 background: true,
                 quota: true,
                 git: true,
+                home: Some("/home/u".into()),
             }),
             ToClient::Error(ErrorMessage {
                 req: Some(2),
@@ -4760,6 +4777,7 @@ mod tests {
             background: false,
             quota: false,
             git: false,
+            home: None,
         };
         assert_eq!(
             ToClient::Welcome(welcome(false)).encode().unwrap().payload,
@@ -4834,6 +4852,15 @@ mod tests {
             git.payload,
             br#"{"protocol":4,"core_version":"0.4.0","core_build":"b","pid":1,"holder_protocols":[3],"git":true}"#
         );
+        // `home` (`agents-remote-home-paths`) is left out when unknown, and
+        // a core from before it says none.
+        let at_home = ToClient::Welcome(Welcome { home: Some("/home/u".into()), ..welcome(false) });
+        assert_eq!(
+            at_home.encode().unwrap().payload,
+            br#"{"protocol":4,"core_version":"0.4.0","core_build":"b","pid":1,"holder_protocols":[3],"home":"/home/u"}"#
+        );
+        assert_eq!(ToClient::decode(&at_home.encode().unwrap()).unwrap(), at_home);
+        assert!(matches!(ToClient::decode(&old).unwrap(), ToClient::Welcome(Welcome { home: None, .. })));
         assert_eq!(
             ToCore::QuotaRead(QuotaRead { req: 4, ..Default::default() }).encode().unwrap().payload,
             br#"{"req":4}"#

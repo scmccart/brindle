@@ -132,8 +132,9 @@ use brindle_remote_protocol::client::{
 use crate::server::hosts::LinkState;
 use brindle_remote_protocol::relay::{RelayHost, RelayMessage, is_relay_type};
 use brindle_remote_protocol::{Frame, RequestId, SessionId};
-use crate::server::{ListedSession, SessionKey};
+use crate::server::{HostHome, ListedSession, SessionKey};
 use crate::tab_note;
+use brindle_term_core::shell_integration::PathStyle;
 
 /// How long a request waits for its answer (a spawn's `SPAWNED`, an
 /// attach's `REPLAY_START`) on the local core, a reconnect included.
@@ -634,9 +635,9 @@ struct State {
     uploads: Uploads,
 }
 
-/// The client protocol a link's `WELCOME` agreed on, and the optional
-/// requests it said the core takes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The client protocol a link's `WELCOME` agreed on, the optional requests
+/// it said the core takes, and a remote host's home directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Negotiated {
     protocol: u32,
     /// `WELCOME.find_files`: the core takes `AGENT_FIND_FILES` (OpenSpec
@@ -665,6 +666,11 @@ struct Negotiated {
     /// `WELCOME.git`: the core reads a directory's git state and takes
     /// `GIT_STATUS` (OpenSpec change `agents-git-status`, decision 4).
     git: bool,
+    /// `WELCOME.home` of a remote endpoint, checked ([`Negotiated::remote`]):
+    /// what `~` stands for there (OpenSpec change
+    /// `agents-remote-home-paths`, decision 2). `None` when it wasn't said,
+    /// and for this machine's core, whose home Brindle knows itself.
+    home: Option<HostHome>,
 }
 
 impl Negotiated {
@@ -679,7 +685,23 @@ impl Negotiated {
             background: welcome.background,
             quota: welcome.quota,
             git: welcome.git,
+            home: None,
         }
+    }
+
+    /// As [`Negotiated::of`], for the remote endpoint `name`'s core, with
+    /// its home directory. A remote's paths are POSIX, as
+    /// [`crate::server::Host::path_style`] says. One that isn't a full path
+    /// there is as good as not said, and never fails the link.
+    fn remote(name: &str, welcome: &client::Welcome) -> Self {
+        let home = welcome.home.as_deref().and_then(|said| {
+            let home = HostHome::parse(said, PathStyle::Posix);
+            if home.is_none() {
+                log::warn!("ignoring the home directory {name}'s terminal server said: it isn't a full path that can be shown");
+            }
+            home
+        });
+        Self { home, ..Self::of(welcome) }
     }
 
     /// A link on `protocol` that offers no optional request.
@@ -695,6 +717,7 @@ impl Negotiated {
             background: false,
             quota: false,
             git: false,
+            home: None,
         }
     }
 
@@ -706,7 +729,7 @@ impl Negotiated {
 
 /// Where a connection's links stand. An up link carries the protocol its
 /// `WELCOME` agreed on, and a link that went down keeps it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum LinkPhase {
     /// No link has been up yet.
     #[default]
@@ -719,7 +742,7 @@ enum LinkPhase {
 
 impl LinkPhase {
     /// A link is up now.
-    fn is_up(self) -> bool {
+    fn is_up(&self) -> bool {
         match self {
             Self::Up(_) => true,
             Self::NeverUp | Self::Down(_) => false,
@@ -727,7 +750,7 @@ impl LinkPhase {
     }
 
     /// A link has been up, and may be down again.
-    fn has_been_up(self) -> bool {
+    fn has_been_up(&self) -> bool {
         match self {
             Self::Up(_) | Self::Down(_) => true,
             Self::NeverUp => false,
@@ -736,20 +759,26 @@ impl LinkPhase {
 
     /// The protocol of the link that is up, else of the last one; none
     /// before the first.
-    fn protocol(self) -> Option<Negotiated> {
+    fn protocol(&self) -> Option<Negotiated> {
         match self {
-            Self::Up(protocol) | Self::Down(protocol) => Some(protocol),
+            Self::Up(protocol) | Self::Down(protocol) => Some(protocol.clone()),
+            Self::NeverUp => None,
+        }
+    }
+
+    /// The home directory the core of the link that is up, or was last,
+    /// said.
+    fn home(&self) -> Option<HostHome> {
+        match self {
+            Self::Up(protocol) | Self::Down(protocol) => protocol.home.clone(),
             Self::NeverUp => None,
         }
     }
 
     /// The link that was up went down. Before the first there is none to
     /// lose.
-    fn down(self) -> Self {
-        match self {
-            Self::Up(protocol) | Self::Down(protocol) => Self::Down(protocol),
-            Self::NeverUp => Self::NeverUp,
-        }
+    fn down(&self) -> Self {
+        self.protocol().map_or(Self::NeverUp, Self::Down)
     }
 }
 
@@ -1799,6 +1828,14 @@ impl Connection {
         })
     }
 
+    /// The remote endpoint's home directory, as the core of the link that
+    /// is up, or was last, said it (OpenSpec change
+    /// `agents-remote-home-paths`); `None` before the first link, from a
+    /// core that didn't say, and for this machine.
+    pub fn home(&self) -> Option<HostHome> {
+        self.state.lock().link.home()
+    }
+
     /// Which of `check` are directories on the core's host, and the folders
     /// `complete` completes to (`FIND_DIRS`, OpenSpec change
     /// `agents-directory-picker`), waiting at most `limit` (a relay
@@ -2068,7 +2105,7 @@ impl Connection {
                         host.version,
                         host.build
                     );
-                    return Ok((host, Negotiated::of(&welcome)));
+                    return Ok((host, Negotiated::remote(name, &welcome)));
                 }
                 ToClient::Error(error) => return Err(super::refused(&error.message)),
                 other => bail!("the terminal server answered HELLO with {other:?}"),
@@ -3790,6 +3827,11 @@ impl Running {
         }
     }
 
+    /// The session's host's home directory ([`Connection::home`]).
+    pub fn home(&self) -> Option<HostHome> {
+        self.conn.home()
+    }
+
     /// One of the four management requests, `make` given its id: only on
     /// a link whose `WELCOME` offered them ([`NotSent::NotOffered`]
     /// otherwise), and never held for the next link ([`NotSent::LinkDown`],
@@ -3866,13 +3908,13 @@ impl Running {
     pub fn ask_git(&self, dir: String, command: Vec<String>) -> Result<RequestId, NotSent> {
         let session = self.id;
         let mut state = self.conn.state.lock();
-        let link = state.link;
+        let offered = match state.link {
+            LinkPhase::Up(Negotiated { git: true, .. }) => Ok(()),
+            LinkPhase::Up(Negotiated { git: false, .. }) => Err(NotSent::NotOffered),
+            LinkPhase::NeverUp | LinkPhase::Down(_) => Err(NotSent::LinkDown),
+        };
         let shown = state.shown(self.id, self.key.as_ref()).ok_or(NotSent::Gone)?;
-        match link {
-            LinkPhase::Up(Negotiated { git: true, .. }) => {}
-            LinkPhase::Up(Negotiated { git: false, .. }) => return Err(NotSent::NotOffered),
-            LinkPhase::NeverUp | LinkPhase::Down(_) => return Err(NotSent::LinkDown),
-        }
+        offered?;
         shown.git = Some(dir.clone());
         let sink = shown.sink.clone();
         let req = self.conn.req();
@@ -4321,8 +4363,38 @@ pub(super) mod fake {
         link_with(relay_host(env), answer)
     }
 
+    /// What the fake core welcomes a client with: protocol 2, offering
+    /// nothing.
+    pub fn welcome() -> Welcome {
+        Welcome {
+            protocol: 2,
+            core_version: "0.0.0".into(),
+            core_build: "core".into(),
+            pid: 4242,
+            holder_protocols: vec![2],
+            find_files: false,
+            find_dirs: false,
+            clear: false,
+            usage: false,
+            manage: false,
+            background: false,
+            quota: false,
+            git: false,
+            home: None,
+        }
+    }
+
     /// [`link`] with `host` as the fake relay's first frame.
-    pub fn link_with(host: RelayMessage, mut answer: impl FnMut(&ToCore, &Out) + Send + 'static) -> (Link, Far) {
+    pub fn link_with(host: RelayMessage, answer: impl FnMut(&ToCore, &Out) + Send + 'static) -> (Link, Far) {
+        link_welcoming(host, welcome(), answer)
+    }
+
+    /// [`link_with`], the core behind it welcoming the client with `welcome`.
+    pub fn link_welcoming(
+        host: RelayMessage,
+        welcome: Welcome,
+        mut answer: impl FnMut(&ToCore, &Out) + Send + 'static,
+    ) -> (Link, Far) {
         let (client_reader, far_writer) = io::pipe().unwrap();
         let (mut far_reader, client_writer) = io::pipe().unwrap();
         let out = Out { writer: Arc::new(Mutex::new(Some(far_writer))), cut: Arc::default(), why: Arc::default() };
@@ -4343,22 +4415,7 @@ pub(super) mod fake {
                 let message = ToCore::decode(&frame).unwrap();
                 if !welcomed {
                     let ToCore::Hello(hello) = message else { panic!("not HELLO: {message:?}") };
-                    let welcome = Welcome {
-                        protocol: 2,
-                        core_version: "0.0.0".into(),
-                        core_build: "core".into(),
-                        pid: 4242,
-                        holder_protocols: vec![2],
-                        find_files: false,
-                        find_dirs: false,
-                        clear: false,
-                        usage: false,
-                        manage: false,
-                        background: false,
-                        quota: false,
-                        git: false,
-                    };
-                    far.send(ToClient::Welcome(welcome));
+                    far.send(ToClient::Welcome(welcome.clone()));
                     welcomed = true;
                     hello_tx.send(hello).ok();
                     continue;
@@ -4377,7 +4434,7 @@ pub(super) mod fake {
     }
 
     /// The fake relay's `RELAY_HOST`, with `env`.
-    fn relay_host(env: &[(&str, &str)]) -> RelayMessage {
+    pub fn relay_host(env: &[(&str, &str)]) -> RelayMessage {
         relay_host_with(env, None)
     }
 
@@ -5107,6 +5164,72 @@ mod tests {
         assert_eq!(running.find_files("ma"), Err(NotSent::LinkDown), "never held for the next link");
     }
 
+    /// `agents-remote-home-paths` 3.2: the home directory a remote's core
+    /// says is the connection's and its sessions', and stays known once the
+    /// link is down. A core that says none, or something that isn't a full
+    /// path there, gives a connection that works and knows none.
+    #[test]
+    fn a_remotes_home_directory_is_known_as_its_core_says_it() {
+        let long = format!("/{}", "a".repeat(client::MAX_DIR_PATH));
+        let cases = [
+            (Some("/home/u"), Some("/home/u")),
+            (None, None),
+            (Some("home/u"), None),
+            (Some(""), None),
+            (Some(r"C:\Users\u"), None),
+            (Some("/home/u\n\u{1b}[31m"), None),
+            (Some(long.as_str()), None),
+        ];
+        for (said, known) in cases {
+            let (connection, plan) = relay("A8");
+            assert_eq!(connection.home(), None, "no link yet");
+            let welcome = client::Welcome { protocol: 4, home: said.map(String::from), ..fake::welcome() };
+            let (link, far) = fake::link_welcoming(fake::relay_host(&[]), welcome, fake::spawning);
+            plan.link(link);
+            let (sink, _tab) = fake::sink();
+            let running = connection.spawn(spawn_request(&[]), sink, None).expect("the connection works");
+            far.next();
+            let said = said.map(|said| said.get(..12).unwrap_or(said));
+            let home = |home: Option<HostHome>| home.map(|home| home.as_str().to_string());
+            assert_eq!(home(connection.home()).as_deref(), known, "{said:?}");
+            assert_eq!(home(running.home()).as_deref(), known, "{said:?}, of its session");
+            let down = connection.state.lock().link.down();
+            connection.state.lock().link = down;
+            assert_eq!(home(connection.home()).as_deref(), known, "{said:?}, the link down");
+        }
+    }
+
+    /// `agents-remote-home-paths` decision 2: each link says the home anew,
+    /// so the next one's replaces the last's, and one that says none (an
+    /// older core started in its place) leaves none known.
+    #[test]
+    fn the_next_link_says_the_home_anew() {
+        let (connection, plan) = relay("A8");
+        let link = |home: Option<&str>| {
+            let welcome = client::Welcome { protocol: 4, home: home.map(String::from), ..fake::welcome() };
+            let (link, far) = fake::link_welcoming(fake::relay_host(&[]), welcome, |message, out| match message {
+                ToCore::List(list) => {
+                    let info = SessionInfo { session: 11, key: "k11".into(), attached: true, ..Default::default() };
+                    out.send(ToClient::Sessions(client::Sessions { req: list.req, sessions: vec![info] }));
+                }
+                other => fake::spawning(other, out),
+            });
+            plan.link(link);
+            far
+        };
+        let mut far = link(Some("/home/u"));
+        let (sink, _tab) = fake::sink();
+        let running = connection.spawn(spawn_request(&[]), sink, None).expect("the connection works");
+        assert_eq!(running.id(), 11, "the session each link lists");
+        let known = || connection.home().map(|home| home.as_str().to_string());
+        assert_eq!(known().as_deref(), Some("/home/u"));
+        for next in [Some("/data/u"), None] {
+            far.out.cut();
+            far = link(next);
+            eventually(&format!("the next link's home, {next:?}"), || known().as_deref() == next);
+        }
+    }
+
     /// `agents-git-status` 4.1: `GIT_STATUS` goes only to a core whose
     /// `WELCOME` offered `git`, never held for the next link; the answer
     /// reaches the asking session's sink with its request, a pushed `GIT`
@@ -5378,6 +5501,7 @@ mod tests {
             background: false,
             quota: false,
             git: false,
+            home: None,
         };
         assert_eq!(Negotiated::of(&welcome(true)), Negotiated { find_files: true, ..Negotiated::on(4) });
         assert_eq!(Negotiated::of(&welcome(false)), Negotiated::on(4));
@@ -7866,7 +7990,7 @@ mod tests {
         ];
         for (link, due) in cases {
             state.link = link;
-            assert_eq!(state.closes_due(limit), due, "{link:?}");
+            assert_eq!(state.closes_due(limit), due, "{:?}", state.link);
         }
     }
 

@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use brindle_remote_protocol::client::{DirCompletion, Dirs, MAX_DIR_CHECKS};
 use brindle_term_core::directory::{dir_within, normal_dir, same_dir};
 use brindle_term_core::shell_integration::{PathStyle, is_absolute_path};
+use brindle_ui::filter::fuzzy_match;
 
 use crate::config::expand_tilde;
 use crate::palette_rows::{PaletteGroup, PaletteRow};
@@ -120,6 +121,39 @@ pub enum Row {
     Folder(String),
 }
 
+impl Row {
+    /// The directory of a row the palette opened with, not one the typed
+    /// text made.
+    fn known_dir(&self) -> Option<&str> {
+        match self {
+            Self::Profile(dir) | Self::Active(dir) | Self::Remote { dir, .. } | Self::Recent { dir, .. } => Some(dir),
+            Self::Home | Self::Typed | Self::Folder(_) => None,
+        }
+    }
+
+    /// What a lookup found of the row's directory, for one that is checked.
+    fn check(&self) -> Option<&Check> {
+        match self {
+            Self::Remote { check, .. } | Self::Recent { check, .. } => Some(check),
+            Self::Profile(_) | Self::Active(_) | Self::Home | Self::Typed | Self::Folder(_) => None,
+        }
+    }
+
+    /// This row, of the directory `other` is too, written as `other` writes
+    /// it and with what was found of it so.
+    fn written_as(self, other: &Row) -> Self {
+        let Some(dir) = other.known_dir().map(str::to_string) else { return self };
+        let found = |own: Check| other.check().cloned().unwrap_or(own);
+        match self {
+            Self::Profile(_) => Self::Profile(dir),
+            Self::Active(_) => Self::Active(dir),
+            Self::Remote { check, .. } => Self::Remote { dir, check: found(check) },
+            Self::Recent { check, .. } => Self::Recent { dir, check: found(check) },
+            Self::Home | Self::Typed | Self::Folder(_) => self,
+        }
+    }
+}
+
 /// What a request to the host asks, and what an answer says it was for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lookup {
@@ -141,14 +175,24 @@ pub struct DirectoryModel {
     /// The host's name for a remote one.
     host: Option<String>,
     style: PathStyle,
-    /// This machine's home directory as the palette shows `~`; none on a
-    /// remote host.
+    /// The host's home directory, which the palette shows as `~`; none
+    /// while it isn't known ([`DirectoryModel::set_home`]).
     home: Option<String>,
-    /// The profile's `cwd` as its host reads it, when it isn't home.
+    /// The directory of the row that was highlighted as the home was
+    /// learned, as it was written: the row it became starts in that one,
+    /// whichever row it was folded into.
+    picked: Option<String>,
+    /// A home said while following it would have dropped the highlighted
+    /// row from the list ([`DirectoryModel::set_home`]): followed once the
+    /// text changes.
+    later_home: Option<String>,
+    /// What the palette opened with, each directory as it was written:
+    /// [`DirectoryModel::known_rows`] lists each directory once, by the
+    /// home known now.
     profile_dir: Option<String>,
     active: Option<String>,
-    /// The profile's remote's `cwd` when it isn't `~`, and what a lookup
-    /// found of it; checked like a recent row.
+    /// The profile's remote's `cwd`, and what a lookup found of it; checked
+    /// like a recent row.
     remote: Option<(String, Check)>,
     recent: Vec<(String, Check)>,
     lookups: Lookups,
@@ -211,16 +255,42 @@ fn is_sep(style: PathStyle, c: char) -> bool {
 /// absolute path in the host's style. Other text only filters.
 pub fn typed(text: &str, style: PathStyle) -> Option<String> {
     let text = text.trim();
-    let tilde = text == "~" || text.strip_prefix('~').is_some_and(|rest| rest.starts_with(|c| is_sep(style, c)));
-    (tilde || is_absolute_path(text, style)).then(|| text.to_string())
+    (below_tilde(text, style).is_some() || is_absolute_path(text, style)).then(|| text.to_string())
 }
 
-/// `dir` as a row shows it, in the host's normal form: under `home` with
-/// `~` ([`dir_within`], so without case on Windows), else as it is.
-fn shown(dir: &str, home: Option<&str>, style: PathStyle) -> String {
+/// What follows the `~` of a path written with it (`""` for `~`, `/src`
+/// for `~/src`), or `None` for any other path (`~user/src` too).
+pub fn below_tilde(path: &str, style: PathStyle) -> Option<&str> {
+    path.strip_prefix('~').filter(|rest| rest.is_empty() || rest.starts_with(|c| is_sep(style, c)))
+}
+
+/// `dir` in full and in the host's normal form, as it is compared (OpenSpec
+/// change `agents-remote-home-paths`, decision 4): one written with `~` is
+/// under `home`, the host's home directory, and stays as written while that
+/// isn't known. Never what an agent on a remote starts in, whose own `HOME`
+/// may be another.
+pub fn expand(dir: &str, home: Option<&str>, style: PathStyle) -> String {
+    let Some((rest, home)) = below_tilde(dir, style).zip(home) else { return normal_dir(dir, style) };
+    // One separator between names, the host's: [`normal_dir`] leaves those
+    // of a home on a Windows share as they are.
+    let names: Vec<&str> = rest.split(|c| is_sep(style, c)).filter(|name| !name.is_empty()).collect();
+    if names.is_empty() {
+        return normal_dir(home, style);
+    }
+    let (home, sep) = (home.trim_end_matches(|c| is_sep(style, c)), sep(style).to_string());
+    normal_dir(&format!("{home}{sep}{}", names.join(&sep)), style)
+}
+
+/// `dir` as it is shown, [`expand`]'s inverse: in the host's normal form,
+/// and under `home`, the host's home directory, with `~` ([`dir_within`],
+/// so without case on Windows), its names apart by `/` on either style.
+pub fn shown(dir: &str, home: Option<&str>, style: PathStyle) -> String {
     match home.and_then(|home| dir_within(dir, home, style)) {
         Some(rest) if rest.is_empty() => "~".to_string(),
-        Some(rest) => format!("~/{}", rest.replace('\\', "/")),
+        Some(rest) => match style {
+            PathStyle::Posix => format!("~/{rest}"),
+            PathStyle::Windows => format!("~/{}", rest.replace('\\', "/")),
+        },
         None => normal_dir(dir, style),
     }
 }
@@ -250,32 +320,18 @@ pub fn shared_start(names: &[&str], style: PathStyle) -> String {
 impl DirectoryModel {
     pub fn new(opening: Opening) -> Self {
         let Opening { profile, host, style, home, profile_dir, active, remote_dir, recent } = opening;
-        let is_home = |dir: &str| dir == "~" || home.as_deref().is_some_and(|home| same_dir(home, dir, style));
-        // Not home, which the home row is (`profiles-ask-directory`).
-        let profile_dir = profile_dir.filter(|dir| !dir.is_empty() && !is_home(dir));
-        let is_profile = |dir: &str| profile_dir.as_deref().is_some_and(|profile| same_dir(profile, dir, style));
-        // The profile's row comes first and isn't listed again below.
-        let active = active.filter(|dir| !is_profile(dir));
-        let is_active = |dir: &str| active.as_deref().is_some_and(|active| same_dir(active, dir, style));
-        // Not `~`, which the home row is, and not the active zone's.
-        let remote =
-            remote_dir.filter(|dir| dir != "~" && !is_active(dir) && !is_profile(dir)).map(|dir| (dir, Check::Unchecked));
-        let is_remote = |dir: &str| remote.as_ref().is_some_and(|(remote, _)| same_dir(remote, dir, style));
-        let recent: Vec<(String, Check)> = recent
-            .into_iter()
-            .filter(|dir| !is_active(dir) && !is_remote(dir) && !is_profile(dir))
-            .map(|dir| (dir, Check::Unchecked))
-            .collect();
         Self {
             profile,
             host,
             style,
             home,
-            profile_dir,
+            picked: None,
+            later_home: None,
+            profile_dir: profile_dir.filter(|dir| !dir.is_empty()),
             active,
-            checks_pending: !recent.is_empty() || remote.is_some(),
-            remote,
-            recent,
+            checks_pending: true,
+            remote: remote_dir.map(|dir| (dir, Check::Unchecked)),
+            recent: recent.into_iter().map(|dir| (dir, Check::Unchecked)).collect(),
             lookups: Lookups::Offered,
             query: String::new(),
             typed: None,
@@ -283,6 +339,81 @@ impl DirectoryModel {
             in_flight: None,
             asked: None,
         }
+    }
+
+    /// The host said its home directory is `home` (OpenSpec change
+    /// `agents-remote-home-paths`, decision 5), row `highlighted` being the
+    /// highlighted one: the rows show and compare by it from now on. The
+    /// typed text isn't touched, and the highlighted row is found again by
+    /// its directory ([`DirectoryModel::position_of`]), still starting where
+    /// it did. When the text matches that row only as it reads now (`home`
+    /// is in `/home/u/src`, not in `~/src`), the list would drop it and
+    /// enter start another: the rows then stay as they are until the text
+    /// changes.
+    pub fn set_home(&mut self, home: String, highlighted: Option<usize>) {
+        self.later_home = None;
+        if self.home.as_ref() == Some(&home) {
+            return;
+        }
+        let row = highlighted.and_then(|ix| self.row_at(ix));
+        let picked = row.as_ref().and_then(Row::known_dir).map(str::to_string);
+        let followed = Self { home: Some(home.clone()), picked, ..self.clone() };
+        if row.is_some_and(|row| !followed.lists(&row)) {
+            self.later_home = Some(home);
+        } else {
+            *self = followed;
+        }
+    }
+
+    /// Whether `row` is among the rows the palette lists for the text.
+    fn lists(&self, row: &Row) -> bool {
+        let now = self.position_of(row).and_then(|ix| self.row_at(ix));
+        now.is_some_and(|row| fuzzy_match(&self.query, &self.row_of(&row).label))
+    }
+
+    /// `dir` in full, as far as the home is known ([`expand`]).
+    fn full(&self, dir: &str) -> String {
+        expand(dir, self.home.as_deref(), self.style)
+    }
+
+    /// Whether `a` and `b` are one directory, as far as the home is known.
+    fn same(&self, a: &str, b: &str) -> bool {
+        same_dir(&self.full(a), &self.full(b), self.style)
+    }
+
+    /// Whether `dir` is the home directory, which the home row is.
+    fn is_home(&self, dir: &str) -> bool {
+        self.same(dir, "~")
+    }
+
+    /// Whether `path`, typed, is the home row's choice in other words, which
+    /// isn't recorded as recent. A remote's home in full isn't: it stays as
+    /// it was typed, and the agent's own home may be another.
+    fn names_home(&self, path: &str) -> bool {
+        self.is_home(path) && (self.host.is_none() || below_tilde(path, self.style).is_some())
+    }
+
+    /// The rows for the directories the palette opened with, each as it was
+    /// written and listed once, in their order: the profile's (not home,
+    /// which the home row is, `profiles-ask-directory`), the active zone's,
+    /// the remote's, then the recent ones (neither home either).
+    fn known_rows(&self) -> Vec<Row> {
+        let mut rows: Vec<Row> = Vec::new();
+        let given = self.profile_dir.iter().filter(|dir| !self.is_home(dir)).cloned().map(Row::Profile);
+        let given = given.chain(self.active.iter().cloned().map(Row::Active));
+        let remote = self.remote.iter().filter(|(dir, _)| !self.is_home(dir));
+        let given = given.chain(remote.cloned().map(|(dir, check)| Row::Remote { dir, check }));
+        let recent = self.recent.iter().filter(|(dir, _)| !self.is_home(dir));
+        let recent = recent.cloned().map(|(dir, check)| Row::Recent { dir, check });
+        for row in given.chain(recent) {
+            let Some(dir) = row.known_dir() else { continue };
+            match rows.iter().position(|known| known.known_dir().is_some_and(|known| self.same(known, dir))) {
+                None => rows.push(row),
+                Some(at) if self.picked.as_deref() == Some(dir) => rows[at] = rows[at].clone().written_as(&row),
+                Some(_) => {}
+            }
+        }
+        rows
     }
 
     /// The palette's title: `Directory for <profile>`, with ` on <host>`.
@@ -295,6 +426,11 @@ impl DirectoryModel {
 
     /// The filter's text changed to `text`.
     pub fn set_query(&mut self, text: &str) {
+        if text != self.query
+            && let Some(home) = self.later_home.take()
+        {
+            self.home = Some(home);
+        }
         self.query = text.to_string();
         let path = typed(text, self.style);
         match (&path, &self.typed) {
@@ -321,10 +457,28 @@ impl DirectoryModel {
         }
     }
 
-    /// The rows a lookup checks, in the order it asks: the remote's own
-    /// directory, then the recent ones.
+    /// The directories a lookup checks, in the order it asks: the remote's
+    /// own, then the recent ones.
+    fn to_check(&self) -> Vec<String> {
+        let checked = self.known_rows().into_iter().filter_map(|row| match row {
+            Row::Remote { dir, .. } | Row::Recent { dir, .. } => Some(dir),
+            Row::Profile(_) | Row::Active(_) | Row::Home | Row::Typed | Row::Folder(_) => None,
+        });
+        checked.take(MAX_DIR_CHECKS).collect()
+    }
+
+    /// Every directory a lookup may check, and what it found of it.
     fn checked_mut(&mut self) -> impl Iterator<Item = &mut (String, Check)> {
         self.remote.iter_mut().chain(self.recent.iter_mut())
+    }
+
+    /// What a lookup found of `dir`, for that directory as it is written
+    /// alone: the host answered by its own home, which the one known here
+    /// may not be.
+    fn mark(&mut self, dir: &str, check: &Check) {
+        for (_, state) in self.checked_mut().filter(|(known, _)| known == dir) {
+            *state = check.clone();
+        }
     }
 
     /// The lookup to send now, if one is wanted and none is in flight: the
@@ -334,11 +488,7 @@ impl DirectoryModel {
         if self.in_flight.is_some() || !matches!(self.lookups, Lookups::Offered) {
             return None;
         }
-        let check: Vec<String> = if self.checks_pending {
-            self.remote.iter().chain(self.recent.iter()).take(MAX_DIR_CHECKS).map(|(dir, _)| dir.clone()).collect()
-        } else {
-            Vec::new()
-        };
+        let check = if self.checks_pending { self.to_check() } else { Vec::new() };
         let complete = self
             .typed
             .as_ref()
@@ -347,11 +497,8 @@ impl DirectoryModel {
         if check.is_empty() && complete.is_none() {
             return None;
         }
-        if !check.is_empty() {
-            let asked = check.len();
-            for (_, state) in self.checked_mut().take(asked) {
-                *state = Check::Checking;
-            }
+        for dir in &check {
+            self.mark(dir, &Check::Checking);
         }
         self.checks_pending = false;
         self.asked = complete.clone();
@@ -365,11 +512,8 @@ impl DirectoryModel {
         let Some(lookup) = self.in_flight.take() else { return };
         match result {
             Ok(dirs) => {
-                for ((_, state), found) in self.checked_mut().zip(lookup.check.iter().zip(dirs.checked)) {
-                    *state = match found.1 {
-                        Some(dir) => Check::There(dir),
-                        None => Check::Missing,
-                    };
+                for (asked, found) in lookup.check.iter().zip(dirs.checked) {
+                    self.mark(asked, &found.map_or(Check::Missing, Check::There));
                 }
                 if let Some(completion) = dirs.complete {
                     self.completed(completion);
@@ -456,24 +600,24 @@ impl DirectoryModel {
                 }
             }
         }
-        if let Some(dir) = &self.profile_dir {
-            rows.push(Row::Profile(dir.clone()));
-        }
-        if let Some(active) = &self.active {
-            rows.push(Row::Active(active.clone()));
-        }
-        if let Some((dir, check)) = &self.remote {
-            rows.push(Row::Remote { dir: dir.clone(), check: check.clone() });
-        }
-        for (dir, check) in &self.recent {
-            rows.push(Row::Recent { dir: dir.clone(), check: check.clone() });
-        }
+        rows.extend(self.known_rows());
         rows.push(Row::Home);
         rows
     }
 
+    /// `dir` as a row shows it: as the text is written, which the palette
+    /// filters its rows by. In full while the text is a full path, else
+    /// from home (OpenSpec change `agents-remote-home-paths`, decision 5).
+    fn show(&self, dir: &str) -> String {
+        if is_absolute_path(self.query.trim(), self.style) {
+            self.full(dir)
+        } else {
+            shown(dir, self.home.as_deref(), self.style)
+        }
+    }
+
     fn row_of(&self, row: &Row) -> PaletteRow {
-        let show = |dir: &str| shown(dir, self.home.as_deref(), self.style);
+        let show = |dir: &str| self.show(dir);
         // No row is disabled: a disabled row can't be highlighted, and a gone
         // or refused one has to be (to be forgotten, or completed from); the
         // model refuses to choose it ([`DirectoryModel::confirm`]).
@@ -496,7 +640,7 @@ impl DirectoryModel {
                 Check::Failed(why) => plain(show(dir), Some(&format!("not checked: {why}"))),
                 Check::Unchecked | Check::Checking | Check::There(_) => plain(show(dir), Some("recent")),
             },
-            Row::Home => plain("~".to_string(), Some("home directory")),
+            Row::Home => plain(show("~"), Some("home directory")),
             Row::Typed => {
                 let text = self.typed.as_ref().map(|(path, _)| path.clone()).unwrap_or_default();
                 match self.typed.as_ref().map(|(_, state)| state) {
@@ -507,6 +651,7 @@ impl DirectoryModel {
                     Some(TypedState::Refused(why)) => plain(text, Some(why)),
                 }
             }
+            // As the typed text goes on, so in full or from home as it is.
             Row::Folder(dir) => plain(dir.clone(), None),
         }
     }
@@ -528,33 +673,72 @@ impl DirectoryModel {
         layout
             .iter()
             .position(|candidate| candidate == row)
-            // A recent row whose check changed is still that directory.
-            .or_else(|| match row {
-                Row::Recent { dir, .. } => layout.iter().position(|c| matches!(c, Row::Recent { dir: d, .. } if d == dir)),
-                Row::Remote { dir, .. } => layout.iter().position(|c| matches!(c, Row::Remote { dir: d, .. } if d == dir)),
-                Row::Profile(_) | Row::Active(_) | Row::Home | Row::Typed | Row::Folder(_) => None,
+            // A row whose check changed, or whose directory is written in
+            // full or listed with another now that the home is known, is
+            // still that directory.
+            .or_else(|| {
+                let dir = row.known_dir()?;
+                let same = layout.iter().position(|c| c.known_dir().is_some_and(|known| self.same(known, dir)));
+                same.or_else(|| layout.iter().position(|c| *c == Row::Home).filter(|_| self.is_home(dir)))
             })
     }
 
-    /// What choosing row `ix` starts, or `None` for a row that can't be
-    /// chosen. A directory chosen is written in the host's normal form
-    /// (OpenSpec change `directory-normalization`).
+    /// The text in the filter, as the model was last told it.
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    /// The row to highlight after a change of the model, `row` having been
+    /// highlighted and `text` the filter's text before it (OpenSpec change
+    /// `agents-remote-home-paths`, decision 8). Text that changed to one
+    /// that names a directory highlights that directory's own row, the typed
+    /// one, whatever its lookup says or has yet to say: a recent directory
+    /// in it matches the text too, and enter would start there. After any
+    /// other change `row` stays highlighted, so one the person moved to
+    /// isn't left for a row that arrives; `None` for the first match.
+    pub fn highlight_after(&self, row: Option<&Row>, text: &str) -> Option<usize> {
+        let names_another = self.typed.is_some() && self.query != text;
+        self.position_of(if names_another { &Row::Typed } else { row? })
+    }
+
+    /// `dir` as a choice of it starts: in the host's normal form (OpenSpec
+    /// change `directory-normalization`), and as the host spells it once it
+    /// has `found` it. On a remote one written with `~` keeps it whatever
+    /// the host says its home is (`agents-remote-home-paths`, decision 4):
+    /// the agent's own `HOME` says where it is. On this machine `~` is
+    /// Brindle's home, as everywhere else here.
+    fn start_in(&self, dir: &str, found: Option<&str>) -> DirChoice {
+        let kept = self.host.is_some() && below_tilde(dir, self.style).is_some();
+        let dir = match found {
+            _ if kept => normal_dir(dir, self.style),
+            Some(found) => normal_dir(found, self.style),
+            None => self.full(dir),
+        };
+        DirChoice::In(PathBuf::from(dir))
+    }
+
+    /// What choosing row `ix` starts ([`DirectoryModel::start_in`]), or
+    /// `None` for a row that can't be chosen.
     pub fn confirm(&self, ix: usize) -> Option<DirChoice> {
-        let chosen = |dir: &str| Some(DirChoice::In(PathBuf::from(normal_dir(dir, self.style))));
+        let chosen = |dir: &str| Some(self.start_in(dir, None));
+        let found_as = |dir: &str, found: &str| Some(self.start_in(dir, Some(found)));
         match self.row_at(ix)? {
             Row::Profile(dir) | Row::Active(dir) => chosen(&dir),
             Row::Recent { check: Check::Missing, .. } | Row::Remote { check: Check::Missing, .. } => None,
-            Row::Recent { dir, check } | Row::Remote { dir, check } => {
-                let dir = match check {
-                    Check::There(found) => found,
-                    Check::Unchecked | Check::Checking | Check::Failed(_) | Check::Missing => dir,
-                };
-                chosen(&dir)
-            }
-            Row::Home => Some(DirChoice::Home),
+            Row::Recent { dir, check } | Row::Remote { dir, check } => match check {
+                Check::There(found) => found_as(&dir, &found),
+                Check::Unchecked | Check::Checking | Check::Failed(_) | Check::Missing => chosen(&dir),
+            },
+            // A highlighted directory that turned out to be home still starts
+            // in itself.
+            Row::Home => match self.picked.as_deref().filter(|dir| self.is_home(dir)) {
+                Some(dir) if below_tilde(dir, self.style).is_none() => chosen(dir),
+                Some(_) | None => Some(DirChoice::Home),
+            },
             Row::Typed => match self.typed.as_ref().map(|(path, state)| (path, state)) {
                 Some((_, TypedState::Missing | TypedState::Refused(_))) | None => None,
-                Some((_, TypedState::Dir(dir))) => chosen(dir),
+                Some((path, _)) if self.names_home(path) => Some(DirChoice::Home),
+                Some((path, TypedState::Dir(found))) => found_as(path, found),
                 Some((path, TypedState::Checking | TypedState::Unchecked(_))) => chosen(path),
             },
             Row::Folder(dir) => chosen(&dir),
@@ -562,13 +746,20 @@ impl DirectoryModel {
     }
 
     /// Tab on row `ix`: the text the filter takes, `None` for no change. A
-    /// folder, recent or active row completes to that directory and a
-    /// separator; the typed row to what the listed folders share.
+    /// folder, recent or active row completes to that directory, from home
+    /// with `~`, and a separator; the typed row to what the listed folders
+    /// share.
     pub fn complete(&self, ix: usize) -> Option<String> {
+        let home = self.later_home.as_deref().or(self.home.as_deref());
         let with_sep = |dir: &str| {
-            let dir = normal_dir(dir, self.style);
+            let (dir, sep) = (expand(dir, home, self.style), sep(self.style));
+            let dir = match home.and_then(|home| dir_within(&dir, home, self.style)) {
+                Some(rest) if rest.is_empty() => "~".to_string(),
+                Some(rest) => format!("~{sep}{rest}"),
+                None => dir,
+            };
             // A root already ends with its separator.
-            if dir.ends_with(sep(self.style)) { dir } else { format!("{dir}{}", sep(self.style)) }
+            if dir.ends_with(sep) { dir } else { format!("{dir}{sep}") }
         };
         match self.row_at(ix)? {
             Row::Profile(dir) | Row::Active(dir) | Row::Folder(dir) => Some(with_sep(&dir)),
@@ -588,7 +779,9 @@ impl DirectoryModel {
     /// the window forgets.
     pub fn forget(&mut self, ix: usize) -> Option<String> {
         let Row::Recent { dir, .. } = self.row_at(ix)? else { return None };
-        self.recent.retain(|(known, _)| *known != dir);
+        // Each way it was recorded: the list has it once.
+        let recent = std::mem::take(&mut self.recent);
+        self.recent = recent.into_iter().filter(|(known, _)| !self.same(known, &dir)).collect();
         Some(dir)
     }
 
@@ -705,6 +898,57 @@ mod tests {
         }
     }
 
+    /// `agents-remote-home-paths` decision 4: [`expand`] and [`shown`] are
+    /// each other's inverse, in either style, for the home itself, what is
+    /// under it, what only starts like it, and what is elsewhere.
+    #[test]
+    fn a_directory_is_kept_in_full_and_shown_from_home() {
+        // As written, in full, and as shown.
+        let posix = [
+            ("~", "/home/u", "~"),
+            ("~/", "/home/u", "~"),
+            ("~/a", "/home/u/a", "~/a"),
+            ("~/a//b/", "/home/u/a/b", "~/a/b"),
+            ("/home/u", "/home/u", "~"),
+            ("/home/u/", "/home/u", "~"),
+            ("/home/u/a", "/home/u/a", "~/a"),
+            (r"/home/u/a\b", r"/home/u/a\b", r"~/a\b"),
+            ("/home/user2", "/home/user2", "/home/user2"),
+            ("/srv/app/", "/srv/app", "/srv/app"),
+            ("~user/a", "~user/a", "~user/a"),
+        ];
+        let windows = [
+            ("~", r"C:\Users\u", "~"),
+            (r"~\a\b", r"C:\Users\u\a\b", "~/a/b"),
+            ("~/a/b", r"C:\Users\u\a\b", "~/a/b"),
+            (r"C:\Users\u\", r"C:\Users\u", "~"),
+            (r"C:\Users\user2", r"C:\Users\user2", r"C:\Users\user2"),
+            ("d:/work/", r"D:\work", r"D:\work"),
+        ];
+        for (style, home, cases) in [(POSIX, "/home/u", &posix[..]), (WINDOWS, r"C:\Users\u", &windows[..])] {
+            for &(dir, full, short) in cases {
+                assert_eq!(expand(dir, Some(home), style), full, "{dir} in full");
+                assert_eq!(shown(full, Some(home), style), short, "{full} shown");
+                assert_eq!(expand(short, Some(home), style), full, "{short} back in full");
+            }
+        }
+        // Case doesn't matter on Windows, in the home either.
+        assert_eq!(shown(r"c:\users\U\Src", Some(r"C:\Users\u"), WINDOWS), "~/Src");
+        // While the home isn't known, `~` stays and a full path is shown whole.
+        assert_eq!(expand("~/src/", None, POSIX), "~/src");
+        assert_eq!(shown("/home/u/src", None, POSIX), "/home/u/src");
+        // A home on a Windows share, whose separators stay as they are.
+        let share = Some(r"\\srv\s\u");
+        for (dir, full) in [("~", r"\\srv\s\u"), ("~/a", r"\\srv\s\u\a"), ("~/a/b", r"\\srv\s\u\a\b")] {
+            assert_eq!(expand(dir, share, WINDOWS), full);
+            assert_eq!(expand(&dir.replace('/', r"\"), share, WINDOWS), full);
+            assert_eq!(shown(full, share, WINDOWS), dir);
+        }
+        // A home that is the root.
+        assert_eq!((expand("~", Some("/"), POSIX), expand("~/", Some("/"), POSIX)), ("/".into(), "/".into()));
+        assert_eq!((expand("~/etc", Some("/"), POSIX), shown("/etc", Some("/"), POSIX)), ("/etc".into(), "~/etc".into()));
+    }
+
     /// `profiles-ask-directory` 2.4: a profile that sets a `cwd` and asks
     /// lists it first, marked `profile directory`, so highlighted, and not
     /// again among the other rows; without one the order is as before; a
@@ -718,7 +962,7 @@ mod tests {
         assert_eq!(labels(&model), ["~/src", "~/src/api", "/srv/app", "~"]);
         assert_eq!(details(&model), ["profile directory", "active zone", "recent", "home directory"]);
         assert_eq!(model.confirm(0), Some(DirChoice::In("/home/u/src".into())), "the first, so highlighted");
-        assert_eq!(model.complete(0).as_deref(), Some("/home/u/src/"));
+        assert_eq!(model.complete(0).as_deref(), Some("~/src/"));
         // Without one, today's order.
         let model = DirectoryModel::new(opening(&["/srv/app"], Some("/home/u/src/api")));
         assert_eq!(details(&model), ["active zone", "recent", "home directory"]);
@@ -836,11 +1080,16 @@ mod tests {
         assert_eq!(model.confirm(0), None, "a directory the host says isn't there can't be chosen");
         assert_eq!(model.complete(0), None);
         assert_eq!(model.confirm(1), Some(DirChoice::In("/srv/web".into())));
-        // The one that is there is chosen as the host spells it.
-        let mut there = DirectoryModel::new(on_remote(&[], None, Some("~/app")));
+        // The one that is there is chosen as the host spells it, but keeps
+        // its `~`, whether or not the host has said its home directory
+        // (`agents-remote-home-paths`).
+        let mut there = DirectoryModel::new(on_remote(&["/srv/link/../web"], None, Some("~/app")));
         there.next_lookup().expect("something to check");
-        there.answered(Ok(dirs(&[Some("/home/u/app")], None)));
-        assert_eq!(there.confirm(0), Some(DirChoice::In("/home/u/app".into())));
+        there.answered(Ok(dirs(&[Some("/home/u/app"), Some("/srv/web")], None)));
+        assert_eq!(there.confirm(1), Some(DirChoice::In("/srv/web".into())));
+        assert_eq!(there.confirm(0), Some(DirChoice::In("~/app".into())));
+        there.set_home("/home/u".into(), None);
+        assert_eq!(there.confirm(0), Some(DirChoice::In("~/app".into())));
         // Forgetting is for the recent rows only.
         assert_eq!(there.forget(0), None);
         // A failed lookup marks it as one does a recent row.
@@ -868,7 +1117,7 @@ mod tests {
             home: Some("C:\\Users\\u".into()),
             ..opening(&["C:\\Users\\u\\src", "c:\\users\\U", "D:\\work"], None)
         });
-        assert_eq!(labels(&model), ["~/src", "~", "D:\\work", "~"]);
+        assert_eq!(labels(&model), ["~/src", "D:\\work", "~"], "home is the home row's");
     }
 
     #[test]
@@ -903,12 +1152,12 @@ mod tests {
 
         let mut model = DirectoryModel::new(opening(&[], None));
         model.set_query("/home/u/s");
-        assert_eq!(labels(&model), ["/home/u/s", "~"]);
+        assert_eq!(labels(&model), ["/home/u/s", "/home/u"], "in full, as the text is");
         assert_eq!(details(&model), ["checking…", "home directory"]);
         let lookup = model.next_lookup().unwrap();
         assert_eq!(lookup.complete.as_deref(), Some("/home/u/s"));
         model.answered(Ok(dirs(&[], Some(("/home/u/s", None, &["Sites", "src"], false)))));
-        assert_eq!(labels(&model), ["/home/u/s", "/home/u/Sites", "/home/u/src", "~"]);
+        assert_eq!(labels(&model), ["/home/u/s", "/home/u/Sites", "/home/u/src", "/home/u"]);
         assert_eq!(details(&model)[0], "not found");
         assert_eq!(model.confirm(0), None, "a path that isn't there can't be chosen");
         assert_eq!(model.confirm(2), Some(DirChoice::In("/home/u/src".into())));
@@ -916,7 +1165,7 @@ mod tests {
         model.set_query("/home/u/src");
         model.next_lookup().unwrap();
         model.answered(Ok(dirs(&[], Some(("/home/u/src", Some("/home/u/src"), &["src", "src2"], false)))));
-        assert_eq!(labels(&model), ["/home/u/src", "/home/u/src2", "~"]);
+        assert_eq!(labels(&model), ["/home/u/src", "/home/u/src2", "/home/u"]);
         assert_eq!(details(&model)[0], "directory");
         assert_eq!(model.confirm(0), Some(DirChoice::In("/home/u/src".into())));
         // Text that isn't a path only filters.
@@ -935,7 +1184,7 @@ mod tests {
         assert_eq!(model.next_lookup(), None, "behind the one in flight");
         // The answer for `/a` is no answer for `/abc`.
         model.answered(Ok(dirs(&[], Some(("/a", Some("/a"), &["x"], false)))));
-        assert_eq!(labels(&model), ["/abc", "~"]);
+        assert_eq!(labels(&model), ["/abc", "/home/u"]);
         assert_eq!(details(&model)[0], "checking…");
         // Then only the latest is asked, not `/ab`.
         assert_eq!(model.next_lookup().unwrap().complete.as_deref(), Some("/abc"));
@@ -991,9 +1240,10 @@ mod tests {
         model.answered(Ok(dirs(&[None], Some(("/home/u/s", None, &["src", "src2", "srv"], false)))));
         // Typed row: the start the folders share.
         assert_eq!(model.complete(0).as_deref(), Some("/home/u/sr"));
-        // A folder, the active zone and a recent row: the directory and a separator.
-        assert_eq!(model.complete(1).as_deref(), Some("/home/u/src/"));
-        assert_eq!(model.complete(4).as_deref(), Some("/home/u/notes/"));
+        // A folder, the active zone and a recent row: the directory, from
+        // home, and a separator.
+        assert_eq!(model.complete(1).as_deref(), Some("~/src/"));
+        assert_eq!(model.complete(4).as_deref(), Some("~/notes/"));
         // Nothing to add, or a row with nothing to complete.
         model.set_query("/home/u/sr");
         model.next_lookup().unwrap();
@@ -1019,10 +1269,185 @@ mod tests {
         model.set_query("C:\\Users\\u\\Do");
         model.next_lookup().unwrap();
         model.answered(Ok(dirs(&[], Some(("C:\\Users\\u\\Do", None, &["Docs", "Downloads"], false)))));
-        assert_eq!(labels(&model), ["C:\\Users\\u\\Do", "C:\\Users\\u\\Docs", "C:\\Users\\u\\Downloads", "~"]);
+        assert_eq!(labels(&model), ["C:\\Users\\u\\Do", "C:\\Users\\u\\Docs", "C:\\Users\\u\\Downloads", "C:\\Users\\u"]);
         assert_eq!(model.complete(0), None, "nothing shared beyond what is typed");
-        assert_eq!(model.complete(1).as_deref(), Some("C:\\Users\\u\\Docs\\"));
+        assert_eq!(model.complete(1).as_deref(), Some("~\\Docs\\"));
         assert_eq!(model.confirm(1), Some(DirChoice::In("C:\\Users\\u\\Docs".into())));
+        // The recent row `~/src` completes in the host's own separator.
+        let recent = Opening { style: WINDOWS, home: Some("C:\\Users\\u".into()), ..opening(&["c:/users/u/src"], None) };
+        assert_eq!(DirectoryModel::new(recent).complete(0).as_deref(), Some("~\\src\\"));
+    }
+
+    /// `agents-remote-home-paths` 2.4: a remote whose home directory is
+    /// known shows its directories from it, lists one recorded two ways
+    /// once, completes to `~`, and starts in each as it was written: the
+    /// agent's own `HOME` may be another.
+    #[test]
+    fn a_remotes_directories_are_shown_from_its_home_and_chosen_as_written() {
+        let recent = ["~/src/api", "/home/u/src/api", "/home/u/web", "/home/user2/src", "/srv/app"];
+        let mut model = DirectoryModel::new(Opening { home: Some("/home/u".into()), ..on_remote(&recent, None, None) });
+        assert_eq!(labels(&model), ["~/src/api", "~/web", "/home/user2/src", "/srv/app", "~"]);
+        assert_eq!(model.confirm(0), Some(DirChoice::In("~/src/api".into())));
+        assert_eq!(model.confirm(1), Some(DirChoice::In("/home/u/web".into())));
+        assert_eq!(model.forget(1).as_deref(), Some("/home/u/web"));
+        assert_eq!(model.next_lookup().unwrap().check, ["~/src/api", "/home/user2/src", "/srv/app"], "asked as written");
+        assert_eq!(model.complete(0).as_deref(), Some("~/src/api/"));
+        assert_eq!(model.complete(1).as_deref(), Some("/home/user2/src/"));
+        model.answered(Ok(dirs(&[Some("/home/u/src/api"), None, Some("/srv/app")], None)));
+        assert_eq!(details(&model), ["recent", "not found", "recent", "home directory"]);
+
+        // Typed with `~`: the folders go on from it, and each is chosen so.
+        model.set_query("~/src/Pl");
+        assert_eq!(model.next_lookup().unwrap().complete.as_deref(), Some("~/src/Pl"));
+        model.answered(Ok(dirs(&[], Some(("~/src/Pl", None, &["garden"], false)))));
+        assert_eq!(labels(&model)[..2], ["~/src/Pl", "~/src/garden"]);
+        assert_eq!(model.confirm(1), Some(DirChoice::In("~/src/garden".into())));
+        assert_eq!(model.complete(1).as_deref(), Some("~/src/garden/"));
+        model.set_query("~/src/api");
+        assert_eq!(model.confirm(0), Some(DirChoice::In("~/src/api".into())), "not checked yet");
+        model.next_lookup().unwrap();
+        model.answered(Ok(dirs(&[], Some(("~/src/api", Some("/home/u/src/api"), &[], false)))));
+        assert_eq!(model.confirm(0), Some(DirChoice::In("~/src/api".into())), "found");
+
+        // Forgetting forgets both ways it was recorded.
+        model.set_query("");
+        assert_eq!(model.forget(0).as_deref(), Some("~/src/api"));
+        assert_eq!(labels(&model), ["/home/user2/src", "/srv/app", "~"]);
+        // The home itself is the home row's, however the remote's `cwd` says it
+        // or a recent start there.
+        for cwd in ["~", "/home/u/"] {
+            let model = DirectoryModel::new(Opening { home: Some("/home/u".into()), ..on_remote(&[cwd], None, Some(cwd)) });
+            assert_eq!(details(&model), ["home directory"], "{cwd}");
+        }
+    }
+
+    /// `agents-remote-home-paths` decision 5: a host that doesn't say its
+    /// home directory has a typed `~` path chosen as typed, though it
+    /// answered in full, and shows full paths whole.
+    #[test]
+    fn a_typed_tilde_stays_while_the_home_isnt_known() {
+        let mut model = DirectoryModel::new(on_remote(&["/home/u/src"], None, None));
+        assert_eq!(labels(&model), ["/home/u/src", "~"]);
+        model.set_query("~/src/api");
+        model.next_lookup().unwrap();
+        model.answered(Ok(dirs(&[Some("/home/u/src")], Some(("~/src/api", Some("/home/u/src/api"), &["docs"], false)))));
+        assert_eq!(details(&model)[0], "directory");
+        assert_eq!(model.confirm(0), Some(DirChoice::In("~/src/api".into())));
+        assert_eq!(model.confirm(1), Some(DirChoice::In("~/src/docs".into())), "a folder of its parent");
+        assert_eq!(model.complete(1).as_deref(), Some("~/src/docs/"));
+    }
+
+    /// `agents-remote-home-paths` decision 5: the home learned while the
+    /// palette is open changes how the rows show, not the typed text; a
+    /// highlighted row is found again by its directory, into another row
+    /// that is the same one too, and a lookup in flight is still its rows'.
+    #[test]
+    fn the_home_learned_while_open_keeps_the_text_and_the_highlight() {
+        let recent = ["/home/u/src/api", "~/notes", "/home/u/notes", "/srv/app"];
+        let mut model = DirectoryModel::new(on_remote(&recent, Some("/home/u/src/api"), Some("/home/u")));
+        assert_eq!(labels(&model), ["/home/u/src/api", "/home/u", "~/notes", "/home/u/notes", "/srv/app", "~"]);
+        assert_eq!(model.next_lookup().unwrap().check, ["/home/u", "~/notes", "/home/u/notes", "/srv/app"]);
+        let before = model.layout();
+        let starts: Vec<Option<DirChoice>> = (0..before.len()).map(|ix| model.confirm(ix)).collect();
+        for (ix, row) in before.iter().enumerate() {
+            let mut highlighted = model.clone();
+            highlighted.set_home("/home/u".into(), Some(ix));
+            let now = highlighted.position_of(row).expect("still listed");
+            assert_eq!(highlighted.confirm(now), starts[ix], "enter on {row:?} starts where it did");
+        }
+        model.set_home("/home/u".into(), None);
+        assert_eq!(labels(&model), ["~/src/api", "~/notes", "/srv/app", "~"]);
+        let now: Vec<Option<usize>> = before.iter().map(|row| model.position_of(row)).collect();
+        assert_eq!(now, [Some(0), Some(3), Some(1), Some(1), Some(2), Some(3)], "each row's directory, folded ones too");
+        // The answer to what was asked before is still for those directories.
+        model.answered(Ok(dirs(&[Some("/home/u"), Some("/home/u/notes"), Some("/home/u/notes"), None], None)));
+        assert_eq!(details(&model), ["active zone", "recent", "not found", "home directory"]);
+
+        let mut typed = DirectoryModel::new(on_remote(&[], None, None));
+        typed.set_query("/home/u/s");
+        typed.next_lookup().unwrap();
+        typed.answered(Ok(dirs(&[], Some(("/home/u/s", None, &["src"], false)))));
+        let folder = typed.row_at(1).unwrap();
+        typed.set_home("/home/u".into(), Some(1));
+        // A folder goes on from the text as typed, which the palette filters by.
+        assert_eq!(labels(&typed), ["/home/u/s", "/home/u/src", "/home/u"]);
+        assert_eq!(typed.position_of(&folder), Some(1));
+        assert_eq!(typed.complete(1).as_deref(), Some("~/src/"));
+    }
+
+    /// `agents-remote-home-paths` decision 5: while the text is a full path
+    /// every row lists its full path, which the text is matched against, and
+    /// for any other text each lists from home, folders too.
+    #[test]
+    fn the_rows_are_written_as_the_typed_text_is() {
+        let known = Opening { home: Some("/home/u".into()), ..on_remote(&["~/notes"], Some("/home/u/src/api"), Some("/srv/app")) };
+        let mut model = DirectoryModel::new(known);
+        for text in ["", "api", "~", "~/s", "~u"] {
+            model.set_query(text);
+            let known = labels(&model).split_off(usize::from(typed(text, POSIX).is_some()));
+            assert_eq!(known, ["~/src/api", "/srv/app", "~/notes", "~"], "{text:?}");
+        }
+        model.set_query("/home/u/s");
+        model.next_lookup().unwrap();
+        model.answered(Ok(dirs(&[], Some(("/home/u/s", None, &["src"], false)))));
+        let full = ["/home/u/s", "/home/u/src", "/home/u/src/api", "/srv/app", "/home/u/notes", "/home/u"];
+        assert_eq!(labels(&model), full);
+        assert_eq!(model.confirm(4), Some(DirChoice::In("~/notes".into())), "still as it was written");
+        assert_eq!(model.confirm(5), Some(DirChoice::Home));
+        model.set_query("~/s");
+        assert_eq!(labels(&model)[0], "~/s");
+        // With no home known a `~` stays, whatever the text.
+        let mut unknown = DirectoryModel::new(on_remote(&["~/notes"], None, None));
+        unknown.set_query("/home/u");
+        assert_eq!(labels(&unknown), ["/home/u", "~/notes", "~"]);
+    }
+
+    /// `agents-remote-home-paths` decision 5: the highlighted row is still
+    /// listed when the home is learned, whatever the text, and starts where
+    /// it did. One the text matches only as it read before keeps reading so
+    /// until the text changes.
+    #[test]
+    fn the_home_learned_never_drops_the_highlighted_row() {
+        // The home before, the text, the recent directory highlighted, and
+        // its label before and after the host says `/home/u`.
+        let cases = [
+            (None, "", "/home/u/src/api", "/home/u/src/api", "~/src/api"),
+            (None, "api", "/home/u/src/api", "/home/u/src/api", "~/src/api"),
+            (None, "home", "/home/u/src/api", "/home/u/src/api", "/home/u/src/api"),
+            (None, "/home/u", "/home/u/src/api", "/home/u/src/api", "/home/u/src/api"),
+            (None, "~/src", "~/src/api", "~/src/api", "~/src/api"),
+            // A home remembered from an earlier connection, gone stale.
+            (Some("/home/old"), "", "/home/old/src", "~/src", "/home/old/src"),
+            (Some("/home/old"), "~/src", "/home/old/src", "~/src", "~/src"),
+            (Some("/home/old"), "/home/old", "~/src", "/home/old/src", "/home/old/src"),
+        ];
+        for (before, text, dir, was, now) in cases {
+            let case = format!("{text:?} over {dir}, home {before:?}");
+            let mut model = DirectoryModel::new(Opening { home: before.map(String::from), ..on_remote(&[dir], None, None) });
+            model.set_query(text);
+            let row = model.layout().into_iter().find(|row| row.known_dir().is_some()).expect("the recent row");
+            let at = model.position_of(&row).unwrap();
+            let start = model.confirm(at);
+            assert_eq!(labels(&model)[at], was, "{case}");
+            assert!(fuzzy_match(text, was), "{case}: listed before");
+            model.set_home("/home/u".into(), Some(at));
+            let at = model.position_of(&row).expect("still there");
+            assert_eq!(labels(&model)[at], now, "{case}");
+            assert!(fuzzy_match(text, now), "{case}: still listed");
+            assert_eq!(model.confirm(at), start, "{case}");
+        }
+
+        // The home is followed once the text changes, and by tab at once.
+        let mut held = DirectoryModel::new(on_remote(&["/home/u/src/api"], None, None));
+        held.set_query("home");
+        held.set_home("/home/u".into(), Some(0));
+        assert_eq!(held.complete(0).as_deref(), Some("~/src/api/"));
+        held.set_query("ho");
+        assert_eq!(labels(&held), ["~/src/api", "~"]);
+        // A home said again meanwhile, by another host's news, changes nothing.
+        held.set_query("home");
+        held.set_home("/home/u".into(), Some(0));
+        assert_eq!(labels(&held), ["~/src/api", "~"]);
     }
 
     /// OpenSpec change `directory-normalization`: a directory chosen is the
@@ -1052,6 +1477,63 @@ mod tests {
         // New rows came in above it, and its check came back.
         model.answered(Ok(dirs(&[Some("/a"), Some("/b")], None)));
         assert_eq!(model.position_of(&before), Some(2));
+    }
+
+    /// `agents-remote-home-paths` decision 8: each change to a text that
+    /// names a directory, in the host's style, highlights the typed row,
+    /// whatever its lookup says; any other text, and any other change, keeps
+    /// the highlighted row.
+    #[test]
+    fn a_directory_typed_is_highlighted_after_each_change_of_the_text() {
+        let windows = Opening { style: WINDOWS, home: Some("C:\\Users\\u".into()), ..opening(&["C:\\Users\\u\\src\\api"], None) };
+        let cases = [
+            (opening(&["/home/u/src/api"], None), &["~", "~/src", "~/src/", " ~/src", "/home/u/src", "/"][..], "~user/src"),
+            (on_remote(&["~/src/api"], None, None), &["~", "~/src", "~/src/", "/home/u/src"], "src"),
+            (windows, &["~", "~\\src", "~/src/", "C:\\Users\\u\\src", "c:/users/u/src\\"], "/home"),
+        ];
+        for (opening, paths, word) in cases {
+            for path in paths {
+                let mut model = DirectoryModel::new(opening.clone());
+                let recent = model.row_at(0).expect("the recent row");
+                model.set_query(path);
+                assert_eq!(model.highlight_after(Some(&recent), ""), Some(0), "{path:?}");
+                assert_eq!(model.highlight_after(None, ""), Some(0), "{path:?}, nothing highlighted before");
+                assert_eq!(model.row_at(0), Some(Row::Typed));
+                // Not changed: tab with nothing to add, or an answer.
+                assert_eq!(model.highlight_after(Some(&recent), path), Some(1), "{path:?}, moved from");
+                model.next_lookup().expect("the typed path's");
+                for state in [TypedState::Missing, TypedState::Refused("no".into()), TypedState::Unchecked("no".into())] {
+                    model.typed.as_mut().expect("the typed path").1 = state;
+                    assert_eq!(model.highlight_after(Some(&Row::Typed), path), Some(0), "{path:?}, answered");
+                }
+            }
+            let mut model = DirectoryModel::new(opening);
+            let recent = model.row_at(0).expect("the recent row");
+            model.set_query(word);
+            assert_eq!(model.highlight_after(Some(&recent), ""), Some(0), "{word:?} only filters");
+            assert_eq!(model.highlight_after(None, ""), None, "{word:?}");
+            assert_ne!(model.row_at(0), Some(Row::Typed));
+        }
+    }
+
+    /// The home directory typed is the home row's choice, which isn't
+    /// recorded; a remote's in full starts as typed.
+    #[test]
+    fn home_typed_is_the_home_rows_choice() {
+        let (here, far) = (opening(&[], None), Opening { home: Some("/home/u".into()), ..on_remote(&[], None, None) });
+        let cases = [
+            (&here, "~", DirChoice::Home),
+            (&here, "~/", DirChoice::Home),
+            (&here, "/home/u/", DirChoice::Home),
+            (&here, "~/src", DirChoice::In("/home/u/src".into())),
+            (&far, "~/", DirChoice::Home),
+            (&far, "/home/u", DirChoice::In("/home/u".into())),
+        ];
+        for (opening, text, choice) in cases {
+            let mut model = DirectoryModel::new(opening.clone());
+            model.set_query(text);
+            assert_eq!(model.confirm(0), Some(choice), "{text:?} on {:?}", opening.host);
+        }
     }
 
     #[test]
