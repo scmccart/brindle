@@ -84,6 +84,7 @@ use tools::placeholder;
 pub use attach::Store;
 
 pub mod attach;
+mod billing;
 mod children;
 mod clear;
 mod compaction;
@@ -471,6 +472,12 @@ pub struct AgentSession {
     /// checkpointed. Its other limit reports then go to the conversation
     /// only, not the ledger.
     pub quota_offered: bool,
+    /// The login its agent process last reported (OpenSpec change
+    /// `agents-billing-plan`, decision 1), which a conversation opened
+    /// later takes: none once it joins a process, until that one says. Not
+    /// in the checkpoint on its own: a session adopted with its process
+    /// takes it back from its conversation.
+    pub(super) login: Option<brindle_transcript::Login>,
 }
 
 /// Where a source keeps its files for an agent
@@ -559,6 +566,7 @@ impl AgentSession {
             others: false,
             quota: None,
             quota_offered: false,
+            login: None,
         }
     }
 
@@ -611,7 +619,8 @@ impl AgentSession {
             RouteKey::Cancel(id) => self.rpc.waits_on(id),
             RouteKey::Everyone => true,
             // The connection's own: each member gets its quota as
-            // `Input::Quota` (`agents-quota-status`).
+            // `Input::Quota` (`agents-quota-status`) and its login as
+            // `Input::Login` (`agents-billing-plan`).
             RouteKey::Connection | RouteKey::Nobody => false,
         }
     }
@@ -974,6 +983,10 @@ pub enum Input<'a> {
     /// member at each new snapshot, and for a member joining a process
     /// that holds one.
     Quota(&'a QuotaSnapshot),
+    /// The login the agent process reported (OpenSpec change
+    /// `agents-billing-plan`, decision 1), as its connection last read it:
+    /// stepped as [`Input::Quota`] is.
+    Login(&'a brindle_transcript::Login),
 }
 
 /// A read of the agent's own files the core's shell runs for the reducer
@@ -1667,6 +1680,7 @@ fn run(session: &mut AgentSession, input: Input<'_>, now: Instant, event_limit: 
             step.files_read(source, session, value);
         }
         Input::Quota(snapshot) => step.quota_read(snapshot),
+        Input::Login(login) => step.login_read(login),
     }
     step.finish()
 }
@@ -2391,6 +2405,18 @@ impl Step<'_> {
                                 self.withdraw(&id);
                             }
                             Err(_) => self.bad_line(),
+                        }
+                    }
+                    // One that names no session is the connection's, which
+                    // steps each member `Input::Login` with it
+                    // (`agents-billing-plan`, decision 1).
+                    NotificationKind::AuthStatus => {
+                        self.flush_bad();
+                        let dialect = self.s.rpc.dialect();
+                        if dialect.session_of(&params).is_some()
+                            && let Some(login) = dialect.auth_status(&params)
+                        {
+                            self.login_read(&login);
                         }
                     }
                     // The process's connection reads the agent's quota, and

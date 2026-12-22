@@ -302,8 +302,10 @@ impl<L: EventLoop> Core<L> {
 
     /// A line routed to process `process`'s connection: a quota snapshot
     /// read from it goes to every member, as `Input::Quota`, when it
-    /// changed; an ask that fell due meanwhile is written.
-    fn quota_line(&mut self, process: ProcessId, line: &Routed) {
+    /// changed, and so does a login, as `Input::Login` (OpenSpec change
+    /// `agents-billing-plan`, decision 1); an ask that fell due meanwhile
+    /// is written.
+    fn connection_line(&mut self, process: ProcessId, line: &Routed) {
         let now = epoch_seconds();
         let Some(entry) = self.processes.get_mut(&process) else {
             return;
@@ -311,6 +313,11 @@ impl<L: EventLoop> Core<L> {
         let read = entry.connection.read_connection_line(line, now);
         let members: Vec<SessionId> = entry.members.iter().copied().collect();
         self.write_quota(process, read.write);
+        if let Some(login) = read.login {
+            for &member in &members {
+                self.agent_step(member, Input::Login(&login));
+            }
+        }
         if let Some(snapshot) = read.quota {
             for member in members {
                 self.agent_step(member, Input::Quota(&snapshot));
@@ -328,6 +335,19 @@ impl<L: EventLoop> Core<L> {
             .and_then(|entry| entry.connection.quota().cloned());
         if let Some(snapshot) = snapshot {
             self.agent_step(id, Input::Quota(&snapshot));
+        }
+    }
+
+    /// Member `id`, just joined, takes the login its process reported, if
+    /// it has: Claude's comes right behind the greeting's answer, before
+    /// any member joined (`agents-billing-plan`, decision 1).
+    fn login_joined(&mut self, id: SessionId) {
+        let login = self
+            .process_of(id)
+            .and_then(|process| self.processes.get(&process))
+            .and_then(|entry| entry.connection.login().cloned());
+        if let Some(login) = login {
+            self.agent_step(id, Input::Login(&login));
         }
     }
 
@@ -748,6 +768,7 @@ impl<L: EventLoop> Core<L> {
         match &greeting {
             Greeting::Greeted(greeted) => {
                 self.agent_step(id, Input::Joined { greeted: Ok(greeted) });
+                self.login_joined(id);
                 self.quota_joined(id);
             }
             Greeting::Failed { message } => {
@@ -917,8 +938,9 @@ impl<L: EventLoop> Core<L> {
                     self.greeting_settled(process);
                 }
                 // The agent's quota, pushed or answered (`agents-quota-
-                // status`, decision 4).
-                self.quota_line(process, &line);
+                // status`, decision 4), or its login (`agents-billing-
+                // plan`, decision 1).
+                self.connection_line(process, &line);
             }
             Target::Nobody => {
                 let creating = members.iter().any(|member| {

@@ -49,6 +49,11 @@ const DAY_SECONDS: u64 = 86_400;
 /// reply's rows stay within a frame.
 pub const MAX_TEXT: usize = 256;
 
+/// The most costs a conversation's total is sent as (OpenSpec change
+/// `agents-billing-plan`, decision 6), each paid for one way in one
+/// currency: an agent that named more would only have made up codes.
+pub const MAX_SPENT: usize = 32;
+
 /// A UTC day: days since 1970-01-01.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Day(u32);

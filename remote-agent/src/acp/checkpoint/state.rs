@@ -1415,6 +1415,9 @@ pub(super) fn restore(
             }
         }
     }
+    // The conversation's is the process's last (`agents-billing-plan`,
+    // decision 9).
+    let login = transcript.conversation().and_then(|conversation| conversation.details.login.clone());
     Ok(AgentSession {
         transcript,
         rpc,
@@ -1477,6 +1480,7 @@ pub(super) fn restore(
         // conversation keeps its own, and the process's next read sets it.
         quota: None,
         quota_offered: false,
+        login,
     })
 }
 

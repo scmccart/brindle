@@ -7,6 +7,7 @@
 //! version fails to compile until every method has its arm.
 
 use brindle_remote_protocol::serde_json::Value;
+use brindle_transcript::Login;
 
 use super::envelope::{BadParams, Id, RpcError};
 use super::forms::{
@@ -244,6 +245,15 @@ impl Dialect {
     pub fn quota_snapshot(self, params: &Value, observed_at: u64) -> QuotaRead {
         match self {
             Self::V1 => v1::decode::quota_snapshot(params, observed_at),
+        }
+    }
+
+    /// The login an auth status names, its kind, plan and label alone, or
+    /// `None` when it doesn't read (OpenSpec change `agents-billing-plan`,
+    /// decision 1).
+    pub fn auth_status(self, params: &Value) -> Option<Login> {
+        match self {
+            Self::V1 => v1::decode::auth_status(params),
         }
     }
 

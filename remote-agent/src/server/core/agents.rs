@@ -704,6 +704,7 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
         | Input::Fault { .. }
         | Input::Terminal { .. }
         | Input::TerminalsLost
+        | Input::Login(_)
         | Input::Tick
         | Input::Files { .. }
         | Input::Quota(_) => return false,
