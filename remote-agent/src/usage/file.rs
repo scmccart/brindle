@@ -12,7 +12,7 @@
 //! place, by the user's rule as its only consumer: a `billed` and a
 //! `subscription` map beside a row's `cost`, which keeps meaning a cost of
 //! unknown payment, so an older ledger's costs load as that; a
-//! contribution's `billing`; a merged month's row under a `day` of
+//! contribution's `billing` and `run`; a merged month's row under a `day` of
 //! `"m:2026-07"`; a conversation's `title` and `first_day`; and `plans`.
 //! An older build passes over all but the months, whose day it can't read:
 //! it keeps such a file aside and starts anew.
@@ -215,6 +215,9 @@ fn owned_value(figure: &Figure, owned: &Owned) -> Value {
             put_text(&mut entry, "model", &contribution.model);
             if contribution.billing != Billing::Unknown {
                 entry.insert("billing".into(), json!(billing_key(contribution.billing)));
+            }
+            if let Some(run) = contribution.run {
+                entry.insert("run".into(), json!(run.0));
             }
             entry.insert("amount".into(), json!(contribution.amount));
             Value::Object(entry)
@@ -436,6 +439,7 @@ fn owned_of(owned: &Map<String, Value>) -> Result<Owned, Unreadable> {
             day: day_key(entry)?,
             model: optional_text(entry, "model")?,
             billing,
+            run: optional_u64(entry, "run")?.map(RunId),
             amount: required_u64(entry, "amount")?,
         };
         if contribution.amount > 0 {

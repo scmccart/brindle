@@ -41,6 +41,10 @@ The ledger SHALL keep each cost under how the agent process that reported it was
 - **WHEN** an agent process under a subscription reported 0.10 USD, then reports an API key login, then a cost of 0.25 USD
 - **THEN** the ledger holds 0.10 USD of subscription cost and 0.15 USD billed for the conversation
 
+#### Scenario: An older process's total falls
+- **WHEN** a conversation's first agent process reported 0.30 USD under a subscription, a second one 0.12 USD billed, and the first then reports 0.25 USD
+- **THEN** the ledger holds 0.25 USD of subscription cost and 0.12 USD billed for the conversation
+
 #### Scenario: Nothing reported
 - **WHEN** an agent that reports no login reports a cost of 0.05 USD, and its profile sets no `billing`
 - **THEN** the ledger holds 0.05 USD of unknown payment

@@ -180,6 +180,10 @@ pub(super) struct Contribution {
     /// How a cost's amount was paid for, which says where in the row it is;
     /// `Unknown` for every other figure.
     pub(super) billing: Billing,
+    /// The agent process whose total made it, so that total falling takes
+    /// back its own. `None` for every other kind, for processes' merged
+    /// together, and in a file from before it was kept.
+    pub(super) run: Option<RunId>,
     pub(super) amount: u64,
 }
 
@@ -373,7 +377,7 @@ impl Ledger {
                 Delta::Add(amount) => {
                     let row = self.rows.entry(place.row(DayKey::Day(day), &model)).or_default();
                     row.figures.add(&figure, billing, amount);
-                    let contribution = Contribution { day: DayKey::Day(day), model: model.clone(), billing, amount };
+                    let contribution = Contribution { day: DayKey::Day(day), model: model.clone(), billing, run: kind.run(), amount };
                     contribute(&mut self.rows, &place, &figure, owned, contribution, day);
                 }
                 Delta::Fall(amount) => {
@@ -381,7 +385,7 @@ impl Ledger {
                         Scope::Whole => None,
                         Scope::ThisModel => Some(&model),
                     };
-                    take_back_newest(&mut self.rows, &place, &figure, owned, amount, only);
+                    take_back_newest(&mut self.rows, &place, &figure, owned, amount, kind.run(), only);
                 }
                 Delta::None => {}
             }
@@ -611,7 +615,9 @@ fn contribute(
         return;
     }
     match owned.contributions.last_mut() {
-        Some(newest) if (newest.day, &newest.model, newest.billing) == (made.day, &made.model, made.billing) => {
+        Some(newest)
+            if (newest.day, &newest.model, newest.billing, newest.run) == (made.day, &made.model, made.billing, made.run) =>
+        {
             newest.amount = newest.amount.saturating_add(made.amount);
             return;
         }
@@ -628,6 +634,9 @@ fn contribute(
             row.figures.add(figure, newer.billing, newer.amount);
         }
         older.amount = older.amount.saturating_add(newer.amount);
+        if older.run != newer.run {
+            older.run = None;
+        }
     }
 }
 
@@ -637,16 +646,18 @@ fn contribute(
 /// with how many there are:
 ///
 /// - up to [`MERGE_PAST`]: none merge.
-/// - past it: two of one row, which moves nothing; else two of one model
-///   and UTC month, both before the last [`KEEP_DAYS`]. Every day of the
-///   last 90, every month and every model's total stay exact, so a figure
-///   may remember more than [`MERGE_PAST`]: a row for each day, model and
-///   way of paying of those 90 days, and one for each month before.
-/// - past [`MAX_CONTRIBUTIONS`], more than five such rows on every one of
-///   the 90 days: the first there is of two old ones of a month, whatever
-///   their models; two of a month and model; and two of a month. A day's
-///   amount may then be counted on an earlier day of its month, or on
-///   another model; the months stay exact.
+/// - past it: two of one row and agent process, which moves nothing; else
+///   two of one model and UTC month, both before the last [`KEEP_DAYS`].
+///   Every day of the last 90, every month and every model's total stay
+///   exact, so a figure may remember more than [`MERGE_PAST`]: one for each
+///   day, model, way of paying and process of those 90 days, and one for
+///   each month before.
+/// - past [`MAX_CONTRIBUTIONS`], more than five of those on every one of
+///   the 90 days: the first there is of two of one row, whatever their
+///   processes, which still moves nothing; two old ones of a month,
+///   whatever their models; two of a month and model; and two of a month.
+///   A day's amount may then be counted on an earlier day of its month, or
+///   on another model; the months stay exact.
 /// - with not even that, which takes contributions in over 170 different
 ///   months: two paid for the same way, the newer's amount moving to an
 ///   earlier month. Some two of any four are such, so the bound holds.
@@ -667,12 +678,13 @@ fn to_merge(contributions: &[Contribution], today: Day) -> Option<(usize, usize)
         DayKey::Month(month) => Some(month),
         DayKey::Before => None,
     };
-    let lossless = alike(contributions, |made| Some((made.day, &made.model, made.billing)))
+    let lossless = alike(contributions, |made| Some((made.day, &made.model, made.billing, made.run)))
         .or_else(|| alike(contributions, |made| old(made).then(|| (month(made), &made.model, made.billing))));
     if lossless.is_some() || contributions.len() <= MAX_CONTRIBUTIONS {
         return lossless;
     }
-    alike(contributions, |made| old(made).then(|| (month(made), made.billing)))
+    alike(contributions, |made| Some((made.day, &made.model, made.billing)))
+        .or_else(|| alike(contributions, |made| old(made).then(|| (month(made), made.billing))))
         .or_else(|| alike(contributions, |made| Some((month(made), &made.model, made.billing))))
         .or_else(|| alike(contributions, |made| Some((month(made), made.billing))))
         .or_else(|| alike(contributions, |made| Some(made.billing)))
@@ -685,22 +697,30 @@ fn alike<'a, K: Ord>(contributions: &'a [Contribution], key: impl Fn(&'a Contrib
     contributions.iter().enumerate().find_map(|(at, made)| Some((seen.insert(key(made)?, at)?, at)))
 }
 
-/// Takes `amount` back from the newest contributions first (of `only`'s
-/// model when given), so a total that falls lowers the count by as much.
+/// Takes `amount` back from the contributions (of `only`'s model when
+/// given), so a total that falls lowers the count by as much: those of
+/// `run`, whose total fell, first, then those that name no process, then
+/// the others', the newest first among each.
 fn take_back_newest(
     rows: &mut BTreeMap<RowKey, Row>,
     place: &Place<'_>,
     figure: &Figure,
     owned: &mut Owned,
     mut amount: u64,
+    run: Option<RunId>,
     only: Option<&Option<String>>,
 ) {
-    for contribution in owned.contributions.iter_mut().rev() {
+    let mut order: Vec<&mut Contribution> = owned
+        .contributions
+        .iter_mut()
+        .rev()
+        .filter(|contribution| only.is_none_or(|model| *model == contribution.model))
+        .collect();
+    // Stable, so each stays newest first.
+    order.sort_by_key(|contribution| (contribution.run != run, contribution.run.is_some()));
+    for contribution in order {
         if amount == 0 {
             break;
-        }
-        if only.is_some_and(|model| *model != contribution.model) {
-            continue;
         }
         let taken = amount.min(contribution.amount);
         contribution.amount -= taken;
@@ -1021,6 +1041,99 @@ pub(super) mod tests {
         assert_eq!(costs_of(row(&ledger, DAY, None)), [Some(0), Some(60), None]);
     }
 
+    /// `agents-billing-plan`, decision 3: a process's total that falls takes
+    /// back what that process added, not what a newer one was billed.
+    #[test]
+    fn a_fall_takes_back_its_own_processs_cost_first() {
+        let mut ledger = Ledger::default();
+        let (first, second) = (Kind::RunTotal(RunId(0)), Kind::RunTotal(RunId(1)));
+        ledger.apply(report("s1", first, None, paid(Billing::Subscription, 300)), DAY);
+        ledger.apply(report("s1", second, None, paid(Billing::Billed, 120)), DAY);
+        ledger.apply(report("s1", first, None, paid(Billing::Subscription, 250)), DAY);
+        assert_eq!(costs_of(&all_time(&ledger)), [Some(120), Some(250), None]);
+        // So it does from a saved ledger, across days.
+        let mut again = super::super::file::decode(&super::super::file::encode(&ledger).unwrap()).unwrap();
+        again.apply(report("s1", second, None, paid(Billing::Billed, 150)), Day::new(20_801));
+        again.apply(report("s1", first, None, paid(Billing::Subscription, 10)), Day::new(20_801));
+        assert_eq!(costs_of(&all_time(&again)), [Some(150), Some(10), None]);
+    }
+
+    /// What names no process (a contribution an older build made, or two
+    /// processes' merged) is taken back before another process's, and
+    /// another's only so the conversation's sum stays right.
+    #[test]
+    fn a_fall_past_its_own_process_takes_the_unnamed_next() {
+        let mut ledger = Ledger::default();
+        let (first, second) = (Kind::RunTotal(RunId(0)), Kind::RunTotal(RunId(1)));
+        ledger.apply(report("s1", first, None, paid(Billing::Subscription, 100)), DAY);
+        let key = ConversationKey { agent: "agent".into(), session: "s1".into() };
+        for owned in ledger.conversations.get_mut(&key).unwrap().figures.values_mut() {
+            owned.contributions[0].run = None;
+        }
+        ledger.apply(report("s1", first, None, paid(Billing::Subscription, 130)), DAY);
+        ledger.apply(report("s1", second, None, paid(Billing::Billed, 50)), DAY);
+        ledger.apply(report("s1", first, None, paid(Billing::Subscription, 60)), DAY);
+        assert_eq!(costs_of(&all_time(&ledger)), [Some(50), Some(60), None]);
+        assert_eq!(cost_contributions(&ledger).iter().map(|made| (made.run, made.amount)).collect::<Vec<_>>(), [
+            (None, 60),
+            (Some(RunId(1)), 50)
+        ]);
+        for owned in ledger.conversations.get_mut(&key).unwrap().figures.values_mut() {
+            owned.contributions.remove(0);
+        }
+        ledger.apply(report("s1", first, None, paid(Billing::Subscription, 50)), DAY);
+        assert_eq!(cost_contributions(&ledger).iter().map(|made| made.amount).sum::<u64>(), 40);
+    }
+
+    /// Random totals of four processes, each rising and falling, against
+    /// each process's own count: every way of paying is exact. Few enough
+    /// that none merge, since merging two of a day forgets which of the
+    /// day's amounts came last.
+    #[test]
+    fn totals_that_rise_and_fall_keep_each_way_of_paying() {
+        let mut state = 0x0dd0_5eed_0bad_cafeu64;
+        let mut below = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        for round in 0..100 {
+            let mut ledger = Ledger::default();
+            let mut stacks: [Vec<(usize, u64)>; 4] = Default::default();
+            let mut day = 20_700;
+            for _ in 0..MERGE_PAST {
+                day += u32::from(below(4) == 0);
+                let (run, way) = (below(4) as usize, below(3) as usize);
+                let stack = &mut stacks[run];
+                if below(4) == 0 {
+                    let mut fall = below(80);
+                    while let Some((_, amount)) = stack.last_mut().filter(|_| fall > 0) {
+                        let taken = fall.min(*amount);
+                        *amount -= taken;
+                        fall -= taken;
+                        if *amount == 0 {
+                            stack.pop();
+                        }
+                    }
+                } else {
+                    stack.push((way, below(50) + 1));
+                }
+                let total = stack.iter().map(|(_, amount)| amount).sum();
+                let kind = Kind::RunTotal(RunId(run as u64));
+                ledger.apply(report("s1", kind, None, paid(super::super::BILLINGS[way], total)), Day::new(day));
+                if below(30) == 0 {
+                    ledger = super::super::file::decode(&super::super::file::encode(&ledger).unwrap()).unwrap();
+                }
+            }
+            let mut want = [0; 3];
+            for (way, amount) in stacks.iter().flatten() {
+                want[*way] += amount;
+            }
+            assert_eq!(costs_of(&all_time(&ledger)).map(Option::unwrap_or_default), want, "round {round}");
+        }
+    }
+
     /// A higher kind takes back what each cost was counted as (no agent
     /// reports a cost of two kinds today, so this holds the rule).
     #[test]
@@ -1233,7 +1346,7 @@ pub(super) mod tests {
     /// and one from before months joins only its like.
     #[test]
     fn old_contributions_merge_by_month_across_pruning() {
-        let made = |day, model: &str, amount| Contribution { day, model: Some(model.into()), billing: Billing::Billed, amount };
+        let made = |day, model: &str, amount| Contribution { day, model: Some(model.into()), billing: Billing::Billed, run: None, amount };
         let july = DayKey::Month(YearMonth::new(2026, 7).unwrap());
         let mut contributions = vec![made(DayKey::Before, "a", 1), made(july, "a", 1), made(DayKey::Day(Day::new(20_660)), "a", 1)];
         assert_eq!(to_merge(&contributions, DAY), None, "few enough to keep");

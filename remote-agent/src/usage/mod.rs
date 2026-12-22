@@ -525,6 +525,16 @@ pub enum Kind {
     Records,
 }
 
+impl Kind {
+    /// The agent process a running total is of; none for every other kind.
+    pub fn run(self) -> Option<RunId> {
+        match self {
+            Kind::RunTotal(run) => Some(run),
+            Kind::ConversationTotal | Kind::Turn | Kind::Records => None,
+        }
+    }
+}
+
 /// Where a figure the reducer reports comes from: the rows of design
 /// decision 4's table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
