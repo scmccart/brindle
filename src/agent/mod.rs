@@ -2688,6 +2688,16 @@ impl Agent {
         model::git_dir(zone.as_deref(), conversation, home.as_deref(), self.host.path_style(LOCAL_PATH_STYLE))
     }
 
+    /// The full directory the agent really runs in, as far as the zone's
+    /// directory and its conversation say ([`model::own_dir`]), with no
+    /// home standing in for a `~`: what the conversations plans compare a
+    /// zone by (OpenSpec change `agents-resume-asks-directory`, decision 5).
+    pub fn own_dir(&self) -> Option<String> {
+        let zone = self.directory.as_ref().map(|dir| dir.to_string_lossy());
+        let conversation = self.model.conversation().map(|conversation| conversation.cwd.as_str());
+        model::own_dir(zone.as_deref(), conversation, self.host.path_style(LOCAL_PATH_STYLE))
+    }
+
     /// A trigger of the zone's git ask ([`model::GitWatch`]): sent when the
     /// watch says so, for the zone's directory in full and in its host's
     /// path style, only while the link is up.

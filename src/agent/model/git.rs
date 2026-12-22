@@ -184,9 +184,7 @@ impl GitWatch {
 /// asked about as it is, for the core to say why not, but never a `~`, which
 /// the core can't name. `None`, nothing asked, while none of these is known.
 pub fn git_dir(zone: Option<&str>, conversation: Option<&str>, home: Option<&str>, style: PathStyle) -> Option<String> {
-    let full = |dir: &str| Some(normal_dir(dir, style)).filter(|dir| in_full(dir, style));
-    let own = zone.and_then(full).or_else(|| conversation.and_then(full));
-    let own = own.or_else(|| full(&expand(zone?, home, style)));
+    let own = own_dir(zone, conversation, style).or_else(|| full_dir(&expand(zone?, home, style), style));
     let said = conversation.filter(|dir| !dir.is_empty() && below_tilde(dir, style).is_none());
     own.or_else(|| said.map(|dir| normal_dir(dir, style)))
 }
@@ -202,6 +200,21 @@ fn in_full(dir: &str, style: PathStyle) -> bool {
         PathStyle::Windows => matches!(dir.as_bytes(), [b'\\' | b'/', b'\\' | b'/', ..]),
     };
     on_a_device || is_absolute_path(dir, style)
+}
+
+/// `dir` in `style`'s normal form, when it names its place in full.
+fn full_dir(dir: &str, style: PathStyle) -> Option<String> {
+    Some(normal_dir(dir, style)).filter(|dir| in_full(dir, style))
+}
+
+/// The full directory a zone's agent really runs in, as far as the zone
+/// and its conversation say (OpenSpec change `agents-resume-asks-directory`,
+/// decision 5): the `zone`'s own directory when it is a full path, else
+/// the `conversation`'s, which says where the agent's own `HOME` put a
+/// `~`. `None` while neither is a full path: no host's home stands in.
+pub fn own_dir(zone: Option<&str>, conversation: Option<&str>, style: PathStyle) -> Option<String> {
+    let full = |dir: &str| full_dir(dir, style);
+    zone.and_then(full).or_else(|| conversation.and_then(full))
 }
 
 /// What a badge of the row says.
@@ -607,6 +620,19 @@ mod tests {
                 assert_eq!(got.as_deref(), asked, "{zone:?} with {conversation:?}, home {home:?}, {style:?}");
             }
         }
+    }
+
+    /// `agents-resume-asks-directory` decision 5: where an agent really
+    /// runs is what the zone or its conversation says in full, with no home
+    /// standing in for a `~`.
+    #[test]
+    fn an_agents_own_directory_is_in_full_or_unknown() {
+        assert_eq!(own_dir(Some("/srv/app/"), Some("/srv/link"), POSIX).as_deref(), Some("/srv/app"));
+        assert_eq!(own_dir(Some("~/src"), Some("/data/u/src"), POSIX).as_deref(), Some("/data/u/src"));
+        assert_eq!(own_dir(None, Some("/home/u/src"), POSIX).as_deref(), Some("/home/u/src"));
+        assert_eq!(own_dir(Some("~/src"), None, POSIX), None, "the host's home is no answer");
+        assert_eq!(own_dir(Some("~/src"), Some("~/src"), POSIX), None);
+        assert_eq!(own_dir(Some("~/src"), Some(r"C:\Users\u\src"), WINDOWS).as_deref(), Some(r"C:\Users\u\src"));
     }
 
     #[test]

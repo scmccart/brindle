@@ -3712,6 +3712,60 @@ fn a_list_for_a_directory_typed_on_a_remote_keeps_it_as_typed_and_compares_it_in
     assert_eq!(f.w.tabs(), tabs, "no new tab");
 }
 
+/// `agents-resume-asks-directory`, decision 5, on a remote whose agent has
+/// a `HOME` of its own: a zone started in `~/src/web` whose conversation is
+/// in `/data/u/src/web` is not in `/home/u/src/web`, though the host says
+/// `/home/u`. A ready zone isn't asked for that directory's list (an agent is
+/// started for it), and a conversation listed for it is not taken in place
+/// by the stopped zone: the palette asks where. The zone's `~` list is its.
+#[test]
+fn a_zone_whose_agent_has_another_home_is_not_in_the_hosts_directory() {
+    let make = |asked: &NewAgent, cx: &mut gpui::App| {
+        let dir = asked.cwd().map(Path::to_path_buf).or_else(|| Some(PathBuf::from("~/src/web")));
+        Zone::linked_on(&fakes_host(cx), asked.profile(), asked.first().cloned(), dir, cx)
+    };
+    let mut f = FakeAgents::with_terminal_tab_making(FakeAgents::making(&fake_on_remote("lists-other-home"), make));
+    let host = f.w.cx.update(|_, cx| fakes_host(cx));
+    let remote = FakeRemote::at(&host);
+    let _far = remote.answers(Some("/home/u"), there_but("", &["src"]));
+
+    f.w.launch_agent("Fake", "hi");
+    *f.zones.borrow()[0].home.borrow_mut() = posix_home("/home/u");
+    let Event::Conversation { conversation } = conversation(None, Continuation::Resume) else { unreachable!("a conversation") };
+    let there = Event::Conversation { conversation: Conversation { cwd: "/data/u/src/web".into(), ..conversation } };
+    f.feed(0, &[there, ready()]);
+    f.starts.take_agents();
+    let tabs = f.w.tabs();
+
+    // Ready: not the lister of the host's `/home/u/src/web`, so one is started.
+    f.w.action("agent_continue_conversation");
+    f.type_each("/home/u/src/web");
+    f.dispatch("list_confirm");
+    assert_eq!(f.starts.take_agents().len(), 1, "an agent is started to list: the zone isn't there");
+    f.w.keys("escape");
+    // Written as the zone is, `~/src/web`, it is the zone's own list.
+    f.w.action("agent_continue_conversation");
+    f.type_each("~/src/web");
+    f.dispatch("list_confirm");
+    assert_eq!(f.starts.take_agents().len(), 0, "the zone's own directory, as it was written");
+    f.w.keys("escape");
+
+    // Stopped: the list is asked of a started agent, and a choice asks where.
+    let exited = Event::Agent { state: AgentState::Exited { code: Some(0), stderr: String::new() } };
+    f.feed(0, &[exited]);
+    assert!(f.w.agent_has("state=exited:0"), "the stopped zone: {}", f.w.agent_line());
+    f.w.action("agent_continue_conversation");
+    f.type_each("/home/u/src/web");
+    f.dispatch("list_confirm");
+    let chooser = f.zones.borrow().len() - 1;
+    f.feed(chooser, &[ready()]);
+    let request = f.last_request(chooser);
+    f.list(chooser, request, &[("s8", "Another")]);
+    f.w.action("picker_confirm");
+    assert_eq!(f.w.list_rows(), ["Split Right", "Split Down", "New Tab"], "asks where, though the zone is stopped");
+    assert_eq!(f.w.tabs(), tabs, "nothing replaced");
+}
+
 /// `agents-resume-asks-directory` 3.5: a conversation listed for a directory
 /// other than a stopped zone's is never opened in that zone: the palette
 /// asks where, and New Tab opens it in a new tab, the stopped zone left as
