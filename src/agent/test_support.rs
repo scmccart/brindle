@@ -466,6 +466,39 @@ impl Zone {
         })
     }
 
+    /// A new zone of `profile` on this machine started as
+    /// `Agent::spawn_choosing` starts a chooser in `cwd`: [`Zone::starts`]
+    /// holds the spawn it asked for (see [`Zone::spawning`]).
+    pub fn spawning_choosing(profile: &Profile, cwd: crate::agent::spawn::ChoosingDir, cx: &mut TestAppContext) -> Self {
+        let profile = profile.clone();
+        cx.update(|cx| {
+            Self::assembled(cx, move |_feed, _requests, connect, cx| {
+                Agent::spawn_choosing_through(
+                    connect,
+                    &profile,
+                    &Host::Local,
+                    cwd,
+                    crate::agent::spawn::OpenedBy::Window,
+                    None,
+                    None,
+                    &[],
+                    cx,
+                )
+            })
+        })
+    }
+
+    /// A new zone of `profile` on this machine started as `Agent::spawn_in`
+    /// starts one in the directory `dir` a person chose.
+    pub fn spawning_in(profile: &Profile, dir: PathBuf, cx: &mut TestAppContext) -> Self {
+        let profile = profile.clone();
+        cx.update(|cx| {
+            Self::assembled(cx, move |_feed, _requests, connect, cx| {
+                Agent::spawn_in_through(connect, &profile, &Host::Local, dir, &[], cx)
+            })
+        })
+    }
+
     /// A zone whose start failed: it has no requests to send through, as
     /// when the server is too old.
     pub fn no_server(cx: &mut TestAppContext) -> Self {

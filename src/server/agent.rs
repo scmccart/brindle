@@ -265,6 +265,19 @@ impl AgentSpawnRequest {
         Self { start: Some(SpawnStart::Choose), conversation: None, ..self }
     }
 
+    /// This start choosing, in the directory `dir` a person chose when they
+    /// did (OpenSpec change `agents-resume-asks-directory`, decision 4):
+    /// then it is required, as [`Self::required`] has it, so the server
+    /// refuses a directory that went away and never lists the home
+    /// directory's conversations in its place. `None` is [`Self::choosing`]
+    /// alone.
+    pub fn choosing_in(self, dir: Option<String>) -> Self {
+        match dir {
+            Some(dir) => self.choosing().required(dir),
+            None => self.choosing(),
+        }
+    }
+
     /// This start continuing the listed conversation `id` of directory
     /// `cwd` (a choice from a list a running zone's agent gave), in that
     /// directory, as `spawn::continuing` does a zone's own, with no
@@ -480,6 +493,16 @@ mod tests {
         let choosing = base.clone().choosing();
         assert_eq!(choosing.start, Some(SpawnStart::Choose));
         assert_eq!(choosing.options.len(), 1);
+
+        // A chooser for a directory a person chose, as typed: still
+        // choosing, and required there. One for no chosen directory is the
+        // plain chooser.
+        let chosen = base.clone().choosing_in(Some("~/src/web".into()));
+        assert_eq!((chosen.start, chosen.cwd.as_deref(), chosen.cwd_required), (Some(SpawnStart::Choose), Some("~/src/web"), true));
+        assert_eq!(chosen.options.len(), 1, "the profile's starting values stay");
+        let asked = base.clone().choosing_in(None);
+        assert_eq!(asked, choosing, "no chosen directory changes nothing");
+        assert_eq!((asked.cwd.as_deref(), asked.cwd_required), (Some("/srv"), false));
 
         let listed = choosing.continuing_listed("s7", "/home/u/api", Vec::new());
         assert_eq!(listed.start, None);

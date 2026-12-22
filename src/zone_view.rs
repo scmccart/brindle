@@ -1716,15 +1716,20 @@ impl ZoneTreeView {
             .iter()
             .filter(|(_, zone)| zone.login_for.is_none())
             .map(|(id, zone)| {
-                let (run, conversation) = match &zone.content {
-                    ZoneContent::Terminal(_) => (ZoneRun::Terminal, None),
-                    ZoneContent::Agent(view) => view.read(cx).agent().read(cx).run_facts(),
+                let (run, conversation, real) = match &zone.content {
+                    ZoneContent::Terminal(_) => (ZoneRun::Terminal, None, None),
+                    ZoneContent::Agent(view) => {
+                        let agent = view.read(cx).agent().read(cx);
+                        let (run, conversation) = agent.run_facts();
+                        (run, conversation, agent.own_dir().map(PathBuf::from))
+                    }
                 };
                 ZoneFacts {
                     at: ZoneAt { tab, zone: *id },
                     profile: zone.profile.name.clone(),
                     host: zone.host.clone(),
                     dir: self.zone_working_directory(*id, cx),
+                    real,
                     run,
                     conversation,
                     recency: base + zone.last_focused,
