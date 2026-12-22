@@ -60,11 +60,13 @@ pub struct Part {
     pub block: Arc<RichBlock>,
     pub continues: bool,
     /// For each table the part draws as a grid, in document order and
-    /// nested ones included, its range in the source (OpenSpec change
+    /// nested ones included, its start in the source (OpenSpec change
     /// `agents-table-copy`, decision 1): the `index`-th table a response
-    /// names is `tables[index]`. Each part of a split table holds the
-    /// whole table's range, not its run's.
-    pub tables: Vec<Range<usize>>,
+    /// names is `tables[index]`. Only the start, which text appended after
+    /// it never moves, so a growing table's parts stay equal and the
+    /// copy reads to the table's end as the source has it now. Each part
+    /// of a split table holds the whole table's start.
+    pub tables: Vec<usize>,
 }
 
 impl Part {
@@ -372,9 +374,9 @@ struct Walk<'a> {
     /// The chips still to attach, each with the start of the inline it
     /// goes at the end of ([`render_cited`]).
     plan: Vec<(usize, Chip)>,
-    /// The range of each table drawn as a grid since the last part was
+    /// The start of each table drawn as a grid since the last part was
     /// made, for [`Part::tables`].
-    grids: Vec<Range<usize>>,
+    grids: Vec<usize>,
 }
 
 fn heading_level(level: pulldown_cmark::HeadingLevel) -> HeadingLevel {
@@ -597,7 +599,7 @@ impl<'a> Walk<'a> {
                     self.emit(RichBlock::Code(Code::new(None, text)));
                     self.wide_table = 1;
                 } else {
-                    self.grids.push(range);
+                    self.grids.push(range.start);
                     let columns = aligns.iter().map(column_align).collect();
                     self.leaf = Some(Leaf::Table(TableBuf { columns, ..TableBuf::default() }));
                 }
@@ -848,7 +850,7 @@ impl<'a> Walk<'a> {
                     });
                     let pieces: Vec<RichBlock> = pieces.collect();
                     // Each piece names the whole table.
-                    let whole: Vec<Range<usize>> = self.grids.pop().into_iter().collect();
+                    let whole: Vec<usize> = self.grids.pop().into_iter().collect();
                     let tables = vec![whole; pieces.len()];
                     self.push_runs(&bounds, pieces, tables);
                     return;
@@ -877,7 +879,7 @@ impl<'a> Walk<'a> {
 
     /// One part per run, the top-level block's range cut at `bounds`, each
     /// with its `tables`.
-    fn push_runs(&mut self, bounds: &[usize], blocks: Vec<RichBlock>, tables: Vec<Vec<Range<usize>>>) {
+    fn push_runs(&mut self, bounds: &[usize], blocks: Vec<RichBlock>, tables: Vec<Vec<usize>>) {
         self.top = None;
         for (k, (block, tables)) in blocks.into_iter().zip(tables).enumerate() {
             let range = bounds[k]..bounds[k + 1];
@@ -887,8 +889,8 @@ impl<'a> Walk<'a> {
 
     /// The tables made since the last part that start before `end`, which
     /// are the ones of a list's runs before it.
-    fn tables_before(&mut self, end: usize) -> Vec<Range<usize>> {
-        let at = self.grids.partition_point(|table| table.start < end);
+    fn tables_before(&mut self, end: usize) -> Vec<usize> {
+        let at = self.grids.partition_point(|start| *start < end);
         self.grids.drain(..at).collect()
     }
 
@@ -1166,17 +1168,18 @@ fn is_break(html: &str) -> bool {
     ["<br>", "<br/>", "<br />"].iter().any(|tag| html.eq_ignore_ascii_case(tag))
 }
 
-/// The table whose start in `source` is `range` (a [`Part::tables`] entry),
+/// The table that starts at `start` in `source` (a [`Part::tables`] entry),
 /// read cell by cell for [`crate::agent::table_copy`]: each cell's source as
-/// written and its content. `None` when no table starts there, as when the
-/// source isn't the text the range came from. Parsed whole, so a table in a
-/// quote or a list reads as it does there; run when a copy is asked for,
-/// never while drawing (`process R14`).
-pub fn table_at(source: &str, range: Range<usize>) -> Option<SourceTable> {
+/// written and its content, to the table's end in `source` as it is now
+/// (text that came since the part was drawn is in it). `None` when no
+/// table starts there, as when the source isn't the text the start came
+/// from. Parsed whole, so a table in a quote or a list reads as it does
+/// there; run when a copy is asked for, never while drawing (`process R14`).
+pub fn table_at(source: &str, start: usize) -> Option<SourceTable> {
     let mut events = Parser::new_ext(source, options()).into_offset_iter();
     let aligns = loop {
         match events.next()? {
-            (Event::Start(Tag::Table(aligns)), at) if at == range => break aligns,
+            (Event::Start(Tag::Table(aligns)), at) if at.start == start => break aligns,
             // Pulldown's own event type: any other event is not the table.
             _ => {}
         }
@@ -2048,15 +2051,9 @@ mod tests {
         for end in ends {
             let parts = render(&whole_text[..end]);
             let kept = parts.len().saturating_sub(2);
-            // What a part draws is as it was; its table's range, which every
-            // piece holds whole, moves with the table's end
-            // (`agents-table-copy`, decision 1).
-            let drawn = |parts: &[Part]| -> Vec<(Range<usize>, Arc<RichBlock>, bool)> {
-                parts.iter().map(|part| (part.range.clone(), part.block.clone(), part.continues)).collect()
-            };
-            assert_eq!(drawn(&parts[..kept]), drawn(&whole[..kept]), "the prefix to {end}");
+            assert_eq!(parts[..kept], whole[..kept], "the prefix to {end}");
             for part in &parts[1..] {
-                assert_eq!(part.tables, vec![7..end], "the one table, as far as it has come");
+                assert_eq!(part.tables, [7], "the one table, by its start, which doesn't move as it grows");
             }
         }
     }
@@ -2123,14 +2120,10 @@ mod tests {
     // OpenSpec change `agents-table-copy`, decision 1: the walk records
     // each table it draws as a grid.
 
-    /// The text a range of `source` holds.
-    fn text<'a>(source: &'a str, range: &Range<usize>) -> &'a str {
-        &source[range.clone()]
-    }
-
-    /// Each part's tables, as the text of their ranges.
+    /// Each part's tables, as the line each starts at.
     fn tables_of<'a>(source: &'a str, parts: &[Part]) -> Vec<Vec<&'a str>> {
-        parts.iter().map(|part| part.tables.iter().map(|range| text(source, range)).collect()).collect()
+        let line = |start: &usize| source[*start..].lines().next().unwrap_or_default();
+        parts.iter().map(|part| part.tables.iter().map(line).collect()).collect()
     }
 
     #[test]
@@ -2139,7 +2132,7 @@ mod tests {
         let parts = render(source);
         let found = tables_of(source, &parts);
         assert_eq!(found.len(), 4, "a table, a quote, a list, a paragraph: {parts:#?}");
-        assert_eq!(found[0], ["| a |\n| - |\n| 1 |\n"]);
+        assert_eq!(found[0], ["| a |"]);
         assert_eq!(found[1].len(), 1, "the quoted table");
         assert!(found[1][0].contains("| q |"), "{found:?}");
         assert_eq!(found[2].len(), 2, "both tables of the list, in order: {found:?}");
@@ -2161,22 +2154,21 @@ mod tests {
         assert_eq!(parts.len(), 2, "{parts:#?}");
         assert!(matches!(&*parts[0].block, RichBlock::Code(_)), "drawn as code");
         assert!(parts[0].tables.is_empty());
-        assert_eq!(tables_of(&source, &parts)[1], ["| a |\n| - |\n| 1 |\n"]);
+        assert_eq!(tables_of(&source, &parts)[1], ["| a |"]);
         let source = wide(MAX_COLUMNS);
         assert_eq!(render(&source)[0].tables.len(), 1, "exactly the limit is a grid");
     }
 
     #[test]
-    fn every_part_of_a_long_table_holds_its_whole_range() {
+    fn every_part_of_a_long_table_holds_its_one_start() {
         let source = long_table(1000);
         let parts = render(&source);
         assert_eq!(parts.len(), 1000_usize.div_ceil(TABLE_ROWS));
-        let whole = 0..source.len();
         for part in &parts {
-            assert_eq!(part.tables, vec![whole.clone()], "{:?}", part.range);
+            assert_eq!(part.tables, [0], "{:?}", part.range);
         }
-        // A thought keeps the table whole, with the same range.
-        assert_eq!(render_whole(&source)[0].tables, [whole]);
+        // A thought keeps the table whole, with the same start.
+        assert_eq!(render_whole(&source)[0].tables, [0]);
     }
 
     #[test]
@@ -2225,8 +2217,8 @@ mod tests {
             }
             let prefix = &source[..at];
             for part in render(prefix) {
-                for range in &part.tables {
-                    assert!(range.end <= prefix.len(), "a range inside the text so far: {range:?} of {at}");
+                for start in &part.tables {
+                    assert!(*start < prefix.len(), "a start inside the text so far: {start} of {at}");
                 }
             }
         }
@@ -2239,8 +2231,8 @@ mod tests {
     /// The one table of `source`, read.
     fn read(source: &str) -> SourceTable {
         let parts = render(source);
-        let range = parts.iter().find_map(|part| part.tables.first().cloned()).expect("a table");
-        table_at(source, range).expect("the table")
+        let start = parts.iter().find_map(|part| part.tables.first().copied()).expect("a table");
+        table_at(source, start).expect("the table")
     }
 
     fn sources(cells: &[SourceCell]) -> Vec<&str> {
@@ -2270,22 +2262,22 @@ mod tests {
     }
 
     #[test]
-    fn table_at_finds_the_table_by_its_range_and_only_then() {
+    fn table_at_finds_the_table_by_its_start_and_only_then() {
         let source = "| a |\n| - |\n| 1 |\n\ntext\n\n| b |\n| - |\n| 2 |\n";
         let parts = render(source);
-        let (first, second) = (parts[0].tables[0].clone(), parts[2].tables[0].clone());
-        assert_eq!(sources(&table_at(source, first.clone()).unwrap().head), ["a"]);
-        assert_eq!(sources(&table_at(source, second.clone()).unwrap().head), ["b"]);
-        assert_eq!(table_at(source, 1..3), None, "inside a table, not at its start");
-        assert_eq!(table_at(source, 0..source.len()), None, "not a table's range");
-        assert_eq!(table_at(source, first.end..first.end), None);
-        assert_eq!(table_at("no table", 0..8), None);
-        assert_eq!(table_at("", 0..0), None);
-        assert_eq!(table_at(source, 1000..2000), None, "a range past the text");
-        // Text that has grown since the range was recorded.
+        let (first, second) = (parts[0].tables[0], parts[2].tables[0]);
+        assert_eq!(sources(&table_at(source, first).unwrap().head), ["a"]);
+        assert_eq!(sources(&table_at(source, second).unwrap().head), ["b"]);
+        assert_eq!(table_at(source, 1), None, "inside a table, not at its start");
+        assert_eq!(table_at(source, source.len()), None, "the text's end");
+        assert_eq!(table_at("no table", 0), None);
+        assert_eq!(table_at("", 0), None);
+        assert_eq!(table_at(source, 1000), None, "a start past the text");
+        // Text that has grown since the start was recorded: the last table
+        // reads to its end now, the first as it was.
         let grown = format!("{source}| 3 |\n");
         assert_eq!(table_at(&grown, first).map(|table| table.rows.len()), Some(1));
-        assert_eq!(table_at(&grown, second), None, "the last table's range moved");
+        assert_eq!(table_at(&grown, second).map(|table| table.rows.len()), Some(2), "the last table's new row is in it");
     }
 
     #[test]

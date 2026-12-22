@@ -414,3 +414,16 @@ fn a_subagents_message_copies_its_own_text() {
     assert_eq!(clipboard_text(&mut f).as_deref(), Some("sub two"), "main has no entry 2 message");
 }
 
+/// A table's buttons in a subagent's conversation copy that
+/// conversation's table (OpenSpec change `agents-table-copy`), whatever
+/// main's entry of the same number holds.
+#[test]
+fn a_subagents_table_copies_its_own_table() {
+    let mut f = Fixture::new();
+    subagent_shown(&mut f, "| MAIN |\n| - |\n| 1 |\n", ["| SUB |\n| - |\n| 2 |\n", "| SUB2 |\n| - |\n| 3 |\n"]);
+    f.press("copy-table-md:1.0.0");
+    assert_eq!(clipboard_text(&mut f).as_deref(), Some("| SUB |\n| --- |\n| 2 |\n"));
+    f.press("copy-table-html:2.0.0");
+    assert!(clipboard_text(&mut f).is_some_and(|html| html.contains("<th>SUB2</th>")), "a table main has no entry for");
+}
+

@@ -1340,25 +1340,27 @@ impl ChatList {
     }
 
     /// `copy_last_table_*`: the last table, at any depth, of the latest
-    /// agent message that has one (thoughts don't count): its entry and its
-    /// range in the entry's text.
-    pub(super) fn last_table(&self) -> Option<(EntryId, Range<usize>)> {
+    /// agent message that has one (thoughts don't count): its entry and
+    /// the table's start in the entry's text.
+    pub(super) fn last_table(&self) -> Option<(EntryId, usize)> {
         self.entries.iter().rev().filter(|(_, entry)| matches!(entry, Entry::Agent { .. })).find_map(|(id, _)| {
             let parts = self.rendered.get(id)?;
-            parts.iter().rev().find_map(|part| part.tables.last().cloned()).map(|range| (*id, range))
+            parts.iter().rev().find_map(|part| part.tables.last().copied()).map(|start| (*id, start))
         })
     }
 
-    /// The range in entry `id`'s text of the `index`-th table of its
+    /// The start in entry `id`'s text of the `index`-th table of its
     /// rendered part `part`, as a response numbers them.
-    pub(super) fn table_range(&self, id: EntryId, part: usize, index: usize) -> Option<Range<usize>> {
-        self.rendered.get(&id)?.get(part)?.tables.get(index).cloned()
+    pub(super) fn table_start(&self, id: EntryId, part: usize, index: usize) -> Option<usize> {
+        self.rendered.get(&id)?.get(part)?.tables.get(index).copied()
     }
 
-    /// The table at `range` of agent message or thought `id`'s text, as
-    /// `format` says, built now and not kept (`process R14`). `None` when
-    /// the entry has no such table, which leaves the clipboard alone.
-    pub(super) fn table_text(&self, id: EntryId, range: Range<usize>, format: TableFormat) -> Option<String> {
+    /// The table that starts at `start` in agent message or thought `id`'s
+    /// text, to its end in the text as it is now (rows that came after the
+    /// last draw included), as `format` says, built now and not kept
+    /// (`process R14`). `None` when the entry has no such table, which
+    /// leaves the clipboard alone.
+    pub(super) fn table_text(&self, id: EntryId, start: usize, format: TableFormat) -> Option<String> {
         let index = self.entries.binary_search_by_key(&id, |(own, _)| *own).ok()?;
         let text = match &self.entries[index].1 {
             Entry::Agent { text, .. } | Entry::Thought { text } => text,
@@ -1371,7 +1373,7 @@ impl ChatList {
             | Entry::Failure(_)
             | Entry::Compaction { .. } => return None,
         };
-        let table = markdown::table_at(text, range)?;
+        let table = markdown::table_at(text, start)?;
         Some(match format {
             TableFormat::Markdown => table_copy::table_markdown(&table),
             TableFormat::Html => table_copy::table_html(&table),
@@ -1961,6 +1963,14 @@ mod tests {
                 "## Section {section}\n\nSome prose with **bold**, a [link](https://example.com/{section}) and `code`,\n\
                  wrapped onto a second line.\n\n- item one\n- item two\n  - nested {section}\n\n"
             ));
+            // A long table, split into pieces, which its rows grow into.
+            if section == 10 {
+                text.push_str("| name | size |\n| --- | ---: |\n");
+                for row in 0..240 {
+                    text.push_str(&format!("| row {row} | {row} |\n"));
+                }
+                text.push('\n');
+            }
             if section == 20 {
                 text.push_str("```rust\n");
                 for line in 0..2_000 {
@@ -2074,17 +2084,17 @@ mod tests {
         zone.feed(&[added(1, agent(&format!("Rows:\n\n{source}"))), added(2, thought(&format!("Why:\n\n| t |\n| - |\n| 1 |\n\n{}", "| u |\n| - |\n| 2 |\n")))]);
         let parts = zone.model.part_places(EntryId(1)).len();
         assert!(parts > 3, "a long table is several parts: {parts}");
-        let whole = zone.model.table_copy(EntryId(1), 1, 0, TableFormat::Markdown).expect("the first piece");
+        let whole = zone.model.table_copy(crate::agent::model::Which::Main, EntryId(1), 1, 0, TableFormat::Markdown).expect("the first piece");
         assert_eq!(whole.lines().count(), 122);
         for part in 2..parts {
-            assert_eq!(zone.model.table_copy(EntryId(1), part, 0, TableFormat::Markdown).as_deref(), Some(whole.as_str()), "part {part}");
+            assert_eq!(zone.model.table_copy(crate::agent::model::Which::Main, EntryId(1), part, 0, TableFormat::Markdown).as_deref(), Some(whole.as_str()), "part {part}");
         }
-        assert_eq!(zone.model.table_copy(EntryId(1), 0, 0, TableFormat::Markdown), None, "the intro holds no table");
-        assert_eq!(zone.model.table_copy(EntryId(1), 1, 1, TableFormat::Markdown), None, "one table in the part");
-        assert_eq!(zone.model.table_copy(EntryId(1), 99, 0, TableFormat::Markdown), None);
-        assert_eq!(zone.model.table_copy(EntryId(9), 0, 0, TableFormat::Markdown), None, "no such entry");
-        assert_eq!(zone.model.table_copy(EntryId(2), 1, 0, TableFormat::Html).map(|html| html.contains("<th>t</th>")), Some(true));
-        assert_eq!(zone.model.table_copy(EntryId(2), 2, 0, TableFormat::Markdown).as_deref(), Some("| u |\n| --- |\n| 2 |\n"));
+        assert_eq!(zone.model.table_copy(crate::agent::model::Which::Main, EntryId(1), 0, 0, TableFormat::Markdown), None, "the intro holds no table");
+        assert_eq!(zone.model.table_copy(crate::agent::model::Which::Main, EntryId(1), 1, 1, TableFormat::Markdown), None, "one table in the part");
+        assert_eq!(zone.model.table_copy(crate::agent::model::Which::Main, EntryId(1), 99, 0, TableFormat::Markdown), None);
+        assert_eq!(zone.model.table_copy(crate::agent::model::Which::Main, EntryId(9), 0, 0, TableFormat::Markdown), None, "no such entry");
+        assert_eq!(zone.model.table_copy(crate::agent::model::Which::Main, EntryId(2), 1, 0, TableFormat::Html).map(|html| html.contains("<th>t</th>")), Some(true));
+        assert_eq!(zone.model.table_copy(crate::agent::model::Which::Main, EntryId(2), 2, 0, TableFormat::Markdown).as_deref(), Some("| u |\n| --- |\n| 2 |\n"));
     }
 
     // agents-tool-content 5.3–5.7: tool call details.

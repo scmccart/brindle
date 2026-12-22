@@ -575,20 +575,22 @@ impl ChatModel {
         self.list.last_code_block()
     }
 
-    /// A table's copy in `format`: the `index`-th table of entry `id`'s
+    /// A table's copy in `format`: the `index`-th table of entry `id` of
+    /// list `which` (an entry's number means its own in each conversation),
     /// rendered part `part` (a message's part or a thought's block), as the
     /// agent wrote it (OpenSpec change `agents-table-copy`). `None` for a
     /// table the entry no longer has.
-    pub fn table_copy(&self, id: EntryId, part: usize, index: usize, format: TableFormat) -> Option<String> {
-        let range = self.list.table_range(id, part, index)?;
-        self.list.table_text(id, range, format)
+    pub fn table_copy(&self, which: Which, id: EntryId, part: usize, index: usize, format: TableFormat) -> Option<String> {
+        let list = self.list_of(which);
+        let start = list.table_start(id, part, index)?;
+        list.table_text(id, start, format)
     }
 
     /// `copy_last_table_markdown` and `copy_last_table_html`: the last
     /// table of the latest agent message that has one, in `format`.
     pub fn last_table_copy(&self, format: TableFormat) -> Option<String> {
-        let (id, range) = self.list.last_table()?;
-        self.list.table_text(id, range, format)
+        let (id, start) = self.list.last_table()?;
+        self.list.table_text(id, start, format)
     }
 
     /// Entry `id`'s rendered parts' places in the dump's numbering.

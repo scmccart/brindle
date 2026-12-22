@@ -3373,13 +3373,14 @@ fn item_names(entry: EntryId, first: usize, places: Rc<[PartPlace]>) -> impl Fn(
 }
 
 /// A table's copy button, pressed: the `copy.index`-th table of rendered
-/// part `part` of agent message or thought `entry`, as `copy.format` says,
+/// part `part` of agent message or thought `entry` of the conversation
+/// `which` (the one drawn), as `copy.format` says,
 /// to the clipboard as plain text. Built now, from the entry's text, and
 /// not while drawing; a table the entry no longer has leaves the clipboard
 /// alone (OpenSpec change `agents-table-copy`).
-fn copy_table(view: &WeakEntity<AgentView>, entry: EntryId, part: usize, copy: TableCopy, cx: &mut App) {
+fn copy_table(view: &WeakEntity<AgentView>, which: Which, entry: EntryId, part: usize, copy: TableCopy, cx: &mut App) {
     let Some(view) = view.upgrade() else { return };
-    let text = view.read(cx).agent.read(cx).model().table_copy(entry, part, copy.index, copy.format);
+    let text = view.read(cx).agent.read(cx).model().table_copy(which, entry, part, copy.index, copy.format);
     if let Some(text) = text {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
@@ -3611,7 +3612,7 @@ fn block_element(
             let open = open_citation;
             let (hover, tables) = (view.clone(), view.clone());
             let content = response(view.clone(), id("response"), [rich.clone()], code_font)
-                .on_copy_table(move |copy, _, cx| copy_table(&tables, entry, part, copy, cx))
+                .on_copy_table(move |copy, _, cx| copy_table(&tables, which, entry, part, copy, cx))
                 .hit_targets(names(block.part))
                 .open_citation(open)
                 .on_citation_hover(move |key, _, cx| {
@@ -3624,7 +3625,7 @@ fn block_element(
             // A thought's blocks are its rendered parts, one to one.
             let tables = view.clone();
             let content = response(view.clone(), id("thought-response"), blocks.iter().cloned(), code_font)
-                .on_copy_table(move |copy, _, cx| copy_table(&tables, entry, copy.block, copy, cx))
+                .on_copy_table(move |copy, _, cx| copy_table(&tables, which, entry, copy.block, copy, cx))
                 .hit_targets(names(0));
             let content = selecting.response(&view, content, (entry, part), (0, 0));
             // Streaming: the conversation's last block while the turn works.

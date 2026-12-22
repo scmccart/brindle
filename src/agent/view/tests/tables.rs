@@ -145,6 +145,34 @@ fn a_table_still_streaming_is_copied_as_far_as_it_has_come() {
     assert_eq!(text(&mut f).as_deref(), Some("| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n| 5 | 6 |\n"));
 }
 
+/// The spec's "A table still streaming": rows that came within a frame of
+/// the last draw are in the entry's text but not yet drawn, and the
+/// buttons and the palette commands copy them too, every row so far.
+#[test]
+fn rows_that_came_within_a_frame_are_copied_before_they_are_drawn() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("go")), working(), added(2, agent("Rows:\n\n| a | b |\n| - | - |\n| 1 | 2 |\n"))]);
+    let executor = f.cx.executor();
+    executor.advance_clock(crate::zone_feed::pace::FRAME);
+    // The first chunk after a quiet frame is drawn at once; the second,
+    // within its frame, waits for the frame's end.
+    f.zone.feed(&[Event::Appended { id: EntryId(2), text: "| 3 | 4 |\n".into() }]);
+    executor.run_until_parked();
+    f.zone.feed(&[Event::Appended { id: EntryId(2), text: "| 5 | 6 |\n".into() }]);
+    executor.run_until_parked();
+    assert!(f.zone.agent.read_with(f.cx, |agent, _| agent.model().draw_left()), "the last chunk is not drawn yet");
+    let all = "| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n| 5 | 6 |\n";
+    fill(&mut f, "before");
+    f.cx.dispatch_action(CopyLastTableMarkdown);
+    assert_eq!(text(&mut f).as_deref(), Some(all), "the palette command");
+    fill(&mut f, "before");
+    f.press("copy-table-md:2.1.0");
+    assert_eq!(text(&mut f).as_deref(), Some(all), "the button");
+    fill(&mut f, "before");
+    f.press("copy-table-html:2.1.0");
+    assert!(text(&mut f).is_some_and(|html| html.contains("<td>5</td>")), "the HTML button");
+}
+
 /// Hostile cells through the whole path: the HTML on the clipboard holds
 /// no element the spec doesn't list.
 #[test]
