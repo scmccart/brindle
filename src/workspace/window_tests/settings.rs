@@ -1832,7 +1832,7 @@ fn ask_for_directory_is_chosen_from_its_menu_and_saved() {
     let config = format!("{CONFIG}\n{AGENT_TABLE}");
     let mut w = editing_shell(&config);
     w.tree().find(brindle_ui::a11y::Role::ComboBox, "Ask for directory");
-    assert!(w.shown().ends_with("ask=default"), "{}", w.shown());
+    assert!(w.shown().contains(" ask=default billing="), "{}", w.shown());
     // Name, Remote, Command, Arguments, Directory, then Ask for directory.
     for _ in 0..5 {
         w.action("settings_next_field");
@@ -1842,19 +1842,58 @@ fn ask_for_directory_is_chosen_from_its_menu_and_saved() {
     wheel_to(&mut w, "settings-field:Ask for directory", over);
     w.press("settings-field:Ask for directory");
     w.keys("down enter");
-    assert!(w.shown().ends_with("ask=always"), "after the menu: {}", w.shown());
+    assert!(w.shown().contains(" ask=always billing="), "after the menu: {}", w.shown());
     w.action("settings_confirm");
     let want = config.replace("name = \"Shell\"\n", "name = \"Shell\"\nask_cwd = true\n");
     assert_eq!(w.config_text(), want, "the saved config");
 
     w.action("settings_edit");
-    assert!(w.shown().ends_with("ask=always"), "reopened: {}", w.shown());
+    assert!(w.shown().contains(" ask=always billing="), "reopened: {}", w.shown());
     let over = w.hit_or_panic("settings-field:Directory");
     wheel_to(&mut w, "settings-field:Ask for directory", over);
     w.press("settings-field:Ask for directory");
     w.keys("up enter");
     w.action("settings_confirm");
     assert_eq!(w.config_text(), config, "back to default, the key goes");
+}
+
+/// `agents-billing-plan` 5.1: an agent profile's editor has a "Billing"
+/// select, a combo box of that name after "Share agent process", showing
+/// Automatic; choosing "API, billed per use" from its menu and saving
+/// writes `billing = "api"` and nothing else of the table, choosing
+/// "Automatic" removes the key (the table is as it was, byte for byte),
+/// and a terminal profile's editor has no such choice.
+#[test]
+fn billing_is_chosen_from_its_menu_and_saved() {
+    let config = format!("{CONFIG}\n{AGENT_TABLE}");
+    let mut w = opened(&config);
+    w.actions(&["settings_last", "settings_edit"]);
+    w.tree().find(brindle_ui::a11y::Role::ComboBox, "Billing");
+    assert!(w.shown().ends_with(" billing=auto"), "{}", w.shown());
+    let over = w.hit_or_panic("settings-field:Directory");
+    wheel_to(&mut w, "settings-field:Billing", over);
+    w.press("settings-field:Billing");
+    assert_eq!(w.stop().as_deref(), Some("Billing"));
+    // Automatic, Subscription, then API.
+    w.keys("down down enter");
+    assert!(w.shown().ends_with(" billing=api"), "after the menu: {}", w.shown());
+    w.action("settings_confirm");
+    let written = w.config_text();
+    let want = config.replace("env = { AGENT_LOG = \"debug\" }\n", "env = { AGENT_LOG = \"debug\" }\nbilling = \"api\"\n");
+    assert_eq!(written, want, "the saved config");
+
+    w.action("settings_edit");
+    assert!(w.shown().ends_with(" billing=api"), "reopened: {}", w.shown());
+    wheel_to(&mut w, "settings-field:Billing", over);
+    w.press("settings-field:Billing");
+    w.keys("up up enter");
+    assert!(w.shown().ends_with(" billing=auto"), "{}", w.shown());
+    w.action("settings_confirm");
+    assert_eq!(w.config_text(), config, "automatic again, the key goes");
+
+    let mut w = editing_shell(&config);
+    assert!(w.shown().contains("kind=terminal") && w.shown().ends_with(" billing=-"), "{}", w.shown());
+    assert_eq!(w.hit("settings-field:Billing"), Err(crate::pointer_hook::Miss::Absent), "no choice for a terminal profile");
 }
 
 /// `--double-click @settings-row:Agent`: a double click on an agent
