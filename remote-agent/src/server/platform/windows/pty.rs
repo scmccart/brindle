@@ -1103,8 +1103,13 @@ mod tests {
         let ping = running.iter().find(|(_, _, name)| name.eq_ignore_ascii_case("PING.EXE"));
         let (_, ping, _) = ping.expect("ping is the shell's child");
 
-        // As the holder's `HANGUP` does: the PTY goes, the group is hung
-        // up, and after the grace what remains is killed.
+        // As the holder's `HANGUP` does: the PTY goes and the group is hung
+        // up. Both end by the close, however long they take: the holder's
+        // kill after the grace is what bounds that, and on a loaded machine
+        // they are still ending when the grace is over. Don't put the
+        // grace back: it is the holder's policy, not a promise of how fast a
+        // program exits, and `kill_remaining` below not having ended the
+        // program (its code isn't KILLED) proves the close reached it.
         let Session { mut ev, pty, mut program, .. } = session;
         let group = program.group();
         let hung_up = Instant::now();
@@ -1112,9 +1117,9 @@ mod tests {
         drop(pty);
         group.hang_up();
         assert!(hung_up.elapsed() < Duration::from_millis(500), "the hang-up waited");
-        let grace = hung_up + crate::pty::GRACEFUL_SHUTDOWN;
+        let deadline = hung_up + LIMIT;
         while !(has_exited(ping) && program.try_wait().unwrap().is_some()) {
-            assert!(Instant::now() < grace, "the console's programs outlived the grace");
+            assert!(Instant::now() < deadline, "the console's programs outlived the hang-up");
             std::thread::sleep(Duration::from_millis(10));
         }
         // Nothing remains, and the pid may be another process's by now.
