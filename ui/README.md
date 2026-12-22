@@ -2110,7 +2110,17 @@ step: `response-texts-record-for-selection-and-a-drag-selects` checks its
 texts are recorded and, on Windows, that a drag selects), beside a code
 block on its own, and under it a table drawn in three pieces; and a
 `table::Table` (G30) with a header, a body row holding an outline badge,
-a short row, a footer and a caption.
+a short row, a footer and a caption; and a Sidebar page (`ui-sidebar`): an
+interactive sidebar collapsing to icons (its trigger and rail, a labelled
+group with an action, items with an action shown on hover, a badge, a
+collapsible sub-menu and skeletons, a collapsible group, and the inset's
+header and content), the floating, inset, right, icon-collapsed,
+off-canvas-collapsed and non-collapsible ones beside it, and a Collapsible
+on its own. Its checks are `sidebar-trigger-asks-for-the-toggled-state-on-space-and-enter`,
+`sidebar-tab-walks-the-menu-and-activates-nothing`,
+`sidebar-group-label-and-menu-button-open-their-collapsibles-by-keyboard`,
+and (Windows only, from the window's pixels)
+`sidebar-collapsed-to-icons-shows-a-menu-buttons-tooltip`.
 
 `--check` drives the scenarios of the `ui-components` spec (the Verify
 clauses of the change's tasks 4.x and 5.1–5.7) and prints one `ok NAME`,

@@ -43,6 +43,13 @@ use brindle_ui::{
 use brindle_ui::{CodeLine, CodeLineVariant, ContextLimit, ContextUsage, ContextValues, Diff, Empty, Progress, RadioGroup, RadioItem};
 use brindle_ui::{Attachment, AttachmentSize, AttachmentState, Sheet, SheetFooter};
 use brindle_ui::{ChainOfThought, StepInset};
+use brindle_ui::{
+    Collapsible, CollapsibleContent, CollapsibleTrigger, Sidebar, SidebarCollapsible, SidebarContent, SidebarFooter, SidebarGroup,
+    SidebarGroupAction, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarInsetContent,
+    SidebarInsetHeader, SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuButtonSize,
+    SidebarMenuButtonVariant, SidebarMenuItem, SidebarMenuSkeleton, SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem,
+    SidebarProvider, SidebarRail, SidebarSeparator, SidebarSide, SidebarState, SidebarVariant, Skeleton,
+};
 use brindle_ui::{Breadcrumb, BreadcrumbItem};
 use brindle_ui::suggestion::{Suggestion, Suggestions};
 use brindle_ui::table::{self, TableBody, TableCaption, TableCell, TableFooter, TableHead, TableHeader, TableRow};
@@ -519,6 +526,44 @@ fn recorded(element: impl IntoElement, name: &str, records: &Records) -> Div {
     })
 }
 
+/// A small sidebar for the sidebar section: a header, one labelled group of
+/// two items (the first active) and a footer, in the variant, on the side
+/// and collapsible mode given, as open as `open` says.
+fn sidebar_sample(
+    name: &'static str,
+    side: SidebarSide,
+    variant: SidebarVariant,
+    collapsible: SidebarCollapsible,
+    open: bool,
+) -> SidebarProvider {
+    SidebarProvider::new(SidebarState { open, open_mobile: false })
+        .child(
+            Sidebar::new()
+                .side(side)
+                .variant(variant)
+                .collapsible(collapsible)
+                .child(SidebarHeader::new().child(div().px_2().font_weight(gpui::FontWeight::MEDIUM).child("Acme")))
+                .child(
+                    SidebarContent::new().child(
+                        SidebarGroup::new().child(SidebarGroupLabel::new("Workspace")).child(
+                            SidebarGroupContent::new().child(
+                                SidebarMenu::new(name)
+                                    .item(SidebarMenuItem::new("one").button(
+                                        SidebarMenuButton::new("one-button", "Sessions").icon(Icon::Terminal).active(true),
+                                    ))
+                                    .item(SidebarMenuItem::new("two").button(
+                                        SidebarMenuButton::new("two-button", "Tabs").icon(Icon::FileText),
+                                    )),
+                            ),
+                        ),
+                    ),
+                )
+                .child(SidebarFooter::new().child(div().px_2().text_size(px(12.)).child("Footer")))
+                .child(SidebarRail::new()),
+        )
+        .child(SidebarInset::new().child(SidebarInsetContent::new().child(div().child("Page"))))
+}
+
 /// A section heading.
 fn heading(text: &'static str, cx: &App) -> Div {
     div().text_size(px(12.)).font_weight(gpui::FontWeight::MEDIUM).text_color(cx.ui_theme().muted_foreground).child(text)
@@ -594,6 +639,13 @@ pub struct Gallery {
     /// `remove`, `resend`.
     prompt_log: Vec<String>,
     thought_open: bool,
+    /// The interactive sidebar's state, which its trigger and rail change.
+    sidebar: SidebarState,
+    /// The sidebar's collapsible group and its collapsible sub-menu show,
+    /// and the collapsible on its own.
+    sidebar_group_open: bool,
+    sidebar_sub_open: bool,
+    collapsible_open: bool,
     /// The login questionnaire's chosen method.
     login_choice: Option<SharedString>,
     /// The edit tool row's content shows.
@@ -825,7 +877,9 @@ impl Gallery {
                 "command-popover", "corner-0", "corner-1", "corner-2", "corner-3", "checkbox", "checkbox-off", "switch",
                 "switch-off", "airplane", "theme", "toggle", "toggle-off", "dropdown-trigger", "long-dropdown-trigger", "tabs-default",
                 "tabs-plain", "tabs-strip", "confirm-allow", "confirm-reject", "login-group", "login-submit",
-                "alert-retry", "alert-new", "suggestion",
+                "alert-retry", "alert-new", "suggestion", "sidebar-group-action", "sidebar-item-a", "sidebar-item-a-action",
+                "sidebar-item-b", "sidebar-item-sub", "sidebar-sub-a", "sidebar-sub-b", "sidebar-group-label",
+                "sidebar-project", "sidebar-trigger", "collapsible-trigger",
             ]
             .map(String::from),
         );
@@ -1131,6 +1185,10 @@ impl Gallery {
             narrow_prompts,
             prompt_log: Vec::new(),
             thought_open: false,
+            sidebar: SidebarState::default(),
+            sidebar_group_open: false,
+            sidebar_sub_open: false,
+            collapsible_open: false,
             login_choice: None,
             tool_open: false,
             plan_open: false,
@@ -2621,6 +2679,212 @@ impl Gallery {
             )))
     }
 
+    /// Puts the sidebar demos back as they started (the checks' reset).
+    pub fn reset_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar = SidebarState::default();
+        self.sidebar_group_open = false;
+        self.sidebar_sub_open = false;
+        self.collapsible_open = false;
+        cx.notify();
+    }
+
+    /// The Sidebar (`ui-sidebar`): an interactive one (toggled by its
+    /// trigger and rail, collapsing to icons, with a labelled group and its
+    /// action, items with an action, a badge and a sub-menu, a collapsible
+    /// group, a collapsible sub-menu and skeletons, and the inset's header
+    /// and content), the variants and modes beside it, and a Collapsible on
+    /// its own after it.
+    fn sidebar_section(&self, cx: &mut Context<Self>) -> Div {
+        let t = cx.ui_theme();
+        let gallery = cx.weak_entity();
+        let frame = |height: f32| {
+            div().relative().w(px(520.)).h(px(height)).flex_none().border_1().border_color(t.border).rounded_md().overflow_hidden()
+        };
+        let set = |gallery: &gpui::WeakEntity<Gallery>, f: fn(&mut Gallery, bool)| {
+            let gallery = gallery.clone();
+            move |open: &bool, _: &mut Window, cx: &mut App| {
+                let open = *open;
+                gallery
+                    .update(cx, |gallery, cx| {
+                        f(gallery, open);
+                        cx.notify();
+                    })
+                    .ok();
+            }
+        };
+        let on_change = {
+            let gallery = gallery.clone();
+            move |next: &SidebarState, _: &mut Window, cx: &mut App| {
+                let next = *next;
+                gallery
+                    .update(cx, |gallery, cx| {
+                        gallery.sidebar = next;
+                        cx.notify();
+                    })
+                    .ok();
+            }
+        };
+        let sub = Collapsible::new("sidebar-sub", self.sidebar_sub_open)
+            .on_open_change(set(&gallery, |gallery, open| gallery.sidebar_sub_open = open))
+            .child(
+                SidebarMenuButton::new("settings", "Settings")
+                    .icon(Icon::AppWindow)
+                    .collapsible_trigger()
+                    .tooltip("Settings")
+                    .focus(&self.handle("sidebar-item-sub")),
+            )
+            .child(
+                CollapsibleContent::new().child(
+                    SidebarMenuSub::new("settings-sub")
+                        .item(
+                            SidebarMenuSubItem::new("general").child(
+                                SidebarMenuSubButton::new("general-button", "General")
+                                    .active(true)
+                                    .focus(&self.handle("sidebar-sub-a"))
+                                    .on_click(self.count("sidebar-sub-a")),
+                            ),
+                        )
+                        .item(
+                            SidebarMenuSubItem::new("appearance").child(
+                                SidebarMenuSubButton::new("appearance-button", "Appearance")
+                                    .size(brindle_ui::SidebarMenuSubButtonSize::Sm)
+                                    .focus(&self.handle("sidebar-sub-b"))
+                                    .on_click(self.count("sidebar-sub-b")),
+                            ),
+                        ),
+                ),
+            );
+        let workspace = SidebarGroup::new()
+            .child(SidebarGroupLabel::new("Workspace"))
+            .child(SidebarGroupAction::new("workspace-add", Icon::Plus, "Add workspace").focus(&self.handle("sidebar-group-action")))
+            .child(
+                SidebarGroupContent::new().child(
+                    SidebarMenu::new("workspace-menu")
+                        .item(
+                            SidebarMenuItem::new("sessions")
+                                .focus_within(&self.handle("sidebar-item-a"))
+                                .button(
+                                    SidebarMenuButton::new("sessions-button", "Sessions")
+                                        .icon(Icon::Terminal)
+                                        .active(true)
+                                        .tooltip("Sessions")
+                                        .focus(&self.handle("sidebar-item-a"))
+                                        .on_click(self.count("sidebar-item-a")),
+                                )
+                                .action(
+                                    SidebarMenuAction::new("sessions-close", Icon::X, "Close sessions")
+                                        .show_on_hover(true)
+                                        .focus(&self.handle("sidebar-item-a-action"))
+                                        .on_click(self.count("sidebar-item-a-action")),
+                                ),
+                        )
+                        .item(
+                            SidebarMenuItem::new("tabs")
+                                .button(
+                                    SidebarMenuButton::new("tabs-button", "Tabs")
+                                        .icon(Icon::FileText)
+                                        .tooltip("Tabs")
+                                        .focus(&self.handle("sidebar-item-b"))
+                                        .on_click(self.count("sidebar-item-b")),
+                                )
+                                .badge(SidebarMenuBadge::new("3")),
+                        )
+                        .item(SidebarMenuItem::new("settings-item").child(sub))
+                        .item(SidebarMenuItem::new("loading").child(SidebarMenuSkeleton::new("loading-skeleton").show_icon(true))),
+                ),
+            );
+        let projects = Collapsible::new("sidebar-projects", self.sidebar_group_open)
+            .on_open_change(set(&gallery, |gallery, open| gallery.sidebar_group_open = open))
+            .child(
+                SidebarGroup::new()
+                    .child(SidebarGroupLabel::new("Projects").collapsible_trigger().focus(&self.handle("sidebar-group-label")))
+                    .child(
+                        CollapsibleContent::new().child(
+                            SidebarGroupContent::new().child(
+                                SidebarMenu::new("projects-menu")
+                                    .item(
+                                        SidebarMenuItem::new("brindle").button(
+                                            SidebarMenuButton::new("brindle-button", "Brindle")
+                                                .variant(SidebarMenuButtonVariant::Outline)
+                                                .size(SidebarMenuButtonSize::Sm)
+                                                .focus(&self.handle("sidebar-project"))
+                                                .on_click(self.count("sidebar-project")),
+                                        ),
+                                    )
+                                    .item(
+                                        SidebarMenuItem::new("docs").button(
+                                            SidebarMenuButton::new("docs-button", "Docs").size(SidebarMenuButtonSize::Lg).disabled(true),
+                                        ),
+                                    ),
+                            ),
+                        ),
+                    ),
+            );
+        let interactive = div().debug_selector(|| "sidebar-demo".into()).size_full().child(
+            SidebarProvider::new(self.sidebar)
+                .on_change(on_change)
+                .child(
+                    Sidebar::new()
+                        .collapsible(SidebarCollapsible::Icon)
+                        .child(SidebarContent::new().child(workspace).child(projects))
+                        .child(SidebarSeparator::new())
+                        .child(SidebarFooter::new().child(div().px_2().text_size(px(12.)).child("Footer")))
+                        .child(SidebarRail::new()),
+                )
+                .child(
+                    SidebarInset::new()
+                        .child(
+                            SidebarInsetHeader::new()
+                                .trigger_focus(&self.handle("sidebar-trigger"))
+                                .child(Breadcrumb::new("sidebar-crumb", [BreadcrumbItem::page("Sessions")])),
+                        )
+                        .child(SidebarInsetContent::new().child(Skeleton::new().h(px(48.)).w_full()).child(
+                            Skeleton::new().h(px(48.)).w(px(240.)),
+                        )),
+                ),
+        );
+        let mut samples = div().flex().flex_wrap().gap_3();
+        for (name, side, variant, collapsible, open) in [
+            ("Floating", SidebarSide::Left, SidebarVariant::Floating, SidebarCollapsible::Offcanvas, true),
+            ("Inset", SidebarSide::Left, SidebarVariant::Inset, SidebarCollapsible::Offcanvas, true),
+            ("Right", SidebarSide::Right, SidebarVariant::Sidebar, SidebarCollapsible::Offcanvas, true),
+            ("Icon, collapsed", SidebarSide::Left, SidebarVariant::Sidebar, SidebarCollapsible::Icon, false),
+            ("Offcanvas, collapsed", SidebarSide::Left, SidebarVariant::Sidebar, SidebarCollapsible::Offcanvas, false),
+            ("None, collapsed", SidebarSide::Left, SidebarVariant::Sidebar, SidebarCollapsible::None, false),
+        ] {
+            samples = samples.child(
+                div().flex().flex_col().gap_1().child(label(name, cx)).child(frame(180.).child(sidebar_sample(
+                    name, side, variant, collapsible, open,
+                ))),
+            );
+        }
+        let alone = Collapsible::new("collapsible-demo", self.collapsible_open)
+            .on_open_change(set(&gallery, |gallery, open| gallery.collapsible_open = open))
+            .child(
+                div().flex().items_center().gap_2().child("3 starred repositories").child(
+                    CollapsibleTrigger::new("collapsible-demo-trigger", "Toggle repositories")
+                        .focus(&self.handle("collapsible-trigger"))
+                        .child(Button::new("collapsible-demo-button", "Toggle").variant(ButtonVariant::Ghost).size(ButtonSize::Sm)),
+                ),
+            )
+            .child(div().rounded_md().border_1().border_color(t.border).px_3().py_2().child("brindle-ui"))
+            .child(
+                CollapsibleContent::new()
+                    .child(div().rounded_md().border_1().border_color(t.border).px_3().py_2().child("gpui"))
+                    .child(div().rounded_md().border_1().border_color(t.border).px_3().py_2().child("alacritty_terminal")),
+            )
+            .w(px(320.));
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(heading("Sidebar", cx))
+            .child(recorded(frame(300.).child(interactive), "sidebar-frame", &self.records))
+            .child(samples)
+            .child(heading("Collapsible", cx))
+            .child(alone)
+    }
+
     /// Puts the AI elements back as they started (the checks' reset).
     pub fn reset_ai(&mut self, cx: &mut Context<Self>) {
         self.prompt.update(cx, |prompt, cx| {
@@ -2919,6 +3183,30 @@ impl FocusStops for Gallery {
         stops.push(self.name.focus_handle(cx));
         stops.push(self.email.focus_handle(cx));
         stops.extend(named(&["checkbox", "switch", "airplane", "toggle", "tabs-default", "tabs-plain", "tabs-strip"]));
+        // The interactive sidebar: its menu in reading order, the sub-menu
+        // and the group's items only while open, then the page's trigger and
+        // the collapsible on its own.
+        // Collapsed to icons the sidebar draws its buttons alone: no group
+        // action or label, item action or sub-menu.
+        let expanded = self.sidebar.open;
+        if expanded {
+            stops.extend(named(&["sidebar-group-action"]));
+        }
+        stops.extend(named(&["sidebar-item-a"]));
+        if expanded {
+            stops.extend(named(&["sidebar-item-a-action"]));
+        }
+        stops.extend(named(&["sidebar-item-b", "sidebar-item-sub"]));
+        if expanded {
+            if self.sidebar_sub_open {
+                stops.extend(named(&["sidebar-sub-a", "sidebar-sub-b"]));
+            }
+            stops.push(self.handle("sidebar-group-label"));
+            if self.sidebar_group_open {
+                stops.push(self.handle("sidebar-project"));
+            }
+        }
+        stops.extend(named(&["sidebar-trigger", "collapsible-trigger"]));
         // The AI elements, as an agent's zone orders them: the prompt, the
         // reason line's action while it shows, its queue row's buttons, the
         // login choice's enabled actions (its disabled one is no stop), the
@@ -2970,6 +3258,7 @@ impl Render for Gallery {
             .child(self.tabs_section(cx))
             .child(self.cards_section(cx))
             .child(self.theme_scope_section(cx))
+            .child(self.sidebar_section(cx))
             .child(self.ai_section(cx))
             .child(self.response_section(cx))
             .child(self.layout_section(cx))
@@ -3865,6 +4154,7 @@ mod check {
             self.with(|gallery, window, cx| {
                 gallery.close_all(window, cx);
                 gallery.reset_tabs(cx);
+                gallery.reset_sidebar(cx);
                 gallery.reset_ai(cx);
                 gallery.scroll.set_offset(point(px(0.), px(0.)));
                 // Back to the gallery itself, as a page's body.
@@ -3972,6 +4262,15 @@ mod check {
         let check = tooltip_escape(&mut c).await;
         let check = pointer_away_after(&mut c, check).await;
         c.run_check("tooltip-escape-hides-it", check).await;
+        let check = sidebar_trigger_toggles(&mut c).await;
+        c.run_check("sidebar-trigger-asks-for-the-toggled-state-on-space-and-enter", check).await;
+        let check = sidebar_tab_walks_the_menu(&mut c).await;
+        c.run_check("sidebar-tab-walks-the-menu-and-activates-nothing", check).await;
+        let check = sidebar_collapsibles_open_by_keyboard(&mut c).await;
+        c.run_check("sidebar-group-label-and-menu-button-open-their-collapsibles-by-keyboard", check).await;
+        let check = sidebar_icon_tooltip(&mut c).await;
+        let check = pointer_away_after(&mut c, check).await;
+        c.run_check("sidebar-collapsed-to-icons-shows-a-menu-buttons-tooltip", check).await;
         let check = tooltip_disabled(&mut c).await;
         let check = pointer_away_after(&mut c, check).await;
         c.run_check("tooltip-not-shown-on-a-disabled-control", check).await;
@@ -4661,6 +4960,94 @@ mod check {
         ensure!(c.clicks("tip-new")? == clicks + 1, "the press under the tooltip didn't click the button");
         let after = c.pixel(sample).await?;
         ensure!(!near(after, tooltip), "the tooltip stayed up after a press ({after:?})");
+        Ok(())
+    }
+
+    /// The trigger asks the owner for the toggled state on space and on
+    /// enter, and the owner's state is what the sidebar draws.
+    async fn sidebar_trigger_toggles(c: &mut Checker) -> Check {
+        ensure!(c.with(|gallery, _, _| gallery.sidebar.open)?, "the sidebar doesn't start open");
+        c.reveal("sidebar-frame").await?;
+        c.focus("sidebar-trigger").await?;
+        c.key("space").await?;
+        c.key_up("space").await?;
+        ensure!(!c.with(|gallery, _, _| gallery.sidebar.open)?, "space on the trigger didn't ask to collapse the sidebar");
+        c.key("enter").await?;
+        c.key_up("enter").await?;
+        ensure!(c.with(|gallery, _, _| gallery.sidebar.open)?, "enter on the trigger didn't ask to open it again");
+        Ok(())
+    }
+
+    /// Tab walks the menu's buttons and the action beside the first, and
+    /// activates none; the arrow keys do nothing on a button.
+    async fn sidebar_tab_walks_the_menu(c: &mut Checker) -> Check {
+        c.reveal("sidebar-frame").await?;
+        c.focus("sidebar-item-a").await?;
+        for next in ["sidebar-item-a-action", "sidebar-item-b", "sidebar-item-sub"] {
+            c.key("tab").await?;
+            ensure!(c.focused_name(next)?, "Tab didn't reach {next}");
+        }
+        c.key("down").await?;
+        ensure!(c.focused_name("sidebar-item-sub")?, "down moved focus off a menu button");
+        for name in ["sidebar-item-a", "sidebar-item-a-action", "sidebar-item-b"] {
+            ensure!(c.clicks(name)? == 0, "tabbing activated {name}");
+        }
+        c.key("shift-tab").await?;
+        ensure!(c.focused_name("sidebar-item-b")?, "shift-Tab didn't go back to the second item");
+        c.key("enter").await?;
+        c.key_up("enter").await?;
+        ensure!(c.clicks("sidebar-item-b")? == 1, "enter on a menu button didn't activate it once");
+        Ok(())
+    }
+
+    /// Enter and space on the group's label and on the settings menu
+    /// button ask their collapsibles to open and close, and the stops
+    /// follow what the owner shows.
+    async fn sidebar_collapsibles_open_by_keyboard(c: &mut Checker) -> Check {
+        c.reveal("sidebar-frame").await?;
+        c.focus("sidebar-group-label").await?;
+        c.key("enter").await?;
+        c.key_up("enter").await?;
+        ensure!(c.with(|gallery, _, _| gallery.sidebar_group_open)?, "enter on the group label didn't open its group");
+        c.key("tab").await?;
+        ensure!(c.focused_name("sidebar-project")?, "Tab didn't reach the opened group's first item");
+        c.focus("sidebar-group-label").await?;
+        c.key("space").await?;
+        c.key_up("space").await?;
+        ensure!(!c.with(|gallery, _, _| gallery.sidebar_group_open)?, "space on the group label didn't close its group");
+        c.focus("sidebar-item-sub").await?;
+        c.key("enter").await?;
+        c.key_up("enter").await?;
+        ensure!(c.with(|gallery, _, _| gallery.sidebar_sub_open)?, "enter on the menu button didn't open its sub-menu");
+        c.key("tab").await?;
+        ensure!(c.focused_name("sidebar-sub-a")?, "Tab didn't reach the opened sub-menu's first link");
+        c.focus("sidebar-item-sub").await?;
+        c.key("space").await?;
+        c.key_up("space").await?;
+        ensure!(!c.with(|gallery, _, _| gallery.sidebar_sub_open)?, "space on the menu button didn't close its sub-menu");
+        Ok(())
+    }
+
+    /// Collapsed to icons, resting on a menu button shows its tooltip
+    /// (drawn, so read from the window's pixels).
+    async fn sidebar_icon_tooltip(c: &mut Checker) -> Check {
+        c.reveal("sidebar-frame").await?;
+        c.with(|gallery, _, cx| {
+            gallery.sidebar.open = false;
+            cx.notify();
+        })?;
+        c.tick().await;
+        let frame = c.reveal("sidebar-frame").await?;
+        // The frame's border, the group's padding, then the middle of the
+        // first 2rem button (the label and the action are hidden collapsed).
+        let at = point(frame.left() + px(1. + 8. + 16.), frame.top() + px(1. + 8. + 16.));
+        let tooltip = tooltip_colour(c)?;
+        let sample = tooltip_point(at);
+        let before = c.pixel(sample).await?;
+        ensure!(!near(before, tooltip), "the tooltip's colour shows at {sample:?} before any hover");
+        rest(c, at).await?;
+        let shown = c.pixel(sample).await?;
+        ensure!(near(shown, tooltip), "resting on the icon button showed {shown:?}, not the tooltip {tooltip:?}");
         Ok(())
     }
 
@@ -6166,10 +6553,9 @@ mod check {
             c.key("tab").await?;
             ensure!(c.focused_name(name)?, "Tab didn't move on to {name}");
         }
-        // Past the last list, on to the next stop: the prompt input.
+        // Past the last list, on to the next stop: the sidebar demo's first.
         c.key("tab").await?;
-        let prompt = c.with(|gallery, _, cx| gallery.prompt.focus_handle(cx))?;
-        ensure!(c.focused(&prompt)?, "Tab didn't move on past the strip list to the prompt input");
+        ensure!(c.focused_name("sidebar-group-action")?, "Tab didn't move on past the strip list to the sidebar demo");
         c.key("shift-tab").await?;
         ensure!(c.focused_name("tabs-strip")?, "shift-Tab didn't come back to the strip list");
         Ok(())
