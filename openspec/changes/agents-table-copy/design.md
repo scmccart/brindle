@@ -25,12 +25,13 @@
 
 ### 2. Two pure functions over the source
 
-A new whole pure module, `src/agent/table_copy.rs` (in `PURE_MODULES` and `fcis`'s table):
+`src/agent/markdown.rs` is the app's one door to `pulldown-cmark` (`only_the_markdown_module_names_the_parser`, `ports R3`), so the parsing stays there and the formats are a new whole pure module, `src/agent/table_copy.rs` (in `PURE_MODULES` and `fcis`'s table), over a parser-free model:
 
-- `table_markdown(source, range) -> Option<String>`
-- `table_html(source, range) -> Option<String>`
+- `markdown::table_at(source, range) -> Option<SourceTable>`: parses the source with the walk's own options and reads the one table whose start event has `range`, so quote markers and list indentation around the rows fall away. A `SourceTable` holds the column alignments, and for each cell its source slice (trimmed) and its inline content as a flat run of `CellItem`s: text, code, a line break, and the start and end of strong, emphasis, strikethrough, and a link with its target. An image is its alternative text, and raw HTML is text, except a bare `<br>`, `<br/>`, or `<br />`, which is a line break. `None` is a range that is no table's, which leaves the clipboard alone.
+- `table_copy::table_markdown(&SourceTable) -> String`
+- `table_copy::table_html(&SourceTable) -> String`
 
-Both parse the source with the walk's own options and read the one table at `range`, so quote markers and list indentation around the rows fall away. `None` is a range that holds no table, which leaves the clipboard alone.
+The press asks the model, which calls `table_at` and then one of the two.
 
 **Markdown:** each cell is its source slice, trimmed, so emphasis, links, and `\|` stay as written. Rows are `| a | b |`, short rows padded to the header's width, and the delimiter row is rebuilt from the alignments (`---`, `:---`, `:---:`, `---:`).
 
@@ -47,7 +48,7 @@ Both parse the source with the walk's own options and read the one table at `ran
 </table>
 ```
 
-One row per line. Tags are a closed enum, so no other can be written. Text escapes `&`, `<`, and `>`, and `"` too in `href`. Raw HTML in a cell is text, except a bare `<br>`, `<br/>`, or `<br />`, the usual way to break a line in a table cell. A link keeps its target only for `http`, `https`, and `mailto`. An image is its alternative text. Alignment is dropped, since plain HTML has only `style` or the obsolete `align` for it. Citation chips are in neither form.
+One row per line. Tags are a closed enum, so no other can be written. Text escapes `&`, `<`, and `>`, and `"` too in `href`. Raw HTML in a cell is text, except a bare `<br>`, `<br/>`, or `<br />` (in any case), the usual way to break a line in a table cell. A link keeps its target only for `http`, `https`, and `mailto`. An image is its alternative text. Alignment is dropped, since plain HTML has only `style` or the obsolete `align` for it. Citation chips are in neither form.
 
 They run on a press, on the UI thread, over one message's text already in memory, and never in `render`.
 
@@ -69,7 +70,7 @@ Both forms are written with `ClipboardItem::new_string`: `UTF8_STRING`/`text/pla
 
 ### 6. Layers and failures
 
-`table_copy` and `Part.tables` are pure; `Response` is in `ui`; the view looks up the source, calls, and writes the clipboard. No failure is expected. A table still streaming is copied as far as it has come. Nothing is stored, so restarts and upgrades don't matter.
+`table_copy` and `Part.tables` are pure; `Response` is in `ui`; the view asks the model, which looks up the source and builds the text, and writes the clipboard. A table's index in a response counts every table of the block in document order, the pieces of a split table included (a split table's block holds only it), so `part.tables[index]` is its source; the pointer targets' `K` counts the tables a group's earlier parts hold on from there (`PartPlace.tables`, as `codes` does). No failure is expected. A table still streaming is copied as far as it has come. Nothing is stored, so restarts and upgrades don't matter.
 
 The pointer hook gains `copy-table-md:N.P.K` and `copy-table-html:N.P.K`, numbered as `copy-code` is.
 
@@ -78,10 +79,10 @@ The pointer hook gains `copy-table-md:N.P.K` and `copy-table-html:N.P.K`, number
 | Part | Follows | Difference |
 | --- | --- | --- |
 | Table grid | AI Elements Response, https://ui.shadcn.com/docs/ai-elements/response | none new |
-| Header above the grid | AI Elements Code Block's header, https://ui.shadcn.com/docs/ai-elements/code-block | Brindle addition: a header on a table. The user approved it in the mockup of 2026-12-22 |
-| The two buttons | Button, `ghost`, small, https://ui.shadcn.com/docs/components/button | Brindle addition: text labels where Code Block has an icon, since two formats need telling apart. Approved in the same mockup |
+| Header above the grid | AI Elements Code Block's header, https://ui.shadcn.com/docs/ai-elements/code-block | Brindle addition (gap G38): a header on a table. The user approved it in the mockup of 2026-12-22 |
+| The two buttons | Button, `ghost`, small, https://ui.shadcn.com/docs/components/button | Brindle addition (gap G38): text labels where Code Block has an icon, since two formats need telling apart. Approved in the same mockup |
 
-Response renders through Streamdown, which has table controls of its own. They weren't checked while planning; task 3.1 compares them and brings any difference beyond the approved mockup to the user.
+Response renders through Streamdown, which has table controls of its own. Task 3.1 compared them (Streamdown's `lib/table`, read on 2026-12-22): its table sits in a `bg-sidebar` frame with a `flex items-center justify-end gap-1` row of controls above it, as the mockup's header does, and the header takes `sidebar` for its face. Its controls are muted icon buttons, a copy menu of Markdown, CSV, and TSV that also puts a `text/html` flavour on the clipboard, a download menu, and a fullscreen button, disabled while a message streams. Ours are two text buttons, no CSV, TSV, download, or fullscreen (non-goals), plain text only (decision 5), and live while streaming (the spec). These are the mockup's differences, which the user approved, so none goes back to the user. G38 is the next free gap id (G37 is `agents-prompt-paste-attachment`'s).
 
 ## Risks / Trade-offs
 

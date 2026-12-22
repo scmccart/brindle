@@ -23,6 +23,6 @@ None.
 ## Impact
 
 - `ui/src/components/response.rs`, its gallery page, and `ui/README.md`.
-- `src/agent/markdown.rs` and a new pure module `src/agent/table_copy.rs`; `src/agent/model/list/`, `src/agent/view.rs`, `src/actions.rs`, and `src/pointer_hook.rs`.
+- `src/agent/markdown.rs` (`Part.tables`, `table_at`) and a new pure module `src/agent/table_copy.rs`; `src/agent/model/list/`, `src/agent/view.rs`, `src/actions.rs`, and `src/pointer_hook.rs`.
 - `README.md`, `docs/code-map.md`, and `docs/reference/debug-hooks.md` (two pointer targets).
 - No wire, config, or state-file change, and no new dependency.
