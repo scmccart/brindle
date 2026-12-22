@@ -50,9 +50,11 @@ once with Brindle already open (the tree starts when it connects).
 - [ ] Command palette: opening it announces a dialog named
       `Run a command…` and a combo box; arrowing through the rows reads
       each row with its place (`3 of 40`) as it is highlighted.
-- [ ] Settings: the dialog is read as `Settings`; its sections are a
-      vertical tab list, the shown one selected; choosing Fonts announces
-      the `Fonts` panel. Tabbing through the fields reads each by its
+- [ ] Settings: the tab is read as `Settings`; its sections are the
+      buttons of a list, each with its place (`3 of 7`), the shown one
+      selected; choosing Fonts selects its button and the main region is
+      read as `Fonts`; the header's trigger is read as `Toggle Sidebar`.
+      Tabbing through the fields reads each by its
       label; on Clipboard, `Copy on select` is a switch reading on or off,
       and `Right-click pastes` reads its note.
 - [ ] Close confirmation: closing a tab with a working agent announces a

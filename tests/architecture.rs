@@ -4418,17 +4418,18 @@ fn styling_lines(text: &str) -> Vec<usize> {
 
 /// The views `design R5` binds; the rest are on the exceptions table in
 /// `docs/architecture/README.md` until they are next changed.
-const COMPOSING_VIEWS: [&str; 6] = [
+const COMPOSING_VIEWS: [&str; 7] = [
     "src/agent/view.rs",
     "src/terminal_view/waiting.rs",
+    "src/settings_dialog.rs",
     "src/settings_dialog/remotes_view.rs",
     "src/settings_dialog/secrets.rs",
     "src/settings_dialog/usage.rs",
     "src/settings_dialog/var_list.rs",
 ];
 
-/// design R5: the agent view and the settings dialog's Remotes, Secrets, and
-/// Usage sections compose `brindle-ui` components and set no styling of their own.
+/// design R5: the agent view, the settings dialog's body (its sidebar, header
+/// and frame), and the dialog's Remotes, Secrets, and Usage sections compose `brindle-ui` components and set no styling of their own.
 #[test]
 fn agent_views_compose_only() {
     let mut files: Vec<PathBuf> = COMPOSING_VIEWS.iter().map(PathBuf::from).collect();
@@ -4474,6 +4475,13 @@ const REFERENCE_VARIANTS: &[(&str, &[&str])] = &[
     ("MarkerVariant", &["Default", "Separator"]),
     ("AttachmentState", &["Done", "Uploading", "Error"]),
     ("CodeLineVariant", &["Default", "Added", "Removed"]),
+    ("SidebarSide", &["Left", "Right"]),
+    ("SidebarVariant", &["Sidebar", "Floating", "Inset"]),
+    ("SidebarCollapsible", &["Offcanvas", "Icon", "None"]),
+    ("SidebarMenuButtonVariant", &["Default", "Outline"]),
+    ("SidebarMenuButtonSize", &["Default", "Sm", "Lg"]),
+    ("SidebarMenuSubButtonSize", &["Sm", "Md"]),
+    ("SheetSide", &["Left", "Right"]),
 ];
 
 /// The additions a text names: `` `NAME` (GAP) `` in the README's list,

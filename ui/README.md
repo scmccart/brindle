@@ -791,7 +791,42 @@ rule, not a convenience.
     a ghost `IconSm` close button. Escape (`Dismiss` in the `UiSheet`
     context), the close button and a press on the overlay ask the owner
     through `.on_close`; the owner keeps Tab among the sheet's stops and
-    gives focus back on closing (`.focus`, `.close_focus`).
+    gives focus back on closing (`.focus`, `.close_focus`). `.side(SheetSide)`
+    puts it at the left (border on its right) instead; the Sidebar's narrow
+    window draws one through a crate-private constructor that has no
+    header and no close button.
+  - Sidebar (`components/sidebar.rs`, `sidebar_menu.rs`, shadcn's Sidebar):
+    `SidebarProvider::new(id, state)` (the owner's `SidebarState`,
+    `.on_change`, `.width`, `.width_icon`; it makes the state readable to
+    its parts, and its id keeps their element state apart from another
+    sidebar's in the window), `Sidebar`
+    (`.side`, `.variant` of `Sidebar`, `Floating` and `Inset`,
+    `.collapsible` of `Offcanvas`, `Icon` and `None`; 16rem, 3rem collapsed
+    to icons, a sheet in a window narrower than 768px), `SidebarHeader`,
+    `SidebarFooter`, `SidebarContent`, `SidebarSeparator`, `SidebarInput`,
+    `SidebarTrigger` (a ghost `IconSm` button, `panel-left`, `Toggle
+    Sidebar`), `SidebarRail`, `SidebarGroup` with its label, action and
+    content, `SidebarMenu` with `SidebarMenuItem`, `SidebarMenuButton`
+    (icon, ellipsis label, active, variant, size, `expanded`, disabled,
+    tooltip), `SidebarMenuAction`, `SidebarMenuBadge`,
+    `SidebarMenuSkeleton`, and `SidebarMenuSub` with its item and button,
+    and `SidebarInset` (the `main` region, named by `.name(..)` for a screen
+    reader: the shown section's name in the settings tab) with `SidebarInsetHeader` and
+    `SidebarInsetContent` (Brindle additions). Each menu button is its own
+    Tab stop through the owner's handle; enter, space and a click activate
+    it; the arrow keys do nothing. The state's pure model (`SidebarState`,
+    `SidebarPresentation`, `presentation`) and the looks (`style.rs`:
+    `sidebar_style`, `sidebar_menu_button_style` and the rest) are unit
+    tested without a window.
+  - `Collapsible` (`components/collapsible.rs`, shadcn's Collapsible):
+    `Collapsible::new(id, open)` with `.on_open_change` and `.disabled`,
+    `CollapsibleTrigger::new(id, name)` (a button holding the owner's
+    children, the owner's focus handle, enter, space and a click) and
+    `CollapsibleContent` (drawn only while open). The root's state is
+    readable to the parts inside it, so a sidebar group label or a menu
+    button can be the trigger (`collapsible_trigger()`).
+  - `Skeleton` (`components/skeleton.rs`, shadcn's Skeleton): a muted,
+    rounded block that pulses at the owner's step.
   - Field (`components/field.rs`, shadcn's Field): `FieldSet` (a column
     under its legend, `gap-6`, `gap-3` holding choices; a named set is a
     group), `FieldLegend` (`font-medium`, `text-base` or `text-sm` as a
@@ -921,7 +956,86 @@ Everywhere:
   - a breadcrumb's current page has no `aria-current` (no setter).
 - **No responsive breakpoints.** Layouts are always shadcn's `sm:` ones, for
   example a dialog's footer is always a row. Reason: these are desktop
-  windows.
+  windows. The one exception is the Sidebar's narrow window (below 768px,
+  the reference's `use-mobile.ts`), which the model reads from the window's
+  width each render (`window_width`), because the sidebar becomes a sheet.
+
+Sidebar, Collapsible, Skeleton, and Sheet's side (`ui-sidebar`):
+
+- **The provider is controlled only.** The owner holds `SidebarState`
+  (`open`, `open_mobile`) and is asked through `on_change`; there is no
+  `defaultOpen` with state kept inside, no `sidebar_state` cookie (a
+  `RenderOnce` builder keeps no state across frames, and the crate does no
+  IO). The same holds for `Collapsible`'s `open`.
+- **The provider fills its owner's area** (`size_full`), not `min-h-svh`,
+  and the sidebar is an in-flow column as tall as that area, not a `fixed`
+  panel beside a gap element: a tab's body is an area under the tab strip.
+  A sidebar on the right is out of flow and the inset leaves its room, so
+  the `Sidebar` goes before the `SidebarInset` among the provider's
+  children.
+- **`Sidebar::new()` takes no id**: the narrow-window sheet has a fixed
+  one, `ui-sidebar-sheet`, since a window has one open sheet at a time.
+- **Collapsing and expanding change at once, with no 200ms slide**
+  ("Only opening animates"). The collapsible's content has no
+  `--radix-collapsible-content-height` and no `forceMount`; it is drawn
+  only while open, as Radix's default.
+- **No `dir` prop** (right-to-left, G-SB3): Brindle lays out left to right
+  everywhere; `side` still places the sidebar on the right. A missing
+  feature.
+- **No toggle shortcut in the component** (G-SB5): the reference's provider
+  listens for ctrl or meta + b on the whole page, which is the terminal's
+  (tmux's prefix). The app binds its own `Toggle Sidebar` command.
+- **The narrow-window sheet covers the provider's area**, not the viewport,
+  and fades in without a slide. The sheet's sides are left and right only
+  (no top or bottom), and no `--sidebar-width-mobile`: the source's fixed
+  18rem is followed.
+- **`asChild` is missing**: a group label, a menu button and a trigger take
+  their children, icon and press handler directly, and a button, a sidebar
+  group label or a sidebar menu button acts as a `CollapsibleTrigger`
+  through `collapsible_trigger()`. `SidebarMenu` and `SidebarMenuSub` take
+  typed items (`SidebarMenuItem`, `SidebarMenuSubItem`) so each item knows
+  its place of the count for assistive technology, and a `SidebarMenuItem`
+  takes its button, action and badge by name (the action's `show_on_hover`
+  reads group hover and the item's `focus_within` handles).
+- **A menu button's tooltip** is shown at the pointer after the pause, on
+  hover only, and only while the sidebar is collapsed to icons in a wide
+  window ("Placed at the pointer", "Hover only").
+- **The focus ring of the menu's controls is a 2px band** outside the
+  control in `sidebar-ring`, as the "focus ring is a 3px band" deviation
+  but at the sidebar's `ring-2`. For that reason a menu button and a
+  sub-menu button have no `overflow-hidden`, which the reference sets: the
+  ring is a child element outside the button's box, which the button's own
+  overflow would clip to its corners. The label still truncates itself
+  with an ellipsis at the button's width, less its action's room.
+- **The rail's `title="Toggle Sidebar"` is drawn as the Tooltip
+  component** (approved by the user 2026-12-21): the reference's native
+  browser tooltip has no counterpart in a window, so the rail shows the
+  `Tooltip` (`Toggle Sidebar`, no shortcut), with its 500 ms rest and its
+  placement, expanded and collapsed alike. The tooltip has no hitbox, so
+  the rail's presses, resize pointer and hover line are unchanged, and it
+  adds no node: the rail's own node is already named `Toggle Sidebar`.
+- **The sub-menu's `translate-x-px` and its buttons' `-translate-x-px`**
+  are drawn as a 1px `left` offset on the sub-menu and the opposite one on each
+  button, so the border line sits 1px right of the buttons' edge as in the
+  reference.
+- **`SidebarMenuAction` has no `expanded` state**: the reference's
+  `aria-expanded:opacity-100` (an action that stays visible while the menu
+  it opens is expanded) is not drawn, because an action here asks its owner and
+  holds no popup of its own. No option is added for it until an app needs one.
+- **A menu skeleton's width comes from its id's hash**, between 50% and
+  89%, not random per mount: a builder has no mount, and a random width
+  would change every frame. `Skeleton` pulses at the owner's step
+  (`.pulse(step)`), as Spinner does.
+- **A sub-menu button asks its owner** on a press; an app has no `href`.
+- **The dark `--sidebar-ring`** is the registry's (`#737373`), which
+  `Tokens::neutral_dark()` uses; the docs' theming page gives
+  `oklch(0.439 0 0)` for it, and the registry's wins.
+- **The parts read the sidebar they are drawn in through a scope**, so a
+  part outside a `Sidebar` draws as in an expanded one. Collapsed off-canvas, the sidebar draws no header, content, footer,
+  separator, input or menu part (the reference moves the panel off the
+  screen); its rail alone is drawn.
+- **A `SidebarInput`** is the owner's `TextInput` (an `Input` 2rem tall on
+  `background`, no shadow).
 
 Button, Checkbox, Label, Switch, Toggle:
 
@@ -1807,6 +1921,23 @@ the additions listed for it.
   on enter, tab and shift-tab (`LineKey`, `LineEdit`), which the agent
   zone uses for Markdown lists, and ctrl-enter, which always submits
   (`agents-prompt-list-editing`).
+- `SidebarInsetHeader` (G-SB1): the page header the reference's block
+  `sidebar-01` writes in its own markup: a 4rem row padded 1rem at its
+  sides with a border under it, holding the sidebar trigger, a 1rem
+  vertical separator and the owner's children (`ui-sidebar`).
+- `SidebarInsetContent` (G-SB1): that block's page body, `flex flex-1
+  flex-col gap-4 p-4`, which scrolls.
+- `SidebarMenuButton` (G-SB2): an active button reads as selected to
+  assistive technology (AccessKit's selected); the reference's `data-active`
+  carries no ARIA state.
+- `SidebarMenuSubButton` (G-SB2): the same for the sub-menu's link.
+- `SidebarGroupLabel` (G-SB6): as a collapsible's trigger
+  (`collapsible_trigger()`) it is `text-sm` on the accent under the pointer
+  with a `chevron-down` that becomes `chevron-up` while open, as the
+  reference's `sidebar-group-collapsible` example writes in its own markup.
+- `SidebarMenuButton` (G-SB6): as a collapsible's trigger it ends in a
+  `chevron-right` that becomes `chevron-down` while open, as the
+  `sidebar-menu-collapsible` example does.
 
 What an `Item` is and what an `ItemGroup` is are one closed enum each
 (`ItemRole::{Plain, Option, Button}`, `GroupRole::{Plain, ListBox, List}`),
@@ -2001,7 +2132,18 @@ step: `response-texts-record-for-selection-and-a-drag-selects` checks its
 texts are recorded and, on Windows, that a drag selects), beside a code
 block on its own, and under it a table drawn in three pieces; and a
 `table::Table` (G30) with a header, a body row holding an outline badge,
-a short row, a footer and a caption.
+a short row, a footer and a caption; and a Sidebar page (`ui-sidebar`): an
+interactive sidebar collapsing to icons (its trigger and rail, a labelled
+group with an action, items with an action shown on hover, a badge, a
+collapsible sub-menu and skeletons, a collapsible group, and the inset's
+header and content), the floating, inset, right, icon-collapsed,
+off-canvas-collapsed and non-collapsible ones beside it, and a Collapsible
+on its own. Its checks are `sidebar-trigger-asks-for-the-toggled-state-on-space-and-enter`,
+`sidebar-tab-walks-the-menu-and-activates-nothing`,
+`sidebar-group-label-and-menu-button-open-their-collapsibles-by-keyboard`,
+and (Windows only, from the window's pixels)
+`sidebar-rail-shows-its-tooltip-and-a-press-under-it-still-toggles` and
+`sidebar-collapsed-to-icons-shows-a-menu-buttons-tooltip`.
 
 `--check` drives the scenarios of the `ui-components` spec (the Verify
 clauses of the change's tasks 4.x and 5.1–5.7) and prints one `ok NAME`,

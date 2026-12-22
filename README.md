@@ -888,7 +888,17 @@ family = ["Inter", "Segoe UI"]
 | ctrl-shift-f | find in the scrollback (see below) |
 | ctrl-= / ctrl-- / ctrl-0 | font size |
 | ctrl-shift-, | settings (profiles, theme picker with live preview, custom theme editor, fonts, clipboard; also the `⌄` menu's Settings) |
+| ctrl-shift-b | Toggle Sidebar: show or hide the settings tab's section list (Brindle does nothing in a terminal tab, which has no sidebar, so the key reaches the program there as ^B, tmux's prefix; plain ctrl-b stays the terminal's too) |
 | ctrl-, | edit config |
+
+Your own keys in `[keybindings]` act where the action's own key does. The key of
+a window-wide action (`new_tab`, `toggle_sidebar`, the others in the table above that
+work anywhere in the window) works in a terminal, an agent zone and the settings tab,
+and `"ctrl-shift-b" = "none"` frees that key everywhere its default acts. A key that
+types text on its own (no ctrl, alt or Super, and not a function key) works while a
+terminal has focus only, so it can still be typed in a field or a prompt. On a layout
+that types characters with ctrl-alt (AltGr), binding such a key to a window-wide
+action loses that character in text fields, as it already does in a terminal.
 
 The `⌄` button at the end of the tab strip opens the profile menu: every profile
 in config order, each with what it runs and its ctrl-alt-N key. Up/down move,
@@ -921,13 +931,18 @@ open, and so does escape (which only steps back inside a section); closing the t
 you had not saved, then goes back to the tab you opened the settings from. The settings
 tab is not recorded when Brindle quits, so a restored window opens without it.
 
-The settings have six sections: Profiles, Remotes, Theme, Fonts, Clipboard and Usage. The section
-list is the first Tab stop (shift-tab from where the dialog opens):
-there up/down change the section at once (wrapping) and home/end go to the
-first or last, then tab goes into the section. ctrl-tab, ctrl-pagedown,
-ctrl-shift-tab and ctrl-pageup switch the window's tabs there, as in any tab.
+The settings have seven sections: Profiles, Remotes, Secrets, Theme, Fonts, Clipboard and Usage. They are a
+sidebar at the left of the tab, under a header with its toggle button and the shown section's name. Each
+section's button is a Tab stop of its own, the first stops of the tab (shift-tab from where the dialog opens
+reaches the toggle button, and a second the last section's button): tab moves from button to button without
+showing anything, and enter, space or a click shows that section with focus staying on its button; the arrow
+keys, home and end do nothing there. ctrl-shift-b (Toggle Sidebar, in the command palette
+while the settings tab is active; bind it as `toggle_sidebar`), the toggle button and the sidebar's edge
+hide the list and bring it back; hidden, its buttons are no Tab stops. In a window narrower than 768px the list is
+a sheet from the left, opened the same ways, which escape or a click outside closes, giving focus back to the
+toggle button. ctrl-tab, ctrl-pagedown, ctrl-shift-tab and ctrl-pageup switch the window's tabs from every stop, as in any tab.
 An editor with unsaved changes keeps its section until you save or
-discard. It opens on Profiles.
+discard. It opens on Profiles, with the sidebar shown.
 
 In the Theme section, the theme list has focus: up/down (and home/end) preview a
 theme and enter applies it as the default; escape puts the previous theme back.
@@ -973,7 +988,7 @@ its settings, and new zones, continued conversations and splits take the
 saved ones, with starting options applying to new conversations.
 
 In both editors, tab and shift-tab move through the fields, then the buttons, then the
-section list, and wrap around without leaving the settings (up and
+section buttons and the sidebar's toggle button, and wrap around without leaving the settings (up and
 down don't move between fields). Enter saves from a text field or a checkbox;
 on a focused button, enter or space presses that button alone. A choice field (a profile's theme or remote, or a remote's type or
 container engine) works like a select: enter, space, up or down opens its menu, where

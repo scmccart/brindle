@@ -7,6 +7,8 @@
 
 use gpui::{Corners, Edges, FontWeight, Hsla, Pixels, Rems, px, rems, transparent_black};
 
+use crate::components::sidebar::{Collapse, SidebarPresentation, SidebarVariant, WindowWidth};
+use crate::components::sidebar_menu::{SidebarMenuButtonSize, SidebarMenuButtonVariant, SidebarMenuSubButtonSize};
 use crate::theme::Tokens;
 
 /// The focus ring's opacity, shadcn's `ring-ring/50`.
@@ -1063,6 +1065,773 @@ pub fn card_style(t: &Tokens) -> CardStyle {
         header_padding_right: rems(0.125),
         header_gap: rems(0.375),
         text_size: rems(0.75),
+    }
+}
+
+/// The sidebar's width (`SIDEBAR_WIDTH`, `--sidebar-width`).
+pub const SIDEBAR_WIDTH: Rems = Rems(16.);
+
+/// The sidebar sheet's width in a narrow window (`SIDEBAR_WIDTH_MOBILE`).
+pub const SIDEBAR_WIDTH_MOBILE: Rems = Rems(18.);
+
+/// A sidebar collapsed to icons (`SIDEBAR_WIDTH_ICON`, `--sidebar-width-icon`).
+pub const SIDEBAR_WIDTH_ICON: Rems = Rems(3.);
+
+/// What the floating and inset variants add round their panel: `p-2` on
+/// each side, which the reference's `calc(var(--sidebar-width-icon) +
+/// (--spacing(4)))` counts as 1rem.
+pub const SIDEBAR_FRAME_PADDING: Rems = Rems(0.5);
+
+/// The sidebar's border and rail line, 1px (`border-r`) and 2px (the
+/// rail's `after:w-[2px]`).
+pub const SIDEBAR_RAIL_LINE: Pixels = px(2.);
+
+/// The ring a sidebar control shows while focused from the keyboard,
+/// `ring-2`.
+pub const SIDEBAR_RING_WIDTH: Pixels = px(2.);
+
+/// How far an action's pointer area reaches beyond its box on every side
+/// while the window is narrow: `after:absolute after:-inset-2
+/// md:after:hidden`.
+pub const SIDEBAR_ACTION_REACH: Rems = Rems(0.5);
+
+/// The action's reach in a wide or a narrow window (`md:after:hidden`).
+pub fn sidebar_action_reach(wide: bool) -> Rems {
+    if wide { Rems(0.) } else { SIDEBAR_ACTION_REACH }
+}
+
+/// Whether a menu action is drawn at no opacity: one shown on hover, with
+/// focus outside its item, in a wide window (`md:opacity-0` with
+/// `group-focus-within/menu-item:opacity-100`; a narrow window has no hover
+/// to show it with, so it is always shown).
+pub fn sidebar_action_hidden(show_on_hover: bool, focused_within: bool, wide: bool) -> bool {
+    show_on_hover && !focused_within && wide
+}
+
+/// How wide the sidebar's column is, from its presentation and variant
+/// (`width` is `--sidebar-width`, `icon` is `--sidebar-width-icon`): `width`
+/// while expanded or non-collapsible, `icon` collapsed to icons (plus the
+/// frame the floating and inset variants add), `None` when collapsed
+/// off-canvas, which takes no room, and 18rem for the narrow-window sheet.
+pub fn sidebar_width(presentation: SidebarPresentation, variant: SidebarVariant, width: Rems, icon: Rems) -> Option<Rems> {
+    match presentation {
+        SidebarPresentation::Fixed | SidebarPresentation::Expanded => Some(width),
+        SidebarPresentation::Collapsed(Collapse::Icon) => Some(match variant {
+            SidebarVariant::Sidebar => icon,
+            SidebarVariant::Floating | SidebarVariant::Inset => rems(icon.0 + SIDEBAR_FRAME_PADDING.0 * 2.),
+        }),
+        SidebarPresentation::Collapsed(Collapse::Offcanvas) => None,
+        SidebarPresentation::Sheet { .. } => Some(SIDEBAR_WIDTH_MOBILE),
+    }
+}
+
+/// A sidebar's resolved look: the reference's `cn-sidebar-inner` and the
+/// container's variant classes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SidebarStyle {
+    /// The panel's colour, `bg-sidebar`.
+    pub background: Hsla,
+    /// `text-sidebar-foreground`.
+    pub foreground: Hsla,
+    /// The colour behind the whole area, which the inset variant sets on
+    /// its provider (`has-data-[variant=inset]:bg-sidebar`).
+    pub area_background: Option<Hsla>,
+    /// The line on the panel's inner edge (`border-r`, `border-l`): the
+    /// sidebar variant's.
+    pub edge_border: Option<Hsla>,
+    /// The space round the panel (`p-2`): the floating and inset variants'.
+    pub frame: Option<Rems>,
+    /// The floating variant's ring (`ring-1 ring-sidebar-border`), drawn
+    /// as a one-pixel border.
+    pub ring: Option<Hsla>,
+    /// The floating variant's `rounded-lg`.
+    pub radius: Option<Rems>,
+    /// The floating variant's `shadow-sm`.
+    pub shadow: bool,
+}
+
+/// A sidebar of `variant` in the colours of `t`.
+pub fn sidebar_style(variant: SidebarVariant, t: &Tokens) -> SidebarStyle {
+    let base = SidebarStyle {
+        background: t.sidebar,
+        foreground: t.sidebar_foreground,
+        area_background: None,
+        edge_border: None,
+        frame: None,
+        ring: None,
+        radius: None,
+        shadow: false,
+    };
+    match variant {
+        SidebarVariant::Sidebar => SidebarStyle { edge_border: Some(t.sidebar_border), ..base },
+        SidebarVariant::Floating => SidebarStyle {
+            frame: Some(SIDEBAR_FRAME_PADDING),
+            ring: Some(t.sidebar_border),
+            radius: Some(t.radius_lg()),
+            shadow: true,
+            ..base
+        },
+        SidebarVariant::Inset => {
+            SidebarStyle { area_background: Some(t.sidebar), frame: Some(SIDEBAR_FRAME_PADDING), ..base }
+        }
+    }
+}
+
+/// The inset variant's frame round the inset (`md:peer-data-[variant=inset]:m-2
+/// md:...:ml-0 md:...:rounded-xl md:...:shadow-sm`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SidebarInsetFrame {
+    /// The colour behind the inset: the sidebar's.
+    pub area: Hsla,
+    /// `m-2`, with `ml-0` beside a sidebar and `ml-2` once it is
+    /// collapsed (`peer-data-[state=collapsed]:ml-2`).
+    pub margin: Edges<Rems>,
+    /// `rounded-xl`.
+    pub radius: Rems,
+    /// `shadow-sm`.
+    pub shadow: bool,
+}
+
+/// A sidebar inset's resolved look.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SidebarInsetStyle {
+    /// `bg-background`.
+    pub background: Hsla,
+    /// The inset variant's frame while the window is wide.
+    pub frame: Option<SidebarInsetFrame>,
+}
+
+/// The inset beside a sidebar of `variant`, in a `width` window, with the
+/// sidebar `collapsed` or not.
+pub fn sidebar_inset_style(variant: SidebarVariant, width: WindowWidth, collapsed: bool, t: &Tokens) -> SidebarInsetStyle {
+    let framed = variant == SidebarVariant::Inset && width == WindowWidth::Wide;
+    let side = SIDEBAR_FRAME_PADDING;
+    SidebarInsetStyle {
+        background: t.background,
+        frame: framed.then(|| SidebarInsetFrame {
+            area: t.sidebar,
+            margin: Edges { top: side, right: side, bottom: side, left: if collapsed { side } else { rems(0.) } },
+            radius: t.radius_xl(),
+            shadow: true,
+        }),
+    }
+}
+
+/// The rail's resolved look: a strip of `w-4` whose centre line is
+/// `after:w-[2px]`, in the sidebar border colour under the pointer
+/// (`hover:after:bg-sidebar-border`); beside an off-canvas sidebar
+/// collapsed it is `hover:bg-sidebar` too.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SidebarRailStyle {
+    /// `w-4`.
+    pub width: Rems,
+    /// The 2px line, under the pointer.
+    pub hover_line: Hsla,
+    /// The strip's colour under the pointer, beside a collapsed off-canvas
+    /// sidebar.
+    pub hover_strip: Option<Hsla>,
+}
+
+/// The rail of a sidebar `presentation`.
+pub fn sidebar_rail_style(presentation: SidebarPresentation, t: &Tokens) -> SidebarRailStyle {
+    SidebarRailStyle {
+        width: rems(1.),
+        hover_line: t.sidebar_border,
+        hover_strip: (presentation == SidebarPresentation::Collapsed(Collapse::Offcanvas)).then_some(t.sidebar),
+    }
+}
+
+/// The header's and footer's `gap-2 p-2`, and the content's `gap-2`.
+pub const SIDEBAR_SECTION_GAP: Rems = Rems(0.5);
+pub const SIDEBAR_SECTION_PADDING: Rems = Rems(0.5);
+
+/// A sidebar input's height, `h-8`.
+pub const SIDEBAR_INPUT_HEIGHT: Rems = Rems(2.);
+
+/// A sidebar separator's `mx-2` and its colour.
+pub fn sidebar_separator_style(t: &Tokens) -> (Hsla, Rems) {
+    (t.sidebar_border, rems(0.5))
+}
+
+/// A group label's resolved look.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SidebarGroupLabelStyle {
+    /// `h-8`.
+    pub height: Rems,
+    /// `px-2`.
+    pub padding_x: Rems,
+    /// `rounded-md`.
+    pub radius: Rems,
+    /// `text-xs`, or `text-sm` as a collapsible's trigger.
+    pub text_size: Rems,
+    /// `font-medium`.
+    pub font_weight: FontWeight,
+    /// `text-sidebar-foreground/70`, or the accent's under the pointer as
+    /// a collapsible's trigger.
+    pub foreground: Hsla,
+    /// `hover:bg-sidebar-accent`, a collapsible's trigger only.
+    pub background: Option<Hsla>,
+    /// `ring-sidebar-ring`.
+    pub ring: Hsla,
+}
+
+/// A group label, a collapsible's trigger (`sidebar-group-collapsible`'s
+/// `text-sm hover:bg-sidebar-accent hover:text-sidebar-accent-foreground`,
+/// Brindle addition G-SB6) or not, `hovered` or not (only a trigger
+/// changes under the pointer).
+pub fn sidebar_group_label_style(collapsible_trigger: bool, hovered: bool, t: &Tokens) -> SidebarGroupLabelStyle {
+    let accent = collapsible_trigger && hovered;
+    SidebarGroupLabelStyle {
+        height: rems(2.),
+        padding_x: rems(0.5),
+        radius: t.radius_md(),
+        text_size: if collapsible_trigger { rems(0.875) } else { rems(0.75) },
+        font_weight: FontWeight::MEDIUM,
+        foreground: if accent { t.sidebar_accent_foreground } else { t.sidebar_foreground.opacity(0.7) },
+        background: accent.then_some(t.sidebar_accent),
+        ring: t.sidebar_ring,
+    }
+}
+
+/// A small icon button at a corner of its group or item (a group action,
+/// a menu action): square, `rounded-md`, `p-0`, on the accent under the
+/// pointer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SidebarActionStyle {
+    /// `w-5`, and `aspect-square`.
+    pub size: Rems,
+    /// `rounded-md`.
+    pub radius: Rems,
+    /// `text-sidebar-foreground`, or the accent's foreground under the
+    /// pointer or beside an active button.
+    pub foreground: Hsla,
+    /// `hover:bg-sidebar-accent`.
+    pub hover_background: Hsla,
+    pub hover_foreground: Hsla,
+    /// `[&>svg]:size-4`.
+    pub icon_size: Rems,
+    /// How far from the item's or group's top edge it sits.
+    pub top: Rems,
+    /// How far from its right edge.
+    pub right: Rems,
+    /// `ring-sidebar-ring`.
+    pub ring: Hsla,
+}
+
+/// The group action: `absolute top-3.5 right-3`.
+pub fn sidebar_group_action_style(t: &Tokens) -> SidebarActionStyle {
+    SidebarActionStyle {
+        size: rems(1.25),
+        radius: t.radius_md(),
+        foreground: t.sidebar_foreground,
+        hover_background: t.sidebar_accent,
+        hover_foreground: t.sidebar_accent_foreground,
+        icon_size: rems(1.),
+        top: rems(0.875),
+        right: rems(0.75),
+        ring: t.sidebar_ring,
+    }
+}
+
+/// The menu action of an item whose button is `size`, `active` or not:
+/// `absolute right-1`, `top-1.5`, `top-2.5` for lg and `top-1` for sm, in
+/// the accent's text beside an active button (`peer-data-active/menu-button`)
+/// or a hovered one (`peer-hover/menu-button`, which the owner's item
+/// group gives).
+pub fn sidebar_menu_action_style(size: SidebarMenuButtonSize, active: bool, t: &Tokens) -> SidebarActionStyle {
+    SidebarActionStyle {
+        foreground: if active { t.sidebar_accent_foreground } else { t.sidebar_foreground },
+        top: sidebar_menu_end_top(size),
+        right: rems(0.25),
+        ..sidebar_group_action_style(t)
+    }
+}
+
+/// Where an item's action and badge sit under its top edge, by the
+/// button's size.
+pub fn sidebar_menu_end_top(size: SidebarMenuButtonSize) -> Rems {
+    match size {
+        SidebarMenuButtonSize::Default => rems(0.375),
+        SidebarMenuButtonSize::Lg => rems(0.625),
+        SidebarMenuButtonSize::Sm => rems(0.25),
+    }
+}
+
+/// A menu badge's resolved look: `h-5 min-w-5 rounded-md px-1 text-xs
+/// font-medium`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SidebarBadgeStyle {
+    pub height: Rems,
+    pub min_width: Rems,
+    pub padding_x: Rems,
+    pub radius: Rems,
+    pub text_size: Rems,
+    pub font_weight: FontWeight,
+    /// `text-sidebar-foreground`, the accent's beside an active button.
+    pub foreground: Hsla,
+    pub hover_foreground: Hsla,
+    pub top: Rems,
+    pub right: Rems,
+}
+
+/// The badge of an item whose button is `size`, `active` or not.
+pub fn sidebar_badge_style(size: SidebarMenuButtonSize, active: bool, t: &Tokens) -> SidebarBadgeStyle {
+    SidebarBadgeStyle {
+        height: rems(1.25),
+        min_width: rems(1.25),
+        padding_x: rems(0.25),
+        radius: t.radius_md(),
+        text_size: rems(0.75),
+        font_weight: FontWeight::MEDIUM,
+        foreground: if active { t.sidebar_accent_foreground } else { t.sidebar_foreground },
+        hover_foreground: t.sidebar_accent_foreground,
+        top: sidebar_menu_end_top(size),
+        right: rems(0.25),
+    }
+}
+
+/// What a menu button's look depends on besides its variant and size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SidebarMenuButtonState {
+    /// `data-active`.
+    pub active: bool,
+    /// The pointer is over it.
+    pub hovered: bool,
+    /// The sidebar is collapsed to icons: a 2rem square showing the icon.
+    pub icon_collapsed: bool,
+    /// The item holds an action, which the button leaves room for
+    /// (`group-has-data-[sidebar=menu-action]/menu-item:pr-8`); a badge has
+    /// none.
+    pub has_end: bool,
+    /// Drawn at half opacity.
+    pub disabled: bool,
+}
+
+/// A menu button's resolved look.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SidebarMenuButtonStyle {
+    /// `bg-sidebar-accent` while active or hovered, `bg-background` in the
+    /// outline variant at rest.
+    pub background: Option<Hsla>,
+    pub foreground: Hsla,
+    /// The outline variant's `shadow-[0_0_0_1px_var(--sidebar-border)]`
+    /// (the accent under the pointer), drawn as a one-pixel border.
+    pub border: Option<Hsla>,
+    /// `font-medium` while active.
+    pub font_weight: FontWeight,
+    /// `h-8`, `h-7`, `h-12`; `size-8` collapsed to icons.
+    pub height: Rems,
+    pub width: Option<Rems>,
+    /// `p-2` (`p-0` for lg collapsed to icons).
+    pub padding: Rems,
+    /// `pr-8` beside an action or a badge.
+    pub padding_end: Rems,
+    /// `gap-2`.
+    pub gap: Rems,
+    /// `text-sm`, `text-xs` for sm.
+    pub text_size: Rems,
+    /// `[&_svg]:size-4`.
+    pub icon_size: Rems,
+    /// `rounded-md`.
+    pub radius: Rems,
+    /// The label is drawn (not while collapsed to icons).
+    pub shows_label: bool,
+    /// `disabled:opacity-50`.
+    pub opacity: f32,
+    /// `ring-sidebar-ring`, `ring-2`.
+    pub ring: Hsla,
+}
+
+/// shadcn's `sidebarMenuButtonVariants` (the vega style) for `variant`,
+/// `size` and `state`, in the colours of `t`.
+pub fn sidebar_menu_button_style(
+    variant: SidebarMenuButtonVariant,
+    size: SidebarMenuButtonSize,
+    state: SidebarMenuButtonState,
+    t: &Tokens,
+) -> SidebarMenuButtonStyle {
+    let accent = state.active || state.hovered;
+    // The outline variant is on the background at rest, ringed in the
+    // sidebar border, and on the accent, ringed in it, when hovered.
+    let (background, border) = match variant {
+        SidebarMenuButtonVariant::Default => (accent.then_some(t.sidebar_accent), None),
+        SidebarMenuButtonVariant::Outline => (
+            Some(if accent { t.sidebar_accent } else { t.background }),
+            Some(if state.hovered { t.sidebar_accent } else { t.sidebar_border }),
+        ),
+    };
+    let (height, text_size) = match size {
+        SidebarMenuButtonSize::Default => (rems(2.), rems(0.875)),
+        SidebarMenuButtonSize::Sm => (rems(1.75), rems(0.75)),
+        SidebarMenuButtonSize::Lg => (rems(3.), rems(0.875)),
+    };
+    let collapsed = state.icon_collapsed;
+    let padding = if collapsed && size == SidebarMenuButtonSize::Lg { rems(0.) } else { rems(0.5) };
+    SidebarMenuButtonStyle {
+        background,
+        foreground: if accent { t.sidebar_accent_foreground } else { t.sidebar_foreground },
+        border,
+        font_weight: if state.active { FontWeight::MEDIUM } else { FontWeight::NORMAL },
+        height: if collapsed { rems(2.) } else { height },
+        width: collapsed.then_some(rems(2.)),
+        padding,
+        padding_end: if state.has_end && !collapsed { rems(2.) } else { padding },
+        gap: rems(0.5),
+        text_size,
+        icon_size: rems(1.),
+        radius: t.radius_md(),
+        shows_label: !collapsed,
+        opacity: if state.disabled { DISABLED_OPACITY } else { 1. },
+        ring: t.sidebar_ring,
+    }
+}
+
+/// `disabled:opacity-50`, as the other controls'.
+const DISABLED_OPACITY: f32 = 0.5;
+
+/// A sub-menu button's resolved look.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SidebarMenuSubButtonStyle {
+    /// `bg-sidebar-accent` while active or hovered.
+    pub background: Option<Hsla>,
+    pub foreground: Hsla,
+    /// `h-7`.
+    pub height: Rems,
+    /// `px-2`.
+    pub padding_x: Rems,
+    /// `gap-2`.
+    pub gap: Rems,
+    /// `data-[size=md]:text-sm`, `data-[size=sm]:text-xs`.
+    pub text_size: Rems,
+    /// `[&>svg]:size-4`, in the accent's foreground.
+    pub icon_size: Rems,
+    pub icon_color: Hsla,
+    /// `rounded-md`.
+    pub radius: Rems,
+    pub opacity: f32,
+    pub ring: Hsla,
+}
+
+/// A sub-menu button of `size`, `active`, `hovered` or `disabled`.
+pub fn sidebar_menu_sub_button_style(
+    size: SidebarMenuSubButtonSize,
+    active: bool,
+    hovered: bool,
+    disabled: bool,
+    t: &Tokens,
+) -> SidebarMenuSubButtonStyle {
+    let accent = active || hovered;
+    SidebarMenuSubButtonStyle {
+        background: accent.then_some(t.sidebar_accent),
+        foreground: if accent { t.sidebar_accent_foreground } else { t.sidebar_foreground },
+        height: rems(1.75),
+        padding_x: rems(0.5),
+        gap: rems(0.5),
+        text_size: match size {
+            SidebarMenuSubButtonSize::Md => rems(0.875),
+            SidebarMenuSubButtonSize::Sm => rems(0.75),
+        },
+        icon_size: rems(1.),
+        icon_color: t.sidebar_accent_foreground,
+        radius: t.radius_md(),
+        opacity: if disabled { DISABLED_OPACITY } else { 1. },
+        ring: t.sidebar_ring,
+    }
+}
+
+/// A sub-menu's resolved look: `mx-3.5 border-l px-2.5 py-0.5 gap-1`,
+/// hidden collapsed to icons.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SidebarMenuSubStyle {
+    pub margin_x: Rems,
+    pub padding_x: Rems,
+    pub padding_y: Rems,
+    pub gap: Rems,
+    /// `border-sidebar-border`, a one-pixel left border.
+    pub border: Hsla,
+}
+
+pub fn sidebar_menu_sub_style(t: &Tokens) -> SidebarMenuSubStyle {
+    SidebarMenuSubStyle {
+        margin_x: rems(0.875),
+        padding_x: rems(0.625),
+        padding_y: rems(0.125),
+        gap: rems(0.25),
+        border: t.sidebar_border,
+    }
+}
+
+/// A menu skeleton's resolved look: `h-8 gap-2 rounded-md px-2`, with an
+/// `size-4` icon block and a `h-4` bar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SidebarMenuSkeletonStyle {
+    pub height: Rems,
+    pub gap: Rems,
+    pub padding_x: Rems,
+    pub radius: Rems,
+    pub icon_size: Rems,
+    pub bar_height: Rems,
+}
+
+pub fn sidebar_menu_skeleton_style(t: &Tokens) -> SidebarMenuSkeletonStyle {
+    SidebarMenuSkeletonStyle {
+        height: rems(2.),
+        gap: rems(0.5),
+        padding_x: rems(0.5),
+        radius: t.radius_md(),
+        icon_size: rems(1.),
+        bar_height: rems(1.),
+    }
+}
+
+/// The inset header and content (Brindle addition G-SB1, after the block
+/// `sidebar-01`'s page markup): `h-16 px-4 gap-2 border-b`, and `flex-1
+/// gap-4 p-4`; the trigger's `-ml-1`, the vertical separator's `mr-2 h-4`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SidebarInsetPartsStyle {
+    pub header_height: Rems,
+    pub header_padding_x: Rems,
+    pub header_gap: Rems,
+    pub header_border: Hsla,
+    pub trigger_margin_left: Rems,
+    pub separator_margin_right: Rems,
+    pub separator_height: Rems,
+    pub content_padding: Rems,
+    pub content_gap: Rems,
+}
+
+pub fn sidebar_inset_parts_style(t: &Tokens) -> SidebarInsetPartsStyle {
+    SidebarInsetPartsStyle {
+        header_height: rems(4.),
+        header_padding_x: rems(1.),
+        header_gap: rems(0.5),
+        header_border: t.border,
+        trigger_margin_left: rems(-0.25),
+        separator_margin_right: rems(0.5),
+        separator_height: rems(1.),
+        content_padding: rems(1.),
+        content_gap: rems(1.),
+    }
+}
+
+#[cfg(test)]
+mod sidebar_tests {
+    use super::*;
+
+    const WIDE: WindowWidth = WindowWidth::Wide;
+
+    fn light() -> Tokens {
+        Tokens::neutral_light()
+    }
+
+    /// 16rem, 3rem, 4rem for floating and inset to icons, none off-canvas
+    /// collapsed, 18rem for the sheet (`sidebar.tsx`'s `SIDEBAR_WIDTH*` and
+    /// `cn-sidebar-gap`).
+    #[test]
+    fn the_column_width_follows_the_presentation_and_variant() {
+        let (width, icon) = (SIDEBAR_WIDTH, SIDEBAR_WIDTH_ICON);
+        for variant in [SidebarVariant::Sidebar, SidebarVariant::Floating, SidebarVariant::Inset] {
+            let of = |presentation| sidebar_width(presentation, variant, width, icon);
+            assert_eq!(of(SidebarPresentation::Expanded), Some(rems(16.)), "{variant:?}");
+            assert_eq!(of(SidebarPresentation::Fixed), Some(rems(16.)), "{variant:?}");
+            assert_eq!(of(SidebarPresentation::Collapsed(Collapse::Offcanvas)), None, "{variant:?}");
+            assert_eq!(of(SidebarPresentation::Sheet { open: true }), Some(rems(18.)), "{variant:?}");
+            assert_eq!(of(SidebarPresentation::Sheet { open: false }), Some(rems(18.)), "{variant:?}");
+        }
+        let icons = |variant| sidebar_width(SidebarPresentation::Collapsed(Collapse::Icon), variant, width, icon);
+        assert_eq!(icons(SidebarVariant::Sidebar), Some(rems(3.)));
+        assert_eq!(icons(SidebarVariant::Floating), Some(rems(4.)));
+        assert_eq!(icons(SidebarVariant::Inset), Some(rems(4.)));
+        // The provider's `--sidebar-width` and `--sidebar-width-icon`.
+        assert_eq!(
+            sidebar_width(SidebarPresentation::Expanded, SidebarVariant::Sidebar, rems(20.), icon),
+            Some(rems(20.))
+        );
+        assert_eq!(
+            sidebar_width(SidebarPresentation::Collapsed(Collapse::Icon), SidebarVariant::Sidebar, width, rems(2.)),
+            Some(rems(2.))
+        );
+    }
+
+    /// The variants' surfaces, borders, rings and margins.
+    #[test]
+    fn the_variants_look_as_the_reference_does() {
+        for t in [light(), Tokens::neutral_dark()] {
+            let plain = sidebar_style(SidebarVariant::Sidebar, &t);
+            assert_eq!((plain.background, plain.foreground), (t.sidebar, t.sidebar_foreground));
+            assert_eq!(plain.edge_border, Some(t.sidebar_border));
+            assert_eq!((plain.frame, plain.ring, plain.radius, plain.shadow, plain.area_background), (None, None, None, false, None));
+            let floating = sidebar_style(SidebarVariant::Floating, &t);
+            assert_eq!(floating.edge_border, None);
+            assert_eq!(floating.frame, Some(rems(0.5)));
+            assert_eq!((floating.ring, floating.radius, floating.shadow), (Some(t.sidebar_border), Some(t.radius_lg()), true));
+            let inset = sidebar_style(SidebarVariant::Inset, &t);
+            assert_eq!((inset.edge_border, inset.ring, inset.shadow), (None, None, false));
+            assert_eq!((inset.frame, inset.area_background), (Some(rems(0.5)), Some(t.sidebar)));
+        }
+    }
+
+    /// The inset's `md:peer-data-[variant=inset]:m-2 ml-0 rounded-xl
+    /// shadow-sm`, `ml-2` once the sidebar is collapsed, and nothing
+    /// narrow or in the other variants.
+    #[test]
+    fn the_inset_variants_frame_is_wide_only() {
+        let t = light();
+        let framed = sidebar_inset_style(SidebarVariant::Inset, WIDE, false, &t);
+        assert_eq!(framed.background, t.background);
+        let frame = framed.frame.expect("framed");
+        assert_eq!(frame.area, t.sidebar);
+        assert_eq!(frame.margin, Edges { top: rems(0.5), right: rems(0.5), bottom: rems(0.5), left: rems(0.) });
+        assert_eq!((frame.radius, frame.shadow), (t.radius_xl(), true));
+        let collapsed = sidebar_inset_style(SidebarVariant::Inset, WIDE, true, &t).frame.expect("framed");
+        assert_eq!(collapsed.margin.left, rems(0.5));
+        assert_eq!(sidebar_inset_style(SidebarVariant::Inset, WindowWidth::Narrow, false, &t).frame, None);
+        assert_eq!(sidebar_inset_style(SidebarVariant::Sidebar, WIDE, false, &t).frame, None);
+        assert_eq!(sidebar_inset_style(SidebarVariant::Floating, WIDE, false, &t).frame, None);
+    }
+
+    #[test]
+    fn the_rail_shows_its_line_under_the_pointer() {
+        let t = light();
+        let rail = sidebar_rail_style(SidebarPresentation::Expanded, &t);
+        assert_eq!((rail.width, rail.hover_line, rail.hover_strip), (rems(1.), t.sidebar_border, None));
+        let off = sidebar_rail_style(SidebarPresentation::Collapsed(Collapse::Offcanvas), &t);
+        assert_eq!(off.hover_strip, Some(t.sidebar));
+        assert_eq!(SIDEBAR_RAIL_LINE, px(2.));
+    }
+
+    /// `cn-sidebar-group-label`: `h-8 px-2 text-xs font-medium` at 70%;
+    /// as a collapsible's trigger (G-SB6) `text-sm` and the accent under the
+    /// pointer.
+    #[test]
+    fn the_group_label_is_xs_until_it_is_a_trigger() {
+        let t = light();
+        let label = sidebar_group_label_style(false, false, &t);
+        assert_eq!((label.height, label.padding_x, label.text_size), (rems(2.), rems(0.5), rems(0.75)));
+        assert_eq!(label.foreground, t.sidebar_foreground.opacity(0.7));
+        assert_eq!(label.background, None);
+        assert_eq!(sidebar_group_label_style(false, true, &t), label, "a plain label doesn't change under the pointer");
+        let trigger = sidebar_group_label_style(true, false, &t);
+        assert_eq!((trigger.text_size, trigger.background, trigger.foreground), (rems(0.875), None, t.sidebar_foreground.opacity(0.7)));
+        let hovered = sidebar_group_label_style(true, true, &t);
+        assert_eq!((hovered.background, hovered.foreground), (Some(t.sidebar_accent), t.sidebar_accent_foreground));
+    }
+
+    /// The group action is `w-5` at `top-3.5 right-3`; the menu action
+    /// `right-1` and `top-1.5`, `top-2.5` (lg) or `top-1` (sm).
+    #[test]
+    fn the_actions_and_the_badge_sit_where_the_reference_puts_them() {
+        let t = light();
+        let group = sidebar_group_action_style(&t);
+        assert_eq!((group.size, group.top, group.right, group.icon_size), (rems(1.25), rems(0.875), rems(0.75), rems(1.)));
+        assert_eq!((group.hover_background, group.hover_foreground), (t.sidebar_accent, t.sidebar_accent_foreground));
+        for (size, top) in [
+            (SidebarMenuButtonSize::Default, 0.375),
+            (SidebarMenuButtonSize::Lg, 0.625),
+            (SidebarMenuButtonSize::Sm, 0.25),
+        ] {
+            let action = sidebar_menu_action_style(size, false, &t);
+            assert_eq!((action.top, action.right, action.size), (rems(top), rems(0.25), rems(1.25)), "{size:?}");
+            let badge = sidebar_badge_style(size, false, &t);
+            assert_eq!((badge.top, badge.right), (rems(top), rems(0.25)), "{size:?}");
+        }
+        let badge = sidebar_badge_style(SidebarMenuButtonSize::Default, false, &t);
+        assert_eq!((badge.height, badge.min_width, badge.padding_x, badge.text_size), (rems(1.25), rems(1.25), rems(0.25), rems(0.75)));
+        assert_eq!(badge.font_weight, FontWeight::MEDIUM);
+        assert_eq!(badge.foreground, t.sidebar_foreground);
+        let active = sidebar_badge_style(SidebarMenuButtonSize::Default, true, &t);
+        assert_eq!(active.foreground, t.sidebar_accent_foreground);
+        assert_eq!(sidebar_menu_action_style(SidebarMenuButtonSize::Default, true, &t).foreground, t.sidebar_accent_foreground);
+    }
+
+    /// Sizes default 2rem, sm 1.75rem at `text-xs`, lg 3rem; the active
+    /// button and the hovered one on the accent, the active one `font-medium`.
+    #[test]
+    fn a_menu_button_per_size_and_state() {
+        let t = light();
+        let style = |variant, size, state| sidebar_menu_button_style(variant, size, state, &t);
+        let plain = SidebarMenuButtonState::default();
+        let default = style(SidebarMenuButtonVariant::Default, SidebarMenuButtonSize::Default, plain);
+        assert_eq!((default.height, default.text_size, default.padding, default.gap), (rems(2.), rems(0.875), rems(0.5), rems(0.5)));
+        assert_eq!((default.background, default.border, default.foreground), (None, None, t.sidebar_foreground));
+        assert_eq!((default.font_weight, default.opacity, default.shows_label), (FontWeight::NORMAL, 1., true));
+        assert_eq!(default.radius, t.radius_md());
+        let sm = style(SidebarMenuButtonVariant::Default, SidebarMenuButtonSize::Sm, plain);
+        assert_eq!((sm.height, sm.text_size), (rems(1.75), rems(0.75)));
+        let lg = style(SidebarMenuButtonVariant::Default, SidebarMenuButtonSize::Lg, plain);
+        assert_eq!((lg.height, lg.text_size), (rems(3.), rems(0.875)));
+        let active = style(SidebarMenuButtonVariant::Default, SidebarMenuButtonSize::Default, SidebarMenuButtonState { active: true, ..plain });
+        assert_eq!((active.background, active.foreground, active.font_weight), (Some(t.sidebar_accent), t.sidebar_accent_foreground, FontWeight::MEDIUM));
+        let hovered = style(SidebarMenuButtonVariant::Default, SidebarMenuButtonSize::Default, SidebarMenuButtonState { hovered: true, ..plain });
+        assert_eq!((hovered.background, hovered.foreground, hovered.font_weight), (Some(t.sidebar_accent), t.sidebar_accent_foreground, FontWeight::NORMAL));
+        let disabled = style(SidebarMenuButtonVariant::Default, SidebarMenuButtonSize::Default, SidebarMenuButtonState { disabled: true, ..plain });
+        assert_eq!(disabled.opacity, 0.5);
+        // pr-8 beside an action or a badge.
+        let ended = style(SidebarMenuButtonVariant::Default, SidebarMenuButtonSize::Default, SidebarMenuButtonState { has_end: true, ..plain });
+        assert_eq!((ended.padding, ended.padding_end), (rems(0.5), rems(2.)));
+        assert_eq!(default.padding_end, rems(0.5));
+    }
+
+    /// The outline variant is on the background, ringed in the sidebar
+    /// border, and on the accent, ringed in it, under the pointer.
+    #[test]
+    fn the_outline_menu_button_is_ringed() {
+        let t = light();
+        let outline = |state| sidebar_menu_button_style(SidebarMenuButtonVariant::Outline, SidebarMenuButtonSize::Default, state, &t);
+        let rest = outline(SidebarMenuButtonState::default());
+        assert_eq!((rest.background, rest.border), (Some(t.background), Some(t.sidebar_border)));
+        let hovered = outline(SidebarMenuButtonState { hovered: true, ..Default::default() });
+        assert_eq!((hovered.background, hovered.border), (Some(t.sidebar_accent), Some(t.sidebar_accent)));
+        let active = outline(SidebarMenuButtonState { active: true, ..Default::default() });
+        assert_eq!((active.background, active.border), (Some(t.sidebar_accent), Some(t.sidebar_border)));
+    }
+
+    /// Collapsed to icons every size is `size-8` and `p-2`, lg `p-0`, with
+    /// no label.
+    #[test]
+    fn a_menu_button_collapsed_to_icons_is_a_square() {
+        let t = light();
+        let collapsed = SidebarMenuButtonState { icon_collapsed: true, has_end: true, ..Default::default() };
+        for size in [SidebarMenuButtonSize::Default, SidebarMenuButtonSize::Sm, SidebarMenuButtonSize::Lg] {
+            let style = sidebar_menu_button_style(SidebarMenuButtonVariant::Default, size, collapsed, &t);
+            assert_eq!((style.height, style.width, style.shows_label), (rems(2.), Some(rems(2.)), false), "{size:?}");
+            let padding = if size == SidebarMenuButtonSize::Lg { rems(0.) } else { rems(0.5) };
+            assert_eq!((style.padding, style.padding_end), (padding, padding), "{size:?}");
+        }
+    }
+
+    /// Sub-menu buttons: `h-7`, md `text-sm`, sm `text-xs`, the accent
+    /// while active or hovered.
+    #[test]
+    fn a_sub_menu_button_per_size_and_state() {
+        let t = light();
+        let md = sidebar_menu_sub_button_style(SidebarMenuSubButtonSize::Md, false, false, false, &t);
+        assert_eq!((md.height, md.text_size, md.padding_x, md.gap), (rems(1.75), rems(0.875), rems(0.5), rems(0.5)));
+        assert_eq!((md.background, md.foreground, md.opacity), (None, t.sidebar_foreground, 1.));
+        let sm = sidebar_menu_sub_button_style(SidebarMenuSubButtonSize::Sm, false, false, false, &t);
+        assert_eq!(sm.text_size, rems(0.75));
+        for (active, hovered) in [(true, false), (false, true)] {
+            let on = sidebar_menu_sub_button_style(SidebarMenuSubButtonSize::Md, active, hovered, false, &t);
+            assert_eq!((on.background, on.foreground), (Some(t.sidebar_accent), t.sidebar_accent_foreground));
+        }
+        assert_eq!(sidebar_menu_sub_button_style(SidebarMenuSubButtonSize::Md, false, false, true, &t).opacity, 0.5);
+        assert_eq!(md.icon_color, t.sidebar_accent_foreground);
+    }
+
+    #[test]
+    fn the_sub_menu_skeleton_and_inset_parts_follow_the_reference() {
+        let t = light();
+        let sub = sidebar_menu_sub_style(&t);
+        assert_eq!((sub.margin_x, sub.padding_x, sub.padding_y, sub.gap, sub.border), (rems(0.875), rems(0.625), rems(0.125), rems(0.25), t.sidebar_border));
+        let skeleton = sidebar_menu_skeleton_style(&t);
+        assert_eq!((skeleton.height, skeleton.gap, skeleton.padding_x, skeleton.icon_size, skeleton.bar_height), (rems(2.), rems(0.5), rems(0.5), rems(1.), rems(1.)));
+        let parts = sidebar_inset_parts_style(&t);
+        assert_eq!((parts.header_height, parts.header_padding_x, parts.header_gap, parts.header_border), (rems(4.), rems(1.), rems(0.5), t.border));
+        assert_eq!((parts.content_padding, parts.content_gap), (rems(1.), rems(1.)));
+        assert_eq!((parts.trigger_margin_left, parts.separator_margin_right, parts.separator_height), (rems(-0.25), rems(0.5), rems(1.)));
+        assert_eq!(sidebar_separator_style(&t), (t.sidebar_border, rems(0.5)));
+        assert_eq!((SIDEBAR_SECTION_GAP, SIDEBAR_SECTION_PADDING, SIDEBAR_INPUT_HEIGHT), (rems(0.5), rems(0.5), rems(2.)));
+        assert_eq!((SIDEBAR_RING_WIDTH, SIDEBAR_FRAME_PADDING), (px(2.), rems(0.5)));
     }
 }
 

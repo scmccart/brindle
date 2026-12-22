@@ -30,8 +30,8 @@ impl Window {
     }
 
     /// The dialog's focused stop (`--- focus settings stop="…"`): a
-    /// field's or a button's label, `list`, `sections`, or `close`; `None`
-    /// when focus is outside the dialog.
+    /// field's or a button's label, `list`, `section NAME`, `Toggle Sidebar`
+    /// or `close`; `None` when focus is outside the dialog.
     fn stop(&mut self) -> Option<String> {
         let focus = self.focus();
         focus.strip_prefix("settings stop=").map(|stop| stop.trim_matches('"').to_string())
@@ -139,8 +139,26 @@ fn the_settings_dialog_opens_by_action_walks_its_stops_and_the_tab_closes() {
         }
     }
     // The lone profile can't be deleted or moved, so Delete, Up and Down
-    // are no stops.
-    assert_eq!(forward, ["New", "Duplicate", "Edit", "sections", "list"], "tab from the list");
+    // are no stops. Each section's button is a stop of its own, then the
+    // sidebar's trigger, then the list.
+    assert_eq!(
+        forward,
+        [
+            "New",
+            "Duplicate",
+            "Edit",
+            "section Profiles",
+            "section Remotes",
+            "section Secrets",
+            "section Theme",
+            "section Fonts",
+            "section Clipboard",
+            "section Usage",
+            "Toggle Sidebar",
+            "list"
+        ],
+        "tab from the list"
+    );
     let mut backward = Vec::new();
     for _ in 0..forward.len() {
         w.keys("shift-tab");
@@ -432,21 +450,31 @@ fn the_dialog_opens_on_profiles_and_the_section_action_steps_through_its_section
 }
 
 /// `settings-tab-wrap`: in the profile editor, shift-tab from the name
-/// reaches the section list, the first stop, and a second wraps to Save,
-/// the last (no close button: the tab closes the settings), focus still in
-/// the dialog; tab twice from there comes back to the name, where down does
-/// nothing.
+/// reaches the sidebar's trigger, then the section buttons from the last
+/// to the first, and one more wraps to Save, the last stop (no close
+/// button: the tab closes the settings), focus still in the dialog; tab
+/// nine times from there comes back to the name (the first button, the
+/// other six, the trigger, the name), where down does nothing.
 #[test]
 fn shift_tab_from_the_profile_editor_wraps_to_save_and_tab_comes_back() {
     let mut w = editing_shell(CONFIG);
     w.action("settings_prev_field");
-    assert_eq!(w.stop().as_deref(), Some("sections"), "after shift-tab from the name");
+    assert_eq!(w.stop().as_deref(), Some("Toggle Sidebar"), "after shift-tab from the name");
+    w.action("settings_prev_field");
+    assert_eq!(w.stop().as_deref(), Some("section Usage"), "after shift-tab twice");
+    for _ in 0..6 {
+        w.action("settings_prev_field");
+    }
+    assert_eq!(w.stop().as_deref(), Some("section Profiles"), "the first section's button");
     w.action("settings_prev_field");
     let shown = w.shown();
-    assert!(shown.contains("mode=editor name=\"Shell\" field=\"Save\""), "after shift-tab twice: {shown}");
-    assert_eq!(w.focus(), "settings stop=\"Save\"", "focus after shift-tab twice");
+    assert!(shown.contains("mode=editor name=\"Shell\" field=\"Save\""), "after wrapping from the first stop: {shown}");
+    assert_eq!(w.focus(), "settings stop=\"Save\"", "focus after wrapping");
 
-    w.actions(&["settings_next_field", "settings_next_field", "settings_down"]);
+    for _ in 0..9 {
+        w.action("settings_next_field");
+    }
+    w.action("settings_down");
     let shown = w.shown();
     assert!(shown.contains("mode=editor name=\"Shell\" field=\"Name\""), "after tab from the last stop, then down: {shown}");
     assert_eq!(w.stop().as_deref(), Some("Name"), "focus after tab from the last stop, then down");
@@ -775,7 +803,7 @@ fn a_built_in_theme_refuses_edit_and_delete_and_a_custom_one_edits() {
 /// of stop in the settings tab, whose own key context could shadow them (the
 /// profile list, a select, a text field, the theme list, a button, the family
 /// combobox, the Size field and two switches), and leave the section as it
-/// was. The sections change with up and down in the section list.
+/// was. The sections change with enter or space on a section's button.
 #[test]
 fn the_tab_keys_switch_tabs_from_every_kind_of_stop_in_the_settings() {
     // Fonts, two sections before the last, with focus on its first field;
@@ -819,19 +847,47 @@ fn the_tab_keys_switch_tabs_from_every_kind_of_stop_in_the_settings() {
     }
 }
 
-/// The sections change with up and down in the section list (shift-tab from
-/// the first stop reaches it), and a click on a section.
+/// `Keyboard-only section change`, `Enter shows a section` and `Arrows
+/// leave the section alone`: each section's button is a stop; enter shows
+/// its section with focus staying on the button and its indicator; tab then
+/// moves to the next button without showing it; up, down, home and end do
+/// nothing there.
 #[test]
-fn the_section_list_changes_sections_by_up_and_down() {
+fn a_section_button_shows_its_section_on_enter_and_the_arrows_do_nothing() {
     let mut w = opened(CONFIG);
+    // From the profile list, shift-tab reaches the trigger, then the last
+    // section's button.
     w.keys("shift-tab");
-    assert_eq!(w.stop().as_deref(), Some("sections"));
-    w.keys("down");
-    assert_eq!(w.section(), "Remotes");
-    w.keys("end");
+    assert_eq!(w.stop().as_deref(), Some("Toggle Sidebar"));
+    w.keys("shift-tab");
+    assert_eq!(w.stop().as_deref(), Some("section Usage"));
+    w.keys("enter");
+    assert_eq!(w.section(), "Usage", "enter on Usage's button");
+    assert_eq!(w.stop().as_deref(), Some("section Usage"), "focus stays on the button");
+    w.keys("tab");
+    assert_eq!(w.stop().as_deref(), Some("Toggle Sidebar"), "tab from the last button reaches the trigger");
     assert_eq!(w.section(), "Usage");
-    w.keys("up");
-    assert_eq!(w.section(), "Clipboard");
+    w.keys("tab");
+    assert_eq!(w.stop().as_deref(), Some("Period"), "and the trigger the section's first stop");
+
+    // Back to Profiles's button: arrows and home and end do nothing.
+    w.action("settings_section_first");
+    w.keys("shift-tab shift-tab");
+    w.keys(&"shift-tab ".repeat(6));
+    assert_eq!(w.stop().as_deref(), Some("section Profiles"));
+    assert_eq!(w.section(), "Profiles");
+    w.keys("down end home up");
+    assert_eq!((w.section().as_str(), w.stop().as_deref()), ("Profiles", Some("section Profiles")), "arrows do nothing");
+
+    // Tab to Remotes' button and press enter: shown, focus staying on it.
+    w.keys("tab enter");
+    assert_eq!((w.section().as_str(), w.stop().as_deref()), ("Remotes", Some("section Remotes")));
+    w.keys("tab");
+    assert_eq!(w.stop().as_deref(), Some("section Secrets"), "tab moves on without showing it");
+    assert_eq!(w.section(), "Remotes");
+    // Space shows it too.
+    w.keys("space");
+    assert_eq!((w.section().as_str(), w.stop().as_deref()), ("Secrets", Some("section Secrets")));
 }
 
 // ---- previews, cancel, and apply over the config file (task 7.4, e2e
@@ -1040,17 +1096,18 @@ fn a_renamed_profiles_tab_follows_the_rename_and_takes_its_new_theme() {
 }
 
 /// `settings-enter-on-button`: enter, through the keymap, presses the
-/// focused button alone: Discard (three shift-tabs from the edited name:
-/// the section list, Save, Discard) discards the rename without writing;
-/// Cancel (three shift-tabs from the theme list after a preview: the
-/// section list, Apply, Cancel) ends the preview without writing, and the
-/// settings tab stays open.
+/// focused button alone: Discard (ten shift-tabs from the edited name: the
+/// trigger, the seven section buttons, Save, Discard) discards the rename
+/// without writing; Cancel (ten shift-tabs from the theme list after a
+/// preview: the same nine, then Apply, Cancel) ends the preview without
+/// writing, and the settings tab stays open.
 #[test]
 fn enter_on_a_focused_button_presses_that_button() {
+    let back = "shift-tab ".repeat(10);
     let mut w = editing_shell(CONFIG);
     w.action("text_input_select_home");
     w.send("work");
-    w.keys("shift-tab shift-tab shift-tab");
+    w.keys(&back);
     assert_eq!(w.stop().as_deref(), Some("Discard"), "focus before enter");
     w.keys("enter");
     let shown = w.shown();
@@ -1058,7 +1115,8 @@ fn enter_on_a_focused_button_presses_that_button() {
     assert_eq!(w.config_text(), CONFIG, "enter on Discard changed the config");
 
     let mut w = on_theme();
-    w.keys("down shift-tab shift-tab shift-tab");
+    w.keys("down");
+    w.keys(&back);
     assert_eq!(w.stop().as_deref(), Some("Cancel"), "focus before enter");
     assert_eq!(w.background(), ALT_BACKGROUND, "the preview before enter");
     w.keys("enter");
@@ -1104,53 +1162,371 @@ fn closing_the_tab_drops_an_editor_and_the_delete_question_and_writes_nothing() 
     assert_eq!(w.config_text(), CONFIG, "closing on the delete question changed the config");
 }
 
+/// Tabs until `stop` has focus, at most once round the dialog's stops.
+fn tab_to(w: &mut Window, stop: &str) {
+    for _ in 0..40 {
+        if w.stop().as_deref() == Some(stop) {
+            return;
+        }
+        w.keys("tab");
+    }
+    panic!("tab never reached {stop:?}: {}", w.focus());
+}
+
 /// `settings-section-list`'s moved share (its ring stays in e2e): the
-/// section list is the dialog's first stop, keys through the keymap:
-/// shift-tab from the profile list reaches it; down three times shows Theme with focus
-/// staying on it, and tab goes into the theme list; end, home, and up wrap
-/// to Usage; an editor with unsaved edits holds the section; leaving
-/// Theme ends its preview without writing.
+/// section buttons are stops, keys through the keymap: tab to Theme's
+/// button shows nothing, enter shows Theme with focus staying on the
+/// button, and tab goes on to the next button and, past the trigger, into
+/// the theme list; an editor with unsaved edits holds the section against
+/// enter on another section's button and a click on it; leaving Theme ends
+/// its preview without writing.
 #[test]
-fn the_section_list_switches_sections_by_key_unless_an_editor_holds_it() {
+fn a_section_button_switches_sections_unless_an_editor_holds_it() {
     let mut w = opened(CONFIG);
-    w.keys("shift-tab");
-    assert_eq!(w.stop().as_deref(), Some("sections"), "shift-tab from the profile list");
-    assert_eq!(w.section(), "Profiles");
-    w.keys("down");
-    assert_eq!(w.stop().as_deref(), Some("sections"), "down from Profiles");
-    assert!(w.shown().starts_with("section=Remotes mode=list"), "after down: {}", w.shown());
-    w.keys("down");
-    assert!(w.shown().starts_with("section=Secrets mode=list"), "after down twice: {}", w.shown());
-    w.keys("down");
-    assert!(w.shown().starts_with("section=Theme mode=list"), "after down three times: {}", w.shown());
-    w.keys("tab");
-    assert!(w.shown().starts_with("section=Theme mode=list selected=\"e2e\""), "after down, tab: {}", w.shown());
-    assert_eq!(w.stop().as_deref(), Some("list"), "tab from the section list");
+    tab_to(&mut w, "section Theme");
+    assert_eq!(w.section(), "Profiles", "tab alone shows nothing");
+    w.keys("enter");
+    assert!(w.shown().starts_with("section=Theme mode=list selected=\"e2e\""), "after enter: {}", w.shown());
+    assert_eq!(w.stop().as_deref(), Some("section Theme"), "enter on the button");
+    tab_to(&mut w, "list");
+    assert!(w.shown().starts_with("section=Theme mode=list selected=\"e2e\""), "after tab: {}", w.shown());
 
-    let mut w = opened(CONFIG);
-    w.keys("shift-tab end home up");
-    assert_eq!(w.stop().as_deref(), Some("sections"), "end, home, up");
-    assert_eq!(w.section(), "Usage", "up from Profiles wraps to Usage");
-
+    // The editor holds the section by enter and by a click.
     let mut w = editing_shell(CONFIG);
     w.action("text_input_select_home");
     w.send("work");
-    w.keys("shift-tab down");
-    assert_eq!(w.stop().as_deref(), Some("sections"), "down with unsaved edits");
+    tab_to(&mut w, "section Theme");
+    w.keys("enter");
+    assert_eq!(w.stop().as_deref(), Some("section Theme"), "enter with unsaved edits");
     let shown = w.shown();
     assert!(
         shown.starts_with("section=Profiles mode=editor name=\"work\"") && shown.contains("Save or discard"),
         "the editor didn't hold the section: {shown}"
     );
+    w.press("settings-section:Theme");
+    let shown = w.shown();
+    assert!(shown.starts_with("section=Profiles mode=editor name=\"work\""), "a click didn't hold the section: {shown}");
 
+    // Leaving Theme drops its preview.
     let mut w = on_theme();
     w.keys("down");
     assert_eq!(w.background(), ALT_BACKGROUND, "the preview");
-    w.keys("shift-tab up up up");
-    assert_eq!(w.stop().as_deref(), Some("sections"), "up from Theme");
-    assert_eq!(w.section(), "Profiles", "after up from Theme");
+    tab_to(&mut w, "section Profiles");
+    w.keys("enter");
+    assert_eq!(w.section(), "Profiles", "enter on Profiles");
+    assert_eq!(w.stop().as_deref(), Some("section Profiles"));
     assert_eq!(w.background(), BACKGROUND, "the tab after leaving Theme");
     assert_eq!(w.config_text(), CONFIG, "leaving Theme changed the config");
+}
+
+// ---- the sidebar and the Toggle Sidebar command (`ui-sidebar`, task 4.7) ----
+
+impl Window {
+    /// What the settings tab's sidebar draws now.
+    fn sidebar(&mut self) -> brindle_ui::SidebarPresentation {
+        self.ws.read_with(self.cx, |ws, cx| ws.settings_view().expect("the settings tab is open").read(cx).sidebar_presentation())
+    }
+
+    /// The tab stops, forward from the current one, until the list's first
+    /// stop (`list`) comes round again.
+    fn stops_round(&mut self) -> Vec<String> {
+        let mut stops = Vec::new();
+        for _ in 0..24 {
+            self.keys("tab");
+            let stop = self.stop().unwrap_or_else(|| panic!("tab left the dialog: {}", self.dump()));
+            let done = stop == "list";
+            stops.push(stop);
+            if done {
+                break;
+            }
+        }
+        stops
+    }
+
+    /// Whether the open command palette lists Toggle Sidebar, closing it.
+    fn palette_lists_toggle_sidebar(&mut self) -> bool {
+        self.action("open_command_palette");
+        let (_, rows) = self.block("palette").expect("the palette is open");
+        self.action("picker_cancel");
+        rows.iter().any(|row| label(row) == "Toggle Sidebar")
+    }
+}
+
+/// `Collapse and reopen`, `A new settings tab starts expanded`, and `Header
+/// names the section`: ctrl-shift-b collapses the list and again shows it
+/// with the shown section still active; the header's breadcrumb and the main
+/// region name the section; a settings tab opened after closing a collapsed
+/// one starts expanded.
+#[test]
+fn ctrl_shift_b_collapses_and_reopens_the_list_and_a_new_tab_starts_expanded() {
+    use brindle_ui::a11y::Role;
+    use brindle_ui::{Collapse, SidebarPresentation};
+    let mut w = opened(CONFIG);
+    assert_eq!(w.sidebar(), SidebarPresentation::Expanded, "on open");
+    w.keys("ctrl-shift-b");
+    assert_eq!(w.sidebar(), SidebarPresentation::Collapsed(Collapse::Offcanvas), "after ctrl-shift-b");
+    assert_eq!(w.stop().as_deref(), Some("list"), "focus stays where it was");
+    w.keys("ctrl-shift-b");
+    assert_eq!(w.sidebar(), SidebarPresentation::Expanded, "after ctrl-shift-b again");
+
+    // The header names the shown section.
+    w.actions(&["settings_section_last", "settings_section_prev"]);
+    assert_eq!(w.section(), "Clipboard");
+    let tree = w.tree();
+    tree.find(Role::Navigation, "breadcrumb");
+    tree.find(Role::Main, "Clipboard");
+    assert_eq!(tree.find(Role::Button, "Clipboard").selected, Some(true));
+    w.keys("ctrl-shift-b ctrl-shift-b");
+    assert_eq!(w.section(), "Clipboard", "the section is the one shown before");
+    assert_eq!(w.tree().find(Role::Button, "Clipboard").selected, Some(true), "and its button active");
+
+    // Collapsed, closed, and opened again: expanded.
+    w.keys("ctrl-shift-b");
+    assert_eq!(w.sidebar(), SidebarPresentation::Collapsed(Collapse::Offcanvas));
+    w.close_settings();
+    w.action("open_settings");
+    assert_eq!(w.sidebar(), SidebarPresentation::Expanded, "a new settings tab");
+}
+
+/// `Collapsed list is skipped by Tab`: with the list collapsed, tab from
+/// the last footer button reaches the trigger, and the section buttons are
+/// no stops.
+#[test]
+fn a_collapsed_list_is_skipped_by_tab() {
+    let mut w = opened(CONFIG);
+    w.keys("ctrl-shift-b");
+    assert_eq!(w.stop().as_deref(), Some("list"));
+    assert_eq!(w.stops_round(), ["New", "Duplicate", "Edit", "Toggle Sidebar", "list"]);
+}
+
+/// `From the palette` and `Not listed without a sidebar`: the settings tab's
+/// palette lists Toggle Sidebar and running it collapses the list; a terminal
+/// tab's palette doesn't list it, and its key does nothing.
+#[test]
+fn toggle_sidebar_runs_from_the_palette_and_is_listed_only_for_a_tab_with_one() {
+    use brindle_ui::{Collapse, SidebarPresentation};
+    let mut w = opened(CONFIG);
+    assert!(w.palette_lists_toggle_sidebar(), "the settings tab's palette");
+    w.action("open_command_palette");
+    w.send("togsid");
+    w.action("picker_confirm");
+    assert_eq!(w.block("palette"), None, "the palette is still open");
+    assert_eq!(w.sidebar(), SidebarPresentation::Collapsed(Collapse::Offcanvas), "after the command");
+
+    w.action("activate_tab_1");
+    assert!(!w.palette_lists_toggle_sidebar(), "a terminal tab's palette");
+    w.keys("ctrl-shift-b");
+    assert_eq!(w.sidebar(), SidebarPresentation::Collapsed(Collapse::Offcanvas), "the key does nothing in a terminal tab");
+    // The key still reaches the program, as any key Brindle doesn't act on
+    // does (`settings-dialog` "Key in a terminal tab").
+    assert_eq!(w.written(), b"\x02", "the terminal got ctrl-shift-b as ^B");
+    assert!(w.ws.read_with(w.cx, |ws, _| ws.tabs.iter().any(|tab| tab.content.has_sidebar())), "the settings tab has a sidebar");
+    assert!(w.ws.read_with(w.cx, |ws, _| !ws.tabs[0].content.has_sidebar()), "a terminal tab has none");
+}
+
+/// `Ctrl-b stays the terminal's`: ctrl-b in the terminal tab reaches the
+/// terminal and leaves the settings tab's list as it was.
+#[test]
+fn ctrl_b_in_a_terminal_tab_leaves_the_settings_list_alone() {
+    use brindle_ui::SidebarPresentation;
+    let mut w = opened(CONFIG);
+    w.action("activate_tab_1");
+    assert_eq!(w.focus(), "terminal");
+    w.keys("ctrl-b");
+    assert_eq!(w.written(), b"\x02", "the terminal got ctrl-b");
+    w.action("activate_tab_2");
+    assert_eq!(w.sidebar(), SidebarPresentation::Expanded, "the settings tab's list");
+}
+
+/// `Choose a section in the sheet`, in a window 600px wide: the list is a
+/// sheet, closed; the trigger opens it with focus on its first button; tab
+/// to Theme and enter show Theme with the sheet still open; escape closes
+/// the sheet and focus is back on the trigger. ctrl-shift-b opens the sheet
+/// and, with focus in it, closes it again.
+#[test]
+fn the_narrow_windows_sheet_opens_from_the_trigger_and_escape_gives_focus_back() {
+    use brindle_ui::SidebarPresentation::Sheet;
+    let mut w = opened(CONFIG);
+    w.cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
+    w.settle();
+    assert_eq!(w.sidebar(), Sheet { open: false }, "narrow, closed");
+    // No section button is a stop while the sheet is closed.
+    assert_eq!(w.stops_round(), ["New", "Duplicate", "Edit", "Toggle Sidebar", "list"]);
+    tab_to(&mut w, "Toggle Sidebar");
+    w.keys("enter");
+    assert_eq!(w.sidebar(), Sheet { open: true }, "after the trigger");
+    assert_eq!(w.stop().as_deref(), Some("section Profiles"), "focus in the sheet");
+    w.keys("tab tab tab");
+    assert_eq!(w.stop().as_deref(), Some("section Theme"));
+    w.keys("enter");
+    assert!(w.shown().starts_with("section=Theme mode=list"), "Theme shown behind the sheet: {}", w.shown());
+    assert_eq!(w.sidebar(), Sheet { open: true }, "the sheet stays open");
+    w.keys("escape");
+    assert_eq!(w.sidebar(), Sheet { open: false }, "after escape");
+    assert_eq!(w.stop().as_deref(), Some("Toggle Sidebar"), "focus back on the trigger");
+    assert!(w.shown().starts_with("section=Theme mode=list"), "Theme is still shown: {}", w.shown());
+
+    // The command opens the sheet and, from a button in it, closes it.
+    w.keys("ctrl-shift-b");
+    assert_eq!(w.sidebar(), Sheet { open: true }, "ctrl-shift-b opens the sheet");
+    assert_eq!(w.stop().as_deref(), Some("section Profiles"));
+    w.keys("ctrl-shift-b");
+    assert_eq!(w.sidebar(), Sheet { open: false }, "ctrl-shift-b with focus in the sheet");
+    assert_eq!(w.stop().as_deref(), Some("Toggle Sidebar"), "focus back on the trigger");
+}
+
+/// `A modal over the sheet` (`ui-components` "Sheets": a modal view is drawn
+/// last in the window's tree): with the narrow-window sheet open, the command
+/// palette opens over it, and a press on a palette row, where the row is over
+/// the sheet's panel and where it is beside it, runs the row's command: the
+/// press reaches the palette, not the sheet or its overlay.
+#[test]
+fn the_palette_is_over_the_narrow_windows_sheet_and_takes_its_presses() {
+    use brindle_ui::SidebarPresentation::Sheet;
+    let mut w = opened(CONFIG);
+    w.cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
+    w.settle();
+    for (place, row) in [("over the panel", "palette-row:0+0.1,0.5"), ("beside the panel", "palette-row:0+0.95,0.5")] {
+        w.keys("ctrl-shift-b");
+        assert_eq!(w.sidebar(), Sheet { open: true }, "the sheet, {place}");
+        w.action("open_command_palette");
+        w.send("togsid");
+        assert!(w.block("palette").is_some(), "the palette opened over the sheet, {place}");
+        let at = w.hit_or_panic(row);
+        // The sheet's panel is 18rem (288px) wide.
+        assert_eq!(at.x < gpui::px(288.), place == "over the panel", "the press is {place}: {at:?}");
+        w.press(row);
+        assert_eq!(w.block("palette"), None, "the press chose the palette's row, {place}");
+        assert_eq!(w.sidebar(), Sheet { open: false }, "the row ran Toggle Sidebar, {place}");
+    }
+}
+
+/// `ui-components` "Sheets" (it keeps focus inside while open) and
+/// `settings-dialog` "a modal sheet": with the sheet open and focus on a
+/// section button, the list's keys (n, e, c, d and delete) and the move keys
+/// (alt-up, alt-down) change nothing behind it: the view shown, the config
+/// file and the focus stay.
+#[test]
+fn the_lists_keys_do_nothing_behind_the_open_sheet() {
+    use brindle_ui::SidebarPresentation::Sheet;
+    let mut w = opened(CONFIG);
+    w.cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
+    w.settle();
+    w.keys("ctrl-shift-b");
+    assert_eq!(w.sidebar(), Sheet { open: true });
+    let (shown, stop) = (w.shown(), w.stop());
+    assert_eq!(stop.as_deref(), Some("section Profiles"));
+    for key in ["n", "e", "c", "d", "delete", "alt-down", "alt-up"] {
+        w.keys(key);
+        assert_eq!(w.shown(), shown, "{key} changed the view behind the sheet");
+        assert_eq!(w.stop(), stop, "{key} moved focus out of the sheet");
+        assert_eq!(w.sidebar(), Sheet { open: true }, "{key} closed the sheet");
+        assert_eq!(w.config_text(), CONFIG, "{key} changed the config");
+    }
+}
+
+/// [`CONFIG`] with the `[keybindings]` table `keys` (`"keys" = "action"`
+/// lines).
+fn with_keys(keys: &str) -> String {
+    format!("{CONFIG}\n[keybindings]\n{keys}\n")
+}
+
+/// `configuration` "Keybinding overrides": a window-wide action's config key
+/// acts in the settings tab, where a terminal's focus isn't (`new_tab`'s
+/// ctrl-alt-n opens a tab; `Rebound`: ctrl-alt-s toggles the section list).
+#[test]
+fn a_window_wide_actions_config_key_acts_in_the_settings_tab() {
+    use brindle_ui::{Collapse, SidebarPresentation};
+    let mut w = opened(&with_keys("\"ctrl-alt-s\" = \"toggle_sidebar\"\n\"ctrl-alt-n\" = \"new_tab\""));
+    w.keys("ctrl-alt-s");
+    assert_eq!(w.sidebar(), SidebarPresentation::Collapsed(Collapse::Offcanvas), "the rebound key collapses the list");
+    w.keys("ctrl-alt-s");
+    assert_eq!(w.sidebar(), SidebarPresentation::Expanded, "and brings it back");
+    let tabs = w.ws.read_with(w.cx, |ws, _| ws.tabs.len());
+    w.keys("ctrl-alt-n");
+    assert_eq!(w.ws.read_with(w.cx, |ws, _| ws.tabs.len()), tabs + 1, "ctrl-alt-n opened a tab from the settings tab");
+}
+
+/// `A window-wide key turned off`: `"ctrl-shift-b" = "none"` leaves the
+/// settings tab's list as it was when ctrl-shift-b is pressed.
+#[test]
+fn a_none_on_a_window_key_frees_it_in_the_settings_tab() {
+    use brindle_ui::SidebarPresentation;
+    let mut w = opened(&with_keys("\"ctrl-shift-b\" = \"none\""));
+    w.keys("ctrl-shift-b");
+    assert_eq!(w.sidebar(), SidebarPresentation::Expanded, "ctrl-shift-b is freed");
+}
+
+/// `A key that types text`: `"b" = "toggle_sidebar"` is bound in a terminal
+/// alone, so typing `b` in the profile editor's name field types it.
+#[test]
+fn a_key_that_types_text_is_not_a_window_command() {
+    use brindle_ui::SidebarPresentation;
+    let mut w = editing_shell(&with_keys("\"b\" = \"toggle_sidebar\""));
+    w.action("text_input_select_home");
+    w.send("b");
+    assert_eq!(w.sidebar(), SidebarPresentation::Expanded, "no sidebar toggled");
+    let shown = w.shown();
+    // The name's text was selected, so the typed b replaced it.
+    assert!(shown.contains("name=\"b\""), "the b was typed: {shown}");
+}
+
+/// `Widening the window`: a sheet left open when the window is widened is
+/// gone for good: narrowing again finds it closed, and focus, which is on the
+/// list behind it, is not taken into it.
+#[test]
+fn a_sheet_open_when_the_window_widens_is_closed_for_good() {
+    use brindle_ui::SidebarPresentation::{Expanded, Sheet};
+    let mut w = opened(CONFIG);
+    w.cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
+    w.settle();
+    w.keys("ctrl-shift-b");
+    assert_eq!(w.sidebar(), Sheet { open: true });
+    w.cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(600.)));
+    w.settle();
+    assert_eq!(w.sidebar(), Expanded, "widened");
+    tab_to(&mut w, "list");
+    w.cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
+    w.settle();
+    assert_eq!(w.sidebar(), Sheet { open: false }, "narrowed again");
+    assert_eq!(w.stop().as_deref(), Some("list"), "focus stays on the list");
+}
+
+/// A section button that goes out of sight with the list gives focus to the
+/// trigger, whether the window narrowed or the command collapsed the list.
+#[test]
+fn focus_on_a_section_button_moves_to_the_trigger_when_the_list_goes_away() {
+    use brindle_ui::SidebarPresentation::Sheet;
+    let mut w = opened(CONFIG);
+    tab_to(&mut w, "section Theme");
+    w.cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
+    w.settle();
+    assert_eq!(w.sidebar(), Sheet { open: false });
+    assert_eq!(w.stop().as_deref(), Some("Toggle Sidebar"), "after a resize");
+
+    let mut w = opened(CONFIG);
+    tab_to(&mut w, "section Theme");
+    w.keys("ctrl-shift-b");
+    assert_eq!(w.stop().as_deref(), Some("Toggle Sidebar"), "after the command");
+}
+
+/// `A press outside closes the sheet`: a press on the overlay beside the
+/// open sheet closes it and gives focus back to what had it.
+#[test]
+fn a_press_beside_the_open_sheet_closes_it_and_gives_focus_back() {
+    use brindle_ui::SidebarPresentation::Sheet;
+    let mut w = opened(CONFIG);
+    w.cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
+    w.settle();
+    tab_to(&mut w, "Toggle Sidebar");
+    w.keys("enter");
+    assert_eq!(w.sidebar(), Sheet { open: true });
+    let beside = gpui::point(gpui::px(500.), gpui::px(300.));
+    w.cx.simulate_mouse_down(beside, gpui::MouseButton::Left, gpui::Modifiers::none());
+    w.cx.simulate_mouse_up(beside, gpui::MouseButton::Left, gpui::Modifiers::none());
+    w.settle();
+    assert_eq!(w.sidebar(), Sheet { open: false }, "after the press");
+    assert_eq!(w.stop().as_deref(), Some("Toggle Sidebar"), "focus back on the trigger");
 }
 
 /// `settings-themes-not-a-table`: with a config file whose `themes` is not
@@ -1378,7 +1754,9 @@ fn an_agent_profiles_type_options_and_run_commands_by_presses() {
     let mut w = opened(CONFIG);
     // A window short enough that the editor scrolls: the tab's body has the
     // window's height, where the dialog's modal frame once capped it.
-    w.cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(440.)));
+    // (The sidebar's header takes 41px more of the height than the old
+    // padding did, so the window is that much taller.)
+    w.cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(481.)));
     w.settle();
     w.press("settings-field:New");
     assert!(w.shown().contains("mode=editor") && w.shown().contains("kind=terminal"), "{}", w.shown());
@@ -1557,27 +1935,48 @@ fn text_typed_in_a_theme_editor_goes_into_the_focused_field() {
 
 // ---- the dialog's accessibility tree (`ui-accessibility`, task 3.7) ----
 
-/// `Choosing a section`: the settings tab's panel is named `Settings`, its
-/// sections a vertical tab list; choosing Fonts selects its tab and names the panel.
+/// `Choosing a section`: the settings tab's panel is named `Settings`; its
+/// sections are the buttons of a list, each at its place of the seven, the
+/// shown one selected, and the content is the main region named by the
+/// section; the sidebar trigger is a button named `Toggle Sidebar`.
+/// Choosing Fonts selects its button and renames the region.
 #[test]
-fn choosing_a_section_selects_its_tab_and_names_the_panel() {
+fn choosing_a_section_selects_its_button_and_names_the_main_region() {
     use brindle_ui::a11y::Role;
     let mut w = opened(CONFIG);
     let tree = w.tree();
     let dialog = tree.find(Role::TabPanel, "Settings");
-    let list = tree.descendants_of(dialog).into_iter().find(|node| node.is(Role::TabList)).expect("the section list");
-    assert_eq!(list.orientation.as_deref(), Some("Vertical"));
-    let tabs: Vec<&str> = tree.descendants_of(list).into_iter().filter(|node| node.is(Role::Tab)).map(|node| node.name()).collect();
-    assert_eq!(tabs, ["Profiles", "Remotes", "Secrets", "Theme", "Fonts", "Clipboard", "Usage"]);
-    tree.find(Role::TabPanel, "Profiles");
+    let nodes = tree.descendants_of(dialog);
+    let list = nodes.iter().find(|node| node.is(Role::List)).expect("the section list");
+    let buttons: Vec<&str> = tree
+        .descendants_of(list)
+        .into_iter()
+        .filter(|node| node.is(Role::Button))
+        .map(|node| node.name())
+        .collect();
+    assert_eq!(buttons, ["Profiles", "Remotes", "Secrets", "Theme", "Fonts", "Clipboard", "Usage"]);
+    let places: Vec<Option<(u64, u64)>> =
+        tree.descendants_of(list).into_iter().filter(|node| node.is(Role::ListItem)).map(|node| node.set()).collect();
+    assert_eq!(places, (1..=7).map(|place| Some((place, 7))).collect::<Vec<_>>());
+    assert_eq!(tree.find(Role::Button, "Profiles").selected, Some(true));
+    assert_eq!(tree.find(Role::Button, "Remotes").selected, None, "only the shown section reads selected");
+    tree.find(Role::Main, "Profiles");
+    tree.find(Role::Button, "Toggle Sidebar");
 
     w.actions(&["settings_section_next", "settings_section_next", "settings_section_next", "settings_section_next"]);
     assert_eq!(w.section(), "Fonts");
     let tree = crate::test_support::a11y::A11yTree::read(w.cx);
-    let fonts = tree.find(Role::Tab, "Fonts");
-    assert_eq!((fonts.selected, fonts.set()), (Some(true), Some((5, 7))));
-    assert_eq!(tree.find(Role::Tab, "Profiles").selected, Some(false));
-    tree.find(Role::TabPanel, "Fonts");
+    assert_eq!(tree.find(Role::Button, "Fonts").selected, Some(true));
+    assert_eq!(tree.find(Role::Button, "Profiles").selected, None);
+    tree.find(Role::Main, "Fonts");
+
+    // Moving through the sections: focus on the second button reads as the
+    // second of seven, not selected.
+    let mut w = opened(CONFIG);
+    tab_to(&mut w, "section Remotes");
+    let tree = w.tree();
+    let focused = tree.focused().unwrap_or_else(|| panic!("a focused node: {}", tree.outline()));
+    assert!(focused.is(Role::Button) && focused.name() == "Remotes" && focused.selected.is_none(), "{}", tree.outline());
 }
 
 /// `A field named by its label`: with focus on the Clipboard section's
@@ -1759,23 +2158,24 @@ mod usage {
     const TOTALS: &str = "rows=[\"this machine Fake (no current profile) fake m1 input=1,200 output=80 turns=1\"] \
                           sum=[input=1,200 output=80 turns=1]";
 
-    /// The spec's "End reaches Usage" and "Usage section totals": end on
-    /// the section list shows Usage, focus staying on the list; the section
-    /// asks this machine's core, which answers with the fake agent's turn
-    /// under `Fake`, marked as no current profile, and the sum covers it;
-    /// choosing "30 days" asks again and shows the same turn.
+    /// The spec's "End reaches Usage" and "Usage section totals": enter on
+    /// the last section's button shows Usage, focus staying on the button;
+    /// the section asks this machine's core, which answers with the fake
+    /// agent's turn under `Fake`, marked as no current profile, and the sum
+    /// covers it; choosing "30 days" asks again and shows the same turn.
     #[test]
     fn the_usage_section_shows_this_machines_totals_and_asks_again_for_a_period() {
         let Some((mut core, mut w)) = after_a_turn("usage-view") else { return };
         w.action("open_settings");
-        w.keys("shift-tab end");
-        assert_eq!(w.stop().as_deref(), Some("sections"), "focus after end");
+        tab_to(&mut w, "section Usage");
+        w.keys("enter");
+        assert_eq!(w.stop().as_deref(), Some("section Usage"), "focus after enter");
         let shown = w.shown();
         assert!(shown.starts_with("section=Usage mode=form period=\"7 days\" hosts=[\"this machine=answered\"]"), "{shown}");
         assert!(shown.contains(&format!("{TOTALS} covered=1/1")), "the totals: {shown}\n{}", core.logs());
 
-        w.keys("tab");
-        assert_eq!(w.stop().as_deref(), Some("Period"), "tab into the section");
+        w.keys("tab tab");
+        assert_eq!(w.stop().as_deref(), Some("Period"), "tab past the trigger into the section");
         w.keys("down down enter");
         let shown = w.shown();
         assert!(shown.starts_with("section=Usage mode=form period=\"30 days\" hosts=[\"this machine=answered\"]"), "{shown}");

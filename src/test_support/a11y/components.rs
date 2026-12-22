@@ -213,6 +213,142 @@ mod overlays {
     }
 }
 
+mod sidebars {
+    use super::*;
+    use brindle_ui::{
+        Collapsible, CollapsibleContent, CollapsibleTrigger, Icon, Sidebar, SidebarContent, SidebarGroup, SidebarGroupContent,
+        SidebarGroupLabel, SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubButton,
+        SidebarMenuSubItem, SidebarProvider, SidebarState, SidebarTrigger,
+    };
+
+    /// A sidebar's menu is a list of list items at their places, each
+    /// holding a button named by its label, the active one selected; a
+    /// sub-menu is a list of links, the active one selected; the trigger is
+    /// a button named `Toggle Sidebar`; the inset is the main region.
+    #[test]
+    fn a_sidebar_reads_as_lists_of_buttons_with_a_main_region() {
+        let (_, cx) = open(|handles, _, _| {
+            div()
+                .size_full()
+                .child(
+                    SidebarProvider::new("sidebar", SidebarState::default())
+                        .on_change(|_, _, _| {})
+                        .child(
+                            Sidebar::new().child(
+                                SidebarContent::new().child(
+                                    SidebarGroup::new().child(SidebarGroupLabel::new("Workspace")).child(
+                                        SidebarGroupContent::new().child(
+                                            SidebarMenu::new("menu")
+                                                .item(
+                                                    SidebarMenuItem::new("one")
+                                                        .button(
+                                                            SidebarMenuButton::new("one-button", "Sessions")
+                                                                .icon(Icon::Check)
+                                                                .active(true)
+                                                                .focus(&handles.a)
+                                                                .on_click(|_, _, _| {}),
+                                                        )
+                                                        .child(
+                                                            SidebarMenuSub::new("sub")
+                                                                .item(SidebarMenuSubItem::new("a").child(
+                                                                    SidebarMenuSubButton::new("a-button", "Recent").active(true),
+                                                                ))
+                                                                .item(SidebarMenuSubItem::new("b").child(
+                                                                    SidebarMenuSubButton::new("b-button", "Pinned"),
+                                                                )),
+                                                        ),
+                                                )
+                                                .item(SidebarMenuItem::new("two").button(
+                                                    SidebarMenuButton::new("two-button", "Tabs").focus(&handles.b),
+                                                )),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        )
+                        .child(SidebarInset::new().child(SidebarTrigger::new("trigger"))),
+                )
+                .into_any_element()
+        });
+        let tree = A11yTree::read(cx);
+        let sessions = tree.find(Role::Button, "Sessions");
+        assert_eq!(sessions.selected, Some(true), "the active button reads selected");
+        assert_eq!(tree.find(Role::Button, "Tabs").selected, None);
+        let items = tree.with_role(Role::ListItem);
+        let places: Vec<Option<(u64, u64)>> = items.iter().map(|item| item.set()).collect();
+        assert!(places.contains(&Some((1, 2))) && places.contains(&Some((2, 2))), "{places:?}");
+        assert_eq!(tree.find(Role::Link, "Recent").selected, Some(true));
+        assert_eq!(tree.find(Role::Link, "Pinned").selected, None);
+        assert!(tree.find(Role::Button, "Toggle Sidebar").offers("Click"));
+        assert_eq!(tree.with_role(Role::Main).len(), 1);
+        assert_eq!(tree.with_role(Role::List).len(), 2, "the menu and the sub-menu");
+    }
+
+    /// In a narrow window the open sidebar is a dialog named `Sidebar`
+    /// holding its menu's buttons, and the page's main region stays.
+    #[test]
+    fn a_narrow_windows_sheet_reads_as_a_dialog_named_sidebar() {
+        let (_, cx) = open(|_, _, _| {
+            SidebarProvider::new("sidebar", SidebarState { open: true, open_mobile: true })
+                .on_change(|_, _, _| {})
+                .child(Sidebar::new().child(SidebarContent::new().child(
+                    SidebarMenu::new("menu").item(SidebarMenuItem::new("one").button(SidebarMenuButton::new("one-button", "Sessions"))),
+                )))
+                .child(SidebarInset::new().child("Page"))
+                .into_any_element()
+        });
+        cx.simulate_resize(gpui::size(gpui::px(500.), gpui::px(400.)));
+        cx.run_until_parked();
+        let tree = A11yTree::read(cx);
+        let dialog = tree.find(Role::Dialog, "Sidebar");
+        let inside: Vec<&str> = tree.descendants_of(dialog).into_iter().filter(|n| n.is(Role::Button)).map(|n| n.name()).collect();
+        assert_eq!(inside, ["Sessions"], "the menu is in the sheet");
+        assert_eq!(tree.with_role(Role::Main).len(), 1);
+    }
+
+    /// A button collapsed to icons shows no label but keeps it as its name.
+    #[test]
+    fn a_button_collapsed_to_icons_keeps_its_name() {
+        use brindle_ui::SidebarCollapsible;
+        let (_, cx) = open(|handles, _, _| {
+            SidebarProvider::new("sidebar", SidebarState { open: false, open_mobile: false })
+                .on_change(|_, _, _| {})
+                .child(Sidebar::new().collapsible(SidebarCollapsible::Icon).child(SidebarContent::new().child(
+                    SidebarMenu::new("menu").item(SidebarMenuItem::new("one").button(
+                        SidebarMenuButton::new("one-button", "Sessions").icon(Icon::Check).focus(&handles.a).on_click(|_, _, _| {}),
+                    )),
+                )))
+                .child(SidebarInset::new().child("Page"))
+                .into_any_element()
+        });
+        let tree = A11yTree::read(cx);
+        let sessions = tree.find(Role::Button, "Sessions");
+        assert!(sessions.offers("Click"));
+    }
+
+    /// A collapsible's trigger is a button reading expanded or collapsed and
+    /// offering expand and collapse.
+    #[test]
+    fn a_collapsible_trigger_reads_its_state() {
+        let state = shared(false);
+        let open_state = state.clone();
+        let (host, cx) = open(move |_, _, _| {
+            let open = *open_state.borrow();
+            Collapsible::new("files", open)
+                .on_open_change(|_, _, _| {})
+                .child(CollapsibleTrigger::new("trigger", "Files").child("Files"))
+                .child(CollapsibleContent::new().child("Cargo.toml"))
+                .into_any_element()
+        });
+        let tree = A11yTree::read(cx);
+        let trigger = tree.find(Role::Button, "Files");
+        assert_eq!(trigger.expanded, Some(false));
+        assert!(trigger.offers("Expand") && trigger.offers("Collapse") && trigger.offers("Click"));
+        *state.borrow_mut() = true;
+        assert_eq!(redraw(&host, cx).find(Role::Button, "Files").expanded, Some(true));
+    }
+}
+
 mod menus {
     use super::*;
     use brindle_ui::{Button, DropdownMenu, DropdownTrigger, MenuEntry, MenuItem};

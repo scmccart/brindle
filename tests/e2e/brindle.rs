@@ -1155,7 +1155,8 @@ pub struct Dump {
     /// `settings`, `tabs` (the tab strip), `menu`, `none` or `other`.
     pub focus: Option<String>,
     /// The focused settings-dialog control (`--- focus settings stop=…`):
-    /// `sections`, `list`, `close`, a field's or a button's label; an
+    /// `section NAME` (a section's button), `Toggle Sidebar`, `list`,
+    /// `close`, a field's or a button's label; an
     /// agent zone's stop (`--- focus agent stop=prompt|queued:remove|…`);
     /// the close confirmation's button (`--- focus confirm stop=cancel|close`).
     pub focus_stop: Option<String>,

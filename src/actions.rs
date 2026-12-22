@@ -52,6 +52,11 @@ actions!(
         ReloadConfig,
         OpenConfig,
         OpenSettings,
+        /// Opens or closes the active tab's sidebar (OpenSpec change
+        /// `ui-sidebar`, decision 4): the settings tab's list of sections,
+        /// or its sheet in a narrow window. Available while the active tab
+        /// has a sidebar.
+        ToggleSidebar,
         /// Dismisses the window's transient notices on its config line (a
         /// link Brindle didn't open), leaving the config's errors and
         /// findings. Available while one shows.
@@ -287,6 +292,7 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("reload_config", Some("Reload Config"), || Box::new(ReloadConfig)),
     ("open_config", Some("Open Config"), || Box::new(OpenConfig)),
     ("open_settings", Some("Open Settings"), || Box::new(OpenSettings)),
+    ("toggle_sidebar", Some("Toggle Sidebar"), || Box::new(ToggleSidebar)),
     ("dismiss_notices", Some("Dismiss Notices"), || Box::new(DismissNotices)),
     // Listed only while secrets are locked and no prompt shows.
     ("unlock_secrets", Some("Unlock Secrets"), || Box::new(UnlockSecrets)),
@@ -700,7 +706,6 @@ pub(crate) fn default_bindings() -> Vec<KeyBinding> {
     let z = Some("ZoneTree");
     let s = Some("SettingsDialog");
     let l = Some("SettingsList");
-    let sl = Some("SettingsSections");
     let f = Some("FindBar");
     let a = Some("AgentZone");
     let mut bindings = vec![
@@ -723,6 +728,10 @@ pub(crate) fn default_bindings() -> Vec<KeyBinding> {
         // the readable spelling comes last so the palette shows it.
         KeyBinding::new("ctrl-<", OpenSettings, w),
         KeyBinding::new("ctrl-shift-,", OpenSettings, w),
+        // Not shadcn's ctrl-b, which is tmux's prefix in a terminal: a
+        // window command, global in the window (OpenSpec change
+        // `ui-sidebar`, G-SB5).
+        KeyBinding::new("ctrl-shift-b", ToggleSidebar, w),
         KeyBinding::new("ctrl-+", IncreaseFontSize, w),
         KeyBinding::new("ctrl-shift-=", IncreaseFontSize, w),
         KeyBinding::new("ctrl-=", IncreaseFontSize, w),
@@ -787,12 +796,10 @@ pub(crate) fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-shift-delete", PickerKill, p),
         KeyBinding::new("tab", PickerComplete, Some("PaletteComplete")),
         KeyBinding::new("enter", brindle_ui::ListConfirm, p),
-        // The section list: the dialog's first Tab stop, a vertical tab
-        // list whose keys switch sections at once (Radix's vertical Tabs).
-        KeyBinding::new("up", SettingsSectionPrev, sl),
-        KeyBinding::new("down", SettingsSectionNext, sl),
-        KeyBinding::new("home", SettingsSectionFirst, sl),
-        KeyBinding::new("end", SettingsSectionLast, sl),
+        // The section buttons are Tab stops of their own, as shadcn's
+        // sidebar menu has them: no key here moves between them, and the
+        // `settings_section_*` actions stay unbound for `--action` and user
+        // bindings.
         // The theme and profile lists: one Tab stop each, whose keys move
         // the selection.
         KeyBinding::new("up", SettingsUp, l),
@@ -808,8 +815,9 @@ pub(crate) fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", brindle_ui::Dismiss, s),
         KeyBinding::new("enter", SettingsConfirm, s),
         // ctrl-tab, ctrl-shift-tab, ctrl-pagedown and ctrl-pageup are the
-        // window's, here as in any tab: the sections change by up and down
-        // in the section list, or by a click.
+        // window's, here as in any tab: the sections change by enter or
+        // space on a section's button, or by a click (each button is a Tab
+        // stop of its own, and up and down do nothing there).
         KeyBinding::new("alt-up", SettingsMoveUp, s),
         KeyBinding::new("alt-down", SettingsMoveDown, s),
         // The dialog's selects and checkbox keep their own keys (enter,
@@ -868,21 +876,87 @@ pub fn bind_keys(cx: &mut App) -> Vec<ConfigFinding> {
 /// that can't be bound. Binding a key to `none` is a binding (it frees the
 /// key for the program), not a finding. `cx` gives the keyboard layout and
 /// the operating system the keys are read in.
+///
+/// A config key acts where its action's default acts (`configuration`
+/// "Keybinding overrides", design D18): in a terminal, and, for a window-wide
+/// action, in `Workspace` too, so it works in a settings tab or an agent zone;
+/// `none` by its key. A key that types text stays in a terminal.
 pub fn user_bindings(user: &[(String, String)], cx: &App) -> (Vec<KeyBinding>, Vec<ConfigFinding>) {
+    let wide = WindowWide::of(&default_bindings());
+    let load = |keys: &str, name: &str, context: &str| {
+        let action = action_by_name(name)?;
+        let context = gpui::KeyBindingContextPredicate::parse(context).unwrap();
+        Some(KeyBinding::load(keys, action, Some(context.into()), false, None, cx))
+    };
     let mut bindings = Vec::new();
     let mut findings = Vec::new();
     for (keys, name) in user {
-        let Some(action) = action_by_name(name) else {
+        let Some(terminal) = load(keys, name, "Terminal") else {
             findings.push(ConfigFinding::UnknownAction { keys: keys.clone(), action: name.clone() });
             continue;
         };
-        let context = gpui::KeyBindingContextPredicate::parse("Terminal").unwrap();
-        match KeyBinding::load(keys, action, Some(context.into()), false, None, cx) {
-            Ok(binding) => bindings.push(binding),
+        match terminal {
+            Ok(binding) => {
+                let first = binding.keystrokes().first().map(|k| k.inner().clone());
+                let in_window = first.is_some_and(|first| {
+                    !types_text(&first) && wide.acts_in_window(name, &keys_text(&binding))
+                });
+                bindings.push(binding);
+                if in_window && let Some(Ok(binding)) = load(keys, name, "Workspace") {
+                    bindings.push(binding);
+                }
+            }
             Err(err) => findings.push(ConfigFinding::InvalidKeys { keys: keys.clone(), error: err.to_string() }),
         }
     }
     (bindings, findings)
+}
+
+/// What the default bindings say acts anywhere in the window, in the
+/// `Workspace` context: the actions bound there, and the keys bound there
+/// (what a config `none` is judged by, as it names no action).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WindowWide {
+    actions: Vec<&'static str>,
+    keys: Vec<SharedString>,
+}
+
+impl WindowWide {
+    /// What `defaults` bind in `Workspace`.
+    pub(crate) fn of(defaults: &[KeyBinding]) -> Self {
+        let workspace = gpui::KeyBindingContextPredicate::parse("Workspace").unwrap();
+        let mut wide = Self::default();
+        for binding in defaults.iter().filter(|b| b.predicate().is_some_and(|p| *p == workspace)) {
+            let (name, keys) = (binding.action().name(), keys_text(binding));
+            if !wide.actions.contains(&name) {
+                wide.actions.push(name);
+            }
+            if !wide.keys.contains(&keys) {
+                wide.keys.push(keys);
+            }
+        }
+        wide
+    }
+
+    /// Whether the config's `keys`, bound to the action named `name`, also act
+    /// in the whole window: for an action with a `Workspace` default, and for
+    /// `none` when a default binds that key there.
+    pub(crate) fn acts_in_window(&self, name: &str, keys: &str) -> bool {
+        match action_by_name(name) {
+            Some(action) if action.partial_eq(&NoAction) => self.keys.iter().any(|k| k.as_ref() == keys),
+            Some(action) => self.actions.contains(&action.name()),
+            None => false,
+        }
+    }
+}
+
+/// Whether pressing `first` types text on its own: no ctrl, alt or platform
+/// modifier, and not a function key. Such a key can't also be a window
+/// command, or it couldn't be typed in a text field or a prompt.
+pub(crate) fn types_text(first: &gpui::Keystroke) -> bool {
+    let m = &first.modifiers;
+    let function_key = first.key.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=24).contains(&n));
+    !(m.control || m.alt || m.platform || function_key)
 }
 
 /// The keys that run `action` in the element `focus`, as the palettes show them.
@@ -1280,8 +1354,74 @@ mod tests {
     fn none_unbinds_and_is_not_a_finding() {
         let (bindings, findings) = bound(&[("ctrl-shift-t", "none")]);
         assert!(findings.is_empty(), "{findings:?}");
-        assert_eq!(bindings.len(), 1);
-        assert!(bindings[0].action().partial_eq(&NoAction));
+        // ctrl-shift-t is a `Workspace` default, so `none` frees it there too.
+        assert_eq!(contexts(&bindings), ["Terminal", "Workspace"]);
+        assert!(bindings.iter().all(|binding| binding.action().partial_eq(&NoAction)));
+        // A key no default binds in `Workspace` stays in the terminal.
+        let (bindings, _) = bound(&[("ctrl-alt-x", "none"), ("ctrl-shift-c", "none")]);
+        assert_eq!(contexts(&bindings), ["Terminal", "Terminal"], "none is judged by its key");
+    }
+
+    /// The contexts a list of bindings acts in, in order.
+    fn contexts(bindings: &[KeyBinding]) -> Vec<String> {
+        bindings.iter().map(|b| format!("{}", b.predicate().expect("a context"))).collect()
+    }
+
+    /// Design D18: a window-wide action's config key acts in `Workspace` too.
+    /// The set comes from the defaults: an action with a `Workspace` default.
+    #[test]
+    fn a_window_wide_actions_key_is_bound_in_the_window_too() {
+        let wide = WindowWide::of(&default_bindings());
+        for name in ["new_tab", "next_tab", "toggle_sidebar", "open_command_palette", "open_settings"] {
+            assert!(wide.acts_in_window(name, "ctrl-alt-n"), "{name} is window-wide");
+        }
+        for name in ["copy", "paste"] {
+            assert!(action_by_name(name).is_some(), "{name} exists");
+            assert!(!wide.acts_in_window(name, "ctrl-alt-n"), "{name} is a terminal action");
+        }
+        let (bindings, findings) = bound(&[("ctrl-alt-n", "new_tab"), ("ctrl-alt-s", "toggle_sidebar")]);
+        assert!(findings.is_empty(), "{findings:?}");
+        assert_eq!(contexts(&bindings), ["Terminal", "Workspace", "Terminal", "Workspace"]);
+        // The config key's action is the one named, in both.
+        assert!(bindings[0].action().partial_eq(&NewTab) && bindings[1].action().partial_eq(&NewTab));
+        assert!(bindings[3].action().partial_eq(&ToggleSidebar));
+    }
+
+    /// A terminal action's key stays in the terminal: `copy` has no
+    /// `Workspace` default.
+    #[test]
+    fn a_terminal_actions_key_stays_in_the_terminal() {
+        let (bindings, _) = bound(&[("ctrl-alt-c", "copy")]);
+        assert_eq!(contexts(&bindings), ["Terminal"]);
+    }
+
+    /// `none` names no action, so it is judged by its key: one a default
+    /// binds in `Workspace` frees it there (the settings tab's ctrl-shift-b
+    /// stays put), one no default binds there acts in the terminal alone.
+    #[test]
+    fn none_follows_the_keys_default_context() {
+        let wide = WindowWide::of(&default_bindings());
+        assert!(wide.acts_in_window("none", "ctrl-shift-b"));
+        assert!(!wide.acts_in_window("none", "ctrl-alt-x"));
+        assert!(!wide.acts_in_window("no_such_action", "ctrl-shift-b"));
+        let (bindings, _) = bound(&[("ctrl-shift-b", "none")]);
+        assert_eq!(contexts(&bindings), ["Terminal", "Workspace"]);
+    }
+
+    /// A key that types text, one with no ctrl, alt or platform modifier and
+    /// no function key, stays in the terminal alone, or it couldn't be typed
+    /// in a text field or a prompt.
+    #[test]
+    fn a_key_that_types_text_stays_in_the_terminal() {
+        let types = |keys: &str| types_text(&gpui::Keystroke::parse_with_os(keys, host_os()).unwrap());
+        for keys in ["b", "shift-b", "escape", "tab", "pagedown", "space"] {
+            assert!(types(keys), "{keys}");
+        }
+        for keys in ["ctrl-b", "alt-b", "ctrl-shift-b", "cmd-b", "f5", "shift-f12", "ctrl-alt-n"] {
+            assert!(!types(keys), "{keys}");
+        }
+        let (bindings, _) = bound(&[("b", "toggle_sidebar"), ("f5", "toggle_sidebar"), ("ctrl-b", "toggle_sidebar")]);
+        assert_eq!(contexts(&bindings), ["Terminal", "Terminal", "Workspace", "Terminal", "Workspace"]);
     }
 
     #[test]
@@ -1512,6 +1652,64 @@ mod tests {
             .map(|(l, _)| l)
             .collect();
         assert_eq!(labels, ["Go to Last Tab", "Clear Scrollback", "Reload Config"]);
+
+        // The workspace registers Toggle Sidebar only while the active tab
+        // has a sidebar, so the palette lists it exactly then.
+        let with_sidebar = [available.as_slice(), &[TypeId::of::<ToggleSidebar>()]].concat();
+        let labels: Vec<&str> = palette_commands()
+            .into_iter()
+            .filter(|(_, a)| with_sidebar.contains(&a.as_any().type_id()))
+            .map(|(l, _)| l)
+            .collect();
+        assert!(labels.contains(&"Toggle Sidebar"), "{labels:?}");
+        assert_eq!(labels.len(), 4);
+    }
+
+    /// The config can bind `toggle_sidebar`: no finding, and the key acts in
+    /// the `Workspace` too, where the default does (design D18), so it works
+    /// in the settings tab, the only tab with a sidebar.
+    #[test]
+    fn toggle_sidebar_is_bindable_from_the_config() {
+        let (bindings, findings) = bound(&[("ctrl-alt-s", "toggle_sidebar")]);
+        assert!(findings.is_empty(), "{findings:?}");
+        assert!(bindings.iter().all(|binding| binding.action().partial_eq(&ToggleSidebar)), "{bindings:?}");
+        assert_eq!(contexts(&bindings), ["Terminal", "Workspace"]);
+    }
+
+    /// Toggle Sidebar is a command of the window (`Workspace`) on ctrl-shift-b
+    /// and of nothing nearer, so it acts from a terminal or an agent zone as
+    /// from the settings tab; ctrl-b itself stays the shell's, and the
+    /// action is bindable by name.
+    #[test]
+    fn toggle_sidebar_is_bound_in_the_workspace_alone() {
+        use gpui::{KeyContext, Keymap, Keystroke};
+        let bindings = default_bindings();
+        assert_eq!(bindings.iter().filter(|b| b.action().partial_eq(&ToggleSidebar)).count(), 1, "one binding");
+        let keymap = Keymap::new(bindings);
+        let press = |key: &str| Keystroke::parse_with_os(key, host_os()).unwrap();
+        let first = |key: &str, stack: &[&str]| {
+            let contexts: Vec<KeyContext> = stack.iter().map(|c| KeyContext::parse(c).unwrap()).collect();
+            let (bindings, _) = keymap.bindings_for_input(&[press(key)], &contexts);
+            bindings.first().map(|b| b.action().name())
+        };
+        for stack in [
+            &["Workspace"][..],
+            &["Workspace", "ZoneTree", "Terminal"],
+            &["Workspace", "ZoneTree", "AgentZone", "Owner", "PromptInput", "TextArea"],
+            &["Workspace", "UiFocusScope", "SettingsDialog"],
+            &["Workspace", "UiFocusScope", "SettingsDialog", "SettingsList"],
+            &["Workspace", "UiFocusScope", "SettingsDialog", "TextInput"],
+        ] {
+            assert_eq!(first("ctrl-shift-b", stack), Some("brindle::ToggleSidebar"), "{stack:?}");
+            assert_eq!(first("ctrl-b", stack), None, "{stack:?}: ctrl-b stays the terminal's");
+        }
+        // Only the Workspace context binds it: with it out of the stack, no
+        // inner context's binding answers ctrl-shift-b.
+        for stack in [&["ZoneTree", "Terminal"][..], &["SettingsDialog"], &["SettingsList"], &["TextInput"], &["AgentZone"]] {
+            assert_eq!(first("ctrl-shift-b", stack), None, "{stack:?}");
+        }
+        assert!(action_by_name("toggle_sidebar").is_some_and(|a| a.partial_eq(&ToggleSidebar)));
+        assert_eq!(menu_label(&ToggleSidebar), Some("Toggle Sidebar"));
     }
 
     /// The commands on the last command's line and output need a shell that
@@ -1710,14 +1908,11 @@ mod tests {
         for key in ["up", "down", "home", "end"] {
             assert_eq!(first(key, &button), None, "{key}");
         }
-        // The section list switches sections; the window's tab keys reach
-        // the window from every stop of the dialog.
-        let sections = stack(&["SettingsSections"]);
-        assert_eq!(first("up", &sections), Some("brindle::SettingsSectionPrev"));
-        assert_eq!(first("down", &sections), Some("brindle::SettingsSectionNext"));
-        assert_eq!(first("home", &sections), Some("brindle::SettingsSectionFirst"));
-        assert_eq!(first("end", &sections), Some("brindle::SettingsSectionLast"));
-        for contexts in [&sections, &list, &button] {
+        // A section's button is a stop of its own with no key of the
+        // dialog's on it (the old section list's up, down, home and end
+        // went with it); the window's tab keys reach the window from every
+        // stop of the dialog.
+        for contexts in [&list, &button] {
             assert_eq!(first("ctrl-tab", contexts), Some("brindle::NextTab"));
             assert_eq!(first("ctrl-shift-tab", contexts), Some("brindle::PrevTab"));
             assert_eq!(first("ctrl-pagedown", contexts), Some("brindle::NextTab"));

@@ -53,6 +53,21 @@ pub struct Tokens {
     /// derives `primary` from an accent may push it towards black or white
     /// to keep links legible on the card.
     pub link: Hsla,
+    /// The sidebar's surface (shadcn's `--sidebar`), and the text on it.
+    pub sidebar: Hsla,
+    pub sidebar_foreground: Hsla,
+    /// The sidebar's primary colour (`--sidebar-primary`) and the text on
+    /// it.
+    pub sidebar_primary: Hsla,
+    pub sidebar_primary_foreground: Hsla,
+    /// What an active or hovered sidebar button is drawn on
+    /// (`--sidebar-accent`), and the text on it.
+    pub sidebar_accent: Hsla,
+    pub sidebar_accent_foreground: Hsla,
+    /// The sidebar's border and separator lines.
+    pub sidebar_border: Hsla,
+    /// The focus ring of the sidebar's controls.
+    pub sidebar_ring: Hsla,
     /// The base corner radius (`--radius`); see [`Tokens::radius_md`] and
     /// its siblings for the steps components use.
     pub radius: Rems,
@@ -104,6 +119,14 @@ impl Tokens {
             input: hex(0xe5e5e5),                  // oklch(0.922 0 0)
             ring: hex(0xa1a1a1),                   // oklch(0.708 0 0)
             link: hex(0x171717),                   // primary
+            sidebar: hex(0xfafafa),                // oklch(0.985 0 0)
+            sidebar_foreground: hex(0x0a0a0a),     // oklch(0.145 0 0)
+            sidebar_primary: hex(0x171717),        // oklch(0.205 0 0)
+            sidebar_primary_foreground: hex(0xfafafa), // oklch(0.985 0 0)
+            sidebar_accent: hex(0xf5f5f5),         // oklch(0.97 0 0)
+            sidebar_accent_foreground: hex(0x171717), // oklch(0.205 0 0)
+            sidebar_border: hex(0xe5e5e5),         // oklch(0.922 0 0)
+            sidebar_ring: hex(0xa1a1a1),           // oklch(0.708 0 0)
             radius: rems(0.625),
             dark: false,
         }
@@ -134,6 +157,16 @@ impl Tokens {
             input: hsla(0., 0., 1., 0.15),         // oklch(1 0 0 / 15%)
             ring: hex(0x737373),                   // oklch(0.556 0 0)
             link: hex(0xe5e5e5),                   // primary
+            sidebar: hex(0x171717),                // oklch(0.205 0 0)
+            sidebar_foreground: hex(0xfafafa),     // oklch(0.985 0 0)
+            sidebar_primary: hex(0x1447e6),        // oklch(0.488 0.243 264.376), clamped to sRGB
+            sidebar_primary_foreground: hex(0xfafafa), // oklch(0.985 0 0)
+            sidebar_accent: hex(0x262626),         // oklch(0.269 0 0)
+            sidebar_accent_foreground: hex(0xfafafa), // oklch(0.985 0 0)
+            sidebar_border: hsla(0., 0., 1., 0.10), // oklch(1 0 0 / 10%)
+            // oklch(0.556 0 0): registry/themes.ts's value, which `shadcn init`
+            // writes. The docs page's Theming snippet says oklch(0.439 0 0).
+            sidebar_ring: hex(0x737373),
             radius: rems(0.625),
             dark: true,
         }
@@ -323,6 +356,42 @@ mod tests {
         }
         assert_eq!(light.radius, rems(0.625));
         assert_eq!(dark.radius, rems(0.625));
+    }
+
+    /// The ui-components scenario "Neutral sidebar colours": the sidebar
+    /// tokens are `registry/themes.ts`'s neutral values, as written.
+    #[test]
+    fn the_neutral_sidebar_tokens_match_shadcn() {
+        let light = Tokens::neutral_light();
+        let dark = Tokens::neutral_dark();
+        // (name, token, the hex written in the set, shadcn's oklch value)
+        let cases = [
+            ("light sidebar", light.sidebar, [0xfa, 0xfa, 0xfa], (0.985, 0., 0.)),
+            ("light sidebar foreground", light.sidebar_foreground, [0x0a, 0x0a, 0x0a], (0.145, 0., 0.)),
+            ("light sidebar primary", light.sidebar_primary, [0x17, 0x17, 0x17], (0.205, 0., 0.)),
+            ("light sidebar primary foreground", light.sidebar_primary_foreground, [0xfa, 0xfa, 0xfa], (0.985, 0., 0.)),
+            ("light sidebar accent", light.sidebar_accent, [0xf5, 0xf5, 0xf5], (0.97, 0., 0.)),
+            ("light sidebar accent foreground", light.sidebar_accent_foreground, [0x17, 0x17, 0x17], (0.205, 0., 0.)),
+            ("light sidebar border", light.sidebar_border, [0xe5, 0xe5, 0xe5], (0.922, 0., 0.)),
+            ("light sidebar ring", light.sidebar_ring, [0xa1, 0xa1, 0xa1], (0.708, 0., 0.)),
+            ("dark sidebar", dark.sidebar, [0x17, 0x17, 0x17], (0.205, 0., 0.)),
+            ("dark sidebar foreground", dark.sidebar_foreground, [0xfa, 0xfa, 0xfa], (0.985, 0., 0.)),
+            ("dark sidebar primary", dark.sidebar_primary, [0x14, 0x47, 0xe6], (0.488, 0.243, 264.376)),
+            ("dark sidebar primary foreground", dark.sidebar_primary_foreground, [0xfa, 0xfa, 0xfa], (0.985, 0., 0.)),
+            ("dark sidebar accent", dark.sidebar_accent, [0x26, 0x26, 0x26], (0.269, 0., 0.)),
+            ("dark sidebar accent foreground", dark.sidebar_accent_foreground, [0xfa, 0xfa, 0xfa], (0.985, 0., 0.)),
+            ("dark sidebar border", dark.sidebar_border, [0xff, 0xff, 0xff], (1.0, 0., 0.)),
+            ("dark sidebar ring", dark.sidebar_ring, [0x73, 0x73, 0x73], (0.556, 0., 0.)),
+        ];
+        for (name, token, expected, (l, c, h)) in cases {
+            assert_eq!(bytes(token), expected, "{name}");
+            assert_eq!(oklch(l, c, h), expected, "{name} vs shadcn");
+        }
+        // A shade off the white background in light; the dark set's border
+        // is white at 10% as the main border is.
+        assert_ne!(light.sidebar, light.background);
+        assert_eq!(dark.sidebar_border, hsla(0., 0., 1., 0.10));
+        assert_eq!(light.sidebar_border.a, 1.0);
     }
 
     #[test]

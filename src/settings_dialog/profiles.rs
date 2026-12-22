@@ -1842,11 +1842,19 @@ impl SettingsDialog {
     }
 
     pub(super) fn move_up(&mut self, _: &SettingsMoveUp, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheet_open() {
+            cx.propagate();
+            return;
+        }
         let step = self.model.move_profile(true);
         self.step(step, window, cx);
     }
 
     pub(super) fn move_down(&mut self, _: &SettingsMoveDown, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheet_open() {
+            cx.propagate();
+            return;
+        }
         let step = self.model.move_profile(false);
         self.step(step, window, cx);
     }

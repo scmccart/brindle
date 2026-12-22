@@ -318,10 +318,10 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: 84a7d9c19f7a
 
 ### settings-section-list
-- Asserts: shift-tab from the profile list focuses the section list (`sections` stop, Profiles shown), and a capture pair shows its ring after the key that a pointer press hides.
+- Asserts: two shift-tabs from the profile list focus the last section's button (`section Usage` stop, Profiles shown), and a capture pair shows its ring after the key that a pointer press hides (the ring was a section list's before `ui-sidebar`; the case's hash is the audit's to refresh).
 - Verdict: KEEP
-- Why: Pixels: the section list's ring is a measurement between two captures that no other case makes. Re-judged after its `SPLIT` was carried out (e2e-move-down task 7.4): the key moves (down to Theme with focus staying, tab into the theme list, end, home, and up wrapping to Clipboard), the unsaved profile editor holding the section ("Save or discard"), and leaving Theme ending its preview with the file unchanged moved to `src/workspace/window_tests/settings.rs::the_section_list_switches_sections_by_key_unless_an_editor_holds_it`, over the model rules `src/settings_dialog.rs::section_keys_step_wrap_and_reach_the_ends` and `switching_sections`. The preview's end there is the terminal view's theme; its drawing is reload-theme-attached's.
-- Lower tier: none for the ring; the moved share is `src/workspace/window_tests/settings.rs::the_section_list_switches_sections_by_key_unless_an_editor_holds_it`.
+- Why: Pixels: the section list's ring is a measurement between two captures that no other case makes. Re-judged after its `SPLIT` was carried out (e2e-move-down task 7.4): the key moves (down to Theme with focus staying, tab into the theme list, end, home, and up wrapping to Clipboard), the unsaved profile editor holding the section ("Save or discard"), and leaving Theme ending its preview with the file unchanged moved to `src/workspace/window_tests/settings.rs::a_section_button_switches_sections_unless_an_editor_holds_it` (the arrows are gone since `ui-sidebar`; enter on a section's button shows it), over the model rules `src/settings_dialog.rs::section_keys_step_wrap_and_reach_the_ends` and `switching_sections`. The preview's end there is the terminal view's theme; its drawing is reload-theme-attached's.
+- Lower tier: none for the ring; the moved share is `src/workspace/window_tests/settings.rs::a_section_button_switches_sections_unless_an_editor_holds_it`.
 - Harness: n/a
 - Join held by: n/a
 - Confidence: medium

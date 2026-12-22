@@ -32,10 +32,12 @@ None: the Sidebar and the Skeleton belong to `ui-components`.
 - `ui-theme-tokens`: the sidebar tokens in Brindle's window and zone token sets.
 - `settings-dialog`: the section list as a sidebar (each section a Tab stop, collapsing, the narrow-window sheet, the inset's header), the Toggle Sidebar command, and the keyboard requirements that named the old single-stop list.
 - `accessibility`: the settings tab's sections exposed as a list of buttons with the shown one selected, and its content as the main region.
+- `configuration`: a key the config gives a window-wide action (such as `new_tab` or `toggle_sidebar`) works anywhere in the window, not only in a terminal, and `"none"` turns a key off everywhere it acts (the user's choice, 2026-12-21).
 
 ## Impact
 
 - `ui/src/components/` (new `sidebar.rs`, `sidebar_menu.rs`, `skeleton.rs` and `collapsible.rs`; `sheet.rs` gains the left side), `ui/src/style.rs` (the sidebar's styles), `ui/src/theme.rs` (the sidebar tokens), `ui/src/a11y.rs` (a `Main` role), `ui/src/icon.rs` (`panel-left` and the chevrons), the gallery, and `ui/README.md` (the components, their differences and the Brindle additions). `brindle-ui` binds no key for the Sidebar.
 - `src/actions.rs` (the `ToggleSidebar` action, labelled "Toggle Sidebar", named `toggle_sidebar`, ctrl-shift-b in the `Workspace` context; the section list's arrow bindings go), `src/workspace.rs` (handles `ToggleSidebar` only while the active tab has a sidebar, so the palette lists it only then), `src/theme.rs` (deriving the sidebar tokens), `src/settings_dialog.rs` (the tab body, its stops and focus facts), a new `src/settings_dialog/themes_view.rs` (the Theme section's list and editor, moved), the settings window tests and e2e cases that used the single-stop list, and `src/test_support/a11y.rs`.
 - `tests/architecture.rs` (`COMPOSING_VIEWS`, `REFERENCE_VARIANTS`), `docs/architecture/README.md` (the `design R5` row), `docs/architecture/design-system.md` (its enforcement list), `README.md` (ctrl-shift-b in the keybindings table), `docs/code-map.md`, `docs/reference/debug-hooks.md` (the focus line's words for the section buttons and the trigger) and `docs/manual-checks/README.md`.
-- No wire, protocol, config key or state file changes.
+- `src/actions.rs`'s `user_bindings` (where a config key acts, design D18).
+- No wire, protocol or state file changes, and no new config key.

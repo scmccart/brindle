@@ -11,6 +11,7 @@ pub mod layer;
 pub mod nav;
 pub mod overlay;
 pub mod placement;
+pub(crate) mod scope;
 pub mod selectable;
 pub mod text_selection;
 pub mod theme_scope;

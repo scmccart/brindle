@@ -150,11 +150,15 @@ A sidebar trigger SHALL be a ghost, small icon button showing `panel-left`, name
 - **THEN** the owner is asked to collapse the sidebar
 
 ### Requirement: Sidebar rail
-A sidebar rail SHALL be a 1rem strip straddling the sidebar's inner edge that toggles the sidebar on a primary click, shows a 2px line in the sidebar border colour under the pointer, shows a resize pointer, and SHALL NOT be a Tab stop.
+A sidebar rail SHALL be a 1rem strip straddling the sidebar's inner edge that toggles the sidebar on a primary click, shows a 2px line in the sidebar border colour under the pointer, shows a resize pointer, and SHALL NOT be a Tab stop. It SHALL show a `Toggle Sidebar` tooltip, drawn as the Tooltip component (the reference's `title`), while the pointer rests on it, expanded or collapsed; the tooltip SHALL NOT take the rail's presses, its pointer or its line, and SHALL NOT add a second name for assistive technology.
 
 #### Scenario: Rail click
 - **WHEN** the user clicks an expanded sidebar's rail
 - **THEN** the owner is asked to collapse the sidebar, and the rail never took keyboard focus
+
+#### Scenario: Rail tooltip
+- **WHEN** the pointer rests on a sidebar's rail, expanded or collapsed, and then the user presses it
+- **THEN** a `Toggle Sidebar` tooltip shows, the press hides it and still asks the owner to toggle the sidebar
 
 ### Requirement: Sidebar binds no key
 A sidebar SHALL bind no keyboard shortcut of its own: its owner toggles it, from a command of its own, by the same rule as the trigger (the sheet when the window is narrow, else the expanded state). Ctrl-b SHALL reach whatever has focus, inside the sidebar's area or out of it.

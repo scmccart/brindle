@@ -139,6 +139,28 @@ fn set_stores_a_masked_value_and_lists_the_name() {
     assert_eq!(w.config_text(), MAPPED, "a value never reaches the config");
 }
 
+/// `While a secret's form is open` (the Toggle Sidebar command does nothing
+/// while a dialog is open over the settings tab): ctrl-shift-b and the
+/// action, in a wide window and in a narrow one, change nothing and leave
+/// focus in the form.
+#[test]
+fn toggle_sidebar_does_nothing_while_a_secrets_form_is_open() {
+    use brindle_ui::SidebarPresentation::{Expanded, Sheet};
+    let mut w = on_secrets(MAPPED, fixture(false, vec![]));
+    w.press_field("New");
+    assert_eq!(w.stop().as_deref(), Some("Secret name"), "the form opens on the name");
+    w.keys("ctrl-shift-b");
+    assert_eq!(w.sidebar(), Expanded, "wide");
+    w.action("toggle_sidebar");
+    assert_eq!(w.sidebar(), Expanded, "wide, by the action");
+    assert_eq!(w.stop().as_deref(), Some("Secret name"));
+    w.cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
+    w.settle();
+    w.keys("ctrl-shift-b");
+    assert_eq!(w.sidebar(), Sheet { open: false }, "narrow");
+    assert_eq!(w.stop().as_deref(), Some("Secret name"), "focus stays in the form");
+}
+
 /// "First secret in a locked store": with no Brindle secret held there is
 /// nothing to unlock, so Set stays on and no Unlock is offered; Save shows
 /// the unlock prompt, and the value is stored once it succeeds.
