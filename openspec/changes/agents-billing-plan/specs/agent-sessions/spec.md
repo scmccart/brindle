@@ -29,7 +29,7 @@ An update that names no kind, and no label but the kept login's, SHALL leave tha
 - **THEN** the conversation holds no login
 
 ### Requirement: The server never keeps a login's email or organization
-Of an auth status the server SHALL keep only the login's kind, plan and label. It SHALL drop everything else as it reads it, the email, the organization and the user's name among it, SHALL drop a kind, plan or label that holds one of them, and SHALL NOT log, keep, count or send what it drops.
+Of an auth status the server SHALL keep only the login's kind, plan and label. It SHALL drop everything else as it reads it, the email, the organization and the user's name among it, SHALL drop a kind, plan or label that holds one of them, however it is spaced or punctuated, or that holds the email's login name or a word of the user's name, and SHALL NOT log, keep, count or send what it drops.
 
 #### Scenario: An account with an email
 - **WHEN** the agent sends `_auth/status_update` whose account has plan `max`, email `a@example.com` and organization `Acme`
@@ -38,6 +38,14 @@ Of an auth status the server SHALL keep only the login's kind, plan and label. I
 #### Scenario: A label that names the user
 - **WHEN** the agent sends `auth/status_update` with one active account labelled `a@example.com`, with email `a@example.com` and `_meta.claudeCode.kind` `account`
 - **THEN** the conversation holds a subscription login with no label
+
+#### Scenario: A label that names the user in part
+- **WHEN** the agent sends `_auth/status_update` with kind `account` and label `jdoe (Max)`, whose account has `emailAddress` `jdoe@example.com`
+- **THEN** the conversation holds a subscription login with no label
+
+#### Scenario: An ordinary label
+- **WHEN** the agent sends `_auth/status_update` with kind `account` and label `Claude Max`, whose account has email `jdoe@example.com`, name `Jane Doe` and organization `Acme`
+- **THEN** the conversation holds a subscription login labelled `Claude Max`
 
 ### Requirement: The server sends the conversation's total cost
 The server SHALL send with each conversation its cost as its host's ledger counts it, every agent process of the conversation included, per currency and by how it was paid for, and send it again when the ledger's count of it changes.

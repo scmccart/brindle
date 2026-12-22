@@ -915,66 +915,123 @@ pub fn auth_status(params: &Value) -> Option<Login> {
     })
 }
 
-/// The keys of an auth status whose values name the person or their
-/// organization, compared without case.
-const ACCOUNT_KEYS: [&str; 3] = ["email", "organization", "name"];
+/// Whose text a key of an auth status holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Whose {
+    /// An email or an organization's name: its words alone say little
+    /// (`Example Team`), so it is compared whole.
+    Whole,
+    /// A person's name or user name, whose every word may be theirs.
+    Person,
+}
 
-/// What an auth status says of who is behind its accounts, in lower case,
-/// borrowed only while it is read: a text that repeats any of it isn't
-/// kept.
+impl Whose {
+    /// What `key` holds, inside a value of `outer`'s: any key that says
+    /// email, organization, name or user, whatever its case and the words
+    /// beside it (`emailAddress`, `orgName`, `displayName`). A `plan` or a
+    /// `kind` inside one is still the login's own.
+    fn of(key: &str, outer: Option<Whose>) -> Option<Whose> {
+        let key = key.to_ascii_lowercase();
+        if key == "plan" || key == "kind" {
+            return None;
+        }
+        if key.contains("email") || key.contains("org") {
+            return Some(Whose::Whole);
+        }
+        let person = key.contains("name") || key.contains("user");
+        outer.or(person.then_some(Whose::Person))
+    }
+}
+
+/// The least letters a word of a person's name, or a login name, has to be
+/// looked for among a text's words: shorter ones are in too many.
+const NAME_LETTERS: usize = 3;
+
+/// The least letters and digits an account's whole text has to be looked
+/// for inside a text's words, not only as words of it.
+const WHOLE_INSIDE: usize = 6;
+
+/// What an auth status says of who is behind its accounts, held only while
+/// it is read: a text that repeats any of it isn't kept. Everything is
+/// compared by its letters and digits alone, in lower case, so neither
+/// spacing, punctuation nor a control character hides it.
+#[derive(Default)]
 struct Account {
-    /// Every text under an [`ACCOUNT_KEYS`] key, at any depth.
-    held: Vec<String>,
-    /// The part of each email before its `@`, a login name on its own.
-    logins: Vec<String>,
+    /// Every text of the account ([`Whose`]), at any depth.
+    whole: Vec<String>,
+    /// The words of the person's names, and each email's login name, with
+    /// and without what follows a `+`.
+    words: Vec<String>,
+    /// The login names too short to be one of [`Account::words`].
+    short_logins: Vec<String>,
 }
 
 impl Account {
     fn of(params: &Value) -> Account {
-        let mut account = Account { held: Vec::new(), logins: Vec::new() };
-        account.collect(params, false);
+        let mut account = Account::default();
+        account.collect(params, None);
         account
     }
 
-    /// Takes the texts of `value`, all of them `within` an account key.
-    fn collect(&mut self, value: &Value, within: bool) {
+    /// Takes the texts of `value`, all of them `whose` when that is said.
+    fn collect(&mut self, value: &Value, whose: Option<Whose>) {
         match value {
             Value::Object(object) => {
                 for (key, inner) in object {
-                    let named = ACCOUNT_KEYS.iter().any(|name| key.eq_ignore_ascii_case(name));
-                    self.collect(inner, within || named);
+                    self.collect(inner, Whose::of(key, whose));
                 }
             }
             Value::Array(items) => {
                 for item in items {
-                    self.collect(item, within);
+                    self.collect(item, whose);
                 }
             }
-            Value::String(text) if within => {
-                let text = text.trim().to_lowercase();
-                if let Some((login, _)) = text.split_once('@')
-                    && !login.is_empty()
-                {
-                    self.logins.push(login.to_owned());
-                }
-                if !text.is_empty() {
-                    self.held.push(text);
+            Value::String(text) => {
+                if let Some(whose) = whose {
+                    self.take(text, whose);
                 }
             }
-            Value::String(_) | Value::Null | Value::Bool(_) | Value::Number(_) => {}
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+
+    fn take(&mut self, text: &str, whose: Whose) {
+        let long = |word: &String| word.chars().filter(|c| c.is_alphabetic()).count() >= NAME_LETTERS;
+        if let Some((login, _)) = text.split_once('@') {
+            let untagged = login.split('+').next().unwrap_or(login);
+            let logins = [login, untagged].map(|login| words(login).concat());
+            let (words, short): (Vec<_>, Vec<_>) = logins.into_iter().filter(|login| !login.is_empty()).partition(long);
+            self.words.extend(words);
+            self.short_logins.extend(short);
+        }
+        let words = words(text);
+        let whole = words.concat();
+        if !whole.is_empty() {
+            self.whole.push(whole);
+        }
+        match whose {
+            Whose::Person => self.words.extend(words.into_iter().filter(long)),
+            Whose::Whole => {}
         }
     }
 
     /// Whether `text` says who is behind the account: it holds one of its
-    /// texts, is a login name, or holds something like an email address.
+    /// texts, a login name or a word of the person's name, or something
+    /// like an email address.
     fn names(&self, text: &str) -> bool {
-        let text = text.trim().to_lowercase();
         let address = text.split_whitespace().any(|word| word.split_once('@').is_some_and(|(login, host)| !login.is_empty() && !host.is_empty()));
-        address || self.held.iter().any(|held| text.contains(held.as_str())) || self.logins.contains(&text)
+        let words = words(text);
+        let all = words.concat();
+        let whole = |held: &String| spelled(&words, held) || held.chars().count() >= WHOLE_INSIDE && all.contains(held.as_str());
+        address
+            || self.whole.iter().any(whole)
+            || self.words.iter().any(|word| spelled(&words, word))
+            || self.short_logins.contains(&all)
     }
 
     /// A text of the login, bounded as the ledger keeps it: none when it is
-    /// missing, empty, not a text, or [`Account::names`] who is behind it.
+    /// missing, empty, not a text, or [`Account::names`] who is behind it,
+    /// past the bound too, so a name cut there isn't half kept.
     fn text(&self, value: Option<&Value>) -> Option<String> {
         value.and_then(Value::as_str).filter(|text| !text.trim().is_empty() && !self.names(text)).map(bounded)
     }
@@ -994,6 +1051,27 @@ impl Account {
             _ => self.text(Some(value)).map_or(AccountKind::Unstated, AccountKind::from),
         })
     }
+}
+
+/// The words of `text`, its runs of letters and digits, in lower case.
+fn words(text: &str) -> Vec<String> {
+    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_owned).collect()
+}
+
+/// Whether some of `words`, one or several in a row, spell `sought`:
+/// `example org` and `exampleorg` spell `exampleorg`, `exampleorgs` doesn't.
+fn spelled(words: &[String], sought: &str) -> bool {
+    (0..words.len()).any(|at| {
+        let mut rest = sought;
+        for word in &words[at..] {
+            match rest.strip_prefix(word.as_str()) {
+                Some("") => return true,
+                Some(more) => rest = more,
+                None => return false,
+            }
+        }
+        false
+    })
 }
 
 /// Whether `initialize` offered the quota channel: `agentCapabilities
@@ -7245,24 +7323,100 @@ pub(crate) mod tests {
     /// person's into the repository.
     #[test]
     fn the_auth_fixtures_name_no_one() {
-        fn check(value: &Value, within: bool) {
+        fn check(value: &Value, whose: Option<Whose>) {
             match value {
                 Value::Object(object) => {
                     for (key, inner) in object {
-                        check(inner, within || ACCOUNT_KEYS.iter().any(|name| key.eq_ignore_ascii_case(name)));
+                        check(inner, Whose::of(key, whose));
                     }
                 }
-                Value::Array(items) => items.iter().for_each(|item| check(item, within)),
+                Value::Array(items) => items.iter().for_each(|item| check(item, whose)),
                 Value::String(text) => {
-                    assert!(PLACEHOLDERS.contains(&text.as_str()) || !within, "an account's text isn't a placeholder");
+                    assert!(PLACEHOLDERS.contains(&text.as_str()) || whose.is_none(), "an account's text isn't a placeholder");
                     assert!(PLACEHOLDERS.contains(&text.as_str()) || !text.contains('@'), "a text outside an account holds an address");
                 }
                 Value::Null | Value::Bool(_) | Value::Number(_) => {}
             }
         }
         for text in STATUS_CAPTURES.iter().chain([&AUTH_RECONSTRUCTED]) {
-            check(&serde_json::from_str(text).unwrap(), false);
+            check(&serde_json::from_str(text).unwrap(), None);
         }
+    }
+
+    /// The label kept for `label` of an account with `account`'s fields.
+    fn label_beside(label: &str, account: Value) -> Option<String> {
+        let params = json!({"authStatus": {"kind": "account", "label": label, "account": account}});
+        let login = auth_status(&params).expect("readable");
+        assert_eq!(login.kind, AccountKind::Subscription, "the kind still says who pays");
+        login.label
+    }
+
+    /// Spec "A label that names the user in part": a login name or a word
+    /// of the name inside a longer label, a value under a key like the
+    /// account's, other spacing and punctuation, and a control character.
+    #[test]
+    fn a_label_that_holds_part_of_who_is_behind_the_account_is_dropped() {
+        let jane = || json!({"email": "jdoe@example.invalid", "name": "Jane Doe", "organization": "Example Org"});
+        for label in [
+            "jdoe",
+            "jdoe (Max)",
+            "Claude Max · JDoe",
+            "Jane's Claude Max",
+            "Claude Max for doe",
+            "JaneDoe Max",
+            "Jane\u{1} Doe",
+            "Ja\u{1}ne's Max",
+            "Example-Org",
+            "Claude Team, Example  Org",
+            "exampleorg",
+            "MyExampleOrgTeam",
+            "Exa\u{7}mple Org",
+            "jdoe @ example.invalid",
+        ] {
+            assert_eq!(label_beside(label, jane()), None, "{label:?}");
+        }
+        // A name past the bound isn't half kept.
+        assert_eq!(label_beside(&format!("{} Example Org", "x".repeat(crate::usage::MAX_TEXT - 5)), jane()), None);
+        for (key, value, label) in [
+            ("emailAddress", json!("jdoe@example.invalid"), "jdoe (Max)"),
+            ("userEmail", json!("jdoe+agents@example.invalid"), "jdoe (Max)"),
+            ("organizationName", json!("Example Org"), "Example Org Max"),
+            ("orgName", json!("Example Org"), "Example Org Max"),
+            ("displayName", json!("Jane Doe"), "Jane (Max)"),
+            ("user", json!("jdoe42"), "Max jdoe42"),
+            ("USERNAME", json!(["jdoe"]), "Max jdoe"),
+            ("user", json!({"id": 7, "handle": "jdoe"}), "Max jdoe"),
+            ("org", json!({"title": "Acme"}), "Claude Team (Acme)"),
+            // Too short to look for among a label's words, but not alone.
+            ("email", json!("jd@example.invalid"), "JD"),
+        ] {
+            assert_eq!(label_beside(label, json!({key: value.clone()})), None, "{key}: {value}, {label:?}");
+        }
+    }
+
+    /// The ordinary labels stay for an account whose words they don't hold,
+    /// even when its letters are among theirs.
+    #[test]
+    fn an_ordinary_label_stays_beside_an_unrelated_account() {
+        let accounts = [
+            json!({"email": "jdoe@example.invalid", "name": "Jane Doe", "organization": "Example Org"}),
+            // Parts of the labels' words, or across two of them.
+            json!({"email": "laud@example.invalid", "name": "Ma Dema", "organization": "Laud"}),
+            json!({"email": "ro@example.invalid", "name": "Al P", "organization": "Ax"}),
+            // An organization's words alone say little, nor does a tag.
+            json!({"email": "jdoe+claude@example.invalid", "organization": "Example Max Team", "orgName": "Free Pro API"}),
+            json!({"user": {"plan": "max", "kind": "Claude", "displayName": "Jane Doe"}}),
+            json!({"email": "", "name": " ", "organization": "--", "username": null}),
+            json!({}),
+        ];
+        for account in accounts {
+            for label in ["Claude Max", "Claude Pro", "Claude Team", "ChatGPT Free", "Anthropic API key", "AWS Bedrock", "Gateway"] {
+                assert_eq!(label_beside(label, account.clone()).as_deref(), Some(label), "{account}");
+            }
+        }
+        let stable = json!({"state": "authenticated", "accounts": [{"label": "Claude Max", "active": true, "displayName": "Jane Doe",
+            "emailAddress": "jdoe@example.invalid", "_meta": {"claudeCode": {"kind": "account", "plan": "max"}}}]});
+        assert_eq!(auth_status(&stable), login(AccountKind::Subscription, Some("max"), Some("Claude Max")));
     }
 
     /// Mutated auth statuses never panic the decoder, and none ever gives a
@@ -7298,7 +7452,7 @@ pub(crate) mod tests {
                     let texts = [login.label.as_deref(), login.plan.as_deref(), Some(login.kind.as_str())];
                     for text in texts.into_iter().flatten() {
                         assert!(text.len() <= crate::usage::MAX_TEXT, "{text}");
-                        assert!(!Account { held: Vec::new(), logins: Vec::new() }.names(text), "{text}");
+                        assert!(!Account::default().names(text), "{text}");
                     }
                 }
             }
