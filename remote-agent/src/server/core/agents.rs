@@ -1543,9 +1543,13 @@ impl<L: EventLoop> Core<L> {
         acp.others = others;
         acp.quota_offered = quota_offered;
         let logging_in = acp.logging_in();
+        // A step that only carries the total the ledger already has is never
+        // recounted: its events would give the ledger that session's title,
+        // which may be older than the newest's.
+        let stepped_with_total = matches!(input, Input::Spent(_));
         let (reply, counted) = match guarded_step(id, acp, input, now) {
             Stepped::Clean(output) => {
-                let counted = recounts(&output);
+                let counted = !stepped_with_total && recounts(&output);
                 (self.agent_apply(id, output, Delivery::Events, answers), counted)
             }
             Stepped::Faulted(output) => (self.agent_faulted(id, output, answers), false),

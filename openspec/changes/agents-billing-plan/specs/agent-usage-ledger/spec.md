@@ -20,7 +20,7 @@ The ledger SHALL stay within fixed bounds. Past them it SHALL merge its oldest d
 ## ADDED Requirements
 
 ### Requirement: A long conversation's figures stay in their month
-However long a conversation runs, the ledger SHALL count each of its figures on the UTC day it was reported while that day is in the last 90, and in that day's month after. A figure of one conversation counted under more than 512 combinations of day, model and way of paying MAY have a day's amount counted on an earlier day of the same month.
+However long a conversation runs, the ledger SHALL count each of its figures on the UTC day it was reported while that day is in the last 90, and in that day's month after. A figure of one conversation counted under more than 512 combinations of day, model and way of paying MAY have a day's amount counted on an earlier day of the same month, or under another model of it, so that a total of the last 7 or 30 days can be off while each month and the all-time totals are exact. This bounds the contributions one figure remembers; the rows of the last 90 days are never merged.
 
 #### Scenario: Two models a day
 - **WHEN** a conversation reports 1 USD billed on each of two models every day from 2026-10-15 to 2026-12-22

@@ -278,6 +278,55 @@ fn billing_a_continued_conversation_is_sent_its_total_and_listed() {
     assert_names_no_one(&dir, &mut client, &[id, next]);
 }
 
+/// Two sessions run one conversation, and the older one is retitled last:
+/// a cost it reports after its turn ended steps the other session with the
+/// new total, and that step puts no older title into the ledger, which keeps
+/// the newest.
+#[test]
+fn billing_a_session_stepped_with_a_total_never_puts_its_older_title_in_the_ledger() {
+    let (mut dir, mut client) = agent_core("billing-title", &[]);
+    let mut first = logged_in(&dir, "billing-title-first", "s1", &api_key());
+    first
+        .step("expect session/prompt")
+        .step(update(json!({"sessionUpdate": "session_info_update", "title": "First"})))
+        .step(cost("s1", 0.30))
+        .step(said("ok"))
+        .step(stop("end_turn"));
+    let gate = first.gate();
+    first.step(update(json!({"sessionUpdate": "session_info_update", "title": "Newest"}))).step(cost("s1", 0.35));
+    let (id, _) = spawned(&mut client, &mut dir, profiled(&first.write(), "Claude API"));
+    client.transcript_until(id, "is ready", ready);
+    client.prompt(id, "one").unwrap();
+    let log = client.transcript_until(id, "has its total", |log| ended(1)(log) && spent(log) == [(Billing::Billed, 300_000_000)]);
+    let cwd = log.conversation().map(|conversation| conversation.cwd.clone()).expect("the conversation");
+
+    let (mut again, _) = initialized(&dir.path, "billing-title-again", RESUME_ONLY);
+    again.step(send(&api_key())).step("expect session/resume").step("respond {}");
+    again
+        .step("expect session/prompt")
+        .step(update(json!({"sessionUpdate": "session_info_update", "title": "Second"})))
+        .step(cost("s1", 0.12))
+        .step(said("ok"))
+        .step(stop("end_turn"));
+    let spawn = client::SpawnAgent {
+        conversation: Some(client::AgentConversation { id: "s1".into(), cwd, kept: Vec::new() }),
+        ..profiled(&again.write(), "Claude API")
+    };
+    let (next, _) = spawned(&mut client, &mut dir, spawn);
+    client.transcript_until(next, "is ready", ready);
+    client.prompt(next, "two").unwrap();
+    client.transcript_until(next, "has its turn", |log| ended(1)(log) && spent(log) == [(Billing::Billed, 420_000_000)]);
+    gate.open();
+    // Its total is the last thing the core does for the cost, the stepping
+    // of the other session included.
+    client.transcript_until(next, "has the total after the cost", |log| spent(log) == [(Billing::Billed, 470_000_000)]);
+    let day = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs() / 86_400);
+    let day = u32::try_from(day).expect("a day that fits");
+    let answer = client.usage_of(client::Usage { since: Some(day - 1), conversations: true, ..client::Usage::default() }).expect("a ledger");
+    let listed = answer.listed.expect("asked for");
+    assert_eq!((listed.len(), listed[0].title.as_deref()), (1, Some("Newest")));
+}
+
 /// Spec "Continued by a process that reports none", and `AGENT_RESTART`'s
 /// `billing`: the conversation goes on in a new process with no login known,
 /// and what it costs from then on is paid for as its profile now says.

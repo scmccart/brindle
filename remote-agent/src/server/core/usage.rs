@@ -531,7 +531,9 @@ impl<L: EventLoop> Core<L> {
     /// sent, so the conversation with its total is the last one a client
     /// has. When it changed, so is each other session running the same
     /// conversation. A step this makes counts nothing and changes no title,
-    /// and finds every total already sent, so it leads to no other.
+    /// and finds every total already sent; it is never recounted
+    /// (`agent_step_answering`), so it leads to no other and puts no older
+    /// title in the ledger.
     pub(super) fn recount_spent(&mut self, id: SessionId) {
         let Some((agent, conversation)) = self.sessions.get(&id).and_then(conversation_run) else {
             return;
@@ -1005,6 +1007,75 @@ mod tests {
         assert_eq!(conversations_run([&new, &ready].into_iter()), Some(vec![("fake", "s1")]));
         let adopting = session(3, Agent::adopting());
         assert_eq!(conversations_run([&new, &ready, &adopting].into_iter()), None);
+    }
+
+    /// Spec "Idle for months", at the core: a conversation a session runs
+    /// isn't retired by the fold of a report for it, so its total, folded
+    /// again after 100 idle days, counts only the gain. It fails when the
+    /// core stops telling the ledger which conversations its sessions run
+    /// (`Core::hold_conversations`), which the ledger's own tests and
+    /// `conversations_run`'s can't see.
+    #[test]
+    fn a_core_holds_the_conversations_its_sessions_run_through_a_fold() {
+        use brindle_remote_protocol::holder::{HeldSession, SessionMeta, SpawnMode};
+
+        use crate::acp::reduce::AgentSession;
+        use crate::server::core::agents::Agent;
+        use crate::server::core::{Claim, Paths, claim};
+        use crate::server::event_loop::Loop;
+        use crate::server::platform::listen::Identity;
+
+        let temp = TempDir::new("usage-held");
+        let paths = Paths::new(temp.path()).expect("the paths");
+        let Claim::Core(lock) = claim(&paths).expect("the lock") else {
+            panic!("another core holds the lock");
+        };
+        let ev = Loop::new().expect("the loop");
+        let usage = Usage::open(temp.path(), ledger_in(&temp), 0);
+        let mut core = Core::new(ev, temp.path().to_owned(), paths, lock, "test".into(), Identity::own(), usage).expect("the core");
+        let held = HeldSession {
+            session: 1,
+            pid: 42,
+            cols: 0,
+            rows: 0,
+            exit: None,
+            meta: SessionMeta::default().to_value(),
+            truncated: false,
+            mode: SpawnMode::Pipes,
+        };
+        let (mut session, _) = Session::adopted(7, held, Instant::now()).expect("adopted");
+        let mut agent = Agent::new("/w".into(), Vec::new());
+        *agent.running().expect("not adopted") = AgentSession::ready_for_test();
+        *session.agent().expect("an agent session") = agent;
+        core.sessions.insert(1, session);
+        assert_eq!(conversations_run(core.sessions.values()), Some(vec![("fake", "s1")]));
+
+        let total = |nano| {
+            let UsageReport::Figures(turned) = turn("s1") else { unreachable!() };
+            UsageReport::Figures(FiguresReport {
+                conversation: ConversationRef { agent: "fake".into(), ..turned.conversation.clone() },
+                kind: Kind::RunTotal(RunId(0)),
+                reported: Counted::Cost {
+                    currency: Currency::new("USD").expect("a currency"),
+                    nano: Nano::new(nano),
+                    billing: brindle_transcript::Billing::Billed,
+                },
+                ..turned
+            })
+        };
+        let today = epoch_seconds();
+        core.usage.fold(1, vec![total(1_000_000_000)], None, today - 100 * 86_400);
+        // Another conversation's report is the first fold of the day, which
+        // retires the idle ones; the next of `s1`'s is the one a retired
+        // conversation would count whole.
+        core.fold_usage(1, vec![turn("other")]);
+        core.fold_usage(1, vec![total(1_500_000_000)]);
+        let ask = |since| {
+            let ToClient::UsageLedger(answer) = core.usage.answer(&asked(1, since)) else { panic!("a ledger") };
+            answer.rows.iter().filter_map(|row| row.figures.billed.get("USD")).sum::<u64>()
+        };
+        assert_eq!(ask(None), 1_500_000_000, "the first dollar isn't counted again");
+        assert_eq!(ask(Some(Day::of(today).number() - 1)), 500_000_000, "only the gain is today's");
     }
 
     /// Spec "An unreadable ledger": kept aside under another name, a new
