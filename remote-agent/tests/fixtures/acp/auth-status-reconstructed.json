@@ -1,0 +1,14 @@
+{
+  "api_key_old": {"jsonrpc": "2.0", "method": "_auth/status_update", "params": {"authStatus": {"kind": "api_key", "label": "Anthropic API key", "detail": "ANTHROPIC_API_KEY"}}},
+  "api_key": {"jsonrpc": "2.0", "method": "auth/status_update", "params": {"state": "authenticated", "accounts": [{"label": "Anthropic API key", "description": "ANTHROPIC_API_KEY", "active": true, "_meta": {"claudeCode": {"kind": "api_key", "detail": "ANTHROPIC_API_KEY"}}}]}},
+  "external_old": {"jsonrpc": "2.0", "method": "_auth/status_update", "params": {"authStatus": {"kind": "external", "label": "AWS Bedrock"}}},
+  "external": {"jsonrpc": "2.0", "method": "auth/status_update", "params": {"state": "authenticated", "accounts": [{"label": "AWS Bedrock", "active": true, "_meta": {"claudeCode": {"kind": "external"}}}]}},
+  "gateway_old": {"jsonrpc": "2.0", "method": "_auth/status_update", "params": {"authStatus": {"kind": "gateway", "label": "Gateway"}}},
+  "gateway": {"jsonrpc": "2.0", "method": "auth/status_update", "params": {"state": "authenticated", "accounts": [{"label": "Gateway", "active": true, "_meta": {"claudeCode": {"kind": "gateway"}}}]}},
+  "signed_out_old": {"jsonrpc": "2.0", "method": "_auth/status_update", "params": {"authStatus": {"kind": "none", "label": "Not signed in"}}},
+  "signed_out": {"jsonrpc": "2.0", "method": "auth/status_update", "params": {"state": "unauthenticated"}},
+  "several": {"jsonrpc": "2.0", "method": "auth/status_update", "params": {"state": "authenticated", "accounts": [
+    {"label": "Claude Pro", "active": false, "name": "Example User", "email": "user@example.invalid", "organization": "Example Org", "_meta": {"claudeCode": {"kind": "account", "plan": "pro"}}},
+    {"label": "Anthropic API key", "active": true, "name": "Example User", "email": "user@example.invalid", "organization": "Example Org", "_meta": {"claudeCode": {"kind": "api_key", "account": {"email": "user@example.invalid", "organization": "Example Org"}}}}
+  ]}}
+}
