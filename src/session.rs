@@ -1098,6 +1098,15 @@ impl RecentStore {
         }
     }
 
+    /// `host`'s directories written in full, its home directory being
+    /// `home` ([`RecentDirs::write_in_full`]).
+    pub fn write_in_full(&mut self, host: &Host, home: &str, style: PathStyle) {
+        if self.dirs.write_in_full(host, home, style) {
+            self.dirty = true;
+            self.touched = true;
+        }
+    }
+
     /// `dir` is gone, or was forgotten from the palette.
     pub fn forget(&mut self, host: &Host, dir: &str, style: PathStyle) {
         if self.dirs.forget(host, dir, style) {

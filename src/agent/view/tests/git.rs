@@ -8,7 +8,7 @@ use brindle_remote_protocol::client::{GitRepo, GitState, Head, Upstream};
 
 use super::*;
 use crate::agent::NotSent;
-use crate::server::Host;
+use crate::server::{Host, HostHome};
 
 /// A zone of the Fake profile running in `dir`, its prompt focused.
 fn in_dir(dir: &str) -> Fixture {
@@ -80,6 +80,58 @@ fn a_zone_in_a_tilde_directory_asks_about_its_conversations() {
     answer(&mut f, false, "/home/u/src/garden", repo("/home/u/src/garden", "", 2));
     assert_eq!(shown(&mut f).expect("a row").name, "Repository: main, 2 ahead, 2 changed files", "pushed");
     assert!(asked(&f).is_empty(), "one ask");
+}
+
+/// The home directory `path` said by a remote's core.
+fn home(path: &str) -> Option<HostHome> {
+    Some(HostHome::parse(path, brindle_term_core::shell_integration::PathStyle::Posix).expect("a full path"))
+}
+
+/// `agents-remote-home-paths` 4.1 and 4.3: once the zone's host says its
+/// home directory, git is asked by the directory's full path without the
+/// conversation, the breadcrumb's tooltip is that path and its text still
+/// starts with `~`, as another zone's on that host does whose directory was
+/// reported in full; a zone elsewhere is as it was.
+#[test]
+fn a_hosts_home_directory_names_a_tilde_directory_in_full() {
+    let root = |f: &Fixture| {
+        let root = f.view.read_with(f.cx, |view, _| view.crumb_root.clone()).expect("a root crumb");
+        (root.0.to_string(), root.1.to_string())
+    };
+    let pair = |shown: &str, full: &str| (shown.to_string(), full.to_string());
+    let mut f = on_a8("~/src/garden");
+    assert!(asked(&f).is_empty(), "the home isn't known yet");
+    assert_eq!(root(&f), pair("a8.invalid:~/src/garden", "~/src/garden"));
+
+    // A second zone of the app, on the same host, in a directory it reported.
+    let profile = f.cx.update(|_, cx| Settings::get(cx).config.profile("Fake").expect("the Fake profile").clone());
+    let reported = f.cx.update(|_, cx| Zone::linked_on(&a8(), &profile, None, Some(PathBuf::from("/home/u/src/api")), cx));
+    let mut reported = Fixture::over(reported, f.cx.cx.clone());
+    reported.settle();
+    assert_eq!(root(&reported), pair("a8.invalid:/home/u/src/api", "/home/u/src/api"));
+
+    *f.zone.home.borrow_mut() = home("/home/u");
+    f.feed(&[ready()]);
+    assert_eq!(asked(&f), ["/home/u/src/garden"], "asked in full, with no conversation yet");
+    assert_eq!(root(&f), pair("a8.invalid:~/src/garden", "/home/u/src/garden"));
+    reported.settle();
+    assert_eq!(root(&reported), pair("a8.invalid:~/src/api", "/home/u/src/api"), "the other zone on it");
+
+    // The conversation says the same directory: nothing more is asked, and
+    // what the core pushes for it is the zone's.
+    answer(&mut f, true, "/home/u/src/garden", repo("/home/u/src/garden", "", 1));
+    f.feed(&[conversation_in("/home/u/src/garden")]);
+    assert!(asked(&f).is_empty());
+    answer(&mut f, false, "/home/u/src/garden", repo("/home/u/src/garden", "", 3));
+    assert!(shown(&mut f).expect("a row").name.ends_with("3 changed files"));
+
+    // Only a likeness isn't under it; the home itself is `~`.
+    for (dir, text) in [("/home/user2/src", "a8.invalid:/home/user2/src"), ("/home/u", "a8.invalid:~")] {
+        let zone = f.cx.update(|_, cx| Zone::linked_on(&a8(), &profile, None, Some(PathBuf::from(dir)), cx));
+        let mut other = Fixture::over(zone, f.cx.cx.clone());
+        other.settle();
+        assert_eq!(root(&other), pair(text, dir), "known as the zone opens");
+    }
 }
 
 /// [`in_dir`], the window active and the opening's asks answered with

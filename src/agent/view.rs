@@ -74,6 +74,8 @@ use crate::agent::tool::{self, DetailPart};
 use crate::motion::{self, Motion};
 use crate::agent::transcript::{Attachment, EntryId, GoalAction, NoticeLevel, PermissionKind, PermissionOutcome, Severity};
 use crate::agent::{Agent, AgentAsk, AgentUpdate, AttachRefused};
+use crate::directory_palette::{directory_label, expand};
+use crate::server::homes::home_of;
 use crate::settings::Settings;
 use crate::links::{self, OpenError, Plan};
 use crate::terminal_view::LinkFailed;
@@ -761,15 +763,16 @@ fn measure_of(font_size_override: Option<f32>, cx: &App) -> Measure {
 
 /// The zone's directory as the breadcrumb's root says it, and its full
 /// path for the tooltip (OpenSpec change `agents-zone-breadcrumb`; the
-/// label's rules are `agents-directory-picker` decision 16's).
-fn crumb_root_of(agent: &Agent) -> Option<(SharedString, SharedString)> {
+/// label's rules are `agents-directory-picker` decision 16's, its `~` the
+/// zone's host's home as far as it is known).
+fn crumb_root_of(agent: &Agent, cx: &App) -> Option<(SharedString, SharedString)> {
     let dir = agent.directory()?.to_string_lossy().into_owned();
     let host = agent.host();
     let style = host.path_style(crate::terminal::process::LOCAL_PATH_STYLE);
-    let home = dirs::home_dir().filter(|_| host.is_local()).map(|home| home.to_string_lossy().into_owned());
+    let home = home_of(host, cx);
     let remote = (!host.is_local()).then(|| host.name());
-    let text = crate::directory_palette::directory_label(&dir, home.as_deref(), remote.as_deref(), style);
-    Some((text.into(), dir.into()))
+    let text = directory_label(&dir, home.as_deref(), remote.as_deref(), style);
+    Some((text.into(), expand(&dir, home.as_deref(), style).into()))
 }
 
 /// What of the git row the dock's width keeps, as its last prepaint
@@ -2018,7 +2021,7 @@ impl AgentView {
         footer.extend(pending_footer(agent.model().pending_options()));
         let next_change = agent.model().limits_note(now).and_then(|view| view.next_change);
         let context = agent.model().context(now).map(context_values_of);
-        let crumb_root = crumb_root_of(agent);
+        let crumb_root = crumb_root_of(agent, cx);
         // The git row's parts, worked out when the model changes so drawing
         // it builds nothing (`agents-git-status`, decision 7).
         // Its stop goes with the row; the handle stays, with its focus

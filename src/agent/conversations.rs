@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use crate::agent::spawn::{self, OpenedBy};
 use crate::config::{Config, Profile, ProfileKey, RemoteProblem};
+use crate::directory_palette::expand;
 use crate::ids::TabId;
 use crate::palette_rows::PaletteRow;
 use brindle_remote_protocol::client::{ListedConversation, RowState};
@@ -166,17 +167,23 @@ pub enum Lister {
 /// agent is ready, `from` itself when it is one (or when it is choosing: its
 /// agent is that profile's, waiting in that directory), else the one that
 /// had focus last; otherwise an agent started for it. Directories compare
-/// in the host's style, `host.path_style(local)`.
+/// in the host's style, `host.path_style(local)`, and in full: one written
+/// with `~` is under `home`, the host's home directory, once that is known
+/// (OpenSpec change `agents-remote-home-paths`).
 pub fn lister_plan(
     profile: &str,
     host: &Host,
     dir: Option<&Path>,
     from: ZoneAt,
     zones: &[ZoneFacts],
+    home: Option<&str>,
     local: PathStyle,
 ) -> Lister {
     let style = host.path_style(local);
-    let lists = |zone: &ZoneFacts| zone.of_profile(profile, host) && same_dir(zone.dir.as_deref(), dir, style);
+    let full = |dir: Option<&Path>| dir.map(|dir| PathBuf::from(expand(&dir.to_string_lossy(), home, style)));
+    let dir = full(dir);
+    let lists =
+        |zone: &ZoneFacts| zone.of_profile(profile, host) && same_dir(full(zone.dir.as_deref()).as_deref(), dir.as_deref(), style);
     if let Some(zone) = zones.iter().find(|zone| zone.at == from)
         && lists(zone)
         && matches!(zone.run, ZoneRun::Ready | ZoneRun::Choosing)
@@ -217,18 +224,14 @@ pub fn list_dir(
     Ok((host, dir))
 }
 
-/// `dir` as a palette title or a reason shows it, in `style`'s normal form
-/// (OpenSpec change `directory-normalization`): under this machine's
-/// `home` with `~` (compared as [`directory::dir_within`] compares, so
-/// without case on Windows), else as it is; `~` when there is none (the
-/// home directory on the endpoint).
+/// `dir` as a palette title or a reason shows it, as the directory palette's
+/// rows do ([`crate::directory_palette::shown`]): under `home`, the host's
+/// home directory as far as it is known, with `~`; `~` when there is none
+/// (the home directory on the endpoint).
 pub fn shown_dir(dir: Option<&Path>, home: Option<&Path>, style: PathStyle) -> String {
     let Some(dir) = dir else { return "~".into() };
-    let dir = dir.to_string_lossy();
-    if let Some(rest) = home.and_then(|home| directory::dir_within(&dir, &home.to_string_lossy(), style)) {
-        return if rest.is_empty() { "~".into() } else { format!("~/{}", rest.replace('\\', "/")) };
-    }
-    directory::normal_dir(&dir, style)
+    let home = home.map(|home| home.to_string_lossy());
+    crate::directory_palette::shown(&dir.to_string_lossy(), home.as_deref(), style)
 }
 
 /// Whether a zone shows the conversation `id` of `profile` on `host` with
@@ -629,6 +632,12 @@ impl ConversationsModel {
         }
     }
 
+    /// The directory's shown form changed to `dir`: its host said its home
+    /// directory (OpenSpec change `agents-remote-home-paths`).
+    pub fn set_dir(&mut self, dir: String) {
+        self.dir = dir;
+    }
+
     /// The palette's title (its filter's placeholder).
     pub fn title(&self) -> String {
         match self.scope {
@@ -972,7 +981,7 @@ mod tests {
         let here = facts(from, "Claude", "/src/app", ZoneRun::Ready);
         let host = Host::Local;
         let dir = Some(Path::new("/src/app/"));
-        let lister_plan = |profile, host, dir, from, zones: &[ZoneFacts]| lister_plan(profile, host, dir, from, zones, P);
+        let lister_plan = |profile, host, dir, from, zones: &[ZoneFacts]| lister_plan(profile, host, dir, from, zones, None, P);
         assert_eq!(lister_plan("claude", &host, dir, from, std::slice::from_ref(&here)), Lister::Zone(from));
         let choosing = ZoneFacts { run: ZoneRun::Choosing, ..here.clone() };
         assert_eq!(lister_plan("Claude", &host, dir, from, std::slice::from_ref(&choosing)), Lister::Zone(from));
@@ -1002,18 +1011,42 @@ mod tests {
         let api = facts(at(2, 1), "Claude", r"C:\src\api", ZoneRun::Ready);
         let pane = Some(Path::new(r"c:\src\api\"));
         let zones = std::slice::from_ref(&api);
-        assert_eq!(lister_plan("Claude", &Host::Local, pane, from, zones, W), Lister::Zone(at(2, 1)));
-        assert_eq!(lister_plan("Claude", &Host::Local, pane, from, zones, P), Lister::Chooser, "POSIX keeps case");
+        assert_eq!(lister_plan("Claude", &Host::Local, pane, from, zones, None, W), Lister::Zone(at(2, 1)));
+        assert_eq!(lister_plan("Claude", &Host::Local, pane, from, zones, None, P), Lister::Chooser, "POSIX keeps case");
         let lower = facts(at(2, 1), "Claude", "/a/b", ZoneRun::Ready);
         assert_eq!(
-            lister_plan("Claude", &Host::Local, Some(Path::new("/a/B")), from, std::slice::from_ref(&lower), P),
+            lister_plan("Claude", &Host::Local, Some(Path::new("/a/B")), from, std::slice::from_ref(&lower), None, P),
             Lister::Chooser
         );
         let dotted = facts(at(2, 1), "Claude", "/a/./b/", ZoneRun::Ready);
         assert_eq!(
-            lister_plan("Claude", &Host::Local, Some(Path::new("/a/b")), from, std::slice::from_ref(&dotted), P),
+            lister_plan("Claude", &Host::Local, Some(Path::new("/a/b")), from, std::slice::from_ref(&dotted), None, P),
             Lister::Zone(at(2, 1))
         );
+    }
+
+    /// `agents-remote-home-paths` 2.5: on a remote whose home directory is
+    /// known, a zone in `~/src` and a list for `/home/u/src` are in one
+    /// directory, whichever is written with `~`, and it shows as `~/src`;
+    /// while it isn't known they aren't, and each shows as it is written.
+    #[test]
+    fn a_remotes_directory_is_one_however_its_home_is_written() {
+        let two = parsed(TWO);
+        let remote = Host::of(&two, &two.profiles[2]).unwrap();
+        let (short, full) = ("~/src", "/home/u/src");
+        for (zone, list) in [(short, full), (full, short), (short, short)] {
+            let there = [ZoneFacts { host: remote.clone(), ..facts(at(2, 1), "Far", zone, ZoneRun::Ready) }];
+            let plan = |home| lister_plan("Far", &remote, Some(Path::new(list)), at(1, 1), &there, home, W);
+            assert_eq!(plan(Some("/home/u")), Lister::Zone(at(2, 1)), "a zone in {zone}, a list for {list}");
+            assert_eq!(plan(Some("/home/v")), if zone == list { Lister::Zone(at(2, 1)) } else { Lister::Chooser });
+            assert_eq!(plan(None), if zone == list { Lister::Zone(at(2, 1)) } else { Lister::Chooser });
+        }
+        let home = Some(Path::new("/home/u"));
+        assert_eq!((shown_dir(Some(Path::new(full)), home, P), shown_dir(Some(Path::new(short)), home, P)), (short.into(), short.into()));
+        assert_eq!((shown_dir(Some(Path::new(full)), None, P), shown_dir(Some(Path::new(short)), None, P)), (full.into(), short.into()));
+        let title = |home| ConversationsModel::new("Far", shown_dir(Some(Path::new(full)), home, P), false).title();
+        assert_eq!(title(home), "Far conversations in ~/src");
+        assert_eq!(title(None), "Far conversations in /home/u/src");
     }
 
     #[test]

@@ -815,6 +815,9 @@ pub struct Workspace {
     /// Redraws the window when the secrets' lock or warning changes
     /// (OpenSpec change `env-secrets`).
     _secrets_subscription: Option<Subscription>,
+    /// Names an open palette's directories from its host's home once the
+    /// host says it (OpenSpec change `agents-remote-home-paths`).
+    _homes_subscription: Subscription,
     /// Gives the window the app icon again when its scale changes (a move
     /// to another monitor), whose sizes follow it (`themed-app-icon`).
     _icon_scale_subscription: Subscription,
@@ -904,6 +907,10 @@ impl Workspace {
             notice_expiry: Task::ready(()),
             _notify_subscription: notify_subscription,
             _secrets_subscription: secrets_subscription,
+            _homes_subscription: cx.observe_global::<crate::server::homes::HostHomes>(|this, cx| {
+                this.directory_home_learned(cx);
+                this.conversations_home_learned(cx);
+            }),
             _icon_scale_subscription: icon_scale_subscription,
             _activation_subscription: cx.observe_window_activation(window, |this, window, cx| this.follow_shown_zones(window, cx)),
             starts,

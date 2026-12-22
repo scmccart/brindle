@@ -22,6 +22,7 @@ use crate::ids::TabId;
 use crate::palette_rows::PaletteGroup;
 use crate::picker::Palette;
 use crate::server::Host;
+use crate::server::homes::home_of;
 use crate::zone_view::{NewAgent, SplitAxis, ZoneSpec, ZoneStart, ZoneTreeView};
 
 use super::overlays::{OverlayKind, PaletteRole};
@@ -223,9 +224,12 @@ impl Workspace {
                 return;
             }
         };
+        super::directory::learn_home(&host, cx);
+        let dir = dir.map(|dir| Agent::kept(&host, dir, cx));
+        let home = home_of(&host, cx);
         let facts = self.conversation_facts(cx);
         let local = crate::terminal::process::LOCAL_PATH_STYLE;
-        let (lister, chooser) = match lister_plan(&profile.name, &host, dir.as_deref(), from, &facts, local) {
+        let (lister, chooser) = match lister_plan(&profile.name, &host, dir.as_deref(), from, &facts, home.as_deref(), local) {
             Lister::Zone(at) => {
                 let Some(agent) = self.tab_zones(at.tab).and_then(|zones| zones.read(cx).agent_of(at.zone, cx)) else {
                     return;
@@ -242,7 +246,7 @@ impl Workspace {
             }
         };
         let mut model =
-            ConversationsModel::new(profile.name.clone(), Agent::dir_shown(&host, dir.as_deref()), chooser.is_some());
+            ConversationsModel::new(profile.name.clone(), Agent::dir_shown(&host, dir.as_deref(), cx), chooser.is_some());
         model.set_open(
             facts
                 .iter()
@@ -294,6 +298,20 @@ impl Workspace {
             | Overlay::CloseConfirm { .. }
             | Overlay::LinkConfirm { .. } => None,
         }
+    }
+
+    /// A host said its home directory (OpenSpec change
+    /// `agents-remote-home-paths`): an open conversations palette on it
+    /// keeps its directory in full and names it from home.
+    pub(super) fn conversations_home_learned(&mut self, cx: &mut Context<Self>) {
+        let Some(palette) = self.conversations_palette() else { return };
+        palette.dir = palette.dir.take().map(|dir| Agent::kept(&palette.host, dir, cx));
+        palette.model.set_dir(Agent::dir_shown(&palette.host, palette.dir.as_deref(), cx));
+        let title = palette.model.title();
+        if let Some(view) = self.palette.view().cloned() {
+            view.update(cx, |view, cx| view.set_title(title, cx));
+        }
+        self.show_conversations(true, cx);
     }
 
     /// The lister's agent changed: once it can list, the first page is

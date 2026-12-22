@@ -20,6 +20,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::config::RemoteName;
+use crate::directory_palette::expand;
 use crate::server::Host;
 use crate::session::RecordedRemote;
 use brindle_term_core::directory::{normal_dir, same_dir};
@@ -104,6 +105,24 @@ impl RecentDirs {
             self.hosts.remove(at);
         }
         removed
+    }
+
+    /// `host`'s directories in full, now that its home directory is known
+    /// to be `home` (OpenSpec change `agents-remote-home-paths`, decision
+    /// 4): one recorded with `~` is written out, and the first of two that
+    /// are one then kept. True when the list changed.
+    pub fn write_in_full(&mut self, host: &Host, home: &str, style: PathStyle) -> bool {
+        let Some(entry) = self.hosts.iter_mut().find(|entry| entry.is(host)) else { return false };
+        let mut dirs: Vec<String> = Vec::new();
+        for dir in &entry.dirs {
+            let dir = expand(dir, Some(home), style);
+            if !dirs.iter().any(|known| same_dir(known, &dir, style)) {
+                dirs.push(dir);
+            }
+        }
+        let changed = dirs != entry.dirs;
+        entry.dirs = dirs;
+        changed
     }
 
     /// `host`'s directories, most recent first.
@@ -240,6 +259,24 @@ mod tests {
         recent.record(&Host::Local, "/", POSIX);
         recent.record(&Host::Local, "//", POSIX);
         assert_eq!(recent.for_host(&Host::Local), ["/", "/a/b"]);
+    }
+
+    /// `agents-remote-home-paths` decision 4: a directory recorded with `~`,
+    /// before its host said its home or by an earlier build, is the one
+    /// recorded in full once the home is known; only that host's are.
+    #[test]
+    fn a_tilde_directory_is_written_in_full_once_the_home_is_known() {
+        let mut recent = RecentDirs::default();
+        recent.record(&ssh("B9"), "~/src", POSIX);
+        for dir in ["/home/u/src/api", "/srv/app", "~/src/api", "~/notes"] {
+            recent.record(&ssh("A8"), dir, POSIX);
+        }
+        assert_eq!(recent.for_host(&ssh("A8")), ["~/notes", "~/src/api", "/srv/app", "/home/u/src/api"]);
+        assert!(recent.write_in_full(&ssh("A8"), "/home/u", POSIX));
+        assert_eq!(recent.for_host(&ssh("A8")), ["/home/u/notes", "/home/u/src/api", "/srv/app"]);
+        assert!(!recent.write_in_full(&ssh("A8"), "/home/u", POSIX), "nothing left to write");
+        assert!(!recent.write_in_full(&ssh("C1"), "/home/u", POSIX), "no such host");
+        assert_eq!(recent.for_host(&ssh("B9")), ["~/src"]);
     }
 
     #[test]

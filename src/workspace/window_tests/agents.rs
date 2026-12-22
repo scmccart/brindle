@@ -14,7 +14,6 @@ use std::sync::Arc;
 use brindle_remote_protocol::client::SessionInfo;
 
 use super::Window;
-use crate::agent::Agent;
 use crate::agent::model::ChatModel;
 use crate::agent::sink::Sink;
 use crate::agent::spawn::{self, AgentSpawnRequest, OpenedBy};
@@ -469,7 +468,8 @@ fn shaped(asked: &NewAgent, request: AgentSpawnRequest) -> (ChatModel, AgentSpaw
     match asked {
         NewAgent::Spawn { first, .. } => (ChatModel::new(name, first.clone()), request, directory),
         NewAgent::Choosing { first, launch, .. } => {
-            let shown = Agent::dir_shown(&host, directory.as_deref());
+            let home = dirs::home_dir().filter(|_| host.is_local());
+            let shown = crate::agent::conversations::shown_dir(directory.as_deref(), home.as_deref(), host.path_style(local));
             (ChatModel::choosing(name, first.clone(), *launch, shown), request.choosing(), directory)
         }
         NewAgent::Chosen { dir, .. } => {
@@ -2986,6 +2986,98 @@ fn the_home_row_starts_at_home_and_a_recent_row_starts_there_and_is_kept() {
     assert_eq!((std::fs::canonicalize(dir).ok(), host), (Some(there.clone()), &Host::Local));
     assert_eq!(f.w.tabs().0, tabs.0 + 2, "the second tab opened");
     assert_eq!(f.recent().len(), 1, "the directory is kept once, first: {:?}", f.recent());
+}
+
+/// A config whose agent profile `Fake` runs on the remote `name`, an SSH
+/// host nothing reaches.
+fn fake_on_remote(name: &str) -> String {
+    format!("{FAKE_PROFILE}remote = \"{name}\"\n\n[remotes.{name}]\ntype = \"ssh\"\nhost = \"{name}.invalid\"\n")
+}
+
+/// The host the config's profile `Fake` runs on.
+fn fakes_host(cx: &gpui::App) -> Host {
+    let config = Workspace::settings(cx);
+    Host::of(config, config.profile("Fake").expect("the Fake profile")).expect("its host")
+}
+
+/// `agents-remote-home-paths` 4.2, the scenarios "Learned while the palette
+/// is open" and "One directory recorded two ways": the palette for a remote
+/// opens before the remote answers, listing its directories as they were
+/// recorded; the lookup's answer brings the home directory, and the rows
+/// read `~/…`, one directory's two rows one, the highlighted one still
+/// highlighted. Enter starts the agent in the full path, and the next
+/// palette has them at once.
+#[test]
+fn a_remotes_home_learned_from_the_lookup_shows_in_the_open_palette() {
+    use crate::server::client::fake_core::FakeRemote;
+    use brindle_remote_protocol::client::Dirs;
+    let mut f = FakeAgents::with_terminal_tab(&fake_on_remote("learns-home"));
+    let host = f.w.cx.update(|_, cx| fakes_host(cx));
+    let remote = FakeRemote::at(&host);
+    f.w.ws.update_in(f.w.cx, |_, _, cx| {
+        for dir in ["/srv/app", "/home/u/src/api", "~/src/api", "/home/u/notes"] {
+            crate::workspace::directory::record_dir(&host, Path::new(dir), cx);
+        }
+    });
+    let recent = |f: &mut FakeAgents| {
+        f.w.ws.read_with(f.w.cx, |_, cx| cx.global::<crate::session::RecentStore>().for_host(&host).to_vec())
+    };
+    // Opened and moved down in, with no turn for the lookup yet.
+    let open = |f: &mut FakeAgents| {
+        f.w.ws.update_in(f.w.cx, |ws, window, cx| {
+            let profile = Workspace::settings(cx).profile_index("Fake").expect("the Fake profile");
+            ws.launch(LaunchRequest::profile(profile), window, cx);
+        });
+    };
+    let highlighted = |f: &mut FakeAgents| {
+        let (header, rows) = f.w.palette_list().expect("the palette is open");
+        let at: usize = header.rsplit("highlighted=").next().and_then(|at| at.parse().ok()).expect("a highlighted row");
+        super::label(&rows[at]).to_string()
+    };
+    open(&mut f);
+    assert_eq!(f.directory_labels(), ["/home/u/notes", "~/src/api", "/home/u/src/api", "/srv/app", "~"], "before it answers");
+    for _ in 0..2 {
+        let down = crate::actions::action_by_name("list_down").expect("list_down");
+        f.w.cx.update(|window, cx| window.dispatch_action(down, cx));
+    }
+    assert_eq!(highlighted(&mut f), "/home/u/src/api");
+
+    let _far = remote.answers(Some("/home/u"), |asked| Dirs {
+        checked: asked.check.iter().map(|dir| Some(dir.replace('~', "/home/u"))).collect(),
+        ..Default::default()
+    });
+    f.w.settle();
+    assert_eq!(f.directory_labels(), ["~/notes", "~/src/api", "/srv/app", "~"]);
+    assert_eq!(highlighted(&mut f), "~/src/api", "still that directory");
+    f.w.action("list_confirm");
+    let asked = f.starts.take_agents();
+    let [NewAgent::Chosen { dir, .. }] = asked.as_slice() else { panic!("one chosen start: {asked:?}") };
+    assert_eq!(dir, Path::new("/home/u/src/api"));
+    assert_eq!(recent(&mut f), ["/home/u/src/api", "/home/u/notes", "/srv/app"], "recorded in full, once");
+
+    open(&mut f);
+    assert_eq!(f.directory_labels(), ["~/src/api", "~/notes", "/srv/app", "~"], "known as the next one opens");
+}
+
+/// `agents-remote-home-paths` 4.3: the conversations palette asked from a
+/// zone on a remote names its directory as it is known, and from the
+/// remote's home once the remote says it.
+#[test]
+fn the_conversations_palette_names_a_remotes_directory_from_its_home() {
+    let mut f = FakeAgents::making(&fake_on_remote("lists-home"), |asked, cx| {
+        let (host, dir) = (fakes_host(cx), PathBuf::from("/home/u/src/api"));
+        Zone::linked_on(&host, asked.profile(), asked.first().cloned(), Some(dir), cx)
+    });
+    f.w.launch_agent("Fake", "hi");
+    f.feed(0, &[ready()]);
+    f.w.action("agent_conversations");
+    let line = f.w.conversations_line().expect("the conversations palette");
+    assert!(line.contains("dir=\"/home/u/src/api\""), "{line}");
+    *f.zones.borrow()[0].home.borrow_mut() =
+        crate::server::HostHome::parse("/home/u", brindle_term_core::shell_integration::PathStyle::Posix);
+    f.feed(0, &[added(1, user("hi"))]);
+    let line = f.w.conversations_line().expect("still open");
+    assert!(line.contains("dir=\"~/src/api\""), "{line}");
 }
 
 /// A profile with a `cwd` is its own answer: no palette, the start is

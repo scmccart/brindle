@@ -1458,7 +1458,11 @@ default, forgets it), and home (named: your home directory here, `~` on a
 remote, never the profile's or the remote's `cwd`). Type a path to list its folders (on the agent's
 own host, so over SSH they are the remote's), Tab completes what they share,
 and Enter starts the agent there; a path that isn't a directory can't be
-chosen. Escape starts nothing. `brindle agent`, a profile with a `cwd`, a
+chosen. A directory under the host's home shows with `~`, on this machine and
+on a remote alike, here, in the zone's breadcrumb (whose tooltip has the full
+path), and in the conversations palette; a remote's full paths show whole until
+it is connected, and while its terminal server is from before it said its home
+directory. Escape starts nothing. `brindle agent`, a profile with a `cwd`, a
 restore, and a split on the same host (which keeps the zone's directory) never
 ask. The zone shows its directory beside the context meter.
 

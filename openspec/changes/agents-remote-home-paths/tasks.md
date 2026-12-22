@@ -14,8 +14,8 @@ Before starting:
 - [x] 2.1 Write the failing test first: a zone in `~/src/garden` with a conversation in `/home/u/src/garden` asks git about the latter. Then add `git_dir` (`src/agent/model/git.rs`, decision 1). Verify with a table test over decision 1's rows for POSIX and Windows styles.
 - [x] 2.2 Add `HostHome` with its parsing constructor. Verify with unit tests: absolute POSIX and Windows paths kept in normal form; relative, empty, and over-long ones refused.
 - [x] 2.3 Add `expand` beside `shown` (`src/directory_palette.rs`) as inverses (decision 4). Verify with unit tests: `~`, `~/a`, `/home/u`, `/home/user2`, a trailing separator, and `C:\Users\u` in another case.
-- [ ] 2.4 Give `DirectoryModel` the host's home, settable while open: rows shown with `~`, recents deduplicated by expanded path, `Folder` and typed rows confirming the full path, Tab completing to the `~` form, and the highlight kept by directory (decisions 4 and 5). Verify with unit tests for each, and with home unknown a typed `~/src/api` confirming as typed.
-- [ ] 2.5 Make `conversations::shown_dir`, `list_dir`, `lister_plan`, and `open_plan`'s callers compare and show with the host's home. Verify with unit tests: a zone in `~/src` and a list for `/home/u/src` on one remote are the same directory.
+- [x] 2.4 Give `DirectoryModel` the host's home, settable while open: rows shown with `~`, recents deduplicated by expanded path, `Folder` and typed rows confirming the full path, Tab completing to the `~` form, and the highlight kept by directory (decisions 4 and 5). Verify with unit tests for each, and with home unknown a typed `~/src/api` confirming as typed.
+- [x] 2.5 Make `conversations::shown_dir`, `list_dir`, `lister_plan`, and `open_plan`'s callers compare and show with the host's home. Verify with unit tests: a zone in `~/src` and a list for `/home/u/src` on one remote are the same directory.
 
 ## 3. Helper and client
 
@@ -24,12 +24,12 @@ Before starting:
 
 ## 4. App
 
-- [ ] 4.1 Use `git_dir` in `git_trigger` and `git_follow_dir`, and call the latter when the home arrives. Verify with a GPUI window test on the fake agents: a zone started in `~/src/garden` sends no `GIT_STATUS` before its conversation, then one for the full path, and takes a pushed state for it.
-- [ ] 4.2 Bring the home back with the palette's lookup and give it to the open model (`src/workspace/directory.rs`). Verify with a `Workspace` window test: the palette opens before the host answers, then its row changes to `~/…`, still highlighted.
-- [ ] 4.3 Show a remote's directories with `~` in the breadcrumb (`Breadcrumb` and its `Tooltip`, the full path in the latter), the conversations palette's title, and the reasons. Verify with view tests of `crumb_root_of` and the palette's title for local, remote with home, and remote without.
+- [x] 4.1 Use `git_dir` in `git_trigger` and `git_follow_dir`, and call the latter when the home arrives. Verify with a GPUI window test on the fake agents: a zone started in `~/src/garden` sends no `GIT_STATUS` before its conversation, then one for the full path, and takes a pushed state for it.
+- [x] 4.2 Bring the home back with the palette's lookup and give it to the open model (`src/workspace/directory.rs`). Verify with a `Workspace` window test: the palette opens before the host answers, then its row changes to `~/…`, still highlighted.
+- [x] 4.3 Show a remote's directories with `~` in the breadcrumb (`Breadcrumb` and its `Tooltip`, the full path in the latter), the conversations palette's title, and the reasons. Verify with view tests of `crumb_root_of` and the palette's title for local, remote with home, and remote without.
 
 ## 5. Docs and checks
 
-- [ ] 5.1 Update `README.md`'s directory palette text and `docs/code-map.md`'s protocol, client, and directory entries.
+- [x] 5.1 Update `README.md`'s directory palette text and `docs/code-map.md`'s protocol, client, and directory entries.
 - [ ] 5.2 Run `cargo test --workspace`, clippy as CI does, and the existing e2e cases for the directory palette and git state. No new e2e case: the window and real-process tests cover it.
 - [ ] 5.3 Manual, by the user: on A8, pick `~/src/garden` from the list and check that the branch shows and the breadcrumb reads `A8:~/src/garden`.
