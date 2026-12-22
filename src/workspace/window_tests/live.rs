@@ -219,8 +219,20 @@ impl Live {
     #[cfg(windows)]
     fn until_titled(&mut self, title: &str) {
         let want = format!("\"{title}\" (active)");
+        let program = self.w.terminal().read_with(self.w.cx, |t, _| t.detection_root());
+        // The processes under the tab's program, printed as they change
+        // (shown only when the test fails): a look of this test's own, just
+        // after the tick's.
+        let mut seen = String::new();
         self.until(&format!("the tab titled {title:?}"), |s| {
             s.tick();
+            if let Some(root) = program {
+                let tree = crate::terminal::process::tree_under(root);
+                if tree != seen {
+                    eprintln!("waiting for {title:?}, under the tab's program:\n{tree}");
+                    seen = tree;
+                }
+            }
             s.w.line("tab 1").as_deref() == Some(want.as_str())
         });
     }
