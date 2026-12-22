@@ -53,8 +53,7 @@ once with Brindle already open (the tree starts when it connects).
 - [ ] Settings: the tab is read as `Settings`; its sections are the
       buttons of a list, each with its place (`3 of 7`), the shown one
       selected; choosing Fonts selects its button and the main region is
-      read as `Fonts`; the header's trigger is read as `Toggle Sidebar`
-      and ctrl-shift-b announces the list collapsing and returning.
+      read as `Fonts`; the header's trigger is read as `Toggle Sidebar`.
       Tabbing through the fields reads each by its
       label; on Clipboard, `Copy on select` is a switch reading on or off,
       and `Right-click pastes` reads its note.
