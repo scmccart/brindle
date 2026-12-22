@@ -69,7 +69,7 @@ fn a_failed_wait_reports_the_session_the_agents_script_and_the_logs() {
     let messages = report.split("--- last messages received\n").nth(1).expect(&report);
     assert!(messages.contains(" Spawned(") && messages.contains(" Transcript("), "{report}");
     assert!(
-        report.contains(&format!("session {id}: agent Ready {{ name: Some(\"fake\"), version: Some(\"1.0\") }}")),
+        report.contains(&format!("session {id}: agent Ready {{ name: Some(\"fake\"), version: Some(\"1.0\"), steering: false }}")),
         "{report}"
     );
     assert!(report.contains("report.received.jsonl ("), "{report}");
