@@ -9,10 +9,11 @@
 use brindle_remote_protocol::RequestId;
 use brindle_remote_protocol::client::{GitRepo, GitState, Head};
 use brindle_term_core::directory::same_dir;
-use brindle_term_core::shell_integration::PathStyle;
+use brindle_term_core::shell_integration::{PathStyle, is_absolute_path};
 
 use super::limits::EpochSeconds;
 use super::{NotSent, ReplyError};
+use crate::directory_palette::expand;
 
 /// What makes a zone ask for its directory's git state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,6 +172,16 @@ impl GitWatch {
         let (dir, style) = self.dir.as_ref()?;
         GitView::of(&self.shown, self.last_repo.as_ref(), dir, *style)
     }
+}
+
+/// The directory a zone asks its host's git state of, in full (OpenSpec
+/// change `agents-remote-home-paths`, decision 1): the core takes only an
+/// absolute path, answers under it, and pushes under the conversation's.
+/// The `zone`'s own directory, its `~` the host's `home`; its
+/// `conversation`'s when that isn't known yet, or the zone has none;
+/// `None`, nothing asked, while neither is a full path.
+pub fn git_dir(zone: Option<&str>, conversation: Option<&str>, home: Option<&str>, style: PathStyle) -> Option<String> {
+    [zone, conversation].into_iter().flatten().map(|dir| expand(dir, home, style)).find(|dir| is_absolute_path(dir, style))
 }
 
 /// What a badge of the row says.
@@ -515,6 +526,42 @@ mod tests {
         assert_eq!(watch.trigger(Trigger::Opened, Some(dir), POSIX, true).as_deref(), Some(dir));
         watch.sent(Ok(1));
         watch
+    }
+
+    /// `agents-remote-home-paths` decision 1's table, in both styles: git is
+    /// asked only of a full path.
+    #[test]
+    fn git_is_asked_of_the_zones_directory_in_full_else_its_conversations() {
+        // The zone's directory, its conversation's, the home, and what is asked.
+        type Case = (Option<&'static str>, Option<&'static str>, Option<&'static str>, Option<&'static str>);
+        let posix: [Case; 9] = [
+            // Absolute: it, in its normal form, whatever else is known.
+            (Some("/srv/app/"), Some("/srv/link"), Some("/home/u"), Some("/srv/app")),
+            // `~`, the home known: expanded.
+            (Some("~"), None, Some("/home/u"), Some("/home/u")),
+            (Some("~/src/garden"), Some("/mnt/garden"), Some("/home/u"), Some("/home/u/src/garden")),
+            // `~`, the home unknown: the conversation's, once it has one.
+            (Some("~/src/garden"), Some("/home/u/src/garden"), None, Some("/home/u/src/garden")),
+            (Some("~"), None, None, None),
+            // None: the conversation's.
+            (None, Some("/home/u/src"), None, Some("/home/u/src")),
+            // Neither in full: nothing is asked.
+            (Some("~/src"), Some("~/src"), None, None),
+            (Some("src"), None, Some("/home/u"), None),
+            (None, None, Some("/home/u"), None),
+        ];
+        let windows: [Case; 4] = [
+            (Some("c:/src/api/"), None, None, Some(r"C:\src\api")),
+            (Some(r"~\src"), None, Some(r"C:\Users\u"), Some(r"C:\Users\u\src")),
+            (Some("~/src"), Some(r"C:\Users\u\src"), None, Some(r"C:\Users\u\src")),
+            (Some("/srv/app"), None, None, None),
+        ];
+        for (style, cases) in [(POSIX, &posix[..]), (WINDOWS, &windows[..])] {
+            for &(zone, conversation, home, asked) in cases {
+                let got = git_dir(zone, conversation, home, style);
+                assert_eq!(got.as_deref(), asked, "{zone:?} with {conversation:?}, home {home:?}, {style:?}");
+            }
+        }
     }
 
     #[test]

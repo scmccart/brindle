@@ -211,16 +211,36 @@ fn is_sep(style: PathStyle, c: char) -> bool {
 /// absolute path in the host's style. Other text only filters.
 pub fn typed(text: &str, style: PathStyle) -> Option<String> {
     let text = text.trim();
-    let tilde = text == "~" || text.strip_prefix('~').is_some_and(|rest| rest.starts_with(|c| is_sep(style, c)));
-    (tilde || is_absolute_path(text, style)).then(|| text.to_string())
+    (below_tilde(text, style).is_some() || is_absolute_path(text, style)).then(|| text.to_string())
 }
 
-/// `dir` as a row shows it, in the host's normal form: under `home` with
-/// `~` ([`dir_within`], so without case on Windows), else as it is.
-fn shown(dir: &str, home: Option<&str>, style: PathStyle) -> String {
+/// What follows the `~` of a path written with it (`""` for `~`, `/src`
+/// for `~/src`), or `None` for any other path (`~user/src` too).
+fn below_tilde(path: &str, style: PathStyle) -> Option<&str> {
+    path.strip_prefix('~').filter(|rest| rest.is_empty() || rest.starts_with(|c| is_sep(style, c)))
+}
+
+/// `dir` in full and in the host's normal form, as it is kept and compared
+/// (OpenSpec change `agents-remote-home-paths`, decision 4): one written
+/// with `~` is under `home`, the host's home directory, and stays as
+/// written while that isn't known.
+pub fn expand(dir: &str, home: Option<&str>, style: PathStyle) -> String {
+    match below_tilde(dir, style).and_then(|rest| Some(format!("{}{}{rest}", home?, sep(style)))) {
+        Some(full) => normal_dir(&full, style),
+        None => normal_dir(dir, style),
+    }
+}
+
+/// `dir` as it is shown, [`expand`]'s inverse: in the host's normal form,
+/// and under `home`, the host's home directory, with `~` ([`dir_within`],
+/// so without case on Windows), its names apart by `/` on either style.
+pub fn shown(dir: &str, home: Option<&str>, style: PathStyle) -> String {
     match home.and_then(|home| dir_within(dir, home, style)) {
         Some(rest) if rest.is_empty() => "~".to_string(),
-        Some(rest) => format!("~/{}", rest.replace('\\', "/")),
+        Some(rest) => match style {
+            PathStyle::Posix => format!("~/{rest}"),
+            PathStyle::Windows => format!("~/{}", rest.replace('\\', "/")),
+        },
         None => normal_dir(dir, style),
     }
 }
@@ -703,6 +723,49 @@ mod tests {
                 partial,
             }),
         }
+    }
+
+    /// `agents-remote-home-paths` decision 4: [`expand`] and [`shown`] are
+    /// each other's inverse, in either style, for the home itself, what is
+    /// under it, what only starts like it, and what is elsewhere.
+    #[test]
+    fn a_directory_is_kept_in_full_and_shown_from_home() {
+        // As written, in full, and as shown.
+        let posix = [
+            ("~", "/home/u", "~"),
+            ("~/", "/home/u", "~"),
+            ("~/a", "/home/u/a", "~/a"),
+            ("~/a//b/", "/home/u/a/b", "~/a/b"),
+            ("/home/u", "/home/u", "~"),
+            ("/home/u/", "/home/u", "~"),
+            ("/home/u/a", "/home/u/a", "~/a"),
+            (r"/home/u/a\b", r"/home/u/a\b", r"~/a\b"),
+            ("/home/user2", "/home/user2", "/home/user2"),
+            ("/srv/app/", "/srv/app", "/srv/app"),
+            ("~user/a", "~user/a", "~user/a"),
+        ];
+        let windows = [
+            ("~", r"C:\Users\u", "~"),
+            (r"~\a\b", r"C:\Users\u\a\b", "~/a/b"),
+            ("~/a/b", r"C:\Users\u\a\b", "~/a/b"),
+            (r"C:\Users\u\", r"C:\Users\u", "~"),
+            (r"C:\Users\user2", r"C:\Users\user2", r"C:\Users\user2"),
+            ("d:/work/", r"D:\work", r"D:\work"),
+        ];
+        for (style, home, cases) in [(POSIX, "/home/u", &posix[..]), (WINDOWS, r"C:\Users\u", &windows[..])] {
+            for &(dir, full, short) in cases {
+                assert_eq!(expand(dir, Some(home), style), full, "{dir} in full");
+                assert_eq!(shown(full, Some(home), style), short, "{full} shown");
+                assert_eq!(expand(short, Some(home), style), full, "{short} back in full");
+            }
+        }
+        // Case doesn't matter on Windows, in the home either.
+        assert_eq!(shown(r"c:\users\U\Src", Some(r"C:\Users\u"), WINDOWS), "~/Src");
+        // While the home isn't known, `~` stays and a full path is shown whole.
+        assert_eq!(expand("~/src/", None, POSIX), "~/src");
+        assert_eq!(shown("/home/u/src", None, POSIX), "/home/u/src");
+        // A home that is the root.
+        assert_eq!((expand("~/etc", Some("/"), POSIX), shown("/etc", Some("/"), POSIX)), ("/etc".into(), "~/etc".into()));
     }
 
     /// `profiles-ask-directory` 2.4: a profile that sets a `cwd` and asks

@@ -8,6 +8,7 @@ use brindle_remote_protocol::client::{GitRepo, GitState, Head, Upstream};
 
 use super::*;
 use crate::agent::NotSent;
+use crate::server::Host;
 
 /// A zone of the Fake profile running in `dir`, its prompt focused.
 fn in_dir(dir: &str) -> Fixture {
@@ -27,6 +28,58 @@ fn activate(f: &mut Fixture) {
     f.cx.deactivate_window();
     f.cx.update(|window, _| window.activate_window());
     f.settle();
+}
+
+/// The remote `A8`, which no connection reaches.
+fn a8() -> Host {
+    let target = crate::config::RemoteTarget::Ssh {
+        host: "a8.invalid".into(),
+        user: None,
+        port: None,
+        identity_file: None,
+        ssh_args: Vec::new(),
+    };
+    Host::named("A8", target)
+}
+
+/// [`in_dir`], on the remote [`a8`].
+fn on_a8(dir: &str) -> Fixture {
+    let mut app = app();
+    set_config(FAKE_PROFILE, &mut app);
+    let profile = app.update(|cx| Settings::get(cx).config.profile("Fake").expect("the Fake profile").clone());
+    let zone = app.update(|cx| Zone::linked_on(&a8(), &profile, None, Some(PathBuf::from(dir)), cx));
+    let mut f = Fixture::over(zone, app);
+    f.settle();
+    f
+}
+
+/// The agent's conversation, in directory `cwd` of its host.
+fn conversation_in(cwd: &str) -> Event {
+    let Event::Conversation { conversation } = super::conversation(crate::agent::transcript::Continuation::Neither) else {
+        unreachable!("a conversation")
+    };
+    Event::Conversation { conversation: crate::agent::transcript::Conversation { cwd: cwd.into(), ..conversation } }
+}
+
+/// `agents-remote-home-paths` decision 1, on a host that hasn't said its
+/// home directory (a terminal server from before it did): a zone in
+/// `~/src/garden` asks nothing it can't name in full, so never shows `git
+/// error`, and asks about its conversation's directory once it is known;
+/// what the core pushes for that directory is the zone's.
+#[test]
+fn a_zone_in_a_tilde_directory_asks_about_its_conversations() {
+    let mut f = on_a8("~/src/garden");
+    activate(&mut f);
+    assert!(asked(&f).is_empty(), "not before the conversation says the full path");
+    assert!(shown(&mut f).is_none());
+
+    f.feed(&[conversation_in("/home/u/src/garden"), ready()]);
+    assert_eq!(asked(&f), ["/home/u/src/garden"]);
+    answer(&mut f, true, "/home/u/src/garden", repo("/home/u/src/garden", "", 1));
+    assert_eq!(shown(&mut f).expect("a row").name, "Repository: main, 2 ahead, 1 changed file");
+    answer(&mut f, false, "/home/u/src/garden", repo("/home/u/src/garden", "", 2));
+    assert_eq!(shown(&mut f).expect("a row").name, "Repository: main, 2 ahead, 2 changed files", "pushed");
+    assert!(asked(&f).is_empty(), "one ask");
 }
 
 /// [`in_dir`], the window active and the opening's asks answered with

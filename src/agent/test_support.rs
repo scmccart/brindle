@@ -472,10 +472,16 @@ impl Zone {
     /// zone's command, the one a terminal login runs again, is the
     /// profile's.
     pub fn linked(profile: &Profile, first: Option<FirstPrompt>, directory: Option<PathBuf>, cx: &mut App) -> Self {
-        let profile = profile.clone();
+        Self::linked_on(&Host::Local, profile, first, directory, cx)
+    }
+
+    /// As [`Zone::linked`], on `host`.
+    pub fn linked_on(host: &Host, profile: &Profile, first: Option<FirstPrompt>, directory: Option<PathBuf>, cx: &mut App) -> Self {
+        let (host, profile) = (host.clone(), profile.clone());
         let mut zone = Self::assembled(cx, move |feed, requests, connect, cx| {
             let model = ChatModel::new(profile.name.clone(), first);
-            linked(model, feed, Box::new(requests), &profile, directory, connect, cx)
+            let requests = Ok(Box::new(requests) as Box<dyn Requests>);
+            Agent::linked(model, feed, requests, &profile, &host, directory, connect, cx)
         });
         zone.sink.running();
         zone

@@ -2595,22 +2595,32 @@ impl Agent {
         cx.notify();
     }
 
+    /// The full path the zone's git state is asked by ([`model::git_dir`]),
+    /// `None` while its host can't be given one yet.
+    fn git_dir(&self) -> Option<String> {
+        let home = dirs::home_dir().filter(|_| self.host.is_local()).map(|home| home.to_string_lossy().into_owned());
+        let zone = self.directory.as_ref().map(|dir| dir.to_string_lossy());
+        let conversation = self.model.conversation().map(|conversation| conversation.cwd.as_str());
+        model::git_dir(zone.as_deref(), conversation, home.as_deref(), self.host.path_style(LOCAL_PATH_STYLE))
+    }
+
     /// A trigger of the zone's git ask ([`model::GitWatch`]): sent when the
-    /// watch says so, for the zone's directory in its host's path style,
-    /// only while the link is up.
+    /// watch says so, for the zone's directory in full and in its host's
+    /// path style, only while the link is up.
     fn git_trigger(&mut self, trigger: model::GitTrigger, cx: &App) {
         let style = self.host.path_style(LOCAL_PATH_STYLE);
-        let dir = self.zone_dir().map(|dir| dir.to_string_lossy().into_owned());
+        let dir = self.git_dir();
         let connected = self.model.link() == Link::Up;
         if let Some(dir) = self.model.git_mut().trigger(trigger, dir.as_deref(), style, connected) {
             self.ask_git(dir, cx);
         }
     }
 
-    /// [`model::GitTrigger::DirectoryChanged`] when the zone's directory
-    /// isn't the one its git watch knows.
+    /// [`model::GitTrigger::DirectoryChanged`] when the directory git is
+    /// asked of isn't the one its watch knows: the zone's changed, or its
+    /// full path is known now.
     fn git_follow_dir(&mut self, cx: &App) {
-        let dir = self.zone_dir().map(|dir| dir.to_string_lossy().into_owned());
+        let dir = self.git_dir();
         if dir.as_deref().is_some_and(|dir| self.model.git().moved(dir)) {
             self.git_trigger(model::GitTrigger::DirectoryChanged, cx);
         }
