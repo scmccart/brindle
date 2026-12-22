@@ -710,10 +710,24 @@ impl Agent {
     /// decision 8): the server starts it there or refuses, never in the
     /// home directory instead, and the zone says why.
     pub fn spawn_in(profile: &Profile, host: &Host, dir: PathBuf, remembered: &[RememberedValue], cx: &mut Context<Self>) -> Self {
+        let connect = server_connect(crate::server::LocalServer::get(cx).clone());
+        Self::spawn_in_through(connect, profile, host, dir, remembered, cx)
+    }
+
+    /// [`Agent::spawn_in`] over `connect`, which starts the session.
+    fn spawn_in_through(
+        connect: Connect,
+        profile: &Profile,
+        host: &Host,
+        dir: PathBuf,
+        remembered: &[RememberedValue],
+        cx: &mut Context<Self>,
+    ) -> Self {
         let model = ChatModel::new(profile.name.clone(), None);
         let text = dir.to_string_lossy().into_owned();
         let starting = Starting { remembered, launch: &[] };
-        Self::spawned(model, profile, host, Some(dir), OpenedBy::Window, starting, move |request| request.required(text), cx)
+        let shape = move |request: AgentSpawnRequest| request.required(text);
+        Self::spawned_through(connect, model, profile, host, Some(dir), OpenedBy::Window, starting, shape, cx)
     }
 
     /// Starts an agent of `profile` that chooses (OpenSpec change
@@ -735,6 +749,23 @@ impl Agent {
         remembered: &[RememberedValue],
         cx: &mut Context<Self>,
     ) -> Self {
+        let connect = server_connect(crate::server::LocalServer::get(cx).clone());
+        Self::spawn_choosing_through(connect, profile, host, cwd, opened, first, launch, remembered, cx)
+    }
+
+    /// [`Agent::spawn_choosing`] over `connect`, which starts the session.
+    #[allow(clippy::too_many_arguments, reason = "the profile, host and directory, what the launch asked, and the link")]
+    fn spawn_choosing_through(
+        connect: Connect,
+        profile: &Profile,
+        host: &Host,
+        cwd: ChoosingDir,
+        opened: OpenedBy,
+        first: Option<FirstPrompt>,
+        launch: Option<LaunchChoice>,
+        remembered: &[RememberedValue],
+        cx: &mut Context<Self>,
+    ) -> Self {
         let home = dirs::home_dir();
         let remote_cwd = remote_default(&Settings::get(cx).config, host);
         let (asked, chosen) = match cwd {
@@ -747,7 +778,7 @@ impl Agent {
         let directory = spawn::directory(profile, host, asked.clone(), &opened, home.as_deref(), remote_cwd, LOCAL_PATH_STYLE);
         let model = ChatModel::choosing(profile.name.clone(), first, launch, Self::dir_shown(host, directory.as_deref(), cx));
         let starting = Starting { remembered, launch: &[] };
-        Self::spawned(model, profile, host, asked, opened, starting, move |request| request.choosing_in(chosen), cx)
+        Self::spawned_through(connect, model, profile, host, asked, opened, starting, move |request| request.choosing_in(chosen), cx)
     }
 
     /// Starts an agent of `profile` on `host` in `cwd` continuing the listed
