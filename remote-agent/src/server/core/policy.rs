@@ -40,10 +40,12 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use brindle_remote_protocol::client::{
-    Hello, MAX_STARTING_OPTIONS, MAX_STARTING_TEXT, Policy, StartingOption, StartingValue, ToCore,
+    Hello, MAX_DIR_PATH, MAX_STARTING_OPTIONS, MAX_STARTING_TEXT, Policy, StartingOption, StartingValue, ToCore,
 };
 use brindle_remote_protocol::{RequestId, SessionId};
 use brindle_remote_protocol::holder::{APPEND_PROTOCOL, MAX_CHECKPOINT_LEN, SpawnMode};
+use brindle_term_core::directory::normal_dir;
+use brindle_term_core::shell_integration::{PathStyle, is_absolute_path};
 use brindle_transcript::PAGE_BYTES;
 
 use super::clients::ClientToken;
@@ -1252,6 +1254,16 @@ pub(super) fn offers_quota(protocol: u32) -> bool {
 /// on [`AGENT_PROTOCOL`] and later, where `GIT_STATUS` may be sent.
 pub(super) fn offers_git(protocol: u32) -> bool {
     protocol >= AGENT_PROTOCOL
+}
+
+/// The home directory a connection that negotiated `protocol` is told
+/// (`WELCOME`'s `home`, OpenSpec change `agents-remote-home-paths`,
+/// decision 2): `home`, what this host expands `~` with, in `style`'s
+/// normal form, only on [`AGENT_PROTOCOL`] and later. One that no client
+/// would take (not absolute, or over [`MAX_DIR_PATH`] bytes) isn't said.
+pub(super) fn home_said(protocol: u32, home: Option<&str>, style: PathStyle) -> Option<String> {
+    let home = home.filter(|home| protocol >= AGENT_PROTOCOL && home.len() <= MAX_DIR_PATH)?;
+    is_absolute_path(home, style).then(|| normal_dir(home, style))
 }
 
 /// Whether a connection that negotiated `protocol` is told the core takes
@@ -3430,6 +3442,26 @@ mod tests {
         assert_eq!((1..=4).map(offers_clear).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!((1..=4).map(offers_manage).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!((1..=4).map(offers_background).collect::<Vec<_>>(), [false, false, false, true]);
+    }
+
+    /// `agents-remote-home-paths` decision 2: a core says its home
+    /// directory on protocol 4 alone, in its host's normal form, and never
+    /// one it doesn't know or no client would take.
+    #[test]
+    fn the_home_directory_is_said_on_protocol_4_alone_and_only_a_full_path() {
+        let posix = |protocol, home| home_said(protocol, home, PathStyle::Posix);
+        assert_eq!((1..=4).map(|protocol| posix(protocol, Some("/home/u"))).collect::<Vec<_>>(), [
+            None,
+            None,
+            None,
+            Some("/home/u".to_string())
+        ]);
+        assert_eq!(posix(4, Some("/home/u/")).as_deref(), Some("/home/u"));
+        assert_eq!(home_said(4, Some("c:/Users/u/"), PathStyle::Windows).as_deref(), Some(r"C:\Users\u"));
+        let long = format!("/{}", "a".repeat(MAX_DIR_PATH));
+        for unsaid in [None, Some(""), Some("home/u"), Some(long.as_str())] {
+            assert_eq!(posix(4, unsaid), None, "{:?}", unsaid.map(str::len));
+        }
     }
 
     /// `agents-air-background-work`, decision 14: a watch or fetch of a

@@ -4357,6 +4357,7 @@ pub(super) mod fake {
                         background: false,
                         quota: false,
                         git: false,
+                        home: None,
                     };
                     far.send(ToClient::Welcome(welcome));
                     welcomed = true;
@@ -5378,6 +5379,7 @@ mod tests {
             background: false,
             quota: false,
             git: false,
+            home: None,
         };
         assert_eq!(Negotiated::of(&welcome(true)), Negotiated { find_files: true, ..Negotiated::on(4) });
         assert_eq!(Negotiated::of(&welcome(false)), Negotiated::on(4));

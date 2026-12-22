@@ -7,7 +7,7 @@ Before starting:
 
 ## 1. Shared contracts
 
-- [ ] 1.1 Add `Welcome.home: Option<String>` (`remote-protocol/src/client.rs`, `default`, omitted when `None`) and its line in the module's protocol 4 notes (decision 2). Verify with a new transcript `client-welcome-home`, every existing `WELCOME` transcript unchanged byte for byte, a decode test with the field absent, and a fuzz seed with it.
+- [x] 1.1 Add `Welcome.home: Option<String>` (`remote-protocol/src/client.rs`, `default`, omitted when `None`) and its line in the module's protocol 4 notes (decision 2). Verify with a new transcript `client-welcome-home`, every existing `WELCOME` transcript unchanged byte for byte, a decode test with the field absent, and a fuzz seed with it.
 
 ## 2. Pure code
 
@@ -19,7 +19,7 @@ Before starting:
 
 ## 3. Helper and client
 
-- [ ] 3.1 Fill `Welcome.home` in `core/clients.rs` on protocol 4 connections, gated in `policy.rs` (decision 2). Verify with the core's unit tests for protocols 3 and 4 and no home, and a real-process test in `remote-agent/tests/` that `WELCOME` carries the test's `HOME`.
+- [x] 3.1 Fill `Welcome.home` in `core/clients.rs` on protocol 4 connections, gated in `policy.rs` (decision 2). Verify with the core's unit tests for protocols 3 and 4 and no home, and a real-process test in `remote-agent/tests/` that `WELCOME` carries the test's `HOME`.
 - [ ] 3.2 Keep it in `Negotiated`, forward `home()` through `session.rs` and `src/server/mod.rs`, and remember the last per endpoint in memory (decision 3). Verify with client tests against the fake core: said, not said, and a relative path giving `None` on a working connection.
 
 ## 4. App
