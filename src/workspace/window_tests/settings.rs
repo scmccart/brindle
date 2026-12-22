@@ -1398,6 +1398,30 @@ fn the_palette_is_over_the_narrow_windows_sheet_and_takes_its_presses() {
     }
 }
 
+/// `ui-components` "Sheets" (it keeps focus inside while open) and
+/// `settings-dialog` "a modal sheet": with the sheet open and focus on a
+/// section button, the list's keys (n, e, c, d and delete) and the move keys
+/// (alt-up, alt-down) change nothing behind it: the view shown, the config
+/// file and the focus stay.
+#[test]
+fn the_lists_keys_do_nothing_behind_the_open_sheet() {
+    use brindle_ui::SidebarPresentation::Sheet;
+    let mut w = opened(CONFIG);
+    w.cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
+    w.settle();
+    w.keys("ctrl-shift-b");
+    assert_eq!(w.sidebar(), Sheet { open: true });
+    let (shown, stop) = (w.shown(), w.stop());
+    assert_eq!(stop.as_deref(), Some("section Profiles"));
+    for key in ["n", "e", "c", "d", "delete", "alt-down", "alt-up"] {
+        w.keys(key);
+        assert_eq!(w.shown(), shown, "{key} changed the view behind the sheet");
+        assert_eq!(w.stop(), stop, "{key} moved focus out of the sheet");
+        assert_eq!(w.sidebar(), Sheet { open: true }, "{key} closed the sheet");
+        assert_eq!(w.config_text(), CONFIG, "{key} changed the config");
+    }
+}
+
 /// `settings-themes-not-a-table`: with a config file whose `themes` is not
 /// a table, which loads as the defaults with its error, the Theme section
 /// says so, naming the key and the file, and still lists the built-ins,

@@ -1242,6 +1242,12 @@ impl SettingsDialog {
         presentation(self.sidebar, SidebarCollapsible::Offcanvas, self.width)
     }
 
+    /// Whether the narrow-window sheet is open: it is modal, so the list,
+    /// editor and footer behind it take no keys (`ui-components` "Sheets").
+    pub(super) fn sheet_open(&self) -> bool {
+        section_stops(self.presentation()) == SectionStops::SheetOnly
+    }
+
     /// What the sidebar draws now, for the window tests.
     #[cfg(test)]
     pub fn sidebar_presentation(&self) -> SidebarPresentation {
@@ -1784,6 +1790,10 @@ impl SettingsDialog {
     /// A list key or button: New, Edit, Duplicate or Delete. A delete
     /// reads the file, to tell what still refers to a theme.
     pub(super) fn list_op(&mut self, op: ListOp, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheet_open() {
+            // The modal sheet holds the keys; the list behind it is as it was.
+            return;
+        }
         match op {
             ListOp::New => self.model.start_new(),
             ListOp::Edit => self.model.start_edit(),
@@ -1809,11 +1819,19 @@ impl SettingsDialog {
 
     /// Home and end in a list.
     fn first(&mut self, _: &SettingsFirst, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheet_open() {
+            cx.propagate();
+            return;
+        }
         self.model.select_edge(false);
         self.changed(window, cx);
     }
 
     fn last(&mut self, _: &SettingsLast, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheet_open() {
+            cx.propagate();
+            return;
+        }
         self.model.select_edge(true);
         self.changed(window, cx);
     }
@@ -1821,6 +1839,7 @@ impl SettingsDialog {
     fn move_up_down(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.model.mode_kind(), ModeKind::Editor | ModeKind::Form)
             || self.secret_dialog_open()
+            || self.sheet_open()
         {
             // Nothing to move: the key goes on, unhandled.
             cx.propagate();
@@ -1872,8 +1891,9 @@ impl SettingsDialog {
     }
 
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // Letters typed into a Secrets dialog are text, not list shortcuts.
-        if self.secret_dialog_open() {
+        // Letters typed into a Secrets dialog are text, not list shortcuts,
+        // and the modal sheet takes none.
+        if self.secret_dialog_open() || self.sheet_open() {
             return;
         }
         if let Some(op) = self.model.list_key(&e.keystroke) {
