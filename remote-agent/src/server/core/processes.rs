@@ -1256,7 +1256,13 @@ impl<L: EventLoop> Core<L> {
             .filter_map(|member| self.sessions.get(member).and_then(|session| session.agent_ref()))
             .map(|agent| agent.checkpointed)
             .min();
-        let base = plan::connection_base(offset, line_start, lowest, entry.base);
+        // A line whose start is lost, or past `MAX_LINE`, is no line the
+        // tail could give the next core whole.
+        let tail_keeps = match entry.connection.lines().partial() {
+            Partial::Collecting(_) => CHECKPOINT_AFTER,
+            Partial::TooLong { .. } | Partial::Resyncing { .. } => 0,
+        };
+        let base = plan::connection_base(offset, line_start, lowest, entry.base, tail_keeps);
         let segment = if plan::connection_appendable(&entry.stored, stepping_down, appends) {
             bacn::encode_segment(&entry.connection, base, entry.stored.held()).ok()
         } else {
@@ -1281,8 +1287,8 @@ impl<L: EventLoop> Core<L> {
             },
         };
         if base > line_start {
-            // Only a line longer than a checkpoint's spacing, or a member's
-            // moment met while one arrives, is held: rare enough to say,
+            // Only a line longer than a checkpoint's spacing is held
+            // (`plan::connection_base`): rare enough to say,
             // with the record's form and length, so the real-role tests can
             // sum what a line cost (`agents-checkpoint-partial-line`).
             let written = match form {
