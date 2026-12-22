@@ -134,6 +134,37 @@ fn a_hosts_home_directory_names_a_tilde_directory_in_full() {
     }
 }
 
+/// `agents-remote-home-paths` decision 3: a zone opened before its remote's
+/// keys were edited and one opened after are on two machines under one
+/// name. Each keeps showing its directory from its own machine's home,
+/// whichever says it again.
+#[test]
+fn a_remote_under_edited_keys_leaves_an_open_zones_home_alone() {
+    let label = |f: &Fixture| f.view.read_with(f.cx, |view, _| view.crumb_root.clone()).expect("a root crumb").0.to_string();
+    let mut old = on_a8("/home/u/src");
+    *old.zone.home.borrow_mut() = home("/home/u");
+    old.feed(&[ready()]);
+    let profile = old.cx.update(|_, cx| Settings::get(cx).config.profile("Fake").expect("the Fake profile").clone());
+    let target = crate::config::RemoteTarget::Ssh {
+        host: "b9.invalid".into(),
+        user: None,
+        port: None,
+        identity_file: None,
+        ssh_args: Vec::new(),
+    };
+    let edited = Host::named("A8", target);
+    let zone = old.cx.update(|_, cx| Zone::linked_on(&edited, &profile, None, Some(PathBuf::from("/srv/u/src")), cx));
+    *zone.home.borrow_mut() = home("/srv/u");
+    let mut new = Fixture::over(zone, old.cx.cx.clone());
+    new.settle();
+    new.feed(&[ready()]);
+    old.settle();
+    assert_eq!((label(&old), label(&new)), ("a8.invalid:~/src".into(), "b9.invalid:~/src".into()));
+    old.feed(&[conversation_in("/home/u/src")]);
+    new.settle();
+    assert_eq!((label(&old), label(&new)), ("a8.invalid:~/src".into(), "b9.invalid:~/src".into()));
+}
+
 /// `agents-remote-home-paths` decision 1, on a host whose terminal server
 /// runs under another `HOME` than its agents (the profile's `env`, a login
 /// shell's): the conversation's directory is what git is asked of, not what

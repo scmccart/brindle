@@ -46,16 +46,21 @@ pub struct HostHomes {
 impl gpui::Global for HostHomes {}
 
 impl HostHomes {
-    /// The home directory of the endpoint `host`, reached as `host` says:
-    /// one learned while its remote's keys named another machine isn't its.
+    /// Whether `a` and `b` are one endpoint: a remote's name and the keys it
+    /// is reached by. Hosts are equal by name alone, and one learned while
+    /// the remote's keys named another machine isn't its.
+    fn one(a: &Host, b: &Host) -> bool {
+        a == b && a.target() == b.target()
+    }
+
+    /// The home directory of the endpoint `host`.
     fn get(&self, host: &Host) -> Option<&HostHome> {
-        let (_, home) = self.said.iter().find(|(known, _)| known == host && known.target() == host.target())?;
-        Some(home)
+        self.said.iter().find(|(known, _)| Self::one(known, host)).map(|(_, home)| home)
     }
 
     /// `host` said its home directory is `home`, in place of an earlier one.
     fn set(&mut self, host: &Host, home: HostHome) {
-        self.said.retain(|(known, _)| known != host);
+        self.said.retain(|(known, _)| !Self::one(known, host));
         self.said.push((host.clone(), home));
     }
 
@@ -124,8 +129,13 @@ mod tests {
 
         let moved = Host::named("A8", ssh("other"));
         assert_eq!(homes.get(&moved), None, "the remote names another machine now");
+        // A zone opened before the remote's keys were edited keeps its own
+        // endpoint, so both are kept, and neither is news to the other.
         homes.set(&moved, home("/srv/u"));
-        assert_eq!((homes.get(&moved), homes.get(&a8)), (Some(&home("/srv/u")), None));
+        assert_eq!((homes.get(&moved), homes.get(&a8)), (Some(&home("/srv/u")), Some(&home("/home/v"))));
+        homes.set(&a8, home("/home/w"));
+        assert_eq!((homes.get(&moved), homes.get(&a8)), (Some(&home("/srv/u")), Some(&home("/home/w"))));
+        assert_eq!(homes.said.len(), 3, "one home per endpoint");
     }
 
     #[test]

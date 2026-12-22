@@ -59,7 +59,7 @@ It is sent on every connection and stored nowhere: a core restart, an upgrade, o
 
 `Negotiated` (`src/server/client/connection.rs`) keeps it, and `home()` is forwarded beside `offers_*`. A lookup already runs on the connection off the UI thread, so its result carries the home back to the palette's model. An agent zone gets it with `SessionRunning`. For the local host the core's answer isn't needed: `dirs::home_dir()` stays, so nothing changes before the first connection.
 
-The last home said by each endpoint is kept in memory for the window's process, so a second palette for `A8` shows `~` at once. It isn't written to disk: a stale home on disk would shorten wrongly with nothing to correct it until a connection.
+The last home said by each endpoint is kept in memory for the window's process, so a second palette for `A8` shows `~` at once. An endpoint here is a remote's name and its keys: a zone opened before `[remotes.A8]` was edited stays on the machine it is on, with that machine's home. It isn't written to disk: a stale home on disk would shorten wrongly with nothing to correct it until a connection.
 
 ### 4. Paths are kept as written, compared in full, and shown short
 
