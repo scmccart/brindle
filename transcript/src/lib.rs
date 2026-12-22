@@ -41,6 +41,9 @@
 //!   [`QuotaSnapshot`] `quota` in a conversation's [`SessionDetails`] and
 //!   the optional [`LimitHit`] `limit` on a failed turn, amending the
 //!   released protocol 4 in place by the user's rule;
+//!   `agents-billing-plan`, its design decisions 1 and 6: the optional
+//!   [`Login`] `login` and list of [`SpentCost`] `spent` in a
+//!   conversation's [`SessionDetails`], by the same rule;
 //!   `agents-form-elicitation`, its design decision 7: [`Entry::Question`]
 //!   and [`Event::Replied`], and, its decision 14, [`Event::AgentTurn`];
 //!   `agents-air-session-management`, its design decision 13:
@@ -69,6 +72,7 @@
 use std::collections::VecDeque;
 
 mod background;
+mod billing;
 mod event;
 mod fold;
 pub mod form;
@@ -102,6 +106,7 @@ pub use event::{
     Point, PointUse,
     LimitHit,
 };
+pub use billing::{AccountKind, Billing, Login, SpentCost};
 pub use quota::{
     Amounts, MeterStatus, Nano, PoolState, QuotaMeter, QuotaPool, QuotaSnapshot, QuotaSource, Share, Unit,
     WindowLength, parse_rfc3339,
