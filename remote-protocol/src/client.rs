@@ -386,8 +386,10 @@
 //!   `home` is the directory the core expands `~` with, an absolute path in
 //!   its host's form, set only on a connection that negotiated 4 and left
 //!   out when the core knows none. A client takes one that isn't absolute
-//!   on that host, or is over [`MAX_DIR_PATH`] bytes, as not said, as it
-//!   does a core's from before it. It is said anew on every connection.
+//!   on that host, is over [`MAX_DIR_PATH`] bytes, or has a control
+//!   character (one that turns the text's direction included) as not said,
+//!   as it does a core's from before it. It is said anew on every
+//!   connection.
 //! - Managing conversations (OpenSpec change
 //!   `agents-air-session-management`, its design decision 13, amending
 //!   protocol 4 in place before it shipped): a core that takes the four

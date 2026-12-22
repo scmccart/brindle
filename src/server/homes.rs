@@ -15,6 +15,7 @@ use std::sync::Arc;
 use brindle_remote_protocol::client::MAX_DIR_PATH;
 use brindle_term_core::directory::normal_dir;
 use brindle_term_core::shell_integration::{PathStyle, is_absolute_path};
+use brindle_term_core::status::is_text_control;
 
 use super::Host;
 
@@ -26,9 +27,11 @@ pub struct HostHome(Arc<str>);
 impl HostHome {
     /// The home directory a terminal server `said`, on a host whose paths
     /// are in `style`; `None` for text that can't be one there (relative,
-    /// empty, or too long), which is as good as not said.
+    /// empty, or too long) or that would act on the text shown around it
+    /// (a control character, one that turns the text's direction
+    /// included), which is as good as not said.
     pub fn parse(said: &str, style: PathStyle) -> Option<Self> {
-        let whole = said.len() <= MAX_DIR_PATH && is_absolute_path(said, style);
+        let whole = said.len() <= MAX_DIR_PATH && is_absolute_path(said, style) && !said.chars().any(is_text_control);
         whole.then(|| Self(normal_dir(said, style).into()))
     }
 
@@ -104,7 +107,17 @@ mod tests {
             for not_one in ["", "home/u", "~", "~/src", r"Users\u"] {
                 assert_eq!(parsed(not_one, style), None, "{not_one:?} in {style:?}");
             }
+            // Nor one that acts on the text around it: a control character,
+            // or one that turns its direction.
+            for control in ['\n', '\t', '\u{0}', '\u{1b}', '\u{7f}', '\u{9b}', '\u{202e}', '\u{2066}', '\u{200f}'] {
+                let root = match style {
+                    PathStyle::Posix => "/home/u",
+                    PathStyle::Windows => r"C:\Users\u",
+                };
+                assert_eq!(parsed(&format!("{root}{control}x"), style), None, "{control:?} in {style:?}");
+            }
         }
+        assert_eq!(parsed("/home/José 日本", PathStyle::Posix).as_deref(), Some("/home/José 日本"));
         assert_eq!(parsed(r"C:\Users\u", PathStyle::Posix), None, "another style's");
         assert_eq!(parsed("/home/u", PathStyle::Windows), None);
         // The bound is the protocol's, on what was said.

@@ -49,7 +49,7 @@ The conversation comes before the expansion because the core starts an agent by 
 | **New core** | home known | ignores the field |
 | **Old core** | `None`: decision 5 | as today |
 
-The client parses it at the boundary into `Option<HostHome>`, a private-field type whose constructor takes the path style and refuses a path that isn't absolute or is over `MAX_DIR_PATH` (`types R5`); refused is `None`, logged once, never a failed connection.
+The client parses it at the boundary into `Option<HostHome>`, a private-field type whose constructor takes the path style and refuses a path that isn't absolute, is over `MAX_DIR_PATH`, or has a control character, which would act on the text the tooltip draws around it (`types R5`); refused is `None`, logged once, never a failed connection.
 
 It is sent on every connection and stored nowhere: a core restart, an upgrade, or a Brindle crash loses nothing. The relay reads only the `WELCOME` fields it needs (pid and build), so it needs no change. If home changes on the host (a different `HOME` on the next core), the next connection says so.
 

@@ -46,6 +46,7 @@ use brindle_remote_protocol::{RequestId, SessionId};
 use brindle_remote_protocol::holder::{APPEND_PROTOCOL, MAX_CHECKPOINT_LEN, SpawnMode};
 use brindle_term_core::directory::normal_dir;
 use brindle_term_core::shell_integration::{PathStyle, is_absolute_path};
+use brindle_term_core::status::is_text_control;
 use brindle_transcript::PAGE_BYTES;
 
 use super::clients::ClientToken;
@@ -1260,10 +1261,12 @@ pub(super) fn offers_git(protocol: u32) -> bool {
 /// (`WELCOME`'s `home`, OpenSpec change `agents-remote-home-paths`,
 /// decision 2): `home`, what this host expands `~` with, in `style`'s
 /// normal form, only on [`AGENT_PROTOCOL`] and later. One that no client
-/// would take (not absolute, or over [`MAX_DIR_PATH`] bytes) isn't said.
+/// would take (not absolute, over [`MAX_DIR_PATH`] bytes, or with a control
+/// character) isn't said.
 pub(super) fn home_said(protocol: u32, home: Option<&str>, style: PathStyle) -> Option<String> {
     let home = home.filter(|home| protocol >= AGENT_PROTOCOL && home.len() <= MAX_DIR_PATH)?;
-    is_absolute_path(home, style).then(|| normal_dir(home, style))
+    let whole = is_absolute_path(home, style) && !home.chars().any(is_text_control);
+    whole.then(|| normal_dir(home, style))
 }
 
 /// Whether a connection that negotiated `protocol` is told the core takes
@@ -3459,7 +3462,7 @@ mod tests {
         assert_eq!(posix(4, Some("/home/u/")).as_deref(), Some("/home/u"));
         assert_eq!(home_said(4, Some("c:/Users/u/"), PathStyle::Windows).as_deref(), Some(r"C:\Users\u"));
         let long = format!("/{}", "a".repeat(MAX_DIR_PATH));
-        for unsaid in [None, Some(""), Some("home/u"), Some(long.as_str())] {
+        for unsaid in [None, Some(""), Some("home/u"), Some("/home/u\n"), Some("/home/\u{202e}u"), Some(long.as_str())] {
             assert_eq!(posix(4, unsaid), None, "{:?}", unsaid.map(str::len));
         }
     }

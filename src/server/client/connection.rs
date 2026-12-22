@@ -697,7 +697,7 @@ impl Negotiated {
         let home = welcome.home.as_deref().and_then(|said| {
             let home = HostHome::parse(said, PathStyle::Posix);
             if home.is_none() {
-                log::warn!("ignoring the home directory {name}'s terminal server said: it isn't a full path");
+                log::warn!("ignoring the home directory {name}'s terminal server said: it isn't a full path that can be shown");
             }
             home
         });
@@ -5177,6 +5177,7 @@ mod tests {
             (Some("home/u"), None),
             (Some(""), None),
             (Some(r"C:\Users\u"), None),
+            (Some("/home/u\n\u{1b}[31m"), None),
             (Some(long.as_str()), None),
         ];
         for (said, known) in cases {
@@ -5195,6 +5196,37 @@ mod tests {
             let down = connection.state.lock().link.down();
             connection.state.lock().link = down;
             assert_eq!(home(connection.home()).as_deref(), known, "{said:?}, the link down");
+        }
+    }
+
+    /// `agents-remote-home-paths` decision 2: each link says the home anew,
+    /// so the next one's replaces the last's, and one that says none (an
+    /// older core started in its place) leaves none known.
+    #[test]
+    fn the_next_link_says_the_home_anew() {
+        let (connection, plan) = relay("A8");
+        let link = |home: Option<&str>| {
+            let welcome = client::Welcome { protocol: 4, home: home.map(String::from), ..fake::welcome() };
+            let (link, far) = fake::link_welcoming(fake::relay_host(&[]), welcome, |message, out| match message {
+                ToCore::List(list) => {
+                    let info = SessionInfo { session: 11, key: "k11".into(), attached: true, ..Default::default() };
+                    out.send(ToClient::Sessions(client::Sessions { req: list.req, sessions: vec![info] }));
+                }
+                other => fake::spawning(other, out),
+            });
+            plan.link(link);
+            far
+        };
+        let mut far = link(Some("/home/u"));
+        let (sink, _tab) = fake::sink();
+        let running = connection.spawn(spawn_request(&[]), sink, None).expect("the connection works");
+        assert_eq!(running.id(), 11, "the session each link lists");
+        let known = || connection.home().map(|home| home.as_str().to_string());
+        assert_eq!(known().as_deref(), Some("/home/u"));
+        for next in [Some("/data/u"), None] {
+            far.out.cut();
+            far = link(next);
+            eventually(&format!("the next link's home, {next:?}"), || known().as_deref() == next);
         }
     }
 

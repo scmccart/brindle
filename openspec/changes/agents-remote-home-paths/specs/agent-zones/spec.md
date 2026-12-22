@@ -114,6 +114,21 @@ The directory palette SHALL list the rows "The order of the directory palette's 
 - **WHEN** the home directory on `A8` is `/home/u`, and both `~/src/api` and `/home/u/src/api` were recorded as recent there
 - **THEN** once `A8` has said its home directory, the palette lists `~/src/api  recent` once
 
+### Requirement: The order of the directory palette's rows
+The directory palette's rows SHALL be, in order: the active zone's working directory when that zone runs on the profile's host, marked `active zone`; the profile's remote's `cwd` when it is set and isn't the home directory, marked `remote directory`; the recent agent directories of that host, most recent first, without a directory already listed or the home directory, marked `recent`; and the home directory, `~`, marked `home directory`.
+
+#### Scenario: A remote's default directory
+- **WHEN** the active zone is local, the agent profile `A8 Claude` has no `cwd`, its remote `A8` sets `cwd = "/srv/app"`, and `/srv/web` and `/srv/app` are recent on `A8`
+- **THEN** the palette lists `/srv/app  remote directory`, `/srv/web  recent`, `~  home directory`, the first highlighted
+
+#### Scenario: Below the active zone
+- **WHEN** the active zone is a shell on `A8` in `/srv/web`, and the user opens `A8 Claude`, whose remote sets `cwd = "/srv/app"`
+- **THEN** the palette lists `/srv/web  active zone` first, highlighted, then `/srv/app  remote directory`
+
+#### Scenario: The home directory is recent
+- **WHEN** the home directory on `A8` is `/home/u`, `/home/u` and `/srv/web` are recent there, and the user opens `A8 Claude`, which has no `cwd`
+- **THEN** the palette lists `/srv/web  recent` and `~  home directory`
+
 ### Requirement: Completing a typed directory
 Tab in the directory palette SHALL put the highlighted row's directory, ending in a separator, in the text, which then lists that directory's folders. On the typed path's own row it SHALL instead complete the text to the longest start the listed folders share, when that is longer. A directory under the host's home directory SHALL be put in the text starting with `~`, and text that starts with `~` SHALL keep it. Keyboard focus SHALL stay in the palette.
 

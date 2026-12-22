@@ -270,10 +270,15 @@ fn below_tilde(path: &str, style: PathStyle) -> Option<&str> {
 /// isn't known. Never what an agent on a remote starts in, whose own `HOME`
 /// may be another.
 pub fn expand(dir: &str, home: Option<&str>, style: PathStyle) -> String {
-    match below_tilde(dir, style).and_then(|rest| Some(format!("{}{}{rest}", home?, sep(style)))) {
-        Some(full) => normal_dir(&full, style),
-        None => normal_dir(dir, style),
+    let Some((rest, home)) = below_tilde(dir, style).zip(home) else { return normal_dir(dir, style) };
+    // One separator between names, the host's: [`normal_dir`] leaves those
+    // of a home on a Windows share as they are.
+    let names: Vec<&str> = rest.split(|c| is_sep(style, c)).filter(|name| !name.is_empty()).collect();
+    if names.is_empty() {
+        return normal_dir(home, style);
     }
+    let (home, sep) = (home.trim_end_matches(|c| is_sep(style, c)), sep(style).to_string());
+    normal_dir(&format!("{home}{sep}{}", names.join(&sep)), style)
 }
 
 /// `dir` as it is shown, [`expand`]'s inverse: in the host's normal form,
@@ -384,14 +389,15 @@ impl DirectoryModel {
     /// The rows for the directories the palette opened with, each as it was
     /// written and listed once, in their order: the profile's (not home,
     /// which the home row is, `profiles-ask-directory`), the active zone's,
-    /// the remote's (not home either), then the recent ones.
+    /// the remote's, then the recent ones (neither home either).
     fn known_rows(&self) -> Vec<Row> {
         let mut rows: Vec<Row> = Vec::new();
         let given = self.profile_dir.iter().filter(|dir| !self.is_home(dir)).cloned().map(Row::Profile);
         let given = given.chain(self.active.iter().cloned().map(Row::Active));
         let remote = self.remote.iter().filter(|(dir, _)| !self.is_home(dir));
         let given = given.chain(remote.cloned().map(|(dir, check)| Row::Remote { dir, check }));
-        let recent = self.recent.iter().cloned().map(|(dir, check)| Row::Recent { dir, check });
+        let recent = self.recent.iter().filter(|(dir, _)| !self.is_home(dir));
+        let recent = recent.cloned().map(|(dir, check)| Row::Recent { dir, check });
         for row in given.chain(recent) {
             let Some(dir) = row.known_dir() else { continue };
             match rows.iter().position(|known| known.known_dir().is_some_and(|known| self.same(known, dir))) {
@@ -905,7 +911,15 @@ mod tests {
         // While the home isn't known, `~` stays and a full path is shown whole.
         assert_eq!(expand("~/src/", None, POSIX), "~/src");
         assert_eq!(shown("/home/u/src", None, POSIX), "/home/u/src");
+        // A home on a Windows share, whose separators stay as they are.
+        let share = Some(r"\\srv\s\u");
+        for (dir, full) in [("~", r"\\srv\s\u"), ("~/a", r"\\srv\s\u\a"), ("~/a/b", r"\\srv\s\u\a\b")] {
+            assert_eq!(expand(dir, share, WINDOWS), full);
+            assert_eq!(expand(&dir.replace('/', r"\"), share, WINDOWS), full);
+            assert_eq!(shown(full, share, WINDOWS), dir);
+        }
         // A home that is the root.
+        assert_eq!((expand("~", Some("/"), POSIX), expand("~/", Some("/"), POSIX)), ("/".into(), "/".into()));
         assert_eq!((expand("~/etc", Some("/"), POSIX), shown("/etc", Some("/"), POSIX)), ("/etc".into(), "~/etc".into()));
     }
 
@@ -1077,7 +1091,7 @@ mod tests {
             home: Some("C:\\Users\\u".into()),
             ..opening(&["C:\\Users\\u\\src", "c:\\users\\U", "D:\\work"], None)
         });
-        assert_eq!(labels(&model), ["~/src", "~", "D:\\work", "~"]);
+        assert_eq!(labels(&model), ["~/src", "D:\\work", "~"], "home is the home row's");
     }
 
     #[test]
@@ -1273,9 +1287,10 @@ mod tests {
         model.set_query("");
         assert_eq!(model.forget(0).as_deref(), Some("~/src/api"));
         assert_eq!(labels(&model), ["/home/user2/src", "/srv/app", "~"]);
-        // The home itself is the home row's, however the remote's `cwd` says it.
+        // The home itself is the home row's, however the remote's `cwd` says it
+        // or a recent start there.
         for cwd in ["~", "/home/u/"] {
-            let model = DirectoryModel::new(Opening { home: Some("/home/u".into()), ..on_remote(&[], None, Some(cwd)) });
+            let model = DirectoryModel::new(Opening { home: Some("/home/u".into()), ..on_remote(&[cwd], None, Some(cwd)) });
             assert_eq!(details(&model), ["home directory"], "{cwd}");
         }
     }
