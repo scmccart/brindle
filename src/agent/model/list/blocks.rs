@@ -2097,11 +2097,11 @@ mod tests {
     fn a_table_cut_at_a_chunk_boundary_copies_as_far_as_it_has_come() {
         let mut text = String::from("| name | size |\n| --- | --- |\n");
         let mut n = 0;
-        while text.len() < 3 * brindle_transcript::TEXT_CHUNK {
+        while text.len() < 3 * crate::agent::transcript::TEXT_CHUNK {
             text.push_str(&format!("| row number {n} | {n} |\n"));
             n += 1;
         }
-        let chunk = brindle_transcript::TEXT_CHUNK;
+        let chunk = crate::agent::transcript::TEXT_CHUNK;
         let mut zone = Zone::ready();
         zone.feed(&[added(1, agent(&text[..chunk]))]);
         let rows = |zone: &Zone| zone.model.last_table_copy(TableFormat::Markdown).map(|copy| copy.lines().count());
