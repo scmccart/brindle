@@ -2467,18 +2467,25 @@ mod on_windows {
         let stop = dir.path.join("stop");
         // It floods until `stop` exists, then says so and ends. What it says
         // isn't in its command line, which the console may show as a title.
-        let (flood, flood_pid) = stalled.spawn(client_shell(&format!(
-            "set said=flood& type nul>{}& for /l %i in (0,0,1) do @if exist {} (echo !said! stopped& exit 0) else type {}",
+        // It writes the whole file at once: a write for each line, as `type`
+        // makes, costs a round trip to the console host every time, and on a
+        // loaded machine the queues don't fill within `TIMEOUT` that way.
+        let script = format!(
+            "$said='flood'; $b=[IO.File]::ReadAllBytes('{}'); $o=[Console]::OpenStandardOutput(); \
+             $o.Write($b,0,$b.Length); $null=New-Item '{}'; \
+             while (-not (Test-Path '{}')) {{ $o.Write($b,0,$b.Length) }}; \
+             $t=[Text.Encoding]::ASCII.GetBytes(\"`r`n$said stopped`r`n\"); $o.Write($t,0,$t.Length)",
+            file.display(),
             flooding.display(),
-            stop.display(),
-            file.display()
-        )));
+            stop.display()
+        );
+        let (flood, flood_pid) = stalled.spawn(powershell(&script));
         // From here on it stops reading.
         let mut reader = TestClient::hello(&dir.path, "reader");
         let (echo, _) = reader.spawn(programs::echoer());
 
         // Once the flood has filled every queue on its way, its program
-        // (`cmd`, whose `type` writes) is blocked, not the core: the core
+        // (PowerShell, in `Write`) is blocked, not the core: the core
         // holds no more of it, however long the flood goes on. The holder
         // stops reading it once the core pauses the session.
         assert!(eventually(TIMEOUT, || flooding.exists()), "the flood never started");
