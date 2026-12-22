@@ -127,6 +127,11 @@ pub struct Gallery {
     /// The demo response's texts as last drawn, for the drag's hit tests.
     pub(crate) response_frame: brindle_ui::SelectionFrame<usize>,
     pub(crate) scroll: ScrollHandle,
+    /// The page the window shows, the sidebar's own state (collapsed to
+    /// icons, the narrow sheet) and the groups the person closed.
+    pub(crate) page: Page,
+    pub(crate) nav: SidebarState,
+    pub(crate) closed_groups: HashSet<Group>,
     pub(crate) _subscriptions: Vec<Subscription>,
 }
 

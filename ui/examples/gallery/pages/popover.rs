@@ -75,8 +75,29 @@ impl Render for NotePopover {
 }
 
 impl Gallery {
-    /// The four corner popovers, absolute in the window's corners, so each
-    /// opens near two edges.
+    /// The four corner popovers, in the corners of the page, so each opens
+    /// near two edges of the window's content, and a plain button for the
+    /// outside press.
+    pub(crate) fn popover_section(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                div()
+                    .absolute()
+                    .top_2()
+                    .left(px(200.))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(heading("Popover", cx))
+                    .child(self.behind_button("A plain button")),
+            )
+            .children(self.corner_triggers())
+    }
+
+    /// The four corner popovers, absolute in the corners of the box that
+    /// holds them, so each opens near two edges.
     pub(crate) fn corner_triggers(&self) -> Vec<Div> {
         (0..4)
             .map(|corner| {

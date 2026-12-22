@@ -225,11 +225,11 @@ pub(crate) async fn prompt_stop_while_streaming(c: &mut Checker) -> Check {
     c.key("escape").await?;
     let stop = c.with(|gallery, _, cx| gallery.prompt.read(cx).stop_button())?;
     let Some(stop) = stop else { fail!("streaming, the prompt input has no stop button") };
-    // The stop button is the last stop before the corners: Tab from the
-    // permission's last button lands on it.
-    c.focus("confirm-reject").await?;
+    // The stop button is the page's last stop: Tab from the prompt, with
+    // no queued row or reason line, lands on it.
+    focus_prompt(c).await?;
     c.key("tab").await?;
-    ensure!(c.focused(&stop)?, "Tab from the permission's last button didn't reach the stop button");
+    ensure!(c.focused(&stop)?, "Tab from the prompt input didn't reach the stop button");
     c.key("enter").await?;
     let (_, _, log) = prompt_state(c)?;
     ensure!(log == ["stop", "stop"], "escape and enter on the stop button asked {log:?}");
@@ -510,7 +510,14 @@ pub(crate) async fn message_parts_line_up(c: &mut Checker) -> Check {
 /// not a letter a line spilling below. Reads painted pixels: a box can
 /// be right while its text was laid out at another width.
 pub(crate) async fn text_paints_inside_its_box(c: &mut Checker) -> Check {
-    for name in ["breadcrumb:alone", "breadcrumb:link", "breadcrumb:deep", "breadcrumb:waiting", "login-choices"] {
+    for (name, page) in [
+        ("breadcrumb:alone", Page::Breadcrumb),
+        ("breadcrumb:link", Page::Breadcrumb),
+        ("breadcrumb:deep", Page::Breadcrumb),
+        ("breadcrumb:waiting", Page::Breadcrumb),
+        ("login-choices", Page::RadioGroup),
+    ] {
+        c.open_page(page).await?;
         c.reveal(name).await?;
         let bounds = c.recorded(name)?;
         // The row just below the box, in the column's 12px gap: ink

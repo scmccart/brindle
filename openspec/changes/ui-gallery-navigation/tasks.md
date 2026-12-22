@@ -2,7 +2,7 @@
 
 ## 1. The catalogue
 
-- [ ] 1.1 Add `Page`, `Group` and `catalogue()` with `title`, `slug` and `docs_url` (design 1). Add unit tests: every page appears once, slugs are unique, and every exported component has a page. Verify with `cargo test -p brindle-ui --example gallery`.
+- [x] 1.1 Add `Page`, `Group` and `catalogue()` with `title`, `slug` and `docs_url` (design 1). Add unit tests: every page appears once, slugs are unique, and every exported component has a page. Verify with `cargo test -p brindle-ui --example gallery`.
 
 ## 2. Split the example (a move, no behaviour change)
 
@@ -11,9 +11,9 @@
 
 ## 3. Navigation
 
-- [ ] 3.1 Compose the Sidebar layout of design 2 (collapsible groups through `Collapsible`, icon collapse, rail, inset header with trigger and breadcrumb, dark toggle in the footer, ctrl-shift-b), drawing only the selected page. Verify with `TestAppContext` layout tests: choosing an item shows its page and breadcrumb, and a group collapses.
-- [ ] 3.2 Register each check with its page and open the page before it runs, and add `every-page-draws` and `sidebar-item-opens-its-page` (design 4). Verify that the `--check` output has the same names as task 2.2's plus the two new ones, all `ok` or the same `SKIP`s, under `scripts/with-xvfb`.
-- [ ] 3.3 Add `--page NAME` (design 5), with a unit test for slug parsing and the usage error. Verify with `scripts/with-xvfb cargo run -p brindle-ui --example gallery -- --check --page button`, which runs only Button's checks.
+- [x] 3.1 Compose the Sidebar layout of design 2 (collapsible groups through `Collapsible`, icon collapse, rail, inset header with trigger and breadcrumb, dark toggle in the footer, ctrl-shift-b), drawing only the selected page. Verify with `TestAppContext` layout tests: choosing an item shows its page and breadcrumb, and a group collapses.
+- [x] 3.2 Register each check with its page and open the page before it runs, and add `every-page-draws` and `sidebar-item-opens-its-page` (design 4). Verify that the `--check` output has the same names as task 2.2's plus the two new ones, all `ok` or the same `SKIP`s, under `scripts/with-xvfb`.
+- [x] 3.3 Add `--page NAME` (design 5), with a unit test for slug parsing and the usage error. Verify with `scripts/with-xvfb cargo run -p brindle-ui --example gallery -- --check --page button`, which runs only Button's checks.
 - [ ] 3.4 Add the Sidebar page: the three variants and both sides in frames, a menu with badges, actions, a sub-menu and skeletons, and SidebarInput. Verify with a gallery check that the frames draw.
 
 ## 4. Docs and integration

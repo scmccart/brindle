@@ -1,6 +1,7 @@
 //! One module per page of the gallery: its section of the page, its demo state and
 //! its checks, in the order the sidebar lists them.
 
+mod body;
 pub(crate) mod alert;
 pub(crate) mod attachment;
 pub(crate) mod breadcrumb;

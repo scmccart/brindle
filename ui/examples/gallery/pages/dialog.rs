@@ -168,15 +168,23 @@ impl Gallery {
                             .focus(&self.handle("open-sticky"))
                             .on_click(cx.listener(|this, _, window, cx| this.open_sticky_dialog(window, cx))),
                     )
-                    .child(recorded(
-                        Button::new("behind", "Behind the dialog")
-                            .variant(ButtonVariant::Ghost)
-                            .focus(&self.handle("behind"))
-                            .on_click(self.count("behind")),
-                        "behind",
-                        &self.records,
-                    )),
+                    .child(self.behind_button("Behind the dialog")),
             )
+    }
+
+    /// The plain enabled button the checks press and focus beside the
+    /// control under test; the Dialog page draws it behind the dialog, the
+    /// Button, Checkbox and Popover pages beside theirs. One page is drawn
+    /// at a time, so the name is the same on each.
+    pub(crate) fn behind_button(&self, text: &'static str) -> impl IntoElement {
+        recorded(
+            Button::new("behind", text)
+                .variant(ButtonVariant::Ghost)
+                .focus(&self.handle("behind"))
+                .on_click(self.count("behind")),
+            "behind",
+            &self.records,
+        )
     }
 }
 

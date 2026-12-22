@@ -269,9 +269,11 @@ impl Gallery {
             .child(row("Default").child(recorded(pill, "tabs:default", &self.records)))
             .child(row("Plain").child(recorded(plain, "tabs:plain", &self.records)))
             .child(
-                div().flex().items_start().gap_3().child(label("Strip", cx)).child(
+                // The label above, not beside: the strip's triggers need
+                // the room the narrower page leaves.
+                div().flex().flex_col().gap_1().child(label("Strip", cx)).child(
                     div()
-                        .flex_1()
+                        .w_full()
                         .flex()
                         .flex_col()
                         .rounded(t.radius_md())
@@ -406,14 +408,16 @@ pub(crate) async fn tabs_home_end(c: &mut Checker) -> Check {
 /// Each list is one keyboard stop: Tab goes from list to list (not from
 /// trigger to trigger) and on past the last; shift-Tab comes back.
 pub(crate) async fn tabs_one_stop(c: &mut Checker) -> Check {
-    c.focus("toggle").await?;
+    // From the sidebar's last stop, the page's lists follow.
+    c.focus("nav-trigger").await?;
     for name in ["tabs-default", "tabs-plain", "tabs-strip"] {
         c.key("tab").await?;
         ensure!(c.focused_name(name)?, "Tab didn't move on to {name}");
     }
-    // Past the last list, on to the next stop: the sidebar demo's first.
+    // Past the last list there is no stop on the page: Tab wraps to the
+    // sidebar's first.
     c.key("tab").await?;
-    ensure!(c.focused_name("sidebar-group-action")?, "Tab didn't move on past the strip list to the sidebar demo");
+    ensure!(c.focused_name("nav-group-components")?, "Tab didn't move on past the strip list to the sidebar");
     c.key("shift-tab").await?;
     ensure!(c.focused_name("tabs-strip")?, "shift-Tab didn't come back to the strip list");
     Ok(())

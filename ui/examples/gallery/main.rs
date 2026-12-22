@@ -21,16 +21,22 @@
 //! `FAIL NAME: why` or `SKIP NAME: why` line per check and exits non-zero
 //! when any check failed or the app panicked.
 
+mod catalogue;
 #[macro_use]
 mod check;
+mod cli;
+mod nav;
 mod pages;
+mod registry;
 mod state;
 
+use catalogue::*;
+use nav::*;
 use pages::*;
 use state::*;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use brindle_ui::{
@@ -98,7 +104,16 @@ const GALLERY_PNG: [u8; 166] = [
 const WINDOW_SIZE: gpui::Size<Pixels> = size(px(1000.), px(700.));
 
 fn main() {
-    let check = std::env::args().skip(1).any(|arg| arg == "--check");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let options = match cli::parse(&args) {
+        Ok(options) => options,
+        Err(usage) => {
+            eprintln!("{}", usage.message());
+            std::process::exit(2);
+        }
+    };
+    let (check, only) = (options.check, options.page);
+    let start = only.unwrap_or(Page::ALL[0]);
     if check {
         check::install_guards();
     }
@@ -108,7 +123,10 @@ fn main() {
         if check { format!("brindle-ui gallery --check {}", std::process::id()).into() } else { "brindle-ui gallery".into() };
     gpui_platform::application().run(move |cx: &mut App| {
         brindle_ui::init(cx);
+        // The sidebar's items are pressed by name in the checks.
+        brindle_ui::primitives::enable_hit_targets(cx);
         cx.bind_keys(brindle_ui::default_bindings());
+        cx.bind_keys(nav::bindings());
         UiTheme::set(Tokens::neutral_light(), cx);
         let bounds = Bounds::centered(None, WINDOW_SIZE, cx);
         let opening = cx.open_window(
@@ -118,7 +136,7 @@ fn main() {
                 window_min_size: Some(WINDOW_SIZE),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| Gallery::new(window, cx)),
+            move |window, cx| cx.new(|cx| Gallery::new(start, window, cx)),
         );
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -133,7 +151,7 @@ fn main() {
         cx.spawn(async move |cx| {
             let window = opening.await.expect("the gallery window opens");
             if check {
-                check::run(window, title, cx.clone()).await;
+                check::run(window, title, only, cx.clone()).await;
                 return;
             }
             // The loader and the shimmer move at 10 steps a second, as in
@@ -206,6 +224,7 @@ impl Gallery {
             ]
             .map(String::from),
         );
+        names.extend(nav::handle_names());
         names
     }
 
@@ -213,7 +232,7 @@ impl Gallery {
         format!("button:{variant:?}:{size:?}")
     }
 
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let code_font: SharedString = code_family(&cx.text_system().all_font_names()).into();
         let handles: HashMap<String, FocusHandle> =
             Self::handle_names().into_iter().map(|name| (name, cx.focus_handle())).collect();
@@ -525,6 +544,9 @@ impl Gallery {
             response_dragging: false,
             response_frame: brindle_ui::SelectionFrame::new(),
             scroll: ScrollHandle::new(),
+            page,
+            nav: SidebarState::default(),
+            closed_groups: HashSet::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -623,23 +645,6 @@ impl Gallery {
     }
 
 
-    fn header(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(div().text_size(px(20.)).font_weight(gpui::FontWeight::SEMIBOLD).child("brindle-ui gallery"))
-            .child(
-                div().flex().items_center().gap_2().child(label("Dark", cx)).child(recorded(
-                    Switch::new("theme", "Dark", self.dark)
-                        .focus(&self.handle("theme"))
-                        .on_click(cx.listener(|this, dark: &bool, _, cx| this.set_dark(*dark, cx))),
-                    "theme",
-                    &self.records,
-                )),
-            )
-    }
-
     /// Puts the AI elements back as they started (the checks' reset).
     pub fn reset_ai(&mut self, cx: &mut Context<Self>) {
         self.prompt.update(cx, |prompt, cx| {
@@ -708,67 +713,12 @@ impl Focusable for Gallery {
 }
 
 impl FocusStops for Gallery {
-    /// The enabled controls, top to bottom and left to right, then the
-    /// corner popovers' triggers.
+    /// The enabled controls, top to bottom and left to right: the sidebar's
+    /// (its groups and pages, the dark toggle, the inset's trigger), then
+    /// the selected page's.
     fn stops(&self, cx: &App) -> Vec<FocusHandle> {
-        let named = |names: &[&str]| names.iter().map(|name| self.handle(name)).collect::<Vec<_>>();
-        let mut stops = named(&["theme", "open-dialog", "open-stubborn", "open-sticky", "open-command-dialog", "command-popover", "behind"]);
-        stops.push(self.shell.focus_handle(cx));
-        stops.push(self.editor.focus_handle(cx));
-        stops.push(self.family.focus_handle(cx));
-        stops.extend(named(&["dropdown-trigger", "long-dropdown-trigger"]));
-        stops.push(self.command.focus_handle(cx));
-        for variant in ButtonVariant::ALL {
-            stops.extend(ButtonSize::ALL.iter().map(|size| self.handle(&Self::button_name(variant, *size))));
-        }
-        stops.extend(named(&["icon-label"]));
-        stops.push(self.name.focus_handle(cx));
-        stops.push(self.email.focus_handle(cx));
-        stops.extend(named(&["checkbox", "switch", "airplane", "toggle", "tabs-default", "tabs-plain", "tabs-strip"]));
-        // The interactive sidebar: its menu in reading order, the sub-menu
-        // and the group's items only while open, then the page's trigger and
-        // the collapsible on its own.
-        // Collapsed to icons the sidebar draws its buttons alone: no group
-        // action or label, item action or sub-menu.
-        let expanded = self.sidebar.open;
-        if expanded {
-            stops.extend(named(&["sidebar-group-action"]));
-        }
-        stops.extend(named(&["sidebar-item-a"]));
-        if expanded {
-            stops.extend(named(&["sidebar-item-a-action"]));
-        }
-        stops.extend(named(&["sidebar-item-b", "sidebar-item-sub"]));
-        if expanded {
-            if self.sidebar_sub_open {
-                stops.extend(named(&["sidebar-sub-a", "sidebar-sub-b"]));
-            }
-            stops.push(self.handle("sidebar-group-label"));
-            if self.sidebar_group_open {
-                stops.push(self.handle("sidebar-project"));
-            }
-        }
-        stops.extend(named(&["sidebar-trigger", "collapsible-trigger"]));
-        // The AI elements, as an agent's zone orders them: the prompt, the
-        // reason line's action while it shows, its queue row's buttons, the
-        // login choice's enabled actions (its disabled one is no stop), the
-        // permission's while requested, and the stop button while
-        // streaming.
-        let prompt = self.prompt.read(cx);
-        stops.push(prompt.focus_handle(cx));
-        let idle = self.prompt_idle(cx);
-        stops.extend(idle.then(|| self.handle("suggestion")));
-        stops.extend(prompt.action_stop());
-        stops.extend(prompt.row_stops());
-        stops.extend(named(&["login-group"]).into_iter().chain(self.login_choice.is_some().then(|| self.handle("login-submit"))));
-        if self.permission == ConfirmationState::Requested {
-            stops.extend(named(&["confirm-allow", "confirm-reject"]));
-        }
-        if idle {
-            stops.extend(named(&["alert-retry", "alert-new"]));
-        }
-        stops.extend(prompt.stop_button());
-        stops.extend(named(&["corner-0", "corner-1", "corner-2", "corner-3"]));
+        let mut stops = self.nav_stops();
+        stops.extend(self.page_stops(self.page, cx));
         stops
     }
 }
@@ -776,64 +726,8 @@ impl FocusStops for Gallery {
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.ui_theme();
-        let content = div()
-            .id("gallery-content")
-            .flex()
-            .flex_col()
-            .gap_6()
-            .px_8()
-            .py_12()
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .child(self.header(cx))
-            // Every page, in the sidebar's order: the shadcn components, the
-            // AI elements, then Brindle's own.
-            .child(self.alert_section(cx))
-            .child(self.attachment_section(cx))
-            .child(self.breadcrumb_section(cx))
-            .child(self.buttons_section(cx))
-            .child(self.icon_buttons_section(cx))
-            .child(self.cards_section(cx))
-            .child(self.checkbox_section(cx))
-            .child(self.code_block_section(cx))
-            .child(self.collapsible_section(cx))
-            .child(self.combobox_section(cx))
-            .child(self.command_section(cx))
-            .child(self.command_hosts_section(cx))
-            .child(self.context_menu_section(cx))
-            .child(self.dialog_section(cx))
-            .child(self.dropdown_menu_section(cx))
-            .child(self.empty_section(cx))
-            .child(self.field_section(cx))
-            .child(self.input_section(cx))
-            .child(self.item_section(cx))
-            .child(self.kbd_section(cx))
-            .child(self.label_section(cx))
-            .child(self.progress_section(cx))
-            .child(self.radio_group_section(cx))
-            .child(self.selects_section(cx))
-            .child(self.separator_section(cx))
-            .child(self.sheet_section(cx))
-            .child(self.sidebar_section(cx))
-            .child(self.spinner_section(cx))
-            .child(self.switch_section(cx))
-            .child(self.tabs_section(cx))
-            .child(self.toggle_section(cx))
-            .child(self.tooltip_section(cx))
-            .child(self.chain_of_thought_section(cx))
-            .child(self.confirmation_section(cx))
-            .child(self.context_section(cx))
-            .child(self.conversation_section(cx))
-            .child(self.marker_section(cx))
-            .child(self.plan_section(cx))
-            .child(self.reasoning_section(cx))
-            .child(self.response_section(cx))
-            .child(self.tool_section(cx))
-            .child(self.icons_section(cx))
-            .child(self.table_section(cx))
-            .child(self.theme_scope_section(cx))
-            .child(self.status(cx));
+        brindle_ui::primitives::clear_hit_targets(window, cx);
+        let content = self.nav_layout(window, cx);
         // The scope's Tab binding is reached only from focus inside it, so
         // the gallery's own handle, focused at start and by the checks'
         // reset, sits inside, as a page's body does.
@@ -845,8 +739,9 @@ impl Render for Gallery {
                 .bg(t.background)
                 .text_color(t.foreground)
                 .text_size(px(14.))
+                .on_action(cx.listener(|this, open: &OpenPage, _, cx| this.open_page(open.0, cx)))
+                .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_nav(window, cx)))
                 .child(content)
-                .children(self.corner_triggers())
                 // Takes no room; its menu is drawn above the window.
                 .child(self.context_menu.clone())
                 // Modal layers render last in the root: tree order is their

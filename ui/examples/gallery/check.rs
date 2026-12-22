@@ -14,8 +14,10 @@ pub(crate) use gpui::{
     Point, SharedString, Window, WindowHandle, point, px,
 };
 
-use crate::pages::*;
+use crate::catalogue::Page;
+use crate::nav::OpenPage;
 pub(crate) use super::Gallery;
+use brindle_ui::SidebarState;
 
 /// The window messages the checks post, and the user32 calls for them.
 /// Declared here so the example adds no dependency.
@@ -443,6 +445,23 @@ impl Checker {
         Ok(())
     }
 
+    /// Opens `page` as a press on its sidebar item does: by dispatching the
+    /// action that item dispatches.
+    pub(crate) async fn open_page(&mut self, page: Page) -> Result<(), Failure> {
+        self.with(move |gallery, window, cx| {
+            // The action's handler is on the gallery's root: with nothing
+            // focused, the dispatch path would not reach it.
+            if window.focused(cx).is_none() {
+                window.focus(&gallery.focus, cx);
+            }
+            window.dispatch_action(Box::new(OpenPage(page)), cx);
+        })?;
+        self.tick().await;
+        self.tick().await;
+        ensure!(self.with(|gallery, _, _| gallery.page)? == page, "OpenPage({}) didn't open the page", page.slug());
+        Ok(())
+    }
+
     /// Focuses the control called `name`, as Tab would land on it.
     pub(crate) async fn focus(&mut self, name: &str) -> Result<(), Failure> {
         self.with(|gallery, window, cx| window.focus(&gallery.handle(name), cx))?;
@@ -600,6 +619,8 @@ impl Checker {
             gallery.reset_tabs(cx);
             gallery.reset_sidebar(cx);
             gallery.reset_ai(cx);
+            gallery.nav = SidebarState::default();
+            gallery.closed_groups.clear();
             gallery.scroll.set_offset(point(px(0.), px(0.)));
             // Back to the gallery itself, as a page's body.
             window.focus(&gallery.focus, cx);
@@ -634,8 +655,9 @@ impl Checker {
 }
 
 
-/// Runs every check and exits with 0 when all passed or were skipped.
-pub async fn run(window: WindowHandle<Gallery>, title: SharedString, cx: AsyncApp) {
+/// Runs every check (with `only`, the checks of that page) and exits with 0
+/// when all passed or were skipped.
+pub async fn run(window: WindowHandle<Gallery>, title: SharedString, only: Option<Page>, cx: AsyncApp) {
     let mut c = Checker { window, cx, hwnd: 0, scale: 1., ok: 0, skipped: 0, failed: 0 };
     // Let the first frames paint, so every control has recorded bounds.
     for _ in 0..5 {
@@ -658,288 +680,18 @@ pub async fn run(window: WindowHandle<Gallery>, title: SharedString, cx: AsyncAp
             std::process::exit(1);
         }
     };
-    // First, as the window opened: Tab must work from the start.
-    let check = tab_moves_focus(&mut c).await;
-    c.run_check("tab-moves-focus-through-the-gallery-and-wraps", check).await;
-    let check = theme_switch(&mut c).await;
-    c.run_check("theme-switch-redraws-in-dark-tokens", check).await;
-    let check = theme_scope_phases(&mut c).await;
-    c.run_check("theme-scope-phases", check).await;
-    let check = theme_scope_menu(&mut c).await;
-    c.run_check("theme-scope-menu-drawn-in-the-set-it-was-opened-with", check).await;
-    let check = button_mouse_click(&mut c).await;
-    c.run_check("button-click-counts-focuses-without-ring", check).await;
-    let check = button_space_activates_once(&mut c).await;
-    c.run_check("button-space-and-enter-activate-once", check).await;
-    let check = button_disabled_inert(&mut c).await;
-    c.run_check("button-disabled-runs-nothing-keeps-focus", check).await;
-    let check = icon_button_sizes(&mut c).await;
-    c.run_check("icon-button-sizes-are-two-and-a-quarter-two-and-one-and-a-half-rem", check).await;
-    let check = focus_visible(&mut c).await;
-    c.run_check("focus-visible-pointer-then-keyboard", check).await;
-    let check = ring_paints(&mut c).await;
-    c.run_check("focus-ring-paints-outside-each-tabbed-control", check).await;
-    let check = input_frame_press(&mut c).await;
-    c.run_check("input-press-in-frame-focuses-text-input", check).await;
-    let check = checkbox_space(&mut c).await;
-    c.run_check("checkbox-space-toggles-enter-does-not", check).await;
-    let check = switch_space_and_enter(&mut c).await;
-    c.run_check("switch-space-and-enter-toggle", check).await;
-    let check = label_click_runs_the_switch(&mut c).await;
-    c.run_check("label-press-runs-its-switch", check).await;
-    let check = checkbox_disabled(&mut c).await;
-    c.run_check("checkbox-disabled-asks-nothing", check).await;
-    let check = toggle_space_and_enter(&mut c).await;
-    c.run_check("toggle-space-and-enter-flip-it", check).await;
-    let check = toggle_click(&mut c).await;
-    c.run_check("toggle-click-flips-it-and-a-handleless-press-keeps-focus", check).await;
-    let check = toggle_disabled_keys(&mut c).await;
-    c.run_check("toggle-disabled-space-asks-nothing", check).await;
-    let check = toggle_disabled_press(&mut c).await;
-    c.run_check("toggle-disabled-press-asks-nothing-keeps-focus", check).await;
-    // Each moves the pointer away after, passed or not, so no tooltip
-    // stays up for the later checks' pixel samples.
-    let check = tooltip_hover_and_press(&mut c).await;
-    let check = pointer_away_after(&mut c, check).await;
-    c.run_check("tooltip-hover-shows-it-press-hides-it-and-clicks", check).await;
-    let check = tooltip_escape(&mut c).await;
-    let check = pointer_away_after(&mut c, check).await;
-    c.run_check("tooltip-escape-hides-it", check).await;
-    let check = sidebar_trigger_toggles(&mut c).await;
-    c.run_check("sidebar-trigger-asks-for-the-toggled-state-on-space-and-enter", check).await;
-    let check = sidebar_tab_walks_the_menu(&mut c).await;
-    c.run_check("sidebar-tab-walks-the-menu-and-activates-nothing", check).await;
-    let check = sidebar_collapsibles_open_by_keyboard(&mut c).await;
-    c.run_check("sidebar-group-label-and-menu-button-open-their-collapsibles-by-keyboard", check).await;
-    let check = sidebar_rail_tooltip(&mut c).await;
-    let check = pointer_away_after(&mut c, check).await;
-    c.run_check("sidebar-rail-shows-its-tooltip-and-a-press-under-it-still-toggles", check).await;
-    let check = sidebar_icon_tooltip(&mut c).await;
-    let check = pointer_away_after(&mut c, check).await;
-    c.run_check("sidebar-collapsed-to-icons-shows-a-menu-buttons-tooltip", check).await;
-    let check = tooltip_disabled(&mut c).await;
-    let check = pointer_away_after(&mut c, check).await;
-    c.run_check("tooltip-not-shown-on-a-disabled-control", check).await;
-    let check = dialog_opens_focusing_input(&mut c).await;
-    c.run_check("dialog-opens-with-input-focused-and-typing-goes-there", check).await;
-    let check = dialog_tab_cycles(&mut c).await;
-    c.run_check("dialog-tab-cycles-every-stop-and-wraps", check).await;
-    let check = dialog_escape_returns_focus(&mut c).await;
-    c.run_check("dialog-escape-closes-and-focus-returns", check).await;
-    let check = dialog_backdrop_returns_focus(&mut c).await;
-    c.run_check("dialog-backdrop-press-closes-and-focus-returns", check).await;
-    let check = dialog_blocks_press_beneath(&mut c).await;
-    c.run_check("dialog-blocks-the-button-beneath-and-asks-to-dismiss", check).await;
-    let check = dialog_stubborn(&mut c).await;
-    c.run_check("dialog-handling-dismiss-stays-open-until-discard", check).await;
-    let check = sticky_backdrop_press_keeps_it_open(&mut c).await;
-    c.run_check("sticky-dialog-backdrop-press-keeps-it-open-and-blocks-beneath", check).await;
-    let check = sticky_escape_still_closes(&mut c).await;
-    c.run_check("sticky-dialog-escape-still-closes", check).await;
-    let check = sticky_menu_outside_press_closes_menu_only(&mut c).await;
-    c.run_check("sticky-dialog-menu-outside-press-closes-menu-only", check).await;
-    let check = select_opens_on_down(&mut c).await;
-    c.run_check("select-down-opens-highlighting-the-selection", check).await;
-    let check = select_closed_trigger_keys(&mut c).await;
-    c.run_check("select-closed-trigger-keys-match-radix", check).await;
-    let check = select_press_opens_and_release_on_trigger_stays(&mut c).await;
-    c.run_check("select-press-opens-release-on-trigger-stays-open", check).await;
-    let check = select_press_drag_release_picks(&mut c).await;
-    c.run_check("select-press-drag-release-picks-foot", check).await;
-    let check = select_drag_off_and_release_closes(&mut c).await;
-    c.run_check("select-dragged-release-outside-or-on-trigger-closes", check).await;
-    let check = select_outside_press_reaches_nothing(&mut c).await;
-    c.run_check("select-outside-press-closes-menu-only-reaches-nothing", check).await;
-    let check = select_nav_skips_disabled(&mut c).await;
-    c.run_check("select-nav-skips-disabled-and-does-not-wrap", check).await;
-    let check = select_enter_picks(&mut c).await;
-    c.run_check("select-enter-picks-fish-tells-owner-refocuses-trigger", check).await;
-    let check = select_enter_keyup(&mut c).await;
-    c.run_check("select-enter-key-up-does-not-reopen", check).await;
-    let check = select_rechoose_same(&mut c).await;
-    c.run_check("select-clicking-the-selected-option-tells-nobody", check).await;
-    let check = select_escape(&mut c).await;
-    c.run_check("select-escape-closes-without-change-refocuses-trigger", check).await;
-    let check = select_space_keyboard_modality(&mut c).await;
-    c.run_check("select-space-opens-and-picks-as-keyboard-input", check).await;
-    let check = select_typeahead_open(&mut c).await;
-    c.run_check("select-open-typeahead-f-f-cycles-to-foot", check).await;
-    let check = select_typeahead_closed(&mut c).await;
-    c.run_check("select-closed-typeahead-moves-the-selection", check).await;
-    let check = select_in_dialog_escape(&mut c).await;
-    c.run_check("select-in-dialog-escape-closes-menu-only", check).await;
-    let check = select_in_dialog_backdrop(&mut c).await;
-    c.run_check("select-in-dialog-backdrop-closes-menu-only", check).await;
-    let check = select_in_dialog_option_press(&mut c).await;
-    c.run_check("select-in-dialog-option-press-picks-and-dialog-stays", check).await;
-    for corner in 0..4 {
-        let check = popover_corner(&mut c, corner).await;
-        c.run_check(&format!("popover-corner-{corner}-fits-and-focus-returns"), check).await;
+    for case in crate::registry::cases() {
+        if only.is_some_and(|page| page != case.page) {
+            continue;
+        }
+        // Each check finds its page open, as a press on its sidebar item
+        // leaves it.
+        let check = match c.open_page(case.page).await {
+            Ok(()) => (case.run)(&mut c).await,
+            Err(failure) => Err(failure),
+        };
+        c.run_check(case.name, check).await;
     }
-    let check = popover_outside_press(&mut c).await;
-    c.run_check("popover-outside-press-closes-clicks-run-focus-stays", check).await;
-    let check = popover_trigger_toggles(&mut c).await;
-    c.run_check("popover-trigger-press-toggles", check).await;
-    let check = popover_close_button(&mut c).await;
-    c.run_check("popover-content-closes-itself", check).await;
-    let check = command_filter(&mut c).await;
-    c.run_check("command-spr-lists-split-right-highlighted", check).await;
-    let check = command_nothing_matches(&mut c).await;
-    c.run_check("command-nothing-matches-hides-headings", check).await;
-    let check = command_wraps(&mut c).await;
-    c.run_check("command-navigation-skips-disabled-and-wraps", check).await;
-    let check = command_items_replaced(&mut c).await;
-    c.run_check("command-items-replaced-keeps-the-named-highlight", check).await;
-    let check = command_named_item_filtered_out(&mut c).await;
-    c.run_check("command-named-item-filtered-out-falls-back-to-the-first-match", check).await;
-    let check = command_rows_fill_the_width(&mut c).await;
-    c.run_check("command-rows-fill-the-group-width-under-a-filter-border", check).await;
-    let check = command_separator_spans_the_list(&mut c).await;
-    c.run_check("command-separator-spans-the-list-between-groups", check).await;
-    let check = command_enter_and_escape_inline(&mut c).await;
-    c.run_check("command-inline-enter-confirms-escape-cancels", check).await;
-    let check = command_item_menu_by_key(&mut c).await;
-    c.run_check("command-shift-f10-opens-the-highlighted-items-menu-and-escape-gives-focus-back", check).await;
-    let check = command_dialog(&mut c).await;
-    c.run_check("command-in-dialog-escape-and-enter", check).await;
-    let check = command_popover_hazard(&mut c).await;
-    c.run_check("command-in-popover-enter-key-up-does-not-reopen", check).await;
-    // Menus: everywhere, opened by key or from code.
-    let check = context_menu_corner(&mut c).await;
-    c.run_check("context-menu-opens-with-its-corner-at-200-40-highlighting-nothing", check).await;
-    let check = context_menu_edges(&mut c).await;
-    c.run_check("context-menu-near-the-edges-opens-left-of-the-pointer-and-stays-inside", check).await;
-    let check = context_menu_keys(&mut c).await;
-    c.run_check("context-menu-keys-skip-disabled-and-separators-without-wrapping", check).await;
-    let check = context_menu_enter_selects(&mut c).await;
-    c.run_check("context-menu-down-down-enter-selects-the-second-enabled-item", check).await;
-    let check = context_menu_space_selects(&mut c).await;
-    c.run_check("context-menu-space-selects-and-continues-a-typeahead-search", check).await;
-    let check = context_menu_escape(&mut c).await;
-    c.run_check("context-menu-escape-closes-and-focus-returns", check).await;
-    let check = dropdown_keys(&mut c).await;
-    c.run_check("dropdown-enter-space-down-open-below-the-trigger-other-keys-do-not", check).await;
-    let check = dropdown_description(&mut c).await;
-    c.run_check("dropdown-description-under-the-label-and-t-highlights-toolbox", check).await;
-    let check = dropdown_long_menu(&mut c).await;
-    c.run_check("dropdown-long-menu-fits-the-window-scrolls-and-keeps-the-highlight-in-view", check).await;
-    // Menus: the pointer (Windows only).
-    let check = context_menu_press_and_near_release(&mut c).await;
-    c.run_check("context-menu-secondary-press-opens-at-the-pointer-release-within-10px-stays", check).await;
-    let check = context_menu_one_gesture(&mut c).await;
-    c.run_check("context-menu-press-drag-release-selects-the-item", check).await;
-    let check = context_menu_hover_and_click(&mut c).await;
-    c.run_check("context-menu-hover-highlights-click-selects", check).await;
-    let check = context_menu_disabled_click(&mut c).await;
-    c.run_check("context-menu-disabled-item-click-selects-nothing-stays-open", check).await;
-    let check = context_menu_outside_press(&mut c).await;
-    c.run_check("context-menu-outside-press-closes-reaches-nothing-focus-returns", check).await;
-    let check = dropdown_trigger_toggles(&mut c).await;
-    c.run_check("dropdown-trigger-press-opens-second-press-closes", check).await;
-    let check = dropdown_drag_selects(&mut c).await;
-    c.run_check("dropdown-press-drag-release-selects-the-third-item", check).await;
-    let check = dropdown_enter_keyup(&mut c).await;
-    c.run_check("dropdown-enter-key-up-does-not-reopen", check).await;
-    // Tabs: the keys, everywhere.
-    let check = tabs_arrow_activates(&mut c).await;
-    c.run_check("tabs-right-on-the-second-of-four-activates-the-third-and-focus-follows", check).await;
-    let check = tabs_wrap(&mut c).await;
-    c.run_check("tabs-right-on-the-last-wraps-to-the-first-and-left-back", check).await;
-    let check = tabs_disabled_skipped(&mut c).await;
-    c.run_check("tabs-right-skips-a-disabled-trigger", check).await;
-    let check = tabs_home_end(&mut c).await;
-    c.run_check("tabs-home-end-pageup-pagedown-go-to-the-ends-other-keys-do-nothing", check).await;
-    let check = tabs_one_stop(&mut c).await;
-    c.run_check("tabs-each-list-is-one-tab-stop", check).await;
-    let check = tabs_widths(&mut c).await;
-    c.run_check("tabs-triggers-keep-between-their-min-and-max-width", check).await;
-    let check = tabs_badge(&mut c).await;
-    c.run_check("tabs-a-badge-keeps-the-trigger-height", check).await;
-    // Tabs: what is drawn and the pointer (Windows only).
-    let check = tabs_ring(&mut c).await;
-    c.run_check("tabs-ring-paints-around-the-active-trigger-only", check).await;
-    let check = tabs_owner_colours(&mut c).await;
-    let check = pointer_away_after(&mut c, check).await;
-    c.run_check("tabs-owner-colours-apply-to-active-and-inactive-triggers", check).await;
-    let check = tabs_press_activates(&mut c).await;
-    c.run_check("tabs-press-activates-and-moves-no-focus", check).await;
-    let check = tabs_disabled_press(&mut c).await;
-    c.run_check("tabs-press-on-a-disabled-trigger-does-nothing", check).await;
-    let check = tabs_close_button(&mut c).await;
-    let check = pointer_away_after(&mut c, check).await;
-    c.run_check("tabs-close-button-closes-without-activating", check).await;
-    let check = tabs_middle_click(&mut c).await;
-    c.run_check("tabs-middle-press-asks-to-close-a-closable-trigger", check).await;
-    let check = tabs_context_menu(&mut c).await;
-    c.run_check("tabs-secondary-press-asks-for-the-trigger-menu", check).await;
-    let check = tabs_drag(&mut c).await;
-    let check = pointer_away_after(&mut c, check).await;
-    c.run_check("tabs-drag-first-onto-third-moves-it-with-a-drop-bar", check).await;
-    let check = tabs_tooltip(&mut c).await;
-    let check = pointer_away_after(&mut c, check).await;
-    c.run_check("tabs-trigger-tooltip-shows-on-hover", check).await;
-    // Cards: the layout everywhere, what is drawn on Windows only.
-    let check = card_headerless_fills(&mut c).await;
-    c.run_check("card-without-a-header-content-fills-inside-the-border", check).await;
-    let check = card_header_above_content(&mut c).await;
-    c.run_check("card-header-row-along-the-top-inside-the-border", check).await;
-    let check = card_default_colours(&mut c).await;
-    c.run_check("card-default-colours-are-the-card-foreground-and-border-tokens", check).await;
-    let check = card_owner_colours(&mut c).await;
-    c.run_check("card-owner-colours-draw-card-and-header-whatever-the-tokens", check).await;
-    let check = card_ring(&mut c).await;
-    c.run_check("card-ring-is-a-band-outside-the-border-taking-no-room", check).await;
-    let check = card_corners(&mut c).await;
-    c.run_check("card-corners-show-the-surround-over-square-content", check).await;
-    let check = textarea_line_keys(&mut c).await;
-    c.run_check("textarea-shift-enter-breaks-the-line-and-up-down-keep-the-column", check).await;
-    let check = prompt_enter_submits_and_blank_asks_nothing(&mut c).await;
-    c.run_check("prompt-input-blank-enter-asks-nothing-then-enter-submits", check).await;
-    let check = prompt_stop_while_streaming(&mut c).await;
-    c.run_check("prompt-input-escape-and-the-stop-button-stop-while-streaming", check).await;
-    let check = prompt_queue_row(&mut c).await;
-    c.run_check("prompt-input-queue-row-buttons-are-stops-asking-the-owner", check).await;
-    let check = prompt_reason_action(&mut c).await;
-    c.run_check("prompt-input-reason-action-is-a-stop-asking-the-owner", check).await;
-    let check = prompt_suggestions_and_footer(&mut c).await;
-    c.run_check("prompt-input-suggestions-take-their-keys-and-the-footer-is-no-stop", check).await;
-    let check = prompt_attachments_add_no_stops(&mut c).await;
-    c.run_check("prompt-input-attachments-add-no-stops", check).await;
-    let check = confirmation_space_on_reject(&mut c).await;
-    c.run_check("confirmation-space-on-reject-asks-for-it-then-shows-the-outcome", check).await;
-    let check = radio_group_login(&mut c).await;
-    c.run_check("confirmation-described-actions-stack-and-a-disabled-one-is-no-stop", check).await;
-    let check = confirmation_destructive_answered(&mut c).await;
-    c.run_check("confirmation-destructive-answered-draws-in-the-default-tone", check).await;
-    let check = alert_actions_ask_by_key(&mut c).await;
-    c.run_check("alert-action-enter-asks-the-owner-by-key", check).await;
-    let check = suggestion_after_the_prompt_input(&mut c).await;
-    c.run_check("suggestion-is-the-stop-after-the-prompt-input-and-enter-asks-the-owner", check).await;
-    let check = scroller_keeps_the_view_while_away(&mut c).await;
-    c.run_check("message-scroller-item-added-while-away-keeps-the-view", check).await;
-    let check = scroller_top_item_grows(&mut c).await;
-    c.run_check("message-scroller-top-item-that-grows-keeps-the-view", check).await;
-    let check = scroller_pages_up_to_the_top_row(&mut c).await;
-    c.run_check("message-scroller-page-up-reaches-the-top-row", check).await;
-    let check = response_paints(&mut c).await;
-    c.run_check("response-and-code-block-paint-every-block-kind", check).await;
-    let check = response_selects(&mut c).await;
-    c.run_check("response-texts-record-for-selection-and-a-drag-selects", check).await;
-    let check = code_block_copy_press(&mut c).await;
-    c.run_check("code-block-copy-press-reports-the-text-and-keeps-focus", check).await;
-    let check = table_pieces_join(&mut c).await;
-    c.run_check("table-pieces-join-as-one-table", check).await;
-    let check = message_parts_line_up(&mut c).await;
-    c.run_check("message-parts-line-up", check).await;
-    let check = code_block_label_one_line(&mut c).await;
-    c.run_check("code-block-label-one-line", check).await;
-    let check = text_paints_inside_its_box(&mut c).await;
-    c.run_check("text-paints-inside-its-box", check).await;
-    let check = prompt_reason_wraps(&mut c).await;
-    c.run_check("prompt-reason-wraps", check).await;
-    let check = tab_trigger_long_label_at_maximum_width(&mut c).await;
-    c.run_check("tab-trigger-long-label-at-maximum-width", check).await;
-
     println!("--- {} ok, {} skipped, {} failed", c.ok, c.skipped, c.failed);
     let _ = std::io::stdout().flush();
     std::process::exit(if c.failed > 0 { 1 } else { 0 });
@@ -987,26 +739,29 @@ pub(crate) async fn theme_switch(c: &mut Checker) -> Check {
 /// show a ring for it.
 pub(crate) async fn tab_moves_focus(c: &mut Checker) -> Check {
     c.key("tab").await?;
-    ensure!(c.focused_name("theme")?, "Tab with no control focused didn't focus the first control (the Dark switch)");
+    ensure!(
+        c.focused_name("nav-group-components")?,
+        "Tab with no control focused didn't focus the first control (the sidebar's first group)"
+    );
     c.key("tab").await?;
-    ensure!(c.focused_name("open-dialog")?, "a second Tab didn't reach the Open dialog button");
+    ensure!(c.focused_name("nav-alert")?, "a second Tab didn't reach the sidebar's first page");
     ensure!(c.modality()? == Modality::Keyboard, "tabbing didn't leave the keyboard modality (no ring would show)");
     c.key("shift-tab").await?;
-    ensure!(c.focused_name("theme")?, "shift-Tab didn't go back to the Dark switch");
+    ensure!(c.focused_name("nav-group-components")?, "shift-Tab didn't go back to the first group");
     c.key("shift-tab").await?;
-    ensure!(c.focused_name("corner-3")?, "shift-Tab from the first control didn't wrap to the last");
+    ensure!(c.focused_name("behind")?, "shift-Tab from the first control didn't wrap to the page's last");
     Ok(())
 }
 
 /// The controls whose ring [`ring_paints`] reads, by recorded name, in
 /// Tab order.
-pub(crate) const RING_CONTROLS: [(&str, &str); 6] = [
-    ("theme", "a switch"),
-    ("open-dialog", "a button"),
-    ("command-popover", "a popover trigger"),
-    ("shell", "a select trigger"),
-    ("name-input", "an input"),
-    ("checkbox", "a checkbox"),
+pub(crate) const RING_CONTROLS: [(&str, &str, Page); 6] = [
+    ("theme", "a switch", Page::Alert),
+    ("open-dialog", "a button", Page::Dialog),
+    ("command-popover", "a popover trigger", Page::Command),
+    ("shell", "a select trigger", Page::Select),
+    ("name-input", "an input", Page::Input),
+    ("checkbox", "a checkbox", Page::Checkbox),
 ];
 
 /// `fg` drawn over `bg`, as 8-bit RGB.
@@ -1026,17 +781,23 @@ pub(crate) fn near(a: [u8; 3], b: [u8; 3]) -> bool {
 /// shadow with no blur wasn't, on Windows) fails here, where reading
 /// the modality alone passed.
 pub(crate) async fn ring_paints(c: &mut Checker) -> Check {
-    let (background, ring) = c.with(|_, _, cx| {
-        let t = &cx.ui_theme();
-        (t.background, brindle_ui::focus_ring(t))
-    })?;
-    let (background, ring) = (over(background, background), over(ring, background));
-    for (name, what) in RING_CONTROLS {
+    for (name, what, page) in RING_CONTROLS {
+        c.open_page(page).await?;
+        // The Dark switch is in the sidebar's footer, on the sidebar's
+        // background; the rest are on the page's.
+        let (background, ring) = c.with(move |_, _, cx| {
+            let t = &cx.ui_theme();
+            let ground = if name == "theme" { t.sidebar } else { t.background };
+            (over(ground, ground), over(brindle_ui::focus_ring(t), ground))
+        })?;
         let handle = c.with(move |gallery, _, cx| match name {
             "shell" => gallery.shell.focus_handle(cx),
             "name-input" => gallery.name.focus_handle(cx),
             _ => gallery.handle(name),
         })?;
+        // Tab from the sidebar's last page: the walk to a control on the
+        // page is the sidebar's 40-odd stops otherwise.
+        c.focus(&crate::nav::page_handle(Page::ThemeScope)).await?;
         let mut tabs = 0;
         while !c.focused(&handle)? {
             ensure!(tabs < 80, "Tab never reached {what} ({name})");
