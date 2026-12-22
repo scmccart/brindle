@@ -72,6 +72,7 @@ pub(crate) fn cases() -> Vec<CheckCase> {
         case!("toggle-disabled-press-asks-nothing-keeps-focus", Toggle, toggle_disabled_press),
         case!("tooltip-hover-shows-it-press-hides-it-and-clicks", Tooltip, tooltip_hover_and_press, away),
         case!("tooltip-escape-hides-it", Tooltip, tooltip_escape, away),
+        case!("sidebar-variants-and-sides-draw-in-their-frames", Sidebar, sidebar_variants_and_sides_draw),
         case!("sidebar-trigger-asks-for-the-toggled-state-on-space-and-enter", Sidebar, sidebar_trigger_toggles),
         case!("sidebar-tab-walks-the-menu-and-activates-nothing", Sidebar, sidebar_tab_walks_the_menu),
         case!(

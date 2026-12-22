@@ -106,6 +106,8 @@ impl Gallery {
                 let expanded = self.sidebar.open;
                 let mut stops = Vec::new();
                 if expanded {
+                    // Its search input, in the header, is drawn expanded only.
+                    stops.push(self.search.focus_handle(cx));
                     stops.extend(named(&["sidebar-group-action"]));
                 }
                 stops.extend(named(&["sidebar-item-a"]));

@@ -3,15 +3,37 @@
 use crate::*;
 use crate::check::*;
 
+/// The small sidebars beside the interactive one: each variant on each
+/// side, then the collapsible modes collapsed. The name is the frame's label
+/// and its provider's id.
+const SAMPLES: [(&str, SidebarSide, SidebarVariant, SidebarCollapsible, bool); 9] = [
+    ("Sidebar, left", SidebarSide::Left, SidebarVariant::Sidebar, SidebarCollapsible::Offcanvas, true),
+    ("Sidebar, right", SidebarSide::Right, SidebarVariant::Sidebar, SidebarCollapsible::Offcanvas, true),
+    ("Floating, left", SidebarSide::Left, SidebarVariant::Floating, SidebarCollapsible::Offcanvas, true),
+    ("Floating, right", SidebarSide::Right, SidebarVariant::Floating, SidebarCollapsible::Offcanvas, true),
+    ("Inset, left", SidebarSide::Left, SidebarVariant::Inset, SidebarCollapsible::Offcanvas, true),
+    ("Inset, right", SidebarSide::Right, SidebarVariant::Inset, SidebarCollapsible::Offcanvas, true),
+    ("Icon, collapsed", SidebarSide::Left, SidebarVariant::Sidebar, SidebarCollapsible::Icon, false),
+    ("Offcanvas, collapsed", SidebarSide::Left, SidebarVariant::Sidebar, SidebarCollapsible::Offcanvas, false),
+    ("None, collapsed", SidebarSide::Left, SidebarVariant::Sidebar, SidebarCollapsible::None, false),
+];
+
+/// The name a sample's header is recorded under.
+fn sample_header(name: &str) -> String {
+    format!("sidebar-sample:{name}")
+}
+
 /// A small sidebar for the sidebar section: a header, one labelled group of
 /// two items (the first active) and a footer, in the variant, on the side
-/// and collapsible mode given, as open as `open` says.
+/// and collapsible mode given, as open as `open` says. Its header is
+/// recorded, for the check that the frames draw.
 pub(crate) fn sidebar_sample(
     name: &'static str,
     side: SidebarSide,
     variant: SidebarVariant,
     collapsible: SidebarCollapsible,
     open: bool,
+    records: &Records,
 ) -> SidebarProvider {
     SidebarProvider::new(name, SidebarState { open, open_mobile: false })
         .child(
@@ -19,7 +41,11 @@ pub(crate) fn sidebar_sample(
                 .side(side)
                 .variant(variant)
                 .collapsible(collapsible)
-                .child(SidebarHeader::new().child(div().px_2().font_weight(gpui::FontWeight::MEDIUM).child("Acme")))
+                .child(SidebarHeader::new().child(recorded(
+                    div().px_2().font_weight(gpui::FontWeight::MEDIUM).child("Acme"),
+                    &sample_header(name),
+                    records,
+                )))
                 .child(
                     SidebarContent::new().child(
                         SidebarGroup::new().child(SidebarGroupLabel::new("Workspace")).child(
@@ -189,6 +215,7 @@ impl Gallery {
                 .child(
                     Sidebar::new()
                         .collapsible(SidebarCollapsible::Icon)
+                        .child(SidebarHeader::new().child(SidebarInput::new(&self.search)))
                         .child(SidebarContent::new().child(workspace).child(projects))
                         .child(SidebarSeparator::new())
                         .child(SidebarFooter::new().child(div().px_2().text_size(px(12.)).child("Footer")))
@@ -207,18 +234,13 @@ impl Gallery {
                 ),
         );
         let mut samples = div().flex().flex_wrap().gap_3();
-        for (name, side, variant, collapsible, open) in [
-            ("Floating", SidebarSide::Left, SidebarVariant::Floating, SidebarCollapsible::Offcanvas, true),
-            ("Inset", SidebarSide::Left, SidebarVariant::Inset, SidebarCollapsible::Offcanvas, true),
-            ("Right", SidebarSide::Right, SidebarVariant::Sidebar, SidebarCollapsible::Offcanvas, true),
-            ("Icon, collapsed", SidebarSide::Left, SidebarVariant::Sidebar, SidebarCollapsible::Icon, false),
-            ("Offcanvas, collapsed", SidebarSide::Left, SidebarVariant::Sidebar, SidebarCollapsible::Offcanvas, false),
-            ("None, collapsed", SidebarSide::Left, SidebarVariant::Sidebar, SidebarCollapsible::None, false),
-        ] {
+        for (name, side, variant, collapsible, open) in SAMPLES {
             samples = samples.child(
-                div().flex().flex_col().gap_1().child(label(name, cx)).child(frame(180.).child(sidebar_sample(
-                    name, side, variant, collapsible, open,
-                ))),
+                div().flex().flex_col().gap_1().child(label(name, cx)).child(recorded(
+                    frame(180.).child(sidebar_sample(name, side, variant, collapsible, open, &self.records)),
+                    &format!("sidebar-frame:{name}"),
+                    &self.records,
+                )),
             );
         }
         div()
@@ -229,6 +251,30 @@ impl Gallery {
             .child(recorded(frame(300.).child(interactive), "sidebar-frame", &self.records))
             .child(samples)
     }
+}
+
+/// Every variant on each side draws its sidebar in its frame, on the side
+/// asked for: the header is inside the frame, in its left half for a left
+/// sidebar and its right half for a right one.
+pub(crate) async fn sidebar_variants_and_sides_draw(c: &mut Checker) -> Check {
+    for (name, side, _, _, open) in SAMPLES {
+        if !open {
+            continue;
+        }
+        let frame = c.reveal(&format!("sidebar-frame:{name}")).await?;
+        let header = c.recorded(&sample_header(name))?;
+        ensure!(
+            header.size.width > px(0.) && header.size.height > px(0.),
+            "the {name} sidebar drew no header ({header:?})"
+        );
+        ensure!(
+            header.left() >= frame.left() && header.right() <= frame.right() && header.top() >= frame.top(),
+            "the {name} sidebar's header {header:?} is outside its frame {frame:?}"
+        );
+        let on_left = header.center().x < frame.center().x;
+        ensure!(on_left == (side == SidebarSide::Left), "the {name} sidebar is on the wrong side of its frame ({header:?} in {frame:?})");
+    }
+    Ok(())
 }
 
 /// The trigger asks the owner for the toggled state on space and on

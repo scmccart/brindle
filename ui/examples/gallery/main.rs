@@ -59,7 +59,7 @@ use brindle_ui::{Attachment, AttachmentSize, AttachmentState, Sheet, SheetFooter
 use brindle_ui::{ChainOfThought, StepInset};
 use brindle_ui::{
     Collapsible, CollapsibleContent, Sidebar, SidebarCollapsible, SidebarContent, SidebarFooter, SidebarGroup,
-    SidebarGroupAction, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarInsetContent,
+    SidebarGroupAction, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInput, SidebarInset, SidebarInsetContent,
     SidebarInsetHeader, SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuButtonSize,
     SidebarMenuButtonVariant, SidebarMenuItem, SidebarMenuSkeleton, SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem,
     SidebarProvider, SidebarRail, SidebarSeparator, SidebarSide, SidebarState, SidebarVariant, Skeleton,
@@ -255,6 +255,7 @@ impl Gallery {
         });
         let name = cx.new(|cx| TextInput::new("", cx).with_placeholder("Name").with_name("Name"));
         let email = cx.new(|cx| TextInput::new("not an address", cx).with_placeholder("Email").with_name("Email"));
+        let search = cx.new(|cx| TextInput::new("", cx).with_placeholder("Search the docs…").with_name("Search"));
         let shell = cx.new(|cx| Select::new(shells(), Some(0), cx).with_name("Shell"));
         let editor = cx.new(|cx| {
             Select::new(["vim", "emacs", "nano"], None, cx).with_placeholder("Pick an editor…").with_name("Editor")
@@ -501,6 +502,7 @@ impl Gallery {
             pressed: HashMap::new(),
             name,
             email,
+            search,
             shell,
             shell_changes: Vec::new(),
             editor,

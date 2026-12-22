@@ -277,6 +277,19 @@ mod tests {
         assert_eq!(stops(&gallery, cx), (true, true), "the label didn't open the group again");
     }
 
+    /// The Sidebar page's interactive sidebar draws its search input, and a
+    /// menu with a badge, an action and a skeleton.
+    #[test]
+    fn the_sidebar_page_draws_the_input_and_the_menu_parts() {
+        let mut app = TestAppContext::single();
+        let (_, cx) = open(&mut app);
+        cx.dispatch_action(OpenPage(Page::Sidebar));
+        cx.run_until_parked();
+        for part in ["ui-sidebar-input", "ui-sidebar-menu-badge", "ui-sidebar-menu-action", "ui-sidebar-menu-skeleton"] {
+            assert!(cx.debug_bounds(part).is_some(), "{part} isn't drawn on the Sidebar page");
+        }
+    }
+
     /// Ctrl-shift-b collapses the sidebar to icons and back.
     #[test]
     fn ctrl_shift_b_collapses_to_icons_and_back() {

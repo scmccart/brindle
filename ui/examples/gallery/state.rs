@@ -51,6 +51,8 @@ pub struct Gallery {
     pub(crate) pressed: HashMap<String, bool>,
     pub(crate) name: Entity<TextInput>,
     pub(crate) email: Entity<TextInput>,
+    /// The Sidebar page's search input, in its header.
+    pub(crate) search: Entity<TextInput>,
     pub(crate) shell: Entity<Select>,
     /// Every `SelectEvent::Changed` from `shell`, in order.
     pub(crate) shell_changes: Vec<usize>,
