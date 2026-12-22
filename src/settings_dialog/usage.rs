@@ -206,6 +206,12 @@ impl SettingsDialog {
         self.model.usage.hosts().len()
     }
 
+    /// The section's model as it is now.
+    #[cfg(test)]
+    pub fn usage_model(&self) -> &usage_model::UsageModel {
+        &self.model.usage
+    }
+
     /// The limits the section shows now.
     #[cfg(test)]
     pub fn usage_limits(&self) -> Vec<ShownLimits> {

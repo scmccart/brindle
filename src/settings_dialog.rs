@@ -78,6 +78,8 @@ use themes::{FieldId, ThemesState};
 use usage_model::UsageModel;
 #[cfg(test)]
 pub use usage_model::LimitsRead;
+#[cfg(test)]
+pub use usage_model::ConversationList;
 
 /// The dialog's sections, in the order they are listed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

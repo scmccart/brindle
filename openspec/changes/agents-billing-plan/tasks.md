@@ -33,8 +33,8 @@ Before starting:
 ## 5. The views
 
 - [x] 5.1 Add the "Billing" Select with its FieldDescription note to the agent profile editor (`src/settings_dialog/profiles.rs`, after "Share agent process"; https://ui.shadcn.com/docs/components/select, https://ui.shadcn.com/docs/components/field), writing and removing the key. Verify with a view test of the editor (a GPUI test window): the choice shown for agent profiles only, `billing = "api"` written, "Automatic" removing it, and the `Agent` table otherwise unchanged byte for byte.
-- [ ] 5.2 Add the two periods, the three cost columns with their TableCaption, the conversations Table (approved gap G30) with "N more conversations", and the plan Badge in the "Reported by the agents" Card to the Usage section (decision 10's order). Verify with a view test on a real core (the `usage` module of `src/workspace/window_tests/settings.rs`): a billed and a subscription profile's costs in their columns and the sum; "Last month"; the conversations list; `agent_views_compose_only` (or the section's compose-only check) passing.
-- [ ] 5.3 Show the zone's `Cost` row from the new text through `ContextUsage` (approved gap G10). Verify with a view test in `src/agent/view/tests/`: a continued conversation's card reading `$0.42`, a subscription's `$0.42 list price`.
+- [x] 5.2 Add the two periods, the three cost columns with their TableCaption, the conversations Table (approved gap G30) with "N more conversations", and the plan Badge in the "Reported by the agents" Card to the Usage section (decision 10's order). Verify with a view test on a real core (the `usage` module of `src/workspace/window_tests/settings.rs`): a billed and a subscription profile's costs in their columns and the sum; "Last month"; the conversations list; `agent_views_compose_only` (or the section's compose-only check) passing.
+- [x] 5.3 Show the zone's `Cost` row from the new text through `ContextUsage` (approved gap G10). Verify with a view test in `src/agent/view/tests/`: a continued conversation's card reading `$0.42`, a subscription's `$0.42 list price`.
 
 ## 6. Manual checks and docs
 
