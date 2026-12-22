@@ -127,24 +127,52 @@ pub struct Detected {
     pub elevation: Elevation,
 }
 
+/// Whether a process naming another as its parent really is its child,
+/// from when each was created. Windows gives an ended process's pid to a
+/// later one, and the ended one's children go on naming it: a "child" older
+/// than its parent is one of those. A time that can't be read decides
+/// nothing, so the child is followed: a program running as another user
+/// (`runas`) may refuse the query, and it still has to be named and badged.
+fn may_be_child(parent_created: Option<u64>, child_created: Option<u64>) -> bool {
+    !matches!((parent_created, child_created), (Some(parent), Some(child)) if child < parent)
+}
+
 /// The process for a tab whose program is `root`: its most recently
 /// started descendant, or `root` itself when it has none, named without
 /// `.exe`. At each level the child with the highest pid wins, as pids
-/// roughly follow start order. Console hosts are skipped. `None` when
-/// `root` isn't in `rows`.
-pub fn newest_descendant(rows: &[ProcessRow], root: u32) -> Option<Descendant> {
+/// roughly follow start order, among those not created before their parent
+/// ([`may_be_child`]). `created` is asked only about the processes the walk
+/// considers. Console hosts are skipped. `None` when `root` isn't in `rows`.
+pub fn newest_descendant(
+    rows: &[ProcessRow],
+    root: u32,
+    mut created: impl FnMut(u32) -> Option<u64>,
+) -> Option<Descendant> {
     let is_host = |row: &ProcessRow| {
         row.exe.eq_ignore_ascii_case("conhost.exe") || row.exe.eq_ignore_ascii_case("OpenConsole.exe")
     };
     let mut current = rows.iter().find(|row| row.pid == root)?;
+    let mut current_created = None;
     // A pid reused by a descendant could make a cycle; the depth bounds it.
-    for _ in 0..rows.len() {
-        let newest = rows
+    for depth in 0..rows.len() {
+        let mut children: Vec<&ProcessRow> = rows
             .iter()
             .filter(|row| row.parent == current.pid && row.pid != current.pid && !is_host(row))
-            .max_by_key(|row| row.pid);
+            .collect();
+        if children.is_empty() {
+            break;
+        }
+        // The root's own time is needed only once it has a child to judge.
+        if depth == 0 {
+            current_created = created(current.pid);
+        }
+        children.sort_by_key(|row| std::cmp::Reverse(row.pid));
+        let newest = children.into_iter().find_map(|child| {
+            let at = created(child.pid);
+            may_be_child(current_created, at).then_some((child, at))
+        });
         match newest {
-            Some(child) => current = child,
+            Some((child, at)) => (current, current_created) = (child, at),
             None => break,
         }
     }
@@ -197,13 +225,14 @@ fn detect_in(
     rows: &[ProcessRow],
     roots: &[u32],
     cache: &mut ElevationCache,
+    mut created: impl FnMut(u32) -> Option<u64>,
     mut read: impl FnMut(u32) -> Elevation,
 ) -> Vec<Option<Detected>> {
     cache.prune(rows);
     roots
         .iter()
         .map(|&root| {
-            let Descendant { pid, name } = newest_descendant(rows, root)?;
+            let Descendant { pid, name } = newest_descendant(rows, root, &mut created)?;
             let elevation = cache.get(pid, &mut read);
             Some(Detected { name, elevation })
         })
@@ -215,7 +244,7 @@ fn detect_in(
 /// and a token read for each foreground process `cache` doesn't know. It
 /// reads the system, so the title tick runs it on the background executor.
 pub fn detect(roots: &[u32], cache: &mut ElevationCache) -> Vec<Option<Detected>> {
-    detect_in(&Snapshot::take().rows, roots, cache, elevation)
+    detect_in(&Snapshot::take().rows, roots, cache, creation_time, elevation)
 }
 
 /// Whether process `pid` runs elevated, from its token's `TokenElevation`.
@@ -260,6 +289,55 @@ pub fn elevation(pid: u32) -> Elevation {
         Ok(()) => Elevation::Standard,
         Err(_) => Elevation::Unknown,
     }
+}
+
+/// When process `pid` was created (a `FILETIME`), or `None` when it can't
+/// be opened or asked.
+#[cfg(windows)]
+fn creation_time(pid: u32) -> Option<u64> {
+    use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+    use windows::Win32::Foundation::{FILETIME, HANDLE};
+    use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    // SAFETY: plain arguments; the handle is owned below.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    // SAFETY: a fresh handle nothing else owns; dropping it closes it.
+    let process = unsafe { OwnedHandle::from_raw_handle(process.0) };
+    let mut created = FILETIME::default();
+    let mut unused = [FILETIME::default(); 3];
+    let [exited, kernel, user] = &mut unused;
+    // SAFETY: the handle is open for query, and each time outlives the call.
+    unsafe { GetProcessTimes(HANDLE(process.as_raw_handle()), &mut created, exited, kernel, user) }.ok()?;
+    Some(u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
+}
+
+/// Nothing to read off Windows, where no walk runs.
+#[cfg(not(windows))]
+fn creation_time(_pid: u32) -> Option<u64> {
+    None
+}
+
+/// The processes that name `root`, or one of these, as their parent, one
+/// per line with when each was created, for a failing test to show what a
+/// look could have walked: those older than their parent included.
+#[cfg(all(test, windows))]
+pub(crate) fn tree_under(root: u32) -> String {
+    let rows = Snapshot::take().rows;
+    let line = |row: &ProcessRow| format!("{} under {} {} created {:?}", row.pid, row.parent, row.exe, creation_time(row.pid));
+    let mut seen: Vec<u32> = vec![root];
+    let mut lines: Vec<String> = rows.iter().filter(|row| row.pid == root).map(line).collect();
+    let mut next = 0;
+    while next < seen.len() {
+        let parent = seen[next];
+        for row in rows.iter().filter(|row| row.parent == parent) {
+            if !seen.contains(&row.pid) {
+                seen.push(row.pid);
+                lines.push(line(row));
+            }
+        }
+        next += 1;
+    }
+    lines.join("\n")
 }
 
 /// No token to read here: nothing off Windows asks ([`LOCAL_FOREGROUND`]).
@@ -382,12 +460,12 @@ mod walk_tests {
 
     /// The title the walk gives.
     fn name(rows: &[ProcessRow], root: u32) -> Option<String> {
-        newest_descendant(rows, root).map(|found| found.name)
+        newest_descendant(rows, root, |_| None).map(|found| found.name)
     }
 
     /// The process the walk names, whose elevation the badge shows.
     fn pid(rows: &[ProcessRow], root: u32) -> Option<u32> {
-        newest_descendant(rows, root).map(|found| found.pid)
+        newest_descendant(rows, root, |_| None).map(|found| found.pid)
     }
 
     #[test]
@@ -430,11 +508,86 @@ mod walk_tests {
 
     #[test]
     fn unknown_root_and_cycles() {
-        assert_eq!(newest_descendant(&rows(&[(1, 0, "a.exe")]), 7), None);
+        assert_eq!(newest_descendant(&rows(&[(1, 0, "a.exe")]), 7, |_| None), None);
         // 10 -> 20 -> 10 (a reused pid): stops instead of looping.
         let cycle = rows(&[(10, 20, "a.exe"), (20, 10, "b.exe")]);
-        assert!(newest_descendant(&cycle, 10).is_some());
+        assert!(newest_descendant(&cycle, 10, |_| None).is_some());
         assert!(pid(&cycle, 10).is_some_and(|pid| pid == 10 || pid == 20));
+    }
+
+    /// Creation times from `known`; a pid not there can't be read.
+    fn times(known: &[(u32, u64)]) -> impl FnMut(u32) -> Option<u64> + '_ {
+        move |pid| known.iter().find(|(at, _)| *at == pid).map(|&(_, time)| time)
+    }
+
+    fn walked(rows: &[ProcessRow], created: &[(u32, u64)]) -> Option<String> {
+        newest_descendant(rows, 100, times(created)).map(|found| found.name)
+    }
+
+    /// `pwsh` got the pid of a process that has ended, whose child still
+    /// runs and names it.
+    #[test]
+    fn a_process_older_than_its_parent_is_not_its_child() {
+        let rows = rows(&[(100, 50, "pwsh.exe"), (200, 100, "leftover.exe")]);
+        assert_eq!(walked(&rows, &[(100, 20), (200, 10)]).as_deref(), Some("pwsh"));
+    }
+
+    #[test]
+    fn a_leftover_with_the_highest_pid_loses_to_a_real_child() {
+        let rows = rows(&[(100, 50, "pwsh.exe"), (200, 100, "ping.exe"), (900, 100, "leftover.exe")]);
+        assert_eq!(walked(&rows, &[(100, 20), (200, 30), (900, 10)]).as_deref(), Some("ping"));
+    }
+
+    #[test]
+    fn a_leftover_further_down_is_not_followed() {
+        let rows = rows(&[(100, 50, "pwsh.exe"), (200, 100, "ping.exe"), (900, 200, "leftover.exe")]);
+        assert_eq!(walked(&rows, &[(100, 20), (200, 30), (900, 25)]).as_deref(), Some("ping"));
+    }
+
+    /// The clock is coarse enough for a parent and its child to share a time.
+    #[test]
+    fn a_child_created_at_its_parents_time_is_followed() {
+        let rows = rows(&[(100, 50, "pwsh.exe"), (200, 100, "ping.exe")]);
+        assert_eq!(walked(&rows, &[(100, 20), (200, 20)]).as_deref(), Some("ping"));
+    }
+
+    /// Either time unread: another user's program refuses the query, and it
+    /// must still be named.
+    #[test]
+    fn a_time_that_cant_be_read_leaves_the_child_followed() {
+        let rows = rows(&[(100, 50, "pwsh.exe"), (200, 100, "ping.exe")]);
+        assert_eq!(walked(&rows, &[(100, 20)]).as_deref(), Some("ping"));
+        assert_eq!(walked(&rows, &[(200, 10)]).as_deref(), Some("ping"));
+    }
+
+    /// Each time is a process handle opened on every tick.
+    #[test]
+    fn only_the_processes_the_walk_considers_are_asked_their_time() {
+        let rows = rows(&[(100, 50, "cmd.exe"), (200, 100, "a.exe"), (300, 100, "b.exe"), (400, 999, "c.exe")]);
+        let mut asked = Vec::new();
+        newest_descendant(&rows, 100, |pid| {
+            asked.push(pid);
+            Some(u64::from(pid))
+        });
+        assert_eq!(asked, [100, 300], "not the sibling below the one taken, nor a stranger");
+        asked.clear();
+        newest_descendant(&rows, 400, |pid| {
+            asked.push(pid);
+            None
+        });
+        assert_eq!(asked, [0; 0], "a program with no child");
+    }
+
+    /// An elevated process left over from a reused pid must not badge the tab.
+    #[test]
+    fn the_badge_ignores_a_process_older_than_its_parent() {
+        let rows = rows(&[(100, 50, "pwsh.exe"), (900, 100, "admin.exe")]);
+        let known = [(100, Elevation::Standard), (900, Elevation::Elevated)];
+        let mut asked = Vec::new();
+        let created = times(&[(100, 20), (900, 10)]);
+        let found = detect_in(&rows, &[100], &mut ElevationCache::default(), created, reader(&known, &mut asked));
+        assert_eq!(found, [Some(Detected { name: "pwsh".into(), elevation: Elevation::Standard })]);
+        assert_eq!(asked, [100]);
     }
 
     /// A probe that answers from `known` and counts what it was asked.
@@ -459,7 +612,7 @@ mod walk_tests {
         ]);
         let known = [(400, Elevation::Elevated), (500, Elevation::Standard)];
         let mut asked = Vec::new();
-        let found = detect_in(&rows, &[100, 500, 999], &mut ElevationCache::default(), reader(&known, &mut asked));
+        let found = detect_in(&rows, &[100, 500, 999], &mut ElevationCache::default(), |_| None, reader(&known, &mut asked));
         assert_eq!(
             found,
             [
@@ -478,7 +631,7 @@ mod walk_tests {
         let mut cache = ElevationCache::default();
         let mut asked = Vec::new();
         for _ in 0..3 {
-            let found = detect_in(&rows, &[100], &mut cache, reader(&known, &mut asked));
+            let found = detect_in(&rows, &[100], &mut cache, |_| None, reader(&known, &mut asked));
             assert_eq!(found, [Some(Detected { name: "python".into(), elevation: Elevation::Standard })]);
         }
         assert_eq!(asked, [200]);
@@ -492,14 +645,14 @@ mod walk_tests {
         let mut cache = ElevationCache::default();
         let mut asked = Vec::new();
         for _ in 0..2 {
-            let found = detect_in(&rows, &[100], &mut cache, reader(&[], &mut asked));
+            let found = detect_in(&rows, &[100], &mut cache, |_| None, reader(&[], &mut asked));
             assert_eq!(found, [Some(Detected { name: "pwsh".into(), elevation: Elevation::Unknown })]);
         }
         assert_eq!(asked, [100, 100]);
         let readable = [(100, Elevation::Elevated)];
         let mut asked = Vec::new();
         for _ in 0..2 {
-            let found = detect_in(&rows, &[100], &mut cache, reader(&readable, &mut asked));
+            let found = detect_in(&rows, &[100], &mut cache, |_| None, reader(&readable, &mut asked));
             assert_eq!(found, [Some(Detected { name: "pwsh".into(), elevation: Elevation::Elevated })]);
         }
         assert_eq!(asked, [100]);
@@ -513,22 +666,22 @@ mod walk_tests {
         let mut asked = Vec::new();
         let elevated = [(200, Elevation::Elevated)];
         let before = rows(&[(100, 50, "cmd.exe"), (200, 100, "pwsh.exe")]);
-        detect_in(&before, &[100], &mut cache, reader(&elevated, &mut asked));
+        detect_in(&before, &[100], &mut cache, |_| None, reader(&elevated, &mut asked));
         // pwsh ended: the next look has no 200, and forgets it.
         let ended = rows(&[(100, 50, "cmd.exe")]);
-        let found = detect_in(&ended, &[100], &mut cache, reader(&[(100, Elevation::Standard)], &mut asked));
+        let found = detect_in(&ended, &[100], &mut cache, |_| None, reader(&[(100, Elevation::Standard)], &mut asked));
         assert_eq!(found, [Some(Detected { name: "cmd".into(), elevation: Elevation::Standard })]);
         // 200 again, now a standard python.
         let reused = rows(&[(100, 50, "cmd.exe"), (200, 100, "python.exe")]);
-        let found = detect_in(&reused, &[100], &mut cache, reader(&[(200, Elevation::Standard)], &mut asked));
+        let found = detect_in(&reused, &[100], &mut cache, |_| None, reader(&[(200, Elevation::Standard)], &mut asked));
         assert_eq!(found, [Some(Detected { name: "python".into(), elevation: Elevation::Standard })]);
         assert_eq!(asked, [200, 100, 200]);
     }
 
     #[test]
     fn no_look_finds_nothing_and_off_windows_no_token_is_read() {
-        assert_eq!(detect_in(&[], &[100], &mut ElevationCache::default(), |_| Elevation::Elevated), [None]);
-        assert!(detect_in(&rows(&[(1, 0, "a.exe")]), &[], &mut ElevationCache::default(), |_| Elevation::Elevated).is_empty());
+        assert_eq!(detect_in(&[], &[100], &mut ElevationCache::default(), |_| None, |_| Elevation::Elevated), [None]);
+        assert!(detect_in(&rows(&[(1, 0, "a.exe")]), &[], &mut ElevationCache::default(), |_| None, |_| Elevation::Elevated).is_empty());
         #[cfg(not(windows))]
         assert_eq!(elevation(std::process::id()), Elevation::Unknown);
     }
