@@ -260,7 +260,7 @@ pub fn typed(text: &str, style: PathStyle) -> Option<String> {
 
 /// What follows the `~` of a path written with it (`""` for `~`, `/src`
 /// for `~/src`), or `None` for any other path (`~user/src` too).
-fn below_tilde(path: &str, style: PathStyle) -> Option<&str> {
+pub fn below_tilde(path: &str, style: PathStyle) -> Option<&str> {
     path.strip_prefix('~').filter(|rest| rest.is_empty() || rest.starts_with(|c| is_sep(style, c)))
 }
 

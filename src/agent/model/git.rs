@@ -13,7 +13,7 @@ use brindle_term_core::shell_integration::{PathStyle, is_absolute_path};
 
 use super::limits::EpochSeconds;
 use super::{NotSent, ReplyError};
-use crate::directory_palette::expand;
+use crate::directory_palette::{below_tilde, expand};
 
 /// What makes a zone ask for its directory's git state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,11 +180,28 @@ impl GitWatch {
 /// The `zone`'s own directory when it is a full path, else its
 /// `conversation`'s, which says where the agent's own `HOME` put a `~`;
 /// while it has none, the zone's `~` as the `home` its host states, which
-/// may be another. `None`, nothing asked, while none is a full path.
+/// may be another. A conversation's directory that is no full path either is
+/// asked about as it is, for the core to say why not, but never a `~`, which
+/// the core can't name. `None`, nothing asked, while none of these is known.
 pub fn git_dir(zone: Option<&str>, conversation: Option<&str>, home: Option<&str>, style: PathStyle) -> Option<String> {
-    let full = |dir: &str| is_absolute_path(dir, style).then(|| normal_dir(dir, style));
+    let full = |dir: &str| Some(normal_dir(dir, style)).filter(|dir| in_full(dir, style));
     let own = zone.and_then(full).or_else(|| conversation.and_then(full));
-    own.or_else(|| full(&expand(zone?, home, style)))
+    let own = own.or_else(|| full(&expand(zone?, home, style)));
+    let said = conversation.filter(|dir| !dir.is_empty() && below_tilde(dir, style).is_none());
+    own.or_else(|| said.map(|dir| normal_dir(dir, style)))
+}
+
+/// Whether `dir`, in `style`'s normal form, names its place in full. On
+/// Windows one on a share or another device does (`\\server\share\…`,
+/// `\\wsl.localhost\…`, `\\?\…`), though [`is_absolute_path`] takes only a
+/// drive's: an agent works in one, and its core refuses the ask, which the
+/// row then says, but pushes the state after the agent's work.
+fn in_full(dir: &str, style: PathStyle) -> bool {
+    let on_a_device = match style {
+        PathStyle::Posix => false,
+        PathStyle::Windows => matches!(dir.as_bytes(), [b'\\' | b'/', b'\\' | b'/', ..]),
+    };
+    on_a_device || is_absolute_path(dir, style)
 }
 
 /// What a badge of the row says.
@@ -553,11 +570,36 @@ mod tests {
             (Some("src"), None, Some("/home/u"), None),
             (None, None, Some("/home/u"), None),
         ];
-        let windows: [Case; 4] = [
+        let windows: [Case; 20] = [
+            // On a drive, however it is written: its normal form, which is
+            // what the core answers and pushes under.
+            (Some(r"C:\src\api"), None, None, Some(r"C:\src\api")),
             (Some("c:/src/api/"), None, None, Some(r"C:\src\api")),
+            (Some(r"c:\src\api"), Some(r"C:\src\api"), None, Some(r"C:\src\api")),
+            (Some(r"\\?\C:\src\api"), None, None, Some(r"C:\src\api")),
+            (Some("/C:/src/api"), None, None, Some(r"C:\src\api")),
+            // On a share or another device: in full too. The core refuses
+            // the ask, and pushes the state as the agent works there.
+            (Some(r"\\server\share\proj\"), None, None, Some(r"\\server\share\proj")),
+            (Some("//server/share/proj"), None, None, Some("//server/share/proj")),
+            (Some(r"\\wsl.localhost\Ubuntu\home\u\src"), None, None, Some(r"\\wsl.localhost\Ubuntu\home\u\src")),
+            (Some(r"\\?\UNC\server\share\proj"), None, None, Some(r"\\?\UNC\server\share\proj")),
+            (None, Some(r"\\server\share\proj"), None, Some(r"\\server\share\proj")),
+            (Some(r"~\src"), None, Some(r"\\server\users\u"), Some(r"\\server\users\u\src")),
             (Some(r"~\src"), None, Some(r"C:\Users\u"), Some(r"C:\Users\u\src")),
             (Some("~/src"), Some(r"C:\Users\u\src"), None, Some(r"C:\Users\u\src")),
-            (Some("/srv/app"), None, None, None),
+            // Not in full there (Git Bash's and WSL's, on no drive, from a
+            // drive's own directory): the core starts the agent at home,
+            // which its conversation says.
+            (Some("/c/Users/u/src"), None, None, None),
+            (Some("/c/Users/u/src"), Some(r"C:\Users\u"), None, Some(r"C:\Users\u")),
+            (Some("/mnt/c/src"), Some(r"C:\Users\u"), None, Some(r"C:\Users\u")),
+            (Some(r"\src"), Some(r"C:\Users\u"), None, Some(r"C:\Users\u")),
+            (Some("C:src"), Some(r"C:\Users\u"), None, Some(r"C:\Users\u")),
+            // A conversation that says no more: as it says, for the core to
+            // say what is wrong with it, but never a `~`.
+            (Some("/c/src"), Some("/c/src"), None, Some("/c/src")),
+            (Some(r"~\src"), Some(r"~\src"), None, None),
         ];
         for (style, cases) in [(POSIX, &posix[..]), (WINDOWS, &windows[..])] {
             for &(zone, conversation, home, asked) in cases {

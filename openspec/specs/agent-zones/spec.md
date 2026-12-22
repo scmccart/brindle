@@ -4636,6 +4636,20 @@ The home directory typed in the directory palette as `~`, or in full on this mac
 - **WHEN** `~/src/api` is recent on this machine, and the user opens `Claude`, types `~`, and presses enter
 - **THEN** the agent starts in the home directory, and `~/src/api` is still the most recent directory
 
+### Requirement: Git state in a directory that isn't on a drive
+On a Windows host an agent zone's directory on a network share or another device (`\\server\share\…`, `\\wsl.localhost\…`, `\\?\…`) SHALL be asked about as it is, so that the zone shows what its host answers, a refusal included.
+
+#### Scenario: On a network share
+- **WHEN** an agent zone on Windows runs in `\\server\share\proj`, which its terminal server doesn't read when asked
+- **THEN** the zone shows `git error` with the server's reason, and once its agent has finished a turn the state the server read then
+
+### Requirement: Git state in a directory that isn't a full path
+A zone whose directory isn't a full path on its host (on Windows a Git Bash or WSL path such as `/c/src`, or one from a drive's own directory such as `C:src`) SHALL be asked about by its conversation's directory, which is where its agent runs, and not before the conversation says it.
+
+#### Scenario: A Git Bash path
+- **WHEN** a profile on Windows sets `cwd = "/c/src"`, and its agent's conversation is in the home directory `C:\Users\u`
+- **THEN** the zone's git state is that of `C:\Users\u`
+
 ### Requirement: Git state in a directory written with ~
 An agent zone started in a directory written with `~` SHALL show its git state as a zone started with the full path does, whatever the build of its terminal server that reads git state. Brindle SHALL ask the host about the directory the zone's conversation says it is in, and while it has none about the zone's directory under the home directory the host says on this connection. It SHALL NOT ask about one it can't yet name in full.
 

@@ -10,6 +10,13 @@ use super::*;
 use crate::agent::NotSent;
 use crate::server::{Host, HostHome};
 
+/// Directories of this machine, in its own path style: git is asked only of
+/// a full path (`agents-remote-home-paths` decision 1), and a POSIX one is
+/// none on Windows. A repository's top level, one below it, and one outside.
+const BRINDLE: &str = if cfg!(windows) { r"C:\w\brindle" } else { "/w/brindle" };
+const BRINDLE_SRC: &str = if cfg!(windows) { r"C:\w\brindle\src" } else { "/w/brindle/src" };
+const ELSEWHERE: &str = if cfg!(windows) { r"C:\w\plain" } else { "/w/plain" };
+
 /// A zone of the Fake profile running in `dir`, its prompt focused.
 fn in_dir(dir: &str) -> Fixture {
     let mut app = app();
@@ -257,9 +264,9 @@ fn git_focus(f: &mut Fixture) -> FocusHandle {
 /// the prompt input, the repository's name its first badge.
 #[test]
 fn the_row_shows_below_the_breadcrumb_with_the_repositorys_name_in_a_subdirectory() {
-    let mut f = in_dir("/w/brindle/src");
-    assert_eq!(asked(&f), ["/w/brindle/src"], "asked on opening");
-    answer(&mut f, true, "/w/brindle/src", repo("/w/brindle", "src/", 5));
+    let mut f = in_dir(BRINDLE_SRC);
+    assert_eq!(asked(&f), [BRINDLE_SRC], "asked on opening");
+    answer(&mut f, true, BRINDLE_SRC, repo(BRINDLE, "src/", 5));
     let view = shown(&mut f).expect("a row");
     let labels: Vec<&str> = view.badges.iter().map(|badge| badge.label.as_str()).collect();
     assert_eq!(labels.first(), Some(&"brindle"), "{labels:?}");
@@ -276,8 +283,8 @@ fn the_row_shows_below_the_breadcrumb_with_the_repositorys_name_in_a_subdirector
 /// says so.
 #[test]
 fn the_row_leaves_the_name_out_at_the_top_level() {
-    let mut f = in_dir("/w/brindle");
-    answer(&mut f, true, "/w/brindle", repo("/w/brindle", "", 5));
+    let mut f = in_dir(BRINDLE);
+    answer(&mut f, true, BRINDLE, repo(BRINDLE, "", 5));
     let view = shown(&mut f).expect("a row");
     assert_eq!(view.badges.first().map(|badge| badge.label.as_str()), Some("main"));
     assert_eq!(view.name, "Repository: main, 2 ahead, 5 changed files");
@@ -287,8 +294,8 @@ fn the_row_leaves_the_name_out_at_the_top_level() {
 /// no stop; the breadcrumb's row stays directly above the input.
 #[test]
 fn no_row_outside_a_repository_or_without_the_cores_offer() {
-    let mut f = in_dir("/w/plain");
-    answer(&mut f, true, "/w/plain", GitState::NotARepo);
+    let mut f = in_dir(ELSEWHERE);
+    answer(&mut f, true, ELSEWHERE, GitState::NotARepo);
     assert!(shown(&mut f).is_none());
     assert!(f.cx.debug_bounds("agent-git").is_none());
     let git = git_focus(&mut f);
@@ -299,12 +306,12 @@ fn no_row_outside_a_repository_or_without_the_cores_offer() {
     let mut app = app();
     set_config(FAKE_PROFILE, &mut app);
     let profile = app.update(|cx| Settings::get(cx).config.profile("Fake").expect("the Fake profile").clone());
-    let zone = app.update(|cx| Zone::linked(&profile, None, Some(PathBuf::from("/w/old")), cx));
+    let zone = app.update(|cx| Zone::linked(&profile, None, Some(PathBuf::from(ELSEWHERE)), cx));
     zone.refuse.set(Some(NotSent::NotOffered));
     let mut f = Fixture::over(zone, app);
     f.settle();
     activate(&mut f);
-    assert_eq!(asked(&f), ["/w/old"], "one ask, not offered");
+    assert_eq!(asked(&f), [ELSEWHERE], "one ask, not offered");
     let (prompt, elsewhere) = (f.prompt_handle(), git_focus(&mut f));
     f.focus(&elsewhere);
     f.focus(&prompt);
@@ -320,13 +327,13 @@ fn no_row_outside_a_repository_or_without_the_cores_offer() {
 /// why.
 #[test]
 fn no_git_and_a_refusal_show_muted() {
-    let mut f = in_dir("/w/a");
-    answer(&mut f, true, "/w/a", GitState::NoGit);
+    let mut f = in_dir(ELSEWHERE);
+    answer(&mut f, true, ELSEWHERE, GitState::NoGit);
     let view = shown(&mut f).expect("a row");
     assert_eq!(view.tone, model::RowTone::Muted, "{view:?}");
     assert!(view.card("this machine", wall_now()).iter().any(|line| line.contains("git")), "{:?}", view.card("this machine", wall_now()));
 
-    answer(&mut f, false, "/w/a", GitState::Refused { message: "detected dubious ownership".into() });
+    answer(&mut f, false, ELSEWHERE, GitState::Refused { message: "detected dubious ownership".into() });
     let view = shown(&mut f).expect("a row");
     assert_eq!(view.tone, model::RowTone::Muted);
     assert!(view.card("this machine", wall_now()).iter().any(|line| line.contains("dubious ownership")));
@@ -336,7 +343,7 @@ fn no_git_and_a_refusal_show_muted() {
 /// then the prompt input; focusing the row opens its card and asks.
 #[test]
 fn tab_reaches_the_git_row_before_the_prompt() {
-    let mut f = settled_in("/w/brindle", repo("/w/brindle", "", 1));
+    let mut f = settled_in(BRINDLE, repo(BRINDLE, "", 1));
     let (git, prompt) = (git_focus(&mut f), f.prompt_handle());
     let stops = f.view.read_with(f.cx, |view, cx| view.stops(cx));
     let at = stops.iter().position(|stop| *stop == git).expect("a stop");
@@ -353,7 +360,7 @@ fn tab_reaches_the_git_row_before_the_prompt() {
 /// its end, the branch's kept; widened again, they come back.
 #[test]
 fn a_narrowed_row_stays_one_line_and_keeps_the_branch() {
-    let mut f = settled_in("/w/brindle/src", repo("/w/brindle", "src/", 5));
+    let mut f = settled_in(BRINDLE_SRC, repo(BRINDLE, "src/", 5));
     let kept = |f: &mut Fixture| {
         f.settle();
         f.settle();
@@ -383,19 +390,19 @@ fn a_narrowed_row_stays_one_line_and_keeps_the_branch() {
 fn the_row_reads_as_one_named_button_after_the_breadcrumb() {
     use crate::test_support::a11y::{self as tree, A11yTree};
     use brindle_ui::a11y::Role;
-    let f = settled_in("/w/brindle/src", repo("/w/brindle", "src/", 5));
+    let f = settled_in(BRINDLE_SRC, repo(BRINDLE, "src/", 5));
     tree::activate(f.cx);
     let tree = A11yTree::read(f.cx);
     let name = "Repository brindle: main, 2 ahead, 5 changed files";
     let button = tree.find(Role::Button, name);
     let description = button.description.clone().unwrap_or_default();
-    assert!(description.contains("/w/brindle"), "the top level's path: {description:?}");
+    assert!(description.contains(BRINDLE), "the top level's path: {description:?}");
     let order: Vec<&str> = tree.all().into_iter().map(|node| node.name()).collect();
     let crumb = order.iter().position(|label| *label == "breadcrumb").unwrap_or_else(|| panic!("{}", tree.outline()));
     let git = order.iter().position(|label| *label == name).expect("the button");
     assert!(crumb < git, "after the breadcrumb: {}", tree.outline());
 
-    let f = settled_in("/w/brindle", repo("/w/brindle", "", 5));
+    let f = settled_in(BRINDLE, repo(BRINDLE, "", 5));
     tree::activate(f.cx);
     let tree = A11yTree::read(f.cx);
     tree.find(Role::Button, "Repository: main, 2 ahead, 5 changed files");
@@ -407,7 +414,7 @@ fn the_row_reads_as_one_named_button_after_the_breadcrumb() {
 #[test]
 fn a_shown_subagent_keeps_the_same_row_as_the_docks_last() {
     use crate::agent::transcript::{Child, ChildLog, ChildState, ThreadId, ToolKind, ToolStatus};
-    let mut f = settled_in("/w/brindle", repo("/w/brindle", "", 1));
+    let mut f = settled_in(BRINDLE, repo(BRINDLE, "", 1));
     let before = shown(&mut f).expect("a row");
     f.feed(&[
         ready(),
@@ -440,7 +447,7 @@ fn a_shown_subagent_keeps_the_same_row_as_the_docks_last() {
 /// grows the dock by the git row, and the last item stays whole above it.
 #[test]
 fn the_git_row_appearing_keeps_the_conversations_end_in_view() {
-    let mut f = in_dir("/w/brindle");
+    let mut f = in_dir(BRINDLE);
     let mut events = vec![ready()];
     events.extend((1..=12).map(|n| added(n, crate::agent::test_support::agent(&format!("Reply {n}")))));
     f.feed(&events);
@@ -450,7 +457,7 @@ fn the_git_row_appearing_keeps_the_conversations_end_in_view() {
     let last = bounds_of(&mut f, "agent-part 12-0");
     assert!(last.bottom() <= bounds_of(&mut f, "agent-trail").top(), "at the end before: {last:?}");
 
-    answer(&mut f, true, "/w/brindle", repo("/w/brindle", "", 5));
+    answer(&mut f, true, BRINDLE, repo(BRINDLE, "", 5));
     f.settle();
     let (trail, git) = (bounds_of(&mut f, "agent-trail"), bounds_of(&mut f, "agent-git"));
     let last = bounds_of(&mut f, "agent-part 12-0");
@@ -463,42 +470,42 @@ fn the_git_row_appearing_keeps_the_conversations_end_in_view() {
 /// its listener.
 #[test]
 fn a_row_that_goes_and_comes_back_still_asks_on_focus() {
-    let mut f = settled_in("/w/brindle", repo("/w/brindle", "", 1));
+    let mut f = settled_in(BRINDLE, repo(BRINDLE, "", 1));
     let (git, prompt) = (git_focus(&mut f), f.prompt_handle());
     f.focus(&git);
     while !asked(&f).is_empty() {
-        answer(&mut f, true, "/w/brindle", repo("/w/brindle", "", 1));
+        answer(&mut f, true, BRINDLE, repo(BRINDLE, "", 1));
     }
-    answer(&mut f, false, "/w/brindle", GitState::NotARepo);
+    answer(&mut f, false, BRINDLE, GitState::NotARepo);
     assert!(shown(&mut f).is_none(), "the row went");
     assert_eq!(f.focused(), Some(prompt), "focus moved to the prompt");
     while !asked(&f).is_empty() {
-        answer(&mut f, true, "/w/brindle", GitState::NotARepo);
+        answer(&mut f, true, BRINDLE, GitState::NotARepo);
     }
 
-    answer(&mut f, false, "/w/brindle", repo("/w/brindle", "", 2));
+    answer(&mut f, false, BRINDLE, repo(BRINDLE, "", 2));
     assert!(shown(&mut f).is_some(), "the row came back");
     assert!(asked(&f).is_empty());
     let git = git_focus(&mut f);
     f.focus(&git);
-    assert_eq!(asked(&f), ["/w/brindle"], "focusing the row asks");
+    assert_eq!(asked(&f), [BRINDLE], "focusing the row asks");
 }
 
 /// Each ask carries `[agent] git_command`: the default without one, the
 /// config's words with it.
 #[test]
 fn an_ask_carries_the_configured_git_command() {
-    let f = in_dir("/w/brindle");
-    assert_eq!(f.zone.take_git_calls(), [("/w/brindle".to_string(), vec!["git".to_string()])], "the default");
+    let f = in_dir(BRINDLE);
+    assert_eq!(f.zone.take_git_calls(), [(BRINDLE.to_string(), vec!["git".to_string()])], "the default");
 
     let mut app = app();
     set_config(&format!("[agent]\ngit_command = [\"git\", \"-c\", \"core.fsmonitor=false\"]\n{FAKE_PROFILE}"), &mut app);
     let profile = app.update(|cx| Settings::get(cx).config.profile("Fake").expect("the Fake profile").clone());
-    let zone = app.update(|cx| Zone::linked(&profile, None, Some(PathBuf::from("/w/a")), cx));
+    let zone = app.update(|cx| Zone::linked(&profile, None, Some(PathBuf::from(ELSEWHERE)), cx));
     let mut f = Fixture::over(zone, app);
     f.settle();
     let command = vec!["git".to_string(), "-c".into(), "core.fsmonitor=false".into()];
-    assert_eq!(f.zone.take_git_calls(), [("/w/a".to_string(), command)], "the config's command");
+    assert_eq!(f.zone.take_git_calls(), [(ELSEWHERE.to_string(), command)], "the config's command");
 }
 
 /// A `GIT` the core pushed after the agent's tool call changes the row,
@@ -506,9 +513,9 @@ fn an_ask_carries_the_configured_git_command() {
 /// asks nothing more.
 #[test]
 fn a_pushed_state_changes_the_row_and_an_idle_zone_asks_nothing() {
-    let mut f = settled_in("/w/brindle", repo("/w/brindle", "", 1));
+    let mut f = settled_in(BRINDLE, repo(BRINDLE, "", 1));
     f.feed(&[ready(), added(1, user("go")), working()]);
-    answer(&mut f, false, "/w/brindle", repo("/w/brindle", "", 4));
+    answer(&mut f, false, BRINDLE, repo(BRINDLE, "", 4));
     let view = shown(&mut f).expect("a row");
     assert!(view.name.ends_with("4 changed files"), "{}", view.name);
     f.feed(&[ended(StopReason::EndTurn)]);

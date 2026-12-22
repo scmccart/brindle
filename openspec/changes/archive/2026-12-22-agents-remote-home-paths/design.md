@@ -29,10 +29,12 @@ A pure `git_dir(zone: Option<&str>, conversation: Option<&str>, home: Option<&st
 
 | Zone's directory | Answer |
 | --- | --- |
-| absolute | it, in its normal form |
-| `~` or `~/…`, or none | the conversation's `cwd` |
+| a full path | it, in its normal form |
+| `~` or `~/…`, none, or no full path on that host (`/c/src` or `C:src` on Windows) | the conversation's `cwd` |
 | `~` or `~/…`, no conversation yet, home stated | expanded |
-| none of these an absolute path | `None`: nothing is asked |
+| none of these known | `None`: nothing is asked |
+
+On Windows a path on a share or another device (`\\server\share\…`, `\\wsl.localhost\…`, `\\?\…`) is a full one here, though `is_absolute_path` takes only a drive's. An agent works in one, and dropping it lost a row that showed before: the core refuses the ask, which the row says, and pushes the state after the agent's work. A Git Bash or WSL path isn't one: the core starts such an agent at home, so the conversation's directory is the true one.
 
 The conversation comes before the expansion because the core starts an agent by the `HOME` of the environment the agent gets (the profile's `env` over the relay's or the login shell's), and `WELCOME.home` is the core's own. They are usually one, and when they aren't only the conversation says where the agent is. For the same reason the home here is the one the zone's own connection stated, never one remembered from an earlier connection. The breadcrumb's tooltip is the same path (`Agent::full_dir`).
 
