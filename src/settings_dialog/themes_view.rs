@@ -278,7 +278,7 @@ impl SettingsDialog {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().text_xs().text_color(muted).child("tab moves between fields Â· #rrggbb or #rgb"))
+                    .child(div().flex_1().min_w_0().text_xs().text_color(muted).child("tab moves between fields \u{b7} #rrggbb or #rgb"))
                     .child(self.editor_buttons(cx)),
             )
             .into_any_element()
