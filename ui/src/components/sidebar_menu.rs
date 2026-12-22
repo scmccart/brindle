@@ -34,7 +34,7 @@
 
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    ParentElement, Rems, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder, relative, rems,
 };
 
@@ -48,8 +48,9 @@ use crate::components::{
 use crate::icon::Icon;
 use crate::primitives::focus_visible::{focus_from_pointer, modality, shows_ring};
 use crate::style::{
-    SIDEBAR_RING_WIDTH, SidebarMenuButtonState, sidebar_badge_style, sidebar_group_action_style, sidebar_group_label_style,
-    sidebar_menu_action_style, sidebar_menu_button_style, sidebar_menu_skeleton_style, sidebar_menu_sub_button_style,
+    SIDEBAR_RING_WIDTH, SidebarActionStyle, SidebarMenuButtonState, sidebar_action_hidden, sidebar_action_reach,
+    sidebar_badge_style,
+    sidebar_group_action_style, sidebar_group_label_style, sidebar_menu_action_style, sidebar_menu_button_style, sidebar_menu_skeleton_style, sidebar_menu_sub_button_style,
     sidebar_menu_sub_style,
 };
 use crate::theme::ActiveTheme;
@@ -94,6 +95,10 @@ pub fn skeleton_width(id: &ElementId) -> f32 {
 
 /// The item's group, which an action shown on hover reads.
 const ITEM_GROUP: &str = "ui-sidebar-menu-item";
+
+/// An action's own group, which its drawn box reads for the pointer over its
+/// larger pointer area.
+const ACTION_GROUP: &str = "ui-sidebar-action";
 
 /// Makes `element` a control: a Tab stop when it has a focus handle, a press
 /// focuses it as a pointer does (no ring), enter, space and a primary click
@@ -273,25 +278,84 @@ impl RenderOnce for SidebarGroupAction {
         if !drawn() || SidebarContext::current().presentation().icon_collapsed() {
             return div().into_any_element();
         }
-        let style = sidebar_group_action_style(&cx.ui_theme());
-        let action = div()
-            .id(self.id)
-            .semantics(&Semantics::new(Role::Button).name(self.name))
-            .debug_selector(|| "ui-sidebar-group-action".into())
+        let reach = sidebar_action_reach(SidebarContext::current().is_wide());
+        let action = ActionControl {
+            id: self.id,
+            icon: self.icon,
+            name: self.name,
+            focus: self.focus,
+            on_click: self.on_click,
+            style: sidebar_group_action_style(&cx.ui_theme()),
+            reach,
+            disabled: false,
+            hidden: false,
+            beside_button: false,
+            shields_press: false,
+            selector: "ui-sidebar-group-action",
+        };
+        action.draw(window, cx)
+    }
+}
+
+/// What a group action and a menu action share: a small icon button at the
+/// corner of its group or item, whose pointer area reaches `reach` beyond its
+/// box on every side while the window is narrow (`after:-inset-2
+/// md:after:hidden`). The control is the larger box, which takes the focus,
+/// the press and the node; the smaller box inside it is what is drawn, its
+/// hover and its ring.
+struct ActionControl {
+    id: ElementId,
+    icon: Icon,
+    name: SharedString,
+    focus: Option<FocusHandle>,
+    on_click: Option<ClickHandler>,
+    style: SidebarActionStyle,
+    reach: Rems,
+    disabled: bool,
+    /// Drawn at no opacity until its item is hovered or holds focus.
+    hidden: bool,
+    /// Beside a menu button, whose hover turns its text to the accent's
+    /// (`peer-hover/menu-button`, the item's group here).
+    beside_button: bool,
+    /// The item's button under it never hears a press on it.
+    shields_press: bool,
+    selector: &'static str,
+}
+
+impl ActionControl {
+    fn draw(self, window: &mut Window, cx: &mut App) -> AnyElement {
+        let Self { id, icon, name, focus, on_click, style, reach, disabled, hidden, beside_button, shields_press, selector } = self;
+        let control = div()
+            .id(id)
+            .group(ACTION_GROUP)
+            .semantics(&Semantics::new(Role::Button).name(name))
             .absolute()
-            .top(style.top)
-            .right(style.right)
+            .top(rems(style.top.0 - reach.0))
+            .right(rems(style.right.0 - reach.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(rems(style.size.0 + 2. * reach.0))
+            .when(disabled, |d| d.opacity(crate::components::DISABLED_OPACITY))
+            .when(hidden, |d| d.opacity(0.).group_hover(ITEM_GROUP, |s| s.opacity(1.)))
+            .when(!disabled, |d| d.cursor_pointer())
+            .when(shields_press, |d| d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()));
+        let (control, ring_shown) = controlled(control, focus, on_click, disabled, window, cx);
+        let face = div()
+            .debug_selector(|| selector.into())
             .flex()
             .items_center()
             .justify_center()
             .size(style.size)
             .rounded(style.radius)
             .text_color(style.foreground)
-            .cursor_pointer()
-            .hover(move |s| s.bg(style.hover_background).text_color(style.hover_foreground))
-            .child(self.icon.size(style.icon_size));
-        let (action, ring_shown) = controlled(action, self.focus, self.on_click, false, window, cx);
-        action.focus_ring_of(SIDEBAR_RING_WIDTH, ring_shown, style.ring, window).into_any_element()
+            .when(beside_button, |d| d.group_hover(ITEM_GROUP, move |s| s.text_color(style.hover_foreground)))
+            .when(!disabled, |d| {
+                d.group_hover(ACTION_GROUP, move |s| s.bg(style.hover_background).text_color(style.hover_foreground))
+            })
+            .child(icon.size(style.icon_size))
+            .focus_ring_of(SIDEBAR_RING_WIDTH, ring_shown, style.ring, window);
+        control.child(face).into_any_element()
     }
 }
 
@@ -421,7 +485,9 @@ impl ParentElement for SidebarMenuItem {
 
 impl RenderOnce for SidebarMenuItem {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let has_end = self.action.is_some() || self.badge.is_some();
+        // `group-has-data-[sidebar=menu-action]/menu-item:pr-8`: room for an
+        // action only, as the reference's; a badge sits over the label's end.
+        let has_end = self.action.is_some();
         let (size, active) = self.button.as_ref().map_or((SidebarMenuButtonSize::default(), false), |b| (b.size, b.active));
         let focused_within = self
             .contains
@@ -635,7 +701,9 @@ impl RenderOnce for SidebarMenuButton {
                 })
             })
             .children(self.icon.map(|icon| div().flex_none().child(icon.size(rest.icon_size))))
-            .when(rest.shows_label, |d| d.child(div().min_w_0().truncate().child(self.label.clone())))
+            .when(rest.shows_label, |d| {
+                d.child(div().debug_selector(|| "ui-sidebar-menu-button-label".into()).min_w_0().truncate().child(self.label.clone()))
+            })
             // Brindle addition G-SB6: a collapsible's trigger ends in its chevron.
             .when(rest.shows_label && open.is_some(), |d| {
                 let chevron = if open == Some(true) { Icon::ChevronDown } else { Icon::ChevronRight };
@@ -719,31 +787,25 @@ impl RenderOnce for SidebarMenuAction {
         if !drawn() || SidebarContext::current().presentation().icon_collapsed() {
             return div().into_any_element();
         }
-        let style = sidebar_menu_action_style(self.size, self.active, &cx.ui_theme());
-        let hidden = self.show_on_hover && !self.focused_within;
-        let action = div()
-            .id(self.id)
-            .semantics(&Semantics::new(Role::Button).name(self.name))
-            .debug_selector(|| "ui-sidebar-menu-action".into())
-            .absolute()
-            .top(style.top)
-            .right(style.right)
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(style.size)
-            .rounded(style.radius)
-            .text_color(style.foreground)
-            .opacity(if self.disabled { crate::components::DISABLED_OPACITY } else { 1. })
-            .when(hidden, |d| d.opacity(0.).group_hover(ITEM_GROUP, |s| s.opacity(1.)))
-            .when(!self.disabled, |d| {
-                d.cursor_pointer().hover(move |s| s.bg(style.hover_background).text_color(style.hover_foreground))
-            })
-            // The item's button, under it, never hears a press on it.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(self.icon.size(style.icon_size));
-        let (action, ring_shown) = controlled(action, self.focus, self.on_click, self.disabled, window, cx);
-        action.focus_ring_of(SIDEBAR_RING_WIDTH, ring_shown, style.ring, window).into_any_element()
+        let wide = SidebarContext::current().is_wide();
+        // `md:opacity-0`: shown on hover only in a wide window; a narrow
+        // one has no hover to show it with, so it is always shown.
+        let hidden = sidebar_action_hidden(self.show_on_hover, self.focused_within, wide);
+        let action = ActionControl {
+            id: self.id,
+            icon: self.icon,
+            name: self.name,
+            focus: self.focus,
+            on_click: self.on_click,
+            style: sidebar_menu_action_style(self.size, self.active, &cx.ui_theme()),
+            reach: sidebar_action_reach(wide),
+            disabled: self.disabled,
+            hidden,
+            beside_button: true,
+            shields_press: true,
+            selector: "ui-sidebar-menu-action",
+        };
+        action.draw(window, cx)
     }
 }
 
@@ -789,6 +851,8 @@ impl RenderOnce for SidebarMenuBadge {
             .text_size(style.text_size)
             .font_weight(style.font_weight)
             .text_color(style.foreground)
+            // `peer-hover/menu-button:text-sidebar-accent-foreground`.
+            .group_hover(ITEM_GROUP, move |s| s.text_color(style.hover_foreground))
             .child(self.text)
             .into_any_element()
     }

@@ -1090,6 +1090,24 @@ pub const SIDEBAR_RAIL_LINE: Pixels = px(2.);
 /// `ring-2`.
 pub const SIDEBAR_RING_WIDTH: Pixels = px(2.);
 
+/// How far an action's pointer area reaches beyond its box on every side
+/// while the window is narrow: `after:absolute after:-inset-2
+/// md:after:hidden`.
+pub const SIDEBAR_ACTION_REACH: Rems = Rems(0.5);
+
+/// The action's reach in a wide or a narrow window (`md:after:hidden`).
+pub fn sidebar_action_reach(wide: bool) -> Rems {
+    if wide { Rems(0.) } else { SIDEBAR_ACTION_REACH }
+}
+
+/// Whether a menu action is drawn at no opacity: one shown on hover, with
+/// focus outside its item, in a wide window (`md:opacity-0` with
+/// `group-focus-within/menu-item:opacity-100`; a narrow window has no hover
+/// to show it with, so it is always shown).
+pub fn sidebar_action_hidden(show_on_hover: bool, focused_within: bool, wide: bool) -> bool {
+    show_on_hover && !focused_within && wide
+}
+
 /// How wide the sidebar's column is, from its presentation and variant
 /// (`width` is `--sidebar-width`, `icon` is `--sidebar-width-icon`): `width`
 /// while expanded or non-collapsible, `icon` collapsed to icons (plus the
@@ -1381,8 +1399,9 @@ pub struct SidebarMenuButtonState {
     pub hovered: bool,
     /// The sidebar is collapsed to icons: a 2rem square showing the icon.
     pub icon_collapsed: bool,
-    /// The item holds an action or a badge, which the button leaves room
-    /// for (`group-has-data-[sidebar=menu-action]/menu-item:pr-8`).
+    /// The item holds an action, which the button leaves room for
+    /// (`group-has-data-[sidebar=menu-action]/menu-item:pr-8`); a badge has
+    /// none.
     pub has_end: bool,
     /// Drawn at half opacity.
     pub disabled: bool,

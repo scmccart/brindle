@@ -1378,8 +1378,80 @@ mod view_tests {
         assert_eq!(*cx.update(|_, cx| page.read(cx).pressed.borrow().clone()), ["action"]);
     }
 
+    /// While the window is narrow an action's pointer area reaches 0.5rem
+    /// past its box (`after:-inset-2 md:after:hidden`), and a press there
+    /// is the action's, not its button's; a wide window has no such reach.
+    #[test]
+    fn a_narrow_windows_action_reaches_beyond_its_box() {
+        let beside = |cx: &mut VisualTestContext| {
+            let action = cx.debug_bounds("ui-sidebar-menu-action").expect("drawn");
+            assert_eq!(action.size, size(px(20.), px(20.)), "the box drawn is 1.25rem");
+            point(action.left() - px(6.), action.center().y)
+        };
+        let mut app = test_support::app();
+        let (page, cx) = open(&mut app, |_| {});
+        cx.simulate_resize(size(px(500.), px(400.)));
+        cx.update(|_, cx| page.update(cx, |page, cx| {
+            page.state.open_mobile = true;
+            cx.notify();
+        }));
+        cx.run_until_parked();
+        let at = beside(cx);
+        cx.simulate_click(at, Modifiers::none());
+        assert_eq!(*cx.update(|_, cx| page.read(cx).pressed.borrow().clone()), ["action"], "narrow");
+
+        let mut app = test_support::app();
+        let (page, cx) = open(&mut app, |_| {});
+        let at = beside(cx);
+        cx.simulate_click(at, Modifiers::none());
+        assert_eq!(*cx.update(|_, cx| page.read(cx).pressed.borrow().clone()), ["one"], "wide");
+    }
+
+    /// An item's button leaves room (`pr-8`) for an action, as the reference
+    /// does (`group-has-data-[sidebar=menu-action]/menu-item:pr-8`), and none
+    /// for a badge, which sits over the label's end.
+    #[test]
+    fn a_button_leaves_room_for_an_action_and_none_for_a_badge() {
+        struct Row {
+            action: bool,
+            badge: bool,
+        }
+        impl Render for Row {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let item = SidebarMenuItem::new("item")
+                    .button(SidebarMenuButton::new("button", "A label far too long to fit in the width of a sidebar column"))
+                    .when(self.action, |item| item.action(SidebarMenuAction::new("action", Icon::X, "Close")))
+                    .when(self.badge, |item| item.badge(SidebarMenuBadge::new("24")));
+                SidebarProvider::new(SidebarState::default())
+                    .child(Sidebar::new().child(SidebarContent::new().child(SidebarMenu::new("menu").item(item))))
+            }
+        }
+        let room = |row: Row| {
+            let mut app = test_support::app();
+            let (_, cx) = app.add_window_view(|_, _| row);
+            cx.run_until_parked();
+            let button = cx.debug_bounds("ui-sidebar-menu-button").expect("drawn");
+            let label = cx.debug_bounds("ui-sidebar-menu-button-label").expect("drawn");
+            button.right() - label.right()
+        };
+        assert_eq!(room(Row { action: true, badge: false }), px(32.), "an action: pr-8");
+        assert_eq!(room(Row { action: false, badge: true }), px(8.), "a badge: p-2 alone");
+        assert_eq!(room(Row { action: false, badge: false }), px(8.), "neither");
+    }
+
     /// An action shown on hover is hidden until the pointer is over its
-    /// item, and a skeleton's bar keeps its width across frames.
+    /// item (or focus is in it) in a wide window, and shown in a narrow
+    /// one (`md:opacity-0`).
+    #[test]
+    fn an_action_shown_on_hover_is_hidden_only_while_wide() {
+        use crate::style::sidebar_action_hidden;
+        assert!(sidebar_action_hidden(true, false, true), "wide, at rest");
+        assert!(!sidebar_action_hidden(true, true, true), "wide, focus in its item");
+        assert!(!sidebar_action_hidden(true, false, false), "narrow, at rest");
+        assert!(!sidebar_action_hidden(false, false, true), "not shown on hover");
+    }
+
+    /// A skeleton's bar keeps its width across frames.
     #[test]
     fn skeletons_keep_their_width_across_frames() {
         let mut app = test_support::app();
