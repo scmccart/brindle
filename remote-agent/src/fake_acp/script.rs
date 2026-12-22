@@ -23,8 +23,9 @@
 //!   appended to this file, the ones an `expect` skips included, so a test
 //!   counts what the agent was sent however the steps after it matched
 //!   (OpenSpec change `agents-process-lifecycle`: an answer written twice).
-//! - `record-prompts <path>`: each `session/prompt` a later `expect`
-//!   matches is summed up in this file, one JSON line a prompt: each
+//! - `record-prompts <path>`: each `session/prompt` or `_session/steering`
+//!   a later `expect` matches is summed up in this file, one JSON line
+//!   each: each
 //!   content block's type and size, an image's MIME type and the hash of
 //!   its decoded bytes, a resource's hash, a link's URI
 //!   ([`prompt_summary`], OpenSpec change `agents-prompt-images`), so a
@@ -701,13 +702,14 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// A `session/prompt` line summed up (`record-prompts`): `{"parts": […]}`,
+/// A `session/prompt` line, or a `_session/steering` one, whose content
+/// blocks are a prompt's, summed up (`record-prompts`): `{"parts": […]}`,
 /// each content block as its type and size: a text's bytes, an image's
 /// MIME type, decoded bytes and hash, a resource's URI, bytes and hash, a
-/// link's URI and name. `None` for a line that isn't a prompt.
+/// link's URI and name. `None` for any other line.
 pub fn prompt_summary(line: &[u8]) -> Option<String> {
     let value: Value = serde_json::from_slice(line).ok()?;
-    if value["method"] != "session/prompt" {
+    if value["method"] != "session/prompt" && value["method"] != "_session/steering" {
         return None;
     }
     let parts: Vec<Value> = value["params"]["prompt"]
@@ -1033,6 +1035,49 @@ mod tests {
         assert_eq!(
             answer(r#"respond-error -32602 "goal action must be \"set\" or \"clear\"""#),
             Step::RespondError { code: -32602, message: r#"goal action must be "set" or "clear""#.into(), data: None }
+        );
+    }
+
+    /// An agent that takes a message into its running turn (OpenSpec change
+    /// `agents-prompt-ghost-text-send-now`, task 2.7) needs no step of its
+    /// own: it says so in its `initialize` answer's `_meta`,
+    /// `_session/steering` is a method an `expect` names, and it answers as
+    /// the captures did: taken, no turn to take it, or refused. The turn is
+    /// then ended by `respond-in`, since `respond` answers the steer. Its
+    /// message is summed up as a prompt's.
+    #[test]
+    fn steps_play_an_agent_that_takes_a_message_into_its_turn() {
+        let initialize = r#"{"protocolVersion":1,"agentInfo":{"name":"fake","version":"1.0"},"_meta":{"steering":{"supported":true}}}"#;
+        assert_eq!(
+            answer(&format!("respond {initialize}")),
+            Step::Respond { result: serde_json::from_str(initialize).expect("JSON") }
+        );
+        assert_eq!(one("expect _session/steering"), Step::Expect { method: "_session/steering".into() });
+        for (line, result) in [
+            (r#"respond {"outcome":"injected"}"#, json!({"outcome": "injected"})),
+            (
+                r#"respond {"outcome":"promptRequired","reason":"noRunningTurn"}"#,
+                json!({"outcome": "promptRequired", "reason": "noRunningTurn"}),
+            ),
+        ] {
+            assert_eq!(answer(line), Step::Respond { result });
+        }
+        assert_eq!(
+            answer(r#"respond-error -32602 "The current model does not support image input""#),
+            Step::RespondError { code: -32602, message: "The current model does not support image input".into(), data: None }
+        );
+        let script = "expect-in s1 session/prompt\nexpect _session/steering\nrespond {\"outcome\":\"injected\"}\nrespond-in s1 {\"stopReason\":\"end_turn\"}";
+        assert_eq!(
+            steps(script).unwrap().last(),
+            Some(&Step::RespondIn { session: "s1".into(), result: json!({"stopReason": "end_turn"}) })
+        );
+        let steer = json!({"jsonrpc": "2.0", "id": 4, "method": "_session/steering",
+            "params": {"sessionId": "s1", "prompt": [{"type": "text", "text": "next"}],
+                "_meta": {"steering": {"idleBehavior": "promptRequired"}}}});
+        let summary = prompt_summary(steer.to_string().as_bytes()).expect("a summary");
+        assert_eq!(
+            serde_json::from_str::<Value>(&summary).expect("JSON"),
+            json!({"parts": [{"type": "text", "bytes": 4}]})
         );
     }
 

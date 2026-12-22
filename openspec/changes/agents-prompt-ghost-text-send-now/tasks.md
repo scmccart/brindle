@@ -18,8 +18,8 @@ Never run `cargo fmt`. No `_ =>` arm on a Brindle enum. Agents never run a real 
 - [x] 2.3 Add `Purpose::Steer` and `Step::send_now`, with the answers of decision 4: injected, prompt required with and without a turn, refused, unreadable (held as `Unconfirmed`), turn ended first, discarded, stopped by the user, the agent's exit, and a clear. Verify: a reducer test for each, one of them with an image and a file attached.
 - [x] 2.4 Send a `Stopping` prompt at the cancelled turn's end, answering open permission requests and questions cancelled. Verify: reducer tests for a cancelled, a normal, and a failed end, for removal meanwhile, and for an exit.
 - [x] 2.5 Checkpoint `Sending` and `Purpose::Steer` before the request is written, and update `acp/limits.rs`'s sums. Verify: checkpoint round-trip tests, and restore tests with the answer arriving after and with the output lost.
-- [ ] 2.6 Handle `AGENT_SEND_NOW` in `server/core/agents.rs` and set the capability. Verify: a core test for `OK`, each refusal, and a client that isn't attached.
-- [ ] 2.7 Teach `brindle-fake-acp-agent` steering (advertise, inject, prompt required, refuse) and describe it in `docs/reference/e2e.md`. Verify: its parser tests.
+- [x] 2.6 Handle `AGENT_SEND_NOW` in `server/core/agents.rs` and set the capability. Verify: a core test for `OK`, each refusal, and a client that isn't attached.
+- [x] 2.7 Teach `brindle-fake-acp-agent` steering (advertise, inject, prompt required, refuse) and describe it in `docs/reference/e2e.md`. Verify: its parser tests.
 
 ## 3. The prompt input (`brindle-ui`)
 
