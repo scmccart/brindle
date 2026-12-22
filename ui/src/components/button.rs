@@ -21,6 +21,7 @@ use gpui::{
 };
 
 use crate::a11y::{Assistive, Role, Semantic as _, Semantics, expand_request};
+use crate::components::collapsible::{CollapsibleContext, answers_expand, with_flip};
 use crate::components::dropdown_menu::DropdownTrigger;
 use crate::components::tooltip::{Tooltip, TooltipFor, TooltipHandler, attach};
 use crate::components::{ACTIVATION_KEYS, ClickHandler, DISABLED_OPACITY, FocusRing, activates, inert_press, interaction};
@@ -57,6 +58,9 @@ pub struct Button {
     name: Option<SharedString>,
     /// The dropdown this button triggers ([`Button::dropdown`]).
     dropdown: Option<DropdownTrigger>,
+    /// Whether it is the nearest collapsible's trigger
+    /// ([`Button::collapsible_trigger`]).
+    collapsible_trigger: bool,
     style: StyleRefinement,
 }
 
@@ -82,6 +86,7 @@ impl Button {
             destructive_label: false,
             name: None,
             dropdown: None,
+            collapsible_trigger: false,
             style: StyleRefinement::default(),
         }
     }
@@ -108,6 +113,18 @@ impl Button {
     /// [`DropdownMenu`]: crate::components::DropdownMenu
     pub fn dropdown(mut self, trigger: &DropdownTrigger) -> Self {
         self.dropdown = Some(trigger.clone());
+        self
+    }
+
+    /// Makes the button the nearest [`Collapsible`]'s trigger (the reference's
+    /// `CollapsibleTrigger asChild` around a `Button`): activating it asks
+    /// the collapsible's owner for the other state after the button's own
+    /// `on_click`, it reads expanded or collapsed, answers expand and
+    /// collapse, and is inert while the collapsible is disabled.
+    ///
+    /// [`Collapsible`]: crate::components::Collapsible
+    pub fn collapsible_trigger(mut self) -> Self {
+        self.collapsible_trigger = true;
         self
     }
 
@@ -223,9 +240,15 @@ impl RenderOnce for Button {
         if let Some(trigger) = &self.dropdown {
             semantics = semantics.expanded(trigger.open);
         }
+        let collapsible = self.collapsible_trigger.then(CollapsibleContext::current).flatten();
+        if let Some(collapsible) = &collapsible {
+            semantics = semantics.expanded(collapsible.open());
+        }
+        let disabled = self.disabled || collapsible.as_ref().is_some_and(|context| context.disabled());
         let style = button_style(self.variant, self.size, &cx.ui_theme());
-        let (focus, on_click) = interaction(self.disabled, self.focus, self.on_click);
-        let dropdown = self.dropdown.filter(|_| !self.disabled);
+        let flip = collapsible.as_ref().and_then(|context| context.request(None));
+        let (focus, on_click) = interaction(disabled, self.focus, with_flip(self.on_click, flip));
+        let dropdown = self.dropdown.filter(|_| !disabled);
         let clicks_dropdown = on_click.is_none();
         let focused = focus.as_ref().is_some_and(|handle| handle.is_focused(window));
         let ring_shown = shows_ring(focused, modality(window, cx), false);
@@ -253,8 +276,8 @@ impl RenderOnce for Button {
             // `focus-visible:border-ring` recolours the border a variant
             // has; the ring goes outside it.
             .when(ring_shown, |d| d.when_some(style.focus_border, |d, border| d.border_color(border)))
-            .when(self.disabled, |d| inert_press(d.opacity(DISABLED_OPACITY)))
-            .when(!self.disabled, |d| {
+            .when(disabled, |d| inert_press(d.opacity(DISABLED_OPACITY)))
+            .when(!disabled, |d| {
                 d.cursor_pointer().hover(move |mut s| {
                     s = s.text_color(style.hover_foreground);
                     if let Some(background) = style.hover_background {
@@ -311,7 +334,10 @@ impl RenderOnce for Button {
                 false => label.into_any_element(),
             }))
             .children(self.trailing_icon.map(|icon| icon.size(style.icon_size)));
-        button = attach(button, self.tooltip.filter(|_| !self.disabled), cx.scoped_theme());
+        if let Some(collapsible) = collapsible.filter(|_| !disabled) {
+            button = answers_expand(button, &collapsible);
+        }
+        button = attach(button, self.tooltip.filter(|_| !disabled), cx.scoped_theme());
         // The owner's layout refinements win over the component's. The ring
         // follows the corners they leave.
         button.style().refine(&self.style);

@@ -45,6 +45,7 @@ pub mod chain_of_thought;
 pub mod checkbox;
 pub mod choice_preview;
 pub mod code_block;
+pub mod collapsible;
 pub mod combobox;
 pub mod command;
 pub mod confirmation;
@@ -132,6 +133,7 @@ pub use button::Button;
 pub use card::{Card, CardContent, CardDescription, CardFooter, CardHeader, CornerCutout, corner_cutouts};
 pub use checkbox::{Checkbox, CheckboxOther, toggle_request, toggles};
 pub use choice_preview::{ChoicePreview, PreviewPlacement};
+pub use collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger, collapsible_trigger_semantics};
 pub use combobox::{
     Combobox, ComboboxEvent, TriggerKey, checked_groups, key_at, option_at, panel_width, trigger_key,
 };
@@ -183,7 +185,19 @@ pub use select::{
     TypedKey, closed_trigger_key, initial_highlight, menu_release, moved_off, option_keyed, trigger_activation, typed_key,
 };
 pub use separator::{Separator, SeparatorStyle, separator_style};
-pub use sheet::{CLOSE_SHEET, SHEET_CONTEXT, Sheet, SheetFooter};
+pub use sheet::{CLOSE_SHEET, SHEET_CONTEXT, Sheet, SheetFooter, SheetSide};
+pub use sidebar::{
+    Collapse, SIDEBAR_SHEET_DESCRIPTION, SIDEBAR_SHEET_TITLE, Sidebar, SidebarChange, SidebarCollapsible, SidebarContent,
+    SidebarFooter, SidebarHeader, SidebarInput, SidebarInset, SidebarInsetContent, SidebarInsetHeader, SidebarPresentation,
+    SidebarProvider, SidebarRail, SidebarSeparator, SidebarSide, SidebarState, SidebarTrigger, SidebarVariant, TOGGLE_SIDEBAR,
+    WindowWidth, presentation, rail_cursor, sidebar_inset_semantics, sidebar_trigger_semantics, window_width,
+};
+pub use sidebar_menu::{
+    SidebarGroup, SidebarGroupAction, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuAction, SidebarMenuBadge,
+    SidebarMenuButton, SidebarMenuButtonSize, SidebarMenuButtonVariant, SidebarMenuItem, SidebarMenuSkeleton, SidebarMenuSub,
+    SidebarMenuSubButton, SidebarMenuSubButtonSize, SidebarMenuSubItem, skeleton_width,
+};
+pub use skeleton::{SKELETON_STEPS, Skeleton};
 pub use switch::Switch;
 pub use tabs::{
     Closes, DraggedTab, DropSide, TabActivate, TabContextMenu, TabKey, TabList, TabMenuVia, TabMove, TabPart, TabTrigger, TriggerPress,
@@ -278,14 +292,19 @@ pub(crate) fn inert_press<E: InteractiveElement>(element: E) -> E {
 /// the way the components ring theirs, deciding `shown` with
 /// [`shows_ring`](crate::shows_ring).
 pub trait FocusRing: ParentElement + Styled + Sized {
-    fn focus_ring(mut self, shown: bool, color: Hsla, window: &Window) -> Self {
+    fn focus_ring(self, shown: bool, color: Hsla, window: &Window) -> Self {
+        self.focus_ring_of(RING_WIDTH, shown, color, window)
+    }
+
+    /// The ring `width` wide: the sidebar's controls' `ring-2`.
+    fn focus_ring_of(mut self, width: Pixels, shown: bool, color: Hsla, window: &Window) -> Self {
         if !shown {
             return self;
         }
         let rem_size = window.rem_size();
         let mut style = Style::default();
         style.refine(self.style());
-        let ring = ring_geometry(style.border_widths.to_pixels(rem_size), style.corner_radii.to_pixels(rem_size), RING_WIDTH);
+        let ring = ring_geometry(style.border_widths.to_pixels(rem_size), style.corner_radii.to_pixels(rem_size), width);
         let mut frame = div()
             .absolute()
             .top(-ring.outset.top)

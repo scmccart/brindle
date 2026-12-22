@@ -4473,6 +4473,13 @@ const REFERENCE_VARIANTS: &[(&str, &[&str])] = &[
     ("MarkerVariant", &["Default", "Separator"]),
     ("AttachmentState", &["Done", "Uploading", "Error"]),
     ("CodeLineVariant", &["Default", "Added", "Removed"]),
+    ("SidebarSide", &["Left", "Right"]),
+    ("SidebarVariant", &["Sidebar", "Floating", "Inset"]),
+    ("SidebarCollapsible", &["Offcanvas", "Icon", "None"]),
+    ("SidebarMenuButtonVariant", &["Default", "Outline"]),
+    ("SidebarMenuButtonSize", &["Default", "Sm", "Lg"]),
+    ("SidebarMenuSubButtonSize", &["Sm", "Md"]),
+    ("SheetSide", &["Left", "Right"]),
 ];
 
 /// The additions a text names: `` `NAME` (GAP) `` in the README's list,
