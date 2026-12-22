@@ -105,7 +105,9 @@ rule, not a convenience.
     step of it, stopped once the end it goes toward is in view; one each
     `EDGE_STEP`).
   - `columns` (the crate's own): `table::Table`'s column widths.
-    `text_width` measures a text whole and at its widest unbroken part,
+    `text_width` measures a text whole and at its widest unbroken part
+    (held to 12 ems of the text size, so a path, a URL or kana breaks
+    inside its own cell and doesn't squeeze the numbers beside it),
     `column_tracks` turns what each column holds into the flex terms every
     row shares (pure), and `LaidOut` lays a cell's own element out before
     the columns are decided.

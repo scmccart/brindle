@@ -650,6 +650,43 @@ mod tests {
         assert!((f32::from(cells[0][3].size.width) - cost).abs() <= 1.5, "the cost keeps its width: {cells:?}");
     }
 
+    /// A title that is one long word (a path, a URL, kana) breaks inside its
+    /// own cell: the model, date, tokens and cost beside it keep their
+    /// widths and stay on one line, and no row grows tall for them.
+    #[test]
+    fn a_long_unbroken_title_breaks_inside_its_own_cell() {
+        const DATE: &str = "2026-12-22 10:00";
+        let titles = [
+            "/home/example/projects/brindle-worktrees/billing/ui/src/primitives/columns.rs.orig",
+            "https://example.invalid/projects/brindle-worktrees/billing/ui/src/primitives/columns",
+            "ひらがなとかたかなだけでできているながいながいたいとるでどこにもくぎりがありませんひらがなとかたかなだけでできている",
+        ];
+        let head = vec!["Title", "Model", "Last active", "Tokens", "Cost"];
+        for title in titles {
+            let rows = || {
+                vec![head.clone(), vec![title, "claude-opus-5-5", DATE, "12.3M", "$1234.56"], vec!["Sum", "", DATE, "24.7M", "$1234.56"]]
+            };
+            for width in [640., 900., 1000.] {
+                let (_, cx) = drawn(rows(), None, width);
+                let cells = cells(cx, &rows());
+                let line = cells[2][0].size.height;
+                for column in 2..5 {
+                    let (cell, text) = (&cells[1][column], rows()[1][column]);
+                    let shaped = cx.update(|window, _| text_width(&text.into(), &window.text_style(), window.rem_size() * TEXT, window));
+                    // The date may wrap between its two parts, but breaks
+                    // neither; a number is never wrapped.
+                    let wants = shaped.narrowest + 17.;
+                    assert!(f32::from(cell.size.width) >= wants - 1., "{title} at {width}: column {column} is {cell:?}, wants {wants}");
+                    if column > 2 {
+                        assert_eq!(cells[2][column].size.height, line, "{title} at {width}: column {column} breaks");
+                    }
+                }
+                assert!(cells[1][0].size.width >= px(100.), "{title} at {width}: the title keeps room: {cells:?}");
+                assert!(cells[1][1].size.height < line * 3., "{title} at {width}: the row stays short: {cells:?}");
+            }
+        }
+    }
+
     /// A cell's badge counts in its column's width: beside the text while
     /// there is room, under it when there isn't, and never cut off.
     #[test]

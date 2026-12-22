@@ -92,6 +92,20 @@ pub(crate) fn column_tracks(columns: &[ColumnWidth], padding: f32) -> Vec<Column
     columns.iter().map(track).collect()
 }
 
+/// How many ems of the text size one unbroken part may insist on: a longer
+/// one (a path, a URL, an identifier, kana) breaks inside its own cell once
+/// the column is that narrow. Past this, a title that is one long word would
+/// count as a column that can't wrap, and the dates and numbers beside it
+/// would shrink to give it room.
+const LONGEST_PART: f32 = 12.;
+
+/// The narrowest a column holding a part `widest` wide asks to be, with the
+/// text `size` pixels high: the part's width, to a cap that follows the size
+/// ([`LONGEST_PART`]).
+fn insisted_on(widest: f32, size: f32) -> f32 {
+    widest.min((size * LONGEST_PART).ceil())
+}
+
 /// The parts of `text` that a wrap leaves whole, spaces after a word
 /// included: gpui breaks a line at Unicode's line break opportunities,
 /// which it doesn't expose, so these are the plain ones among them, and no
@@ -124,7 +138,7 @@ fn unbroken(text: &str) -> Vec<Range<usize>> {
 }
 
 /// What `text` takes in `style` at `size`: its longest line's width, and
-/// its widest [`unbroken`] part's. Shapes each line once, which the drawn
+/// its widest [`unbroken`] part's, to the cap ([`insisted_on`]). Shapes each line once, which the drawn
 /// text then finds shaped.
 pub(crate) fn text_width(text: &SharedString, style: &TextStyle, size: Pixels, window: &Window) -> ColumnWidth {
     #[cfg(test)]
@@ -135,7 +149,7 @@ pub(crate) fn text_width(text: &SharedString, style: &TextStyle, size: Pixels, w
         let part = |part: Range<usize>| f32::from(layout.x_for_index(part.end) - layout.x_for_index(part.start)).abs();
         let whole = f32::from(layout.width).ceil();
         let widest = unbroken(line).into_iter().map(part).fold(0f32, f32::max).ceil();
-        width = width.max(ColumnWidth { natural: whole, narrowest: widest.min(whole) });
+        width = width.max(ColumnWidth { natural: whole, narrowest: insisted_on(widest.min(whole), f32::from(size)) });
     }
     width
 }
@@ -344,6 +358,21 @@ mod tests {
         let numbers = column_tracks(&[column(65., 65.), column(115., 115.)], PADDING);
         assert!(close(&resolved(&numbers, 107.), &[41., 66.]), "{:?}", resolved(&numbers, 107.));
         assert!(column_tracks(&[], PADDING).is_empty());
+    }
+
+    /// A long unbroken part is held to a cap that follows the text size, so
+    /// its column wraps (and gives way first) and the numbers beside it don't.
+    #[test]
+    fn a_longest_part_is_capped_by_the_text_size() {
+        assert_eq!(insisted_on(100., 14.), 100., "an ordinary word is as wide as it is");
+        assert_eq!(insisted_on(546., 14.), 168.);
+        assert_eq!(insisted_on(546., 20.), 240., "a larger text size, a larger cap");
+        let path = column(546. + PADDING, 168. + PADDING);
+        assert!(path.wraps());
+        let columns = [path, column(99., 99.), column(59., 59.), column(85., 85.)];
+        let tracks = column_tracks(&columns, PADDING);
+        let widths = resolved(&tracks, 400.);
+        assert!(close(&widths[1..], &[100., 60., 86.]), "only the title gives way: {widths:?}");
     }
 
     #[test]
