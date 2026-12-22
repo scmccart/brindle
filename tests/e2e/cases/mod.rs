@@ -18,6 +18,7 @@ mod agent_plans;
 mod agent_background;
 mod agent_settings;
 mod attach;
+mod base_env;
 mod cards;
 mod clipboard;
 mod dump;
@@ -95,6 +96,7 @@ fn unix() -> Vec<Case> {
         needing("secrets-locked-restore", &[TestSwitch::SecretStore], secrets::locked_restore),
         needing("secrets-none-set", &[TestSwitch::SecretStore], secrets::none_set),
         needing("secrets-cli-hand-off", &[TestSwitch::SecretStore], secrets::cli_hand_off),
+        needing("base-env-check-again", &[TestSwitch::BaseEnv], base_env::check_again),
         display("settings-focus-rings", settings::focus_rings),
         display("settings-editor-select-ring", settings::editor_select_ring),
         display("settings-section-list", settings::section_list),

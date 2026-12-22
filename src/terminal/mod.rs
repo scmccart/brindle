@@ -20,7 +20,9 @@ pub mod mouse;
 pub mod pointer;
 pub mod process;
 pub mod search;
+pub mod start_base;
 pub mod start_secrets;
+pub mod start_wait;
 #[cfg(any(target_os = "linux", windows))]
 mod server;
 /// The sink a fed terminal's output goes through ([`Terminal::fed`]).
@@ -331,10 +333,19 @@ pub struct Terminal {
     /// drops the start.
     _secrets_wait: Option<Task<()>>,
     /// The start's id while its secrets haven't come ([`start_secrets`]):
-    /// what [`Terminal::waiting_for_secrets`] asks the secrets about.
+    /// what [`Terminal::waiting`] asks the secrets about.
     secrets_start: Option<crate::secrets::StartId>,
     /// Redraws the terminal as the lock changes while its start waits.
     _secrets_watch: Option<gpui::Subscription>,
+    /// The base environment on its way to the session's thread
+    /// ([`start_base`]), while it is: dropped with the terminal, which drops
+    /// the start.
+    _base_wait: Option<Task<()>>,
+    /// The start's wait for its base environment while it hasn't come (the
+    /// start asks once its secrets, if any, have): what
+    /// [`Terminal::waiting`] asks the waits about, and what redraws the
+    /// terminal as the read's outcome changes.
+    base: Option<start_base::BaseFollow>,
     /// What [`Terminal::write`] gave a message or fed terminal, which has
     /// no program to take it: the stand-in a unit test reads in place of a
     /// session's input ([`Terminal::written`]).
@@ -523,6 +534,8 @@ impl Terminal {
             _secrets_wait: None,
             secrets_start: None,
             _secrets_watch: None,
+            _base_wait: None,
+            base: None,
             #[cfg(test)]
             written: Mutex::default(),
         }
@@ -593,37 +606,38 @@ impl Terminal {
         let sink = server::Sink::new(term.clone(), parser.clone(), marks.clone(), listener.clone(), doing, laid_out.clone())
             .on(host.label());
         // A start that wants secrets waits on the session's thread for
-        // the store's read, which never prompts; one that wants none
-        // starts as it always did.
+        // the store's read, which never prompts; a local one waits there
+        // for its base environment too, which is read off the UI thread
+        // when it can fail, and asked for only once its secrets have come
+        // (`windows-env-from-registry`, decisions 2 and 4), or inline on
+        // that thread when it can't; a remote one that wants none starts as
+        // it always did.
         let secrets = start_secrets::wanted(config, profile, host).map(|wanted| start_secrets::ask(wanted, cx));
-        let (session, asked) = match (host, secrets) {
-            (Host::Local, None) => (
-                crate::server::client::Session::start(
+        let (session, secrets_asked, deferred) = match (host, secrets) {
+            (Host::Local, secrets) => {
+                let (base, deferred) = start_base::plan(cx);
+                let (secrets_asked, secrets) = match secrets {
+                    Some((asked, on_thread)) => (Some(asked), Some(on_thread)),
+                    None => (None, None),
+                };
+                let session = crate::server::client::Session::start_waiting(
                     connect,
                     move || {
-                        let is_dir = request.cwd.as_deref().is_some_and(|dir| std::path::Path::new(dir).is_dir());
-                        with_checked_dir(request, is_dir, home.as_deref())
-                    },
-                    Box::new(sink),
-                ),
-                None,
-            ),
-            (Host::Remote { .. }, None) => {
-                (crate::server::client::Session::start(connect, move || request, Box::new(sink)), None)
-            }
-            (Host::Local, Some((asked, on_thread))) => (
-                crate::server::client::Session::start_waiting(
-                    connect,
-                    move || {
-                        let mut request = request;
-                        on_thread.fill(&mut request.env)?;
+                        // The base first, the secrets over it.
+                        let mut request = with_local_env(request, base.take()?.vars);
+                        if let Some(secrets) = secrets {
+                            secrets.fill(&mut request.env)?;
+                        }
                         let is_dir = request.cwd.as_deref().is_some_and(|dir| std::path::Path::new(dir).is_dir());
                         Some(with_checked_dir(request, is_dir, home.as_deref()))
                     },
                     Box::new(sink),
-                ),
-                Some(asked),
-            ),
+                );
+                (session, secrets_asked, deferred)
+            }
+            (Host::Remote { .. }, None) => {
+                (crate::server::client::Session::start(connect, move || request, Box::new(sink)), None, None)
+            }
             (Host::Remote { .. }, Some((asked, on_thread))) => (
                 crate::server::client::Session::start_waiting(
                     connect,
@@ -635,32 +649,62 @@ impl Terminal {
                     Box::new(sink),
                 ),
                 Some(asked),
+                None,
             ),
         };
         let backend = Backend::Server { session, closing, host: host.clone(), laid_out };
         let mut this = Self::new(term, listener, rx, backend, parser, marks, size, theme, config, cx);
-        if let Some(asked) = asked {
-            let answered = |this: &mut Self, line: Option<&str>, cx: &mut Context<Self>| {
-                this.secrets_start = None;
-                this._secrets_watch = None;
-                if let Some(line) = line {
-                    this.note(line, cx);
+        match secrets_asked {
+            // The base is read once the secrets no longer hold the start
+            // back, so the program gets the variables as they are then
+            // (decision 4).
+            Some(asked) => {
+                let answered = move |this: &mut Self, line: Option<&str>, cx: &mut Context<Self>| {
+                    this.secrets_start = None;
+                    this._secrets_watch = None;
+                    if let Some(line) = line {
+                        this.note(line, cx);
+                    }
+                    if let Some(deferred) = deferred {
+                        this.wait_for_base(deferred, cx);
+                    }
+                    cx.notify();
+                };
+                this.secrets_start = Some(asked.id());
+                this._secrets_watch = crate::secrets::Secrets::global(cx).map(|secrets| cx.observe(&secrets, |_, _, cx| cx.notify()));
+                this._secrets_wait = Some(start_secrets::forward(asked, answered, cx));
+            }
+            None => {
+                if let Some(deferred) = deferred {
+                    this.wait_for_base(deferred, cx);
                 }
-                cx.notify();
-            };
-            this.secrets_start = Some(asked.id());
-            this._secrets_watch = crate::secrets::Secrets::global(cx).map(|secrets| cx.observe(&secrets, |_, _, cx| cx.notify()));
-            this._secrets_wait = Some(start_secrets::forward(asked, answered, cx));
+            }
         }
         this
     }
 
+    /// The start asks for its base environment now, and follows the wait
+    /// until it comes.
+    fn wait_for_base(&mut self, deferred: start_base::Deferred, cx: &mut Context<Self>) {
+        let asked = deferred.ask(cx);
+        self.base = Some(start_base::BaseFollow::new(asked.id(), cx));
+        self._base_wait = Some(start_base::forward(
+            asked,
+            |this: &mut Self, cx: &mut Context<Self>| {
+                this.base = None;
+                cx.notify();
+            },
+            cx,
+        ));
+    }
+
     /// What this terminal's start waits for, and why, while its program
-    /// isn't started for want of secrets: what its overlay says
-    /// (`secrets-editors-and-global-switch`, decision 3). Reads the
-    /// secrets' entity, no store.
-    pub fn waiting_for_secrets(&self, cx: &gpui::App) -> Option<crate::secrets::WaitingFor> {
-        start_secrets::waiting(self.secrets_start?, cx)
+    /// isn't started: what its overlay says (`secrets-editors-and-global-switch`,
+    /// decision 3, and `windows-env-from-registry`, decision 4). Secrets
+    /// first, then the base environment. Reads the entities, no store and
+    /// no read.
+    pub fn waiting(&self, cx: &gpui::App) -> Option<start_wait::Waiting> {
+        start_wait::waiting(self.secrets_start, self.base.as_ref().map(start_base::BaseFollow::id), cx)
     }
 
     /// Attaches a detached session of `host`'s terminal server: its replay,
@@ -2003,7 +2047,10 @@ pub(crate) fn spawn_request(
         command: Some(program).filter(|program| !program.is_empty()),
         args,
         cwd: start.map(|start| start.dir),
-        env: server_env(std::env::vars_os(), profile),
+        // Only what Brindle sets over the base environment: the thread
+        // that starts the session reads the base and lays this over it
+        // ([`with_local_env`]).
+        env: crate::session_env::child_env(profile).into_iter().collect(),
         cols: size.cols,
         rows: size.rows,
         cell_w: size.cell_width,
@@ -2090,24 +2137,24 @@ fn default_program(args: &[String]) -> (String, Vec<String>) {
     (program, own)
 }
 
-/// The whole environment of a local server session's program: `vars`
-/// (Brindle's own environment) with [`crate::session_env::child_env`] applied
-/// over it. The server adds nothing, so this is what the program sees.
-/// Variables that aren't UTF-8 can't travel in `SPAWN` and are left out, as
-/// are the startup-notification tokens that were for Brindle's own launch.
+/// The whole environment of a local server session's program: `base` (the
+/// start's base environment, which the start waited for: [`start_base`]) with `request`'s own
+/// entries (what [`spawn_request`] put there: [`crate::session_env::child_env`],
+/// the terminal defaults and the profile's `env`) laid over it. The server
+/// adds nothing, so this is what the program sees. Variables that aren't
+/// UTF-8 can't travel in `SPAWN` and are left out, as are the
+/// startup-notification tokens that were for Brindle's own launch.
 ///
 /// On Windows names are compared case-insensitively, as Windows does: a
-/// profile's `path` replaces Brindle's `Path`, under the profile's spelling.
+/// profile's `path` replaces the base's `Path`, under the profile's spelling.
 #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
-pub fn server_env(
-    vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
-    profile: &Profile,
-) -> std::collections::BTreeMap<String, String> {
-    crate::session_env::merged_env(
-        vars,
-        crate::session_env::child_env(profile),
-        crate::session_env::LOCAL_ENV_IGNORES_CASE,
-    )
+pub(crate) fn with_local_env(
+    mut request: crate::server::client::SpawnRequest,
+    base: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> crate::server::client::SpawnRequest {
+    let own = std::mem::take(&mut request.env).into_iter().collect();
+    request.env = crate::session_env::merged_env(base, own, crate::session_env::LOCAL_ENV_IGNORES_CASE);
+    request
 }
 
 /// How lines are joined in text copied from the grid: what the platform's
@@ -2524,25 +2571,47 @@ mod tests {
         assert_eq!(asked.cwd.as_deref().map(Path::new), Some(Path::new("/home/me")), "not chosen: home");
     }
 
-    /// A local session's request carries Brindle's own environment, read
-    /// from this process (never set here), with the profile's over it: a
-    /// program in a tab finds its terminal server through it, as
-    /// `brindle-remote list` does (e2e `local-server-manage`, now
-    /// `remote-agent/tests/manage.rs`'s
+    /// A local session's request is built with only what Brindle sets (its
+    /// terminal defaults and the profile's `env`), reading no environment
+    /// on the UI thread; the thread that starts the session lays it over
+    /// the base environment it reads there (`windows-env-from-registry`,
+    /// decision 2). A program in a tab finds its terminal server through
+    /// that base, as `brindle-remote list` does (e2e `local-server-manage`,
+    /// now `remote-agent/tests/manage.rs`'s
     /// `the_helper_run_in_a_session_lists_that_session_attached`).
     #[cfg(any(target_os = "linux", windows))]
     #[test]
-    fn a_local_request_carries_this_processs_environment() {
+    fn a_local_request_holds_only_what_brindle_sets_until_its_thread_reads_the_base() {
         let profile = Profile { env: [("FROM_THE_PROFILE".into(), "1".into())].into(), ..Profile::default_shell() };
         let (request, _) = spawn_request(&profile, &Host::Local, None, None, &Config::default(), None);
-        assert_eq!(request.env, server_env(std::env::vars_os(), &profile));
-        // `PATH` by any case, as Windows names it `Path`.
+        assert_eq!(request.env.get("FROM_THE_PROFILE").map(String::as_str), Some("1"));
+        assert_eq!(request.env.get("TERM_PROGRAM").map(String::as_str), Some("Brindle"));
+        assert!(!request.env.keys().any(|name| name.eq_ignore_ascii_case("PATH")), "{:?}", request.env);
+
+        // On its thread, over the real base: this machine's `PATH`, by any
+        // case (Windows names it `Path`), and the profile's entry.
+        let base = start_base::BaseSource::real().read().expect("this machine's base");
+        let sent = with_local_env(request, base.vars);
         let path = |mut vars: Box<dyn Iterator<Item = (String, String)> + '_>| {
             vars.find(|(name, _)| name.eq_ignore_ascii_case("PATH")).map(|(_, value)| value)
         };
-        let own = path(Box::new(std::env::vars())).expect("this process has a PATH");
-        assert_eq!(path(Box::new(request.env.clone().into_iter())), Some(own), "the request's PATH");
-        assert_eq!(request.env.get("FROM_THE_PROFILE").map(String::as_str), Some("1"));
+        assert!(path(Box::new(sent.env.clone().into_iter())).is_some_and(|path| !path.is_empty()), "the request's PATH");
+        assert_eq!(sent.env.get("FROM_THE_PROFILE").map(String::as_str), Some("1"));
+    }
+
+    /// Decision 2: the request's entries go over the base the start waited
+    /// for.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn a_start_lays_its_entries_over_the_base() {
+        use crate::session_env::LocalBase;
+        let profile = Profile { env: [("MODE".into(), "profile".into())].into(), ..Profile::default_shell() };
+        let request = spawn_request(&profile, &Host::Local, None, None, &Config::default(), None).0;
+        let base = LocalBase::of(vec![("FROM_BASE".into(), "1".into()), ("MODE".into(), "base".into())]);
+        let sent = with_local_env(request, base.vars);
+        assert_eq!(sent.env.get("FROM_BASE").map(String::as_str), Some("1"));
+        assert_eq!(sent.env.get("MODE").map(String::as_str), Some("profile"), "the profile over the base");
+        assert_eq!(sent.env.get("TERM").map(String::as_str), Some("xterm-256color"));
     }
 
     /// What reaches the event task through a listener: its waiting merged
@@ -2755,9 +2824,21 @@ mod tests {
         assert_eq!(quiet(TerminalEvent::Exited), Some(TerminalEvent::Exited));
     }
 
+    /// The environment a local start sends for `profile` over the base
+    /// `vars`, as its thread builds it ([`with_local_env`]).
+    #[cfg(any(target_os = "linux", windows))]
+    fn server_env(
+        vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+        profile: &Profile,
+    ) -> std::collections::BTreeMap<String, String> {
+        let (request, _) = spawn_request(profile, &Host::Local, None, None, &Config::default(), None);
+        with_local_env(request, vars).env
+    }
+
+    /// A local program gets the base environment with the profile's over it.
     #[cfg(unix)]
     #[test]
-    fn server_sessions_get_brindles_environment_with_the_profiles_over_it() {
+    fn server_sessions_get_the_base_environment_with_the_profiles_over_it() {
         use std::ffi::OsString;
         use std::os::unix::ffi::OsStringExt as _;
         let profile = Profile {
@@ -2787,13 +2868,14 @@ mod tests {
         assert_eq!(env.get("FOO").map(String::as_str), Some("2"));
     }
 
-    /// The Windows twin of the test above: Brindle's own variables reach
-    /// the session, `BRINDLE_CONPTY=inbox` among them (so every tab asks the
-    /// holder for the inbox host, e2e `windows-conpty-fallback`), and a
-    /// profile's variable replaces Brindle's of the same name in any case.
+    /// The Windows twin of the test above: the base's variables reach the
+    /// session, a `BRINDLE_CONPTY=inbox` kept from Brindle's own among them
+    /// (so every tab asks the holder for the inbox host, e2e
+    /// `windows-conpty-fallback`), and a profile's variable replaces the
+    /// base's of the same name in any case.
     #[cfg(windows)]
     #[test]
-    fn windows_server_sessions_get_brindles_environment_with_the_profiles_over_it() {
+    fn windows_server_sessions_get_the_base_environment_with_the_profiles_over_it() {
         use std::ffi::OsString;
         let profile = Profile {
             env: [("foo".into(), "profile".into()), ("EXTRA".into(), "1".into())].into(),

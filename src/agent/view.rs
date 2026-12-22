@@ -4091,10 +4091,10 @@ impl Render for AgentView {
         // hidden with its place; no prompt input while it shows (decision
         // 13), its conversation the zone's stop in the input's place.
         let subagent = self.agent.read(cx).model().shown_which() == Which::Subagent;
-        let waiting = self.agent.read(cx).waiting_for_secrets(cx);
+        let waiting = self.agent.read(cx).waiting(cx);
         let conversation = match (waiting, self.choosing_screen(cx.weak_entity(), cx)) {
             (Some(waiting), _) => div()
-                .debug_selector(|| "agent-waiting-for-secrets".into())
+                .debug_selector(|| "agent-waiting".into())
                 .size_full()
                 .child(crate::terminal_view::waiting::overlay(&waiting))
                 .into_any_element(),

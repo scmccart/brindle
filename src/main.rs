@@ -1965,11 +1965,17 @@ fn startup_launch(
 const LAUNCH_LISTING: &str = "BRINDLE_TEST_LAUNCH_LISTING";
 
 /// The fault switches (`process R20`) this build honours, as
-/// `--list-fault-switches` prints them: all four in a debug build, none in a
+/// `--list-fault-switches` prints them: all five in a debug build, none in a
 /// release build, which never reads them.
 fn fault_switches() -> &'static [&'static str] {
     if cfg!(debug_assertions) {
-        &[zone_feed::SINK_PANIC, LAUNCH_LISTING, server::SESSION_START_DELAY, secrets::store::stand_in::SWITCH]
+        &[
+            zone_feed::SINK_PANIC,
+            LAUNCH_LISTING,
+            server::SESSION_START_DELAY,
+            secrets::store::stand_in::SWITCH,
+            session_env::BASE_ENV_SWITCH,
+        ]
     } else {
         &[]
     }
@@ -4430,7 +4436,8 @@ mod tests {
                     "BRINDLE_TEST_SINK_PANIC",
                     "BRINDLE_TEST_LAUNCH_LISTING",
                     "BRINDLE_TEST_SESSION_START_DELAY",
-                    "BRINDLE_TEST_SECRET_STORE"
+                    "BRINDLE_TEST_SECRET_STORE",
+                    "BRINDLE_TEST_BASE_ENV"
                 ]
             );
         } else {

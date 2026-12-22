@@ -5,14 +5,98 @@
 //! case-sensitivity lives in [`platform`].
 
 mod platform;
+pub mod wait;
 
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 
 use crate::config::{Config, Profile, Remote};
 use crate::secrets::plan::{self, Resolved, StartEnv};
 
-pub use platform::LOCAL_ENV_IGNORES_CASE;
+pub use platform::{BASE_ENV_SWITCH, BaseEnvError, LOCAL_ENV_IGNORES_CASE, local_base, local_base_can_fail};
+
+/// The base environment a local start's variables go over (OpenSpec change
+/// `windows-env-from-registry`): [`local_base`] reads it, off the UI thread.
+#[derive(Clone, Debug, Default)]
+pub struct LocalBase {
+    /// The variables, `BRINDLE_*` of Brindle's own among them.
+    pub vars: Vec<(OsString, OsString)>,
+}
+
+impl LocalBase {
+    /// A base of exactly `vars`, for a test.
+    #[cfg(test)]
+    pub fn of(vars: Vec<(OsString, OsString)>) -> Self {
+        Self { vars }
+    }
+}
+
+/// `base` with every variable of `own` (Brindle's own environment) whose name
+/// starts with `BRINDLE_` laid over it, so Brindle's switches (`BRINDLE_LOG`,
+/// `BRINDLE_NOTIFY_LOG`) and the test harness's `BRINDLE_TEST_*` reach the
+/// programs it starts. Nothing else of `own` is kept. Names compare
+/// case-insensitively (ASCII) when `ignore_case`, as Windows does: the prefix
+/// and the variable a kept one replaces.
+pub fn base_with_own(
+    base: Vec<(OsString, OsString)>,
+    own: impl IntoIterator<Item = (OsString, OsString)>,
+    ignore_case: bool,
+) -> Vec<(OsString, OsString)> {
+    const PREFIX: &[u8] = b"BRINDLE_";
+    let ours = |name: &OsString| {
+        let bytes = name.as_encoded_bytes();
+        bytes.len() >= PREFIX.len()
+            && if ignore_case { bytes[..PREFIX.len()].eq_ignore_ascii_case(PREFIX) } else { &bytes[..PREFIX.len()] == PREFIX }
+    };
+    let same = |a: &OsString, b: &OsString| if ignore_case { a.eq_ignore_ascii_case(b) } else { a == b };
+    let kept: Vec<(OsString, OsString)> = own.into_iter().filter(|(name, _)| ours(name)).collect();
+    let mut vars: Vec<(OsString, OsString)> =
+        base.into_iter().filter(|(name, _)| !kept.iter().any(|(own, _)| same(own, name))).collect();
+    vars.extend(kept);
+    vars
+}
+
+/// The base of a local start from what the seam read: `read`, the user's
+/// current variables, with `own`'s `BRINDLE_*` over them
+/// ([`base_with_own`]). A read that failed gives no base, and never falls
+/// back to Brindle's own environment: the start waits for a read that works
+/// ([`wait`]; OpenSpec change `windows-env-from-registry`, decision 4).
+pub fn base_from(
+    read: Result<Vec<(OsString, OsString)>, BaseEnvError>,
+    own: Vec<(OsString, OsString)>,
+    ignore_case: bool,
+) -> Result<LocalBase, BaseEnvError> {
+    read.map(|base| LocalBase { vars: base_with_own(base, own, ignore_case) })
+}
+
+/// How many reads the test stand-in `BRINDLE_TEST_BASE_ENV` (debug builds
+/// only, [`BASE_ENV_SWITCH`]) fails: its value is that count (`1`: the first
+/// read fails, the next works), so a case can open a waiting start and press
+/// Check again with nothing ordered by a delay. `switch` is the variable's
+/// value in Brindle's own environment; `honours` is whether this build reads
+/// the stand-in at all (`process R20`: a release build never does). `None`
+/// when there is no stand-in: not set, not a count, or not honoured.
+pub fn stand_in_fails(honours: bool, switch: Option<&OsStr>) -> Option<u32> {
+    switch.filter(|_| honours)?.to_str()?.trim().parse().ok()
+}
+
+/// What the stand-in makes of a read, given that `reads_so_far` reads came
+/// before it: the first `n` fail ([`stand_in_fails`]), then they work.
+pub fn stand_in_read(honours: bool, switch: Option<&OsStr>, reads_so_far: u32) -> Result<(), BaseEnvError> {
+    match stand_in_fails(honours, switch) {
+        Some(fails) if reads_so_far < fails => Err(BaseEnvError::StandIn { read: reads_so_far + 1, fails }),
+        Some(_) | None => Ok(()),
+    }
+}
+
+/// Whether a local start's base read can fail on this machine: the platform
+/// reads the system for it (`reads_system`: Windows builds an environment
+/// block), or the stand-in is on ([`stand_in_fails`]). Where it can't, a
+/// start reads the base inline on its session's thread, as it always did;
+/// where it can, the start waits for a read that works (`wait`).
+pub fn base_read_can_fail(reads_system: bool, honours: bool, switch: Option<&OsStr>) -> bool {
+    reads_system || stand_in_fails(honours, switch).is_some()
+}
 
 /// Environment for programs started by Brindle.
 pub fn child_env(profile: &Profile) -> HashMap<String, String> {
@@ -163,6 +247,112 @@ mod tests {
         ];
         let names: Vec<String> = merge_environment(inherited, vec![("TERM".to_string(), 5)]).into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, ["=C:", "ALLUSERSPROFILE", "Path", "TERM", "windir"]);
+    }
+
+    fn os(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+        pairs.iter().map(|(k, v)| (OsString::from(k), OsString::from(v))).collect()
+    }
+
+    fn texts(vars: &[(OsString, OsString)]) -> Vec<(&str, &str)> {
+        let mut texts: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.to_str().unwrap(), v.to_str().unwrap())).collect();
+        texts.sort_unstable();
+        texts
+    }
+
+    /// `windows-env-from-registry` 1.1: Brindle's switches and the harness's
+    /// fault switches go over the user's variables.
+    #[test]
+    fn brindles_own_variables_are_kept_over_the_base() {
+        let base = os(&[("Path", "C:\\Windows"), ("BRINDLE_LOG", "old")]);
+        let own = os(&[("BRINDLE_LOG", "debug"), ("BRINDLE_TEST_FAULT", "1"), ("Path", "C:\\launcher")]);
+        assert_eq!(
+            texts(&base_with_own(base, own, false)),
+            [("BRINDLE_LOG", "debug"), ("BRINDLE_TEST_FAULT", "1"), ("Path", "C:\\Windows")]
+        );
+    }
+
+    /// The launch's other variables (`FOO` set in the launching shell) don't
+    /// reach the programs.
+    #[test]
+    fn the_launch_environment_is_dropped_but_for_brindles_own() {
+        let own = os(&[("FOO", "1"), ("PATH", "/launcher"), ("BRINDLE_NOTIFY_LOG", "/tmp/n"), ("BRINDLEX", "2"), ("brindle_low", "3")]);
+        assert_eq!(texts(&base_with_own(os(&[("USERPROFILE", "C:\\Users\\a")]), own, false)), [
+            ("BRINDLE_NOTIFY_LOG", "/tmp/n"),
+            ("USERPROFILE", "C:\\Users\\a"),
+        ]);
+    }
+
+    /// On Windows a name is `BRINDLE_` in any case, and a kept variable
+    /// replaces the base's of the same name in any case.
+    #[test]
+    fn brindle_names_compare_case_insensitively_when_names_do() {
+        let base = os(&[("brindle_log", "from-registry"), ("TEMP", "C:\\t")]);
+        let own = os(&[("Brindle_Log", "debug"), ("BRINDLE_X", "1")]);
+        assert_eq!(
+            texts(&base_with_own(base.clone(), own.clone(), true)),
+            [("BRINDLE_X", "1"), ("Brindle_Log", "debug"), ("TEMP", "C:\\t")]
+        );
+        // Where names differ by case, `Brindle_Log` isn't Brindle's own.
+        assert_eq!(
+            texts(&base_with_own(base, own, false)),
+            [("BRINDLE_X", "1"), ("TEMP", "C:\\t"), ("brindle_log", "from-registry")]
+        );
+    }
+
+    #[test]
+    fn a_base_read_has_brindles_own_over_it() {
+        let base = base_from(Ok(os(&[("Path", "C:\\a")])), os(&[("FOO", "1"), ("BRINDLE_LOG", "x")]), true).expect("a read");
+        assert_eq!(texts(&base.vars), [("BRINDLE_LOG", "x"), ("Path", "C:\\a")]);
+    }
+
+    /// Decision 4: a failed read gives no base at all, so nothing of
+    /// Brindle's own environment (`FOO`) can reach a program in its place.
+    #[test]
+    fn a_failed_read_gives_no_base_and_never_brindles_own_environment() {
+        let error = BaseEnvError::Block(std::io::Error::other("no profile"));
+        let read = base_from(Err(error), os(&[("FOO", "1"), ("BRINDLE_LOG", "x")]), true);
+        let error = read.expect_err("no base");
+        assert_eq!(error.to_string(), "building the environment block failed: no profile");
+    }
+
+    /// The stand-in fails the first `n` reads its switch counts, then reads
+    /// normally; with no switch, or one that isn't a count, it is the real
+    /// read.
+    #[test]
+    fn the_stand_in_fails_its_first_reads() {
+        let two = OsString::from("2");
+        let first = stand_in_read(true, Some(&two), 0).expect_err("the first read fails");
+        assert_eq!(first.to_string(), "BRINDLE_TEST_BASE_ENV fails the first 2 reads; this is read 1");
+        assert!(stand_in_read(true, Some(&two), 1).is_err(), "the second too");
+        assert!(stand_in_read(true, Some(&two), 2).is_ok(), "the third works");
+        assert!(stand_in_read(true, None, 0).is_ok(), "no switch: the real read");
+        for other in ["", "ready", "-1"] {
+            assert!(stand_in_read(true, Some(OsStr::new(other)), 0).is_ok(), "{other:?} counts no reads");
+        }
+    }
+
+    /// `process R20`: a build that doesn't honour the stand-in (a release
+    /// build) reads normally with the switch set, and never takes a start
+    /// off its inline read for it.
+    #[test]
+    fn a_build_that_doesnt_honour_the_stand_in_ignores_it() {
+        let one = OsString::from("1");
+        assert_eq!(stand_in_fails(false, Some(&one)), None);
+        assert!(stand_in_read(false, Some(&one), 0).is_ok());
+        assert!(!base_read_can_fail(false, false, Some(&one)));
+        assert_eq!(stand_in_fails(true, Some(&one)), Some(1));
+    }
+
+    /// Where the platform's base can't fail a start reads it inline; it
+    /// waits for the entity where the platform reads the system, or the
+    /// stand-in is on.
+    #[test]
+    fn a_start_reads_inline_only_where_its_base_cant_fail() {
+        let one = OsString::from("1");
+        assert!(!base_read_can_fail(false, true, None), "Linux: Brindle's own environment");
+        assert!(base_read_can_fail(true, true, None), "Windows: the environment block");
+        assert!(base_read_can_fail(true, false, None), "Windows in a release build");
+        assert!(base_read_can_fail(false, true, Some(&one)), "the stand-in on");
     }
 
     /// Windows compares names case-insensitively, so a profile's `path`
