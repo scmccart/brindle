@@ -3131,14 +3131,16 @@ fn enter_right_after_a_home_is_learned_starts_where_the_highlight_was() {
 
 /// `agents-remote-home-paths` decision 4: a directory typed with `~` on a
 /// remote is what every start from it asks for, and what is saved, as it
-/// was typed: the agent, a conversations chooser, a split, the session and
-/// the recent directories. The host's stated home (here `/home/u`) isn't
+/// was typed: the agent, a conversations chooser, a split, a tab that
+/// follows the zone, the session and the recent directories. The host's stated home (here `/home/u`) isn't
 /// written into it: its agents run under another `HOME` (`/data/u`).
 #[test]
 fn a_directory_typed_from_a_remotes_home_starts_and_is_saved_as_typed() {
     use crate::server::client::fake_core::FakeRemote;
     use brindle_remote_protocol::client::{DirCompletion, Dirs};
-    let mut f = FakeAgents::making(&fake_on_remote("other-home"), |asked, cx| {
+    let follows = "[[profiles]]\nname = \"Follows\"\ntype = \"agent\"\ncommand = \"fake-acp\"\nask_cwd = false\nremote = \"other-home\"\n";
+    let toml = format!("{}\n{follows}", fake_on_remote("other-home"));
+    let mut f = FakeAgents::making(&toml, |asked, cx| {
         Zone::linked_on(&fakes_host(cx), asked.profile(), asked.first().cloned(), asked.cwd().map(Path::to_path_buf), cx)
     });
     let host = f.w.cx.update(|_, cx| fakes_host(cx));
@@ -3177,6 +3179,8 @@ fn a_directory_typed_from_a_remotes_home_starts_and_is_saved_as_typed() {
     let recorded = f.w.cx.update(|window, cx| ws.read(cx).snapshot(window, cx));
     let text = crate::session::State::new(vec![recorded]).to_text().expect("the state's text");
     assert!(text.contains("cwd = \"~/src/api\"") && !text.contains("/home/u"), "saved:\n{text}");
+    f.launch_named("Follows");
+    assert_eq!(directories(f.starts.take_agents()), ["~/src/api"], "a tab that follows the zone");
 }
 
 /// `agents-remote-home-paths` decision 4: the home remembered from an
