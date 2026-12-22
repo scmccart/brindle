@@ -169,6 +169,8 @@ A run whose checks are all of a state that, once reached, stays, ends on `Run::d
 
 A run moves to `dump_when` only when (1) every check on its dump, and on files read after it (the fake agent's received prompts, `BRINDLE_NOTIFY_LOG`), is of a state that stays, none an absence; (2) its `dump_when` texts are what the last steps produce, usually the last `wait_for` moved there, with the strongest check beside it; (3) every wait names a text that can't show before the step it follows; (4) it keeps its `dump_at` as the deadline; (5) it has none of the settings above. Others stay on the fixed schedule. A migrated run that flakes is fixed at its cause (usually a stale or missing wait) or put back on the fixed schedule, never padded. `grep 'already showed'` and `grep -- '--dump-when: dumped' target/tmp/e2e/*/*.log` show stale waits and how near each run came to its deadline.
 
+A pointer step finds its element once and presses that point, so nothing may move the element meanwhile. In an agent zone, the git row takes no height until the directory's git state is read, up to seconds later when another launch has just read it, and the working row leaves with the turn. A ready-paced run that presses something in a conversation starts with `Run::no_git_row`, which works in the case's directory, taken as outside any repository, and waits for the turn's end (`turn=ended:…`) where the script ends it.
+
 ## The fake ACP agent
 
 `brindle-fake-acp-agent` is a test binary: `brindle-remote-agent`'s second `[[bin]]` (`remote-agent/src/fake_acp/`), a scripted ACP agent (`expect`, `send`, `respond`, `wait-file`, … steps, and `pace MS`, which spaces each later write `MS` after the previous one on a monotonic deadline, for the perf suite only; the parser is pure, `fake_acp/script.rs`). The helper's real-role tests (`remote-agent/tests/agents.rs` and the agent cases of `upgrade.rs`, `manage.rs` and `relay.rs`) run it in place of a real agent, through `CARGO_BIN_EXE_brindle-fake-acp-agent`, and so do Brindle's client tests on a real core, which find it beside their executable (below). Every `cargo build` puts it in `target/<profile>/` beside `brindle-remote`, but nothing packages it, and the archives' listing checks ([`ci.md`](ci.md)) fail if it slips in. Its parser's tests run with `cargo test -p brindle-remote-agent --bin brindle-fake-acp-agent`.
@@ -290,7 +292,7 @@ The `remote-*` cases (`tests/e2e/cases/remote.rs`) run Brindle against disposabl
 
 ## Headless runs
 
-`scripts/with-xvfb <command>` runs it headless: a private Xvfb on a free display, openbox, lavapipe (`VK_DRIVER_FILES`), `LC_ALL=C.UTF-8` and a private session bus (`dbus-run-session`). Runs under it open no windows on the desktop, so they don't need asking first, unlike runs on `:0`. The suite needs the window manager (palette and multi-window cases). The locale keeps programs in panes consistent.
+`scripts/with-xvfb <command>` runs it headless: a private Xvfb on a free display, openbox, lavapipe (`VK_DRIVER_FILES`), `LC_ALL=C.UTF-8` and a private session bus (`dbus-run-session`). Runs under it open no windows on the desktop, so they don't need asking first, unlike runs on `:0`. The suite needs the window manager (palette and multi-window cases). The locale keeps programs in panes consistent. When Xvfb doesn't start, it says whether Xvfb exited, with its status, or was still running with no display named, then prints Xvfb's log, process and version, the displays in use, and the machine's load, memory and disk room.
 
 ## Docker transport test
 

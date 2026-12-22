@@ -445,19 +445,16 @@ fn login_relay(dir: &TempDir, home: &str, shell: &str, env: &[(&str, &str)]) -> 
     Relay::start_with(Path::new(BIN), &dir.path, &["--login-environment"], &all, &[])
 }
 
-/// The process ids in the process group `group`.
-fn group_members(group: u32) -> Vec<u32> {
+/// The processes whose `HOME` is `home`, a test's own directory, other than
+/// `known`: the login shell a relay started there, and whatever its startup
+/// files started, however far they got.
+fn others_at_home(home: &str, known: &[u32]) -> Vec<u32> {
+    let var = format!("HOME={home}");
     fs::read_dir("/proc")
         .unwrap()
         .flatten()
         .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
-        .filter(|&pid| {
-            fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-                // pgrp is the third field after the command's `)`.
-                stat.rfind(')').and_then(|end| stat[end + 1..].split_whitespace().nth(2))
-                    == Some(group.to_string().as_str())
-            }) && alive(pid)
-        })
+        .filter(|pid| !known.contains(pid) && environ_has(*pid, &var) && alive(*pid))
         .collect()
 }
 
@@ -525,12 +522,16 @@ fn bash_as_the_login_shell_hands_its_environment_over() {
 }
 
 /// `remote-login-environment` 4.4: a `.profile` that never finishes. The relay
-/// reports it took too long, the shell's process group is gone, `core.log`
-/// says why, and the relay relays.
+/// reports it took too long, nothing of the shell's process group is left,
+/// `core.log` says why, and the relay relays.
+///
+/// The shell runs the machine's `/etc/profile` first, which on a busy
+/// machine can use up the 300 ms by itself, so the test asks nothing of
+/// `.profile`: it finds what the shell left by its `HOME`.
 #[test]
 fn a_login_shell_that_takes_too_long_is_ended_and_reported() {
     let mut dir = TempDir::new("relay-login-slow");
-    let home = login_home(&dir, "echo $$ > \"$HOME/shell.pid\"\nsleep 60\n");
+    let home = login_home(&dir, "sleep 60\n");
     let started = Instant::now();
     let mut relay = login_relay(
         &dir,
@@ -549,11 +550,11 @@ fn a_login_shell_that_takes_too_long_is_ended_and_reported() {
         host.login,
         Some(LoginEnv::Failed("it took longer than 300 ms".into()))
     );
-    let shell = written_pid(&Path::new(&home).join("shell.pid"));
+    let known = [relay.pid(), host.core_pid];
     assert!(
-        eventually(TIMEOUT, || group_members(shell).is_empty()),
+        eventually(TIMEOUT, || others_at_home(&home, &known).is_empty()),
         "left running: {:?}",
-        group_members(shell)
+        others_at_home(&home, &known)
     );
     let logs = dir.logs();
     assert!(

@@ -52,15 +52,56 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# Says on stderr that Xvfb didn't start and why ($1: how it failed), then
+# what may explain it: its log, its process while it still runs, its
+# package's version, the displays in use, and the machine's load and room.
+xvfb_failed() {
+    {
+        echo "with-xvfb: Xvfb didn't start: $1"
+        if [ -s "$tmp/xvfb.log" ]; then
+            echo "--- its log"
+            cat "$tmp/xvfb.log"
+        else
+            echo "--- its log is empty"
+        fi
+        if [ -n "$xvfb" ]; then
+            echo "--- its process (TIME is the CPU time it got, WCHAN what it waits on)"
+            ps -o pid,stat,etime,time,wchan:32,args -p "$xvfb"
+        fi
+        # Not `Xvfb -version`: Xvfb has no such option.
+        echo "--- its version"
+        dpkg-query -W xvfb xserver-common || echo "unknown (no dpkg package)"
+        echo "--- displays in use"
+        ls -l /tmp/.X11-unix
+        ls /tmp/.X*-lock
+        echo "--- load ($(nproc) CPUs)"
+        cat /proc/loadavg
+        for resource in cpu io memory; do
+            [ -r "/proc/pressure/$resource" ] && sed "s/^/$resource pressure: /" "/proc/pressure/$resource"
+        done
+        grep -E '^(MemAvailable|SwapFree):' /proc/meminfo
+        df -h "$tmp"
+    } >&2 2>&1 || true
+}
+
 # Xvfb picks a free display and writes its number to fd 3.
+started=$(date +%s)
 Xvfb -displayfd 3 -screen 0 1920x1080x24 -nolisten tcp 3>"$tmp/display" >"$tmp/xvfb.log" 2>&1 &
 xvfb=$!
 i=0
 until grep -q '^[0-9]' "$tmp/display" 2>/dev/null; do
     i=$((i + 1))
-    if [ $i -gt 100 ] || ! kill -0 "$xvfb" 2>/dev/null; then
-        echo "with-xvfb: Xvfb didn't start" >&2
-        cat "$tmp/xvfb.log" >&2
+    if ! kill -0 "$xvfb" 2>/dev/null; then
+        ended=0
+        wait "$xvfb" || ended=$?
+        xvfb=
+        how="it exited with status $ended"
+        [ $ended -gt 128 ] && how="$how (signal $((ended - 128)))"
+        xvfb_failed "$how before it named its display"
+        exit 1
+    fi
+    if [ $i -gt 100 ]; then
+        xvfb_failed "it is still running, but named no display in $(($(date +%s) - started)) s"
         exit 1
     fi
     sleep 0.1
