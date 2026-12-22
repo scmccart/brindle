@@ -37,6 +37,7 @@ use self::tabs::{Pick, Removed, SettingsTarget, Shift, Tabs};
 use crate::actions::*;
 use crate::agent::conversations::ZoneAt;
 use crate::agent::commands::OptionPick;
+use crate::agent::model::Offer;
 use crate::agent::{Agent, AttachRefused, OptionRefused};
 use crate::agent::spawn::OpenedBy;
 use crate::config::{Config, Profile, ProfileKey, ProfileKind};
@@ -2717,7 +2718,13 @@ impl Workspace {
             .and_then(|t| t.zones()?.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
             .map(|view| view.read(cx).agent().read(cx).model().background_actions())
             .unwrap_or_default();
+        // Restart Agent and Continue, while the zone's stopped agent can
+        // continue its conversation (OpenSpec change
+        // `agents-resume-asks-directory`, decision 6).
+        let agent_continue =
+            self.active_agent(cx).is_some_and(|agent| matches!(agent.read(cx).offer(cx), Offer::Restart | Offer::Respawn { .. }));
         let facts = PaletteFacts {
+            agent_continue,
             agent_back: background.back,
             agent_subagents: background.subagents,
             agent_stop_task: background.stop_task,

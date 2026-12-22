@@ -8,13 +8,13 @@ Before starting:
 
 - [ ] 1.1 Add `ListStart` and `list_start` (`src/workspace/launch.rs`, decision 1) over the existing `asks`. Verify with a table unit test over `AskCwd` × `cwd` set or not, giving the same answer as a new tab (`zone_start`) for each.
 - [ ] 1.2 Give `open_plan` the listed directory, the host's home and path style (`src/agent/conversations.rs`, decision 5). Verify with unit tests: a stopped zone in the same directory gives `Here`, in another `Ask`, a choosing zone likewise, a conversation already open `Show` in either, and a zone written with `~` against the listed directory in full (and the other way round) on a host that says its home gives `Here`.
-- [ ] 1.3 Rename `agent_continue`'s label and add `PaletteFacts.agent_continue` to `palette_lists` (`src/actions.rs`, decision 6). Verify by updating the tests that name "Continue This Conversation", and with one that the command is listed only with the fact true.
+- [x] 1.3 Rename `agent_continue`'s label and add `PaletteFacts.agent_continue` to `palette_lists` (`src/actions.rs`, decision 6). Verify by updating the tests that name "Continue This Conversation", and with one that the command is listed only with the fact true.
 
 ## 2. Shell
 
 - [ ] 2.1 Let `NewAgent::Choosing` say that its directory was chosen, as `ChoosingDir` (`src/zone_view/starts.rs`), and set `cwd_required` on the request (`Agent::spawn_choosing`, `AgentSpawnRequest::choosing_in`; decision 4). Verify with unit tests in `src/server/agent.rs`: a choosing request with a chosen directory carries it as written and requires it, still choosing, and one without is unchanged.
-- [ ] 2.2 Set `PaletteFacts.agent_continue` from the active zone's offer in `src/workspace.rs` (`Agent::offer`). Verify with a window test: absent while the fake agent runs, there once it exits.
-- [ ] 2.3 On `Offer::None`, send `NoOffer::text` to the notice line (`Agent::continue_conversation`). Verify with window tests: `agent_continue` in a running zone and in one that can't continue each show their reason and make no call.
+- [x] 2.2 Set `PaletteFacts.agent_continue` from the active zone's offer in `src/workspace.rs` (`Agent::offer`). Verify with a window test: absent while the fake agent runs, there once it exits.
+- [x] 2.3 On `Offer::None`, send `NoOffer::text` to the notice line (`Agent::continue_conversation`). Verify with window tests: `agent_continue` in a running zone and in one that can't continue each show their reason and make no call.
 
 ## 3. Palettes
 

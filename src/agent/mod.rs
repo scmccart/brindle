@@ -1025,17 +1025,22 @@ impl Agent {
 
     /// Continues the conversation as [`Self::offer`] says: restarts the
     /// agent on the session, or starts a new session continuing it.
-    /// Nothing when there is no offer, or once the zone let its session go.
+    /// Nothing changes when there is no offer: the reason goes to the
+    /// window's notice line, as a refused attachment's does (OpenSpec change
+    /// `agents-resume-asks-directory`, decision 6). Nothing at all once the
+    /// zone let its session go.
     pub fn continue_conversation(&mut self, cx: &mut Context<Self>) {
         if matches!(self.hold, Hold::Left) {
             return;
         }
         let (found, profile) = self.profile_found(&Settings::get(cx).config);
-        let (offer, Some(profile)) = (self.model.offer(&found), profile) else { return };
-        match offer {
-            Offer::Restart => self.restart(&profile, cx),
-            Offer::Respawn { conversation } => self.respawn(&profile, &conversation, cx),
-            Offer::None(_) => {}
+        match (self.model.offer(&found), profile) {
+            (Offer::Restart, Some(profile)) => self.restart(&profile, cx),
+            (Offer::Respawn { conversation }, Some(profile)) => self.respawn(&profile, &conversation, cx),
+            (Offer::None(why), _) => cx.emit(AttachRefused(why.text())),
+            // An offer needs the profile it starts; only a gone one has
+            // none, and that is an offer of `None`.
+            (Offer::Restart | Offer::Respawn { .. }, None) => {}
         }
     }
 

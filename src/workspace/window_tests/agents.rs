@@ -996,13 +996,13 @@ fn a_conversations_title_names_the_tab_and_its_notices_unless_renamed() {
     assert_eq!(f.w.notices(), [format!("agent\tFake — {NAMED} — Build\tDone")], "renamed");
 }
 
-/// `agent-continue-palette`: in a zone whose agent exited, Continue This
-/// Conversation typed into the command palette and confirmed closes the
+/// `agent-continue-palette`: in a zone whose agent exited, Restart Agent and
+/// Continue (once Continue This Conversation) typed into the command palette and confirmed closes the
 /// palette and asks for the restart the button asks for. (The restart
 /// through the client, `session/resume` and the restart notice, is
 /// `agent::view::tests::real_core::continues::an_exited_agent_is_continued_from_its_button_by_session_resume`.)
 #[test]
-fn continue_this_conversation_from_the_palette_restarts_the_agent() {
+fn restart_agent_and_continue_from_the_palette_restarts_the_agent() {
     let mut f = FakeAgents::new(FAKE_PROFILE);
     f.w.launch_agent("Fake", "hi");
     let exited = Event::Agent { state: AgentState::Exited { code: Some(1), stderr: "boom".into() } };
@@ -1013,11 +1013,69 @@ fn continue_this_conversation_from_the_palette_restarts_the_agent() {
     assert!(f.w.agent_has("state=exited:1"), "the zone: {}", f.w.agent_line());
     f.calls(0);
     f.w.action("open_command_palette");
-    f.w.send("Continue This Conversation");
+    f.w.send("Restart Agent and Continue");
     f.w.action("picker_confirm");
     assert_eq!(f.w.block("palette"), None, "the palette is still open");
     let calls = f.calls(0);
     assert!(matches!(calls.as_slice(), [Call::Restart(_)]), "not one restart: {calls:?}");
+}
+
+/// `agents-resume-asks-directory` 2.2: the command palette lists Restart
+/// Agent and Continue only in a zone whose stopped agent can continue its
+/// conversation: not while the fake agent runs, there once it exits, and
+/// typing `continue` then still finds it beside Continue Agent
+/// Conversation….
+#[test]
+fn the_command_palette_lists_restart_agent_and_continue_only_for_a_stopped_agent() {
+    const RESTART: &str = "Restart Agent and Continue";
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_agent("Fake", "hi");
+    f.feed(0, &[conversation(None, Continuation::Resume), ready()]);
+    f.w.action("open_command_palette");
+    assert!(!f.w.palette_labels().iter().any(|label| label == RESTART), "listed while the agent runs");
+    f.w.keys("escape");
+
+    let exited = Event::Agent { state: AgentState::Exited { code: Some(1), stderr: "boom".into() } };
+    f.feed(0, &[exited]);
+    f.w.action("open_command_palette");
+    assert!(f.w.palette_labels().iter().any(|label| label == RESTART), "not listed once the agent stopped");
+    f.w.send("continue");
+    let typed = f.w.palette_labels();
+    assert!(typed.iter().any(|label| label == RESTART), "typing continue: {typed:?}");
+    f.w.keys("escape");
+
+    // An agent that offers no continue has nothing to restart.
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_agent("Fake", "hi");
+    let exited = Event::Agent { state: AgentState::Exited { code: Some(1), stderr: String::new() } };
+    f.feed(0, &[conversation(None, Continuation::Neither), ready(), exited]);
+    f.w.action("open_command_palette");
+    assert!(!f.w.palette_labels().iter().any(|label| label == RESTART), "listed for an agent that can't continue");
+}
+
+/// `agents-resume-asks-directory` 2.3: `agent_continue` pressed in a zone
+/// with nothing to continue changes nothing and says why on the notice line:
+/// the agent still runs, or it stopped and can't continue conversations.
+#[test]
+fn agent_continue_with_nothing_to_continue_says_why_and_does_nothing() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_agent("Fake", "hi");
+    f.feed(0, &[conversation(None, Continuation::Resume), ready()]);
+    f.calls(0);
+    f.w.action("agent_continue");
+    assert_eq!(f.w.line("config"), notice("the agent hasn't ended"), "a running agent");
+    assert_eq!(f.calls(0), Vec::<Call>::new(), "a call was made");
+    assert!(f.w.agent_has("state=ready"), "the agent: {}", f.w.agent_line());
+
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_agent("Fake", "hi");
+    let exited = Event::Agent { state: AgentState::Exited { code: Some(1), stderr: String::new() } };
+    f.feed(0, &[conversation(None, Continuation::Neither), ready(), exited]);
+    f.calls(0);
+    f.w.action("agent_continue");
+    assert_eq!(f.w.line("config"), notice("the agent can't continue conversations"), "an agent that can't");
+    assert_eq!(f.calls(0), Vec::<Call>::new(), "a call was made");
+    assert!(f.w.agent_has("state=exited:1"), "the agent: {}", f.w.agent_line());
 }
 
 // ---- the config file reloaded under an agent zone (e2e `agent-tool-settings`,
