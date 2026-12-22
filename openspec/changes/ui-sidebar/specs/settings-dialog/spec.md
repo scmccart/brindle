@@ -179,7 +179,15 @@ In a window narrower than 768px, the settings tab SHALL hide its section list, a
 - **THEN** the sheet opened with the section list, Theme was shown behind it, escape closed the sheet, and focus is back on the trigger
 
 ### Requirement: Toggle Sidebar command
-The "Toggle Sidebar" command, ctrl-shift-b by default and bindable as `toggle_sidebar`, SHALL toggle the active tab's sidebar wherever keyboard focus is in the window, a terminal or an agent zone included. The command palette SHALL list it only while the active tab has a sidebar; while none has, the command SHALL do nothing.
+The "Toggle Sidebar" command, ctrl-shift-b by default and bindable as `toggle_sidebar`, SHALL toggle the active tab's sidebar wherever keyboard focus is in the window, a terminal or an agent zone included. The command palette SHALL list it only while the active tab has a sidebar; while none has, or while a dialog is open over the settings tab, the command SHALL do nothing. Its key SHALL still reach a focused terminal's program when the active tab has no sidebar, as any key Brindle doesn't act on does.
+
+#### Scenario: Key in a terminal tab
+- **WHEN** a terminal tab is active and the user presses ctrl-shift-b
+- **THEN** no sidebar changes, and the program receives the key as it did before the command existed
+
+#### Scenario: While a secret's form is open
+- **WHEN** the settings tab shows the form for setting a secret and the user presses ctrl-shift-b
+- **THEN** the section list is unchanged and focus stays in the form
 
 #### Scenario: From the palette
 - **WHEN** the settings tab is active and the user runs "Toggle Sidebar" from the command palette

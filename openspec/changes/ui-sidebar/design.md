@@ -28,7 +28,7 @@ These are the user's answers to the proposal's open questions and to this design
 - **Remembering the collapsed state across launches.** The reference writes a cookie; Brindle keeps it in the owner for the owner's lifetime (D9).
 - **Right-to-left layout** (G-SB3).
 - **Styling the Theme, Profiles, Fonts and Clipboard sections' contents.** They stay on the `design R5` row until each next changes (D12).
-- Any change to config keys, the wire, state files or the terminal server.
+- Any new config key, or any change to the wire, state files or the terminal server. (Where a `[keybindings]` key acts does change: D18.)
 
 ## Layers
 
@@ -173,6 +173,18 @@ shadcn's Collapsible is Radix's primitive with no classes of its own: `Collapsib
 - **The examples' trigger looks**: `sidebar-group-collapsible` gives the label `text-sm hover:bg-sidebar-accent hover:text-sidebar-accent-foreground` and a trailing `ChevronDownIcon` turned 180° while open; `sidebar-menu-collapsible` ends the button in a `ChevronRightIcon` turned 90° while open. A view can't set those classes (`design R5`), so the two `collapsible_trigger()` options draw them (G-SB6). The turn is drawn as the icon it ends at (`chevron-up`, `chevron-down`), with no transition.
 
 Sub-menus inside an icon-collapsed sidebar stay hidden (`SidebarMenuSub`'s `group-data-[collapsible=icon]:hidden`), whatever their collapsible says.
+
+### D18. Where a config key acts
+
+`user_bindings` binds every config key in `Terminal` only, so a rebound `toggle_sidebar` could never act in the settings tab, the only tab with a sidebar. The user chose (2026-12-21) that a config key acts wherever its action's default does:
+
+- An action whose defaults include a `Workspace` binding is window-wide. Its config key is bound in `Terminal`, as now, and in `Workspace` too. The set is derived from `default_bindings()` by a pure function, not listed a second time.
+- `"none"` names no action, so it is judged by its key: when a default binds that key in `Workspace`, the `none` is bound there too.
+- A key that types text (its first keystroke has no ctrl, alt or platform modifier and isn't a function key) stays in `Terminal` only, or it couldn't be typed in a field or a prompt. A pure function decides, on the parsed keystroke.
+- A nearer context still wins, as gpui resolves it: a key `AgentZone` or a text input binds itself keeps that meaning there.
+- Accepted: on layouts that type characters with ctrl-alt (AltGr), a user who binds such a key to a window-wide action loses that character in text fields, as they already do in a terminal.
+
+Binding both contexts keeps a config key ahead of a default in `Terminal`, as today. One config entry can now make two bindings, but at most one finding.
 
 ## Design system
 
