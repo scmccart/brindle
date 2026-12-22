@@ -2056,7 +2056,7 @@ mod tests {
         zone.feed(&[added(3, agent(&format!("{}\ntext\n\n{}", table("a"), table("b"))))]);
         assert_eq!(last(&zone, TableFormat::Markdown).as_deref(), Some("| b |\n| --- |\n| 1 |\n"));
         assert!(last(&zone, TableFormat::Html).is_some_and(|html| html.contains("<th>b</th>")));
-        zone.feed(&[added(4, agent(&format!("- item\n\n  | n |\n  | - |\n  | 1 |\n"))), added(5, thought(&table("thought")))]);
+        zone.feed(&[added(4, agent("- item\n\n  | n |\n  | - |\n  | 1 |\n")), added(5, thought(&table("thought")))]);
         assert_eq!(last(&zone, TableFormat::Markdown).as_deref(), Some("| n |\n| --- |\n| 1 |\n"), "a thought doesn't count");
         zone.feed(&[added(6, agent("plain again"))]);
         assert_eq!(last(&zone, TableFormat::Markdown).as_deref(), Some("| n |\n| --- |\n| 1 |\n"), "the latest message that has one");

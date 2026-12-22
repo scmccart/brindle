@@ -2056,7 +2056,7 @@ mod tests {
             };
             assert_eq!(drawn(&parts[..kept]), drawn(&whole[..kept]), "the prefix to {end}");
             for part in &parts[1..] {
-                assert_eq!(part.tables, [7..end], "the one table, as far as it has come");
+                assert_eq!(part.tables, vec![7..end], "the one table, as far as it has come");
             }
         }
     }
@@ -2173,7 +2173,7 @@ mod tests {
         assert_eq!(parts.len(), 1000_usize.div_ceil(TABLE_ROWS));
         let whole = 0..source.len();
         for part in &parts {
-            assert_eq!(part.tables, [whole.clone()], "{:?}", part.range);
+            assert_eq!(part.tables, vec![whole.clone()], "{:?}", part.range);
         }
         // A thought keeps the table whole, with the same range.
         assert_eq!(render_whole(&source)[0].tables, [whole]);
