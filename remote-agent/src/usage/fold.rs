@@ -50,9 +50,14 @@ pub const MAX_LIMITS_VALUE: usize = 4 * 1024;
 /// how long an idle conversation is followed.
 pub const KEEP_DAYS: u32 = 90;
 
-/// The most contributions a figure of a conversation remembers; past it,
-/// the two oldest are merged.
-pub const MAX_CONTRIBUTIONS: usize = 64;
+/// How many contributions a figure of a conversation remembers before those
+/// from before the last [`KEEP_DAYS`] merge, each into its month's
+/// ([`to_merge`]).
+pub const MERGE_PAST: usize = 64;
+
+/// The most contributions a figure of a conversation remembers, those of
+/// the last [`KEEP_DAYS`] included.
+pub const MAX_CONTRIBUTIONS: usize = 512;
 
 /// The most agent processes a figure of a conversation remembers the last
 /// running total of; past it, the oldest is forgotten.
@@ -369,7 +374,7 @@ impl Ledger {
                     let row = self.rows.entry(place.row(DayKey::Day(day), &model)).or_default();
                     row.figures.add(&figure, billing, amount);
                     let contribution = Contribution { day: DayKey::Day(day), model: model.clone(), billing, amount };
-                    contribute(&mut self.rows, &place, &figure, owned, contribution);
+                    contribute(&mut self.rows, &place, &figure, owned, contribution, day);
                 }
                 Delta::Fall(amount) => {
                     let only = match scope {
@@ -591,24 +596,28 @@ fn take_credit(taken: &mut BTreeMap<Option<String>, u64>, scope: Scope, model: &
 }
 
 /// Records `made`, which its row already holds, with the newest
-/// contribution when that went to the same place; past
-/// [`MAX_CONTRIBUTIONS`], the two oldest paid for the same way are merged
-/// into the older's row, the newer's amount moved there, so every
-/// contribution names the row that holds it and no amount changes how it
-/// was paid for.
-fn contribute(rows: &mut BTreeMap<RowKey, Row>, place: &Place<'_>, figure: &Figure, owned: &mut Owned, made: Contribution) {
+/// contribution when that went to the same place. Two that [`to_merge`]
+/// names are merged into the older's row, the newer's amount moved there,
+/// so every contribution names the row that holds it.
+fn contribute(
+    rows: &mut BTreeMap<RowKey, Row>,
+    place: &Place<'_>,
+    figure: &Figure,
+    owned: &mut Owned,
+    made: Contribution,
+    today: Day,
+) {
     if made.amount == 0 {
         return;
     }
     match owned.contributions.last_mut() {
         Some(newest) if (newest.day, &newest.model, newest.billing) == (made.day, &made.model, made.billing) => {
             newest.amount = newest.amount.saturating_add(made.amount);
+            return;
         }
         Some(_) | None => owned.contributions.push(made),
     }
-    if owned.contributions.len() > MAX_CONTRIBUTIONS
-        && let Some((older, newer)) = oldest_alike(&owned.contributions)
-    {
+    while let Some((older, newer)) = to_merge(&owned.contributions, today) {
         let newer = owned.contributions.remove(newer);
         let older = &mut owned.contributions[older];
         if (newer.day, &newer.model) != (older.day, &older.model) {
@@ -622,14 +631,58 @@ fn contribute(rows: &mut BTreeMap<RowKey, Row>, place: &Place<'_>, figure: &Figu
     }
 }
 
-/// Where the oldest contribution with a later one paid for the same way
-/// is, and that later one: some two of any four are alike, as there are
-/// three ways.
-fn oldest_alike(contributions: &[Contribution]) -> Option<(usize, usize)> {
-    contributions.iter().enumerate().find_map(|(at, older)| {
-        let later = contributions.iter().skip(at + 1).position(|later| later.billing == older.billing)?;
-        Some((at, at + 1 + later))
-    })
+/// The two contributions to merge next, the older first, if any
+/// (`agents-billing-plan`, decision 4). Never two paid for in different
+/// ways, and the all-time totals never change. What a merge may move grows
+/// with how many there are:
+///
+/// - up to [`MERGE_PAST`]: none merge.
+/// - past it: two of one row, which moves nothing; else two of one model
+///   and UTC month, both before the last [`KEEP_DAYS`]. Every day of the
+///   last 90, every month and every model's total stay exact, so a figure
+///   may remember more than [`MERGE_PAST`]: a row for each day, model and
+///   way of paying of those 90 days, and one for each month before.
+/// - past [`MAX_CONTRIBUTIONS`], more than five such rows on every one of
+///   the 90 days: the first there is of two old ones of a month, whatever
+///   their models; two of a month and model; and two of a month. A day's
+///   amount may then be counted on an earlier day of its month, or on
+///   another model; the months stay exact.
+/// - with not even that, which takes contributions in over 170 different
+///   months: two paid for the same way, the newer's amount moving to an
+///   earlier month. Some two of any four are such, so the bound holds.
+///
+/// Each time it is the pair whose newer one is oldest, with the nearest
+/// before it, so an amount moves as little as it can.
+fn to_merge(contributions: &[Contribution], today: Day) -> Option<(usize, usize)> {
+    if contributions.len() <= MERGE_PAST {
+        return None;
+    }
+    let first_kept = today.minus(KEEP_DAYS - 1);
+    let old = |made: &Contribution| match made.day {
+        DayKey::Day(day) => day < first_kept,
+        DayKey::Month(_) | DayKey::Before => true,
+    };
+    let month = |made: &Contribution| match made.day {
+        DayKey::Day(day) => Some(YearMonth::of(day)),
+        DayKey::Month(month) => Some(month),
+        DayKey::Before => None,
+    };
+    let lossless = alike(contributions, |made| Some((made.day, &made.model, made.billing)))
+        .or_else(|| alike(contributions, |made| old(made).then(|| (month(made), &made.model, made.billing))));
+    if lossless.is_some() || contributions.len() <= MAX_CONTRIBUTIONS {
+        return lossless;
+    }
+    alike(contributions, |made| old(made).then(|| (month(made), made.billing)))
+        .or_else(|| alike(contributions, |made| Some((month(made), &made.model, made.billing))))
+        .or_else(|| alike(contributions, |made| Some((month(made), made.billing))))
+        .or_else(|| alike(contributions, |made| Some(made.billing)))
+}
+
+/// The first contribution, oldest first, with the same `key` as one before
+/// it, after the nearest such one; one with no key is like no other.
+fn alike<'a, K: Ord>(contributions: &'a [Contribution], key: impl Fn(&'a Contribution) -> Option<K>) -> Option<(usize, usize)> {
+    let mut seen = BTreeMap::new();
+    contributions.iter().enumerate().find_map(|(at, made)| Some((seen.insert(key(made)?, at)?, at)))
 }
 
 /// Takes `amount` back from the newest contributions first (of `only`'s
@@ -677,7 +730,8 @@ fn forget_old_runs(last: &mut BTreeMap<LastKey, u64>) {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::super::{ConversationRef, Costs, Counted, Currency};
+    use super::super::query::Listing;
+    use super::super::{ConversationRef, Costs, Counted, Currency, Span};
     use super::*;
 
     pub(in super::super) const DAY: Day = Day::new(20_800);
@@ -979,6 +1033,31 @@ pub(super) mod tests {
         assert_eq!(costs_of(row(&ledger, DAY, None)), [Some(200), Some(7), None]);
     }
 
+    /// The contributions of `s1`'s USD cost.
+    fn cost_contributions(ledger: &Ledger) -> &[Contribution] {
+        let key = ConversationKey { agent: "agent".into(), session: "s1".into() };
+        &ledger.conversations[&key].figures[&Figure::Cost(Currency::new("USD").unwrap())].contributions
+    }
+
+    /// The USD costs of the days from `first` to `last`, as a client asking
+    /// for them is answered.
+    fn costs_between(ledger: &Ledger, first: u32, last: u32) -> [u64; 3] {
+        let span = Span { since: Some(Day::new(first)), until: Some(Day::new(last)) };
+        let mut sum = [0; 3];
+        let totals = ledger.query(span, Listing::Totals);
+        for figures in totals.rows.iter().map(|row| &row.figures).chain(totals.more.iter().map(|more| &more.figures)) {
+            for (at, costs) in [&figures.billed, &figures.subscription, &figures.cost].into_iter().enumerate() {
+                sum[at] += costs.get("USD").copied().unwrap_or(0);
+            }
+        }
+        sum
+    }
+
+    /// The first and last days of October, November and December 2026.
+    const OCTOBER: (u32, u32) = (20_727, 20_757);
+    const NOVEMBER: (u32, u32) = (20_758, 20_787);
+    const DECEMBER: (u32, u32) = (20_788, 20_818);
+
     /// Past the bound, two contributions are merged only when they were
     /// paid for the same way, so no amount changes how it was.
     #[test]
@@ -986,18 +1065,185 @@ pub(super) mod tests {
         let mut ledger = Ledger::default();
         let run = Kind::RunTotal(RunId(0));
         let mut expected = [0u64; 3];
-        for n in 0..(3 * MAX_CONTRIBUTIONS as u32) {
+        for n in 0..(8 * MERGE_PAST as u32) {
             let billing = super::super::BILLINGS[n as usize % 3];
             expected[n as usize % 3] += 1;
-            ledger.apply(report("s1", run, None, paid(billing, u64::from(n) + 1)), Day::new(20_000 + n / 4));
+            ledger.apply(report("s1", run, None, paid(billing, u64::from(n) + 1)), Day::new(20_000 + n));
         }
-        let key = ConversationKey { agent: "agent".into(), session: "s1".into() };
-        let owned = &ledger.conversations[&key].figures[&Figure::Cost(Currency::new("USD").unwrap())];
-        assert_eq!(owned.contributions.len(), MAX_CONTRIBUTIONS);
+        // A day each of the last 90, and the three ways of each month before.
+        assert!(cost_contributions(&ledger).len() <= KEEP_DAYS as usize + 15 * 3, "{}", cost_contributions(&ledger).len());
         assert_eq!(costs_of(&all_time(&ledger)), expected.map(Some));
         // Every contribution's row holds it: taking all back leaves nothing.
-        ledger.apply(report("s1", run, None, usd(0)), Day::new(20_100));
+        ledger.apply(report("s1", run, None, usd(0)), Day::new(20_600));
         assert_eq!(costs_of(&all_time(&ledger)), [Some(0); 3]);
+    }
+
+    /// `agents-billing-plan`, decision 4: a conversation on two models a
+    /// day, from 2026-10-15 to 2026-12-22, counts in each month what was
+    /// reported in it.
+    #[test]
+    fn a_long_conversations_cost_stays_in_its_months() {
+        let mut ledger = Ledger::default();
+        let run = Kind::RunTotal(RunId(0));
+        let mut total = 0;
+        for day in 20_741..=20_809 {
+            for model in ["a", "b"] {
+                total += 1;
+                ledger.apply(report("s1", run, Some(model), paid(Billing::Billed, total)), Day::new(day));
+            }
+        }
+        let months = [OCTOBER, NOVEMBER, DECEMBER].map(|(first, last)| costs_between(&ledger, first, last)[0]);
+        assert_eq!(months, [34, 60, 44]);
+        // And in each day, so a period of days is exact too.
+        for day in 20_741..=20_809 {
+            assert_eq!(costs_between(&ledger, day, day), [2, 0, 0], "day {day}");
+        }
+    }
+
+    /// A model switched again and again on one day keeps that day's cost on
+    /// it, however many switches.
+    #[test]
+    fn many_switches_of_model_stay_on_their_day() {
+        let mut ledger = Ledger::default();
+        let run = Kind::RunTotal(RunId(0));
+        ledger.apply(report("s1", run, Some("a"), paid(Billing::Billed, 10)), Day::new(NOVEMBER.1));
+        for n in 1..=200 {
+            let model = if n % 2 == 0 { "a" } else { "b" };
+            ledger.apply(report("s1", run, Some(model), paid(Billing::Billed, 10 + 10 * n)), DAY);
+        }
+        assert_eq!(costs_between(&ledger, NOVEMBER.0, NOVEMBER.1), [10, 0, 0]);
+        assert_eq!(costs_between(&ledger, DECEMBER.0, DECEMBER.1), [2000, 0, 0]);
+        assert_eq!(costs_of(row(&ledger, DAY, Some("a"))), [Some(1000), None, None]);
+        assert!(cost_contributions(&ledger).len() <= MERGE_PAST);
+    }
+
+    /// Today's cost never joins the last one paid for the same way when
+    /// that is months back.
+    #[test]
+    fn a_cost_never_joins_one_of_months_before() {
+        let mut ledger = Ledger::default();
+        let run = Kind::RunTotal(RunId(0));
+        ledger.apply(report("s1", run, Some("a"), paid(Billing::Subscription, 100)), Day::new(20_762));
+        let mut total = 100;
+        for n in 0..63 {
+            total += 1;
+            let model = if n % 2 == 0 { "a" } else { "b" };
+            ledger.apply(report("s1", run, Some(model), paid(Billing::Billed, total)), Day::new(20_790));
+        }
+        ledger.apply(report("s1", run, Some("a"), paid(Billing::Subscription, total + 5000)), DAY);
+        assert_eq!(costs_between(&ledger, DAY.number(), DAY.number()), [0, 5000, 0]);
+        assert_eq!(costs_between(&ledger, NOVEMBER.0, NOVEMBER.1), [0, 100, 0]);
+        assert_eq!(costs_between(&ledger, DECEMBER.0, DECEMBER.1), [63, 5000, 0]);
+    }
+
+    /// Random reports over 220 days, of three models paid for three ways,
+    /// saved and loaded on the way, against a plain count: each of the last
+    /// 90 days, each month, each model and the all-time totals are exact,
+    /// and a total that falls to nothing leaves nothing.
+    #[test]
+    fn a_long_conversation_is_exact_by_day_month_and_model() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut below = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        for round in 0..6 {
+            let mut ledger = Ledger::default();
+            let run = Kind::RunTotal(RunId(0));
+            let mut want: BTreeMap<(u32, u64, usize), u64> = BTreeMap::new();
+            let (first, mut day, mut total) = (20_590u32, 20_590u32, 0);
+            while day < DAY.number() {
+                day += u32::from(below(3) == 0);
+                let (model, way, gain) = (below(3), below(3) as usize, below(50) + 1);
+                total += gain;
+                *want.entry((day, model, way)).or_default() += gain;
+                let billing = super::super::BILLINGS[way];
+                ledger.apply(report("s1", run, Some(&format!("m{model}")), paid(billing, total)), Day::new(day));
+                if below(40) == 0 {
+                    ledger = super::super::file::decode(&super::super::file::encode(&ledger).unwrap()).unwrap();
+                }
+            }
+            let wanted = |holds: &dyn Fn(u32, u64) -> bool| {
+                let mut sum = [0; 3];
+                for ((_, _, way), gain) in want.iter().filter(|((day, model, _), _)| holds(*day, *model)) {
+                    sum[*way] += gain;
+                }
+                sum
+            };
+            for of in day - (KEEP_DAYS - 1)..=day {
+                assert_eq!(costs_between(&ledger, of, of), wanted(&|day, _| day == of), "round {round}, day {of}");
+            }
+            let mut month = YearMonth::of(Day::new(first));
+            while month.first_day().number() <= day {
+                let (from, to) = (month.first_day().number(), month.last_day().number());
+                assert_eq!(costs_between(&ledger, from, to), wanted(&|day, _| (from..=to).contains(&day)), "round {round}, {month:?}");
+                month = YearMonth::of(Day::new(to + 1));
+            }
+            for model in 0..3 {
+                let name = Some(format!("m{model}"));
+                let mut sum = Figures::default();
+                for (_, row) in ledger.rows.iter().filter(|(key, _)| key.model == name) {
+                    sum.merge(&row.figures);
+                }
+                assert_eq!(costs_of(&sum).map(Option::unwrap_or_default), wanted(&|_, of| of == model), "round {round}, {name:?}");
+            }
+            assert_eq!(costs_of(&all_time(&ledger)).map(Option::unwrap_or_default), wanted(&|_, _| true));
+            let spent: Vec<u64> = ledger.conversation_cost("agent", "s1").iter().map(|cost| cost.nano.get()).collect();
+            assert_eq!(spent, wanted(&|_, _| true), "the conversation's own total, round {round}");
+            ledger.apply(report("s1", run, None, usd(0)), Day::new(day));
+            assert_eq!(costs_of(&all_time(&ledger)).map(Option::unwrap_or_default), [0; 3]);
+        }
+    }
+
+    /// Past the most a figure may remember, all of them of recent days: a
+    /// day's amount joins an earlier day of its month, so the months, the
+    /// ways of paying and the totals stay exact.
+    #[test]
+    fn past_the_most_contributions_months_stay_exact() {
+        let mut ledger = Ledger::default();
+        let run = Kind::RunTotal(RunId(0));
+        let mut total = 0;
+        for day in OCTOBER.0..=DAY.number() {
+            for model in 0..12 {
+                total += 1;
+                let billing = super::super::BILLINGS[model % 3];
+                ledger.apply(report("s1", run, Some(&format!("m{model}")), paid(billing, total)), Day::new(day));
+            }
+        }
+        assert_eq!(cost_contributions(&ledger).len(), MAX_CONTRIBUTIONS);
+        for (first, last, days) in [(OCTOBER.0, OCTOBER.1, 31), (NOVEMBER.0, NOVEMBER.1, 30), (DECEMBER.0, DECEMBER.1, 13)] {
+            assert_eq!(costs_between(&ledger, first, last), [days * 4; 3], "from {first}");
+        }
+        assert_eq!(costs_between(&ledger, DAY.number(), DAY.number()), [4; 3], "the newest day is the last to go");
+        // More models than that in one month: they share a row of it.
+        for model in 0..2 * MAX_CONTRIBUTIONS {
+            total += 1;
+            ledger.apply(report("s1", run, Some(&format!("n{model}")), paid(Billing::Billed, total)), DAY);
+        }
+        assert_eq!(cost_contributions(&ledger).len(), MAX_CONTRIBUTIONS);
+        assert_eq!(costs_between(&ledger, NOVEMBER.0, NOVEMBER.1), [30 * 4; 3]);
+        assert_eq!(costs_between(&ledger, DECEMBER.0, DECEMBER.1), [13 * 4 + 2 * MAX_CONTRIBUTIONS as u64, 13 * 4, 13 * 4]);
+        ledger.apply(report("s1", run, None, usd(0)), DAY);
+        assert_eq!(costs_of(&all_time(&ledger)), [Some(0); 3]);
+    }
+
+    /// A contribution of a day not yet merged joins its month's merged row,
+    /// and one from before months joins only its like.
+    #[test]
+    fn old_contributions_merge_by_month_across_pruning() {
+        let made = |day, model: &str, amount| Contribution { day, model: Some(model.into()), billing: Billing::Billed, amount };
+        let july = DayKey::Month(YearMonth::new(2026, 7).unwrap());
+        let mut contributions = vec![made(DayKey::Before, "a", 1), made(july, "a", 1), made(DayKey::Day(Day::new(20_660)), "a", 1)];
+        assert_eq!(to_merge(&contributions, DAY), None, "few enough to keep");
+        // Recent days, each its own.
+        contributions.extend((0..MERGE_PAST as u32).map(|n| made(DayKey::Day(DAY.minus(n)), "a", 1)));
+        assert_eq!(to_merge(&contributions, DAY), Some((1, 2)));
+        contributions.remove(2);
+        assert_eq!(to_merge(&contributions, DAY), None, "nothing of the last 90 days merges");
+        contributions[1].day = DayKey::Before;
+        assert_eq!(to_merge(&contributions, DAY), Some((0, 1)));
     }
 
     /// `agents-billing-plan`, decision 7: the last report of each profile's
@@ -1095,18 +1341,20 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn many_contributions_merge_the_two_oldest_and_keep_the_total() {
+    fn many_contributions_merge_the_old_ones_by_month_and_keep_the_total() {
         let mut ledger = Ledger::default();
-        for day in 0..(MAX_CONTRIBUTIONS as u32 + 10) {
-            ledger.apply(report("s1", Kind::Turn, None, tokens(1, 0)), Day::new(20_000 + day));
+        // 2026-04-14 to 2026-08-11: the last 90 days, and 30 before.
+        for day in 0..KEEP_DAYS + 30 {
+            ledger.apply(report("s1", Kind::Turn, None, tokens(1, 0)), Day::new(20_557 + day));
         }
         let key = ConversationKey { agent: "agent".into(), session: "s1".into() };
         let owned = &ledger.conversations[&key].figures[&Figure::Input];
-        assert_eq!(owned.contributions.len(), MAX_CONTRIBUTIONS);
-        assert_eq!(owned.contributions[0].amount, 11);
-        assert_eq!(all_time(&ledger).input, Some(MAX_CONTRIBUTIONS as u64 + 10));
+        // April's 17 days and May's first 13, then a day each.
+        assert_eq!(owned.contributions.len(), 2 + KEEP_DAYS as usize);
+        assert_eq!(owned.contributions.iter().map(|made| made.amount).take(3).collect::<Vec<_>>(), [17, 13, 1]);
+        assert_eq!(all_time(&ledger).input, Some(u64::from(KEEP_DAYS) + 30));
         // Each contribution's row holds it: a takeover leaves nothing.
-        ledger.apply(report("s1", Kind::ConversationTotal, None, tokens(3, 0)), Day::new(20_100));
+        ledger.apply(report("s1", Kind::ConversationTotal, None, tokens(3, 0)), Day::new(20_700));
         assert_eq!(all_time(&ledger).input, Some(3));
         assert!(ledger.rows.values().all(|row| row.figures.input.is_none_or(|input| input <= 3)));
     }
