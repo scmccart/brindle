@@ -1457,8 +1457,9 @@ on that host (marked `not found` when one is gone: `picker_kill`, Ctrl+Shift+Del
 default, forgets it), and home (named: your home directory here, `~` on a
 remote, never the profile's or the remote's `cwd`). Type a path to list its folders (on the agent's
 own host, so over SSH they are the remote's), Tab completes what they share,
-and Enter starts the agent there; a path that isn't a directory can't be
-chosen. A directory under the host's home shows with `~`, on this machine and
+and Enter starts the agent there: the path you typed is highlighted, not a
+recent directory below it, until you move the highlight. A path that isn't a
+directory can't be chosen. A directory under the host's home shows with `~`, on this machine and
 on a remote alike, here, in the zone's breadcrumb (whose tooltip has the full
 path), and in the conversations palette (while you type a full path, the
 directory palette lists full paths); a remote's full paths show whole until

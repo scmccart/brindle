@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use brindle_remote_protocol::client::SessionInfo;
+use brindle_remote_protocol::client::{DirCompletion, Dirs, FindDirs, SessionInfo};
 
 use super::Window;
 use crate::agent::model::ChatModel;
@@ -27,6 +27,7 @@ use crate::agent::{Connect, Requests};
 use crate::config::{Config, ConfigReport};
 use crate::settings::Settings;
 use crate::start_dir::Requested;
+use crate::server::client::fake_core::FakeRemote;
 use crate::server::client::real_core::{HEARD_LIMIT, OFFER, RealCore};
 use crate::server::client::{Connection, Session};
 use crate::server::{AgentLink, AgentStart, Host, Unsupported};
@@ -2952,6 +2953,20 @@ impl FakeAgents {
         self.w.ws.update_in(self.w.cx, |ws, window, cx| ws.send_to_active(text.as_bytes(), window, cx));
     }
 
+    /// Types `text` a character at a time, as a person does, each a change
+    /// of the filter's text.
+    fn type_each(&mut self, text: &str) {
+        for c in text.chars() {
+            self.type_unanswered(&c.to_string());
+        }
+    }
+
+    /// The directories the agents started since the last look were asked to
+    /// start in.
+    fn started_in(&mut self) -> Vec<PathBuf> {
+        self.starts.take_agents().iter().map(|start| start.cwd().expect("a directory").to_path_buf()).collect()
+    }
+
     /// Dispatches the action `name`, as [`Self::open_directories`].
     fn dispatch(&mut self, name: &str) {
         let action = crate::actions::action_by_name(name).unwrap_or_else(|| panic!("no action {name:?}"));
@@ -3056,8 +3071,6 @@ fn fakes_host(cx: &gpui::App) -> Host {
 /// palette has them at once.
 #[test]
 fn a_remotes_home_learned_from_the_lookup_shows_in_the_open_palette() {
-    use crate::server::client::fake_core::FakeRemote;
-    use brindle_remote_protocol::client::Dirs;
     let mut f = FakeAgents::with_terminal_tab(&fake_on_remote("learns-home"));
     let host = f.w.cx.update(|_, cx| fakes_host(cx));
     let remote = FakeRemote::at(&host);
@@ -3092,10 +3105,9 @@ fn a_remotes_home_learned_from_the_lookup_shows_in_the_open_palette() {
 /// word (one only the full path has too), a full path, and one from home.
 #[test]
 fn enter_right_after_a_home_is_learned_starts_where_the_highlight_was() {
-    use crate::server::client::fake_core::FakeRemote;
-    use brindle_remote_protocol::client::{DirCompletion, Dirs};
-    // The remote's name, the text, the recent directory, and the
-    // highlighted row before and after.
+    // The remote's name, the text, the recent directory, whose row is
+    // highlighted (moved to from a typed directory's own), and that row
+    // before and after.
     let cases = [
         ("learns-none", "", "/home/u/src/api", "/home/u/src/api", "~/src/api"),
         ("learns-word", "api", "/home/u/src/api", "/home/u/src/api", "~/src/api"),
@@ -3110,16 +3122,12 @@ fn enter_right_after_a_home_is_learned_starts_where_the_highlight_was() {
         f.record_on(&host, &[dir]);
         f.open_directories();
         f.type_unanswered(text);
+        if text.starts_with(['/', '~']) {
+            assert_eq!(f.highlighted(), text, "the typed directory's own row");
+            f.dispatch("list_down");
+        }
         assert_eq!(f.highlighted(), before, "{text:?} typed");
-        let _far = remote.answers(Some("/home/u"), |asked| Dirs {
-            checked: asked.check.iter().map(|dir| Some(dir.replace('~', "/home/u"))).collect(),
-            complete: asked.complete.clone().map(|path| DirCompletion {
-                dir: Some(path.replace('~', "/home/u")),
-                path,
-                ..Default::default()
-            }),
-            ..Default::default()
-        });
+        let _far = remote.answers(Some("/home/u"), there_but("", &[]));
         f.w.settle();
         assert_eq!(f.highlighted(), after, "{text:?} typed, the home learned");
         f.w.action("list_confirm");
@@ -3129,6 +3137,171 @@ fn enter_right_after_a_home_is_learned_starts_where_the_highlight_was() {
     }
 }
 
+/// A remote's answer to a lookup: every directory asked is there, `~` its
+/// home `/home/u`, but the typed path `missing`; the typed path's folders
+/// are `names`.
+fn there_but(missing: &'static str, names: &'static [&'static str]) -> impl Fn(&FindDirs) -> Dirs + Send + 'static {
+    move |asked| Dirs {
+        checked: asked.check.iter().map(|dir| Some(dir.replace('~', "/home/u"))).collect(),
+        complete: asked.complete.clone().map(|path| DirCompletion {
+            dir: (path != missing).then(|| path.trim_end_matches('/').replace('~', "/home/u")),
+            names: names.iter().map(|name| name.to_string()).collect(),
+            path,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// `agents-remote-home-paths` decision 8, on this machine: text that names
+/// a directory, from home or in full, with a trailing separator or not,
+/// highlights that directory's own row and not a recent one in it, and
+/// enter starts there, before the host has said it is one.
+#[test]
+fn enter_on_a_typed_directory_starts_there_on_this_machine() {
+    let home = dirs::home_dir().expect("a home directory");
+    let (src, api) = (home.join("src"), home.join("src").join("api"));
+    let full = src.to_str().expect("a UTF-8 home directory").to_string();
+    let sep = std::path::MAIN_SEPARATOR;
+    for text in ["~/src".to_string(), "~/src/".to_string(), full.clone(), format!("{full}{sep}")] {
+        let mut f = FakeAgents::with_terminal_tab(FAKE_PROFILE);
+        f.record_on(&Host::Local, &[api.to_str().expect("a UTF-8 home directory")]);
+        f.open_directories();
+        f.type_each(&text);
+        assert_eq!(f.highlighted(), text);
+        f.dispatch("list_confirm");
+        assert_eq!(f.started_in(), [src.as_path()], "{text:?} typed");
+    }
+
+    // Home typed is the home row's choice, which isn't recorded.
+    let mut f = FakeAgents::with_terminal_tab(FAKE_PROFILE);
+    f.record_on(&Host::Local, &[api.to_str().expect("a UTF-8 home directory")]);
+    let recent = f.recent();
+    f.open_directories();
+    f.type_each("~");
+    f.dispatch("list_confirm");
+    assert_eq!((f.started_in(), f.recent()), (vec![home], recent));
+}
+
+/// `agents-remote-home-paths` decision 8, on a remote: as on this machine,
+/// before it has answered (its home not known, then remembered) and after,
+/// its answer bringing the home and the typed directory's folders.
+#[test]
+fn enter_on_a_typed_directory_starts_there_on_a_remote() {
+    // The remote's name, the text, the recent directory in it, and where
+    // the agent starts.
+    let cases = [
+        ("typed-tilde", "~/src", "~/src/api", "~/src"),
+        ("typed-tilde-sep", "~/src/", "~/src/api", "~/src"),
+        ("typed-full", "/home/u/src", "/home/u/src/api", "/home/u/src"),
+        ("typed-full-sep", "/home/u/src/", "~/src/api", "/home/u/src"),
+        ("typed-elsewhere", "/srv", "/srv/app", "/srv"),
+    ];
+    for (name, text, recent, start) in cases {
+        let mut f = FakeAgents::with_terminal_tab(&fake_on_remote(name));
+        let host = f.w.cx.update(|_, cx| fakes_host(cx));
+        let remote = FakeRemote::at(&host);
+        f.record_on(&host, &[recent]);
+        f.open_directories();
+        f.type_each(text);
+        assert_eq!(f.highlighted(), text, "not answered");
+        f.dispatch("list_confirm");
+        assert_eq!(f.started_in(), [Path::new(start)], "{text:?} typed, not answered");
+
+        f.record_on(&host, &[recent]);
+        f.open_directories();
+        f.type_each(text);
+        let _far = remote.answers(Some("/home/u"), there_but("", &["api", "src"]));
+        f.w.settle();
+        assert_eq!(f.highlighted(), text, "answered, the home learned");
+        assert!(f.w.dump().contains("typed=dir"), "{}", f.w.dump());
+        f.w.action("list_confirm");
+        assert_eq!(f.started_in(), [Path::new(start)], "{text:?} typed, answered");
+
+        // The home known as the palette opens.
+        f.record_on(&host, &[recent]);
+        f.open_directories();
+        f.type_each(text);
+        assert_eq!(f.highlighted(), text, "the home known");
+        f.dispatch("list_confirm");
+        assert_eq!(f.started_in(), [Path::new(start)], "{text:?} typed, the home known");
+    }
+}
+
+/// `agents-remote-home-paths` decision 8: a typed directory the host says
+/// isn't there stays highlighted, so enter does nothing rather than start in
+/// a recent one the text matches too.
+#[test]
+fn a_typed_directory_that_isnt_there_stays_highlighted_and_starts_nothing() {
+    let mut f = FakeAgents::with_terminal_tab(&fake_on_remote("typed-missing"));
+    let host = f.w.cx.update(|_, cx| fakes_host(cx));
+    let _far = FakeRemote::at(&host).answers(Some("/home/u"), there_but("~/sr", &["src"]));
+    f.record_on(&host, &["~/src/api"]);
+    f.launch_fake();
+    f.type_each("~/sr");
+    f.w.settle();
+    assert_eq!(f.w.list_rows()[..2], ["~/sr  not found", "~/src"]);
+    assert_eq!(f.highlighted(), "~/sr");
+    f.w.action("list_confirm");
+    assert_eq!(f.started_in(), Vec::<PathBuf>::new());
+    assert_eq!(f.w.focus(), "palette", "still open");
+}
+
+/// `agents-remote-home-paths` decision 8: the highlight moved with the
+/// arrows before the text names a directory goes to that directory's row;
+/// moved after, it stays where it was put while the host's answer brings the
+/// home and folders, and the next change of the text starts over.
+#[test]
+fn a_moved_highlight_stays_until_the_text_changes() {
+    let mut f = FakeAgents::with_terminal_tab(&fake_on_remote("typed-moved"));
+    let host = f.w.cx.update(|_, cx| fakes_host(cx));
+    let remote = FakeRemote::at(&host);
+    f.record_on(&host, &["/home/u/src/web", "~/src/web", "~/src/api"]);
+    f.open_directories();
+    f.dispatch("list_down");
+    assert_eq!(f.highlighted(), "~/src/web", "moved before");
+    f.type_each("~/src");
+    assert_eq!(f.highlighted(), "~/src");
+    f.dispatch("list_down");
+    f.dispatch("list_down");
+    assert_eq!(f.highlighted(), "~/src/web", "moved after");
+
+    let _far = remote.answers(Some("/home/u"), there_but("", &["src", "src2"]));
+    f.w.settle();
+    assert_eq!(f.directory_labels()[..4], ["~/src", "~/src2", "~/src/api", "~/src/web"], "a folder arrived");
+    assert_eq!(f.highlighted(), "~/src/web", "it is still where it was put");
+    f.type_each("/");
+    assert_eq!(f.highlighted(), "~/src/", "the text changed");
+    f.w.settle();
+    f.w.action("list_down");
+    assert_eq!(f.highlighted(), "~/src/src", "the first folder listed, moved to");
+    f.w.action("picker_complete");
+    assert_eq!(f.highlighted(), "~/src/src/", "tab changes the text too");
+}
+
+/// `agents-remote-home-paths` decision 8 leaves a plain word alone: it
+/// filters, the first row it matches highlighted after each change and kept
+/// as the host answers.
+#[test]
+fn a_plain_word_still_highlights_the_first_match() {
+    let mut f = FakeAgents::with_terminal_tab(&fake_on_remote("typed-word"));
+    let host = f.w.cx.update(|_, cx| fakes_host(cx));
+    let remote = FakeRemote::at(&host);
+    f.record_on(&host, &["/srv/api", "~/notes", "~/src/api"]);
+    f.open_directories();
+    f.type_each("ap");
+    assert_eq!(f.highlighted(), "~/src/api");
+    f.dispatch("list_down");
+    assert_eq!(f.highlighted(), "/srv/api", "moved");
+    let _far = remote.answers(Some("/home/u"), there_but("", &[]));
+    f.w.settle();
+    assert_eq!(f.highlighted(), "/srv/api", "kept as it answers");
+    f.type_each("i");
+    assert_eq!(f.highlighted(), "~/src/api", "the first match again");
+    f.w.action("list_confirm");
+    assert_eq!(f.started_in(), [Path::new("~/src/api")]);
+}
+
 /// `agents-remote-home-paths` decision 4: a directory typed with `~` on a
 /// remote is what every start from it asks for, and what is saved, as it
 /// was typed: the agent, a conversations chooser, a split, a tab that
@@ -3136,8 +3309,6 @@ fn enter_right_after_a_home_is_learned_starts_where_the_highlight_was() {
 /// written into it: its agents run under another `HOME` (`/data/u`).
 #[test]
 fn a_directory_typed_from_a_remotes_home_starts_and_is_saved_as_typed() {
-    use crate::server::client::fake_core::FakeRemote;
-    use brindle_remote_protocol::client::{DirCompletion, Dirs};
     let follows = "[[profiles]]\nname = \"Follows\"\ntype = \"agent\"\ncommand = \"fake-acp\"\nask_cwd = false\nremote = \"other-home\"\n";
     let toml = format!("{}\n{follows}", fake_on_remote("other-home"));
     let mut f = FakeAgents::making(&toml, |asked, cx| {
@@ -3191,7 +3362,7 @@ fn a_directory_typed_from_a_remotes_home_starts_and_is_saved_as_typed() {
 fn a_remembered_home_gone_stale_starts_nothing_elsewhere() {
     let mut f = FakeAgents::with_terminal_tab(&fake_on_remote("stale-home"));
     let host = f.w.cx.update(|_, cx| fakes_host(cx));
-    let _remote = crate::server::client::fake_core::FakeRemote::at(&host);
+    let _remote = FakeRemote::at(&host);
     f.w.cx.update(|_, cx| crate::server::homes::HostHomes::learn(&host, posix_home("/home/old"), cx));
     f.record_on(&host, &["~/notes", "/home/old/src", "~/src/api"]);
     f.open_directories();

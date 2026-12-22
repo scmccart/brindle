@@ -138,16 +138,19 @@ impl Workspace {
         }
     }
 
-    /// Applies `change` to the model and shows its rows, the highlighted row
-    /// kept by what it stands for, then asks for the lookup it now wants.
+    /// Applies `change` to the model and shows its rows, highlighting the one
+    /// it says ([`DirectoryModel::highlight_after`]): the highlighted row
+    /// kept by what it stands for, or a directory just typed. Then asks for
+    /// the lookup it now wants.
     fn directory_changed(&mut self, change: impl FnOnce(&mut DirectoryModel), cx: &mut Context<Self>) {
         let Some(view) = self.palette.view().cloned() else { return };
         let highlighted = view.read(cx).highlighted(cx);
         let Some(palette) = self.directory_palette() else { return };
         let row = highlighted.and_then(|ix| palette.model.row_at(ix));
+        let text = palette.model.query().to_string();
         change(&mut palette.model);
         let groups: Vec<PaletteGroup> = palette.model.groups();
-        let keep = row.and_then(|row| palette.model.position_of(&row));
+        let keep = palette.model.highlight_after(row.as_ref(), &text);
         view.update(cx, |view, cx| view.set_groups(groups, None, keep, cx));
         cx.notify();
         self.directory_lookup(cx);

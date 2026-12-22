@@ -55,12 +55,42 @@ While a host's home directory isn't known (it isn't connected yet, or its termin
 When a host says its home directory while its directory palette is open, the highlighted row SHALL stay listed and highlighted, and enter SHALL start in the directory it would have started in before. When the typed text matches that row only as it reads without `~`, the rows SHALL read as they did until the text changes.
 
 #### Scenario: A full path typed
-- **WHEN** `A8` hasn't answered, `/home/u/src/api` is recent there and highlighted with `/home/u` typed, `A8` then says its home directory is `/home/u`, and the user presses enter
+- **WHEN** `A8` hasn't answered, `/home/u/src/api` is recent there, the user types `/home/u` and presses down to highlight that row, `A8` then says its home directory is `/home/u`, and the user presses enter
 - **THEN** the row still reads `/home/u/src/api`, and the agent starts there, not in `/home/u`
 
 #### Scenario: A word only the full path has
 - **WHEN** the same happens with `home` typed
 - **THEN** the row still reads `/home/u/src/api`, and the agent starts there; had the user cleared the text instead, the row would read `~/src/api`
+
+### Requirement: The highlighted row while a directory is typed
+After each change of the directory palette's text to one that names a directory (`~`, `~/…`, or a full path in the host's style), that directory's own row SHALL be highlighted, whatever its host says of it or has yet to say. Once the user moves the highlight, it SHALL stay on their row while others arrive, until the text changes. Text that names no directory SHALL highlight the first row it matches.
+
+#### Scenario: A recent directory below the typed one
+- **WHEN** `~/src/api` is recent on this machine, and the user opens `Claude`, types `~/src`, and presses enter
+- **THEN** the agent starts in `~/src`, not in `~/src/api`
+
+#### Scenario: A full path typed under home
+- **WHEN** the home directory on `A8` is `/home/u`, `~/src/api` is recent there, and the user types `/home/u/src` or `/home/u/src/` in the palette for `A8 Claude` and presses enter
+- **THEN** the agent starts in `/home/u/src`, whether or not `A8` has answered yet
+
+#### Scenario: A directory that isn't there
+- **WHEN** `~/src/api` is recent on `A8`, and the user types `~/sr`, which `A8` says isn't a directory, and presses enter
+- **THEN** the `~/sr` row says `not found` and is highlighted, nothing starts, and the palette stays open
+
+#### Scenario: The highlight moved
+- **WHEN** the user types `~/src`, presses down to highlight `~/src/api`, and `A8` then answers with its home directory and the folder `~/src2`
+- **THEN** `~/src/api` is still highlighted, and once the user types `/` the `~/src/` row is
+
+#### Scenario: A plain word
+- **WHEN** `~/src/api` and `/srv/api` are recent in that order, and the user types `api`
+- **THEN** `~/src/api` is highlighted
+
+### Requirement: The home directory typed
+The home directory typed in the directory palette as `~`, or in full on this machine, SHALL be the home row's choice, and SHALL NOT be recorded as recent.
+
+#### Scenario: A tilde typed
+- **WHEN** `~/src/api` is recent on this machine, and the user opens `Claude`, types `~`, and presses enter
+- **THEN** the agent starts in the home directory, and `~/src/api` is still the most recent directory
 
 ### Requirement: Git state in a directory written with ~
 An agent zone started in a directory written with `~` SHALL show its git state as a zone started with the full path does, whatever the build of its terminal server that reads git state. Brindle SHALL ask the host about the directory the zone's conversation says it is in, and while it has none about the zone's directory under the home directory the host says on this connection. It SHALL NOT ask about one it can't yet name in full.
@@ -84,7 +114,7 @@ An agent zone started in a directory written with `~` SHALL show its git state a
 ## MODIFIED Requirements
 
 ### Requirement: The directory palette's rows
-The directory palette SHALL list the rows "The order of the directory palette's rows" names. A directory under the home directory of the profile's host SHALL show with `~`, on this machine and on a remote alike, folders listed under a typed path included; but while the typed text is a full path, every row SHALL show its full path. The first row that can be chosen SHALL be highlighted, and enter SHALL open the agent's tab in the highlighted row's directory.
+The directory palette SHALL list the rows "The order of the directory palette's rows" names. A directory under the home directory of the profile's host SHALL show with `~`, on this machine and on a remote alike, folders listed under a typed path included; but while the typed text is a full path, every row SHALL show its full path. As it opens, the first row that can be chosen SHALL be highlighted, and enter SHALL open the agent's tab in the highlighted row's directory.
 
 #### Scenario: Where the shell is
 - **WHEN** the active zone's local shell is in `~/src/api`, `~/src/web` and `~/notes` are recent in that order, and the user opens the local agent profile `Claude`, which has no `cwd`
@@ -113,6 +143,25 @@ The directory palette SHALL list the rows "The order of the directory palette's 
 #### Scenario: One directory recorded two ways
 - **WHEN** the home directory on `A8` is `/home/u`, and both `~/src/api` and `/home/u/src/api` were recorded as recent there
 - **THEN** once `A8` has said its home directory, the palette lists `~/src/api  recent` once
+
+### Requirement: Typing a directory
+Text that starts as a path on the profile's host (`/` or `~`, and on this machine on Windows a drive letter such as `C:\`) SHALL list first that path, then the folders it completes to on that host (those in its parent whose names start with its last part, at most 50), following the text as it changes, as that host's terminal server answers. The typed path SHALL be choosable unless the server says it isn't a directory; each folder listed SHALL be choosable. Other text SHALL filter the rows.
+
+#### Scenario: Folders on the host
+- **WHEN** `/srv` on `A8` holds the folders `app`, `api` and `logs`, and the user types `/srv/ap` in the palette for `A8 Claude`
+- **THEN** the palette lists `/srv/ap` first, then `/srv/api` and `/srv/app`, and `/srv/logs` isn't listed
+
+#### Scenario: Not a directory
+- **WHEN** the user types `/srv/nothing` and `A8` has no such directory
+- **THEN** the `/srv/nothing` row says `not found` and can't be chosen
+
+#### Scenario: A directory typed whole
+- **WHEN** the user types `/srv/app` and presses enter
+- **THEN** a tab opens whose agent session on `A8` starts in `/srv/app`
+
+#### Scenario: A drive on Windows
+- **WHEN** on Windows `C:\src` holds the folders `brindle` and `bricks`, and the user types `C:\src\bri` in the palette for a local agent profile
+- **THEN** the palette lists `C:\src\bri` first, then `C:\src\bricks` and `C:\src\brindle`
 
 ### Requirement: The order of the directory palette's rows
 The directory palette's rows SHALL be, in order: the active zone's working directory when that zone runs on the profile's host, marked `active zone`; the profile's remote's `cwd` when it is set and isn't the home directory, marked `remote directory`; the recent agent directories of that host, most recent first, without a directory already listed or the home directory, marked `recent`; and the home directory, `~`, marked `home directory`.

@@ -386,6 +386,13 @@ impl DirectoryModel {
         self.same(dir, "~")
     }
 
+    /// Whether `path`, typed, is the home row's choice in other words, which
+    /// isn't recorded as recent. A remote's home in full isn't: it stays as
+    /// it was typed, and the agent's own home may be another.
+    fn names_home(&self, path: &str) -> bool {
+        self.is_home(path) && (self.host.is_none() || below_tilde(path, self.style).is_some())
+    }
+
     /// The rows for the directories the palette opened with, each as it was
     /// written and listed once, in their order: the profile's (not home,
     /// which the home row is, `profiles-ask-directory`), the active zone's,
@@ -676,6 +683,24 @@ impl DirectoryModel {
             })
     }
 
+    /// The text in the filter, as the model was last told it.
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    /// The row to highlight after a change of the model, `row` having been
+    /// highlighted and `text` the filter's text before it (OpenSpec change
+    /// `agents-remote-home-paths`, decision 8). Text that changed to one
+    /// that names a directory highlights that directory's own row, the typed
+    /// one, whatever its lookup says or has yet to say: a recent directory
+    /// in it matches the text too, and enter would start there. After any
+    /// other change `row` stays highlighted, so one the person moved to
+    /// isn't left for a row that arrives; `None` for the first match.
+    pub fn highlight_after(&self, row: Option<&Row>, text: &str) -> Option<usize> {
+        let names_another = self.typed.is_some() && self.query != text;
+        self.position_of(if names_another { &Row::Typed } else { row? })
+    }
+
     /// `dir` as a choice of it starts: in the host's normal form (OpenSpec
     /// change `directory-normalization`), and as the host spells it once it
     /// has `found` it. On a remote one written with `~` keeps it whatever
@@ -712,6 +737,7 @@ impl DirectoryModel {
             },
             Row::Typed => match self.typed.as_ref().map(|(path, state)| (path, state)) {
                 Some((_, TypedState::Missing | TypedState::Refused(_))) | None => None,
+                Some((path, _)) if self.names_home(path) => Some(DirChoice::Home),
                 Some((path, TypedState::Dir(found))) => found_as(path, found),
                 Some((path, TypedState::Checking | TypedState::Unchecked(_))) => chosen(path),
             },
@@ -1451,6 +1477,63 @@ mod tests {
         // New rows came in above it, and its check came back.
         model.answered(Ok(dirs(&[Some("/a"), Some("/b")], None)));
         assert_eq!(model.position_of(&before), Some(2));
+    }
+
+    /// `agents-remote-home-paths` decision 8: each change to a text that
+    /// names a directory, in the host's style, highlights the typed row,
+    /// whatever its lookup says; any other text, and any other change, keeps
+    /// the highlighted row.
+    #[test]
+    fn a_directory_typed_is_highlighted_after_each_change_of_the_text() {
+        let windows = Opening { style: WINDOWS, home: Some("C:\\Users\\u".into()), ..opening(&["C:\\Users\\u\\src\\api"], None) };
+        let cases = [
+            (opening(&["/home/u/src/api"], None), &["~", "~/src", "~/src/", " ~/src", "/home/u/src", "/"][..], "~user/src"),
+            (on_remote(&["~/src/api"], None, None), &["~", "~/src", "~/src/", "/home/u/src"], "src"),
+            (windows, &["~", "~\\src", "~/src/", "C:\\Users\\u\\src", "c:/users/u/src\\"], "/home"),
+        ];
+        for (opening, paths, word) in cases {
+            for path in paths {
+                let mut model = DirectoryModel::new(opening.clone());
+                let recent = model.row_at(0).expect("the recent row");
+                model.set_query(path);
+                assert_eq!(model.highlight_after(Some(&recent), ""), Some(0), "{path:?}");
+                assert_eq!(model.highlight_after(None, ""), Some(0), "{path:?}, nothing highlighted before");
+                assert_eq!(model.row_at(0), Some(Row::Typed));
+                // Not changed: tab with nothing to add, or an answer.
+                assert_eq!(model.highlight_after(Some(&recent), path), Some(1), "{path:?}, moved from");
+                model.next_lookup().expect("the typed path's");
+                for state in [TypedState::Missing, TypedState::Refused("no".into()), TypedState::Unchecked("no".into())] {
+                    model.typed.as_mut().expect("the typed path").1 = state;
+                    assert_eq!(model.highlight_after(Some(&Row::Typed), path), Some(0), "{path:?}, answered");
+                }
+            }
+            let mut model = DirectoryModel::new(opening);
+            let recent = model.row_at(0).expect("the recent row");
+            model.set_query(word);
+            assert_eq!(model.highlight_after(Some(&recent), ""), Some(0), "{word:?} only filters");
+            assert_eq!(model.highlight_after(None, ""), None, "{word:?}");
+            assert_ne!(model.row_at(0), Some(Row::Typed));
+        }
+    }
+
+    /// The home directory typed is the home row's choice, which isn't
+    /// recorded; a remote's in full starts as typed.
+    #[test]
+    fn home_typed_is_the_home_rows_choice() {
+        let (here, far) = (opening(&[], None), Opening { home: Some("/home/u".into()), ..on_remote(&[], None, None) });
+        let cases = [
+            (&here, "~", DirChoice::Home),
+            (&here, "~/", DirChoice::Home),
+            (&here, "/home/u/", DirChoice::Home),
+            (&here, "~/src", DirChoice::In("/home/u/src".into())),
+            (&far, "~/", DirChoice::Home),
+            (&far, "/home/u", DirChoice::In("/home/u".into())),
+        ];
+        for (opening, text, choice) in cases {
+            let mut model = DirectoryModel::new(opening.clone());
+            model.set_query(text);
+            assert_eq!(model.confirm(0), Some(choice), "{text:?} on {:?}", opening.host);
+        }
     }
 
     #[test]

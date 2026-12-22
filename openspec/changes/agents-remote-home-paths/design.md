@@ -103,6 +103,19 @@ A Windows host is this machine only (remotes are Linux). Its core reports `C:\Us
 
 There is no new failure to show: an unknown home is the old display. A git read that fails for another reason still says `git error` with its reason.
 
+### 8. A typed directory is highlighted over the rows it matches
+
+The Command highlights the first match on each change of its text, among the rows it had before the change, and the palette kept that row by its directory. With `~/src/api` recent, typing `~/src` therefore left `~/src/api` highlighted, and enter started there. Listing full paths under a typed full path (decision 5) made that so for `/home/u/src` too.
+
+`DirectoryModel::highlight_after` (pure) decides instead, from the row that was highlighted and the text before the change:
+
+- The text changed to one that names a directory (`typed`: `~…`, or a full path in the host's style): the typed row, first in the list. Its lookup doesn't matter: checking, found, missing, or refused. On a missing one enter does nothing, which is what the row says.
+- Anything else (a plain word, an answer, the home learned, a row forgotten): the highlighted row, kept by its directory as before. A row the person moved to thus stays until they type again.
+
+The typed row's own label is the text, so no filter and no home learned can drop it. Home typed as `~`, or in full on this machine, chooses `DirChoice::Home`, since enter now lands on the typed row there and home isn't recorded as recent. A remote's home typed in full stays as typed (decision 4).
+
+*Alternative: highlight the first match on every change.* The typed row is first, so it would do the same for paths, but it would also change which row a plain word highlights when the rows change with it.
+
 ## Design system
 
 No new component; the text in existing ones changes.
