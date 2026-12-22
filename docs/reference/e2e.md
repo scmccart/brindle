@@ -290,7 +290,7 @@ The `remote-*` cases (`tests/e2e/cases/remote.rs`) run Brindle against disposabl
 
 ## Headless runs
 
-`scripts/with-xvfb <command>` runs it headless: a private Xvfb on a free display, openbox, lavapipe (`VK_DRIVER_FILES`), `LC_ALL=C.UTF-8` and a private session bus (`dbus-run-session`). Runs under it open no windows on the desktop, so they don't need asking first, unlike runs on `:0`. The suite needs the window manager (palette and multi-window cases). The locale keeps programs in panes consistent.
+`scripts/with-xvfb <command>` runs it headless: a private Xvfb on a free display, openbox, lavapipe (`VK_DRIVER_FILES`), `LC_ALL=C.UTF-8` and a private session bus (`dbus-run-session`). Runs under it open no windows on the desktop, so they don't need asking first, unlike runs on `:0`. The suite needs the window manager (palette and multi-window cases). The locale keeps programs in panes consistent. When Xvfb doesn't start, it says whether Xvfb exited, with its status, or was still running with no display named, then prints Xvfb's log, process and version, the displays in use, and the machine's load, memory and disk room.
 
 ## Docker transport test
 
