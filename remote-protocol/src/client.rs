@@ -348,7 +348,7 @@
 //!   out when the agent's own report decides. A [`UsageFigures`]' cost is
 //!   split by how it was paid for, `billed`, `subscription` and `cost` (not
 //!   known), which are never summed. `USAGE` may end on UTC day `until`,
-//!   and with `conversations` asks for the conversations last active in the
+//!   and with `conversations` asks for the conversations active in the
 //!   span too: `listed` ([`UsageConversation`]), newest first, at most
 //!   [`MAX_USAGE_CONVERSATIONS`], each with its whole totals, and
 //!   `more_conversations`, how many were left out. `listed` is there, maybe
@@ -1819,7 +1819,7 @@ pub struct Usage {
     /// `agents-billing-plan`, decision 4); left out, today.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<u32>,
-    /// Whether to list the conversations last active in the span
+    /// Whether to list the conversations active in the span
     /// (`agents-billing-plan`, decision 5).
     #[serde(default, skip_serializing_if = "is_false")]
     pub conversations: bool,
@@ -1848,7 +1848,7 @@ pub struct UsageLedger {
     pub kept_aside: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsaved: Option<String>,
-    /// The conversations last active in the span, newest first, at most
+    /// The conversations active in the span, the last active first, at most
     /// [`MAX_USAGE_CONVERSATIONS`]: there, maybe empty, when the `USAGE`
     /// asked for them, and left out otherwise, as by a core that doesn't
     /// know `until` and `conversations`.

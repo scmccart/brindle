@@ -2,10 +2,12 @@
 //! `agents-billing-plan`, design decision 1): the login its process
 //! reported, which its connection hands to every member
 //! ([`Input::Login`](super::Input::Login)) or the agent sent to this
-//! session alone, kept on the conversation. Pure, as the rest of the
+//! session alone, kept on the conversation; and the conversation's total
+//! cost as the ledger counts it (decision 6;
+//! [`Input::Spent`](super::Input::Spent)). Pure, as the rest of the
 //! reducer.
 
-use brindle_transcript::Login;
+use brindle_transcript::{Login, SpentCost};
 
 use super::lifecycle::Phase;
 use super::{Moment, Step};
@@ -25,6 +27,7 @@ impl Step<'_> {
         if self.s.login.as_ref() == Some(&login) {
             return;
         }
+        self.report_plan(&login);
         self.s.login = Some(login.clone());
         let Some(current) = self.s.transcript.conversation() else {
             return;
@@ -37,12 +40,32 @@ impl Step<'_> {
         self.emit(brindle_transcript::Event::Conversation { conversation: next });
         self.mark(Moment::Read);
     }
+
+    /// The conversation's total cost as the ledger counts it (decision 6),
+    /// beside the agent process's own figure, which stays as it is. Nothing
+    /// before the conversation is known, when it is the total held already,
+    /// nor once the session's handling failed.
+    pub(super) fn spent_counted(&mut self, spent: Vec<SpentCost>) {
+        if matches!(self.s.phase, Phase::Broken) {
+            return;
+        }
+        let Some(current) = self.s.transcript.conversation() else {
+            return;
+        };
+        if current.details.spent == spent {
+            return;
+        }
+        let mut next = current.clone();
+        next.details.spent = spent;
+        self.emit(brindle_transcript::Event::Conversation { conversation: next });
+        self.mark(Moment::Read);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use brindle_remote_protocol::serde_json::{Value, json};
-    use brindle_transcript::{AccountKind, Conversation, Event};
+    use brindle_transcript::{AccountKind, Billing, Conversation, Event, Nano};
 
     use super::super::harness::*;
     use super::super::{Input, Output};
@@ -127,6 +150,33 @@ mod tests {
         // One that reports a login, even the same one, holds it.
         agent.step(Input::Login(&max));
         assert_eq!(held(&agent), Some(max));
+    }
+
+    /// The total is sent when it changed, kept through a continue in the
+    /// same log, and gone with the conversation it counts.
+    #[test]
+    fn a_total_is_kept_beside_the_agents_own_cost_and_sent_when_it_changes() {
+        let spent = |nano| vec![SpentCost { billing: Billing::Billed, currency: "USD".into(), nano: Nano::new(nano) }];
+        let total = |agent: &Agent| agent.s.transcript.conversation().map(|conversation| conversation.details.spent.clone());
+        let mut agent = Agent::new();
+        agent.spawned();
+        assert!(agent.step(Input::Spent(spent(1))).events.is_empty(), "no conversation yet");
+        let mut agent = ready_under(&login(AccountKind::ApiKey, "Anthropic API key"));
+        agent.feed(&update(json!({"sessionUpdate": "usage_update", "used": 1, "size": 2, "cost": {"amount": 0.12, "currency": "USD"}})));
+        let out = agent.step(Input::Spent(spent(420_000_000)));
+        assert_eq!(out.checkpoint, Some(Moment::Read));
+        let details = &conversations(&out)[0].details;
+        assert_eq!((details.spent.clone(), details.cost.as_ref().map(|cost| cost.amount.to_string())), (spent(420_000_000), Some("0.12".into())));
+        assert!(agent.step(Input::Spent(spent(420_000_000))).events.is_empty());
+        agent.exit();
+        let init = agent.restart();
+        agent.feed(&initialized(init, both()));
+        let resume = agent.last("session/resume")["id"].as_u64().expect("an id");
+        agent.feed(&result(resume, json!({})));
+        assert_eq!(total(&agent), Some(spent(420_000_000)));
+        // A ledger that follows it no more says so.
+        agent.step(Input::Spent(Vec::new()));
+        assert_eq!(total(&agent), Some(Vec::new()));
     }
 
     /// A status naming this session is its own; one naming none is the

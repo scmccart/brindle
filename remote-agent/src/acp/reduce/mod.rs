@@ -54,7 +54,7 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use brindle_remote_protocol::RequestId;
-use brindle_remote_protocol::client::{OptionValue, Reply, StartingOption, Suggestions};
+use brindle_remote_protocol::client::{BillingSetting, OptionValue, Reply, StartingOption, Suggestions};
 use brindle_remote_protocol::serde_json::{Map, Value};
 use brindle_term_core::shell_integration::PathStyle;
 use brindle_transcript::{
@@ -687,6 +687,18 @@ impl AgentSession {
         self.usage.run = Some(run);
     }
 
+    /// How the profile says its agent is paid for (`SPAWN_AGENT`'s and
+    /// `AGENT_RESTART`'s `billing`; OpenSpec change `agents-billing-plan`,
+    /// decision 2), for the costs reported from here on.
+    pub fn set_billing(&mut self, billing: BillingSetting) {
+        self.usage.billing = billing;
+    }
+
+    /// What [`Self::set_billing`] last set.
+    pub fn billing(&self) -> BillingSetting {
+        self.usage.billing
+    }
+
     /// The run of the session's agent process, if one was set.
     pub fn usage_run(&self) -> Option<crate::usage::RunId> {
         self.usage.run
@@ -987,6 +999,10 @@ pub enum Input<'a> {
     /// `agents-billing-plan`, decision 1), as its connection last read it:
     /// stepped as [`Input::Quota`] is.
     Login(&'a brindle_transcript::Login),
+    /// The conversation's total cost as the host's usage ledger now counts
+    /// it (`agents-billing-plan`, decision 6): stepped once a report
+    /// changed it, and when the conversation opens.
+    Spent(Vec<brindle_transcript::SpentCost>),
 }
 
 /// A read of the agent's own files the core's shell runs for the reducer
@@ -1681,6 +1697,7 @@ fn run(session: &mut AgentSession, input: Input<'_>, now: Instant, event_limit: 
         }
         Input::Quota(snapshot) => step.quota_read(snapshot),
         Input::Login(login) => step.login_read(login),
+        Input::Spent(spent) => step.spent_counted(spent),
     }
     step.finish()
 }

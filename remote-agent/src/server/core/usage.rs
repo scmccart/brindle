@@ -43,6 +43,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use brindle_remote_protocol::SessionId;
 use brindle_remote_protocol::client::{self, LimitsFailure, Quota, ToClient, UsageLedger, names_agy};
 use brindle_remote_protocol::{RequestId, serde_json};
+use brindle_transcript::SpentCost;
 
 use super::clients::error;
 use super::finder::ChildKind;
@@ -53,8 +54,9 @@ use crate::server::event_loop::EventLoop;
 use crate::server::platform::{self, Trees, store};
 use crate::usage::agy::{self, AgyRead};
 use crate::usage::fold::{Applied, Ledger};
+use crate::usage::query::Listing;
 use crate::usage::readers::{self, Failed, Floor, Keep, Named, Plan, ReaderFloor, ReaderKey, with_failures};
-use crate::usage::{Day, LimitSource, LimitsReport, RunId, UsageReport, file};
+use crate::usage::{Day, LimitSource, LimitsReport, RunId, Span, UsageReport, file};
 
 /// The most often a save starts.
 pub(super) const SAVE_EVERY: Duration = Duration::from_secs(1);
@@ -252,6 +254,10 @@ impl Usage {
                     limits.profile.clone_from(&profile);
                     limits.reported_at = epoch;
                 }
+                UsageReport::Plan(plan) => {
+                    plan.profile.clone_from(&profile);
+                    plan.reported_at = epoch;
+                }
             }
             let ledger = &mut self.ledger;
             match catch_unwind(AssertUnwindSafe(|| ledger.apply(report, day))) {
@@ -267,13 +273,34 @@ impl Usage {
         }
     }
 
-    /// The answer to `USAGE` `req` for the days from `since`, or for all
-    /// time.
-    pub(super) fn answer(&self, req: RequestId, since: Option<u32>) -> ToClient {
+    /// `agent`'s conversation `session` as the ledger counts it (OpenSpec
+    /// change `agents-billing-plan`, decisions 5 and 6), now that its
+    /// session holds `title`: its total cost, or `None` on a host with no
+    /// ledger, which says nothing of it.
+    fn conversation(&mut self, agent: &str, session: &str, title: Option<&str>) -> Option<Vec<SpentCost>> {
+        if !self.keeps() {
+            return None;
+        }
+        match self.ledger.name_conversation(agent, session, title) {
+            Applied::Changed => self.schedule.change(),
+            Applied::Unchanged | Applied::Refused(_) => {}
+        }
+        Some(self.ledger.conversation_cost(agent, session))
+    }
+
+    /// The answer to `USAGE` `asked`: the totals of the days it names, or
+    /// of all time, with their conversations when it asks for them.
+    pub(super) fn answer(&self, asked: &client::Usage) -> ToClient {
+        let req = asked.req;
         if let Err(why) = &self.place {
             return error(Some(req), None, why.clone());
         }
-        let totals = self.ledger.query(since.map(Day::new));
+        let span = Span { since: asked.since.map(Day::new), until: asked.until.map(Day::new) };
+        let listing = match asked.conversations {
+            true => Listing::WithConversations,
+            false => Listing::Totals,
+        };
+        let totals = self.ledger.query(span, listing);
         ToClient::UsageLedger(UsageLedger {
             req,
             rows: totals.rows,
@@ -282,7 +309,9 @@ impl Usage {
             more: totals.more.map(Box::new),
             kept_aside: self.kept_aside.clone(),
             unsaved: self.unsaved.clone(),
-            ..UsageLedger::default()
+            listed: totals.listed,
+            more_conversations: totals.more_conversations,
+            plans: totals.plans,
         })
     }
 
@@ -473,6 +502,26 @@ impl<L: EventLoop> Core<L> {
         }
         let profile = self.sessions.get(&id).and_then(|session| session.meta.profile.clone());
         self.usage.fold(id, reports, profile, epoch_seconds());
+    }
+
+    /// Agent session `id`'s conversation opened, changed or reported
+    /// something (OpenSpec change `agents-billing-plan`, decision 6): the
+    /// ledger takes its title, and the session is stepped with its total
+    /// cost when that isn't what it holds. After the step's own events are
+    /// sent, so the conversation with its total is the last one a client
+    /// has. The step this makes counts nothing and changes no title, so it
+    /// leads to no other.
+    pub(super) fn recount_spent(&mut self, id: SessionId) {
+        let Some(acp) = self.sessions.get(&id).and_then(|session| session.agent_ref()).and_then(|agent| agent.acp()) else {
+            return;
+        };
+        let Some(conversation) = acp.transcript().conversation() else {
+            return;
+        };
+        let spent = self.usage.conversation(acp.usage_agent(), &conversation.id, conversation.title.as_deref());
+        if let Some(spent) = spent.filter(|spent| *spent != conversation.details.spent) {
+            self.agent_step(id, Input::Spent(spent));
+        }
     }
 
     /// The answer to `QUOTA_READ` `req`: the ledger's limits with the
@@ -692,7 +741,10 @@ mod tests {
 
     use super::*;
     use crate::test_support::TempDir;
-    use crate::usage::{ConversationRef, Figures, FiguresReport, Kind, LimitSource, LimitsReport, Origin, Scope};
+    use crate::usage::{
+        ConversationRef, Counted, Currency, Figures, FiguresReport, Kind, LimitSource, LimitsReport, Nano, Origin, PlanReport,
+        Scope,
+    };
 
     #[test]
     fn a_save_starts_at_most_once_a_second_and_only_after_a_change() {
@@ -730,8 +782,13 @@ mod tests {
             model: Some("m".into()),
             scope: Scope::Whole,
             kind: Kind::Turn,
-            figures: Figures { input: Some(5), turns: Some(1), ..Figures::default() },
+            reported: Counted::Counts(Box::new(Figures { input: Some(5), turns: Some(1), ..Figures::default() })),
         })
+    }
+
+    /// `USAGE` `req` since a day, or for all time.
+    fn asked(req: RequestId, since: Option<u32>) -> client::Usage {
+        client::Usage { req, since, ..client::Usage::default() }
     }
 
     fn ledger_in(temp: &TempDir) -> Option<PathBuf> {
@@ -774,23 +831,76 @@ mod tests {
         // 2026-12-13, mid-day.
         let epoch = 1_797_120_000 + 43_200;
         usage.fold(3, vec![turn("s1"), limits], Some("work".into()), epoch);
-        let ToClient::UsageLedger(answer) = usage.answer(9, Some(20_800)) else {
+        let ToClient::UsageLedger(answer) = usage.answer(&asked(9, Some(20_800))) else {
             panic!("a ledger");
         };
         assert_eq!((answer.req, answer.conversations, answer.rows.len()), (9, 1, 1));
         assert_eq!((answer.rows[0].profile.as_deref(), answer.rows[0].figures.input), (Some("work"), Some(5)));
         assert_eq!((answer.limits[0].profile.as_deref(), answer.limits[0].reported_at), (Some("work"), epoch));
-        let ToClient::UsageLedger(later) = usage.answer(9, Some(20_801)) else {
+        let ToClient::UsageLedger(later) = usage.answer(&asked(9, Some(20_801))) else {
             panic!("a ledger");
         };
         assert!(later.rows.is_empty(), "the day after: nothing");
         usage.save_now();
         let again = Usage::open(temp.path(), ledger_in(&temp), 2);
-        let ToClient::UsageLedger(read) = again.answer(1, None) else {
+        let ToClient::UsageLedger(read) = again.answer(&asked(1, None)) else {
             panic!("a ledger");
         };
         assert_eq!(read.rows, answer.rows);
         assert_eq!((read.kept_aside, read.unsaved), (None, None));
+    }
+
+    /// OpenSpec change `agents-billing-plan`, decisions 5 to 7: a plan is
+    /// named and timed as limits are; a `USAGE` with `until` and
+    /// `conversations` is answered with both; and a conversation's title
+    /// and total are the session's to ask, saved with the ledger, and none
+    /// on a host with no ledger.
+    #[test]
+    fn plans_conversations_and_totals_are_answered_and_saved() {
+        let temp = TempDir::new("usage-billing");
+        let mut usage = Usage::open(temp.path(), ledger_in(&temp), 1);
+        let epoch = 1_797_120_000 + 43_200;
+        let plan = UsageReport::Plan(PlanReport {
+            profile: None,
+            agent: "Fake Agent".into(),
+            billing: brindle_transcript::Billing::Billed,
+            label: Some("API key".into()),
+            plan: None,
+            reported_at: 0,
+        });
+        let UsageReport::Figures(turned) = turn("s1") else { unreachable!() };
+        let cost = UsageReport::Figures(FiguresReport {
+            kind: Kind::RunTotal(RunId(0)),
+            reported: Counted::Cost {
+                currency: Currency::new("USD").expect("a currency"),
+                nano: Nano::new(250_000_000),
+                billing: brindle_transcript::Billing::Billed,
+            },
+            ..turned
+        });
+        usage.fold(3, vec![turn("s1"), cost, plan], Some("work".into()), epoch);
+        let spent = usage.conversation("Fake Agent", "s1", Some("Fix the parser")).expect("a ledger");
+        assert_eq!(spent.iter().map(|cost| (cost.currency.as_str(), cost.nano.get())).collect::<Vec<_>>(), [("USD", 250_000_000)]);
+        usage.save_now();
+        let again = Usage::open(temp.path(), ledger_in(&temp), 2);
+        let ask = |since, until| {
+            let asked = client::Usage { req: 5, since: Some(since), until: Some(until), conversations: true };
+            let ToClient::UsageLedger(answer) = again.answer(&asked) else { panic!("a ledger") };
+            answer
+        };
+        let answer = ask(20_788, 20_800);
+        let listed = answer.listed.expect("asked for");
+        assert_eq!((listed.len(), listed[0].title.as_deref(), listed[0].last_day), (1, Some("Fix the parser"), 20_800));
+        assert_eq!(answer.rows[0].figures.billed["USD"], 250_000_000);
+        assert_eq!((answer.plans[0].profile.as_deref(), answer.plans[0].reported_at), (Some("work"), epoch));
+        assert_eq!(answer.plans[0].billing, client::UsageBilling::Billed);
+        let before = ask(20_758, 20_787);
+        assert_eq!((before.listed, before.rows.len()), (Some(Vec::new()), 0));
+        // Not asked for: not there.
+        let ToClient::UsageLedger(plain) = again.answer(&asked(6, None)) else { panic!("a ledger") };
+        assert_eq!(plain.listed, None);
+        let mut none = Usage::open(temp.path(), None, 1);
+        assert_eq!(none.conversation("Fake Agent", "s1", None), None);
     }
 
     /// Spec "An unreadable ledger": kept aside under another name, a new
@@ -804,7 +914,7 @@ mod tests {
         let aside = file::kept_aside_name(temp.path(), 42);
         assert_eq!(fs::read(path.with_file_name(&aside)).expect("kept"), b"not a ledger");
         assert!(!path.exists(), "a new ledger starts");
-        let ToClient::UsageLedger(answer) = usage.answer(1, None) else {
+        let ToClient::UsageLedger(answer) = usage.answer(&asked(1, None)) else {
             panic!("a ledger");
         };
         assert_eq!(answer.kept_aside.as_deref(), Some(aside.as_str()));
@@ -836,7 +946,7 @@ mod tests {
         let temp = TempDir::new("usage-none");
         let mut usage = Usage::open(temp.path(), None, 1);
         assert!(!usage.keeps());
-        let ToClient::Error(refusal) = usage.answer(4, None) else {
+        let ToClient::Error(refusal) = usage.answer(&asked(4, None)) else {
             panic!("an error");
         };
         assert_eq!(refusal.req, Some(4));
@@ -861,7 +971,7 @@ mod tests {
         store::make_private(&state).expect("made");
         fs::create_dir(&place.temporary).expect("in the way");
         usage.saved(write(&place, &bytes));
-        let ToClient::UsageLedger(answer) = usage.answer(1, None) else {
+        let ToClient::UsageLedger(answer) = usage.answer(&asked(1, None)) else {
             panic!("a ledger");
         };
         assert!(answer.unsaved.is_some());
@@ -891,7 +1001,7 @@ mod tests {
         fs::write(&target, b"theirs").expect("written");
         symlink(&target, &place.temporary).expect("planted");
         usage.saved(write(&place, &bytes));
-        let ToClient::UsageLedger(answer) = usage.answer(1, None) else {
+        let ToClient::UsageLedger(answer) = usage.answer(&asked(1, None)) else {
             panic!("a ledger");
         };
         assert_eq!(answer.unsaved, None);

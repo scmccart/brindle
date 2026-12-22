@@ -11,14 +11,15 @@
 //! The reports name no profile and no time: the core's shell, which holds
 //! the session's profile and reads the clock, sets both as it applies them.
 
+use brindle_remote_protocol::client::BillingSetting;
 use brindle_remote_protocol::serde_json::{Map, Value};
 use brindle_transcript::{OptionCategory, OptionControl};
 
 use crate::acp::forms::{AnswerUsage, Tokens};
 use crate::agent_files::Source;
 use crate::usage::{
-    self, ConversationRef, Currency, Figures, FiguresReport, Kind, LimitSource, LimitsReport, Nano, Origin,
-    Reported, RunId, Scope, UsageReport,
+    self, ConversationRef, Counted, Currency, Figures, FiguresReport, Kind, LimitSource, LimitsReport, Nano, Origin,
+    PlanReport, Reported, RunId, Scope, UsageReport,
 };
 
 use super::Step;
@@ -35,6 +36,10 @@ pub struct UsageFacts {
     pub(in crate::acp) agent: String,
     pub(in crate::acp) title: Option<String>,
     pub(in crate::acp) origin: Origin,
+    /// How the profile says its agent is paid for (`SPAWN_AGENT`'s and
+    /// `AGENT_RESTART`'s `billing`; OpenSpec change `agents-billing-plan`,
+    /// decision 2).
+    pub(in crate::acp) billing: BillingSetting,
 }
 
 impl Default for UsageFacts {
@@ -44,6 +49,7 @@ impl Default for UsageFacts {
             agent: String::new(),
             title: None,
             origin: Origin::New,
+            billing: BillingSetting::Auto,
         }
     }
 }
@@ -87,7 +93,8 @@ impl Step<'_> {
     }
 
     /// A `usage_update` changed the conversation from `before` to `after`
-    /// (their `details`): its typed cost when that changed, and Claude's
+    /// (their `details`): its typed cost when that changed, paid for as the
+    /// session's agent is now (`agents-billing-plan`, decision 3), and Claude's
     /// rate limits when they changed. Nothing during a load's replay: the
     /// replayed figures are an earlier process's.
     pub(super) fn report_usage_update(&mut self, before: &brindle_transcript::Conversation, after: &brindle_transcript::Conversation) {
@@ -99,9 +106,8 @@ impl Step<'_> {
             && let (Some(currency), Some(nano)) = (Currency::new(&cost.currency), Nano::from_decimal(&cost.amount.to_string()))
             && let Some(kind) = usage::kind_of(self.s.files_source, Reported::Cost).kind(self.s.usage.run)
         {
-            let mut figures = Figures::default();
-            figures.cost.insert(currency, nano);
-            self.report_figures(self.option_model(), kind, figures);
+            let billing = usage::billing_of(self.s.usage.billing, self.s.login.as_ref());
+            self.report(self.option_model(), Scope::Whole, kind, Counted::Cost { currency, nano, billing });
         }
         let limits = |conversation: &brindle_transcript::Conversation| {
             conversation.details.usage.get("_meta").and_then(|meta| meta.get("_claude/rateLimit")).cloned()
@@ -209,9 +215,12 @@ impl Step<'_> {
 
     /// [`Step::report_figures`] for figures covering `scope`.
     fn report_scoped(&mut self, model: Option<String>, scope: Scope, kind: Kind, figures: Figures) {
-        if figures.is_empty() {
-            return;
+        if !figures.is_empty() {
+            self.report(model, scope, kind, Counted::Counts(Box::new(figures)));
         }
+    }
+
+    fn report(&mut self, model: Option<String>, scope: Scope, kind: Kind, reported: Counted) {
         let Some(conversation) = self.s.transcript.conversation() else {
             return;
         };
@@ -227,7 +236,21 @@ impl Step<'_> {
             model,
             scope,
             kind,
-            figures,
+            reported,
+        }));
+    }
+
+    /// How the agent is paid for by its login just read, for the ledger
+    /// (`agents-billing-plan`, decision 7): what a cost counts as from here
+    /// on, and the login's label and plan.
+    pub(super) fn report_plan(&mut self, login: &brindle_transcript::Login) {
+        self.out.usage.push(UsageReport::Plan(PlanReport {
+            profile: None,
+            agent: self.s.usage.agent.clone(),
+            billing: usage::billing_of(self.s.usage.billing, Some(login)),
+            label: login.label.clone(),
+            plan: login.plan.clone(),
+            reported_at: 0,
         }));
     }
 
@@ -297,6 +320,7 @@ fn tokens_sum(tokens: &Tokens) -> u64 {
 #[cfg(test)]
 mod tests {
     use brindle_remote_protocol::serde_json::json;
+    use brindle_transcript::{AccountKind, Billing, Login};
 
     use super::super::harness::*;
     use super::super::{Command, Input, Output};
@@ -337,9 +361,64 @@ mod tests {
             .iter()
             .filter_map(|report| match report {
                 UsageReport::Figures(report) => Some(report),
-                UsageReport::Limits(_) => None,
+                UsageReport::Limits(_) | UsageReport::Plan(_) => None,
             })
             .collect()
+    }
+
+    /// The figures of a report that isn't a cost's.
+    fn counts(report: &FiguresReport) -> &Figures {
+        match &report.reported {
+            Counted::Counts(figures) => figures,
+            Counted::Cost { .. } => panic!("a cost: {report:?}"),
+        }
+    }
+
+    /// A cost in USD, paid for as `billing` says.
+    fn cost(nano: u64, billing: Billing) -> Counted {
+        Counted::Cost { currency: Currency::new("USD").unwrap(), nano: Nano::new(nano), billing }
+    }
+
+    fn usd_update(amount: f64) -> String {
+        update(json!({"sessionUpdate": "usage_update", "used": 1, "size": 2, "cost": {"amount": amount, "currency": "USD"}}))
+    }
+
+    /// `agents-billing-plan`, decisions 2, 3 and 7: each cost is paid for
+    /// as the session's agent is when it reports it, by the profile when it
+    /// says, and each login read tells the ledger how that is.
+    #[test]
+    fn a_cost_is_reported_as_the_agent_is_paid_for_then() {
+        let login = |kind, label: &str| Login { kind, plan: None, label: Some(label.into()) };
+        let costs = |out: &Output| figures_reports(out).iter().map(|report| report.reported.clone()).collect::<Vec<_>>();
+        let plans = |out: &Output| -> Vec<PlanReport> {
+            out.usage.iter().filter_map(|report| if let UsageReport::Plan(plan) = report { Some(plan.clone()) } else { None }).collect()
+        };
+        let mut agent = named("@agentclientprotocol/claude-agent-acp", json!({}));
+        assert_eq!(costs(&agent.feed(&usd_update(0.05))), [cost(50_000_000, Billing::Unknown)], "nothing reported");
+        let max = login(AccountKind::Subscription, "Claude Max");
+        let out = agent.step(Input::Login(&max));
+        assert_eq!(
+            plans(&out),
+            [PlanReport {
+                profile: None,
+                agent: "@agentclientprotocol/claude-agent-acp".into(),
+                billing: Billing::Subscription,
+                label: Some("Claude Max".into()),
+                plan: None,
+                reported_at: 0,
+            }]
+        );
+        assert!(agent.step(Input::Login(&max)).usage.is_empty(), "once a change");
+        assert_eq!(costs(&agent.feed(&usd_update(0.10))), [cost(100_000_000, Billing::Subscription)]);
+        agent.step(Input::Login(&login(AccountKind::ApiKey, "Anthropic API key")));
+        assert_eq!(costs(&agent.feed(&usd_update(0.25))), [cost(250_000_000, Billing::Billed)]);
+        // The profile decides, whatever the login is.
+        agent.s.set_billing(BillingSetting::Subscription);
+        assert_eq!(costs(&agent.feed(&usd_update(0.30))), [cost(300_000_000, Billing::Subscription)]);
+        agent.s.set_billing(BillingSetting::Api);
+        let out = agent.step(Input::Login(&max));
+        assert_eq!(plans(&out).iter().map(|plan| plan.billing).collect::<Vec<_>>(), [Billing::Billed]);
+        assert_eq!(costs(&agent.feed(&usd_update(0.35))), [cost(350_000_000, Billing::Billed)]);
     }
 
     fn limits_reports(out: &Output) -> Vec<&LimitsReport> {
@@ -347,7 +426,7 @@ mod tests {
             .iter()
             .filter_map(|report| match report {
                 UsageReport::Limits(report) => Some(report),
-                UsageReport::Figures(_) => None,
+                UsageReport::Figures(_) | UsageReport::Plan(_) => None,
             })
             .collect()
     }
@@ -389,7 +468,7 @@ mod tests {
         let out = answered(&mut agent, line(LOG, 3));
         let reports = figures_reports(&out);
         let summary: Vec<(Option<&str>, Kind, &Figures)> =
-            reports.iter().map(|report| (report.model.as_deref(), report.kind, &report.figures)).collect();
+            reports.iter().map(|report| (report.model.as_deref(), report.kind, counts(report))).collect();
         assert_eq!(
             summary,
             [
@@ -418,7 +497,7 @@ mod tests {
         let mut agent = named("Antigravity ACP Server", json!({}));
         let out = answered(&mut agent, line(LOG, 3));
         let summary: Vec<(Option<&str>, Kind, &Figures)> =
-            figures_reports(&out).iter().map(|report| (report.model.as_deref(), report.kind, &report.figures)).collect();
+            figures_reports(&out).iter().map(|report| (report.model.as_deref(), report.kind, counts(report))).collect();
         assert_eq!(
             summary,
             [
@@ -436,7 +515,7 @@ mod tests {
         let out = answered(&mut agent, json!({}));
         let reports = figures_reports(&out);
         assert_eq!(reports.len(), 1);
-        assert_eq!((reports[0].kind, &reports[0].figures), (Kind::Turn, &turn()));
+        assert_eq!((reports[0].kind, counts(reports[0])), (Kind::Turn, &turn()));
         let id = agent.turn("again");
         let cancelled = agent.end(id, "cancelled");
         assert_eq!(figures_reports(&cancelled).len(), 1);
@@ -452,15 +531,15 @@ mod tests {
         let reports = figures_reports(&out);
         assert_eq!(reports[0].kind, Kind::RunTotal(RunId(1)));
         // 33456 with 15872 read from the cache.
-        assert_eq!(reports[0].figures, tokens(17584, 10, 15872, 0, Some(0)));
-        assert_eq!((reports[1].kind, &reports[1].figures), (Kind::Turn, &turn()));
+        assert_eq!(counts(reports[0]), &tokens(17584, 10, 15872, 0, Some(0)));
+        assert_eq!((reports[1].kind, counts(reports[1])), (Kind::Turn, &turn()));
         // A session adopted from a state written before the ledger has no
         // run: its running totals can't be told apart, so only the turn.
         agent.s.usage.run = None;
         let out = answered(&mut agent, line(LOG, 5));
         let reports = figures_reports(&out);
         assert_eq!(reports.len(), 1);
-        assert_eq!(reports[0].figures, turn());
+        assert_eq!(counts(reports[0]), &turn());
     }
 
     /// A cost that changed is the run's running total; the same again is
@@ -478,7 +557,7 @@ mod tests {
         assert_eq!(reports.len(), 1);
         assert_eq!(reports[0].kind, Kind::RunTotal(RunId(1)));
         assert_eq!(reports[0].model.as_deref(), Some("opt-model"));
-        assert_eq!(reports[0].figures.cost, [(Currency::new("USD").unwrap(), Nano::new(233_700_000))].into());
+        assert_eq!(reports[0].reported, cost(233_700_000, Billing::Unknown));
         let sent = limits_reports(&out);
         assert_eq!(sent.len(), 1);
         assert_eq!(
@@ -701,7 +780,7 @@ mod tests {
         let reports = figures_reports(&out);
         assert_eq!(reports.len(), 1);
         assert_eq!(
-            (reports[0].model.as_deref(), reports[0].kind, &reports[0].figures),
+            (reports[0].model.as_deref(), reports[0].kind, counts(reports[0])),
             (Some("gpt-6-luna"), Kind::ConversationTotal, &tokens(6765, 25, 36096, 0, Some(8)))
         );
         let limits = limits_reports(&out);
@@ -734,7 +813,7 @@ mod tests {
         expected.credits_nano = Some(230_286_000);
         expected.premium_milli = Some(3000);
         assert_eq!(
-            (reports[0].model.as_deref(), reports[0].kind, &reports[0].figures),
+            (reports[0].model.as_deref(), reports[0].kind, counts(reports[0])),
             (Some("mai-code-2-flash"), Kind::Records, &expected)
         );
         assert!(limits_reports(&out).is_empty());
@@ -764,7 +843,7 @@ mod tests {
             ..Figures::default()
         };
         let summary: Vec<(Option<&str>, Scope, Kind, &Figures)> =
-            reports.iter().map(|report| (report.model.as_deref(), report.scope, report.kind, &report.figures)).collect();
+            reports.iter().map(|report| (report.model.as_deref(), report.scope, report.kind, counts(report))).collect();
         assert_eq!(
             summary,
             [
@@ -777,7 +856,7 @@ mod tests {
         let out = read(&mut agent, entry(json!({"claude-opus-5-5": opus, "claude-haiku-5-5": moved})));
         let reports = figures_reports(&out);
         assert_eq!(reports.len(), 1);
-        assert_eq!((reports[0].model.as_deref(), reports[0].figures.requests), (Some("claude-haiku-5-5"), Some(2)));
+        assert_eq!((reports[0].model.as_deref(), counts(reports[0]).requests), (Some("claude-haiku-5-5"), Some(2)));
         // Only the time moved: nothing.
         let mut later = entry(json!({"claude-opus-5-5": opus, "claude-haiku-5-5": moved}));
         later.insert("timestamp".into(), json!("later"));
