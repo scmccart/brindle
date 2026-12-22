@@ -79,6 +79,18 @@ fn trays(ctx: &Ctx) -> Vec<u32> {
     trays_in(&ctx.server_dir)
 }
 
+/// A command for the tab that prints `tray-2` once a tray has started: the
+/// tray's process opens `tray.log` in the server directory as it comes up.
+fn wait_for_tray(dir: &std::path::Path) -> String {
+    // `send` reads backslashes as escapes, so the path is written with `/`.
+    let log = dir.join("tray.log").display().to_string().replace('\\', "/");
+    if cfg!(windows) {
+        format!("while (-not (Test-Path '{log}')) {{ Start-Sleep -Milliseconds 100 }}; 'tray-' + (1+1)")
+    } else {
+        format!("while [ ! -e '{log}' ]; do sleep 0.1; done; echo tray-$((1+1))")
+    }
+}
+
 fn trays_in(dir: &std::path::Path) -> Vec<u32> {
     crate::server_processes(dir).into_iter().filter(|(_, role)| role == crate::TRAY).map(|(pid, _)| pid).collect()
 }
@@ -132,11 +144,13 @@ fn run<'a>(ctx: &'a Ctx, label: &'static str, log: &TrayLog) -> Run<'a> {
 /// both terminals once they settle, with the tooltip and the menu's rows.
 pub fn quit_shows_sessions(ctx: &Ctx) -> Result<Outcome> {
     let log = TrayLog::of(ctx);
-    let (scale, dir) = (ctx.scale(), ctx.server_dir.clone());
+    // The run quits once the tray is up, however long its start takes.
     run(ctx, "two", &log)
         .action("new_tab_with_profile_1")
-        .call_at(3.0, move |_| one_tray(scale, &dir).map(drop))
-        .dump_at(4.0)
+        .prompt()
+        .send(&format!("{}\r", wait_for_tray(&ctx.server_dir)))
+        .dump_when("tray-2")
+        .dump_at(15.0)
         .run()?;
     let lines = log.shows(SETTLED, 2, 0, 0)?;
     let tooltip = "tooltip=\"Brindle: 2 terminals in the background\"";
