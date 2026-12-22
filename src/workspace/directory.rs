@@ -46,6 +46,13 @@ pub(super) enum DirThen {
     List { from: ZoneAt },
 }
 
+/// Where a zone a directory choice started goes: [`DirThen`] without the
+/// list, which starts no zone.
+enum Placement {
+    Tab,
+    Split { tab: TabId, zone: ZoneId, axis: SplitAxis },
+}
+
 /// The open directory palette: its model, and what a choice starts.
 pub(super) struct DirectoryPalette {
     pub(super) model: DirectoryModel,
@@ -56,6 +63,14 @@ pub(super) struct DirectoryPalette {
     /// The lookup in flight; dropped with the palette.
     lookup: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+}
+
+impl DirectoryPalette {
+    /// Whether its choice lists conversations ([`DirThen::List`]) rather
+    /// than starting a zone.
+    pub(super) fn lists(&self) -> bool {
+        matches!(self.then, DirThen::List { .. })
+    }
 }
 
 /// `dir` recorded as one an agent started in on `host`. A directory that
@@ -256,14 +271,32 @@ impl Workspace {
         // directory, as picked or typed (the home row's is named, never none,
         // as for a new agent). It records the directory once a conversation
         // opens from it, not before (decision 3).
-        if let DirThen::List { from } = then {
-            let dir = match choice {
-                DirChoice::In(dir) => ChoosingDir::Chosen(dir),
-                DirChoice::Home => ChoosingDir::Asked(home_start(host.is_local(), dirs::home_dir())),
-            };
-            self.list_conversations(profile, host, dir, from, window, cx);
-            return;
+        match then {
+            DirThen::List { from } => {
+                let dir = match choice {
+                    DirChoice::In(dir) => ChoosingDir::Chosen(dir),
+                    DirChoice::Home => ChoosingDir::Asked(home_start(host.is_local(), dirs::home_dir())),
+                };
+                self.list_conversations(profile, host, dir, from, window, cx);
+            }
+            DirThen::Tab => self.start_chosen(profile, host, choice, Placement::Tab, window, cx),
+            DirThen::Split { tab, zone, axis } => {
+                self.start_chosen(profile, host, choice, Placement::Split { tab, zone, axis }, window, cx);
+            }
         }
+    }
+
+    /// The zone of `profile` on `host` that `choice` asked for, started and
+    /// placed as `placement` says.
+    fn start_chosen(
+        &mut self,
+        profile: Profile,
+        host: Host,
+        choice: DirChoice,
+        placement: Placement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // A directory chosen is the host's most recent, for both kinds; home
         // isn't recorded.
         if let DirChoice::In(dir) = &choice {
@@ -292,13 +325,11 @@ impl Workspace {
                 (ZoneStart::Agent(self.starts.agent(request, cx)), "agent")
             }
         };
-        match then {
-            DirThen::Tab => {
+        match placement {
+            Placement::Tab => {
                 self.insert_zone_tab(profile, host, start, true, window, cx);
             }
-            // Taken above, before any start.
-            DirThen::List { .. } => {}
-            DirThen::Split { tab, zone, axis } => {
+            Placement::Split { tab, zone, axis } => {
                 let spec = ZoneSpec::of(profile, host, Self::settings(cx));
                 let started = match &start {
                     ZoneStart::Terminal(terminal) => ZoneStart::Terminal(terminal.clone()),

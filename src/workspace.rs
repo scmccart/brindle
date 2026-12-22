@@ -529,6 +529,10 @@ impl PaletteKind {
             Self::Conversations(_) | Self::ConversationsProfile { .. } => PaletteRole::Conversations,
             Self::AgentOptions { .. } => PaletteRole::AgentOptions,
             Self::AgentTarget { .. } => PaletteRole::AgentTarget,
+            // The question a list of conversations asks first is the
+            // conversations command's own: its key closes it
+            // (`agents-resume-asks-directory`).
+            Self::Directory(palette) if palette.lists() => PaletteRole::Conversations,
             Self::Directory(_) => PaletteRole::Directory,
         }
     }

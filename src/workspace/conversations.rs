@@ -99,9 +99,7 @@ impl ConversationsPalette {
     /// Records the directory the person chose for this list as recent, now
     /// that a conversation opens from it.
     fn record_chosen(&self, cx: &mut App) {
-        if let ChoosingDir::Chosen(dir) = &self.dir {
-            record_dir(&self.host, dir, cx);
-        }
+        record_chosen(&self.dir, &self.host, cx);
     }
 
     /// Ends the agent started for the list, which no choice took.
@@ -109,6 +107,14 @@ impl ConversationsPalette {
         if let Some(chooser) = self.chooser.take() {
             chooser.update(cx, |agent, _| agent.close());
         }
+    }
+}
+
+/// Records `dir` as `host`'s recent directory when a person chose it for
+/// a list (decision 3): nothing for one asked for.
+fn record_chosen(dir: &ChoosingDir, host: &Host, cx: &mut App) {
+    if let ChoosingDir::Chosen(dir) = dir {
+        record_dir(host, dir, cx);
     }
 }
 
@@ -695,9 +701,8 @@ impl Workspace {
     fn open_placed(&mut self, id: String, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         let Some(palette) = self.take_conversations() else { return };
         self.dismiss_overlay(window, cx);
-        palette.record_chosen(cx);
         let ConversationsPalette { profile, host, dir, from, lister, chooser, .. } = *palette;
-        let dir = dir.dir().map(Path::to_path_buf);
+        let listed_dir = dir.dir().map(Path::to_path_buf);
         let agent = match chooser {
             Some(chooser) => {
                 chooser.update(cx, |agent, cx| agent.choose(Some(id), cx));
@@ -707,17 +712,22 @@ impl Workspace {
                 // It brings the values it last had here
                 // (`agents-option-restore-fresh`, decision 3).
                 let kept = crate::session::AgentOptionsStore::brought(&host, &id, cx);
-                let cwd = listed_in(&lister, dir, cx);
+                let cwd = listed_in(&lister, listed_dir, cx);
                 let request = NewAgent::Continuing { profile: profile.clone(), host: host.clone(), cwd, conversation: id, kept };
                 self.starts.agent(request, cx)
             }
         };
-        self.place_agent(profile, host, from, agent, place, window, cx);
+        // Recorded once the conversation is placed, not before: a split
+        // that can't be made opens nothing.
+        let recorded = host.clone();
+        if self.place_agent(profile, host, from, agent, place, window, cx) {
+            record_chosen(&dir, &recorded, cx);
+        }
     }
 
     /// Agent `agent` of `profile` on `host` opens in `place`: a split of
     /// pane `from`, or a new tab. A pane gone or too small ends it, and the
-    /// notice line says why.
+    /// notice line says why; whether it was placed is what comes back.
     #[allow(
         clippy::too_many_arguments,
         reason = "the conversations palette and a fork's question each hold these apart; a struct would be built only to be taken apart here"
@@ -731,13 +741,13 @@ impl Workspace {
         place: Place,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let axis = match place {
             Place::SplitRight => SplitAxis::Horizontal,
             Place::SplitDown => SplitAxis::Vertical,
             Place::NewTab => {
                 self.insert_zone_tab(profile, host, ZoneStart::Agent(agent), true, window, cx);
-                return;
+                return true;
             }
         };
         let spec = ZoneSpec::of(profile, host, Self::settings(cx));
@@ -750,5 +760,6 @@ impl Workspace {
             agent.update(cx, |agent, _| agent.close());
             self.show_notice("the zone can't be split now; the conversation wasn't opened".into(), cx);
         }
+        split
     }
 }

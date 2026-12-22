@@ -1824,7 +1824,8 @@ mod tests {
             listed(running, &agent_zone),
             ["Continue Agent Conversation…", "Agent Conversations…"],
             "Restart Agent and Continue only with something to continue"
-        );        let no_agent = PaletteFacts { agent_profiles: false, ..both_kinds(PaletteZone::Terminal) };
+        );
+        let no_agent = PaletteFacts { agent_profiles: false, ..both_kinds(PaletteZone::Terminal) };
         assert!(listed(no_agent, &agent_zone).iter().all(|l| !l.contains("Agent Conversation")), "neither");
         let bindings = default_bindings();
         for action in [&AgentConversations as &dyn Action, &AgentContinueConversation] {

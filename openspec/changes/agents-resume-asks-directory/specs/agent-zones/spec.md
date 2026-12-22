@@ -27,6 +27,10 @@
 - **WHEN** the directory palette opened for a list and the user presses escape
 - **THEN** it closes, no conversation is listed, no agent is started, and focus is back on the zone that had it
 
+#### Scenario: The command's key
+- **WHEN** the directory palette opened for a list shows and the user presses the key bound to Continue Agent Conversation…
+- **THEN** it closes, as the profile question and the list do, and nothing is listed or started
+
 #### Scenario: A zone's own conversations
 - **WHEN** an agent zone of `Claude` in `~/src/api` has focus, and the user runs Agent Conversations… or presses its Conversations… button
 - **THEN** no directory palette opens, and the conversations of `~/src/api` are listed
@@ -38,6 +42,10 @@
 #### Scenario: Closed without opening
 - **WHEN** the user chose `~/src/web` for a list and closes the list with escape
 - **THEN** the recent directories are as they were before
+
+#### Scenario: A split that can't be made
+- **WHEN** the user chose `~/src/web` for a list, chooses a conversation and Split Right, and the pane is gone or too small by then
+- **THEN** nothing opens, the notice line says so, and the recent directories are as they were before
 
 #### Scenario: A conversation opened
 - **WHEN** the user chose `~/src/web` for a list and opens a conversation from it

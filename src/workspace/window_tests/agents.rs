@@ -3535,6 +3535,12 @@ fn continue_agent_conversation_asks_its_directory_first_and_lists_the_one_chosen
 
     f.w.action("agent_continue_conversation");
     asks_for_a_list(&mut f, tabs);
+    // The command's own key closes its question, as it closes its list.
+    f.w.action("agent_continue_conversation");
+    assert_eq!(f.w.block("palette"), None, "the key closes the directory question");
+    assert_eq!(f.starts.take_agents().len(), 0);
+    f.w.action("agent_continue_conversation");
+    asks_for_a_list(&mut f, tabs);
     f.w.action("picker_cancel");
     assert_eq!(f.w.block("palette"), None, "escape closes the palette");
     assert_eq!(f.w.conversations_line(), None, "escape lists nothing");

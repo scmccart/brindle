@@ -1533,9 +1533,10 @@ three buttons after the prompt input in tab order: Continue conversation
 can list) and New conversation (starts the profile again in a new session).
 The Continue conversation button's command is Restart Agent and Continue
 (`agent_continue`) in the command palette, listed only in a zone whose
-stopped agent can continue; bound to a key and pressed in any other zone, it
-changes nothing and the notice line says why (the agent hasn't ended, or can't
-continue conversations).
+stopped agent can continue; bound to a key and pressed in an agent zone whose
+agent can't be continued, it changes nothing and the notice line says why
+(the agent hasn't ended, or can't continue conversations). A terminal zone has
+no such command.
 A zone whose profile is gone from the config offers none. A tab opened with
 `-c` or `-r`, or a zone whose choice was refused, shows the choosing screen:
 its reason ("choose a conversation, or start a new one", "no earlier

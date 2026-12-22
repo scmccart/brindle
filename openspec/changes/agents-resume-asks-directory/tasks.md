@@ -29,3 +29,9 @@ Before starting:
 - [x] 4.1 Replace the command's old name in `README.md`, `docs/code-map.md`, and `docs/manual-checks/README.md`, and describe the directory question in the README's conversations section.
 - [x] 4.2 Run `cargo test --workspace`, clippy as CI does, and the existing e2e cases that continue conversations; a case that runs Continue Agent Conversation… sets `ask_cwd = false` unless the question is its subject. No new e2e case.
 - [ ] 4.3 Manual, by the user: with the daily `Claude` profile, run Continue Agent Conversation…, choose another project, and open one of its conversations.
+
+## 5. Review fixes
+
+- [x] 5.1 Compare a zone's `~` by where its agent really runs (`ZoneFacts.real`, `Agent::own_dir`) in both `lister_plan` and `open_plan` through one `zone_is_in`, falling back to the host's home only while that is unknown (decision 5). Verify with unit tests, the review's probe among them, which failed before.
+- [x] 5.2 Give `Agent::spawn_choosing` and `spawn_in` forms that take the `Connect` and read the request they build. Verify with a test that fails when the chosen directory's requirement is dropped.
+- [x] 5.3 Close the chooser a palette leaves when a choosing zone chooses for itself; record a chosen directory only once the conversation is placed; give the directory question of a list the conversations command's key; match `then` once in `directory_confirmed`; fix the README and a comment's words and one test's layout.
