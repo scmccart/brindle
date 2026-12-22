@@ -140,7 +140,7 @@ pub use git::{GitView, GitWatch, RowTone, Trigger as GitTrigger};
 pub use limits::LimitSection;
 #[cfg(test)]
 pub use usage::WindowShown;
-pub use usage::{ContextShown, Spend, UsageLevel, cost_label, spend_label};
+pub use usage::{ContextShown, Spend, UsageLevel, nano_label, spend_label};
 
 /// A request's id on the session's connection (the client protocol's
 /// `req`), which its `OK` or `ERROR` names.
