@@ -807,7 +807,7 @@ A `terminal` method SHALL NOT be offered when the agent profile's command re-par
 - **THEN** that method's button is offered, showing the arguments it runs with
 
 ### Requirement: An agent started again gets a new start's environment
-An agent started again in its session, after a terminal login or by Continue conversation, SHALL run with the environment that a new zone's start of the same profile on the same endpoint gets, as `remote-connections` and this capability define it.
+An agent started again in its session, after a terminal login or by Continue conversation, SHALL run with the environment that a new zone's start of the same profile on the same endpoint gets at that moment, as `remote-connections`, `terminal-emulation` and this capability define it.
 
 #### Scenario: Remote restart after a terminal login
 - **WHEN** an agent profile on SSH host `A8` offers a `terminal` login, the user runs it in the login zone, and it exits with status 0
@@ -815,7 +815,15 @@ An agent started again in its session, after a terminal login or by Continue con
 
 #### Scenario: Local continue
 - **WHEN** a local agent profile sets `env = { MODEL = "small" }`, its agent exited, and the user presses Continue conversation
-- **THEN** the agent started again runs with `MODEL=small` and Brindle's own environment without the variables Brindle sets only for terminals, as a new zone's agent does
+- **THEN** the agent started again runs with `MODEL=small` and the local base environment (see `terminal-emulation`) without the variables Brindle sets only for terminals, as a new zone's agent does
+
+#### Scenario: Continue while the Windows environment can't be read
+- **WHEN** on Windows a local agent's agent exited, the base environment can't be built, and the user presses Continue conversation
+- **THEN** no agent starts, and the zone shows the overlay of "A start waits while the Windows environment can't be read" (see `terminal-emulation`), with Check again; once a read works, the agent starts
+
+#### Scenario: Continue picks up a Windows variable added since
+- **WHEN** on Windows a local agent's agent exited, and the user has since added the user variable `OPENAI_BASE_URL` in the Environment Variables dialog, and presses Continue conversation
+- **THEN** the agent started again has `OPENAI_BASE_URL`
 
 ### Requirement: An agent message has no bubble
 An agent message SHALL be drawn with no bubble around it: its text starts at the conversation's start and wraps at the conversation's width, however many Markdown blocks it holds. A user message SHALL be one bubble whatever its size, in the muted colours at the conversation's end, as wide as its widest line up to four fifths of the conversation's width, holding its blank lines as blank lines; its start (inner) edge SHALL be at one x beside every line.

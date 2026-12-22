@@ -1172,6 +1172,10 @@ pub struct Dump {
     /// program waits for its secrets (OpenSpec change
     /// `secrets-editors-and-global-switch`).
     pub waiting_secrets: Option<String>,
+    /// The active zone's overlay (`--- waiting-env reason="…"`), without the
+    /// prefix, while its program waits for the base environment to be read
+    /// (OpenSpec change `windows-env-from-registry`).
+    pub waiting_env: Option<String>,
     /// How many unlock prompts the test stand-in store showed (`---
     /// secret-store prompts=N`), when the store is the stand-in (OpenSpec
     /// change `secrets-unlock-on-request`).
@@ -1386,6 +1390,8 @@ impl Dump {
                 dump.secrets = Some(rest.to_string());
             } else if let Some(rest) = line.strip_prefix("--- waiting-secrets ") {
                 dump.waiting_secrets = Some(rest.to_string());
+            } else if let Some(rest) = line.strip_prefix("--- waiting-env ") {
+                dump.waiting_env = Some(rest.to_string());
             } else if let Some(rest) = line.strip_prefix("--- secret-store prompts=") {
                 dump.secret_store_prompts = rest.parse().ok();
             } else if let Some(rest) = line.strip_prefix("--- focus ") {

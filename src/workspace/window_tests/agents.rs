@@ -490,8 +490,7 @@ fn connect_on(connection: Arc<Connection>) -> Connect {
     Box::new(move |_: Host, start: AgentStart, sink: Sink| -> Result<Box<dyn Requests>, Unsupported> {
         let AgentStart::Spawn(request) = start else { panic!("the zone attached a session") };
         let on = connection.clone();
-        let request = request().expect("a start that wasn't dropped");
-        let session = Session::start_agent_with(move || Ok(on), request, Box::new(sink));
+        let session = Session::start_agent_from(move || Ok(on), request, Box::new(sink));
         Ok(Box::new(AgentLink::of(session)))
     })
 }

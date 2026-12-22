@@ -215,6 +215,19 @@ impl Session {
         Self::begin(connect, Start::SpawnAgent(Box::new(move || Some(request))), sink, StartDelay::Switch)
     }
 
+    /// [`Session::start_agent_with`] for a `request` built on the session's
+    /// thread, which may wait there (for the start's base environment and
+    /// secrets): what a test's connect passes on as [`Session::start_agent`]
+    /// does.
+    #[cfg(test)]
+    pub fn start_agent_from(
+        connect: impl FnOnce() -> Result<Arc<Connection>> + Send + 'static,
+        request: impl FnOnce() -> Option<AgentSpawnRequest> + Send + 'static,
+        sink: Box<dyn SessionSink>,
+    ) -> Self {
+        Self::begin(connect, Start::SpawnAgent(Box::new(request)), sink, StartDelay::Switch)
+    }
+
     /// [`Session::start_agent_with`], its thread holding the session
     /// `delay` once the core has answered, before it runs: a test's
     /// [`StartDelay::Fixed`], with no process variable.

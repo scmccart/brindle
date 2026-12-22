@@ -1473,6 +1473,7 @@ const PURE_MODULES: &[&str] = &[
     "src/tab_note.rs",
     "src/pointer_hook.rs",
     "src/session_env/mod.rs",
+    "src/session_env/wait.rs",
     "src/secrets/names.rs",
     "src/secrets/plan.rs",
     "src/secrets/lock.rs",

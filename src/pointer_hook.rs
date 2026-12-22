@@ -410,8 +410,10 @@ pub enum HitName {
     UnlockSecrets,
     /// `unlock-waiting`: the Unlock or Check again button of a zone that
     /// waits for its secrets (OpenSpec change
-    /// `secrets-editors-and-global-switch`); apart from `unlock-secrets`,
-    /// which the window's warning has at the same time.
+    /// `secrets-editors-and-global-switch`), or the Check again button of
+    /// one that waits for the Windows environment (`windows-env-from-registry`);
+    /// apart from `unlock-secrets`, which the window's warning has at the
+    /// same time.
     UnlockWaiting,
     /// `menu-item:N`: an open menu's entry N, from 0, separators counted.
     MenuItem(usize),

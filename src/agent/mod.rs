@@ -85,7 +85,7 @@ use crate::server::{AgentStart, Host, SessionKey, Unsupported};
 use crate::settings::Settings;
 use crate::start_dir::remote_default;
 use crate::terminal::process::LOCAL_PATH_STYLE;
-use crate::terminal::start_secrets;
+use crate::terminal::{start_base, start_secrets, start_wait};
 use crate::zone_feed::pace::{self, Pace};
 use crate::zone_feed::ZoneEvent;
 use brindle_term_core::status::State;
@@ -633,11 +633,24 @@ pub struct Agent {
     /// The start's secrets on their way, while they are: dropped with the
     /// zone, or replaced by another start's, which drops the start.
     _secrets_wait: Option<Task<()>>,
+    /// A restart's secrets and base environment on their way
+    /// ([`Agent::with_restart`]); dropped with the zone, or replaced by
+    /// another restart's.
+    _restart_wait: Option<Task<()>>,
+    /// The start's base environment on its way to the session's thread
+    /// ([`start_base`]), while it is; dropped with the zone, or replaced by
+    /// another start's.
+    _base_wait: Option<Task<()>>,
     /// The start's (or a restart's) id while its secrets haven't come:
-    /// what [`Agent::waiting_for_secrets`] asks the secrets about.
+    /// what [`Agent::waiting`] asks the secrets about.
     secrets_start: Option<crate::secrets::StartId>,
     /// Redraws the zone as the lock changes while its start waits.
     _secrets_watch: Option<gpui::Subscription>,
+    /// The start's (or a restart's) wait for its base environment while it
+    /// hasn't come (a start asks once its secrets, if any, have): what
+    /// [`Agent::waiting`] asks the waits about, and what redraws the zone as
+    /// the read's outcome changes.
+    base: Option<start_base::BaseFollow>,
     /// The limit reader's secrets on their way, read without a prompt
     /// ([`Agent::ask_quota`]).
     _quota_secrets: Option<Task<()>>,
@@ -776,6 +789,23 @@ impl Agent {
         shape: impl FnOnce(AgentSpawnRequest) -> AgentSpawnRequest + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
+        let connect = server_connect(crate::server::LocalServer::get(cx).clone());
+        Self::spawned_through(connect, model, profile, host, cwd, opened, starting, shape, cx)
+    }
+
+    /// [`Agent::spawned`] over `connect`, which starts the session.
+    #[allow(clippy::too_many_arguments, reason = "a start's model, profile, host and directory, how its request is made, and its link")]
+    fn spawned_through(
+        connect: Connect,
+        model: ChatModel,
+        profile: &Profile,
+        host: &Host,
+        cwd: Option<PathBuf>,
+        opened: OpenedBy,
+        starting: Starting<'_>,
+        shape: impl FnOnce(AgentSpawnRequest) -> AgentSpawnRequest + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let home = dirs::home_dir();
         // A remote's own default directory, where nothing else names one.
         let remote_cwd = remote_default(&Settings::get(cx).config, host).map(str::to_owned);
@@ -790,19 +820,21 @@ impl Agent {
         // decisions 3, 8).
         let starting = Self::starting_values(profile, starting.remembered, starting.launch);
         let (asked, on_thread) = Self::ask_secrets(profile, host, cx);
+        let (base, deferred) = Self::plan_base(host, cx);
         let request = {
             let (profile, host, options) = (profile.clone(), host.clone(), starting.clone());
             // Built on the session's thread, as a terminal's spawn request
-            // is: it reads Brindle's environment, and waits there for the
-            // start's secrets.
+            // is: it waits there for the base environment (the user's
+            // current variables on Windows) and for the start's secrets.
             Box::new(move || {
                 let home = dirs::home_dir();
+                let vars = Self::base_vars(base)?;
                 let request = agent_spawn_request(
                     &profile,
                     &host,
                     cwd,
                     &opened,
-                    std::env::vars_os(),
+                    vars,
                     home.as_deref(),
                     remote_cwd.as_deref(),
                     crate::session_env::LOCAL_ENV_IGNORES_CASE,
@@ -815,10 +847,9 @@ impl Agent {
                 Some(request)
             })
         };
-        let connect = server_connect(crate::server::LocalServer::get(cx).clone());
         let link = connect(host.clone(), AgentStart::Spawn(request), sink);
         let mut agent = Self::linked(model, feed, link, profile, host, directory, connect, cx);
-        agent.wait_for_secrets(asked, cx);
+        agent.wait_for_start(asked, deferred, cx);
         // The start's clock begins here, with the request (`agents-fast-start`,
         // decision 11); the list's first item is its connecting step.
         let endpoint = (!host.is_local()).then(|| host.name());
@@ -929,8 +960,11 @@ impl Agent {
             actions_seen: None,
             actions_drawn: Vec::new(),
             _secrets_wait: None,
+            _restart_wait: None,
+            _base_wait: None,
             secrets_start: None,
             _secrets_watch: None,
+            base: None,
             _quota_secrets: None,
             _events: Self::drain(events, taker, cx),
         }
@@ -987,27 +1021,77 @@ impl Agent {
     }
 
     /// Hands `then` `profile`'s restart request with the start's secrets
-    /// laid over its environment: at once when it wants none, else once the
-    /// store's read (which never prompts) comes (OpenSpec changes
-    /// `env-secrets` and `secrets-unlock-on-request`).
+    /// laid over its environment: once the store's read, which never
+    /// prompts, comes when it wants secrets, and then the base environment,
+    /// read after them (off this thread, so not at once, and held while it
+    /// can't be read), so the restart gets the variables as they are then
+    /// (OpenSpec changes `env-secrets`, `secrets-unlock-on-request` and
+    /// `windows-env-from-registry`, decision 4).
     fn with_restart(
         &mut self,
         profile: Profile,
         then: impl FnOnce(&mut Self, AgentRestartRequest, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let Some(wanted) = start_secrets::wanted(&Settings::get(cx).config, &profile, &self.host) else {
-            let request = self.restart_request(&profile, cx);
-            return then(self, request, cx);
-        };
-        let (here, id, answer) = start_secrets::ask_here(wanted, cx);
-        self.watch_secrets(id, cx);
-        self._secrets_wait = Some(cx.spawn(async move |this, cx| {
-            let Ok(resolved) = answer.await else { return };
+        // A clear waiting on an earlier restart request is replaced by this
+        // one, and goes with it.
+        self.model.clear_abandoned();
+        // The waits of an earlier restart go with its task, which this one
+        // replaces.
+        self.secrets_start = None;
+        self._secrets_watch = None;
+        self.base = None;
+        let secrets = start_secrets::wanted(&Settings::get(cx).config, &profile, &self.host).map(|wanted| {
+            let (here, id, answer) = start_secrets::ask_here(wanted, cx);
+            self.watch_secrets(id, cx);
+            (here, answer)
+        });
+        let local = self.host.is_local();
+        self._restart_wait = Some(cx.spawn(async move |this, cx| {
+            let abandoned = |this: &mut Self, cx: &mut Context<Self>| {
+                // Cancelled: no restart, so no clear.
+                this.model.clear_abandoned();
+                cx.notify();
+            };
+            let resolved = match secrets {
+                Some((here, answer)) => match answer.await {
+                    Ok(resolved) => Some((here, resolved)),
+                    Err(_) => {
+                        this.update(cx, abandoned).ok();
+                        return;
+                    }
+                },
+                None => None,
+            };
+            // The secrets came: the zone no longer waits for them, and the
+            // base is asked for only now.
+            let base = this.update(cx, |this, cx| {
+                if let Some((_, resolved)) = &resolved {
+                    this.secrets_answered(start_secrets::Here::unset_line(resolved).as_deref(), cx);
+                }
+                local.then(|| {
+                    let (id, answer) = start_base::ask_here(cx);
+                    this.base = Some(start_base::BaseFollow::new(id, cx));
+                    answer
+                })
+            });
+            let Ok(base) = base else { return };
+            let vars = match base {
+                Some(answer) => match answer.await {
+                    Ok(base) => base.vars,
+                    Err(_) => {
+                        this.update(cx, abandoned).ok();
+                        return;
+                    }
+                },
+                None => Vec::new(),
+            };
             this.update(cx, |this, cx| {
-                this.secrets_answered(start_secrets::Here::unset_line(&resolved).as_deref(), cx);
-                let mut request = this.restart_request(&profile, cx);
-                here.fill(&mut request.env, &resolved);
+                this.base_answered(cx);
+                let mut request = this.restart_request(&profile, vars, cx);
+                if let Some((here, resolved)) = &resolved {
+                    here.fill(&mut request.env, resolved);
+                }
                 then(this, request, cx);
             })
             .ok();
@@ -1015,7 +1099,7 @@ impl Agent {
     }
 
     /// Asks for the secrets a start of `profile` on `host` wants: what the
-    /// session's thread waits on, and what [`Self::wait_for_secrets`] then
+    /// session's thread waits on, and what [`Self::wait_for_start`] then
     /// passes on; none when it wants none.
     fn ask_secrets(
         profile: &Profile,
@@ -1031,13 +1115,59 @@ impl Agent {
         }
     }
 
-    /// Passes the start's secrets on to its session's thread when they
-    /// come.
-    fn wait_for_secrets(&mut self, asked: Option<start_secrets::Asked>, cx: &mut Context<Self>) {
-        let Some(asked) = asked else { return };
-        let answered = |this: &mut Self, line: Option<&str>, cx: &mut Context<Self>| this.secrets_answered(line, cx);
-        self.watch_secrets(asked.id(), cx);
-        self._secrets_wait = Some(start_secrets::forward(asked, answered, cx));
+    /// Plans how a start on `host` gets the base environment (OpenSpec
+    /// change `windows-env-from-registry`, decisions 2 and 4): the session's
+    /// thread reads it inline when that can't fail, or waits on what
+    /// [`Self::wait_for_start`] asks for once the start's secrets no longer
+    /// hold it back: the user's current variables on Windows, Brindle's own
+    /// elsewhere; none for a remote host, which has its own.
+    fn plan_base(host: &Host, cx: &mut Context<Self>) -> (Option<start_base::Base>, Option<start_base::Deferred>) {
+        if !host.is_local() {
+            return (None, None);
+        }
+        let (base, deferred) = start_base::plan(cx);
+        (Some(base), deferred)
+    }
+
+    /// The base environment's variables on the session's thread: read there
+    /// or waited for; none for a remote host's start; `None` when the start
+    /// was dropped meanwhile.
+    fn base_vars(base: Option<start_base::Base>) -> Option<Vec<(std::ffi::OsString, std::ffi::OsString)>> {
+        match base {
+            Some(base) => Some(base.take()?.vars),
+            None => Some(Vec::new()),
+        }
+    }
+
+    /// Passes a start's secrets and base environment on to its session's
+    /// thread as they come: the base is asked for once the secrets have
+    /// (`deferred`), or at once when the start wants none.
+    fn wait_for_start(&mut self, asked: Option<start_secrets::Asked>, deferred: Option<start_base::Deferred>, cx: &mut Context<Self>) {
+        match asked {
+            Some(asked) => {
+                let answered = move |this: &mut Self, line: Option<&str>, cx: &mut Context<Self>| {
+                    this.secrets_answered(line, cx);
+                    if let Some(deferred) = deferred {
+                        this.wait_for_base(deferred, cx);
+                    }
+                };
+                self.watch_secrets(asked.id(), cx);
+                self._secrets_wait = Some(start_secrets::forward(asked, answered, cx));
+            }
+            None => {
+                if let Some(deferred) = deferred {
+                    self.wait_for_base(deferred, cx);
+                }
+            }
+        }
+    }
+
+    /// The start asks for its base environment now, and follows the wait
+    /// until it comes.
+    fn wait_for_base(&mut self, deferred: start_base::Deferred, cx: &mut Context<Self>) {
+        let asked = deferred.ask(cx);
+        self.base = Some(start_base::BaseFollow::new(asked.id(), cx));
+        self._base_wait = Some(start_base::forward(asked, |this: &mut Self, cx| this.base_answered(cx), cx));
     }
 
     /// Follows the start `id`, which waits for its secrets: the zone redraws
@@ -1048,10 +1178,17 @@ impl Agent {
     }
 
     /// What this zone's start waits for, and why, while its program isn't
-    /// started for want of secrets: what its overlay says
-    /// (`secrets-editors-and-global-switch`, decision 3).
-    pub fn waiting_for_secrets(&self, cx: &App) -> Option<crate::secrets::WaitingFor> {
-        start_secrets::waiting(self.secrets_start?, cx)
+    /// started: what its overlay says (`secrets-editors-and-global-switch`,
+    /// decision 3, and `windows-env-from-registry`, decision 4). Secrets
+    /// first. Reads the entities, no store and no read.
+    pub fn waiting(&self, cx: &App) -> Option<start_wait::Waiting> {
+        start_wait::waiting(self.secrets_start, self.base.as_ref().map(start_base::BaseFollow::id), cx)
+    }
+
+    /// The start's base environment came.
+    fn base_answered(&mut self, cx: &mut Context<Self>) {
+        self.base = None;
+        cx.notify();
     }
 
     /// The start's secrets came: `line` (the variables it goes without)
@@ -1061,7 +1198,7 @@ impl Agent {
         self._secrets_watch = None;
         cx.notify();
         if let Some(line) = line {
-            self.model.set_note(line);
+            self.model.add_note(line);
         }
     }
 
@@ -1082,15 +1219,16 @@ impl Agent {
     }
 
     /// `profile`'s command, arguments and environment for a restart, built
-    /// as a new zone's are.
-    fn restart_request(&self, profile: &Profile, cx: &App) -> AgentRestartRequest {
+    /// as a new zone's are, over `vars`, the base environment the restart
+    /// waited for.
+    fn restart_request(&mut self, profile: &Profile, vars: Vec<(std::ffi::OsString, std::ffi::OsString)>, cx: &App) -> AgentRestartRequest {
         let home = dirs::home_dir();
         agent_spawn_request(
             profile,
             &self.host,
             None,
             &OpenedBy::Window,
-            std::env::vars_os(),
+            vars,
             home.as_deref(),
             None,
             crate::session_env::LOCAL_ENV_IGNORES_CASE,
@@ -1153,17 +1291,19 @@ impl Agent {
         let suggestions = written_suggestions(cx);
         let host = self.host.clone();
         let (asked, on_thread) = Self::ask_secrets(profile, &host, cx);
+        let (base, deferred) = Self::plan_base(&host, cx);
         let request = {
             let (profile, cwd, options) = (profile.clone(), directory.clone(), starting.clone());
             // On the session's thread, as a new zone's start.
             Box::new(move || {
                 let home = dirs::home_dir();
+                let vars = Self::base_vars(base)?;
                 let request = agent_spawn_request(
                     &profile,
                     &host,
                     Some(cwd),
                     &OpenedBy::Window,
-                    std::env::vars_os(),
+                    vars,
                     home.as_deref(),
                     None,
                     crate::session_env::LOCAL_ENV_IGNORES_CASE,
@@ -1177,7 +1317,7 @@ impl Agent {
             })
         };
         let link = (self.connect)(self.host.clone(), AgentStart::Spawn(request), sink);
-        self.wait_for_secrets(asked, cx);
+        self.wait_for_start(asked, deferred, cx);
         self.command = profile.command.clone().unwrap_or_default();
         self.model.set_command(agent_command(profile, &self.host));
         self.model.set_directory(Some(directory.to_string_lossy().into_owned()));
@@ -1859,7 +1999,14 @@ impl Agent {
         };
         // The restart it carries gets the start's secrets, as a restart's.
         match self.profile_found(&Settings::get(cx).config).1 {
-            Some(profile) => self.with_restart(profile, move |this, restart, cx| send(this, Some(restart), cx), cx),
+            Some(profile) => {
+                self.with_restart(profile, move |this, restart, cx| send(this, Some(restart), cx), cx);
+                // The restart waits for the base environment and the
+                // secrets: the clear is under way meanwhile, so a second
+                // `/clear` is refused.
+                self.model.clear_pending();
+                cx.notify();
+            }
             None => send(self, None, cx),
         }
     }

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use super::local_server;
 use crate::brindle::{Dump, Run, Stdin};
 use crate::common::server::{Isolation, isolate};
+use crate::switches::TestSwitch;
 use crate::{Case, Ctx, Outcome, Result, ensure, winproc};
 
 pub fn all() -> Vec<Case> {
@@ -20,7 +21,13 @@ pub fn all() -> Vec<Case> {
         display("windows-pwsh-integration", pwsh_integration),
         display("windows-pwsh-line", pwsh_line),
         display("windows-dump-when", dump_when),
+        // A user variable written to the registry after Brindle launched
+        // reaches the next tab (`windows-env-from-registry`).
+        display("windows-env-from-registry", env_from_registry),
         display("windows-caption", caption),
+        // A start waits while the base environment can't be read, until
+        // Check again reads it (`windows-env-from-registry`, decision 4).
+        Case::needing("base-env-check-again", &[TestSwitch::BaseEnv], super::base_env::check_again),
         display("clipboard-copy-to-app", super::clipboard::copy_to_app),
         display("clipboard-paste-from-app", super::clipboard::paste_from_app),
         display("clipboard-osc52-to-app", super::clipboard::osc52_to_app),
@@ -591,6 +598,113 @@ fn dump_when(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
+/// The user variable `windows-env-from-registry` writes: named
+/// `BRINDLE_E2E_` so nothing else reads it, and removed after the case.
+const REGISTRY_VARIABLE: &str = "BRINDLE_E2E_FRESH";
+
+/// Removes [`REGISTRY_VARIABLE`] from the user's variables (`HKCU\Environment`)
+/// when it goes, so the case leaves nothing behind whichever way it ends.
+struct RegistryVariable;
+
+impl RegistryVariable {
+    /// Removes any left by an earlier run, and hands the guard that removes
+    /// it again.
+    fn clean() -> Self {
+        Self::remove();
+        Self
+    }
+
+    /// `reg delete`, whose failure for a variable that isn't there is fine.
+    fn remove() {
+        let _ = Command::new("reg")
+            .args(["delete", r"HKCU\Environment", "/v", REGISTRY_VARIABLE, "/f"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+impl Drop for RegistryVariable {
+    fn drop(&mut self) {
+        Self::remove();
+    }
+}
+
+/// A user variable set after Brindle launched reaches the next tab, and
+/// the launch's other variables don't (OpenSpec change
+/// `windows-env-from-registry`): the first tab writes
+/// [`REGISTRY_VARIABLE`] into `HKCU\Environment` with `reg add`, then a new
+/// tab, of the same Brindle, sees it with no restart; it also has the
+/// `BRINDLE_E2E_KEPT` Brindle was launched with (a `BRINDLE_*` variable is
+/// kept) and not `E2E_LEAK` (any other launch variable is dropped). The
+/// variable is removed from the registry afterwards.
+///
+/// This writes the real user's registry, which `testing R4` otherwise
+/// forbids (an exception in `docs/architecture/README.md`), so it runs only
+/// on CI's throwaway Windows runner (`GITHUB_ACTIONS` is `true`) and is
+/// skipped everywhere else, a person's machine included.
+fn env_from_registry(ctx: &Ctx) -> Result<Outcome> {
+    if !std::env::var_os("GITHUB_ACTIONS").is_some_and(|v| v == "true") {
+        return Ok(Outcome::Skip(
+            "writes the user's registry (HKCU\\Environment), so it runs only on CI's throwaway runner".into(),
+        ));
+    }
+    // `BRINDLE_*` is what the keep rule carries over from the launch's own
+    // environment: a copy of the variable already here (an earlier killed
+    // run left it in `HKCU` before this shell started) would reach the new
+    // tab with the registry read broken, and the case would pass.
+    ensure!(
+        std::env::var_os(REGISTRY_VARIABLE).is_none(),
+        "{REGISTRY_VARIABLE} is in this process's environment, so a new tab would have it without the registry read: \
+         remove it from HKCU\\Environment and start a new shell"
+    );
+    let _cleanup = RegistryVariable::clean();
+    let add = format!("reg add HKCU\\Environment /v {REGISTRY_VARIABLE} /t REG_SZ /d from-the-registry /f\r");
+    let see = format!("echo fresh-%{REGISTRY_VARIABLE}%\r");
+    // Each answer is told from its typed line: `%ERRORLEVEL%` and the
+    // variables are unexpanded there, and `set` names no variable's absence.
+    let args = [
+        "terminal",
+        "cmd",
+        "--wait-for",
+        ">",
+        "--send",
+        &add,
+        "--send",
+        "echo regexit-%ERRORLEVEL%\r",
+        "--wait-for",
+        "regexit-0",
+        "--action",
+        "new_tab",
+        "--wait-for",
+        ">",
+        "--send",
+        &see,
+        "--wait-for",
+        "fresh-from-the-registry",
+        "--send",
+        "echo kept-%BRINDLE_E2E_KEPT%\r",
+        "--wait-for",
+        "kept-own",
+        "--send",
+        "set E2E_LEAK\r",
+        "--dump-when",
+        "Environment variable E2E_LEAK not defined",
+    ];
+    let env = [("BRINDLE_E2E_KEPT", "own"), ("E2E_LEAK", "from-the-launch")];
+    let ran = run_with(ctx, CONFIG, "run", &args, &env, 30.0, None)?;
+    let screen = screen(&ran.dump);
+    ensure!(
+        ran.dump.wait_timeouts.is_empty() && ran.dump.wait_pending.is_empty(),
+        "waits left in {:?}\nthe screen:\n{screen}",
+        ran.dump
+    );
+    for want in ["fresh-from-the-registry", "kept-own", "Environment variable E2E_LEAK not defined"] {
+        ensure!(screen.contains(want), "the new tab's screen lacks {want:?}:\n{screen}");
+    }
+    Ok(Outcome::Pass)
+}
+
 fn pwsh_line(ctx: &Ctx) -> Result<Outcome> {
     let bin = ctx.bin.display().to_string().replace('\\', "/");
     let load = format!("& '{bin}' --shell-integration pwsh | Out-String | Invoke-Expression");
@@ -925,6 +1039,10 @@ fn unelevated_beside(
 // Holds the join for: windows-agent-markdown (docs/reference/e2e-audit-ledger.md).
 fn agent_prompt_stdin(ctx: &Ctx) -> Result<Outcome> {
     let (profile, received) = super::agent::hello_agent(ctx)?;
+    // Each half starts its own fake agent: its script serves one session, and
+    // with the same start environment the second half would join the first's
+    // warm agent process.
+    let profile = super::agent::alone(profile);
     let file = ctx.dir.join("prompt.txt");
     std::fs::write(&file, "from a file\r\n").map_err(|e| format!("writing {}: {e}", file.display()))?;
     let wanted = ["user \"from a file\"", "agent \"Hello!\""];
