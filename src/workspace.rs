@@ -124,6 +124,18 @@ pub enum TabContent {
     Settings(Entity<SettingsDialog>),
 }
 
+impl TabContent {
+    /// Whether the tab shows a sidebar the Toggle Sidebar command can open
+    /// and close (OpenSpec change `ui-sidebar`): the settings tab's list of
+    /// sections, not a terminal's zones.
+    pub fn has_sidebar(&self) -> bool {
+        match self {
+            TabContent::Zones(_) => false,
+            TabContent::Settings(_) => true,
+        }
+    }
+}
+
 pub struct Tab {
     pub id: TabId,
     /// What the tab shows. The tab has no profile, kind or host of its own:
@@ -3098,6 +3110,15 @@ impl Workspace {
         }
     }
 
+    /// Toggle Sidebar (OpenSpec change `ui-sidebar`, decision 4): opens or
+    /// closes the active tab's sidebar, wherever focus is in the window.
+    /// Registered only while the active tab has one ([`TabContent::has_sidebar`]),
+    /// so it is also listed in the palette only then.
+    fn toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.active_tab().and_then(|tab| tab.settings_dialog()).cloned() else { return };
+        dialog.update(cx, |dialog, cx| dialog.toggle_sidebar(window, cx));
+    }
+
     /// The window's settings dialog, while it has a settings tab.
     #[cfg(test)]
     fn settings_view(&self) -> Option<&Entity<SettingsDialog>> {
@@ -3897,12 +3918,16 @@ impl Workspace {
 
     /// The active tab's zones, in the strip's tab panel, named by the
     /// tab's title.
-    fn render_content(&self) -> AnyElement {
+    fn render_content(&self, cx: &App) -> AnyElement {
         let Some(tab) = self.active_tab() else { return div().into_any_element() };
         let panel = div().id("tab-panel").semantics(&tab_panel_semantics(&tab.title)).size_full();
         match &tab.content {
             TabContent::Zones(zones) => panel.child(zones.clone()).into_any_element(),
-            TabContent::Settings(dialog) => panel.child(dialog.clone()).into_any_element(),
+            // The settings tab's body composes components and sets no text
+            // of its own: its text is the window's foreground, small.
+            TabContent::Settings(dialog) => {
+                panel.text_color(cx.ui_theme().foreground).text_sm().child(dialog.clone()).into_any_element()
+            }
         }
     }
 }
@@ -4479,6 +4504,7 @@ impl Render for Workspace {
         let config_line = Settings::get(cx).config_line.clone();
         let dismissable = !self.notices.is_empty();
         let (secrets_warning, offers_unlock) = secrets_shown(cx);
+        let has_sidebar = self.active_tab().is_some_and(|tab| tab.content.has_sidebar());
 
         // The close and link confirmations hold the window shortcuts back:
         // their own buttons, escape and backdrop are what act. The settings
@@ -4498,6 +4524,9 @@ impl Render for Workspace {
             // Only while secrets are locked and no prompt shows (OpenSpec
             // change `env-secrets`), so the palette lists it only then.
             .when(offers_unlock, |d| d.on_action(|_: &UnlockSecrets, _, cx| Secrets::ask_unlock(cx)))
+            // Only while the active tab has a sidebar, so the palette lists
+            // it only then (OpenSpec change `ui-sidebar`).
+            .when(has_sidebar && !confirming, |d| d.on_action(cx.listener(Self::toggle_sidebar)))
             .when(!confirming, |d| {
                 d.on_action(cx.listener(Self::new_tab))
                     .on_action(cx.listener(Self::new_tab_with_profile))
@@ -4573,7 +4602,7 @@ impl Render for Workspace {
             // The secrets' warning (OpenSpec change `env-secrets`), where
             // the window notices are, with Unlock while it offers one.
             .when_some(secrets_warning, |d, text| d.child(render_secrets_warning(text, offers_unlock)))
-            .child(div().flex_1().min_h_0().child(self.render_content()))
+            .child(div().flex_1().min_h_0().child(self.render_content(cx)))
             // Last in the tree, so a modal backdrop paints above the rest
             // (one of the two is open at most; the profile menu is drawn
             // deferred from the strip, and only while neither is open).

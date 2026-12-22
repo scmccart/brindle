@@ -1,6 +1,6 @@
 //! The settings dialog's focus rings, in captures, with real key dispatch
-//! (`--key`): the lists', the profile editor's Remote select's, and the
-//! section list's. (Its sections, stops, keys, previews, cancel, apply,
+//! (`--key`): the lists', the profile editor's Remote select's, and a
+//! section button's. (Its sections, stops, keys, previews, cancel, apply,
 //! and the file it writes are `Workspace` tests in
 //! `src/workspace/window_tests/settings.rs`; the Fonts section's
 //! `settings-fonts` is one too.)
@@ -86,25 +86,28 @@ fn shown_section(out: &Output) -> String {
     settings.strip_prefix("section=").and_then(|s| s.split(' ').next()).unwrap_or("").to_string()
 }
 
-/// One section stop, wrapped as a check: the section list has focus.
-fn expect_on_sections(out: &Output, what: &str) -> Result {
-    ensure!(out.dump.focus_stop.as_deref() == Some("sections"), "{what}: focus on {:?}", out.dump.focus_stop);
+/// One section button's stop, wrapped as a check: that section's button
+/// has focus.
+fn expect_on_section_button(out: &Output, section: &str, what: &str) -> Result {
+    let want = format!("section {section}");
+    ensure!(out.dump.focus_stop.as_deref() == Some(want.as_str()), "{what}: focus on {:?}", out.dump.focus_stop);
     Ok(())
 }
 
 /// `settings-section-list`'s ring share: shift-tab from the profile list
-/// focuses the section list, which shows its ring after a key and hides it
-/// after a pointer press. (Its keys, the hold, and the preview dropped on
-/// leaving Theme are the `Workspace` test
-/// `the_section_list_switches_sections_by_key_unless_an_editor_holds_it`.)
+/// reaches the sidebar's trigger, and a second the last section's button
+/// (Usage), which shows its ring after a key and hides it after a pointer
+/// press. (Its keys, the hold, and the preview dropped on leaving Theme are
+/// the `Workspace` test
+/// `a_section_button_switches_sections_unless_an_editor_holds_it`.)
 pub fn section_list(ctx: &Ctx) -> Result<Outcome> {
     let shots = Shots::default();
-    let run = shots.after(Run::new(ctx, "ring").action("open_settings").key("shift-tab"), ctx, 2, "sections-key");
-    let run = shots.after(run.modality("pointer"), ctx, 3, "sections-pointer");
-    let out = run.dump_at(step_time(3) + 0.8).run()?;
-    expect_on_sections(&out, "shift-tab from the profile list")?;
+    let run = shots.after(Run::new(ctx, "ring").action("open_settings").key("shift-tab").key("shift-tab"), ctx, 3, "sections-key");
+    let run = shots.after(run.modality("pointer"), ctx, 4, "sections-pointer");
+    let out = run.dump_at(step_time(4) + 0.8).run()?;
+    expect_on_section_button(&out, "Usage", "shift-tab twice from the profile list")?;
     ensure!(shown_section(&out) == "Profiles", "section {:?}", out.dump.settings);
     let scale = out.dump.scale()?;
-    shots.expect_ring(ctx, "the section list", ("sections-key", "sections-pointer"), scale, (120.0, 140.0), (28.0, 46.0))?;
+    shots.expect_ring(ctx, "a section's button", ("sections-key", "sections-pointer"), scale, (200.0, 260.0), (28.0, 46.0))?;
     Ok(Outcome::Pass)
 }

@@ -52,6 +52,11 @@ actions!(
         ReloadConfig,
         OpenConfig,
         OpenSettings,
+        /// Opens or closes the active tab's sidebar (OpenSpec change
+        /// `ui-sidebar`, decision 4): the settings tab's list of sections,
+        /// or its sheet in a narrow window. Available while the active tab
+        /// has a sidebar.
+        ToggleSidebar,
         /// Dismisses the window's transient notices on its config line (a
         /// link Brindle didn't open), leaving the config's errors and
         /// findings. Available while one shows.
@@ -287,6 +292,7 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("reload_config", Some("Reload Config"), || Box::new(ReloadConfig)),
     ("open_config", Some("Open Config"), || Box::new(OpenConfig)),
     ("open_settings", Some("Open Settings"), || Box::new(OpenSettings)),
+    ("toggle_sidebar", Some("Toggle Sidebar"), || Box::new(ToggleSidebar)),
     ("dismiss_notices", Some("Dismiss Notices"), || Box::new(DismissNotices)),
     // Listed only while secrets are locked and no prompt shows.
     ("unlock_secrets", Some("Unlock Secrets"), || Box::new(UnlockSecrets)),
@@ -700,7 +706,6 @@ pub(crate) fn default_bindings() -> Vec<KeyBinding> {
     let z = Some("ZoneTree");
     let s = Some("SettingsDialog");
     let l = Some("SettingsList");
-    let sl = Some("SettingsSections");
     let f = Some("FindBar");
     let a = Some("AgentZone");
     let mut bindings = vec![
@@ -723,6 +728,10 @@ pub(crate) fn default_bindings() -> Vec<KeyBinding> {
         // the readable spelling comes last so the palette shows it.
         KeyBinding::new("ctrl-<", OpenSettings, w),
         KeyBinding::new("ctrl-shift-,", OpenSettings, w),
+        // Not shadcn's ctrl-b, which is tmux's prefix in a terminal: a
+        // window command, global in the window (OpenSpec change
+        // `ui-sidebar`, G-SB5).
+        KeyBinding::new("ctrl-shift-b", ToggleSidebar, w),
         KeyBinding::new("ctrl-+", IncreaseFontSize, w),
         KeyBinding::new("ctrl-shift-=", IncreaseFontSize, w),
         KeyBinding::new("ctrl-=", IncreaseFontSize, w),
@@ -787,12 +796,10 @@ pub(crate) fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-shift-delete", PickerKill, p),
         KeyBinding::new("tab", PickerComplete, Some("PaletteComplete")),
         KeyBinding::new("enter", brindle_ui::ListConfirm, p),
-        // The section list: the dialog's first Tab stop, a vertical tab
-        // list whose keys switch sections at once (Radix's vertical Tabs).
-        KeyBinding::new("up", SettingsSectionPrev, sl),
-        KeyBinding::new("down", SettingsSectionNext, sl),
-        KeyBinding::new("home", SettingsSectionFirst, sl),
-        KeyBinding::new("end", SettingsSectionLast, sl),
+        // The section buttons are Tab stops of their own, as shadcn's
+        // sidebar menu has them: no key here moves between them, and the
+        // `settings_section_*` actions stay unbound for `--action` and user
+        // bindings.
         // The theme and profile lists: one Tab stop each, whose keys move
         // the selection.
         KeyBinding::new("up", SettingsUp, l),
@@ -1512,6 +1519,64 @@ mod tests {
             .map(|(l, _)| l)
             .collect();
         assert_eq!(labels, ["Go to Last Tab", "Clear Scrollback", "Reload Config"]);
+
+        // The workspace registers Toggle Sidebar only while the active tab
+        // has a sidebar, so the palette lists it exactly then.
+        let with_sidebar = [available.as_slice(), &[TypeId::of::<ToggleSidebar>()]].concat();
+        let labels: Vec<&str> = palette_commands()
+            .into_iter()
+            .filter(|(_, a)| with_sidebar.contains(&a.as_any().type_id()))
+            .map(|(l, _)| l)
+            .collect();
+        assert!(labels.contains(&"Toggle Sidebar"), "{labels:?}");
+        assert_eq!(labels.len(), 4);
+    }
+
+    /// The config can bind `toggle_sidebar`: no finding, one binding. (Like
+    /// every config binding it is made in the `Terminal` context alone, so it
+    /// acts from a terminal's focus, not the settings tab's: the open question
+    /// of the `ui-sidebar` report.)
+    #[test]
+    fn toggle_sidebar_is_bindable_from_the_config() {
+        let (bindings, findings) = bound(&[("ctrl-alt-s", "toggle_sidebar")]);
+        assert!(findings.is_empty(), "{findings:?}");
+        assert!(bindings.len() == 1 && bindings[0].action().partial_eq(&ToggleSidebar), "{bindings:?}");
+    }
+
+    /// Toggle Sidebar is a command of the window (`Workspace`) on ctrl-shift-b
+    /// and of nothing nearer, so it acts from a terminal or an agent zone as
+    /// from the settings tab; ctrl-b itself stays the shell's, and the
+    /// action is bindable by name.
+    #[test]
+    fn toggle_sidebar_is_bound_in_the_workspace_alone() {
+        use gpui::{KeyContext, Keymap, Keystroke};
+        let bindings = default_bindings();
+        assert_eq!(bindings.iter().filter(|b| b.action().partial_eq(&ToggleSidebar)).count(), 1, "one binding");
+        let keymap = Keymap::new(bindings);
+        let press = |key: &str| Keystroke::parse_with_os(key, host_os()).unwrap();
+        let first = |key: &str, stack: &[&str]| {
+            let contexts: Vec<KeyContext> = stack.iter().map(|c| KeyContext::parse(c).unwrap()).collect();
+            let (bindings, _) = keymap.bindings_for_input(&[press(key)], &contexts);
+            bindings.first().map(|b| b.action().name())
+        };
+        for stack in [
+            &["Workspace"][..],
+            &["Workspace", "ZoneTree", "Terminal"],
+            &["Workspace", "ZoneTree", "AgentZone", "Owner", "PromptInput", "TextArea"],
+            &["Workspace", "UiFocusScope", "SettingsDialog"],
+            &["Workspace", "UiFocusScope", "SettingsDialog", "SettingsList"],
+            &["Workspace", "UiFocusScope", "SettingsDialog", "TextInput"],
+        ] {
+            assert_eq!(first("ctrl-shift-b", stack), Some("brindle::ToggleSidebar"), "{stack:?}");
+            assert_eq!(first("ctrl-b", stack), None, "{stack:?}: ctrl-b stays the terminal's");
+        }
+        // Only the Workspace context binds it: with it out of the stack, no
+        // inner context's binding answers ctrl-shift-b.
+        for stack in [&["ZoneTree", "Terminal"][..], &["SettingsDialog"], &["SettingsList"], &["TextInput"], &["AgentZone"]] {
+            assert_eq!(first("ctrl-shift-b", stack), None, "{stack:?}");
+        }
+        assert!(action_by_name("toggle_sidebar").is_some_and(|a| a.partial_eq(&ToggleSidebar)));
+        assert_eq!(menu_label(&ToggleSidebar), Some("Toggle Sidebar"));
     }
 
     /// The commands on the last command's line and output need a shell that
@@ -1710,14 +1775,11 @@ mod tests {
         for key in ["up", "down", "home", "end"] {
             assert_eq!(first(key, &button), None, "{key}");
         }
-        // The section list switches sections; the window's tab keys reach
-        // the window from every stop of the dialog.
-        let sections = stack(&["SettingsSections"]);
-        assert_eq!(first("up", &sections), Some("brindle::SettingsSectionPrev"));
-        assert_eq!(first("down", &sections), Some("brindle::SettingsSectionNext"));
-        assert_eq!(first("home", &sections), Some("brindle::SettingsSectionFirst"));
-        assert_eq!(first("end", &sections), Some("brindle::SettingsSectionLast"));
-        for contexts in [&sections, &list, &button] {
+        // A section's button is a stop of its own with no key of the
+        // dialog's on it (the old section list's up, down, home and end
+        // went with it); the window's tab keys reach the window from every
+        // stop of the dialog.
+        for contexts in [&list, &button] {
             assert_eq!(first("ctrl-tab", contexts), Some("brindle::NextTab"));
             assert_eq!(first("ctrl-shift-tab", contexts), Some("brindle::PrevTab"));
             assert_eq!(first("ctrl-pagedown", contexts), Some("brindle::NextTab"));

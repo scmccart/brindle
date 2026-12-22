@@ -603,7 +603,10 @@ impl RenderOnce for SidebarMenuButton {
             .flex()
             .flex_none()
             .items_center()
-            .overflow_hidden()
+            // The reference's `overflow-hidden` is left off: the ring is a child
+            // outside the button's box here (not a box-shadow), which the
+            // button's own overflow would clip to its corners; the label
+            // truncates itself.
             .gap(rest.gap)
             .h(rest.height)
             .map(|d| match rest.width {
@@ -1020,7 +1023,7 @@ impl RenderOnce for SidebarMenuSubButton {
             .flex()
             .items_center()
             .min_w_0()
-            .overflow_hidden()
+            // No `overflow-hidden`: it would clip the ring (see the menu button).
             .gap(rest.gap)
             .h(rest.height)
             .px(rest.padding_x)

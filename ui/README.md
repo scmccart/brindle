@@ -808,7 +808,8 @@ rule, not a convenience.
     (icon, ellipsis label, active, variant, size, `expanded`, disabled,
     tooltip), `SidebarMenuAction`, `SidebarMenuBadge`,
     `SidebarMenuSkeleton`, and `SidebarMenuSub` with its item and button,
-    and `SidebarInset` (the `main` region) with `SidebarInsetHeader` and
+    and `SidebarInset` (the `main` region, named by `.name(..)` for a screen
+    reader: the shown section's name in the settings tab) with `SidebarInsetHeader` and
     `SidebarInsetContent` (Brindle additions). Each menu button is its own
     Tab stop through the owner's handle; enter, space and a click activate
     it; the arrow keys do nothing. The state's pure model (`SidebarState`,

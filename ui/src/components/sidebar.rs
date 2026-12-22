@@ -783,9 +783,11 @@ impl RenderOnce for SidebarRail {
     }
 }
 
-/// The inset's node: the page's main region.
-pub fn sidebar_inset_semantics() -> Semantics {
-    Semantics::new(Role::Main)
+/// The inset's node: the page's main region, named by the owner when the
+/// page has a name to give it (the `aria-label` the reference's `<main>`
+/// takes through its props).
+pub fn sidebar_inset_semantics(name: Option<&SharedString>) -> Semantics {
+    Semantics::new(Role::Main).maybe_name(name.cloned())
 }
 
 /// The inset: the page beside the sidebar, filling the rest of the
@@ -793,12 +795,20 @@ pub fn sidebar_inset_semantics() -> Semantics {
 /// the window is wide, it is a rounded, shadowed panel with a 0.5rem margin.
 #[derive(IntoElement, Default)]
 pub struct SidebarInset {
+    name: Option<SharedString>,
     children: Vec<AnyElement>,
 }
 
 impl SidebarInset {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The region's name, for a page whose content has one (the settings
+    /// tab's shown section).
+    pub fn name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
     }
 }
 
@@ -817,7 +827,7 @@ impl RenderOnce for SidebarInset {
         let style = sidebar_inset_style(facts.variant, context.width, collapsed, &t);
         let inset = div()
             .id("ui-sidebar-inset")
-            .semantics(&sidebar_inset_semantics())
+            .semantics(&sidebar_inset_semantics(self.name.as_ref()))
             .debug_selector(|| "ui-sidebar-inset".into())
             .relative()
             .flex()

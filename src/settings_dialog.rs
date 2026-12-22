@@ -23,19 +23,20 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, ClickEvent, Context, CursorStyle, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, MouseButton, ParentElement, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    App, AppContext as _, ClickEvent, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, Keystroke, ParentElement, Render, ScrollHandle, SharedString, Styled,
+    Subscription, Window, div,
 };
 
 use brindle_ui::{
-    ActiveTheme as _, Button, ButtonSize, ButtonVariant, Combobox, Dismiss, FocusRing as _, FocusScope, FocusStops, HitTarget,
-    HitTargetExt as _, Overlay as UiOverlay, Select, TextInput, TextInputEvent,
+    Alert, AlertVariant, Breadcrumb, BreadcrumbItem, Button, ButtonSize, ButtonVariant, Combobox, Dismiss, FocusScope,
+    FocusStops, HitTarget, HitTargetExt as _, Overlay as UiOverlay, Select, Sidebar, SidebarCollapsible, SidebarContent, SidebarGroup,
+    SidebarGroupContent, SidebarInset, SidebarInsetContent, SidebarInsetHeader, SidebarMenu, SidebarMenuButton,
+    SidebarMenuItem, SidebarPresentation, SidebarProvider, SidebarRail, SidebarState, TOGGLE_SIDEBAR, TextInput,
+    TextInputEvent, WindowWidth, presentation, window_width,
 };
 use crate::pointer_hook::HitName;
-use brindle_ui::a11y::{Role, Semantic as _, Semantics};
 
 /// A control's pointer-step name, `settings-field:LABEL`, LABEL as the
 /// dump's focus line words it (`focused_static_label`,
@@ -100,16 +101,46 @@ const SECTIONS: [Section; 7] = [
     Section::Usage,
 ];
 
-/// The section list's node: a vertical tab list.
-pub fn sections_semantics() -> Semantics {
-    Semantics::new(Role::TabList).name("Sections").orientation(gpui::Orientation::Vertical)
+/// Which of the section buttons are Tab stops, for what the settings
+/// tab's sidebar draws (OpenSpec change `ui-sidebar`, design D11): all of
+/// them, ahead of the trigger and the section's own stops; only them, while
+/// the narrow-window sheet holds focus; or none, the list being out of
+/// sight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SectionStops {
+    Menu,
+    SheetOnly,
+    NoMenu,
 }
 
-/// `section`'s tab, the `ix`th of the list, selected (and the focused
-/// list's active descendant) while it is `current`.
-pub fn section_semantics(section: Section, current: Section, ix: usize) -> Semantics {
-    let shown = section == current;
-    brindle_ui::tab_semantics(&section.label().into(), None, shown, ix, SECTIONS.len()).active_descendant(shown)
+/// The section buttons' stops while the sidebar draws `presentation`.
+pub fn section_stops(presentation: SidebarPresentation) -> SectionStops {
+    if presentation.traps_focus() {
+        SectionStops::SheetOnly
+    } else if presentation.menu_reachable() {
+        SectionStops::Menu
+    } else {
+        SectionStops::NoMenu
+    }
+}
+
+/// What a change of the sidebar's state does to focus: the narrow-window
+/// sheet opening takes it to the sheet's first button, and the sheet
+/// closing gives it back to what had it before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SheetFocus {
+    Unchanged,
+    Enter,
+    Leave,
+}
+
+/// How focus moves when the sidebar's state goes from `before` to `after`.
+pub fn sheet_focus(before: SidebarState, after: SidebarState) -> SheetFocus {
+    match (before.open_mobile, after.open_mobile) {
+        (false, true) => SheetFocus::Enter,
+        (true, false) => SheetFocus::Leave,
+        (false, false) | (true, true) => SheetFocus::Unchanged,
+    }
 }
 
 impl Section {
@@ -259,7 +290,7 @@ pub enum FocusMove {
 pub struct FocusFacts {
     /// A select's menu or a family list is open; it holds focus while it is.
     pub menu_open: bool,
-    /// The section list has focus.
+    /// A section's button has focus, and the list is drawn.
     pub on_sections: bool,
     /// Focus is on the dialog or one of the view's stops.
     pub valid: bool,
@@ -269,9 +300,10 @@ pub struct FocusFacts {
 /// placed for `placed_for`: to the new view's first control when the view
 /// changed, and off a control the view no longer shows (or shows
 /// disabled). An open menu keeps it while the view is the same, and so
-/// does the section list while the sections change under it (by key or
-/// click: the user is still choosing one), though a view that opens in the
-/// same section (an editor, by a list key) takes focus as usual.
+/// does the section button that was just pressed while the sections change
+/// under it (by key or click: the user is still choosing one), though a view
+/// that opens in the same section (an editor, by a list key) takes focus as
+/// usual.
 pub fn focus_target(placed_for: View, view: View, facts: FocusFacts) -> FocusMove {
     let moved = view != placed_for;
     if !moved && facts.menu_open {
@@ -1048,8 +1080,19 @@ pub struct SettingsDialog {
     /// The theme list or the profile list, whichever is shown: one Tab
     /// stop, whose keys move the selection.
     list_handle: FocusHandle,
-    /// The section list: the first Tab stop, whose keys switch sections.
-    sections_handle: FocusHandle,
+    /// The section buttons, each a Tab stop of its own, keyed by its
+    /// section.
+    section_handles: Vec<(Section, FocusHandle)>,
+    /// The sidebar trigger beside the shown section's name.
+    trigger_handle: FocusHandle,
+    /// Whether the sidebar is open, and its narrow-window sheet.
+    sidebar: SidebarState,
+    /// The window's width as the last frame drew it, which decides what the
+    /// sidebar draws and so which section buttons are stops.
+    width: WindowWidth,
+    /// What had focus when the sheet opened, which the sheet gives it back
+    /// to on closing.
+    sheet_return: Option<FocusHandle>,
     buttons: Vec<(Btn, FocusHandle)>,
     model: Model,
     /// The theme the tabs last previewed, to tell when it changes.
@@ -1133,10 +1176,18 @@ impl Focusable for SettingsDialog {
 }
 
 impl FocusStops for SettingsDialog {
-    /// The section list (one stop), then the view's fields (or its list,
-    /// one stop), then its footer buttons, then the close `X`.
+    /// The section buttons, each a stop, while the sidebar's list is drawn
+    /// (and alone while its sheet holds focus), then the sidebar trigger,
+    /// then the view's fields (or its list, one stop), then its footer
+    /// buttons.
     fn stops(&self, cx: &App) -> Vec<FocusHandle> {
-        let mut stops = vec![self.sections_handle.clone()];
+        let mut stops = Vec::new();
+        match section_stops(self.presentation()) {
+            SectionStops::SheetOnly => return self.section_stop_handles(),
+            SectionStops::Menu => stops.extend(self.section_stop_handles()),
+            SectionStops::NoMenu => {}
+        }
+        stops.push(self.trigger_handle.clone());
         let view = self.model.view();
         match view {
             View::Theme(ListMode::List) | View::Profiles(ListMode::List) | View::Remotes(ListMode::List) => {
@@ -1185,7 +1236,82 @@ impl SettingsDialog {
         self.last_stop.clone().filter(|stop| stops.contains(stop)).unwrap_or_else(|| self.default_focus(cx))
     }
 
-    pub fn new(model: Model, theme: Theme, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// What the sidebar draws: the settings tab's is off-canvas, so it is
+    /// the sheet in a narrow window.
+    fn presentation(&self) -> SidebarPresentation {
+        presentation(self.sidebar, SidebarCollapsible::Offcanvas, self.width)
+    }
+
+    /// What the sidebar draws now, for the window tests.
+    #[cfg(test)]
+    pub fn sidebar_presentation(&self) -> SidebarPresentation {
+        self.presentation()
+    }
+
+    /// The section buttons' handles, in the list's order.
+    fn section_stop_handles(&self) -> Vec<FocusHandle> {
+        self.section_handles.iter().map(|(_, handle)| handle.clone()).collect()
+    }
+
+    /// `section`'s button's handle.
+    fn section_handle(&self, section: Section) -> &FocusHandle {
+        &self.section_handles.iter().find(|(s, _)| *s == section).expect("every section has a handle").1
+    }
+
+    /// The section whose button has focus.
+    fn focused_section(&self, window: &Window) -> Option<Section> {
+        self.section_handles.iter().find(|(_, handle)| handle.is_focused(window)).map(|(section, _)| *section)
+    }
+
+    /// Reads the window's width for the frame: when it crosses the narrow
+    /// breakpoint, a section button the sidebar no longer draws can't keep
+    /// focus, so it moves to the trigger.
+    fn track_width(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let width = window_width(window.viewport_size().width);
+        if width == self.width {
+            return;
+        }
+        self.width = width;
+        if self.focused_section(window).is_some() && section_stops(self.presentation()) == SectionStops::NoMenu {
+            let trigger = self.trigger_handle.clone();
+            cx.defer_in(window, move |_, window, cx| window.focus(&trigger, cx));
+        }
+    }
+
+    /// The Toggle Sidebar command: opens or closes the sidebar as the
+    /// trigger does (the sheet, in a narrow window).
+    pub fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.width = window_width(window.viewport_size().width);
+        self.set_sidebar(self.sidebar.toggled(self.width), window, cx);
+    }
+
+    /// The sidebar asked for `state` (its trigger, its rail, the sheet's
+    /// escape or overlay, or the command). Focus follows the sheet: to its
+    /// first button as it opens, and back to what had it as it closes. A
+    /// button that goes out of sight with the list gives focus to the
+    /// view's first stop.
+    fn set_sidebar(&mut self, state: SidebarState, window: &mut Window, cx: &mut Context<Self>) {
+        let before = std::mem::replace(&mut self.sidebar, state);
+        match sheet_focus(before, state) {
+            SheetFocus::Unchanged => {}
+            SheetFocus::Enter => {
+                self.sheet_return = window.focused(cx);
+                if let Some((_, first)) = self.section_handles.first() {
+                    window.focus(first, cx);
+                }
+            }
+            SheetFocus::Leave => {
+                let stops = self.stops(cx);
+                if let Some(handle) = self.sheet_return.take().filter(|handle| stops.contains(handle)) {
+                    window.focus(&handle, cx);
+                }
+            }
+        }
+        self.place_focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn new(model: Model, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let theme = model.preview().unwrap_or(theme);
         let list_scroll = ScrollHandle::new();
         if let Some(ix) = model.themes.selected_index() {
@@ -1205,7 +1331,11 @@ impl SettingsDialog {
         Self {
             focus_handle: cx.focus_handle(),
             list_handle: cx.focus_handle(),
-            sections_handle: cx.focus_handle(),
+            section_handles: SECTIONS.iter().map(|&s| (s, cx.focus_handle())).collect(),
+            trigger_handle: cx.focus_handle(),
+            sidebar: SidebarState::default(),
+            width: window_width(window.viewport_size().width),
+            sheet_return: None,
             buttons: BUTTONS.iter().map(|&b| (b, cx.focus_handle())).collect(),
             model,
             theme,
@@ -1284,12 +1414,14 @@ impl SettingsDialog {
     }
 
     /// The name of the focused control: an editor field's label, a
-    /// button's, `list` for a list, `close` for the `X`; `None` for none.
+    /// button's, `list` for a list, `section NAME` for a section's button,
+    /// `Toggle Sidebar` for the trigger; `None` for none.
     pub fn focused_label(&self, window: &Window, cx: &App) -> Option<Cow<'static, str>> {
         self.focused_static_label(window, cx)
             .map(Cow::Borrowed)
             .or_else(|| self.focused_option_label(window, cx))
             .or_else(|| self.focused_var_label(window, cx))
+            .or_else(|| self.focused_section(window).map(|section| Cow::Owned(format!("section {}", section.label()))))
     }
 
     /// The focused option row's control, `option N key|value|remove` by
@@ -1318,8 +1450,8 @@ impl SettingsDialog {
         if let Some(label) = self.focused_secret_label(window, cx) {
             return Some(label);
         }
-        if self.sections_handle.is_focused(window) {
-            return Some("sections");
+        if self.trigger_handle.is_focused(window) {
+            return Some(TOGGLE_SIDEBAR);
         }
         if self.secret_global_focus.is_focused(window) {
             return Some(secrets::GLOBAL);
@@ -1378,6 +1510,9 @@ impl SettingsDialog {
     /// Whether a button (a footer's or an option row's) has focus.
     fn button_focused(&self, window: &Window) -> bool {
         self.buttons.iter().any(|(_, h)| h.is_focused(window))
+            // The section buttons and the sidebar trigger take enter too.
+            || self.focused_section(window).is_some()
+            || self.trigger_handle.is_focused(window)
             // The option rows' buttons take enter themselves, too.
             || self.add_option_handle.is_focused(window)
             || self.edit_remote_handle.is_focused(window)
@@ -1440,7 +1575,7 @@ impl SettingsDialog {
         let stops = self.stops(cx);
         let facts = FocusFacts {
             menu_open: self.menu_open(cx),
-            on_sections: self.sections_handle.is_focused(window),
+            on_sections: self.focused_section(window).is_some() && section_stops(self.presentation()) != SectionStops::NoMenu,
             valid: window.focused(cx).is_some_and(|f| f == self.focus_handle || stops.contains(&f)),
         };
         match focus_target(placed_for, view, facts) {
@@ -1698,11 +1833,6 @@ impl SettingsDialog {
     /// Enter: the section's confirm (apply, edit, save, delete), but
     /// not on a focused button, which takes the key itself.
     fn confirm(&mut self, _: &SettingsConfirm, window: &mut Window, cx: &mut Context<Self>) {
-        // On the section list, the focused section is already the shown
-        // one (activation follows focus), so enter has nothing to do.
-        if self.sections_handle.is_focused(window) {
-            return;
-        }
         if self.secret_dialog_open() {
             // The dialog's own enter, nearer the focus, ran first.
             cx.propagate();
@@ -1784,7 +1914,7 @@ impl Render for SettingsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Focus moves by Tab, clicks and keys; scroll an editor after it.
         self.follow_focus(window, cx);
-        let t = cx.ui_theme();
+        self.track_width(window, cx);
         let content = match self.model.section() {
             Section::Profiles => self.render_profiles(window, cx),
             Section::Remotes => self.render_remotes(window, cx),
@@ -1798,33 +1928,51 @@ impl Render for SettingsDialog {
             Section::Usage => self.render_usage(),
         };
         let current = self.model.section();
-        // The section list is a vertical tab list: one Tab stop whose
-        // focused tab is the shown section, ringed while focus came from
-        // the keyboard.
-        let ring = brindle_ui::focus_ring(&t);
-        let ring_shown =
-            brindle_ui::shows_ring(self.sections_handle.is_focused(window), brindle_ui::modality(window, cx), false);
-        let sections = SECTIONS.iter().enumerate().map(|(ix, &section)| {
-            div()
-                .id(section.label())
-                .semantics(&section_semantics(section, current, ix))
-                .relative()
-                .px_3()
-                .py_1p5()
-                .rounded_md()
-                .when(section == current, |d| d.bg(t.accent).text_color(t.accent_foreground))
-                .when(section != current, |d| d.text_color(t.foreground).hover(|d| d.bg(t.accent.opacity(0.5))))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.switch_section(|model, text| model.select_section(section, text), window, cx);
-                }))
-                .focus_ring(ring_shown && section == current, ring, window)
-                .child(section.label())
-                .hit_target(HitName::SettingsSection(section.label().to_string()).to_string())
-        });
-        let sections_handle = self.sections_handle.clone();
-        // The settings tab's body: the section list beside the section, the
-        // whole tab. Tab stays inside it, as it did in the overlay, and
-        // escape steps back inside a section but never closes the tab.
+        // The section list: a menu of one button per section, each a Tab
+        // stop of its own, the shown one active (the shadcn/ui block
+        // `sidebar-01`).
+        let menu = SidebarMenu::new("settings-sections").items(SECTIONS.iter().map(|&section| {
+            SidebarMenuItem::new(section.label()).button(
+                SidebarMenuButton::new(SharedString::from(format!("{}-button", section.label())), section.label())
+                    .active(section == current)
+                    .focus(self.section_handle(section))
+                    .hit_name(HitName::SettingsSection(section.label().to_string()).to_string())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.switch_section(|model, text| model.select_section(section, text), window, cx);
+                    })),
+            )
+        }));
+        let this = cx.entity();
+        let header = SidebarInsetHeader::new()
+            .trigger_focus(&self.trigger_handle)
+            .trigger_hit_name(field_name(TOGGLE_SIDEBAR))
+            .child(Breadcrumb::new("settings-section-name", [BreadcrumbItem::page(current.label())]));
+        let error = self
+            .model
+            .error
+            .clone()
+            .map(|error| Alert::untitled("settings-error").variant(AlertVariant::Destructive).description(error));
+        let provider = SidebarProvider::new(self.sidebar)
+            .on_change(move |state, window, cx| {
+                let state = *state;
+                this.update(cx, |this, cx| this.set_sidebar(state, window, cx));
+            })
+            .child(
+                Sidebar::new()
+                    .collapsible(SidebarCollapsible::Offcanvas)
+                    .child(SidebarContent::new().child(SidebarGroup::new().child(SidebarGroupContent::new().child(menu))))
+                    .child(SidebarRail::new().hit_name(field_name("Sidebar rail"))),
+            )
+            .child(
+                SidebarInset::new()
+                    .name(current.label())
+                    .child(header)
+                    .child(SidebarInsetContent::new().child(content).children(error)),
+            );
+        // The settings tab's body: the sidebar of sections beside the
+        // section, the whole tab. Tab stays inside it, as it did in the
+        // overlay, and escape steps back inside a section but never closes
+        // the tab.
         FocusScope::new(&cx.entity()).size_full().child(
             div()
                 .key_context("SettingsDialog")
@@ -1848,59 +1996,7 @@ impl Render for SettingsDialog {
                 .on_key_down(cx.listener(Self::key_down))
                 .cursor(CursorStyle::Arrow)
                 .size_full()
-                .flex()
-                .p_4()
-                .gap_3()
-                .bg(t.background)
-                .text_color(t.foreground)
-                .text_sm()
-                .child(
-                    div()
-                        .id("settings-sections")
-                        .semantics(&sections_semantics())
-                        .key_context("SettingsSections")
-                        .track_focus(&self.sections_handle)
-                        // A press on a section focuses the list, as a press
-                        // on a tab focuses it, without a ring.
-                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                            brindle_ui::focus_from_pointer(&sections_handle, window, cx)
-                        })
-                        .flex()
-                        .flex_col()
-                        .flex_none()
-                        .w(px(140.0))
-                        .p_2()
-                        .gap_1()
-                        .border_r_1()
-                        .border_color(t.border)
-                        .children(sections)
-                        .hit_target(field_name("sections")),
-                )
-                .child(
-                    div()
-                        .id("settings-panel")
-                        .semantics(&Semantics::new(Role::TabPanel).name(current.label()))
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .p_3()
-                        .gap_2()
-                        .child(content)
-                        .when_some(self.model.error.clone(), |d, e| {
-                            d.child(
-                                div()
-                                    .flex_none()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .text_xs()
-                                    .bg(t.destructive.opacity(0.25))
-                                    .text_color(t.foreground)
-                                    .child(SharedString::from(e)),
-                            )
-                        }),
-                )
+                .child(provider)
                 // The Secrets section's modal dialogs, last in the tree
                 // (`brindle-ui`'s dialog).
                 .children(self.secret_form.render(window, cx))
@@ -1936,14 +2032,32 @@ background = "nope"
         PathBuf::from("/c/config.toml")
     }
 
-    /// The section list is a vertical tab list whose shown section's tab
-    /// is selected, at its place, and the list's active descendant.
+    /// The section buttons are stops as the sidebar draws: all while its
+    /// list shows (the sheet in a narrow window excepted, which holds
+    /// focus to them alone), none while it is out of sight.
     #[test]
-    fn the_sections_read_as_a_vertical_tab_list() {
-        assert_eq!(sections_semantics().orientation, Some(gpui::Orientation::Vertical));
-        let fonts = section_semantics(Section::Fonts, Section::Fonts, 2);
-        assert_eq!((fonts.name.as_deref(), fonts.state.selected, fonts.active_descendant), (Some("Fonts"), Some(true), true));
-        assert_eq!(section_semantics(Section::Theme, Section::Fonts, 1).state.selected, Some(false));
+    fn section_stops_follow_what_the_sidebar_draws() {
+        use brindle_ui::{WindowWidth::{Narrow, Wide}, presentation};
+        let stops = |open, open_mobile, width| {
+            section_stops(presentation(SidebarState { open, open_mobile }, SidebarCollapsible::Offcanvas, width))
+        };
+        assert_eq!(stops(true, false, Wide), SectionStops::Menu);
+        assert_eq!(stops(false, false, Wide), SectionStops::NoMenu, "collapsed");
+        assert_eq!(stops(true, false, Narrow), SectionStops::NoMenu, "narrow, the sheet shut");
+        assert_eq!(stops(true, true, Narrow), SectionStops::SheetOnly, "narrow, the sheet open");
+        assert_eq!(stops(false, true, Narrow), SectionStops::SheetOnly, "the sheet doesn't read `open`");
+        assert_eq!(stops(false, true, Wide), SectionStops::NoMenu, "collapsed beats a stale sheet in a wide window");
+    }
+
+    /// The sheet opening takes focus to its first button and its closing
+    /// gives focus back; a wide window's toggle moves nothing.
+    #[test]
+    fn the_sheet_moves_focus_as_it_opens_and_closes() {
+        let state = |open, open_mobile| SidebarState { open, open_mobile };
+        assert_eq!(sheet_focus(state(true, false), state(true, true)), SheetFocus::Enter);
+        assert_eq!(sheet_focus(state(true, true), state(true, false)), SheetFocus::Leave);
+        assert_eq!(sheet_focus(state(true, false), state(false, false)), SheetFocus::Unchanged);
+        assert_eq!(sheet_focus(state(false, true), state(true, true)), SheetFocus::Unchanged);
     }
 
     /// The config file as the view reads and writes it, held as text: the
@@ -2346,7 +2460,9 @@ background = "nope"
 
     /// Focus moves to the new view's first control when the view changes,
     /// and off a control that is gone; an open menu holds it, and so does
-    /// the section list while the sections change under it.
+    /// the section button that was pressed while the sections change under
+    /// it; a section button the list no longer draws holds nothing
+    /// (`on_sections` is false then, so focus goes to the view's first stop).
     #[test]
     fn focus_follows_the_view() {
         let facts = |menu_open, on_sections, valid| FocusFacts { menu_open, on_sections, valid };
@@ -2358,7 +2474,7 @@ background = "nope"
         assert_eq!(focus_target(list, editor, facts(false, false, true)), FocusMove::Default, "an editor opened");
         assert_eq!(focus_target(list, list, facts(true, false, false)), FocusMove::Stay, "an open menu holds it");
         assert_eq!(focus_target(list, editor, facts(true, false, true)), FocusMove::Default, "unless the view changed");
-        // On the section list.
+        // On a section's button (the list drawn): the one just pressed.
         assert_eq!(focus_target(list, profiles, facts(false, true, true)), FocusMove::Stay, "choosing a section");
         assert_eq!(focus_target(list, list, facts(false, true, false)), FocusMove::Stay);
         assert_eq!(focus_target(list, editor, facts(false, true, true)), FocusMove::Default, "a list key opened an editor");
