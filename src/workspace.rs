@@ -134,6 +134,15 @@ impl TabContent {
             TabContent::Settings(_) => true,
         }
     }
+
+    /// Whether the content keeps [`ZONE_GAP`] round itself: zone cards do,
+    /// and the settings fill the tab.
+    fn has_margin(&self) -> bool {
+        match self {
+            TabContent::Zones(_) => true,
+            TabContent::Settings(_) => false,
+        }
+    }
 }
 
 pub struct Tab {
@@ -3957,8 +3966,12 @@ fn secrets_shown(cx: &App) -> (Option<SharedString>, bool) {
 
 /// The secrets' warning: an `Alert` with Unlock in its action slot while
 /// `unlock` (decision 7). Its button is the hit target `unlock-secrets`.
-fn render_secrets_warning(text: SharedString, unlock: bool) -> AnyElement {
-    Alert::untitled("secrets-warning")
+/// It stands [`ZONE_GAP`] off the strip, the window's edges and the content,
+/// in line with the zone cards under it and on their margin's background;
+/// `margin_below` says the content brings that margin above itself
+/// ([`TabContent::has_margin`]), which isn't added to.
+fn render_secrets_warning(text: SharedString, unlock: bool, margin_below: bool, cx: &App) -> AnyElement {
+    let alert = Alert::untitled("secrets-warning")
         .variant(AlertVariant::Destructive)
         .description(text)
         .when(unlock, |alert| {
@@ -3966,7 +3979,14 @@ fn render_secrets_warning(text: SharedString, unlock: bool) -> AnyElement {
                 .action(AlertAction::new(UNLOCK).key(UNLOCK))
                 .hit_targets(|_| pointer_hook::HitName::UnlockSecrets.to_string().into())
                 .on_action(|_, _, cx| Secrets::ask_unlock(cx))
-        })
+        });
+    div()
+        .flex_none()
+        .px(px(ZONE_GAP))
+        .pt(px(ZONE_GAP))
+        .when(!margin_below, |d| d.pb(px(ZONE_GAP)))
+        .bg(cx.ui_theme().background)
+        .child(alert)
         .into_any_element()
 }
 
@@ -4512,6 +4532,7 @@ impl Render for Workspace {
         let dismissable = !self.notices.is_empty();
         let (secrets_warning, offers_unlock) = secrets_shown(cx);
         let has_sidebar = self.active_tab().is_some_and(|tab| tab.content.has_sidebar());
+        let has_margin = self.active_tab().is_some_and(|tab| tab.content.has_margin());
 
         // The close and link confirmations hold the window shortcuts back:
         // their own buttons, escape and backdrop are what act. The settings
@@ -4608,8 +4629,8 @@ impl Render for Workspace {
             })
             // The secrets' warning (OpenSpec change `env-secrets`), where
             // the window notices are, with Unlock while it offers one.
-            .when_some(secrets_warning, |d, text| d.child(render_secrets_warning(text, offers_unlock)))
-            .child(div().flex_1().min_h_0().child(self.render_content(cx)))
+            .when_some(secrets_warning, |d, text| d.child(render_secrets_warning(text, offers_unlock, has_margin, cx)))
+            .child(div().debug_selector(|| "tab-content".into()).flex_1().min_h_0().child(self.render_content(cx)))
             // Last in the tree, so a modal backdrop paints above the rest
             // (one of the two is open at most; the profile menu is drawn
             // deferred from the strip, and only while neither is open).

@@ -78,6 +78,42 @@ fn a_locked_start_warns_with_unlock_and_only_the_button_prompts() {
     assert!(!w.palette_offers_unlock(), "unlocked: no Unlock Secrets");
 }
 
+/// The warning's alert stands the zone cards' margin off the window's
+/// edges, the tab strip above it and the content below it, with Unlock and
+/// without, in a wide window and a narrow one, where its text wraps and its
+/// button stays inside it. Over zones the margin below is the cards' own;
+/// the settings have none, so it is the warning's.
+#[test]
+fn the_warning_stands_off_the_strip_the_edges_and_the_content() {
+    let gap = px(ZONE_GAP);
+    let mut unsupported = fixture(Vec::new());
+    unsupported.unavailable = Some(Missing::Unsupported);
+    for (what, fixture, unlock) in [("locked", fixture(vec![Outcome::Accept]), true), ("no store", unsupported, false)] {
+        let mut w = window(fixture);
+        w.start_wanting_a_secret();
+        for (tab, below) in [("zones", px(0.)), ("settings", gap)] {
+            if tab == "settings" {
+                w.action("open_settings");
+            }
+            for width in [1000., 360.] {
+                w.cx.simulate_resize(gpui::size(px(width), px(600.)));
+                w.settle();
+                let at = format!("{what}, over {tab}, {width}px wide");
+                let mut bounds = |name| w.cx.debug_bounds(name);
+                let alert = bounds("alert").unwrap_or_else(|| panic!("no alert, {at}"));
+                let content = bounds("tab-content").unwrap_or_else(|| panic!("no content, {at}"));
+                assert_eq!((alert.left(), px(width) - alert.right()), (gap, gap), "the window's edges, {at}");
+                assert_eq!(alert.top() - px(tab_bar_height()), gap, "the strip, {at}");
+                assert_eq!(content.top() - alert.bottom(), below, "the content, {at}");
+                assert_eq!(content.bottom(), px(600.), "the content keeps the rest of the window, {at}");
+                let button = bounds("alert-action-0");
+                assert_eq!(button.is_some(), unlock, "Unlock, {at}");
+                assert!(button.is_none_or(|button| button.right() < alert.right() && button.bottom() < alert.bottom()), "{at}");
+            }
+        }
+    }
+}
+
 /// A dismissed Unlock leaves the warning and the palette's command; the
 /// next Unlock prompts again.
 #[test]
