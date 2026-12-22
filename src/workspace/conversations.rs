@@ -668,13 +668,16 @@ impl Workspace {
     /// listed it, its own session closed, or, listed through another zone's
     /// agent, a new session continuing it.
     fn open_here(&mut self, at: ZoneAt, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(palette) = self.take_conversations() else { return };
+        let Some(mut palette) = self.take_conversations() else { return };
         self.dismiss_overlay(window, cx);
         palette.record_chosen(cx);
         let Some(zones) = self.tab_zones(at.tab) else { return };
         let Some(agent) = zones.read(cx).agent_of(at.zone, cx) else { return };
         if agent.read(cx).model().is_choosing() {
-            // It listed for itself: it is the lister, no chooser.
+            // It listed for itself: it is the lister, and a chooser started
+            // for the list while this zone was still starting is no longer
+            // wanted.
+            palette.close_chooser(cx);
             agent.update(cx, |agent, cx| agent.choose(Some(id), cx));
         } else if let Some(chooser) = palette.chooser {
             chooser.update(cx, |agent, cx| agent.choose(Some(id), cx));
