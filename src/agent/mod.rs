@@ -1430,13 +1430,16 @@ impl Agent {
 
     /// A stopped zone takes the listed conversation `id` of its directory
     /// (a choice from a list another zone's agent gave): a new session
-    /// continuing it replaces the zone's, the old one closed.
-    pub fn continue_listed(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// continuing it replaces the zone's, the old one closed. It runs in
+    /// `dir`, the full path of the directory that agent listed, for the
+    /// core gives the agent a conversation's directory as it is sent, a `~`
+    /// included; in the zone's own when that isn't known.
+    pub fn continue_listed(&mut self, id: &str, dir: Option<PathBuf>, cx: &mut Context<Self>) {
         if matches!(self.hold, Hold::Left) {
             return;
         }
         let (_, Some(profile)) = self.profile_found(&Settings::get(cx).config) else { return };
-        let Some(directory) = self.zone_dir() else { return };
+        let Some(directory) = dir.or_else(|| self.zone_dir()) else { return };
         let (id, cwd) = (id.to_string(), directory.to_string_lossy().into_owned());
         let kept = self.brought(&id, cx);
         let shape = move |request: AgentSpawnRequest| request.continuing_listed(&id, &cwd, kept);

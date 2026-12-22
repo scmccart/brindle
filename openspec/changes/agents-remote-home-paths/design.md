@@ -71,6 +71,8 @@ With the home known, `expand(dir, home, style)` and `shown(dir, home, style)` in
 
 `~` is display and comparison only. An earlier draft kept full paths, which wrote a home into the directory that the next agent, split, chooser, or conversation started in. That home may not be the agent's (decision 1), or may be a remembered one gone stale (decision 3), and the zone then moved for good without a word. So on a remote a typed `~/src`, a folder listed under it, and a recent written `~/src` each confirm as `~/src`, whatever the host answered, and the core expands it at every start as it did at the first. A path written in full confirms as the host spells it. On this machine `~` is Brindle's own home and is expanded as the zone starts, as everywhere else in the app.
 
+The exception is a conversation continued in a new session. ACP ties it to its directory's full path, and the core hands the agent the path it is sent, `~` included (only a new conversation's is expanded). So a conversation from another zone's list is continued in that zone's `Agent::full_dir`, which is its conversation's directory, as a stopped zone's own is already continued in the conversation's `cwd`.
+
 A recent `~/src` and `/home/u/src` compare equal once the home is known, and choosing either keeps it as it was written, in place of both. No migration: `RecentStore` keeps reading both. The checks a lookup made are kept by the text they asked, so a stale home never marks another row.
 
 `shown` uses `dir_within` for the host's style: `/home/user2` isn't under `/home/u`, and on Windows the comparison ignores case and the remainder keeps `\`. `~` alone is the home itself. The confirm still goes through the check, so a folder gone since is refused as today.

@@ -913,7 +913,7 @@ fn a_stopped_zone_starts_anew_or_takes_a_listed_conversation() {
     });
 
     let listed = ended_zone(Continuation::Resume, &mut cx);
-    listed.agent.update(&mut cx, |agent, cx| agent.continue_listed("other", cx));
+    listed.agent.update(&mut cx, |agent, cx| agent.continue_listed("other", None, cx));
     assert_eq!(listed.take_calls(), [Call::Close]);
     settle(&cx);
     let starts = listed.take_starts();
@@ -962,13 +962,15 @@ fn a_zone_started_from_home_starts_again_in_its_directory_as_written() {
     };
     let (anew, listed) = (stopped(), stopped());
     anew.agent.update(&mut cx, |agent, cx| agent.new_conversation(cx));
-    listed.agent.update(&mut cx, |agent, cx| agent.continue_listed("other", cx));
+    // A listed conversation is tied to the full path its lister was in.
+    listed.agent.update(&mut cx, |agent, cx| agent.continue_listed("other", Some("/data/u/src".into()), cx));
     settle(&cx);
-    for zone in [&anew, &listed] {
+    for (zone, dir, conversation) in [(&anew, "~/src", None), (&listed, "/data/u/src", Some("/data/u/src"))] {
         let starts = zone.take_starts();
         let [Start::Spawn(request)] = starts.as_slice() else { panic!("one spawn: {starts:?}") };
-        assert_eq!(request.cwd.as_deref(), Some("~/src"));
-        zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.directory(), Some(&PathBuf::from("~/src"))));
+        assert_eq!(request.cwd.as_deref(), Some(dir));
+        assert_eq!(request.conversation.as_ref().map(|conversation| conversation.cwd.as_str()), conversation);
+        zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.directory(), Some(&PathBuf::from(dir))));
     }
 }
 

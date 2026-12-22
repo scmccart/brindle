@@ -3354,6 +3354,50 @@ fn a_directory_typed_from_a_remotes_home_starts_and_is_saved_as_typed() {
     assert_eq!(directories(f.starts.take_agents()), ["~/src/api"], "a tab that follows the zone");
 }
 
+/// `agents-remote-home-paths` decision 4: a conversation listed by the agent
+/// of a zone started in `~/src` on a remote is continued in that agent's own
+/// directory in full, the one ACP ties it to, in a new tab and in a stopped
+/// zone alike: a terminal server gives the agent a conversation's directory
+/// as it is sent, its `~` included.
+#[test]
+fn a_listed_conversation_continues_in_its_listers_full_directory() {
+    let mut f = FakeAgents::making(&fake_on_remote("continues-full"), |asked, cx| {
+        Zone::linked_on(&fakes_host(cx), asked.profile(), asked.first().cloned(), Some(PathBuf::from("~/src")), cx)
+    });
+    let Event::Conversation { conversation } = conversation(None, Continuation::Resume) else { unreachable!("a conversation") };
+    let there = |id: &str| Event::Conversation {
+        conversation: Conversation { id: id.into(), cwd: "/data/u/src".into(), ..conversation.clone() },
+    };
+    f.w.launch_agent("Fake", "hi");
+    *f.zones.borrow()[0].home.borrow_mut() = posix_home("/home/u");
+    f.feed(0, &[there("s1"), ready()]);
+    f.starts.take_agents();
+    let pick = |f: &mut FakeAgents| {
+        f.w.action("agent_conversations");
+        assert_eq!(f.started_in(), Vec::<PathBuf>::new(), "the first zone's agent lists");
+        let request = f.last_request(0);
+        f.list(0, request, &[("s7", "An earlier one")]);
+        f.w.action("picker_confirm");
+    };
+    pick(&mut f);
+    assert_eq!(f.w.list_rows(), ["Split Right", "Split Down", "New Tab"], "a running agent asks where");
+    f.w.action("list_last");
+    f.w.action("picker_confirm");
+    let asked = f.starts.take_agents();
+    let [NewAgent::Continuing { cwd, conversation, .. }] = asked.as_slice() else { panic!("not one continue: {asked:?}") };
+    assert_eq!((cwd.as_deref(), conversation.as_str()), (Some(Path::new("/data/u/src")), "s7"), "in a new tab");
+
+    // The new tab's zone never had a conversation of its own to say where.
+    let exited = Event::Agent { state: AgentState::Exited { code: Some(0), stderr: String::new() } };
+    f.feed(1, &[exited]);
+    pick(&mut f);
+    f.w.settle_agents();
+    let starts = f.zones.borrow()[1].take_starts();
+    let [crate::agent::test_support::Start::Spawn(request)] = starts.as_slice() else { panic!("one new session: {starts:?}") };
+    let continued = request.conversation.as_ref().expect("a continue");
+    assert_eq!((continued.id.as_str(), continued.cwd.as_str()), ("s7", "/data/u/src"), "in the stopped zone");
+}
+
 /// `agents-remote-home-paths` decision 4: the home remembered from an
 /// earlier connection may have gone stale. A recent directory written with
 /// `~`, chosen before the remote answers, starts as it is written, and the
@@ -4641,7 +4685,7 @@ fn a_continue_gets_no_remembered_value_and_a_new_conversation_does() {
     assert_eq!(f.new_tab_starts("Fake"), [text_option("model", "sonnet"), text_option("mode", "plan")]);
     f.feed(1, &[ready(), mode_and_model("plan", "sonnet"), exited()]);
     let second = f.zones.borrow()[1].agent.clone();
-    second.update(f.w.cx, |agent, cx| agent.continue_listed("s7", cx));
+    second.update(f.w.cx, |agent, cx| agent.continue_listed("s7", None, cx));
     f.w.settle_agents();
     let starts = f.zones.borrow()[1].take_starts();
     let [crate::agent::test_support::Start::Spawn(request)] = starts.as_slice() else { panic!("one new session: {starts:?}") };

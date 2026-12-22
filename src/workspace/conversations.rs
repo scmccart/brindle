@@ -54,6 +54,15 @@ pub(super) struct ConversationsPalette {
     _subscriptions: Vec<Subscription>,
 }
 
+/// The directory a conversation `lister` listed is continued in: in full, as
+/// far as it is known ([`Agent::full_dir`]), since ACP ties a conversation to
+/// its directory's full path and the core sends on the one it is given
+/// (OpenSpec change `agents-remote-home-paths`, decision 4); else `dir`, the
+/// palette's, as it was written.
+fn listed_in(lister: &Entity<Agent>, dir: Option<PathBuf>, cx: &App) -> Option<PathBuf> {
+    lister.read(cx).full_dir(cx).map(PathBuf::from).or(dir)
+}
+
 /// What an archive, unarchive or rename the palette sent was for, which
 /// its answer finishes (decision 11).
 enum Tidying {
@@ -613,7 +622,8 @@ impl Workspace {
             chooser.update(cx, |agent, cx| agent.choose(Some(id), cx));
             zones.update(cx, |zones, cx| zones.replace_agent(at.zone, chooser, window, cx));
         } else {
-            agent.update(cx, |agent, cx| agent.continue_listed(&id, cx));
+            let dir = listed_in(&palette.lister, palette.dir, cx);
+            agent.update(cx, |agent, cx| agent.continue_listed(&id, dir, cx));
         }
         self.show_zone(at, window, cx);
     }
@@ -624,7 +634,7 @@ impl Workspace {
     fn open_placed(&mut self, id: String, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         let Some(palette) = self.take_conversations() else { return };
         self.dismiss_overlay(window, cx);
-        let ConversationsPalette { profile, host, dir, from, chooser, .. } = *palette;
+        let ConversationsPalette { profile, host, dir, from, lister, chooser, .. } = *palette;
         let agent = match chooser {
             Some(chooser) => {
                 chooser.update(cx, |agent, cx| agent.choose(Some(id), cx));
@@ -634,7 +644,8 @@ impl Workspace {
                 // It brings the values it last had here
                 // (`agents-option-restore-fresh`, decision 3).
                 let kept = crate::session::AgentOptionsStore::brought(&host, &id, cx);
-                let request = NewAgent::Continuing { profile: profile.clone(), host: host.clone(), cwd: dir, conversation: id, kept };
+                let cwd = listed_in(&lister, dir, cx);
+                let request = NewAgent::Continuing { profile: profile.clone(), host: host.clone(), cwd, conversation: id, kept };
                 self.starts.agent(request, cx)
             }
         };

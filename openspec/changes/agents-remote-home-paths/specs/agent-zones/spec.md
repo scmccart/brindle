@@ -40,6 +40,13 @@ On a remote, an agent, a new conversation in its zone, a split of the zone, a ta
 - **WHEN** the home directory `A8` says is `/home/u`, the agent of a zone there started in `~/src` under `HOME=/data/u` has exited, and the user starts a new conversation in the zone, splits it with Split Agent Right, or opens its conversations palette, which starts an agent to list them
 - **THEN** each agent starts in `/data/u/src`
 
+### Requirement: A listed conversation continues where it was listed
+A conversation chosen from a list another zone's agent gave SHALL be continued in the directory that agent is in, by its full path, whether it opens in a new tab, a split, or a stopped zone.
+
+#### Scenario: Listed in a directory written with ~
+- **WHEN** a zone on `A8` was started in `~/src`, its conversation is in `/data/u/src`, and the user chooses another conversation from its conversations palette and New Tab
+- **THEN** the new tab's agent is asked to continue that conversation in `/data/u/src`
+
 ### Requirement: A host that hasn't said its home directory
 While a host's home directory isn't known (it isn't connected yet, or its terminal server is from before it said so), a directory SHALL be shown as it is known. Nothing SHALL wait for the home directory.
 
