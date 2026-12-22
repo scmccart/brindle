@@ -689,6 +689,44 @@ fn a_restart_whose_base_couldnt_be_read_waits_and_goes_on_after_check_again() {
     assert_eq!(base_reason(&zone, &cx), None, "no longer waiting");
 }
 
+/// `agents-resume-asks-directory` decision 4: a chooser started for a
+/// directory a person chose sends it as they wrote it and requires it, so
+/// the server refuses one that went away; one started where it was asked
+/// (`Asked`) requires nothing; and a zone started in a chosen directory
+/// (`spawn_in`) requires it too. This reads the request the zone's
+/// start builds, not a test's own copy of the shaping.
+#[test]
+fn a_start_in_a_chosen_directory_requires_it_and_one_asked_for_doesnt() {
+    use crate::agent::spawn::ChoosingDir;
+    use brindle_remote_protocol::client::SpawnStart;
+    let mut cx = app();
+    set_config(FAKE_PROFILE, &mut cx);
+    let profile = cx.update(|cx| Settings::get(cx).config.profile("Fake").expect("the Fake profile").clone());
+    let request_of = |zone: Zone, cx: &gpui::TestAppContext| {
+        settle(cx);
+        let starts = zone.take_starts();
+        let [Start::Spawn(request)] = starts.as_slice() else { panic!("one spawn: {starts:?}") };
+        (**request).clone()
+    };
+
+    let chosen = Zone::spawning_choosing(&profile, ChoosingDir::Chosen("~/src/web".into()), &mut cx);
+    let request = request_of(chosen, &cx);
+    assert_eq!(request.start, Some(SpawnStart::Choose));
+    assert_eq!((request.cwd.as_deref(), request.cwd_required), (Some("~/src/web"), true), "as typed, and required");
+
+    let asked = Zone::spawning_choosing(&profile, ChoosingDir::Asked(Some("/srv/app".into())), &mut cx);
+    let request = request_of(asked, &cx);
+    assert_eq!(request.start, Some(SpawnStart::Choose));
+    assert_eq!((request.cwd.as_deref(), request.cwd_required), (Some("/srv/app"), false), "asked, not required");
+
+    let anywhere = Zone::spawning_choosing(&profile, ChoosingDir::Asked(None), &mut cx);
+    assert!(!request_of(anywhere, &cx).cwd_required);
+
+    let picked = Zone::spawning_in(&profile, "/srv/api".into(), &mut cx);
+    let request = request_of(picked, &cx);
+    assert_eq!((request.start, request.cwd.as_deref(), request.cwd_required), (None, Some("/srv/api"), true));
+}
+
 /// Task 2.3, "new agent zones": a new zone's start whose base can't be read
 /// is made, but its session's thread builds no request and spawns nothing
 /// while the zone shows the overlay with Check again; once a read works

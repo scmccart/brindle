@@ -1526,13 +1526,23 @@ in an agent zone lists its agent's conversations in the zone's directory,
 and Continue Agent Conversation… (`agent_continue_conversation`, from any
 zone, listed when the config has an agent profile) lists them for the
 agent profile you pick (asked when there are several, the active zone's
-first) in the active zone's directory. Neither has a default key. The list
+first). A profile that asks for its directory when it opens in a new tab
+(`ask_cwd = true`, or an agent profile with neither `ask_cwd` nor `cwd`)
+asks here too, with the same directory palette, and lists the conversations
+of the directory you choose; with `ask_cwd = false`, or a `cwd`, it lists at
+once, in the active zone's directory on the same host, else the profile's.
+An agent zone's own Agent Conversations… never asks: it lists the zone's
+directory. Neither has a default key. The list
 reuses a ready agent of that profile and directory, else starts one that
-waits for the choice. Each row is the conversation's title (an untitled one
+waits for the choice, which must start in a directory you chose, so one that
+has gone says so in the list instead of listing the home directory's. The
+directory you chose becomes a recent one only once you open a conversation
+from its list. Each row is the conversation's title (an untitled one
 reads `Untitled` and the start of its id), with when it was last active,
 and "open" when a zone shows it; "More…" loads the next page. Choosing a
 conversation a zone shows goes to that zone; choosing another from a
-stopped or choosing agent zone continues it there; from anywhere else it
+stopped or choosing agent zone of the list's own directory continues it
+there; from anywhere else, a stopped zone in another directory included, it
 asks where: Split Right, Split Down or New Tab (escape goes back to the
 list). Escape closes the list, and an agent started only for it.
 
@@ -1540,6 +1550,12 @@ An agent that exits, is lost or can't go on shows, beside the reason, up to
 three buttons after the prompt input in tab order: Continue conversation
 (when the agent can continue that one), Conversations… (the list, when it
 can list) and New conversation (starts the profile again in a new session).
+The Continue conversation button's command is Restart Agent and Continue
+(`agent_continue`) in the command palette, listed only in a zone whose
+stopped agent can continue; bound to a key and pressed in an agent zone whose
+agent can't be continued, it changes nothing and the notice line says why
+(the agent hasn't ended, or can't continue conversations). A terminal zone has
+no such command.
 A zone whose profile is gone from the config offers none. A tab opened with
 `-c` or `-r`, or a zone whose choice was refused, shows the choosing screen:
 its reason ("choose a conversation, or start a new one", "no earlier

@@ -39,6 +39,29 @@ pub enum OpenedBy {
     Window,
 }
 
+/// The directory an agent that chooses a conversation starts in (OpenSpec
+/// change `agents-resume-asks-directory`, decision 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChoosingDir {
+    /// As asked of the start, or `None`: as the profile and what opened it
+    /// say ([`directory`]).
+    Asked(Option<PathBuf>),
+    /// A directory a person chose in the directory palette, as they picked
+    /// or typed it: the agent starts there or not at all, never in the home
+    /// directory instead.
+    Chosen(PathBuf),
+}
+
+impl ChoosingDir {
+    /// The directory the start names, if it does.
+    pub fn dir(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::Asked(dir) => dir.as_deref(),
+            Self::Chosen(dir) => Some(dir),
+        }
+    }
+}
+
 /// `request` continuing `conversation` (an `Offer::Respawn`), in the
 /// conversation's directory, which ACP ties it to (the server runs it
 /// there whatever `cwd` says), written in its host's `style`

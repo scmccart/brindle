@@ -78,7 +78,7 @@ use crate::agent::commands::{CompletionKey, RenameRoute, ZoneCommand, ZoneRun};
 use crate::agent::spawn::AgentSpawnRequest;
 use crate::agent::shared::AgentShared;
 use crate::agent::sink::{AgentEvent, Feed, Sink, Taker};
-use crate::agent::spawn::{AgentRestartRequest, OpenedBy, agent_spawn_request, continuing_profile};
+use crate::agent::spawn::{AgentRestartRequest, ChoosingDir, OpenedBy, agent_spawn_request, continuing_profile};
 use crate::agent::transcript::{Conversation, EntryId, GoalAction, ThreadId};
 use crate::config::{Config, Profile, Suggestions};
 use crate::notify::osc::{Notice, Source};
@@ -714,10 +714,24 @@ impl Agent {
     /// decision 8): the server starts it there or refuses, never in the
     /// home directory instead, and the zone says why.
     pub fn spawn_in(profile: &Profile, host: &Host, dir: PathBuf, remembered: &[RememberedValue], cx: &mut Context<Self>) -> Self {
+        let connect = server_connect(crate::server::LocalServer::get(cx).clone());
+        Self::spawn_in_through(connect, profile, host, dir, remembered, cx)
+    }
+
+    /// [`Agent::spawn_in`] over `connect`, which starts the session.
+    fn spawn_in_through(
+        connect: Connect,
+        profile: &Profile,
+        host: &Host,
+        dir: PathBuf,
+        remembered: &[RememberedValue],
+        cx: &mut Context<Self>,
+    ) -> Self {
         let model = ChatModel::new(profile.name.clone(), None);
         let text = dir.to_string_lossy().into_owned();
         let starting = Starting { remembered, launch: &[] };
-        Self::spawned(model, profile, host, Some(dir), OpenedBy::Window, starting, move |request| request.required(text), cx)
+        let shape = move |request: AgentSpawnRequest| request.required(text);
+        Self::spawned_through(connect, model, profile, host, Some(dir), OpenedBy::Window, starting, shape, cx)
     }
 
     /// Starts an agent of `profile` that chooses (OpenSpec change
@@ -725,12 +739,31 @@ impl Agent {
     /// conversation to be chosen, then does what a launch's `launch` asked
     /// (`-c`, `-r`) and sends its `first` prompt once ready. In `cwd` as
     /// [`Self::spawn`] says; a new conversation chosen starts with the
-    /// profile's values and `remembered`.
+    /// profile's values and `remembered`. A `Chosen` directory is the one a
+    /// person chose, which the server starts the agent in or refuses, as
+    /// [`Self::spawn_in`] has it (`agents-resume-asks-directory`).
     #[allow(clippy::too_many_arguments, reason = "the profile, host and directory, and what the launch asked")]
     pub fn spawn_choosing(
         profile: &Profile,
         host: &Host,
-        cwd: Option<PathBuf>,
+        cwd: ChoosingDir,
+        opened: OpenedBy,
+        first: Option<FirstPrompt>,
+        launch: Option<LaunchChoice>,
+        remembered: &[RememberedValue],
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let connect = server_connect(crate::server::LocalServer::get(cx).clone());
+        Self::spawn_choosing_through(connect, profile, host, cwd, opened, first, launch, remembered, cx)
+    }
+
+    /// [`Agent::spawn_choosing`] over `connect`, which starts the session.
+    #[allow(clippy::too_many_arguments, reason = "the profile, host and directory, what the launch asked, and the link")]
+    fn spawn_choosing_through(
+        connect: Connect,
+        profile: &Profile,
+        host: &Host,
+        cwd: ChoosingDir,
         opened: OpenedBy,
         first: Option<FirstPrompt>,
         launch: Option<LaunchChoice>,
@@ -739,10 +772,17 @@ impl Agent {
     ) -> Self {
         let home = dirs::home_dir();
         let remote_cwd = remote_default(&Settings::get(cx).config, host);
-        let directory = spawn::directory(profile, host, cwd.clone(), &opened, home.as_deref(), remote_cwd, LOCAL_PATH_STYLE);
+        let (asked, chosen) = match cwd {
+            ChoosingDir::Asked(dir) => (dir, None),
+            ChoosingDir::Chosen(dir) => {
+                let text = dir.to_string_lossy().into_owned();
+                (Some(dir), Some(text))
+            }
+        };
+        let directory = spawn::directory(profile, host, asked.clone(), &opened, home.as_deref(), remote_cwd, LOCAL_PATH_STYLE);
         let model = ChatModel::choosing(profile.name.clone(), first, launch, Self::dir_shown(host, directory.as_deref(), cx));
         let starting = Starting { remembered, launch: &[] };
-        Self::spawned(model, profile, host, cwd, opened, starting, AgentSpawnRequest::choosing, cx)
+        Self::spawned_through(connect, model, profile, host, asked, opened, starting, move |request| request.choosing_in(chosen), cx)
     }
 
     /// Starts an agent of `profile` on `host` in `cwd` continuing the listed
@@ -1029,17 +1069,22 @@ impl Agent {
 
     /// Continues the conversation as [`Self::offer`] says: restarts the
     /// agent on the session, or starts a new session continuing it.
-    /// Nothing when there is no offer, or once the zone let its session go.
+    /// Nothing changes when there is no offer: the reason goes to the
+    /// window's notice line, as a refused attachment's does (OpenSpec change
+    /// `agents-resume-asks-directory`, decision 6). Nothing at all once the
+    /// zone let its session go.
     pub fn continue_conversation(&mut self, cx: &mut Context<Self>) {
         if matches!(self.hold, Hold::Left) {
             return;
         }
         let (found, profile) = self.profile_found(&Settings::get(cx).config);
-        let (offer, Some(profile)) = (self.model.offer(&found), profile) else { return };
-        match offer {
-            Offer::Restart => self.restart(&profile, cx),
-            Offer::Respawn { conversation } => self.respawn(&profile, &conversation, cx),
-            Offer::None(_) => {}
+        match (self.model.offer(&found), profile) {
+            (Offer::Restart, Some(profile)) => self.restart(&profile, cx),
+            (Offer::Respawn { conversation }, Some(profile)) => self.respawn(&profile, &conversation, cx),
+            (Offer::None(why), _) => cx.emit(AttachRefused(why.text())),
+            // An offer needs the profile it starts; only a gone one has
+            // none, and that is an offer of `None`.
+            (Offer::Restart | Offer::Respawn { .. }, None) => {}
         }
     }
 
@@ -2645,6 +2690,16 @@ impl Agent {
         let zone = self.directory.as_ref().map(|dir| dir.to_string_lossy());
         let conversation = self.model.conversation().map(|conversation| conversation.cwd.as_str());
         model::git_dir(zone.as_deref(), conversation, home.as_deref(), self.host.path_style(LOCAL_PATH_STYLE))
+    }
+
+    /// The full directory the agent really runs in, as far as the zone's
+    /// directory and its conversation say ([`model::own_dir`]), with no
+    /// home standing in for a `~`: what the conversations plans compare a
+    /// zone by (OpenSpec change `agents-resume-asks-directory`, decision 5).
+    pub fn own_dir(&self) -> Option<String> {
+        let zone = self.directory.as_ref().map(|dir| dir.to_string_lossy());
+        let conversation = self.model.conversation().map(|conversation| conversation.cwd.as_str());
+        model::own_dir(zone.as_deref(), conversation, self.host.path_style(LOCAL_PATH_STYLE))
     }
 
     /// A trigger of the zone's git ask ([`model::GitWatch`]): sent when the

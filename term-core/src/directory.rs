@@ -19,6 +19,9 @@
 //! - **POSIX:** an absolute directory (`/…`) has no repeated or trailing
 //!   separator but the root `/`, and no `.`. `..` stays, since `a/link/..`
 //!   isn't `a` when `link` is a symbolic link. Case matters.
+//! - **Windows, a share written verbatim:** `\\?\UNC\server\share\…`, which
+//!   `canonicalize` writes, is `\\server\share\…`, the same place, with no
+//!   trailing separator.
 //! - **Anything else** (`~`, `~/src`, a relative path, a UNC or device
 //!   path, empty text) is kept as written but for a trailing separator:
 //!   the core expands `~`, and folding `//host/share` into `\\host\share`
@@ -53,9 +56,20 @@ pub fn normal_dir(path: &str, style: PathStyle) -> String {
                 }
                 format!("{}:\\{}", drive.to_ascii_uppercase(), names.join("\\"))
             }
-            None => trimmed(path, &['\\', '/']).to_owned(),
+            None => match verbatim_unc(path) {
+                Some(share) => format!(r"\\{}", trimmed(share, &['\\', '/'])),
+                None => trimmed(path, &['\\', '/']).to_owned(),
+            },
         },
     }
+}
+
+/// What follows `\\?\UNC\` in the verbatim form of a share, `\\?\UNC\server\share`,
+/// which Win32 reads as `\\server\share`, the same place.
+fn verbatim_unc(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix(r"\\?\")?;
+    let (unc, share) = rest.split_at_checked(4)?;
+    (unc.eq_ignore_ascii_case(r"UNC\")).then_some(share)
 }
 
 /// Whether `a` and `b` are one directory in `style`: their [`normal_dir`]
@@ -177,8 +191,10 @@ mod tests {
         for (written, normal) in [
             (r"\\server\share\x\", r"\\server\share\x"),
             ("//server/share/x/", "//server/share/x"),
-            (r"\\?\UNC\server\share", r"\\?\UNC\server\share"),
             (r"\\.\pipe\x", r"\\.\pipe\x"),
+            (r"\\?\GLOBALROOT\x", r"\\?\GLOBALROOT\x"),
+            (r"\\?\Volume{1}\x\", r"\\?\Volume{1}\x"),
+            (r"\\?\UNCx\y", r"\\?\UNCx\y"),
             ("~", "~"),
             ("~/src/", "~/src"),
             (r"src\api\", r"src\api"),
@@ -190,6 +206,38 @@ mod tests {
         ] {
             assert_eq!(normal_dir(written, W), normal, "{written}");
         }
+    }
+
+    /// `canonicalize` on Windows writes `\\?\C:\x` and `\\?\UNC\server\share`
+    /// for what a person writes `C:\x` and `\\server\share`: one directory,
+    /// whichever way it comes (an agent's `cwd`, a pasted path).
+    #[test]
+    fn a_verbatim_windows_path_is_its_plain_one() {
+        for (written, normal) in [
+            (r"\\?\UNC\server\share", r"\\server\share"),
+            (r"\\?\UNC\server\share\x\", r"\\server\share\x"),
+            (r"\\?\unc\server\share\x", r"\\server\share\x"),
+            (r"\\?\UNC\", r"\\"),
+            (r"\\?\C:\Users\u", r"C:\Users\u"),
+        ] {
+            assert_eq!(normal_dir(written, W), normal, "{written}");
+        }
+        for (verbatim, plain) in [
+            (r"\\?\C:\x", r"C:\x"),
+            (r"\\?\c:\X\y\", r"C:\x\y"),
+            (r"\\?\UNC\server\share", r"\\server\share"),
+            (r"\\?\UNC\Server\Share\x", r"\\server\share\X"),
+            (r"\\?\UNC\server\share\x", r"\\server\share\x\"),
+        ] {
+            assert!(same_dir(verbatim, plain, W), "{verbatim} and {plain}");
+            assert!(same_dir(plain, verbatim, W), "{plain} and {verbatim}");
+        }
+        assert!(!same_dir(r"\\?\UNC\server\share", r"\\server\other", W));
+        assert!(!same_dir(r"\\?\UNC\server\share", r"C:\server\share", W));
+        assert_eq!(dir_within(r"\\?\UNC\server\share\x\y", r"\\server\share", W).as_deref(), Some(r"x\y"));
+        assert_eq!(dir_within(r"\\?\C:\Users\u\src", r"C:\Users\u", W).as_deref(), Some("src"));
+        // Not Windows text: a Linux path is its own.
+        assert_eq!(normal_dir(r"\\?\UNC\server\share", P), r"\\?\UNC\server\share");
     }
 
     #[test]

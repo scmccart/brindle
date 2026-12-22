@@ -323,7 +323,11 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("agent_cancel", Some("Stop Agent Turn"), || Box::new(AgentCancel)),
     ("agent_unqueue", Some("Remove Queued Prompt"), || Box::new(AgentUnqueue)),
     ("agent_resend", Some("Send Held Prompt Again"), || Box::new(AgentResend)),
-    ("agent_continue", Some("Continue This Conversation"), || Box::new(AgentContinue)),
+    // Restarts a stopped agent on its conversation; listed only then
+    // (`PaletteFacts::agent_continue`), as its old name, "Continue This
+    // Conversation", said nothing of the restart (OpenSpec change
+    // `agents-resume-asks-directory`, decision 6).
+    ("agent_continue", Some("Restart Agent and Continue"), || Box::new(AgentContinue)),
     ("agent_conversations", Some("Agent Conversations…"), || Box::new(AgentConversations)),
     ("agent_options", Some("Agent Options…"), || Box::new(AgentOptions)),
     ("agent_rewind", Some("Rewind Agent Conversation…"), || Box::new(AgentRewind)),
@@ -505,6 +509,10 @@ pub struct PaletteFacts {
     /// listed only then.
     pub agent_rewind: bool,
     pub agent_fork: bool,
+    /// The active agent zone's stopped agent has a conversation it can
+    /// continue (OpenSpec change `agents-resume-asks-directory`, decision
+    /// 6): Restart Agent and Continue is listed only then.
+    pub agent_continue: bool,
     /// The active agent zone shows a subagent, holds a subagent, has a
     /// task it can stop, and has a goal that takes each action (OpenSpec
     /// change `agents-air-background-work`, decisions 10, 12 and 13): Back
@@ -602,6 +610,7 @@ pub fn palette_lists(action: &dyn Action, facts: PaletteFacts) -> bool {
         None if action.partial_eq(&ToggleAgentPlan) || action.partial_eq(&AgentDismissPlan) => facts.agent_plans,
         None if action.partial_eq(&AgentRewind) => facts.agent_rewind,
         None if action.partial_eq(&AgentFork) => facts.agent_fork,
+        None if action.partial_eq(&AgentContinue) => facts.agent_continue,
         // Background work (OpenSpec change `agents-air-background-work`).
         None if action.partial_eq(&AgentBackToMain) => facts.agent_back,
         None if action.partial_eq(&AgentNextSubagent) || action.partial_eq(&AgentPreviousSubagent) => {
@@ -1005,6 +1014,7 @@ mod tests {
             agent_plans: true,
             agent_rewind: true,
             agent_fork: true,
+            agent_continue: true,
             agent_back: true,
             agent_subagents: true,
             agent_stop_task: true,
@@ -1782,7 +1792,7 @@ mod tests {
             "Stop Agent Turn",
             "Remove Queued Prompt",
             "Send Held Prompt Again",
-            "Continue This Conversation",
+            "Restart Agent and Continue",
             "Agent Conversations…",
             "Continue Agent Conversation…",
             "Copy Queued Prompt",
@@ -1813,8 +1823,9 @@ mod tests {
     /// The conversations commands (`agents-session-list` 5.1): in a shell
     /// Continue Agent Conversation… alone (Agent Conversations… is the agent
     /// zone's, so not available there); in an agent zone both, beside
-    /// Continue This Conversation; neither without an agent profile; no
-    /// default keys.
+    /// Restart Agent and Continue, which is there only while the zone's
+    /// stopped agent can continue (`agents-resume-asks-directory`, 1.3);
+    /// neither without an agent profile; no default keys.
     #[test]
     fn the_conversations_commands_are_listed_where_they_act() {
         use std::any::TypeId;
@@ -1832,7 +1843,13 @@ mod tests {
         assert_eq!(listed(both_kinds(PaletteZone::Terminal), &workspace), ["Continue Agent Conversation…"]);
         assert_eq!(
             listed(both_kinds(PaletteZone::Agent), &agent_zone),
-            ["Continue Agent Conversation…", "Continue This Conversation", "Agent Conversations…"]
+            ["Continue Agent Conversation…", "Restart Agent and Continue", "Agent Conversations…"]
+        );
+        let running = PaletteFacts { agent_continue: false, ..both_kinds(PaletteZone::Agent) };
+        assert_eq!(
+            listed(running, &agent_zone),
+            ["Continue Agent Conversation…", "Agent Conversations…"],
+            "Restart Agent and Continue only with something to continue"
         );
         let no_agent = PaletteFacts { agent_profiles: false, ..both_kinds(PaletteZone::Terminal) };
         assert!(listed(no_agent, &agent_zone).iter().all(|l| !l.contains("Agent Conversation")), "neither");
