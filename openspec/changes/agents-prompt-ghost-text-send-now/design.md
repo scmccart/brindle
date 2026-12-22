@@ -12,10 +12,10 @@ What the adapters do, read from their source (Claude 0.119.0, Codex 2.12.0) and 
 | --- | --- | --- |
 | Claude, 0.112.0 on | yes | `injected`; `promptRequired` with the opt-in and no running turn; an error for a gone session |
 | Codex, 2.12.0 to 2.14.0 | yes | `injected`; `promptRequired` also while it compacts, reviews, or cancels; errors, such as an image to a text-only model |
-| Copilot | 1.0.125 and 1.0.127 yes, 1.0.124 and older no | 1.0.127 captured: `injected` mid-turn; `promptRequired` with no running turn |
+| Copilot | 1.0.125 on yes, 1.0.124 and older no | source not read; 1.0.129 captured: `injected` mid-turn. Its idle answer isn't captured |
 | Antigravity | no | none |
 
-Task 0.1's captures (`*-steering*.log`, Claude 0.119.2, Codex 2.17.0, Copilot 1.0.127) agree: `injected` mid-turn for all three and with a Claude permission request open; `promptRequired` (`reason: "noRunningTurn"`) for Claude idle and for Codex while it compacts. Each injected message was answered in the same turn.
+Task 0.1's captures (`*-steering*.log`, Claude 0.119.2, Codex 2.17.0, Copilot 1.0.129) agree: `injected` mid-turn for all three and with a Claude permission request open, which stays open; `promptRequired` (`reason: "noRunningTurn"`) for Claude idle and for Codex while it compacts, though Codex's `/compact` prompt is unanswered. Each injected message was answered in the same turn, in the same `session/prompt` answer, and no agent echoed it as a user message.
 
 Claude takes the message at its next tool boundary, and with a permission request or question open, only once the running cycle ends. It drops the message's echo, so Brindle writes the user entry.
 

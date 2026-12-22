@@ -4,7 +4,7 @@ Never run `cargo fmt`. No `_ =>` arm on a Brindle enum. Agents never run a real 
 
 ## 0. Capture
 
-- [ ] 0.1 Ask the brindle-windows session for captures of `_session/steering` with `idleBehavior: "promptRequired"`: Claude mid-turn, with a permission open, and idle; Codex mid-turn and while compacting; Copilot 1.0.127 mid-turn. Verify: scrubbed fixtures are in `remote-agent/tests/fixtures/acp/`, and design.md's table is corrected where they differ.
+- [x] 0.1 Ask the brindle-windows session for captures of `_session/steering` with `idleBehavior: "promptRequired"`: Claude mid-turn, with a permission open, and idle; Codex mid-turn and while compacting; Copilot 1.0.127 (it reported 1.0.129) mid-turn. Verify: scrubbed fixtures are in `remote-agent/tests/fixtures/acp/`, and design.md's table is corrected where they differ.
 
 ## 1. Shared contracts
 
