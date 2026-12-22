@@ -133,7 +133,9 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions { title: Some(title.clone()), ..Default::default() }),
-                window_min_size: Some(WINDOW_SIZE),
+                // The checks know where the edges are; to browse, the window
+                // may narrow below the sidebar's 768px, where it is a sheet.
+                window_min_size: Some(if check { WINDOW_SIZE } else { size(px(360.), px(480.)) }),
                 ..Default::default()
             },
             move |window, cx| cx.new(|cx| Gallery::new(start, window, cx)),

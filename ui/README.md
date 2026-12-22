@@ -2097,53 +2097,65 @@ for ended sessions and orphaned tabs always run.
 ## Gallery
 
 ```sh
-cargo run -p brindle-ui --example gallery              # every component, light and dark
-cargo run -p brindle-ui --example gallery -- --check   # the spec's scenarios, from inside the app
+cargo run -p brindle-ui --example gallery                     # opens on the first page
+cargo run -p brindle-ui --example gallery -- --page button    # opens on a page, by its slug
+cargo run -p brindle-ui --example gallery -- --check          # every page's checks, from inside the app
+cargo run -p brindle-ui --example gallery -- --check --page button   # only that page's checks
 ```
 
-The gallery shows every component in every variant and size, with a dark
-toggle, dialogs (one that refuses to be dismissed), popovers in each window
-corner, selects and command lists inline, in a dialog and in a popover,
-a context menu target and two dropdown menus (one with descriptions and
-shortcuts, one of forty items that scrolls), toggles in each variant and
-size, buttons and a plain element with tooltips (beside the tooltip's
-look drawn in place), and pill tab lists: one with a disabled trigger, a
-plain one, a strip above a panel in the active tab's colours (closable,
-reorderable triggers in their own colours with an icon, status and bell
-dots, tooltips and a long title cut at the maximum width), a crowded
-strip whose triggers shrink to their minimum and the long title alone in a
-list of its own (`tab-trigger-long-label-at-maximum-width` checks the list
-is the maximum and its padding wide), and cards: the default look
-with a header, two in a terminal's colours on a surround of their own (one
-with its title muted), a headerless one whose content paints a square
-background to its corners, and a pair without and with the ring, and the
-AI elements: a conversation (messages on both sides, one in three parts,
-tool rows, copy actions on hover) in a message scroller over a prompt input
-whose submits join it, and beside them a reasoning block, tool rows in
-three states, a loader and a shimmer moved 10 times a second (still under
-`--check`), a destructive permission confirmation, an answered one and the
-two alerts, and a response
-in an agent's bubble with every block kind (headings, every inline style,
-links with and without tooltips, nested numbered and bulleted lists, task
-marks, a quote, a labelled and an unlabelled code block, a rule, a table
-with each alignment and a short row, an image's text), selectable within
-one text (a drag, or a double click for a word, as an agent zone's first
-step: `response-texts-record-for-selection-and-a-drag-selects` checks its
-texts are recorded and, on Windows, that a drag selects), beside a code
-block on its own, and under it a table drawn in three pieces; and a
-`table::Table` (G30) with a header, a body row holding an outline badge,
-a short row, a footer and a caption; and a Sidebar page (`ui-sidebar`): an
-interactive sidebar collapsing to icons (its trigger and rail, a labelled
-group with an action, items with an action shown on hover, a badge, a
-collapsible sub-menu and skeletons, a collapsible group, and the inset's
-header and content), the floating, inset, right, icon-collapsed,
-off-canvas-collapsed and non-collapsible ones beside it, and a Collapsible
-on its own. Its checks are `sidebar-trigger-asks-for-the-toggled-state-on-space-and-enter`,
-`sidebar-tab-walks-the-menu-and-activates-nothing`,
-`sidebar-group-label-and-menu-button-open-their-collapsibles-by-keyboard`,
-and (Windows only, from the window's pixels)
-`sidebar-rail-shows-its-tooltip-and-a-press-under-it-still-toggles` and
-`sidebar-collapsed-to-icons-shows-a-menu-buttons-tooltip`.
+Without the fontconfig development package, `-p brindle-ui` alone fails to
+build: build with `cargo build -p brindle-ui -p brindle --example gallery`
+(`-p brindle` turns on the `dlopen` feature the workspace builds with) and
+run `target/debug/examples/gallery` with the same arguments.
+
+The gallery is one page per component behind a `Sidebar` (the `ui-sidebar`
+component the settings tab uses), grouped as the reference's docs group
+them: **Components** (alphabetical by title), **AI Elements** (in the order
+of its docs index), and **Brindle** (the parts with no counterpart: icons,
+the table, theme scopes). A group's label collapses it, the header's trigger
+and the rail (or ctrl-shift-b) collapse the sidebar to icons, a narrow
+window turns it into a sheet, and the inset's header holds the trigger and a
+breadcrumb, `Group › Page`. Only the selected page is drawn, and the dark
+switch is in the sidebar's footer. Each page shows one component in every
+variant and size with the demo state its checks need: for example the
+Dialog page has a dialog that refuses to be dismissed, the Popover page a
+popover in each corner, the Tabs page its tab lists (a strip with closable,
+reorderable triggers, a crowded list, the long title alone), the Response
+page a response with every block kind beside a code block, and the Sidebar
+page an interactive sidebar (its search input, group action, item actions,
+badge, sub-menu, skeletons, a collapsible group, and the inset) with every
+variant on both sides beside it.
+
+A page with no demo of its own shows its component inside another's: Prompt
+Input, Suggestion, Message, Message Scroller and Textarea on Conversation,
+Shimmer on Spinner, and Badge, Skeleton, Diff and the menu pieces where they
+are used. The module list in `ui/src/components/mod.rs` is read by a unit
+test, which fails for a component no page shows and not on its list of
+exceptions (`hover_card`, `input_group`, `scroll_bar` and `choice_preview`
+have no demo yet).
+
+The code is `ui/examples/gallery/`:
+
+- `catalogue.rs`: `Page`, `Group`, `catalogue()`, and each page's title, slug
+  (what `--page` takes), docs URL and the component modules it shows.
+- `nav.rs`: the sidebar layout, the `OpenPage` action a sidebar item
+  dispatches, and the gallery's own ctrl-shift-b binding.
+- `cli.rs`: the command line (`--check`, `--page NAME`). An unknown NAME
+  prints the slugs and exits with status 2.
+- `pages/<slug>.rs`: one module per page, with its section of the page, its
+  demo state and its checks; `pages/body.rs` picks the selected page's body
+  and its Tab stops.
+- `check.rs` and `registry.rs`: the checker, and every check registered with
+  its page.
+
+**A check names its page.** In `registry.rs` each check is a
+`case!("check-name", Page, check_fn)`; the runner opens that page first, by
+dispatching `OpenPage(page)` as a press on the page's sidebar item does,
+then runs the check, which finds its controls drawn. A check that has to
+look at another page opens it itself (`c.open_page(page)`). Check names are
+stable. Besides each page's own, `every-page-draws` opens every page in turn
+and `sidebar-item-opens-its-page` chooses an item (by Enter, and on Windows
+by a pointer press) and reads the page it opened.
 
 `--check` drives the scenarios of the `ui-components` spec (the Verify
 clauses of the change's tasks 4.x and 5.1–5.7) and prints one `ok NAME`,
@@ -2151,9 +2163,15 @@ clauses of the change's tasks 4.x and 5.1–5.7) and prints one `ok NAME`,
 any failed, the app panicked or the run hung. Key presses go through gpui's
 own key dispatch (`Window::dispatch_keystroke`); key releases and pointer
 presses are posted as messages to the gallery's own window on Windows
-(nothing is injected into the desktop) and skipped on other platforms. Both
-commands open a window on the desktop, so ask before running them on a
-machine someone is using.
+(nothing is injected into the desktop) and skipped on other platforms.
+Headless, under `scripts/with-xvfb`, no window opens on the desktop:
+
+```sh
+scripts/with-xvfb target/debug/examples/gallery --check
+```
+
+Without it the commands open a window on the desktop, so ask before running
+them on a machine someone is using.
 
 ## Testing
 
