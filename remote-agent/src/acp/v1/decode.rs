@@ -2621,7 +2621,7 @@ fn current_mode(update: &Value) -> Result<Update, BadParams> {
 /// `u64`, else the update is malformed; `cost` kept by no key, cleared by
 /// `null` and set by `{amount, currency}` (a number and a string, and no
 /// other key); every other key, and a `cost` of another shape, kept as
-/// sent in `rest`.
+/// sent in `rest`, the model's id there read too ([`model_ran`]).
 fn usage(update: Value) -> Result<UsageUpdate, BadParams> {
     let mut rest = match update {
         Value::Object(map) => map,
@@ -2655,7 +2655,20 @@ fn usage(update: Value) -> Result<UsageUpdate, BadParams> {
             None => Patch::Keep,
         },
     };
-    Ok(UsageUpdate { usage, cost, rest })
+    let model = model_ran(&rest);
+    Ok(UsageUpdate { usage, cost, model, rest })
+}
+
+/// The model a `usage_update` says the agent ran, by its full id:
+/// claude-agent-acp's `_meta["_claude/model"]`, on every cost it sends
+/// (OpenSpec change `agents-billing-plan`, decision 11). The agent's text,
+/// so it is taken only when it can name a ledger's row whole: not blank, no
+/// control character, and at most [`MAX_TEXT`](crate::usage::MAX_TEXT)
+/// bytes. Anything else is no id, and never makes the update malformed.
+fn model_ran(update: &Map<String, Value>) -> Option<String> {
+    let model = update.get("_meta")?.get("_claude/model")?.as_str()?.trim();
+    let kept = !model.is_empty() && model.len() <= crate::usage::MAX_TEXT && !model.chars().any(char::is_control);
+    kept.then(|| model.to_owned())
 }
 
 /// ACP's `Cost`, `{amount, currency}` with nothing else, else `None`.
@@ -5336,6 +5349,79 @@ pub(crate) mod tests {
         }
     }
 
+    /// `agents-billing-plan`, decision 11: the id beside a cost is read,
+    /// bounded, and stays in the rest as sent; what isn't one is none, and
+    /// the cost and the counts are read all the same.
+    #[test]
+    fn a_usage_update_names_the_model_that_ran() {
+        let read = |meta: Value| {
+            let update = json!({"sessionUpdate": "usage_update", "used": 1, "size": 2,
+                "cost": {"amount": 0.25, "currency": "USD"}, "_meta": meta});
+            match session_update(json!({"sessionId": "s", "update": update})).map(|read| read.update) {
+                Ok(Update::Usage(update)) => {
+                    assert!(matches!(update.cost, Patch::Set(_)), "{meta}");
+                    assert_eq!((update.usage, update.rest.get("_meta")), (ContextUsage { used: 1, size: 2 }, Some(&meta)));
+                    update.model
+                }
+                other => panic!("{meta} made the update malformed: {other:?}"),
+            }
+        };
+        assert_eq!(read(json!({"_claude/model": "claude-opus-5-5"})).as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(read(json!({"_claude/model": " claude-opus-5-5 "})).as_deref(), Some("claude-opus-5-5"));
+        let longest = "m".repeat(crate::usage::MAX_TEXT);
+        assert_eq!(read(json!({"_claude/model": longest})), Some(longest));
+        for odd in [
+            json!({}),
+            json!(null),
+            json!("claude-opus-5-5"),
+            json!([{"_claude/model": "claude-opus-5-5"}]),
+            json!({"_claude/model": null}),
+            json!({"_claude/model": ""}),
+            json!({"_claude/model": " \t"}),
+            json!({"_claude/model": 5}),
+            json!({"_claude/model": ["claude-opus-5-5"]}),
+            json!({"_claude/model": {"id": "claude-opus-5-5"}}),
+            json!({"_claude/model": "claude\nopus"}),
+            json!({"_claude/model": "m".repeat(crate::usage::MAX_TEXT + 1)}),
+        ] {
+            assert_eq!(read(odd.clone()), None, "{odd}");
+        }
+    }
+
+    /// Every cost claude-agent-acp sent in a capture names its model, by an
+    /// id the picker doesn't show.
+    #[test]
+    fn the_captured_costs_name_their_model() {
+        const LOGS: [&str; 5] = [
+            include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.112.0-list.log"),
+            include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.113.0-usage-cost.log"),
+            include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-plan.log"),
+            include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-usage-cost.log"),
+            include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent-parallel.log"),
+        ];
+        let mut models: Vec<Vec<String>> = Vec::new();
+        for log in LOGS {
+            let sent = log.lines().filter_map(|line| line.strip_prefix("a>c\t"));
+            let updates = sent.filter(|line| line.contains("usage_update")).filter_map(|line| match decode(line.as_bytes()) {
+                Ok(Message::Notification { params, .. }) => session_update(params).ok().map(|read| read.update),
+                _ => None,
+            });
+            let costs = updates.filter_map(|update| match update {
+                Update::Usage(UsageUpdate { cost: Patch::Set(_), model, .. }) => Some(model.expect("a cost names its model")),
+                _ => None,
+            });
+            models.push(costs.collect());
+        }
+        let each = |model: &str, count: usize| vec![model.to_owned(); count];
+        assert_eq!(models, [
+            each("claude-haiku-5-5", 2),
+            each("claude-sonnet-5-5", 3),
+            each("claude-sonnet-5-5", 2),
+            each("claude-opus-5-5", 2),
+            each("claude-opus-5-5", 5),
+        ]);
+    }
+
     #[test]
     fn a_usage_update_needs_whole_numbers_and_keeps_its_cost_and_every_other_key() {
         let read = |update: Value| {
@@ -5347,6 +5433,7 @@ pub(crate) mod tests {
             Ok(Update::Usage(UsageUpdate {
                 usage: ContextUsage { used, size },
                 cost,
+                model: None,
                 rest: object(rest),
             }))
         };

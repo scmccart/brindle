@@ -60,6 +60,29 @@ The ledger SHALL keep each cost under how the agent process that reported it was
 - **WHEN** a profile sets `billing = "api"` and its agent reports a subscription login and a cost of 0.05 USD
 - **THEN** the ledger holds 0.05 USD billed
 
+### Requirement: A cost is counted on the model that came with it
+The ledger SHALL count a reported cost on the row of the model the agent names in the same message, by its full id. A cost that names none, or names one that is blank, too long or not text, SHALL be counted on the model chosen in the session, and the message SHALL still be read. When a running total names another model than before, each model SHALL have what was added while it was named, and the conversation's own total SHALL stay the agent's. A cost already counted SHALL keep its row.
+
+#### Scenario: One model
+- **WHEN** a Claude session set to `opus` reports costs of 0.10 USD and then 0.22 USD in one turn, both naming `claude-opus-5-5`, and the answer lists that model's tokens
+- **THEN** one row, `claude-opus-5-5`, holds the turn, its tokens and 0.22 USD, and there is no `opus` row
+
+#### Scenario: A helper model
+- **WHEN** a turn's cost of 0.23 USD names `claude-opus-5-5` and its answer lists tokens for that model and for `claude-haiku-5-5`
+- **THEN** the `claude-opus-5-5` row holds the 0.23 USD, and the `claude-haiku-5-5` row its tokens and no cost
+
+#### Scenario: A model changed
+- **WHEN** an agent process reports a cost of 0.20 USD naming `claude-opus-5-5`, then 0.25 USD naming `claude-sonnet-5-5`
+- **THEN** the ledger holds 0.20 USD for `claude-opus-5-5` and 0.05 USD for `claude-sonnet-5-5`, 0.25 USD for the conversation
+
+#### Scenario: A total that falls after a change
+- **WHEN** that process then reports 0.22 USD, naming either model
+- **THEN** the ledger holds 0.20 USD for `claude-opus-5-5` and 0.02 USD for `claude-sonnet-5-5`
+
+#### Scenario: No model named
+- **WHEN** a session set to `opus` reports a cost of 0.05 USD that names no model
+- **THEN** the ledger holds 0.05 USD on the `opus` row
+
 ### Requirement: A client reads a host's ledger for a span of days
 A client SHALL be able to ask for the ledger's totals from one UTC day to another, both included. A row merged for a month SHALL count only when the span holds its whole month.
 

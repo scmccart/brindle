@@ -146,6 +146,36 @@ fn billing_an_api_keys_cost_is_billed_and_a_subscriptions_is_kept_apart() {
     assert_names_no_one(&dir, &mut client, &sessions);
 }
 
+/// Specs "One model" and "A helper model": a cost and the tokens of the
+/// model it names are on one row, and the helper's tokens on its own.
+#[test]
+fn billing_a_cost_is_on_the_row_of_the_model_it_names() {
+    let (mut dir, mut client) = agent_core("billing-model", &[]);
+    let mut script = logged_in(&dir, "billing-model", "s1", &api_key());
+    let spent_on = json!({"sessionUpdate": "usage_update", "used": 48554, "size": 1_000_000,
+        "cost": {"amount": 0.23, "currency": "USD"}, "_meta": {"_claude/model": "claude-opus-5-5"}});
+    let models = json!([{"model": "claude-haiku-5-5", "token_count": {"outputTokens": 10}},
+        {"model": "claude-opus-5-5", "token_count": {"outputTokens": 900}}]);
+    let answer = json!({"stopReason": "end_turn", "_meta": {"quota": {"model_usage": models}}});
+    script.step("expect session/prompt").step(update_in("s1", spent_on)).step(said("ok")).step(format!("respond {answer}"));
+    let (id, _) = spawned(&mut client, &mut dir, profiled(&script.write(), "Claude"));
+    client.transcript_until(id, "is ready", ready);
+    client.prompt(id, "hi").unwrap();
+    client.transcript_until(id, "has its turn and its total", |log| ended(1)(log) && !spent(log).is_empty());
+    let rows: Vec<_> = ledger(&mut client)
+        .rows
+        .iter()
+        .map(|row| (row.model.clone().unwrap_or_default(), row.figures.output, row.figures.turns, row.figures.billed.get("USD").copied()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("claude-haiku-5-5".to_owned(), Some(10), None, None),
+            ("claude-opus-5-5".to_owned(), Some(900), Some(1), Some(230_000_000)),
+        ]
+    );
+}
+
 /// Specs "The profile decides" and "Set by the profile": `billing` counts
 /// over what the agent reports, and where it reports nothing.
 #[test]

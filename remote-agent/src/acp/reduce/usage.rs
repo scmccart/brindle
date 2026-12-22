@@ -94,10 +94,17 @@ impl Step<'_> {
 
     /// A `usage_update` changed the conversation from `before` to `after`
     /// (their `details`): its typed cost when that changed, paid for as the
-    /// session's agent is now (`agents-billing-plan`, decision 3), and Claude's
-    /// rate limits when they changed. Nothing during a load's replay: the
-    /// replayed figures are an earlier process's.
-    pub(super) fn report_usage_update(&mut self, before: &brindle_transcript::Conversation, after: &brindle_transcript::Conversation) {
+    /// session's agent is now (`agents-billing-plan`, decision 3) and on the
+    /// row of `model`, the one the update names, else the model option's
+    /// value (decision 11), and Claude's rate limits when they changed.
+    /// Nothing during a load's replay: the replayed figures are an earlier
+    /// process's.
+    pub(super) fn report_usage_update(
+        &mut self,
+        before: &brindle_transcript::Conversation,
+        after: &brindle_transcript::Conversation,
+        model: Option<String>,
+    ) {
         if self.replaying() {
             return;
         }
@@ -107,7 +114,8 @@ impl Step<'_> {
             && let Some(kind) = usage::kind_of(self.s.files_source, Reported::Cost).kind(self.s.usage.run)
         {
             let billing = usage::billing_of(self.s.usage.billing, self.s.login.as_ref());
-            self.report(self.option_model(), Scope::Whole, kind, Counted::Cost { currency, nano, billing });
+            let model = model.or_else(|| self.option_model());
+            self.report(model, Scope::Whole, kind, Counted::Cost { currency, nano, billing });
         }
         let limits = |conversation: &brindle_transcript::Conversation| {
             conversation.details.usage.get("_meta").and_then(|meta| meta.get("_claude/rateLimit")).cloned()
@@ -540,6 +548,89 @@ mod tests {
         let reports = figures_reports(&out);
         assert_eq!(reports.len(), 1);
         assert_eq!(counts(reports[0]), &turn());
+    }
+
+    const COST_MODELS: &str = include_str!("../../../tests/fixtures/acp/claude-cost-models-reconstructed.json");
+
+    /// A model's row: its id, output tokens, turns, and cost in hundredths
+    /// of a dollar.
+    type ModelRow = (String, Option<u64>, Option<u64>, Option<u64>);
+
+    /// The ledger's rows after the turns of `COST_MODELS`' `sequence`, the
+    /// picker showing `opt-model` throughout. The conversation's own total
+    /// is checked against the last cost sent.
+    fn rows_after(sequence: &str) -> Vec<ModelRow> {
+        use crate::usage::fold::Ledger;
+        use crate::usage::query::Listing;
+        use crate::usage::{Day, Span};
+
+        let all: Value = brindle_remote_protocol::serde_json::from_str(COST_MODELS).expect("the fixture");
+        let mut agent = named("@agentclientprotocol/claude-agent-acp", json!({}));
+        let mut ledger = Ledger::default();
+        let mut count = |out: Output| {
+            for report in out.usage {
+                ledger.apply(report, Day::new(20_800));
+            }
+        };
+        let mut total = 0;
+        for turn in all[sequence].as_array().expect("a sequence") {
+            let id = agent.turn("hi");
+            for sent in turn["updates"].as_array().expect("the updates") {
+                count(agent.feed(&update(sent.clone())));
+                let cost = sent["cost"]["amount"].as_f64().map(|amount| (amount * 100.).round() as u64);
+                total = cost.unwrap_or(total);
+            }
+            let models: Vec<Value> = turn["models"]
+                .as_object()
+                .expect("the models")
+                .iter()
+                .map(|(model, output)| json!({"model": model, "token_count": {"outputTokens": output}}))
+                .collect();
+            count(agent.feed(&result(id, json!({"stopReason": "end_turn", "_meta": {"quota": {"model_usage": models}}}))));
+        }
+        const CENT: u64 = 10_000_000;
+        let spent = ledger.conversation_cost("@agentclientprotocol/claude-agent-acp", "s1");
+        assert_eq!(spent.iter().map(|cost| cost.nano.get()).collect::<Vec<_>>(), [total * CENT], "{sequence}'s own total");
+        let rows = ledger.query(Span::default(), Listing::Totals).rows;
+        rows.into_iter()
+            .map(|row| {
+                let cost = row.figures.cost.get("USD").map(|nano| nano / CENT);
+                (row.model.unwrap_or_default(), row.figures.output, row.figures.turns, cost)
+            })
+            .collect()
+    }
+
+    /// `agents-billing-plan`, decision 11, the spec's "One model", "A helper
+    /// model", "A model changed" and "No model named": a cost is on the row
+    /// of the model that came with it, each model has what was added while
+    /// it was named, and the conversation's own total is the agent's.
+    #[test]
+    fn a_cost_is_on_the_row_of_the_model_it_names() {
+        let row = |model: &str, output, turns, cost| (model.to_owned(), output, turns, cost);
+        let (opus, sonnet, haiku) = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5");
+        // Two costs in one turn.
+        assert_eq!(rows_after("one_model"), [row(opus, Some(900), Some(1), Some(22))]);
+        // The helper's part can't be told from the turn's one amount.
+        assert_eq!(rows_after("helper_model"), [
+            row(haiku, Some(10), None, None),
+            row(opus, Some(1700), Some(2), Some(45)),
+        ]);
+        // 0.20, then 0.05 more in two costs, then 0.15 more.
+        assert_eq!(rows_after("changed_model"), [
+            row(opus, Some(1500), Some(2), Some(35)),
+            row(sonnet, Some(700), Some(1), Some(5)),
+        ]);
+        // 0.20 and 0.10, less 0.04 and 0.11: the newest goes back first,
+        // whichever model the lower total names.
+        assert_eq!(rows_after("falls_after_a_change"), [
+            row(opus, Some(900), Some(1), Some(15)),
+            row(sonnet, Some(700), Some(1), Some(0)),
+        ]);
+        // None, a blank one and a number: the picker's value, as before.
+        assert_eq!(rows_after("no_id"), [
+            row(opus, Some(900), Some(1), Some(15)),
+            row("opt-model", None, None, Some(8)),
+        ]);
     }
 
     /// A cost that changed is the run's running total; the same again is

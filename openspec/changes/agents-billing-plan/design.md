@@ -137,6 +137,24 @@ Both `agents-quota-status` and `agents-usage-antigravity` have landed. Top to bo
 
 gpui 0.3.0 has no table layout, a row must stay a box of its own (its line, its fill, its accessibility node), and an element learns its width only after its height is settled. So `column_tracks` (`ui/src/primitives/columns.rs`, pure) gives the decision as flex terms, a basis, a grow and a shrink factor and a floor, which every row shares, and a test holds the drawn columns to a browser's widths. Texts are measured when one of them, the font or the size changes, and a frame with the same ones only compares them (`process R14`). The sum's table has its own widths, so its columns no longer stand under a host's. This change touches none of the requirements those two added.
 
+### 11. Which model a cost is on (the user's idea, 2026-12-22)
+
+`agents-usage-ledger` decision 4 put a cost on the row of the session's `model` option, whose value for Claude is an alias (`opus`, `default`), while its answers list tokens by full id (`claude-opus-5-5`). So one model had two rows, one with the cost and one with the tokens. The start-up list doesn't tie the two: it gives `opus` the name "Opus 5.5" and no id.
+
+The cost message does. claude-agent-acp sends each cost as a `usage_update` of the session with `_meta["_claude/model"]`, the full id: on all 131 captured costs (0.112.0 to 0.117.1), always the selected model's, and in the 123 turns that had one, always the listed model with the most tokens. So nothing is mapped or guessed:
+
+- `model_ran` (`acp/v1/decode.rs`) reads the id into `UsageUpdate.model` (`ports R14`). It is the agent's text: taken when it is text, not blank, with no control character and within the ledger's 256 bytes, else none, and the update is read all the same (`railway R5`). It stays in the conversation's `details.usage` as sent.
+- The reducer reports the cost with that model, else the option's value as before. Only the message's own id counts, not an earlier one's, so a message without one is not given a model it didn't name.
+- The fold needs no change. A `RunTotal`'s last value is the process's whatever the model, so what a report adds goes to the model it names, and a fall takes back the newest amounts from the rows they are on.
+
+**A helper's cost** can't be told apart: Claude lists a second model in about half its turns (a small Haiku, a median 1.3% of the tokens), and the message has one amount. It is all on the main model's row, and the caption under a host's table says so, or the helper's dash would read as free.
+
+**Costs already counted** keep their rows, `opus` among them. Which model an alias meant when they were counted isn't in the file, and an alias moves when a new model comes out. A period that spans the update shows both rows, and "All time" keeps them.
+
+**Not seen in a capture:** a model changed between two turns of one agent process, and a subagent on another model than its session's. Either way each amount goes to the model its message names. Whether a subagent's cost names the subagent's model is asked for as a capture; the caption's "main model" would be wrong for it.
+
+Copilot has the same split for another reason: its answers name no model. That is `agents-usage-copilot-model`.
+
 ### Design system
 
 | Part | Follows | Difference |

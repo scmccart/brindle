@@ -385,10 +385,7 @@ fn host_parts(answer: &HostAnswer, shown: &HostParts) -> Vec<AnyElement> {
                         figures_row(("row", at), first, String::new(), &row.figures, columns)
                     }
                 });
-                let caption = match cost_note(columns) {
-                    Some(note) => format!("{} conversations followed. {note}", ledger.conversations),
-                    None => format!("{} conversations followed", ledger.conversations),
-                };
+                let caption = usage_model::totals_note(ledger.conversations, columns);
                 parts.push(
                     Table::new(("usage-table", ix), "Usage by profile, agent and model")
                         .header(TableHeader::new().row(head_row(columns)))

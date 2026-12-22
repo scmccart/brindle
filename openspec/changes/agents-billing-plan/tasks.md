@@ -40,6 +40,7 @@ Before starting:
 
 - [x] 6.1 Add manual checks to `docs/manual-checks/README.md`: a real Claude profile on an API key and one on a subscription, their costs in the right columns and in the zone, matching the Anthropic Console's usage page for the API key; "This month" and "Last month"; the conversations list over SSH. Verify by reading the steps against the built views.
 - [x] 6.2 Update `docs/code-map.md` (the login on the connection, `billing_of`, the cost buckets, month rows, conversations, the zone's total). Verify by reading it against the code.
+- [x] 6.3 Count a cost on the model named beside it (decision 11): `model_ran` in `acp/v1/decode.rs`, the reducer's cost report, and the caption under a host's table. Verify with unit tests of the id read from captured costs and of odd ones, of the ledger's rows after one model, a helper, a changed model, a fall after a change and no id, and with a real core's rows.
 
 ## 7. Integration
 

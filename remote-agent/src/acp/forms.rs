@@ -773,6 +773,10 @@ pub struct UsageUpdate {
     /// The session's cumulative cost: an amount and a currency, not yet
     /// bounded. One of another shape is in `rest`.
     pub cost: Patch<CostForm>,
+    /// The full id of the model the agent names as the one it ran, bounded,
+    /// which `rest` holds as sent too; none when it names none that can be
+    /// kept.
+    pub model: Option<String>,
     /// Every other key, as [`InfoUpdate::rest`].
     pub rest: Map<String, Value>,
 }

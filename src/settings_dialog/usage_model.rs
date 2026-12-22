@@ -1099,6 +1099,18 @@ pub fn cost_note(columns: &[Figure]) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
+/// What is said under a host's totals: how many conversations it follows,
+/// what the cost columns mean ([`cost_note`]), and, since its rows are per
+/// model, which of a turn's models a cost is on (`agents-billing-plan`,
+/// decision 11).
+pub fn totals_note(conversations: u32, columns: &[Figure]) -> String {
+    let followed = format!("{conversations} conversations followed");
+    match cost_note(columns) {
+        None => followed,
+        Some(costs) => format!("{followed}. {costs} A cost covers the whole turn, helper models included, on its main model's row."),
+    }
+}
+
 /// A report's time: `13:02 UTC` on `now`'s UTC day, else with its date,
 /// `2026-12-10 13:02 UTC`. UTC, as the section's days are.
 pub fn reported_label(at: EpochSeconds, now: EpochSeconds) -> String {
@@ -1882,6 +1894,16 @@ mod tests {
         assert_eq!(cell(Figure::Requests), same("12,345"));
         assert_eq!(cell(Figure::Turns), same("1,000"));
         assert_eq!(cell(Figure::Billed), same("$1234.56"));
+    }
+
+    /// `agents-billing-plan`, decision 11: under a host's totals, a table
+    /// with a cost says whose row it is on; one without says nothing of it.
+    #[test]
+    fn the_totals_note_says_which_models_row_a_cost_is_on() {
+        assert_eq!(totals_note(2, &[Figure::Input, Figure::Turns]), "2 conversations followed");
+        let note = totals_note(2, &[Figure::Input, Figure::Billed]);
+        assert!(note.starts_with("2 conversations followed. Billed is"), "{note}");
+        assert!(note.ends_with(" A cost covers the whole turn, helper models included, on its main model's row."), "{note}");
     }
 
     /// Under the conversations: what `Tokens` adds up, and a cost column

@@ -65,7 +65,7 @@ An agent profile's editor SHALL show a "Billing" choice of "Automatic", "Subscri
 - **THEN** the profile's table has no `billing` key
 
 ### Requirement: Usage section keeps billed cost apart from subscription cost
-The section SHALL show cost in separate columns, billed, a subscription's list price, and of unknown payment, never added together, in the rows and in the sum. It SHALL say that a subscription's cost is what the use would cost at list prices, and that billed cost is the agent's own estimate, the provider's invoice being the record.
+The section SHALL show cost in separate columns, billed, a subscription's list price, and of unknown payment, never added together, in the rows and in the sum. It SHALL say that a subscription's cost is what the use would cost at list prices, and that billed cost is the agent's own estimate, the provider's invoice being the record. Under a host's rows it SHALL also say that a cost covers the whole turn, helper models included, on its main model's row.
 
 #### Scenario: Both kinds
 - **WHEN** a host's ledger holds 0.42 USD billed for profile `Claude API` and 1.10 USD of subscription cost for profile `Claude`
