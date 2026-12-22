@@ -152,6 +152,16 @@ fn git_form(welcome: &client::Welcome) -> &'static str {
 }
 const GIT_FORMS: &[&str] = &["client::Welcome.git=true", "client::Welcome.git=false"];
 
+/// Whether a `WELCOME` says the core's home directory
+/// (`agents-remote-home-paths`).
+fn home_form(welcome: &client::Welcome) -> &'static str {
+    match welcome.home {
+        Some(_) => "client::Welcome.home=Some",
+        None => "client::Welcome.home=None",
+    }
+}
+const HOME_FORMS: &[&str] = &["client::Welcome.home=Some", "client::Welcome.home=None"];
+
 /// Whether a `GIT_STATUS` names the command its reads run
 /// (`agents-git-status`, the `[agent] git_command` key).
 fn git_command_form(status: &client::GitStatus) -> &'static str {
@@ -576,6 +586,7 @@ fn expected_forms() -> Vec<&'static str> {
         QUOTA_READ_FORMS,
         QUOTA_FAILED_FORMS,
         GIT_FORMS,
+        HOME_FORMS,
         GIT_COMMAND_FORMS,
         GIT_STATE_FORMS,
         HEAD_FORMS,
@@ -731,6 +742,7 @@ impl Step {
                     forms.push(background_form(welcome));
                     forms.push(quota_form(welcome));
                     forms.push(git_form(welcome));
+                    forms.push(home_form(welcome));
                 }
                 if let client::ToClient::Git(git) = message {
                     forms.extend(git_answer_forms(git));
@@ -1165,6 +1177,7 @@ fn welcome_2() -> Step {
         background: false,
         quota: false,
         git: false,
+        home: None,
     }))
 }
 
@@ -1194,6 +1207,7 @@ fn welcome() -> Step {
         background: false,
         quota: false,
         git: false,
+        home: None,
     }))
 }
 
@@ -1485,6 +1499,7 @@ fn transcripts() -> Vec<Transcript> {
                         background: false,
                         quota: false,
                         git: false,
+                        home: None,
                     })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(0)) })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(1)) })),
@@ -2441,6 +2456,7 @@ fn welcome_4_usage() -> Step {
         background: false,
         quota: false,
         git: false,
+        home: None,
     }))
 }
 
@@ -2592,6 +2608,7 @@ fn usage_transcripts() -> Vec<Transcript> {
                     background: false,
                     quota: false,
                     git: false,
+                    home: None,
                 })),
                 usage(2, None),
                 error(Some(2), None, "USAGE needs client protocol 4"),
@@ -2812,6 +2829,7 @@ fn welcome_4_quota() -> Step {
         background: true,
         quota: true,
         git: false,
+        home: None,
     }))
 }
 
@@ -2876,7 +2894,15 @@ fn welcome_4_git() -> Step {
         background: true,
         quota: true,
         git: true,
+        home: None,
     }))
+}
+
+/// [`welcome_4_git`] from a core that says its home directory
+/// (`agents-remote-home-paths`).
+fn welcome_4_home(home: &str) -> Step {
+    let Step::CoreToClient(client::ToClient::Welcome(welcome)) = welcome_4_git() else { unreachable!("a WELCOME") };
+    s(client::ToClient::Welcome(client::Welcome { home: Some(home.into()), ..welcome }))
 }
 
 fn git_status(req: u64, dir: &str) -> Step {
@@ -3043,6 +3069,17 @@ fn git_transcripts() -> Vec<Transcript> {
                         ..git_repo(branch("main"), "/srv/app")
                     }),
                 ),
+            ],
+        },
+        Transcript {
+            name: "client-welcome-home",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 home directory: the core says in its WELCOME which directory it expands ~ with, and the client asks for git state by the full path.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_home("/home/u"),
+                git_status(1, "/home/u/src/api"),
+                git(Some(1), "/home/u/src/api", client::GitState::NotARepo),
             ],
         },
         Transcript {
@@ -3450,6 +3487,7 @@ fn reply_transcripts() -> Vec<Transcript> {
                     background: false,
                     quota: false,
                     git: false,
+                    home: None,
                 })),
                 reply(2, 2, 1, client::Reply::Skip),
                 error(Some(2), Some(2), "AGENT_REPLY needs client protocol 4"),
@@ -3494,6 +3532,7 @@ fn clear_transcripts() -> Vec<Transcript> {
                     background: false,
                     quota: false,
                     git: false,
+                    home: None,
                 })),
                 c(client::ToCore::SpawnAgent(client::SpawnAgent {
                     req: 1,
@@ -3558,6 +3597,7 @@ fn clear_transcripts() -> Vec<Transcript> {
                     background: false,
                     quota: false,
                     git: false,
+                    home: None,
                 })),
                 clear(2, 2),
                 error(Some(2), Some(2), "AGENT_CLEAR needs client protocol 4"),
@@ -3581,6 +3621,7 @@ fn welcome_4_manage() -> Step {
         background: false,
         quota: false,
         git: false,
+        home: None,
     }))
 }
 
@@ -3666,6 +3707,7 @@ fn welcome_4_background() -> Step {
         background: true,
         quota: false,
         git: false,
+        home: None,
     }))
 }
 
@@ -3836,6 +3878,7 @@ fn background_transcripts() -> Vec<Transcript> {
                     background: false,
                     quota: false,
                     git: false,
+                    home: None,
                 })),
                 watch(2, 2, Some(1)),
                 error(Some(2), Some(2), "AGENT_WATCH needs client protocol 4"),
@@ -4008,6 +4051,7 @@ fn manage_transcripts() -> Vec<Transcript> {
                     background: false,
                     quota: false,
                     git: false,
+                    home: None,
                 })),
                 rewind(2, 2, 3),
                 error(Some(2), Some(2), "AGENT_REWIND needs client protocol 4"),
@@ -4173,6 +4217,7 @@ fn air_transcripts() -> Vec<Transcript> {
                     background: false,
                     quota: false,
                     git: false,
+                    home: None,
                 })),
                 retry(2, 2, 1),
                 error(Some(2), Some(2), "AGENT_RETRY needs client protocol 4"),
@@ -4277,6 +4322,7 @@ fn plan_transcripts() -> Vec<Transcript> {
                     background: false,
                     quota: false,
                     git: false,
+                    home: None,
                 })),
                 dismiss_plan(2, 2, None),
                 error(Some(2), Some(2), "AGENT_DISMISS_PLAN needs client protocol 4"),
@@ -4741,6 +4787,7 @@ fn welcome_4_files() -> Step {
         background: false,
         quota: false,
         git: false,
+        home: None,
     }))
 }
 
@@ -4836,6 +4883,7 @@ fn file_search_transcripts() -> Vec<Transcript> {
                     background: false,
                     quota: false,
                     git: false,
+                    home: None,
                 })),
                 find(2, 2, "ma"),
                 error(Some(2), Some(2), "AGENT_FIND_FILES needs client protocol 4"),
@@ -4885,6 +4933,7 @@ fn welcome_4_dirs() -> Step {
         background: false,
         quota: false,
         git: false,
+        home: None,
     }))
 }
 
@@ -4954,6 +5003,7 @@ fn directory_transcripts() -> Vec<Transcript> {
                     background: false,
                     quota: false,
                     git: false,
+                    home: None,
                 })),
                 find_dirs(2, &["/home/u"], None),
                 error(Some(2), None, "FIND_DIRS needs client protocol 4"),
@@ -5140,6 +5190,7 @@ fn title_transcripts() -> Vec<Transcript> {
                     background: false,
                     quota: false,
                     git: false,
+                    home: None,
                 })),
                 set_title(2, 2, "Build"),
                 error(Some(2), Some(2), "AGENT_SET_TITLE needs client protocol 4"),
@@ -5416,6 +5467,7 @@ fn options_transcripts() -> Vec<Transcript> {
                     background: false,
                     quota: false,
                     git: false,
+                    home: None,
                 })),
                 set_option(2, 2, "mode", choice_value("plan")),
                 error(Some(2), Some(2), "AGENT_SET_OPTION needs client protocol 4"),
@@ -5788,6 +5840,7 @@ fn session_list_transcripts() -> Vec<Transcript> {
                     background: false,
                     quota: false,
                     git: false,
+                    home: None,
                 })),
                 list(2, 2, None),
                 error(Some(2), Some(2), "AGENT_LIST needs client protocol 4"),
@@ -5861,6 +5914,7 @@ fn welcome_4() -> Step {
         background: false,
         quota: false,
         git: false,
+        home: None,
     }))
 }
 
@@ -6149,6 +6203,7 @@ fn paging_transcripts() -> Vec<Transcript> {
                     background: false,
                     quota: false,
                     git: false,
+                    home: None,
                 })),
                 fetch(2, 2, 5, 262_144),
                 error(Some(2), Some(2), "AGENT_FETCH needs client protocol 4"),
@@ -6675,6 +6730,7 @@ fn agent_transcripts() -> Vec<Transcript> {
                     background: false,
                     quota: false,
                     git: false,
+                    home: None,
                 })),
                 c(client::ToCore::List(client::Request { req: 1 })),
                 s(client::ToClient::Sessions(client::Sessions {

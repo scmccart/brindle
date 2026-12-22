@@ -5,6 +5,7 @@
 //! whose length pauses the client's sessions.
 
 use std::io;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use brindle_remote_protocol::client::{self, ErrorMessage, Hello, ToClient, ToCore, Welcome};
@@ -15,6 +16,7 @@ use super::policy::{self, ClientOptions, Gated, Mark};
 use super::{Core, DEAD_CLIENT_READ_LIMIT, Source, log};
 use crate::server::conn::Conn;
 use crate::server::event_loop::{EventLoop, Interest, Token};
+use crate::server::platform;
 
 /// A connection must send `HELLO` within this long.
 const HELLO_LIMIT: Duration = Duration::from_secs(5);
@@ -195,6 +197,10 @@ impl<L: EventLoop> Core<L> {
         };
         let holder_protocols =
             policy::holder_protocols(self.holders.values().map(|holder| holder.protocol()));
+        // Read for each client and kept nowhere: what the finder expands
+        // `~` with. One that isn't Unicode can't be said.
+        let home = platform::files::home_directory();
+        let home = home.as_deref().and_then(Path::to_str);
         queue_or_log(
             &mut conn,
             &ToClient::Welcome(Welcome {
@@ -211,6 +217,7 @@ impl<L: EventLoop> Core<L> {
                 background: policy::offers_background(protocol),
                 quota: policy::offers_quota(protocol),
                 git: policy::offers_git(protocol),
+                home: policy::home_said(protocol, home, platform::pty::PATH_STYLE),
             }),
         );
         let ClientOptions {

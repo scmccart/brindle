@@ -1090,17 +1090,18 @@ impl RecentStore {
         self.dirs.for_host(host)
     }
 
-    /// An agent zone started in `dir` on `host`.
-    pub fn record(&mut self, host: &Host, dir: &str, style: PathStyle) {
-        if self.dirs.record(host, dir, style) {
+    /// An agent zone started in `dir` on `host`, whose home directory is
+    /// `home` as far as it is known ([`RecentDirs::record`]).
+    pub fn record(&mut self, host: &Host, dir: &str, home: Option<&str>, style: PathStyle) {
+        if self.dirs.record(host, dir, home, style) {
             self.dirty = true;
             self.touched = true;
         }
     }
 
     /// `dir` is gone, or was forgotten from the palette.
-    pub fn forget(&mut self, host: &Host, dir: &str, style: PathStyle) {
-        if self.dirs.forget(host, dir, style) {
+    pub fn forget(&mut self, host: &Host, dir: &str, home: Option<&str>, style: PathStyle) {
+        if self.dirs.forget(host, dir, home, style) {
             self.dirty = true;
             self.touched = true;
         }
@@ -1402,28 +1403,28 @@ mod recent_store_tests {
         assert_eq!(notice, None);
         assert_eq!(store.pending_write(), None);
         assert_eq!(store.final_write(), None, "nothing changed, nothing to write");
-        store.record(&Host::Local, "/a", PathStyle::Posix);
+        store.record(&Host::Local, "/a", None, PathStyle::Posix);
         let text = store.pending_write().expect("a change");
         assert!(text.contains("/a"));
         assert_eq!(store.pending_write(), None, "taken");
-        store.record(&Host::Local, "/a", PathStyle::Posix);
+        store.record(&Host::Local, "/a", None, PathStyle::Posix);
         assert_eq!(store.pending_write(), None, "no change");
         assert_eq!(store.final_write(), Some(text), "the quit writes what the tick took");
-        store.forget(&Host::Local, "/a", PathStyle::Posix);
+        store.forget(&Host::Local, "/a", None, PathStyle::Posix);
         assert!(store.pending_write().is_some());
     }
 
     #[test]
     fn only_the_owner_writes_and_a_newer_file_is_left_alone() {
         let (mut other, _) = RecentStore::load(None, false);
-        other.record(&Host::Local, "/a", PathStyle::Posix);
+        other.record(&Host::Local, "/a", None, PathStyle::Posix);
         assert_eq!((other.pending_write(), other.final_write()), (None, None));
 
         let dir = tmp("newer");
         std::fs::write(dir.join(recent_dirs::FILE_NAME), "version = 99\n").unwrap();
         let (mut newer, notice) = RecentStore::load(Some(&dir), true);
         assert!(notice.unwrap().contains("newer than this Brindle"));
-        newer.record(&Host::Local, "/a", PathStyle::Posix);
+        newer.record(&Host::Local, "/a", None, PathStyle::Posix);
         assert_eq!((newer.pending_write(), newer.final_write()), (None, None));
         assert_eq!(std::fs::read_to_string(dir.join(recent_dirs::FILE_NAME)).unwrap(), "version = 99\n");
         std::fs::remove_dir_all(&dir).ok();
@@ -1433,7 +1434,7 @@ mod recent_store_tests {
     fn a_list_is_read_back_and_a_bad_file_is_ignored_with_a_notice() {
         let dir = tmp("read");
         let (mut first, _) = RecentStore::load(Some(&dir), true);
-        first.record(&Host::Local, "/srv/app", PathStyle::Posix);
+        first.record(&Host::Local, "/srv/app", None, PathStyle::Posix);
         let file = StateFile::new(dir.clone(), recent_dirs::FILE_NAME);
         file.write(&first.pending_write().unwrap(), file.ticket()).unwrap();
         let (again, notice) = RecentStore::load(Some(&dir), true);

@@ -22,6 +22,7 @@ use crate::ids::TabId;
 use crate::palette_rows::PaletteGroup;
 use crate::picker::Palette;
 use crate::server::Host;
+use crate::server::homes::home_of;
 use crate::zone_view::{NewAgent, SplitAxis, ZoneSpec, ZoneStart, ZoneTreeView};
 
 use super::overlays::{OverlayKind, PaletteRole};
@@ -51,6 +52,15 @@ pub(super) struct ConversationsPalette {
     /// for its answer.
     tidying: Option<Tidying>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The directory a conversation `lister` listed is continued in: in full, as
+/// far as it is known ([`Agent::full_dir`]), since ACP ties a conversation to
+/// its directory's full path and the core sends on the one it is given
+/// (OpenSpec change `agents-remote-home-paths`, decision 4); else `dir`, the
+/// palette's, as it was written.
+fn listed_in(lister: &Entity<Agent>, dir: Option<PathBuf>, cx: &App) -> Option<PathBuf> {
+    lister.read(cx).full_dir(cx).map(PathBuf::from).or(dir)
 }
 
 /// What an archive, unarchive or rename the palette sent was for, which
@@ -223,9 +233,11 @@ impl Workspace {
                 return;
             }
         };
+        super::directory::learn_home(&host, cx);
+        let home = home_of(&host, cx);
         let facts = self.conversation_facts(cx);
         let local = crate::terminal::process::LOCAL_PATH_STYLE;
-        let (lister, chooser) = match lister_plan(&profile.name, &host, dir.as_deref(), from, &facts, local) {
+        let (lister, chooser) = match lister_plan(&profile.name, &host, dir.as_deref(), from, &facts, home.as_deref(), local) {
             Lister::Zone(at) => {
                 let Some(agent) = self.tab_zones(at.tab).and_then(|zones| zones.read(cx).agent_of(at.zone, cx)) else {
                     return;
@@ -242,7 +254,7 @@ impl Workspace {
             }
         };
         let mut model =
-            ConversationsModel::new(profile.name.clone(), Agent::dir_shown(&host, dir.as_deref()), chooser.is_some());
+            ConversationsModel::new(profile.name.clone(), Agent::dir_shown(&host, dir.as_deref(), cx), chooser.is_some());
         model.set_open(
             facts
                 .iter()
@@ -294,6 +306,19 @@ impl Workspace {
             | Overlay::CloseConfirm { .. }
             | Overlay::LinkConfirm { .. } => None,
         }
+    }
+
+    /// A host said its home directory (OpenSpec change
+    /// `agents-remote-home-paths`): an open conversations palette on it
+    /// names its directory from home.
+    pub(super) fn conversations_home_learned(&mut self, cx: &mut Context<Self>) {
+        let Some(palette) = self.conversations_palette() else { return };
+        palette.model.set_dir(Agent::dir_shown(&palette.host, palette.dir.as_deref(), cx));
+        let title = palette.model.title();
+        if let Some(view) = self.palette.view().cloned() {
+            view.update(cx, |view, cx| view.set_title(title, cx));
+        }
+        self.show_conversations(true, cx);
     }
 
     /// The lister's agent changed: once it can list, the first page is
@@ -597,7 +622,8 @@ impl Workspace {
             chooser.update(cx, |agent, cx| agent.choose(Some(id), cx));
             zones.update(cx, |zones, cx| zones.replace_agent(at.zone, chooser, window, cx));
         } else {
-            agent.update(cx, |agent, cx| agent.continue_listed(&id, cx));
+            let dir = listed_in(&palette.lister, palette.dir, cx);
+            agent.update(cx, |agent, cx| agent.continue_listed(&id, dir, cx));
         }
         self.show_zone(at, window, cx);
     }
@@ -608,7 +634,7 @@ impl Workspace {
     fn open_placed(&mut self, id: String, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         let Some(palette) = self.take_conversations() else { return };
         self.dismiss_overlay(window, cx);
-        let ConversationsPalette { profile, host, dir, from, chooser, .. } = *palette;
+        let ConversationsPalette { profile, host, dir, from, lister, chooser, .. } = *palette;
         let agent = match chooser {
             Some(chooser) => {
                 chooser.update(cx, |agent, cx| agent.choose(Some(id), cx));
@@ -618,7 +644,8 @@ impl Workspace {
                 // It brings the values it last had here
                 // (`agents-option-restore-fresh`, decision 3).
                 let kept = crate::session::AgentOptionsStore::brought(&host, &id, cx);
-                let request = NewAgent::Continuing { profile: profile.clone(), host: host.clone(), cwd: dir, conversation: id, kept };
+                let cwd = listed_in(&lister, dir, cx);
+                let request = NewAgent::Continuing { profile: profile.clone(), host: host.clone(), cwd, conversation: id, kept };
                 self.starts.agent(request, cx)
             }
         };

@@ -224,6 +224,13 @@ impl ChatModel {
         model
     }
 
+    /// The directory's shown form changed to `dir` (its host said its home
+    /// directory, OpenSpec change `agents-remote-home-paths`): the reasons
+    /// that name it from now on say so.
+    pub fn set_shown_dir(&mut self, dir: String) {
+        self.choosing.dir = dir;
+    }
+
     /// The zone's session was replaced by one starting a new conversation,
     /// or another listed one: the conversation it knew is no longer its
     /// own, so nothing continues it or titles the zone.
@@ -559,6 +566,15 @@ mod tests {
         assert_eq!(last.model.listed(4, page(&[])), ListDone::Nothing);
         assert_eq!(last.model.choosing_reason(), "no earlier conversation in ~/src/app");
         assert_eq!(last.model.listed(4, page(&[])), ListDone::Nothing, "answered already");
+        // A remote's directory as it was shown before its home was known
+        // (`agents-remote-home-paths`): the reason names it as shown now.
+        let mut far = Zone { shared: AgentShared::new(), model: ChatModel::choosing("Fake", None, None, "/home/u/src/app") };
+        far.model.session_running();
+        far.feed(&[choosing(None)]);
+        far.model.set_shown_dir("~/src/app".into());
+        far.model.sent(5, Sent::List(ListFor::Latest));
+        far.model.listed(5, page(&[]));
+        assert_eq!(far.model.choosing_reason(), "no earlier conversation in ~/src/app");
 
         let mut list = chooser(Some(LaunchChoice::List));
         assert_eq!(list.replay(&[choosing(None)]).choosing, None, "not from a replay");

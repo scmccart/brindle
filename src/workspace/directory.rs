@@ -20,8 +20,10 @@ use crate::config::{Profile, ProfileKind};
 use crate::ids::{TabId, ZoneId};
 use crate::palette_rows::PaletteGroup;
 use crate::picker::Palette;
-use crate::server::Host;
-use crate::server::client::{DirsError, shared};
+use crate::server::client::{DirsError, existing, shared};
+use crate::server::homes::{HostHomes, home_of};
+use crate::server::{Host, HostHome};
+use brindle_remote_protocol::client::Dirs;
 use crate::session::{AgentOptionsStore, RecentStore};
 use crate::start_dir::{Requested, remote_default};
 use crate::terminal::process::LOCAL_PATH_STYLE;
@@ -59,8 +61,14 @@ pub(super) fn record_dir(host: &Host, dir: &Path, cx: &mut App) {
         log::debug!("not recording {}: it isn't UTF-8", dir.display());
         return;
     };
-    let style = host.path_style(LOCAL_PATH_STYLE);
-    cx.update_global(|store: &mut RecentStore, _| store.record(host, text, style));
+    let (style, home) = (host.path_style(LOCAL_PATH_STYLE), home_of(host, cx));
+    cx.update_global(|store: &mut RecentStore, _| store.record(host, text, home.as_deref(), style));
+}
+
+/// Takes in the home directory `host`'s connection says, when there is one:
+/// a remote may be connected with no agent zone or palette having asked.
+pub(super) fn learn_home(host: &Host, cx: &mut App) {
+    HostHomes::learn(host, existing(host).and_then(|connection| connection.home()), cx);
 }
 
 /// The directory a profile pins with a non-empty `cwd`, as its host reads it.
@@ -87,7 +95,8 @@ impl Workspace {
     ) {
         let style = host.path_style(LOCAL_PATH_STYLE);
         let local_home = dirs::home_dir();
-        let home = local_home.as_ref().filter(|_| host.is_local()).map(|home| home.to_string_lossy().into_owned());
+        learn_home(&host, cx);
+        let home = home_of(&host, cx);
         let profile_dir = profile_dir(profile.cwd.as_deref(), host.is_local(), local_home.as_deref());
         let active = active.map(|dir| dir.to_string_lossy().into_owned());
         let recent = cx.global::<RecentStore>().for_host(&host).to_vec();
@@ -129,19 +138,47 @@ impl Workspace {
         }
     }
 
-    /// Applies `change` to the model and shows its rows, the highlighted row
-    /// kept by what it stands for, then asks for the lookup it now wants.
+    /// Applies `change` to the model and shows its rows, highlighting the one
+    /// it says ([`DirectoryModel::highlight_after`]): the highlighted row
+    /// kept by what it stands for, or a directory just typed. Then asks for
+    /// the lookup it now wants.
     fn directory_changed(&mut self, change: impl FnOnce(&mut DirectoryModel), cx: &mut Context<Self>) {
         let Some(view) = self.palette.view().cloned() else { return };
         let highlighted = view.read(cx).highlighted(cx);
         let Some(palette) = self.directory_palette() else { return };
         let row = highlighted.and_then(|ix| palette.model.row_at(ix));
+        let text = palette.model.query().to_string();
         change(&mut palette.model);
         let groups: Vec<PaletteGroup> = palette.model.groups();
-        let keep = row.and_then(|row| palette.model.position_of(&row));
+        let keep = palette.model.highlight_after(row.as_ref(), &text);
         view.update(cx, |view, cx| view.set_groups(groups, None, keep, cx));
         cx.notify();
         self.directory_lookup(cx);
+    }
+
+    /// A lookup of the open palette on `host` ended with `result`, its
+    /// connection saying the host's home directory is `home`: the rows
+    /// follow the one, then the other ([`Self::directory_home_learned`]).
+    pub(super) fn directory_answered(
+        &mut self,
+        host: &Host,
+        result: Result<Dirs, Unanswered>,
+        home: Option<HostHome>,
+        cx: &mut Context<Self>,
+    ) {
+        // Another palette may be open by now; its model has nothing in flight.
+        self.directory_changed(|model| model.answered(result), cx);
+        HostHomes::learn(host, home, cx);
+    }
+
+    /// A host said its home directory (OpenSpec change
+    /// `agents-remote-home-paths`, decision 5): an open directory palette on
+    /// it shows its rows from home.
+    pub(super) fn directory_home_learned(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = self.directory_palette().map(|palette| palette.host.clone()) else { return };
+        let Some(home) = home_of(&host, cx) else { return };
+        let highlighted = self.palette.view().and_then(|view| view.read(cx).highlighted(cx));
+        self.directory_changed(|model| model.set_home(home, highlighted), cx);
     }
 
     /// Sends the lookup the model wants, if one is, on the background
@@ -151,23 +188,24 @@ impl Workspace {
         let local = crate::server::LocalServer::get(cx).clone();
         let Some(palette) = self.directory_palette() else { return };
         let Some(lookup) = palette.model.next_lookup() else { return };
-        let host = palette.host.clone();
+        let (host, asked) = (palette.host.clone(), palette.host.clone());
         let task = cx.spawn(async move |this, cx| {
-            let result = cx
+            let (result, home) = cx
                 .background_executor()
                 .spawn(async move {
-                    let connection = shared(&host, &local).map_err(|why| Unanswered::Failed(format!("{why:#}")))?;
-                    connection.find_dirs_within(lookup.check, lookup.complete, Some(LOOKUP_LIMIT)).map_err(|why| match why {
+                    let connection = match shared(&asked, &local) {
+                        Ok(connection) => connection,
+                        Err(why) => return (Err(Unanswered::Failed(format!("{why:#}"))), None),
+                    };
+                    let found = connection.find_dirs_within(lookup.check, lookup.complete, Some(LOOKUP_LIMIT));
+                    let result = found.map_err(|why| match why {
                         DirsError::NotOffered => Unanswered::NotOffered,
                         DirsError::Failed(why) => Unanswered::Failed(why),
-                    })
+                    });
+                    (result, connection.home())
                 })
                 .await;
-            this.update(cx, |this, cx| {
-                // Another palette may be open by now; its model has nothing in flight.
-                this.directory_changed(|model| model.answered(result), cx);
-            })
-            .ok();
+            this.update(cx, |this, cx| this.directory_answered(&host, result, home, cx)).ok();
         });
         if let Some(palette) = self.directory_palette() {
             palette.lookup = Some(task);
@@ -191,7 +229,8 @@ impl Workspace {
         let mut forgotten = None;
         self.directory_changed(|model| forgotten = model.forget(ix), cx);
         if let Some(dir) = forgotten {
-            cx.update_global(|store: &mut RecentStore, _| store.forget(&host, &dir, style));
+            let home = home_of(&host, cx);
+            cx.update_global(|store: &mut RecentStore, _| store.forget(&host, &dir, home.as_deref(), style));
         }
     }
 
