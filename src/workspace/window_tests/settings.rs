@@ -2359,6 +2359,8 @@ mod usage {
         };
         let tree = w.tree();
         tree.find(Role::Table, "Usage by profile, agent and model");
+        // Drawn `1.2k`, and read in full.
+        tree.find(Role::Cell, "1,200");
         tree.find(Role::Alert, "Can't list its conversations");
         assert!(tree.try_find(Role::Alert, "Can't total a calendar month").is_none(), "{}", tree.outline());
         tree.find(Role::Table, "All hosts");

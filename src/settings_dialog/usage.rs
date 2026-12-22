@@ -228,14 +228,11 @@ impl SettingsDialog {
         let rows = usage.rows(&profiles);
         let sum = usage.sum();
         let conversations = usage.conversations(&profiles);
-        // The conversations' figures count too, so a column some of them
-        // report is there in both tables.
-        let columns = figure_columns(
-            rows.iter()
-                .map(|row| &row.figures)
-                .chain([&sum.figures])
-                .chain(conversations.iter().flat_map(|(_, list)| list.figures())),
-        );
+        // Every host's table has the same columns, and so does every host's
+        // list of conversations.
+        let columns = figure_columns(&Figure::TOTALS, rows.iter().map(|row| &row.figures).chain([&sum.figures]));
+        let listed_columns = figure_columns(&Figure::LISTED, conversations.iter().flat_map(|(_, list)| list.figures()));
+        let list_note = usage_model::list_note(&listed_columns, &columns);
         let several = usage.hosts().len() > 1;
 
         let hosts = usage.hosts().iter().enumerate().flat_map(|(ix, host)| {
@@ -248,7 +245,8 @@ impl SettingsDialog {
                 )))
                 .child(content);
             let listed = conversations.iter().find(|(at, _)| *at == ix);
-            [Some(totals), listed.map(|(_, list)| conversations_card(ix, &host.name, list, &columns))].into_iter().flatten()
+            let listed = listed.map(|(_, list)| conversations_card(ix, &host.name, list, &listed_columns, list_note.as_ref()));
+            [Some(totals), listed].into_iter().flatten()
         });
 
         let sum_card = Card::new("usage-sum")
@@ -416,10 +414,11 @@ struct HostParts<'a> {
 
 /// The conversations of the period on host `name`, in a `Card` after the
 /// host's own (OpenSpec change `agents-billing-plan`, decision 10; approved
-/// gap G30): a `Table` with the same figure columns, newest first, then how
-/// many more there were; or an `Alert` when the host's core can't list
-/// them, or an `Empty` when there were none.
-fn conversations_card(ix: usize, name: &str, list: &ConversationList, columns: &[Figure]) -> Card {
+/// gap G30): a `Table` of each one's tokens together and its cost, newest
+/// first, then how many more there were, with `note` under it; or an
+/// `Alert` when the host's core can't list them, or an `Empty` when there
+/// were none.
+fn conversations_card(ix: usize, name: &str, list: &ConversationList, columns: &[Figure], note: Option<&String>) -> Card {
     let title = format!("{name} · conversations");
     let header = CardHeader::new(("usage-conversations-header", ix)).title(title).description(CardDescription::new(
         "Conversations active in this period, newest first, each with its whole totals, not only this period's share.",
@@ -443,6 +442,7 @@ fn conversations_card(ix: usize, name: &str, list: &ConversationList, columns: &
             Table::new(("usage-conversations-table", ix), "Conversations of the period")
                 .header(TableHeader::new().row(conversation_head(columns)))
                 .body(TableBody::new().rows(body))
+                .when_some(note, |table, note| table.caption(TableCaption::new(note.clone())))
                 .into_any_element()
         }
     };
@@ -453,7 +453,7 @@ fn conversations_card(ix: usize, name: &str, list: &ConversationList, columns: &
 /// last day, then each figure shown.
 fn conversation_head(columns: &[Figure]) -> TableRow {
     TableRow::new("head")
-        .cell(TableHead::new("Conversation"))
+        .cell(TableHead::new("Title"))
         .cell(TableHead::new("Profile · model"))
         .cell(TableHead::new("Last day"))
         .cells(columns.iter().map(|figure| TableHead::new(figure.label()).align(ColumnAlign::End)))
@@ -472,7 +472,12 @@ fn conversation_row(at: usize, row: &ShownConversation, columns: &[Figure]) -> T
         .cell(TableCell::new(row.title.clone()))
         .cell(profile)
         .cell(TableCell::new(row.last_day.clone()))
-        .cells(columns.iter().map(|figure| TableCell::new(figure.of(&row.figures).to_string()).align(ColumnAlign::End)))
+        .cells(columns.iter().map(|figure| figure_cell(*figure, &row.figures)))
+}
+
+/// A figure's cell: drawn short when it is a token count, and named in full.
+fn figure_cell(figure: Figure, figures: &ShownFigures) -> TableCell {
+    TableCell::new(figure.drawn(figures).to_string()).name(figure.exact(figures).to_string()).align(ColumnAlign::End)
 }
 
 /// The head row: the profile, the agent and model, then each figure shown.
@@ -494,7 +499,7 @@ fn figures_row(
     TableRow::new(id)
         .cell(first)
         .cell(TableCell::new(second))
-        .cells(columns.iter().map(|figure| TableCell::new(figure.of(figures).to_string()).align(ColumnAlign::End)))
+        .cells(columns.iter().map(|figure| figure_cell(*figure, figures)))
 }
 
 /// The items for one pool of a profile's quota: one per window with its

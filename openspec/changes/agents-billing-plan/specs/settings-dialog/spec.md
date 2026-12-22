@@ -72,11 +72,26 @@ The section SHALL show cost in separate columns, billed, a subscription's list p
 - **THEN** the section shows 0.42 USD in the billed column of `Claude API`'s row, 1.10 USD in the list price column of `Claude`'s row, and a sum of 0.42 USD billed and 1.10 USD list price, never 1.52 USD
 
 ### Requirement: Usage section lists the period's conversations
-Below each host's totals the section SHALL list the host's conversations active in the period, newest first: title, profile, main model, last day, tokens, and cost in the same columns as the totals, at most 50 per host, then how many more there were. A conversation's figures SHALL be its whole totals, said as such.
+Below each host's totals the section SHALL list the host's conversations active in the period, newest first: title, profile, main model, last day, its tokens as one figure, and what it cost, each kind of cost apart as in the totals, at most 50 per host, then how many more there were. A conversation's figures SHALL be its whole totals, said as such. Its tokens SHALL be its input, output, cache reads and cache writes together, said as such, with thinking not added, since it is part of the output.
 
 #### Scenario: A conversation's row
 - **WHEN** this machine's ledger follows a conversation titled `Fix the parser` of profile `Claude`, last active today, with 0.42 USD billed, and the user opens "Usage" on "This month"
 - **THEN** the conversations list shows `Fix the parser`, `Claude`, today's date and 0.42 USD in the billed column
+
+#### Scenario: A conversation's tokens
+- **WHEN** a conversation used 123456 input, 23456 output, 12345678 cache read, 2345678 cache write and 3456 thinking tokens
+- **THEN** its row shows `14.8M` tokens
+
+### Requirement: Usage section shows token counts short
+The section SHALL show token counts short, as an agent zone's context usage does (`950`, `23.5k`, `123k`, `12.3M`, `1.3B`), and give assistive technology the whole count. It SHALL show costs, turns and requests in full.
+
+#### Scenario: A large count
+- **WHEN** a host's ledger holds 12345678 cache read tokens and 101.10 USD billed for profile `Claude`
+- **THEN** the row shows `12.3M` and `$101.10`, and assistive technology reads the count as `12,345,678`
+
+#### Scenario: Just under a million
+- **WHEN** a row's input is 999950 tokens
+- **THEN** it shows `1M`, never `1000k`
 
 ### Requirement: Usage section shows how each profile is paid for
 Beside a profile's limits, or alone when it has none, the section SHALL show how its agent was last paid for: the plan's label as the agent last reported it (as `Claude Max` or `Anthropic API key`), or the profile's own `billing` when it sets one, and nothing when neither is known.

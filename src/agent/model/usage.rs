@@ -159,10 +159,12 @@ pub fn context_of(
 
 /// A token count, short: under 1,000 as written; then thousands with one
 /// decimal (a trailing `.0` dropped) while that reads under `100k`; whole
-/// thousands while under `1000k`; then millions with one decimal. Rounded
-/// half up, in integers. A compaction's line reads its counts so too
-/// (OpenSpec change `agents-air-extensions`, decision 11).
-pub(super) fn tokens(count: u64) -> String {
+/// thousands while under `1000k`; then millions, and from there billions,
+/// with one decimal. Rounded half up, in integers. A compaction's line
+/// reads its counts so too (OpenSpec change `agents-air-extensions`,
+/// decision 11), and the settings dialog's Usage tables
+/// (`agents-billing-plan`, decision 10).
+pub fn tokens(count: u64) -> String {
     let count = u128::from(count);
     if count < 1_000 {
         count.to_string()
@@ -170,8 +172,10 @@ pub(super) fn tokens(count: u64) -> String {
         tenths((count + 50) / 100, "k")
     } else if count < 999_500 {
         format!("{}k", (count + 500) / 1_000)
-    } else {
+    } else if count < 999_950_000 {
         tenths((count + 50_000) / 100_000, "M")
+    } else {
+        tenths((count + 50_000_000) / 100_000_000, "B")
     }
 }
 
@@ -279,6 +283,8 @@ mod tests {
             (999, "999"),
             (1_000, "1k"),
             (9_449, "9.4k"),
+            (9_949, "9.9k"),
+            (9_950, "10k"),
             (14_000, "14k"),
             (29_754, "29.8k"),
             (99_949, "99.9k"),
@@ -287,9 +293,15 @@ mod tests {
             (922_000, "922k"),
             (999_499, "999k"),
             (999_500, "1M"),
+            (999_950, "1M"),
+            (1_000_000, "1M"),
             (1_048_576, "1M"),
             (1_500_000, "1.5M"),
-            (u64::MAX, "18446744073709.6M"),
+            (12_345_678, "12.3M"),
+            (999_949_999, "999.9M"),
+            (999_950_000, "1B"),
+            (1_250_000_000, "1.3B"),
+            (u64::MAX, "18446744073.7B"),
         ] {
             assert_eq!(tokens(count), text, "{count}");
         }

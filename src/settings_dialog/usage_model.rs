@@ -17,7 +17,7 @@ use crate::config::{Config, ProfileBilling, ProfileKind};
 
 use crate::agent::model::{
     EpochSeconds, LimitWindow, STALE_AFTER, SectionPool, Spend, WindowStatus, claude_limits, codex_limits, nano_label,
-    section_pools, spend_label, time_left,
+    section_pools, short_tokens, spend_label, time_left,
 };
 use crate::agent::transcript::QuotaSnapshot;
 use crate::server::Host;
@@ -252,15 +252,35 @@ fn bounded(text: &str, max: usize) -> String {
     }
 }
 
+/// A token count: short as the table draws it (`12.3M`, as the zone's
+/// context reads one), and exact for assistive technology and the dump
+/// (`12,345,678`); both [`ABSENT`] when no agent reported it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownTokens {
+    pub short: String,
+    pub exact: String,
+}
+
+impl ShownTokens {
+    fn of(count: Option<u64>) -> Self {
+        match count {
+            None => Self { short: ABSENT.to_string(), exact: ABSENT.to_string() },
+            Some(count) => Self { short: short_tokens(count), exact: thousands(count) },
+        }
+    }
+}
+
 /// A row's figures as the table shows them, each [`ABSENT`] when no agent
 /// reported it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShownFigures {
-    pub input: String,
-    pub output: String,
-    pub cache_read: String,
-    pub cache_write: String,
-    pub thinking: String,
+    pub input: ShownTokens,
+    pub output: ShownTokens,
+    pub cache_read: ShownTokens,
+    pub cache_write: ShownTokens,
+    pub thinking: ShownTokens,
+    /// All its tokens ([`all_tokens`]).
+    pub tokens: ShownTokens,
     pub requests: String,
     pub turns: String,
     /// What was billed per use (an API key, a cloud provider, a gateway):
@@ -281,7 +301,7 @@ pub struct ShownFigures {
 impl ShownFigures {
     /// Whether no agent reported any of them.
     pub fn is_empty(&self) -> bool {
-        Figure::ALL.into_iter().all(|figure| figure.of(self) == ABSENT)
+        Figure::TOTALS.into_iter().all(|figure| figure.exact(self) == ABSENT)
     }
 }
 
@@ -804,15 +824,24 @@ fn amounts(costs: &BTreeMap<String, u64>) -> String {
     costs.iter().map(|(currency, nano)| cost_of(currency, *nano)).collect::<Vec<_>>().join(", ")
 }
 
+/// All the tokens of `figures`: input, output, cache reads and cache
+/// writes, which the ledger keeps apart (its input leaves out what the
+/// cache served). Not thinking, which every agent counts in its output.
+/// None when none of the four was reported.
+fn all_tokens(figures: &UsageFigures) -> Option<u64> {
+    [figures.input, figures.output, figures.cache_read, figures.cache_write].into_iter().fold(None, add)
+}
+
 /// The figures as the table shows them.
 fn shown_figures(figures: &UsageFigures) -> ShownFigures {
     let count = |figure: Option<u64>| figure.map_or_else(|| ABSENT.to_string(), thousands);
     ShownFigures {
-        input: count(figures.input),
-        output: count(figures.output),
-        cache_read: count(figures.cache_read),
-        cache_write: count(figures.cache_write),
-        thinking: count(figures.thinking),
+        input: ShownTokens::of(figures.input),
+        output: ShownTokens::of(figures.output),
+        cache_read: ShownTokens::of(figures.cache_read),
+        cache_write: ShownTokens::of(figures.cache_write),
+        thinking: ShownTokens::of(figures.thinking),
+        tokens: ShownTokens::of(all_tokens(figures)),
         requests: count(figures.requests),
         turns: count(figures.turns),
         billed: amounts(&figures.billed),
@@ -888,6 +917,8 @@ pub enum Figure {
     CacheRead,
     CacheWrite,
     Thinking,
+    /// All tokens together ([`all_tokens`]).
+    Tokens,
     Requests,
     Turns,
     /// Cost billed per use.
@@ -901,7 +932,13 @@ pub enum Figure {
 }
 
 impl Figure {
-    pub const ALL: [Self; 12] = [
+    /// What a conversation's row may show: its tokens together, and what it
+    /// cost.
+    pub const LISTED: [Self; 5] = [Self::Tokens, Self::Billed, Self::ListPrice, Self::Cost, Self::Credits];
+
+    /// What a row of the totals, and their sum, may show: each kind of
+    /// token apart.
+    pub const TOTALS: [Self; 12] = [
         Self::Input,
         Self::Output,
         Self::CacheRead,
@@ -926,6 +963,7 @@ impl Figure {
             | Self::CacheRead
             | Self::CacheWrite
             | Self::Thinking
+            | Self::Tokens
             | Self::Requests
             | Self::Turns
             | Self::Credits
@@ -941,6 +979,7 @@ impl Figure {
             Self::CacheRead => "Cache read",
             Self::CacheWrite => "Cache write",
             Self::Thinking => "Thinking",
+            Self::Tokens => "Tokens",
             Self::Requests => "Requests",
             Self::Turns => "Turns",
             Self::Billed => "Billed",
@@ -959,6 +998,7 @@ impl Figure {
             Self::CacheRead => "cache_read",
             Self::CacheWrite => "cache_write",
             Self::Thinking => "thinking",
+            Self::Tokens => "tokens",
             Self::Requests => "requests",
             Self::Turns => "turns",
             Self::Billed => "billed",
@@ -969,14 +1009,40 @@ impl Figure {
         }
     }
 
-    /// This figure of `figures`, as shown.
-    pub fn of(self, figures: &ShownFigures) -> &str {
+    /// This figure of `figures` as a cell draws it, a token count short.
+    pub fn drawn(self, figures: &ShownFigures) -> &str {
+        self.tokens_of(figures).map_or_else(|| self.exact(figures), |tokens| &tokens.short)
+    }
+
+    /// The token count this figure is, if it is one.
+    fn tokens_of(self, figures: &ShownFigures) -> Option<&ShownTokens> {
         match self {
-            Self::Input => &figures.input,
-            Self::Output => &figures.output,
-            Self::CacheRead => &figures.cache_read,
-            Self::CacheWrite => &figures.cache_write,
-            Self::Thinking => &figures.thinking,
+            Self::Input => Some(&figures.input),
+            Self::Output => Some(&figures.output),
+            Self::CacheRead => Some(&figures.cache_read),
+            Self::CacheWrite => Some(&figures.cache_write),
+            Self::Thinking => Some(&figures.thinking),
+            Self::Tokens => Some(&figures.tokens),
+            Self::Requests
+            | Self::Turns
+            | Self::Billed
+            | Self::ListPrice
+            | Self::Cost
+            | Self::Credits
+            | Self::Premium => None,
+        }
+    }
+
+    /// This figure of `figures` in full, as the cell's name and the dump
+    /// say it.
+    pub fn exact(self, figures: &ShownFigures) -> &str {
+        match self {
+            Self::Input => &figures.input.exact,
+            Self::Output => &figures.output.exact,
+            Self::CacheRead => &figures.cache_read.exact,
+            Self::CacheWrite => &figures.cache_write.exact,
+            Self::Thinking => &figures.thinking.exact,
+            Self::Tokens => &figures.tokens.exact,
             Self::Requests => &figures.requests,
             Self::Turns => &figures.turns,
             Self::Billed => &figures.billed,
@@ -988,13 +1054,26 @@ impl Figure {
     }
 }
 
-/// The columns the tables show: each figure that some of `figures` (the
-/// rows and the sum) reports, in [`Figure::ALL`]'s order. A figure no
-/// agent reported anywhere would be a column of dashes in a dialog too
-/// narrow for all ten.
-pub fn figure_columns<'a>(figures: impl IntoIterator<Item = &'a ShownFigures>) -> Vec<Figure> {
+/// The columns a table shows: each of `may` ([`Figure::TOTALS`] or
+/// [`Figure::LISTED`]) that some of `figures`, its rows, reports, in that
+/// order. A figure no agent reported anywhere would be a column of dashes
+/// in a dialog too narrow for all of them.
+pub fn figure_columns<'a>(may: &[Figure], figures: impl IntoIterator<Item = &'a ShownFigures>) -> Vec<Figure> {
     let figures: Vec<&ShownFigures> = figures.into_iter().collect();
-    Figure::ALL.into_iter().filter(|figure| figures.iter().any(|shown| figure.of(shown) != ABSENT)).collect()
+    may.iter().copied().filter(|figure| figures.iter().any(|shown| figure.exact(shown) != ABSENT)).collect()
+}
+
+/// What is said under the conversations' table: what its `Tokens` adds up,
+/// and what a cost column means that the totals' table, whose columns are
+/// `totals`, doesn't show and so doesn't explain. None when neither is
+/// there.
+pub fn list_note(columns: &[Figure], totals: &[Figure]) -> Option<String> {
+    let tokens = columns
+        .contains(&Figure::Tokens)
+        .then(|| "Tokens are input, output, cache reads and cache writes together; thinking is part of the output.".to_string());
+    let unexplained: Vec<Figure> = columns.iter().copied().filter(|figure| !totals.contains(figure)).collect();
+    let parts: Vec<String> = tokens.into_iter().chain(cost_note(&unexplained)).collect();
+    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 /// What the cost columns among `columns` mean, said under the table
@@ -1095,16 +1174,15 @@ pub fn window_item(window: &ShownWindow, now: EpochSeconds) -> WindowItem {
 
 impl UsageModel {
     /// The section's `--- settings` line: the period, each host's answer,
-    /// the rows with the figures they report, the sum's, how many hosts it
+    /// the rows with the figures they report, in full, the sum's, how many hosts it
     /// covers, the focused control and the error line, then each host's
     /// conversations. A plan's label is the agent's text and stays out of
     /// this output.
     pub fn describe(&self, profiles: &[String], field: &str, error: &Option<String>) -> String {
-        let reported = |figures: &ShownFigures| -> Vec<String> {
-            Figure::ALL
-                .into_iter()
-                .filter(|figure| figure.of(figures) != ABSENT)
-                .map(|figure| format!("{}={}", figure.key(), figure.of(figures)))
+        let reported = |may: &[Figure], figures: &ShownFigures| -> Vec<String> {
+            may.iter()
+                .filter(|figure| figure.exact(figures) != ABSENT)
+                .map(|figure| format!("{}={}", figure.key(), figure.exact(figures)))
                 .collect()
         };
         let hosts: Vec<String> = self.hosts.iter().map(|host| format!("{}={}", host.name, host.answer.word())).collect();
@@ -1119,7 +1197,7 @@ impl UsageModel {
                     }
                     RowLabel::More { rows } => format!("{rows} more"),
                 };
-                format!("{} {label} {}", self.hosts[row.host].name, reported(&row.figures).join(" "))
+                format!("{} {label} {}", self.hosts[row.host].name, reported(&Figure::TOTALS, &row.figures).join(" "))
             })
             .collect();
         let sum = self.sum();
@@ -1142,7 +1220,7 @@ impl UsageModel {
                             row.profile,
                             row.model,
                             row.last_day,
-                            reported(&row.figures).join(" ")
+                            reported(&Figure::LISTED, &row.figures).join(" ")
                         ));
                     }
                     if more > 0 {
@@ -1154,7 +1232,7 @@ impl UsageModel {
         format!(
             "--- settings section=Usage mode=form period={:?} hosts={hosts:?} rows={rows:?} sum=[{}] covered={}/{} field={field:?} error={error:?} conversations={conversations:?}\n",
             self.period.label(),
-            reported(&sum.figures).join(" "),
+            reported(&Figure::TOTALS, &sum.figures).join(" "),
             sum.covered,
             sum.listed,
         )
@@ -1260,7 +1338,7 @@ mod tests {
         assert!(model.answer(asked, &ssh("A8"), HostAnswer::of(Ok(ledger(vec![row(Some("Codex"), "codex-acp", Some("gpt"), output(3))])))));
 
         let rows = model.rows(&profiles(&["Claude", "Work", "Codex"]));
-        let labels: Vec<(usize, RowLabel, String)> = rows.iter().map(|row| (row.host, row.label.clone(), row.figures.output.clone())).collect();
+        let labels: Vec<(usize, RowLabel, String)> = rows.iter().map(|row| (row.host, row.label.clone(), row.figures.output.exact.clone())).collect();
         let label = |profile: &str, agent: &str, model: &str| RowLabel::Row {
             profile: profile.into(),
             no_current_profile: false,
@@ -1300,12 +1378,12 @@ mod tests {
 
         let sum = model.sum();
         assert_eq!((sum.covered, sum.listed), (2, 4), "the offline host and the one without a ledger don't count");
-        assert_eq!(sum.figures.output, "1,500");
+        assert_eq!(sum.figures.output, ShownTokens { short: "1.5k".into(), exact: "1,500".into() });
         assert_eq!(sum.figures.cost, "0.50 EUR, $1.45", "each currency apart, never summed across");
-        assert_eq!(sum.figures.input, ABSENT, "no host reported it");
+        assert_eq!(sum.figures.input.short, ABSENT, "no host reported it");
 
         let empty = UsageModel::default().sum();
-        assert_eq!((empty.covered, empty.listed, empty.figures.output.as_str()), (0, 0, ABSENT));
+        assert_eq!((empty.covered, empty.listed, empty.figures.output.exact.as_str()), (0, 0, ABSENT));
     }
 
     #[test]
@@ -1319,10 +1397,10 @@ mod tests {
             ..UsageFigures::default()
         };
         let shown = shown_figures(&figures);
-        assert_eq!(shown.input, "1,234,567");
+        assert_eq!(shown.input, ShownTokens { short: "1.2M".into(), exact: "1,234,567".into() });
         assert_eq!(shown.turns, "0", "a reported 0 is 0");
-        assert_eq!(shown.output, ABSENT);
-        assert_eq!(shown.cache_read, ABSENT);
+        let absent = ShownTokens { short: ABSENT.into(), exact: ABSENT.into() };
+        assert_eq!((&shown.output, &shown.cache_read), (&absent, &absent));
         assert_eq!(shown.credits, "1.25 AI credits");
         assert_eq!(shown.premium, "1.5");
         assert_eq!(shown.cost, "<$0.01");
@@ -1627,12 +1705,12 @@ mod tests {
         model.answer(asked, &Host::Local, HostAnswer::Answered(ledger(vec![row(Some("A"), "a", None, figures)])));
         let rows = model.rows(&[]);
         let sum = model.sum();
-        let columns = figure_columns(rows.iter().map(|row| &row.figures).chain([&sum.figures]));
+        let columns = figure_columns(&Figure::TOTALS, rows.iter().map(|row| &row.figures).chain([&sum.figures]));
         assert_eq!(columns, [Figure::Input, Figure::Output, Figure::Turns]);
-        assert_eq!(columns.iter().map(|figure| figure.of(&sum.figures)).collect::<Vec<_>>(), ["5", "3", "1"]);
-        assert!(figure_columns([]).is_empty());
-        assert_eq!(Figure::ALL.map(Figure::label)[11], "Premium requests");
-        assert_eq!(Figure::ALL.map(Figure::label)[7..10], ["Billed", "List price", "Unknown payment"]);
+        assert_eq!(columns.iter().map(|figure| figure.drawn(&sum.figures)).collect::<Vec<_>>(), ["5", "3", "1"]);
+        assert!(figure_columns(&Figure::TOTALS, []).is_empty());
+        assert_eq!(Figure::TOTALS.map(Figure::label)[11], "Premium requests");
+        assert_eq!(Figure::TOTALS.map(Figure::label)[7..10], ["Billed", "List price", "Unknown payment"]);
     }
 
     fn money(nano: u64) -> BTreeMap<String, u64> {
@@ -1673,7 +1751,7 @@ mod tests {
             ("$0.50", "$1.11", "$0.05"),
             "each kind adds to its own; never 1.52 or 1.66"
         );
-        let columns = figure_columns(rows.iter().map(|row| &row.figures).chain([&sum.figures]));
+        let columns = figure_columns(&Figure::TOTALS, rows.iter().map(|row| &row.figures).chain([&sum.figures]));
         assert_eq!(columns, [Figure::Output, Figure::Billed, Figure::ListPrice, Figure::Cost]);
         let note = cost_note(&columns).unwrap();
         assert!(note.contains("List price is what a subscription's use would cost at the provider's list prices"), "{note}");
@@ -1697,7 +1775,7 @@ mod tests {
         let new = UsageLedger { listed: Some(Vec::new()), ..ledger(vec![row(Some("Claude"), "claude", None, output(7))]) };
         model.answer(asked, &ssh("A8"), HostAnswer::Answered(new));
 
-        assert_eq!(model.sum().figures.output, "10", "a period of days: both count");
+        assert_eq!(model.sum().figures.output.exact, "10", "a period of days: both count");
         let lists = model.conversations(&[]);
         assert_eq!(lists[0], (0, ConversationList::Unsupported), "the older core can't list conversations");
         assert_eq!(lists[1], (1, ConversationList::Listed { rows: Vec::new(), more: 0 }));
@@ -1706,7 +1784,7 @@ mod tests {
         model.set_period(Period::LastMonth);
         assert!(model.cant_total_month(0) && !model.cant_total_month(1));
         let sum = model.sum();
-        assert_eq!((sum.figures.output.as_str(), sum.covered, sum.listed), ("7", 1, 2), "only the host that can");
+        assert_eq!((sum.figures.output.exact.as_str(), sum.covered, sum.listed), ("7", 1, 2), "only the host that can");
         assert!(model.rows(&[]).iter().all(|row| row.host == 1), "the older core's rows aren't last month's");
         assert_eq!(model.conversations(&[]).iter().map(|(host, _)| *host).collect::<Vec<_>>(), [1]);
         assert!(!model.cant_total_month(9), "a host not listed");
@@ -1759,10 +1837,62 @@ mod tests {
         assert_eq!(rows[3].title.chars().count(), MAX_TITLE_CHARS + 1, "cut, with an ellipsis");
         assert!(rows[3].title.ends_with('…'));
         assert_eq!(rows.iter().map(|row| row.last_day.as_str()).collect::<Vec<_>>(), ["2026-12-13", "2026-12-13", "2026-12-12", "2026-12-11"]);
-        // The columns the conversations report count with the rows'.
-        let columns = figure_columns(lists[0].1.figures());
-        assert_eq!(columns, [Figure::Output, Figure::Billed, Figure::ListPrice]);
+        // Their tokens are one column, whichever kinds were reported.
+        let columns = figure_columns(&Figure::LISTED, lists[0].1.figures());
+        assert_eq!(columns, [Figure::Tokens, Figure::Billed, Figure::ListPrice]);
         assert_eq!(ConversationList::Unsupported.figures().count(), 0);
+    }
+
+    /// A conversation's tokens are its input, output, cache reads and
+    /// writes; its thinking is in its output already, and alone is no total.
+    #[test]
+    fn a_conversations_tokens_leave_out_thinking() {
+        let figures = UsageFigures {
+            input: Some(123_456),
+            output: Some(23_456),
+            cache_read: Some(12_345_678),
+            cache_write: Some(2_345_678),
+            thinking: Some(3_456),
+            ..UsageFigures::default()
+        };
+        assert_eq!(shown_figures(&figures).tokens, ShownTokens { short: "14.8M".into(), exact: "14,838,268".into() });
+        let some = |figures| all_tokens(&figures);
+        assert_eq!(some(UsageFigures { cache_read: Some(0), ..UsageFigures::default() }), Some(0), "a reported 0 is 0");
+        assert_eq!(some(UsageFigures { thinking: Some(9), ..UsageFigures::default() }), None);
+        assert_eq!(some(UsageFigures { input: Some(u64::MAX), ..output(1) }), Some(u64::MAX));
+    }
+
+    /// A token count is drawn short and named in full; a cost, turns and
+    /// requests are drawn as they are.
+    #[test]
+    fn only_token_counts_are_drawn_short() {
+        let figures = UsageFigures {
+            input: Some(999_950),
+            requests: Some(12_345),
+            turns: Some(1_000),
+            billed: BTreeMap::from([("USD".to_string(), 1_234_560_000_000)]),
+            ..output(12_345_678)
+        };
+        let shown = shown_figures(&figures);
+        let cell = |figure: Figure| (figure.drawn(&shown).to_string(), figure.exact(&shown).to_string());
+        let same = |text: &str| (text.to_string(), text.to_string());
+        assert_eq!(cell(Figure::Input), ("1M".into(), "999,950".into()));
+        assert_eq!(cell(Figure::Output), ("12.3M".into(), "12,345,678".into()));
+        assert_eq!(cell(Figure::Thinking), same(ABSENT));
+        assert_eq!(cell(Figure::Requests), same("12,345"));
+        assert_eq!(cell(Figure::Turns), same("1,000"));
+        assert_eq!(cell(Figure::Billed), same("$1234.56"));
+    }
+
+    /// Under the conversations: what `Tokens` adds up, and a cost column
+    /// only when the totals' table doesn't explain it already.
+    #[test]
+    fn the_lists_note_says_what_tokens_are_and_what_the_totals_dont() {
+        let tokens = "Tokens are input, output, cache reads and cache writes together; thinking is part of the output.";
+        assert_eq!(list_note(&[Figure::Tokens, Figure::Billed], &[Figure::Input, Figure::Billed]).as_deref(), Some(tokens));
+        let more = list_note(&[Figure::Tokens, Figure::Billed], &[Figure::Input]).unwrap();
+        assert!(more.starts_with(tokens) && more.contains("Billed is the agent's own estimate"), "{more}");
+        assert_eq!(list_note(&[Figure::Credits], &[]), None);
     }
 
     fn plan(profile: &str, agent: &str, label: Option<&str>, plan: Option<&str>) -> brindle_remote_protocol::client::UsagePlan {
