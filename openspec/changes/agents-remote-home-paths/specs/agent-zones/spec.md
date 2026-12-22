@@ -1,11 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: A directory on a remote is shown from its home
-Wherever an agent zone or its palettes name a directory of their host (the breadcrumb, the conversations palette's title and reasons, the directory palette), a directory under that host's home directory SHALL start with `~`, whether it was typed, picked, set in the config or reported by the host. The breadcrumb's tooltip SHALL give the full path once the host has said its home directory or the zone's conversation its own directory, the conversation's when they differ.
+Wherever an agent zone or its palettes name a directory of their host (the breadcrumb, the conversations palette's title and reasons, the directory palette), a directory under that host's home directory SHALL start with `~`, whether it was typed, picked, set in the config or reported by the host. The directory palette's rows are the exception while a full path is typed ("The directory palette's rows").
 
 #### Scenario: Typed with ~
 - **WHEN** the home directory on `A8` is `/home/u`, and the user types `~/src/garden` in the palette for `A8 Claude` and presses enter
-- **THEN** the zone's breadcrumb reads `A8:~/src/garden`, and its tooltip `/home/u/src/garden`
+- **THEN** the zone's breadcrumb reads `A8:~/src/garden`
 
 #### Scenario: Reported by the host
 - **WHEN** the home directory on `A8` is `/home/u`, and a zone's conversation there is in `/home/u/src/garden`
@@ -14,6 +14,13 @@ Wherever an agent zone or its palettes name a directory of their host (the bread
 #### Scenario: Only a likeness
 - **WHEN** the home directory on `A8` is `/home/u`, and a zone there is in `/home/user2/src`
 - **THEN** the breadcrumb reads `A8:/home/user2/src`
+
+### Requirement: The breadcrumb's tooltip has the full path
+The tooltip of an agent zone's breadcrumb SHALL give the full path of the zone's directory once the host has said its home directory or the zone's conversation its own directory: the conversation's when the two differ.
+
+#### Scenario: Under a remote's home
+- **WHEN** the home directory on `A8` is `/home/u`, and a zone there was started in `~/src/garden`
+- **THEN** the breadcrumb's tooltip reads `/home/u/src/garden`
 
 ### Requirement: A directory on a remote is kept as it was written
 The home directory a host says SHALL only show and compare directories. A directory on a remote written with `~`, typed or picked, SHALL NOT be replaced with a full path: neither the host's answer, nor one made with the home directory it said, now or on an earlier connection.
@@ -44,6 +51,17 @@ While a host's home directory isn't known (it isn't connected yet, or its termin
 - **WHEN** `A8` isn't connected, `/home/u/src/api` is recent there, and the user opens `A8 Claude`
 - **THEN** the palette opens at once listing `/home/u/src/api`, and once `A8` answers the same row reads `~/src/api`, still highlighted
 
+### Requirement: A home directory learned while the palette is open
+When a host says its home directory while its directory palette is open, the highlighted row SHALL stay listed and highlighted, and enter SHALL start in the directory it would have started in before. When the typed text matches that row only as it reads without `~`, the rows SHALL read as they did until the text changes.
+
+#### Scenario: A full path typed
+- **WHEN** `A8` hasn't answered, `/home/u/src/api` is recent there and highlighted with `/home/u` typed, `A8` then says its home directory is `/home/u`, and the user presses enter
+- **THEN** the row still reads `/home/u/src/api`, and the agent starts there, not in `/home/u`
+
+#### Scenario: A word only the full path has
+- **WHEN** the same happens with `home` typed
+- **THEN** the row still reads `/home/u/src/api`, and the agent starts there; had the user cleared the text instead, the row would read `~/src/api`
+
 ### Requirement: Git state in a directory written with ~
 An agent zone started in a directory written with `~` SHALL show its git state as a zone started with the full path does, whatever the build of its terminal server that reads git state. Brindle SHALL ask the host about the directory the zone's conversation says it is in, and while it has none about the zone's directory under the home directory the host says on this connection. It SHALL NOT ask about one it can't yet name in full.
 
@@ -66,7 +84,7 @@ An agent zone started in a directory written with `~` SHALL show its git state a
 ## MODIFIED Requirements
 
 ### Requirement: The directory palette's rows
-The directory palette SHALL list the rows "The order of the directory palette's rows" names. A directory under the home directory of the profile's host SHALL show with `~`, on this machine and on a remote alike. The first row that can be chosen SHALL be highlighted, and enter SHALL open the agent's tab in the highlighted row's directory.
+The directory palette SHALL list the rows "The order of the directory palette's rows" names. A directory under the home directory of the profile's host SHALL show with `~`, on this machine and on a remote alike, folders listed under a typed path included; but while the typed text is a full path, every row SHALL show its full path. The first row that can be chosen SHALL be highlighted, and enter SHALL open the agent's tab in the highlighted row's directory.
 
 #### Scenario: Where the shell is
 - **WHEN** the active zone's local shell is in `~/src/api`, `~/src/web` and `~/notes` are recent in that order, and the user opens the local agent profile `Claude`, which has no `cwd`
@@ -83,6 +101,10 @@ The directory palette SHALL list the rows "The order of the directory palette's 
 #### Scenario: Filtering
 - **WHEN** the palette lists `~/src/api`, `~/src/web` and `~`, and the user types `web`
 - **THEN** only `~/src/web` is listed, highlighted
+
+#### Scenario: A full path typed
+- **WHEN** the home directory is `/home/u`, `~/src/api` is listed as recent, and the user types `/home/u/s`, under which `/home/u/src` is a folder
+- **THEN** the palette lists `/home/u/s`, `/home/u/src`, and `/home/u/src/api  recent`; and with `~/s` typed instead, `~/s`, `~/src`, and `~/src/api  recent`
 
 #### Scenario: Under a remote's home
 - **WHEN** the home directory on `A8` is `/home/u`, `/home/u/src/api` is recent there, `A8` is connected, and the user opens `A8 Claude`, which has no `cwd`

@@ -3086,6 +3086,49 @@ fn a_remotes_home_learned_from_the_lookup_shows_in_the_open_palette() {
     assert_eq!(f.directory_labels(), ["~/src/api", "~/notes", "/srv/app", "~"], "known as the next one opens");
 }
 
+/// `agents-remote-home-paths` decision 5: the home learned while the
+/// palette is open never makes enter, pressed right after, start anywhere
+/// but where the highlighted row said, whatever is typed: nothing, a plain
+/// word (one only the full path has too), a full path, and one from home.
+#[test]
+fn enter_right_after_a_home_is_learned_starts_where_the_highlight_was() {
+    use crate::server::client::fake_core::FakeRemote;
+    use brindle_remote_protocol::client::{DirCompletion, Dirs};
+    // The remote's name, the text, the recent directory, and the
+    // highlighted row before and after.
+    let cases = [
+        ("learns-none", "", "/home/u/src/api", "/home/u/src/api", "~/src/api"),
+        ("learns-word", "api", "/home/u/src/api", "/home/u/src/api", "~/src/api"),
+        ("learns-lost", "home", "/home/u/src/api", "/home/u/src/api", "/home/u/src/api"),
+        ("learns-full", "/home/u", "/home/u/src/api", "/home/u/src/api", "/home/u/src/api"),
+        ("learns-tilde", "~/src", "~/src/api", "~/src/api", "~/src/api"),
+    ];
+    for (name, text, dir, before, after) in cases {
+        let mut f = FakeAgents::with_terminal_tab(&fake_on_remote(name));
+        let host = f.w.cx.update(|_, cx| fakes_host(cx));
+        let remote = FakeRemote::at(&host);
+        f.record_on(&host, &[dir]);
+        f.open_directories();
+        f.type_unanswered(text);
+        assert_eq!(f.highlighted(), before, "{text:?} typed");
+        let _far = remote.answers(Some("/home/u"), |asked| Dirs {
+            checked: asked.check.iter().map(|dir| Some(dir.replace('~', "/home/u"))).collect(),
+            complete: asked.complete.clone().map(|path| DirCompletion {
+                dir: Some(path.replace('~', "/home/u")),
+                path,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        f.w.settle();
+        assert_eq!(f.highlighted(), after, "{text:?} typed, the home learned");
+        f.w.action("list_confirm");
+        let asked = f.starts.take_agents();
+        let [NewAgent::Chosen { dir: started, .. }] = asked.as_slice() else { panic!("one chosen start: {asked:?}") };
+        assert_eq!(started, Path::new(dir), "{text:?} typed");
+    }
+}
+
 /// `agents-remote-home-paths` decision 4: a directory typed with `~` on a
 /// remote is what every start from it asks for, and what is saved, as it
 /// was typed: the agent, a conversations chooser, a split, the session and

@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use brindle_remote_protocol::client::{DirCompletion, Dirs, MAX_DIR_CHECKS};
 use brindle_term_core::directory::{dir_within, normal_dir, same_dir};
 use brindle_term_core::shell_integration::{PathStyle, is_absolute_path};
+use brindle_ui::filter::fuzzy_match;
 
 use crate::config::expand_tilde;
 use crate::palette_rows::{PaletteGroup, PaletteRow};
@@ -181,6 +182,10 @@ pub struct DirectoryModel {
     /// learned, as it was written: the row it became starts in that one,
     /// whichever row it was folded into.
     picked: Option<String>,
+    /// A home said while following it would have dropped the highlighted
+    /// row from the list ([`DirectoryModel::set_home`]): followed once the
+    /// text changes.
+    later_home: Option<String>,
     /// What the palette opened with, each directory as it was written:
     /// [`DirectoryModel::known_rows`] lists each directory once, by the
     /// home known now.
@@ -316,6 +321,7 @@ impl DirectoryModel {
             style,
             home,
             picked: None,
+            later_home: None,
             profile_dir: profile_dir.filter(|dir| !dir.is_empty()),
             active,
             checks_pending: true,
@@ -335,14 +341,29 @@ impl DirectoryModel {
     /// highlighted one: the rows show and compare by it from now on. The
     /// typed text isn't touched, and the highlighted row is found again by
     /// its directory ([`DirectoryModel::position_of`]), still starting where
-    /// it did.
+    /// it did. When the text matches that row only as it reads now (`home`
+    /// is in `/home/u/src`, not in `~/src`), the list would drop it and
+    /// enter start another: the rows then stay as they are until the text
+    /// changes.
     pub fn set_home(&mut self, home: String, highlighted: Option<usize>) {
+        self.later_home = None;
         if self.home.as_ref() == Some(&home) {
             return;
         }
         let row = highlighted.and_then(|ix| self.row_at(ix));
-        self.picked = row.as_ref().and_then(Row::known_dir).map(str::to_string);
-        self.home = Some(home);
+        let picked = row.as_ref().and_then(Row::known_dir).map(str::to_string);
+        let followed = Self { home: Some(home.clone()), picked, ..self.clone() };
+        if row.is_some_and(|row| !followed.lists(&row)) {
+            self.later_home = Some(home);
+        } else {
+            *self = followed;
+        }
+    }
+
+    /// Whether `row` is among the rows the palette lists for the text.
+    fn lists(&self, row: &Row) -> bool {
+        let now = self.position_of(row).and_then(|ix| self.row_at(ix));
+        now.is_some_and(|row| fuzzy_match(&self.query, &self.row_of(&row).label))
     }
 
     /// `dir` in full, as far as the home is known ([`expand`]).
@@ -392,6 +413,11 @@ impl DirectoryModel {
 
     /// The filter's text changed to `text`.
     pub fn set_query(&mut self, text: &str) {
+        if text != self.query
+            && let Some(home) = self.later_home.take()
+        {
+            self.home = Some(home);
+        }
         self.query = text.to_string();
         let path = typed(text, self.style);
         match (&path, &self.typed) {
@@ -566,8 +592,19 @@ impl DirectoryModel {
         rows
     }
 
+    /// `dir` as a row shows it: as the text is written, which the palette
+    /// filters its rows by. In full while the text is a full path, else
+    /// from home (OpenSpec change `agents-remote-home-paths`, decision 5).
+    fn show(&self, dir: &str) -> String {
+        if is_absolute_path(self.query.trim(), self.style) {
+            self.full(dir)
+        } else {
+            shown(dir, self.home.as_deref(), self.style)
+        }
+    }
+
     fn row_of(&self, row: &Row) -> PaletteRow {
-        let show = |dir: &str| shown(dir, self.home.as_deref(), self.style);
+        let show = |dir: &str| self.show(dir);
         // No row is disabled: a disabled row can't be highlighted, and a gone
         // or refused one has to be (to be forgotten, or completed from); the
         // model refuses to choose it ([`DirectoryModel::confirm`]).
@@ -590,7 +627,7 @@ impl DirectoryModel {
                 Check::Failed(why) => plain(show(dir), Some(&format!("not checked: {why}"))),
                 Check::Unchecked | Check::Checking | Check::There(_) => plain(show(dir), Some("recent")),
             },
-            Row::Home => plain("~".to_string(), Some("home directory")),
+            Row::Home => plain(show("~"), Some("home directory")),
             Row::Typed => {
                 let text = self.typed.as_ref().map(|(path, _)| path.clone()).unwrap_or_default();
                 match self.typed.as_ref().map(|(_, state)| state) {
@@ -601,8 +638,7 @@ impl DirectoryModel {
                     Some(TypedState::Refused(why)) => plain(text, Some(why)),
                 }
             }
-            // As the typed text goes on, not from home: the palette filters
-            // its rows by that text, so `~/src` would go under `/home/u/s`.
+            // As the typed text goes on, so in full or from home as it is.
             Row::Folder(dir) => plain(dir.clone(), None),
         }
     }
@@ -682,9 +718,10 @@ impl DirectoryModel {
     /// with `~`, and a separator; the typed row to what the listed folders
     /// share.
     pub fn complete(&self, ix: usize) -> Option<String> {
+        let home = self.later_home.as_deref().or(self.home.as_deref());
         let with_sep = |dir: &str| {
-            let (dir, sep) = (self.full(dir), sep(self.style));
-            let dir = match self.home.as_deref().and_then(|home| dir_within(&dir, home, self.style)) {
+            let (dir, sep) = (expand(dir, home, self.style), sep(self.style));
+            let dir = match home.and_then(|home| dir_within(&dir, home, self.style)) {
                 Some(rest) if rest.is_empty() => "~".to_string(),
                 Some(rest) => format!("~{sep}{rest}"),
                 None => dir,
@@ -1075,12 +1112,12 @@ mod tests {
 
         let mut model = DirectoryModel::new(opening(&[], None));
         model.set_query("/home/u/s");
-        assert_eq!(labels(&model), ["/home/u/s", "~"]);
+        assert_eq!(labels(&model), ["/home/u/s", "/home/u"], "in full, as the text is");
         assert_eq!(details(&model), ["checking…", "home directory"]);
         let lookup = model.next_lookup().unwrap();
         assert_eq!(lookup.complete.as_deref(), Some("/home/u/s"));
         model.answered(Ok(dirs(&[], Some(("/home/u/s", None, &["Sites", "src"], false)))));
-        assert_eq!(labels(&model), ["/home/u/s", "/home/u/Sites", "/home/u/src", "~"]);
+        assert_eq!(labels(&model), ["/home/u/s", "/home/u/Sites", "/home/u/src", "/home/u"]);
         assert_eq!(details(&model)[0], "not found");
         assert_eq!(model.confirm(0), None, "a path that isn't there can't be chosen");
         assert_eq!(model.confirm(2), Some(DirChoice::In("/home/u/src".into())));
@@ -1088,7 +1125,7 @@ mod tests {
         model.set_query("/home/u/src");
         model.next_lookup().unwrap();
         model.answered(Ok(dirs(&[], Some(("/home/u/src", Some("/home/u/src"), &["src", "src2"], false)))));
-        assert_eq!(labels(&model), ["/home/u/src", "/home/u/src2", "~"]);
+        assert_eq!(labels(&model), ["/home/u/src", "/home/u/src2", "/home/u"]);
         assert_eq!(details(&model)[0], "directory");
         assert_eq!(model.confirm(0), Some(DirChoice::In("/home/u/src".into())));
         // Text that isn't a path only filters.
@@ -1107,7 +1144,7 @@ mod tests {
         assert_eq!(model.next_lookup(), None, "behind the one in flight");
         // The answer for `/a` is no answer for `/abc`.
         model.answered(Ok(dirs(&[], Some(("/a", Some("/a"), &["x"], false)))));
-        assert_eq!(labels(&model), ["/abc", "~"]);
+        assert_eq!(labels(&model), ["/abc", "/home/u"]);
         assert_eq!(details(&model)[0], "checking…");
         // Then only the latest is asked, not `/ab`.
         assert_eq!(model.next_lookup().unwrap().complete.as_deref(), Some("/abc"));
@@ -1192,7 +1229,7 @@ mod tests {
         model.set_query("C:\\Users\\u\\Do");
         model.next_lookup().unwrap();
         model.answered(Ok(dirs(&[], Some(("C:\\Users\\u\\Do", None, &["Docs", "Downloads"], false)))));
-        assert_eq!(labels(&model), ["C:\\Users\\u\\Do", "C:\\Users\\u\\Docs", "C:\\Users\\u\\Downloads", "~"]);
+        assert_eq!(labels(&model), ["C:\\Users\\u\\Do", "C:\\Users\\u\\Docs", "C:\\Users\\u\\Downloads", "C:\\Users\\u"]);
         assert_eq!(model.complete(0), None, "nothing shared beyond what is typed");
         assert_eq!(model.complete(1).as_deref(), Some("~\\Docs\\"));
         assert_eq!(model.confirm(1), Some(DirChoice::In("C:\\Users\\u\\Docs".into())));
@@ -1292,9 +1329,84 @@ mod tests {
         let folder = typed.row_at(1).unwrap();
         typed.set_home("/home/u".into(), Some(1));
         // A folder goes on from the text as typed, which the palette filters by.
-        assert_eq!(labels(&typed), ["/home/u/s", "/home/u/src", "~"]);
+        assert_eq!(labels(&typed), ["/home/u/s", "/home/u/src", "/home/u"]);
         assert_eq!(typed.position_of(&folder), Some(1));
         assert_eq!(typed.complete(1).as_deref(), Some("~/src/"));
+    }
+
+    /// `agents-remote-home-paths` decision 5: while the text is a full path
+    /// every row lists its full path, which the text is matched against, and
+    /// for any other text each lists from home, folders too.
+    #[test]
+    fn the_rows_are_written_as_the_typed_text_is() {
+        let known = Opening { home: Some("/home/u".into()), ..on_remote(&["~/notes"], Some("/home/u/src/api"), Some("/srv/app")) };
+        let mut model = DirectoryModel::new(known);
+        for text in ["", "api", "~", "~/s", "~u"] {
+            model.set_query(text);
+            let known = labels(&model).split_off(usize::from(typed(text, POSIX).is_some()));
+            assert_eq!(known, ["~/src/api", "/srv/app", "~/notes", "~"], "{text:?}");
+        }
+        model.set_query("/home/u/s");
+        model.next_lookup().unwrap();
+        model.answered(Ok(dirs(&[], Some(("/home/u/s", None, &["src"], false)))));
+        let full = ["/home/u/s", "/home/u/src", "/home/u/src/api", "/srv/app", "/home/u/notes", "/home/u"];
+        assert_eq!(labels(&model), full);
+        assert_eq!(model.confirm(4), Some(DirChoice::In("~/notes".into())), "still as it was written");
+        assert_eq!(model.confirm(5), Some(DirChoice::Home));
+        model.set_query("~/s");
+        assert_eq!(labels(&model)[0], "~/s");
+        // With no home known a `~` stays, whatever the text.
+        let mut unknown = DirectoryModel::new(on_remote(&["~/notes"], None, None));
+        unknown.set_query("/home/u");
+        assert_eq!(labels(&unknown), ["/home/u", "~/notes", "~"]);
+    }
+
+    /// `agents-remote-home-paths` decision 5: the highlighted row is still
+    /// listed when the home is learned, whatever the text, and starts where
+    /// it did. One the text matches only as it read before keeps reading so
+    /// until the text changes.
+    #[test]
+    fn the_home_learned_never_drops_the_highlighted_row() {
+        // The home before, the text, the recent directory highlighted, and
+        // its label before and after the host says `/home/u`.
+        let cases = [
+            (None, "", "/home/u/src/api", "/home/u/src/api", "~/src/api"),
+            (None, "api", "/home/u/src/api", "/home/u/src/api", "~/src/api"),
+            (None, "home", "/home/u/src/api", "/home/u/src/api", "/home/u/src/api"),
+            (None, "/home/u", "/home/u/src/api", "/home/u/src/api", "/home/u/src/api"),
+            (None, "~/src", "~/src/api", "~/src/api", "~/src/api"),
+            // A home remembered from an earlier connection, gone stale.
+            (Some("/home/old"), "", "/home/old/src", "~/src", "/home/old/src"),
+            (Some("/home/old"), "~/src", "/home/old/src", "~/src", "~/src"),
+            (Some("/home/old"), "/home/old", "~/src", "/home/old/src", "/home/old/src"),
+        ];
+        for (before, text, dir, was, now) in cases {
+            let case = format!("{text:?} over {dir}, home {before:?}");
+            let mut model = DirectoryModel::new(Opening { home: before.map(String::from), ..on_remote(&[dir], None, None) });
+            model.set_query(text);
+            let row = model.layout().into_iter().find(|row| row.known_dir().is_some()).expect("the recent row");
+            let at = model.position_of(&row).unwrap();
+            let start = model.confirm(at);
+            assert_eq!(labels(&model)[at], was, "{case}");
+            assert!(fuzzy_match(text, was), "{case}: listed before");
+            model.set_home("/home/u".into(), Some(at));
+            let at = model.position_of(&row).expect("still there");
+            assert_eq!(labels(&model)[at], now, "{case}");
+            assert!(fuzzy_match(text, now), "{case}: still listed");
+            assert_eq!(model.confirm(at), start, "{case}");
+        }
+
+        // The home is followed once the text changes, and by tab at once.
+        let mut held = DirectoryModel::new(on_remote(&["/home/u/src/api"], None, None));
+        held.set_query("home");
+        held.set_home("/home/u".into(), Some(0));
+        assert_eq!(held.complete(0).as_deref(), Some("~/src/api/"));
+        held.set_query("ho");
+        assert_eq!(labels(&held), ["~/src/api", "~"]);
+        // A home said again meanwhile, by another host's news, changes nothing.
+        held.set_query("home");
+        held.set_home("/home/u".into(), Some(0));
+        assert_eq!(labels(&held), ["~/src/api", "~"]);
     }
 
     /// OpenSpec change `directory-normalization`: a directory chosen is the

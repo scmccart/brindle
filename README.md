@@ -1460,7 +1460,8 @@ own host, so over SSH they are the remote's), Tab completes what they share,
 and Enter starts the agent there; a path that isn't a directory can't be
 chosen. A directory under the host's home shows with `~`, on this machine and
 on a remote alike, here, in the zone's breadcrumb (whose tooltip has the full
-path), and in the conversations palette; a remote's full paths show whole until
+path), and in the conversations palette (while you type a full path, the
+directory palette lists full paths); a remote's full paths show whole until
 it is connected, and while its terminal server is from before it said its home
 directory. A path written with `~` on a remote is kept so, and the zone, its
 splits, and its new conversations start in the agent's own home there, which a

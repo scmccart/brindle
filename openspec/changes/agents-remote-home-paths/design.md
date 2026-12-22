@@ -82,7 +82,11 @@ Before the first connection, or with an older core, `home` is `None` and:
 - absolute paths show in full;
 - decision 1 still gives git a full path from the conversation.
 
-When the home arrives with the palette open, the model re-derives its rows; the highlight follows the row's directory, not its index (`types R3`), and typed text isn't touched.
+When the home arrives with the palette open, the model re-derives its rows; the highlight follows the row's directory, not its index (`types R3`), and typed text isn't touched. Enter then does what it would have done before:
+
+- **The palette filters by a row's label**, so a label that changes can drop its row and leave another highlighted. While the text is a full path every row lists its full path, folders and home included; for any other text (`~…`, a plain word, none) each lists from home. The rows read like the text, on this machine too, where a typed full path used to hide every directory under home. (Taken from the review's recommendation, 2026-12-22, over matching both forms, which needs a search text on `brindle-ui`'s Command item.)
+- **A plain word can match only the full form** (`home` in `/home/u/src`), as can a `~` form made by a stale home. Following the home would then drop the highlighted row, so the model holds it (`later_home`) and the rows stay as they read until the text changes.
+- **Two rows can become one.** The row left is written as the highlighted one was (`picked`), so a highlighted `/home/u/src` folded into a recent `~/src` still starts in `/home/u/src`.
 
 ### 6. Windows hosts
 
