@@ -1005,10 +1005,13 @@ Sidebar, Collapsible, Skeleton, and Sheet's side (`ui-sidebar`):
   ring is a child element outside the button's box, which the button's own
   overflow would clip to its corners. The label still truncates itself
   with an ellipsis at the button's width, less its action's room.
-- **The rail has no `title="Toggle Sidebar"`**: the reference's native
-  tooltip is not drawn (the rail keeps its name `Toggle Sidebar` for
-  assistive technology). A difference no constraint forces and no approved
-  gap covers, put to the user in the `ui-sidebar` review.
+- **The rail's `title="Toggle Sidebar"` is drawn as the Tooltip
+  component** (approved by the user 2026-12-21): the reference's native
+  browser tooltip has no counterpart in a window, so the rail shows the
+  `Tooltip` (`Toggle Sidebar`, no shortcut), with its 500 ms rest and its
+  placement, expanded and collapsed alike. The tooltip has no hitbox, so
+  the rail's presses, resize pointer and hover line are unchanged, and it
+  adds no node: the rail's own node is already named `Toggle Sidebar`.
 - **The sub-menu's `translate-x-px` and its buttons' `-translate-x-px`**
   are drawn as a 1px `left` offset on the sub-menu and the opposite one on each
   button, so the border line sits 1px right of the buttons' edge as in the
@@ -2137,6 +2140,7 @@ on its own. Its checks are `sidebar-trigger-asks-for-the-toggled-state-on-space-
 `sidebar-tab-walks-the-menu-and-activates-nothing`,
 `sidebar-group-label-and-menu-button-open-their-collapsibles-by-keyboard`,
 and (Windows only, from the window's pixels)
+`sidebar-rail-shows-its-tooltip-and-a-press-under-it-still-toggles` and
 `sidebar-collapsed-to-icons-shows-a-menu-buttons-tooltip`.
 
 `--check` drives the scenarios of the `ui-components` spec (the Verify

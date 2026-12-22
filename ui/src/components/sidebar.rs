@@ -41,6 +41,7 @@ use gpui::{
 use crate::a11y::{Role, Semantic as _, Semantics};
 use crate::components::collapsible::Request;
 use crate::components::sheet::SheetSide;
+use crate::components::tooltip::{Tooltip, TooltipHandler, attach};
 use crate::components::{ACTIVATION_KEYS, Button, Separator, Sheet, activates};
 use crate::icon::Icon;
 use crate::primitives::hit_targets::HitTargetExt;
@@ -53,7 +54,9 @@ use crate::style::{
 use crate::text_input::TextInput;
 use crate::theme::ActiveTheme;
 
-/// The trigger's and the rail's name, and the trigger's tooltip.
+/// The trigger's and the rail's name, and the trigger's and the rail's
+/// tooltip (the reference's `title="Toggle Sidebar"` on the rail, drawn as
+/// the Tooltip component).
 pub const TOGGLE_SIDEBAR: &str = "Toggle Sidebar";
 
 /// The narrow-window sheet's name (its unseen title) and description.
@@ -758,7 +761,11 @@ pub fn rail_cursor(side: SidebarSide, presentation: SidebarPresentation) -> Curs
 
 /// The rail: a 1rem strip straddling the sidebar's inner edge that toggles
 /// the sidebar on a primary click, shows a 2px line under the pointer and
-/// takes no keyboard focus. Put it among the sidebar's children.
+/// takes no keyboard focus. Resting the pointer on it shows a `Toggle
+/// Sidebar` tooltip, expanded or collapsed (the reference's native
+/// `title`, drawn as [`Tooltip`]); the tooltip has no hitbox, so the
+/// rail's presses, pointer and hover line are as without it. Put it among
+/// the sidebar's children.
 #[derive(IntoElement, Default)]
 pub struct SidebarRail {
     hit_name: Option<SharedString>,
@@ -822,6 +829,10 @@ impl RenderOnce for SidebarRail {
             .cursor(rail_cursor(side, presentation))
             .when_some(style.hover_strip, |d, strip| d.hover(move |s| s.bg(strip)))
             .child(line);
+        // The reference's `title="Toggle Sidebar"`, as the Tooltip component.
+        // It adds no node: the rail's is already named `Toggle Sidebar`.
+        let tooltip: TooltipHandler = Box::new(|_, _| Tooltip::new(TOGGLE_SIDEBAR));
+        let rail = attach(rail, Some(tooltip), cx.scoped_theme());
         let rail = match toggle {
             Some(toggle) => activates(rail, &ACTIVATION_KEYS, Box::new(move |_: &ClickEvent, window, cx| toggle(window, cx))),
             None => rail,
@@ -1353,6 +1364,47 @@ mod view_tests {
         cx.simulate_click(rail.center(), Modifiers::none());
         let asked = cx.update(|_, cx| page.read(cx).asked.borrow().clone());
         assert_eq!(asked, vec![SidebarState { open: true, open_mobile: false }], "collapsed: asks to expand");
+    }
+
+    /// Resting the pointer on the rail shows the `Toggle Sidebar` tooltip,
+    /// expanded and collapsed alike; the tooltip takes none of the rail's
+    /// presses (a press hides it and still asks the owner to toggle).
+    #[test]
+    fn the_rail_shows_a_tooltip_without_taking_its_presses() {
+        let rest_on_rail = |cx: &mut VisualTestContext| {
+            let rail = cx.debug_bounds("ui-sidebar-rail").expect("drawn");
+            // Inside the window even for the off-canvas rail, half of it left of the edge.
+            let at = point(rail.right() - px(4.), rail.center().y);
+            cx.simulate_mouse_move(point(px(900.), px(300.)), None, Modifiers::none());
+            cx.run_until_parked();
+            cx.simulate_mouse_move(at, None, Modifiers::none());
+            cx.executor().advance_clock(Duration::from_millis(800));
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            at
+        };
+        // The mode it is collapsed to, or none while expanded.
+        let cases = [
+            ("expanded", None),
+            ("collapsed off-canvas", Some(SidebarCollapsible::Offcanvas)),
+            ("collapsed to icons", Some(SidebarCollapsible::Icon)),
+        ];
+        for (name, collapsed) in cases {
+            let toggled = SidebarState { open: collapsed.is_some(), open_mobile: false };
+            let mut app = test_support::app();
+            let (page, cx) = open(&mut app, move |page| {
+                if let Some(mode) = collapsed {
+                    collapsed_to(mode)(page);
+                }
+            });
+            let at = rest_on_rail(cx);
+            assert!(cx.debug_bounds("tooltip").is_some(), "{name}: resting on the rail shows the tooltip");
+            cx.simulate_click(at, Modifiers::none());
+            cx.run_until_parked();
+            let asked = cx.update(|_, cx| page.read(cx).asked.borrow().clone());
+            assert_eq!(asked, vec![toggled], "{name}: a press under the tooltip still asks to toggle");
+        }
     }
 
     /// The rail is a 1rem strip straddling the sidebar's inner edge, drawn

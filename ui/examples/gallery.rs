@@ -4273,6 +4273,9 @@ mod check {
         c.run_check("sidebar-tab-walks-the-menu-and-activates-nothing", check).await;
         let check = sidebar_collapsibles_open_by_keyboard(&mut c).await;
         c.run_check("sidebar-group-label-and-menu-button-open-their-collapsibles-by-keyboard", check).await;
+        let check = sidebar_rail_tooltip(&mut c).await;
+        let check = pointer_away_after(&mut c, check).await;
+        c.run_check("sidebar-rail-shows-its-tooltip-and-a-press-under-it-still-toggles", check).await;
         let check = sidebar_icon_tooltip(&mut c).await;
         let check = pointer_away_after(&mut c, check).await;
         c.run_check("sidebar-collapsed-to-icons-shows-a-menu-buttons-tooltip", check).await;
@@ -5030,6 +5033,37 @@ mod check {
         c.key("space").await?;
         c.key_up("space").await?;
         ensure!(!c.with(|gallery, _, _| gallery.sidebar_sub_open)?, "space on the menu button didn't close its sub-menu");
+        Ok(())
+    }
+
+    /// Resting on the expanded sidebar's rail shows the `Toggle Sidebar`
+    /// tooltip (drawn, so read from the window's pixels), and a press under
+    /// it hides it and still asks to collapse the sidebar.
+    async fn sidebar_rail_tooltip(c: &mut Checker) -> Check {
+        c.with(|gallery, _, cx| {
+            gallery.sidebar.open = true;
+            cx.notify();
+        })?;
+        c.tick().await;
+        let frame = c.reveal("sidebar-frame").await?;
+        // The frame's border, then the sidebar's 16rem: the rail is centred on that edge.
+        let at = point(frame.left() + px(1. + 256.), frame.center().y);
+        let tooltip = tooltip_colour(c)?;
+        let sample = tooltip_point(at);
+        let before = c.pixel(sample).await?;
+        ensure!(!near(before, tooltip), "the tooltip's colour shows at {sample:?} before any hover");
+        rest(c, at).await?;
+        let shown = c.pixel(sample).await?;
+        ensure!(near(shown, tooltip), "resting on the rail showed {shown:?} at {sample:?}, not the tooltip {tooltip:?}");
+        c.press(at).await?;
+        let collapsed = c.with(|gallery, _, _| !gallery.sidebar.open)?;
+        let after = c.pixel(sample).await?;
+        c.with(|gallery, _, cx| {
+            gallery.sidebar.open = true;
+            cx.notify();
+        })?;
+        ensure!(collapsed, "the press under the tooltip didn't ask to collapse the sidebar");
+        ensure!(!near(after, tooltip), "the tooltip stayed up after a press ({after:?})");
         Ok(())
     }
 
