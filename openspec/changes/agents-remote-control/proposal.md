@@ -3,7 +3,7 @@
 **Depends on:** `agents-commands` (slash commands in agent zones), archived. Coordinates with `agents-air-extensions` (Brindle declares `_meta.jetbrains.air`) and `agents-acp-v2`.
 **Next:** nothing depends on it.
 
-**Status: proposal stage (2026-12-08).** From the user's dogfooding note: "We need to enable toggle of the agent's remote connection settings when they support it. I know that may not be ACP, but we need to figure out a way." This change has no design, specs or tasks yet.
+**Status: planned (2026-12-22).** Proposed on 2026-12-08 from the user's dogfooding note: "We need to enable toggle of the agent's remote connection settings when they support it. I know that may not be ACP, but we need to figure out a way." On 2026-12-22 the user asked for Claude's "Remote Control connected" message to become an indicator near the model selection, and approved a mockup of it. design.md records the decisions and the questions left for the user.
 
 ## Why
 
@@ -105,36 +105,27 @@ The likely shape is option 1 now, for Claude and Copilot:
 - Brindle also asks upstream for a structured signal.
 - agy is out of scope by the user's decision (question 9). Codex is left out until it exposes something a client can drive.
 
-## What Changes (to design)
+## What Changes
 
-- The zone shows whether the agent offers remote control (through a known command it advertises). It lets the person turn it on or off, and shows the session link (open, copy) while it's on.
-- Brindle shows a start-up connection notice, such as claude-agent-acp's "Remote Control connected", in that control as well as in the transcript. If the design takes notices as the structured path, Brindle declares `clientCapabilities.session.notices`.
-- Messages that arrive from another client are shown as such, if the agent marks them.
+- **An indicator beside the session's options:** a `Remote` button, with a dot while Remote Control is on. Its menu opens the session's link, copies it, and turns Remote Control on or off. The command palette offers the same.
+- **The start-up message goes away:** Brindle declares ACP's `session.notices`, so claude-agent-acp sends "Remote Control connected" as a notice in place of chat text, and the server reads it as state. A failure to start stays in the conversation as a warning.
+- **Every other notice an agent sends** (a hook's message, an MCP server that didn't start) shows as a notice line in place of quoted chat text.
+- **Turning it on or off** sends the agent's own `/remote-control` command without adding a message to the conversation. An answer Brindle doesn't recognize is shown, never hidden.
 
-## Open questions
-
-1. **Mechanism:** start with the known commands (option 1), wait for an upstream extension (option 4 or 2), or both. Is a per-agent table of command names acceptable agent-specific knowledge, or should the control appear only once there is a structured signal?
-2. **State:** how much Brindle claims about on/off when it can only infer it, and how it words a state it can't confirm (after a restart, a reconnect, a refusal).
-3. **Placement:** a toolbar toggle, an item in the zone's menu, or a session option beside mode and model. Which shadcn/ui pattern does it follow (`design R…`), and where does the link live?
-4. **Busy sessions:** does a toggle while the agent is working queue behind the turn, or is it refused? The agents themselves refuse while busy.
-5. **Session name:** whether to offer `/remote-control <name>` for Claude, and whether to default it to the zone title.
-6. **Start-up default:** whether a profile can start with remote control on (option 3), given the agents' own settings may already do it.
-7. **Security:** the session URL hands control of a local agent to the person's vendor account. Does Brindle confirm before turning it on, and does it keep the link out of logs and checkpoints?
-8. **Codex:** confirm nothing in codex-acp or app-server exposes the desktop app's remote connections before leaving it out.
-9. **agy's daemon — decided (user, 2026-12-08):** Brindle doesn't drive agy's machine-wide remote-control daemon (`agy remote-control start | status | stop`) or its `--remote-control` flag. That's left to the user, and agy is out of scope.
-10. **Copilot's `/remote` over ACP — partly answered (probe, 2026-12-08):**
-    - The command is handled as an ACP prompt: `/remote` reports status ("Remote control is disabled for this session."), and `/remote on` toggles.
-    - Replies are plain `agent_message_chunk` text ending the turn with `end_turn`.
-    - With the organisation policy off, `/remote on` answers in text ("Remote sessions are not enabled. Contact your organization administrator to enable remote sessions."), not with an error.
-    - Still open, to test on an account with the policy on: the success reply and the link text Brindle would parse, and the wording of `/remote off`.
+Out of scope: Copilot (its success and off replies have never been captured; design.md question 1), agy's daemon (the user's decision of 2026-12-08), Codex (nothing to drive), a session name, a start-up profile key (Claude's own `remoteControlAtStartup` does it), and marking messages typed in another client.
 
 ## Capabilities
 
+### New Capabilities
+- None.
+
 ### Modified Capabilities
-- `agent-zones` (the control and its link), and `agent-sessions` (notices and the command's state, if the server tracks it).
+- `agent-sessions`: the declared notices capability, notices kept as entries, and Remote Control's state, its reading, and its change.
+- `agent-zones`: the indicator, its menu, and its palette commands.
 
 ## Impact
 
-- `remote-agent/src/acp/`: available commands, notices, a declared notices capability, and the per-agent command table.
-- The client protocol, if the server reports remote-control state.
-- The agent zone view in `src/`, and `brindle-ui` for the control.
+- `transcript/`: a `remote_control` event and its state.
+- `remote-protocol/`: `AGENT_REMOTE` and `WELCOME`'s `remote`, amending protocol 4 in place.
+- `remote-agent/src/acp/`: `initialize`, the `notice` update, a control turn, and the checkpoint.
+- `src/agent/`: the model, the prompt input's row, and the palette. No new `ui/` component is expected; the button's dot is a small addition to the option button.

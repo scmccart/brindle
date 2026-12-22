@@ -1,0 +1,55 @@
+# agent-zones Specification Delta
+
+## ADDED Requirements
+
+### Requirement: The Remote Control button
+While the session's agent offers Remote Control and the server can change it, an agent zone SHALL show a `Remote` button after the session's options in the prompt input's bottom row: with a dot while it is on, muted without one while it is off or unknown, and with a spinner while it is changing. It SHALL change only when the server reports the state changed. It SHALL NOT be a keyboard stop.
+
+#### Scenario: Connected
+- **WHEN** the agent reports Remote Control connected as the session starts
+- **THEN** the button shows its dot, and the conversation has no message about it
+
+#### Scenario: Not offered
+- **WHEN** the agent offers no Remote Control command
+- **THEN** the prompt input's bottom row has no `Remote` button
+
+#### Scenario: Not known
+- **WHEN** the agent offers Remote Control and has reported nothing of it
+- **THEN** the button is muted, with no dot
+
+### Requirement: Remote Control's menu
+A pointer press on the `Remote` button SHALL open a menu anchored to it. While Remote Control is on, the menu SHALL be headed `Remote Control connected` and hold Open Session Link and Copy Session Link when there is a link, and Turn Off. Otherwise it SHALL be headed `Remote Control` and hold Turn On.
+
+#### Scenario: Copy the link
+- **WHEN** Remote Control is on with a link and the user chooses Copy Session Link
+- **THEN** the clipboard holds that link
+
+#### Scenario: Turned off
+- **WHEN** the user chooses Turn Off and the agent confirms it
+- **THEN** the button shows a spinner, then is muted with no dot, and the conversation has no new message
+
+#### Scenario: On without a link
+- **WHEN** Remote Control is on and the server has no link
+- **THEN** the menu holds only Turn Off
+
+### Requirement: When Remote Control can't be changed
+While the agent works, Turn On and Turn Off SHALL be disabled and say the agent is working. While the state is changing, a press on the button SHALL open nothing. A refused change SHALL show its reason on the window's notice line.
+
+#### Scenario: While the agent works
+- **WHEN** a turn runs and the user opens the menu while Remote Control is on with a link
+- **THEN** Turn Off is disabled and says the agent is working, and Copy Session Link still works
+
+#### Scenario: Refused
+- **WHEN** the server refuses the change
+- **THEN** the notice line shows its reason, and the button is as it was
+
+### Requirement: Remote Control in the command palette
+The command palette SHALL list Turn Agent Remote Control On while the active agent zone's Remote Control isn't on, Turn Agent Remote Control Off while it is, and Copy Remote Control Link while there is a link, each doing what its menu row does. It SHALL list none of them where the zone shows no `Remote` button.
+
+#### Scenario: While it's on
+- **WHEN** the active zone's Remote Control is on with a link
+- **THEN** the palette lists Turn Agent Remote Control Off and Copy Remote Control Link, and not Turn Agent Remote Control On
+
+#### Scenario: In a terminal zone
+- **WHEN** a terminal zone is active
+- **THEN** the palette lists none of them

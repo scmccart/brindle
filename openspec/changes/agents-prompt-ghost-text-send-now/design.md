@@ -1,0 +1,128 @@
+# Design
+
+## Context
+
+- `shown_suggestion` (`src/agent/model/suggestion.rs`) already decides when a prediction may show: no turn, agent ready, slot empty, setting on, main conversation shown. The view draws it with `Suggestions` above the input, a stop of its own.
+- The slot (`brindle_transcript::Slot`) is `Empty`, `Waiting`, or `Held`. `Step::end_turn` sends a waiting prompt only after `end_turn`; `Step::cancel` holds it first.
+- Steering is `_session/steering {sessionId, prompt, _meta.steering.idleBehavior}`, advertised as `_meta.steering.supported: true` beside the capabilities in `initialize`'s answer.
+
+What the adapters do, read from their source (Claude 0.119.0, Codex 2.12.0) and from `initialize` in our fixtures:
+
+| Agent | Advertises steering | Answers seen in source |
+| --- | --- | --- |
+| Claude, 0.112.0 on | yes | `injected`; `promptRequired` with the opt-in and no running turn; an error for a gone session |
+| Codex, 2.12.0 to 2.14.0 | yes | `injected`; `promptRequired` also while it compacts, reviews, or cancels; errors, such as an image to a text-only model |
+| Copilot | 1.0.125 and 1.0.127 yes, 1.0.124 and older no | not read |
+| Antigravity | no | none |
+
+No fixture holds a steering request, so the answers are from source, not captures: task 0.1 captures them.
+
+Claude takes the message at its next tool boundary, and with a permission request or question open, only once the running cycle ends. It drops the message's echo, so Brindle writes the user entry.
+
+## Goals / Non-Goals
+
+**Goals:** the approved mockup's ghost text and queue row; a waiting message sent now, never twice and never lost without a word.
+
+**Non-Goals:** a queue longer than one; steering a subagent; withdrawing a message the agent was already given; steering with a message that was never queued (enter during a turn still queues).
+
+## Decisions
+
+### 1. Ghost text is a state of the prompt input
+
+`PromptInput::set_ghost(Option<SharedString>)` in `brindle-ui`. The input draws it where the placeholder goes, on one line ending in an ellipsis, with a `Kbd` `Tab` after it, while it has no text, no composition, and no attachments. The owner passes what `shown_suggestion` gives; the input decides the rest, in a pure `ghost_shown(text, composing, attachments, ghost)`.
+
+The prediction stays the session's until a prompt is sent, so clearing the filled text brings the ghost back.
+
+### 2. Tab, in order
+
+1. An input method composing: the composition keeps the key.
+2. A `/` or `@` list showing: it completes. A list needs text, so it is never up with ghost text.
+3. Ghost text showing: Tab fills the input with the whole prediction, line breaks included, the cursor at its end. One undo empties it.
+4. A list item: it nests.
+5. Otherwise focus moves on.
+
+The ghost has a key context of its own on the input (`PromptGhost`, as the `/` list has), so the binding exists only while it shows. Shift-tab is never taken, so the keyboard can always leave; a second Tab leaves forwards. Enter with ghost text showing sends nothing, as on any blank input (question 1).
+
+### 3. One request, and the server chooses how
+
+`AGENT_SEND_NOW` carries `AgentRequest {req, session}`, as `AGENT_UNQUEUE` does. The client doesn't say how: the turn may end while the request travels, and only the core knows the agent's capability. A pure `send_now(slot, turn, agent_turn, ready, steering) -> Result<SendNow, Refused>` decides:
+
+| State | Result |
+| --- | --- |
+| Slot not `Waiting` | refused: nothing is queued |
+| Agent not ready, or starting | refused: it is sent once the agent is ready |
+| Turn working or blocked, or the agent's own turn; steering advertised | `Steer` |
+| The same, no steering | `StopThenSend` |
+| Turn already cancelling | `StopThenSend`, with no second cancel |
+| Nothing running | `Prompt` |
+
+`OK` answers the request once the slot has moved; what the agent then says arrives as transcript events.
+
+### 4. `Slot::Sending {text, attachments, how}`
+
+`how` is `Steering` or `Stopping`. As a slot variant it rules out "waiting and also being sent", and every reader must handle it (`types R1`). It counts as occupied: a new prompt is refused as already queued.
+
+- **Steering.** The core checkpoints the slot and `Purpose::Steer`, then writes the request, always with `idleBehavior: "promptRequired"`, so the agent never starts a turn Brindle doesn't own.
+  - `injected`: the user entry is added there, at the end of the log, the slot empties, and the prediction clears. A chunk run is cut, as a prompt cuts it.
+  - `promptRequired`: with nothing running it is sent as a prompt; else the slot goes back to `Waiting`, with a notice that the agent will get it when the turn ends.
+  - An error or an unreadable answer: `Waiting` again while a turn runs, with the agent's words in a notice; `Held {Failed}` when none does.
+  - The turn may end first. The slot stays `Sending` until the answer, and the row then offers `Discard`, so an agent that never answers can't block the input. A late answer to a discarded steer changes nothing.
+- **Stopping.** `cancel`'s steps without holding the prompt. When the cancelled turn ends, by whatever stop reason or a failure, with the agent ready, the prompt is sent. Pending permission requests and questions are answered cancelled, as by any stop. Removing the message meanwhile empties the slot; the turn still stops. An agent that loses readiness holds it as today.
+- **The user stops a turn while a steer is out:** the cancel goes out, and the steer's answer decides the message as above.
+
+### 5. Attachments
+
+Both paths build the content blocks with `attach::parts`, as a prompt does, at send time, with its notice for a file no longer kept. The adapters read a steer's blocks as a prompt's. A steer whose line doesn't fit the process's room isn't written: the slot stays `Waiting` and a notice says so.
+
+### 6. Restarts, crashes, and upgrades
+
+- **Core restart or upgrade mid-steer:** the slot and `Purpose::Steer` are in the checkpoint, written before the request (`process R2`), so the answer reaches the new core and is applied as usual. If the agent's output was lost meanwhile, the prompt is held as `OutputLost`, whose words already say the agent may have received it. It is never sent again on its own.
+- **Core restart mid-stop:** `Stopping` is in the checkpoint, and the turn's end sends the prompt.
+- **The agent exits:** held, `AgentStopped`.
+- **Brindle crashes:** nothing changes; the state is the core's, and a replay carries the slot.
+
+### 7. Wire
+
+`AGENT_SEND_NOW` takes the next free client message number (82 at 881b465d; recheck at landing, since other open changes add messages). `Welcome` gains `send_now`, optional and absent by default, set only when 4 is negotiated; a client without it shows no `Send now`. `Slot::Sending` amends protocol 4, which shipped in v0.4.0, in place, by the user's decision as its only consumer. Transcripts: the request, the slot in both forms, and `WELCOME` with and without the flag; a fuzz case for each (`process R4`–`R6`). The ACP side is one form in `forms.rs`, one `Dialect` method, and v1's encoder and decoder (`ports R14`).
+
+### 8. The queue row
+
+`Send now` shows while the prompt waits, something runs, the host is connected, and the server has the capability; not while the agent starts, and not on a held prompt, which has send-again. Its tooltip says what it will do: `Give it to the agent now`, or `Stop the turn, then send`. The client knows which from a `steering` field on the agent's state event, optional and false by default. While sending, the row reads `Sending…` in place of `Queued`.
+
+## Layer map
+
+- **Pure:** `ghost_shown`; `shown_suggestion`; `queue_row` with a `Sending` arm; the core's `send_now`; steering's encode and decode.
+- **Seam:** `src/server/client` alone names the envelope (`types R9`).
+- **Shell:** `Step::send_now` and its answers in `acp/reduce/turn.rs`; `server/core/agents.rs`; `AgentView`.
+
+## Design system
+
+| Part | Follows | Difference |
+| --- | --- | --- |
+| Ghost text in the prompt input | AI Elements Prompt Input, `PromptInputTextarea`'s placeholder: https://ui.shadcn.com/docs/ai-elements/prompt-input | Approved gap (the user, mockup of 2026-12-22): an accept key on a placeholder has no counterpart. Listed in `ui/README.md` as a Brindle addition with the next free id. |
+| `Tab` hint | shadcn `Kbd`: https://ui.shadcn.com/docs/components/kbd | none |
+| `Send now` | AI Elements Queue, `QueueItemAction`: https://ui.shadcn.com/docs/ai-elements/queue; shadcn `Button`, outline, small | Approved in the mockup: a text button beside the icon button |
+| Its tooltip | shadcn `Tooltip`: https://ui.shadcn.com/docs/components/tooltip | none |
+
+## Risks / Trade-offs
+
+- [`injected` means accepted, not read: Claude may take it only after the cycle] → the message is in the log from then on; the tooltip promises to give it, not that the agent acts at once.
+- [Stop then send throws away the turn's unfinished work] → question 2; the tooltip says it stops the turn.
+- [Copilot's answers are unread] → anything unknown is an error, which puts the message back in the queue.
+- [Tab no longer leaves an empty input that shows ghost text] → shift-tab and a second Tab do.
+
+## Migration Plan
+
+No config or state migration. A checkpoint from before this change has no `Sending` slot and reads as is.
+
+## Questions for the user (answered)
+
+**1 was taken as recommended without asking (2026-12-22):** (a). 2 was answered by the user (2026-12-22): (a), stop the turn, then send.
+
+1. **What does enter do on an empty input showing ghost text?**
+   - a. Nothing: Tab fills, then enter sends. *Recommended:* it is what the mockup does, and a stray enter can't send words you never accepted.
+   - b. It sends the prediction at once, saving a key.
+2. **What does `Send now` do with an agent that can't take a message mid-turn (Antigravity, older Copilot)?**
+   - a. It stops the turn, then sends; the tooltip says so. *Recommended:* the button means the same everywhere, "the agent gets this now".
+   - b. The button doesn't show for those agents.
+   - c. It asks for confirmation first.

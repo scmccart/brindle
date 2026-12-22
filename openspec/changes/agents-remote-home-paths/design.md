@@ -1,0 +1,126 @@
+## Context
+
+What the code does today:
+
+- `DirectoryModel::confirm` (`src/directory_palette.rs`) gives a listed folder as its row is written (`~/src/garden`), but a typed path or a checked recent row as the host answered it (`/home/u/src/garden`).
+- `Agent::zone_dir` (`src/agent/mod.rs`) prefers the directory the zone was started in over the conversation's `cwd`. `git_trigger` sends it in `GIT_STATUS`.
+- `check_dir` (`remote-agent/src/server/core/git.rs`) refuses a path that isn't absolute; the answer becomes `GitState::Refused`, drawn as `git error`.
+- `GitWatch::answered` drops an answer whose directory isn't the string it asked for, and the core pushes after a tool call or a turn under the session's absolute `cwd`. So a zone watching `~/…` would miss pushes even if the core expanded the path.
+- The app only knows this machine's home, so a remote's `/home/u/…` is never shortened (`Agent::dir_shown`, `crumb_root_of`, `Opening::home`).
+
+The cause of the reported garden error is read from the code. It hasn't been reproduced against A8; task 2.1 pins it with a failing test first.
+
+## Goals / Non-Goals
+
+**Goals:**
+- No `git error` for a directory written with `~`, with servers old and new.
+- One spelling per directory: `~` where it is under the host's home, whoever wrote it.
+
+**Non-Goals:**
+- Terminal tab titles and shells' own directories (OSC 7), and the file mention list, which is relative to the zone.
+- Finding the home of a host Brindle isn't connected to. No connection is opened to learn it.
+- Links and file paths inside a conversation.
+
+## Decisions
+
+### 1. The client chooses the full path to ask git about
+
+A pure `git_dir(zone: Option<&str>, conversation: Option<&str>, home: Option<&str>, style) -> Option<String>` in `src/agent/model/git.rs`:
+
+| Zone's directory | Answer |
+| --- | --- |
+| absolute | it, in its normal form |
+| `~` or `~/…`, home known | expanded |
+| `~` or `~/…`, home unknown | the conversation's `cwd` |
+| none | the conversation's `cwd` |
+| neither gives an absolute path | `None`: nothing is asked |
+
+`git_trigger` and `git_follow_dir` both use it, so the ask goes out when the conversation starts and its `cwd` arrives. `git_follow_dir` already runs on every update; learning the home is one more call to it. The watch is then keyed by the same string the core pushes under.
+
+*Alternative: `check_dir` expands `~` in the core.* It needs every host upgraded, and the answer still wouldn't match what the zone asked for. The core's rule (absolute only) stays.
+
+### 2. `WELCOME.home`
+
+`Welcome` gains `home: Option<String>` (`#[serde(default, skip_serializing_if = "Option::is_none")]`), filled from `platform::files::home_directory()`, the function the finder already expands `~` with, in `normal_dir`'s form, on connections that negotiated 4 only, as `find_dirs` and `git` are. It is additive (`process R4`–`R6`).
+
+| | New client | Old client |
+| --- | --- | --- |
+| **New core** | home known | ignores the field |
+| **Old core** | `None`: decision 5 | as today |
+
+The client parses it at the boundary into `Option<HostHome>`, a private-field type whose constructor takes the path style and refuses a path that isn't absolute or is over `MAX_DIR_PATH` (`types R5`); refused is `None`, logged once, never a failed connection.
+
+It is sent on every connection and stored nowhere: a core restart, an upgrade, or a Brindle crash loses nothing. The relay reads only the `WELCOME` fields it needs (pid and build), so it needs no change. If home changes on the host (a different `HOME` on the next core), the next connection says so.
+
+*Alternative: a field on `DIRS`.* Only the palette would learn it, and a restored zone never opens the palette. *Alternative: take it from a `~` lookup's expanded answer.* Works with old servers, but costs a request per host and a second source of the same fact.
+
+### 3. Who holds it
+
+`Negotiated` (`src/server/client/connection.rs`) keeps it, and `home()` is forwarded beside `offers_*`. A lookup already runs on the connection off the UI thread, so its result carries the home back to the palette's model. An agent zone gets it with `SessionRunning`. For the local host the core's answer isn't needed: `dirs::home_dir()` stays, so nothing changes before the first connection.
+
+The last home said by each endpoint is kept in memory for the window's process, so a second palette for `A8` shows `~` at once. It isn't written to disk: a stale home on disk would shorten wrongly with nothing to correct it until a connection.
+
+### 4. Paths are kept full, and shown short
+
+With the home known, `expand(dir, home, style)` and `shown(dir, home, style)` in `src/directory_palette.rs` are each other's inverse, both pure:
+
+- **Kept** (recents, a zone's directory, `same_dir` comparisons, list requests): the full path.
+- **Shown** (rows, breadcrumb, titles, reasons, Tab's completion): `~`.
+
+`Row::Folder` therefore confirms as the expanded path, as a typed one does. A recent written `~/src` by an older build compares equal once the home is known, and the store writes the full path the next time it is chosen. No migration: `RecentStore` keeps reading both.
+
+`shown` uses `dir_within` for the host's style: `/home/user2` isn't under `/home/u`, and on Windows the comparison ignores case and the remainder keeps `\`. `~` alone is the home itself. The confirm still goes through the check, so a folder gone since is refused as today.
+
+### 5. The home isn't known
+
+Before the first connection, or with an older core, `home` is `None` and:
+
+- a typed `~/…` is chosen as typed, no longer replaced by the host's expanded answer; the host expands it when the agent starts;
+- absolute paths show in full;
+- decision 1 still gives git a full path from the conversation.
+
+When the home arrives with the palette open, the model re-derives its rows; the highlight follows the row's directory, not its index (`types R3`), and typed text isn't touched.
+
+### 6. Windows hosts
+
+A Windows host is this machine only (remotes are Linux). Its core reports `C:\Users\u`; the app uses its own answer, so the field changes nothing visible there. Tests cover the Windows style through the pure functions on every platform.
+
+### 7. Layers and failures
+
+| Piece | Layer |
+| --- | --- |
+| `git_dir`, `expand`, `shown`, `HostHome` parsing, row derivation | pure (`fcis R1`–`R3`) |
+| `Welcome.home` | `remote-protocol` |
+| Filling it | core shell, through the existing platform item (`ports R5`) |
+| Keeping and forwarding it | `src/server/client`, no envelope past it (`types R9`) |
+
+There is no new failure to show: an unknown home is the old display. A git read that fails for another reason still says `git error` with its reason.
+
+## Design system
+
+No new component; the text in existing ones changes.
+
+| Part | Follows | Difference |
+| --- | --- | --- |
+| Directory palette rows | Command, https://ui.shadcn.com/docs/components/command | none new |
+| Zone breadcrumb and its tooltip | Breadcrumb, https://ui.shadcn.com/docs/components/breadcrumb; Tooltip, https://ui.shadcn.com/docs/components/tooltip | none new |
+
+## Risks / Trade-offs
+
+- [The agent's `cwd` may be a symlink's target while the zone was opened through the link] → git is asked about the zone's own path when it is absolute or can be expanded, as today; the conversation's is only the fallback.
+- [`agents-breadcrumb-menus` changes the same breadcrumb] → this change touches only the directory's text and tooltip. Land this one first.
+- [A remote shows full paths until its helper is upgraded] → stated in the README. Brindle copies its helper to the host, and the field is there once a core of that build runs.
+
+## Migration Plan
+
+One PR. No state or config migration. Rolling back leaves recents as full paths, which older builds read.
+
+## Questions for the user (answered)
+
+**The recommendation was taken without asking (2026-12-22):** (a), the full path in the tooltip.
+
+1. **What should the breadcrumb's tooltip show for a directory under a remote's home?**
+   - a. The full path, `/home/u/src/garden` (recommended: it is the one place left to see or check it).
+   - b. The same `~` form as the crumb.
+
+The specs follow (a).
