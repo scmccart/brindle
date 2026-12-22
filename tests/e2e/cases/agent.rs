@@ -1835,6 +1835,7 @@ pub(super) fn pointer_windows(ctx: &Ctx) -> Result<Outcome> {
         .env("BRINDLE_LINK_OPENER", &opener.display().to_string())
         .agent("Fake")
         .first_prompt("hi")
+        .no_git_row()
         .wait_for(ENDED)
         .click_element("copy-code:2.1.0")
         .action("text_input_paste")
