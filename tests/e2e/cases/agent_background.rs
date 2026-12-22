@@ -15,7 +15,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::agent::{Script, gate, stop, waited};
+use super::agent::{ENDED, Script, gate, stop, waited};
 use crate::brindle::{Output, Run};
 use crate::{Ctx, Outcome, Result, ensure};
 
@@ -133,6 +133,7 @@ pub fn subagent_open(ctx: &Ctx) -> Result<Outcome> {
     let out = Run::new(ctx, "open")
         .config(&profile)
         .agent("Fake")
+        .no_git_row()
         .first_prompt("go")
         .wait_for(&linked)
         .wait_for("background trigger=\"1 subagent running\"")
@@ -255,10 +256,13 @@ pub fn background_task_stop(ctx: &Ctx) -> Result<Outcome> {
     let out = Run::new(ctx, "stop")
         .config(&profile)
         .agent("Fake")
+        .no_git_row()
         .first_prompt("go")
         .wait_for(&running)
         .wait_for("agent \"Pinging in the background.\"")
         .wait_for("background trigger=\"1 task running\"")
+        // The working row leaves with the turn, which moves the line too.
+        .wait_for(ENDED)
         .click_element(&format!("tool:{CALL}"))
         .wait_for_dump("status=in_progress open=yes")
         .wait_for_dump("hit 1/sheet:stop ")
