@@ -1317,6 +1317,9 @@ fn toggle_sidebar_runs_from_the_palette_and_is_listed_only_for_a_tab_with_one() 
     assert!(!w.palette_lists_toggle_sidebar(), "a terminal tab's palette");
     w.keys("ctrl-shift-b");
     assert_eq!(w.sidebar(), SidebarPresentation::Collapsed(Collapse::Offcanvas), "the key does nothing in a terminal tab");
+    // The key still reaches the program, as any key Brindle doesn't act on
+    // does (`settings-dialog` "Key in a terminal tab").
+    assert_eq!(w.written(), b"\x02", "the terminal got ctrl-shift-b as ^B");
     assert!(w.ws.read_with(w.cx, |ws, _| ws.tabs.iter().any(|tab| tab.content.has_sidebar())), "the settings tab has a sidebar");
     assert!(w.ws.read_with(w.cx, |ws, _| !ws.tabs[0].content.has_sidebar()), "a terminal tab has none");
 }
@@ -1420,6 +1423,59 @@ fn the_lists_keys_do_nothing_behind_the_open_sheet() {
         assert_eq!(w.sidebar(), Sheet { open: true }, "{key} closed the sheet");
         assert_eq!(w.config_text(), CONFIG, "{key} changed the config");
     }
+}
+
+/// `Widening the window`: a sheet left open when the window is widened is
+/// gone for good: narrowing again finds it closed, and focus, which is on the
+/// list behind it, is not taken into it.
+#[test]
+fn a_sheet_open_when_the_window_widens_is_closed_for_good() {
+    use brindle_ui::SidebarPresentation::{Expanded, Sheet};
+    let mut w = opened(CONFIG);
+    w.cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
+    w.settle();
+    w.keys("ctrl-shift-b");
+    assert_eq!(w.sidebar(), Sheet { open: true });
+    w.cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(600.)));
+    w.settle();
+    assert_eq!(w.sidebar(), Expanded, "widened");
+    tab_to(&mut w, "list");
+    w.cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
+    w.settle();
+    assert_eq!(w.sidebar(), Sheet { open: false }, "narrowed again");
+    assert_eq!(w.stop().as_deref(), Some("list"), "focus stays on the list");
+}
+
+/// A section button that goes out of sight with the list, as the window
+/// narrows, gives focus to the trigger.
+#[test]
+fn focus_on_a_section_button_moves_to_the_trigger_when_the_window_narrows() {
+    use brindle_ui::SidebarPresentation::Sheet;
+    let mut w = opened(CONFIG);
+    tab_to(&mut w, "section Theme");
+    w.cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
+    w.settle();
+    assert_eq!(w.sidebar(), Sheet { open: false });
+    assert_eq!(w.stop().as_deref(), Some("Toggle Sidebar"), "after a resize");
+}
+
+/// `A press outside closes the sheet`: a press on the overlay beside the
+/// open sheet closes it and gives focus back to what had it.
+#[test]
+fn a_press_beside_the_open_sheet_closes_it_and_gives_focus_back() {
+    use brindle_ui::SidebarPresentation::Sheet;
+    let mut w = opened(CONFIG);
+    w.cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
+    w.settle();
+    tab_to(&mut w, "Toggle Sidebar");
+    w.keys("enter");
+    assert_eq!(w.sidebar(), Sheet { open: true });
+    let beside = gpui::point(gpui::px(500.), gpui::px(300.));
+    w.cx.simulate_mouse_down(beside, gpui::MouseButton::Left, gpui::Modifiers::none());
+    w.cx.simulate_mouse_up(beside, gpui::MouseButton::Left, gpui::Modifiers::none());
+    w.settle();
+    assert_eq!(w.sidebar(), Sheet { open: false }, "after the press");
+    assert_eq!(w.stop().as_deref(), Some("Toggle Sidebar"), "focus back on the trigger");
 }
 
 /// `settings-themes-not-a-table`: with a config file whose `themes` is not

@@ -1278,6 +1278,13 @@ impl SettingsDialog {
             return;
         }
         self.width = width;
+        if width == WindowWidth::Wide {
+            // The sheet is gone, not just hidden: narrowing again finds it
+            // closed, with nothing to give focus back to (`ui-components`
+            // "Widening the window").
+            self.sidebar.open_mobile = false;
+            self.sheet_return = None;
+        }
         if self.focused_section(window).is_some() && section_stops(self.presentation()) == SectionStops::NoMenu {
             let trigger = self.trigger_handle.clone();
             cx.defer_in(window, move |_, window, cx| window.focus(&trigger, cx));
@@ -1287,6 +1294,11 @@ impl SettingsDialog {
     /// The Toggle Sidebar command: opens or closes the sidebar as the
     /// trigger does (the sheet, in a narrow window).
     pub fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.secret_dialog_open() {
+            // A dialog is modal: the command does nothing over it, so it
+            // can't take focus from its form or hide the list behind it.
+            return;
+        }
         self.width = window_width(window.viewport_size().width);
         self.set_sidebar(self.sidebar.toggled(self.width), window, cx);
     }
