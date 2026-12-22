@@ -8,11 +8,12 @@
 
 use brindle_remote_protocol::RequestId;
 use brindle_remote_protocol::client::{GitRepo, GitState, Head};
-use brindle_term_core::directory::same_dir;
-use brindle_term_core::shell_integration::PathStyle;
+use brindle_term_core::directory::{normal_dir, same_dir};
+use brindle_term_core::shell_integration::{PathStyle, is_absolute_path};
 
 use super::limits::EpochSeconds;
 use super::{NotSent, ReplyError};
+use crate::directory_palette::{below_tilde, expand};
 
 /// What makes a zone ask for its directory's git state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,6 +172,49 @@ impl GitWatch {
         let (dir, style) = self.dir.as_ref()?;
         GitView::of(&self.shown, self.last_repo.as_ref(), dir, *style)
     }
+}
+
+/// The directory a zone asks its host's git state of, in full (OpenSpec
+/// change `agents-remote-home-paths`, decision 1): the core takes only an
+/// absolute path, answers under it, and pushes under the conversation's.
+/// The `zone`'s own directory when it is a full path, else its
+/// `conversation`'s, which says where the agent's own `HOME` put a `~`;
+/// while it has none, the zone's `~` as the `home` its host states, which
+/// may be another. A conversation's directory that is no full path either is
+/// asked about as it is, for the core to say why not, but never a `~`, which
+/// the core can't name. `None`, nothing asked, while none of these is known.
+pub fn git_dir(zone: Option<&str>, conversation: Option<&str>, home: Option<&str>, style: PathStyle) -> Option<String> {
+    let own = own_dir(zone, conversation, style).or_else(|| full_dir(&expand(zone?, home, style), style));
+    let said = conversation.filter(|dir| !dir.is_empty() && below_tilde(dir, style).is_none());
+    own.or_else(|| said.map(|dir| normal_dir(dir, style)))
+}
+
+/// Whether `dir`, in `style`'s normal form, names its place in full. On
+/// Windows one on a share or another device does (`\\server\share\…`,
+/// `\\wsl.localhost\…`, `\\?\…`), though [`is_absolute_path`] takes only a
+/// drive's: an agent works in one, and its core refuses the ask, which the
+/// row then says, but pushes the state after the agent's work.
+fn in_full(dir: &str, style: PathStyle) -> bool {
+    let on_a_device = match style {
+        PathStyle::Posix => false,
+        PathStyle::Windows => matches!(dir.as_bytes(), [b'\\' | b'/', b'\\' | b'/', ..]),
+    };
+    on_a_device || is_absolute_path(dir, style)
+}
+
+/// `dir` in `style`'s normal form, when it names its place in full.
+fn full_dir(dir: &str, style: PathStyle) -> Option<String> {
+    Some(normal_dir(dir, style)).filter(|dir| in_full(dir, style))
+}
+
+/// The full directory a zone's agent really runs in, as far as the zone
+/// and its conversation say (OpenSpec change `agents-resume-asks-directory`,
+/// decision 5): the `zone`'s own directory when it is a full path, else
+/// the `conversation`'s, which says where the agent's own `HOME` put a
+/// `~`. `None` while neither is a full path: no host's home stands in.
+pub fn own_dir(zone: Option<&str>, conversation: Option<&str>, style: PathStyle) -> Option<String> {
+    let full = |dir: &str| full_dir(dir, style);
+    zone.and_then(full).or_else(|| conversation.and_then(full))
 }
 
 /// What a badge of the row says.
@@ -515,6 +559,85 @@ mod tests {
         assert_eq!(watch.trigger(Trigger::Opened, Some(dir), POSIX, true).as_deref(), Some(dir));
         watch.sent(Ok(1));
         watch
+    }
+
+    /// `agents-remote-home-paths` decision 1's table, in both styles: git is
+    /// asked only of a full path.
+    #[test]
+    fn git_is_asked_of_the_zones_directory_in_full_else_its_conversations() {
+        // The zone's directory, its conversation's, the home, and what is asked.
+        type Case = (Option<&'static str>, Option<&'static str>, Option<&'static str>, Option<&'static str>);
+        let posix: [Case; 9] = [
+            // Absolute: it, in its normal form, whatever else is known.
+            (Some("/srv/app/"), Some("/srv/link"), Some("/home/u"), Some("/srv/app")),
+            // `~`: the conversation's, whatever home the host states.
+            (Some("~/src/garden"), Some("/data/u/src/garden"), Some("/home/u"), Some("/data/u/src/garden")),
+            (Some("~/src/garden"), Some("/home/u/src/garden"), None, Some("/home/u/src/garden")),
+            // `~` with no conversation yet: by the stated home, when known.
+            (Some("~/src"), None, Some("/home/u"), Some("/home/u/src")),
+            (Some("~"), None, None, None),
+            // None: the conversation's.
+            (None, Some("/home/u/src"), None, Some("/home/u/src")),
+            // Neither in full: nothing is asked.
+            (Some("~/src"), Some("~/src"), None, None),
+            (Some("src"), None, Some("/home/u"), None),
+            (None, None, Some("/home/u"), None),
+        ];
+        let windows: [Case; 20] = [
+            // On a drive, however it is written: its normal form, which is
+            // what the core answers and pushes under.
+            (Some(r"C:\src\api"), None, None, Some(r"C:\src\api")),
+            (Some("c:/src/api/"), None, None, Some(r"C:\src\api")),
+            (Some(r"c:\src\api"), Some(r"C:\src\api"), None, Some(r"C:\src\api")),
+            (Some(r"\\?\C:\src\api"), None, None, Some(r"C:\src\api")),
+            (Some("/C:/src/api"), None, None, Some(r"C:\src\api")),
+            // On a share or another device: in full too. The core refuses
+            // the ask, and pushes the state as the agent works there.
+            (Some(r"\\server\share\proj\"), None, None, Some(r"\\server\share\proj")),
+            (Some("//server/share/proj"), None, None, Some("//server/share/proj")),
+            (Some(r"\\wsl.localhost\Ubuntu\home\u\src"), None, None, Some(r"\\wsl.localhost\Ubuntu\home\u\src")),
+            // The verbatim form of a share is the share's plain one.
+            (Some(r"\\?\UNC\server\share\proj"), None, None, Some(r"\\server\share\proj")),
+            (None, Some(r"\\server\share\proj"), None, Some(r"\\server\share\proj")),
+            (Some(r"~\src"), None, Some(r"\\server\users\u"), Some(r"\\server\users\u\src")),
+            (Some(r"~\src"), None, Some(r"C:\Users\u"), Some(r"C:\Users\u\src")),
+            (Some("~/src"), Some(r"C:\Users\u\src"), None, Some(r"C:\Users\u\src")),
+            // Not in full there (Git Bash's and WSL's, on no drive, from a
+            // drive's own directory): the core starts the agent at home,
+            // which its conversation says.
+            (Some("/c/Users/u/src"), None, None, None),
+            (Some("/c/Users/u/src"), Some(r"C:\Users\u"), None, Some(r"C:\Users\u")),
+            (Some("/mnt/c/src"), Some(r"C:\Users\u"), None, Some(r"C:\Users\u")),
+            (Some(r"\src"), Some(r"C:\Users\u"), None, Some(r"C:\Users\u")),
+            (Some("C:src"), Some(r"C:\Users\u"), None, Some(r"C:\Users\u")),
+            // A conversation that says no more: as it says, for the core to
+            // say what is wrong with it, but never a `~`.
+            (Some("/c/src"), Some("/c/src"), None, Some("/c/src")),
+            (Some(r"~\src"), Some(r"~\src"), None, None),
+        ];
+        for (style, cases) in [(POSIX, &posix[..]), (WINDOWS, &windows[..])] {
+            for &(zone, conversation, home, asked) in cases {
+                let got = git_dir(zone, conversation, home, style);
+                assert_eq!(got.as_deref(), asked, "{zone:?} with {conversation:?}, home {home:?}, {style:?}");
+            }
+        }
+    }
+
+    /// `agents-resume-asks-directory` decision 5: where an agent really
+    /// runs is what the zone or its conversation says in full, with no home
+    /// standing in for a `~`.
+    #[test]
+    fn an_agents_own_directory_is_in_full_or_unknown() {
+        assert_eq!(own_dir(Some("/srv/app/"), Some("/srv/link"), POSIX).as_deref(), Some("/srv/app"));
+        assert_eq!(own_dir(Some("~/src"), Some("/data/u/src"), POSIX).as_deref(), Some("/data/u/src"));
+        assert_eq!(own_dir(None, Some("/home/u/src"), POSIX).as_deref(), Some("/home/u/src"));
+        assert_eq!(own_dir(Some("~/src"), None, POSIX), None, "the host's home is no answer");
+        // On Windows a share names its place in full, as a drive does.
+        let share = r"\\server\code\api";
+        assert_eq!(own_dir(Some(share), Some(r"C:\w"), PathStyle::Windows).as_deref(), Some(share));
+        assert_eq!(own_dir(Some(r"~\src"), Some(share), PathStyle::Windows).as_deref(), Some(share));
+        assert_eq!(own_dir(Some("~/src"), Some("~/src"), POSIX), None);
+        assert_eq!(own_dir(Some("~/src"), Some(r"C:\Users\u\src"), WINDOWS).as_deref(), Some(r"C:\Users\u\src"));
     }
 
     #[test]

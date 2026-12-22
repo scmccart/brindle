@@ -37,6 +37,7 @@ use self::tabs::{Pick, Removed, SettingsTarget, Shift, Tabs};
 use crate::actions::*;
 use crate::agent::conversations::ZoneAt;
 use crate::agent::commands::OptionPick;
+use crate::agent::model::Offer;
 use crate::agent::{Agent, AttachRefused, OptionRefused};
 use crate::agent::spawn::OpenedBy;
 use crate::config::{Config, Profile, ProfileKey, ProfileKind};
@@ -528,6 +529,10 @@ impl PaletteKind {
             Self::Conversations(_) | Self::ConversationsProfile { .. } => PaletteRole::Conversations,
             Self::AgentOptions { .. } => PaletteRole::AgentOptions,
             Self::AgentTarget { .. } => PaletteRole::AgentTarget,
+            // The question a list of conversations asks first is the
+            // conversations command's own: its key closes it
+            // (`agents-resume-asks-directory`).
+            Self::Directory(palette) if palette.lists() => PaletteRole::Conversations,
             Self::Directory(_) => PaletteRole::Directory,
         }
     }
@@ -824,6 +829,9 @@ pub struct Workspace {
     /// Redraws the window when the secrets' lock or warning changes
     /// (OpenSpec change `env-secrets`).
     _secrets_subscription: Option<Subscription>,
+    /// Names an open palette's directories from its host's home once the
+    /// host says it (OpenSpec change `agents-remote-home-paths`).
+    _homes_subscription: Subscription,
     /// Gives the window the app icon again when its scale changes (a move
     /// to another monitor), whose sizes follow it (`themed-app-icon`).
     _icon_scale_subscription: Subscription,
@@ -913,6 +921,10 @@ impl Workspace {
             notice_expiry: Task::ready(()),
             _notify_subscription: notify_subscription,
             _secrets_subscription: secrets_subscription,
+            _homes_subscription: cx.observe_global::<crate::server::homes::HostHomes>(|this, cx| {
+                this.directory_home_learned(cx);
+                this.conversations_home_learned(cx);
+            }),
             _icon_scale_subscription: icon_scale_subscription,
             _activation_subscription: cx.observe_window_activation(window, |this, window, cx| this.follow_shown_zones(window, cx)),
             starts,
@@ -1382,6 +1394,7 @@ impl Workspace {
                 }
                 let cwd = self.agent_start_cwd(start, &host, cx);
                 let (remembered, profile, host) = (AgentOptionsStore::starting(&profile, cx), profile.clone(), host.clone());
+                let cwd = crate::agent::spawn::ChoosingDir::Asked(cwd);
                 let request = NewAgent::Choosing { profile, host, cwd, opened, first, launch: Some(choose), remembered };
                 ZoneStart::Agent(self.starts.agent(request, cx))
             }
@@ -2710,7 +2723,13 @@ impl Workspace {
             .and_then(|t| t.zones()?.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
             .map(|view| view.read(cx).agent().read(cx).model().background_actions())
             .unwrap_or_default();
+        // Restart Agent and Continue, while the zone's stopped agent can
+        // continue its conversation (OpenSpec change
+        // `agents-resume-asks-directory`, decision 6).
+        let agent_continue =
+            self.active_agent(cx).is_some_and(|agent| matches!(agent.read(cx).offer(cx), Offer::Restart | Offer::Respawn { .. }));
         let facts = PaletteFacts {
+            agent_continue,
             agent_back: background.back,
             agent_subagents: background.subagents,
             agent_stop_task: background.stop_task,

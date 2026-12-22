@@ -19,7 +19,7 @@ use parking_lot::Mutex;
 
 use super::connection::{Abandon, Budget, Running, Sink};
 use super::{AttachRequest, Connection, Foreground, Host, LocalServer, SessionSink, SpawnRequest};
-use crate::server::SessionKey;
+use crate::server::{HostHome, SessionKey};
 use crate::server::agent::{AgentRestartRequest, AgentSpawnRequest, NotSent, StartFailure};
 use crate::server::budget::{Delivery, Offer};
 use brindle_remote_protocol::{RequestId, SessionId};
@@ -478,6 +478,12 @@ impl Session {
         self.running(|running| Ok(running.offers_manage())).unwrap_or(false)
     }
 
+    /// The session's host's home directory, as [`Running::home`]; `None`
+    /// until it runs.
+    pub fn home(&self) -> Option<HostHome> {
+        self.running(|running| Ok(running.home())).ok().flatten()
+    }
+
     /// Watches subagent conversation `thread`, or stops with `None`
     /// (`AGENT_WATCH`): its page reaches the sink before the reply, then
     /// its live events.
@@ -908,6 +914,7 @@ mod tests {
                 background: false,
                 quota: false,
                 git: false,
+                home: None,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -966,6 +973,7 @@ mod tests {
                 background: false,
                 quota: false,
                 git: false,
+                home: None,
             };
             send(&mut stream, ToClient::Welcome(welcome));
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -1122,6 +1130,7 @@ mod tests {
                     background: false,
                     quota: false,
                     git: false,
+                    home: None,
                 };
                 send(stream, ToClient::Welcome(welcome));
             };

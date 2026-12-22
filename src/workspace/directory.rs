@@ -15,13 +15,16 @@ use brindle_term_core::shell_integration::PathStyle;
 use brindle_ui::TextInputEvent;
 
 use crate::directory_palette::{DirChoice, DirectoryModel, Opening, Unanswered, home_start, profile_dir, terminal_start};
-use crate::agent::spawn::OpenedBy;
+use crate::agent::conversations::ZoneAt;
+use crate::agent::spawn::{ChoosingDir, OpenedBy};
 use crate::config::{Profile, ProfileKind};
 use crate::ids::{TabId, ZoneId};
 use crate::palette_rows::PaletteGroup;
 use crate::picker::Palette;
-use crate::server::Host;
-use crate::server::client::{DirsError, shared};
+use crate::server::client::{DirsError, existing, shared};
+use crate::server::homes::{HostHomes, home_of};
+use crate::server::{Host, HostHome};
+use brindle_remote_protocol::client::Dirs;
 use crate::session::{AgentOptionsStore, RecentStore};
 use crate::start_dir::{Requested, remote_default};
 use crate::terminal::process::LOCAL_PATH_STYLE;
@@ -33,9 +36,19 @@ use super::{Overlay, PaletteKind, Workspace};
 /// (`Lookups::Unreachable`).
 const LOOKUP_LIMIT: Duration = Duration::from_secs(10);
 
-/// What a choice starts: a new tab, or a split of a zone of a tab.
+/// What a choice starts: a new tab, or a split of a zone of a tab; or no
+/// agent but the list of the conversations of the directory, asked from the
+/// pane `from` (OpenSpec change `agents-resume-asks-directory`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DirThen {
+    Tab,
+    Split { tab: TabId, zone: ZoneId, axis: SplitAxis },
+    List { from: ZoneAt },
+}
+
+/// Where a zone a directory choice started goes: [`DirThen`] without the
+/// list, which starts no zone.
+enum Placement {
     Tab,
     Split { tab: TabId, zone: ZoneId, axis: SplitAxis },
 }
@@ -52,6 +65,14 @@ pub(super) struct DirectoryPalette {
     _subscriptions: Vec<Subscription>,
 }
 
+impl DirectoryPalette {
+    /// Whether its choice lists conversations ([`DirThen::List`]) rather
+    /// than starting a zone.
+    pub(super) fn lists(&self) -> bool {
+        matches!(self.then, DirThen::List { .. })
+    }
+}
+
 /// `dir` recorded as one an agent started in on `host`. A directory that
 /// isn't UTF-8 isn't recorded (the file is TOML).
 pub(super) fn record_dir(host: &Host, dir: &Path, cx: &mut App) {
@@ -59,8 +80,14 @@ pub(super) fn record_dir(host: &Host, dir: &Path, cx: &mut App) {
         log::debug!("not recording {}: it isn't UTF-8", dir.display());
         return;
     };
-    let style = host.path_style(LOCAL_PATH_STYLE);
-    cx.update_global(|store: &mut RecentStore, _| store.record(host, text, style));
+    let (style, home) = (host.path_style(LOCAL_PATH_STYLE), home_of(host, cx));
+    cx.update_global(|store: &mut RecentStore, _| store.record(host, text, home.as_deref(), style));
+}
+
+/// Takes in the home directory `host`'s connection says, when there is one:
+/// a remote may be connected with no agent zone or palette having asked.
+pub(super) fn learn_home(host: &Host, cx: &mut App) {
+    HostHomes::learn(host, existing(host).and_then(|connection| connection.home()), cx);
 }
 
 /// The directory a profile pins with a non-empty `cwd`, as its host reads it.
@@ -87,7 +114,8 @@ impl Workspace {
     ) {
         let style = host.path_style(LOCAL_PATH_STYLE);
         let local_home = dirs::home_dir();
-        let home = local_home.as_ref().filter(|_| host.is_local()).map(|home| home.to_string_lossy().into_owned());
+        learn_home(&host, cx);
+        let home = home_of(&host, cx);
         let profile_dir = profile_dir(profile.cwd.as_deref(), host.is_local(), local_home.as_deref());
         let active = active.map(|dir| dir.to_string_lossy().into_owned());
         let recent = cx.global::<RecentStore>().for_host(&host).to_vec();
@@ -129,19 +157,47 @@ impl Workspace {
         }
     }
 
-    /// Applies `change` to the model and shows its rows, the highlighted row
-    /// kept by what it stands for, then asks for the lookup it now wants.
+    /// Applies `change` to the model and shows its rows, highlighting the one
+    /// it says ([`DirectoryModel::highlight_after`]): the highlighted row
+    /// kept by what it stands for, or a directory just typed. Then asks for
+    /// the lookup it now wants.
     fn directory_changed(&mut self, change: impl FnOnce(&mut DirectoryModel), cx: &mut Context<Self>) {
         let Some(view) = self.palette.view().cloned() else { return };
         let highlighted = view.read(cx).highlighted(cx);
         let Some(palette) = self.directory_palette() else { return };
         let row = highlighted.and_then(|ix| palette.model.row_at(ix));
+        let text = palette.model.query().to_string();
         change(&mut palette.model);
         let groups: Vec<PaletteGroup> = palette.model.groups();
-        let keep = row.and_then(|row| palette.model.position_of(&row));
+        let keep = palette.model.highlight_after(row.as_ref(), &text);
         view.update(cx, |view, cx| view.set_groups(groups, None, keep, cx));
         cx.notify();
         self.directory_lookup(cx);
+    }
+
+    /// A lookup of the open palette on `host` ended with `result`, its
+    /// connection saying the host's home directory is `home`: the rows
+    /// follow the one, then the other ([`Self::directory_home_learned`]).
+    pub(super) fn directory_answered(
+        &mut self,
+        host: &Host,
+        result: Result<Dirs, Unanswered>,
+        home: Option<HostHome>,
+        cx: &mut Context<Self>,
+    ) {
+        // Another palette may be open by now; its model has nothing in flight.
+        self.directory_changed(|model| model.answered(result), cx);
+        HostHomes::learn(host, home, cx);
+    }
+
+    /// A host said its home directory (OpenSpec change
+    /// `agents-remote-home-paths`, decision 5): an open directory palette on
+    /// it shows its rows from home.
+    pub(super) fn directory_home_learned(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = self.directory_palette().map(|palette| palette.host.clone()) else { return };
+        let Some(home) = home_of(&host, cx) else { return };
+        let highlighted = self.palette.view().and_then(|view| view.read(cx).highlighted(cx));
+        self.directory_changed(|model| model.set_home(home, highlighted), cx);
     }
 
     /// Sends the lookup the model wants, if one is, on the background
@@ -151,23 +207,24 @@ impl Workspace {
         let local = crate::server::LocalServer::get(cx).clone();
         let Some(palette) = self.directory_palette() else { return };
         let Some(lookup) = palette.model.next_lookup() else { return };
-        let host = palette.host.clone();
+        let (host, asked) = (palette.host.clone(), palette.host.clone());
         let task = cx.spawn(async move |this, cx| {
-            let result = cx
+            let (result, home) = cx
                 .background_executor()
                 .spawn(async move {
-                    let connection = shared(&host, &local).map_err(|why| Unanswered::Failed(format!("{why:#}")))?;
-                    connection.find_dirs_within(lookup.check, lookup.complete, Some(LOOKUP_LIMIT)).map_err(|why| match why {
+                    let connection = match shared(&asked, &local) {
+                        Ok(connection) => connection,
+                        Err(why) => return (Err(Unanswered::Failed(format!("{why:#}"))), None),
+                    };
+                    let found = connection.find_dirs_within(lookup.check, lookup.complete, Some(LOOKUP_LIMIT));
+                    let result = found.map_err(|why| match why {
                         DirsError::NotOffered => Unanswered::NotOffered,
                         DirsError::Failed(why) => Unanswered::Failed(why),
-                    })
+                    });
+                    (result, connection.home())
                 })
                 .await;
-            this.update(cx, |this, cx| {
-                // Another palette may be open by now; its model has nothing in flight.
-                this.directory_changed(|model| model.answered(result), cx);
-            })
-            .ok();
+            this.update(cx, |this, cx| this.directory_answered(&host, result, home, cx)).ok();
         });
         if let Some(palette) = self.directory_palette() {
             palette.lookup = Some(task);
@@ -191,7 +248,8 @@ impl Workspace {
         let mut forgotten = None;
         self.directory_changed(|model| forgotten = model.forget(ix), cx);
         if let Some(dir) = forgotten {
-            cx.update_global(|store: &mut RecentStore, _| store.forget(&host, &dir, style));
+            let home = home_of(&host, cx);
+            cx.update_global(|store: &mut RecentStore, _| store.forget(&host, &dir, home.as_deref(), style));
         }
     }
 
@@ -209,6 +267,36 @@ impl Workspace {
             *palette
         };
         self.dismiss_overlay(window, cx);
+        // A list starts no zone: the conversations palette opens for the
+        // directory, as picked or typed (the home row's is named, never none,
+        // as for a new agent). It records the directory once a conversation
+        // opens from it, not before (decision 3).
+        match then {
+            DirThen::List { from } => {
+                let dir = match choice {
+                    DirChoice::In(dir) => ChoosingDir::Chosen(dir),
+                    DirChoice::Home => ChoosingDir::Asked(home_start(host.is_local(), dirs::home_dir())),
+                };
+                self.list_conversations(profile, host, dir, from, window, cx);
+            }
+            DirThen::Tab => self.start_chosen(profile, host, choice, Placement::Tab, window, cx),
+            DirThen::Split { tab, zone, axis } => {
+                self.start_chosen(profile, host, choice, Placement::Split { tab, zone, axis }, window, cx);
+            }
+        }
+    }
+
+    /// The zone of `profile` on `host` that `choice` asked for, started and
+    /// placed as `placement` says.
+    fn start_chosen(
+        &mut self,
+        profile: Profile,
+        host: Host,
+        choice: DirChoice,
+        placement: Placement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // A directory chosen is the host's most recent, for both kinds; home
         // isn't recorded.
         if let DirChoice::In(dir) = &choice {
@@ -237,11 +325,11 @@ impl Workspace {
                 (ZoneStart::Agent(self.starts.agent(request, cx)), "agent")
             }
         };
-        match then {
-            DirThen::Tab => {
+        match placement {
+            Placement::Tab => {
                 self.insert_zone_tab(profile, host, start, true, window, cx);
             }
-            DirThen::Split { tab, zone, axis } => {
+            Placement::Split { tab, zone, axis } => {
                 let spec = ZoneSpec::of(profile, host, Self::settings(cx));
                 let started = match &start {
                     ZoneStart::Terminal(terminal) => ZoneStart::Terminal(terminal.clone()),

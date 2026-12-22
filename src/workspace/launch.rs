@@ -169,6 +169,30 @@ fn asks(kind: ProfileKind, ask: AskCwd, pins: bool) -> bool {
     }
 }
 
+/// What Continue Agent Conversation… does about the directory it lists
+/// (OpenSpec change `agents-resume-asks-directory`, decision 1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListStart {
+    /// Ask which directory in the directory palette first, for `host`.
+    Ask { host: Host },
+    /// List now, `dir` of `host`: the pane's, the profile's, or home.
+    In { host: Host, dir: Option<PathBuf> },
+}
+
+/// What listing the conversations of the agent profile `profile` does about
+/// its directory, given `listed`, the host and directory a list from the
+/// pane would be for (`list_dir`): it asks exactly when a new tab of the
+/// profile, opened at the window, would ([`asks`]), so no second setting is
+/// kept in step with `ask_cwd`.
+pub fn list_start(profile: &crate::config::Profile, listed: (Host, Option<PathBuf>)) -> ListStart {
+    let (host, dir) = listed;
+    if asks(ProfileKind::Agent, profile.ask_cwd, profile.pins_directory()) {
+        ListStart::Ask { host }
+    } else {
+        ListStart::In { host, dir }
+    }
+}
+
 /// What a new tab of a profile of `kind` on `host` does about its
 /// directory, given the `requested` one. A usable request ([`usable_cwd`]:
 /// `-d`, a restore's, a forwarded launch's) always starts there. Otherwise
@@ -436,6 +460,36 @@ mod tests {
         assert_eq!(start(agent, AskCwd::KindDefault, true, Opener::Window, true), DirStart::Start(NewTabCwd::ProfileDefault));
         assert_eq!(start(agent, AskCwd::Never, false, Opener::Window, true), DirStart::Start(NewTabCwd::FollowActive), "never asks: follows");
         assert_eq!(start(agent, AskCwd::Always, false, Opener::Launch, true), DirStart::Start(NewTabCwd::ProfileDefault), "brindle agent");
+    }
+
+    /// OpenSpec change `agents-resume-asks-directory`, decision 1: a list for
+    /// an agent profile asks exactly when a new tab of it opened at the
+    /// window would, whatever its `ask_cwd` and whether it sets a `cwd`;
+    /// otherwise it lists the host and directory it was given.
+    #[test]
+    fn a_list_asks_exactly_when_a_new_tab_of_the_profile_would() {
+        let [local, ssh, _] = hosts();
+        for host in [&local, &ssh] {
+            for ask in [AskCwd::KindDefault, AskCwd::Always, AskCwd::Never] {
+                for cwd in [None, Some("/work".to_string()), Some(String::new())] {
+                    let profile = Profile { ask_cwd: ask, cwd: cwd.clone(), ..Default::default() };
+                    let listed = (host.clone(), Some(PathBuf::from("/pane")));
+                    let tab = zone_start(None, host, ProfileKind::Agent, ask, profile.pins_directory(), Opener::Window, true);
+                    let expected = match tab {
+                        DirStart::Ask => ListStart::Ask { host: host.clone() },
+                        DirStart::Start(_) => ListStart::In { host: host.clone(), dir: Some(PathBuf::from("/pane")) },
+                    };
+                    assert_eq!(list_start(&profile, listed), expected, "{ask:?} cwd={cwd:?} {}", host.name());
+                }
+            }
+        }
+        // The rows the spec names.
+        let with = |ask, cwd: Option<&str>| Profile { ask_cwd: ask, cwd: cwd.map(str::to_string), ..Default::default() };
+        let listed = || (Host::Local, None);
+        assert_eq!(list_start(&with(AskCwd::KindDefault, None), listed()), ListStart::Ask { host: Host::Local }, "no cwd, no ask_cwd");
+        assert_eq!(list_start(&with(AskCwd::Always, Some("~/src")), listed()), ListStart::Ask { host: Host::Local }, "ask_cwd = true");
+        assert_eq!(list_start(&with(AskCwd::KindDefault, Some("~/notes")), listed()), ListStart::In { host: Host::Local, dir: None });
+        assert_eq!(list_start(&with(AskCwd::Never, None), listed()), ListStart::In { host: Host::Local, dir: None }, "ask_cwd = false");
     }
 
     /// A requested directory (`-d`, a restored tab's) always starts there,

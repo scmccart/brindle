@@ -72,6 +72,22 @@ fn a_home_relative_path_is_the_cores_users_home() {
     assert_eq!(found.complete.unwrap().dir, Some(home_dir));
 }
 
+/// `agents-remote-home-paths` 3.1: the core says the home directory it
+/// expands `~` with in its `WELCOME`, to a protocol 4 client alone.
+#[test]
+fn a_welcome_says_the_cores_home_directory_on_protocol_4() {
+    let mut dir = TempDir::new("welcome-home");
+    let home = spelled(&dir.path.join("home"));
+    std::fs::create_dir_all(&home).unwrap();
+    start_core(&dir.path, &[("HOME", &home), ("USERPROFILE", &home)]).unwrap();
+    let mut client = TestClient::hello(&dir.path, "token-welcome-home");
+    dir.track(client.core_pid());
+    assert_eq!(client.welcome().home.as_deref(), Some(home.as_str()));
+    assert_eq!(client.find_dirs(&["~"], None).unwrap().checked, [Some(home)], "what it expands ~ with");
+    let old = TestClient::hello_with(&dir.path, "old", |hello| hello.max = 3);
+    assert_eq!(old.welcome().home, None);
+}
+
 /// `process R8`'s exception is bounded and shared: with four lookups held at
 /// `BRINDLE_TEST_SEARCH_GATE`, a fifth is refused and the core runs on;
 /// once the gate opens the four are answered.

@@ -4,12 +4,12 @@ Picking `~/src/garden` on a remote from the directory palette's list leaves the 
 
 ## What Changes
 
-- A zone asks for git state only with a directory's full path: its own when absolute, the `~` expanded with the host's home when known, else the directory its conversation reports. This works with terminal servers already running.
+- A zone asks for git state only with a directory's full path: its own when absolute, else the directory its conversation reports, and until there is one the `~` expanded with the home its host says. This works with terminal servers already running.
 - The terminal server says its home directory when a client connects (an optional field of `WELCOME`, protocol 4).
 - With it, a directory under a remote's home shows with `~` everywhere an agent zone names one: the breadcrumb, the directory palette, and the conversations palette. The breadcrumb's tooltip has the full path.
 - Tab in the directory palette keeps `~` in the text.
 - `~/src/api` and `/home/u/src/api` on one host are one recent directory.
-- With a server that doesn't say its home, a typed `~` path stays as typed.
+- A `~` path on a remote stays as typed or picked: the home a host says only shows and compares directories, and is never written into the one an agent starts in or that is saved.
 
 ## Capabilities
 

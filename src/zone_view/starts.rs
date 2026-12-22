@@ -23,7 +23,7 @@ use gpui::{App, AppContext as _, Entity};
 use crate::{FirstPrompt, LaunchOption};
 use crate::agent::Agent;
 use crate::agent::model::LaunchChoice;
-use crate::agent::spawn::OpenedBy;
+use crate::agent::spawn::{ChoosingDir, OpenedBy};
 use crate::agent_options::RememberedValue;
 use crate::config::{Config, Profile};
 use crate::server::Host;
@@ -64,11 +64,13 @@ pub enum NewAgent {
         options: Vec<LaunchOption>,
     },
     /// An agent that waits for a conversation to be chosen, then does what
-    /// `launch` asked ([`Agent::spawn_choosing`]).
+    /// `launch` asked ([`Agent::spawn_choosing`]); in a directory a person
+    /// chose when `cwd` says so (OpenSpec change
+    /// `agents-resume-asks-directory`).
     Choosing {
         profile: Profile,
         host: Host,
-        cwd: Option<PathBuf>,
+        cwd: ChoosingDir,
         opened: OpenedBy,
         first: Option<FirstPrompt>,
         launch: Option<LaunchChoice>,
@@ -160,7 +162,8 @@ impl NewAgent {
     /// opener say, `agent::spawn::directory`).
     pub fn cwd(&self) -> Option<&Path> {
         match self {
-            Self::Spawn { cwd, .. } | Self::Choosing { cwd, .. } | Self::Continuing { cwd, .. } => cwd.as_deref(),
+            Self::Spawn { cwd, .. } | Self::Continuing { cwd, .. } => cwd.as_deref(),
+            Self::Choosing { cwd, .. } => cwd.dir(),
             Self::Chosen { dir, .. } => Some(dir),
         }
     }

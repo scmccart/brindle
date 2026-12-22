@@ -200,7 +200,7 @@ The sessions palette SHALL list detached agent sessions with the terminals of th
 - **THEN** its row reads `agent · done · Build · updated 1970-01-01`
 
 ### Requirement: Conversation commands in the palette
-The command palette SHALL list `Agent Conversations…` while an agent zone has focus, and `Continue Agent Conversation…` in every pane while the config has an agent profile. Neither SHALL have a default key. The command that continues the conversation of a zone whose agent stopped SHALL be named `Continue This Conversation`.
+The command palette SHALL list `Agent Conversations…` while an agent zone has focus, and `Continue Agent Conversation…` in every pane while the config has an agent profile. Neither SHALL have a default key. The command that continues the conversation of a zone whose agent stopped SHALL be named `Restart Agent and Continue`, and the palette SHALL list it only in a zone whose agent stopped with a conversation it can continue.
 
 #### Scenario: In a shell
 - **WHEN** a shell has focus, the config has an agent profile, and the user opens the command palette
@@ -216,7 +216,15 @@ The command palette SHALL list `Agent Conversations…` while an agent zone has 
 
 #### Scenario: A stopped agent's own conversation
 - **WHEN** an agent zone's agent exited with a conversation it can continue, and the user opens the command palette
-- **THEN** it lists "Continue This Conversation", which continues that zone's conversation
+- **THEN** it lists "Restart Agent and Continue", which starts the agent again and continues that zone's conversation
+
+#### Scenario: A running agent
+- **WHEN** an agent zone's agent is ready or working, and the user opens the command palette
+- **THEN** it doesn't list "Restart Agent and Continue"
+
+#### Scenario: The old name
+- **WHEN** an agent zone's agent exited with a conversation it can continue, and the user types `continue` in the command palette
+- **THEN** "Restart Agent and Continue" is among the commands listed
 
 ### Requirement: Unlock Secrets command
 The command palette SHALL offer "Unlock Secrets", which shows the unlock prompt, while secrets are locked and the store holds a Brindle secret. It SHALL also offer it while secrets are unavailable for a reason that can pass; choosing it then checks for the store without a prompt, and prompts only if the store is locked and holds a Brindle secret. It SHALL NOT offer it while secrets are unlocked, the store holds none, the platform has no store, or a prompt shows.

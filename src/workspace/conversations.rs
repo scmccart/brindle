@@ -3,27 +3,30 @@
 //! lister and pages, and where a chosen conversation opens; and the agent
 //! options palette a zone opens the same way (`open_agent_options`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Subscription, Window};
 
 use crate::actions::*;
 use crate::agent::conversations::{
-    self as conversations, ArchivePlan, ConversationsModel, Listed, Lister, Open, Pane, Place, RowAction, RowMenu, Scope,
-    ZoneAt, ZoneFacts, archive_plan, archived_notice, list_dir, lister_plan, open_mark, open_plan, unarchived_notice,
+    self as conversations, ArchivePlan, ConversationsModel, ListedIn, Listed, Lister, Open, Pane, Place, RowAction, RowMenu,
+    Scope, ZoneAt, ZoneFacts, archive_plan, archived_notice, list_dir, lister_plan, open_mark, open_plan, unarchived_notice,
 };
 use crate::agent::model::{ListFor, ListerState};
 use crate::agent::commands::{self, OptionPick};
 use crate::agent::{Agent, AgentListed, AgentTidied};
 use brindle_ui::{ItemKey, ItemMenuVia, MenuEntry, MenuItem};
-use crate::agent::spawn::OpenedBy;
+use crate::agent::spawn::{ChoosingDir, OpenedBy};
 use crate::config::{Profile, ProfileKey, ProfileKind};
 use crate::ids::TabId;
 use crate::palette_rows::PaletteGroup;
 use crate::picker::Palette;
 use crate::server::Host;
+use crate::server::homes::home_of;
 use crate::zone_view::{NewAgent, SplitAxis, ZoneSpec, ZoneStart, ZoneTreeView};
 
+use super::directory::{DirThen, record_dir};
+use super::launch::{ListStart, list_start};
 use super::overlays::{OverlayKind, PaletteRole};
 use super::tabs::Pick;
 use super::{Overlay, PaletteKind, Workspace, profile_rows, unix_now};
@@ -35,7 +38,11 @@ pub(super) struct ConversationsPalette {
     pub(super) model: ConversationsModel,
     profile: Profile,
     host: Host,
-    dir: Option<PathBuf>,
+    /// The directory listed, as picked, typed or written: a `Chosen` one
+    /// (the directory palette's) is recorded as recent once a conversation
+    /// opens from the list (OpenSpec change `agents-resume-asks-directory`,
+    /// decision 3).
+    dir: ChoosingDir,
     from: ZoneAt,
     lister: Entity<Agent>,
     /// The agent started for the list (`lister` itself), which the palette
@@ -51,6 +58,15 @@ pub(super) struct ConversationsPalette {
     /// for its answer.
     tidying: Option<Tidying>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The directory a conversation `lister` listed is continued in: in full, as
+/// far as it is known ([`Agent::full_dir`]), since ACP ties a conversation to
+/// its directory's full path and the core sends on the one it is given
+/// (OpenSpec change `agents-remote-home-paths`, decision 4); else `dir`, the
+/// palette's, as it was written.
+fn listed_in(lister: &Entity<Agent>, dir: Option<PathBuf>, cx: &App) -> Option<PathBuf> {
+    lister.read(cx).full_dir(cx).map(PathBuf::from).or(dir)
 }
 
 /// What an archive, unarchive or rename the palette sent was for, which
@@ -75,11 +91,30 @@ impl ConversationsPalette {
         &self.host
     }
 
+    /// The directory listed, as written.
+    fn listed_dir(&self) -> Option<&Path> {
+        self.dir.dir()
+    }
+
+    /// Records the directory the person chose for this list as recent, now
+    /// that a conversation opens from it.
+    fn record_chosen(&self, cx: &mut App) {
+        record_chosen(&self.dir, &self.host, cx);
+    }
+
     /// Ends the agent started for the list, which no choice took.
     pub(super) fn close_chooser(&mut self, cx: &mut App) {
         if let Some(chooser) = self.chooser.take() {
             chooser.update(cx, |agent, _| agent.close());
         }
+    }
+}
+
+/// Records `dir` as `host`'s recent directory when a person chose it for
+/// a list (decision 3): nothing for one asked for.
+fn record_chosen(dir: &ChoosingDir, host: &Host, cx: &mut App) {
+    if let ChoosingDir::Chosen(dir) = dir {
+        record_dir(host, dir, cx);
     }
 }
 
@@ -161,7 +196,10 @@ impl Workspace {
         let profile = config
             .profile_index(&zone.profile.name)
             .map_or_else(|| zone.profile.clone(), |ix| config.profiles[ix].clone());
-        self.open_conversations(profile, from, window, cx);
+        // The zone has a directory already: it never asks (OpenSpec change
+        // `agents-resume-asks-directory`, decision 1).
+        let Some((host, dir)) = self.list_target(&profile, from, cx) else { return };
+        self.list_conversations(profile, host, ChoosingDir::Asked(dir), from, window, cx);
     }
 
     /// `agent_continue_conversation`: the conversations palette for the
@@ -200,32 +238,65 @@ impl Workspace {
         }
     }
 
-    /// Opens the conversations palette for `profile` from the pane `from`
-    /// (decisions 3 and 4): its directory as a new zone of the profile
-    /// split from the pane would get, listed through a ready zone of the
-    /// profile there or an agent started choosing for it.
+    /// Lists `profile`'s conversations from the pane `from`, which asks for
+    /// its directory first when a new tab of the profile would
+    /// ([`list_start`], OpenSpec change `agents-resume-asks-directory`,
+    /// decision 1): the directory palette, whose choice lists
+    /// ([`DirThen::List`]); otherwise at once.
     pub(super) fn open_conversations(&mut self, profile: Profile, from: ZoneAt, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(zones) = self.tab_zones(from.tab) else { return };
+        let Some(listed) = self.list_target(&profile, from, cx) else { return };
+        match list_start(&profile, listed) {
+            ListStart::Ask { host } => {
+                let active = self.active_cwd_for(&host, cx);
+                self.ask_directory(profile, host, DirThen::List { from }, active, window, cx);
+            }
+            ListStart::In { host, dir } => self.list_conversations(profile, host, ChoosingDir::Asked(dir), from, window, cx),
+        }
+    }
+
+    /// The host and directory a list of `profile`'s conversations from the
+    /// pane `from` is for ([`list_dir`]): where a new zone of the profile
+    /// split from the pane would run and start. The notice line says why
+    /// when the profile's remote can't be used, and there is none.
+    fn list_target(&mut self, profile: &Profile, from: ZoneAt, cx: &mut Context<Self>) -> Option<(Host, Option<PathBuf>)> {
+        let zones = self.tab_zones(from.tab)?;
         let config = Self::settings(cx).clone();
         let listed = {
             let zones = zones.read(cx);
-            let Some(zone) = zones.zone(from.zone) else { return };
+            let zone = zones.zone(from.zone)?;
             let pane_dir = zones.zone_working_directory(from.zone, cx);
             let pane = Pane { profile: &zone.profile, host: zone.inherited_host(cx), dir: pane_dir.as_deref() };
-            list_dir(&config, pane, &profile, dirs::home_dir().as_deref(), crate::terminal::process::LOCAL_PATH_STYLE)
+            list_dir(&config, pane, profile, dirs::home_dir().as_deref(), crate::terminal::process::LOCAL_PATH_STYLE)
         };
-        let (host, dir) = match listed {
-            Ok(listed) => listed,
+        match listed {
+            Ok(listed) => Some(listed),
             // The profile's remote can't be used: no conversations to list
             // from it, and the notice says why.
             Err(problem) => {
                 self.show_notice(problem.to_string(), cx);
-                return;
+                None
             }
-        };
+        }
+    }
+
+    /// Opens the conversations palette for `profile` on `host` in `dir`
+    /// from the pane `from` (decisions 3 and 4): listed through a ready zone
+    /// of the profile there or an agent started choosing for it, in the
+    /// directory a person chose when `dir` says so.
+    pub(super) fn list_conversations(
+        &mut self,
+        profile: Profile,
+        host: Host,
+        dir: ChoosingDir,
+        from: ZoneAt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        super::directory::learn_home(&host, cx);
+        let home = home_of(&host, cx);
         let facts = self.conversation_facts(cx);
         let local = crate::terminal::process::LOCAL_PATH_STYLE;
-        let (lister, chooser) = match lister_plan(&profile.name, &host, dir.as_deref(), from, &facts, local) {
+        let (lister, chooser) = match lister_plan(&profile.name, &host, dir.dir(), from, &facts, home.as_deref(), local) {
             Lister::Zone(at) => {
                 let Some(agent) = self.tab_zones(at.tab).and_then(|zones| zones.read(cx).agent_of(at.zone, cx)) else {
                     return;
@@ -242,7 +313,7 @@ impl Workspace {
             }
         };
         let mut model =
-            ConversationsModel::new(profile.name.clone(), Agent::dir_shown(&host, dir.as_deref()), chooser.is_some());
+            ConversationsModel::new(profile.name.clone(), Agent::dir_shown(&host, dir.dir(), cx), chooser.is_some());
         model.set_open(
             facts
                 .iter()
@@ -294,6 +365,19 @@ impl Workspace {
             | Overlay::CloseConfirm { .. }
             | Overlay::LinkConfirm { .. } => None,
         }
+    }
+
+    /// A host said its home directory (OpenSpec change
+    /// `agents-remote-home-paths`): an open conversations palette on it
+    /// names its directory from home.
+    pub(super) fn conversations_home_learned(&mut self, cx: &mut Context<Self>) {
+        let Some(palette) = self.conversations_palette() else { return };
+        palette.model.set_dir(Agent::dir_shown(&palette.host, palette.dir.dir(), cx));
+        let title = palette.model.title();
+        if let Some(view) = self.palette.view().cloned() {
+            view.update(cx, |view, cx| view.set_title(title, cx));
+        }
+        self.show_conversations(true, cx);
     }
 
     /// The lister's agent changed: once it can list, the first page is
@@ -396,8 +480,12 @@ impl Workspace {
     fn open_listed(&mut self, listed: Listed, window: &mut Window, cx: &mut Context<Self>) {
         let Some(palette) = self.conversations_palette() else { return };
         let (profile, host, from) = (palette.profile.name.clone(), palette.host.clone(), palette.from);
+        let dir = palette.listed_dir().map(Path::to_path_buf);
         let facts = self.conversation_facts(cx);
-        match open_plan(&listed.id, &profile, &host, from, &facts) {
+        let home = home_of(&host, cx);
+        let style = host.path_style(crate::terminal::process::LOCAL_PATH_STYLE);
+        let listed_in = ListedIn { dir: dir.as_deref(), home: home.as_deref(), style };
+        match open_plan(&listed.id, &profile, &host, from, &facts, listed_in) {
             Open::Show(at) => {
                 self.dismiss_overlay(window, cx);
                 self.show_zone(at, window, cx);
@@ -586,18 +674,23 @@ impl Workspace {
     /// listed it, its own session closed, or, listed through another zone's
     /// agent, a new session continuing it.
     fn open_here(&mut self, at: ZoneAt, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(palette) = self.take_conversations() else { return };
+        let Some(mut palette) = self.take_conversations() else { return };
         self.dismiss_overlay(window, cx);
+        palette.record_chosen(cx);
         let Some(zones) = self.tab_zones(at.tab) else { return };
         let Some(agent) = zones.read(cx).agent_of(at.zone, cx) else { return };
         if agent.read(cx).model().is_choosing() {
-            // It listed for itself: it is the lister, no chooser.
+            // It listed for itself: it is the lister, and a chooser started
+            // for the list while this zone was still starting is no longer
+            // wanted.
+            palette.close_chooser(cx);
             agent.update(cx, |agent, cx| agent.choose(Some(id), cx));
         } else if let Some(chooser) = palette.chooser {
             chooser.update(cx, |agent, cx| agent.choose(Some(id), cx));
             zones.update(cx, |zones, cx| zones.replace_agent(at.zone, chooser, window, cx));
         } else {
-            agent.update(cx, |agent, cx| agent.continue_listed(&id, cx));
+            let dir = listed_in(&palette.lister, palette.listed_dir().map(Path::to_path_buf), cx);
+            agent.update(cx, |agent, cx| agent.continue_listed(&id, dir, cx));
         }
         self.show_zone(at, window, cx);
     }
@@ -608,7 +701,8 @@ impl Workspace {
     fn open_placed(&mut self, id: String, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         let Some(palette) = self.take_conversations() else { return };
         self.dismiss_overlay(window, cx);
-        let ConversationsPalette { profile, host, dir, from, chooser, .. } = *palette;
+        let ConversationsPalette { profile, host, dir, from, lister, chooser, .. } = *palette;
+        let listed_dir = dir.dir().map(Path::to_path_buf);
         let agent = match chooser {
             Some(chooser) => {
                 chooser.update(cx, |agent, cx| agent.choose(Some(id), cx));
@@ -618,16 +712,22 @@ impl Workspace {
                 // It brings the values it last had here
                 // (`agents-option-restore-fresh`, decision 3).
                 let kept = crate::session::AgentOptionsStore::brought(&host, &id, cx);
-                let request = NewAgent::Continuing { profile: profile.clone(), host: host.clone(), cwd: dir, conversation: id, kept };
+                let cwd = listed_in(&lister, listed_dir, cx);
+                let request = NewAgent::Continuing { profile: profile.clone(), host: host.clone(), cwd, conversation: id, kept };
                 self.starts.agent(request, cx)
             }
         };
-        self.place_agent(profile, host, from, agent, place, window, cx);
+        // Recorded once the conversation is placed, not before: a split
+        // that can't be made opens nothing.
+        let recorded = host.clone();
+        if self.place_agent(profile, host, from, agent, place, window, cx) {
+            record_chosen(&dir, &recorded, cx);
+        }
     }
 
     /// Agent `agent` of `profile` on `host` opens in `place`: a split of
     /// pane `from`, or a new tab. A pane gone or too small ends it, and the
-    /// notice line says why.
+    /// notice line says why; whether it was placed is what comes back.
     #[allow(
         clippy::too_many_arguments,
         reason = "the conversations palette and a fork's question each hold these apart; a struct would be built only to be taken apart here"
@@ -641,13 +741,13 @@ impl Workspace {
         place: Place,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let axis = match place {
             Place::SplitRight => SplitAxis::Horizontal,
             Place::SplitDown => SplitAxis::Vertical,
             Place::NewTab => {
                 self.insert_zone_tab(profile, host, ZoneStart::Agent(agent), true, window, cx);
-                return;
+                return true;
             }
         };
         let spec = ZoneSpec::of(profile, host, Self::settings(cx));
@@ -660,5 +760,6 @@ impl Workspace {
             agent.update(cx, |agent, _| agent.close());
             self.show_notice("the zone can't be split now; the conversation wasn't opened".into(), cx);
         }
+        split
     }
 }
