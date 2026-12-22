@@ -12,7 +12,7 @@ Before starting:
 ## 2. Pure code
 
 - [x] 2.1 Write the failing test first: a zone in `~/src/garden` with a conversation in `/home/u/src/garden` asks git about the latter. Then add `git_dir` (`src/agent/model/git.rs`, decision 1). Verify with a table test over decision 1's rows for POSIX and Windows styles.
-- [ ] 2.2 Add `HostHome` with its parsing constructor. Verify with unit tests: absolute POSIX and Windows paths kept in normal form; relative, empty, and over-long ones refused.
+- [x] 2.2 Add `HostHome` with its parsing constructor. Verify with unit tests: absolute POSIX and Windows paths kept in normal form; relative, empty, and over-long ones refused.
 - [x] 2.3 Add `expand` beside `shown` (`src/directory_palette.rs`) as inverses (decision 4). Verify with unit tests: `~`, `~/a`, `/home/u`, `/home/user2`, a trailing separator, and `C:\Users\u` in another case.
 - [ ] 2.4 Give `DirectoryModel` the host's home, settable while open: rows shown with `~`, recents deduplicated by expanded path, `Folder` and typed rows confirming the full path, Tab completing to the `~` form, and the highlight kept by directory (decisions 4 and 5). Verify with unit tests for each, and with home unknown a typed `~/src/api` confirming as typed.
 - [ ] 2.5 Make `conversations::shown_dir`, `list_dir`, `lister_plan`, and `open_plan`'s callers compare and show with the host's home. Verify with unit tests: a zone in `~/src` and a list for `/home/u/src` on one remote are the same directory.
@@ -20,7 +20,7 @@ Before starting:
 ## 3. Helper and client
 
 - [x] 3.1 Fill `Welcome.home` in `core/clients.rs` on protocol 4 connections, gated in `policy.rs` (decision 2). Verify with the core's unit tests for protocols 3 and 4 and no home, and a real-process test in `remote-agent/tests/` that `WELCOME` carries the test's `HOME`.
-- [ ] 3.2 Keep it in `Negotiated`, forward `home()` through `session.rs` and `src/server/mod.rs`, and remember the last per endpoint in memory (decision 3). Verify with client tests against the fake core: said, not said, and a relative path giving `None` on a working connection.
+- [x] 3.2 Keep it in `Negotiated`, forward `home()` through `session.rs` and `src/server/mod.rs`, and remember the last per endpoint in memory (decision 3). Verify with client tests against the fake core: said, not said, and a relative path giving `None` on a working connection.
 
 ## 4. App
 

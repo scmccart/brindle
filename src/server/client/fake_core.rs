@@ -1,14 +1,53 @@
-//! A stand-in for this machine's terminal server that keeps a usage ledger
-//! a test writes: for what no core built from this tree answers, such as an
-//! older one's ledger. Everything else it is asked goes unanswered.
+//! Stand-ins for terminal servers. [`FakeCore`] is this machine's, keeping a
+//! usage ledger a test writes: for what no core built from this tree
+//! answers, such as an older one's ledger. [`FakeRemote`] is a remote's,
+//! for a window whose palettes ask it about directories. Everything else
+//! they are asked goes unanswered.
+
+use std::sync::Arc;
 
 use brindle_remote_protocol::Frame;
-use brindle_remote_protocol::client::{self, ToClient, ToCore, Usage, UsageLedger, Welcome};
+use brindle_remote_protocol::client::{self, Dirs, FindDirs, ToClient, ToCore, Usage, UsageLedger, Welcome};
 
+use super::connection::fake::{self, Far, Plan};
 use super::sys::Listener;
-use super::{Endpoint, LocalServer};
+use super::{CONNECTIONS, Connection, Endpoint, Host, Key, LocalServer};
 use crate::server::ServerHelper;
 use crate::test_support::TempDir;
+
+/// A remote's terminal server behind the process's own connection to it,
+/// which no program or network makes: the connection waits for its link
+/// until [`FakeRemote::answers`].
+pub struct FakeRemote {
+    plan: Plan,
+    _connection: Arc<Connection>,
+}
+
+impl FakeRemote {
+    /// The connection to `host`, a remote whose name no other test uses
+    /// (the process keeps one connection per remote).
+    pub fn at(host: &Host) -> Self {
+        let Host::Remote { name, target } = host else { panic!("{host:?} isn't a remote") };
+        let (dial, plan) = fake::dialer(&host.name());
+        let made = CONNECTIONS.get(&Key::remote(name, target), || Connection::relay(dial, "fake-remote", fake::quick()));
+        Self { plan, _connection: made.expect("a connection") }
+    }
+
+    /// The server is reached now: it says its home directory is `home`, and
+    /// answers each directory lookup with what `find` gives for it. What it
+    /// gives back is the link's far end, which lives as long as the test
+    /// holds it.
+    pub fn answers(&self, home: Option<&str>, find: impl Fn(&FindDirs) -> Dirs + Send + 'static) -> Far {
+        let welcome = Welcome { protocol: 4, find_dirs: true, home: home.map(str::to_string), ..fake::welcome() };
+        let (link, far) = fake::link_welcoming(fake::relay_host(&[]), welcome, move |message, out| {
+            if let ToCore::FindDirs(asked) = message {
+                out.send(ToClient::Dirs(Dirs { req: asked.req, ..find(asked) }));
+            }
+        });
+        self.plan.link(link);
+        far
+    }
+}
 
 /// The stand-in's server directory, and a file in the helper's place:
 /// Brindle looks for one before it connects, and keeps the core that runs

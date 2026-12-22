@@ -19,7 +19,7 @@ use parking_lot::Mutex;
 
 use super::connection::{Abandon, Budget, Running, Sink};
 use super::{AttachRequest, Connection, Foreground, Host, LocalServer, SessionSink, SpawnRequest};
-use crate::server::SessionKey;
+use crate::server::{HostHome, SessionKey};
 use crate::server::agent::{AgentRestartRequest, AgentSpawnRequest, NotSent, StartFailure};
 use crate::server::budget::{Delivery, Offer};
 use brindle_remote_protocol::{RequestId, SessionId};
@@ -476,6 +476,12 @@ impl Session {
     /// false until it runs.
     pub fn offers_manage(&self) -> bool {
         self.running(|running| Ok(running.offers_manage())).unwrap_or(false)
+    }
+
+    /// The session's host's home directory, as [`Running::home`]; `None`
+    /// until it runs.
+    pub fn home(&self) -> Option<HostHome> {
+        self.running(|running| Ok(running.home())).ok().flatten()
     }
 
     /// Watches subagent conversation `thread`, or stops with `None`

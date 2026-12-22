@@ -13,6 +13,9 @@ pub mod budget;
 pub mod agent;
 #[cfg(any(target_os = "linux", windows))]
 pub mod client;
+// Only `client`, built on Linux and Windows, hears what a server says.
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+pub mod homes;
 mod host;
 #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub mod hosts;
@@ -23,6 +26,7 @@ pub mod sink;
 // Only `client`, built on Linux and Windows, launches relays.
 #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub mod transport;
+pub use homes::HostHome;
 pub use host::{Host, named_place};
 pub use identity::{ListedSession, SessionKey};
 pub use sink::SessionSink;
@@ -169,6 +173,12 @@ impl AgentLink {
     /// `agents-air-session-management`).
     pub fn offers_manage(&self) -> bool {
         self.0.offers_manage()
+    }
+
+    /// The session's host's home directory, when it is a remote whose
+    /// terminal server said it (OpenSpec change `agents-remote-home-paths`).
+    pub fn home(&self) -> Option<HostHome> {
+        self.0.home()
     }
 
     /// Rewinds the conversation to before user entry `entry`
@@ -398,6 +408,10 @@ impl AgentLink {
     }
 
     pub fn offers_manage(&self) -> bool {
+        match *self {}
+    }
+
+    pub fn home(&self) -> Option<HostHome> {
         match *self {}
     }
 
