@@ -711,6 +711,13 @@ impl AgentSession {
         &self.usage.agent
     }
 
+    /// Agent `fake`'s session ready in conversation `s1`, for the core's
+    /// tests.
+    #[cfg(test)]
+    pub fn ready_for_test() -> AgentSession {
+        harness::Agent::ready().s
+    }
+
     /// Where each source keeps its files for this agent, as the core's
     /// shell resolved them from its environment (`agents-usage-codex`,
     /// decision 7): set at the spawn and each restart.

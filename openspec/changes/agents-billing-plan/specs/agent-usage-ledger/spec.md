@@ -26,6 +26,13 @@ However long a conversation runs, the ledger SHALL count each of its figures on 
 - **WHEN** a conversation reports 1 USD billed on each of two models every day from 2026-10-15 to 2026-12-22
 - **THEN** the ledger holds 34 USD billed for October, 60 USD for November and 44 USD for December
 
+### Requirement: A running conversation is followed however long it is idle
+The ledger SHALL keep the totals last reported for a conversation while a session of the server runs it, however long it reports nothing, so that its agent process going on counts only what is new.
+
+#### Scenario: Idle for months
+- **WHEN** an agent process reported a cost of 3.00 USD, its session stays open and reports nothing for 100 days, and the same process then reports 3.10 USD
+- **THEN** the ledger holds 3.10 USD for the conversation, 0.10 USD of it on that day
+
 ### Requirement: Each cost is kept with how it was paid for
 The ledger SHALL keep each cost under how the agent process that reported it was paid for when it reported it: billed per use (an API key, an external cloud or a gateway), a subscription, or unknown, the profile's `billing` deciding when it sets one. Amounts paid for in different ways SHALL never be added together.
 

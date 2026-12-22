@@ -501,7 +501,15 @@ impl<L: EventLoop> Core<L> {
             return;
         }
         let profile = self.sessions.get(&id).and_then(|session| session.meta.profile.clone());
+        self.hold_conversations();
         self.usage.fold(id, reports, profile, epoch_seconds());
+    }
+
+    /// Tells the ledger which conversations the sessions run, before a fold
+    /// that may retire the idle ones (`Ledger::hold`).
+    fn hold_conversations(&mut self) {
+        let held = conversations_run(self.sessions.values());
+        self.usage.ledger.hold(held);
     }
 
     /// Agent session `id`'s conversation opened, changed or reported
@@ -637,6 +645,7 @@ impl<L: EventLoop> Core<L> {
                     self.agent_step(id, Input::Quota(&snapshot));
                 }
                 if direct {
+                    self.hold_conversations();
                     self.usage.fold_read(plan.key.profile().map(str::to_owned), agent.clone(), snapshot.to_value(), epoch);
                 }
             }
@@ -649,6 +658,18 @@ impl<L: EventLoop> Core<L> {
         let kept = Kept { profile: plan.key.profile().map(str::to_owned), agent, failure };
         self.readers.floor.ended(&plan.key, kept, Instant::now());
     }
+}
+
+/// The conversation each of `sessions` runs, or ran last, by its agent's
+/// name and its id: `None` while one is still being adopted, whose isn't
+/// known yet.
+fn conversations_run<'a>(sessions: impl Iterator<Item = &'a Session>) -> Option<Vec<(&'a str, &'a str)>> {
+    let mut run = Vec::new();
+    for agent in sessions.filter_map(Session::agent_ref) {
+        let acp = agent.acp()?;
+        run.extend(acp.transcript().conversation().map(|conversation| (acp.usage_agent(), conversation.id.as_str())));
+    }
+    Some(run)
 }
 
 /// The profile, program and environment `session`'s agent was last
@@ -901,6 +922,40 @@ mod tests {
         assert_eq!(plain.listed, None);
         let mut none = Usage::open(temp.path(), None, 1);
         assert_eq!(none.conversation("Fake Agent", "s1", None), None);
+    }
+
+    /// The ledger is told every session's conversation, and none of them
+    /// while one is still being adopted.
+    #[test]
+    fn the_conversations_run_are_known_once_each_session_is_adopted() {
+        use brindle_remote_protocol::holder::{HeldSession, SessionMeta, SpawnMode};
+
+        use crate::acp::reduce::AgentSession;
+        use crate::server::core::agents::Agent;
+
+        let session =|id, agent: Agent| {
+            let held = HeldSession {
+                session: id,
+                pid: 42,
+                cols: 0,
+                rows: 0,
+                exit: None,
+                meta: SessionMeta::default().to_value(),
+                truncated: false,
+                mode: SpawnMode::Pipes,
+            };
+            let (mut session, _) = Session::adopted(7, held, Instant::now()).expect("adopted");
+            *session.agent().expect("an agent session") = agent;
+            session
+        };
+        // One with no conversation yet has nothing the ledger counts.
+        let new = session(1, Agent::new("/w".into(), Vec::new()));
+        let mut ready = Agent::new("/w".into(), Vec::new());
+        *ready.running().expect("not adopted") = AgentSession::ready_for_test();
+        let ready = session(2, ready);
+        assert_eq!(conversations_run([&new, &ready].into_iter()), Some(vec![("fake", "s1")]));
+        let adopting = session(3, Agent::adopting());
+        assert_eq!(conversations_run([&new, &ready, &adopting].into_iter()), None);
     }
 
     /// Spec "An unreadable ledger": kept aside under another name, a new

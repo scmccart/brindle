@@ -17,7 +17,7 @@
 //! agent process's total goes on across a change of its login, and only
 //! the gain since is paid for the new way.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use brindle_remote_protocol::serde_json;
 use brindle_transcript::Billing;
@@ -76,6 +76,24 @@ pub struct Ledger {
     /// The day the idle conversations were last retired; not kept in the
     /// file, so a loaded ledger retires at its first report.
     pub(super) checked: Option<Day>,
+    /// Which conversations the core's sessions run ([`Ledger::hold`]); not
+    /// kept in the file.
+    pub(super) held: Held,
+}
+
+/// The conversations that a session of the core runs, whose agent process
+/// may report them again however long they were idle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Held {
+    /// Some session's isn't known yet.
+    Unknown,
+    These(BTreeSet<ConversationKey>),
+}
+
+impl Default for Held {
+    fn default() -> Self {
+        Held::These(BTreeSet::new())
+    }
 }
 
 /// A row's figures and the agent's title, the newest seen.
@@ -294,6 +312,20 @@ impl Ledger {
         self.next_run = self.next_run.max(run.0.saturating_add(1));
     }
 
+    /// The conversations the core's sessions run now, each by its agent's
+    /// name and its session id, or `None` while one of them isn't known
+    /// yet (a session still being adopted). They stay followed however long
+    /// they are idle: their agent process goes on from the totals it last
+    /// reported, which a retired conversation would have forgotten. Said
+    /// before each report the shell applies.
+    pub fn hold(&mut self, conversations: Option<Vec<(&str, &str)>>) {
+        let key = |(agent, session): (&str, &str)| ConversationKey { agent: bounded(agent), session: bounded(session) };
+        self.held = match conversations {
+            Some(conversations) => Held::These(conversations.into_iter().map(key).collect()),
+            None => Held::Unknown,
+        };
+    }
+
     /// Folds `report` into the ledger on UTC day `day`, the day the shell
     /// read from the wall clock as it applied it.
     pub fn apply(&mut self, report: UsageReport, day: Day) -> Applied {
@@ -489,7 +521,11 @@ impl Ledger {
     fn keep_bounds(&mut self, today: Day) {
         if self.checked != Some(today) || self.conversations.len() > MAX_CONVERSATIONS {
             self.retire(today);
-            self.checked = Some(today);
+            self.checked = match self.held {
+                Held::These(_) => Some(today),
+                // Once every session's is known.
+                Held::Unknown => None,
+            };
         }
         if self.rows.len() > MAX_ROWS {
             self.merge_old_days(today);
@@ -497,16 +533,26 @@ impl Ledger {
     }
 
     /// Stops following the conversations idle for [`KEEP_DAYS`], and past
-    /// [`MAX_CONVERSATIONS`] the longest idle. Their rows keep their
-    /// figures; a later continue of one is a continue the ledger doesn't
+    /// [`MAX_CONVERSATIONS`] the longest idle, but none a session runs
+    /// ([`Ledger::hold`]). Their rows keep their figures; a later continue
+    /// of one is in a new agent process and a continue the ledger doesn't
     /// know, so nothing is counted twice.
     pub(super) fn retire(&mut self, today: Day) {
-        self.conversations
-            .retain(|_, conversation| today.number().saturating_sub(conversation.last_day.number()) < KEEP_DAYS);
+        let none = BTreeSet::new();
+        let held = match &self.held {
+            Held::These(held) => {
+                self.conversations.retain(|key, conversation| {
+                    held.contains(key) || today.number().saturating_sub(conversation.last_day.number()) < KEEP_DAYS
+                });
+                held
+            }
+            Held::Unknown => &none,
+        };
         while self.conversations.len() > MAX_CONVERSATIONS {
             let idlest = self
                 .conversations
                 .iter()
+                .filter(|(key, _)| !held.contains(key))
                 .min_by_key(|(_, conversation)| conversation.last_day)
                 .map(|(key, _)| key.clone());
             match idlest {
@@ -1584,6 +1630,60 @@ pub(super) mod tests {
         ledger.apply(UsageReport::Figures(again), later);
         ledger.apply(report("old", Kind::ConversationTotal, None, tokens(150, 0)), later);
         assert_eq!(all_time(&ledger).input, Some(120));
+    }
+
+    /// Spec "Idle for months": a conversation a session still runs goes on
+    /// from its last totals, whatever kind they are, however long it was
+    /// idle.
+    #[test]
+    fn a_conversation_a_session_runs_never_retires() {
+        let later = Day::new(DAY.number() + KEEP_DAYS + 30);
+        let run = Kind::RunTotal(RunId(0));
+        let start = || {
+            let mut ledger = Ledger::default();
+            ledger.apply(report("s1", run, None, usd(300)), DAY);
+            ledger.apply(report("s2", Kind::ConversationTotal, None, tokens(40, 0)), DAY);
+            ledger.apply(report("s3", Kind::Records, None, Figures { requests: Some(7), ..Default::default() }), DAY);
+            ledger.apply(report("gone", Kind::Turn, None, turn()), DAY);
+            ledger
+        };
+        let go_on = |ledger: &mut Ledger| {
+            ledger.apply(report("s1", run, None, usd(310)), later);
+            ledger.apply(report("s2", Kind::ConversationTotal, None, tokens(45, 0)), later);
+            ledger.apply(report("s3", Kind::Records, None, Figures { requests: Some(9), ..Default::default() }), later);
+            let all = all_time(ledger);
+            assert_eq!((usd_of(&all), all.input, all.requests), (Some(310), Some(45), Some(9)));
+            assert_eq!(usd_of(row(ledger, later, None)), Some(10));
+        };
+        let sessions = |ledger: &Ledger| ledger.conversations.keys().map(|key| key.session.clone()).collect::<Vec<_>>();
+        let held = || Some(vec![("agent", "s1"), ("agent", "s2"), ("agent", "s3")]);
+        let mut ledger = start();
+        ledger.hold(held());
+        go_on(&mut ledger);
+        assert_eq!(sessions(&ledger), ["s1", "s2", "s3"]);
+        // After a restart of the core, while a session is being adopted:
+        // nothing retires until each one's conversation is known.
+        let mut again = super::super::file::decode(&super::super::file::encode(&start()).unwrap()).unwrap();
+        again.hold(None);
+        again.apply(report("other", Kind::Turn, None, turn()), later);
+        assert_eq!(sessions(&again), ["gone", "other", "s1", "s2", "s3"]);
+        again.hold(held());
+        go_on(&mut again);
+        assert_eq!(sessions(&again), ["other", "s1", "s2", "s3"]);
+    }
+
+    #[test]
+    fn past_the_conversation_bound_one_a_session_runs_stays() {
+        let mut ledger = Ledger::default();
+        ledger.apply(report("idle-1", Kind::Turn, None, turn()), DAY.minus(60));
+        ledger.apply(report("idle-2", Kind::Turn, None, turn()), DAY.minus(59));
+        ledger.hold(Some(vec![("agent", "idle-1")]));
+        for n in 0..MAX_CONVERSATIONS {
+            ledger.apply(report(&format!("s{n}"), Kind::Turn, None, turn()), DAY);
+        }
+        assert_eq!(ledger.conversations.len(), MAX_CONVERSATIONS);
+        let idle: Vec<_> = ledger.conversations.keys().filter(|key| key.session.starts_with("idle")).collect();
+        assert_eq!(idle, [&ConversationKey { agent: "agent".into(), session: "idle-1".into() }]);
     }
 
     #[test]
