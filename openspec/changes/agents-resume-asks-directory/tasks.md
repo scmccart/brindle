@@ -27,5 +27,5 @@ Before starting:
 ## 4. Docs and checks
 
 - [x] 4.1 Replace the command's old name in `README.md`, `docs/code-map.md`, and `docs/manual-checks/README.md`, and describe the directory question in the README's conversations section.
-- [ ] 4.2 Run `cargo test --workspace`, clippy as CI does, and the existing e2e cases that continue conversations; a case that runs Continue Agent Conversation… sets `ask_cwd = false` unless the question is its subject. No new e2e case.
+- [x] 4.2 Run `cargo test --workspace`, clippy as CI does, and the existing e2e cases that continue conversations; a case that runs Continue Agent Conversation… sets `ask_cwd = false` unless the question is its subject. No new e2e case.
 - [ ] 4.3 Manual, by the user: with the daily `Claude` profile, run Continue Agent Conversation…, choose another project, and open one of its conversations.
