@@ -9,11 +9,11 @@ Before starting:
 - [x] 1.1 Add `Part.tables`, recorded by the walk (`src/agent/markdown.rs`, decision 1). Verify with unit tests: two tables, one in a quote, one in a list, one past `MAX_COLUMNS` (not recorded), a 1,000-row table whose parts all hold its whole range, and streaming in chunks giving what a whole render gives.
 - [x] 1.2 Add `markdown::table_at` and `src/agent/table_copy.rs` with `table_markdown` (decision 2), and add the module to `PURE_MODULES` and `fcis`'s table. Verify with unit tests: alignments, `\|`, emphasis and links kept, short rows padded, a quoted table without `>`, 1,000 rows, a range with no table giving `None`, and the output parsing back to the same cells.
 - [x] 1.3 Add `table_html`. Verify with unit tests: the exact text of a small table, `<script>`, `&`, and quotes escaped, each `<br>` form, `http`, `https`, and `mailto` links kept, `javascript:`, `file:`, and relative ones as text, an image, no alignment, and no attribute but `href`, and a corpus of hostile cells whose output holds no element outside the listed ones.
-- [ ] 1.4 Add `last_table` to the block list beside `last_code_block`. Verify with unit tests: the last table of the latest message that has one, thoughts not counted, and none.
+- [x] 1.4 Add `last_table` to the block list beside `last_code_block`. Verify with unit tests: the last table of the latest message that has one, thoughts not counted, and none.
 
 ## 2. Actions
 
-- [ ] 2.1 Add `copy_last_table_markdown` and `copy_last_table_html` (`src/actions.rs`, decision 4) and their handlers. Verify with the actions table's tests and a window test that each fills the clipboard, and leaves it alone with no table.
+- [x] 2.1 Add `copy_last_table_markdown` and `copy_last_table_html` (`src/actions.rs`, decision 4) and their handlers. Verify with the actions table's tests and a window test that each fills the clipboard, and leaves it alone with no table.
 
 ## 3. Component
 
@@ -23,7 +23,7 @@ Before starting:
 
 ## 4. View
 
-- [ ] 4.1 Wire `on_copy_table` for messages and thoughts in `src/agent/view.rs`, and add the two pointer targets (`src/pointer_hook.rs`). Verify with view window tests: each button's clipboard text, the second of two tables, a split table copied whole, and a selection across a table unchanged by the header.
+- [x] 4.1 Wire `on_copy_table` for messages and thoughts in `src/agent/view.rs`, and add the two pointer targets (`src/pointer_hook.rs`). Verify with view window tests: each button's clipboard text, the second of two tables, a split table copied whole, and a selection across a table unchanged by the header.
 
 ## 5. Docs and checks
 

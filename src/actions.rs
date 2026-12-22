@@ -1169,6 +1169,25 @@ mod tests {
         }
     }
 
+    /// `agents-table-copy` 2.1: the two table commands are in the palette by
+    /// their labels, named in the config as `copy_last_table_*`, with no
+    /// default key (the keymap lists only what the user binds).
+    #[test]
+    fn the_last_table_commands_are_listed_with_no_key() {
+        let listed: Vec<(&str, Option<&str>)> =
+            ACTIONS.iter().filter(|(name, _, _)| name.starts_with("copy_last_table")).map(|(name, label, _)| (*name, *label)).collect();
+        assert_eq!(
+            listed,
+            [("copy_last_table_markdown", Some("Copy Last Table as Markdown")), ("copy_last_table_html", Some("Copy Last Table as HTML"))]
+        );
+        let labels: Vec<&str> = palette_commands().iter().map(|(label, _)| *label).collect();
+        assert!(labels.contains(&"Copy Last Table as Markdown") && labels.contains(&"Copy Last Table as HTML"));
+        let bindings = default_bindings();
+        for action in [&CopyLastTableMarkdown as &dyn Action, &CopyLastTableHtml] {
+            assert!(bindings.iter().all(|b| !b.action().partial_eq(action)), "{} has no default key", action.name());
+        }
+    }
+
     /// `agents-prompt-context` 6.2 and 6.4: Attach File… is an agent
     /// zone's, Clear Attachments is listed only with attachments, and Send
     /// Last Command Output to Agent is a terminal's once it has a prompt

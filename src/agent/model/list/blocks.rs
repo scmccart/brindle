@@ -2042,6 +2042,51 @@ mod tests {
         assert_eq!(zone.model.last_code_block().as_deref(), Some("nested\n"), "the latest message that has one");
     }
 
+    /// `copy_last_table_*` (OpenSpec change `agents-table-copy`): the last
+    /// table of the latest agent message that has one, nested ones
+    /// included, thoughts skipped.
+    #[test]
+    fn the_last_table() {
+        let table = |name: &str| format!("| {name} |\n| - |\n| 1 |\n");
+        let last = |zone: &Zone, format| zone.model.last_table_copy(format);
+        let mut zone = Zone::ready();
+        assert_eq!(last(&zone, TableFormat::Markdown), None);
+        zone.feed(&[added(1, agent("no table")), added(2, user(&table("user")))]);
+        assert_eq!(last(&zone, TableFormat::Markdown), None, "no agent table");
+        zone.feed(&[added(3, agent(&format!("{}\ntext\n\n{}", table("a"), table("b"))))]);
+        assert_eq!(last(&zone, TableFormat::Markdown).as_deref(), Some("| b |\n| --- |\n| 1 |\n"));
+        assert!(last(&zone, TableFormat::Html).is_some_and(|html| html.contains("<th>b</th>")));
+        zone.feed(&[added(4, agent(&format!("- item\n\n  | n |\n  | - |\n  | 1 |\n"))), added(5, thought(&table("thought")))]);
+        assert_eq!(last(&zone, TableFormat::Markdown).as_deref(), Some("| n |\n| --- |\n| 1 |\n"), "a thought doesn't count");
+        zone.feed(&[added(6, agent("plain again"))]);
+        assert_eq!(last(&zone, TableFormat::Markdown).as_deref(), Some("| n |\n| --- |\n| 1 |\n"), "the latest message that has one");
+    }
+
+    /// A long table is one table to copy, whichever of its parts holds the
+    /// press, and a thought's tables are numbered by their blocks.
+    #[test]
+    fn a_table_is_copied_whole_from_any_part_and_in_a_thought() {
+        let mut source = String::from("| a | b |\n| - | - |\n");
+        for n in 0..120 {
+            source.push_str(&format!("| r{n} | c{n} |\n"));
+        }
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, agent(&format!("Rows:\n\n{source}"))), added(2, thought(&format!("Why:\n\n| t |\n| - |\n| 1 |\n\n{}", "| u |\n| - |\n| 2 |\n")))]);
+        let parts = zone.model.part_places(EntryId(1)).len();
+        assert!(parts > 3, "a long table is several parts: {parts}");
+        let whole = zone.model.table_copy(EntryId(1), 1, 0, TableFormat::Markdown).expect("the first piece");
+        assert_eq!(whole.lines().count(), 122);
+        for part in 2..parts {
+            assert_eq!(zone.model.table_copy(EntryId(1), part, 0, TableFormat::Markdown).as_deref(), Some(whole.as_str()), "part {part}");
+        }
+        assert_eq!(zone.model.table_copy(EntryId(1), 0, 0, TableFormat::Markdown), None, "the intro holds no table");
+        assert_eq!(zone.model.table_copy(EntryId(1), 1, 1, TableFormat::Markdown), None, "one table in the part");
+        assert_eq!(zone.model.table_copy(EntryId(1), 99, 0, TableFormat::Markdown), None);
+        assert_eq!(zone.model.table_copy(EntryId(9), 0, 0, TableFormat::Markdown), None, "no such entry");
+        assert_eq!(zone.model.table_copy(EntryId(2), 1, 0, TableFormat::Html).map(|html| html.contains("<th>t</th>")), Some(true));
+        assert_eq!(zone.model.table_copy(EntryId(2), 2, 0, TableFormat::Markdown).as_deref(), Some("| u |\n| --- |\n| 2 |\n"));
+    }
+
     // agents-tool-content 5.3–5.7: tool call details.
 
     use crate::agent::tool::DiffRow;
