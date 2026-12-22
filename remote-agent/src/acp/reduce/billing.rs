@@ -44,7 +44,8 @@ impl Step<'_> {
     /// The conversation's total cost as the ledger counts it (decision 6),
     /// beside the agent process's own figure, which stays as it is. Nothing
     /// before the conversation is known, when it is the total held already,
-    /// nor once the session's handling failed.
+    /// nor once the session's handling failed. No moment to checkpoint, as
+    /// the cost it follows isn't one: the turn's end takes both.
     pub(super) fn spent_counted(&mut self, spent: Vec<SpentCost>) {
         if matches!(self.s.phase, Phase::Broken) {
             return;
@@ -58,7 +59,6 @@ impl Step<'_> {
         let mut next = current.clone();
         next.details.spent = spent;
         self.emit(brindle_transcript::Event::Conversation { conversation: next });
-        self.mark(Moment::Read);
     }
 }
 
@@ -164,7 +164,7 @@ mod tests {
         let mut agent = ready_under(&login(AccountKind::ApiKey, "Anthropic API key"));
         agent.feed(&update(json!({"sessionUpdate": "usage_update", "used": 1, "size": 2, "cost": {"amount": 0.12, "currency": "USD"}})));
         let out = agent.step(Input::Spent(spent(420_000_000)));
-        assert_eq!(out.checkpoint, Some(Moment::Read));
+        assert_eq!(out.checkpoint, None, "as the cost it follows");
         let details = &conversations(&out)[0].details;
         assert_eq!((details.spent.clone(), details.cost.as_ref().map(|cost| cost.amount.to_string())), (spent(420_000_000), Some("0.12".into())));
         assert!(agent.step(Input::Spent(spent(420_000_000))).events.is_empty());
