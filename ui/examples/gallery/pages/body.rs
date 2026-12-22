@@ -4,11 +4,13 @@ use crate::*;
 
 impl Gallery {
     /// The selected page's sections.
-    pub(crate) fn page_body(&self, viewport_height: Pixels, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn page_body(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let viewport_height = window.viewport_size().height;
         let body = div().flex().flex_col().gap_6();
         match self.page {
             Page::Alert => body.child(self.alert_section(cx)),
             Page::Attachment => body.child(self.attachment_section(cx)),
+            Page::Badge => body.child(self.badge_section(cx)),
             Page::Breadcrumb => body.child(self.breadcrumb_section(cx)),
             Page::Button => {
                 self.with_behind(body.child(self.buttons_section(cx)).child(self.icon_buttons_section(cx)))
@@ -24,10 +26,14 @@ impl Gallery {
             Page::DropdownMenu => body.child(self.dropdown_menu_section(cx)),
             Page::Empty => body.child(self.empty_section(cx)),
             Page::Field => body.child(self.field_section(cx)),
+            Page::HoverCard => body.child(self.hover_card_section(cx)),
             Page::Input => body.child(self.input_section(cx)),
+            Page::InputGroup => body.child(self.input_group_section(window, cx)),
             Page::Item => body.child(self.item_section(cx)),
             Page::Kbd => body.child(self.kbd_section(cx)),
             Page::Label => body.child(self.label_section(cx)),
+            Page::Message => body.child(self.message_section(cx)),
+            Page::MessageScroller => body.child(self.message_scroller_section(cx)),
             // The corners are the page's own, so the popovers open near the
             // edges of the window's content.
             Page::Popover => body.relative().h(viewport_height - px(150.)).child(self.popover_section(cx)),
@@ -37,8 +43,11 @@ impl Gallery {
             Page::Separator => body.child(self.separator_section(cx)),
             Page::Sheet => body.child(self.sheet_section(cx)),
             Page::Sidebar => body.child(self.sidebar_section(cx)),
+            Page::Skeleton => body.child(self.skeleton_section(cx)),
             Page::Spinner => body.child(self.spinner_section(cx)),
             Page::Switch => body.child(self.switch_section(cx)),
+            Page::Textarea => body.child(self.textarea_section(cx)),
+            Page::Trace => body.child(self.trace_section(cx)),
             Page::Tabs => self.with_behind(body.child(self.tabs_section(cx))),
             Page::Toggle => self.with_behind(body.child(self.toggle_section(cx))),
             Page::Tooltip => body.child(self.tooltip_section(cx)),
@@ -49,8 +58,11 @@ impl Gallery {
             Page::Confirmation => body.child(self.confirmation_section(cx)),
             Page::Context => body.child(self.context_section(cx)),
             Page::Plan => body.child(self.plan_section(cx)),
+            Page::PromptInput => body.child(self.prompt_input_section(cx)),
             Page::Reasoning => body.child(self.reasoning_section(cx)),
+            Page::Suggestion => body.child(self.suggestion_section(cx)),
             Page::Tool => body.child(self.tool_section(cx)),
+            Page::ChoicePreview => body.child(self.choice_preview_section(cx)),
             Page::Icons => body.child(self.icons_section(cx)),
             Page::Table => body.child(self.table_section(cx)),
             Page::ThemeScope => body.child(self.theme_scope_section(cx)),
@@ -95,7 +107,14 @@ impl Gallery {
             }
             Page::Dialog => named(&["open-dialog", "open-stubborn", "open-sticky", "behind"]),
             Page::DropdownMenu => named(&["dropdown-trigger", "long-dropdown-trigger"]),
-            Page::Input => vec![self.name.focus_handle(cx), self.email.focus_handle(cx)],
+            Page::Input => vec![self.name.focus_handle(cx), self.email.focus_handle(cx), self.password.focus_handle(cx)],
+            Page::InputGroup => vec![self.group_area.focus_handle(cx)],
+            Page::Textarea => vec![
+                self.area.focus_handle(cx),
+                self.area_invalid.focus_handle(cx),
+                self.area_read_only.focus_handle(cx),
+            ],
+            Page::ChoicePreview => named(&["choice-beside", "choice-below"]),
             Page::Label => named(&["airplane"]),
             Page::Popover => named(&["corner-0", "corner-1", "corner-2", "corner-3", "behind"]),
             Page::RadioGroup => {
@@ -137,13 +156,16 @@ impl Gallery {
             Page::Switch => named(&["switch"]),
             Page::Tabs => named(&["tabs-default", "tabs-plain", "tabs-strip", "behind"]),
             Page::Toggle => named(&["toggle", "behind"]),
-            Page::Conversation => {
-                // The prompt, the suggestion while idle, the reason line's
-                // action while it shows, the queue row's buttons, and the
-                // stop button while streaming, as an agent's zone orders them.
+            Page::Conversation | Page::PromptInput | Page::Suggestion => {
+                // The prompt, the suggestion while idle (on the pages that
+                // draw it), the reason line's action while it shows, the
+                // queue row's buttons, and the stop button while streaming,
+                // as an agent's zone orders them.
                 let prompt = self.prompt.read(cx);
                 let mut stops = vec![prompt.focus_handle(cx)];
-                stops.extend(self.prompt_idle(cx).then(|| self.handle("suggestion")));
+                if page != Page::PromptInput {
+                    stops.extend(self.prompt_idle(cx).then(|| self.handle("suggestion")));
+                }
                 stops.extend(prompt.action_stop());
                 stops.extend(prompt.row_stops());
                 stops.extend(prompt.stop_button());
@@ -157,17 +179,23 @@ impl Gallery {
                 }
             }
             Page::Attachment
+            | Page::Badge
             | Page::Breadcrumb
             | Page::Card
             | Page::Empty
             | Page::Field
+            | Page::HoverCard
             | Page::Item
             | Page::Kbd
+            | Page::Message
+            | Page::MessageScroller
             | Page::Progress
             | Page::Separator
             | Page::Sheet
+            | Page::Skeleton
             | Page::Spinner
             | Page::Tooltip
+            | Page::Trace
             | Page::ChainOfThought
             | Page::Marker
             | Page::Response

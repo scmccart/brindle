@@ -1,10 +1,22 @@
 //! One module per page of the gallery: its section of the page, its demo state and
-//! its checks, in the order the sidebar lists them.
+//! its checks, in the order of the catalogue (`catalogue.rs`), which is the
+//! sidebar's. `body` picks the page drawn and its Tab stops.
 
 mod body;
 pub(crate) mod alert;
 pub(crate) mod attachment;
+pub(crate) mod badge;
 pub(crate) mod breadcrumb;
+pub(crate) mod choice_preview;
+pub(crate) mod hover_card;
+pub(crate) mod input_group;
+pub(crate) mod message;
+pub(crate) mod message_scroller;
+pub(crate) mod prompt_input;
+pub(crate) mod skeleton;
+pub(crate) mod suggestion;
+pub(crate) mod textarea;
+pub(crate) mod trace;
 pub(crate) mod button;
 pub(crate) mod card;
 pub(crate) mod checkbox;
@@ -47,6 +59,7 @@ pub(crate) mod table;
 pub(crate) mod theme_scope;
 
 pub(crate) use alert::*;
+pub(crate) use breadcrumb::*;
 pub(crate) use button::*;
 pub(crate) use card::*;
 pub(crate) use checkbox::*;
@@ -56,8 +69,11 @@ pub(crate) use command::*;
 pub(crate) use context_menu::*;
 pub(crate) use dialog::*;
 pub(crate) use dropdown_menu::*;
+pub(crate) use hover_card::*;
 pub(crate) use input::*;
 pub(crate) use label::*;
+pub(crate) use message::*;
+pub(crate) use message_scroller::*;
 pub(crate) use popover::*;
 pub(crate) use radio_group::*;
 pub(crate) use select::*;
@@ -68,5 +84,8 @@ pub(crate) use toggle::*;
 pub(crate) use tooltip::*;
 pub(crate) use confirmation::*;
 pub(crate) use conversation::*;
+pub(crate) use prompt_input::*;
+pub(crate) use suggestion::*;
+pub(crate) use textarea::*;
 pub(crate) use response::*;
 pub(crate) use theme_scope::*;

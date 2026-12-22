@@ -26,6 +26,15 @@ impl Gallery {
                     .child(label("Invalid", cx))
                     .child(div().w(px(260.)).child(Input::new(&self.email).invalid(true))),
             )
+            .child(
+                // shadcn's `type="password"`: its text shows as dots.
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(label("Password", cx))
+                    .child(div().w(px(260.)).child(Input::new(&self.password))),
+            )
     }
 }
 

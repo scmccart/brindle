@@ -53,6 +53,22 @@ pub struct Gallery {
     pub(crate) email: Entity<TextInput>,
     /// The Sidebar page's search input, in its header.
     pub(crate) search: Entity<TextInput>,
+    /// The Input page's masked input.
+    pub(crate) password: Entity<TextInput>,
+    /// The Textarea page's text areas: an empty one, one marked invalid and
+    /// a read-only one; and the Input Group page's.
+    pub(crate) area: Entity<TextArea>,
+    pub(crate) area_invalid: Entity<TextArea>,
+    pub(crate) area_read_only: Entity<TextArea>,
+    pub(crate) group_area: Entity<TextArea>,
+    /// The Hover Card page's card, which its timer moves on, and the task
+    /// that is waiting for the next change.
+    pub(crate) hover: HoverCardState,
+    pub(crate) hover_timer: Option<gpui::Task<()>>,
+    /// The choice the Choice Preview page's lists show the preview of.
+    pub(crate) preview_choice: Option<SharedString>,
+    /// The Trace page's line whose content shows.
+    pub(crate) trace_open: bool,
     pub(crate) shell: Entity<Select>,
     /// Every `SelectEvent::Changed` from `shell`, in order.
     pub(crate) shell_changes: Vec<usize>,

@@ -229,7 +229,7 @@ impl Gallery {
                                 .size_full()
                                 .overflow_y_scroll()
                                 .track_scroll(&self.scroll)
-                                .child(recorded(self.page_body(window.viewport_size().height, cx), "page-body", &self.records))
+                                .child(recorded(self.page_body(window, cx), "page-body", &self.records))
                                 .child(self.reference_line(cx))
                                 .child(self.status(cx)),
                         ),

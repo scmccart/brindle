@@ -41,6 +41,7 @@ impl Group {
 pub(crate) enum Page {
     Alert,
     Attachment,
+    Badge,
     Breadcrumb,
     Button,
     Card,
@@ -54,10 +55,14 @@ pub(crate) enum Page {
     DropdownMenu,
     Empty,
     Field,
+    HoverCard,
     Input,
+    InputGroup,
     Item,
     Kbd,
     Label,
+    Message,
+    MessageScroller,
     Popover,
     Progress,
     RadioGroup,
@@ -65,11 +70,14 @@ pub(crate) enum Page {
     Separator,
     Sheet,
     Sidebar,
+    Skeleton,
     Spinner,
     Switch,
     Tabs,
+    Textarea,
     Toggle,
     Tooltip,
+    Trace,
     // AI Elements, in the order of its docs index.
     ChainOfThought,
     Conversation,
@@ -78,18 +86,22 @@ pub(crate) enum Page {
     Confirmation,
     Context,
     Plan,
+    PromptInput,
     Reasoning,
+    Suggestion,
     Tool,
     // Brindle's own.
+    ChoicePreview,
     Icons,
     Table,
     ThemeScope,
 }
 
 impl Page {
-    pub(crate) const ALL: [Page; 43] = [
+    pub(crate) const ALL: [Page; 54] = [
         Page::Alert,
         Page::Attachment,
+        Page::Badge,
         Page::Breadcrumb,
         Page::Button,
         Page::Card,
@@ -103,10 +115,14 @@ impl Page {
         Page::DropdownMenu,
         Page::Empty,
         Page::Field,
+        Page::HoverCard,
         Page::Input,
+        Page::InputGroup,
         Page::Item,
         Page::Kbd,
         Page::Label,
+        Page::Message,
+        Page::MessageScroller,
         Page::Popover,
         Page::Progress,
         Page::RadioGroup,
@@ -114,11 +130,14 @@ impl Page {
         Page::Separator,
         Page::Sheet,
         Page::Sidebar,
+        Page::Skeleton,
         Page::Spinner,
         Page::Switch,
         Page::Tabs,
+        Page::Textarea,
         Page::Toggle,
         Page::Tooltip,
+        Page::Trace,
         Page::ChainOfThought,
         Page::Conversation,
         Page::Marker,
@@ -126,8 +145,11 @@ impl Page {
         Page::Confirmation,
         Page::Context,
         Page::Plan,
+        Page::PromptInput,
         Page::Reasoning,
+        Page::Suggestion,
         Page::Tool,
+        Page::ChoicePreview,
         Page::Icons,
         Page::Table,
         Page::ThemeScope,
@@ -137,6 +159,7 @@ impl Page {
         match self {
             Page::Alert => "Alert",
             Page::Attachment => "Attachment",
+            Page::Badge => "Badge",
             Page::Breadcrumb => "Breadcrumb",
             Page::Button => "Button",
             Page::Card => "Card",
@@ -150,10 +173,14 @@ impl Page {
             Page::DropdownMenu => "Dropdown Menu",
             Page::Empty => "Empty",
             Page::Field => "Field",
+            Page::HoverCard => "Hover Card",
             Page::Input => "Input",
+            Page::InputGroup => "Input Group",
             Page::Item => "Item",
             Page::Kbd => "Kbd",
             Page::Label => "Label",
+            Page::Message => "Message",
+            Page::MessageScroller => "Message Scroller",
             Page::Popover => "Popover",
             Page::Progress => "Progress",
             Page::RadioGroup => "Radio Group",
@@ -161,11 +188,14 @@ impl Page {
             Page::Separator => "Separator",
             Page::Sheet => "Sheet",
             Page::Sidebar => "Sidebar",
+            Page::Skeleton => "Skeleton",
             Page::Spinner => "Spinner",
             Page::Switch => "Switch",
             Page::Tabs => "Tabs",
+            Page::Textarea => "Textarea",
             Page::Toggle => "Toggle",
             Page::Tooltip => "Tooltip",
+            Page::Trace => "Trace",
             Page::ChainOfThought => "Chain of Thought",
             Page::Conversation => "Conversation",
             Page::Marker => "Marker",
@@ -173,8 +203,11 @@ impl Page {
             Page::Confirmation => "Confirmation",
             Page::Context => "Context",
             Page::Plan => "Plan",
+            Page::PromptInput => "Prompt Input",
             Page::Reasoning => "Reasoning",
+            Page::Suggestion => "Suggestion",
             Page::Tool => "Tool",
+            Page::ChoicePreview => "Choice Preview",
             Page::Icons => "Icons",
             Page::Table => "Table",
             Page::ThemeScope => "Theme Scope",
@@ -190,6 +223,7 @@ impl Page {
         match self {
             Page::Alert
             | Page::Attachment
+            | Page::Badge
             | Page::Breadcrumb
             | Page::Button
             | Page::Card
@@ -203,10 +237,14 @@ impl Page {
             | Page::DropdownMenu
             | Page::Empty
             | Page::Field
+            | Page::HoverCard
             | Page::Input
+            | Page::InputGroup
             | Page::Item
             | Page::Kbd
             | Page::Label
+            | Page::Message
+            | Page::MessageScroller
             | Page::Popover
             | Page::Progress
             | Page::RadioGroup
@@ -214,11 +252,14 @@ impl Page {
             | Page::Separator
             | Page::Sheet
             | Page::Sidebar
+            | Page::Skeleton
             | Page::Spinner
             | Page::Switch
             | Page::Tabs
+            | Page::Textarea
             | Page::Toggle
-            | Page::Tooltip => Group::Components,
+            | Page::Tooltip
+            | Page::Trace => Group::Components,
             Page::ChainOfThought
             | Page::Conversation
             | Page::Marker
@@ -226,9 +267,11 @@ impl Page {
             | Page::Confirmation
             | Page::Context
             | Page::Plan
+            | Page::PromptInput
             | Page::Reasoning
+            | Page::Suggestion
             | Page::Tool => Group::AiElements,
-            Page::Icons | Page::Table | Page::ThemeScope => Group::Brindle,
+            Page::ChoicePreview | Page::Icons | Page::Table | Page::ThemeScope => Group::Brindle,
         }
     }
 
@@ -254,14 +297,17 @@ impl Page {
         }
     }
 
-    /// The modules of `ui/src/components/` this page shows, the main one
-    /// first.
+    /// The modules of `ui/src/components/` this page shows: the component
+    /// the page is for first, then the parts of it that have no page of
+    /// their own (their `Follows:` line names another component's docs
+    /// page, or only a utility).
     #[cfg(test)]
     pub(crate) fn modules(self) -> &'static [&'static str] {
         match self {
             Page::Alert => &["alert"],
             Page::Attachment => &["attachment"],
-            Page::Breadcrumb => &["breadcrumb", "badge"],
+            Page::Badge => &["badge"],
+            Page::Breadcrumb => &["breadcrumb"],
             Page::Button => &["button"],
             Page::Card => &["card"],
             Page::Checkbox => &["checkbox"],
@@ -274,31 +320,43 @@ impl Page {
             Page::DropdownMenu => &["dropdown_menu"],
             Page::Empty => &["empty"],
             Page::Field => &["field"],
+            Page::HoverCard => &["hover_card"],
             Page::Input => &["input"],
+            Page::InputGroup => &["input_group"],
             Page::Item => &["item"],
             Page::Kbd => &["kbd"],
             Page::Label => &["label"],
+            Page::Message => &["message"],
+            // Its scroll bar is a part of it.
+            Page::MessageScroller => &["message_scroller", "scroll_bar"],
             Page::Popover => &["popover"],
             Page::Progress => &["progress"],
             Page::RadioGroup => &["radio_group"],
             Page::Select => &["select"],
             Page::Separator => &["separator"],
             Page::Sheet => &["sheet"],
-            Page::Sidebar => &["sidebar", "sidebar_menu", "skeleton"],
+            Page::Sidebar => &["sidebar", "sidebar_menu"],
+            Page::Skeleton => &["skeleton"],
             Page::Spinner => &["spinner", "shimmer"],
             Page::Switch => &["switch"],
             Page::Tabs => &["tabs", "edge_bar"],
+            Page::Textarea => &["textarea"],
             Page::Toggle => &["toggle"],
             Page::Tooltip => &["tooltip"],
-            Page::ChainOfThought => &["chain_of_thought", "trace"],
-            Page::Conversation => &["message", "message_scroller", "prompt_input", "suggestion", "textarea"],
+            Page::Trace => &["trace"],
+            Page::ChainOfThought => &["chain_of_thought"],
+            // The whole composition: each of its parts has its page too.
+            Page::Conversation => &[],
             Page::Marker => &["marker"],
             Page::Response => &["response", "diff"],
             Page::Confirmation => &["confirmation"],
             Page::Context => &["context"],
             Page::Plan => &["plan"],
+            Page::PromptInput => &["prompt_input"],
             Page::Reasoning => &["reasoning"],
+            Page::Suggestion => &["suggestion"],
             Page::Tool => &["tool"],
+            Page::ChoicePreview => &["choice_preview"],
             Page::Icons => &[],
             Page::Table => &["table"],
             Page::ThemeScope => &[],
@@ -320,13 +378,18 @@ pub(crate) fn catalogue() -> Vec<(Group, Vec<Page>)> {
         .collect()
 }
 
-/// Components of `ui/src/components/` the gallery shows on no page yet.
-#[cfg(test)]
-const NOT_SHOWN: [&str; 4] = ["choice_preview", "hover_card", "input_group", "scroll_bar"];
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The modules of `ui/src/components/`, from its `mod.rs`.
+    fn component_modules() -> Vec<&'static str> {
+        let source = include_str!("../../src/components/mod.rs");
+        let modules: Vec<&str> =
+            source.lines().filter_map(|line| line.strip_prefix("pub mod ")?.strip_suffix(';')).collect();
+        assert!(modules.len() > 40, "the module list wasn't read: {modules:?}");
+        modules
+    }
 
     #[test]
     fn every_page_appears_once_in_the_catalogue() {
@@ -335,7 +398,8 @@ mod tests {
         sorted.sort_by_key(|page| page.slug());
         sorted.dedup();
         assert_eq!(sorted.len(), listed.len(), "a page is listed twice: {listed:?}");
-        assert_eq!(listed.len(), 43);
+        assert_eq!(listed.len(), Page::ALL.len());
+        assert_eq!(listed.len(), 54);
     }
 
     #[test]
@@ -343,13 +407,14 @@ mod tests {
         let mut slugs: Vec<String> = Page::ALL.iter().map(|page| page.slug()).collect();
         slugs.sort();
         slugs.dedup();
-        assert_eq!(slugs.len(), 43);
+        assert_eq!(slugs.len(), Page::ALL.len());
     }
 
     #[test]
     fn a_slug_finds_its_page() {
         assert_eq!(page_named("button"), Some(Page::Button));
         assert_eq!(page_named("context-menu"), Some(Page::ContextMenu));
+        assert_eq!(page_named("message-scroller"), Some(Page::MessageScroller));
         assert_eq!(page_named("no-such-page"), None);
     }
 
@@ -370,13 +435,21 @@ mod tests {
     /// be left out of the gallery.
     #[test]
     fn every_component_module_has_a_page() {
-        let source = include_str!("../../src/components/mod.rs");
-        let modules: Vec<&str> =
-            source.lines().filter_map(|line| line.strip_prefix("pub mod ")?.strip_suffix(';')).collect();
-        assert!(modules.len() > 40, "the module list wasn't read: {modules:?}");
-        for module in modules {
+        for module in component_modules() {
             let shown = Page::ALL.iter().any(|page| page.modules().contains(&module));
-            assert!(shown || NOT_SHOWN.contains(&module), "components/{module}.rs is on no gallery page");
+            assert!(shown, "components/{module}.rs is on no gallery page");
+        }
+    }
+
+    /// A component has a page of its own, with its name, unless it is only a
+    /// part of another component's page: these six follow another
+    /// component's docs page (or a utility's), and are shown on it.
+    #[test]
+    fn only_a_part_of_another_component_shares_a_page() {
+        const PARTS: [&str; 6] = ["menu", "sidebar_menu", "edge_bar", "diff", "scroll_bar", "shimmer"];
+        for module in component_modules() {
+            let own = Page::ALL.iter().any(|page| page.modules().first() == Some(&module));
+            assert_eq!(own, !PARTS.contains(&module), "components/{module}.rs: a page of its own, or a listed part");
         }
     }
 }

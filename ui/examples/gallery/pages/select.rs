@@ -67,11 +67,11 @@ async fn shell_focused(c: &mut Checker) -> Result<Entity<Select>, Failure> {
     Ok(shell)
 }
 
-fn trigger_handle(c: &mut Checker, select: &Entity<Select>) -> Result<FocusHandle, Failure> {
+pub(crate) fn trigger_handle(c: &mut Checker, select: &Entity<Select>) -> Result<FocusHandle, Failure> {
     c.read(select, |select, cx| select.focus_handle(cx))
 }
 
-fn selected(c: &mut Checker, select: &Entity<Select>) -> Result<Option<usize>, Failure> {
+pub(crate) fn selected(c: &mut Checker, select: &Entity<Select>) -> Result<Option<usize>, Failure> {
     let select = select.clone();
     c.with(move |_, _, cx| select.read(cx).selected())
 }
@@ -303,51 +303,3 @@ pub(crate) async fn select_typeahead_closed(c: &mut Checker) -> Check {
     Ok(())
 }
 
-pub(crate) async fn select_in_dialog_escape(c: &mut Checker) -> Check {
-    let dialog = open_dialog(c, false).await?;
-    let shell = c.read(&dialog, |dialog, _| dialog.shell.clone())?;
-    c.key("tab").await?;
-    let trigger = trigger_handle(c, &shell)?;
-    ensure!(c.focused(&trigger)?, "tab didn't reach the dialog's select");
-    c.key("down").await?;
-    ensure!(is_open(c, &shell)?, "down didn't open the menu in the dialog");
-    ensure!(c.layers()? == 2, "the menu isn't a second layer ({} open)", c.layers()?);
-    c.key("escape").await?;
-    ensure!(!is_open(c, &shell)?, "escape didn't close the menu");
-    ensure!(c.with(|gallery, _, _| gallery.dialog.is_open())?, "escape closed the dialog too");
-    ensure!(c.layers()? == 1, "the dialog isn't the one layer left");
-    ensure!(c.focused(&trigger)?, "focus didn't return to the select's trigger");
-    c.key("escape").await?;
-    ensure!(!c.with(|gallery, _, _| gallery.dialog.is_open())?, "a second escape didn't close the dialog");
-    Ok(())
-}
-
-pub(crate) async fn select_in_dialog_backdrop(c: &mut Checker) -> Check {
-    let dialog = open_dialog(c, false).await?;
-    let shell = c.read(&dialog, |dialog, _| dialog.shell.clone())?;
-    c.key("tab").await?;
-    c.key("down").await?;
-    ensure!(c.layers()? == 2, "the menu didn't open over the dialog");
-    let viewport = c.viewport()?;
-    c.press(backdrop_point(viewport)).await?;
-    ensure!(!is_open(c, &shell)?, "the backdrop press didn't close the menu");
-    ensure!(c.with(|gallery, _, _| gallery.dialog.is_open())?, "the backdrop press closed the dialog too");
-    ensure!(c.layers()? == 1, "{} layers open, expected the dialog alone", c.layers()?);
-    Ok(())
-}
-
-pub(crate) async fn select_in_dialog_option_press(c: &mut Checker) -> Check {
-    let dialog = open_dialog(c, false).await?;
-    let (shell, bounds) = c.read(&dialog, |dialog, _| (dialog.shell.clone(), dialog.shell_bounds.get()))?;
-    let Some(trigger_bounds) = bounds else { fail!("the dialog's select recorded no painted bounds") };
-    c.key("tab").await?;
-    c.key("down").await?;
-    let trigger = trigger_handle(c, &shell)?;
-    let at = c.option_row(&shell, trigger_bounds, 2).await?;
-    c.press(at).await?;
-    ensure!(!is_open(c, &shell)?, "the press didn't close the menu");
-    ensure!(selected(c, &shell)? == Some(2), "foot wasn't chosen");
-    ensure!(c.with(|gallery, _, _| gallery.dialog.is_open())?, "the dialog closed");
-    ensure!(c.focused(&trigger)?, "focus didn't return to the trigger");
-    Ok(())
-}

@@ -38,6 +38,7 @@ use state::*;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Instant;
 
 use brindle_ui::{
     ActiveTheme, Button, ButtonSize, ButtonVariant, Card, CardColors, CardHeader, Checkbox, Combobox, ComboboxEvent, Command,
@@ -63,6 +64,10 @@ use brindle_ui::{
     SidebarInsetHeader, SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuButtonSize,
     SidebarMenuButtonVariant, SidebarMenuItem, SidebarMenuSkeleton, SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem,
     SidebarProvider, SidebarRail, SidebarSeparator, SidebarSide, SidebarState, SidebarVariant, Skeleton,
+};
+use brindle_ui::{
+    ChoicePreview, HoverCard, HoverCardState, InputGroup, InputGroupAddon, InputGroupAlign, InputGroupText, InputGroupTextarea,
+    PreviewPlacement, SKELETON_STEPS, TextArea, Textarea, TraceContent, TraceLine, TraceText, input_group_button,
 };
 use brindle_ui::{Breadcrumb, BreadcrumbItem};
 use brindle_ui::suggestion::{Suggestion, Suggestions};
@@ -216,7 +221,7 @@ impl Gallery {
             .collect();
         names.extend(
             [
-                "disabled", "icon-label", "behind", "open-dialog", "open-stubborn", "open-sticky", "open-command-dialog", "context-opener",
+                "disabled", "icon-label", "behind", "open-dialog", "open-stubborn", "open-sticky", "open-command-dialog", "context-opener", "choice-beside", "choice-below",
                 "command-popover", "corner-0", "corner-1", "corner-2", "corner-3", "checkbox", "checkbox-off", "switch",
                 "switch-off", "airplane", "theme", "toggle", "toggle-off", "dropdown-trigger", "long-dropdown-trigger", "tabs-default",
                 "tabs-plain", "tabs-strip", "confirm-allow", "confirm-reject", "login-group", "login-submit",
@@ -258,6 +263,15 @@ impl Gallery {
         let name = cx.new(|cx| TextInput::new("", cx).with_placeholder("Name").with_name("Name"));
         let email = cx.new(|cx| TextInput::new("not an address", cx).with_placeholder("Email").with_name("Email"));
         let search = cx.new(|cx| TextInput::new("", cx).with_placeholder("Search the docs…").with_name("Search"));
+        let password = cx.new(|cx| TextInput::new("hunter2", cx).masked().with_placeholder("Password").with_name("Password"));
+        let area = cx.new(|cx| TextArea::new("", cx).with_placeholder("Type your message here.").with_name("Message"));
+        let area_invalid = cx.new(|cx| TextArea::new("a message too short", cx).with_name("Invalid message"));
+        let area_read_only = cx.new(|cx| {
+            let mut area = TextArea::new("A read-only message,\nin two lines.", cx).with_name("Read-only message");
+            area.set_read_only(true, cx);
+            area
+        });
+        let group_area = cx.new(|cx| TextArea::new("", cx).with_placeholder("Ask, search or chat…").with_name("Ask"));
         let shell = cx.new(|cx| Select::new(shells(), Some(0), cx).with_name("Shell"));
         let editor = cx.new(|cx| {
             Select::new(["vim", "emacs", "nano"], None, cx).with_placeholder("Pick an editor…").with_name("Editor")
@@ -505,6 +519,15 @@ impl Gallery {
             name,
             email,
             search,
+            password,
+            area,
+            area_invalid,
+            area_read_only,
+            group_area,
+            hover: HoverCardState::closed(Instant::now()),
+            hover_timer: None,
+            preview_choice: Some("compact".into()),
+            trace_open: false,
             shell,
             shell_changes: Vec::new(),
             editor,
