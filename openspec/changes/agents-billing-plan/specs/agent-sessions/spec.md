@@ -29,7 +29,7 @@ An update that names no kind, and no label but the kept login's, SHALL leave tha
 - **THEN** the conversation holds no login
 
 ### Requirement: The server never keeps a login's email or organization
-Of an auth status the server SHALL keep only the login's kind, plan and label. It SHALL drop everything else as it reads it, the email, the organization and the user's name among it, SHALL drop a kind, plan or label that holds one of them, however it is spaced or punctuated, or that holds the email's login name or a word of the user's name, and SHALL NOT log, keep, count or send what it drops.
+Of an auth status the server SHALL keep only the login's kind, plan and label. It SHALL drop everything else as it reads it, the email, the organization and the user's name among it, SHALL drop a kind, plan or label that holds one of them, however it is spaced or punctuated, or that holds the email's login name, a word of it or a word of the user's name, and SHALL NOT log, keep, count or send what it drops.
 
 #### Scenario: An account with an email
 - **WHEN** the agent sends `_auth/status_update` whose account has plan `max`, email `a@example.com` and organization `Acme`
@@ -42,6 +42,14 @@ Of an auth status the server SHALL keep only the login's kind, plan and label. I
 #### Scenario: A label that names the user in part
 - **WHEN** the agent sends `_auth/status_update` with kind `account` and label `jdoe (Max)`, whose account has `emailAddress` `jdoe@example.com`
 - **THEN** the conversation holds a subscription login with no label
+
+#### Scenario: A label that names part of a dotted login
+- **WHEN** the agent sends `_auth/status_update` with kind `account` and label `Jane's Max`, whose account has `emailAddress` `jane.doe@example.com` and no name
+- **THEN** the conversation holds a subscription login with no label
+
+#### Scenario: A plan under a plan key
+- **WHEN** the agent sends `_auth/status_update` with label `Claude Max`, whose account has `planName` `Claude Max` and `emailAddress` `a@example.com`
+- **THEN** the conversation holds the label `Claude Max`
 
 #### Scenario: An ordinary label
 - **WHEN** the agent sends `_auth/status_update` with kind `account` and label `Claude Max`, whose account has email `jdoe@example.com`, name `Jane Doe` and organization `Acme`

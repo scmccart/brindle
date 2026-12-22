@@ -928,11 +928,12 @@ enum Whose {
 impl Whose {
     /// What `key` holds, inside a value of `outer`'s: any key that says
     /// email, organization, name or user, whatever its case and the words
-    /// beside it (`emailAddress`, `orgName`, `displayName`). A `plan` or a
-    /// `kind` inside one is still the login's own.
+    /// beside it (`emailAddress`, `orgName`, `displayName`). A key that says
+    /// plan, type or kind (`plan`, `planName`, `organizationType`,
+    /// `user.type`) inside one is still the login's own.
     fn of(key: &str, outer: Option<Whose>) -> Option<Whose> {
         let key = key.to_ascii_lowercase();
-        if key == "plan" || key == "kind" {
+        if ["plan", "type", "kind"].iter().any(|says| key.contains(says)) {
             return None;
         }
         if key.contains("email") || key.contains("org") {
@@ -1000,9 +1001,11 @@ impl Account {
         if let Some((login, _)) = text.split_once('@') {
             let untagged = login.split('+').next().unwrap_or(login);
             let logins = [login, untagged].map(|login| words(login).concat());
-            let (words, short): (Vec<_>, Vec<_>) = logins.into_iter().filter(|login| !login.is_empty()).partition(long);
-            self.words.extend(words);
+            let (joined, short): (Vec<_>, Vec<_>) = logins.into_iter().filter(|login| !login.is_empty()).partition(long);
+            self.words.extend(joined);
             self.short_logins.extend(short);
+            // A dotted login holds the person's own words too (`jane.doe`).
+            self.words.extend(words(untagged).into_iter().filter(long));
         }
         let words = words(text);
         let whole = words.concat();
@@ -7479,6 +7482,39 @@ pub(crate) mod tests {
         ] {
             assert_eq!(label_beside(label, json!({key: value.clone()})), None, "{key}: {value}, {label:?}");
         }
+    }
+
+    /// A dotted login's own words are looked for too, where the account has
+    /// no name to say them (Claude's status has an email and no `name`), and
+    /// the ordinary labels stay beside another dotted login.
+    #[test]
+    fn a_dotted_login_names_its_own_words() {
+        let dotted = json!({"email": "jane.doe+agents@example.invalid"});
+        for label in ["Jane's Max", "Doe (Max)", "Max for jane.doe", "JaneDoe Plus", "Jane\u{1} Max"] {
+            assert_eq!(label_beside(label, dotted.clone()), None, "{label:?}");
+        }
+        for account in [json!({"email": "ro.lund@example.invalid"}), json!({"email": "kit.park+claude@example.invalid"})] {
+            for label in ["Claude Max", "Claude Pro", "Claude Team", "ChatGPT Plus", "ChatGPT Free"] {
+                assert_eq!(label_beside(label, account.clone()).as_deref(), Some(label), "{account}");
+            }
+        }
+    }
+
+    /// A key that says plan, type or kind holds the login's own words, not
+    /// the account's, wherever it sits (`planName`, `organizationType`,
+    /// `user.type`), so a label that repeats one is kept.
+    #[test]
+    fn a_plan_or_type_under_an_account_key_is_the_logins_own() {
+        for account in [
+            json!({"planName": "Claude Max", "email": "jdoe@example.invalid"}),
+            json!({"organizationType": "claude_max", "name": "Jane Doe"}),
+            json!({"user": {"type": "max", "displayName": "Jane Doe"}}),
+            json!({"organization": {"kind": "Claude Max", "title": "Example Org"}}),
+        ] {
+            assert_eq!(label_beside("Claude Max", account.clone()).as_deref(), Some("Claude Max"), "{account}");
+        }
+        // The names beside them are still the account's.
+        assert_eq!(label_beside("Jane Max", json!({"planName": "max", "user": {"type": "max", "displayName": "Jane Doe"}})), None);
     }
 
     /// The ordinary labels stay for an account whose words they don't hold,
