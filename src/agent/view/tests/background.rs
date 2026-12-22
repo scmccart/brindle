@@ -414,6 +414,33 @@ fn a_subagents_message_copies_its_own_text() {
     assert_eq!(clipboard_text(&mut f).as_deref(), Some("sub two"), "main has no entry 2 message");
 }
 
+/// The other copies a zone makes while a subagent shows, checked against a
+/// main entry of the same number: a code block's button copies the code it
+/// was drawn with, and a selection's Copy copies the shown conversation's.
+#[test]
+fn a_subagents_code_block_and_selection_copy_their_own_text() {
+    let mut f = Fixture::new();
+    subagent_shown(&mut f, "```\nmain code\n```\n", ["```\nsub code\n```\n", "Sub two words."]);
+    f.press("copy-code:1.0.0");
+    assert_eq!(clipboard_text(&mut f).as_deref(), Some("sub code\n"));
+    let at = f.hit_or_panic("text:2.0.0");
+    f.cx.simulate_mouse_move(at, None, Modifiers::none());
+    f.cx.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position: at,
+        modifiers: Modifiers::none(),
+        click_count: 3,
+        first_mouse: false,
+    });
+    f.cx.simulate_mouse_up(at, gpui::MouseButton::Left, Modifiers::none());
+    f.settle();
+    f.cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+    f.cx.dispatch_action(crate::actions::Copy);
+    // A press past the line's end takes its last word: of the shown text.
+    let copied = clipboard_text(&mut f).unwrap_or_default();
+    assert!(!copied.is_empty() && copied != "before" && "Sub two words.".contains(&copied), "the shown conversation's selection: {copied:?}");
+}
+
 /// A table's buttons in a subagent's conversation copy that
 /// conversation's table (OpenSpec change `agents-table-copy`), whatever
 /// main's entry of the same number holds.
