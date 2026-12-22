@@ -127,6 +127,12 @@ pub struct ZoneFacts {
     /// Its directory: an agent session's, or a terminal's working
     /// directory.
     pub dir: Option<PathBuf>,
+    /// The full directory its agent really runs in, when that is known: its
+    /// own `dir` when that is a full path, else where its conversation says
+    /// it is (a `~` in `dir` is the agent's own `HOME`'s, which a profile's
+    /// `env.HOME` or the login shell can make another than the host's
+    /// home). `None` while it isn't known, or for a terminal.
+    pub real: Option<PathBuf>,
     pub run: ZoneRun,
     /// The conversation the zone's agent has, by id.
     pub conversation: Option<String>,
@@ -151,6 +157,25 @@ pub fn same_dir(a: Option<&Path>, b: Option<&Path>, style: PathStyle) -> bool {
         (None, None) => true,
         (Some(_), None) | (None, Some(_)) => false,
     }
+}
+
+/// Whether `zone` is in the directory `listed` (OpenSpec change
+/// `agents-resume-asks-directory`, decision 5), the one comparison of
+/// [`lister_plan`] and [`open_plan`]: the same when the two are written
+/// alike, else when the directory the zone's agent really runs in is the
+/// listed one in full. That is [`ZoneFacts::real`] when it is known, since a
+/// `~` in the zone is the agent's own `HOME`'s, which may not be the host's;
+/// the zone's own directory expanded by `home` only while it isn't. A
+/// `~` with no home to say stays as it is, and is different from a full
+/// path: when the two can't be told apart, they are different, since a
+/// zone replaced by mistake is worse than one more question.
+fn zone_is_in(zone: &ZoneFacts, listed: Option<&Path>, home: Option<&str>, style: PathStyle) -> bool {
+    let full = |dir: &Path| PathBuf::from(expand(&dir.to_string_lossy(), home, style));
+    if same_dir(zone.dir.as_deref(), listed, style) {
+        return true;
+    }
+    let theirs = zone.real.clone().or_else(|| zone.dir.as_deref().map(full));
+    same_dir(theirs.as_deref(), listed.map(full).as_deref(), style)
 }
 
 /// Who answers a list (design decision 3).
@@ -180,10 +205,7 @@ pub fn lister_plan(
     local: PathStyle,
 ) -> Lister {
     let style = host.path_style(local);
-    let full = |dir: Option<&Path>| dir.map(|dir| PathBuf::from(expand(&dir.to_string_lossy(), home, style)));
-    let dir = full(dir);
-    let lists =
-        |zone: &ZoneFacts| zone.of_profile(profile, host) && same_dir(full(zone.dir.as_deref()).as_deref(), dir.as_deref(), style);
+    let lists = |zone: &ZoneFacts| zone.of_profile(profile, host) && zone_is_in(zone, dir, home, style);
     if let Some(zone) = zones.iter().find(|zone| zone.at == from)
         && lists(zone)
         && matches!(zone.run, ZoneRun::Ready | ZoneRun::Choosing)
@@ -313,16 +335,34 @@ pub enum Open {
     Ask,
 }
 
+/// The directory a list is of, as [`open_plan`] compares it with a zone's:
+/// as it was picked or typed (`None`: the home directory on its host), the
+/// host's home directory when it has said it, and the host's path style.
+#[derive(Debug, Clone, Copy)]
+pub struct ListedIn<'a> {
+    pub dir: Option<&'a Path>,
+    pub home: Option<&'a str>,
+    pub style: PathStyle,
+}
+
 /// Where `profile`'s conversation `id` on `host` opens, chosen from the
 /// pane `from` (the user's rule): shown where a zone has it; in the pane
 /// when it is an agent zone of the profile with no agent running (stopped,
-/// or choosing); else asked.
-pub fn open_plan(id: &str, profile: &str, host: &Host, from: ZoneAt, zones: &[ZoneFacts]) -> Open {
+/// or choosing) in the directory `listed` is of, the two compared in full
+/// as [`lister_plan`] compares them (OpenSpec change
+/// `agents-resume-asks-directory`, decision 5); else asked.
+pub fn open_plan(id: &str, profile: &str, host: &Host, from: ZoneAt, zones: &[ZoneFacts], listed: ListedIn<'_>) -> Open {
     if let Some(zone) = showing(id, profile, host, zones) {
         return Open::Show(zone.at);
     }
     match zones.iter().find(|zone| zone.at == from) {
-        Some(zone) if zone.of_profile(profile, host) && zone.run.idle_agent() => Open::Here(from),
+        Some(zone)
+            if zone.of_profile(profile, host)
+                && zone.run.idle_agent()
+                && zone_is_in(zone, listed.dir, listed.home, listed.style) =>
+        {
+            Open::Here(from)
+        }
         Some(_) | None => Open::Ask,
     }
 }
@@ -955,6 +995,7 @@ mod tests {
             profile: profile.into(),
             host: Host::Local,
             dir: Some(PathBuf::from(dir)),
+            real: None,
             run,
             conversation: None,
             recency: 0,
@@ -1144,15 +1185,100 @@ mod tests {
         let shell = facts(at(1, 5), "Shell", "/a", ZoneRun::Terminal);
         let codex = facts(at(1, 6), "Codex", "/a", ZoneRun::Stopped);
         let zones = [shown, stopped, choosing, running, shell, codex];
-        assert_eq!(open_plan("s7", "Claude", &host, at(1, 5), &zones), Open::Show(at(2, 4)), "already open");
+        let plan = |id: &str, from: ZoneAt| {
+            let listed = ListedIn { dir: Some(Path::new("/a")), home: None, style: P };
+            open_plan(id, "Claude", &host, from, &zones, listed)
+        };
+        assert_eq!(plan("s7", at(1, 5)), Open::Show(at(2, 4)), "already open");
         assert!(open_mark("s7", "claude", &host, &zones));
-        assert_eq!(open_plan("s9", "Claude", &host, at(1, 1), &zones), Open::Here(at(1, 1)), "a stopped zone");
-        assert_eq!(open_plan("s1", "Claude", &host, at(1, 1), &zones), Open::Here(at(1, 1)), "its own, stopped");
+        assert_eq!(plan("s9", at(1, 1)), Open::Here(at(1, 1)), "a stopped zone");
+        assert_eq!(plan("s1", at(1, 1)), Open::Here(at(1, 1)), "its own, stopped");
         assert!(!open_mark("s1", "Claude", &host, &zones), "a stopped zone's isn't open");
-        assert_eq!(open_plan("s9", "Claude", &host, at(1, 2), &zones), Open::Here(at(1, 2)), "a choosing zone");
-        assert_eq!(open_plan("s9", "Claude", &host, at(1, 3), &zones), Open::Ask, "a running agent");
-        assert_eq!(open_plan("s9", "Claude", &host, at(1, 5), &zones), Open::Ask, "a shell");
-        assert_eq!(open_plan("s9", "Claude", &host, at(1, 6), &zones), Open::Ask, "another profile's zone");
+        assert_eq!(plan("s9", at(1, 2)), Open::Here(at(1, 2)), "a choosing zone");
+        assert_eq!(plan("s9", at(1, 3)), Open::Ask, "a running agent");
+        assert_eq!(plan("s9", at(1, 5)), Open::Ask, "a shell");
+        assert_eq!(plan("s9", at(1, 6)), Open::Ask, "another profile's zone");
+    }
+
+    /// OpenSpec change `agents-resume-asks-directory`, decision 5: a zone
+    /// with no agent running takes a conversation only from a list of its own
+    /// directory; one listed for another asks where, a conversation already
+    /// open is shown either way, and a zone's `~` and a list's full path are
+    /// one directory on a host that has said its home.
+    #[test]
+    fn a_choice_opens_in_place_only_in_the_zones_directory() {
+        let host = Host::Local;
+        let shown = ZoneFacts { conversation: Some("s7".into()), ..facts(at(2, 4), "Claude", "/web", ZoneRun::Ready) };
+        let stopped = facts(at(1, 1), "Claude", "/api", ZoneRun::Stopped);
+        let choosing = facts(at(1, 2), "Claude", "/api", ZoneRun::Choosing);
+        let tilde = facts(at(1, 3), "Claude", "~/src/api", ZoneRun::Stopped);
+        let zones = [shown, stopped, choosing, tilde];
+        let plan = |id: &str, from: ZoneAt, dir: &str, home: Option<&str>| {
+            let listed = ListedIn { dir: Some(Path::new(dir)), home, style: P };
+            open_plan(id, "Claude", &host, from, &zones, listed)
+        };
+        assert_eq!(plan("s9", at(1, 1), "/api", None), Open::Here(at(1, 1)), "a stopped zone, its directory");
+        assert_eq!(plan("s9", at(1, 1), "/api/", None), Open::Here(at(1, 1)), "spelled another way");
+        assert_eq!(plan("s9", at(1, 1), "/web", None), Open::Ask, "a stopped zone, another directory");
+        assert_eq!(plan("s9", at(1, 2), "/api", None), Open::Here(at(1, 2)), "a choosing zone, its directory");
+        assert_eq!(plan("s9", at(1, 2), "/web", None), Open::Ask, "a choosing zone, another directory");
+        assert_eq!(plan("s7", at(1, 1), "/web", None), Open::Show(at(2, 4)), "open elsewhere, shown");
+        assert_eq!(plan("s7", at(1, 1), "/api", None), Open::Show(at(2, 4)), "open elsewhere, shown in either");
+
+        let home = Some("/home/u");
+        assert_eq!(plan("s9", at(1, 3), "/home/u/src/api", home), Open::Here(at(1, 3)), "~ in the zone, full in the list");
+        assert_eq!(plan("s9", at(1, 3), "~/src/api", home), Open::Here(at(1, 3)), "~ in both");
+        assert_eq!(plan("s9", at(1, 3), "~/src/web", home), Open::Ask, "another directory under home");
+        assert_eq!(plan("s9", at(1, 1), "/home/u/src/api", home), Open::Ask, "a directory under home isn't the zone's");
+        let full = facts(at(1, 4), "Claude", "/home/u/src/api", ZoneRun::Stopped);
+        let zones = [full];
+        let listed = ListedIn { dir: Some(Path::new("~/src/api")), home, style: P };
+        assert_eq!(open_plan("s9", "Claude", &host, at(1, 4), &zones, listed), Open::Here(at(1, 4)), "full in the zone, ~ in the list");
+        let unknown = ListedIn { dir: Some(Path::new("~/src/api")), home: None, style: P };
+        assert_eq!(open_plan("s9", "Claude", &host, at(1, 4), &zones, unknown), Open::Ask, "~ against a home not yet said");
+    }
+
+    /// OpenSpec change `agents-resume-asks-directory`, decision 5: a zone
+    /// written with `~` is compared by the directory its agent really runs
+    /// in when that is known (its `HOME` may not be the host's), and by the
+    /// host's home only while it isn't; two directories written alike are
+    /// one; when the two can't be told apart they are different.
+    #[test]
+    fn a_zones_tilde_is_compared_by_where_its_agent_really_runs() {
+        let two = parsed(TWO);
+        let remote = Host::of(&two, &two.profiles[2]).unwrap();
+        let home = Some("/home/u");
+        // The probe: the host says `/home/u`, the agent's own `HOME` put the zone in `/data/u`.
+        let elsewhere = |run| ZoneFacts {
+            host: remote.clone(),
+            real: Some(PathBuf::from("/data/u/src/web")),
+            ..facts(at(2, 1), "Far", "~/src/web", run)
+        };
+        let lister = |zones: &[ZoneFacts], dir: &str, home| lister_plan("Far", &remote, Some(Path::new(dir)), at(1, 1), zones, home, W);
+        let open = |zones: &[ZoneFacts], dir: &str, home| {
+            let listed = ListedIn { dir: Some(Path::new(dir)), home, style: P };
+            open_plan("s9", "Far", &remote, at(2, 1), zones, listed)
+        };
+        let ready = [elsewhere(ZoneRun::Ready)];
+        let stopped = [elsewhere(ZoneRun::Stopped)];
+        assert_eq!(lister(&ready, "/home/u/src/web", home), Lister::Chooser, "the host's home isn't where it runs");
+        assert_eq!(open(&stopped, "/home/u/src/web", home), Open::Ask, "not the stopped zone's directory");
+        assert_eq!(lister(&ready, "/data/u/src/web", home), Lister::Zone(at(2, 1)), "where it really runs");
+        assert_eq!(open(&stopped, "/data/u/src/web", home), Open::Here(at(2, 1)), "where it really runs, in place");
+        assert_eq!(lister(&ready, "~/src/web", home), Lister::Zone(at(2, 1)), "written alike, one");
+        assert_eq!(open(&stopped, "~/src/web", home), Open::Here(at(2, 1)), "written alike, in place");
+
+        // Not yet known: the host's home stands in, and with none, they differ.
+        let unknown = |run| ZoneFacts { real: None, ..elsewhere(run) };
+        assert_eq!(lister(&[unknown(ZoneRun::Ready)], "/home/u/src/web", home), Lister::Zone(at(2, 1)));
+        assert_eq!(open(&[unknown(ZoneRun::Stopped)], "/home/u/src/web", home), Open::Here(at(2, 1)));
+        assert_eq!(lister(&[unknown(ZoneRun::Ready)], "/home/u/src/web", None), Lister::Chooser, "no home to say");
+        assert_eq!(open(&[unknown(ZoneRun::Stopped)], "/home/u/src/web", None), Open::Ask, "no home to say");
+
+        // A zone written in full, a list written with `~`: the host's home expands the list.
+        let full = ZoneFacts { real: Some(PathBuf::from("/home/u/src/web")), ..unknown(ZoneRun::Stopped) };
+        let full = ZoneFacts { dir: Some(PathBuf::from("/home/u/src/web")), ..full };
+        assert_eq!(open(&[full], "~/src/web", home), Open::Here(at(2, 1)));
     }
 
     /// The latest is the newest `updated`, whatever the order; the first
