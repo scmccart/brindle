@@ -34,8 +34,8 @@
 
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Rems, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, relative, rems,
+    ParentElement, Pixels, Rems, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px, relative, rems,
 };
 
 use crate::a11y::{Role, SetPosition, Semantic as _, Semantics};
@@ -89,8 +89,8 @@ pub fn skeleton_width(id: &ElementId) -> f32 {
     // FNV-1a over the id's text, which is stable across runs.
     let text = SharedString::from(format!("{id:?}"));
     let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
-    // 50% to 90% in whole percents, as `Math.floor(Math.random() * 40) + 50`.
-    0.5 + ((hash >> 16) % 41) as f32 / 100.
+    // 50% to 89% in whole percents, as `Math.floor(Math.random() * 40) + 50`.
+    0.5 + ((hash >> 16) % 40) as f32 / 100.
 }
 
 /// The chevron ending a group label that is a collapsible's trigger
@@ -109,6 +109,10 @@ pub fn menu_button_chevron(open: bool) -> Icon {
 
 /// The item's group, which an action shown on hover reads.
 const ITEM_GROUP: &str = "ui-sidebar-menu-item";
+
+/// How far a sub-menu is moved to the right (`translate-x-px`), and its
+/// buttons back to the left.
+const SUB_MENU_SHIFT: Pixels = px(1.);
 
 /// An action's own group, which its drawn box reads for the pointer over its
 /// larger pointer area.
@@ -965,6 +969,11 @@ impl RenderOnce for SidebarMenuSub {
             .id(self.id)
             .semantics(&Semantics::new(Role::List))
             .debug_selector(|| "ui-sidebar-menu-sub".into())
+            // `translate-x-px`, which each button's `-translate-x-px`
+            // undoes, so the border line sits 1px to the right of the
+            // buttons' left edge.
+            .relative()
+            .left(SUB_MENU_SHIFT)
             .flex()
             .flex_col()
             .min_w_0()
@@ -1098,6 +1107,9 @@ impl RenderOnce for SidebarMenuSubButton {
             .id(self.id)
             .semantics(&sidebar_menu_sub_button_semantics(&self.label, self.active))
             .debug_selector(|| "ui-sidebar-menu-sub-button".into())
+            // `-translate-x-px`: back from the sub-menu's own shift.
+            .relative()
+            .left(-SUB_MENU_SHIFT)
             .flex()
             .items_center()
             .min_w_0()

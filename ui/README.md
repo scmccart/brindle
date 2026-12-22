@@ -1009,8 +1009,16 @@ Sidebar, Collapsible, Skeleton, and Sheet's side (`ui-sidebar`):
   tooltip is not drawn (the rail keeps its name `Toggle Sidebar` for
   assistive technology). A difference no constraint forces and no approved
   gap covers, put to the user in the `ui-sidebar` review.
+- **The sub-menu's `translate-x-px` and its buttons' `-translate-x-px`**
+  are drawn as a 1px `left` offset on the sub-menu and the opposite one on each
+  button, so the border line sits 1px right of the buttons' edge as in the
+  reference.
+- **`SidebarMenuAction` has no `expanded` state**: the reference's
+  `aria-expanded:opacity-100` (an action that stays visible while the menu
+  it opens is expanded) is not drawn, because an action here asks its owner and
+  holds no popup of its own. No option is added for it until an app needs one.
 - **A menu skeleton's width comes from its id's hash**, between 50% and
-  90%, not random per mount: a builder has no mount, and a random width
+  89%, not random per mount: a builder has no mount, and a random width
   would change every frame. `Skeleton` pulses at the owner's step
   (`.pulse(step)`), as Spinner does.
 - **A sub-menu button asks its owner** on a press; an app has no `href`.
