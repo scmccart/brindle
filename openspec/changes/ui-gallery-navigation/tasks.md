@@ -6,7 +6,7 @@
 
 ## 2. Split the example (a move, no behaviour change)
 
-- [ ] 2.1 Move `ui/examples/gallery.rs` to `ui/examples/gallery/main.rs`, the demo state to `state.rs`, and the checker to `check.rs` (design 3), with no edits beyond paths. Verify with `cargo clippy -p brindle-ui --all-targets -- -D warnings`.
+- [x] 2.1 Move `ui/examples/gallery.rs` to `ui/examples/gallery/main.rs`, the demo state to `state.rs`, and the checker to `check.rs` (design 3), with no edits beyond paths. Verify with `cargo clippy -p brindle-ui --all-targets -- -D warnings`.
 - [ ] 2.2 Move each section into `pages/<slug>.rs`, each with its `render` and its checks, bodies unchanged, still drawn on one long page in catalogue order. A demo that a check uses across sections goes to the page of the component it checks. Verify that `scripts/with-xvfb cargo run -p brindle-ui --example gallery -- --check` prints the same `ok` and `SKIP` names as before the move (diff the two outputs).
 
 ## 3. Navigation
