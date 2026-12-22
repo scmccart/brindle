@@ -14,7 +14,7 @@ The cause of the reported garden error is read from the code. It hasn't been rep
 
 **Goals:**
 - No `git error` for a directory written with `~`, with servers old and new.
-- One spelling per directory: `~` where it is under the host's home, whoever wrote it.
+- One spelling shown per directory: `~` where it is under the host's home, whoever wrote it.
 
 **Non-Goals:**
 - Terminal tab titles and shells' own directories (OSC 7), and the file mention list, which is relative to the zone.
@@ -30,10 +30,11 @@ A pure `git_dir(zone: Option<&str>, conversation: Option<&str>, home: Option<&st
 | Zone's directory | Answer |
 | --- | --- |
 | absolute | it, in its normal form |
-| `~` or `~/…`, home known | expanded |
-| `~` or `~/…`, home unknown | the conversation's `cwd` |
-| none | the conversation's `cwd` |
-| neither gives an absolute path | `None`: nothing is asked |
+| `~` or `~/…`, or none | the conversation's `cwd` |
+| `~` or `~/…`, no conversation yet, home stated | expanded |
+| none of these an absolute path | `None`: nothing is asked |
+
+The conversation comes before the expansion because the core starts an agent by the `HOME` of the environment the agent gets (the profile's `env` over the relay's or the login shell's), and `WELCOME.home` is the core's own. They are usually one, and when they aren't only the conversation says where the agent is. For the same reason the home here is the one the zone's own connection stated, never one remembered from an earlier connection. The breadcrumb's tooltip is the same path (`Agent::full_dir`).
 
 `git_trigger` and `git_follow_dir` both use it, so the ask goes out when the conversation starts and its `cwd` arrives. `git_follow_dir` already runs on every update; learning the home is one more call to it. The watch is then keyed by the same string the core pushes under.
 
@@ -60,14 +61,17 @@ It is sent on every connection and stored nowhere: a core restart, an upgrade, o
 
 The last home said by each endpoint is kept in memory for the window's process, so a second palette for `A8` shows `~` at once. It isn't written to disk: a stale home on disk would shorten wrongly with nothing to correct it until a connection.
 
-### 4. Paths are kept full, and shown short
+### 4. Paths are kept as written, compared in full, and shown short
 
 With the home known, `expand(dir, home, style)` and `shown(dir, home, style)` in `src/directory_palette.rs` are each other's inverse, both pure:
 
-- **Kept** (recents, a zone's directory, `same_dir` comparisons, list requests): the full path.
+- **Kept** (a zone's directory, recents, the saved session, what a start or a list asks for): as the person picked or typed it, in the host's normal form.
+- **Compared** (`same_dir` for recents, the palette's rows, `lister_plan`): the full path.
 - **Shown** (rows, breadcrumb, titles, reasons, Tab's completion): `~`.
 
-`Row::Folder` therefore confirms as the expanded path, as a typed one does. A recent written `~/src` by an older build compares equal once the home is known, and the store writes the full path the next time it is chosen. No migration: `RecentStore` keeps reading both.
+`~` is display and comparison only. An earlier draft kept full paths, which wrote a home into the directory that the next agent, split, chooser, or conversation started in. That home may not be the agent's (decision 1), or may be a remembered one gone stale (decision 3), and the zone then moved for good without a word. So on a remote a typed `~/src`, a folder listed under it, and a recent written `~/src` each confirm as `~/src`, whatever the host answered, and the core expands it at every start as it did at the first. A path written in full confirms as the host spells it. On this machine `~` is Brindle's own home and is expanded as the zone starts, as everywhere else in the app.
+
+A recent `~/src` and `/home/u/src` compare equal once the home is known, and choosing either keeps it as it was written, in place of both. No migration: `RecentStore` keeps reading both. The checks a lookup made are kept by the text they asked, so a stale home never marks another row.
 
 `shown` uses `dir_within` for the host's style: `/home/user2` isn't under `/home/u`, and on Windows the comparison ignores case and the remainder keeps `\`. `~` alone is the home itself. The confirm still goes through the check, so a folder gone since is refused as today.
 
@@ -75,7 +79,6 @@ With the home known, `expand(dir, home, style)` and `shown(dir, home, style)` in
 
 Before the first connection, or with an older core, `home` is `None` and:
 
-- a typed `~/…` is chosen as typed, no longer replaced by the host's expanded answer; the host expands it when the agent starts;
 - absolute paths show in full;
 - decision 1 still gives git a full path from the conversation.
 
@@ -107,13 +110,15 @@ No new component; the text in existing ones changes.
 
 ## Risks / Trade-offs
 
-- [The agent's `cwd` may be a symlink's target while the zone was opened through the link] → git is asked about the zone's own path when it is absolute or can be expanded, as today; the conversation's is only the fallback.
+- [The agent's `cwd` may be a symlink's target while the zone was opened through the link] → git is asked about the zone's own path when it is absolute, as today. For a `~` directory it is asked about the conversation's, which is the string the core pushes under.
+- [The palette checks a `~` path by the core's `HOME`, and the agent starts by its own] → when they differ, a directory marked `directory` may not be there for the agent, which then refuses to start and says so (a chosen directory is required), or is the agent's own `~/…`, which is what was typed.
+- [A recent directory written in full doesn't follow a home that moves, and reads `not found` afterwards] → one written with `~` follows it. Brindle can't tell a moved home from another directory, so it rewrites neither.
 - [`agents-breadcrumb-menus` changes the same breadcrumb] → this change touches only the directory's text and tooltip. Land this one first.
 - [A remote shows full paths until its helper is upgraded] → stated in the README. Brindle copies its helper to the host, and the field is there once a core of that build runs.
 
 ## Migration Plan
 
-One PR. No state or config migration. Rolling back leaves recents as full paths, which older builds read.
+One PR. No state or config migration. Rolling back leaves recents in either form, which older builds read.
 
 ## Questions for the user (answered)
 

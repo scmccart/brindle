@@ -8,7 +8,7 @@
 
 use brindle_remote_protocol::RequestId;
 use brindle_remote_protocol::client::{GitRepo, GitState, Head};
-use brindle_term_core::directory::same_dir;
+use brindle_term_core::directory::{normal_dir, same_dir};
 use brindle_term_core::shell_integration::{PathStyle, is_absolute_path};
 
 use super::limits::EpochSeconds;
@@ -177,11 +177,14 @@ impl GitWatch {
 /// The directory a zone asks its host's git state of, in full (OpenSpec
 /// change `agents-remote-home-paths`, decision 1): the core takes only an
 /// absolute path, answers under it, and pushes under the conversation's.
-/// The `zone`'s own directory, its `~` the host's `home`; its
-/// `conversation`'s when that isn't known yet, or the zone has none;
-/// `None`, nothing asked, while neither is a full path.
+/// The `zone`'s own directory when it is a full path, else its
+/// `conversation`'s, which says where the agent's own `HOME` put a `~`;
+/// while it has none, the zone's `~` as the `home` its host states, which
+/// may be another. `None`, nothing asked, while none is a full path.
 pub fn git_dir(zone: Option<&str>, conversation: Option<&str>, home: Option<&str>, style: PathStyle) -> Option<String> {
-    [zone, conversation].into_iter().flatten().map(|dir| expand(dir, home, style)).find(|dir| is_absolute_path(dir, style))
+    let full = |dir: &str| is_absolute_path(dir, style).then(|| normal_dir(dir, style));
+    let own = zone.and_then(full).or_else(|| conversation.and_then(full));
+    own.or_else(|| full(&expand(zone?, home, style)))
 }
 
 /// What a badge of the row says.
@@ -537,11 +540,11 @@ mod tests {
         let posix: [Case; 9] = [
             // Absolute: it, in its normal form, whatever else is known.
             (Some("/srv/app/"), Some("/srv/link"), Some("/home/u"), Some("/srv/app")),
-            // `~`, the home known: expanded.
-            (Some("~"), None, Some("/home/u"), Some("/home/u")),
-            (Some("~/src/garden"), Some("/mnt/garden"), Some("/home/u"), Some("/home/u/src/garden")),
-            // `~`, the home unknown: the conversation's, once it has one.
+            // `~`: the conversation's, whatever home the host states.
+            (Some("~/src/garden"), Some("/data/u/src/garden"), Some("/home/u"), Some("/data/u/src/garden")),
             (Some("~/src/garden"), Some("/home/u/src/garden"), None, Some("/home/u/src/garden")),
+            // `~` with no conversation yet: by the stated home, when known.
+            (Some("~/src"), None, Some("/home/u"), Some("/home/u/src")),
             (Some("~"), None, None, None),
             // None: the conversation's.
             (None, Some("/home/u/src"), None, Some("/home/u/src")),

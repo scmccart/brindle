@@ -47,6 +47,12 @@ impl HostDirs {
     fn is(&self, host: &Host) -> bool {
         self.remote.as_ref() == host.remote_name()
     }
+
+    /// Leaves out every directory that is `dir`, `~` standing for `home`.
+    fn leave_out(&mut self, dir: &str, home: Option<&str>, style: PathStyle) {
+        let dir = expand(dir, home, style);
+        self.dirs.retain(|known| !same_dir(&expand(known, home, style), &dir, style));
+    }
 }
 
 /// The recent directories of every host.
@@ -72,9 +78,11 @@ impl RecentDirs {
     /// `style`: it goes first in the host's normal form ([`normal_dir`],
     /// OpenSpec change `directory-normalization`), one that is the same
     /// directory ([`same_dir`]) removed, the list kept to [`MAX_DIRS`] and
-    /// the hosts to [`MAX_HOSTS`]. True when the list changed, so it is
-    /// worth saving.
-    pub fn record(&mut self, host: &Host, dir: &str, style: PathStyle) -> bool {
+    /// the hosts to [`MAX_HOSTS`]. One written with `~` is compared by
+    /// `home`, the host's home directory as far as it is known, and kept
+    /// with its `~` (OpenSpec change `agents-remote-home-paths`, decision
+    /// 4). True when the list changed, so it is worth saving.
+    pub fn record(&mut self, host: &Host, dir: &str, home: Option<&str>, style: PathStyle) -> bool {
         if dir.is_empty() {
             return false;
         }
@@ -83,7 +91,7 @@ impl RecentDirs {
             Some(at) => self.hosts.remove(at),
             None => HostDirs { remote: host.remote_name().cloned(), dirs: Vec::new() },
         };
-        entry.dirs.retain(|known| !same_dir(known, dir, style));
+        entry.leave_out(dir, home, style);
         entry.dirs.insert(0, normal_dir(dir, style));
         entry.dirs.truncate(MAX_DIRS);
         self.hosts.insert(0, entry);
@@ -91,38 +99,20 @@ impl RecentDirs {
         *self != before
     }
 
-    /// `dir` is gone on `host`: it is left out of its list. True when it was
-    /// there.
-    pub fn forget(&mut self, host: &Host, dir: &str, style: PathStyle) -> bool {
+    /// `dir` is gone on `host`: it is left out of its list, compared as
+    /// [`RecentDirs::record`] does. True when it was there.
+    pub fn forget(&mut self, host: &Host, dir: &str, home: Option<&str>, style: PathStyle) -> bool {
         let Some(at) = self.hosts.iter().position(|entry| entry.is(host)) else {
             return false;
         };
         let entry = &mut self.hosts[at];
         let before = entry.dirs.len();
-        entry.dirs.retain(|known| !same_dir(known, dir, style));
+        entry.leave_out(dir, home, style);
         let removed = entry.dirs.len() != before;
         if entry.dirs.is_empty() {
             self.hosts.remove(at);
         }
         removed
-    }
-
-    /// `host`'s directories in full, now that its home directory is known
-    /// to be `home` (OpenSpec change `agents-remote-home-paths`, decision
-    /// 4): one recorded with `~` is written out, and the first of two that
-    /// are one then kept. True when the list changed.
-    pub fn write_in_full(&mut self, host: &Host, home: &str, style: PathStyle) -> bool {
-        let Some(entry) = self.hosts.iter_mut().find(|entry| entry.is(host)) else { return false };
-        let mut dirs: Vec<String> = Vec::new();
-        for dir in &entry.dirs {
-            let dir = expand(dir, Some(home), style);
-            if !dirs.iter().any(|known| same_dir(known, &dir, style)) {
-                dirs.push(dir);
-            }
-        }
-        let changed = dirs != entry.dirs;
-        entry.dirs = dirs;
-        changed
     }
 
     /// `host`'s directories, most recent first.
@@ -241,71 +231,72 @@ mod tests {
     #[test]
     fn a_recorded_directory_goes_first_and_a_repeat_moves_it_up() {
         let mut recent = RecentDirs::default();
-        assert!(recent.record(&Host::Local, "/a", POSIX));
-        assert!(recent.record(&Host::Local, "/b", POSIX));
-        assert!(recent.record(&Host::Local, "/a", POSIX));
+        assert!(recent.record(&Host::Local, "/a", None, POSIX));
+        assert!(recent.record(&Host::Local, "/b", None, POSIX));
+        assert!(recent.record(&Host::Local, "/a", None, POSIX));
         assert_eq!(recent.for_host(&Host::Local), ["/a", "/b"]);
         // Already first: nothing to save.
-        assert!(!recent.record(&Host::Local, "/a", POSIX));
-        assert!(!recent.record(&Host::Local, "", POSIX));
+        assert!(!recent.record(&Host::Local, "/a", None, POSIX));
+        assert!(!recent.record(&Host::Local, "", None, POSIX));
     }
 
     #[test]
     fn a_trailing_separator_is_the_same_directory() {
         let mut recent = RecentDirs::default();
-        recent.record(&Host::Local, "/a/b", POSIX);
-        recent.record(&Host::Local, "/a/b/", POSIX);
+        recent.record(&Host::Local, "/a/b", None, POSIX);
+        recent.record(&Host::Local, "/a/b/", None, POSIX);
         assert_eq!(recent.for_host(&Host::Local), ["/a/b"]);
-        recent.record(&Host::Local, "/", POSIX);
-        recent.record(&Host::Local, "//", POSIX);
+        recent.record(&Host::Local, "/", None, POSIX);
+        recent.record(&Host::Local, "//", None, POSIX);
         assert_eq!(recent.for_host(&Host::Local), ["/", "/a/b"]);
     }
 
-    /// `agents-remote-home-paths` decision 4: a directory recorded with `~`,
-    /// before its host said its home or by an earlier build, is the one
-    /// recorded in full once the home is known; only that host's are.
+    /// `agents-remote-home-paths` decision 4: a directory recorded with `~`
+    /// and the same one in full are one directory once the home is known,
+    /// kept as it was last chosen; every other stays as it was written.
     #[test]
-    fn a_tilde_directory_is_written_in_full_once_the_home_is_known() {
-        let mut recent = RecentDirs::default();
-        recent.record(&ssh("B9"), "~/src", POSIX);
-        for dir in ["/home/u/src/api", "/srv/app", "~/src/api", "~/notes"] {
-            recent.record(&ssh("A8"), dir, POSIX);
+    fn a_tilde_directory_is_the_one_in_full_once_the_home_is_known() {
+        let (mut recent, home) = (RecentDirs::default(), Some("/home/u"));
+        for dir in ["/home/u/src/api", "/srv/app", "~/src/api", "~/notes/"] {
+            recent.record(&ssh("A8"), dir, None, POSIX);
         }
-        assert_eq!(recent.for_host(&ssh("A8")), ["~/notes", "~/src/api", "/srv/app", "/home/u/src/api"]);
-        assert!(recent.write_in_full(&ssh("A8"), "/home/u", POSIX));
-        assert_eq!(recent.for_host(&ssh("A8")), ["/home/u/notes", "/home/u/src/api", "/srv/app"]);
-        assert!(!recent.write_in_full(&ssh("A8"), "/home/u", POSIX), "nothing left to write");
-        assert!(!recent.write_in_full(&ssh("C1"), "/home/u", POSIX), "no such host");
-        assert_eq!(recent.for_host(&ssh("B9")), ["~/src"]);
+        assert_eq!(recent.for_host(&ssh("A8")), ["~/notes", "~/src/api", "/srv/app", "/home/u/src/api"], "not known");
+        assert!(recent.record(&ssh("A8"), "~/src/api", home, POSIX));
+        assert_eq!(recent.for_host(&ssh("A8")), ["~/src/api", "~/notes", "/srv/app"]);
+        assert!(recent.record(&ssh("A8"), "/home/u/notes", home, POSIX));
+        assert_eq!(recent.for_host(&ssh("A8")), ["/home/u/notes", "~/src/api", "/srv/app"]);
+        assert!(!recent.forget(&ssh("A8"), "/home/u/src/api", None, POSIX), "not known to be one");
+        assert!(recent.forget(&ssh("A8"), "/home/u/src/api", home, POSIX));
+        assert_eq!(recent.for_host(&ssh("A8")), ["/home/u/notes", "/srv/app"]);
     }
 
     #[test]
     fn the_windows_style_ignores_case_and_keeps_a_drive_root() {
         let mut recent = RecentDirs::default();
-        recent.record(&Host::Local, "C:\\Src\\App", WINDOWS);
-        recent.record(&Host::Local, "c:\\src\\app\\", WINDOWS);
+        recent.record(&Host::Local, "C:\\Src\\App", None, WINDOWS);
+        recent.record(&Host::Local, "c:\\src\\app\\", None, WINDOWS);
         assert_eq!(recent.for_host(&Host::Local), ["C:\\src\\app"]);
-        recent.record(&Host::Local, "C:\\", WINDOWS);
-        recent.record(&Host::Local, "c:/", WINDOWS);
+        recent.record(&Host::Local, "C:\\", None, WINDOWS);
+        recent.record(&Host::Local, "c:/", None, WINDOWS);
         assert_eq!(recent.for_host(&Host::Local), ["C:\\", "C:\\src\\app"]);
         // On POSIX case is part of the name.
         let mut posix = RecentDirs::default();
-        posix.record(&Host::Local, "/Src", POSIX);
-        posix.record(&Host::Local, "/src", POSIX);
+        posix.record(&Host::Local, "/Src", None, POSIX);
+        posix.record(&Host::Local, "/src", None, POSIX);
         assert_eq!(posix.for_host(&Host::Local).len(), 2);
     }
 
     #[test]
     fn each_host_keeps_its_own_list_and_the_latest_host_comes_first() {
         let mut recent = RecentDirs::default();
-        recent.record(&Host::Local, "/home/u", POSIX);
-        recent.record(&ssh("A8"), "/srv/app", POSIX);
-        recent.record(&container("dev"), "/work", POSIX);
+        recent.record(&Host::Local, "/home/u", None, POSIX);
+        recent.record(&ssh("A8"), "/srv/app", None, POSIX);
+        recent.record(&container("dev"), "/work", None, POSIX);
         assert_eq!(recent.for_host(&Host::Local), ["/home/u"]);
         assert_eq!(recent.for_host(&ssh("A8")), ["/srv/app"]);
         assert_eq!(recent.for_host(&container("dev")), ["/work"]);
         assert!(recent.for_host(&ssh("other")).is_empty());
-        recent.record(&Host::Local, "/home/u/x", POSIX);
+        recent.record(&Host::Local, "/home/u/x", None, POSIX);
         assert!(recent.hosts[0].is(&Host::Local));
     }
 
@@ -320,8 +311,8 @@ mod tests {
             )
         };
         let mut recent = RecentDirs::default();
-        recent.record(&at("lab", "A8"), "/a", POSIX);
-        recent.record(&at("lab", "B9"), "/b", POSIX);
+        recent.record(&at("lab", "A8"), "/a", None, POSIX);
+        recent.record(&at("lab", "B9"), "/b", None, POSIX);
         assert_eq!(recent.for_host(&at("lab", "C7")), ["/b", "/a"]);
         assert_eq!(recent.hosts.len(), 1);
         assert!(recent.for_host(&at("lab2", "B9")).is_empty(), "a rename starts fresh");
@@ -331,13 +322,13 @@ mod tests {
     fn both_lists_are_bounded() {
         let mut recent = RecentDirs::default();
         for n in 0..(MAX_DIRS + 5) {
-            recent.record(&Host::Local, &format!("/d{n}"), POSIX);
+            recent.record(&Host::Local, &format!("/d{n}"), None, POSIX);
         }
         let dirs = recent.for_host(&Host::Local);
         assert_eq!(dirs.len(), MAX_DIRS);
         assert_eq!(dirs[0], format!("/d{}", MAX_DIRS + 4));
         for n in 0..(MAX_HOSTS + 3) {
-            recent.record(&ssh(&format!("h{n}")), "/x", POSIX);
+            recent.record(&ssh(&format!("h{n}")), "/x", None, POSIX);
         }
         assert_eq!(recent.hosts.len(), MAX_HOSTS);
         assert!(recent.for_host(&Host::Local).is_empty(), "the oldest host went");
@@ -347,23 +338,23 @@ mod tests {
     #[test]
     fn a_forgotten_directory_is_gone_and_an_empty_host_with_it() {
         let mut recent = RecentDirs::default();
-        recent.record(&Host::Local, "/a", POSIX);
-        recent.record(&Host::Local, "/b", POSIX);
-        assert!(recent.forget(&Host::Local, "/a/", POSIX));
-        assert!(!recent.forget(&Host::Local, "/a", POSIX));
-        assert!(!recent.forget(&ssh("A8"), "/b", POSIX));
+        recent.record(&Host::Local, "/a", None, POSIX);
+        recent.record(&Host::Local, "/b", None, POSIX);
+        assert!(recent.forget(&Host::Local, "/a/", None, POSIX));
+        assert!(!recent.forget(&Host::Local, "/a", None, POSIX));
+        assert!(!recent.forget(&ssh("A8"), "/b", None, POSIX));
         assert_eq!(recent.for_host(&Host::Local), ["/b"]);
-        assert!(recent.forget(&Host::Local, "/b", POSIX));
+        assert!(recent.forget(&Host::Local, "/b", None, POSIX));
         assert!(recent.hosts.is_empty());
     }
 
     #[test]
     fn the_text_round_trips_with_every_kind_of_host() {
         let mut recent = RecentDirs::default();
-        recent.record(&Host::Local, "/home/u/src", POSIX);
-        recent.record(&Host::Local, "/home/u", POSIX);
-        recent.record(&ssh("A8"), "/srv/app", POSIX);
-        recent.record(&container("dev"), "/work", POSIX);
+        recent.record(&Host::Local, "/home/u/src", None, POSIX);
+        recent.record(&Host::Local, "/home/u", None, POSIX);
+        recent.record(&ssh("A8"), "/srv/app", None, POSIX);
+        recent.record(&container("dev"), "/work", None, POSIX);
         let text = recent.to_text().unwrap();
         assert!(text.starts_with("version = 1\n"), "{text}");
         assert_eq!(RecentDirs::parse(&text, POSIX), RecentLoad::Read(recent));
@@ -373,7 +364,7 @@ mod tests {
     #[test]
     fn a_windows_local_list_round_trips_as_written() {
         let mut recent = RecentDirs::default();
-        recent.record(&Host::Local, "C:\\Src\\App", WINDOWS);
+        recent.record(&Host::Local, "C:\\Src\\App", None, WINDOWS);
         let text = recent.to_text().unwrap();
         assert_eq!(RecentDirs::parse(&text, WINDOWS), RecentLoad::Read(recent));
     }
@@ -383,10 +374,10 @@ mod tests {
     #[test]
     fn two_spellings_of_a_windows_directory_are_recorded_once_in_its_normal_form() {
         let mut recent = RecentDirs::default();
-        recent.record(&Host::Local, "C:/src/api", WINDOWS);
-        recent.record(&Host::Local, "c:\\src\\api\\", WINDOWS);
+        recent.record(&Host::Local, "C:/src/api", None, WINDOWS);
+        recent.record(&Host::Local, "c:\\src\\api\\", None, WINDOWS);
         assert_eq!(recent.for_host(&Host::Local), ["C:\\src\\api"]);
-        assert!(recent.forget(&Host::Local, "/C:/SRC/api", WINDOWS));
+        assert!(recent.forget(&Host::Local, "/C:/SRC/api", None, WINDOWS));
     }
 
     /// A file an earlier build wrote reads in the normal form, the first of
@@ -435,7 +426,7 @@ mod tests {
     #[test]
     fn a_remote_is_recorded_by_its_name() {
         let mut recent = RecentDirs::default();
-        recent.record(&ssh("A8"), "/srv/app", POSIX);
+        recent.record(&ssh("A8"), "/srv/app", None, POSIX);
         let text = recent.to_text().unwrap();
         assert!(text.contains("remote = \"A8\""), "{text}");
         assert_eq!(RecentDirs::parse(&text, POSIX), RecentLoad::Read(recent));

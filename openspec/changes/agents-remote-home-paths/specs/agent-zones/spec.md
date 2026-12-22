@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A directory on a remote is shown from its home
-Wherever an agent zone or its palettes name a directory of their host (the breadcrumb, the conversations palette's title and reasons, the directory palette), a directory under that host's home directory SHALL start with `~`, whether it was typed, picked, set in the config or reported by the host. The breadcrumb's tooltip SHALL give the full path once the host has said its home directory.
+Wherever an agent zone or its palettes name a directory of their host (the breadcrumb, the conversations palette's title and reasons, the directory palette), a directory under that host's home directory SHALL start with `~`, whether it was typed, picked, set in the config or reported by the host. The breadcrumb's tooltip SHALL give the full path once the host has said its home directory or the zone's conversation its own directory, the conversation's when they differ.
 
 #### Scenario: Typed with ~
 - **WHEN** the home directory on `A8` is `/home/u`, and the user types `~/src/garden` in the palette for `A8 Claude` and presses enter
@@ -15,8 +15,26 @@ Wherever an agent zone or its palettes name a directory of their host (the bread
 - **WHEN** the home directory on `A8` is `/home/u`, and a zone there is in `/home/user2/src`
 - **THEN** the breadcrumb reads `A8:/home/user2/src`
 
+### Requirement: A directory on a remote is kept as it was written
+The home directory a host says SHALL only show and compare directories. A directory on a remote written with `~`, typed or picked, SHALL NOT be replaced with a full path: neither the host's answer, nor one made with the home directory it said, now or on an earlier connection.
+
+#### Scenario: The profile sets another HOME
+- **WHEN** the home directory `A8` says is `/home/u`, the profile `A8 Claude` sets `env.HOME = "/data/u"`, and the user types `~/src` in its palette and presses enter
+- **THEN** the agent starts in `/data/u/src`, the breadcrumb reads `A8:~/src`, and its tooltip `/data/u/src`
+
+#### Scenario: A home directory from an earlier connection
+- **WHEN** `A8` said its home directory was `/home/old` on an earlier connection, `~/src/api` is recent there, and the user opens `A8 Claude` and presses enter on that row before `A8` answers
+- **THEN** the agent is asked to start in `~/src/api`, and `~/src/api` is still what is recorded as recent
+
+### Requirement: What starts from a zone on a remote starts in its directory as written
+On a remote, an agent, a new conversation in its zone, a split of the zone, a tab that follows it, and an agent started to list its conversations SHALL each be asked to start in the zone's directory as it was written, and the session and the recent directories SHALL save it so. The environment the agent starts with SHALL say what `~` stands for.
+
+#### Scenario: Started again
+- **WHEN** the home directory `A8` says is `/home/u`, the agent of a zone there started in `~/src` under `HOME=/data/u` has exited, and the user starts a new conversation in the zone, splits it with Split Agent Right, or opens its conversations palette, which starts an agent to list them
+- **THEN** each agent starts in `/data/u/src`
+
 ### Requirement: A host that hasn't said its home directory
-While a host's home directory isn't known (it isn't connected yet, or its terminal server is from before it said so), a directory SHALL be shown as it is known, and one written with `~` SHALL keep it: choosing a typed `~` path SHALL NOT replace it with the path the host answered. Nothing SHALL wait for the home directory.
+While a host's home directory isn't known (it isn't connected yet, or its terminal server is from before it said so), a directory SHALL be shown as it is known. Nothing SHALL wait for the home directory.
 
 #### Scenario: An older terminal server
 - **WHEN** `A8`'s terminal server doesn't say its home directory, and the user types `~/src/api` in the palette for `A8 Claude`, sees it marked `directory`, and presses enter
@@ -27,7 +45,11 @@ While a host's home directory isn't known (it isn't connected yet, or its termin
 - **THEN** the palette opens at once listing `/home/u/src/api`, and once `A8` answers the same row reads `~/src/api`, still highlighted
 
 ### Requirement: Git state in a directory written with ~
-An agent zone started in a directory written with `~` (picked, typed, a profile's or a remote's `cwd`, or a remote's home directory by default) SHALL show its git state as a zone started with the full path does, whatever the build of its terminal server that reads git state. Brindle SHALL NOT ask a host about a directory it can't yet name in full; it SHALL ask once it can.
+An agent zone started in a directory written with `~` SHALL show its git state as a zone started with the full path does, whatever the build of its terminal server that reads git state. Brindle SHALL ask the host about the directory the zone's conversation says it is in, and while it has none about the zone's directory under the home directory the host says on this connection. It SHALL NOT ask about one it can't yet name in full.
+
+#### Scenario: The agent has another HOME
+- **WHEN** the home directory `A8` says is `/home/u`, and a zone started in `~/src` there has a conversation in `/data/u/src`
+- **THEN** the zone's git state is that of `/data/u/src`
 
 #### Scenario: Picked from the list
 - **WHEN** `~/src/garden` on `A8` is a repository on branch `main`, and the user types `~/src/Pl`, picks the listed folder `~/src/garden` for `A8 Claude`, and the conversation starts

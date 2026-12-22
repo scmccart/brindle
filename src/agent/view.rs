@@ -74,7 +74,7 @@ use crate::agent::tool::{self, DetailPart};
 use crate::motion::{self, Motion};
 use crate::agent::transcript::{Attachment, EntryId, GoalAction, NoticeLevel, PermissionKind, PermissionOutcome, Severity};
 use crate::agent::{Agent, AgentAsk, AgentUpdate, AttachRefused};
-use crate::directory_palette::{directory_label, expand};
+use crate::directory_palette::directory_label;
 use crate::server::homes::home_of;
 use crate::settings::Settings;
 use crate::links::{self, OpenError, Plan};
@@ -772,7 +772,7 @@ fn crumb_root_of(agent: &Agent, cx: &App) -> Option<(SharedString, SharedString)
     let home = home_of(host, cx);
     let remote = (!host.is_local()).then(|| host.name());
     let text = directory_label(&dir, home.as_deref(), remote.as_deref(), style);
-    Some((text.into(), expand(&dir, home.as_deref(), style).into()))
+    Some((text.into(), agent.full_dir(cx).unwrap_or(dir).into()))
 }
 
 /// What of the git row the dock's width keeps, as its last prepaint

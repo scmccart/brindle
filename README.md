@@ -1462,7 +1462,9 @@ chosen. A directory under the host's home shows with `~`, on this machine and
 on a remote alike, here, in the zone's breadcrumb (whose tooltip has the full
 path), and in the conversations palette; a remote's full paths show whole until
 it is connected, and while its terminal server is from before it said its home
-directory. Escape starts nothing. `brindle agent`, a profile with a `cwd`, a
+directory. A path written with `~` on a remote is kept so, and the zone, its
+splits, and its new conversations start in the agent's own home there, which a
+profile's `env` may set to another. Escape starts nothing. `brindle agent`, a profile with a `cwd`, a
 restore, and a split on the same host (which keeps the zone's directory) never
 ask. The zone shows its directory beside the context meter.
 

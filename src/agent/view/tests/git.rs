@@ -134,6 +134,42 @@ fn a_hosts_home_directory_names_a_tilde_directory_in_full() {
     }
 }
 
+/// `agents-remote-home-paths` decision 1, on a host whose terminal server
+/// runs under another `HOME` than its agents (the profile's `env`, a login
+/// shell's): the conversation's directory is what git is asked of, not what
+/// the server's home makes of the zone's `~`, and the breadcrumb and the
+/// tooltip say where the agent is.
+#[test]
+fn a_tilde_directory_is_the_conversations_whatever_home_the_host_says() {
+    let mut f = on_a8("~/src");
+    *f.zone.home.borrow_mut() = home("/home/u");
+    f.feed(&[conversation_in("/data/u/src"), ready()]);
+    assert_eq!(asked(&f), ["/data/u/src"]);
+    answer(&mut f, true, "/data/u/src", repo("/data/u/src", "", 1));
+    assert!(shown(&mut f).expect("a row").name.ends_with("1 changed file"));
+    let root = f.view.read_with(f.cx, |view, _| view.crumb_root.clone()).expect("a root crumb");
+    assert_eq!((root.0.as_ref(), root.1.as_ref()), ("a8.invalid:~/src", "/data/u/src"));
+}
+
+/// `agents-remote-home-paths` decisions 1 and 3: a host's home remembered
+/// from an earlier connection may have gone stale. A zone opened by it
+/// keeps its `~`, and asks git by what its own connection says.
+#[test]
+fn a_remembered_home_gone_stale_names_no_directory() {
+    let mut earlier = on_a8("/srv/app");
+    *earlier.zone.home.borrow_mut() = home("/home/u");
+    earlier.feed(&[ready()]);
+    let profile = earlier.cx.update(|_, cx| Settings::get(cx).config.profile("Fake").expect("the Fake profile").clone());
+    let zone = earlier.cx.update(|_, cx| Zone::linked_on(&a8(), &profile, None, Some(PathBuf::from("~/src")), cx));
+    *zone.home.borrow_mut() = home("/data/u");
+    let mut f = Fixture::over(zone, earlier.cx.cx.clone());
+    f.settle();
+    f.feed(&[ready()]);
+    assert_eq!(asked(&f), ["/data/u/src"], "never the stale home's");
+    let root = f.view.read_with(f.cx, |view, _| view.crumb_root.clone()).expect("a root crumb");
+    assert_eq!((root.0.as_ref(), root.1.as_ref()), ("a8.invalid:~/src", "/data/u/src"));
+}
+
 /// [`in_dir`], the window active and the opening's asks answered with
 /// `state`, nothing left waiting.
 fn settled_in(dir: &str, state: GitState) -> Fixture {

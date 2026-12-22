@@ -14,7 +14,7 @@ Before starting:
 - [x] 2.1 Write the failing test first: a zone in `~/src/garden` with a conversation in `/home/u/src/garden` asks git about the latter. Then add `git_dir` (`src/agent/model/git.rs`, decision 1). Verify with a table test over decision 1's rows for POSIX and Windows styles.
 - [x] 2.2 Add `HostHome` with its parsing constructor. Verify with unit tests: absolute POSIX and Windows paths kept in normal form; relative, empty, and over-long ones refused.
 - [x] 2.3 Add `expand` beside `shown` (`src/directory_palette.rs`) as inverses (decision 4). Verify with unit tests: `~`, `~/a`, `/home/u`, `/home/user2`, a trailing separator, and `C:\Users\u` in another case.
-- [x] 2.4 Give `DirectoryModel` the host's home, settable while open: rows shown with `~`, recents deduplicated by expanded path, `Folder` and typed rows confirming the full path, Tab completing to the `~` form, and the highlight kept by directory (decisions 4 and 5). Verify with unit tests for each, and with home unknown a typed `~/src/api` confirming as typed.
+- [x] 2.4 Give `DirectoryModel` the host's home, settable while open: rows shown with `~`, recents deduplicated by expanded path, `Folder` and typed rows confirming as written, Tab completing to the `~` form, and the highlight kept by directory (decisions 4 and 5). Verify with unit tests for each, and a typed `~/src/api` confirming as typed, the home known or not.
 - [x] 2.5 Make `conversations::shown_dir`, `list_dir`, `lister_plan`, and `open_plan`'s callers compare and show with the host's home. Verify with unit tests: a zone in `~/src` and a list for `/home/u/src` on one remote are the same directory.
 
 ## 3. Helper and client

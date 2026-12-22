@@ -2918,10 +2918,57 @@ impl FakeAgents {
         self.w.list_rows().iter().map(|row| super::label(row).to_string()).collect()
     }
 
-    /// `host`'s recent directories now.
+    /// This machine's recent directories now.
     fn recent(&mut self) -> Vec<String> {
-        self.w.ws.read_with(self.w.cx, |_, cx| cx.global::<crate::session::RecentStore>().for_host(&Host::Local).to_vec())
+        self.recent_on(&Host::Local)
     }
+
+    /// `host`'s recent directories now.
+    fn recent_on(&mut self, host: &Host) -> Vec<String> {
+        self.w.ws.read_with(self.w.cx, |_, cx| cx.global::<crate::session::RecentStore>().for_host(host).to_vec())
+    }
+
+    /// Records each of `dirs` as one an agent started in on `host`, the
+    /// last the most recent.
+    fn record_on(&mut self, host: &Host, dirs: &[&str]) {
+        self.w.ws.update_in(self.w.cx, |_, _, cx| {
+            for dir in dirs {
+                crate::workspace::directory::record_dir(host, Path::new(dir), cx);
+            }
+        });
+    }
+
+    /// Opens the directory palette of the profile `Fake` with no turn for
+    /// its lookup yet, which would wait for a remote that hasn't answered.
+    fn open_directories(&mut self) {
+        self.w.ws.update_in(self.w.cx, |ws, window, cx| {
+            let profile = Workspace::settings(cx).profile_index("Fake").expect("the Fake profile");
+            ws.launch(LaunchRequest::profile(profile), window, cx);
+        });
+    }
+
+    /// Types `text` in the open palette's filter, as [`Self::open_directories`].
+    fn type_unanswered(&mut self, text: &str) {
+        self.w.ws.update_in(self.w.cx, |ws, window, cx| ws.send_to_active(text.as_bytes(), window, cx));
+    }
+
+    /// Dispatches the action `name`, as [`Self::open_directories`].
+    fn dispatch(&mut self, name: &str) {
+        let action = crate::actions::action_by_name(name).unwrap_or_else(|| panic!("no action {name:?}"));
+        self.w.cx.update(|window, cx| window.dispatch_action(action, cx));
+    }
+
+    /// The open palette's highlighted row's label.
+    fn highlighted(&mut self) -> String {
+        let (header, rows) = self.w.palette_list().expect("the palette is open");
+        let at: usize = header.rsplit("highlighted=").next().and_then(|at| at.parse().ok()).expect("a highlighted row");
+        super::label(&rows[at]).to_string()
+    }
+}
+
+/// The home directory `path` of a POSIX host, as its terminal server says it.
+fn posix_home(path: &str) -> Option<crate::server::HostHome> {
+    crate::server::HostHome::parse(path, brindle_term_core::shell_integration::PathStyle::Posix)
 }
 
 /// An agent profile with no `cwd`, opened from a window that has a tab,
@@ -2973,7 +3020,7 @@ fn the_home_row_starts_at_home_and_a_recent_row_starts_there_and_is_kept() {
     f.w.ws.update_in(f.w.cx, |_, _, cx| {
         let style = crate::terminal::process::LOCAL_PATH_STYLE;
         gpui::BorrowAppContext::update_global(cx, |store: &mut crate::session::RecentStore, _| {
-            store.record(&Host::Local, &text, style)
+            store.record(&Host::Local, &text, None, style)
         });
     });
     f.launch_fake();
@@ -3014,33 +3061,13 @@ fn a_remotes_home_learned_from_the_lookup_shows_in_the_open_palette() {
     let mut f = FakeAgents::with_terminal_tab(&fake_on_remote("learns-home"));
     let host = f.w.cx.update(|_, cx| fakes_host(cx));
     let remote = FakeRemote::at(&host);
-    f.w.ws.update_in(f.w.cx, |_, _, cx| {
-        for dir in ["/srv/app", "/home/u/src/api", "~/src/api", "/home/u/notes"] {
-            crate::workspace::directory::record_dir(&host, Path::new(dir), cx);
-        }
-    });
-    let recent = |f: &mut FakeAgents| {
-        f.w.ws.read_with(f.w.cx, |_, cx| cx.global::<crate::session::RecentStore>().for_host(&host).to_vec())
-    };
+    f.record_on(&host, &["/srv/app", "/home/u/src/api", "~/src/api", "/home/u/notes"]);
     // Opened and moved down in, with no turn for the lookup yet.
-    let open = |f: &mut FakeAgents| {
-        f.w.ws.update_in(f.w.cx, |ws, window, cx| {
-            let profile = Workspace::settings(cx).profile_index("Fake").expect("the Fake profile");
-            ws.launch(LaunchRequest::profile(profile), window, cx);
-        });
-    };
-    let highlighted = |f: &mut FakeAgents| {
-        let (header, rows) = f.w.palette_list().expect("the palette is open");
-        let at: usize = header.rsplit("highlighted=").next().and_then(|at| at.parse().ok()).expect("a highlighted row");
-        super::label(&rows[at]).to_string()
-    };
-    open(&mut f);
+    f.open_directories();
     assert_eq!(f.directory_labels(), ["/home/u/notes", "~/src/api", "/home/u/src/api", "/srv/app", "~"], "before it answers");
-    for _ in 0..2 {
-        let down = crate::actions::action_by_name("list_down").expect("list_down");
-        f.w.cx.update(|window, cx| window.dispatch_action(down, cx));
-    }
-    assert_eq!(highlighted(&mut f), "/home/u/src/api");
+    f.dispatch("list_down");
+    f.dispatch("list_down");
+    assert_eq!(f.highlighted(), "/home/u/src/api");
 
     let _far = remote.answers(Some("/home/u"), |asked| Dirs {
         checked: asked.check.iter().map(|dir| Some(dir.replace('~', "/home/u"))).collect(),
@@ -3048,15 +3075,85 @@ fn a_remotes_home_learned_from_the_lookup_shows_in_the_open_palette() {
     });
     f.w.settle();
     assert_eq!(f.directory_labels(), ["~/notes", "~/src/api", "/srv/app", "~"]);
-    assert_eq!(highlighted(&mut f), "~/src/api", "still that directory");
+    assert_eq!(f.highlighted(), "~/src/api", "still that directory");
     f.w.action("list_confirm");
     let asked = f.starts.take_agents();
     let [NewAgent::Chosen { dir, .. }] = asked.as_slice() else { panic!("one chosen start: {asked:?}") };
     assert_eq!(dir, Path::new("/home/u/src/api"));
-    assert_eq!(recent(&mut f), ["/home/u/src/api", "/home/u/notes", "/srv/app"], "recorded in full, once");
+    assert_eq!(f.recent_on(&host), ["/home/u/src/api", "/home/u/notes", "/srv/app"], "recorded once");
 
-    open(&mut f);
+    f.open_directories();
     assert_eq!(f.directory_labels(), ["~/src/api", "~/notes", "/srv/app", "~"], "known as the next one opens");
+}
+
+/// `agents-remote-home-paths` decision 4: a directory typed with `~` on a
+/// remote is what every start from it asks for, and what is saved, as it
+/// was typed: the agent, a conversations chooser, a split, the session and
+/// the recent directories. The host's stated home (here `/home/u`) isn't
+/// written into it: its agents run under another `HOME` (`/data/u`).
+#[test]
+fn a_directory_typed_from_a_remotes_home_starts_and_is_saved_as_typed() {
+    use crate::server::client::fake_core::FakeRemote;
+    use brindle_remote_protocol::client::{DirCompletion, Dirs};
+    let mut f = FakeAgents::making(&fake_on_remote("other-home"), |asked, cx| {
+        Zone::linked_on(&fakes_host(cx), asked.profile(), asked.first().cloned(), asked.cwd().map(Path::to_path_buf), cx)
+    });
+    let host = f.w.cx.update(|_, cx| fakes_host(cx));
+    let _far = FakeRemote::at(&host).answers(Some("/home/u"), |asked| Dirs {
+        complete: asked.complete.clone().map(|path| DirCompletion {
+            dir: Some(path.replace('~', "/home/u")),
+            path,
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let directories = |starts: Vec<NewAgent>| -> Vec<String> {
+        starts.iter().map(|start| start.cwd().expect("a directory").to_string_lossy().into_owned()).collect()
+    };
+    f.launch_fake();
+    f.w.send("~/src/api");
+    assert_eq!(f.w.list_rows()[0], "~/src/api  directory");
+    f.w.action("list_confirm");
+    assert_eq!(directories(f.starts.take_agents()), ["~/src/api"], "the agent");
+    assert_eq!(f.recent_on(&host), ["~/src/api"]);
+
+    let exited = Event::Agent { state: AgentState::Exited { code: Some(0), stderr: String::new() } };
+    let Event::Conversation { conversation } = conversation(None, Continuation::Neither) else { unreachable!("a conversation") };
+    let there = Event::Conversation { conversation: Conversation { cwd: "/data/u/src/api".into(), ..conversation } };
+    *f.zones.borrow()[0].home.borrow_mut() = posix_home("/home/u");
+    f.feed(0, &[there, ready(), exited]);
+    f.w.action("agent_conversations");
+    assert_eq!(directories(f.starts.take_agents()), ["~/src/api"], "the chooser of a stopped zone");
+    let line = f.w.conversations_line().expect("the conversations palette");
+    assert!(line.contains("dir=\"~/src/api\""), "{line}");
+    f.w.keys("escape");
+
+    f.w.action("split_agent_right");
+    assert_eq!(directories(f.starts.take_agents()), ["~/src/api"], "a split");
+    let ws = f.w.ws.clone();
+    let recorded = f.w.cx.update(|window, cx| ws.read(cx).snapshot(window, cx));
+    let text = crate::session::State::new(vec![recorded]).to_text().expect("the state's text");
+    assert!(text.contains("cwd = \"~/src/api\"") && !text.contains("/home/u"), "saved:\n{text}");
+}
+
+/// `agents-remote-home-paths` decision 4: the home remembered from an
+/// earlier connection may have gone stale. A recent directory written with
+/// `~`, chosen before the remote answers, starts as it is written, and the
+/// list keeps each as it is.
+#[test]
+fn a_remembered_home_gone_stale_starts_nothing_elsewhere() {
+    let mut f = FakeAgents::with_terminal_tab(&fake_on_remote("stale-home"));
+    let host = f.w.cx.update(|_, cx| fakes_host(cx));
+    let _remote = crate::server::client::fake_core::FakeRemote::at(&host);
+    f.w.cx.update(|_, cx| crate::server::homes::HostHomes::learn(&host, posix_home("/home/old"), cx));
+    f.record_on(&host, &["~/notes", "/home/old/src", "~/src/api"]);
+    f.open_directories();
+    assert_eq!(f.directory_labels(), ["~/src/api", "~/src", "~/notes", "~"]);
+    f.dispatch("list_confirm");
+    let asked = f.starts.take_agents();
+    let [NewAgent::Chosen { dir, .. }] = asked.as_slice() else { panic!("one chosen start: {asked:?}") };
+    assert_eq!(dir, Path::new("~/src/api"));
+    assert_eq!(f.recent_on(&host), ["~/src/api", "/home/old/src", "~/notes"]);
 }
 
 /// `agents-remote-home-paths` 4.3: the conversations palette asked from a
@@ -3431,7 +3528,7 @@ fn the_directory_palettes_rows_highlight_and_choose_on_a_press() {
     f.w.ws.update_in(f.w.cx, |_, _, cx| {
         let style = crate::terminal::process::LOCAL_PATH_STYLE;
         gpui::BorrowAppContext::update_global(cx, |store: &mut crate::session::RecentStore, _| {
-            store.record(&Host::Local, &text, style)
+            store.record(&Host::Local, &text, None, style)
         });
     });
     let highlighted = |f: &mut FakeAgents| f.w.palette_list().map(|(header, _)| header).unwrap_or_default();

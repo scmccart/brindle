@@ -14,7 +14,7 @@ use gpui::{App, AppContext as _, BorrowAppContext as _, Context, Subscription, T
 use brindle_term_core::shell_integration::PathStyle;
 use brindle_ui::TextInputEvent;
 
-use crate::directory_palette::{DirChoice, DirectoryModel, Opening, Unanswered, expand, home_start, profile_dir, terminal_start};
+use crate::directory_palette::{DirChoice, DirectoryModel, Opening, Unanswered, home_start, profile_dir, terminal_start};
 use crate::agent::spawn::OpenedBy;
 use crate::config::{Profile, ProfileKind};
 use crate::ids::{TabId, ZoneId};
@@ -62,21 +62,7 @@ pub(super) fn record_dir(host: &Host, dir: &Path, cx: &mut App) {
         return;
     };
     let (style, home) = (host.path_style(LOCAL_PATH_STYLE), home_of(host, cx));
-    let dir = expand(text, home.as_deref(), style);
-    update_recent(host, home.as_deref(), cx, |store| store.record(host, &dir, style));
-}
-
-/// Changes `host`'s recent directories by `change`, each written in full
-/// first when the host's `home` is known, so a directory recorded with `~`
-/// is the same one (OpenSpec change `agents-remote-home-paths`, decision 4).
-fn update_recent(host: &Host, home: Option<&str>, cx: &mut App, change: impl FnOnce(&mut RecentStore)) {
-    let style = host.path_style(LOCAL_PATH_STYLE);
-    cx.update_global(|store: &mut RecentStore, _| {
-        if let Some(home) = home {
-            store.write_in_full(host, home, style);
-        }
-        change(store);
-    });
+    cx.update_global(|store: &mut RecentStore, _| store.record(host, text, home.as_deref(), style));
 }
 
 /// Takes in the home directory `host`'s connection says, when there is one:
@@ -187,9 +173,9 @@ impl Workspace {
     /// it shows its rows from home.
     pub(super) fn directory_home_learned(&mut self, cx: &mut Context<Self>) {
         let Some(host) = self.directory_palette().map(|palette| palette.host.clone()) else { return };
-        if let Some(home) = home_of(&host, cx) {
-            self.directory_changed(|model| model.set_home(home), cx);
-        }
+        let Some(home) = home_of(&host, cx) else { return };
+        let highlighted = self.palette.view().and_then(|view| view.read(cx).highlighted(cx));
+        self.directory_changed(|model| model.set_home(home, highlighted), cx);
     }
 
     /// Sends the lookup the model wants, if one is, on the background
@@ -241,7 +227,7 @@ impl Workspace {
         self.directory_changed(|model| forgotten = model.forget(ix), cx);
         if let Some(dir) = forgotten {
             let home = home_of(&host, cx);
-            update_recent(&host, home.as_deref(), cx, |store| store.forget(&host, &dir, style));
+            cx.update_global(|store: &mut RecentStore, _| store.forget(&host, &dir, home.as_deref(), style));
         }
     }
 

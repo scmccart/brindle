@@ -81,7 +81,6 @@ use crate::notify::osc::{Notice, Source};
 use crate::agent_options::RememberedValue;
 use brindle_remote_protocol::client::{KeptOption, OptionValue, PromptAttachment, QuotaReader, Reply, StartingOption, UploadKind};
 use brindle_remote_protocol::{RequestId, SessionId};
-use crate::directory_palette::expand;
 use crate::server::homes::{HostHomes, home_of};
 use crate::server::{AgentStart, Host, HostHome, SessionKey, Unsupported};
 use crate::settings::Settings;
@@ -791,29 +790,13 @@ impl Agent {
         conversations::shown_dir(directory, home.as_deref(), host.path_style(LOCAL_PATH_STYLE))
     }
 
-    /// `directory` as the zone keeps it (OpenSpec change
-    /// `agents-remote-home-paths`, decision 4): in full, a remote's `~`
-    /// expanded once its home is known. This machine's is in full already
-    /// ([`spawn::directory`]).
-    pub fn kept(host: &Host, directory: PathBuf, cx: &App) -> PathBuf {
-        if host.is_local() {
-            return directory;
-        }
-        let style = host.path_style(LOCAL_PATH_STYLE);
-        PathBuf::from(expand(&directory.to_string_lossy(), home_of(host, cx).as_deref(), style))
-    }
-
-    /// A host said its home directory: the zone's own directory is kept in
-    /// full, what shows it says it from home, and its git state is asked
-    /// for if it couldn't be named before (OpenSpec change
-    /// `agents-remote-home-paths`, decisions 1 and 4). Nothing changes for a
-    /// zone on another host.
+    /// A host said its home directory: what shows the zone's directory says
+    /// it from home, and its git state is asked for if the directory
+    /// couldn't be named before (OpenSpec change `agents-remote-home-paths`,
+    /// decisions 1 and 4). The directory itself stays as it was written,
+    /// since the zone starts its agents in it, whose `HOME` may be another.
+    /// Nothing changes for a zone on another host.
     fn home_learned(&mut self, cx: &mut Context<Self>) {
-        if let Some(directory) = self.directory.take() {
-            let kept = Self::kept(&self.host, directory, cx);
-            self.model.set_directory(Some(kept.to_string_lossy().into_owned()));
-            self.directory = Some(kept);
-        }
         self.model.set_shown_dir(Self::dir_shown(&self.host, self.directory.as_deref(), cx));
         self.git_follow_dir(cx);
         cx.notify();
@@ -965,7 +948,6 @@ impl Agent {
     ) -> Self {
         let (shared, taker, events) = feed.split();
         let mut model = model;
-        let directory = directory.map(|directory| Self::kept(&host, directory, cx));
         model.set_directory(directory.as_ref().map(|dir| dir.to_string_lossy().into_owned()));
         if let Some(settings) = cx.try_global::<Settings>() {
             model.set_plan_policy(settings.config.agent.plan_details);
@@ -2642,10 +2624,17 @@ impl Agent {
         cx.notify();
     }
 
-    /// The full path the zone's git state is asked by ([`model::git_dir`]),
-    /// `None` while its host can't be given one yet.
-    fn git_dir(&self, cx: &App) -> Option<String> {
-        let home = home_of(&self.host, cx);
+    /// The full path of the zone's directory, as far as it is known: what
+    /// its git state is asked by ([`model::git_dir`]) and its breadcrumb's
+    /// tooltip says. By the home its own connection's server stated, never
+    /// one remembered from an earlier connection, which may be stale.
+    pub fn full_dir(&self, cx: &App) -> Option<String> {
+        let home = match &self.host {
+            Host::Local => home_of(&self.host, cx),
+            Host::Remote { .. } => {
+                self.requests().and_then(|requests| requests.home()).map(|home| home.as_str().to_string())
+            }
+        };
         let zone = self.directory.as_ref().map(|dir| dir.to_string_lossy());
         let conversation = self.model.conversation().map(|conversation| conversation.cwd.as_str());
         model::git_dir(zone.as_deref(), conversation, home.as_deref(), self.host.path_style(LOCAL_PATH_STYLE))
@@ -2656,7 +2645,7 @@ impl Agent {
     /// path style, only while the link is up.
     fn git_trigger(&mut self, trigger: model::GitTrigger, cx: &App) {
         let style = self.host.path_style(LOCAL_PATH_STYLE);
-        let dir = self.git_dir(cx);
+        let dir = self.full_dir(cx);
         let connected = self.model.link() == Link::Up;
         if let Some(dir) = self.model.git_mut().trigger(trigger, dir.as_deref(), style, connected) {
             self.ask_git(dir, cx);
@@ -2667,7 +2656,7 @@ impl Agent {
     /// asked of isn't the one its watch knows: the zone's changed, or its
     /// full path is known now.
     fn git_follow_dir(&mut self, cx: &App) {
-        let dir = self.git_dir(cx);
+        let dir = self.full_dir(cx);
         if dir.as_deref().is_some_and(|dir| self.model.git().moved(dir)) {
             self.git_trigger(model::GitTrigger::DirectoryChanged, cx);
         }
@@ -2907,7 +2896,9 @@ impl Agent {
     }
 
     /// Where the session was started: the spawn's directory, or the one
-    /// its listing gave.
+    /// its listing gave, as it was written. A remote's `~` stays, for only
+    /// the environment an agent starts with says what it stands for
+    /// ([`Agent::full_dir`] is the full path).
     pub fn directory(&self) -> Option<&PathBuf> {
         self.directory.as_ref()
     }
