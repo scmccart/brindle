@@ -38,8 +38,8 @@ Before starting:
 
 ## 6. Manual checks and docs
 
-- [ ] 6.1 Add manual checks to `docs/manual-checks/README.md`: a real Claude profile on an API key and one on a subscription, their costs in the right columns and in the zone, matching the Anthropic Console's usage page for the API key; "This month" and "Last month"; the conversations list over SSH. Verify by reading the steps against the built views.
-- [ ] 6.2 Update `docs/code-map.md` (the login on the connection, `billing_of`, the cost buckets, month rows, conversations, the zone's total). Verify by reading it against the code.
+- [x] 6.1 Add manual checks to `docs/manual-checks/README.md`: a real Claude profile on an API key and one on a subscription, their costs in the right columns and in the zone, matching the Anthropic Console's usage page for the API key; "This month" and "Last month"; the conversations list over SSH. Verify by reading the steps against the built views.
+- [x] 6.2 Update `docs/code-map.md` (the login on the connection, `billing_of`, the cost buckets, month rows, conversations, the zone's total). Verify by reading it against the code.
 
 ## 7. Integration
 
