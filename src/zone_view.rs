@@ -981,10 +981,13 @@ impl ZoneTreeView {
                 (ZoneContent::Agent(view), title, vec![events, link_failed, confirm_link, login, ask, refused, attach])
             }
         };
-        let focus = content.focus_handle(cx);
-        subscriptions.push(cx.on_focus_in(&focus, window, move |this, _, cx| {
-            this.on_zone_focused(id, cx);
-        }));
+        let mut focused = vec![content.focus_handle(cx)];
+        // An open sheet covers the agent zone from the press that makes it
+        // the active one (`render_leaf`'s): its own focus does.
+        focused.extend(content.agent_view().map(|view| view.read(cx).sheet_focus().clone()));
+        for focus in &focused {
+            subscriptions.push(cx.on_focus_in(focus, window, move |this, _, cx| this.on_zone_focused(id, cx)));
+        }
         self.focus_serial += 1;
         let (status, progress, badge) = content.status(cx);
         let zone = Zone {
