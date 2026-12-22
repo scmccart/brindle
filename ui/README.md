@@ -1000,7 +1000,15 @@ Sidebar, Collapsible, Skeleton, and Sheet's side (`ui-sidebar`):
   window ("Placed at the pointer", "Hover only").
 - **The focus ring of the menu's controls is a 2px band** outside the
   control in `sidebar-ring`, as the "focus ring is a 3px band" deviation
-  but at the sidebar's `ring-2`.
+  but at the sidebar's `ring-2`. For that reason a menu button and a
+  sub-menu button have no `overflow-hidden`, which the reference sets: the
+  ring is a child element outside the button's box, which the button's own
+  overflow would clip to its corners. The label still truncates itself
+  with an ellipsis at the button's width, less its action's room.
+- **The rail has no `title="Toggle Sidebar"`**: the reference's native
+  tooltip is not drawn (the rail keeps its name `Toggle Sidebar` for
+  assistive technology). A difference no constraint forces and no approved
+  gap covers, put to the user in the `ui-sidebar` review.
 - **A menu skeleton's width comes from its id's hash**, between 50% and
   90%, not random per mount: a builder has no mount, and a random width
   would change every frame. `Skeleton` pulses at the owner's step
