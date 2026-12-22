@@ -149,7 +149,7 @@ impl Step<'_> {
             },
         };
         self.s.process.run = None;
-        self.hold_waiting(HoldReason::LoginRequired);
+        self.hold_unsent(HoldReason::LoginRequired);
         self.turn(TurnState::failed(message));
         self.needs_login(login);
         self.mark(Moment::TurnEnded);
@@ -321,6 +321,7 @@ mod tests {
                     version: Some("2.0".into()),
                     continuation: Continuation::ResumeAndLoad,
                     retitle: false,
+                    steering: false,
                 },
                 message: "Authentication required".into(),
                 then: AfterLogin::Start(Start::New),

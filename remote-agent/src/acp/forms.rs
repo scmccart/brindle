@@ -246,6 +246,11 @@ pub struct Initialized {
     /// the connection then asks for. Anything but an object reads as not
     /// offered.
     pub quota: bool,
+    /// Whether the agent takes a message into its running turn
+    /// (`_meta.steering.supported`; OpenSpec change
+    /// `agents-prompt-ghost-text-send-now`). Anything but `true` reads as
+    /// not offered.
+    pub steering: bool,
 }
 
 /// What a quota snapshot the agent sent came to (OpenSpec change
@@ -527,6 +532,17 @@ pub enum Update {
 pub enum StopAnswer {
     Stopped,
     NotStopped,
+}
+
+/// The agent's answer to a message given to its running turn (OpenSpec
+/// change `agents-prompt-ghost-text-send-now`, decision 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Steered {
+    /// The running turn takes it: accepted, not yet read.
+    Injected,
+    /// No turn could take it, and the agent doesn't have it: it is to be
+    /// sent as a prompt.
+    PromptRequired,
 }
 
 /// AIR's background-work session update kinds
@@ -1147,6 +1163,15 @@ pub enum Request<'a> {
     /// A prompt for conversation `session`: its parts in order, the user's
     /// text first (`agents-prompt-context`, decision 6).
     Prompt {
+        id: u64,
+        session: &'a str,
+        parts: &'a [PromptPart<'a>],
+    },
+    /// A message for conversation `session`'s running turn, its parts as a
+    /// prompt's (OpenSpec change `agents-prompt-ghost-text-send-now`,
+    /// decision 4). The agent never starts a turn for it: with none
+    /// running, it answers [`Steered::PromptRequired`].
+    Steer {
         id: u64,
         session: &'a str,
         parts: &'a [PromptPart<'a>],

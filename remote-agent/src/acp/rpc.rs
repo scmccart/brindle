@@ -56,6 +56,11 @@ pub struct Cancelled {
 pub enum Purpose {
     NewSession,
     Prompt,
+    /// The queue slot's message given to the running turn (OpenSpec change
+    /// `agents-prompt-ghost-text-send-now`, decision 4): its answer decides
+    /// the slot. Awaited exactly while the slot says it is being steered,
+    /// and checkpointed, so a new core settles it on the late answer.
+    Steer,
     /// `session/resume`: continue a conversation with no replay.
     Resume,
     /// `session/load`: continue a conversation, replayed first.
@@ -132,6 +137,7 @@ impl Purpose {
             | Self::Goal { req, .. } => Some(*req),
             Self::NewSession
             | Self::Prompt
+            | Self::Steer
             | Self::Resume
             | Self::Load
             | Self::Authenticate
@@ -398,6 +404,7 @@ impl Rpc {
             Purpose::Rewind { entry, .. } => Some(*entry),
             Purpose::NewSession
             | Purpose::Prompt
+            | Purpose::Steer
             | Purpose::Resume
             | Purpose::Load
             | Purpose::Authenticate
@@ -421,6 +428,7 @@ impl Rpc {
             Purpose::Rewind { req, .. } => Some((*id, *req)),
             Purpose::NewSession
             | Purpose::Prompt
+            | Purpose::Steer
             | Purpose::Resume
             | Purpose::Load
             | Purpose::Authenticate
@@ -513,6 +521,7 @@ impl Rpc {
             }
             Purpose::NewSession
             | Purpose::Prompt
+            | Purpose::Steer
             | Purpose::Resume
             | Purpose::Load
             | Purpose::Authenticate
@@ -531,6 +540,7 @@ impl Rpc {
             Purpose::List { req, .. } => Some(*req),
             Purpose::NewSession
             | Purpose::Prompt
+            | Purpose::Steer
             | Purpose::Resume
             | Purpose::Load
             | Purpose::Authenticate
@@ -642,14 +652,32 @@ impl Rpc {
     /// `agents-shared-process`, decision 12); otherwise `None`, and no id
     /// is taken, so the prompt waits for room.
     pub fn prompt_within(&mut self, session: &str, parts: &[PromptPart<'_>], room: u64) -> Option<Vec<u8>> {
+        self.within(Purpose::Prompt, |id| Request::Prompt { id, session, parts }, room)
+    }
+
+    /// A message of `parts` for the running turn (OpenSpec change
+    /// `agents-prompt-ghost-text-send-now`, decision 5), when its line is at
+    /// most `room` bytes; otherwise `None`, and no id is taken.
+    pub fn steer_within(&mut self, session: &str, parts: &[PromptPart<'_>], room: u64) -> Option<Vec<u8>> {
+        self.within(Purpose::Steer, |id| Request::Steer { id, session, parts }, room)
+    }
+
+    /// The line `request` makes with the next id, awaited for `purpose`,
+    /// when it is at most `room` bytes.
+    fn within<'a>(&mut self, purpose: Purpose, request: impl FnOnce(u64) -> Request<'a>, room: u64) -> Option<Vec<u8>> {
         let id = self.next_id;
-        let line = self.dialect.encode(Request::Prompt { id, session, parts });
+        let line = self.dialect.encode(request(id));
         if line.len() as u64 > room {
             return None;
         }
-        let taken = self.request(Purpose::Prompt);
+        let taken = self.request(purpose);
         debug_assert_eq!(taken, id);
         Some(line)
+    }
+
+    /// Whether a message given to the running turn awaits its answer.
+    pub fn steering(&self) -> bool {
+        self.awaited(Purpose::Steer).is_some()
     }
 
     /// The request a response or error answers, which is then no longer

@@ -136,11 +136,11 @@ pub fn adopt(
 
 #[cfg(test)]
 mod tests {
-    use brindle_remote_protocol::serde_json::json;
+    use brindle_remote_protocol::serde_json::{Value, json};
     use brindle_transcript::{Continuation, Conversation, HoldReason, Slot, TurnState};
 
     use crate::acp::lines::Partial;
-    use crate::acp::reduce::Start;
+    use crate::acp::reduce::{Command, Start};
     use crate::acp::rpc::Purpose;
 
     use super::super::harness::*;
@@ -229,6 +229,137 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Event::Queue { .. }))
         );
+    }
+
+    // --- a prompt being sent now (OpenSpec change
+    // `agents-prompt-ghost-text-send-now`, decision 6) ------------------
+
+    /// Mid-turn with `next` being sent now, as the checkpoint the core
+    /// stored before it wrote the request: the agent, the running prompt's
+    /// id, and what the step wrote.
+    fn sending_now(mut agent: Agent) -> (Agent, u64, Vec<Value>) {
+        let out = agent.prompt("one");
+        let prompt = sent(&out.stdin)[0]["id"].as_u64().expect("an id");
+        agent.prompt("next");
+        let out = agent.step(Input::Command(Command::SendNow));
+        assert_eq!(out.reply, Some(Ok(())));
+        assert!(out.checkpoint.is_some(), "checkpointed before it is written");
+        (agent, prompt, sent(&out.stdin))
+    }
+
+    fn adopted(agent: &Agent, truncated: bool) -> (Agent, Output) {
+        let bytes = encode(&agent.s).expect("it fits").bytes;
+        let adopted = adopt(&bytes, truncated, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
+        assert_eq!(adopted.restored, Ok(()));
+        (Agent::with(adopted.session, agent.now), adopted.output)
+    }
+
+    fn users(agent: &Agent) -> Vec<String> {
+        entries(&agent.s)
+            .into_iter()
+            .filter_map(|entry| if let Entry::User { text, .. } = entry { Some(text) } else { None })
+            .collect()
+    }
+
+    /// Spec "A restart mid-steer": the new core settles the message on the
+    /// answer, as the old one would, and never sends it on its own.
+    #[test]
+    fn a_core_restarted_mid_steer_settles_it_on_the_answer() {
+        let (agent, prompt, steer) = sending_now(Agent::steerable());
+        assert_eq!(steer[0]["method"], "_session/steering");
+        let steer = steer[0]["id"].as_u64().expect("an id");
+        let restart = || {
+            let (new, output) = adopted(&agent, false);
+            assert_eq!(new.s, agent.s);
+            assert!(output.stdin.is_empty() && output.events.is_empty(), "adopting sends nothing");
+            new
+        };
+
+        let mut new = restart();
+        let out = new.feed(&result(steer, json!({"outcome": "injected"})));
+        assert!(out.stdin.is_empty());
+        assert_eq!((users(&new), new.s.transcript.slot()), (vec!["one".into(), "next".into()], &Slot::Empty));
+        // The answer applied is checkpointed: another restart adds nothing.
+        assert!(out.checkpoint.is_some());
+        let (mut again, _) = adopted(&new, false);
+        let out = again.feed(&result(steer, json!({"outcome": "injected"})));
+        assert!(out.events.is_empty(), "already answered");
+        assert_eq!(users(&again), ["one", "next"]);
+
+        let mut new = restart();
+        new.feed(&result(prompt, json!({"stopReason": "end_turn"})));
+        let out = new.feed(&result(steer, json!({"outcome": "promptRequired"})));
+        assert_eq!(sent(&out.stdin)[0]["method"], "session/prompt");
+        assert_eq!(users(&new), ["one", "next"]);
+
+        let mut new = restart();
+        new.feed(&result(steer, json!({"outcome": "later"})));
+        assert_eq!(*new.s.transcript.slot(), Slot::held("next", HoldReason::Unconfirmed));
+    }
+
+    /// Spec "The answer lost".
+    #[test]
+    fn a_core_that_lost_the_answer_holds_it_saying_the_agent_may_have_it() {
+        let (agent, _, _) = sending_now(Agent::steerable());
+        let (new, output) = adopted(&agent, true);
+        assert_eq!(*new.s.transcript.slot(), Slot::held("next", HoldReason::OutputLost));
+        let written = sent(&output.stdin);
+        assert!(written.iter().all(|line| line["method"] == "session/cancel"), "the message isn't sent: {written:?}");
+        assert!(!new.s.rpc.steering());
+        let said = entries(&new.s).into_iter().any(|entry| {
+            matches!(entry, Entry::Notice { text, .. } if text.ends_with("it may have received the message"))
+        });
+        assert!(said);
+    }
+
+    /// A core restarted while the turn stops for the message sends it at
+    /// the turn's end, and holds it when that end was lost.
+    #[test]
+    fn a_core_restarted_mid_stop_sends_it_at_the_turns_end() {
+        let (agent, prompt, written) = sending_now(Agent::ready());
+        assert_eq!(written[0]["method"], "session/cancel");
+        let (mut new, output) = adopted(&agent, false);
+        assert_eq!(new.s, agent.s);
+        assert!(output.stdin.is_empty());
+        let out = new.feed(&result(prompt, json!({"stopReason": "cancelled"})));
+        assert_eq!(sent(&out.stdin)[0]["params"]["prompt"][0]["text"], "next");
+        assert_eq!(users(&new), ["one", "next"]);
+
+        let (new, _) = adopted(&agent, true);
+        assert_eq!(*new.s.transcript.slot(), Slot::held("next", HoldReason::OutputLost));
+        assert_eq!(users(&new), ["one"]);
+    }
+
+    /// A slot no answer would settle, and an answer that would settle no
+    /// slot, are states this core never writes.
+    #[test]
+    fn a_checkpoint_whose_slot_and_steer_disagree_doesnt_read() {
+        let (agent, _, _) = sending_now(Agent::steerable());
+        let (state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert_eq!(state["rpc"]["outgoing"].as_array().map(Vec::len), Some(2));
+        assert_eq!(state["rpc"]["outgoing"][1][1], "steer");
+        let bad = |change: &dyn Fn(&mut Value)| {
+            let mut state = state.clone();
+            change(&mut state);
+            decode(&rebuild(&state, &partial), agent.now)
+        };
+        let steer = Err(Unreadable::Field { name: "steer" });
+        assert_eq!(bad(&|state| { state["rpc"]["outgoing"].as_array_mut().expect("a list").pop(); }), steer);
+        assert_eq!(
+            bad(&|state| {
+                let outgoing = state["rpc"]["outgoing"].as_array_mut().expect("a list");
+                outgoing.insert(1, json!([1, "steer"]));
+            }),
+            steer
+        );
+        assert_eq!(
+            bad(&|state| {
+                let log = state["log"].as_array_mut().expect("a log");
+                log.retain(|event| event["event"] != "queue");
+            }),
+            steer
+        );
+        assert_eq!(bad(&|state| state["rpc"]["outgoing"][1] = json!([9, "steer", 1])), Err(Unreadable::Field { name: "outgoing" }));
     }
 
     #[test]

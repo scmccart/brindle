@@ -196,14 +196,16 @@ pub enum ReplayEnd {
 }
 
 /// What `initialize` said that the agent's ready state and conversation
-/// carry: its name and version, what it offers for continuing, and whether
-/// it takes a conversation's title (`agents-session-info`, decision 8).
+/// carry: its name and version, what it offers for continuing, whether it
+/// takes a conversation's title (`agents-session-info`, decision 8), and
+/// whether it takes a message into its running turn (`agents-prompt-ghost-text-send-now`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Greeting {
     pub name: Option<String>,
     pub version: Option<String>,
     pub continuation: Continuation,
     pub retitle: bool,
+    pub steering: bool,
 }
 
 /// How a continue goes on once the new agent has answered `initialize`
@@ -374,7 +376,7 @@ impl Step<'_> {
                 | AgentState::Choosing { .. } => {}
             }
         } else {
-            self.hold_waiting(HoldReason::AgentStopped);
+            self.hold_unsent(HoldReason::AgentStopped);
             if self.running() {
                 self.s.process.run = None;
                 self.turn(TurnState::failed("the agent exited"));
@@ -516,7 +518,7 @@ impl Step<'_> {
         // A permission asked during a muted load left the turn blocked.
         self.unblock();
         self.clear_lists();
-        self.hold_waiting(HoldReason::AgentStopped);
+        self.hold_unsent(HoldReason::AgentStopped);
         if clearing {
             self.notice(NoticeLevel::Error, NoticeWeight::Normal, clear::not_cleared_notice(&message));
         } else {
@@ -545,6 +547,9 @@ impl Step<'_> {
             });
         }
         self.drop_list(why);
+        // A message given to its turn is never answered about (OpenSpec
+        // change `agents-prompt-ghost-text-send-now`, decision 6).
+        self.steer_unanswered(HoldReason::AgentStopped);
         // Its commands end with it (`agents-client-terminals` decision 5).
         self.end_terminals(match closing {
             Closing::Gone => false,
@@ -585,7 +590,7 @@ impl Step<'_> {
         self.s.phase = Phase::Broken;
         self.clear_lists();
         self.s.process.run = None;
-        self.hold_waiting(HoldReason::AgentStopped);
+        self.hold_unsent(HoldReason::AgentStopped);
         if self.running() {
             self.turn(TurnState::failed("ACP handling failed"));
         }
@@ -635,6 +640,7 @@ impl Step<'_> {
             version,
             continuation: initialized.continuation,
             retitle: initialized.retitle,
+            steering: initialized.steering,
         };
         self.s.lists = initialized.lists;
         self.s.prompts = initialized.prompts;
@@ -1159,14 +1165,13 @@ impl Step<'_> {
         self.agent(AgentState::Ready {
             name: greeting.name,
             version: greeting.version,
-            steering: false,
+            steering: greeting.steering,
         });
         self.mark(Moment::Started);
         // A continued conversation shows its limits before its first
         // prompt (`agents-usage-codex`, decision 4).
         self.ask_read();
-        if let Slot::Waiting { text, attachments } = self.s.transcript.slot() {
-            let (text, attachments) = (text.clone(), attachments.clone());
+        if let Some((text, attachments)) = self.unsent() {
             self.emit(Event::Queue { slot: Slot::Empty });
             self.mark(Moment::QueueChanged);
             self.send_prompt(text, attachments);
@@ -1174,17 +1179,18 @@ impl Step<'_> {
     }
 
     /// What `initialize` said, as the log has it once the agent is ready:
-    /// its name and version, and what its conversation offers.
+    /// its name and version, whether it takes steering, and what its
+    /// conversation offers.
     pub(super) fn greeting_now(&self) -> Greeting {
-        let (name, version) = match self.s.transcript.agent() {
-            AgentState::Ready { name, version, .. } => (name.clone(), version.clone()),
+        let (name, version, steering) = match self.s.transcript.agent() {
+            AgentState::Ready { name, version, steering } => (name.clone(), version.clone(), *steering),
             AgentState::Starting { .. }
             | AgentState::LoginRequired { .. }
             | AgentState::LoggingIn { .. }
             | AgentState::Failed { .. }
             | AgentState::Exited { .. }
             | AgentState::Lost { .. }
-            | AgentState::Choosing { .. } => (None, None),
+            | AgentState::Choosing { .. } => (None, None, false),
         };
         let (continuation, retitle) = self
             .s
@@ -1198,6 +1204,7 @@ impl Step<'_> {
             version,
             continuation,
             retitle,
+            steering,
         }
     }
 }

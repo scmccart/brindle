@@ -1300,6 +1300,14 @@ pub(super) fn offers_clear(protocol: u32) -> bool {
 }
 
 /// Whether a connection that negotiated `protocol` is told the core takes
+/// `AGENT_SEND_NOW` (`WELCOME`'s `send_now`, OpenSpec change
+/// `agents-prompt-ghost-text-send-now`, decision 7): only on
+/// [`AGENT_PROTOCOL`] and later.
+pub(super) fn offers_send_now(protocol: u32) -> bool {
+    protocol >= AGENT_PROTOCOL
+}
+
+/// Whether a connection that negotiated `protocol` is told the core takes
 /// `AGENT_REWIND`, `AGENT_FORK`, `AGENT_ARCHIVE` and `AGENT_RENAME`
 /// (`WELCOME`'s `manage`, OpenSpec change `agents-air-session-management`,
 /// decision 13): only on [`AGENT_PROTOCOL`] and later.
@@ -3451,6 +3459,7 @@ mod tests {
         assert_eq!((1..=4).map(|protocol| offers_usage(protocol, true)).collect::<Vec<_>>(), [false, false, false, true]);
         assert!(!offers_usage(4, false), "a core with no ledger offers none");
         assert_eq!((1..=4).map(offers_clear).collect::<Vec<_>>(), [false, false, false, true]);
+        assert_eq!((1..=4).map(offers_send_now).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!((1..=4).map(offers_manage).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!((1..=4).map(offers_background).collect::<Vec<_>>(), [false, false, false, true]);
     }

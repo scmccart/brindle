@@ -161,6 +161,12 @@ impl Agent {
             self.s.rpc.waiting_entries(crate::acp::rpc::Ask::Question),
             "the log's waiting questions aren't the ones awaited"
         );
+        assert_eq!(
+            matches!(self.s.transcript.slot(), Slot::Sending { how: SendingHow::Steering, .. }),
+            self.s.rpc.steering(),
+            "a message is with the agent exactly while its answer is awaited: {:?}",
+            self.s.transcript.slot()
+        );
         if matches!(
             self.s.phase,
             Phase::Restarting { .. } | Phase::Refused | Phase::Broken | Phase::Exited | Phase::Lost

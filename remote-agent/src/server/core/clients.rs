@@ -218,9 +218,7 @@ impl<L: EventLoop> Core<L> {
                 quota: policy::offers_quota(protocol),
                 git: policy::offers_git(protocol),
                 home: policy::home_said(protocol, home, platform::pty::PATH_STYLE),
-                // Set once the core can do it (tasks 2.3 to 2.6 of
-                // `agents-prompt-ghost-text-send-now`).
-                send_now: false,
+                send_now: policy::offers_send_now(protocol),
             }),
         );
         let ClientOptions {
@@ -401,10 +399,8 @@ impl<L: EventLoop> Core<L> {
             ToCore::AgentResend(request) => {
                 self.client_agent_command(client, AgentCommand::resend(request))
             }
-            // No client sends it while the WELCOME doesn't offer it.
             ToCore::AgentSendNow(request) => {
-                let message = format!("session {}: AGENT_SEND_NOW isn't offered", request.session);
-                self.send_client(client, error(Some(request.req), Some(request.session), message))
+                self.client_agent_command(client, AgentCommand::send_now(request))
             }
             ToCore::AgentRestart(restart) => self.client_agent_restart(client, restart),
             ToCore::AgentLogin(login) => {

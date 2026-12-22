@@ -1,6 +1,6 @@
 use brindle_transcript::{
     AgentTurn, Attachment, Entry, EntryId, Event, Failure as FailureRecord, HoldReason, LimitHit, MAX_ATTACHMENTS, NoticeLevel,
-    NoticeWeight, QuestionOutcome, Severity, Slot, StopReason, TurnState, clean,
+    NoticeWeight, QuestionOutcome, SendingHow, Severity, Slot, StopReason, TurnState, clean,
 };
 
 use crate::acp::air::AirRecord;
@@ -63,7 +63,9 @@ impl Step<'_> {
 
     /// The prompt's answer ends the turn: a waiting prompt is sent after
     /// `end_turn` with the agent ready, and held after any other ending
-    /// (decision 10).
+    /// (decision 10). One the turn was stopped for is sent after any ending
+    /// (OpenSpec change `agents-prompt-ghost-text-send-now`, decision 4);
+    /// one given to the turn waits for the agent's answer about it.
     pub(super) fn end_turn(&mut self, ending: Ending) {
         self.s.process.run = None;
         // For the process's quota watch (`agents-quota-status`, decision
@@ -74,15 +76,12 @@ impl Step<'_> {
         self.ask_read();
         let cancelling = *self.s.transcript.turn() == TurnState::Cancelling;
         let ready = self.readiness().is_ok();
-        let waiting = match self.s.transcript.slot() {
-            Slot::Waiting { text, attachments } => Some((text.clone(), attachments.clone())),
-            Slot::Empty | Slot::Held { .. } | Slot::Sending { .. } => None,
-        };
         // A clear waiting for this end keeps a waiting prompt for the new
         // conversation (`agents-clear-rename`, decision 3).
         let clearing = self.s.pending_clear;
-        let sends = ready && !clearing && matches!(ending, Ending::Stop(StopReason::EndTurn));
-        if let Some((text, attachments)) = waiting {
+        let ended = self.stopping() || matches!(ending, Ending::Stop(StopReason::EndTurn));
+        let sends = ready && !clearing && ended;
+        if let Some((text, attachments)) = self.unsent() {
             if sends {
                 self.turn(ending.state());
                 self.emit(Event::Queue { slot: Slot::Empty });
@@ -91,7 +90,7 @@ impl Step<'_> {
                 return;
             }
             if !clearing {
-                self.hold_waiting(hold_reason(&ending, cancelling));
+                self.hold_unsent(hold_reason(&ending, cancelling));
             }
         }
         self.turn(ending.state());
@@ -111,21 +110,7 @@ impl Step<'_> {
         if self.s.transcript.suggestion().is_some() {
             self.emit(Event::Suggested { text: None });
         }
-        // The parts are built at send time (OpenSpec change
-        // `agents-prompt-context`, decision 6): a queued prompt may go long
-        // after it was attached, to another agent than the one it was
-        // queued for.
-        let (parts, missing) = attach::parts(
-            &text,
-            &attachments,
-            attach::Read {
-                texts: &self.s.texts,
-                images: &self.s.images,
-            },
-            &self.s.store,
-            &self.s.cwd,
-            self.s.prompts,
-        );
+        let (parts, missing) = self.parts_now(&text, &attachments);
         // A prompt whose line wouldn't fit what its process has room for
         // waits in the slot, its turn not running, until a later step has
         // room (OpenSpec change `agents-shared-process`, decision 12).
@@ -138,12 +123,7 @@ impl Step<'_> {
             return;
         };
         self.add_prompt(&text, attachments);
-        for what in missing {
-            self.notice(
-                NoticeLevel::Warning, NoticeWeight::Normal,
-                format!("{what} is no longer kept, so the prompt went without it"),
-            );
-        }
+        self.went_without(missing);
         // A prompt is no run the agent's chunks extend.
         self.s.process.run = None;
         self.turn(TurnState::Working);
@@ -151,6 +131,35 @@ impl Step<'_> {
         // For the process's quota watch (`agents-quota-status`, decision 4).
         self.out.turn_began = true;
         self.mark(Moment::BeforeRequest);
+    }
+
+    /// A prompt's `text` and `attachments` as the parts the agent takes, and
+    /// what of them is no longer kept. Built at send time (OpenSpec change
+    /// `agents-prompt-context`, decision 6): a queued prompt may go long
+    /// after it was attached, to another agent than the one it was queued
+    /// for.
+    pub(super) fn parts_now(&self, text: &str, attachments: &[Attachment]) -> (Vec<attach::Part>, Vec<String>) {
+        attach::parts(
+            text,
+            attachments,
+            attach::Read {
+                texts: &self.s.texts,
+                images: &self.s.images,
+            },
+            &self.s.store,
+            &self.s.cwd,
+            self.s.prompts,
+        )
+    }
+
+    /// Says which attachments a prompt just sent had to leave out.
+    pub(super) fn went_without(&mut self, missing: Vec<String>) {
+        for what in missing {
+            self.notice(
+                NoticeLevel::Warning, NoticeWeight::Normal,
+                format!("{what} is no longer kept, so the prompt went without it"),
+            );
+        }
     }
 
     pub(super) fn prompt(&mut self, text: &str, attachments: Vec<Attachment>) -> Result<(), Refused> {
@@ -173,7 +182,11 @@ impl Step<'_> {
             return Err(Refused::TooLong { len: text.len() });
         }
         let attachments = attach::cleaned(attachments)?;
-        if !early && !self.holds_prompts() {
+        // A message given to a turn that ended first is still the agent's to
+        // answer about, and keeps its place (OpenSpec change
+        // `agents-prompt-ghost-text-send-now`, decision 4).
+        let sending = matches!(self.s.transcript.slot(), Slot::Sending { .. });
+        if !early && !sending && !self.holds_prompts() {
             // A held prompt stays held, untouched (decision 10).
             self.send_prompt(text, attachments);
             return Ok(());
@@ -231,7 +244,10 @@ impl Step<'_> {
     pub(super) fn unqueue(&mut self) -> Result<(), Refused> {
         match self.s.transcript.slot() {
             Slot::Empty => Err(Refused::NothingQueued),
-            Slot::Waiting { .. } | Slot::Held { .. } | Slot::Sending { .. } => {
+            Slot::Sending { how: SendingHow::Steering, .. } => self.discard_steered(),
+            // One the turn is being stopped for hasn't gone anywhere: the
+            // turn still stops.
+            Slot::Waiting { .. } | Slot::Held { .. } | Slot::Sending { how: SendingHow::Stopping, .. } => {
                 self.emit(Event::Queue { slot: Slot::Empty });
                 self.mark(Moment::QueueChanged);
                 Ok(())
@@ -270,6 +286,11 @@ impl Step<'_> {
     /// The agent's own turn (`agents-form-elicitation`, decision 14) is
     /// stopped the same way, with no prompt in flight: it is `stopping`
     /// until the agent says it is idle. A second stop changes nothing.
+    ///
+    /// A prompt being sent isn't held (OpenSpec change
+    /// `agents-prompt-ghost-text-send-now`, decision 4): this is how one
+    /// goes after stopping the turn, and one given to the turn is the
+    /// agent's to answer about.
     pub(super) fn cancel(&mut self) {
         if let Phase::LoggingIn { login, .. } = &self.s.phase {
             let login = login.clone();
@@ -290,7 +311,9 @@ impl Step<'_> {
         if !prompts && !own {
             return;
         }
-        self.hold_waiting(HoldReason::Cancelled);
+        if matches!(self.s.transcript.slot(), Slot::Waiting { .. }) {
+            self.hold_unsent(HoldReason::Cancelled);
+        }
         self.out.stdin.extend(
             self.s
                 .rpc
@@ -359,13 +382,14 @@ impl Step<'_> {
     /// agent ready and no clear waiting (decision 14): at the agent's own
     /// turn's end, or when the last request waiting on a person with no
     /// prompt out is answered, or a rewind's answer
-    /// (`agents-air-session-management`, decision 4).
+    /// (`agents-air-session-management`, decision 4). So is one the agent's
+    /// own turn was stopped for (`agents-prompt-ghost-text-send-now`,
+    /// decision 4).
     pub(super) fn send_waiting(&mut self) {
         if self.holds_prompts() || self.s.pending_clear || self.readiness().is_err() {
             return;
         }
-        if let Slot::Waiting { text, attachments } = self.s.transcript.slot() {
-            let (text, attachments) = (text.clone(), attachments.clone());
+        if let Some((text, attachments)) = self.unsent() {
             self.emit(Event::Queue { slot: Slot::Empty });
             self.mark(Moment::QueueChanged);
             self.send_prompt(text, attachments);
