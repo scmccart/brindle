@@ -19,7 +19,7 @@
 ## 4. Docs and integration
 
 - [x] 4.1 Rewrite `ui/README.md`'s "Gallery" section for the layout, `--page` and how a check names its page, and update `docs/code-map.md`'s `brindle-ui` entry and `.agents/rules/ui.md`. Verify that the README's commands run as written under `scripts/with-xvfb`.
-- [ ] 4.2 Ask the brindle-windows session to run `--check` on Windows, where the pointer checks run; verify that every check is `ok`.
+- [x] 4.2 Ask the brindle-windows session to run `--check` on Windows, where the pointer checks run; verify that every check is `ok`.
 - [x] 4.3 Add a manual check to `docs/manual-checks/README.md`: browse the gallery with the pointer and keys, collapse to icons, narrow the window to get the sheet, and use ctrl-shift-b. Verify that the entry names its steps and expected results.
 
 ## 5. Review fixes
