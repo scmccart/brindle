@@ -5,8 +5,6 @@
 //! Pure: the plans in, what the block draws out. The parts are built when
 //! the plans change, at absorb, never in `render` (`process R14`).
 
-use std::sync::Arc;
-
 use brindle_ui::{Inline, PlanStatus, RichBlock};
 
 use crate::agent::markdown::{self, Part};
@@ -79,7 +77,7 @@ fn rendered(text: &str) -> (Vec<Part>, bool) {
         Ok(parts) => (parts, false),
         Err(_) => {
             let block = RichBlock::Paragraph(Inline::plain(text.to_string()));
-            (vec![Part { range: 0..text.len(), block: Arc::new(block), continues: false }], true)
+            (vec![Part::plain(0..text.len(), block)], true)
         }
     }
 }

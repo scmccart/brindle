@@ -21,6 +21,7 @@ use brindle_ui::{
 use gpui::SharedString;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 
+use crate::agent::table_copy::{Align, CellItem, SourceCell, SourceTable, Wrap};
 use crate::agent::transcript::Citation;
 use crate::links::{self, Plan, Refusal};
 
@@ -58,6 +59,20 @@ pub struct Part {
     pub range: Range<usize>,
     pub block: Arc<RichBlock>,
     pub continues: bool,
+    /// For each table the part draws as a grid, in document order and
+    /// nested ones included, its range in the source (OpenSpec change
+    /// `agents-table-copy`, decision 1): the `index`-th table a response
+    /// names is `tables[index]`. Each part of a split table holds the
+    /// whole table's range, not its run's.
+    pub tables: Vec<Range<usize>>,
+}
+
+impl Part {
+    /// A part of one block that draws no table, and doesn't continue the
+    /// part before it.
+    pub fn plain(range: Range<usize>, block: RichBlock) -> Self {
+        Self { range, block: Arc::new(block), continues: false, tables: Vec::new() }
+    }
 }
 
 /// `source` as Markdown, one part per top-level block in order, a top-level
@@ -147,16 +162,16 @@ pub fn render_cited(source: &str, citations: &[Citation]) -> Vec<Part> {
     }
     if !first.is_empty() {
         let inline = first.into_iter().fold(Inline::default(), |inline, chip| chip.onto(inline));
-        parts.insert(0, Part { range: 0..0, block: Arc::new(RichBlock::Paragraph(inline)), continues: false });
+        parts.insert(0, Part::plain(0..0, RichBlock::Paragraph(inline)));
     }
     // Chips planned for an inline the walk didn't build (never): last.
     if !left.is_empty() {
         let inline = left.into_iter().fold(Inline::default(), |inline, chip| chip.onto(inline));
         let end = source.len();
-        parts.push(Part { range: end..end, block: Arc::new(RichBlock::Paragraph(inline)), continues: false });
+        parts.push(Part::plain(end..end, RichBlock::Paragraph(inline)));
     }
     if parts.is_empty() {
-        parts.push(Part { range: 0..source.len(), block: Arc::new(RichBlock::Paragraph(Inline::default())), continues: false });
+        parts.push(Part::plain(0..source.len(), RichBlock::Paragraph(Inline::default())));
     }
     parts
 }
@@ -357,6 +372,9 @@ struct Walk<'a> {
     /// The chips still to attach, each with the start of the inline it
     /// goes at the end of ([`render_cited`]).
     plan: Vec<(usize, Chip)>,
+    /// The range of each table drawn as a grid since the last part was
+    /// made, for [`Part::tables`].
+    grids: Vec<Range<usize>>,
 }
 
 fn heading_level(level: pulldown_cmark::HeadingLevel) -> HeadingLevel {
@@ -429,6 +447,7 @@ impl<'a> Walk<'a> {
             targets: HashMap::new(),
             starts: Vec::new(),
             plan: Vec::new(),
+            grids: Vec::new(),
         }
     }
 
@@ -578,6 +597,7 @@ impl<'a> Walk<'a> {
                     self.emit(RichBlock::Code(Code::new(None, text)));
                     self.wide_table = 1;
                 } else {
+                    self.grids.push(range);
                     let columns = aligns.iter().map(column_align).collect();
                     self.leaf = Some(Leaf::Table(TableBuf { columns, ..TableBuf::default() }));
                 }
@@ -827,7 +847,10 @@ impl<'a> Walk<'a> {
                         RichBlock::Table(Table::new(columns.clone(), head.clone(), run).with_piece(piece))
                     });
                     let pieces: Vec<RichBlock> = pieces.collect();
-                    self.push_runs(&bounds, pieces);
+                    // Each piece names the whole table.
+                    let whole: Vec<Range<usize>> = self.grids.pop().into_iter().collect();
+                    let tables = vec![whole; pieces.len()];
+                    self.push_runs(&bounds, pieces, tables);
                     return;
                 }
                 None => RichBlock::Table(Table::new(table.columns, table.head, table.rows)),
@@ -852,13 +875,21 @@ impl<'a> Walk<'a> {
         bounds.windows(2).all(|pair| pair[0] < pair[1]).then_some(bounds)
     }
 
-    /// One part per run, the top-level block's range cut at `bounds`.
-    fn push_runs(&mut self, bounds: &[usize], blocks: Vec<RichBlock>) {
+    /// One part per run, the top-level block's range cut at `bounds`, each
+    /// with its `tables`.
+    fn push_runs(&mut self, bounds: &[usize], blocks: Vec<RichBlock>, tables: Vec<Vec<Range<usize>>>) {
         self.top = None;
-        for (k, block) in blocks.into_iter().enumerate() {
+        for (k, (block, tables)) in blocks.into_iter().zip(tables).enumerate() {
             let range = bounds[k]..bounds[k + 1];
-            self.parts.push(Part { range, block: Arc::new(block), continues: k > 0 });
+            self.parts.push(Part { range, block: Arc::new(block), continues: k > 0, tables });
         }
+    }
+
+    /// The tables made since the last part that start before `end`, which
+    /// are the ones of a list's runs before it.
+    fn tables_before(&mut self, end: usize) -> Vec<Range<usize>> {
+        let at = self.grids.partition_point(|table| table.start < end);
+        self.grids.drain(..at).collect()
     }
 
     fn close_frame(&mut self, frame: Frame) {
@@ -877,7 +908,11 @@ impl<'a> Walk<'a> {
                         RichBlock::List { kind, items: items.by_ref().take(LIST_ITEMS).collect() }
                     });
                     let runs: Vec<RichBlock> = runs.collect();
-                    self.push_runs(&bounds, runs);
+                    let last = runs.len().saturating_sub(1);
+                    let tables = (0..runs.len())
+                        .map(|k| if k == last { std::mem::take(&mut self.grids) } else { self.tables_before(bounds[k + 1]) })
+                        .collect();
+                    self.push_runs(&bounds, runs, tables);
                 }
                 None => self.emit(RichBlock::List { kind, items }),
             },
@@ -899,7 +934,8 @@ impl<'a> Walk<'a> {
             Some(Frame::List { items, .. }) => items.push(ListItem { task: None, blocks: vec![block] }),
             None => {
                 let range = self.top.take().unwrap_or_else(|| self.last.clone());
-                self.parts.push(Part { range, block: Arc::new(block), continues: false });
+                let tables = std::mem::take(&mut self.grids);
+                self.parts.push(Part { range, block: Arc::new(block), continues: false, tables });
             }
         }
     }
@@ -912,7 +948,7 @@ impl<'a> Walk<'a> {
         }
         if self.parts.is_empty() {
             let block = RichBlock::Paragraph(Inline::default());
-            self.parts.push(Part { range: 0..self.source.len(), block: Arc::new(block), continues: false });
+            self.parts.push(Part::plain(0..self.source.len(), block));
         }
         self.parts
     }
@@ -1124,16 +1160,156 @@ pub fn code_count(block: &RichBlock) -> usize {
     }
 }
 
+/// Whether `html`, an inline HTML event of a table cell, is a bare line
+/// break: `<br>`, `<br/>` or `<br />`, in any case.
+fn is_break(html: &str) -> bool {
+    ["<br>", "<br/>", "<br />"].iter().any(|tag| html.eq_ignore_ascii_case(tag))
+}
+
+/// The table whose start in `source` is `range` (a [`Part::tables`] entry),
+/// read cell by cell for [`crate::agent::table_copy`]: each cell's source as
+/// written and its content. `None` when no table starts there, as when the
+/// source isn't the text the range came from. Parsed whole, so a table in a
+/// quote or a list reads as it does there; run when a copy is asked for,
+/// never while drawing (`process R14`).
+pub fn table_at(source: &str, range: Range<usize>) -> Option<SourceTable> {
+    let mut events = Parser::new_ext(source, options()).into_offset_iter();
+    let aligns = loop {
+        match events.next()? {
+            (Event::Start(Tag::Table(aligns)), at) if at == range => break aligns,
+            // Pulldown's own event type: any other event is not the table.
+            _ => {}
+        }
+    };
+    let mut table = SourceTable { aligns: aligns.iter().map(table_align).collect(), head: Vec::new(), rows: Vec::new() };
+    let mut head = false;
+    let mut row: Vec<SourceCell> = Vec::new();
+    let mut cell: Option<SourceCell> = None;
+    // The alternative text of the image being read, and how deep in it;
+    // how deep in the outermost link.
+    let mut image: Option<(String, usize)> = None;
+    let mut link = 0usize;
+    for (event, at) in events {
+        if let Some((alt, depth)) = &mut image {
+            let done = match event {
+                Event::Start(Tag::Image { .. }) => {
+                    *depth += 1;
+                    false
+                }
+                Event::End(TagEnd::Image) => {
+                    *depth -= 1;
+                    *depth == 0
+                }
+                Event::Text(text) | Event::Code(text) | Event::InlineHtml(text) | Event::Html(text) => {
+                    alt.push_str(&text);
+                    false
+                }
+                Event::SoftBreak | Event::HardBreak => {
+                    alt.push(' ');
+                    false
+                }
+                Event::Start(_)
+                | Event::End(_)
+                | Event::InlineMath(_)
+                | Event::DisplayMath(_)
+                | Event::FootnoteReference(_)
+                | Event::Rule
+                | Event::TaskListMarker(_) => false,
+            };
+            if done && let Some((alt, _)) = image.take() {
+                cell.iter_mut().for_each(|cell| cell.items.push(CellItem::Text(alt.clone())));
+            }
+            continue;
+        }
+        match event {
+            Event::End(TagEnd::Table) => break,
+            Event::Start(Tag::TableHead) => head = true,
+            Event::End(TagEnd::TableHead) => {
+                table.head = std::mem::take(&mut row);
+                head = false;
+            }
+            Event::Start(Tag::TableRow) => row.clear(),
+            Event::End(TagEnd::TableRow) => {
+                if !head {
+                    table.rows.push(std::mem::take(&mut row));
+                }
+            }
+            Event::Start(Tag::TableCell) => {
+                let source = source.get(at).unwrap_or_default().trim();
+                cell = Some(SourceCell { source: source.to_string(), items: Vec::new() });
+                link = 0;
+            }
+            Event::End(TagEnd::TableCell) => row.extend(cell.take()),
+            Event::Start(Tag::Image { .. }) => image = Some((String::new(), 1)),
+            Event::Start(Tag::Link { link_type, dest_url, .. }) => {
+                link += 1;
+                if link == 1 {
+                    let target = link_target(link_type, &dest_url);
+                    cell.iter_mut().for_each(|cell| cell.items.push(CellItem::Start(Wrap::Link(target.clone()))));
+                }
+            }
+            Event::End(TagEnd::Link) => {
+                if link == 1 {
+                    cell.iter_mut().for_each(|cell| cell.items.push(CellItem::End));
+                }
+                link = link.saturating_sub(1);
+            }
+            Event::Start(Tag::Emphasis) => cell.iter_mut().for_each(|cell| cell.items.push(CellItem::Start(Wrap::Emphasis))),
+            Event::Start(Tag::Strong) => cell.iter_mut().for_each(|cell| cell.items.push(CellItem::Start(Wrap::Strong))),
+            Event::Start(Tag::Strikethrough) => cell.iter_mut().for_each(|cell| cell.items.push(CellItem::Start(Wrap::Strike))),
+            Event::End(TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough) => {
+                cell.iter_mut().for_each(|cell| cell.items.push(CellItem::End));
+            }
+            Event::Text(text) => cell.iter_mut().for_each(|cell| cell.items.push(CellItem::Text(text.to_string()))),
+            Event::Code(text) => cell.iter_mut().for_each(|cell| cell.items.push(CellItem::Code(text.to_string()))),
+            Event::SoftBreak => cell.iter_mut().for_each(|cell| cell.items.push(CellItem::Text(" ".into()))),
+            Event::HardBreak => cell.iter_mut().for_each(|cell| cell.items.push(CellItem::Break)),
+            Event::InlineHtml(html) | Event::Html(html) => cell.iter_mut().for_each(|cell| {
+                cell.items.push(if is_break(&html) { CellItem::Break } else { CellItem::Text(html.to_string()) });
+            }),
+            // Never produced under these options; read as written.
+            Event::InlineMath(_) | Event::DisplayMath(_) | Event::FootnoteReference(_) => {
+                let written = source.get(at).unwrap_or_default().to_string();
+                cell.iter_mut().for_each(|cell| cell.items.push(CellItem::Text(written.clone())));
+            }
+            Event::Start(_) | Event::End(_) | Event::Rule | Event::TaskListMarker(_) => {}
+        }
+    }
+    Some(table)
+}
+
+fn table_align(align: &Alignment) -> Align {
+    match align {
+        Alignment::None => Align::Unset,
+        Alignment::Left => Align::Left,
+        Alignment::Center => Align::Center,
+        Alignment::Right => Align::Right,
+    }
+}
+
+/// How many tables with copy buttons `block` draws, at any depth: the
+/// whole tables and first pieces, which have the header.
+pub fn table_count(block: &RichBlock) -> usize {
+    match block {
+        RichBlock::Table(table) => usize::from(table.piece().edges().head),
+        RichBlock::List { items, .. } => items.iter().flat_map(|item| &item.blocks).map(table_count).sum(),
+        RichBlock::Quote(blocks) => blocks.iter().map(table_count).sum(),
+        RichBlock::Paragraph(_) | RichBlock::Heading { .. } | RichBlock::Code(_) | RichBlock::Rule => 0,
+    }
+}
+
 /// Where a rendered part sits in the dump's numbering (`--- block`, `---
 /// link` and `--- citation` lines' `part=P`, and a pointer step's
 /// `N.P.K`): its group, the parts of a long table or list being one group
-/// as the dump prints them, and how many code blocks, links, citations and
-/// selectable texts (OpenSpec change `agents-chat-selection`) the group's
-/// earlier parts hold, which its own are counted on from.
+/// as the dump prints them, and how many code blocks, tables with copy
+/// buttons, links, citations and selectable texts (OpenSpec change
+/// `agents-chat-selection`) the group's earlier parts hold, which its own
+/// are counted on from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PartPlace {
     pub group: usize,
     pub codes: usize,
+    pub tables: usize,
     pub links: usize,
     pub citations: usize,
     pub texts: usize,
@@ -1148,6 +1324,7 @@ pub fn part_places(parts: &[Part]) -> Vec<PartPlace> {
             Some((last, place)) if part.continues => PartPlace {
                 group: place.group,
                 codes: place.codes + code_count(&last.block),
+                tables: place.tables + table_count(&last.block),
                 links: place.links + block_links(&last.block).len(),
                 citations: place.citations + block_citations(&last.block).len(),
                 texts: place.texts + brindle_ui::text_leaves([last.block.as_ref()]).len(),
@@ -1336,7 +1513,7 @@ mod tests {
             let parts = render(source);
             assert_eq!(
                 parts,
-                [Part { range: 0..source.len(), block: Arc::new(RichBlock::Paragraph(Inline::default())), continues: false }]
+                [Part::plain(0..source.len(), RichBlock::Paragraph(Inline::default()))]
             );
         }
     }
@@ -1871,7 +2048,16 @@ mod tests {
         for end in ends {
             let parts = render(&whole_text[..end]);
             let kept = parts.len().saturating_sub(2);
-            assert_eq!(parts[..kept], whole[..kept], "the prefix to {end}");
+            // What a part draws is as it was; its table's range, which every
+            // piece holds whole, moves with the table's end
+            // (`agents-table-copy`, decision 1).
+            let drawn = |parts: &[Part]| -> Vec<(Range<usize>, Arc<RichBlock>, bool)> {
+                parts.iter().map(|part| (part.range.clone(), part.block.clone(), part.continues)).collect()
+            };
+            assert_eq!(drawn(&parts[..kept]), drawn(&whole[..kept]), "the prefix to {end}");
+            for part in &parts[1..] {
+                assert_eq!(part.tables, [7..end], "the one table, as far as it has come");
+            }
         }
     }
 
@@ -1926,11 +2112,219 @@ mod tests {
         let parts = render(&source);
         assert_eq!(parts.iter().map(|part| part.continues).collect::<Vec<_>>(), [false, false, true, false]);
         let places = part_places(&parts);
-        let place = |group, codes, links, texts| PartPlace { group, codes, links, citations: 0, texts };
+        let place = |group, codes, links, texts| PartPlace { group, codes, tables: 0, links, citations: 0, texts };
         // Each item is one text (`agents-chat-selection`).
         let places_wanted = [place(0, 0, 0, 0), place(1, 0, 0, 0), place(1, 0, LIST_ITEMS, LIST_ITEMS), place(2, 0, 0, 0)];
         assert_eq!(places, places_wanted);
         assert_eq!(code_count(&parts[3].block), 1);
         assert!(part_places(&[]).is_empty());
+    }
+
+    // OpenSpec change `agents-table-copy`, decision 1: the walk records
+    // each table it draws as a grid.
+
+    /// The text a range of `source` holds.
+    fn text<'a>(source: &'a str, range: &Range<usize>) -> &'a str {
+        &source[range.clone()]
+    }
+
+    /// Each part's tables, as the text of their ranges.
+    fn tables_of<'a>(source: &'a str, parts: &[Part]) -> Vec<Vec<&'a str>> {
+        parts.iter().map(|part| part.tables.iter().map(|range| text(source, range)).collect()).collect()
+    }
+
+    #[test]
+    fn each_table_drawn_as_a_grid_is_recorded_in_document_order() {
+        let source = "| a |\n| - |\n| 1 |\n\n> | q |\n> | - |\n> | 2 |\n\n- | l |\n  | - |\n  | 3 |\n- | m |\n  | - |\n  | 4 |\n\nplain\n";
+        let parts = render(source);
+        let found = tables_of(source, &parts);
+        assert_eq!(found.len(), 4, "a table, a quote, a list, a paragraph: {parts:#?}");
+        assert_eq!(found[0], ["| a |\n| - |\n| 1 |\n"]);
+        assert_eq!(found[1].len(), 1, "the quoted table");
+        assert!(found[1][0].contains("| q |"), "{found:?}");
+        assert_eq!(found[2].len(), 2, "both tables of the list, in order: {found:?}");
+        assert!(found[2][0].contains("| l |") && found[2][1].contains("| m |"), "{found:?}");
+        assert!(found[3].is_empty(), "a paragraph holds none");
+        for part in &parts {
+            assert_eq!(part.tables.len(), table_count(&part.block), "{part:?}");
+        }
+    }
+
+    #[test]
+    fn a_table_past_the_column_limit_is_not_recorded() {
+        let wide = |columns: usize| {
+            let row = |cell: &str| format!("|{}\n", format!(" {cell} |").repeat(columns));
+            format!("{}{}{}", row("h"), row("-"), row("x"))
+        };
+        let source = format!("{}\n| a |\n| - |\n| 1 |\n", wide(MAX_COLUMNS + 1));
+        let parts = render(&source);
+        assert_eq!(parts.len(), 2, "{parts:#?}");
+        assert!(matches!(&*parts[0].block, RichBlock::Code(_)), "drawn as code");
+        assert!(parts[0].tables.is_empty());
+        assert_eq!(tables_of(&source, &parts)[1], ["| a |\n| - |\n| 1 |\n"]);
+        let source = wide(MAX_COLUMNS);
+        assert_eq!(render(&source)[0].tables.len(), 1, "exactly the limit is a grid");
+    }
+
+    #[test]
+    fn every_part_of_a_long_table_holds_its_whole_range() {
+        let source = long_table(1000);
+        let parts = render(&source);
+        assert_eq!(parts.len(), 1000_usize.div_ceil(TABLE_ROWS));
+        let whole = 0..source.len();
+        for part in &parts {
+            assert_eq!(part.tables, [whole.clone()], "{:?}", part.range);
+        }
+        // A thought keeps the table whole, with the same range.
+        assert_eq!(render_whole(&source)[0].tables, [whole]);
+    }
+
+    #[test]
+    fn a_long_lists_tables_go_to_the_run_that_holds_them() {
+        let mut source = String::new();
+        for n in 0..(LIST_ITEMS + 10) {
+            source.push_str(&format!("- item {n}\n"));
+            if n == 3 || n == LIST_ITEMS + 5 {
+                source.push_str(&format!("\n  | t{n} |\n  | - |\n  | x |\n\n"));
+            }
+        }
+        let parts = render(&source);
+        assert_eq!(parts.len(), 2, "{parts:#?}");
+        let found = tables_of(&source, &parts);
+        assert_eq!((found[0].len(), found[1].len()), (1, 1), "{found:?}");
+        assert!(found[0][0].contains("| t3 |"), "{found:?}");
+        assert!(found[1][0].contains(&format!("| t{} |", LIST_ITEMS + 5)), "{found:?}");
+    }
+
+    #[test]
+    fn the_tables_of_a_group_are_counted_on_from_its_earlier_parts() {
+        let mut source = String::new();
+        for n in 0..(LIST_ITEMS + 10) {
+            source.push_str(&format!("- item {n}\n"));
+            if n == 3 || n == LIST_ITEMS + 5 {
+                source.push_str(&format!("\n  | t{n} |\n  | - |\n  | x |\n\n"));
+            }
+        }
+        let places = part_places(&render(&source));
+        assert_eq!(places.iter().map(|place| place.tables).collect::<Vec<_>>(), [0, 1]);
+        // A long table's later pieces have no header: they add none.
+        let places = part_places(&render(&format!("{}\n| z |\n| - |\n| 1 |\n", long_table(120))));
+        assert_eq!(places.iter().map(|place| (place.group, place.tables)).collect::<Vec<_>>(), [(0, 0), (0, 1), (0, 1), (1, 0)]);
+    }
+
+    /// Streaming a message in chunks gives the tables a whole render gives.
+    #[test]
+    fn streaming_a_table_in_chunks_ends_with_the_whole_texts_tables() {
+        let source = format!("Intro.\n\n{}\n> | q |\n> | - |\n> | 2 |\n", long_table(130));
+        let whole = render(&source);
+        let mut at = 0;
+        while at < source.len() {
+            at = (at + 7).min(source.len());
+            while !source.is_char_boundary(at) {
+                at += 1;
+            }
+            let prefix = &source[..at];
+            for part in render(prefix) {
+                for range in &part.tables {
+                    assert!(range.end <= prefix.len(), "a range inside the text so far: {range:?} of {at}");
+                }
+            }
+        }
+        assert_eq!(render(&source), whole);
+        assert_eq!(whole.iter().map(|part| part.tables.len()).sum::<usize>(), whole.len() - 1, "a table per part, none in the intro");
+    }
+
+    // `table_at`: the cells as written.
+
+    /// The one table of `source`, read.
+    fn read(source: &str) -> SourceTable {
+        let parts = render(source);
+        let range = parts.iter().find_map(|part| part.tables.first().cloned()).expect("a table");
+        table_at(source, range).expect("the table")
+    }
+
+    fn sources(cells: &[SourceCell]) -> Vec<&str> {
+        cells.iter().map(|cell| cell.source.as_str()).collect()
+    }
+
+    #[test]
+    fn table_at_reads_each_cell_as_the_agent_wrote_it() {
+        let table = read("| name | size |\n| :--- | ---: |\n| **a** \\| b | `1 | 2` |\n|  | x |\n| short |\n| long | row | extra |\n");
+        assert_eq!(table.aligns, [Align::Left, Align::Right]);
+        assert_eq!(sources(&table.head), ["name", "size"]);
+        assert_eq!(sources(&table.rows[0]), ["**a** \\| b", "`1"], "an unescaped pipe in code ends the cell");
+        assert_eq!(sources(&table.rows[1]), ["", "x"], "an empty cell");
+        assert_eq!(sources(&table.rows[2]), ["short", ""], "a short row is padded");
+        assert_eq!(sources(&table.rows[3]), ["long", "row"], "an extra cell is dropped");
+        assert_eq!(table.rows.len(), 4);
+    }
+
+    #[test]
+    fn table_at_reads_a_table_in_a_quote_and_a_list_without_their_markers() {
+        let table = read("> | a | b |\n> | - | - |\n> | 1 | 2 |\n");
+        assert_eq!((sources(&table.head), sources(&table.rows[0])), (vec!["a", "b"], vec!["1", "2"]));
+        let table = read("- | a | b |\n  | - | - |\n  | 1 | 2 |\n");
+        assert_eq!((sources(&table.head), sources(&table.rows[0])), (vec!["a", "b"], vec!["1", "2"]));
+        let table = read("1. > | a |\n   > | - |\n   > | 1 |\n");
+        assert_eq!((sources(&table.head), sources(&table.rows[0])), (vec!["a"], vec!["1"]));
+    }
+
+    #[test]
+    fn table_at_finds_the_table_by_its_range_and_only_then() {
+        let source = "| a |\n| - |\n| 1 |\n\ntext\n\n| b |\n| - |\n| 2 |\n";
+        let parts = render(source);
+        let (first, second) = (parts[0].tables[0].clone(), parts[2].tables[0].clone());
+        assert_eq!(sources(&table_at(source, first.clone()).unwrap().head), ["a"]);
+        assert_eq!(sources(&table_at(source, second.clone()).unwrap().head), ["b"]);
+        assert_eq!(table_at(source, 1..3), None, "inside a table, not at its start");
+        assert_eq!(table_at(source, 0..source.len()), None, "not a table's range");
+        assert_eq!(table_at(source, first.end..first.end), None);
+        assert_eq!(table_at("no table", 0..8), None);
+        assert_eq!(table_at("", 0..0), None);
+        assert_eq!(table_at(source, 1000..2000), None, "a range past the text");
+        // Text that has grown since the range was recorded.
+        let grown = format!("{source}| 3 |\n");
+        assert_eq!(table_at(&grown, first).map(|table| table.rows.len()), Some(1));
+        assert_eq!(table_at(&grown, second), None, "the last table's range moved");
+    }
+
+    #[test]
+    fn table_at_reads_inline_content_flat() {
+        let table = read(
+            "| h |\n| - |\n| **b** *i* ~~s~~ `c` [l](https://x.example) ![alt *x*](p.png) a<br>b <br/><BR /><i>x</i> |\n",
+        );
+        let items = &table.rows[0][0].items;
+        let text = |s: &str| CellItem::Text(s.to_string());
+        let wrapped = |wrap: Wrap, inner: &str| [CellItem::Start(wrap), text(inner), CellItem::End];
+        let mut want = Vec::new();
+        want.extend(wrapped(Wrap::Strong, "b"));
+        want.push(text(" "));
+        want.extend(wrapped(Wrap::Emphasis, "i"));
+        want.push(text(" "));
+        want.extend(wrapped(Wrap::Strike, "s"));
+        want.extend([text(" "), CellItem::Code("c".into()), text(" ")]);
+        want.extend(wrapped(Wrap::Link("https://x.example".into()), "l"));
+        want.extend([text(" "), text("alt x"), text(" "), text("a"), CellItem::Break, text("b "), CellItem::Break, CellItem::Break]);
+        want.extend([text("<i>"), text("x"), text("</i>")]);
+        // Adjacent text events are separate items; only their concatenation matters.
+        let merge = |items: &[CellItem]| {
+            let mut out: Vec<CellItem> = Vec::new();
+            for item in items {
+                match (out.last_mut(), item) {
+                    (Some(CellItem::Text(last)), CellItem::Text(more)) => last.push_str(more),
+                    _ => out.push(item.clone()),
+                }
+            }
+            out
+        };
+        assert_eq!(merge(items), merge(&want));
+    }
+
+    #[test]
+    fn table_at_reads_one_table_of_a_thousand_rows() {
+        let source = long_table(1000);
+        let table = read(&source);
+        assert_eq!(table.rows.len(), 1000);
+        assert_eq!(sources(&table.rows[999]), ["r 1000", "c 1000"]);
     }
 }

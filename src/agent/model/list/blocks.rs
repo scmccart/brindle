@@ -637,7 +637,7 @@ pub(in crate::agent::model) fn render_entry(entry: &Entry) -> Option<(Vec<Part>,
         Ok(parts) => (parts, false),
         Err(_) => {
             let block = RichBlock::Paragraph(Inline::plain(text.clone()));
-            (vec![Part { range: 0..text.len(), block: Arc::new(block), continues: false }], true)
+            (vec![Part::plain(0..text.len(), block)], true)
         }
     })
 }
@@ -1904,7 +1904,7 @@ mod tests {
         assert_eq!(parts, markdown::render("*a*"));
         assert_eq!(render_entry(&user("*a*")), None);
         let mut model = ChatModel::new("Fake", None);
-        let plain = vec![Part { range: 0..3, block: Arc::new(RichBlock::Paragraph(Inline::plain("*a*"))), continues: false }];
+        let plain = vec![Part::plain(0..3, RichBlock::Paragraph(Inline::plain("*a*")))];
         model.list.keep_render(EntryId(1), Some((plain.clone(), true)));
         assert!(model.list.render_failed);
         assert_eq!(model.list.rendered[&EntryId(1)], plain);
