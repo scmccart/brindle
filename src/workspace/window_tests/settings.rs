@@ -2042,7 +2042,10 @@ mod usage {
 
     use super::*;
     use crate::config::RemoteTarget;
+    use brindle_remote_protocol::client as wire;
+
     use crate::server::SessionSink;
+    use crate::server::client::fake_core::FakeCore;
     use crate::server::client::real_core::{HEARD_LIMIT, OFFER, RealCore};
     use crate::server::hosts::{Hosts, LinkState};
     use crate::test_support::wait::until;
@@ -2318,6 +2321,95 @@ mod usage {
         assert!(shown.contains("conversations=[]"), "no conversations: {shown}");
         drop(w);
         core.stop();
+    }
+
+    /// A window on a stand-in core of this machine whose ledger answers
+    /// with `ledger`, on the Usage section.
+    fn on_a_ledger(tag: &str, ledger: impl Fn(&wire::Usage) -> wire::UsageLedger + Send + 'static) -> (FakeCore, Window) {
+        let core = FakeCore::keeping(tag, ledger);
+        let launch = Launch::Attach { session: 1, target: Box::new(Err("first".into())) };
+        let mut w = Window::launched_on(CONFIG, launch, Starts::Server, core.local_server());
+        w.action("open_settings");
+        tab_to(&mut w, "section Usage");
+        w.keys("enter");
+        (core, w)
+    }
+
+    /// `agents-billing-plan`, decision 8: what an older core's answer draws.
+    /// It lists no conversations, whatever the period, and for "Last month"
+    /// it counted to today, so its totals are left out: the host says so,
+    /// has no conversations card, and the sum covers no host and has no
+    /// table.
+    #[test]
+    fn an_older_core_says_it_cant_total_last_month_and_the_sum_leaves_it_out() {
+        use brindle_ui::a11y::Role;
+        let (_core, mut w) = on_a_ledger("usage-older", |_| wire::UsageLedger {
+            rows: vec![wire::UsageRow {
+                profile: Some("Shell".into()),
+                agent: "fake".into(),
+                model: Some("m1".into()),
+                figures: wire::UsageFigures { input: Some(1200), cost: [("USD".into(), 420_000_000)].into(), ..Default::default() },
+                ..Default::default()
+            }],
+            conversations: 1,
+            ..Default::default()
+        });
+        let covers = |w: &mut Window| {
+            w.ws.read_with(w.cx, |ws, cx| ws.settings_view().expect("the settings tab is open").read(cx).usage_model().sum().covers())
+        };
+        let tree = w.tree();
+        tree.find(Role::Table, "Usage by profile, agent and model");
+        tree.find(Role::Alert, "Can't list its conversations");
+        assert!(tree.try_find(Role::Alert, "Can't total a calendar month").is_none(), "{}", tree.outline());
+        tree.find(Role::Table, "All hosts");
+        assert_eq!(covers(&mut w), "The sum of 1 of the 1 host listed.");
+
+        w.keys("tab tab");
+        assert_eq!(w.stop().as_deref(), Some("Period"));
+        // The first key opens the menu on "7 days", the second moves up.
+        w.keys("up up enter");
+        assert!(w.shown().contains("period=\"Last month\" hosts=[\"this machine=answered\"]"), "{}", w.shown());
+        let tree = w.tree();
+        tree.find(Role::Alert, "Can't total a calendar month");
+        assert!(tree.try_find(Role::Alert, "Can't list its conversations").is_none(), "{}", tree.outline());
+        assert!(tree.with_role(Role::Table).is_empty(), "no totals drawn as last month's: {}", tree.outline());
+        assert_eq!(covers(&mut w), "The sum of 0 of the 1 host listed.");
+    }
+
+    /// How a profile is paid for shows in an item of its own when its limits
+    /// report draws none to hold it (a quota with no pool); without a plan,
+    /// such a report draws nothing. A period with no use has no sum table.
+    #[test]
+    fn a_plan_shows_beside_a_limits_report_with_nothing_in_it() {
+        use crate::settings_dialog::LimitsRead;
+        for plan in [Some("Claude Max"), None] {
+            let (_core, mut w) = on_a_ledger("usage-plan-alone", move |_| wire::UsageLedger {
+                limits: vec![wire::UsageLimits {
+                    profile: Some("Shell".into()),
+                    agent: "claude".into(),
+                    source: "quota".into(),
+                    reported_at: 1_797_120_000,
+                    value: serde_json::json!({"source": "acp", "observed_at": 1_797_120_000, "pools": []}),
+                    failed: None,
+                }],
+                plans: Vec::from_iter(plan.map(|label| wire::UsagePlan {
+                    profile: Some("Shell".into()),
+                    agent: "claude".into(),
+                    billing: wire::UsageBilling::Subscription,
+                    label: Some(label.into()),
+                    plan: None,
+                    reported_at: 1_797_120_000,
+                })),
+                listed: Some(Vec::new()),
+                ..Default::default()
+            });
+            let limits = w.ws.read_with(w.cx, |ws, cx| ws.settings_view().expect("the settings tab is open").read(cx).usage_limits());
+            assert_eq!(limits.len(), 1, "{limits:?}");
+            assert_eq!((&limits[0].read, limits[0].plan.as_deref()), (&LimitsRead::Pools { pools: Vec::new() }, plan));
+            assert_eq!(w.cx.debug_bounds("item-title").is_some(), plan.is_some(), "the item drawn for {plan:?}");
+            let tree = w.tree();
+            assert!(tree.with_role(brindle_ui::a11y::Role::Table).is_empty(), "no totals, no conversations, no sum: {}", tree.outline());
+        }
     }
 
     /// The Usage section's host counts: how many it lists now.

@@ -2,9 +2,10 @@
 //! `agents-usage-ledger`, decisions 13 and 14): the period's `Select`, a
 //! `Card` per host listed (its totals in a `Table`, a `Spinner` while it
 //! answers, an `Alert` for why it couldn't be counted or what its ledger
-//! says of itself, an `Empty` for no usage), a `Card` for the sum of the
-//! hosts that answered, and one for the limits the agents reported, an
-//! `Item` with a `Progress` per window.
+//! says of itself, an `Empty` for no usage), after each a `Card` with its
+//! conversations of the period, a `Card` for the sum of the hosts that gave
+//! totals, and one for how each profile is paid for and the limits the
+//! agents reported, an `Item` with a `Progress` per window.
 //!
 //! It composes `brindle-ui` components and sets no styling (`design R5`,
 //! `agent_views_compose_only` in `tests/architecture.rs`). What it shows
@@ -237,46 +238,46 @@ impl SettingsDialog {
         );
         let several = usage.hosts().len() > 1;
 
-        let hosts = usage.hosts().iter().enumerate().map(|(ix, host)| {
-            let listed = conversations.iter().find(|(at, _)| *at == ix).map(|(_, list)| list);
-            let parts = HostParts { ix, rows: &rows, columns: &columns, conversations: listed, cant_total: usage.cant_total_month(ix) };
+        let hosts = usage.hosts().iter().enumerate().flat_map(|(ix, host)| {
+            let parts = HostParts { ix, rows: &rows, columns: &columns, cant_total: usage.cant_total_month(ix) };
             let content = CardContent::new().children(host_parts(&host.answer, &parts));
-            Card::new(("usage-host", ix))
+            let totals = Card::new(("usage-host", ix))
                 .flex_none()
-                .header(CardHeader::new(("usage-host-header", ix)).title(host.name.clone()).description(
-                    CardDescription::new("Brindle's count of the conversations it started on this host. Days are UTC days."),
-                ))
-                .child(content)
+                .header(CardHeader::new(("usage-host-header", ix)).title(host.name.clone()).description(CardDescription::new(
+                    "Brindle's count of the conversations it started on this host. Days and months are in UTC.",
+                )))
+                .child(content);
+            let listed = conversations.iter().find(|(at, _)| *at == ix);
+            [Some(totals), listed.map(|(_, list)| conversations_card(ix, &host.name, list, &columns))].into_iter().flatten()
         });
 
         let sum_card = Card::new("usage-sum")
             .flex_none()
-            .header(CardHeader::new("usage-sum-header").title("All hosts").description(CardDescription::new(format!(
-                "The sum of the {} of {} hosts listed that answered.",
-                sum.covered, sum.listed
-            ))))
-            // Nothing under the description while no host has answered.
+            .header(CardHeader::new("usage-sum-header").title("All hosts").description(CardDescription::new(sum.covers())))
+            // Nothing under the description while no host counts in it.
             .when(sum.covered > 0, |card| {
-                card.child(
-                    CardContent::new().child(
-                        Table::new("usage-sum-table", "All hosts")
-                            .header(TableHeader::new().row(head_row(&columns)))
-                            .footer(TableFooter::new().row(figures_row(
-                                "sum",
-                                TableCell::new("Sum"),
-                                String::new(),
-                                &sum.figures,
-                                &columns,
-                            )))
-                            .when_some(cost_note(&columns), |table, note| table.caption(TableCaption::new(note))),
-                    ),
-                )
+                let content = if sum.figures.is_empty() {
+                    Empty::new("No usage in this period").into_any_element()
+                } else {
+                    Table::new("usage-sum-table", "All hosts")
+                        .header(TableHeader::new().row(head_row(&columns)))
+                        .footer(TableFooter::new().row(figures_row(
+                            "sum",
+                            TableCell::new("Sum"),
+                            String::new(),
+                            &sum.figures,
+                            &columns,
+                        )))
+                        .when_some(cost_note(&columns), |table, note| table.caption(TableCaption::new(note)))
+                        .into_any_element()
+                };
+                card.child(CardContent::new().child(content))
             });
 
         let limits = usage.limits(now);
         let limits_card = (!limits.is_empty()).then(|| {
             let header = CardHeader::new("usage-limits-header").title("Reported by the agents").description(
-                CardDescription::new("Each profile's last reported limits, as its agent sent them, with when it sent them."),
+                CardDescription::new("How each profile is paid for, and its limits as its agent last sent them, with when it sent them."),
             );
             Card::new("usage-limits").flex_none().header(header).child(
                 CardContent::new()
@@ -322,7 +323,7 @@ impl SettingsDialog {
 /// answers, why it couldn't be counted, or its ledger's notes and its rows
 /// (an empty state when it has none in the period).
 fn host_parts(answer: &HostAnswer, shown: &HostParts) -> Vec<AnyElement> {
-    let HostParts { ix, rows, columns, conversations, cant_total } = *shown;
+    let HostParts { ix, rows, columns, cant_total } = *shown;
     match answer {
         HostAnswer::Waiting => vec![Spinner::new().id(("usage-waiting", ix)).name("Asking for its usage").into_any_element()],
         HostAnswer::Offline(why) => {
@@ -398,7 +399,6 @@ fn host_parts(answer: &HostAnswer, shown: &HostParts) -> Vec<AnyElement> {
                         .into_any_element(),
                 );
             }
-            parts.extend(conversations.map(|list| conversations_block(ix, list, columns)));
             parts
         }
     }
@@ -410,19 +410,18 @@ struct HostParts<'a> {
     ix: usize,
     rows: &'a [ShownRow],
     columns: &'a [Figure],
-    /// The host's conversations of the period, when it gave totals.
-    conversations: Option<&'a ConversationList>,
     /// The host answered but can't total last month.
     cant_total: bool,
 }
 
-/// The conversations of the period in a `Card` of their own under a host's
-/// totals (OpenSpec change `agents-billing-plan`, decision 5; approved gap
-/// G30): a `Table` with the same figure columns, newest first, then how
+/// The conversations of the period on host `name`, in a `Card` after the
+/// host's own (OpenSpec change `agents-billing-plan`, decision 10; approved
+/// gap G30): a `Table` with the same figure columns, newest first, then how
 /// many more there were; or an `Alert` when the host's core can't list
 /// them, or an `Empty` when there were none.
-fn conversations_block(ix: usize, list: &ConversationList, columns: &[Figure]) -> AnyElement {
-    let header = CardHeader::new(("usage-conversations-header", ix)).title("Conversations").description(CardDescription::new(
+fn conversations_card(ix: usize, name: &str, list: &ConversationList, columns: &[Figure]) -> Card {
+    let title = format!("{name} · conversations");
+    let header = CardHeader::new(("usage-conversations-header", ix)).title(title).description(CardDescription::new(
         "Conversations active in this period, newest first, each with its whole totals, not only this period's share.",
     ));
     let content = match list {
@@ -447,7 +446,7 @@ fn conversations_block(ix: usize, list: &ConversationList, columns: &[Figure]) -
                 .into_any_element()
         }
     };
-    Card::new(("usage-conversations", ix)).flex_none().header(header).child(CardContent::new().child(content)).into_any_element()
+    Card::new(("usage-conversations", ix)).flex_none().header(header).child(CardContent::new().child(content))
 }
 
 /// The conversations table's head: the title, the profile and model, the
@@ -565,20 +564,9 @@ fn read_items(ix: usize, shown: &ShownLimits, who: &str, now: EpochSeconds) -> V
     // the first item drawn for the profile.
     let plan = std::cell::RefCell::new(shown.plan.clone());
     let plan_badge = || plan.borrow_mut().take().map(Badge::outline);
-    match &shown.read {
-        // Limits never read: the plan alone, when there is one.
-        LimitsRead::NoRead => shown
-            .plan
-            .iter()
-            .map(|_| {
-                let item = Item::new().size(ItemSize::Sm).title(who.clone()).children(plan_badge());
-                // A plan the profile's own setting gives has no report.
-                match shown.reported_at.0 {
-                    0 => item.into_any_element(),
-                    _ => item.description(when.clone()).into_any_element(),
-                }
-            })
-            .collect(),
+    let mut items = match &shown.read {
+        LimitsRead::NoRead => Vec::new(),
+        LimitsRead::Pools { pools } if pools.is_empty() => Vec::new(),
         LimitsRead::Pools { pools } => vec![
             ItemGroup::new(SharedString::from(format!("usage-quota-{ix}")))
                 .size(ItemSize::Sm)
@@ -593,7 +581,7 @@ fn read_items(ix: usize, shown: &ShownLimits, who: &str, now: EpochSeconds) -> V
         LimitsRead::Unread { source } => vec![
             Item::new()
                 .size(ItemSize::Sm)
-                .title(who)
+                .title(who.clone())
                 .description(format!("Limits from {source} this Brindle can't read; {when}"))
                 .children(plan_badge())
                 .children(old())
@@ -631,5 +619,16 @@ fn read_items(ix: usize, shown: &ShownLimits, who: &str, now: EpochSeconds) -> V
             }
             items
         }
+    };
+    // No item took it: the limits were never read, or the report held no
+    // window, pool or balance.
+    if let Some(badge) = plan_badge() {
+        let item = Item::new().size(ItemSize::Sm).title(who).child(badge);
+        // A plan the profile's own setting gives has no report.
+        items.push(match shown.reported_at.0 {
+            0 => item.into_any_element(),
+            _ => item.description(when.clone()).into_any_element(),
+        });
     }
+    items
 }

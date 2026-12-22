@@ -278,6 +278,13 @@ pub struct ShownFigures {
     pub premium: String,
 }
 
+impl ShownFigures {
+    /// Whether no agent reported any of them.
+    pub fn is_empty(&self) -> bool {
+        Figure::ALL.into_iter().all(|figure| figure.of(self) == ABSENT)
+    }
+}
+
 /// What a row of the table is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowLabel {
@@ -306,14 +313,23 @@ pub struct ShownRow {
     pub figures: ShownFigures,
 }
 
-/// The sum of the hosts that answered.
+/// The sum of the hosts whose totals are the period's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShownSum {
     pub figures: ShownFigures,
-    /// How many hosts answered, and so count in it.
+    /// How many hosts gave the period's totals, and so count in it: an
+    /// answered one whose core can't total a calendar month doesn't.
     pub covered: usize,
     /// How many hosts the section lists.
     pub listed: usize,
+}
+
+impl ShownSum {
+    /// Which hosts it is the sum of, as its description says.
+    pub fn covers(&self) -> String {
+        let hosts = if self.listed == 1 { "host" } else { "hosts" };
+        format!("The sum of {} of the {} {hosts} listed.", self.covered, self.listed)
+    }
 }
 
 /// A limit window as the agent reported it, and whether its reset has
@@ -553,7 +569,7 @@ impl UsageModel {
         shown
     }
 
-    /// The sum of the hosts that answered, per figure, each currency apart,
+    /// The sum of the hosts that gave totals, per figure, each currency apart,
     /// the rows a reply left out included; with how many of the listed
     /// hosts it covers.
     pub fn sum(&self) -> ShownSum {
@@ -989,7 +1005,7 @@ pub fn figure_columns<'a>(figures: impl IntoIterator<Item = &'a ShownFigures>) -
 pub fn cost_note(columns: &[Figure]) -> Option<String> {
     let mut parts = Vec::new();
     if columns.contains(&Figure::Billed) {
-        parts.push("Billed is the agent's own estimate of what the use cost per use; the provider's invoice is the record.");
+        parts.push("Billed is the agent's own estimate of what it was charged for; the provider's invoice is the record.");
     }
     if columns.contains(&Figure::ListPrice) {
         parts.push("List price is what a subscription's use would cost at the provider's list prices, not what was billed.");

@@ -32,6 +32,9 @@
 
 mod connection;
 mod endpoint_env;
+/// A stand-in for this machine's core with a usage ledger a test writes.
+#[cfg(test)]
+pub(crate) mod fake_core;
 mod link;
 #[cfg(windows)]
 mod pipe;
