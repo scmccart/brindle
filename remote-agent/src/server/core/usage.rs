@@ -56,7 +56,7 @@ use crate::usage::agy::{self, AgyRead};
 use crate::usage::fold::{Applied, Ledger};
 use crate::usage::query::Listing;
 use crate::usage::readers::{self, Failed, Floor, Keep, Named, Plan, ReaderFloor, ReaderKey, with_failures};
-use crate::usage::{Day, LimitSource, LimitsReport, RunId, Span, UsageReport, file};
+use crate::usage::{Day, LimitSource, LimitsReport, MAX_SPENT, RunId, Span, UsageReport, file};
 
 /// The most often a save starts.
 pub(super) const SAVE_EVERY: Duration = Duration::from_secs(1);
@@ -152,6 +152,7 @@ pub(super) struct Usage {
     held: bool,
     schedule: Schedule,
     over_bound_said: bool,
+    cut_spent_said: bool,
     sender: Sender<Result<(), String>>,
     done: Receiver<Result<(), String>>,
 }
@@ -175,6 +176,7 @@ impl Usage {
             held: false,
             schedule: Schedule::default(),
             over_bound_said: false,
+            cut_spent_said: false,
             sender,
             done,
         };
@@ -276,7 +278,9 @@ impl Usage {
     /// `agent`'s conversation `session` as the ledger counts it (OpenSpec
     /// change `agents-billing-plan`, decisions 5 and 6), now that its
     /// session holds `title`: its total cost, or `None` on a host with no
-    /// ledger, which says nothing of it.
+    /// ledger, which says nothing of it. Past [`MAX_SPENT`] costs the rest
+    /// are left out, which the log says once: only made-up currency codes
+    /// come to so many.
     fn conversation(&mut self, agent: &str, session: &str, title: Option<&str>) -> Option<Vec<SpentCost>> {
         if !self.keeps() {
             return None;
@@ -285,7 +289,15 @@ impl Usage {
             Applied::Changed => self.schedule.change(),
             Applied::Unchanged | Applied::Refused(_) => {}
         }
-        Some(self.ledger.conversation_cost(agent, session))
+        let mut spent = self.ledger.conversation_cost(agent, session);
+        if spent.len() > MAX_SPENT {
+            if !self.cut_spent_said {
+                self.cut_spent_said = true;
+                log!("a conversation costs in {} currencies and ways of paying; its total is sent with the first {MAX_SPENT}", spent.len());
+            }
+            spent.truncate(MAX_SPENT);
+        }
+        Some(spent)
     }
 
     /// The answer to `USAGE` `asked`: the totals of the days it names, or
@@ -517,18 +529,26 @@ impl<L: EventLoop> Core<L> {
     /// ledger takes its title, and the session is stepped with its total
     /// cost when that isn't what it holds. After the step's own events are
     /// sent, so the conversation with its total is the last one a client
-    /// has. The step this makes counts nothing and changes no title, so it
-    /// leads to no other.
+    /// has. When it changed, so is each other session running the same
+    /// conversation. A step this makes counts nothing and changes no title,
+    /// and finds every total already sent, so it leads to no other.
     pub(super) fn recount_spent(&mut self, id: SessionId) {
-        let Some(acp) = self.sessions.get(&id).and_then(|session| session.agent_ref()).and_then(|agent| agent.acp()) else {
+        let Some((agent, conversation)) = self.sessions.get(&id).and_then(conversation_run) else {
             return;
         };
-        let Some(conversation) = acp.transcript().conversation() else {
+        let Some(spent) = self.usage.conversation(agent, &conversation.id, conversation.title.as_deref()) else {
             return;
         };
-        let spent = self.usage.conversation(acp.usage_agent(), &conversation.id, conversation.title.as_deref());
-        if let Some(spent) = spent.filter(|spent| *spent != conversation.details.spent) {
-            self.agent_step(id, Input::Spent(spent));
+        if spent == conversation.details.spent {
+            return;
+        }
+        let same = |session: &Session| {
+            conversation_run(session)
+                .is_some_and(|(other, run)| (other, &run.id) == (agent, &conversation.id) && run.details.spent != spent)
+        };
+        let stale: Vec<SessionId> = self.sessions.iter().filter(|(_, session)| same(session)).map(|(&id, _)| id).collect();
+        for id in stale {
+            self.agent_step(id, Input::Spent(spent.clone()));
         }
     }
 
@@ -665,11 +685,19 @@ impl<L: EventLoop> Core<L> {
 /// known yet.
 fn conversations_run<'a>(sessions: impl Iterator<Item = &'a Session>) -> Option<Vec<(&'a str, &'a str)>> {
     let mut run = Vec::new();
-    for agent in sessions.filter_map(Session::agent_ref) {
-        let acp = agent.acp()?;
-        run.extend(acp.transcript().conversation().map(|conversation| (acp.usage_agent(), conversation.id.as_str())));
+    for session in sessions {
+        let Some(agent) = session.agent_ref() else { continue };
+        agent.acp()?;
+        run.extend(conversation_run(session).map(|(agent, conversation)| (agent, conversation.id.as_str())));
     }
     Some(run)
+}
+
+/// The conversation `session` runs with its agent's name, if it has one and
+/// isn't still being adopted.
+fn conversation_run(session: &Session) -> Option<(&str, &brindle_transcript::Conversation)> {
+    let acp = session.agent_ref()?.acp()?;
+    Some((acp.usage_agent(), acp.transcript().conversation()?))
 }
 
 /// The profile, program and environment `session`'s agent was last
@@ -922,6 +950,27 @@ mod tests {
         assert_eq!(plain.listed, None);
         let mut none = Usage::open(temp.path(), None, 1);
         assert_eq!(none.conversation("Fake Agent", "s1", None), None);
+    }
+
+    /// Currency codes made up without end stay within what a conversation
+    /// may hold, the first ones kept.
+    #[test]
+    fn a_total_in_more_currencies_than_its_bound_is_cut() {
+        let temp = TempDir::new("usage-spent");
+        let mut usage = Usage::open(temp.path(), ledger_in(&temp), 1);
+        let costs = (0..2 * MAX_SPENT).map(|n| {
+            let UsageReport::Figures(turned) = turn("s1") else { unreachable!() };
+            let currency = Currency::new(&format!("X{n:02}")).expect("a currency");
+            UsageReport::Figures(FiguresReport {
+                kind: Kind::RunTotal(RunId(0)),
+                reported: Counted::Cost { currency, nano: Nano::new(1), billing: brindle_transcript::Billing::Unknown },
+                ..turned
+            })
+        });
+        usage.fold(3, costs.collect(), None, 1);
+        let spent = usage.conversation("Fake Agent", "s1", None).expect("a ledger");
+        assert_eq!((spent.len(), spent[0].currency.as_str()), (MAX_SPENT, "X00"));
+        assert!(usage.cut_spent_said);
     }
 
     /// The ledger is told every session's conversation, and none of them

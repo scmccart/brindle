@@ -4436,6 +4436,33 @@ mod tests {
         }
     }
 
+    /// `agents-billing-plan`, spec "An account with an email": a session's
+    /// checkpoint holds the login its agent sent, and nothing of who is
+    /// behind the account.
+    #[test]
+    fn a_checkpoint_holds_the_login_and_never_who_is_behind_it() {
+        const STATUSES: [&str; 2] = [
+            include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.118.1-auth-status-old.json"),
+            include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.118.1-auth-status.json"),
+        ];
+        for status in STATUSES {
+            let account = ["user@example.invalid", "Example Org"];
+            assert!(account.iter().all(|named| status.contains(named)), "the fixture names an account");
+            // The session reads one that names it; its process's connection
+            // reads the others, and hands it the login.
+            let mut message: Value = serde_json::from_str(status).expect("the fixture");
+            message["params"]["sessionId"] = json!("s1");
+            let mut agent = Agent::ready();
+            agent.feed(format!("{message}\n").as_bytes());
+            let bytes = encode(&agent.s).expect("it fits").bytes;
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(text.contains("Claude Max"), "the login is there: {text}");
+            for named in account {
+                assert!(!text.contains(named), "the checkpoint holds {named}");
+            }
+        }
+    }
+
     /// `agents-usage-copilot`, decision 3: Copilot's home is a key of the
     /// same map, and a Copilot agent its source.
     #[test]

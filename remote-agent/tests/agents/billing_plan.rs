@@ -226,6 +226,10 @@ fn billing_a_continued_conversation_is_sent_its_total_and_listed() {
         turn_is(end(StopReason::EndTurn))(log) && spent(log) == [(Billing::Billed, 420_000_000)]
     });
     assert_eq!(details(&log).cost.map(|cost| cost.amount.to_string()), Some("0.12".into()), "the process's own");
+    // The first session still runs the same conversation: its total is the
+    // same one.
+    let log = client.transcript_until(id, "has the whole total too", |log| spent(log) == [(Billing::Billed, 420_000_000)]);
+    assert_eq!(details(&log).cost.map(|cost| cost.amount.to_string()), Some("0.3".into()), "its process's own");
 
     let day = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs() / 86_400);
     let day = u32::try_from(day).expect("a day that fits");

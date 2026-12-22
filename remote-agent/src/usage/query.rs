@@ -17,7 +17,7 @@ use brindle_remote_protocol::serde_json;
 use brindle_transcript::{Billing, SpentCost};
 
 use super::fold::{Conversation, ConversationKey};
-use super::{DayKey, Figure, Figures, Ledger, MAX_SPENT, Span, bounded};
+use super::{DayKey, Figure, Figures, Ledger, Span, bounded};
 
 /// The most bytes the rows of a reply take, encoded, with its conversations
 /// and its plans; past it, the rest go in `more` as past
@@ -143,7 +143,8 @@ impl Ledger {
     /// The total cost of `agent`'s conversation `session`, every agent
     /// process of it included (`agents-billing-plan`, decision 6): the
     /// billed costs, a subscription's, then those not known, each by
-    /// currency, at most [`MAX_SPENT`]. Empty for a conversation the ledger
+    /// currency, of which the shell sends the first
+    /// [`MAX_SPENT`](super::MAX_SPENT). Empty for a conversation the ledger
     /// doesn't follow, or one with no cost.
     pub fn conversation_cost(&self, agent: &str, session: &str) -> Vec<SpentCost> {
         let key = ConversationKey { agent: bounded(agent), session: bounded(session) };
@@ -151,7 +152,7 @@ impl Ledger {
             return Vec::new();
         };
         let totals = conversation.totals();
-        let costs = totals.cost.iter().take(MAX_SPENT).map(|(billing, currency, nano)| SpentCost {
+        let costs = totals.cost.iter().map(|(billing, currency, nano)| SpentCost {
             billing,
             currency: currency.as_str().to_string(),
             nano: brindle_transcript::Nano::new(nano.get()),
@@ -445,12 +446,6 @@ mod tests {
             ]
         );
         assert!(ledger.conversation_cost("other", "s1").is_empty());
-        // Codes made up without end stay within the bound.
-        for n in 0..100 {
-            let made_up = Figures { cost: super::super::Costs::one(Billing::Unknown, &format!("X{n}"), 1), ..Figures::default() };
-            ledger.apply(report("s1", Kind::RunTotal(RunId(4)), None, made_up), DAY);
-        }
-        assert_eq!(cost(&ledger).len(), MAX_SPENT);
     }
 
     /// The largest reply, every list at its bound with texts that escape to
