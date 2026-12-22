@@ -962,7 +962,7 @@ pub enum SettingsEvent {
 }
 
 /// The dialog's buttons, each with its own focus handle. A button the
-/// theme and profile views share (New, Save, â¦) shares its handle too, since
+/// theme and profile views share (New, Save, …) shares its handle too, since
 /// only one of them shows at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Btn {
@@ -1942,10 +1942,8 @@ impl SettingsDialog {
 
 }
 
-/// The theme list's marker of the active row, as `settings_dialog.rs` had it
-/// inline when the Theme section's drawing moved to `themes_view.rs`, kept
-/// byte for byte: its bytes are a Latin-1 misreading of a UTF-8 text.
-pub(super) const ACTIVE_MARK: &str = "â active";
+/// The theme list's marker of the active row.
+pub(super) const ACTIVE_MARK: &str = "\u{25cf} active";
 
 impl Render for SettingsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
