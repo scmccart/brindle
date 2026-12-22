@@ -93,6 +93,20 @@ pub fn skeleton_width(id: &ElementId) -> f32 {
     0.5 + ((hash >> 16) % 41) as f32 / 100.
 }
 
+/// The chevron ending a group label that is a collapsible's trigger
+/// (`ChevronDownIcon` turned 180 degrees while open, drawn as the icon it
+/// ends at, G-SB6): down while closed, up while open.
+pub fn group_label_chevron(open: bool) -> Icon {
+    if open { Icon::ChevronUp } else { Icon::ChevronDown }
+}
+
+/// The chevron ending a menu button that is a collapsible's trigger
+/// (`ChevronRightIcon` turned 90 degrees while open, G-SB6): right while
+/// closed, down while open.
+pub fn menu_button_chevron(open: bool) -> Icon {
+    if open { Icon::ChevronDown } else { Icon::ChevronRight }
+}
+
 /// The item's group, which an action shown on hover reads.
 const ITEM_GROUP: &str = "ui-sidebar-menu-item";
 
@@ -235,7 +249,7 @@ impl RenderOnce for SidebarGroupLabel {
             })
             .opacity(if disabled { crate::components::DISABLED_OPACITY } else { 1. })
             .child(div().flex_1().min_w_0().truncate().child(self.label.clone()))
-            .child(div().flex_none().child(if open { Icon::ChevronUp } else { Icon::ChevronDown }.size(rems(1.))));
+            .child(div().flex_none().child(group_label_chevron(open).size(rems(1.))));
         let (mut label, ring_shown) =
             controlled(label, self.focus, with_flip(self.on_click, flip), disabled, window, cx);
         if let Some(collapsible) = collapsible.filter(|_| !disabled) {
@@ -706,7 +720,7 @@ impl RenderOnce for SidebarMenuButton {
             })
             // Brindle addition G-SB6: a collapsible's trigger ends in its chevron.
             .when(rest.shows_label && open.is_some(), |d| {
-                let chevron = if open == Some(true) { Icon::ChevronDown } else { Icon::ChevronRight };
+                let chevron = menu_button_chevron(open == Some(true));
                 d.child(div().flex_none().ml_auto().child(chevron.size(rest.icon_size)))
             });
         let button = attach(button, tooltip, cx.scoped_theme());
@@ -1116,6 +1130,14 @@ impl RenderOnce for SidebarMenuSubButton {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The spec's "Group label chevron": the label's chevron points down
+    /// closed and up open, the menu button's right closed and down open.
+    #[test]
+    fn the_collapsible_triggers_chevrons_follow_the_open_state() {
+        assert_eq!((group_label_chevron(false), group_label_chevron(true)), (Icon::ChevronDown, Icon::ChevronUp));
+        assert_eq!((menu_button_chevron(false), menu_button_chevron(true)), (Icon::ChevronRight, Icon::ChevronDown));
+    }
 
     /// A skeleton's bar is between 50% and 90% of its row, and the same
     /// for the same id.

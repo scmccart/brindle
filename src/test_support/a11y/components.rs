@@ -284,6 +284,48 @@ mod sidebars {
         assert_eq!(tree.with_role(Role::List).len(), 2, "the menu and the sub-menu");
     }
 
+    /// In a narrow window the open sidebar is a dialog named `Sidebar`
+    /// holding its menu's buttons, and the page's main region stays.
+    #[test]
+    fn a_narrow_windows_sheet_reads_as_a_dialog_named_sidebar() {
+        let (_, cx) = open(|_, _, _| {
+            SidebarProvider::new(SidebarState { open: true, open_mobile: true })
+                .on_change(|_, _, _| {})
+                .child(Sidebar::new().child(SidebarContent::new().child(
+                    SidebarMenu::new("menu").item(SidebarMenuItem::new("one").button(SidebarMenuButton::new("one-button", "Sessions"))),
+                )))
+                .child(SidebarInset::new().child("Page"))
+                .into_any_element()
+        });
+        cx.simulate_resize(gpui::size(gpui::px(500.), gpui::px(400.)));
+        cx.run_until_parked();
+        let tree = A11yTree::read(cx);
+        let dialog = tree.find(Role::Dialog, "Sidebar");
+        let inside: Vec<&str> = tree.descendants_of(dialog).into_iter().filter(|n| n.is(Role::Button)).map(|n| n.name()).collect();
+        assert_eq!(inside, ["Sessions"], "the menu is in the sheet");
+        assert_eq!(tree.with_role(Role::Main).len(), 1);
+    }
+
+    /// A button collapsed to icons shows no label but keeps it as its name.
+    #[test]
+    fn a_button_collapsed_to_icons_keeps_its_name() {
+        use brindle_ui::SidebarCollapsible;
+        let (_, cx) = open(|handles, _, _| {
+            SidebarProvider::new(SidebarState { open: false, open_mobile: false })
+                .on_change(|_, _, _| {})
+                .child(Sidebar::new().collapsible(SidebarCollapsible::Icon).child(SidebarContent::new().child(
+                    SidebarMenu::new("menu").item(SidebarMenuItem::new("one").button(
+                        SidebarMenuButton::new("one-button", "Sessions").icon(Icon::Check).focus(&handles.a).on_click(|_, _, _| {}),
+                    )),
+                )))
+                .child(SidebarInset::new().child("Page"))
+                .into_any_element()
+        });
+        let tree = A11yTree::read(cx);
+        let sessions = tree.find(Role::Button, "Sessions");
+        assert!(sessions.offers("Click"));
+    }
+
     /// A collapsible's trigger is a button reading expanded or collapsed and
     /// offering expand and collapse.
     #[test]

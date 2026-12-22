@@ -1022,6 +1022,9 @@ mod view_tests {
         pressed: Rc<RefCell<Vec<&'static str>>>,
         buttons: [FocusHandle; 3],
         action: FocusHandle,
+        group_action: FocusHandle,
+        /// How many more skeleton rows the menu holds.
+        extra: usize,
         trigger: FocusHandle,
         sheet: FocusHandle,
         group_open: bool,
@@ -1093,9 +1096,16 @@ mod view_tests {
                 )
                 .item(SidebarMenuItem::new("skeleton-one").child(SidebarMenuSkeleton::new(self.skeleton_ids[0])))
                 .item(SidebarMenuItem::new("skeleton-two").child(SidebarMenuSkeleton::new(self.skeleton_ids[1]).show_icon(true)));
+            let menu = (0..self.extra).fold(menu, |menu, ix| {
+                menu.item(SidebarMenuItem::new(format!("extra-{ix}")).child(SidebarMenuSkeleton::new(format!("extra-{ix}"))))
+            });
             let group = SidebarGroup::new()
                 .child(SidebarGroupLabel::new("Workspace"))
-                .child(SidebarGroupAction::new("group-action", Icon::Check, "Add"))
+                .child(
+                    SidebarGroupAction::new("group-action", Icon::Check, "Add")
+                        .focus(&self.group_action)
+                        .on_click(record("group-action")),
+                )
                 .child(SidebarGroupContent::new().child(menu));
             let open = self.group_open;
             let this = cx.entity();
@@ -1136,6 +1146,8 @@ mod view_tests {
                 pressed: Rc::default(),
                 buttons: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
                 action: cx.focus_handle(),
+                group_action: cx.focus_handle(),
+                extra: 0,
                 trigger: cx.focus_handle(),
                 sheet: cx.focus_handle(),
                 group_open: false,
@@ -1388,6 +1400,53 @@ mod view_tests {
         assert_eq!(focused(cx), Some(2), "down does nothing");
         cx.simulate_keystrokes("enter space");
         assert_eq!(*cx.update(|_, cx| page.read(cx).pressed.borrow().clone()), ["three", "three"]);
+    }
+
+    /// A group's action is a stop of its own that asks its owner on enter
+    /// and space and on a press.
+    #[test]
+    fn a_group_action_is_a_stop_that_asks_its_owner() {
+        let mut app = test_support::app();
+        let (page, cx) = open(&mut app, |_| {});
+        let action = cx.update(|_, cx| page.read(cx).group_action.clone());
+        cx.update(|window, cx| window.focus(&action, cx));
+        cx.simulate_keystrokes("enter space");
+        let at = cx.debug_bounds("ui-sidebar-group-action").expect("drawn").center();
+        cx.simulate_click(at, Modifiers::none());
+        assert_eq!(
+            *cx.update(|_, cx| page.read(cx).pressed.borrow().clone()),
+            ["group-action", "group-action", "group-action"]
+        );
+    }
+
+    /// The content scrolls between the header and the footer: with more
+    /// rows than fit it keeps its place, the footer stays at the bottom and
+    /// the content is shorter than its rows.
+    #[test]
+    fn content_scrolls_between_the_header_and_the_footer() {
+        let mut app = test_support::app();
+        let (_, cx) = open(&mut app, |page| page.extra = 60);
+        let (sidebar, content) =
+            (cx.debug_bounds("ui-sidebar").expect("drawn"), cx.debug_bounds("ui-sidebar-content").expect("drawn"));
+        assert!(content.size.height < px(60. * 32.), "the content holds its height: {:?}", content.size.height);
+        assert!(content.bottom() < sidebar.bottom(), "the footer is under it");
+    }
+
+    /// The spec's "Header over content": the inset's header is a 4rem row
+    /// over the content, which fills the rest.
+    #[test]
+    fn the_inset_header_is_a_row_over_the_content() {
+        let mut app = test_support::app();
+        let (_, cx) = open(&mut app, |_| {});
+        let (header, content) = (
+            cx.debug_bounds("ui-sidebar-inset-header").expect("drawn"),
+            cx.debug_bounds("ui-sidebar-inset-content").expect("drawn"),
+        );
+        assert_eq!(header.size.height, px(64.));
+        assert_eq!(content.top(), header.bottom(), "the content starts under the header");
+        let inset = cx.debug_bounds("ui-sidebar-inset").expect("drawn");
+        assert_eq!((header.left(), content.left()), (inset.left(), inset.left()));
+        assert_eq!(content.bottom(), inset.bottom(), "and fills the rest");
     }
 
     /// A disabled button takes no focus and activates nothing.

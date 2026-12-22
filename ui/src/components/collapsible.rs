@@ -426,6 +426,65 @@ mod tests {
         assert_eq!(click_all(true), Vec::<&str>::new());
     }
 
+    /// Closed content holds no Tab stop: a focusable control in it is not in
+    /// the window's tab order until the collapsible opens.
+    #[test]
+    fn closed_content_holds_no_tab_stop() {
+        struct Stops {
+            open: bool,
+            before: FocusHandle,
+            inside: FocusHandle,
+        }
+        impl Render for Stops {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().track_focus(&self.before).child(
+                    Collapsible::new("files", self.open).child(CollapsibleContent::new().child(
+                        Button::new("inside", "Inside").focus(&self.inside),
+                    )),
+                )
+            }
+        }
+        for (open, expected) in [(false, "before"), (true, "inside")] {
+            let mut app = test_support::app();
+            let (stops, cx) = app.add_window_view(|_, cx| Stops {
+                open,
+                before: cx.focus_handle().tab_stop(true),
+                inside: cx.focus_handle().tab_stop(true),
+            });
+            cx.run_until_parked();
+            let (before, inside) = cx.update(|_, cx| (stops.read(cx).before.clone(), stops.read(cx).inside.clone()));
+            cx.update(|window, cx| {
+                window.focus(&before, cx);
+                window.focus_next(cx);
+            });
+            let landed = cx.update(|window, _| if inside.is_focused(window) { "inside" } else { "before" });
+            assert_eq!(landed, expected, "tab with the content {}", if open { "open" } else { "closed" });
+        }
+    }
+
+    /// An expand request (an assistive action's path) asks the owner to open
+    /// a closed collapsible and a collapse request to close an open one; one
+    /// for the state it is already in asks nothing.
+    #[test]
+    fn expand_and_collapse_requests_ask_for_the_state_they_name() {
+        let mut app = test_support::app();
+        let (_, cx) = open(&mut app, false, false);
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let record: OnOpenChange = {
+            let asked = asked.clone();
+            Rc::new(move |open: &bool, _: &mut Window, _: &mut App| asked.borrow_mut().push(*open))
+        };
+        for (open, wanted, expected) in
+            [(false, true, vec![true]), (true, false, vec![false]), (true, true, vec![]), (false, false, vec![])]
+        {
+            let context = CollapsibleContext { open, disabled: false, on_open_change: Some(record.clone()) };
+            if let Some(request) = context.request(Some(wanted)) {
+                cx.update(|window, cx| request(window, cx));
+            }
+            assert_eq!(asked.take(), expected, "open {open}, asked for {wanted}");
+        }
+    }
+
     /// The trigger draws nothing of its own: it is as large as what it
     /// holds, as a Radix trigger `asChild` is.
     #[test]
