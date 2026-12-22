@@ -1188,6 +1188,9 @@ pub fn table_at(source: &str, start: usize) -> Option<SourceTable> {
     let mut head = false;
     let mut row: Vec<SourceCell> = Vec::new();
     let mut cell: Option<SourceCell> = None;
+    // The positions in the cell's items of its plain text (not code, a
+    // link's, or an image's), where a bare URL may be found.
+    let mut plain: Vec<usize> = Vec::new();
     // The alternative text of the image being read, and how deep in it;
     // how deep in the outermost link.
     let mut image: Option<(String, usize)> = None;
@@ -1238,11 +1241,19 @@ pub fn table_at(source: &str, start: usize) -> Option<SourceTable> {
                 }
             }
             Event::Start(Tag::TableCell) => {
-                let source = source.get(at).unwrap_or_default().trim();
+                // Only the spaces and tabs the pipes are padded with, not
+                // Unicode's white space: a no-break space is the cell's.
+                let source = source.get(at).unwrap_or_default().trim_matches([' ', '\t']);
                 cell = Some(SourceCell { source: source.to_string(), items: Vec::new() });
+                plain.clear();
                 link = 0;
             }
-            Event::End(TagEnd::TableCell) => row.extend(cell.take()),
+            Event::End(TagEnd::TableCell) => {
+                if let Some(cell) = &mut cell {
+                    cell.items = link_bare_urls(std::mem::take(&mut cell.items), &plain);
+                }
+                row.extend(cell.take());
+            }
             Event::Start(Tag::Image { .. }) => image = Some((String::new(), 1)),
             Event::Start(Tag::Link { link_type, dest_url, .. }) => {
                 link += 1;
@@ -1263,7 +1274,12 @@ pub fn table_at(source: &str, start: usize) -> Option<SourceTable> {
             Event::End(TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough) => {
                 cell.iter_mut().for_each(|cell| cell.items.push(CellItem::End));
             }
-            Event::Text(text) => cell.iter_mut().for_each(|cell| cell.items.push(CellItem::Text(text.to_string()))),
+            Event::Text(text) => cell.iter_mut().for_each(|cell| {
+                if link == 0 {
+                    plain.push(cell.items.len());
+                }
+                cell.items.push(CellItem::Text(text.to_string()));
+            }),
             Event::Code(text) => cell.iter_mut().for_each(|cell| cell.items.push(CellItem::Code(text.to_string()))),
             Event::SoftBreak => cell.iter_mut().for_each(|cell| cell.items.push(CellItem::Text(" ".into()))),
             Event::HardBreak => cell.iter_mut().for_each(|cell| cell.items.push(CellItem::Break)),
@@ -1279,6 +1295,51 @@ pub fn table_at(source: &str, start: usize) -> Option<SourceTable> {
         }
     }
     Some(table)
+}
+
+/// `items` with the bare URLs in their plain text (`plain`: the positions of
+/// the items that are) made links, as the walk links them on screen
+/// ([`InlineBuf::finish`]). Runs of adjacent plain text are read as one,
+/// since the parser may cut a URL into several text events; a URL that
+/// markup (emphasis) cuts stays text. The target is as found: the HTML's
+/// scheme rule applies to it as to any link.
+fn link_bare_urls(items: Vec<CellItem>, plain: &[usize]) -> Vec<CellItem> {
+    let mut out = Vec::with_capacity(items.len());
+    let mut at = 0;
+    while at < items.len() {
+        if plain.binary_search(&at).is_err() {
+            out.push(items[at].clone());
+            at += 1;
+            continue;
+        }
+        let mut text = String::new();
+        let mut end = at;
+        while end < items.len() && plain.binary_search(&end).is_ok() {
+            if let CellItem::Text(piece) = &items[end] {
+                text.push_str(piece);
+            }
+            end += 1;
+        }
+        at = end;
+        let starts: Vec<usize> = text.char_indices().map(|(from, _)| from).collect();
+        let chars: Vec<char> = text.chars().collect();
+        let mut from = 0;
+        for url in links::find_urls(&chars) {
+            let (Some(&start), to) = (starts.get(url.start), starts.get(url.end).copied().unwrap_or(text.len())) else { continue };
+            let Some(target) = text.get(start..to) else { continue };
+            if start > from {
+                out.push(CellItem::Text(text[from..start].to_string()));
+            }
+            out.push(CellItem::Start(Wrap::Link(target.to_string())));
+            out.push(CellItem::Text(target.to_string()));
+            out.push(CellItem::End);
+            from = to;
+        }
+        if from < text.len() {
+            out.push(CellItem::Text(text[from..].to_string()));
+        }
+    }
+    out
 }
 
 fn table_align(align: &Alignment) -> Align {
@@ -2249,6 +2310,96 @@ mod tests {
         assert_eq!(sources(&table.rows[2]), ["short", ""], "a short row is padded");
         assert_eq!(sources(&table.rows[3]), ["long", "row"], "an extra cell is dropped");
         assert_eq!(table.rows.len(), 4);
+    }
+
+    /// The HTML of the one table of `source` (`table_copy::table_html`).
+    fn html_of(source: &str) -> String {
+        crate::agent::table_copy::table_html(&read(source))
+    }
+
+    /// The `href` values of `html`'s `a` elements.
+    fn hrefs(html: &str) -> Vec<&str> {
+        html.split("<a href=\"").skip(1).map(|rest| rest.split('"').next().unwrap_or_default()).collect()
+    }
+
+    /// A bare URL in a cell, which the conversation draws as a link, is a
+    /// link in the HTML, behind the same scheme rule as `[text](url)`.
+    #[test]
+    fn a_bare_url_in_a_cell_is_a_link_in_the_html() {
+        let html = html_of("| u |\n| - |\n| https://example.com/x?a=1&b=2 |\n| see https://e.example/y, then **bold** |\n| `https://code.example` |\n| [t](https://l.example) https://after.example |\n");
+        assert_eq!(
+            hrefs(&html),
+            ["https://example.com/x?a=1&amp;b=2", "https://e.example/y", "https://l.example", "https://after.example"],
+            "{html}"
+        );
+        assert!(html.contains("<td><a href=\"https://example.com/x?a=1&amp;b=2\">https://example.com/x?a=1&amp;b=2</a></td>"), "{html}");
+        assert!(html.contains("<td>see <a href=\"https://e.example/y\">https://e.example/y</a>, then <strong>bold</strong></td>"), "{html}");
+        assert!(html.contains("<td><code>https://code.example</code></td>"), "code stays code: {html}");
+        // As on screen: not in the head's link text either way, and an email
+        // is mailto.
+        let html = html_of("| mail me at a@b.example or https://x.example |\n| - |\n");
+        assert!(hrefs(&html).iter().all(|href| href.starts_with("https://") || href.starts_with("mailto:")), "{html}");
+    }
+
+    /// A reference link's label is kept as written in the Markdown, its
+    /// definition (elsewhere in the message) left behind, and the HTML
+    /// holds the link.
+    #[test]
+    fn a_reference_link_copies_as_written_and_as_a_link() {
+        let source = "| h |\n| - |\n| [docs][d] |\n\n[d]: https://e.example/d\n";
+        assert_eq!(crate::agent::table_copy::table_markdown(&read(source)), "| h |\n| --- |\n| [docs][d] |\n");
+        assert!(html_of(source).contains("<td><a href=\"https://e.example/d\">docs</a></td>"));
+    }
+
+    /// Hostile bare URLs: only `http`, `https`, and `mailto` become an `a`,
+    /// and nothing in or after the URL becomes markup.
+    #[test]
+    fn hostile_bare_urls_stay_text_or_safe_links() {
+        let cells = [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "JaVaScRiPt:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "ssh://host.example/",
+            "vbscript:msgbox(1)",
+            "HTTPS://UP.EXAMPLE/X",
+            "https://e.example/\"onmouseover=\"alert(1)",
+            "https://e.example/?a=<script>x</script>&b='c'",
+            "http://e.example/<img src=x onerror=alert(1)>",
+            "https://e.example/&quot;&gt;&lt;script&gt;",
+            "https://e.example/\u{202e}evil",
+            "https://e.example/a\u{0}b",
+            "http:javascript:alert(1)",
+            "see javascript:alert(1) and https://ok.example/",
+        ];
+        for cell in cells {
+            let html = html_of(&format!("| c |\n| - |\n| {} |\n", cell.replace('|', "\\|")));
+            assert!(!html.contains("<script") && !html.contains("<img"), "{cell}: {html}");
+            for href in hrefs(&html) {
+                let lower = href.to_ascii_lowercase();
+                assert!(
+                    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:"),
+                    "{cell}: a link to {href}: {html}"
+                );
+                assert!(!href.contains('"') && !href.contains('<') && !href.contains('>'), "{cell}: {href}: {html}");
+            }
+            // Every element with an attribute is an `a` with an href alone.
+            for tag in html.split('<').skip(1) {
+                let tag = tag.split('>').next().unwrap_or_default();
+                if tag.contains(' ') {
+                    assert!(tag.starts_with("a href=\"") && tag.matches('"').count() == 2, "{cell}: <{tag}>: {html}");
+                }
+            }
+        }
+    }
+
+    /// Only the spaces and tabs a table's pipes are padded with are trimmed:
+    /// a no-break or wide space at a cell's edge is the cell's.
+    #[test]
+    fn table_at_keeps_no_break_and_wide_spaces_at_a_cells_edges() {
+        let table = read("| \u{a0}sub | x\u{3000} |\n| - | - |\n| \u{a0} | 1\t |\n");
+        assert_eq!(sources(&table.head), ["\u{a0}sub", "x\u{3000}"]);
+        assert_eq!(sources(&table.rows[0]), ["\u{a0}", "1"], "spaces and tabs go");
     }
 
     #[test]

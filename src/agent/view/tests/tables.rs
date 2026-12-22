@@ -46,19 +46,32 @@ fn each_button_puts_the_whole_table_on_the_clipboard_as_text() {
     );
 }
 
-/// A press moves focus nowhere and leaves the conversation's selection.
+/// A press moves focus nowhere, and, being a press that starts no
+/// selection, clears the conversation's, as a press on a code block's copy
+/// button does (the zone's press rule, `agents-chat-selection`).
 #[test]
-fn a_press_leaves_focus_and_the_selection_as_they_were() {
+fn a_press_leaves_focus_and_clears_the_selection_as_a_code_blocks_does() {
     let mut f = Fixture::new();
-    conversation(&mut f, &format!("Intro words.\n\n{NAME_SIZE}"));
+    conversation(&mut f, &format!("Intro words.\n\n{NAME_SIZE}\n```\ncode\n```\n\nTail words."));
+    let selected = |f: &mut Fixture| f.zone.agent.read_with(f.cx, |agent, _| agent.model().selection_text(Which::Main));
     let prompt = f.prompt_handle();
-    f.focus(&prompt);
-    let before = f.zone.agent.read_with(f.cx, |agent, _| agent.model().selection_of(Which::Main).clone());
-    f.press("copy-table-md:2.1.0");
-    assert!(f.focused().is_some_and(|handle| handle == prompt), "the press moved focus");
-    let after = f.zone.agent.read_with(f.cx, |agent, _| agent.model().selection_of(Which::Main).clone());
-    assert_eq!(after, before, "the press changed the selection");
-    assert_eq!(text(&mut f).as_deref(), Some(NAME_SIZE));
+    for (button, copied) in [("copy-table-md:2.1.0", Some(NAME_SIZE)), ("copy-code:2.2.0", None)] {
+        f.focus(&prompt);
+        // A drag from the intro to the tail selects across the table.
+        let (from, to) = (f.hit_or_panic("text:2.0.0"), f.hit_or_panic("text:2.3.0"));
+        f.cx.simulate_mouse_move(from, None, Modifiers::none());
+        f.cx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
+        f.cx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Modifiers::none());
+        f.cx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
+        f.settle();
+        assert!(selected(&mut f).is_some_and(|text| text.contains("Tail")), "{button}: something is selected first");
+        f.press(button);
+        assert!(f.focused().is_some_and(|handle| handle == prompt), "{button}: the press moved focus");
+        assert_eq!(selected(&mut f), None, "{button}: the press cleared the selection");
+        if let Some(copied) = copied {
+            assert_eq!(text(&mut f).as_deref(), Some(copied));
+        }
+    }
 }
 
 /// The spec's "Two tables" and "A table in a quote".
@@ -173,6 +186,23 @@ fn rows_that_came_within_a_frame_are_copied_before_they_are_drawn() {
     assert!(text(&mut f).is_some_and(|html| html.contains("<td>5</td>")), "the HTML button");
 }
 
+/// Find belongs to the terminal's view: with a table on screen in an agent
+/// zone the action finds nothing to do, draws no bar, and leaves the
+/// buttons and the clipboard as they were.
+#[test]
+fn find_with_a_table_on_screen_changes_nothing() {
+    let mut f = Fixture::new();
+    conversation(&mut f, NAME_SIZE);
+    let before = f.hit_names();
+    fill(&mut f, "before");
+    f.cx.dispatch_action(crate::actions::Find);
+    f.settle();
+    assert_eq!(f.hit_names(), before);
+    assert_eq!(text(&mut f).as_deref(), Some("before"));
+    f.press("copy-table-md:2.0.0");
+    assert_eq!(text(&mut f).as_deref(), Some(NAME_SIZE));
+}
+
 /// Hostile cells through the whole path: the HTML on the clipboard holds
 /// no element the spec doesn't list.
 #[test]
@@ -218,12 +248,12 @@ fn the_palette_commands_copy_the_last_table_and_otherwise_leave_the_clipboard() 
     assert_eq!(text(&mut f).as_deref(), Some("| b |\n| :--- |\n| 2 |\n"), "the latest message that has one");
 }
 
-/// The header adds a row of its own above the head and changes nothing
-/// else about a table's measure: with the buttons the table is one header
-/// taller than the same table in an owner-less response, and every cell
-/// is as wide and tall as it was.
+/// The header is a row of its own above the head, inside the part: the
+/// frame holds the header, then the head's cells (the `ui` test
+/// `without_an_owner_a_table_has_no_header` compares with a table drawn
+/// with no owner).
 #[test]
-fn the_header_is_the_only_height_a_table_gains() {
+fn the_header_sits_above_the_head_inside_the_part() {
     let mut f = Fixture::new();
     conversation(&mut f, NAME_SIZE);
     let header = f.cx.debug_bounds("response-table-header").expect("a header");

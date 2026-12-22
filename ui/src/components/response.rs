@@ -2687,8 +2687,10 @@ mod tests {
             assert!(header.contains(&button.origin) && header.contains(&point(button.right() - px(1.), button.bottom() - px(1.))), "{button:?} not in {header:?}");
         }
         assert!(html.top() >= markdown.bottom(), "one under the other: {markdown:?} {html:?}");
+        // The label is whole: wider than its characters at the smallest
+        // size a character can be drawn, with the button's padding around it.
         let labels = TableFormat::Markdown.label().len().max(TableFormat::Html.label().len()) as f32;
-        assert!(markdown.size.width > px(labels), "the label shows whole: {markdown:?}");
+        assert!(markdown.size.width > px(labels * 6.), "the label shows whole: {markdown:?}");
         let (_, _, cx) = open_tables(vec![table(Piece::Whole)], px(600.), true);
         let (header, markdown, html) = (
             cx.debug_bounds("response-table-header").expect("header"),

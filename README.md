@@ -1265,14 +1265,19 @@ math and smart punctuation stay as written. Your own messages, tool and
 permission titles and notices stay plain text. Copying a message, or Copy
 Last Agent Message, copies its Markdown source; Copy Last Code Block
 (`copy_last_code_block`, no default key) copies the last code block of the
-latest message that has one. Every table has a header with two buttons,
+latest message that has one. Every table drawn as a grid in a message or
+thought (not one of more than 32 columns, which is drawn as code with its own
+copy button, nor one in tool output or a plan) has a header with two buttons,
 Copy Markdown and Copy HTML, that copy the whole table as the agent wrote
 it (a long table is copied whole, not by the parts it is drawn in, and a
-table still streaming as far as it has come). The Markdown is the table's
-own cells, with a delimiter row for its alignment. The HTML is a plain
+table still streaming as far as it has come, rows not yet drawn included).
+The Markdown is the table's own cells, with a delimiter row for its
+alignment; a reference link's label is kept as written and its definition,
+elsewhere in the message, isn't copied. The HTML is a plain
 `<table>` that holds only the table's text, emphasis, code, links to
-`http`, `https`, and `mailto:`, and line breaks, with everything else from
-the agent escaped, so a pasted table runs nothing. Both go on the clipboard
+`http`, `https`, and `mailto:` (a bare URL in a cell is one too), and line
+breaks, with everything else from the agent escaped, so a pasted table runs
+nothing. Both go on the clipboard
 as plain text, because the clipboard Brindle writes has no HTML flavour.
 Copy Last Table as Markdown (`copy_last_table_markdown`) and Copy Last Table
 as HTML (`copy_last_table_html`), with no default keys, copy the last table of

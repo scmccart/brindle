@@ -19,6 +19,7 @@ None.
 
 - `agent-zones` (`openspec/specs/agent-zones/spec.md`): copying a table, what its HTML holds, and copying the last one from the keyboard.
 - `ui-components` (`openspec/specs/ui-components/spec.md`): a response's table copy buttons.
+- `command-line` (`openspec/specs/command-line/spec.md`): the two pointer targets, `copy-table-md:N.P.K` and `copy-table-html:N.P.K`.
 
 ## Impact
 

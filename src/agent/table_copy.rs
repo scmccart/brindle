@@ -176,7 +176,7 @@ pub fn safe_target(target: &str) -> bool {
 fn cell_html(out: &mut String, items: &[CellItem]) {
     // For each open span, the element to close, if it made one.
     let mut open_spans: Vec<Option<Tag>> = Vec::new();
-    for item in items {
+    for (at, item) in items.iter().enumerate() {
         match item {
             CellItem::Text(text) => escape(out, text, false),
             CellItem::Code(text) => {
@@ -201,6 +201,10 @@ fn cell_html(out: &mut String, items: &[CellItem]) {
                     }
                     (Some(tag), _) => open(out, tag),
                     (None, _) => {}
+                }
+                // A link with no text shows its target, as on screen.
+                if let (Wrap::Link(target), Some(CellItem::End)) = (wrap, items.get(at + 1)) {
+                    escape(out, target, false);
                 }
                 open_spans.push(tag);
             }
@@ -444,6 +448,15 @@ mod tests {
         assert!(html("| h |\n| - |\n| <https://a.example> <dev@example.com> <javascript:alert(1)> |\n").contains(
             "<a href=\"https://a.example\">https://a.example</a> <a href=\"mailto:dev@example.com\">dev@example.com</a>"
         ));
+    }
+
+    /// A link with no text shows its target, as on screen, whether or not
+    /// the target may be a link.
+    #[test]
+    fn a_link_with_no_text_shows_its_target() {
+        let cell = |source: &str| html(&format!("| h |\n| - |\n| {source} |\n"));
+        assert!(cell("[](https://e.example/x?a=1&b=2)").contains("<td><a href=\"https://e.example/x?a=1&amp;b=2\">https://e.example/x?a=1&amp;b=2</a></td>"));
+        assert!(cell("[](javascript:alert(1))").contains("<td>javascript:alert(1)</td>"));
     }
 
     #[test]

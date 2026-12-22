@@ -21,13 +21,13 @@
 
 ### 1. The table's place comes from the walk
 
-`Part` gains `tables: Vec<Range<usize>>`: for each table drawn as a grid in the part, in document order, its range in the message's source. A split table's parts each hold the whole table's range. The walk that decides what is drawn as a grid records it, so there is no second count to disagree about nesting or width. The response names a table by block and index, and `part.tables[index]` is its source.
+`Part` gains `tables: Vec<usize>`: for each table drawn as a grid in the part, in document order, its start in the message's source. Only the start: text is only appended, so a start never moves, a growing table's earlier parts stay equal to what they were (the renderer keeps them shared), and a copy of a table that is still streaming reads to the table's end in the text as it is now, rows not yet drawn included. A split table's parts each hold the whole table's start. The walk that decides what is drawn as a grid records it, so there is no second count to disagree about nesting or width. The response names a table by block and index, and `part.tables[index]` is its source.
 
 ### 2. Two pure functions over the source
 
 `src/agent/markdown.rs` is the app's one door to `pulldown-cmark` (`only_the_markdown_module_names_the_parser`, `ports R3`), so the parsing stays there and the formats are a new whole pure module, `src/agent/table_copy.rs` (in `PURE_MODULES` and `fcis`'s table), over a parser-free model:
 
-- `markdown::table_at(source, range) -> Option<SourceTable>`: parses the source with the walk's own options and reads the one table whose start event has `range`, so quote markers and list indentation around the rows fall away. A `SourceTable` holds the column alignments, and for each cell its source slice (trimmed) and its inline content as a flat run of `CellItem`s: text, code, a line break, and the start and end of strong, emphasis, strikethrough, and a link with its target. An image is its alternative text, and raw HTML is text, except a bare `<br>`, `<br/>`, or `<br />`, which is a line break. `None` is a range that is no table's, which leaves the clipboard alone.
+- `markdown::table_at(source, start) -> Option<SourceTable>`: parses the source with the walk's own options and reads the one table whose start event begins at `start`, so quote markers and list indentation around the rows fall away. A `SourceTable` holds the column alignments, and for each cell its source slice (trimmed) and its inline content as a flat run of `CellItem`s: text, code, a line break, and the start and end of strong, emphasis, strikethrough, and a link with its target. An image is its alternative text, and raw HTML is text, except a bare `<br>`, `<br/>`, or `<br />`, which is a line break. `None` is a start that is no table's, which leaves the clipboard alone. A cell's source is trimmed of spaces and tabs only, so a no-break or wide space at its edge stays, as it does in the HTML and on screen. A bare URL in a cell, which the walk links, is a link in the HTML as well (read with `links::find_urls` over the text outside code and links), its target subject to the same scheme rule.
 - `table_copy::table_markdown(&SourceTable) -> String`
 - `table_copy::table_html(&SourceTable) -> String`
 
@@ -48,7 +48,7 @@ The press asks the model, which calls `table_at` and then one of the two.
 </table>
 ```
 
-One row per line. Tags are a closed enum, so no other can be written. Text escapes `&`, `<`, and `>`, and `"` too in `href`. Raw HTML in a cell is text, except a bare `<br>`, `<br/>`, or `<br />` (in any case), the usual way to break a line in a table cell. A link keeps its target only for `http`, `https`, and `mailto`. An image is its alternative text. Alignment is dropped, since plain HTML has only `style` or the obsolete `align` for it. Citation chips are in neither form.
+One row per line. Tags are a closed enum, so no other can be written. Text escapes `&`, `<`, and `>`, and `"` too in `href`. Raw HTML in a cell is text, except a bare `<br>`, `<br/>`, or `<br />` (in any case), the usual way to break a line in a table cell. A link keeps its target only for `http`, `https`, and `mailto`; a link with no text shows its target, as on screen. A reference link's definition lives elsewhere in the message, so the Markdown copy keeps `[text][label]` as written and doesn't carry the definition (the user's decision: leave it, agents rarely use reference links in tables). An image is its alternative text. Alignment is dropped, since plain HTML has only `style` or the obsolete `align` for it. Citation chips are in neither form.
 
 They run on a press, on the UI thread, over one message's text already in memory, and never in `render`.
 
@@ -56,9 +56,11 @@ They run on a press, on the UI thread, over one message's text already in memory
 
 ### 3. The component
 
-`Response::on_copy_table(Fn(TableCopy, &mut Window, &mut App))` with `TableCopy { block, index, format: TableFormat::{Markdown, Html} }`. With it set, `Piece::Whole` and `Piece::First` draw a header row inside the frame, above the head, with two ghost `Button`s at its end, wrapping when the table is narrow. Middle and last pieces draw none. The buttons follow the code block's: always drawn, pointer-only, focus and selection left alone. `ResponseTarget` gains `CopyTable { block, index, format }`.
+`Response::on_copy_table(Fn(TableCopy, &mut Window, &mut App))` with `TableCopy { block, index, format: TableFormat::{Markdown, Html} }`. With it set, `Piece::Whole` and `Piece::First` draw a header row inside the frame, above the head, with two ghost `Button`s at its end, wrapping when the table is narrow. Middle and last pieces draw none. The buttons follow the code block's: always drawn, pointer-only, focus left alone, and a press that starts no selection clears the conversation's, as a press on a code block's copy button does. `ResponseTarget` gains `CopyTable { block, index, format }`.
 
 The labels aren't selectable text, so a selection across the table copies what it does today.
+
+The view copies from the conversation the block is drawn in (`Which`), since a subagent's entries number from 1 as main's do; the two palette commands stay on the main conversation, as Copy Last Code Block does.
 
 ### 4. The keyboard
 
@@ -88,7 +90,7 @@ Response renders through Streamdown, which has table controls of its own. Task 3
 
 - [A header on every table, even a two-row one] → the user asked for the buttons to be there, and the mockup shows them so.
 - [The first piece of a long table is taller by the header] → the list measures items; a window test covers the split table.
-- [Streaming adds rows, so a part's ranges change] → the ranges belong to the rendered part and are replaced with it.
+- [Streaming adds rows, so the text is ahead of the drawn part] → a part holds only each table's start, which doesn't move, and the copy reads the entry's text as it is now.
 
 ## Migration Plan
 

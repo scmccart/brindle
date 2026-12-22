@@ -2072,6 +2072,51 @@ mod tests {
         assert_eq!(last(&zone, TableFormat::Markdown).as_deref(), Some("| n |\n| --- |\n| 1 |\n"), "the latest message that has one");
     }
 
+    /// A table wider than the grid limit is drawn as code, which has its own
+    /// copy button: it has no table buttons, and the palette commands pass
+    /// it by to the last table drawn as a grid.
+    #[test]
+    fn a_table_past_the_column_limit_is_not_a_table_to_copy() {
+        let wide = |columns: usize| {
+            let row = |cell: &dyn Fn(usize) -> String| format!("| {} |\n", (0..columns).map(cell).collect::<Vec<_>>().join(" | "));
+            format!("{}{}{}", row(&|n| format!("h{n}")), row(&|_| "-".into()), row(&|n| format!("c{n}")))
+        };
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, agent(&format!("| a |\n| - |\n| 1 |\n\n{}", wide(markdown::MAX_COLUMNS + 1))))]);
+        assert_eq!(zone.model.last_table_copy(TableFormat::Markdown).as_deref(), Some("| a |\n| --- |\n| 1 |\n"), "the grid before it");
+        zone.feed(&[added(2, agent(&wide(markdown::MAX_COLUMNS + 1)))]);
+        assert_eq!(zone.model.last_table_copy(TableFormat::Markdown).as_deref(), Some("| a |\n| --- |\n| 1 |\n"), "none in the later message");
+        zone.feed(&[added(3, agent(&wide(markdown::MAX_COLUMNS)))]);
+        assert!(zone.model.last_table_copy(TableFormat::Markdown).is_some_and(|text| text.contains("h31")), "exactly the limit is a grid");
+    }
+
+    /// A long message arrives in chunks of the transcript's size, one of
+    /// which ends inside a row: the table copies as far as it has come, and
+    /// whole once the rest is in.
+    #[test]
+    fn a_table_cut_at_a_chunk_boundary_copies_as_far_as_it_has_come() {
+        let mut text = String::from("| name | size |\n| --- | --- |\n");
+        let mut n = 0;
+        while text.len() < 3 * brindle_transcript::TEXT_CHUNK {
+            text.push_str(&format!("| row number {n} | {n} |\n"));
+            n += 1;
+        }
+        let chunk = brindle_transcript::TEXT_CHUNK;
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, agent(&text[..chunk]))]);
+        let rows = |zone: &Zone| zone.model.last_table_copy(TableFormat::Markdown).map(|copy| copy.lines().count());
+        let first = rows(&zone).expect("a table in the first chunk");
+        assert!(first > 1000, "the rows so far: {first}");
+        // The chunk ends inside a row: that row is copied as far as it goes.
+        let copied = zone.model.last_table_copy(TableFormat::Markdown).expect("copied");
+        let last = copied.lines().last().expect("a row");
+        assert!(last.starts_with("| row ") && last.ends_with(" |"), "the cut row, padded to the columns: {last}");
+        zone.feed(&[appended(1, &text[chunk..2 * chunk])]);
+        assert!(rows(&zone) > Some(first));
+        zone.feed(&[appended(1, &text[2 * chunk..])]);
+        assert_eq!(rows(&zone), Some(2 + n), "every row once the rest is in");
+    }
+
     /// A long table is one table to copy, whichever of its parts holds the
     /// press, and a thought's tables are numbered by their blocks.
     #[test]

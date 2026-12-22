@@ -6,8 +6,8 @@ Before starting:
 
 ## 1. Pure code
 
-- [x] 1.1 Add `Part.tables`, recorded by the walk (`src/agent/markdown.rs`, decision 1). Verify with unit tests: two tables, one in a quote, one in a list, one past `MAX_COLUMNS` (not recorded), a 1,000-row table whose parts all hold its whole range, and streaming in chunks giving what a whole render gives.
-- [x] 1.2 Add `markdown::table_at` and `src/agent/table_copy.rs` with `table_markdown` (decision 2), and add the module to `PURE_MODULES` and `fcis`'s table. Verify with unit tests: alignments, `\|`, emphasis and links kept, short rows padded, a quoted table without `>`, 1,000 rows, a range with no table giving `None`, and the output parsing back to the same cells.
+- [x] 1.1 Add `Part.tables`, recorded by the walk (`src/agent/markdown.rs`, decision 1). Verify with unit tests: two tables, one in a quote, one in a list, one past `MAX_COLUMNS` (not recorded), a 1,000-row table whose parts all hold its one start, a growing table's parts staying equal, and streaming in chunks giving what a whole render gives.
+- [x] 1.2 Add `markdown::table_at` and `src/agent/table_copy.rs` with `table_markdown` (decision 2), and add the module to `PURE_MODULES` and `fcis`'s table. Verify with unit tests: alignments, `\|`, emphasis and links kept, short rows padded, a quoted table without `>`, 1,000 rows, a start with no table giving `None`, and the output parsing back to the same cells.
 - [x] 1.3 Add `table_html`. Verify with unit tests: the exact text of a small table, `<script>`, `&`, and quotes escaped, each `<br>` form, `http`, `https`, and `mailto` links kept, `javascript:`, `file:`, and relative ones as text, an image, no alignment, and no attribute but `href`, and a corpus of hostile cells whose output holds no element outside the listed ones.
 - [x] 1.4 Add `last_table` to the block list beside `last_code_block`. Verify with unit tests: the last table of the latest message that has one, thoughts not counted, and none.
 
