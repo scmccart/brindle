@@ -3507,6 +3507,14 @@ fn the_conversations_palette_names_a_remotes_directory_from_its_home() {
     assert!(line.contains("dir=\"~/src/api\""), "{line}");
 }
 
+/// The temp directory as a person writes it: on Windows `canonicalize`
+/// gives the verbatim `\\?\C:\…`, which nobody types, so `dunce` drops the
+/// `\\?\` (as `server::exe_paths` does) and the test uses a path a
+/// directory palette takes and a shell shows.
+fn plain_canonical(dir: impl AsRef<Path>) -> PathBuf {
+    dunce::canonicalize(dir).expect("the directory")
+}
+
 /// The directory palette opened for a list and its question: a directory
 /// the palette's `dump` line names, with no agent started and no list shown.
 fn asks_for_a_list(f: &mut FakeAgents, tabs: (usize, Option<usize>)) {
@@ -3528,7 +3536,7 @@ fn asks_for_a_list(f: &mut FakeAgents, tabs: (usize, Option<usize>)) {
 fn continue_agent_conversation_asks_its_directory_first_and_lists_the_one_chosen() {
     let mut f = FakeAgents::with_terminal_tab(FAKE_PROFILE);
     let tabs = f.w.tabs();
-    let there = std::fs::canonicalize(std::env::temp_dir()).expect("the temp directory");
+    let there = plain_canonical(std::env::temp_dir());
     let text = there.to_str().expect("a UTF-8 temp directory").to_string();
     f.record_on(&Host::Local, &[&text]);
     let recent = f.recent();
@@ -3556,7 +3564,7 @@ fn continue_agent_conversation_asks_its_directory_first_and_lists_the_one_chosen
     let [NewAgent::Choosing { cwd: crate::agent::spawn::ChoosingDir::Chosen(dir), launch: None, .. }] = asked.as_slice() else {
         panic!("one chooser in the chosen directory: {asked:?}")
     };
-    assert_eq!(std::fs::canonicalize(dir).ok(), Some(there), "the directory chosen");
+    assert_eq!(dunce::canonicalize(dir).ok(), Some(there), "the directory chosen");
     assert_eq!(f.w.tabs(), tabs, "listing opens no tab");
 
     // The home row lists home, as a start asks for it, and is no recent one.
@@ -3589,7 +3597,7 @@ fn the_directory_question_follows_the_profile_question_and_only_a_profile_that_a
     asks_for_a_list(&mut f, tabs);
     f.w.action("picker_cancel");
 
-    let there = std::fs::canonicalize(std::env::temp_dir()).expect("the temp directory");
+    let there = plain_canonical(std::env::temp_dir());
     for (toml, why) in [
         (format!("{FAKE_PROFILE}ask_cwd = false\n"), "ask_cwd = false"),
         (format!("{FAKE_PROFILE}cwd = '{}'\n", there.display()), "a cwd"),
@@ -3616,7 +3624,7 @@ fn the_directory_question_follows_the_profile_question_and_only_a_profile_that_a
 #[test]
 fn a_directory_chosen_for_a_list_is_recorded_only_when_a_conversation_opens() {
     let mut f = FakeAgents::with_terminal_tab(FAKE_PROFILE);
-    let there = std::fs::canonicalize(std::env::temp_dir()).expect("the temp directory").join("never-there");
+    let there = plain_canonical(std::env::temp_dir()).join("never-there");
     let text = there.to_str().expect("a UTF-8 temp directory").to_string();
     let before = f.recent();
     let open_list = |f: &mut FakeAgents| {
@@ -3778,7 +3786,7 @@ fn a_zone_whose_agent_has_another_home_is_not_in_the_hosts_directory() {
 /// it is; the zone's own directory still takes it in place.
 #[test]
 fn a_conversation_of_another_directory_asks_where_and_leaves_the_stopped_zone_alone() {
-    let api = std::fs::canonicalize(std::env::temp_dir()).expect("the temp directory");
+    let api = plain_canonical(std::env::temp_dir());
     let web = api.join("never-there");
     let web_text = web.to_str().expect("a UTF-8 temp directory").to_string();
     let zone_dir = api.clone();
