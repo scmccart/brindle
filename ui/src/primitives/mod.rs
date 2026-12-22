@@ -4,6 +4,7 @@
 //! around them is thin.
 
 pub mod chat;
+pub(crate) mod columns;
 pub mod focus_scope;
 pub mod focus_visible;
 pub mod hit_targets;

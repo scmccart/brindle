@@ -33,8 +33,8 @@ fn usage_and_session_info_show_live_and_after_another_client_attaches() {
     }) else {
         return;
     };
-    let low = "--- usage used=29754 size=400000 percent=7 cost=0.25 currency=\"USD\" level=normal label=\"7% context\"";
-    let high = "--- usage used=340000 size=400000 percent=85 cost=0.25 currency=\"USD\" level=high label=\"85% context\"";
+    let low = "--- usage used=29754 size=400000 percent=7 cost=0.25 currency=\"USD\" spent=unknown:USD:250000000 level=normal label=\"7% context\"";
+    let high = "--- usage used=340000 size=400000 percent=85 cost=0.25 currency=\"USD\" spent=unknown:USD:250000000 level=high label=\"85% context\"";
     let info = "--- session-info updated=\"2026-11-28T19:05:19.463Z\" info={\"_meta\":{\"codex\":{\"threadStatus\":{\"type\":\"idle\"}}}} \
                 usage={\"_meta\":{\"_claude/model\":\"n\",\"_claude/rateLimit\":{\"status\":\"allowed\"}}}";
     real.until(&[READY, low]);

@@ -9,8 +9,12 @@
 //!   design decision 5 (the agent's own figures are authoritative: a total
 //!   replaces, a turn adds, records fill only what nothing else reports),
 //!   the limits kept as reported (decision 8), and the bounds (decision 9);
-//! - `query`: the totals since a day, by profile, agent and model (decision
-//!   11);
+//!   each cost kept by how it was paid for ([`billing_of`]), old rows
+//!   merged per month, and each profile's plan (OpenSpec change
+//!   `agents-billing-plan`, decisions 2 to 4 and 7);
+//! - `query`: the totals of a span of days, by profile, agent and model
+//!   (decision 11), its conversations, and a conversation's total cost
+//!   (`agents-billing-plan`, decisions 4 to 6);
 //! - `file`: the ledger file's encoding and decoding (format 1) and where
 //!   it goes (decision 2);
 //! - `agy`: Antigravity's limits as `agy usage` prints them (OpenSpec
@@ -36,7 +40,9 @@ pub mod readers;
 
 use std::collections::BTreeMap;
 
+use brindle_remote_protocol::client::BillingSetting;
 use brindle_remote_protocol::serde_json;
+use brindle_transcript::{AccountKind, Billing, Login};
 
 use crate::agent_files::Source;
 use fold::Ledger;
@@ -48,6 +54,11 @@ const DAY_SECONDS: u64 = 86_400;
 /// a model, a session id), in bytes, cut at a character: bounded, so a
 /// reply's rows stay within a frame.
 pub const MAX_TEXT: usize = 256;
+
+/// The most costs a conversation's total is sent as (OpenSpec change
+/// `agents-billing-plan`, decision 6), each paid for one way in one
+/// currency: an agent that named more would only have made up codes.
+pub const MAX_SPENT: usize = 32;
 
 /// A UTC day: days since 1970-01-01.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -74,12 +85,112 @@ impl Day {
     }
 }
 
-/// A row's day: a UTC day, or before every day kept apart, where the rows
-/// past the bound are merged (design decision 9).
+/// A UTC calendar month (OpenSpec change `agents-billing-plan`, decision
+/// 4): a year and a month from 1 to 12.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct YearMonth {
+    year: u32,
+    month: u32,
+}
+
+impl YearMonth {
+    /// `None` for a month that isn't one, or a year no [`Day`] is in.
+    pub fn new(year: u32, month: u32) -> Option<YearMonth> {
+        ((1970..=LAST_YEAR).contains(&year) && (1..=12).contains(&month)).then_some(YearMonth { year, month })
+    }
+
+    /// The month of `day` (Howard Hinnant's `civil_from_days`).
+    pub fn of(day: Day) -> YearMonth {
+        let z = u64::from(day.0) + 719_468;
+        let era = z / 146_097;
+        let doe = z % 146_097;
+        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = yoe + era * 400 + u64::from(month <= 2);
+        YearMonth {
+            year: u32::try_from(year).unwrap_or(u32::MAX),
+            month: u32::try_from(month).unwrap_or(12),
+        }
+    }
+
+    pub fn first_day(self) -> Day {
+        days_from_civil(self.year, self.month)
+    }
+
+    pub fn last_day(self) -> Day {
+        let next = match self.month {
+            12 => days_from_civil(self.year.saturating_add(1), 1),
+            month => days_from_civil(self.year, month + 1),
+        };
+        next.minus(1)
+    }
+
+    /// The month as the ledger file names it, `2026-07`.
+    pub fn key(self) -> String {
+        format!("{:04}-{:02}", self.year, self.month)
+    }
+
+    /// The month [`YearMonth::key`] names.
+    pub fn from_key(key: &str) -> Option<YearMonth> {
+        let (year, month) = key.split_once('-')?;
+        let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+        if month.len() != 2 || !digits(year) || !digits(month) {
+            return None;
+        }
+        YearMonth::new(year.parse().ok()?, month.parse().ok()?)
+    }
+}
+
+/// The year of the last [`Day`], so every day's month is one
+/// [`YearMonth::new`] takes.
+const LAST_YEAR: u32 = 11_761_191;
+
+/// The first day of a month (Howard Hinnant's `days_from_civil`), from
+/// 1970 on.
+fn days_from_civil(year: u32, month: u32) -> Day {
+    let year = u64::from(year) - u64::from(month <= 2);
+    let era = year / 400;
+    let yoe = year % 400;
+    let mp = u64::from((month + 9) % 12);
+    let doy = (153 * mp + 2) / 5;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Day(u32::try_from((era * 146_097 + doe).saturating_sub(719_468)).unwrap_or(u32::MAX))
+}
+
+/// A row's day: a UTC day; a month, where the rows past the bound are
+/// merged (`agents-billing-plan`, decision 4); or before every day kept
+/// apart, where a build before months merged them (design decision 9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DayKey {
     Before,
+    Month(YearMonth),
     Day(Day),
+}
+
+/// The days a query counts, both ends included, each open when `None`:
+/// neither is all time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Span {
+    pub since: Option<Day>,
+    pub until: Option<Day>,
+}
+
+impl Span {
+    fn holds(self, first: Day, last: Day) -> bool {
+        self.since.is_none_or(|since| since <= first) && self.until.is_none_or(|until| last <= until)
+    }
+
+    /// Whether a row of `day` counts: a day in the span, a month the span
+    /// holds whole, and a row from before the months only for all time.
+    pub fn counts(self, day: DayKey) -> bool {
+        match day {
+            DayKey::Before => self == Span::default(),
+            DayKey::Month(month) => self.holds(month.first_day(), month.last_day()),
+            DayKey::Day(day) => self.holds(day, day),
+        }
+    }
 }
 
 /// What a ledger row totals: one day, profile, agent and model. `profile`
@@ -221,8 +332,77 @@ impl Figure {
     }
 }
 
+/// Costs by how they were paid for and by currency (OpenSpec change
+/// `agents-billing-plan`, decision 3): no amount without both, and no sum
+/// across either.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Costs {
+    billed: BTreeMap<Currency, Nano>,
+    subscription: BTreeMap<Currency, Nano>,
+    unknown: BTreeMap<Currency, Nano>,
+}
+
+impl Costs {
+    /// The costs paid for as `billing` says, by currency.
+    pub fn of(&self, billing: Billing) -> &BTreeMap<Currency, Nano> {
+        match billing {
+            Billing::Billed => &self.billed,
+            Billing::Subscription => &self.subscription,
+            Billing::Unknown => &self.unknown,
+        }
+    }
+
+    fn set(&mut self, billing: Billing, currency: Currency, nano: Nano) {
+        let costs = match billing {
+            Billing::Billed => &mut self.billed,
+            Billing::Subscription => &mut self.subscription,
+            Billing::Unknown => &mut self.unknown,
+        };
+        costs.insert(currency, nano);
+    }
+
+    /// Every cost: the billed ones, a subscription's, then those not
+    /// known, each by currency.
+    pub fn iter(&self) -> impl Iterator<Item = (Billing, &Currency, Nano)> {
+        BILLINGS.into_iter().flat_map(|billing| self.of(billing).iter().map(move |(currency, nano)| (billing, currency, *nano)))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.iter().next().is_none()
+    }
+
+    #[cfg(test)]
+    pub fn one(billing: Billing, code: &str, nano: u64) -> Costs {
+        let mut costs = Costs::default();
+        costs.set(billing, Currency::new(code).expect("a currency"), Nano(nano));
+        costs
+    }
+}
+
+/// Every way a cost is paid for, in the order they are shown.
+pub const BILLINGS: [Billing; 3] = [Billing::Billed, Billing::Subscription, Billing::Unknown];
+
+/// How a cost reported now is paid for (`agents-billing-plan`, decision 2):
+/// what the profile says when it says, else what the agent's login is. A
+/// subscription's cost is what the use would cost at list prices; an API
+/// key, another cloud and a gateway are each charged per use; anything
+/// else isn't known, and Brindle never guesses from an environment or a
+/// file.
+pub fn billing_of(setting: BillingSetting, login: Option<&Login>) -> Billing {
+    match setting {
+        BillingSetting::Api => Billing::Billed,
+        BillingSetting::Subscription => Billing::Subscription,
+        BillingSetting::Auto => match login.map(|login| &login.kind) {
+            Some(AccountKind::Subscription) => Billing::Subscription,
+            Some(AccountKind::ApiKey | AccountKind::External | AccountKind::Gateway) => Billing::Billed,
+            Some(AccountKind::None | AccountKind::Unstated | AccountKind::Other(_)) | None => Billing::Unknown,
+        },
+    }
+}
+
 /// A set of figures, each absent when nothing reported it: absent is not
-/// zero (`types R7`). Costs are kept per currency.
+/// zero (`types R7`). Costs are kept by how they were paid for and per
+/// currency.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Figures {
     pub input: Option<u64>,
@@ -234,14 +414,15 @@ pub struct Figures {
     pub turns: Option<u64>,
     pub credits_nano: Option<u64>,
     pub premium_milli: Option<u64>,
-    pub cost: BTreeMap<Currency, Nano>,
+    pub cost: Costs,
 }
 
 impl Figures {
-    /// The value of `figure`, if reported.
-    pub fn get(&self, figure: &Figure) -> Option<u64> {
+    /// The value of `figure`, if reported; a cost's is the one paid for as
+    /// `billing` says, which no other figure is split by.
+    pub fn get(&self, figure: &Figure, billing: Billing) -> Option<u64> {
         match figure {
-            Figure::Cost(currency) => self.cost.get(currency).map(|nano| nano.get()),
+            Figure::Cost(currency) => self.cost.of(billing).get(currency).map(|nano| nano.get()),
             Figure::Input => self.input,
             Figure::Output => self.output,
             Figure::CacheRead => self.cache_read,
@@ -254,25 +435,25 @@ impl Figures {
         }
     }
 
-    /// Adds `amount` to `figure`, which is then reported even when
-    /// `amount` is 0.
-    pub fn add(&mut self, figure: &Figure, amount: u64) {
-        let value = self.get(figure).unwrap_or(0).saturating_add(amount);
-        self.set(figure, value);
+    /// Adds `amount` to `figure`, a cost's paid for as `billing` says,
+    /// which is then reported even when `amount` is 0.
+    pub fn add(&mut self, figure: &Figure, billing: Billing, amount: u64) {
+        let value = self.get(figure, billing).unwrap_or(0).saturating_add(amount);
+        self.set(figure, billing, value);
     }
 
     /// Takes `amount` from `figure`, not below 0; a figure taken to 0
     /// stays reported, and an absent one stays absent.
-    pub fn take(&mut self, figure: &Figure, amount: u64) {
-        if let Some(value) = self.get(figure) {
-            self.set(figure, value.saturating_sub(amount));
+    pub fn take(&mut self, figure: &Figure, billing: Billing, amount: u64) {
+        if let Some(value) = self.get(figure, billing) {
+            self.set(figure, billing, value.saturating_sub(amount));
         }
     }
 
-    fn set(&mut self, figure: &Figure, value: u64) {
+    fn set(&mut self, figure: &Figure, billing: Billing, value: u64) {
         let slot = match figure {
             Figure::Cost(currency) => {
-                self.cost.insert(currency.clone(), Nano(value));
+                self.cost.set(billing, currency.clone(), Nano(value));
                 return;
             }
             Figure::Input => &mut self.input,
@@ -288,9 +469,10 @@ impl Figures {
         *slot = Some(value);
     }
 
-    /// Every reported figure with its value, in [`Figure`]'s order.
-    pub fn entries(&self) -> Vec<(Figure, u64)> {
-        let plain = [
+    /// Every reported figure but the costs with its value, in [`Figure`]'s
+    /// order.
+    pub fn counts(&self) -> Vec<(Figure, u64)> {
+        let counted = [
             Figure::Input,
             Figure::Output,
             Figure::CacheRead,
@@ -301,23 +483,26 @@ impl Figures {
             Figure::Credits,
             Figure::Premium,
         ];
-        plain
+        counted
             .into_iter()
-            .filter_map(|figure| self.get(&figure).map(|value| (figure, value)))
-            .chain(self.cost.iter().map(|(currency, nano)| (Figure::Cost(currency.clone()), nano.get())))
+            .filter_map(|figure| self.get(&figure, Billing::Unknown).map(|value| (figure, value)))
             .collect()
     }
 
-    /// Adds every figure `other` reports.
+    /// Adds every figure `other` reports, each cost to those paid for the
+    /// same way.
     pub fn merge(&mut self, other: &Figures) {
-        for (figure, value) in other.entries() {
-            self.add(&figure, value);
+        for (figure, value) in other.counts() {
+            self.add(&figure, Billing::Unknown, value);
+        }
+        for (billing, currency, nano) in other.cost.iter() {
+            self.add(&Figure::Cost(currency.clone()), billing, nano.get());
         }
     }
 
     /// Whether no figure is reported.
     pub fn is_empty(&self) -> bool {
-        self.entries().is_empty()
+        self.counts().is_empty() && self.cost.is_empty()
     }
 }
 
@@ -338,6 +523,16 @@ pub enum Kind {
     Turn,
     /// The sum of the agent's own per-response records, whole file.
     Records,
+}
+
+impl Kind {
+    /// The agent process a running total is of; none for every other kind.
+    pub fn run(self) -> Option<RunId> {
+        match self {
+            Kind::RunTotal(run) => Some(run),
+            Kind::ConversationTotal | Kind::Turn | Kind::Records => None,
+        }
+    }
 }
 
 /// Where a figure the reducer reports comes from: the rows of design
@@ -501,7 +696,30 @@ pub struct FiguresReport {
     pub model: Option<String>,
     pub scope: Scope,
     pub kind: Kind,
-    pub figures: Figures,
+    pub reported: Counted,
+}
+
+/// What a [`FiguresReport`] reports: counts, or a cost, which an agent
+/// reports in one currency at a time and which is paid for one way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Counted {
+    /// Figures with no cost among them. Boxed, so a report stays small.
+    Counts(Box<Figures>),
+    /// A cost, and how the agent was paid for when it reported it
+    /// ([`billing_of`]; OpenSpec change `agents-billing-plan`, decision 3).
+    Cost { currency: Currency, nano: Nano, billing: Billing },
+}
+
+impl Counted {
+    /// Each figure reported, with how it was paid for and its value.
+    fn entries(self) -> Vec<(Figure, Billing, u64)> {
+        match self {
+            Counted::Counts(figures) => {
+                figures.counts().into_iter().map(|(figure, value)| (figure, Billing::Unknown, value)).collect()
+            }
+            Counted::Cost { currency, nano, billing } => vec![(Figure::Cost(currency), billing, nano.get())],
+        }
+    }
 }
 
 /// Whose limits a [`LimitsReport`] carries, which says the shape of its
@@ -561,11 +779,27 @@ pub struct LimitsReport {
     pub reported_at: u64,
 }
 
+/// How a profile's agent is paid for, as its process last reported its
+/// login (OpenSpec change `agents-billing-plan`, decision 7): what a cost
+/// it reports counts as, and the login's label and plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanReport {
+    /// As [`FiguresReport::profile`]: named by the core's shell.
+    pub profile: Option<String>,
+    pub agent: String,
+    pub billing: Billing,
+    pub label: Option<String>,
+    pub plan: Option<String>,
+    /// As [`LimitsReport::reported_at`]: set by the core's shell.
+    pub reported_at: u64,
+}
+
 /// What the reducer reports to the ledger.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UsageReport {
     Figures(FiguresReport),
     Limits(LimitsReport),
+    Plan(PlanReport),
 }
 
 /// `text` cut to at most [`MAX_TEXT`] bytes at a character, with control
@@ -597,6 +831,82 @@ mod tests {
         assert_eq!(Day::new(5).minus(3), Day::new(2));
         assert_eq!(Day::new(5).minus(9), Day::new(0));
         assert!(DayKey::Before < DayKey::Day(Day::new(0)));
+    }
+
+    /// `agents-billing-plan`, decision 4.
+    #[test]
+    fn a_month_is_its_first_utc_day_to_its_last() {
+        let month = |year, month| YearMonth::new(year, month).unwrap();
+        // 2026-12-13 is day 20800.
+        let december = month(2026, 12);
+        assert_eq!(YearMonth::of(Day::new(20_800)), december);
+        assert_eq!((december.first_day(), december.last_day()), (Day::new(20_788), Day::new(20_818)));
+        let november = month(2026, 11);
+        assert_eq!((november.first_day(), november.last_day()), (Day::new(20_758), Day::new(20_787)));
+        assert_eq!(month(1970, 1).first_day(), Day::new(0));
+        // Leap years, a century that isn't one, and one that is.
+        for (year, days) in [(2024, 29), (2026, 28), (2100, 28), (2000, 29)] {
+            let february = month(year, 2);
+            assert_eq!(february.last_day().number() - february.first_day().number() + 1, days, "{year}");
+        }
+        // Every day is in its month, and the next month starts after it.
+        for day in (0..60_000).chain([u32::MAX - 1, u32::MAX]) {
+            let of = YearMonth::of(Day::new(day));
+            assert_eq!(YearMonth::new(of.year, of.month), Some(of), "{day}");
+            assert!(of.first_day() <= Day::new(day), "{day}");
+            assert!(day > 60_000 || Day::new(day) <= of.last_day(), "{day}");
+            assert_eq!(YearMonth::from_key(&of.key()), Some(of), "{day}");
+        }
+        assert_eq!(december.key(), "2026-12");
+        for bad in ["", "2026", "2026-13", "2026-00", "2026-7", "1969-12", "-07", "2026-+7", "99999999999-01"] {
+            assert_eq!(YearMonth::from_key(bad), None, "{bad:?}");
+        }
+        assert!(DayKey::Before < DayKey::Month(december) && DayKey::Month(december) < DayKey::Day(Day::new(0)));
+    }
+
+    /// Spec "Last month" and "A merged month".
+    #[test]
+    fn a_span_counts_the_days_and_the_whole_months_it_holds() {
+        let span = |since: Option<u32>, until: Option<u32>| Span { since: since.map(Day::new), until: until.map(Day::new) };
+        let november = span(Some(20_758), Some(20_787));
+        for (day, counted) in [(20_757, false), (20_758, true), (20_787, true), (20_788, false)] {
+            assert_eq!(november.counts(DayKey::Day(Day::new(day))), counted, "{day}");
+        }
+        let month = DayKey::Month(YearMonth::new(2026, 11).unwrap());
+        assert!(november.counts(month));
+        for part in [span(Some(20_759), Some(20_787)), span(Some(20_758), Some(20_786)), span(None, Some(20_786)), span(Some(20_759), None)] {
+            assert!(!part.counts(month), "{part:?}");
+        }
+        assert!(span(None, Some(20_787)).counts(month) && span(Some(20_758), None).counts(month));
+        assert!(Span::default().counts(DayKey::Before) && Span::default().counts(month));
+        for part in [november, span(None, Some(30_000)), span(Some(0), None)] {
+            assert!(!part.counts(DayKey::Before), "{part:?}");
+        }
+    }
+
+    /// `agents-billing-plan`, decision 2's table; specs "The profile
+    /// decides", "Nothing reported", "Automatic" and "Set by the profile".
+    #[test]
+    fn a_cost_is_paid_for_as_the_profile_says_else_as_the_login_is() {
+        let login = |kind: &str| Login { kind: AccountKind::from(kind.to_owned()), ..Login::default() };
+        let automatic = [
+            ("subscription", Billing::Subscription),
+            ("api_key", Billing::Billed),
+            ("external", Billing::Billed),
+            ("gateway", Billing::Billed),
+            ("none", Billing::Unknown),
+            ("unstated", Billing::Unknown),
+            ("device", Billing::Unknown),
+        ];
+        for (kind, billing) in automatic {
+            let login = login(kind);
+            assert_eq!(billing_of(BillingSetting::Auto, Some(&login)), billing, "{kind}");
+            assert_eq!(billing_of(BillingSetting::Api, Some(&login)), Billing::Billed, "{kind}");
+            assert_eq!(billing_of(BillingSetting::Subscription, Some(&login)), Billing::Subscription, "{kind}");
+        }
+        assert_eq!(billing_of(BillingSetting::Auto, None), Billing::Unknown);
+        assert_eq!(billing_of(BillingSetting::Api, None), Billing::Billed);
+        assert_eq!(billing_of(BillingSetting::Subscription, None), Billing::Subscription);
     }
 
     #[test]
@@ -654,27 +964,33 @@ mod tests {
 
     #[test]
     fn absent_figures_stay_absent_and_a_reported_zero_is_zero() {
+        // Only a cost is split by how it was paid for.
+        let any = Billing::Unknown;
         let mut figures = Figures::default();
         assert!(figures.is_empty());
-        figures.add(&Figure::Output, 0);
+        figures.add(&Figure::Output, any, 0);
         assert_eq!(figures.output, Some(0));
         assert_eq!(figures.input, None);
-        figures.take(&Figure::Input, 5);
+        figures.take(&Figure::Input, any, 5);
         assert_eq!(figures.input, None);
-        figures.add(&Figure::Input, 7);
-        figures.take(&Figure::Input, 9);
+        figures.add(&Figure::Input, any, 7);
+        figures.take(&Figure::Input, any, 9);
         assert_eq!(figures.input, Some(0));
         let usd = Currency::new("USD").unwrap();
         let eur = Currency::new("EUR").unwrap();
-        figures.add(&Figure::Cost(usd.clone()), 5);
-        figures.add(&Figure::Cost(eur.clone()), 3);
-        assert_eq!(figures.cost, BTreeMap::from([(eur.clone(), Nano(3)), (usd.clone(), Nano(5))]));
+        figures.add(&Figure::Cost(usd.clone()), Billing::Unknown, 5);
+        figures.add(&Figure::Cost(eur.clone()), Billing::Unknown, 3);
+        figures.add(&Figure::Cost(usd.clone()), Billing::Billed, 40);
+        assert_eq!(figures.cost.of(Billing::Unknown), &BTreeMap::from([(eur.clone(), Nano(3)), (usd.clone(), Nano(5))]));
         let mut sum = Figures::default();
         sum.merge(&figures);
         sum.merge(&figures);
         assert_eq!((sum.input, sum.output, sum.thinking), (Some(0), Some(0), None));
-        assert_eq!(sum.get(&Figure::Cost(usd)), Some(10));
-        assert_eq!(sum.get(&Figure::Cost(eur)), Some(6));
+        let costs: Vec<(Billing, &str, u64)> = sum.cost.iter().map(|(billing, currency, nano)| (billing, currency.as_str(), nano.get())).collect();
+        assert_eq!(costs, [(Billing::Billed, "USD", 80), (Billing::Unknown, "EUR", 6), (Billing::Unknown, "USD", 10)]);
+        assert_eq!(sum.get(&Figure::Cost(eur), Billing::Billed), None);
+        // A cost alone is something reported.
+        assert!(!Figures { cost: Costs::one(Billing::Subscription, "USD", 0), ..Figures::default() }.is_empty());
     }
 
     /// Design decision 4's table, per agent and figure.

@@ -58,6 +58,10 @@
 //!   at a time ([`auth_methods`], OpenSpec change `agents-login`), and left
 //!   out of what the schema crate decodes, so a bad method is one left out,
 //!   never a lost `initialize`.
+//! - **An auth status** (`auth/status_update` and `_auth/status_update`,
+//!   OpenSpec change `agents-billing-plan`) is read by hand, keeping the
+//!   login's kind, plan and label and nothing of the account behind it
+//!   ([`auth_status`]).
 //!
 //! The crate's enums are `#[non_exhaustive]`, so they are mapped onto
 //! `brindle_transcript`'s closed ones here, and the reducer never matches
@@ -79,6 +83,8 @@ use crate::acp::envelope::{BadParams, Id, RpcError};
 use crate::acp::limits::{MAX_CITATION_TEXT, MAX_CITATION_URI, MAX_CURSOR_ID};
 use crate::acp::limits::{MAX_QUOTA, MAX_QUOTA_METERS, MAX_QUOTA_POOLS, MAX_QUOTA_TEXT};
 use crate::acp::forms::QuotaRead;
+use crate::usage::bounded;
+use brindle_transcript::{AccountKind, Login};
 use brindle_transcript::{
     Amounts, MeterStatus, Nano, PoolState, QuotaMeter, QuotaPool, QuotaSnapshot, QuotaSource, Share, Unit, WindowLength,
     parse_rfc3339,
@@ -385,6 +391,7 @@ pub fn notification_kind(method: &str) -> NotificationKind {
         "session/update" => NotificationKind::SessionUpdate,
         "$/cancel_request" => NotificationKind::CancelRequest,
         "quota/status_update" => NotificationKind::Quota,
+        "auth/status_update" | "_auth/status_update" => NotificationKind::AuthStatus,
         _ => NotificationKind::Other,
     }
 }
@@ -859,6 +866,214 @@ fn quota_meter(meter: &Value, omitted: &mut u32) -> Option<QuotaMeter> {
         resets_at,
         status,
         extra,
+    })
+}
+
+/// An auth status's login (OpenSpec change `agents-billing-plan`, decision
+/// 1), read by hand from either form, told apart by its shape:
+///
+/// - `_auth/status_update`'s `authStatus`: its `kind`, `label` and
+///   `account.plan`;
+/// - `auth/status_update`'s `state` and `accounts`: the first account that
+///   is `active`, else the first, its `label` and what claude-agent-acp
+///   adds in `_meta.claudeCode` (`kind`, `plan`). With no kind, a `state`
+///   of `unauthenticated` is no login, and any other says nothing of it.
+///
+/// Nothing else is taken: not the email, the organization or the user's
+/// name, and not a key Brindle doesn't know, which may be another of them.
+/// A kind, label or plan that holds one of them ([`Account::text`]) is
+/// left out too. `None` for a status that isn't one of these shapes, which
+/// changes nothing.
+pub fn auth_status(params: &Value) -> Option<Login> {
+    let object = params.as_object()?;
+    let account = Account::of(params);
+    if let Some(status) = object.get("authStatus") {
+        let status = status.as_object()?;
+        return Some(Login {
+            kind: account.kind(status.get("kind"))?,
+            plan: account.text(status.get("account").and_then(|account| account.get("plan"))),
+            label: account.text(status.get("label")),
+        });
+    }
+    let state = object.get("state")?.as_str()?;
+    let accounts = match object.get("accounts") {
+        None | Some(Value::Null) => &[][..],
+        Some(accounts) => accounts.as_array()?.as_slice(),
+    };
+    let active = |account: &&Value| account.get("active").and_then(Value::as_bool) == Some(true);
+    let used = accounts.iter().find(active).or(accounts.first());
+    let claude = used.and_then(|used| used.pointer("/_meta/claudeCode"));
+    let field = |key: &str| claude.and_then(|claude| claude.get(key));
+    let mut kind = account.kind(field("kind"))?;
+    if kind == AccountKind::Unstated && state == "unauthenticated" {
+        kind = AccountKind::None;
+    }
+    Some(Login {
+        kind,
+        plan: account.text(field("plan")),
+        label: account.text(used.and_then(|used| used.get("label"))),
+    })
+}
+
+/// Whose text a key of an auth status holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Whose {
+    /// An email or an organization's name: its words alone say little
+    /// (`Example Team`), so it is compared whole.
+    Whole,
+    /// A person's name or user name, whose every word may be theirs.
+    Person,
+}
+
+impl Whose {
+    /// What `key` holds, inside a value of `outer`'s: any key that says
+    /// email, organization, name or user, whatever its case and the words
+    /// beside it (`emailAddress`, `orgName`, `displayName`). A key that says
+    /// plan, type or kind (`plan`, `planName`, `organizationType`,
+    /// `user.type`) inside one is still the login's own.
+    fn of(key: &str, outer: Option<Whose>) -> Option<Whose> {
+        let key = key.to_ascii_lowercase();
+        if ["plan", "type", "kind"].iter().any(|says| key.contains(says)) {
+            return None;
+        }
+        if key.contains("email") || key.contains("org") {
+            return Some(Whose::Whole);
+        }
+        let person = key.contains("name") || key.contains("user");
+        outer.or(person.then_some(Whose::Person))
+    }
+}
+
+/// The least letters a word of a person's name, or a login name, has to be
+/// looked for among a text's words: shorter ones are in too many.
+const NAME_LETTERS: usize = 3;
+
+/// The least letters and digits an account's whole text has to be looked
+/// for inside a text's words, not only as words of it.
+const WHOLE_INSIDE: usize = 6;
+
+/// What an auth status says of who is behind its accounts, held only while
+/// it is read: a text that repeats any of it isn't kept. Everything is
+/// compared by its letters and digits alone, in lower case, so neither
+/// spacing, punctuation nor a control character hides it.
+#[derive(Default)]
+struct Account {
+    /// Every text of the account ([`Whose`]), at any depth.
+    whole: Vec<String>,
+    /// The words of the person's names, and each email's login name, with
+    /// and without what follows a `+`.
+    words: Vec<String>,
+    /// The login names too short to be one of [`Account::words`].
+    short_logins: Vec<String>,
+}
+
+impl Account {
+    fn of(params: &Value) -> Account {
+        let mut account = Account::default();
+        account.collect(params, None);
+        account
+    }
+
+    /// Takes the texts of `value`, all of them `whose` when that is said.
+    fn collect(&mut self, value: &Value, whose: Option<Whose>) {
+        match value {
+            Value::Object(object) => {
+                for (key, inner) in object {
+                    self.collect(inner, Whose::of(key, whose));
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    self.collect(item, whose);
+                }
+            }
+            Value::String(text) => {
+                if let Some(whose) = whose {
+                    self.take(text, whose);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+
+    fn take(&mut self, text: &str, whose: Whose) {
+        let long = |word: &String| word.chars().filter(|c| c.is_alphabetic()).count() >= NAME_LETTERS;
+        if let Some((login, _)) = text.split_once('@') {
+            let untagged = login.split('+').next().unwrap_or(login);
+            let logins = [login, untagged].map(|login| words(login).concat());
+            let (joined, short): (Vec<_>, Vec<_>) = logins.into_iter().filter(|login| !login.is_empty()).partition(long);
+            self.words.extend(joined);
+            self.short_logins.extend(short);
+            // A dotted login holds the person's own words too (`jane.doe`).
+            self.words.extend(words(untagged).into_iter().filter(long));
+        }
+        let words = words(text);
+        let whole = words.concat();
+        if !whole.is_empty() {
+            self.whole.push(whole);
+        }
+        match whose {
+            Whose::Person => self.words.extend(words.into_iter().filter(long)),
+            Whose::Whole => {}
+        }
+    }
+
+    /// Whether `text` says who is behind the account: it holds one of its
+    /// texts, a login name or a word of the person's name, or something
+    /// like an email address.
+    fn names(&self, text: &str) -> bool {
+        let address = text.split_whitespace().any(|word| word.split_once('@').is_some_and(|(login, host)| !login.is_empty() && !host.is_empty()));
+        let words = words(text);
+        let all = words.concat();
+        let whole = |held: &String| spelled(&words, held) || held.chars().count() >= WHOLE_INSIDE && all.contains(held.as_str());
+        address
+            || self.whole.iter().any(whole)
+            || self.words.iter().any(|word| spelled(&words, word))
+            || self.short_logins.contains(&all)
+    }
+
+    /// A text of the login, bounded as the ledger keeps it: none when it is
+    /// missing, empty, not a text, or [`Account::names`] who is behind it,
+    /// past the bound too, so a name cut there isn't half kept.
+    fn text(&self, value: Option<&Value>) -> Option<String> {
+        value.and_then(Value::as_str).filter(|text| !text.trim().is_empty() && !self.names(text)).map(bounded)
+    }
+
+    /// A login's kind: absent or null is unstated, as is one that names who
+    /// is behind it, and one that isn't a text makes the status unreadable.
+    fn kind(&self, value: Option<&Value>) -> Option<AccountKind> {
+        let Some(value) = value.filter(|value| !value.is_null()) else {
+            return Some(AccountKind::Unstated);
+        };
+        Some(match value.as_str()? {
+            "account" => AccountKind::Subscription,
+            "api_key" => AccountKind::ApiKey,
+            "external" => AccountKind::External,
+            "gateway" => AccountKind::Gateway,
+            "none" => AccountKind::None,
+            _ => self.text(Some(value)).map_or(AccountKind::Unstated, AccountKind::from),
+        })
+    }
+}
+
+/// The words of `text`, its runs of letters and digits, in lower case.
+fn words(text: &str) -> Vec<String> {
+    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_owned).collect()
+}
+
+/// Whether some of `words`, one or several in a row, spell `sought`:
+/// `example org` and `exampleorg` spell `exampleorg`, `exampleorgs` doesn't.
+fn spelled(words: &[String], sought: &str) -> bool {
+    (0..words.len()).any(|at| {
+        let mut rest = sought;
+        for word in &words[at..] {
+            match rest.strip_prefix(word.as_str()) {
+                Some("") => return true,
+                Some(more) => rest = more,
+                None => return false,
+            }
+        }
+        false
     })
 }
 
@@ -2409,7 +2624,7 @@ fn current_mode(update: &Value) -> Result<Update, BadParams> {
 /// `u64`, else the update is malformed; `cost` kept by no key, cleared by
 /// `null` and set by `{amount, currency}` (a number and a string, and no
 /// other key); every other key, and a `cost` of another shape, kept as
-/// sent in `rest`.
+/// sent in `rest`, the model's id there read too ([`model_ran`]).
 fn usage(update: Value) -> Result<UsageUpdate, BadParams> {
     let mut rest = match update {
         Value::Object(map) => map,
@@ -2443,7 +2658,20 @@ fn usage(update: Value) -> Result<UsageUpdate, BadParams> {
             None => Patch::Keep,
         },
     };
-    Ok(UsageUpdate { usage, cost, rest })
+    let model = model_ran(&rest);
+    Ok(UsageUpdate { usage, cost, model, rest })
+}
+
+/// The model a `usage_update` says the agent ran, by its full id:
+/// claude-agent-acp's `_meta["_claude/model"]`, on every cost it sends
+/// (OpenSpec change `agents-billing-plan`, decision 11). The agent's text,
+/// so it is taken only when it can name a ledger's row whole: not blank, no
+/// control character, and at most [`MAX_TEXT`](crate::usage::MAX_TEXT)
+/// bytes. Anything else is no id, and never makes the update malformed.
+fn model_ran(update: &Map<String, Value>) -> Option<String> {
+    let model = update.get("_meta")?.get("_claude/model")?.as_str()?.trim();
+    let kept = !model.is_empty() && model.len() <= crate::usage::MAX_TEXT && !model.chars().any(char::is_control);
+    kept.then(|| model.to_owned())
 }
 
 /// ACP's `Cost`, `{amount, currency}` with nothing else, else `None`.
@@ -2833,10 +3061,10 @@ pub(crate) mod tests {
             notification_kind("$/cancel_request"),
             NotificationKind::CancelRequest
         );
-        assert_eq!(
-            notification_kind("_auth/status_update"),
-            NotificationKind::Other
-        );
+        for method in ["auth/status_update", "_auth/status_update"] {
+            assert_eq!(notification_kind(method), NotificationKind::AuthStatus, "{method}");
+        }
+        assert_eq!(notification_kind("_account/changed"), NotificationKind::Other);
     }
 
     #[test]
@@ -3686,7 +3914,7 @@ pub(crate) mod tests {
                         NotificationKind::SessionUpdate => session_update(params)
                             .map_or_else(|e| Decoded::Bad(e.0), |u| Decoded::Update(u.update)),
                         NotificationKind::CancelRequest => Decoded::Ignored,
-                        NotificationKind::Quota | NotificationKind::Other => Decoded::Ignored,
+                        NotificationKind::Quota | NotificationKind::AuthStatus | NotificationKind::Other => Decoded::Ignored,
                     },
                     Message::Request { method, params, .. } => match request_kind(&method) {
                         RequestKind::Permission => permission_request(params)
@@ -5124,6 +5352,79 @@ pub(crate) mod tests {
         }
     }
 
+    /// `agents-billing-plan`, decision 11: the id beside a cost is read,
+    /// bounded, and stays in the rest as sent; what isn't one is none, and
+    /// the cost and the counts are read all the same.
+    #[test]
+    fn a_usage_update_names_the_model_that_ran() {
+        let read = |meta: Value| {
+            let update = json!({"sessionUpdate": "usage_update", "used": 1, "size": 2,
+                "cost": {"amount": 0.25, "currency": "USD"}, "_meta": meta});
+            match session_update(json!({"sessionId": "s", "update": update})).map(|read| read.update) {
+                Ok(Update::Usage(update)) => {
+                    assert!(matches!(update.cost, Patch::Set(_)), "{meta}");
+                    assert_eq!((update.usage, update.rest.get("_meta")), (ContextUsage { used: 1, size: 2 }, Some(&meta)));
+                    update.model
+                }
+                other => panic!("{meta} made the update malformed: {other:?}"),
+            }
+        };
+        assert_eq!(read(json!({"_claude/model": "claude-opus-5-5"})).as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(read(json!({"_claude/model": " claude-opus-5-5 "})).as_deref(), Some("claude-opus-5-5"));
+        let longest = "m".repeat(crate::usage::MAX_TEXT);
+        assert_eq!(read(json!({"_claude/model": longest})), Some(longest));
+        for odd in [
+            json!({}),
+            json!(null),
+            json!("claude-opus-5-5"),
+            json!([{"_claude/model": "claude-opus-5-5"}]),
+            json!({"_claude/model": null}),
+            json!({"_claude/model": ""}),
+            json!({"_claude/model": " \t"}),
+            json!({"_claude/model": 5}),
+            json!({"_claude/model": ["claude-opus-5-5"]}),
+            json!({"_claude/model": {"id": "claude-opus-5-5"}}),
+            json!({"_claude/model": "claude\nopus"}),
+            json!({"_claude/model": "m".repeat(crate::usage::MAX_TEXT + 1)}),
+        ] {
+            assert_eq!(read(odd.clone()), None, "{odd}");
+        }
+    }
+
+    /// Every cost claude-agent-acp sent in a capture names its model, by an
+    /// id the picker doesn't show.
+    #[test]
+    fn the_captured_costs_name_their_model() {
+        const LOGS: [&str; 5] = [
+            include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.112.0-list.log"),
+            include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.113.0-usage-cost.log"),
+            include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-plan.log"),
+            include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-usage-cost.log"),
+            include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent-parallel.log"),
+        ];
+        let mut models: Vec<Vec<String>> = Vec::new();
+        for log in LOGS {
+            let sent = log.lines().filter_map(|line| line.strip_prefix("a>c\t"));
+            let updates = sent.filter(|line| line.contains("usage_update")).filter_map(|line| match decode(line.as_bytes()) {
+                Ok(Message::Notification { params, .. }) => session_update(params).ok().map(|read| read.update),
+                _ => None,
+            });
+            let costs = updates.filter_map(|update| match update {
+                Update::Usage(UsageUpdate { cost: Patch::Set(_), model, .. }) => Some(model.expect("a cost names its model")),
+                _ => None,
+            });
+            models.push(costs.collect());
+        }
+        let each = |model: &str, count: usize| vec![model.to_owned(); count];
+        assert_eq!(models, [
+            each("claude-haiku-5-5", 2),
+            each("claude-sonnet-5-5", 3),
+            each("claude-sonnet-5-5", 2),
+            each("claude-opus-5-5", 2),
+            each("claude-opus-5-5", 5),
+        ]);
+    }
+
     #[test]
     fn a_usage_update_needs_whole_numbers_and_keeps_its_cost_and_every_other_key() {
         let read = |update: Value| {
@@ -5135,6 +5436,7 @@ pub(crate) mod tests {
             Ok(Update::Usage(UsageUpdate {
                 usage: ContextUsage { used, size },
                 cost,
+                model: None,
                 rest: object(rest),
             }))
         };
@@ -6980,6 +7282,305 @@ pub(crate) mod tests {
             read += usize::from(!matches!(decoded, Update::Unreadable { .. }));
         }
         assert!(read > 1000 && unread > 1000, "{read} {unread}");
+    }
+
+    // --- the agent's login (OpenSpec change `agents-billing-plan`) --------
+
+    /// The captured auth statuses, then the ones written by hand by name.
+    const STATUS_CAPTURES: [&str; 4] = [
+        include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.118.1-auth-status-old.json"),
+        include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.118.1-auth-status.json"),
+        include_str!("../../../tests/fixtures/acp/codex-acp-2.16.1-auth-status-old.json"),
+        include_str!("../../../tests/fixtures/acp/codex-acp-2.16.1-auth-status.json"),
+    ];
+    const AUTH_RECONSTRUCTED: &str = include_str!("../../../tests/fixtures/acp/auth-status-reconstructed.json");
+
+    /// What the fixtures put in place of each email, organization and name.
+    const PLACEHOLDERS: [&str; 3] = ["user@example.invalid", "Example Org", "Example User"];
+
+    fn auth_params(message: &str) -> Value {
+        match decode(message.trim().as_bytes()) {
+            Ok(Message::Notification { method, params }) => {
+                assert_eq!(notification_kind(&method), NotificationKind::AuthStatus);
+                params
+            }
+            other => panic!("not an auth status: {other:?}"),
+        }
+    }
+
+    fn reconstructed() -> BTreeMap<String, Value> {
+        let messages: BTreeMap<String, Value> = serde_json::from_str(AUTH_RECONSTRUCTED).unwrap();
+        messages.into_iter().map(|(name, message)| (name, auth_params(&message.to_string()))).collect()
+    }
+
+    fn login(kind: AccountKind, plan: Option<&str>, label: Option<&str>) -> Option<Login> {
+        Some(Login { kind, plan: plan.map(str::to_owned), label: label.map(str::to_owned) })
+    }
+
+    /// Spec "A subscription" and "The stable message", and Codex's pair,
+    /// whose second names no kind.
+    #[test]
+    fn the_captured_auth_statuses_read_as_their_logins() {
+        let [claude_old, claude, codex_old, codex] = STATUS_CAPTURES.map(|text| auth_status(&auth_params(text)));
+        assert_eq!(claude_old, login(AccountKind::Subscription, Some("max"), Some("Claude Max")));
+        assert_eq!(claude, claude_old);
+        assert_eq!(codex_old, login(AccountKind::Subscription, Some("free"), Some("ChatGPT Free")));
+        assert_eq!(codex, login(AccountKind::Unstated, None, Some("ChatGPT Free")));
+    }
+
+    #[test]
+    fn each_kind_of_login_reads_alike_in_both_forms_and_the_active_account_is_the_one_used() {
+        let read = reconstructed();
+        let of = |name: &str| auth_status(&read[name]);
+        for (name, kind, label) in [
+            ("api_key", AccountKind::ApiKey, "Anthropic API key"),
+            ("external", AccountKind::External, "AWS Bedrock"),
+            ("gateway", AccountKind::Gateway, "Gateway"),
+        ] {
+            assert_eq!(of(name), login(kind, None, Some(label)), "{name}");
+            assert_eq!(of(&format!("{name}_old")), of(name), "{name}");
+        }
+        assert_eq!(of("signed_out_old"), login(AccountKind::None, None, Some("Not signed in")));
+        assert_eq!(of("signed_out"), login(AccountKind::None, None, None));
+        assert_eq!(of("several"), login(AccountKind::ApiKey, None, Some("Anthropic API key")), "the active one");
+        // None active: the first. No accounts: nothing said.
+        let first = json!({"state": "authenticated", "accounts": [{"label": "A"}, {"label": "B"}]});
+        assert_eq!(auth_status(&first), login(AccountKind::Unstated, None, Some("A")));
+        for state in ["authenticated", "not_required", "unknown", "_later"] {
+            assert_eq!(auth_status(&json!({"state": state})), Some(Login::default()), "{state}");
+        }
+        // A kind this build doesn't know is kept by its name.
+        let device = json!({"authStatus": {"kind": "device", "label": "Device"}});
+        assert_eq!(auth_status(&device), login(AccountKind::Other("device".into()), None, Some("Device")));
+    }
+
+    /// Spec "Unreadable": what isn't an auth status changes nothing, and a
+    /// field of the wrong type beside the kind is left out alone.
+    #[test]
+    fn a_status_that_isnt_one_is_unreadable() {
+        for params in [
+            json!("busy"),
+            json!(null),
+            json!([]),
+            json!({}),
+            json!({"authStatus": "account"}),
+            json!({"authStatus": {"kind": 7}}),
+            json!({"state": 1}),
+            json!({"accounts": []}),
+            json!({"state": "authenticated", "accounts": {"label": "A"}}),
+        ] {
+            assert_eq!(auth_status(&params), None, "{params}");
+        }
+        let odd = json!({"authStatus": {"kind": "account", "label": 7, "account": "max"}});
+        assert_eq!(auth_status(&odd), login(AccountKind::Subscription, None, None));
+        let long = json!({"authStatus": {"kind": "account", "label": "é\u{1}".repeat(300)}});
+        let label = auth_status(&long).and_then(|login| login.label).unwrap();
+        assert!(label.len() <= crate::usage::MAX_TEXT && !label.chars().any(char::is_control), "{label:?}");
+    }
+
+    /// Spec "The server never keeps a login's email or organization": no
+    /// placeholder's bytes are in any fixture's form, as encoded or as
+    /// `Debug` prints it, wherever the message held them.
+    #[test]
+    fn a_login_never_holds_who_is_behind_the_account() {
+        let mut all: Vec<Value> = STATUS_CAPTURES.iter().map(|text| auth_params(text)).collect();
+        all.extend(reconstructed().into_values());
+        // Deeper, under other cases, and in the texts that are kept.
+        let (email, organization, name) = (PLACEHOLDERS[0], PLACEHOLDERS[1], PLACEHOLDERS[2]);
+        all.extend([
+            json!({"authStatus": {"kind": "account", "label": email, "account": {"plan": "max", "email": email}}}),
+            json!({"authStatus": {"kind": "account", "label": format!("Claude Team ({organization})"), "account": {"plan": organization, "organization": {"id": 1, "title": organization}}}}),
+            json!({"authStatus": {"kind": name, "label": name.to_uppercase(), "Name": name, "Email": email}}),
+            json!({"authStatus": {"kind": "account", "label": email, "account": {"plan": "max"}}}),
+            json!({"authStatus": {"kind": "account", "label": "user", "account": {"email": email}}}),
+            json!({"state": "authenticated", "email": email, "accounts": [{"label": format!("{name} · Max"), "name": name, "_meta": {"claudeCode": {"kind": "account", "plan": "max", "account": {"email": email}}}}]}),
+        ]);
+        for params in &all {
+            let login = auth_status(params).unwrap_or_else(|| panic!("unreadable: {params}"));
+            let shown = format!("{} {login:?}", serde_json::to_string(&login).unwrap()).to_lowercase();
+            for held in PLACEHOLDERS {
+                assert!(!shown.contains(&held.to_lowercase()), "{held} in {shown}");
+            }
+        }
+        // What goes is the text alone: the kind still says who pays.
+        let named = auth_status(&all[all.len() - 6]);
+        assert_eq!(named, login(AccountKind::Subscription, Some("max"), None));
+        assert_eq!(auth_status(&all[all.len() - 2]), login(AccountKind::Subscription, None, None), "a login name");
+    }
+
+    /// Every email, organization and name in the auth fixtures is one of the
+    /// placeholders, so a fixture made from a later capture can't bring a
+    /// person's into the repository.
+    #[test]
+    fn the_auth_fixtures_name_no_one() {
+        fn check(value: &Value, whose: Option<Whose>) {
+            match value {
+                Value::Object(object) => {
+                    for (key, inner) in object {
+                        check(inner, Whose::of(key, whose));
+                    }
+                }
+                Value::Array(items) => items.iter().for_each(|item| check(item, whose)),
+                Value::String(text) => {
+                    assert!(PLACEHOLDERS.contains(&text.as_str()) || whose.is_none(), "an account's text isn't a placeholder");
+                    assert!(PLACEHOLDERS.contains(&text.as_str()) || !text.contains('@'), "a text outside an account holds an address");
+                }
+                Value::Null | Value::Bool(_) | Value::Number(_) => {}
+            }
+        }
+        for text in STATUS_CAPTURES.iter().chain([&AUTH_RECONSTRUCTED]) {
+            check(&serde_json::from_str(text).unwrap(), None);
+        }
+    }
+
+    /// The label kept for `label` of an account with `account`'s fields.
+    fn label_beside(label: &str, account: Value) -> Option<String> {
+        let params = json!({"authStatus": {"kind": "account", "label": label, "account": account}});
+        let login = auth_status(&params).expect("readable");
+        assert_eq!(login.kind, AccountKind::Subscription, "the kind still says who pays");
+        login.label
+    }
+
+    /// Spec "A label that names the user in part": a login name or a word
+    /// of the name inside a longer label, a value under a key like the
+    /// account's, other spacing and punctuation, and a control character.
+    #[test]
+    fn a_label_that_holds_part_of_who_is_behind_the_account_is_dropped() {
+        let jane = || json!({"email": "jdoe@example.invalid", "name": "Jane Doe", "organization": "Example Org"});
+        for label in [
+            "jdoe",
+            "jdoe (Max)",
+            "Claude Max · JDoe",
+            "Jane's Claude Max",
+            "Claude Max for doe",
+            "JaneDoe Max",
+            "Jane\u{1} Doe",
+            "Ja\u{1}ne's Max",
+            "Example-Org",
+            "Claude Team, Example  Org",
+            "exampleorg",
+            "MyExampleOrgTeam",
+            "Exa\u{7}mple Org",
+            "jdoe @ example.invalid",
+        ] {
+            assert_eq!(label_beside(label, jane()), None, "{label:?}");
+        }
+        // A name past the bound isn't half kept.
+        assert_eq!(label_beside(&format!("{} Example Org", "x".repeat(crate::usage::MAX_TEXT - 5)), jane()), None);
+        for (key, value, label) in [
+            ("emailAddress", json!("jdoe@example.invalid"), "jdoe (Max)"),
+            ("userEmail", json!("jdoe+agents@example.invalid"), "jdoe (Max)"),
+            ("organizationName", json!("Example Org"), "Example Org Max"),
+            ("orgName", json!("Example Org"), "Example Org Max"),
+            ("displayName", json!("Jane Doe"), "Jane (Max)"),
+            ("user", json!("jdoe42"), "Max jdoe42"),
+            ("USERNAME", json!(["jdoe"]), "Max jdoe"),
+            ("user", json!({"id": 7, "handle": "jdoe"}), "Max jdoe"),
+            ("org", json!({"title": "Acme"}), "Claude Team (Acme)"),
+            // Too short to look for among a label's words, but not alone.
+            ("email", json!("jd@example.invalid"), "JD"),
+        ] {
+            assert_eq!(label_beside(label, json!({key: value.clone()})), None, "{key}: {value}, {label:?}");
+        }
+    }
+
+    /// A dotted login's own words are looked for too, where the account has
+    /// no name to say them (Claude's status has an email and no `name`), and
+    /// the ordinary labels stay beside another dotted login.
+    #[test]
+    fn a_dotted_login_names_its_own_words() {
+        let dotted = json!({"email": "jane.doe+agents@example.invalid"});
+        for label in ["Jane's Max", "Doe (Max)", "Max for jane.doe", "JaneDoe Plus", "Jane\u{1} Max"] {
+            assert_eq!(label_beside(label, dotted.clone()), None, "{label:?}");
+        }
+        for account in [json!({"email": "ro.lund@example.invalid"}), json!({"email": "kit.park+claude@example.invalid"})] {
+            for label in ["Claude Max", "Claude Pro", "Claude Team", "ChatGPT Plus", "ChatGPT Free"] {
+                assert_eq!(label_beside(label, account.clone()).as_deref(), Some(label), "{account}");
+            }
+        }
+    }
+
+    /// A key that says plan, type or kind holds the login's own words, not
+    /// the account's, wherever it sits (`planName`, `organizationType`,
+    /// `user.type`), so a label that repeats one is kept.
+    #[test]
+    fn a_plan_or_type_under_an_account_key_is_the_logins_own() {
+        for account in [
+            json!({"planName": "Claude Max", "email": "jdoe@example.invalid"}),
+            json!({"organizationType": "claude_max", "name": "Jane Doe"}),
+            json!({"user": {"type": "max", "displayName": "Jane Doe"}}),
+            json!({"organization": {"kind": "Claude Max", "title": "Example Org"}}),
+        ] {
+            assert_eq!(label_beside("Claude Max", account.clone()).as_deref(), Some("Claude Max"), "{account}");
+        }
+        // The names beside them are still the account's.
+        assert_eq!(label_beside("Jane Max", json!({"planName": "max", "user": {"type": "max", "displayName": "Jane Doe"}})), None);
+    }
+
+    /// The ordinary labels stay for an account whose words they don't hold,
+    /// even when its letters are among theirs.
+    #[test]
+    fn an_ordinary_label_stays_beside_an_unrelated_account() {
+        let accounts = [
+            json!({"email": "jdoe@example.invalid", "name": "Jane Doe", "organization": "Example Org"}),
+            // Parts of the labels' words, or across two of them.
+            json!({"email": "laud@example.invalid", "name": "Ma Dema", "organization": "Laud"}),
+            json!({"email": "ro@example.invalid", "name": "Al P", "organization": "Ax"}),
+            // An organization's words alone say little, nor does a tag.
+            json!({"email": "jdoe+claude@example.invalid", "organization": "Example Max Team", "orgName": "Free Pro API"}),
+            json!({"user": {"plan": "max", "kind": "Claude", "displayName": "Jane Doe"}}),
+            json!({"email": "", "name": " ", "organization": "--", "username": null}),
+            json!({}),
+        ];
+        for account in accounts {
+            for label in ["Claude Max", "Claude Pro", "Claude Team", "ChatGPT Free", "Anthropic API key", "AWS Bedrock", "Gateway"] {
+                assert_eq!(label_beside(label, account.clone()).as_deref(), Some(label), "{account}");
+            }
+        }
+        let stable = json!({"state": "authenticated", "accounts": [{"label": "Claude Max", "active": true, "displayName": "Jane Doe",
+            "emailAddress": "jdoe@example.invalid", "_meta": {"claudeCode": {"kind": "account", "plan": "max"}}}]});
+        assert_eq!(auth_status(&stable), login(AccountKind::Subscription, Some("max"), Some("Claude Max")));
+    }
+
+    /// Mutated auth statuses never panic the decoder, and none ever gives a
+    /// text past its bound or an address.
+    #[test]
+    fn mutated_auth_statuses_never_panic_or_keep_an_address() {
+        let mut rng = XorShift(0x3c6e_f372_fe94_f82b);
+        let seeds: Vec<&str> = STATUS_CAPTURES.iter().copied().chain([AUTH_RECONSTRUCTED]).collect();
+        let alphabet = br#"{}[]":,@.0123456789 nulltruefalse_authStatuskindlabelaccounts"#;
+        let mut read = 0;
+        for round in 0..4000 {
+            let mut bytes = seeds[round % seeds.len()].as_bytes().to_vec();
+            for _ in 0..=rng.below(6) {
+                let at = rng.below(bytes.len().max(1));
+                match rng.below(3) {
+                    0 if at < bytes.len() => {
+                        bytes.remove(at);
+                    }
+                    1 if at < bytes.len() => bytes[at] = alphabet[rng.below(alphabet.len())],
+                    _ => bytes.insert(at, alphabet[rng.below(alphabet.len())]),
+                }
+            }
+            let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+                continue;
+            };
+            let messages: Vec<&Value> = match value.get("params") {
+                Some(params) => vec![params],
+                None => value.as_object().into_iter().flat_map(|object| object.values()).filter_map(|message| message.get("params")).collect(),
+            };
+            for params in messages {
+                if let Some(login) = auth_status(params) {
+                    read += 1;
+                    let texts = [login.label.as_deref(), login.plan.as_deref(), Some(login.kind.as_str())];
+                    for text in texts.into_iter().flatten() {
+                        assert!(text.len() <= crate::usage::MAX_TEXT, "{text}");
+                        assert!(!Account::default().names(text), "{text}");
+                    }
+                }
+            }
+        }
+        assert!(read > 1000, "{read}");
     }
 
     // --- the agents' quota (OpenSpec change `agents-quota-status`) -------

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Write};
 use std::time::Instant;
 
-use brindle_remote_protocol::client::{StartingOption, Suggestions};
+use brindle_remote_protocol::client::{BillingSetting, StartingOption, Suggestions};
 use brindle_remote_protocol::serde_json::{self, Map, Value, json};
 use brindle_term_core::shell_integration::PathStyle;
 use brindle_transcript::{
@@ -1415,6 +1415,9 @@ pub(super) fn restore(
             }
         }
     }
+    // The conversation's is the process's last (`agents-billing-plan`,
+    // decision 9).
+    let login = transcript.conversation().and_then(|conversation| conversation.details.login.clone());
     Ok(AgentSession {
         transcript,
         rpc,
@@ -1477,6 +1480,7 @@ pub(super) fn restore(
         // conversation keeps its own, and the process's next read sets it.
         quota: None,
         quota_offered: false,
+        login,
     })
 }
 
@@ -1521,8 +1525,9 @@ fn restore_plan_files(value: Option<&Value>) -> Result<VecDeque<(String, String)
     Ok(files)
 }
 
-/// The usage facts as the state's `usage` object: `run`, `agent`, `title`
-/// and `continued`, each left out when unset.
+/// The usage facts as the state's `usage` object: `run`, `agent`, `title`,
+/// `continued` and `billing` (OpenSpec change `agents-billing-plan`,
+/// decision 2), each left out when unset.
 fn usage_value(usage: &UsageFacts) -> Map<String, Value> {
     let mut value = Map::new();
     if let Some(RunId(run)) = usage.run {
@@ -1538,6 +1543,15 @@ fn usage_value(usage: &UsageFacts) -> Map<String, Value> {
         Origin::New => {}
         Origin::Continued => {
             value.insert("continued".into(), Value::Bool(true));
+        }
+    }
+    match usage.billing {
+        BillingSetting::Auto => {}
+        BillingSetting::Subscription => {
+            value.insert("billing".into(), Value::from("subscription"));
+        }
+        BillingSetting::Api => {
+            value.insert("billing".into(), Value::from("api"));
         }
     }
     value
@@ -1569,7 +1583,13 @@ fn restore_usage(state: &Map<String, Value>) -> Result<UsageFacts, Unreadable> {
         Some(Value::Bool(true)) => Origin::Continued,
         Some(_) => return Err(refused),
     };
-    Ok(UsageFacts { run, agent, title, origin })
+    let billing = match stored.get("billing").map(Value::as_str) {
+        None => BillingSetting::Auto,
+        Some(Some("subscription")) => BillingSetting::Subscription,
+        Some(Some("api")) => BillingSetting::Api,
+        Some(_) => return Err(refused),
+    };
+    Ok(UsageFacts { run, agent, title, origin, billing })
 }
 
 /// The state's `files_source` and `files_home` (OpenSpec change
@@ -4385,11 +4405,61 @@ mod tests {
         bare.usage = UsageFacts::default();
         let (state_bare, _) = state_of(&encode(&bare).expect("it fits").bytes);
         assert!(state_bare.get("usage").is_none());
-        for bad in [json!(7), json!({"run": -1}), json!({"run": "7"}), json!({"agent": 3}),
+        // How the profile says its agent is paid for, with the login its
+        // process reported and the conversation's total, which are the
+        // conversation's (`agents-billing-plan`, decision 9).
+        for (setting, word) in [(BillingSetting::Subscription, "subscription"), (BillingSetting::Api, "api")] {
+            let mut billed = agent.s.clone();
+            billed.set_billing(setting);
+            let (state_billed, _) = state_of(&encode(&billed).expect("it fits").bytes);
+            assert_eq!(state_billed["usage"]["billing"], json!(word));
+            let decoded = decode(&rebuild(&state_billed, &partial), agent.now).expect("it reads");
+            assert_eq!(decoded.billing(), setting);
+        }
+        let login = brindle_transcript::Login { kind: brindle_transcript::AccountKind::ApiKey, plan: None, label: Some("OpenAI API key".into()) };
+        agent.step(Input::Login(&login));
+        let spent = vec![brindle_transcript::SpentCost {
+            billing: brindle_transcript::Billing::Billed,
+            currency: "USD".into(),
+            nano: brindle_transcript::Nano::new(420_000_000),
+        }];
+        agent.step(Input::Spent(spent.clone()));
+        let back = agent.round_trip();
+        assert_eq!(back, agent.s);
+        let details = back.transcript().conversation().map(|conversation| conversation.details.clone()).expect("a conversation");
+        assert_eq!((details.login, details.spent), (Some(login), spent));
+        for bad in [json!({"billing": "free"}), json!({"billing": 1}), json!(7), json!({"run": -1}), json!({"run": "7"}), json!({"agent": 3}),
             json!({"title": "x".repeat(MAX_TEXT + 1)}), json!({"continued": "yes"})] {
             let mut odd = state.clone();
             odd["usage"] = bad.clone();
             assert_eq!(decode(&rebuild(&odd, &partial), agent.now), Err(Unreadable::Field { name: "usage" }), "{bad}");
+        }
+    }
+
+    /// `agents-billing-plan`, spec "An account with an email": a session's
+    /// checkpoint holds the login its agent sent, and nothing of who is
+    /// behind the account.
+    #[test]
+    fn a_checkpoint_holds_the_login_and_never_who_is_behind_it() {
+        const STATUSES: [&str; 2] = [
+            include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.118.1-auth-status-old.json"),
+            include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.118.1-auth-status.json"),
+        ];
+        for status in STATUSES {
+            let account = ["user@example.invalid", "Example Org"];
+            assert!(account.iter().all(|named| status.contains(named)), "the fixture names an account");
+            // The session reads one that names it; its process's connection
+            // reads the others, and hands it the login.
+            let mut message: Value = serde_json::from_str(status).expect("the fixture");
+            message["params"]["sessionId"] = json!("s1");
+            let mut agent = Agent::ready();
+            agent.feed(format!("{message}\n").as_bytes());
+            let bytes = encode(&agent.s).expect("it fits").bytes;
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(text.contains("Claude Max"), "the login is there: {text}");
+            for named in account {
+                assert!(!text.contains(named), "the checkpoint holds {named}");
+            }
         }
     }
 

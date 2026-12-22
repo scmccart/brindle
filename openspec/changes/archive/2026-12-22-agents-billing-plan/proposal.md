@@ -1,6 +1,8 @@
 # Proposal
 
-**Depends on:** `remotes-named` (proposal, for the user's review), for one requirement only: this change restates `settings-dialog` "Agent profile fields" as `remotes-named` leaves it (no attachments field in the profile editor: a remote's attachments directory is edited in the Remotes section, since `remotes-named` drops inline remote tables), so `remotes-named` is archived first. Otherwise it builds on `agents-usage-ledger` (archived): the ledger, `USAGE`, the Usage section. It is independent of `agents-quota-status`, but both read connection-wide notifications from a shared agent process and both change Settings › Usage; whichever lands first adds the connection-wide route, and the section's parts compose as the design's "How the Usage section composes" says.
+**Depends on:** nothing still open. It builds on changes that have landed: `agents-usage-ledger` (the ledger, `USAGE`, the Usage section), `remotes-named` (the profile editor without an attachments field, as "Agent profile fields" is restated here), `agents-quota-status` and `agents-usage-antigravity` (the connection-wide route a login's notifications take, and the limits' card in Settings › Usage, which this change adds each profile's plan to).
+
+**Brought up to date with main on 2026-12-22:** the five modified requirements still start from main's text. The design, tasks and names follow what landed since 2026-12-18; "What changed since the proposal" in the design lists it.
 **Next:** budgets and alerts (D10.5) are not proposed.
 
 **Status: proposal, design, specs and tasks written; decided overnight 2026-12-17, for the user's review.** Decisions D10.1 to D10.5 of the feedback batch are the design: the plan is read from the agent's own `auth/status_update` and `_auth/status_update` (kind and plan, never the email or organization), with a profile key `billing = "auto" | "subscription" | "api"` to override; every ledger cost carries how it was paid for; Settings › Usage shows billed spend apart from a subscription's list-price equivalent, never summed; "This month" and "Last month" periods, old rows merged per month; a per-conversation cost list; the conversation's total in the zone; no price-table estimates; no budgets of Brindle's own.
@@ -11,13 +13,14 @@ Most work setups pay for agents per use, through an API key, a cloud provider or
 
 ## What Changes
 
-- The terminal server reads `auth/status_update` (ACP's stable form) and `_auth/status_update` (claude-agent-acp's older one) from each agent process: the active login's kind (a subscription account, an API key, an external cloud such as Bedrock or Vertex, a gateway, or none), its plan and its label. It drops the email and the organization as it reads them, and never logs, keeps or sends them.
+- The terminal server reads `auth/status_update` (ACP's stable form) and `_auth/status_update` (claude-agent-acp's older one) from each agent process: the active login's kind (a subscription account, an API key, an external cloud such as Bedrock or Vertex, a gateway, or none), its plan and its label, and nothing else of it. It drops the email, the organization and the user's name as it reads them, and never logs, keeps or sends them.
 - An agent profile gains `billing` (`auto` by default, `subscription`, `api`) and a "Billing" choice in its editor. With `auto`, the agent's report decides; Brindle never reads environment variables or credential files to guess.
 - Every cost the ledger counts is kept under how it was paid for when it was reported: billed, subscription, or unknown. A login changed mid-conversation splits the conversation's cost at the change. Amounts of different kinds are never added together.
 - Settings › Usage shows cost in three columns (billed; subscription, list price; unknown), says what each means, gains "This month" and "Last month", lists the period's conversations with their totals (newest first, 50 per host), and shows each profile's plan as last reported.
+- A cost is counted on the row of the model the agent names beside it (`claude-opus-5-5`), with that model's tokens, instead of on a row of its own under the picker's name (`opus`).
 - The ledger merges rows older than 90 days per UTC month instead of into one row, so every month stays exact.
 - The zone's `Cost` row shows the conversation's total as the ledger counts it, every agent process included, a subscription's amount followed by `list price`.
-- `USAGE` gains an end day and a sessions request, `USAGE_LEDGER` gains the cost kinds, sessions and plans, `SPAWN_AGENT` and `AGENT_RESTART` gain `billing`, and a conversation gains its login and its total, all amending client protocol 4, the agent checkpoint and the ledger's format 1 in place.
+- `USAGE` gains an end day and a conversations request, `USAGE_LEDGER` gains the cost kinds, the conversations listed and the plans, `SPAWN_AGENT` and `AGENT_RESTART` gain `billing`, and a conversation gains its login and its total, all amending client protocol 4, the agent checkpoint and the ledger's format 1 in place.
 
 ## Capabilities
 
@@ -35,8 +38,8 @@ None.
 
 ## Impact
 
-- `brindle-transcript`: `LoginKind`, `Login`, `Billing`, `SessionDetails.login` and `.spent`.
-- `brindle-remote-protocol`: `USAGE.until?`, `USAGE.conversations?`, `USAGE_LEDGER`'s `billed`/`subscription` cost maps, `conversations`, `more_conversations` and `plans`, `SPAWN_AGENT.billing?`, `AGENT_RESTART.billing?`, transcripts.
+- `brindle-transcript`: `AccountKind`, `Login`, `Billing`, `SpentCost`, `SessionDetails.login` and `.spent`.
+- `brindle-remote-protocol`: `USAGE.until?`, `USAGE.conversations?`, `USAGE_LEDGER`'s `billed`/`subscription` cost maps, `listed`, `more_conversations` and `plans`, `BillingSetting` on `SPAWN_AGENT.billing?` and `AGENT_RESTART.billing?`, transcripts.
 - `brindle-remote-agent`: the v1 decoders of both auth status messages (`acp/v1/`), the forms and dialect items, the connection's login (`acp/share.rs`), `usage::billing_of`, the fold's cost buckets, month rows, the span and session queries, the ledger file's additions, the conversation's total.
 - `brindle`: the `billing` config key and its finding (`src/config.rs`), the profile editor's choice, the Usage section's periods, columns, conversations list and plans, the zone's cost row and the dump.
 - Docs: `docs/code-map.md`, `docs/reference/debug-hooks.md`, `docs/manual-checks/README.md`, README's profile keys.

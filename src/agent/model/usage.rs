@@ -6,7 +6,7 @@
 //!
 //! Pure: numbers in, texts out.
 
-use crate::agent::transcript::{ContextUsage, Cost, SessionDetails};
+use crate::agent::transcript::{Billing, ContextUsage, Cost, SessionDetails, SpentCost};
 
 use super::ChatModel;
 use super::limits::{EpochSeconds, LimitSection, ShownLimit, limit_sections, limits_note};
@@ -88,15 +88,23 @@ pub struct ContextShown {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Spend {
     Cost(Cost),
+    /// The conversation's total as its host's ledger counts it, every
+    /// agent process included, by how it was paid for (OpenSpec change
+    /// `agents-billing-plan`, decision 6): never empty.
+    Total(Vec<SpentCost>),
     /// Billionths of an AI credit, summed from Copilot's usage records.
     Credits { nano: u64 },
 }
 
-/// The conversation's spend: the cost the agent sent when it sent one,
-/// else Copilot's credits when the server read at least one usage record
-/// (`files.copilot` an object with `records` and `credits_nano` whole
-/// numbers, `records` at least 1); none otherwise.
+/// The conversation's spend: its total as the host's ledger counts it when
+/// there is one, else the cost the agent sent when it sent one (an older
+/// core, or a host with no ledger), else Copilot's credits when the server
+/// read at least one usage record (`files.copilot` an object with `records`
+/// and `credits_nano` whole numbers, `records` at least 1); none otherwise.
 pub fn conversation_spend(details: &SessionDetails) -> Option<Spend> {
+    if !details.spent.is_empty() {
+        return Some(Spend::Total(details.spent.clone()));
+    }
     if let Some(cost) = &details.cost {
         return Some(Spend::Cost(cost.clone()));
     }
@@ -112,6 +120,7 @@ pub fn conversation_spend(details: &SessionDetails) -> Option<Spend> {
 pub fn spend_label(spend: &Spend) -> String {
     match spend {
         Spend::Cost(cost) => cost_label(cost),
+        Spend::Total(total) => total_label(total),
         Spend::Credits { nano } => {
             // Hundredths of a credit: 10^7 nano each, half up.
             let hundredths = (u128::from(*nano) + 5_000_000) / 10_000_000;
@@ -150,10 +159,12 @@ pub fn context_of(
 
 /// A token count, short: under 1,000 as written; then thousands with one
 /// decimal (a trailing `.0` dropped) while that reads under `100k`; whole
-/// thousands while under `1000k`; then millions with one decimal. Rounded
-/// half up, in integers. A compaction's line reads its counts so too
-/// (OpenSpec change `agents-air-extensions`, decision 11).
-pub(super) fn tokens(count: u64) -> String {
+/// thousands while under `1000k`; then millions, and from there billions,
+/// with one decimal. Rounded half up, in integers. A compaction's line
+/// reads its counts so too (OpenSpec change `agents-air-extensions`,
+/// decision 11), and the settings dialog's Usage tables
+/// (`agents-billing-plan`, decision 10).
+pub fn tokens(count: u64) -> String {
     let count = u128::from(count);
     if count < 1_000 {
         count.to_string()
@@ -161,8 +172,10 @@ pub(super) fn tokens(count: u64) -> String {
         tenths((count + 50) / 100, "k")
     } else if count < 999_500 {
         format!("{}k", (count + 500) / 1_000)
-    } else {
+    } else if count < 999_950_000 {
         tenths((count + 50_000) / 100_000, "M")
+    } else {
+        tenths((count + 50_000_000) / 100_000_000, "B")
     }
 }
 
@@ -190,6 +203,38 @@ pub fn cost_label(cost: &Cost) -> String {
         return format!("{sign}${size:.2}");
     }
     format!("{sign}{size:.2} {}", cost.currency)
+}
+
+/// A whole nano amount in `currency` as [`cost_label`] reads it.
+pub fn nano_label(currency: &str, nano: u64) -> String {
+    let amount = nano as f64 / 1e9;
+    match serde_json::Number::from_f64(amount) {
+        Some(amount) => cost_label(&Cost { amount, currency: currency.to_string() }),
+        // Unreachable for a finite amount; the nanos as they came.
+        None => format!("{nano}e-9 {currency}"),
+    }
+}
+
+/// A conversation's total as the card's `Cost` row reads it (OpenSpec
+/// change `agents-billing-plan`, decision 6): each billed amount, then each
+/// subscription amount followed by `list price`, since it is what the use
+/// would cost at list prices and not what was billed, then each of unknown
+/// payment, the currencies of one kind in the order the host sent them, all
+/// joined by commas. The kinds are never added together.
+pub fn total_label(total: &[SpentCost]) -> String {
+    let mut sorted: Vec<&SpentCost> = total.iter().collect();
+    sorted.sort_by_key(|spent| spent.billing);
+    sorted
+        .iter()
+        .map(|spent| {
+            let amount = nano_label(&spent.currency, spent.nano.get());
+            match spent.billing {
+                Billing::Subscription => format!("{amount} list price"),
+                Billing::Billed | Billing::Unknown => amount,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 impl ChatModel {
@@ -238,6 +283,8 @@ mod tests {
             (999, "999"),
             (1_000, "1k"),
             (9_449, "9.4k"),
+            (9_949, "9.9k"),
+            (9_950, "10k"),
             (14_000, "14k"),
             (29_754, "29.8k"),
             (99_949, "99.9k"),
@@ -246,9 +293,15 @@ mod tests {
             (922_000, "922k"),
             (999_499, "999k"),
             (999_500, "1M"),
+            (999_950, "1M"),
+            (1_000_000, "1M"),
             (1_048_576, "1M"),
             (1_500_000, "1.5M"),
-            (u64::MAX, "18446744073709.6M"),
+            (12_345_678, "12.3M"),
+            (999_949_999, "999.9M"),
+            (999_950_000, "1B"),
+            (1_250_000_000, "1.3B"),
+            (u64::MAX, "18446744073.7B"),
         ] {
             assert_eq!(tokens(count), text, "{count}");
         }
@@ -330,6 +383,52 @@ mod tests {
         let alone = context_of(None, Some(&Spend::Cost(cost(0.25, "USD"))), Vec::new(), None).unwrap();
         assert_eq!((alone.trigger.as_str(), alone.level, alone.window), ("$0.25", UsageLevel::Normal, None));
         assert_eq!(context_of(None, Some(&Spend::Cost(cost(0.2, "EUR"))), Vec::new(), None).unwrap().trigger, "0.20 EUR");
+    }
+
+    fn spent(billing: Billing, currency: &str, nano: u64) -> SpentCost {
+        SpentCost { billing, currency: currency.into(), nano: crate::agent::transcript::Nano::new(nano) }
+    }
+
+    fn shown_total(total: Vec<SpentCost>, usage: Option<ContextUsage>) -> ContextShown {
+        let details = SessionDetails { spent: total, ..SessionDetails::default() };
+        context_of(usage, conversation_spend(&details).as_ref(), Vec::new(), None).unwrap()
+    }
+
+    /// `agents-billing-plan` 4.3, the agent-zones delta: a continued
+    /// conversation's total as the ledger counts it, a subscription's
+    /// amount as list price, both with the billed first, several
+    /// currencies joined, a sliver; and the agent's own figure only when
+    /// the host sent no total.
+    #[test]
+    fn the_total_reads_billed_then_list_price_then_unknown() {
+        let usage = Some(ContextUsage { used: 43_983, size: 1_000_000 });
+        let billed = shown_total(vec![spent(Billing::Billed, "USD", 420_000_000)], usage);
+        assert_eq!((billed.trigger.as_str(), billed.cost.as_deref()), ("4% context", Some("$0.42")), "a continued conversation");
+        let list = shown_total(vec![spent(Billing::Subscription, "USD", 420_000_000)], None);
+        assert_eq!((list.trigger.as_str(), list.cost.as_deref()), ("$0.42 list price", Some("$0.42 list price")));
+        let both = shown_total(
+            vec![
+                spent(Billing::Unknown, "USD", 30_000_000),
+                spent(Billing::Subscription, "USD", 100_000_000),
+                spent(Billing::Billed, "USD", 150_000_000),
+            ],
+            None,
+        );
+        assert_eq!(both.cost.as_deref(), Some("$0.15, $0.10 list price, $0.03"), "the ledger's kinds in order, unknown as the amount alone");
+        let two = shown_total(vec![spent(Billing::Billed, "USD", 420_000_000), spent(Billing::Billed, "EUR", 200_000_000)], None);
+        assert_eq!(two.cost.as_deref(), Some("$0.42, 0.20 EUR"), "currencies joined by commas");
+        let sliver = shown_total(vec![spent(Billing::Billed, "USD", 4_000_000)], None);
+        assert_eq!(sliver.trigger, "<$0.01");
+        assert_eq!(total_label(&[]), "");
+        // The agent's own figure when the host sent no total, and the total
+        // over it when it did.
+        let process = Some(cost(0.12, "USD"));
+        let without = SessionDetails { cost: process.clone(), ..SessionDetails::default() };
+        assert_eq!(conversation_spend(&without), Some(Spend::Cost(cost(0.12, "USD"))), "no ledger");
+        let with = SessionDetails { cost: process, spent: vec![spent(Billing::Billed, "USD", 420_000_000)], ..SessionDetails::default() };
+        assert_eq!(spend_label(&conversation_spend(&with).unwrap()), "$0.42");
+        let nothing = shown_total(vec![spent(Billing::Billed, "USD", 100_000_000)], usage);
+        assert_eq!(nothing.level, UsageLevel::Normal, "the cost never changes the level");
     }
 
     fn details(cost: Option<Cost>, files: serde_json::Value) -> SessionDetails {

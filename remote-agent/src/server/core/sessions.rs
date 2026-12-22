@@ -702,7 +702,8 @@ impl Session {
                     .keeping(super::kept::spawn_store(spawn))
                     .offering(spawn.terminals.then_some(&spawn.env))
                     .reading(&spawn.env)
-                    .suggesting(spawn.suggestions),
+                    .suggesting(spawn.suggestions)
+                    .billed(spawn.billing),
                 )),
                 0,
                 0,
@@ -933,6 +934,7 @@ impl<L: EventLoop> Core<L> {
                         terminals: spawn.terminals,
                         suggestions: spawn.suggestions,
                         alone: spawn.alone,
+                        billing: spawn.billing,
                     };
                     agent.start = Some(LoginRestart { restart, cwd: cwd.clone() });
                 }
@@ -2420,6 +2422,7 @@ mod tests {
                     terminals: false,
                     suggestions: Default::default(),
                     alone: false,
+                    billing: Default::default(),
                 },
                 cwd: "/w".into(),
             },

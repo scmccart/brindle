@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Output;
 use crate::background::{BackgroundTask, Child, Goal};
+use crate::billing::{Login, SpentCost};
 use crate::quota::QuotaSnapshot;
 
 /// The most text one event carries in a field that grows ([`Event::Added`]'s
@@ -1900,6 +1901,18 @@ pub struct SessionDetails {
     /// without it encodes as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<QuotaSnapshot>,
+    /// How the agent process's login is paid for, as it last reported it
+    /// (OpenSpec change `agents-billing-plan`, decision 1): its kind, plan
+    /// and label, never the account behind it. Filled only by the server,
+    /// as `quota` is; left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<Login>,
+    /// The conversation's total cost as its host's usage ledger counts it,
+    /// by how it was paid for and currency (decision 6): every agent
+    /// process of the conversation, where `cost` is the current one's own
+    /// figure. Left out when empty: no cost, or a host with no ledger.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spent: Vec<SpentCost>,
 }
 
 impl SessionDetails {

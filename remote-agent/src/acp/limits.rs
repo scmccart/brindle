@@ -42,7 +42,7 @@
 //! | `Pointed` (`agents-air-session-management`, decision 13) | a point: a [`MAX_CURSOR_ID`] cursor and its uses | [`POINTED_EVENT`] |
 //! | `Turn` | a failure message or stop name, and a refusal's limit: a pool and a meter of [`MAX_QUOTA_TEXT`] and a time (`agents-quota-status`) | 2T + F |
 //! | `Agent` | `LoginRequired`'s message and `MAX_LOGIN_METHODS_LEN` of methods, or `refuse`'s 6T | 2T + `MAX_LOGIN_METHODS_LEN` + F |
-//! | `Conversation` | a [`MAX_SESSION_ID`] id, the directory the agent was started in (at most 96 KiB as UTF-8), a 256-character title, the usage's two integers and `retitle`, and its details: three maps of at most [`DETAILS_LIMIT`] encoded (`info`, `usage`, and `files`, each of whose entries is at most [`MAX_FILES_ENTRY`]: `agents-usage-codex`), a [`MAX_UPDATED_AT`] time, a cost of a number and a [`MAX_CURRENCY`] code, a count (`agents-session-info`), and the agent's quota: [`MAX_QUOTA_POOLS`] pools of [`MAX_QUOTA_METERS`] meters, texts of [`MAX_QUOTA_TEXT`], at most [`MAX_QUOTA`] encoded (`agents-quota-status`) | [`CONVERSATION_EVENT`] |
+//! | `Conversation` | a [`MAX_SESSION_ID`] id, the directory the agent was started in (at most 96 KiB as UTF-8), a 256-character title, the usage's two integers and `retitle`, and its details: three maps of at most [`DETAILS_LIMIT`] encoded (`info`, `usage`, and `files`, each of whose entries is at most [`MAX_FILES_ENTRY`]: `agents-usage-codex`), a [`MAX_UPDATED_AT`] time, a cost of a number and a [`MAX_CURRENCY`] code, a count (`agents-session-info`), and the agent's quota: [`MAX_QUOTA_POOLS`] pools of [`MAX_QUOTA_METERS`] meters, texts of [`MAX_QUOTA_TEXT`], at most [`MAX_QUOTA`] encoded (`agents-quota-status`), its login's three texts ([`LOGIN_LEN`]) and the conversation's total by payment and currency ([`SPENT_LEN`], `agents-billing-plan`) | [`CONVERSATION_EVENT`] |
 //! | `Commands`, `Options` | a page (`agents-bounds-no-silent-loss`, decision 5): entries in order within T encoded (`list_pages`), a command never split (its skill path and its option, three ids of `MAX_OPTION_ID`, `agents-air-codex`), a select's choices continued on the next page in `more`, a choice never split (its efforts at most `MAX_EFFORTS` values of `MAX_OPTION_ID`); the list's pages within `LIST_LIMIT` together and at most `MAX_LIST_PAGES` | a page: T + F |
 //! | `Plan` | a [`MAX_PLAN_ID`] id and [`MAX_PLAN_ITEMS`] items of a [`PLAN_ITEM_TEXT`] text and two [`MAX_PLAN_NAME`] names, or a [`PLAN_TEXT`] text and a [`MAX_PATH`] path (`agents-plans`) | [`PLAN_EVENT`] |
 //! | `PlanAppended` | a [`MAX_PLAN_ID`] id and one `chunks` piece of appended text (`agents-air-codex`) | [`PLAN_APPENDED_EVENT`] |
@@ -137,7 +137,7 @@ use super::lines::MAX_LINE;
 use super::reduce::{MAX_OPTION_ID, MAX_OPTION_NAME};
 use super::rpc::MAX_WAITING;
 use super::scan::MAX_METHOD;
-use crate::usage::MAX_TEXT as USAGE_TEXT;
+use crate::usage::{MAX_SPENT, MAX_TEXT as USAGE_TEXT};
 use super::reduce::MAX_OPEN_OUTPUTS;
 use super::reduce::attach::EMBED_LIMIT;
 
@@ -251,15 +251,28 @@ pub const MAX_QUOTA: usize = 16 * 1024;
 /// was started in (at most 96 KiB as UTF-8) and a 256-character title,
 /// each escaped; the usage's integers and `retitle`; its details' three
 /// maps at [`DETAILS_LIMIT`], `updatedAt` and the cost escaped, the
-/// count, and the agent's quota at [`MAX_QUOTA`] (`agents-quota-status`).
+/// count, the agent's quota at [`MAX_QUOTA`] (`agents-quota-status`), and
+/// its login and the conversation's total (`agents-billing-plan`).
 pub const CONVERSATION_EVENT: usize = 2 * (MAX_SESSION_ID + 96 * 1024 + 1024)
     + 64
     + 3 * DETAILS_LIMIT
     + 2 * MAX_UPDATED_AT
     + 2 * MAX_CURRENCY
     + MAX_QUOTA
+    + LOGIN_LEN
+    + SPENT_LEN
     + 128
     + EVENT_FIELDS;
+
+/// The most a conversation's `login` encodes to (OpenSpec change
+/// `agents-billing-plan`, decision 1): a kind, a plan and a label, each cut
+/// as the ledger keeps a text and escaped.
+pub const LOGIN_LEN: usize = 3 * 2 * USAGE_TEXT + 64;
+
+/// The most a conversation's `spent` encodes to (decision 6): the ledger's
+/// most costs, each a currency's code escaped, how it was paid for, and its
+/// nanos.
+pub const SPENT_LEN: usize = MAX_SPENT * (2 * MAX_CURRENCY + 96) + 16;
 
 /// The most terminals an agent session holds, created and not released,
 /// running or exited (OpenSpec change `agents-client-terminals`, design
@@ -348,7 +361,7 @@ pub const STATE_PARTS: usize = QUEUE_EVENT
     + (MAX_WAITING * (2 * MAX_ID_LEN + 48) + 64 + 8 * 64)
     + (2 * 3 * 2 * MAX_PATH + 224)
     + (2 * MAX_SESSION_ID + 2 * 2 * USAGE_TEXT + MAX_TASKS * 10 + 40)
-    + 2_224
+    + 2_250
     + (2 * (MAX_ID_LEN + MAX_METHOD) + 64)
     + MEMBER_STATE;
 
@@ -779,8 +792,10 @@ const _: () = assert!(LARGEST_CHECKPOINT <= MAX_CHECKPOINT_LEN);
 // `agents-bounds-no-silent-loss`: a change to a part changes the figure
 // and the design with it.
 // With a member's slot and stream (`agents-shared-process`), and the
-// conversation's quota at `MAX_QUOTA` (`agents-quota-status`, decision 7).
-const _: () = assert!(STATE_PARTS == 3_243_674);
+// conversation's quota at `MAX_QUOTA` (`agents-quota-status`, decision 7),
+// and its login and total with the session's billing setting
+// (`agents-billing-plan`).
+const _: () = assert!(STATE_PARTS == 3_249_412);
 // A shared process's connection checkpoint (`agents-shared-process`,
 // decision 14) is far under what a holder stores.
 const _: () = assert!(CONNECTION_CHECKPOINT as u64 <= MAX_CHECKPOINT_LEN / 3);
@@ -1178,9 +1193,10 @@ mod tests {
         assert_eq!(CHILDREN_CHECKPOINT, 6_624_448);
         assert_eq!(MAX_CHECKPOINT_LEN, 100_663_296);
         // With a member's slot and stream (`agents-shared-process`), and
-        // the conversation's quota (`agents-quota-status`, 16 KiB more).
-        assert_eq!(LARGEST_CHECKPOINT, 68_155_195);
-        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 32_508_101);
+        // the conversation's quota (`agents-quota-status`, 16 KiB more), and
+        // its login and total (`agents-billing-plan`, under 6 KiB more).
+        assert_eq!(LARGEST_CHECKPOINT, 68_160_933);
+        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 32_502_363);
     }
 
     /// The largest tool hint: an MCP call's two fields at their bound.
@@ -1533,6 +1549,19 @@ mod tests {
                         files: full_details(),
                         omitted: u64::MAX,
                         quota: Some(largest_quota()),
+                        login: Some(brindle_transcript::Login {
+                            kind: brindle_transcript::AccountKind::Other(quotes(USAGE_TEXT)),
+                            plan: Some(quotes(USAGE_TEXT)),
+                            label: Some(quotes(USAGE_TEXT)),
+                        }),
+                        spent: vec![
+                            brindle_transcript::SpentCost {
+                                billing: brindle_transcript::Billing::Subscription,
+                                currency: quotes(MAX_CURRENCY),
+                                nano: brindle_transcript::Nano::new(u64::MAX),
+                            };
+                            MAX_SPENT
+                        ],
                     }),
                 },
             }),

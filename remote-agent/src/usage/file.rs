@@ -6,17 +6,28 @@
 //! over and absent ones default, so a newer build's file loads in an older
 //! one (`process R15`); a format number this build doesn't know, bytes that
 //! aren't one, or a file past [`MAX_LEDGER`] is [`Unreadable`], and the
-//! shell keeps it aside. Format 1 is unreleased and amended in place until
-//! it ships.
+//! shell keeps it aside.
+//!
+//! OpenSpec change `agents-billing-plan` (decision 8) amends format 1 in
+//! place, by the user's rule as its only consumer: a `billed` and a
+//! `subscription` map beside a row's `cost`, which keeps meaning a cost of
+//! unknown payment, so an older ledger's costs load as that; a
+//! contribution's `billing` and `run`; a merged month's row under a `day` of
+//! `"m:2026-07"`; a conversation's `title` and `first_day`; and `plans`.
+//! An older build passes over all but the months, whose day it can't read:
+//! it keeps such a file aside and starts anew.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 use brindle_remote_protocol::serde_json::{self, Map, Value, json};
+use brindle_transcript::Billing;
 
-use super::fold::{Contribution, Conversation, ConversationKey, LastKey, Limits, LimitsKey, Owned, Owner};
-use super::{Currency, Day, DayKey, Figure, Figures, LimitSource, Ledger, RowKey, RunId, bounded, fold};
+use super::fold::{Contribution, Conversation, ConversationKey, LastKey, Limits, LimitsKey, Owned, Owner, Plan};
+use super::{
+    BILLINGS, Currency, Day, DayKey, Figure, Figures, LimitSource, Ledger, RowKey, RunId, YearMonth, bounded, fold,
+};
 
 /// The format this build writes and reads.
 pub const FORMAT: u64 = 1;
@@ -119,9 +130,11 @@ pub fn encode(ledger: &Ledger) -> Result<Vec<u8>, String> {
             entry.insert("agent".into(), json!(key.agent));
             entry.insert("session".into(), json!(key.session));
             put_text(&mut entry, "profile", &conversation.profile);
+            put_text(&mut entry, "title", &conversation.title);
             if conversation.adopted {
                 entry.insert("adopted".into(), json!(true));
             }
+            entry.insert("first_day".into(), json!(conversation.first_day.number()));
             entry.insert("last_day".into(), json!(conversation.last_day.number()));
             entry.insert("figures".into(), Value::Array(figures));
             Value::Object(entry)
@@ -140,12 +153,27 @@ pub fn encode(ledger: &Ledger) -> Result<Vec<u8>, String> {
             Value::Object(entry)
         })
         .collect();
+    let plans: Vec<Value> = ledger
+        .plans
+        .iter()
+        .map(|(key, plan)| {
+            let mut entry = Map::new();
+            put_text(&mut entry, "profile", &key.profile);
+            entry.insert("agent".into(), json!(key.agent));
+            entry.insert("billing".into(), json!(billing_key(plan.billing)));
+            put_text(&mut entry, "label", &plan.label);
+            put_text(&mut entry, "plan", &plan.plan);
+            entry.insert("reported_at".into(), json!(plan.reported_at));
+            Value::Object(entry)
+        })
+        .collect();
     let stored = json!({
         "format": FORMAT,
         "next_run": ledger.next_run,
         "rows": rows,
         "conversations": conversations,
         "limits": limits,
+        "plans": plans,
     });
     let bytes = serde_json::to_vec(&stored).map_err(|error| format!("can't encode the ledger: {error}"))?;
     match bytes.len() > MAX_LEDGER {
@@ -185,6 +213,12 @@ fn owned_value(figure: &Figure, owned: &Owned) -> Value {
             let mut entry = Map::new();
             put_day(&mut entry, contribution.day);
             put_text(&mut entry, "model", &contribution.model);
+            if contribution.billing != Billing::Unknown {
+                entry.insert("billing".into(), json!(billing_key(contribution.billing)));
+            }
+            if let Some(run) = contribution.run {
+                entry.insert("run".into(), json!(run.0));
+            }
             entry.insert("amount".into(), json!(contribution.amount));
             Value::Object(entry)
         })
@@ -200,13 +234,39 @@ fn owned_value(figure: &Figure, owned: &Owned) -> Value {
     Value::Object(entry)
 }
 
-/// A row's or a contribution's day; none is before every day kept apart.
+/// What a month's `day` starts with.
+const MONTH_MARK: &str = "m:";
+
+/// A row's or a contribution's day: a number, a month's `m:2026-07`, or
+/// none before every day kept apart.
 fn put_day(entry: &mut Map<String, Value>, day: DayKey) {
-    match day {
-        DayKey::Day(day) => {
-            entry.insert("day".into(), json!(day.number()));
-        }
-        DayKey::Before => {}
+    let day = match day {
+        DayKey::Day(day) => json!(day.number()),
+        DayKey::Month(month) => json!(format!("{MONTH_MARK}{}", month.key())),
+        DayKey::Before => return,
+    };
+    entry.insert("day".into(), day);
+}
+
+/// How a cost is paid for, as the file names it.
+fn billing_key(billing: Billing) -> &'static str {
+    match billing {
+        Billing::Billed => "billed",
+        Billing::Subscription => "subscription",
+        Billing::Unknown => "unknown",
+    }
+}
+
+fn billing_from_key(key: &str) -> Option<Billing> {
+    BILLINGS.into_iter().find(|billing| billing_key(*billing) == key)
+}
+
+/// The row's map that holds the costs paid for as `billing` says: `cost`
+/// for those of unknown payment, as before how was kept.
+fn cost_key(billing: Billing) -> &'static str {
+    match billing {
+        Billing::Billed | Billing::Subscription => billing_key(billing),
+        Billing::Unknown => "cost",
     }
 }
 
@@ -216,30 +276,18 @@ fn put_text(entry: &mut Map<String, Value>, key: &str, text: &Option<String>) {
     }
 }
 
-/// The figures as the file keeps them: absent ones left out, the cost by
-/// currency code.
+/// The figures as the file keeps them: absent ones left out, the costs by
+/// how they were paid for and by currency code.
 fn figures_value(figures: &Figures) -> Value {
-    let mut entry = Map::new();
-    for (figure, value) in figures.entries() {
-        match figure {
-            Figure::Cost(_) => {}
-            Figure::Input
-            | Figure::Output
-            | Figure::CacheRead
-            | Figure::CacheWrite
-            | Figure::Thinking
-            | Figure::Requests
-            | Figure::Turns
-            | Figure::Credits
-            | Figure::Premium => {
-                entry.insert(figure.key(), json!(value));
-            }
+    let mut entry: Map<String, Value> =
+        figures.counts().into_iter().map(|(figure, value)| (figure.key(), json!(value))).collect();
+    for billing in BILLINGS {
+        let costs = figures.cost.of(billing);
+        if !costs.is_empty() {
+            let costs: Map<String, Value> =
+                costs.iter().map(|(currency, nano)| (currency.as_str().to_string(), json!(nano.get()))).collect();
+            entry.insert(cost_key(billing).into(), Value::Object(costs));
         }
-    }
-    if !figures.cost.is_empty() {
-        let cost: Map<String, Value> =
-            figures.cost.iter().map(|(currency, nano)| (currency.as_str().to_string(), json!(nano.get()))).collect();
-        entry.insert("cost".into(), Value::Object(cost));
     }
     Value::Object(entry)
 }
@@ -289,13 +337,20 @@ pub fn decode(bytes: &[u8]) -> Result<Ledger, Unreadable> {
                 figures.insert(figure, Owned { owner, ..decoded });
             }
         }
-        let last_day = optional_u64(stored, "last_day")?
-            .and_then(|day| u32::try_from(day).ok())
-            .ok_or_else(|| malformed("a conversation's `last_day`"))?;
+        let day = |key: &str| -> Result<Option<Day>, Unreadable> {
+            let day = optional_u64(stored, key)?.map(u32::try_from).transpose().map_err(|_| malformed(key))?;
+            Ok(day.map(Day::new))
+        };
+        let last_day = day("last_day")?.ok_or_else(|| malformed("a conversation's `last_day`"))?;
+        // A ledger from before first days were kept: its earliest
+        // contribution's.
+        let first_day = day("first_day")?.or_else(|| first_contribution(&figures)).unwrap_or(last_day).min(last_day);
         let conversation = Conversation {
             profile: optional_text(stored, "profile")?,
+            title: optional_text(stored, "title")?,
             adopted: optional_bool(stored, "adopted")?.unwrap_or(false),
-            last_day: Day::new(last_day),
+            first_day,
+            last_day,
             figures,
         };
         ledger.conversations.insert(key, conversation);
@@ -320,7 +375,37 @@ pub fn decode(bytes: &[u8]) -> Result<Ledger, Unreadable> {
             ledger.limits.insert(key, Limits { source, value, reported_at });
         }
     }
+    for stored in array(top, "plans")? {
+        let stored = object(stored, "a plan")?;
+        let key = LimitsKey {
+            profile: optional_text(stored, "profile")?,
+            agent: optional_text(stored, "agent")?.unwrap_or_default(),
+        };
+        let plan = |billing| -> Result<Plan, Unreadable> {
+            Ok(Plan {
+                billing,
+                label: optional_text(stored, "label")?,
+                plan: optional_text(stored, "plan")?,
+                reported_at: required_u64(stored, "reported_at")?,
+            })
+        };
+        // One paid for in a way of a newer build's is passed over.
+        if let Some(billing) = billing_from_key(&required_text(stored, "billing")?) {
+            ledger.plans.insert(key, plan(billing)?);
+        }
+    }
     Ok(ledger)
+}
+
+/// The day of the earliest contribution to `figures`, a merged month's
+/// being its first.
+fn first_contribution(figures: &BTreeMap<Figure, Owned>) -> Option<Day> {
+    let days = figures.values().flat_map(|owned| &owned.contributions).filter_map(|contribution| match contribution.day {
+        DayKey::Day(day) => Some(day),
+        DayKey::Month(month) => Some(month.first_day()),
+        DayKey::Before => None,
+    });
+    days.min()
 }
 
 /// A conversation's figure but its owner: the values last taken, what a
@@ -341,9 +426,20 @@ fn owned_of(owned: &Map<String, Value>) -> Result<Owned, Unreadable> {
     let mut contributions = Vec::new();
     for entry in array(owned, "contributions")? {
         let entry = object(entry, "a contribution")?;
+        // One paid for in a way of a newer build's is passed over, as the
+        // row's costs of it are.
+        let billing = match optional_text(entry, "billing")? {
+            None => Billing::Unknown,
+            Some(key) => match billing_from_key(&key) {
+                Some(billing) => billing,
+                None => continue,
+            },
+        };
         let contribution = Contribution {
             day: day_key(entry)?,
             model: optional_text(entry, "model")?,
+            billing,
+            run: optional_u64(entry, "run")?.map(RunId),
             amount: required_u64(entry, "amount")?,
         };
         if contribution.amount > 0 {
@@ -360,11 +456,11 @@ fn owned_of(owned: &Map<String, Value>) -> Result<Owned, Unreadable> {
 fn figures_of(stored: &Map<String, Value>) -> Result<Figures, Unreadable> {
     let mut figures = Figures::default();
     for (key, value) in stored {
-        if key == "cost" {
+        if let Some(billing) = BILLINGS.into_iter().find(|billing| cost_key(*billing) == key) {
             for (code, nano) in object(value, "a cost")? {
                 let nano = nano.as_u64().ok_or_else(|| malformed("a cost's amount"))?;
                 if let Some(currency) = Currency::new(code) {
-                    figures.add(&Figure::Cost(currency), nano);
+                    figures.add(&Figure::Cost(currency), billing, nano);
                 }
             }
             continue;
@@ -373,12 +469,16 @@ fn figures_of(stored: &Map<String, Value>) -> Result<Figures, Unreadable> {
             continue;
         };
         let value = value.as_u64().ok_or_else(|| malformed(key))?;
-        figures.add(&figure, value);
+        figures.add(&figure, Billing::Unknown, value);
     }
     Ok(figures)
 }
 
 fn day_key(entry: &Map<String, Value>) -> Result<DayKey, Unreadable> {
+    if let Some(Value::String(month)) = entry.get("day") {
+        let month = month.strip_prefix(MONTH_MARK).and_then(YearMonth::from_key);
+        return month.map(DayKey::Month).ok_or_else(|| malformed("a month"));
+    }
     Ok(match optional_u64(entry, "day")? {
         None => DayKey::Before,
         Some(day) => DayKey::Day(Day::new(u32::try_from(day).map_err(|_| malformed("a day"))?)),
@@ -437,8 +537,8 @@ fn required_text(entry: &Map<String, Value>, key: &str) -> Result<String, Unread
 #[cfg(test)]
 mod tests {
     use super::super::fold::Row;
-    use super::super::fold::tests::{DAY, all_time, report, tokens, usd};
-    use super::super::{Kind, LimitsReport, Origin, UsageReport};
+    use super::super::fold::tests::{DAY, all_time, paid, report, tokens, usd};
+    use super::super::{Kind, LimitsReport, Origin, PlanReport, UsageReport};
     use super::*;
 
     /// A ledger with a row of each day kind, a conversation of each owner,
@@ -478,6 +578,27 @@ mod tests {
         assert_eq!(ledger.limits.len(), 2);
         let before = RowKey { day: DayKey::Before, profile: None, agent: "old".into(), model: None };
         ledger.rows.insert(before, Row { title: Some("Old".into()), figures: tokens(3, 4) });
+        // `agents-billing-plan`: a cost paid for each way, a merged month, a
+        // conversation's title, and plans.
+        ledger.apply(report("s1", run, Some("m"), paid(Billing::Billed, 20_000_000)), DAY);
+        ledger.apply(report("s1", run, Some("m"), paid(Billing::Subscription, 50_000_000)), DAY);
+        ledger.name_conversation("agent", "s1", Some("Fix the parser"));
+        let month = DayKey::Month(YearMonth::new(2026, 7).unwrap());
+        let merged = RowKey { day: month, profile: Some("Claude".into()), agent: "agent".into(), model: None };
+        ledger.rows.insert(merged, Row { title: None, figures: paid(Billing::Billed, 5) });
+        for (profile, billing, label) in [(Some("Claude"), Billing::Subscription, Some("Claude Max")), (None, Billing::Unknown, None)] {
+            ledger.apply(
+                UsageReport::Plan(PlanReport {
+                    profile: profile.map(str::to_owned),
+                    agent: "agent".into(),
+                    billing,
+                    label: label.map(str::to_owned),
+                    plan: label.map(|_| "max".into()),
+                    reported_at: 1_765_000_200,
+                }),
+                DAY,
+            );
+        }
         ledger
     }
 
@@ -496,6 +617,36 @@ mod tests {
         // The quota entry is kept under its source's key.
         let text = String::from_utf8(encode(&back).unwrap()).unwrap();
         assert!(text.contains(r#""source":"quota""#), "{}", &text[..200.min(text.len())]);
+        // What `agents-billing-plan` added, by the names decision 8 gives.
+        for named in [r#""day":"m:2026-07""#, r#""billed":{"USD":"#, r#""subscription":{"USD":"#, r#""billing":"billed""#, r#""title":"Fix the parser""#] {
+            assert!(text.contains(named), "{named}");
+        }
+    }
+
+    /// `agents-billing-plan`, migration: a ledger from before how a cost
+    /// was paid for loads each as unknown, its merged rows as they were,
+    /// and a conversation's first day from what it contributed; a fall then
+    /// comes out of the unknown costs, and a new gain is counted as paid.
+    #[test]
+    fn an_older_ledgers_costs_are_of_unknown_payment() {
+        let text = r#"{"format":1,"next_run":1,
+            "rows":[{"agent":"agent","figures":{"cost":{"USD":3}}},
+                {"day":20798,"profile":"Claude","agent":"agent","figures":{"cost":{"USD":100}}}],
+            "conversations":[{"agent":"agent","session":"s1","profile":"Claude","last_day":20800,"figures":[
+                {"figure":"cost:USD","owner":"run_total","last":[{"run":0,"value":100}],"contributions":[{"day":20798,"amount":100}]}]}]}"#;
+        let mut ledger = decode(text.as_bytes()).unwrap();
+        let conversation = ledger.conversations.values().next().unwrap();
+        assert_eq!((conversation.first_day, conversation.last_day, &conversation.title), (Day::new(20_798), DAY, &None));
+        assert!(ledger.plans.is_empty());
+        let costs = |ledger: &Ledger| -> Vec<(Billing, u64)> {
+            all_time(ledger).cost.iter().map(|(billing, _, nano)| (billing, nano.get())).collect()
+        };
+        assert_eq!(costs(&ledger), [(Billing::Unknown, 103)]);
+        let run = Kind::RunTotal(RunId(0));
+        ledger.apply(report("s1", run, None, paid(Billing::Billed, 130)), DAY);
+        assert_eq!(costs(&ledger), [(Billing::Billed, 30), (Billing::Unknown, 103)]);
+        ledger.apply(report("s1", run, None, paid(Billing::Billed, 90)), DAY);
+        assert_eq!(costs(&ledger), [(Billing::Billed, 0), (Billing::Unknown, 93)]);
     }
 
     /// Spec "Core killed and adopted": what the file keeps lets a re-read
@@ -528,12 +679,14 @@ mod tests {
                 {"figure":"input","owner":"estimate"},
                 {"figure":"input","owner":"turn","contributions":[{"day":20800,"amount":5},{"day":20800,"amount":0}],"new":1}]}],
             "limits":[{"agent":"a","source":"gemini","reported_at":1,"value":{}},
-                {"agent":"a","source":"codex","reported_at":2,"value":{"primary":{}}}]}"#;
+                {"agent":"a","source":"codex","reported_at":2,"value":{"primary":{}}}],
+            "plans":[{"agent":"a","billing":"credits","reported_at":1}, {"agent":"b","billing":"billed","reported_at":2,"new":1}]}"#;
         let ledger = decode(text.as_bytes()).unwrap();
+        assert_eq!(ledger.plans.values().map(|plan| plan.billing).collect::<Vec<_>>(), [Billing::Billed]);
         assert_eq!(ledger.next_run, 3);
         let (key, row) = ledger.rows.iter().next().unwrap();
         assert_eq!((key.day, row.figures.input), (DayKey::Day(DAY), Some(5)));
-        assert_eq!(row.figures.cost.len(), 1);
+        assert_eq!(row.figures.cost.iter().count(), 1);
         let conversation = ledger.conversations.values().next().unwrap();
         assert_eq!(conversation.figures.len(), 1);
         assert_eq!(conversation.figures[&Figure::Input].contributions.len(), 1);
@@ -553,6 +706,8 @@ mod tests {
         assert!(matches!(decode(b"not json"), Err(Unreadable::Malformed(_))));
         assert!(matches!(decode(b""), Err(Unreadable::Malformed(_))));
         assert!(matches!(decode(br#"{"format":1,"rows":[{"day":-1}]}"#), Err(Unreadable::Malformed(_))));
+        assert!(matches!(decode(br#"{"format":1,"rows":[{"day":"m:2026-13"}]}"#), Err(Unreadable::Malformed(_))));
+        assert!(matches!(decode(br#"{"format":1,"plans":[{"agent":"a"}]}"#), Err(Unreadable::Malformed(_))));
         assert!(matches!(decode(br#"{"format":1,"rows":{}}"#), Err(Unreadable::Malformed(_))));
         assert!(matches!(decode(br#"{"format":1,"conversations":[{"agent":"a"}]}"#), Err(Unreadable::Malformed(_))));
         assert!(matches!(decode(br#"[1]"#), Err(Unreadable::UnknownFormat(None))));

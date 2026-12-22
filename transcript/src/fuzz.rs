@@ -733,7 +733,44 @@ fn details(rng: &mut XorShift) -> SessionDetails {
         files,
         omitted: if rng.chance(4) { rng.below(8) as u64 } else { 0 },
         quota: quota(rng),
+        login: login(rng),
+        spent: spent(rng),
     }
+}
+
+/// An agent's login, or none (`agents-billing-plan` decision 1), from its
+/// own generator as [`limit_hit`]'s.
+fn login(rng: &XorShift) -> Option<Login> {
+    let mut own = XorShift::new(rng.0 ^ 0x1091_4000_0000_0001);
+    own.chance(2).then(|| Login {
+        kind: match own.below(7) {
+            0 => AccountKind::Subscription,
+            1 => AccountKind::ApiKey,
+            2 => AccountKind::External,
+            3 => AccountKind::Gateway,
+            4 => AccountKind::None,
+            5 => AccountKind::Unstated,
+            _ => AccountKind::from(text(&mut own)),
+        },
+        plan: own.chance(2).then(|| text(&mut own)),
+        label: own.chance(2).then(|| text(&mut own)),
+    })
+}
+
+/// A conversation's total cost, maybe empty (decision 6), as [`login`]'s.
+fn spent(rng: &XorShift) -> Vec<SpentCost> {
+    let mut own = XorShift::new(rng.0 ^ 0x59e2_7000_0000_0001);
+    (0..own.below(4))
+        .map(|_| SpentCost {
+            billing: match own.below(3) {
+                0 => Billing::Billed,
+                1 => Billing::Subscription,
+                _ => Billing::Unknown,
+            },
+            currency: text(&mut own),
+            nano: Nano::new(own.next() >> 8),
+        })
+        .collect()
 }
 
 fn short_text(rng: &mut XorShift) -> String {

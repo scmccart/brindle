@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Usage section totals
-The Usage section SHALL show, for a period chosen from "This month", "Last month", "7 days", "30 days", "90 days" and "All time" (7 days when first shown), each reachable host's usage ledger totals by agent profile, agent and model, and a sum of the hosts that answered. A period of N days SHALL be the N UTC days ending today, and a month its UTC calendar month. The section SHALL ask again when shown and when the period changes, never blocking the dialog.
+The Usage section SHALL show, for a period chosen from "This month", "Last month", "7 days", "30 days", "90 days" and "All time" (7 days when first shown), each reachable host's usage ledger totals by agent profile, agent and model, and a sum of the hosts that gave them. A period of N days SHALL be the N UTC days ending today, and a month its UTC calendar month. The section SHALL ask again when shown and when the period changes, never blocking the dialog.
 
 #### Scenario: Two hosts
 - **WHEN** this machine's ledger holds 1000 output tokens for profile `Claude` and a connected SSH host's holds 500 for profile `Codex`, both today, and the user opens "Usage"
@@ -20,6 +20,10 @@ The Usage section SHALL show, for a period chosen from "This month", "Last month
 #### Scenario: Last month
 - **WHEN** today is 2026-12-18, a host's ledger holds a turn on 2026-11-30 and one on 2026-12-01, and the user picks "Last month"
 - **THEN** the totals hold the turn of 2026-11-30 and not the other
+
+#### Scenario: Last month on an older host
+- **WHEN** the one host listed runs a terminal server that can't end a period on a given day, and the user picks "Last month"
+- **THEN** the section says that host can't total a calendar month, shows none of its totals, and says the sum is of 0 of the 1 host listed
 
 ### Requirement: Usage section keeps Brindle's count apart from the agents' figures
 The section SHALL label its totals as Brindle's count of the conversations it started. It SHALL show each profile's last reported limits apart from them, as the agent reported them and with the time of the report in UTC (with its date when it isn't today's), and SHALL NOT reconcile the two: where an agent's own figure and Brindle's count differ, each is shown as it is.
@@ -61,18 +65,33 @@ An agent profile's editor SHALL show a "Billing" choice of "Automatic", "Subscri
 - **THEN** the profile's table has no `billing` key
 
 ### Requirement: Usage section keeps billed cost apart from subscription cost
-The section SHALL show cost in separate columns, billed, a subscription's list price, and of unknown payment, never added together, in the rows and in the sum. It SHALL say that a subscription's cost is what the use would cost at list prices, and that billed cost is the agent's own estimate, the provider's invoice being the record.
+The section SHALL show cost in separate columns, billed, a subscription's list price, and of unknown payment, never added together, in the rows and in the sum. It SHALL say that a subscription's cost is what the use would cost at list prices, and that billed cost is the agent's own estimate, the provider's invoice being the record. Under a host's rows it SHALL also say that a cost covers the whole turn, helper models included, on its main model's row.
 
 #### Scenario: Both kinds
 - **WHEN** a host's ledger holds 0.42 USD billed for profile `Claude API` and 1.10 USD of subscription cost for profile `Claude`
 - **THEN** the section shows 0.42 USD in the billed column of `Claude API`'s row, 1.10 USD in the list price column of `Claude`'s row, and a sum of 0.42 USD billed and 1.10 USD list price, never 1.52 USD
 
 ### Requirement: Usage section lists the period's conversations
-Below the totals the section SHALL list each host's conversations active in the period, newest first: title, profile, main model, last day, tokens, and cost in the same columns as the totals, at most 50 per host, then how many more there were. A conversation's figures SHALL be its whole totals, said as such.
+Below each host's totals the section SHALL list the host's conversations active in the period, newest first: title, profile, main model, last day, its tokens as one figure, and what it cost, each kind of cost apart as in the totals, at most 50 per host, then how many more there were. A conversation's figures SHALL be its whole totals, said as such. Its tokens SHALL be its input, output, cache reads and cache writes together, said as such, with thinking not added, since it is part of the output.
 
 #### Scenario: A conversation's row
 - **WHEN** this machine's ledger follows a conversation titled `Fix the parser` of profile `Claude`, last active today, with 0.42 USD billed, and the user opens "Usage" on "This month"
 - **THEN** the conversations list shows `Fix the parser`, `Claude`, today's date and 0.42 USD in the billed column
+
+#### Scenario: A conversation's tokens
+- **WHEN** a conversation used 123456 input, 23456 output, 12345678 cache read, 2345678 cache write and 3456 thinking tokens
+- **THEN** its row shows `14.8M` tokens
+
+### Requirement: Usage section shows token counts short
+The section SHALL show token counts short, as an agent zone's context usage does (`950`, `23.5k`, `123k`, `12.3M`, `1.3B`), and give assistive technology the whole count. It SHALL show costs, turns and requests in full.
+
+#### Scenario: A large count
+- **WHEN** a host's ledger holds 12345678 cache read tokens and 101.10 USD billed for profile `Claude`
+- **THEN** the row shows `12.3M` and `$101.10`, and assistive technology reads the count as `12,345,678`
+
+#### Scenario: Just under a million
+- **WHEN** a row's input is 999950 tokens
+- **THEN** it shows `1M`, never `1000k`
 
 ### Requirement: Usage section shows how each profile is paid for
 Beside a profile's limits, or alone when it has none, the section SHALL show how its agent was last paid for: the plan's label as the agent last reported it (as `Claude Max` or `Anthropic API key`), or the profile's own `billing` when it sets one, and nothing when neither is known.

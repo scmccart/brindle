@@ -1832,7 +1832,7 @@ fn ask_for_directory_is_chosen_from_its_menu_and_saved() {
     let config = format!("{CONFIG}\n{AGENT_TABLE}");
     let mut w = editing_shell(&config);
     w.tree().find(brindle_ui::a11y::Role::ComboBox, "Ask for directory");
-    assert!(w.shown().ends_with("ask=default"), "{}", w.shown());
+    assert!(w.shown().contains(" ask=default billing="), "{}", w.shown());
     // Name, Remote, Command, Arguments, Directory, then Ask for directory.
     for _ in 0..5 {
         w.action("settings_next_field");
@@ -1842,19 +1842,58 @@ fn ask_for_directory_is_chosen_from_its_menu_and_saved() {
     wheel_to(&mut w, "settings-field:Ask for directory", over);
     w.press("settings-field:Ask for directory");
     w.keys("down enter");
-    assert!(w.shown().ends_with("ask=always"), "after the menu: {}", w.shown());
+    assert!(w.shown().contains(" ask=always billing="), "after the menu: {}", w.shown());
     w.action("settings_confirm");
     let want = config.replace("name = \"Shell\"\n", "name = \"Shell\"\nask_cwd = true\n");
     assert_eq!(w.config_text(), want, "the saved config");
 
     w.action("settings_edit");
-    assert!(w.shown().ends_with("ask=always"), "reopened: {}", w.shown());
+    assert!(w.shown().contains(" ask=always billing="), "reopened: {}", w.shown());
     let over = w.hit_or_panic("settings-field:Directory");
     wheel_to(&mut w, "settings-field:Ask for directory", over);
     w.press("settings-field:Ask for directory");
     w.keys("up enter");
     w.action("settings_confirm");
     assert_eq!(w.config_text(), config, "back to default, the key goes");
+}
+
+/// `agents-billing-plan` 5.1: an agent profile's editor has a "Billing"
+/// select, a combo box of that name after "Share agent process", showing
+/// Automatic; choosing "API, billed per use" from its menu and saving
+/// writes `billing = "api"` and nothing else of the table, choosing
+/// "Automatic" removes the key (the table is as it was, byte for byte),
+/// and a terminal profile's editor has no such choice.
+#[test]
+fn billing_is_chosen_from_its_menu_and_saved() {
+    let config = format!("{CONFIG}\n{AGENT_TABLE}");
+    let mut w = opened(&config);
+    w.actions(&["settings_last", "settings_edit"]);
+    w.tree().find(brindle_ui::a11y::Role::ComboBox, "Billing");
+    assert!(w.shown().ends_with(" billing=auto"), "{}", w.shown());
+    let over = w.hit_or_panic("settings-field:Directory");
+    wheel_to(&mut w, "settings-field:Billing", over);
+    w.press("settings-field:Billing");
+    assert_eq!(w.stop().as_deref(), Some("Billing"));
+    // Automatic, Subscription, then API.
+    w.keys("down down enter");
+    assert!(w.shown().ends_with(" billing=api"), "after the menu: {}", w.shown());
+    w.action("settings_confirm");
+    let written = w.config_text();
+    let want = config.replace("env = { AGENT_LOG = \"debug\" }\n", "env = { AGENT_LOG = \"debug\" }\nbilling = \"api\"\n");
+    assert_eq!(written, want, "the saved config");
+
+    w.action("settings_edit");
+    assert!(w.shown().ends_with(" billing=api"), "reopened: {}", w.shown());
+    wheel_to(&mut w, "settings-field:Billing", over);
+    w.press("settings-field:Billing");
+    w.keys("up up enter");
+    assert!(w.shown().ends_with(" billing=auto"), "{}", w.shown());
+    w.action("settings_confirm");
+    assert_eq!(w.config_text(), config, "automatic again, the key goes");
+
+    let mut w = editing_shell(&config);
+    assert!(w.shown().contains("kind=terminal") && w.shown().ends_with(" billing=-"), "{}", w.shown());
+    assert_eq!(w.hit("settings-field:Billing"), Err(crate::pointer_hook::Miss::Absent), "no choice for a terminal profile");
 }
 
 /// `--double-click @settings-row:Agent`: a double click on an agent
@@ -2003,7 +2042,10 @@ mod usage {
 
     use super::*;
     use crate::config::RemoteTarget;
+    use brindle_remote_protocol::client as wire;
+
     use crate::server::SessionSink;
+    use crate::server::client::fake_core::FakeCore;
     use crate::server::client::real_core::{HEARD_LIMIT, OFFER, RealCore};
     use crate::server::hosts::{Hosts, LinkState};
     use crate::test_support::wait::until;
@@ -2148,6 +2190,228 @@ mod usage {
         assert_eq!(read.failed, None);
         drop(w);
         core.stop();
+    }
+
+    /// Plays the fake agent through one turn of ACP session `session` for
+    /// `profile`: it says how it is logged in (`status`, a notification's
+    /// `params`, with `method` `_auth/status_update`) after its greeting,
+    /// names the conversation `title`, and costs `amount` USD. The ledger
+    /// tells conversations apart by agent name and session id, so each has
+    /// its own. Gives the session, once the ledger holds the turn's cost.
+    fn billed_turn(
+        core: &RealCore,
+        connection: &std::sync::Arc<crate::server::client::Connection>,
+        profile: &str,
+        session: &str,
+        status: serde_json::Value,
+        title: &str,
+        amount: f64,
+    ) -> crate::server::client::Session {
+        let notify = |method: &str, params: serde_json::Value| {
+            format!("send {}", serde_json::json!({"jsonrpc": "2.0", "method": method, "params": params}))
+        };
+        let update = |update: serde_json::Value| notify("session/update", serde_json::json!({"sessionId": session, "update": update}));
+        let lines = [
+            "expect initialize".to_string(),
+            r#"respond {"protocolVersion":1,"agentInfo":{"name":"fake","version":"1.0"}}"#.to_string(),
+            notify("_auth/status_update", serde_json::json!({"authStatus": status})),
+            "expect session/new".to_string(),
+            format!(r#"respond {{"sessionId":"{session}"}}"#),
+            "expect session/prompt".to_string(),
+            update(serde_json::json!({"sessionUpdate": "session_info_update", "title": title})),
+            update(serde_json::json!({"sessionUpdate": "usage_update", "used": 1000, "size": 200_000, "cost": {"amount": amount, "currency": "USD"}})),
+            r#"respond {"stopReason":"end_turn"}"#.to_string(),
+        ];
+        let script = core.agent_script(&lines);
+        let request = crate::agent::spawn::AgentSpawnRequest { profile: profile.into(), ..core.agent_request(&script) };
+        let (tx, running) = mpsc::channel();
+        let session = core.spawn_agent_with(connection, request, Box::new(Running(tx)));
+        until("the agent session running", HEARD_LIMIT, || running.try_recv().ok());
+        session.prompt("hi").expect("the session runs");
+        until("the ledger holds the turn's cost", HEARD_LIMIT, || {
+            let ledger = connection.usage_within(None, Some(HEARD_LIMIT)).ok()?;
+            ledger.rows.iter().any(|row| row.profile.as_deref() == Some(profile) && row.figures.turns.is_some()).then_some(())
+        });
+        session
+    }
+
+    /// `agents-billing-plan` 5.2, the settings-dialog delta's "Both
+    /// kinds", "A conversation's row", "Reported" and "Set by the
+    /// profile", the profile editor's "Billing" apart: two Claude profiles
+    /// under a real core, one whose agent says it is on an API key (0.42
+    /// USD) and one on a subscription (1.10 USD), a third that sets
+    /// `billing` and runs nothing. The default period, "7 days", shows 0.42 USD billed on the
+    /// first's row, 1.10 USD of list price on the second's and each kind
+    /// summed alone, never 1.52 USD; the conversations are listed under
+    /// them with their totals; each profile's plan shows with its limits
+    /// entry, the third's as its setting; "Last month" holds none of it
+    /// (the turns are today's).
+    #[test]
+    fn the_usage_section_keeps_billed_cost_apart_from_list_price_and_lists_conversations() {
+        use crate::settings_dialog::{ConversationList, LimitsRead};
+        let Some(mut core) = RealCore::new("usage-billing") else { return };
+        let connection = core.connect(&format!("usage-billing-{}", std::process::id()), OFFER);
+        let _api = billed_turn(
+            &core,
+            &connection,
+            "Claude API",
+            "s-api",
+            serde_json::json!({"kind": "api_key", "label": "Anthropic API key"}),
+            "Fix the parser",
+            0.42,
+        );
+        let _max = billed_turn(
+            &core,
+            &connection,
+            "Claude",
+            "s-max",
+            serde_json::json!({"kind": "account", "label": "Claude Max", "account": {"plan": "max"}}),
+            "Write the docs",
+            1.10,
+        );
+        let config = format!(
+            "{CONFIG}\n[[profiles]]\nname = \"Claude API\"\ntype = \"agent\"\ncommand = \"claude\"\n\n\
+             [[profiles]]\nname = \"Claude\"\ntype = \"agent\"\ncommand = \"claude\"\n\n\
+             [[profiles]]\nname = \"Copilot\"\ntype = \"agent\"\ncommand = \"copilot\"\nbilling = \"subscription\"\n"
+        );
+        let launch = Launch::Attach { session: 1, target: Box::new(Err("first".into())) };
+        let mut w = Window::launched_on(&config, launch, Starts::Server, core.local_server());
+        w.action("open_settings");
+        tab_to(&mut w, "section Usage");
+        w.keys("enter");
+        let shown = w.shown();
+        assert!(shown.starts_with("section=Usage mode=form period=\"7 days\" hosts=[\"this machine=answered\"]"), "{shown}\n{}", core.logs());
+        let row = |profile: &str| {
+            let rows = shown.split("rows=[").nth(1).and_then(|rest| rest.split("] sum=").next()).unwrap_or_default();
+            rows.split("\", \"").find(|row| row.trim_start_matches('"').starts_with(&format!("this machine {profile} fake "))).map(str::to_owned)
+        };
+        let (api, max) = (row("Claude API"), row("Claude"));
+        assert!(api.as_deref().is_some_and(|row| row.contains("billed=$0.42") && !row.contains("list_price")), "{shown}");
+        assert!(max.as_deref().is_some_and(|row| row.contains("list_price=$1.10") && !row.contains("billed")), "{shown}");
+        let sum = shown.split("sum=[").nth(1).and_then(|rest| rest.split("] covered").next()).unwrap_or_default();
+        assert!(sum.contains("billed=$0.42") && sum.contains("list_price=$1.10"), "each kind summed alone: {sum}");
+        assert!(!shown.contains("$1.52"), "never the two together: {shown}");
+
+        // The conversations, under the totals, with their whole totals.
+        let model = w.ws.read_with(w.cx, |ws, cx| ws.settings_view().expect("the settings tab is open").read(cx).usage_model().clone());
+        let lists = model.conversations(&["Claude API".into(), "Claude".into(), "Copilot".into()]);
+        let (0, ConversationList::Listed { rows, more }) = &lists[0] else { panic!("{lists:?}") };
+        assert_eq!(*more, 0);
+        let titled = |title: &str| rows.iter().find(|row| row.title == title).unwrap_or_else(|| panic!("{title}: {rows:?}"));
+        assert_eq!((titled("Fix the parser").profile.as_str(), titled("Fix the parser").figures.billed.as_str()), ("Claude API", "$0.42"));
+        assert_eq!((titled("Write the docs").profile.as_str(), titled("Write the docs").figures.list_price.as_str()), ("Claude", "$1.10"));
+        assert!(shown.contains("conversations=[\"this machine Fix the parser / Claude API / "), "{shown}");
+
+        // Each profile's plan beside its limits, or alone; the setting's.
+        let limits = w.ws.read_with(w.cx, |ws, cx| ws.settings_view().expect("the settings tab is open").read(cx).usage_limits());
+        let plan = |profile: &str| limits.iter().find(|shown| shown.profile == profile).and_then(|shown| shown.plan.clone());
+        assert_eq!(plan("Claude API").as_deref(), Some("Anthropic API key"), "{limits:?}");
+        assert_eq!(plan("Claude").as_deref(), Some("Claude Max"), "{limits:?}");
+        assert_eq!(plan("Copilot").as_deref(), Some("Subscription (set in the profile)"), "{limits:?}");
+        assert!(limits.iter().all(|shown| shown.read == LimitsRead::NoRead), "no limits were reported: {limits:?}");
+
+        // Last month holds none of it: the turns are today's.
+        w.keys("tab tab");
+        assert_eq!(w.stop().as_deref(), Some("Period"));
+        // The first key opens the menu on "7 days", the second moves up.
+        w.keys("up up enter");
+        let shown = w.shown();
+        assert!(shown.starts_with("section=Usage mode=form period=\"Last month\" hosts=[\"this machine=answered\"]"), "{shown}");
+        assert!(shown.contains("rows=[] sum=[]"), "last month holds nothing: {shown}");
+        assert!(shown.contains("conversations=[]"), "no conversations: {shown}");
+        drop(w);
+        core.stop();
+    }
+
+    /// A window on a stand-in core of this machine whose ledger answers
+    /// with `ledger`, on the Usage section.
+    fn on_a_ledger(tag: &str, ledger: impl Fn(&wire::Usage) -> wire::UsageLedger + Send + 'static) -> (FakeCore, Window) {
+        let core = FakeCore::keeping(tag, ledger);
+        let launch = Launch::Attach { session: 1, target: Box::new(Err("first".into())) };
+        let mut w = Window::launched_on(CONFIG, launch, Starts::Server, core.local_server());
+        w.action("open_settings");
+        tab_to(&mut w, "section Usage");
+        w.keys("enter");
+        (core, w)
+    }
+
+    /// `agents-billing-plan`, decision 8: what an older core's answer draws.
+    /// It lists no conversations, whatever the period, and for "Last month"
+    /// it counted to today, so its totals are left out: the host says so,
+    /// has no conversations card, and the sum covers no host and has no
+    /// table.
+    #[test]
+    fn an_older_core_says_it_cant_total_last_month_and_the_sum_leaves_it_out() {
+        use brindle_ui::a11y::Role;
+        let (_core, mut w) = on_a_ledger("usage-older", |_| wire::UsageLedger {
+            rows: vec![wire::UsageRow {
+                profile: Some("Shell".into()),
+                agent: "fake".into(),
+                model: Some("m1".into()),
+                figures: wire::UsageFigures { input: Some(1200), cost: [("USD".into(), 420_000_000)].into(), ..Default::default() },
+                ..Default::default()
+            }],
+            conversations: 1,
+            ..Default::default()
+        });
+        let covers = |w: &mut Window| {
+            w.ws.read_with(w.cx, |ws, cx| ws.settings_view().expect("the settings tab is open").read(cx).usage_model().sum().covers())
+        };
+        let tree = w.tree();
+        tree.find(Role::Table, "Usage by profile, agent and model");
+        // Drawn `1.2k`, and read in full.
+        tree.find(Role::Cell, "1,200");
+        tree.find(Role::Alert, "Can't list its conversations");
+        assert!(tree.try_find(Role::Alert, "Can't total a calendar month").is_none(), "{}", tree.outline());
+        tree.find(Role::Table, "All hosts");
+        assert_eq!(covers(&mut w), "The sum of 1 of the 1 host listed.");
+
+        w.keys("tab tab");
+        assert_eq!(w.stop().as_deref(), Some("Period"));
+        // The first key opens the menu on "7 days", the second moves up.
+        w.keys("up up enter");
+        assert!(w.shown().contains("period=\"Last month\" hosts=[\"this machine=answered\"]"), "{}", w.shown());
+        let tree = w.tree();
+        tree.find(Role::Alert, "Can't total a calendar month");
+        assert!(tree.try_find(Role::Alert, "Can't list its conversations").is_none(), "{}", tree.outline());
+        assert!(tree.with_role(Role::Table).is_empty(), "no totals drawn as last month's: {}", tree.outline());
+        assert_eq!(covers(&mut w), "The sum of 0 of the 1 host listed.");
+    }
+
+    /// How a profile is paid for shows in an item of its own when its limits
+    /// report draws none to hold it (a quota with no pool); without a plan,
+    /// such a report draws nothing. A period with no use has no sum table.
+    #[test]
+    fn a_plan_shows_beside_a_limits_report_with_nothing_in_it() {
+        use crate::settings_dialog::LimitsRead;
+        for plan in [Some("Claude Max"), None] {
+            let (_core, mut w) = on_a_ledger("usage-plan-alone", move |_| wire::UsageLedger {
+                limits: vec![wire::UsageLimits {
+                    profile: Some("Shell".into()),
+                    agent: "claude".into(),
+                    source: "quota".into(),
+                    reported_at: 1_797_120_000,
+                    value: serde_json::json!({"source": "acp", "observed_at": 1_797_120_000, "pools": []}),
+                    failed: None,
+                }],
+                plans: Vec::from_iter(plan.map(|label| wire::UsagePlan {
+                    profile: Some("Shell".into()),
+                    agent: "claude".into(),
+                    billing: wire::UsageBilling::Subscription,
+                    label: Some(label.into()),
+                    plan: None,
+                    reported_at: 1_797_120_000,
+                })),
+                listed: Some(Vec::new()),
+                ..Default::default()
+            });
+            let limits = w.ws.read_with(w.cx, |ws, cx| ws.settings_view().expect("the settings tab is open").read(cx).usage_limits());
+            assert_eq!(limits.len(), 1, "{limits:?}");
+            assert_eq!((&limits[0].read, limits[0].plan.as_deref()), (&LimitsRead::Pools { pools: Vec::new() }, plan));
+            assert_eq!(w.cx.debug_bounds("item-title").is_some(), plan.is_some(), "the item drawn for {plan:?}");
+            let tree = w.tree();
+            assert!(tree.with_role(brindle_ui::a11y::Role::Table).is_empty(), "no totals, no conversations, no sum: {}", tree.outline());
+        }
     }
 
     /// The Usage section's host counts: how many it lists now.

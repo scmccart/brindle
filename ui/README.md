@@ -104,6 +104,13 @@ rule, not a convenience.
     (how fast a drag past a scroller's edge scrolls) and `edge_scroll` (a
     step of it, stopped once the end it goes toward is in view; one each
     `EDGE_STEP`).
+  - `columns` (the crate's own): `table::Table`'s column widths.
+    `text_width` measures a text whole and at its widest unbroken part
+    (held to 12 ems of the text size, so a path, a URL or kana breaks
+    inside its own cell and doesn't squeeze the numbers beside it),
+    `column_tracks` turns what each column holds into the flex terms every
+    row shares (pure), and `LaidOut` lays a cell's own element out before
+    the columns are decided.
   - `selectable`: `SelectableText`, one text drawn with the range its
     owner names as selected (`.selected(range)`), in Zed's paint order:
     the runs' backgrounds, then the selection's quads in the foreground at
@@ -855,8 +862,13 @@ rule, not a convenience.
     row on `muted/50` under the pointer; the footer on `muted/50` with a
     line over it, `font-medium`; head cells `h-10 px-2 font-medium`, body
     cells `p-2`; the caption muted `text-sm` `mt-4` under it, centred.
-    Columns are equal-width, as many as the widest row's cells
-    (`table_columns`), a shorter row padded. A `table` node named by the
+    Columns are sized to their content (`primitives::columns`), as many as
+    the widest row's cells (`table_columns`), a shorter row padded: each at
+    its widest cell, a cell's own elements included, with the spare shared
+    in proportion; when they don't fit, the ones that can wrap between
+    words give way, so numbers, dates and words stay whole while there is
+    room. Texts are measured when one changes, not each frame. The table
+    isn't virtualized: every row is laid out each frame. A `table` node named by the
     owner and described by the caption, with its row and column counts; a
     `row` node per row at its index; a `columnheader` or `cell` node per
     cell, named by its text or `.name(..)`, at its row and column. Named
@@ -1552,15 +1564,19 @@ forces it), an *approved gap* (naming the change and gap id), or a
   closed dependency list (`ports R3`) and knows no Markdown. It renders
   **no HTML** and **loads no images** (the owner hands an image over as a
   muted text with a link).
-- **Table columns are equal-width** (a browser sizes them to their
-  content), and cells wrap; gpui 0.3.0 has no table layout (its grid sizes
-  columns to content, not adopted yet).
-- **`table::Table`'s columns are equal-width and its cells wrap**, as
-  Response's tables: the reference keeps a cell on one line
-  (`whitespace-nowrap`) in a container that scrolls sideways, and gpui
-  0.3.0 has no table layout to size columns to their content, so a long
-  cell wraps rather than pushing past the table; a head cell is at least
-  `h-10` rather than exactly.
+- **Response's table columns are equal-width** (a browser sizes them to
+  their content), and cells wrap; gpui 0.3.0 has no table layout (its grid
+  sizes columns to content, not adopted yet).
+- **`table::Table`'s cells wrap** where the reference keeps a cell on one
+  line (`whitespace-nowrap`) in a container that scrolls sideways, so a
+  long cell takes more lines rather than being scrolled to, and a head cell
+  is at least `h-10` rather than exactly. Its columns are sized to their
+  content as a browser sizes the reference's (until 2026-12-22 they were
+  equal-width). gpui 0.3.0 has no table layout and tells an element its
+  width only after its height is settled, so the widths are decided as flex
+  terms that every row shares (`primitives::columns::column_tracks`). Below
+  the width of its longest words, where a browser's table overflows,
+  words break, those of the columns that wrap before any number.
 - **A trace line's in-progress plan step is lucide `circle-dot`**, a still
   shape: icons are strokes, and the owner's clock moves only spinners and
   shimmers.

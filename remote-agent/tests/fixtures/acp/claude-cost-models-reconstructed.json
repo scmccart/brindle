@@ -1,0 +1,47 @@
+{
+  "one_model": [
+    {"updates": [
+      {"sessionUpdate": "usage_update", "used": 48554, "size": 1000000, "_meta": {"_claude/model": "claude-opus-5-5"}},
+      {"sessionUpdate": "usage_update", "used": 48554, "size": 1000000, "cost": {"amount": 0.10, "currency": "USD"}, "_meta": {"_claude/model": "claude-opus-5-5"}},
+      {"sessionUpdate": "usage_update", "used": 48720, "size": 1000000, "cost": {"amount": 0.22, "currency": "USD"}, "_meta": {"_claude/model": "claude-opus-5-5"}}
+    ], "models": {"claude-opus-5-5": 900}}
+  ],
+  "helper_model": [
+    {"updates": [
+      {"sessionUpdate": "usage_update", "used": 48554, "size": 1000000, "cost": {"amount": 0.23, "currency": "USD"}, "_meta": {"_claude/model": "claude-opus-5-5"}}
+    ], "models": {"claude-haiku-5-5": 10, "claude-opus-5-5": 900}},
+    {"updates": [
+      {"sessionUpdate": "usage_update", "used": 48834, "size": 1000000, "cost": {"amount": 0.45, "currency": "USD"}, "_meta": {"_claude/model": "claude-opus-5-5"}}
+    ], "models": {"claude-opus-5-5": 800}}
+  ],
+  "changed_model": [
+    {"updates": [
+      {"sessionUpdate": "usage_update", "used": 48554, "size": 1000000, "cost": {"amount": 0.20, "currency": "USD"}, "_meta": {"_claude/model": "claude-opus-5-5"}}
+    ], "models": {"claude-opus-5-5": 900}},
+    {"updates": [
+      {"sessionUpdate": "usage_update", "used": 50112, "size": 1000000, "cost": {"amount": 0.23, "currency": "USD"}, "_meta": {"_claude/model": "claude-sonnet-5-5"}},
+      {"sessionUpdate": "usage_update", "used": 50390, "size": 1000000, "cost": {"amount": 0.25, "currency": "USD"}, "_meta": {"_claude/model": "claude-sonnet-5-5"}}
+    ], "models": {"claude-sonnet-5-5": 700}},
+    {"updates": [
+      {"sessionUpdate": "usage_update", "used": 51004, "size": 1000000, "cost": {"amount": 0.40, "currency": "USD"}, "_meta": {"_claude/model": "claude-opus-5-5"}}
+    ], "models": {"claude-opus-5-5": 600}}
+  ],
+  "falls_after_a_change": [
+    {"updates": [
+      {"sessionUpdate": "usage_update", "used": 48554, "size": 1000000, "cost": {"amount": 0.20, "currency": "USD"}, "_meta": {"_claude/model": "claude-opus-5-5"}}
+    ], "models": {"claude-opus-5-5": 900}},
+    {"updates": [
+      {"sessionUpdate": "usage_update", "used": 50112, "size": 1000000, "cost": {"amount": 0.30, "currency": "USD"}, "_meta": {"_claude/model": "claude-sonnet-5-5"}},
+      {"sessionUpdate": "usage_update", "used": 50112, "size": 1000000, "cost": {"amount": 0.26, "currency": "USD"}, "_meta": {"_claude/model": "claude-opus-5-5"}},
+      {"sessionUpdate": "usage_update", "used": 50112, "size": 1000000, "cost": {"amount": 0.15, "currency": "USD"}, "_meta": {"_claude/model": "claude-sonnet-5-5"}}
+    ], "models": {"claude-sonnet-5-5": 700}}
+  ],
+  "no_id": [
+    {"updates": [
+      {"sessionUpdate": "usage_update", "used": 48554, "size": 1000000, "cost": {"amount": 0.05, "currency": "USD"}},
+      {"sessionUpdate": "usage_update", "used": 48554, "size": 1000000, "cost": {"amount": 0.20, "currency": "USD"}, "_meta": {"_claude/model": "claude-opus-5-5"}},
+      {"sessionUpdate": "usage_update", "used": 48554, "size": 1000000, "cost": {"amount": 0.21, "currency": "USD"}, "_meta": {"_claude/model": ""}},
+      {"sessionUpdate": "usage_update", "used": 48554, "size": 1000000, "cost": {"amount": 0.23, "currency": "USD"}, "_meta": {"_claude/model": 5}}
+    ], "models": {"claude-opus-5-5": 900}}
+  ]
+}

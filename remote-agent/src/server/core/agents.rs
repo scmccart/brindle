@@ -460,6 +460,20 @@ impl Agent {
         }
     }
 
+    /// This agent paid for as its profile says (`SPAWN_AGENT`'s `billing`;
+    /// OpenSpec change `agents-billing-plan`, decision 2).
+    pub(super) fn billed(mut self, billing: client::BillingSetting) -> Self {
+        self.set_billing(billing);
+        self
+    }
+
+    /// Sets what [`Agent::billed`] sets, as a restart says.
+    pub(super) fn set_billing(&mut self, billing: client::BillingSetting) {
+        if let Some(acp) = self.running() {
+            acp.set_billing(billing);
+        }
+    }
+
     /// Sets what [`Agent::offering`] sets; logged when an environment too
     /// large to keep withholds them.
     pub(super) fn offer_terminals(&mut self, env: Option<&BTreeMap<String, String>>) {
@@ -637,6 +651,13 @@ fn guarded_step(id: SessionId, acp: &mut AgentSession, input: Input<'_>, now: In
     }))
 }
 
+/// Whether a step may have changed what the ledger counts for its
+/// conversation, or which conversation that is (OpenSpec change
+/// `agents-billing-plan`, decision 6).
+fn recounts(output: &Output) -> bool {
+    !output.usage.is_empty() || output.events.iter().any(|event| matches!(event, Event::Conversation { .. }))
+}
+
 /// Panics when the agent's stdout or a prompt holds
 /// `BRINDLE_TEST_ACP_PANIC`'s marker (debug builds only).
 fn inject_fault(input: &Input<'_>) {
@@ -704,6 +725,8 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
         | Input::Fault { .. }
         | Input::Terminal { .. }
         | Input::TerminalsLost
+        | Input::Login(_)
+        | Input::Spent(_)
         | Input::Tick
         | Input::Files { .. }
         | Input::Quota(_) => return false,
@@ -1228,15 +1251,15 @@ impl<L: EventLoop> Core<L> {
         };
         let session_cwd = session.meta.cwd.clone();
         if let Some(agent) = session.agent() {
-            let cwd = match &agent.acp {
-                Acp::Running(acp) => acp.transcript().conversation().map(|c| c.cwd.clone()),
-                Acp::Adopting { .. } => None,
+            let (cwd, billing) = match &agent.acp {
+                Acp::Running(acp) => (acp.transcript().conversation().map(|c| c.cwd.clone()), acp.billing()),
+                Acp::Adopting { .. } => (None, client::BillingSetting::Auto),
             };
             agent.clear_restart = cwd
                 .or(session_cwd)
                 .filter(|_| !clear.command.is_empty())
                 .map(|cwd| LoginRestart {
-                    restart: clear.restart(),
+                    restart: clear.restart(billing),
                     cwd,
                 });
         }
@@ -1520,10 +1543,20 @@ impl<L: EventLoop> Core<L> {
         acp.others = others;
         acp.quota_offered = quota_offered;
         let logging_in = acp.logging_in();
-        let reply = match guarded_step(id, acp, input, now) {
-            Stepped::Clean(output) => self.agent_apply(id, output, Delivery::Events, answers),
-            Stepped::Faulted(output) => self.agent_faulted(id, output, answers),
+        // A step that only carries the total the ledger already has is never
+        // recounted: its events would give the ledger that session's title,
+        // which may be older than the newest's.
+        let stepped_with_total = matches!(input, Input::Spent(_));
+        let (reply, counted) = match guarded_step(id, acp, input, now) {
+            Stepped::Clean(output) => {
+                let counted = !stepped_with_total && recounts(&output);
+                (self.agent_apply(id, output, Delivery::Events, answers), counted)
+            }
+            Stepped::Faulted(output) => (self.agent_faulted(id, output, answers), false),
         };
+        if counted {
+            self.recount_spent(id);
+        }
         // Its login succeeded: one account serves its process, so the other
         // members waiting for a login go on (`agents-shared-process`,
         // decision 9).
@@ -2137,6 +2170,7 @@ impl<L: EventLoop> Core<L> {
         // own environment (`agents-client-terminals` decision 1).
         let offer = restart.restart.terminals.then(|| restart.restart.env.clone());
         let suggestions = restart.restart.suggestions;
+        let billing = restart.restart.billing;
         // Its own files are read from where its new environment says
         // (`agents-usage-codex`, decision 7).
         let env = restart.restart.env.clone();
@@ -2149,6 +2183,7 @@ impl<L: EventLoop> Core<L> {
             agent.read_from(&env);
             agent.offer_terminals(offer.as_ref());
             agent.set_suggestions(suggestions);
+            agent.set_billing(billing);
         }
     }
 

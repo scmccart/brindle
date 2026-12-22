@@ -40,7 +40,7 @@ use std::collections::{BTreeMap, VecDeque};
 use brindle_remote_protocol::SessionId;
 use brindle_remote_protocol::holder::PIPE_INPUT_QUEUE_LIMIT;
 use brindle_remote_protocol::serde_json::Value;
-use brindle_transcript::{MAX_PATH, QuotaSnapshot, clean};
+use brindle_transcript::{Login, MAX_PATH, QuotaSnapshot, clean};
 
 use super::dialect::{self, Dialect, Unsupported};
 use super::envelope::{self, Id, Malformed, Message};
@@ -248,7 +248,8 @@ pub enum RouteKey {
     Cancel(Id),
     /// A line for the process's connection itself that is no answer: the
     /// agent's quota push (OpenSpec change `agents-quota-status`,
-    /// decision 4), which names no session.
+    /// decision 4), which names no session, and its auth status when it
+    /// names none (`agents-billing-plan`, decision 1).
     Connection,
     /// Every member, which counts it as today.
     Everyone,
@@ -356,15 +357,21 @@ pub struct Connection {
     quota: Option<QuotaSnapshot>,
     /// When the agent is asked for its quota; memory only.
     watch: QuotaWatch,
+    /// The login the agent last reported (OpenSpec change
+    /// `agents-billing-plan`, decision 1): memory only, as the quota is,
+    /// and refilled by the status it sends at its next prompt.
+    login: Option<Login>,
 }
 
-/// What a line for the connection itself came to (OpenSpec change
-/// `agents-quota-status`, decision 4): the agent's quota, when it changed,
-/// for every member, and a request to write now (an ask that fell due
-/// while one was out), when there is one.
+/// What a line for the connection itself came to (OpenSpec changes
+/// `agents-quota-status`, decision 4, and `agents-billing-plan`, decision
+/// 1): the agent's quota and its login, each when it changed, for every
+/// member, and a request to write now (an ask that fell due while one was
+/// out), when there is one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConnectionRead {
     pub quota: Option<QuotaSnapshot>,
+    pub login: Option<Login>,
     pub write: Vec<u8>,
 }
 
@@ -415,6 +422,7 @@ impl Connection {
             held_bytes: 0,
             quota: None,
             watch: QuotaWatch::new(false),
+            login: None,
         }
     }
 
@@ -776,6 +784,9 @@ impl Connection {
                 // The agent's quota is the process's (`agents-quota-status`,
                 // decision 4): its connection reads it.
                 NotificationKind::Quota => RouteKey::Connection,
+                // So is its login (`agents-billing-plan`, decision 1), but
+                // for one that names a session, which is that session's.
+                NotificationKind::AuthStatus => dialect.session_of(&params).map_or(RouteKey::Connection, RouteKey::Session),
                 // Other connection-wide notifications are ignored.
                 NotificationKind::Other => RouteKey::Nobody,
             },
@@ -837,6 +848,12 @@ impl Connection {
         self.quota.as_ref()
     }
 
+    /// The login the agent last reported, which a member joining is given
+    /// (`agents-billing-plan`, decision 1).
+    pub fn login(&self) -> Option<&Login> {
+        self.login.as_ref()
+    }
+
     /// Whether the agent offered its quota in its greeting.
     pub fn offers_quota(&self) -> bool {
         self.watch.offered()
@@ -886,8 +903,10 @@ impl Connection {
     /// `now` (epoch seconds) for the agent's quota: a push, or the answer
     /// to the `quota/status` out. A snapshot replaces the last whole; an
     /// unreadable one, an error answer, or one past `MAX_LINE` keeps it
-    /// (decision 4). Any other line for the connection (the greeting's
-    /// answer, a close's) is nothing here.
+    /// (decision 4). An auth status's login replaces the last in the same
+    /// way ([`Login::after`]; `agents-billing-plan`, decision 1). Any other
+    /// line for the connection (the greeting's answer, a close's) is
+    /// nothing here.
     pub fn read_connection_line(&mut self, routed: &Routed, now: u64) -> ConnectionRead {
         let dialect = self.dialect();
         let mut read = ConnectionRead::default();
@@ -905,6 +924,10 @@ impl Connection {
             Delivery::Line(line) => match envelope::decode(line) {
                 Ok(Message::Notification { method, params }) => match dialect.notification_kind(&method) {
                     NotificationKind::Quota => Some(dialect.quota_snapshot(&params, now)),
+                    NotificationKind::AuthStatus => {
+                        read.login = dialect.auth_status(&params).and_then(|login| self.take_login(login));
+                        None
+                    }
                     NotificationKind::SessionUpdate | NotificationKind::CancelRequest | NotificationKind::Other => None,
                 },
                 Ok(Message::Response { id, result }) => match id.as_u64().filter(|&id| self.watch.awaits(id)) {
@@ -955,6 +978,16 @@ impl Connection {
             Some(QuotaRead::Unreadable) | None => {}
         }
         read
+    }
+
+    /// `read` over the login kept: the one now kept, when it changed.
+    fn take_login(&mut self, read: Login) -> Option<Login> {
+        let login = read.after(self.login.as_ref());
+        if self.login.as_ref() == Some(&login) {
+            return None;
+        }
+        self.login = Some(login.clone());
+        Some(login)
     }
 
     /// Request `id` was answered: the slot is free, and an ask that fell
@@ -1195,7 +1228,7 @@ mod tests {
     #[test]
     fn every_row_of_decision_4s_table_routes_as_it_says() {
         let mut connection = greeted();
-        let rows: [(Value, RouteKey); 11] = [
+        let rows: [(Value, RouteKey); 12] = [
             (json!({"jsonrpc": "2.0", "id": Slot(3).first_id(), "result": {}}), RouteKey::Response(Slot(3))),
             (json!({"jsonrpc": "2.0", "id": Slot(2).first_id() + 4, "error": {"code": 1, "message": "x"}}), RouteKey::Response(Slot(2))),
             (json!({"jsonrpc": "2.0", "id": 5, "result": {}}), RouteKey::Response(Slot::CONNECTION)),
@@ -1218,7 +1251,9 @@ mod tests {
                 json!({"jsonrpc": "2.0", "method": "$/cancel_request", "params": {"requestId": "p1"}}),
                 RouteKey::Cancel(Id::parse(&json!("p1")).unwrap_or_else(|| Id::number(0))),
             ),
-            (json!({"jsonrpc": "2.0", "method": "_auth/status_update", "params": {}}), RouteKey::Nobody),
+            // `agents-billing-plan`: the connection's, however it reads.
+            (json!({"jsonrpc": "2.0", "method": "_auth/status_update", "params": {}}), RouteKey::Connection),
+            (json!({"jsonrpc": "2.0", "method": "_account/changed", "params": {}}), RouteKey::Nobody),
         ];
         for (message, key) in rows {
             assert_eq!(keys(&mut connection, &line(message.clone())), [key], "{message}");
@@ -1479,6 +1514,38 @@ mod tests {
             key: RouteKey::Session("s4".into()),
         };
         assert_eq!(held_cost(&too_long), 256);
+    }
+
+    // --- the agent's login (OpenSpec change `agents-billing-plan`) -------
+
+    /// A connection's own line: Codex's two statuses are one login, said
+    /// once to the members, kept for a joiner, and an unreadable one
+    /// changes nothing. One that names a session is that session's.
+    #[test]
+    fn an_auth_status_is_the_connections_and_passed_on_only_when_it_changes() {
+        let mut connection = greeted();
+        assert_eq!(connection.login(), None);
+        let fixture = |text: &str| -> Value { serde_json::from_str(text).unwrap_or_default() };
+        let old = fixture(include_str!("../../tests/fixtures/acp/codex-acp-2.16.1-auth-status-old.json"));
+        let stable = fixture(include_str!("../../tests/fixtures/acp/codex-acp-2.16.1-auth-status.json"));
+        let (key, read) = read_quota(&mut connection, old.clone(), T);
+        assert_eq!(key, RouteKey::Connection);
+        let login = read.login.expect("a new login");
+        assert_eq!((login.kind.as_str(), login.plan.as_deref(), login.label.as_deref()), ("subscription", Some("free"), Some("ChatGPT Free")));
+        assert_eq!(connection.login(), Some(&login), "kept for a member that joins");
+        for again in [stable, old, json!({"jsonrpc": "2.0", "method": "auth/status_update", "params": "busy"})] {
+            let (_, read) = read_quota(&mut connection, again, T + 1);
+            assert_eq!(read, ConnectionRead::default());
+        }
+        assert_eq!(connection.login(), Some(&login));
+        // Logged out: another login.
+        let (_, out) = read_quota(&mut connection, json!({"jsonrpc": "2.0", "method": "auth/status_update", "params": {"state": "unauthenticated"}}), T + 2);
+        assert_eq!(out.login.map(|login| login.kind), Some(brindle_transcript::AccountKind::None));
+        // The email is nowhere in what the connection keeps.
+        assert!(!format!("{connection:?}").contains("example.invalid"));
+        let named = json!({"jsonrpc": "2.0", "method": "_auth/status_update", "params": {"sessionId": "s1", "authStatus": {"kind": "api_key"}}});
+        let (key, read) = read_quota(&mut connection, named, T + 3);
+        assert_eq!((key, read), (RouteKey::Session("s1".into()), ConnectionRead::default()));
     }
 
     // --- the agent's quota (OpenSpec change `agents-quota-status`) -------

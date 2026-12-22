@@ -189,8 +189,15 @@ pub enum NotificationKind {
     /// `quota/status_update`; OpenSpec change `agents-quota-status`): the
     /// process's, naming no session, read by its connection.
     Quota,
-    /// Anything else (`_auth/status_update` and the like): ignored, and
-    /// never logged, since some carry the account's email.
+    /// How the agent's login is paid for, in ACP's form or the older one
+    /// claude-agent-acp and codex-acp send beside it (OpenSpec change
+    /// `agents-billing-plan`): the process's, read by its connection, or
+    /// one session's when it names it. It carries the account's email and
+    /// organization, so it is read into [`brindle_transcript::Login`],
+    /// which has no place for them, and never logged.
+    AuthStatus,
+    /// Anything else: ignored, and never logged, since what it carries
+    /// isn't known.
     Other,
 }
 
@@ -766,6 +773,10 @@ pub struct UsageUpdate {
     /// The session's cumulative cost: an amount and a currency, not yet
     /// bounded. One of another shape is in `rest`.
     pub cost: Patch<CostForm>,
+    /// The full id of the model the agent names as the one it ran, bounded,
+    /// which `rest` holds as sent too; none when it names none that can be
+    /// kept.
+    pub model: Option<String>,
     /// Every other key, as [`InfoUpdate::rest`].
     pub rest: Map<String, Value>,
 }

@@ -211,10 +211,33 @@ fn usage_line(conversation: &Conversation) -> String {
             line.push_str(&format!(" cost={} currency={:?}", cost.amount, cost.currency));
         }
         Some(super::usage::Spend::Credits { nano }) => line.push_str(&format!(" credits={nano}")),
+        // The ledger's total stands in `label`; the agent process's own
+        // cost stays on the line beside it as `cost=`, and the total is
+        // `spent=` in billionths, so nothing is reconciled silently.
+        Some(super::usage::Spend::Total(total)) => {
+            if let Some(cost) = &conversation.details.cost {
+                line.push_str(&format!(" cost={} currency={:?}", cost.amount, cost.currency));
+            }
+            let total: Vec<String> = total
+                .iter()
+                .map(|spent| format!("{}:{}:{}", billing_word(spent.billing), spent.currency, spent.nano.get()))
+                .collect();
+            line.push_str(&format!(" spent={}", total.join(",")));
+        }
         None => {}
     }
     line.push_str(&format!(" level={} label={:?}\n", note.level.name(), note.trigger));
     line
+}
+
+/// How a cost was paid for, as the dump's `spent=` names it.
+fn billing_word(billing: super::super::transcript::Billing) -> &'static str {
+    use super::super::transcript::Billing;
+    match billing {
+        Billing::Billed => "billed",
+        Billing::Subscription => "subscription",
+        Billing::Unknown => "unknown",
+    }
 }
 
 impl ChatModel {
@@ -310,7 +333,7 @@ fn limits_lines(limits: &super::limits::Limits, view: Option<super::limits::Limi
 /// the bound left out.
 fn session_info_line(details: &SessionDetails) -> String {
     // The quota has its own `--- limits` line (`agents-quota-status`).
-    let SessionDetails { updated_at, cost: _, info, usage, files, quota: _, omitted } = details;
+    let SessionDetails { updated_at, cost: _, info, usage, files, quota: _, omitted, login: _, spent: _ } = details;
     if updated_at.is_none() && info.is_empty() && usage.is_empty() && files.is_empty() && *omitted == 0 {
         return String::new();
     }
@@ -2093,6 +2116,30 @@ mod tests {
         zone.feed(&[with(None, &SessionDetails::default())]);
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(!wait.contains("--- usage") && !wait.contains("--- session-info"), "{wait}");
+
+        // The conversation's total as the host's ledger counts it
+        // (`agents-billing-plan`, decision 6): `spent=` in billionths by
+        // how it was paid for, the label reading it, and the agent
+        // process's own cost still there as `cost=`.
+        let spent = |billing, currency: &str, nano| crate::agent::transcript::SpentCost {
+            billing,
+            currency: currency.into(),
+            nano: crate::agent::transcript::Nano::new(nano),
+        };
+        use crate::agent::transcript::Billing;
+        let counted = SessionDetails {
+            cost: Some(Cost { amount: serde_json::Number::from_f64(0.12).unwrap(), currency: "USD".into() }),
+            spent: vec![spent(Billing::Billed, "USD", 150_000_000), spent(Billing::Subscription, "USD", 100_000_000)],
+            ..SessionDetails::default()
+        };
+        zone.feed(&[with(None, &counted)]);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
+        assert!(
+            wait.contains(
+                "--- usage cost=0.12 currency=\"USD\" spent=billed:USD:150000000,subscription:USD:100000000 level=normal label=\"$0.15, $0.10 list price\"\n"
+            ),
+            "{wait}"
+        );
 
         // Copilot's credits (`agents-usage-copilot`, decision 10): the
         // line alone for them, `credits=` in the cost's place, and the

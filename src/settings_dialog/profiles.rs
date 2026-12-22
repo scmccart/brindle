@@ -13,7 +13,7 @@ use std::path::Path;
 use brindle_remote_protocol::client::MAX_STARTING_OPTIONS;
 
 use crate::config::{
-    AskCwd, OptionSetting, OptionTextProblem, Profile, ProfileKey, ProfileKind, RemoteRef, option_text_problem,
+    AskCwd, OptionSetting, OptionTextProblem, Profile, ProfileBilling, ProfileKey, ProfileKind, RemoteRef, option_text_problem,
 };
 use crate::config_edit::{self, ConfigEdit, DefaultChange, FileText, IMPLICIT_PROFILE, ProfileRef};
 
@@ -107,12 +107,15 @@ pub enum Field {
     Terminals,
     /// An agent's "Share agent process" (`share_process`) switch.
     ShareProcess,
+    /// An agent's "Billing" (`billing`, OpenSpec change
+    /// `agents-billing-plan`): automatic, subscription or API.
+    Billing,
     /// "Ask for directory" (`ask_cwd`, OpenSpec change
     /// `profiles-ask-directory` decision 6): default, always or never.
     AskCwd,
 }
 
-pub const FIELDS: [Field; 15] = [
+pub const FIELDS: [Field; 16] = [
     Field::Name,
     Field::Type,
     Field::Remote,
@@ -125,6 +128,7 @@ pub const FIELDS: [Field; 15] = [
     Field::Options,
     Field::Terminals,
     Field::ShareProcess,
+    Field::Billing,
     Field::Theme,
     Field::FontSize,
     Field::Default,
@@ -141,6 +145,27 @@ pub const PROFILE_KINDS: [ProfileKind; 2] = [ProfileKind::Terminal, ProfileKind:
 
 /// The Ask for directory select's choices, in its order.
 pub const ASK_CHOICES: [AskCwd; 3] = [AskCwd::KindDefault, AskCwd::Always, AskCwd::Never];
+
+/// The Billing select's choices, in its order.
+pub const BILLING_CHOICES: [ProfileBilling; 3] = [ProfileBilling::Auto, ProfileBilling::Subscription, ProfileBilling::Api];
+
+/// A Billing choice as the select names it (`agents-billing-plan`,
+/// decision 2 and the settings-dialog delta).
+pub fn billing_label(billing: ProfileBilling) -> &'static str {
+    match billing {
+        ProfileBilling::Auto => "Automatic",
+        ProfileBilling::Subscription => "Subscription",
+        ProfileBilling::Api => "API, billed per use",
+    }
+}
+
+/// A Billing choice as the editor's dump line names it.
+fn billing_key(billing: ProfileBilling) -> &'static str {
+    billing.key().unwrap_or("auto")
+}
+
+/// What the Billing field says under its select.
+pub const BILLING_NOTE: &str = "Automatic follows what the agent reports of its login. Brindle never reads environment variables or credential files to guess.";
 
 pub fn ask_label(ask: AskCwd) -> &'static str {
     match ask {
@@ -202,6 +227,7 @@ impl Field {
             Field::Options => "Starting options",
             Field::Terminals => "Run commands",
             Field::ShareProcess => "Share agent process",
+            Field::Billing => "Billing",
             Field::AskCwd => "Ask for directory",
         }
     }
@@ -223,6 +249,7 @@ impl Field {
             | Field::Options
             | Field::Terminals
             | Field::ShareProcess
+            | Field::Billing
             | Field::AskCwd => "",
         }
     }
@@ -348,6 +375,9 @@ struct Values {
     /// An agent's `share_process` (OpenSpec change `agents-shared-process`,
     /// decision 15): kept while a terminal profile is edited.
     share_process: bool,
+    /// An agent's `billing` (OpenSpec change `agents-billing-plan`): kept
+    /// while a terminal profile is edited.
+    billing: ProfileBilling,
     /// `ask_cwd`, of either kind.
     ask: AskCwd,
     texts: [String; TEXT_FIELDS.len()],
@@ -403,6 +433,7 @@ impl Values {
             options,
             terminals: p.terminals(),
             share_process: p.share_process(),
+            billing: p.billing(),
             ask: p.ask_cwd,
             texts,
             env: VarRows::from_env(&p.env),
@@ -542,6 +573,7 @@ impl ProfileEditor {
             Field::Type => PROFILE_KINDS.iter().map(|&k| kind_label(k).to_string()).collect(),
             Field::Remote => self.remote_labels(),
             Field::AskCwd => ASK_CHOICES.iter().map(|&ask| ask_label(ask).to_string()).collect(),
+            Field::Billing => BILLING_CHOICES.iter().map(|&billing| billing_label(billing).to_string()).collect(),
             Field::Name
             | Field::Command
             | Field::Args
@@ -554,6 +586,11 @@ impl ProfileEditor {
             | Field::Terminals
             | Field::ShareProcess => Vec::new(),
         }
+    }
+
+    /// The Billing choice (`billing`).
+    pub fn billing(&self) -> ProfileBilling {
+        self.values.billing
     }
 
     /// The Ask for directory choice (`ask_cwd`).
@@ -655,6 +692,7 @@ impl ProfileEditor {
             | Field::Options
             | Field::Terminals
             | Field::ShareProcess
+            | Field::Billing
             | Field::AskCwd => None,
         }
     }
@@ -675,6 +713,7 @@ impl ProfileEditor {
             | Field::Options
             | Field::Terminals
             | Field::ShareProcess
+            | Field::Billing
             | Field::AskCwd => None,
         }
     }
@@ -714,7 +753,7 @@ impl ProfileEditor {
         FIELDS
             .into_iter()
             .filter(|f| *f != Field::Type || new)
-            .filter(|f| !matches!(f, Field::Options | Field::Terminals | Field::ShareProcess) || agent)
+            .filter(|f| !matches!(f, Field::Options | Field::Terminals | Field::ShareProcess | Field::Billing) || agent)
             .collect()
     }
 
@@ -726,6 +765,7 @@ impl ProfileEditor {
             Field::Type => PROFILE_KINDS.len(),
             Field::Remote => self.remote_choices().len(),
             Field::AskCwd => ASK_CHOICES.len(),
+            Field::Billing => BILLING_CHOICES.len(),
             Field::Name
             | Field::Command
             | Field::Args
@@ -748,6 +788,7 @@ impl ProfileEditor {
             Field::Type => PROFILE_KINDS.iter().position(|k| *k == self.values.kind),
             Field::Remote => self.remote_choices().iter().position(|pick| *pick == self.values.remote),
             Field::AskCwd => ASK_CHOICES.iter().position(|ask| *ask == self.values.ask),
+            Field::Billing => BILLING_CHOICES.iter().position(|billing| *billing == self.values.billing),
             Field::Name
             | Field::Command
             | Field::Args
@@ -784,6 +825,11 @@ impl ProfileEditor {
             Field::AskCwd => {
                 if let Some(&ask) = ASK_CHOICES.get(ix) {
                     self.values.ask = ask;
+                }
+            }
+            Field::Billing => {
+                if let Some(&billing) = BILLING_CHOICES.get(ix) {
+                    self.values.billing = billing;
                 }
             }
             Field::Name
@@ -980,6 +1026,7 @@ impl ProfileEditor {
         if agent {
             profile.set_terminals((!self.values.terminals).then_some(false));
             profile.set_share_process((!self.values.share_process).then_some(false));
+            profile.set_billing(self.values.billing);
         }
         Ok(profile)
     }
@@ -1540,7 +1587,7 @@ impl ProfilesState {
                 let env_vars = editor.values.env.vars();
                 let context = RowContext { env_vars: &env_vars, ignore_case: editor.env_ignores_case() };
                 format!(
-                    "--- settings section={section} mode=editor name={:?} field={:?} theme={:?} default={} remote={} kind={} terminals={} options={} share={} invalid={:?} can_save={} error={:?} env=[{}] secrets=[{}] ask={}\n",
+                    "--- settings section={section} mode=editor name={:?} field={:?} theme={:?} default={} remote={} kind={} terminals={} options={} share={} invalid={:?} can_save={} error={:?} env=[{}] secrets=[{}] ask={} billing={}\n",
                     editor.text(Field::Name),
                     field,
                     editor.theme().unwrap_or("follow global"),
@@ -1560,6 +1607,7 @@ impl ProfilesState {
                     editor.values.env.describe(RowContext { env_vars: &[], ..context }),
                     editor.values.secrets.describe(context),
                     ask_label(editor.ask()),
+                    if agent { billing_key(editor.billing()) } else { "-" },
                 )
             }
             Mode::ConfirmDelete => format!(
@@ -1593,7 +1641,7 @@ use brindle_ui::{
 };
 
 /// The fields shown as a select rather than text.
-const SELECT_FIELDS: [Field; 4] = [Field::Theme, Field::Type, Field::Remote, Field::AskCwd];
+const SELECT_FIELDS: [Field; 5] = [Field::Theme, Field::Type, Field::Remote, Field::AskCwd, Field::Billing];
 
 /// One option row's controls: its inputs and remove button, kept by the
 /// row's id, with the subscriptions that carry their text to the model.
@@ -1745,7 +1793,9 @@ impl SettingsDialog {
             Field::Default => (!editor.default_locked()).then(|| self.default_handle.clone()),
             Field::Terminals => Some(self.terminals_handle.clone()),
             Field::ShareProcess => Some(self.share_process_handle.clone()),
-            Field::Theme | Field::Type | Field::Remote | Field::AskCwd => self.profile_select(field).map(|s| s.focus_handle(cx)),
+            Field::Theme | Field::Type | Field::Remote | Field::AskCwd | Field::Billing => {
+                self.profile_select(field).map(|s| s.focus_handle(cx))
+            }
             // The rows' controls are stops of their own ([`Self::profile_field_stops`]).
             Field::Options | Field::Env | Field::Secrets => None,
             Field::Name | Field::Command | Field::Args | Field::Cwd | Field::FontSize => {
@@ -1796,6 +1846,7 @@ impl SettingsDialog {
                 | Field::Default
                 | Field::Terminals
                 | Field::ShareProcess
+                | Field::Billing
                 | Field::AskCwd => stops.extend(self.profile_field_handle(editor, field, cx)),
             }
         }
@@ -2030,6 +2081,7 @@ impl SettingsDialog {
                 }
                 Field::Remote => this.render_remote_choice(editor, cx),
                 Field::AskCwd => this.render_ask_choice(editor),
+                Field::Billing => this.render_billing_choice(),
                 Field::Default => this.render_default_toggle(editor, cx),
                 Field::Terminals => this.render_terminals_toggle(editor, cx),
                 Field::ShareProcess => this.render_share_process_toggle(editor, cx),
@@ -2221,6 +2273,24 @@ impl SettingsDialog {
                 UiField::new()
                     .child(self.choice_slot(Field::AskCwd).hit_target(field_name(Field::AskCwd.label())))
                     .child(FieldDescription::new(editor.ask_description())),
+            )
+            .into_any_element()
+    }
+
+    /// The Billing choice (`billing`, OpenSpec change
+    /// `agents-billing-plan`): shadcn's `Field`, the select and, as its
+    /// `FieldDescription`, what Automatic follows. It sets no styling
+    /// (`design R5`).
+    fn render_billing_choice(&self) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .child(
+                UiField::new()
+                    .child(self.choice_slot(Field::Billing).hit_target(field_name(Field::Billing.label())))
+                    .child(FieldDescription::new(BILLING_NOTE)),
             )
             .into_any_element()
     }
@@ -3451,6 +3521,57 @@ quoted = "true"
         let editor = state.editor().unwrap();
         assert_eq!(editor.ask_description(), "default asks when no directory is set");
         assert!(editor.visible_fields().contains(&Field::AskCwd));
+    }
+
+    /// `agents-billing-plan` 5.1: Billing, after Share agent process on an
+    /// agent's editor only, saves `subscription` and `api` as `billing`,
+    /// Automatic as no key, and a table's other lines are left alone; a
+    /// value the file has that isn't one reads as Automatic and is kept
+    /// until the choice changes.
+    #[test]
+    fn billing_writes_billing_or_removes_it() {
+        let mut f = Fixture::new(RICH);
+        let mut state = f.state();
+        state.start_edit(&themes()).unwrap();
+        let editor = state.editor().unwrap();
+        assert!(!editor.visible_fields().contains(&Field::Billing), "a terminal profile has none");
+        let state = agent_editor(&f);
+        let editor = state.editor().unwrap();
+        let fields = editor.visible_fields();
+        let at = |field| fields.iter().position(|f| *f == field);
+        assert_eq!(at(Field::Billing), at(Field::ShareProcess).map(|n| n + 1), "after Share agent process: {fields:?}");
+        assert_eq!(editor.choice_labels(Field::Billing, &[]), ["Automatic", "Subscription", "API, billed per use"]);
+        assert_eq!((editor.choice_index(Field::Billing), editor.billing()), (Some(0), ProfileBilling::Auto));
+        assert_eq!(editor.choice_count(Field::Billing), 3);
+        assert!(BILLING_NOTE.starts_with("Automatic follows what the agent reports of its login"));
+
+        let save_as = |ix: usize, f: &mut Fixture| {
+            let mut state = agent_editor(f);
+            state.editor_mut().unwrap().choose(Field::Billing, ix);
+            assert_eq!(f.save(&mut state), Ok(true));
+            f.config().profiles.remove(1).billing()
+        };
+        assert_eq!(save_as(2, &mut f), ProfileBilling::Api);
+        assert!(f.text().contains("env = { LOG = \"debug\" }\nbilling = \"api\"\n"), "{}", f.text());
+        assert_eq!(f.text(), RICH.replace("env = { LOG = \"debug\" }\n", "env = { LOG = \"debug\" }\nbilling = \"api\"\n"));
+        assert_eq!(save_as(1, &mut f), ProfileBilling::Subscription);
+        assert!(f.text().contains("billing = \"subscription\""), "{}", f.text());
+        assert_eq!(save_as(0, &mut f), ProfileBilling::Auto);
+        assert_eq!(f.text(), RICH, "automatic writes no key");
+        assert_eq!(save_as(9, &mut f), ProfileBilling::Auto, "an index out of range changes nothing");
+
+        // A wrong value reads as Automatic; saving another change keeps it.
+        let mut f = Fixture::new(&RICH.replace("env = { LOG = \"debug\" }\n", "env = { LOG = \"debug\" }\nbilling = \"free\"\n"));
+        let mut state = agent_editor(&f);
+        let editor = state.editor_mut().unwrap();
+        assert_eq!(editor.billing(), ProfileBilling::Auto);
+        editor.set_text(Field::Args, "--acp --verbose");
+        assert_eq!(f.save(&mut state), Ok(true));
+        assert!(f.text().contains("billing = \"free\""), "kept as written: {}", f.text());
+        let mut state = agent_editor(&f);
+        state.editor_mut().unwrap().choose(Field::Billing, 1);
+        assert_eq!(f.save(&mut state), Ok(true));
+        assert!(f.text().contains("billing = \"subscription\"") && !f.text().contains("free"), "{}", f.text());
     }
 
     /// 3.5: the editor's dump line.

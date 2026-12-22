@@ -18,12 +18,12 @@ An agent profile SHALL accept `billing`, one of `auto`, `subscription` and `api`
 - **THEN** its costs are counted as of unknown payment
 
 ### Requirement: A billing setting that isn't one
-`billing` with a value other than `auto`, `subscription` or `api`, or on a terminal profile, SHALL be a config error naming the profile, and Brindle SHALL start with the default settings.
+`billing` with a value other than `auto`, `subscription` or `api` SHALL be reported on the config line, naming the profile, and read as `auto`; on a terminal profile it SHALL be reported as ignored. Neither SHALL stop the config loading.
 
 #### Scenario: Another value
 - **WHEN** an agent profile named `Claude` sets `billing = "free"`
-- **THEN** the config line reports that `billing` must be `auto`, `subscription` or `api`, naming `Claude`
+- **THEN** the config line reports that `billing` must be `auto`, `subscription` or `api`, naming `Claude`, the rest of the config loads, and `Claude`'s costs follow what its agent reports
 
 #### Scenario: On a terminal profile
 - **WHEN** a terminal profile named `Shell` sets `billing = "api"`
-- **THEN** the config line reports that `billing` applies only to agent profiles, naming `Shell`
+- **THEN** the config line reports that `billing` is ignored, as only an agent profile takes it, naming `Shell`

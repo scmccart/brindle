@@ -1873,9 +1873,29 @@ pub(super) mod processes {
     /// already covered part of it, the base is `offset` and the checkpoint
     /// holds the line; otherwise it is the lowest stream, never below what
     /// was stored.
-    pub(in crate::server::core) fn connection_base(offset: u64, line_start: u64, lowest: Option<u64>, stored: u64) -> u64 {
+    ///
+    /// A line of at most `tail_keeps` bytes is left to the holder's tail,
+    /// the base its start (OpenSpec change `agents-billing-plan`, decision
+    /// 1): an auth status comes right behind the greeting's answer, which
+    /// checkpoints, and carries the account's email, so what a checkpoint
+    /// stores of a line is only of one too long to be one.
+    pub(in crate::server::core) fn connection_base(
+        offset: u64,
+        line_start: u64,
+        lowest: Option<u64>,
+        stored: u64,
+        tail_keeps: u64,
+    ) -> u64 {
         let lowest = lowest.unwrap_or(offset);
-        if lowest >= line_start || stored > line_start { offset } else { lowest.max(stored) }
+        if stored > line_start {
+            offset
+        } else if lowest < line_start {
+            lowest.max(stored)
+        } else if offset.saturating_sub(line_start) <= tail_keeps {
+            line_start
+        } else {
+            offset
+        }
     }
 
     /// Whether a member's checkpoint is due (decision 11): its `stream` ran
@@ -2170,19 +2190,54 @@ pub(super) mod processes {
         fn a_connection_checkpoint_covers_up_to_its_lowest_member_or_holds_the_line() {
             // No line in progress: the lowest member's stream, never below
             // the stored base; with no member, the offset.
-            assert_eq!(connection_base(100, 100, Some(40), 0), 40);
-            assert_eq!(connection_base(100, 100, Some(40), 60), 60);
-            assert_eq!(connection_base(100, 100, None, 60), 100);
-            assert_eq!(connection_base(100, 100, Some(100), 0), 100);
+            assert_eq!(connection_base(100, 100, Some(40), 0, 20), 40);
+            assert_eq!(connection_base(100, 100, Some(40), 60, 20), 60);
+            assert_eq!(connection_base(100, 100, None, 60, 20), 100);
+            assert_eq!(connection_base(100, 100, Some(100), 0, 20), 100);
             // A line in progress from 70: a member short of it keeps the
             // base below it.
-            assert_eq!(connection_base(100, 70, Some(40), 0), 40);
-            assert_eq!(connection_base(100, 70, Some(40), 70), 70, "the stored base at the line's start");
+            assert_eq!(connection_base(100, 70, Some(40), 0, 20), 40);
+            assert_eq!(connection_base(100, 70, Some(40), 70, 20), 70, "the stored base at the line's start");
             // Every member at or past its start: the checkpoint holds it.
-            assert_eq!(connection_base(100, 70, Some(70), 0), 100);
-            assert_eq!(connection_base(100, 70, None, 0), 100);
+            assert_eq!(connection_base(100, 70, Some(70), 0, 20), 100);
+            assert_eq!(connection_base(100, 70, None, 0, 20), 100);
             // A stored checkpoint already covered part of it: it stays held.
-            assert_eq!(connection_base(100, 70, Some(40), 80), 100);
+            assert_eq!(connection_base(100, 70, Some(40), 80, 20), 100);
+            // One the tail keeps whole isn't held (`agents-billing-plan`).
+            assert_eq!(connection_base(90, 70, Some(70), 0, 20), 70);
+            assert_eq!(connection_base(90, 70, None, 0, 20), 70);
+            assert_eq!(connection_base(91, 70, None, 70, 20), 91);
+            assert_eq!(connection_base(90, 70, None, 80, 20), 90, "held in part already");
+        }
+
+        /// `agents-billing-plan`, decision 1: a read that ends inside an
+        /// auth status, as the greeting's answer is checkpointed, leaves
+        /// nothing of the account in the stored bytes, and the next core
+        /// reads the whole line from the tail.
+        #[test]
+        fn a_checkpoint_inside_an_auth_status_holds_none_of_it() {
+            use crate::acp::checkpoint::connection as bacn;
+            use crate::acp::share::Connection;
+            use super::super::super::sessions::CHECKPOINT_AFTER;
+            let status = include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.118.1-auth-status-old.json");
+            let mut connection = Connection::new(Sharing::Shared);
+            connection.route(b"{\"jsonrpc\":\"2.0\",\"method\":\"x\"}\n");
+            let start = connection.offset();
+            assert!(connection.route(&status[..status.len() - 8]).is_empty(), "still arriving");
+            let base = connection_base(connection.offset(), connection.line_start(), None, 0, CHECKPOINT_AFTER);
+            assert_eq!(base, start);
+            for bytes in [
+                bacn::encode(&connection, base).unwrap_or_else(|error| panic!("{error}")).bytes,
+                bacn::encode_segment(&connection, base, None).unwrap_or_else(|error| panic!("{error}")).bytes,
+            ] {
+                let text = String::from_utf8_lossy(&bytes);
+                assert!(!text.contains("example.invalid") && !text.contains("Example Org"), "{text}");
+            }
+            let encoded = bacn::encode(&connection, base).unwrap_or_else(|error| panic!("{error}"));
+            let mut next = bacn::decode(&encoded.bytes).unwrap_or_else(|error| panic!("{error}"));
+            let routed = next.route(status);
+            assert_eq!(routed.len(), 1);
+            assert!(next.read_connection_line(&routed[0], 0).login.is_some());
         }
 
         /// Decision 11: a member's checkpoint is due past `after`.
@@ -2296,7 +2351,7 @@ pub(super) mod processes {
             impl Run {
                 fn checkpoint(&mut self, holder: HolderAppends) {
                     let offset = self.connection.offset();
-                    let base = connection_base(offset, self.connection.line_start(), None, self.base);
+                    let base = connection_base(offset, self.connection.line_start(), None, self.base, CHECKPOINT_AFTER);
                     let segment = if connection_appendable(&self.stored, false, holder) {
                         bacn::encode_segment(&self.connection, base, self.stored.held()).ok()
                     } else {
@@ -2918,6 +2973,7 @@ mod tests {
                     terminals: false,
                     suggestions: Default::default(),
                     alone: false,
+                    billing: Default::default(),
                 },
                 cwd: "/w".into(),
             },
@@ -3463,7 +3519,7 @@ mod tests {
                 Some(5),
                 None,
             ),
-            (ToCore::Usage(client::Usage { req: 5, since: None }), AgentRequest::Usage, Some(5), None),
+            (ToCore::Usage(client::Usage { req: 5, ..Default::default() }), AgentRequest::Usage, Some(5), None),
             (
                 ToCore::QuotaRead(client::QuotaRead { req: 5, ..Default::default() }),
                 AgentRequest::QuotaRead,

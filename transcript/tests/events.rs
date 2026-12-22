@@ -30,7 +30,7 @@ use brindle_transcript::{
     ItemStatus, OptionChoice, OptionControl, Output, PermissionKind, PermissionOption,
     PermissionOutcome, Plan, PlanBody, PlanItem, Priority, SessionOption, SlashCommand, Slot, StopReason, ToolItem, ToolKind, ToolStatus, TurnState,
 };
-use brindle_transcript::{Cost, SessionDetails};
+use brindle_transcript::{AccountKind, Billing, Cost, Login, SessionDetails, SpentCost};
 use brindle_transcript::{
     Amounts, LimitHit, MeterStatus, Nano, PoolState, QuotaMeter, QuotaPool, QuotaSnapshot, QuotaSource, Share, Unit,
     WindowLength,
@@ -1090,6 +1090,8 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                         files: serde_json::Map::new(),
                         omitted: 2,
                         quota: None,
+                        login: None,
+                        spent: Vec::new(),
                     }),
                     ..conversation_of("sess-8", Continuation::ResumeAndLoad)
                 },
@@ -1132,6 +1134,35 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                         ..SessionDetails::default()
                     }),
                     ..conversation_of("00000000-0000-4000-8000-000000000001", Continuation::Load)
+                },
+            },
+        ),
+        // Added by `agents-billing-plan` (its design decisions 1 and 6),
+        // amending protocol 4 in place by the user's rule: the agent's
+        // login, and the conversation's total cost each way it was paid
+        // for.
+        (
+            "conversation-billing",
+            Event::Conversation {
+                conversation: Conversation {
+                    details: Box::new(SessionDetails {
+                        cost: Some(Cost {
+                            amount: serde_json::Number::from_f64(0.12).expect("finite"),
+                            currency: "USD".into(),
+                        }),
+                        login: Some(Login {
+                            kind: AccountKind::Subscription,
+                            plan: Some("max".into()),
+                            label: Some("Claude Max".into()),
+                        }),
+                        spent: vec![
+                            SpentCost { billing: Billing::Billed, currency: "USD".into(), nano: Nano::new(420_000_000) },
+                            SpentCost { billing: Billing::Subscription, currency: "USD".into(), nano: Nano::new(100_000_000) },
+                            SpentCost { billing: Billing::Unknown, currency: "EUR".into(), nano: Nano::new(200_000_000) },
+                        ],
+                        ..SessionDetails::default()
+                    }),
+                    ..conversation_of("sess-9", Continuation::ResumeAndLoad)
                 },
             },
         ),
@@ -2646,6 +2677,18 @@ fn a_quota_and_a_turns_limit_are_optional() {
     assert_eq!(Event::from_value(&stripped), Ok(turn(TurnState::failed("Quota exceeded"))));
 }
 
+/// `agents-billing-plan` decisions 1 and 6: a conversation from before the
+/// login and the total decodes with neither, and one with neither encodes
+/// as before.
+#[test]
+fn a_login_and_a_total_are_optional() {
+    let old = json!({"event": "conversation", "conversation": {"id": "s1", "cwd": "/home/u/src", "continuation": "load"}});
+    let Ok(event) = Event::from_value(&old) else { panic!("{old}") };
+    let Event::Conversation { conversation } = &event else { panic!("{event:?}") };
+    assert_eq!((&conversation.details.login, conversation.details.spent.len()), (&None, 0));
+    assert_eq!(event.to_value(), old);
+}
+
 #[test]
 fn a_conversation_with_a_field_it_doesnt_know_decodes_the_same() {
     let value = serde_json::json!({
@@ -2667,7 +2710,9 @@ fn a_conversation_with_a_field_it_doesnt_know_decodes_the_same() {
 
 /// The fields whose strings are a closed enum's values: the tags and the
 /// fieldless enums. Every other string is free text.
-const ENUM_FIELDS: [&str; 24] = [
+const ENUM_FIELDS: [&str; 25] = [
+    // How a total was paid for (`agents-billing-plan`).
+    "billing",
     "format",
     // The agent's own turn's state (`agents-form-elicitation`), a string;
     // every other event's `state` is an object.
@@ -2699,7 +2744,10 @@ const ENUM_FIELDS: [&str; 24] = [
 /// The fields named as an enum field is whose strings are free text under
 /// their parent: a failure's `reason` (`agents-air-extensions` decision 7),
 /// the agent's own words, in an added entry and in a revision.
-const FREE_TEXT_FIELDS: [(&str, &str); 4] = [
+const FREE_TEXT_FIELDS: [(&str, &str); 5] = [
+    // A login's kind is an open value too (`agents-billing-plan` decision
+    // 1).
+    ("login", "kind"),
     ("entry", "reason"),
     ("failure", "reason"),
     // A quota's pool state and meter status are open values

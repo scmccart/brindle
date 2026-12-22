@@ -610,6 +610,9 @@ impl Step<'_> {
     /// speaks, what it offers, and its name, then the start.
     fn speaking(&mut self, greeted: &Greeted, start: Start) {
         self.s.rpc.speak(greeted.dialect);
+        // Another process than the last, whose login says nothing of this
+        // one's (`agents-billing-plan`, decision 1).
+        self.s.login = None;
         let initialized = &greeted.initialized;
         // Whose files are read is the agent's own name's
         // (`agents-usage-codex`, decision 2), not its readable one.
@@ -1087,6 +1090,9 @@ impl Step<'_> {
         // The agent's quota is the account's, whichever conversation
         // (`agents-quota-status`, decision 8).
         details.quota = self.opening_quota();
+        // The login is its process's (`agents-billing-plan`, decision 1):
+        // one the log's conversation held from an ended process goes.
+        details.login = self.s.login.clone();
         // The plans are the conversation's too (`agents-plans` decisions 11
         // and 12): a new conversation, or a continue into another than the
         // log's, has none yet. A continue into a fresh log keeps what its

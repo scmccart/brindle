@@ -1990,6 +1990,44 @@ fn the_contexts_usage_is_the_prompt_inputs_context() {
     assert_eq!(shown(&mut f), Some(("85% context".into(), true)));
 }
 
+/// `agents-billing-plan` 5.3, as G10 draws the Context's `Cost` row: a
+/// continued conversation's card reads the host's total (`$0.42`, not the
+/// agent's own running `$0.12`), a subscription's as list price (`$0.42
+/// list price`), and a billed and a list-price amount stay apart.
+#[test]
+fn the_contexts_cost_row_reads_the_hosts_total_with_its_kind() {
+    use crate::agent::transcript::{Billing, Cost, Nano, SessionDetails, SpentCost};
+    let mut f = Fixture::new();
+    let spent = |billing, nano| SpentCost { billing, currency: "USD".into(), nano: Nano::new(nano) };
+    let conversation = |spent: Vec<SpentCost>| Event::Conversation {
+        conversation: Conversation {
+            id: "sess-1".into(),
+            cwd: "/home/u/src".into(),
+            continuation: Continuation::Resume,
+            title: None,
+            usage: Some(crate::agent::transcript::ContextUsage { used: 29_754, size: 400_000 }),
+            retitle: false,
+            fork: false,
+            details: SessionDetails {
+                cost: Some(Cost { amount: serde_json::Number::from_f64(0.12).unwrap(), currency: "USD".into() }),
+                spent,
+                ..SessionDetails::default()
+            }
+            .into(),
+        },
+    };
+    let cost = |f: &mut Fixture| f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).context().and_then(|c| c.cost.as_ref().map(|s| s.to_string())));
+    f.feed(&[ready()]);
+    f.feed(&[conversation(Vec::new())]);
+    assert_eq!(cost(&mut f).as_deref(), Some("$0.12"), "no total from the host: the agent's own figure");
+    f.feed(&[conversation(vec![spent(Billing::Billed, 420_000_000)])]);
+    assert_eq!(cost(&mut f).as_deref(), Some("$0.42"), "a continued conversation's total");
+    f.feed(&[conversation(vec![spent(Billing::Subscription, 420_000_000)])]);
+    assert_eq!(cost(&mut f).as_deref(), Some("$0.42 list price"), "a subscription's, as list price");
+    f.feed(&[conversation(vec![spent(Billing::Billed, 420_000_000), spent(Billing::Subscription, 100_000_000)])]);
+    assert_eq!(cost(&mut f).as_deref(), Some("$0.42, $0.10 list price"), "never added");
+}
+
 /// G10: the model's Context as the component's values, its limits as
 /// sections, a share as the bar's.
 #[test]

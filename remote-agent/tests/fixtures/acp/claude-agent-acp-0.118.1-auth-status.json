@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","method":"auth/status_update","params":{"state":"authenticated","accounts":[{"label":"Claude Max","active":true,"email":"user@example.invalid","organization":"Example Org","_meta":{"claudeCode":{"kind":"account","plan":"max"}}}]}}

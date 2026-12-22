@@ -529,6 +529,7 @@ impl RealCore {
             cwd_required: false,
             suggestions: crate::config::Suggestions::On,
             alone: false,
+            billing: crate::config::ProfileBilling::Auto,
         }
     }
 

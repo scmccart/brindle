@@ -425,7 +425,7 @@ impl<L: EventLoop> Core<L> {
             // The ledger's totals, or why this host keeps none
             // (`agents-usage-ledger`, decision 11).
             ToCore::Usage(usage) => {
-                let answer = self.usage.answer(usage.req, usage.since);
+                let answer = self.usage.answer(&usage);
                 self.send_client(client, answer);
             }
             // Managing conversations (`agents-air-session-management`),

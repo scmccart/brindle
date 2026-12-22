@@ -309,7 +309,7 @@ mod tests {
     }
 
     fn restart(env: BTreeMap<String, String>) -> AgentRestart {
-        AgentRestart { req: 3, session: 7, command: "agy".into(), args: vec!["acp".into()], env, terminals: true, suggestions: Default::default(), alone: false }
+        AgentRestart { req: 3, session: 7, command: "agy".into(), args: vec!["acp".into()], env, terminals: true, suggestions: Default::default(), alone: false, billing: Default::default() }
     }
 
     /// Every `ToCore` variant, one each.

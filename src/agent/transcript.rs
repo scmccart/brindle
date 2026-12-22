@@ -14,6 +14,9 @@ pub use brindle_transcript::{
     StartStage, Transcript, TurnState, Window, clean,
 };
 pub use brindle_transcript::SessionDetails;
+/// How a conversation's cost was paid for, and its total as its host's
+/// ledger counts it (OpenSpec change `agents-billing-plan`).
+pub use brindle_transcript::{Billing, SpentCost};
 /// The agent's quota and a turn refused at a limit (OpenSpec change
 /// `agents-quota-status`).
 pub use brindle_transcript::{

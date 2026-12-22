@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 
 use brindle_remote_protocol::client::{AgentConversation, ListedConversation, SpawnStart, StartingOption};
 
+use crate::config::{Config, ProfileBilling};
 pub use crate::config::Suggestions;
-use crate::config::Config;
 use crate::server::Host;
 
 /// The client protocol version that carries agent sessions.
@@ -167,8 +167,9 @@ debug_without_env_values!(AgentSpawnRequest {
     cwd_required,
     suggestions,
     alone,
+    billing,
 });
-debug_without_env_values!(AgentRestartRequest { command, args, terminals, suggestions, alone });
+debug_without_env_values!(AgentRestartRequest { command, args, terminals, suggestions, alone, billing });
 
 /// An agent session's start, as `SPAWN_AGENT` sends it.
 #[derive(Clone, PartialEq, Eq)]
@@ -216,6 +217,10 @@ pub struct AgentSpawnRequest {
     /// sharing one (`SPAWN_AGENT`'s `alone`: the profile's `share_process`
     /// turned off; OpenSpec change `agents-shared-process`, decision 15).
     pub alone: bool,
+    /// How the profile says its agent is paid for (`SPAWN_AGENT`'s
+    /// `billing`, the profile's `billing`; OpenSpec change
+    /// `agents-billing-plan`, decision 2).
+    pub billing: ProfileBilling,
 }
 
 /// Codex's own switch for its predicted prompt (codex-acp's AIR doc,
@@ -286,6 +291,7 @@ impl AgentSpawnRequest {
             terminals: self.terminals,
             suggestions: self.suggestions,
             alone: self.alone,
+            billing: self.billing,
         }
     }
 }
@@ -305,6 +311,9 @@ pub struct AgentRestartRequest {
     /// `AGENT_RESTART`'s `alone`: the profile's `share_process` turned off
     /// (OpenSpec change `agents-shared-process`, decision 15).
     pub alone: bool,
+    /// `AGENT_RESTART`'s `billing`: the profile's `billing` (OpenSpec
+    /// change `agents-billing-plan`, decision 2).
+    pub billing: ProfileBilling,
 }
 
 /// One page of listed conversations delivered past [`crate::server::SessionSink`],
@@ -423,6 +432,7 @@ mod tests {
             cwd_required: false,
             suggestions: Suggestions::On,
             alone: false,
+            billing: ProfileBilling::Auto,
         };
         let printed = format!("{spawn:?} {:?}", spawn.clone().restart());
         assert!(printed.contains("OPENAI_API_KEY"), "{printed}");
@@ -446,6 +456,7 @@ mod tests {
             cwd_required: false,
             suggestions: Suggestions::On,
             alone: false,
+            billing: ProfileBilling::Subscription,
         };
         let keeping = Keeping { dir: Some("/att".into()), keep_days: Some(7) };
         assert_eq!(base.clone().keeping(keeping.clone()).keeping, keeping);
@@ -490,6 +501,7 @@ mod tests {
                 terminals: true,
                 suggestions: Suggestions::On,
                 alone: false,
+                billing: ProfileBilling::Subscription,
             }
         );
     }

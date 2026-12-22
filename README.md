@@ -981,7 +981,8 @@ category, id or name, and one of its choices, or `true` or `false`; a row
 with a repeated key, or a key or value missing, is marked and Save waits),
 Run commands (the `terminals` key: whether the agent may have commands run on
 its host), Share agent process (the `share_process` key: whether its zones
-share one agent process). A save writes only the settings you changed, so the rest of a
+share one agent process), and Billing (the `billing` key: how its agent is
+paid for, "Automatic", "Subscription" or "API, billed per use"). A save writes only the settings you changed, so the rest of a
 hand-written table, its comments included, stays as it was. It reaches
 running zones no further than their theme and font size: a running agent keeps
 its settings, and new zones, continued conversations and splits take the
@@ -1158,6 +1159,27 @@ name = "Codex (one process per zone)"
 type = "agent"
 command = "codex-acp"
 share_process = false    # each zone runs its own agent
+```
+
+An agent profile's `billing` says how its agent is paid for, which decides
+how Settings › Usage counts its cost: `auto` (the default) follows what the
+agent reports of its login (a subscription, or an API key, a cloud provider
+or a gateway, which are billed per use), `subscription` counts its cost as a
+subscription's list-price figure, and `api` counts it as billed, whatever the
+agent reports. An agent that reports nothing of its login, with `auto`, has
+its cost counted as of unknown payment. Brindle never reads environment
+variables or credential files to guess, so set `billing` for an agent that
+says nothing (an `ANTHROPIC_API_KEY` in a profile's `env` doesn't count). A
+value other than the three is reported on the config line, naming the
+profile, and read as `auto`; on a terminal profile the key is ignored and
+reported.
+
+```toml
+[[profiles]]
+name = "Claude (API key)"
+type = "agent"
+command = "claude-agent-acp"
+billing = "api"          # its cost is billed, whatever Claude reports
 ```
 
 `brindle agent [PROFILE] [-d DIR] [-p PROMPT]` opens an agent tab of PROFILE
