@@ -255,7 +255,14 @@ fn is_sep(style: PathStyle, c: char) -> bool {
 /// absolute path in the host's style. Other text only filters.
 pub fn typed(text: &str, style: PathStyle) -> Option<String> {
     let text = text.trim();
-    (below_tilde(text, style).is_some() || is_absolute_path(text, style)).then(|| text.to_string())
+    if below_tilde(text, style).is_some() || is_absolute_path(text, style) {
+        return Some(text.to_string());
+    }
+    // A drive's verbatim form, which `canonicalize` writes and a person may
+    // paste, is the drive's plain path: kept so, as every record and
+    // comparison keeps it (`directory::normal_dir`).
+    let plain = text.starts_with(r"\\?\").then(|| normal_dir(text, style))?;
+    is_absolute_path(&plain, style).then_some(plain)
 }
 
 /// What follows the `~` of a path written with it (`""` for `~`, `/src`
@@ -1149,6 +1156,14 @@ mod tests {
         assert_eq!(typed("~\\src", WINDOWS).as_deref(), Some("~\\src"));
         assert_eq!(typed("/srv", WINDOWS), None);
         assert_eq!(typed("C:\\Users", POSIX), None);
+        // A drive's verbatim form (`canonicalize`'s) is the plain path.
+        assert_eq!(typed(r"\\?\C:\Users\u\", WINDOWS).as_deref(), Some(r"C:\Users\u"));
+        assert_eq!(typed(r"\\?\c:\x", WINDOWS).as_deref(), Some(r"C:\x"));
+        assert_eq!(typed(r"\\?\C:\Users", POSIX), None);
+        // A share, or a device, stays refused: not a place a drive names.
+        assert_eq!(typed(r"\\?\UNC\server\share", WINDOWS), None);
+        assert_eq!(typed(r"\\?\GLOBALROOT\x", WINDOWS), None);
+        assert_eq!(typed(r"\\?\C:", WINDOWS), None);
 
         let mut model = DirectoryModel::new(opening(&[], None));
         model.set_query("/home/u/s");

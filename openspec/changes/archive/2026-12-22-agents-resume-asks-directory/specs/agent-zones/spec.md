@@ -73,6 +73,17 @@ Run by a key in an agent zone that has nothing to continue, `agent_continue` SHA
 - **WHEN** the user presses that key in a zone whose agent exited and can't continue conversations
 - **THEN** nothing starts, and the notice line says that the agent can't continue conversations
 
+### Requirement: A verbatim Windows path is the plain one
+On a Windows host a directory written in the verbatim form that `canonicalize` gives (`\\?\C:\x`, `\\?\UNC\server\share\x`) SHALL be the same directory as its plain form (`C:\x`, `\\server\share\x`), in every comparison, record and row, whichever way it came (an agent's `cwd`, a pasted path). A drive's verbatim path typed in the directory palette SHALL be choosable and SHALL be kept as its plain form. A share or another device typed there SHALL still only filter the rows.
+
+#### Scenario: A drive typed verbatim
+- **WHEN** on Windows the user types `\\?\C:\Users\u\src` in the directory palette and presses enter
+- **THEN** the agent starts in `C:\Users\u\src`
+
+#### Scenario: A share written verbatim
+- **WHEN** a zone is in `\\server\share\x` and a list is for `\\?\UNC\server\share\x`
+- **THEN** the two are one directory
+
 ## MODIFIED Requirements
 
 ### Requirement: The conversations palette

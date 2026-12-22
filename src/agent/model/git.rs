@@ -596,7 +596,8 @@ mod tests {
             (Some(r"\\server\share\proj\"), None, None, Some(r"\\server\share\proj")),
             (Some("//server/share/proj"), None, None, Some("//server/share/proj")),
             (Some(r"\\wsl.localhost\Ubuntu\home\u\src"), None, None, Some(r"\\wsl.localhost\Ubuntu\home\u\src")),
-            (Some(r"\\?\UNC\server\share\proj"), None, None, Some(r"\\?\UNC\server\share\proj")),
+            // The verbatim form of a share is the share's plain one.
+            (Some(r"\\?\UNC\server\share\proj"), None, None, Some(r"\\server\share\proj")),
             (None, Some(r"\\server\share\proj"), None, Some(r"\\server\share\proj")),
             (Some(r"~\src"), None, Some(r"\\server\users\u"), Some(r"\\server\users\u\src")),
             (Some(r"~\src"), None, Some(r"C:\Users\u"), Some(r"C:\Users\u\src")),
