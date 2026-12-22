@@ -36,13 +36,15 @@ impl Gallery {
                     "disabled",
                     &self.records,
                 ))
-                .child(
+                .child(recorded(
                     Button::new("icon-label", "Save")
                         .icon(Icon::Check)
                         .variant(ButtonVariant::Outline)
                         .focus(&self.handle("icon-label"))
                         .on_click(self.count("icon-label")),
-                )
+                    "icon-label",
+                    &self.records,
+                ))
                 .child(Button::icon_only("icon-x", Icon::X, "Close").variant(ButtonVariant::Ghost))
                 .child(Button::new("link", "Learn more").variant(ButtonVariant::Link)),
         )
@@ -127,14 +129,23 @@ pub(crate) async fn icon_button_sizes(c: &mut Checker) -> Check {
     Ok(())
 }
 
+/// A pointer press shows no ring; the Tab after it moves focus to the
+/// control that follows the pressed one (`behind`, after `Save`) and shows
+/// that one's ring.
 pub(crate) async fn focus_visible(c: &mut Checker) -> Check {
-    let at = center(c.recorded("behind")?);
+    let at = center(c.recorded("icon-label")?);
     c.press(at).await?;
     ensure!(c.modality()? == Modality::Pointer, "a press didn't set the pointer modality");
     c.key("tab").await?;
     ensure!(c.modality()? == Modality::Keyboard, "a key didn't set the keyboard modality");
-    // Tab moved on, to the control after the pressed button.
-    let shell = c.with(|gallery, _, cx| gallery.shell.focus_handle(cx))?;
-    ensure!(c.focused(&shell)?, "Tab after pressing a button didn't move focus to the next control");
+    ensure!(c.focused_name("behind")?, "Tab after pressing Save didn't move focus to the next control");
+    let (background, ring) = c.with(|_, _, cx| {
+        let t = &cx.ui_theme();
+        (over(t.background, t.background), over(brindle_ui::focus_ring(t), t.background))
+    })?;
+    let bounds = c.reveal("behind").await?;
+    let above = point(bounds.center().x, bounds.top() - px(1.5));
+    let shown = c.pixel(above).await?;
+    ensure!(near(shown, ring), "the focused control shows {shown:?} just above it, not the ring {ring:?} (background {background:?})");
     Ok(())
 }

@@ -157,6 +157,7 @@ impl Gallery {
                                         .icon(Icon::Terminal)
                                         .active(true)
                                         .tooltip("Sessions")
+                                        .hit_name("sidebar-demo-sessions")
                                         .focus(&self.handle("sidebar-item-a"))
                                         .on_click(self.count("sidebar-item-a")),
                                 )
@@ -382,10 +383,10 @@ pub(crate) async fn sidebar_icon_tooltip(c: &mut Checker) -> Check {
         cx.notify();
     })?;
     c.tick().await;
-    let frame = c.reveal("sidebar-frame").await?;
-    // The frame's border, the group's padding, then the middle of the
-    // first 2rem button (the label and the action are hidden collapsed).
-    let at = point(frame.left() + px(1. + 8. + 16.), frame.top() + px(1. + 8. + 16.));
+    c.reveal("sidebar-frame").await?;
+    // The middle of the Sessions button, wherever the header above it
+    // leaves it (the label and the action are hidden collapsed).
+    let at = center(c.hit_target("sidebar-demo-sessions")?);
     let tooltip = tooltip_colour(c)?;
     let sample = tooltip_point(at);
     let before = c.pixel(sample).await?;

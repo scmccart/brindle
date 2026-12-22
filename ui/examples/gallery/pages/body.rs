@@ -10,19 +10,16 @@ impl Gallery {
             Page::Alert => body.child(self.alert_section(cx)),
             Page::Attachment => body.child(self.attachment_section(cx)),
             Page::Breadcrumb => body.child(self.breadcrumb_section(cx)),
-            Page::Button => body
-                .child(self.buttons_section(cx))
-                .child(self.icon_buttons_section(cx))
-                .child(div().flex().child(self.behind_button("A plain button"))),
-            Page::Card => body.child(self.cards_section(cx)),
-            Page::Checkbox => {
-                body.child(self.checkbox_section(cx)).child(div().flex().child(self.behind_button("A plain button")))
+            Page::Button => {
+                self.with_behind(body.child(self.buttons_section(cx)).child(self.icon_buttons_section(cx)))
             }
-            Page::CodeBlock => body.child(self.code_block_section(cx)),
+            Page::Card => body.child(self.cards_section(cx)),
+            Page::Checkbox => self.with_behind(body.child(self.checkbox_section(cx))),
+            Page::CodeBlock => self.with_behind(body.child(self.code_block_section(cx))),
             Page::Collapsible => body.child(self.collapsible_section(cx)),
             Page::Combobox => body.child(self.combobox_section(cx)),
             Page::Command => body.child(self.command_section(cx)).child(self.command_hosts_section(cx)),
-            Page::ContextMenu => body.child(self.context_menu_section(cx)),
+            Page::ContextMenu => self.with_behind(body.child(self.context_menu_section(cx))),
             Page::Dialog => body.child(self.dialog_section(cx)),
             Page::DropdownMenu => body.child(self.dropdown_menu_section(cx)),
             Page::Empty => body.child(self.empty_section(cx)),
@@ -36,14 +33,14 @@ impl Gallery {
             Page::Popover => body.relative().h(viewport_height - px(150.)).child(self.popover_section(cx)),
             Page::Progress => body.child(self.progress_section(cx)),
             Page::RadioGroup => body.child(self.radio_group_section(cx)),
-            Page::Select => body.child(self.selects_section(cx)),
+            Page::Select => self.with_behind(body.child(self.selects_section(cx))),
             Page::Separator => body.child(self.separator_section(cx)),
             Page::Sheet => body.child(self.sheet_section(cx)),
             Page::Sidebar => body.child(self.sidebar_section(cx)),
             Page::Spinner => body.child(self.spinner_section(cx)),
             Page::Switch => body.child(self.switch_section(cx)),
-            Page::Tabs => body.child(self.tabs_section(cx)),
-            Page::Toggle => body.child(self.toggle_section(cx)),
+            Page::Tabs => self.with_behind(body.child(self.tabs_section(cx))),
+            Page::Toggle => self.with_behind(body.child(self.toggle_section(cx))),
             Page::Tooltip => body.child(self.tooltip_section(cx)),
             Page::ChainOfThought => body.child(self.chain_of_thought_section(cx)),
             Page::Conversation => body.child(self.conversation_section(cx)),
@@ -58,6 +55,14 @@ impl Gallery {
             Page::Table => body.child(self.table_section(cx)),
             Page::ThemeScope => body.child(self.theme_scope_section(cx)),
         }
+    }
+
+    /// `body` and a plain button after it: what the pointer checks press to
+    /// test that an overlay's outside press reaches nothing, and where focus
+    /// goes while another control is under test. Each page whose checks need
+    /// it draws it, so one that doesn't fails by finding no bounds.
+    fn with_behind(&self, body: Div) -> Div {
+        body.child(div().flex().child(self.behind_button("A plain button")))
     }
 
     /// The enabled controls `page` draws, top to bottom and left to right.
@@ -80,6 +85,7 @@ impl Gallery {
                 stops
             }
             Page::Checkbox => named(&["checkbox", "behind"]),
+            Page::CodeBlock => named(&["behind"]),
             Page::Collapsible => named(&["collapsible-trigger"]),
             Page::Combobox => vec![self.family.focus_handle(cx)],
             Page::Command => {
@@ -97,7 +103,8 @@ impl Gallery {
                 stops.extend(self.login_choice.is_some().then(|| self.handle("login-submit")));
                 stops
             }
-            Page::Select => vec![self.shell.focus_handle(cx), self.editor.focus_handle(cx)],
+            Page::Select => vec![self.shell.focus_handle(cx), self.editor.focus_handle(cx), self.handle("behind")],
+            Page::ContextMenu => named(&["context-opener", "behind"]),
             Page::Sidebar => {
                 // The interactive sidebar: its menu in reading order, the
                 // sub-menu and the group's items only while open, then its
@@ -128,8 +135,8 @@ impl Gallery {
                 stops
             }
             Page::Switch => named(&["switch"]),
-            Page::Tabs => named(&["tabs-default", "tabs-plain", "tabs-strip"]),
-            Page::Toggle => named(&["toggle"]),
+            Page::Tabs => named(&["tabs-default", "tabs-plain", "tabs-strip", "behind"]),
+            Page::Toggle => named(&["toggle", "behind"]),
             Page::Conversation => {
                 // The prompt, the suggestion while idle, the reason line's
                 // action while it shows, the queue row's buttons, and the
@@ -152,8 +159,6 @@ impl Gallery {
             Page::Attachment
             | Page::Breadcrumb
             | Page::Card
-            | Page::CodeBlock
-            | Page::ContextMenu
             | Page::Empty
             | Page::Field
             | Page::Item

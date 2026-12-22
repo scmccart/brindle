@@ -410,14 +410,16 @@ pub(crate) async fn tabs_home_end(c: &mut Checker) -> Check {
 pub(crate) async fn tabs_one_stop(c: &mut Checker) -> Check {
     // From the sidebar's last stop, the page's lists follow.
     c.focus("nav-trigger").await?;
-    for name in ["tabs-default", "tabs-plain", "tabs-strip"] {
+    for name in ["tabs-default", "tabs-plain", "tabs-strip", "behind"] {
         c.key("tab").await?;
         ensure!(c.focused_name(name)?, "Tab didn't move on to {name}");
     }
-    // Past the last list there is no stop on the page: Tab wraps to the
-    // sidebar's first.
+    // Past the page's last stop (the plain button after the lists) Tab wraps
+    // to the sidebar's first.
     c.key("tab").await?;
-    ensure!(c.focused_name("nav-group-components")?, "Tab didn't move on past the strip list to the sidebar");
+    ensure!(c.focused_name("nav-group-components")?, "Tab didn't move on past the last stop to the sidebar");
+    c.key("shift-tab").await?;
+    ensure!(c.focused_name("behind")?, "shift-Tab didn't come back to the plain button");
     c.key("shift-tab").await?;
     ensure!(c.focused_name("tabs-strip")?, "shift-Tab didn't come back to the strip list");
     Ok(())
@@ -557,33 +559,33 @@ pub(crate) async fn tabs_owner_colours(c: &mut Checker) -> Check {
 pub(crate) async fn tabs_press_activates(c: &mut Checker) -> Check {
     set_tab_active(c, "plain", 1).await?;
     let at = center(trigger(c, "plain", 3).await?);
-    c.focus("toggle").await?;
+    c.focus("behind").await?;
     let before = tab_log(c)?.len();
     c.press(at).await?;
     let active = tab_active(c, "plain")?;
     ensure!(active == 3, "a press on Notifications made {active} active");
     let log = tab_log(c)?;
     ensure!(log[before..] == ["plain:activate:3:pointer"], "the owner heard {:?}", &log[before..]);
-    ensure!(c.focused_name("toggle")?, "the press moved focus off the toggle");
+    ensure!(c.focused_name("behind")?, "the press moved focus off the plain button");
     ensure!(!c.focused_name("tabs-plain")?, "the press focused the list");
     ensure!(c.modality()? == Modality::Pointer, "the press didn't set the pointer modality");
     let list = c.recorded("tabs:plain")?;
     c.press(point(list.left() + px(1.5), list.center().y)).await?;
     ensure!(tab_active(c, "plain")? == 3, "a press in the list's padding changed the active trigger");
     ensure!(tab_log(c)?.len() == before + 1, "a press in the list's padding asked for something");
-    ensure!(c.focused_name("toggle")?, "a press in the list's padding moved focus");
+    ensure!(c.focused_name("behind")?, "a press in the list's padding moved focus");
     Ok(())
 }
 
 pub(crate) async fn tabs_disabled_press(c: &mut Checker) -> Check {
     set_tab_active(c, "default", 1).await?;
     let at = center(trigger(c, "default", 2).await?);
-    c.focus("toggle").await?;
+    c.focus("behind").await?;
     let before = tab_log(c)?.len();
     c.press(at).await?;
     ensure!(tab_active(c, "default")? == 1, "a press on the disabled Billing activated it");
     ensure!(tab_log(c)?.len() == before, "a press on a disabled trigger asked for something");
-    ensure!(c.focused_name("toggle")?, "a press on a disabled trigger moved focus");
+    ensure!(c.focused_name("behind")?, "a press on a disabled trigger moved focus");
     Ok(())
 }
 
@@ -625,7 +627,7 @@ pub(crate) async fn tabs_middle_click(c: &mut Checker) -> Check {
     set_tab_active(c, "strip", 0).await?;
     let labels = tab_labels(c, "strip")?;
     let at = center(trigger(c, "strip", 2).await?);
-    c.focus("toggle").await?;
+    c.focus("behind").await?;
     let before = tab_log(c)?.len();
     c.button_down(MouseButton::Middle, at).await?;
     c.button_up(MouseButton::Middle, at).await?;
@@ -634,13 +636,13 @@ pub(crate) async fn tabs_middle_click(c: &mut Checker) -> Check {
     let mut expected = labels.clone();
     expected.remove(2);
     ensure!(tab_labels(c, "strip")? == expected, "the tabs are {:?} after the middle press", tab_labels(c, "strip")?);
-    ensure!(c.focused_name("toggle")?, "the middle press moved focus");
+    ensure!(c.focused_name("behind")?, "the middle press moved focus");
     let at = center(trigger(c, "plain", 0).await?);
     c.button_down(MouseButton::Middle, at).await?;
     c.button_up(MouseButton::Middle, at).await?;
     ensure!(tab_log(c)?.len() == before + 1, "a middle press on a trigger that doesn't close asked for something");
     ensure!(tabs_of(c, "plain")?.tabs.len() == 4, "a middle press closed a trigger that doesn't close");
-    ensure!(c.focused_name("toggle")?, "the middle press on the plain list moved focus");
+    ensure!(c.focused_name("behind")?, "the middle press on the plain list moved focus");
     Ok(())
 }
 
@@ -652,7 +654,7 @@ pub(crate) async fn tabs_middle_click(c: &mut Checker) -> Check {
 pub(crate) async fn tabs_context_menu(c: &mut Checker) -> Check {
     set_tab_active(c, "strip", 0).await?;
     let at = center(trigger(c, "strip", 2).await?);
-    c.focus("toggle").await?;
+    c.focus("behind").await?;
     let before = tab_log(c)?.len();
     c.button_down(MouseButton::Right, at).await?;
     c.tick().await;
@@ -670,7 +672,7 @@ pub(crate) async fn tabs_context_menu(c: &mut Checker) -> Check {
     ensure!(tab_active(c, "strip")? == 0, "the secondary press activated a trigger");
     c.key("escape").await?;
     ensure!(open_menu(c, Which::Context)?.is_none(), "escape left the menu open");
-    ensure!(c.focused_name("toggle")?, "escape didn't give focus back to the toggle");
+    ensure!(c.focused_name("behind")?, "escape didn't give focus back to the plain button");
     let at = center(trigger(c, "plain", 0).await?);
     c.button_down(MouseButton::Right, at).await?;
     c.button_up(MouseButton::Right, at).await?;

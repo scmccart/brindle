@@ -37,13 +37,54 @@ impl Gallery {
                     ))
                     .child(recorded(block("layout-none-narrow", None), "label:none-narrow", records)),
             );
+        // A lone block with its label and copy button, as it is drawn in a
+        // message; a press on the button logs `copy:TEXT`.
+        let copied = cx.weak_entity();
+        let lone = CodeBlock::new(
+            "demo-code-block",
+            Code::new(Some("sh".into()), "cargo run -p brindle-ui --example gallery\n".into()),
+        )
+        .font(self.code_font.clone())
+        .on_copy(move |text, _, cx| {
+            let entry = format!("copy:{text}");
+            copied
+                .update(cx, |gallery, cx| {
+                    gallery.response_log.push(entry);
+                    cx.notify();
+                })
+                .ok();
+        });
         div()
             .flex()
             .flex_col()
             .gap_3()
             .child(heading("Code Block", cx))
+            .child(div().w(px(320.)).child(recorded(lone, "code-block", records)))
+            .child(div().text_size(px(12.)).text_color(cx.ui_theme().muted_foreground).child(format!(
+                "Copied: {}",
+                self.response_log.last().map_or("—", String::as_str)
+            )))
             .child(labels)
     }
+}
+
+/// The spec's "Copy button": a press on the lone code block's copy
+/// button reports its text, and focus stays where it was.
+pub(crate) async fn code_block_copy_press(c: &mut Checker) -> Check {
+    c.focus("behind").await?;
+    let block = c.reveal("code-block").await?;
+    let rem = c.with(|_, window, _| f32::from(window.rem_size()))?;
+    // The ghost IconXs button (1.5rem) at the header's end, inside the
+    // 1px border, `pr-1` and `py-1`.
+    let at = point(block.right() - px(1. + rem), block.top() + px(1. + rem));
+    c.press(at).await?;
+    let log = c.with(|gallery, _, _| gallery.response_log.clone())?;
+    ensure!(
+        log == ["copy:cargo run -p brindle-ui --example gallery\n"],
+        "the copy button told the gallery {log:?}"
+    );
+    ensure!(c.focused_name("behind")?, "the press on the copy button moved focus");
+    Ok(())
 }
 
 /// The spec's "A short label inside a message" and "A label too long

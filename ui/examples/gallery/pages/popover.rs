@@ -127,8 +127,17 @@ impl Gallery {
     }
 }
 
+/// Each corner's popover fits the window and flips below or above its
+/// trigger. The gallery's sidebar is collapsed to icons first, so the left
+/// triggers sit near the window's left edge, where the clamp matters: a
+/// panel centred on its trigger would leave the window there.
 pub(crate) async fn popover_corner(c: &mut Checker, corner: usize) -> Check {
     let name = format!("corner-{corner}");
+    c.with(|gallery, _, cx| {
+        gallery.nav.open = false;
+        cx.notify();
+    })?;
+    c.tick().await;
     c.focus(&name).await?;
     c.key("enter").await?;
     c.key_up("enter").await?;
@@ -145,6 +154,17 @@ pub(crate) async fn popover_corner(c: &mut Checker, corner: usize) -> Check {
             && panel.bottom() <= viewport.height - margin,
         "the panel {panel:?} leaves the window less its margin ({viewport:?})"
     );
+    // Centred on its trigger the panel would cross the side edge: only the
+    // clamp keeps it in.
+    let centred = trigger.center().x - panel.size.width / 2.;
+    if corner.is_multiple_of(2) {
+        ensure!(centred < margin, "the left trigger {trigger:?} is too far in for the clamp to matter (panel {panel:?})");
+    } else {
+        ensure!(
+            centred + panel.size.width > viewport.width - margin,
+            "the right trigger {trigger:?} is too far in for the clamp to matter (panel {panel:?})"
+        );
+    }
     if corner < 2 {
         ensure!(panel.top() >= trigger.bottom(), "a top-edge popover {panel:?} isn't below its trigger {trigger:?}");
     } else {

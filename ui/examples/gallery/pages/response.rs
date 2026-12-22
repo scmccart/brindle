@@ -205,10 +205,13 @@ impl Gallery {
             .flex_col()
             .gap_3()
             .child(heading("Responses", cx))
+            // One column: the response, then a lone code block and a long
+            // table's pieces in a narrower one. Side by side they are wider
+            // than the page beside the sidebar.
             .child(
                 div()
                     .flex()
-                    .items_start()
+                    .flex_col()
                     .gap_6()
                     .child(recorded(
                         div().w(px(560.)).child(Message::new("demo-response-message", MessageFrom::Assistant).child(response)),
@@ -236,7 +239,7 @@ impl Gallery {
 
 /// The response with every block kind paints in its bubble (the
 /// components' own tests check the layout of each), taller than the
-/// lone code block beside it, which keeps its width.
+/// lone code block under it, which keeps its width.
 pub(crate) async fn response_paints(c: &mut Checker) -> Check {
     // Taller than the window, so not revealed: painted is enough.
     let response = c.recorded("response")?;
@@ -282,25 +285,6 @@ pub(crate) async fn response_selects(c: &mut Checker) -> Check {
         matches!(selection, Some((1, 0, head)) if head > 0),
         "a drag over the first paragraph selected {selection:?}"
     );
-    Ok(())
-}
-
-/// The spec's "Copy button": a press on the lone code block's copy
-/// button reports its text, and focus stays where it was.
-pub(crate) async fn code_block_copy_press(c: &mut Checker) -> Check {
-    c.focus("behind").await?;
-    let block = c.reveal("code-block").await?;
-    let rem = c.with(|_, window, _| f32::from(window.rem_size()))?;
-    // The ghost IconXs button (1.5rem) at the header's end, inside the
-    // 1px border, `pr-1` and `py-1`.
-    let at = point(block.right() - px(1. + rem), block.top() + px(1. + rem));
-    c.press(at).await?;
-    let log = c.with(|gallery, _, _| gallery.response_log.clone())?;
-    ensure!(
-        log == ["copy:cargo run -p brindle-ui --example gallery\n"],
-        "the copy button told the gallery {log:?}"
-    );
-    ensure!(c.focused_name("behind")?, "the press on the copy button moved focus");
     Ok(())
 }
 

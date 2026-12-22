@@ -1,7 +1,7 @@
 //! The gallery's navigation: a Sidebar of the pages in collapsible groups,
 //! the page in the inset under a header with the trigger and a breadcrumb.
 
-use brindle_ui::window_width;
+use brindle_ui::{SidebarPresentation, presentation, window_width};
 use gpui::{KeyBinding, actions, point};
 
 use crate::*;
@@ -34,10 +34,44 @@ pub(crate) fn page_handle(page: Page) -> String {
     format!("nav-{}", page.slug())
 }
 
+/// The name a page's breadcrumb is recorded under: the page's slug in it, so
+/// a check finds the breadcrumb of the page it opened and no other.
+pub(crate) fn crumb_name(page: Page) -> String {
+    format!("nav-crumb:{}", page.slug())
+}
+
+/// The names of the navigation's Tab stops that `presentation` draws, in
+/// reading order: each group's label (drawn expanded only) and its items
+/// while the group is open, then the dark toggle in the footer and the
+/// inset's trigger. A closed sheet draws no sidebar, so the trigger is the
+/// only one; an open sheet is modal, so the trigger behind it is no stop.
+pub(crate) fn nav_stop_names(presentation: SidebarPresentation, closed_groups: &HashSet<Group>) -> Vec<String> {
+    if !presentation.menu_reachable() {
+        return vec!["nav-trigger".to_string()];
+    }
+    let labels = !presentation.icon_collapsed();
+    let mut stops = Vec::new();
+    for (group, pages) in catalogue() {
+        if labels {
+            stops.push(group_handle(group));
+        }
+        if !closed_groups.contains(&group) {
+            stops.extend(pages.into_iter().map(page_handle));
+        }
+    }
+    stops.push("theme".to_string());
+    if !presentation.traps_focus() {
+        stops.push("nav-trigger".to_string());
+    }
+    stops
+}
+
 impl Gallery {
-    /// Shows `page`, from its top.
+    /// Shows `page`, from its top. What the last page recorded is cleared,
+    /// so a control the new page doesn't draw has no bounds to find.
     pub(crate) fn open_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
+        self.records.borrow_mut().clear();
         self.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }
@@ -48,22 +82,15 @@ impl Gallery {
         cx.notify();
     }
 
-    /// The Tab stops of the navigation, in reading order: each group's label
-    /// (drawn only while expanded) and its items while the group is open,
-    /// then the dark toggle in the footer and the inset's trigger.
+    /// What the sidebar draws now: expanded, collapsed to icons, or in a
+    /// narrow window the sheet, open or closed.
+    pub(crate) fn nav_presentation(&self) -> SidebarPresentation {
+        presentation(self.nav, SidebarCollapsible::Icon, window_width(self.viewport_width))
+    }
+
+    /// The Tab stops of the navigation that are drawn, in reading order.
     pub(crate) fn nav_stops(&self) -> Vec<FocusHandle> {
-        let mut stops = Vec::new();
-        for (group, pages) in catalogue() {
-            if self.nav.open {
-                stops.push(self.handle(&group_handle(group)));
-            }
-            if !self.closed_groups.contains(&group) {
-                stops.extend(pages.into_iter().map(|page| self.handle(&page_handle(page))));
-            }
-        }
-        stops.push(self.handle("theme"));
-        stops.push(self.handle("nav-trigger"));
-        stops
+        nav_stop_names(self.nav_presentation(), &self.closed_groups).iter().map(|name| self.handle(name)).collect()
     }
 
     /// One group: a collapsible label over its pages' buttons.
@@ -103,16 +130,36 @@ impl Gallery {
             )
     }
 
-    /// The dark toggle, in the sidebar's footer.
-    fn dark_toggle(&self, cx: &mut Context<Self>) -> Div {
-        div().flex().items_center().gap_2().px_2().child(recorded(
+    /// The dark toggle, in the sidebar's footer: a switch with its label,
+    /// whose press runs the switch; collapsed to icons, the switch alone.
+    fn dark_toggle(&self, collapsed: bool, cx: &mut Context<Self>) -> Div {
+        let switch = recorded(
             Switch::new("theme", "Dark", self.dark)
                 .focus(&self.handle("theme"))
                 .on_click(cx.listener(|this, dark: &bool, _, cx| this.set_dark(*dark, cx))),
             "theme",
             &self.records,
-        ))
-        .child(div().text_size(px(14.)).child("Dark"))
+        );
+        if collapsed {
+            return div().flex().justify_center().child(switch);
+        }
+        div().flex().items_center().gap_2().px_2().child(switch).child(Label::new("theme-label", "Dark").on_click(cx.listener(
+            |this, _, window, cx| {
+                window.focus(&this.handle("theme"), cx);
+                this.set_dark(!this.dark, cx);
+            },
+        )))
+    }
+
+    /// The sidebar's title: the gallery's icon, and its name while the
+    /// sidebar is wide enough to show it.
+    fn nav_title(&self, collapsed: bool) -> Div {
+        let title = div().flex().items_center().gap_2().h(px(32.)).px_2().child(Icon::AppWindow.size(gpui::rems(1.)));
+        if collapsed {
+            title
+        } else {
+            title.font_weight(gpui::FontWeight::SEMIBOLD).child("brindle-ui gallery")
+        }
     }
 
     /// Where the reference documents the page's component, or that it has no
@@ -147,6 +194,7 @@ impl Gallery {
             )
         };
         let changed = this;
+        let collapsed = self.nav_presentation().icon_collapsed();
         SidebarProvider::new("gallery-nav", self.nav)
             .on_change(move |state, _, cx| {
                 let state = *state;
@@ -158,13 +206,9 @@ impl Gallery {
             .child(
                 Sidebar::new()
                     .collapsible(SidebarCollapsible::Icon)
-                    .child(
-                        SidebarHeader::new().child(
-                            div().px_2().font_weight(gpui::FontWeight::SEMIBOLD).child("brindle-ui gallery"),
-                        ),
-                    )
+                    .child(SidebarHeader::new().child(self.nav_title(collapsed)))
                     .child(SidebarContent::new().children(groups))
-                    .child(SidebarFooter::new().child(self.dark_toggle(cx)))
+                    .child(SidebarFooter::new().child(self.dark_toggle(collapsed, cx)))
                     .child(SidebarRail::new()),
             )
             .child(
@@ -173,7 +217,7 @@ impl Gallery {
                     .child(
                         SidebarInsetHeader::new()
                             .trigger_focus(&self.handle("nav-trigger"))
-                            .child(recorded(crumb, "nav-crumb", &self.records)),
+                            .child(recorded(crumb, &crumb_name(self.page), &self.records)),
                     )
                     .child(
                         SidebarInsetContent::new().child(
@@ -218,6 +262,38 @@ mod tests {
         let handle = gallery.read_with(cx, |gallery, _| gallery.handle(name));
         cx.update(|window, cx| window.focus(&handle, cx));
         cx.run_until_parked();
+    }
+
+    fn stops(open: bool, open_mobile: bool, width: brindle_ui::WindowWidth, closed: &[Group]) -> Vec<String> {
+        let state = brindle_ui::SidebarState { open, open_mobile };
+        let closed: HashSet<Group> = closed.iter().copied().collect();
+        nav_stop_names(presentation(state, SidebarCollapsible::Icon, width), &closed)
+    }
+
+    /// Below 768px with the sheet closed no sidebar is drawn, so Tab finds
+    /// the trigger alone; open, the sheet is modal and leaves the trigger out.
+    #[test]
+    fn a_narrow_window_has_the_trigger_alone_until_its_sheet_opens() {
+        use brindle_ui::WindowWidth::Narrow;
+        assert_eq!(stops(true, false, Narrow, &[]), ["nav-trigger"]);
+        let open = stops(true, true, Narrow, &[]);
+        assert_eq!(open.first().map(String::as_str), Some("nav-group-components"));
+        assert_eq!(open.last().map(String::as_str), Some("theme"));
+        assert!(!open.contains(&"nav-trigger".to_string()), "the trigger behind the sheet is a stop");
+    }
+
+    /// Wide, the labels are stops while expanded and not collapsed to icons;
+    /// a closed group's items are stops in neither.
+    #[test]
+    fn the_wide_sidebar_has_label_stops_only_while_expanded() {
+        use brindle_ui::WindowWidth::Wide;
+        let expanded = stops(true, false, Wide, &[Group::AiElements]);
+        assert!(expanded.contains(&"nav-group-ai-elements".to_string()));
+        assert!(!expanded.contains(&page_handle(Page::Plan)), "a closed group's item is a stop");
+        assert_eq!(expanded.last().map(String::as_str), Some("nav-trigger"));
+        let icons = stops(false, false, Wide, &[]);
+        assert!(!icons.contains(&"nav-group-components".to_string()), "a label is a stop collapsed to icons");
+        assert!(icons.contains(&page_handle(Page::Alert)));
     }
 
     #[test]

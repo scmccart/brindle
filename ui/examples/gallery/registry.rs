@@ -7,15 +7,18 @@ use std::pin::Pin;
 
 use crate::catalogue::Page;
 use crate::check::*;
+use crate::nav::{crumb_name, page_handle};
 use crate::pages::*;
 
 /// A check's body: borrows the checker for as long as its future runs.
 pub(crate) type CheckFn = for<'a> fn(&'a mut Checker) -> Pin<Box<dyn Future<Output = Check> + 'a>>;
 
-/// One check, registered with the page whose controls it drives.
+/// One check, registered with the page whose controls it drives. A check
+/// about the whole gallery has no page: it opens the pages it needs itself,
+/// and `--page` leaves it out.
 pub(crate) struct CheckCase {
     pub(crate) name: &'static str,
-    pub(crate) page: Page,
+    pub(crate) page: Option<Page>,
     pub(crate) run: CheckFn,
 }
 
@@ -24,12 +27,12 @@ pub(crate) struct CheckCase {
 /// for the later checks' pixel samples.
 macro_rules! case {
     ($name:literal, $page:ident, $f:path) => {
-        CheckCase { name: $name, page: Page::$page, run: |c| Box::pin($f(c)) }
+        CheckCase { name: $name, page: Some(Page::$page), run: |c| Box::pin($f(c)) }
     };
     ($name:literal, $page:ident, $f:path, away) => {
         CheckCase {
             name: $name,
-            page: Page::$page,
+            page: Some(Page::$page),
             run: |c| {
                 Box::pin(async move {
                     let check = $f(c).await;
@@ -43,7 +46,7 @@ macro_rules! case {
 /// A popover corner's check, one case per corner.
 macro_rules! corner {
     ($name:literal, $corner:literal) => {
-        CheckCase { name: $name, page: Page::Popover, run: |c| Box::pin(popover_corner(c, $corner)) }
+        CheckCase { name: $name, page: Some(Page::Popover), run: |c| Box::pin(popover_corner(c, $corner)) }
     };
 }
 
@@ -227,15 +230,15 @@ pub(crate) fn cases() -> Vec<CheckCase> {
         case!("message-scroller-page-up-reaches-the-top-row", Conversation, scroller_pages_up_to_the_top_row),
         case!("response-and-code-block-paint-every-block-kind", Response, response_paints),
         case!("response-texts-record-for-selection-and-a-drag-selects", Response, response_selects),
-        case!("code-block-copy-press-reports-the-text-and-keeps-focus", Response, code_block_copy_press),
+        case!("code-block-copy-press-reports-the-text-and-keeps-focus", CodeBlock, code_block_copy_press),
         case!("table-pieces-join-as-one-table", Response, table_pieces_join),
         case!("message-parts-line-up", Conversation, message_parts_line_up),
         case!("code-block-label-one-line", CodeBlock, code_block_label_one_line),
         case!("text-paints-inside-its-box", Breadcrumb, text_paints_inside_its_box),
         case!("prompt-reason-wraps", Conversation, prompt_reason_wraps),
         case!("tab-trigger-long-label-at-maximum-width", Tabs, tab_trigger_long_label_at_maximum_width),
-        case!("every-page-draws", Alert, every_page_draws),
-        case!("sidebar-item-opens-its-page", Alert, sidebar_item_opens_its_page),
+        CheckCase { name: "every-page-draws", page: None, run: |c| Box::pin(every_page_draws(c)) },
+        CheckCase { name: "sidebar-item-opens-its-page", page: None, run: |c| Box::pin(sidebar_item_opens_its_page(c)) },
     ]
 }
 
@@ -259,18 +262,15 @@ pub(crate) async fn every_page_draws(c: &mut Checker) -> Check {
 /// Windows.
 pub(crate) async fn sidebar_item_opens_its_page(c: &mut Checker) -> Check {
     c.open_page(Page::Alert).await?;
-    c.focus(&crate::nav::page_handle(Page::Kbd)).await?;
+    c.focus(&page_handle(Page::Kbd)).await?;
     c.key("enter").await?;
     c.key_up("enter").await?;
     ensure!(c.with(|gallery, _, _| gallery.page)? == Page::Kbd, "Enter on the Kbd item didn't open its page");
-    ensure!(c.recorded("nav-crumb").is_ok(), "the breadcrumb wasn't drawn on the opened page");
-    let records = c.with(|_, window, cx| brindle_ui::primitives::hit_targets(window, cx))?;
-    let Some(item) = records.iter().find(|record| record.name == "nav-item-button") else {
-        fail!("the sidebar's Button item recorded no bounds");
-    };
-    ensure!(!item.hidden, "the sidebar's Button item is scrolled out of view ({:?})", item.bounds);
-    let at = center(item.bounds);
+    ensure!(c.recorded(&crumb_name(Page::Kbd)).is_ok(), "the Kbd page's breadcrumb wasn't drawn after Enter");
+    let at = center(c.hit_target("nav-item-button")?);
     c.press(at).await?;
     ensure!(c.with(|gallery, _, _| gallery.page)? == Page::Button, "a press on the Button item didn't open its page");
+    ensure!(c.recorded(&crumb_name(Page::Button)).is_ok(), "the Button page's breadcrumb wasn't drawn after the press");
+    ensure!(c.recorded(&crumb_name(Page::Kbd)).is_err(), "the Kbd page's breadcrumb is still drawn after the press");
     Ok(())
 }

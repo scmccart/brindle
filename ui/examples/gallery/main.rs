@@ -216,7 +216,7 @@ impl Gallery {
             .collect();
         names.extend(
             [
-                "disabled", "icon-label", "behind", "open-dialog", "open-stubborn", "open-sticky", "open-command-dialog",
+                "disabled", "icon-label", "behind", "open-dialog", "open-stubborn", "open-sticky", "open-command-dialog", "context-opener",
                 "command-popover", "corner-0", "corner-1", "corner-2", "corner-3", "checkbox", "checkbox-off", "switch",
                 "switch-off", "airplane", "theme", "toggle", "toggle-off", "dropdown-trigger", "long-dropdown-trigger", "tabs-default",
                 "tabs-plain", "tabs-strip", "confirm-allow", "confirm-reject", "login-group", "login-submit",
@@ -551,6 +551,7 @@ impl Gallery {
             page,
             nav: SidebarState::default(),
             closed_groups: HashSet::new(),
+            viewport_width: window.viewport_size().width,
             _subscriptions: subscriptions,
         }
     }
@@ -705,6 +706,11 @@ impl Gallery {
             .child(format!("Command: {}", self.command_log.last().map_or("—", String::as_str)))
             .child(format!("Menu: {}", self.menu_log.last().map_or("—", String::as_str)))
             .child(format!("Tabs: {}", self.tab_log.last().map_or("—", String::as_str)))
+            .child(format!(
+                "Prompt: {}  Permission: {}",
+                self.prompt_log.last().map_or("—", String::as_str),
+                self.permission_log.last().map_or("—", String::as_str)
+            ))
             .child(format!("Hosts confirmed: {}", self.confirmed.borrow().join(", ")))
             .child(format!("Clicks: {}", if clicks.is_empty() { "—".to_string() } else { clicks.join(", ") }))
     }
@@ -722,7 +728,10 @@ impl FocusStops for Gallery {
     /// the selected page's.
     fn stops(&self, cx: &App) -> Vec<FocusHandle> {
         let mut stops = self.nav_stops();
-        stops.extend(self.page_stops(self.page, cx));
+        // An open sheet is modal: the page behind it has no stops.
+        if !self.nav_presentation().traps_focus() {
+            stops.extend(self.page_stops(self.page, cx));
+        }
         stops
     }
 }
@@ -730,6 +739,7 @@ impl FocusStops for Gallery {
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.ui_theme();
+        self.viewport_width = window.viewport_size().width;
         brindle_ui::primitives::clear_hit_targets(window, cx);
         let content = self.nav_layout(window, cx);
         // The scope's Tab binding is reached only from focus inside it, so

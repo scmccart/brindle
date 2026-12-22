@@ -505,28 +505,38 @@ impl Checker {
             .ok_or_else(|| Failure::Fail(format!("no painted bounds recorded for {name:?}")))
     }
 
-    /// The bounds of the control called `name` once it is in view: the
-    /// gallery is taller than the window, so a control below the fold
-    /// is scrolled to first. A press needs the control on screen; a
-    /// press below the window would hit nothing and pass for nothing.
-    pub(crate) async fn reveal(&mut self, name: &str) -> Result<Bounds<Pixels>, Failure> {
-        let in_view = |bounds: Bounds<Pixels>, viewport: gpui::Size<Pixels>| {
-            bounds.top() >= px(0.) && bounds.bottom() <= viewport.height
+    /// The bounds the primitives' hit targets recorded under `name` (a
+    /// control given `hit_name`), when it is drawn and not scrolled away.
+    pub(crate) fn hit_target(&mut self, name: &str) -> Result<Bounds<Pixels>, Failure> {
+        let records = self.with(|_, window, cx| brindle_ui::primitives::hit_targets(window, cx))?;
+        let Some(record) = records.iter().find(|record| record.name == name) else {
+            fail!("{name:?} recorded no hit-target bounds");
         };
+        ensure!(!record.hidden, "{name:?} is scrolled out of view ({:?})", record.bounds);
+        Ok(record.bounds)
+    }
+
+    /// The bounds of the control called `name` once it is in view: the
+    /// page scrolls under the inset's header, so a control is in view when
+    /// it lies inside the scrolling area, which the header and the window's
+    /// edge bound. A press needs the control on screen; a press below the
+    /// window, or on the header, would hit nothing and pass for nothing.
+    pub(crate) async fn reveal(&mut self, name: &str) -> Result<Bounds<Pixels>, Failure> {
+        let in_view = |bounds: Bounds<Pixels>, area: Bounds<Pixels>| bounds.top() >= area.top() && bounds.bottom() <= area.bottom();
         let bounds = self.recorded(name)?;
-        let viewport = self.viewport()?;
-        if in_view(bounds, viewport) {
+        let area = self.with(|gallery, _, _| gallery.scroll.bounds())?;
+        if in_view(bounds, area) {
             return Ok(bounds);
         }
         self.with(move |gallery, window, _| {
             let offset = gallery.scroll.offset();
-            gallery.scroll.set_offset(point(offset.x, offset.y - (bounds.top() - px(120.))));
+            gallery.scroll.set_offset(point(offset.x, offset.y - (bounds.top() - area.top() - px(24.))));
             window.refresh();
         })?;
         self.tick().await;
         self.tick().await;
         let bounds = self.recorded(name)?;
-        ensure!(in_view(bounds, viewport), "{name} is still out of view at {bounds:?} after scrolling");
+        ensure!(in_view(bounds, area), "{name} is still out of view at {bounds:?} after scrolling (in {area:?})");
         Ok(bounds)
     }
 
@@ -681,12 +691,16 @@ pub async fn run(window: WindowHandle<Gallery>, title: SharedString, only: Optio
         }
     };
     for case in crate::registry::cases() {
-        if only.is_some_and(|page| page != case.page) {
+        if only.is_some_and(|page| Some(page) != case.page) {
             continue;
         }
         // Each check finds its page open, as a press on its sidebar item
-        // leaves it.
-        let check = match c.open_page(case.page).await {
+        // leaves it; a check of the whole gallery opens its own.
+        let opened = match case.page {
+            Some(page) => c.open_page(page).await,
+            None => Ok(()),
+        };
+        let check = match opened {
             Ok(()) => (case.run)(&mut c).await,
             Err(failure) => Err(failure),
         };
@@ -805,7 +819,8 @@ pub(crate) async fn ring_paints(c: &mut Checker) -> Check {
             tabs += 1;
         }
         ensure!(c.modality()? == Modality::Keyboard, "tabbing to {what} left the pointer modality");
-        let bounds = c.reveal(name).await?;
+        // The Dark switch is in the sidebar, which doesn't scroll.
+        let bounds = if name == "theme" { c.recorded(name)? } else { c.reveal(name).await? };
         let at = point(bounds.center().x, bounds.top() - px(1.5));
         let shown = c.pixel(at).await?;
         ensure!(

@@ -43,6 +43,15 @@ impl Gallery {
             .gap_3()
             .child(heading("Context Menu", cx))
             .child(recorded(target, "context-target", &self.records))
+            // The control that has focus when the menu opens, to which it
+            // returns; its activations are counted, so an Enter that
+            // reaches it shows.
+            .child(div().flex().child(
+                Button::new("context-opener", "Has focus")
+                    .variant(ButtonVariant::Outline)
+                    .focus(&self.handle("context-opener"))
+                    .on_click(self.count("context-opener")),
+            ))
     }
 }
 
@@ -154,7 +163,8 @@ pub(crate) async fn context_menu_keys(c: &mut Checker) -> Check {
 /// item, tell the owner and close the menu; focus goes back to the
 /// button that had it, which the enter doesn't reach.
 pub(crate) async fn context_menu_enter_selects(c: &mut Checker) -> Check {
-    c.focus("open-dialog").await?;
+    c.focus("context-opener").await?;
+    let asked = c.clicks("context-opener")?;
     let before = menu_log(c)?.len();
     open_context_at(c, point(px(200.), px(40.))).await?;
     c.key("down").await?;
@@ -163,8 +173,8 @@ pub(crate) async fn context_menu_enter_selects(c: &mut Checker) -> Check {
     ensure!(c.layers()? == 0 && open_menu(c, Which::Context)?.is_none(), "enter didn't close the menu");
     let log = menu_log(c)?;
     ensure!(log[before..] == ["context:Move Tab Right"], "the owner heard {:?}", &log[before..]);
-    ensure!(c.focused_name("open-dialog")?, "focus didn't return to the button that had it");
-    ensure!(!c.with(|gallery, _, _| gallery.dialog.is_open())?, "the enter reached the button and opened the dialog");
+    ensure!(c.focused_name("context-opener")?, "focus didn't return to the button that had it");
+    ensure!(c.clicks("context-opener")? == asked, "the enter reached the button and activated it");
     Ok(())
 }
 
@@ -190,13 +200,13 @@ pub(crate) async fn context_menu_space_selects(c: &mut Checker) -> Check {
 /// The spec's scenario: Escape closes the menu and focus is where it
 /// was before; nothing is selected.
 pub(crate) async fn context_menu_escape(c: &mut Checker) -> Check {
-    c.focus("open-dialog").await?;
+    c.focus("context-opener").await?;
     let before = menu_log(c)?;
     open_context_at(c, point(px(200.), px(40.))).await?;
     c.key("down").await?;
     c.key("escape").await?;
     ensure!(c.layers()? == 0 && open_menu(c, Which::Context)?.is_none(), "escape didn't close the menu");
-    ensure!(c.focused_name("open-dialog")?, "focus isn't back on the button that had it");
+    ensure!(c.focused_name("context-opener")?, "focus isn't back on the button that had it");
     ensure!(menu_log(c)? == before, "escape selected {:?}", &menu_log(c)?[before.len()..]);
     Ok(())
 }
@@ -280,21 +290,25 @@ pub(crate) async fn context_menu_disabled_click(c: &mut Checker) -> Check {
 
 /// The spec's scenario: a press outside closes the menu and the button
 /// pressed isn't activated; focus goes back. A secondary press outside,
-/// on the menu's own target, closes it and opens nothing.
+/// on the menu's own target, closes it and opens nothing. The menu opens
+/// clear of the target and the button, so both presses are outside it.
 pub(crate) async fn context_menu_outside_press(c: &mut Checker) -> Check {
     let target = center(c.reveal("context-target").await?);
-    let behind = center(c.recorded("behind")?);
-    c.focus("open-dialog").await?;
-    open_context_at(c, point(px(200.), px(40.))).await?;
+    let behind = center(c.reveal("behind").await?);
+    let at = point(px(700.), px(450.));
+    c.focus("context-opener").await?;
+    open_context_at(c, at).await?;
+    let menu = menu_bounds(c, Which::Context)?;
+    ensure!(!menu.contains(&target) && !menu.contains(&behind), "the menu {menu:?} covers the target or the button");
     let clicks = c.clicks("behind")?;
     c.press(behind).await?;
     ensure!(c.layers()? == 0, "the outside press didn't close the menu");
     ensure!(c.clicks("behind")? == clicks, "the outside press clicked the button beneath");
-    ensure!(c.focused_name("open-dialog")?, "focus didn't return to the button that had it");
-    open_context_at(c, point(px(200.), px(40.))).await?;
+    ensure!(c.focused_name("context-opener")?, "focus didn't return to the button that had it");
+    open_context_at(c, at).await?;
     c.button_down(MouseButton::Right, target).await?;
     c.button_up(MouseButton::Right, target).await?;
     ensure!(c.layers()? == 0, "the secondary press outside left {} layers open (it reached the target)", c.layers()?);
-    ensure!(c.focused_name("open-dialog")?, "focus didn't return after the secondary press");
+    ensure!(c.focused_name("context-opener")?, "focus didn't return after the secondary press");
     Ok(())
 }

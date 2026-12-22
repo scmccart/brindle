@@ -134,6 +134,9 @@ pub struct Gallery {
     pub(crate) page: Page,
     pub(crate) nav: SidebarState,
     pub(crate) closed_groups: HashSet<Group>,
+    /// The window's width as last drawn: below 768px the sidebar is a sheet,
+    /// and what it draws decides the navigation's Tab stops.
+    pub(crate) viewport_width: Pixels,
     pub(crate) _subscriptions: Vec<Subscription>,
 }
 
