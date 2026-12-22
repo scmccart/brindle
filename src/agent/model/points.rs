@@ -273,7 +273,9 @@ impl ChatModel {
         let agent = AgentNow { ready: super::suggestion::agent_ready(self.session.phase()), manages: self.manages };
         let waiting = match self.session.slot() {
             crate::agent::transcript::Slot::Empty => false,
-            crate::agent::transcript::Slot::Waiting { .. } | crate::agent::transcript::Slot::Held { .. } => true,
+            crate::agent::transcript::Slot::Waiting { .. }
+            | crate::agent::transcript::Slot::Held { .. }
+            | crate::agent::transcript::Slot::Sending { .. } => true,
         };
         let managing = self.rewinding() || self.clearing() || self.forking();
         let turn = TurnNow { running: self.turn_running(), waiting, managing };

@@ -131,7 +131,9 @@ pub enum Taken {
 pub fn taken(prompt: &PromptSent, entries: &[(EntryId, Entry)], window: Option<Window>, slot: &Slot) -> Taken {
     let kept = crate::agent::transcript::clean(&prompt.text);
     let queued = match slot {
-        Slot::Waiting { text, attachments } | Slot::Held { text, attachments, .. } => {
+        Slot::Waiting { text, attachments }
+        | Slot::Held { text, attachments, .. }
+        | Slot::Sending { text, attachments, .. } => {
             *text == kept && same_attachments(&prompt.attachments, attachments)
         }
         Slot::Empty => false,

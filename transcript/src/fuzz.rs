@@ -473,20 +473,26 @@ fn locations(rng: &mut XorShift) -> Vec<Location> {
 }
 
 fn slot(rng: &mut XorShift) -> Slot {
-    match rng.below(3) {
+    match rng.below(4) {
         0 => Slot::Empty,
         1 => Slot::Waiting {
             text: text(rng),
             attachments: attachments(rng),
         },
+        2 => Slot::Sending {
+            text: text(rng),
+            attachments: attachments(rng),
+            how: if rng.chance(2) { SendingHow::Steering } else { SendingHow::Stopping },
+        },
         _ => Slot::Held {
             text: text(rng),
-            reason: match rng.below(6) {
+            reason: match rng.below(7) {
                 0 => HoldReason::Cancelled,
                 1 => HoldReason::Failed,
                 2 => HoldReason::Stopped { stop: stop(rng) },
                 3 => HoldReason::LoginRequired,
                 4 => HoldReason::AgentStopped,
+                5 => HoldReason::Unconfirmed,
                 _ => HoldReason::OutputLost,
             },
             attachments: attachments(rng),
@@ -643,6 +649,7 @@ fn agent(rng: &mut XorShift) -> AgentState {
         1 => AgentState::Ready {
             name: rng.chance(2).then(|| text(rng)),
             version: rng.chance(2).then(|| text(rng)),
+            steering: rng.chance(2),
         },
         2 => AgentState::LoginRequired {
             message: text(rng),

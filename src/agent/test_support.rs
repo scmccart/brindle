@@ -649,7 +649,7 @@ pub fn settle(cx: &TestAppContext) {
 }
 
 pub fn ready() -> Event {
-    Event::Agent { state: AgentState::Ready { name: Some("Fake Agent".into()), version: None } }
+    Event::Agent { state: AgentState::Ready { name: Some("Fake Agent".into()), version: None, steering: false } }
 }
 
 pub fn added(id: u64, entry: Entry) -> Event {

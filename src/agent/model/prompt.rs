@@ -373,12 +373,12 @@ impl ChatModel {
                 }
                 PromptStatus::Starting => match self.session.slot() {
                     Slot::Empty => None,
-                    Slot::Waiting { .. } | Slot::Held { .. } => Some(Why::AlreadyQueued),
+                    Slot::Waiting { .. } | Slot::Held { .. } | Slot::Sending { .. } => Some(Why::AlreadyQueued),
                 },
                 PromptStatus::Submitted | PromptStatus::Sending { .. } => Some(Why::InFlight),
                 PromptStatus::Streaming => match self.session.slot() {
                     Slot::Empty => None,
-                    Slot::Waiting { .. } | Slot::Held { .. } => Some(Why::AlreadyQueued),
+                    Slot::Waiting { .. } | Slot::Held { .. } | Slot::Sending { .. } => Some(Why::AlreadyQueued),
                 },
                 PromptStatus::Ready => None,
             }
@@ -627,7 +627,7 @@ mod tests {
     fn an_early_prompt_is_handed_only_when_everything_allows() {
         let launch = Early::Launch(FirstPrompt::new("hi".to_string()).unwrap());
         let typed = Early::Typed("hi".into());
-        let ready = AgentPhase::Live(AgentState::Ready { name: None, version: None });
+        let ready = AgentPhase::Live(AgentState::Ready { name: None, version: None, steering: false });
         let starting = AgentPhase::Live(AgentState::starting());
         let at = |handle, link, life, phase| Handover { handle, link, life, phase };
         fn all(phase: &AgentPhase) -> Handover<'_> {

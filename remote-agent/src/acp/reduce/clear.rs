@@ -181,7 +181,7 @@ impl Step<'_> {
             .map_or_else(|| self.s.cwd.clone(), |conversation| conversation.cwd.clone());
         let waiting = match self.s.transcript.slot() {
             Slot::Waiting { text, attachments } => Some((text.clone(), attachments.clone())),
-            Slot::Empty | Slot::Held { .. } => None,
+            Slot::Empty | Slot::Held { .. } | Slot::Sending { .. } => None,
         };
         let next = self.s.transcript.next_id();
         if next > EntryId::FIRST {

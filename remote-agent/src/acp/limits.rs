@@ -2568,7 +2568,7 @@ mod tests {
                     let command = match (waiting, s.transcript().slot()) {
                         (Some((entry, option)), _) => Command::Answer { entry, option },
                         (None, Slot::Held { .. }) => Command::Unqueue,
-                        (None, Slot::Empty | Slot::Waiting { .. }) => Command::prompt(text),
+                        (None, Slot::Empty | Slot::Waiting { .. } | Slot::Sending { .. }) => Command::prompt(text),
                     };
                     match question {
                         Some((entry, values)) => {
@@ -2787,7 +2787,9 @@ mod tests {
                 let command = match (waiting, s.transcript().slot()) {
                     (Some((entry, option)), _) => Command::Answer { entry, option },
                     (None, Slot::Held { .. }) => Command::Unqueue,
-                    (None, Slot::Empty | Slot::Waiting { .. }) => Command::prompt(format!("p{at}")),
+                    (None, Slot::Empty | Slot::Waiting { .. } | Slot::Sending { .. }) => {
+                        Command::prompt(format!("p{at}"))
+                    }
                 };
                 step(&mut s, Input::Command(command), now)
             } else {

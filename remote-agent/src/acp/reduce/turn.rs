@@ -76,7 +76,7 @@ impl Step<'_> {
         let ready = self.readiness().is_ok();
         let waiting = match self.s.transcript.slot() {
             Slot::Waiting { text, attachments } => Some((text.clone(), attachments.clone())),
-            Slot::Empty | Slot::Held { .. } => None,
+            Slot::Empty | Slot::Held { .. } | Slot::Sending { .. } => None,
         };
         // A clear waiting for this end keeps a waiting prompt for the new
         // conversation (`agents-clear-rename`, decision 3).
@@ -186,7 +186,7 @@ impl Step<'_> {
                 self.mark(Moment::QueueChanged);
                 Ok(())
             }
-            Slot::Waiting { .. } | Slot::Held { .. } => Err(Refused::AlreadyQueued),
+            Slot::Waiting { .. } | Slot::Held { .. } | Slot::Sending { .. } => Err(Refused::AlreadyQueued),
         }
     }
 
@@ -222,7 +222,7 @@ impl Step<'_> {
         }
         match self.s.transcript.slot() {
             Slot::Empty => {}
-            Slot::Waiting { .. } | Slot::Held { .. } => return Err(Refused::AlreadyQueued),
+            Slot::Waiting { .. } | Slot::Held { .. } | Slot::Sending { .. } => return Err(Refused::AlreadyQueued),
         }
         self.send_prompt(text, attachments);
         Ok(())
@@ -231,7 +231,7 @@ impl Step<'_> {
     pub(super) fn unqueue(&mut self) -> Result<(), Refused> {
         match self.s.transcript.slot() {
             Slot::Empty => Err(Refused::NothingQueued),
-            Slot::Waiting { .. } | Slot::Held { .. } => {
+            Slot::Waiting { .. } | Slot::Held { .. } | Slot::Sending { .. } => {
                 self.emit(Event::Queue { slot: Slot::Empty });
                 self.mark(Moment::QueueChanged);
                 Ok(())

@@ -12,7 +12,7 @@ fn an_agent_session_runs_a_turn_through_the_core() {
     let log = client.transcript_until(id, "is ready", ready);
     assert_eq!(
         *log.agent(),
-        AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()) }
+        AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()), steering: false }
     );
     client.prompt(id, "hi").unwrap();
     let log = client.transcript_until(id, "has the turn's end", ended(1));

@@ -58,6 +58,7 @@ pub fn hold_words(reason: &HoldReason) -> String {
         HoldReason::LoginRequired => "the agent needs a login".into(),
         HoldReason::AgentStopped => "the agent stopped".into(),
         HoldReason::OutputLost => "output was lost while the terminal server restarted".into(),
+        HoldReason::Unconfirmed => "the agent may have received it".into(),
     }
 }
 
@@ -70,6 +71,7 @@ pub(super) fn hold_word(reason: &HoldReason) -> String {
         HoldReason::LoginRequired => "login-required".into(),
         HoldReason::AgentStopped => "agent-stopped".into(),
         HoldReason::OutputLost => "output-lost".into(),
+        HoldReason::Unconfirmed => "unconfirmed".into(),
     }
 }
 
@@ -120,6 +122,12 @@ pub fn queue_row(slot: &Slot, phase: &AgentPhase, life: SessionLife) -> QueueRow
         Slot::Waiting { text, attachments } => {
             QueueRow::Waiting { text: text.clone().into(), attachments: attachments.len() }
         }
+        // Nothing asks for it yet, so it reads as queued; its own row comes
+        // with the button (OpenSpec change
+        // `agents-prompt-ghost-text-send-now`, task 4.2).
+        Slot::Sending { text, attachments, how: _ } => {
+            QueueRow::Waiting { text: text.clone().into(), attachments: attachments.len() }
+        }
         Slot::Held { text, reason, attachments } => QueueRow::Held {
             text: text.clone().into(),
             attachments: attachments.len(),
@@ -138,7 +146,7 @@ impl ChatModel {
         let session = &self.session;
         match (session.slot(), self.early.launch_text()) {
             (Slot::Empty, Some(text)) => QueueRow::Waiting { text: text.to_string().into(), attachments: 0 },
-            (Slot::Empty | Slot::Waiting { .. } | Slot::Held { .. }, _) => {
+            (Slot::Empty | Slot::Waiting { .. } | Slot::Held { .. } | Slot::Sending { .. }, _) => {
                 let mut row = queue_row(session.slot(), session.phase(), session.life());
                 // A prompt held by a turn refused at a limit says which
                 // (OpenSpec change `agents-quota-status`, decision 5); no
@@ -211,7 +219,7 @@ impl ChatModel {
     pub fn unqueue(&mut self) -> Unqueue {
         match self.session.slot() {
             Slot::Empty => return Unqueue::Nothing,
-            Slot::Waiting { .. } | Slot::Held { .. } => {}
+            Slot::Waiting { .. } | Slot::Held { .. } | Slot::Sending { .. } => {}
         }
         let gone = self.session.life() == SessionLife::Ended || matches!(self.session.phase(), AgentPhase::Lost { .. });
         if gone {
@@ -246,11 +254,11 @@ impl ChatModel {
         (turn || agent_turn) && self.can_send()
     }
 
-    /// `copy_queued_prompt`: the slot's text, waiting or held.
+    /// `copy_queued_prompt`: the slot's text, whatever it waits for.
     pub fn queued_text(&self) -> Option<&str> {
         match self.session.slot() {
             Slot::Empty => None,
-            Slot::Waiting { text, .. } | Slot::Held { text, .. } => Some(text),
+            Slot::Waiting { text, .. } | Slot::Held { text, .. } | Slot::Sending { text, .. } => Some(text),
         }
     }
 }
@@ -298,7 +306,9 @@ mod tests {
             "the agent needs a login",
             "the agent stopped",
             "output was lost while the terminal server restarted",
+            "the agent may have received it",
         ];
+        assert_eq!(EVERY_HOLD.len(), words.len());
         for (reason, words) in EVERY_HOLD.iter().zip(words) {
             assert_eq!(hold_words(reason), words);
         }
@@ -376,7 +386,7 @@ mod tests {
     fn the_queue_row_counts_its_prompts_attachments() {
         use crate::agent::transcript::{Attachment, AttachmentId};
         let kept = |id| Attachment::Text { id: AttachmentId(id), name: "out".into(), bytes: 2 };
-        let phase = AgentPhase::Live(AgentState::Ready { name: None, version: None });
+        let phase = AgentPhase::Live(AgentState::Ready { name: None, version: None, steering: false });
         let waiting = Slot::Waiting { text: "next".into(), attachments: vec![kept(1), kept(2)] };
         let row = queue_row(&waiting, &phase, SessionLife::Open);
         assert_eq!(row, QueueRow::Waiting { text: "next".into(), attachments: 2 });

@@ -28,7 +28,7 @@ use brindle_transcript::{
     AgentState, StartStage, Attachment, Citation, OptionDefault, AttachmentId, ImageType, ContextUsage, Continuation, Conversation, DiffLine, Entry, EntryId, Event, Exit, FileChange,
     FileOp, HoldReason, Hunk, Location, LoginKind, LoginMethod, NoticeLevel, NoticeWeight, OptionCategory,
     ItemStatus, OptionChoice, OptionControl, Output, PermissionKind, PermissionOption,
-    PermissionOutcome, Plan, PlanBody, PlanItem, Priority, SessionOption, SlashCommand, Slot, StopReason, ToolItem, ToolKind, ToolStatus, TurnState,
+    PermissionOutcome, Plan, PlanBody, PlanItem, Priority, SendingHow, SessionOption, SlashCommand, Slot, StopReason, ToolItem, ToolKind, ToolStatus, TurnState,
 };
 use brindle_transcript::{AccountKind, Billing, Cost, Login, SessionDetails, SpentCost};
 use brindle_transcript::{
@@ -132,9 +132,10 @@ forms!(notice_weight_form, NOTICE_WEIGHT_FORMS, NoticeWeight, "NoticeWeight::": 
 forms!(permission_kind_form, PERMISSION_KIND_FORMS, PermissionKind, "PermissionKind::":
     AllowOnce, AllowAlways, RejectOnce, RejectAlways);
 forms!(outcome_form, OUTCOME_FORMS, PermissionOutcome, "PermissionOutcome::": Selected, Cancelled);
-forms!(slot_form, SLOT_FORMS, Slot, "Slot::": Empty, Waiting, Held);
+forms!(slot_form, SLOT_FORMS, Slot, "Slot::": Empty, Waiting, Held, Sending);
+forms!(sending_form, SENDING_FORMS, SendingHow, "SendingHow::": Steering, Stopping);
 forms!(hold_form, HOLD_FORMS, HoldReason, "HoldReason::":
-    Cancelled, Failed, Stopped, LoginRequired, AgentStopped, OutputLost);
+    Cancelled, Failed, Stopped, LoginRequired, AgentStopped, OutputLost, Unconfirmed);
 forms!(turn_form, TURN_FORMS, TurnState, "TurnState::":
     Idle, Working, Blocked, Cancelling, Ended, Failed);
 forms!(stop_form, STOP_FORMS, StopReason, "StopReason::":
@@ -169,6 +170,7 @@ fn expected_forms() -> Vec<&'static str> {
         PERMISSION_KIND_FORMS,
         OUTCOME_FORMS,
         SLOT_FORMS,
+        SENDING_FORMS,
         HOLD_FORMS,
         TURN_FORMS,
         AGENT_TURN_FORMS,
@@ -342,6 +344,9 @@ fn forms(event: &Event) -> Vec<&'static str> {
                 if let HoldReason::Stopped { stop } = reason {
                     stop_forms(stop, &mut forms);
                 }
+            }
+            if let Slot::Sending { how, .. } = slot {
+                forms.push(sending_form(how));
             }
         }
         Event::Turn { state } => {
@@ -856,6 +861,25 @@ fn fixtures() -> Vec<(&'static str, Event)> {
         ("queue-held-login-required", held(HoldReason::LoginRequired)),
         ("queue-held-agent-stopped", held(HoldReason::AgentStopped)),
         ("queue-held-output-lost", held(HoldReason::OutputLost)),
+        // OpenSpec change `agents-prompt-ghost-text-send-now`: a prompt
+        // being sent now, both ways, and one the agent may have.
+        ("queue-held-unconfirmed", held(HoldReason::Unconfirmed)),
+        (
+            "queue-sending-steering-attachments",
+            Event::Queue {
+                slot: Slot::Sending {
+                    text: "and then the tests".into(),
+                    attachments: attachments(),
+                    how: SendingHow::Steering,
+                },
+            },
+        ),
+        (
+            "queue-sending-stopping",
+            Event::Queue {
+                slot: Slot::sending("and then the tests", SendingHow::Stopping),
+            },
+        ),
         ("agent-turn-idle", Event::AgentTurn { state: AgentTurn::Idle }),
         ("agent-turn-running", Event::AgentTurn { state: AgentTurn::Running }),
         ("agent-turn-stopping", Event::AgentTurn { state: AgentTurn::Stopping }),
@@ -904,6 +928,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
             agent(AgentState::Ready {
                 name: Some("fake-acp-agent".into()),
                 version: Some("1.0.0".into()),
+                steering: false,
             }),
         ),
         (
@@ -911,6 +936,17 @@ fn fixtures() -> Vec<(&'static str, Event)> {
             agent(AgentState::Ready {
                 name: None,
                 version: None,
+                steering: false,
+            }),
+        ),
+        // OpenSpec change `agents-prompt-ghost-text-send-now`: an agent
+        // that takes a message into its running turn.
+        (
+            "agent-ready-steering",
+            agent(AgentState::Ready {
+                name: Some("fake-acp-agent".into()),
+                version: Some("1.0.0".into()),
+                steering: true,
             }),
         ),
         (

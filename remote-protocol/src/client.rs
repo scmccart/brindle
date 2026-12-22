@@ -58,7 +58,8 @@
 //! |   78 | `USAGE`         | client → core | `req, since?, until?, conversations?` (protocol 4)             |
 //! |   79 | `GIT_STATUS`    | client → core | `req, dir` (protocol 4)                                        |
 //! |   81 | `QUOTA_READ`    | client → core | `req, session?, readers?: [{profile, program, env}]` (protocol 4) |
-//! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?, usage?, manage?, background?, quota?, git?, home?` |
+//! |   82 | `AGENT_SEND_NOW` | client → core | `req, session` (protocol 4)                                  |
+//! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?, usage?, manage?, background?, quota?, git?, home?, send_now?` |
 //! |   33 | `ERROR`         | core → client | `req?, session?, message`                                      |
 //! |   34 | `SPAWNED`       | core → client | `req, session, pid, key?`                                      |
 //! |   35 | `EXIT`          | core → client | `session, code?`                                               |
@@ -390,6 +391,22 @@
 //!   character (one that turns the text's direction included) as not said,
 //!   as it does a core's from before it. It is said anew on every
 //!   connection.
+//! - Sending a waiting prompt now (OpenSpec change
+//!   `agents-prompt-ghost-text-send-now`, its design decision 7, amending
+//!   the released protocol 4 in place, the user's decision as its only
+//!   consumer): a core that takes `AGENT_SEND_NOW` says so with
+//!   `WELCOME`'s `send_now`, set only on a connection that negotiated 4,
+//!   and a client sends it only to such a core. `AGENT_SEND_NOW` → `OK` or
+//!   `ERROR` asks that the prompt waiting in the queue slot go before the
+//!   running turn ends. The core chooses how: into the turn when the agent
+//!   takes messages there (its ready state's `steering`), else by stopping
+//!   the turn and sending the prompt at its end. `OK` means the slot moved
+//!   (to `sending`, or the prompt was sent, as nothing ran), and what the
+//!   agent then says arrives as transcript events. It is refused, with the
+//!   reason, with no waiting prompt or while the agent isn't ready; only
+//!   the client that has the session attached may send it. The transcript
+//!   gains the slot `sending`, the hold reason `unconfirmed`, and the ready
+//!   state's `steering`, which this crate carries without reading.
 //! - Managing conversations (OpenSpec change
 //!   `agents-air-session-management`, its design decision 13, amending
 //!   protocol 4 in place before it shipped): a core that takes the four
@@ -551,6 +568,9 @@ pub const MSG_GIT_STATUS: u8 = 79;
 /// has `quota`: the first client number free after the designed changes'
 /// claims (79 and 80).
 pub const MSG_QUOTA_READ: u8 = 81;
+/// Protocol 4 (`agents-prompt-ghost-text-send-now`), sent only to a core
+/// whose `WELCOME` has `send_now`.
+pub const MSG_AGENT_SEND_NOW: u8 = 82;
 /// Protocol 4 (`agents-air-session-management`), sent only to a core whose
 /// `WELCOME` has `manage`, as are the next three.
 pub const MSG_AGENT_REWIND: u8 = 70;
@@ -682,6 +702,11 @@ pub struct Welcome {
     /// only on a connection that negotiated 4.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<String>,
+    /// The core takes `AGENT_SEND_NOW` (protocol 4, OpenSpec change
+    /// `agents-prompt-ghost-text-send-now`); set only on a connection that
+    /// negotiated 4.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub send_now: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2301,7 +2326,7 @@ pub struct AgentPermission {
 }
 
 /// A request about an agent session with nothing but its ids:
-/// `AGENT_UNQUEUE` and `AGENT_RESEND` (protocol 4).
+/// `AGENT_UNQUEUE`, `AGENT_RESEND` and `AGENT_SEND_NOW` (protocol 4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentRequest {
     pub req: RequestId,
@@ -2668,6 +2693,9 @@ pub enum ToCore {
     AgentUnqueue(AgentRequest),
     /// Protocol 4: send a held prompt again.
     AgentResend(AgentRequest),
+    /// Protocol 4, to a core that offers it: send the waiting prompt before
+    /// the running turn ends.
+    AgentSendNow(AgentRequest),
     /// Protocol 4: run an ended agent again to continue its conversation.
     AgentRestart(AgentRestart),
     /// Protocol 4: log in an agent that needs a login.
@@ -2752,6 +2780,7 @@ impl ToCore {
             Self::AgentPermission(m) => wire::json(MSG_AGENT_PERMISSION, m),
             Self::AgentUnqueue(m) => wire::json(MSG_AGENT_UNQUEUE, m),
             Self::AgentResend(m) => wire::json(MSG_AGENT_RESEND, m),
+            Self::AgentSendNow(m) => wire::json(MSG_AGENT_SEND_NOW, m),
             Self::AgentRestart(m) => wire::json(MSG_AGENT_RESTART, m),
             Self::AgentLogin(m) => wire::json(MSG_AGENT_LOGIN, m),
             Self::AgentFetch(m) => wire::json(MSG_AGENT_FETCH, m),
@@ -2806,6 +2835,7 @@ impl ToCore {
             }
             MSG_AGENT_UNQUEUE => Self::AgentUnqueue(wire::from_json("AGENT_UNQUEUE", frame)?),
             MSG_AGENT_RESEND => Self::AgentResend(wire::from_json("AGENT_RESEND", frame)?),
+            MSG_AGENT_SEND_NOW => Self::AgentSendNow(wire::from_json("AGENT_SEND_NOW", frame)?),
             MSG_AGENT_RESTART => Self::AgentRestart(wire::from_json("AGENT_RESTART", frame)?),
             MSG_AGENT_LOGIN => Self::AgentLogin(wire::from_json("AGENT_LOGIN", frame)?),
             MSG_AGENT_FETCH => Self::AgentFetch(wire::from_json("AGENT_FETCH", frame)?),
@@ -3214,6 +3244,10 @@ pub(crate) mod samples {
                 req: 14,
                 session: 9,
             }),
+            ToCore::AgentSendNow(AgentRequest {
+                req: 15,
+                session: 9,
+            }),
             ToCore::AgentRestart(AgentRestart {
                 req: 16,
                 session: 9,
@@ -3502,6 +3536,7 @@ pub(crate) mod samples {
                 quota: false,
                 git: false,
                 home: None,
+                send_now: false,
             }),
             ToClient::Welcome(Welcome {
                 protocol: 4,
@@ -3518,6 +3553,7 @@ pub(crate) mod samples {
                 quota: true,
                 git: true,
                 home: Some("/home/u".into()),
+                send_now: true,
             }),
             ToClient::Error(ErrorMessage {
                 req: Some(2),
@@ -3845,7 +3881,7 @@ mod tests {
             .chain([MSG_AGENT_RETRY, MSG_AGENT_CLEAR, MSG_AGENT_REPLY, MSG_USAGE])
             .chain(MSG_AGENT_REWIND..=MSG_AGENT_RENAME)
             .chain(MSG_AGENT_WATCH..=MSG_AGENT_GOAL)
-            .chain([MSG_GIT_STATUS, MSG_QUOTA_READ])
+            .chain([MSG_GIT_STATUS, MSG_QUOTA_READ, MSG_AGENT_SEND_NOW])
         {
             assert!(types.contains(&expected), "no sample of type {expected}");
         }
@@ -4231,6 +4267,7 @@ mod tests {
             MSG_FIND_DIRS,
             MSG_USAGE,
             MSG_GIT_STATUS,
+            MSG_AGENT_SEND_NOW,
             MSG_AGENT_REWIND,
             MSG_AGENT_RENAME,
             MSG_AGENT_WATCH,
@@ -4778,6 +4815,7 @@ mod tests {
             quota: false,
             git: false,
             home: None,
+            send_now: false,
         };
         assert_eq!(
             ToClient::Welcome(welcome(false)).encode().unwrap().payload,
@@ -4861,6 +4899,19 @@ mod tests {
         );
         assert_eq!(ToClient::decode(&at_home.encode().unwrap()).unwrap(), at_home);
         assert!(matches!(ToClient::decode(&old).unwrap(), ToClient::Welcome(Welcome { home: None, .. })));
+        // `send_now` (`agents-prompt-ghost-text-send-now`) is left out when
+        // false, and a core from before it takes none.
+        let sending = ToClient::Welcome(Welcome { send_now: true, ..welcome(false) }).encode().unwrap();
+        assert_eq!(
+            sending.payload,
+            br#"{"protocol":4,"core_version":"0.4.0","core_build":"b","pid":1,"holder_protocols":[3],"send_now":true}"#
+        );
+        assert!(matches!(ToClient::decode(&old).unwrap(), ToClient::Welcome(Welcome { send_now: false, .. })));
+        let ask = ToCore::AgentSendNow(AgentRequest { req: 4, session: 5 }).encode().unwrap();
+        assert_eq!((ask.msg_type, &ask.payload[..]), (82, &br#"{"req":4,"session":5}"#[..]));
+        for payload in [&br#"{"req":4}"#[..], br#"{"session":5}"#, br#"{"req":-1,"session":5}"#, b"[]"] {
+            assert!(ToCore::decode(&Frame::new(MSG_AGENT_SEND_NOW, payload.to_vec()).unwrap()).is_err());
+        }
         assert_eq!(
             ToCore::QuotaRead(QuotaRead { req: 4, ..Default::default() }).encode().unwrap().payload,
             br#"{"req":4}"#

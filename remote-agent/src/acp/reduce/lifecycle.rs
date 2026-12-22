@@ -1159,6 +1159,7 @@ impl Step<'_> {
         self.agent(AgentState::Ready {
             name: greeting.name,
             version: greeting.version,
+            steering: false,
         });
         self.mark(Moment::Started);
         // A continued conversation shows its limits before its first
@@ -1176,7 +1177,7 @@ impl Step<'_> {
     /// its name and version, and what its conversation offers.
     pub(super) fn greeting_now(&self) -> Greeting {
         let (name, version) = match self.s.transcript.agent() {
-            AgentState::Ready { name, version } => (name.clone(), version.clone()),
+            AgentState::Ready { name, version, .. } => (name.clone(), version.clone()),
             AgentState::Starting { .. }
             | AgentState::LoginRequired { .. }
             | AgentState::LoggingIn { .. }
@@ -1282,7 +1283,8 @@ mod tests {
             AgentState::Ready {
                 // The readable title (`agents-session-title` decision 4).
                 name: Some("Fake".into()),
-                version: Some("1.0".into())
+                version: Some("1.0".into()),
+                steering: false
             }
         );
         assert_eq!(out.checkpoint, Some(Moment::Started));
@@ -1858,7 +1860,8 @@ mod tests {
             *agent.agent_state(),
             AgentState::Ready {
                 name: Some("fake".into()),
-                version: Some("2.0".into())
+                version: Some("2.0".into()),
+                steering: false
             }
         );
         assert_eq!(*agent.s.phase(), Phase::Ready { session: "s1".into() });

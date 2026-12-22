@@ -1442,6 +1442,9 @@ mod tests {
                     stop: StopReason::MaxTokens,
                 },
             ),
+            Slot::held("unsure", HoldReason::Unconfirmed),
+            Slot::sending("steered", SendingHow::Steering),
+            Slot::sending("stopping", SendingHow::Stopping),
         ];
         for from in &slots {
             for to in &slots {

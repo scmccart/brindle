@@ -433,7 +433,8 @@ mod tests {
             *agent.agent_state(),
             AgentState::Ready {
                 name: Some("fake".into()),
-                version: Some("2.0".into())
+                version: Some("2.0".into()),
+                steering: false
             }
         );
         assert_eq!(agent.turn("hi"), 5);
@@ -514,7 +515,8 @@ mod tests {
             *agent.agent_state(),
             AgentState::Ready {
                 name: Some("fake".into()),
-                version: Some("2.0".into())
+                version: Some("2.0".into()),
+                steering: false
             }
         );
         // The next prompt goes to the same session.

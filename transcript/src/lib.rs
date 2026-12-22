@@ -97,7 +97,7 @@ pub use event::{
     NoticeLevel, NoticeWeight, OptionCategory, OptionChoice, OptionControl, PLAN_ITEM_TEXT, PLAN_TEXT,
     PLANS_LIMIT, PermissionKind, PermissionOption, PermissionOutcome, Plan, PlanBody, PlanItem,
     Priority, RAW_LIMIT,
-    SIGNAL_RESERVE, SessionDetails, SessionOption, SlashCommand, Slot, StopReason, TEXT_CHUNK, ToolItem, ToolKind,
+    SIGNAL_RESERVE, SendingHow, SessionDetails, SessionOption, SlashCommand, Slot, StopReason, TEXT_CHUNK, ToolItem, ToolKind,
     ToolStatus, TurnState, clean, cleaned_len, item_pieces,
     ChoiceEfforts, CompactionFacts, CompactionStatus, CompactionTrigger, Failure, FailureAction,
     FailureCategory, ModeKind, Severity, SkillMark, ToolHint,

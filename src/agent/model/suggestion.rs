@@ -76,7 +76,7 @@ mod tests {
     use crate::agent::transcript::{HoldReason, StopReason};
 
     fn ready() -> AgentPhase {
-        AgentPhase::Live(AgentState::Ready { name: None, version: None })
+        AgentPhase::Live(AgentState::Ready { name: None, version: None, steering: false })
     }
 
     fn shown(turn: &TurnState, agent: &AgentPhase, slot: &QueueRow, setting: Suggestions) -> Option<String> {

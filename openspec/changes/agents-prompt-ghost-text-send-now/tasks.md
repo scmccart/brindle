@@ -8,8 +8,8 @@ Never run `cargo fmt`. No `_ =>` arm on a Brindle enum. Agents never run a real 
 
 ## 1. Shared contracts
 
-- [ ] 1.1 Add `Slot::Sending {text, attachments, how}` with closed `SendingHow::{Steering, Stopping}`, `HoldReason::Unconfirmed`, and the agent state's optional `steering` to `brindle-transcript`, with fold and round-trip tests. Verify: `cargo test -p brindle-transcript`.
-- [ ] 1.2 Add `AGENT_SEND_NOW` and `Welcome::send_now` to `brindle-remote-protocol`, with transcripts (old-client variant included), fuzz cases, and the module doc. Verify: `cargo test -p brindle-remote-protocol`.
+- [x] 1.1 Add `Slot::Sending {text, attachments, how}` with closed `SendingHow::{Steering, Stopping}`, `HoldReason::Unconfirmed`, and the agent state's optional `steering` to `brindle-transcript`, with fold and round-trip tests. Verify: `cargo test -p brindle-transcript`.
+- [x] 1.2 Add `AGENT_SEND_NOW` and `Welcome::send_now` to `brindle-remote-protocol`, with transcripts (old-client variant included), fuzz cases, and the module doc. Verify: `cargo test -p brindle-remote-protocol`.
 
 ## 2. The terminal server
 

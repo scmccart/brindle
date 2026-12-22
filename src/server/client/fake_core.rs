@@ -84,6 +84,7 @@ impl FakeCore {
                 quota: false,
                 git: false,
                 home: None,
+                send_now: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             while let Ok(Some(frame)) = Frame::read_from_or_eof(&mut stream) {

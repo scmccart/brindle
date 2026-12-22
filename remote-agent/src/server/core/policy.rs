@@ -1017,6 +1017,9 @@ pub(super) enum AgentRequest {
     Permission,
     Unqueue,
     Resend,
+    /// `AGENT_SEND_NOW` (OpenSpec change
+    /// `agents-prompt-ghost-text-send-now`).
+    SendNow,
     Restart,
     Login,
     Fetch,
@@ -1077,6 +1080,7 @@ impl AgentRequest {
             Self::Permission => "AGENT_PERMISSION",
             Self::Unqueue => "AGENT_UNQUEUE",
             Self::Resend => "AGENT_RESEND",
+            Self::SendNow => "AGENT_SEND_NOW",
             Self::Restart => "AGENT_RESTART",
             Self::Login => "AGENT_LOGIN",
             Self::Fetch => "AGENT_FETCH",
@@ -1176,6 +1180,9 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
         }
         ToCore::AgentResend(request) => {
             gated(AgentRequest::Resend, Some(request.req), Some(request.session))
+        }
+        ToCore::AgentSendNow(request) => {
+            gated(AgentRequest::SendNow, Some(request.req), Some(request.session))
         }
         ToCore::AgentRestart(restart) => {
             gated(AgentRequest::Restart, Some(restart.req), Some(restart.session))
@@ -3396,6 +3403,7 @@ mod tests {
             (AgentRequest::Permission, "AGENT_PERMISSION needs client protocol 4"),
             (AgentRequest::Unqueue, "AGENT_UNQUEUE needs client protocol 4"),
             (AgentRequest::Resend, "AGENT_RESEND needs client protocol 4"),
+            (AgentRequest::SendNow, "AGENT_SEND_NOW needs client protocol 4"),
             (AgentRequest::Restart, "AGENT_RESTART needs client protocol 4"),
             (AgentRequest::Login, "AGENT_LOGIN needs client protocol 4"),
             (AgentRequest::Fetch, "AGENT_FETCH needs client protocol 4"),
@@ -3638,7 +3646,8 @@ mod tests {
                 Some(9),
             ),
             (ToCore::AgentUnqueue(request.clone()), AgentRequest::Unqueue, Some(5), Some(9)),
-            (ToCore::AgentResend(request), AgentRequest::Resend, Some(5), Some(9)),
+            (ToCore::AgentResend(request.clone()), AgentRequest::Resend, Some(5), Some(9)),
+            (ToCore::AgentSendNow(request), AgentRequest::SendNow, Some(5), Some(9)),
             (
                 ToCore::AgentRestart(AgentRestart {
                     req: 5,

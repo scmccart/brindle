@@ -3019,6 +3019,7 @@ impl Connection {
             | ToCore::AgentPermission(AgentPermission { req, .. })
             | ToCore::AgentUnqueue(AgentRequest { req, .. })
             | ToCore::AgentResend(AgentRequest { req, .. })
+            | ToCore::AgentSendNow(AgentRequest { req, .. })
             | ToCore::AgentRestart(AgentRestart { req, .. })
             | ToCore::AgentLogin(client::AgentLogin { req, .. })
             | ToCore::AgentFetch(client::AgentFetch { req, .. })
@@ -3404,6 +3405,7 @@ fn session_of(message: &ToCore) -> Option<(SessionId, &'static str)> {
         | ToCore::AgentPermission(_)
         | ToCore::AgentUnqueue(_)
         | ToCore::AgentResend(_)
+        | ToCore::AgentSendNow(_)
         | ToCore::AgentRestart(_)
         | ToCore::AgentLogin(_)
         | ToCore::AgentFetch(_)
@@ -4381,6 +4383,7 @@ pub(super) mod fake {
             quota: false,
             git: false,
             home: None,
+            send_now: false,
         }
     }
 
@@ -5502,6 +5505,7 @@ mod tests {
             quota: false,
             git: false,
             home: None,
+            send_now: false,
         };
         assert_eq!(Negotiated::of(&welcome(true)), Negotiated { find_files: true, ..Negotiated::on(4) });
         assert_eq!(Negotiated::of(&welcome(false)), Negotiated::on(4));

@@ -377,6 +377,7 @@ fn shape(event: &Event) -> String {
             Slot::Empty => "queue empty".into(),
             Slot::Waiting { text, .. } => format!("queue waiting {text}"),
             Slot::Held { text, reason, .. } => format!("queue held {text} {reason:?}"),
+            Slot::Sending { text, how, .. } => format!("queue sending {text} {how:?}"),
         },
         Event::Turn { state } => format!("turn {state:?}"),
         Event::AgentTurn { state } => format!("agent turn {state:?}"),
