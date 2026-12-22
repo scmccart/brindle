@@ -875,21 +875,87 @@ pub fn bind_keys(cx: &mut App) -> Vec<ConfigFinding> {
 /// that can't be bound. Binding a key to `none` is a binding (it frees the
 /// key for the program), not a finding. `cx` gives the keyboard layout and
 /// the operating system the keys are read in.
+///
+/// A config key acts where its action's default acts (`configuration`
+/// "Keybinding overrides", design D18): in a terminal, and, for a window-wide
+/// action, in `Workspace` too, so it works in a settings tab or an agent zone;
+/// `none` by its key. A key that types text stays in a terminal.
 pub fn user_bindings(user: &[(String, String)], cx: &App) -> (Vec<KeyBinding>, Vec<ConfigFinding>) {
+    let wide = WindowWide::of(&default_bindings());
+    let load = |keys: &str, name: &str, context: &str| {
+        let action = action_by_name(name)?;
+        let context = gpui::KeyBindingContextPredicate::parse(context).unwrap();
+        Some(KeyBinding::load(keys, action, Some(context.into()), false, None, cx))
+    };
     let mut bindings = Vec::new();
     let mut findings = Vec::new();
     for (keys, name) in user {
-        let Some(action) = action_by_name(name) else {
+        let Some(terminal) = load(keys, name, "Terminal") else {
             findings.push(ConfigFinding::UnknownAction { keys: keys.clone(), action: name.clone() });
             continue;
         };
-        let context = gpui::KeyBindingContextPredicate::parse("Terminal").unwrap();
-        match KeyBinding::load(keys, action, Some(context.into()), false, None, cx) {
-            Ok(binding) => bindings.push(binding),
+        match terminal {
+            Ok(binding) => {
+                let first = binding.keystrokes().first().map(|k| k.inner().clone());
+                let in_window = first.is_some_and(|first| {
+                    !types_text(&first) && wide.acts_in_window(name, &keys_text(&binding))
+                });
+                bindings.push(binding);
+                if in_window && let Some(Ok(binding)) = load(keys, name, "Workspace") {
+                    bindings.push(binding);
+                }
+            }
             Err(err) => findings.push(ConfigFinding::InvalidKeys { keys: keys.clone(), error: err.to_string() }),
         }
     }
     (bindings, findings)
+}
+
+/// What the default bindings say acts anywhere in the window, in the
+/// `Workspace` context: the actions bound there, and the keys bound there
+/// (what a config `none` is judged by, as it names no action).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WindowWide {
+    actions: Vec<&'static str>,
+    keys: Vec<SharedString>,
+}
+
+impl WindowWide {
+    /// What `defaults` bind in `Workspace`.
+    pub(crate) fn of(defaults: &[KeyBinding]) -> Self {
+        let workspace = gpui::KeyBindingContextPredicate::parse("Workspace").unwrap();
+        let mut wide = Self::default();
+        for binding in defaults.iter().filter(|b| b.predicate().is_some_and(|p| *p == workspace)) {
+            let (name, keys) = (binding.action().name(), keys_text(binding));
+            if !wide.actions.contains(&name) {
+                wide.actions.push(name);
+            }
+            if !wide.keys.contains(&keys) {
+                wide.keys.push(keys);
+            }
+        }
+        wide
+    }
+
+    /// Whether the config's `keys`, bound to the action named `name`, also act
+    /// in the whole window: for an action with a `Workspace` default, and for
+    /// `none` when a default binds that key there.
+    pub(crate) fn acts_in_window(&self, name: &str, keys: &str) -> bool {
+        match action_by_name(name) {
+            Some(action) if action.partial_eq(&NoAction) => self.keys.iter().any(|k| k.as_ref() == keys),
+            Some(action) => self.actions.contains(&action.name()),
+            None => false,
+        }
+    }
+}
+
+/// Whether pressing `first` types text on its own: no ctrl, alt or platform
+/// modifier, and not a function key. Such a key can't also be a window
+/// command, or it couldn't be typed in a text field or a prompt.
+pub(crate) fn types_text(first: &gpui::Keystroke) -> bool {
+    let m = &first.modifiers;
+    let function_key = first.key.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=24).contains(&n));
+    !(m.control || m.alt || m.platform || function_key)
 }
 
 /// The keys that run `action` in the element `focus`, as the palettes show them.
@@ -1287,8 +1353,74 @@ mod tests {
     fn none_unbinds_and_is_not_a_finding() {
         let (bindings, findings) = bound(&[("ctrl-shift-t", "none")]);
         assert!(findings.is_empty(), "{findings:?}");
-        assert_eq!(bindings.len(), 1);
-        assert!(bindings[0].action().partial_eq(&NoAction));
+        // ctrl-shift-t is a `Workspace` default, so `none` frees it there too.
+        assert_eq!(contexts(&bindings), ["Terminal", "Workspace"]);
+        assert!(bindings.iter().all(|binding| binding.action().partial_eq(&NoAction)));
+        // A key no default binds in `Workspace` stays in the terminal.
+        let (bindings, _) = bound(&[("ctrl-alt-x", "none"), ("ctrl-shift-c", "none")]);
+        assert_eq!(contexts(&bindings), ["Terminal", "Terminal"], "none is judged by its key");
+    }
+
+    /// The contexts a list of bindings acts in, in order.
+    fn contexts(bindings: &[KeyBinding]) -> Vec<String> {
+        bindings.iter().map(|b| format!("{}", b.predicate().expect("a context"))).collect()
+    }
+
+    /// Design D18: a window-wide action's config key acts in `Workspace` too.
+    /// The set comes from the defaults: an action with a `Workspace` default.
+    #[test]
+    fn a_window_wide_actions_key_is_bound_in_the_window_too() {
+        let wide = WindowWide::of(&default_bindings());
+        for name in ["new_tab", "next_tab", "toggle_sidebar", "open_command_palette", "open_settings"] {
+            assert!(wide.acts_in_window(name, "ctrl-alt-n"), "{name} is window-wide");
+        }
+        for name in ["copy", "paste"] {
+            assert!(action_by_name(name).is_some(), "{name} exists");
+            assert!(!wide.acts_in_window(name, "ctrl-alt-n"), "{name} is a terminal action");
+        }
+        let (bindings, findings) = bound(&[("ctrl-alt-n", "new_tab"), ("ctrl-alt-s", "toggle_sidebar")]);
+        assert!(findings.is_empty(), "{findings:?}");
+        assert_eq!(contexts(&bindings), ["Terminal", "Workspace", "Terminal", "Workspace"]);
+        // The config key's action is the one named, in both.
+        assert!(bindings[0].action().partial_eq(&NewTab) && bindings[1].action().partial_eq(&NewTab));
+        assert!(bindings[3].action().partial_eq(&ToggleSidebar));
+    }
+
+    /// A terminal action's key stays in the terminal: `copy` has no
+    /// `Workspace` default.
+    #[test]
+    fn a_terminal_actions_key_stays_in_the_terminal() {
+        let (bindings, _) = bound(&[("ctrl-alt-c", "copy")]);
+        assert_eq!(contexts(&bindings), ["Terminal"]);
+    }
+
+    /// `none` names no action, so it is judged by its key: one a default
+    /// binds in `Workspace` frees it there (the settings tab's ctrl-shift-b
+    /// stays put), one no default binds there acts in the terminal alone.
+    #[test]
+    fn none_follows_the_keys_default_context() {
+        let wide = WindowWide::of(&default_bindings());
+        assert!(wide.acts_in_window("none", "ctrl-shift-b"));
+        assert!(!wide.acts_in_window("none", "ctrl-alt-x"));
+        assert!(!wide.acts_in_window("no_such_action", "ctrl-shift-b"));
+        let (bindings, _) = bound(&[("ctrl-shift-b", "none")]);
+        assert_eq!(contexts(&bindings), ["Terminal", "Workspace"]);
+    }
+
+    /// A key that types text, one with no ctrl, alt or platform modifier and
+    /// no function key, stays in the terminal alone, or it couldn't be typed
+    /// in a text field or a prompt.
+    #[test]
+    fn a_key_that_types_text_stays_in_the_terminal() {
+        let types = |keys: &str| types_text(&gpui::Keystroke::parse_with_os(keys, host_os()).unwrap());
+        for keys in ["b", "shift-b", "escape", "tab", "pagedown", "space"] {
+            assert!(types(keys), "{keys}");
+        }
+        for keys in ["ctrl-b", "alt-b", "ctrl-shift-b", "cmd-b", "f5", "shift-f12", "ctrl-alt-n"] {
+            assert!(!types(keys), "{keys}");
+        }
+        let (bindings, _) = bound(&[("b", "toggle_sidebar"), ("f5", "toggle_sidebar"), ("ctrl-b", "toggle_sidebar")]);
+        assert_eq!(contexts(&bindings), ["Terminal", "Terminal", "Workspace", "Terminal", "Workspace"]);
     }
 
     #[test]
@@ -1532,15 +1664,15 @@ mod tests {
         assert_eq!(labels.len(), 4);
     }
 
-    /// The config can bind `toggle_sidebar`: no finding, one binding. (Like
-    /// every config binding it is made in the `Terminal` context alone, so it
-    /// acts from a terminal's focus, not the settings tab's: the open question
-    /// of the `ui-sidebar` report.)
+    /// The config can bind `toggle_sidebar`: no finding, and the key acts in
+    /// the `Workspace` too, where the default does (design D18), so it works
+    /// in the settings tab, the only tab with a sidebar.
     #[test]
     fn toggle_sidebar_is_bindable_from_the_config() {
         let (bindings, findings) = bound(&[("ctrl-alt-s", "toggle_sidebar")]);
         assert!(findings.is_empty(), "{findings:?}");
-        assert!(bindings.len() == 1 && bindings[0].action().partial_eq(&ToggleSidebar), "{bindings:?}");
+        assert!(bindings.iter().all(|binding| binding.action().partial_eq(&ToggleSidebar)), "{bindings:?}");
+        assert_eq!(contexts(&bindings), ["Terminal", "Workspace"]);
     }
 
     /// Toggle Sidebar is a command of the window (`Workspace`) on ctrl-shift-b

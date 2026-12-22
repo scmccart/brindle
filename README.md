@@ -865,6 +865,15 @@ family = ["Inter", "Segoe UI"]
 | ctrl-shift-b | Toggle Sidebar: show or hide the settings tab's section list (Brindle does nothing in a terminal tab, which has no sidebar, so the key reaches the program there as ^B, tmux's prefix; plain ctrl-b stays the terminal's too) |
 | ctrl-, | edit config |
 
+Your own keys in `[keybindings]` act where the action's own key does. The key of
+a window-wide action (`new_tab`, `toggle_sidebar`, the others in the table above that
+work anywhere in the window) works in a terminal, an agent zone and the settings tab,
+and `"ctrl-shift-b" = "none"` frees that key everywhere its default acts. A key that
+types text on its own (no ctrl, alt or Super, and not a function key) works while a
+terminal has focus only, so it can still be typed in a field or a prompt. On a layout
+that types characters with ctrl-alt (AltGr), binding such a key to a window-wide
+action loses that character in text fields, as it already does in a terminal.
+
 The `⌄` button at the end of the tab strip opens the profile menu: every profile
 in config order, each with what it runs and its ctrl-alt-N key. Up/down move,
 enter opens the profile in a new tab, typing jumps to a profile whose name

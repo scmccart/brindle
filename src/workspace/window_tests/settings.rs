@@ -1425,6 +1425,52 @@ fn the_lists_keys_do_nothing_behind_the_open_sheet() {
     }
 }
 
+/// [`CONFIG`] with the `[keybindings]` table `keys` (`"keys" = "action"`
+/// lines).
+fn with_keys(keys: &str) -> String {
+    format!("{CONFIG}\n[keybindings]\n{keys}\n")
+}
+
+/// `configuration` "Keybinding overrides": a window-wide action's config key
+/// acts in the settings tab, where a terminal's focus isn't (`new_tab`'s
+/// ctrl-alt-n opens a tab; `Rebound`: ctrl-alt-s toggles the section list).
+#[test]
+fn a_window_wide_actions_config_key_acts_in_the_settings_tab() {
+    use brindle_ui::{Collapse, SidebarPresentation};
+    let mut w = opened(&with_keys("\"ctrl-alt-s\" = \"toggle_sidebar\"\n\"ctrl-alt-n\" = \"new_tab\""));
+    w.keys("ctrl-alt-s");
+    assert_eq!(w.sidebar(), SidebarPresentation::Collapsed(Collapse::Offcanvas), "the rebound key collapses the list");
+    w.keys("ctrl-alt-s");
+    assert_eq!(w.sidebar(), SidebarPresentation::Expanded, "and brings it back");
+    let tabs = w.ws.read_with(w.cx, |ws, _| ws.tabs.len());
+    w.keys("ctrl-alt-n");
+    assert_eq!(w.ws.read_with(w.cx, |ws, _| ws.tabs.len()), tabs + 1, "ctrl-alt-n opened a tab from the settings tab");
+}
+
+/// `A window-wide key turned off`: `"ctrl-shift-b" = "none"` leaves the
+/// settings tab's list as it was when ctrl-shift-b is pressed.
+#[test]
+fn a_none_on_a_window_key_frees_it_in_the_settings_tab() {
+    use brindle_ui::SidebarPresentation;
+    let mut w = opened(&with_keys("\"ctrl-shift-b\" = \"none\""));
+    w.keys("ctrl-shift-b");
+    assert_eq!(w.sidebar(), SidebarPresentation::Expanded, "ctrl-shift-b is freed");
+}
+
+/// `A key that types text`: `"b" = "toggle_sidebar"` is bound in a terminal
+/// alone, so typing `b` in the profile editor's name field types it.
+#[test]
+fn a_key_that_types_text_is_not_a_window_command() {
+    use brindle_ui::SidebarPresentation;
+    let mut w = editing_shell(&with_keys("\"b\" = \"toggle_sidebar\""));
+    w.action("text_input_select_home");
+    w.send("b");
+    assert_eq!(w.sidebar(), SidebarPresentation::Expanded, "no sidebar toggled");
+    let shown = w.shown();
+    // The name's text was selected, so the typed b replaced it.
+    assert!(shown.contains("name=\"b\""), "the b was typed: {shown}");
+}
+
 /// `Widening the window`: a sheet left open when the window is widened is
 /// gone for good: narrowing again finds it closed, and focus, which is on the
 /// list behind it, is not taken into it.

@@ -2884,6 +2884,19 @@ fn a_terminal_login_that_succeeds_restarts_the_agent_on_its_conversation() {
 
 // ---- the directory palette (`agents-directory-picker`) ----
 
+/// `configuration` "A window-wide action's key outside a terminal", from an
+/// agent zone: `"ctrl-alt-n" = "new_tab"` opens a tab with focus in the zone's
+/// prompt, where only a terminal's own bindings used to act.
+#[test]
+fn a_window_wide_actions_config_key_acts_from_an_agent_zones_prompt() {
+    let mut f = FakeAgents::new(&format!("{FAKE_PROFILE}\n[keybindings]\n\"ctrl-alt-n\" = \"new_tab\"\n"));
+    f.w.launch_agent("Fake", "hi");
+    assert_eq!(f.w.focus(), "agent stop=prompt", "the zone's focus");
+    let tabs = f.w.ws.read_with(f.w.cx, |ws, _| ws.tabs.len());
+    f.w.keys("ctrl-alt-n");
+    assert_eq!(f.w.ws.read_with(f.w.cx, |ws, _| ws.tabs.len()), tabs + 1, "ctrl-alt-n opened a tab from the prompt");
+}
+
 impl FakeAgents {
     /// Opens a tab of the agent profile `Fake` as a launch from the window
     /// does, with nothing answering a directory palette it opens.
