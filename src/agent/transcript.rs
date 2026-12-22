@@ -11,8 +11,11 @@ pub use brindle_transcript::{
     PROMPT_IMAGES, UPLOAD_LIMIT, DiffLine, Entry, EntryId, Event, Exit, FileChange, FileOp, HoldReason, image_type,
     LoginKind, LoginMethod, NoticeLevel, NoticeWeight, OptionCategory, OptionChoice, OptionControl, Output, PAGE_BYTES, PermissionKind,
     PermissionOption, PermissionOutcome, SessionOption, Slot, SlashCommand, StopReason, ToolItem, ToolKind, ToolStatus,
-    StartStage, TEXT_CHUNK, Transcript, TurnState, Window, clean,
+    StartStage, Transcript, TurnState, Window, clean,
 };
+/// The size an agent's text arrives in, for the tests that cut a message there.
+#[cfg(test)]
+pub use brindle_transcript::TEXT_CHUNK;
 pub use brindle_transcript::SessionDetails;
 /// How a conversation's cost was paid for, and its total as its host's
 /// ledger counts it (OpenSpec change `agents-billing-plan`).
