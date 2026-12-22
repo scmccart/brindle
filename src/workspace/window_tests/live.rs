@@ -37,6 +37,15 @@ const LIVE: &str = if cfg!(windows) {
     "[[profiles]]\nname = \"Shell\"\ncommand = \"/bin/sh\"\n"
 };
 
+/// How long a test waits for a program's own work, before
+/// [`wait::limit`](crate::test_support::wait::limit)'s scale: PowerShell
+/// starting, echoing a typed line and running it, and the title that follows.
+/// [`HEARD_LIMIT`] is for one message to arrive, and these are many. On
+/// Windows, with 12 copies of one test beside the workspace's tests, the
+/// longest of 600 waits for the prompt was 9.1 s, for the title `PING`
+/// 11.3 s, and for `pwsh` after ping 31.2 s. A passing run waits no longer.
+const PROGRAM_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// A window whose terminals are real sessions on one connection to a real
 /// core of the test's own.
 struct Live {
@@ -126,8 +135,24 @@ impl Live {
     /// within `app_limit` (one of the client's own, unscaled) and then
     /// [`HEARD_LIMIT`], scaled; fails with the dump, while there is a
     /// window, and the server's logs when it doesn't.
-    fn until_past(&mut self, what: &str, app_limit: std::time::Duration, mut done: impl FnMut(&mut Self) -> bool) {
-        let held = eventually_past(app_limit, HEARD_LIMIT, || {
+    fn until_past(&mut self, what: &str, app_limit: std::time::Duration, done: impl FnMut(&mut Self) -> bool) {
+        self.until_within(what, app_limit, HEARD_LIMIT, done);
+    }
+
+    /// As [`Live::until_past`], within [`PROGRAM_LIMIT`]: `done` holds once
+    /// a program has done some work of its own.
+    fn until_program(&mut self, what: &str, done: impl FnMut(&mut Self) -> bool) {
+        self.until_within(what, std::time::Duration::ZERO, PROGRAM_LIMIT, done);
+    }
+
+    fn until_within(
+        &mut self,
+        what: &str,
+        app_limit: std::time::Duration,
+        limit: std::time::Duration,
+        mut done: impl FnMut(&mut Self) -> bool,
+    ) {
+        let held = eventually_past(app_limit, limit, || {
             self.w.settle();
             done(self)
         });
@@ -150,7 +175,7 @@ impl Live {
     /// Waits until `terminal` shows `text`.
     fn until_shown(&mut self, terminal: &Entity<Terminal>, text: &str) {
         let terminal = terminal.clone();
-        self.until(&format!("{text:?} shown"), |s| s.screen(&terminal).contains(text));
+        self.until_program(&format!("{text:?} shown"), |s| s.screen(&terminal).contains(text));
     }
 
     /// The id of `terminal`'s session on the core, once it runs.
@@ -224,7 +249,7 @@ impl Live {
         // (shown only when the test fails): a look of this test's own, just
         // after the tick's.
         let mut seen = String::new();
-        self.until(&format!("the tab titled {title:?}"), |s| {
+        self.until_program(&format!("the tab titled {title:?}"), |s| {
             s.tick();
             if let Some(root) = program {
                 let tree = crate::terminal::process::tree_under(root);
@@ -476,7 +501,7 @@ fn the_sessions_palette_keeps_its_highlight_through_a_kill_and_attaches_that_ses
         detached.push((id, session));
     }
     let ids: Vec<SessionId> = detached.iter().map(|(id, _)| *id).collect();
-    s.until("the four sessions listed detached and titled", |s| {
+    s.until_program("the four sessions listed detached and titled", |s| {
         ids.iter().all(|&id| s.info(id).is_some_and(|info| !info.attached && info.title.starts_with("mk")))
     });
     let labels = |rows: &[String]| -> Vec<String> {
@@ -629,7 +654,8 @@ fn a_tab_opened_once_the_helper_is_beside_brindle_runs_in_the_server() {
 /// `windows-title-child` (Windows): under the console's default title, the
 /// program's path, the title tick names the tab after the newest process
 /// under its program: `PING`, as `PING.EXE` is named on disk, while ping
-/// runs, then `pwsh` once it has exited. Elevated PowerShell (as on CI)
+/// runs, then `pwsh` once it has exited. Ping runs until Ctrl+C, after the
+/// tab is named for it, so a slow look can't miss it. Elevated PowerShell (as on CI)
 /// sets a title of its own, so the default is set first. (The case's rename
 /// half, a manual title kept over a later OSC 2 one and cleared back to it,
 /// is `fed.rs`'s `a_renamed_tab_keeps_its_title_until_cleared`.)
@@ -639,8 +665,9 @@ fn a_tab_under_the_consoles_default_title_is_named_after_its_newest_program() {
     let Some(mut s) = Live::new("title-child") else { return };
     let tab = s.w.terminal();
     s.until_shown(&tab, "PS ");
-    s.w.send("[Console]::Title = (Get-Process -Id $PID).Path; ping -n 6 127.0.0.1\r");
+    s.w.send("[Console]::Title = (Get-Process -Id $PID).Path; ping -t 127.0.0.1\r");
     s.until_titled("PING");
+    s.w.send("\x03");
     s.until_titled("pwsh");
     s.stop();
 }
