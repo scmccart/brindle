@@ -52,7 +52,7 @@ G-SB1 to G-SB6 were approved by the user on 2026-12-21 (design.md, "Gaps").
 
 - [x] 5.1 Run `cargo test --workspace` and `cargo clippy --locked --workspace --all-targets -- -D warnings`; verify both pass.
 - [x] 5.2 Run the settings and clipboard e2e cases headless (`BRINDLE_E2E=1` under `scripts/with-xvfb`, inside `systemd-run --user --scope`); verify every case passes. The six clipboard cases skip locally without `xclip`; CI's `e2e` job installs `xclip` and sets `BRINDLE_E2E_CLIPBOARD_REQUIRED=1`, so they run there (`.github/workflows/ci.yml`, `docs/reference/ci.md`).
-- [ ] 5.3 Hand the manual checks of 4.10 to the user with `scripts/run-throwaway.sh` (and `.ps1` on Windows); verify the user reports each as seen.
+- [ ] 5.3 Hand the manual checks of 4.10 to the user with `scripts/run-throwaway.sh` (and `.ps1` on Windows); verify the user reports each as seen. (Not done when this landed: the user was away and chose on 2026-12-21 to land on the automated checks. The checks stay on the manual list in `docs/manual-checks/README.md`.)
 
 ## Workflow follow-up
 
