@@ -30,8 +30,8 @@ impl Window {
     }
 
     /// The dialog's focused stop (`--- focus settings stop="…"`): a
-    /// field's or a button's label, `list`, `sections`, or `close`; `None`
-    /// when focus is outside the dialog.
+    /// field's or a button's label, `list`, `section NAME`, `Toggle Sidebar`
+    /// or `close`; `None` when focus is outside the dialog.
     fn stop(&mut self) -> Option<String> {
         let focus = self.focus();
         focus.strip_prefix("settings stop=").map(|stop| stop.trim_matches('"').to_string())
@@ -803,7 +803,7 @@ fn a_built_in_theme_refuses_edit_and_delete_and_a_custom_one_edits() {
 /// of stop in the settings tab, whose own key context could shadow them (the
 /// profile list, a select, a text field, the theme list, a button, the family
 /// combobox, the Size field and two switches), and leave the section as it
-/// was. The sections change with up and down in the section list.
+/// was. The sections change with enter or space on a section's button.
 #[test]
 fn the_tab_keys_switch_tabs_from_every_kind_of_stop_in_the_settings() {
     // Fonts, two sections before the last, with focus on its first field;
@@ -1492,10 +1492,10 @@ fn a_sheet_open_when_the_window_widens_is_closed_for_good() {
     assert_eq!(w.stop().as_deref(), Some("list"), "focus stays on the list");
 }
 
-/// A section button that goes out of sight with the list, as the window
-/// narrows, gives focus to the trigger.
+/// A section button that goes out of sight with the list gives focus to the
+/// trigger, whether the window narrowed or the command collapsed the list.
 #[test]
-fn focus_on_a_section_button_moves_to_the_trigger_when_the_window_narrows() {
+fn focus_on_a_section_button_moves_to_the_trigger_when_the_list_goes_away() {
     use brindle_ui::SidebarPresentation::Sheet;
     let mut w = opened(CONFIG);
     tab_to(&mut w, "section Theme");
@@ -1503,6 +1503,11 @@ fn focus_on_a_section_button_moves_to_the_trigger_when_the_window_narrows() {
     w.settle();
     assert_eq!(w.sidebar(), Sheet { open: false });
     assert_eq!(w.stop().as_deref(), Some("Toggle Sidebar"), "after a resize");
+
+    let mut w = opened(CONFIG);
+    tab_to(&mut w, "section Theme");
+    w.keys("ctrl-shift-b");
+    assert_eq!(w.stop().as_deref(), Some("Toggle Sidebar"), "after the command");
 }
 
 /// `A press outside closes the sheet`: a press on the overlay beside the

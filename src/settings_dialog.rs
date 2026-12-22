@@ -1325,6 +1325,11 @@ impl SettingsDialog {
                 }
             }
         }
+        // A section button that goes out of sight with the list gives focus
+        // to the trigger, as a resize does (`track_width`).
+        if self.focused_section(window).is_some() && section_stops(self.presentation()) == SectionStops::NoMenu {
+            window.focus(&self.trigger_handle, cx);
+        }
         self.place_focus(window, cx);
         cx.notify();
     }

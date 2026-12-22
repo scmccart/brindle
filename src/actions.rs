@@ -815,8 +815,9 @@ pub(crate) fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", brindle_ui::Dismiss, s),
         KeyBinding::new("enter", SettingsConfirm, s),
         // ctrl-tab, ctrl-shift-tab, ctrl-pagedown and ctrl-pageup are the
-        // window's, here as in any tab: the sections change by up and down
-        // in the section list, or by a click.
+        // window's, here as in any tab: the sections change by enter or
+        // space on a section's button, or by a click (each button is a Tab
+        // stop of its own, and up and down do nothing there).
         KeyBinding::new("alt-up", SettingsMoveUp, s),
         KeyBinding::new("alt-down", SettingsMoveDown, s),
         // The dialog's selects and checkbox keep their own keys (enter,
