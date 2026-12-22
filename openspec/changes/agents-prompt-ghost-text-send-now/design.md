@@ -12,10 +12,10 @@ What the adapters do, read from their source (Claude 0.119.0, Codex 2.12.0) and 
 | --- | --- | --- |
 | Claude, 0.112.0 on | yes | `injected`; `promptRequired` with the opt-in and no running turn; an error for a gone session |
 | Codex, 2.12.0 to 2.14.0 | yes | `injected`; `promptRequired` also while it compacts, reviews, or cancels; errors, such as an image to a text-only model |
-| Copilot | 1.0.125 and 1.0.127 yes, 1.0.124 and older no | not read |
+| Copilot | 1.0.125 and 1.0.127 yes, 1.0.124 and older no | 1.0.127 captured: `injected` mid-turn; `promptRequired` with no running turn |
 | Antigravity | no | none |
 
-No fixture holds a steering request, so the answers are from source, not captures: task 0.1 captures them.
+Task 0.1's captures (`*-steering*.log`, Claude 0.119.2, Codex 2.17.0, Copilot 1.0.127) agree: `injected` mid-turn for all three and with a Claude permission request open; `promptRequired` (`reason: "noRunningTurn"`) for Claude idle and for Codex while it compacts. Each injected message was answered in the same turn.
 
 Claude takes the message at its next tool boundary, and with a permission request or question open, only once the running cycle ends. It drops the message's echo, so Brindle writes the user entry.
 
@@ -108,7 +108,7 @@ Both paths build the content blocks with `attach::parts`, as a prompt does, at s
 
 - [`injected` means accepted, not read: Claude may take it only after the cycle] → the message is in the log from then on; the tooltip promises to give it, not that the agent acts at once.
 - [Stop then send throws away the turn's unfinished work] → question 2; the tooltip says it stops the turn.
-- [Copilot's answers are unread] → anything unknown is an error, which puts the message back in the queue.
+- [Copilot's errors are unread] → anything unknown is an error, which puts the message back in the queue.
 - [Tab no longer leaves an empty input that shows ghost text] → shift-tab and a second Tab do.
 
 ## Migration Plan
