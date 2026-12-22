@@ -1372,6 +1372,32 @@ fn the_narrow_windows_sheet_opens_from_the_trigger_and_escape_gives_focus_back()
     assert_eq!(w.stop().as_deref(), Some("Toggle Sidebar"), "focus back on the trigger");
 }
 
+/// `A modal over the sheet` (`ui-components` "Sheets": a modal view is drawn
+/// last in the window's tree): with the narrow-window sheet open, the command
+/// palette opens over it, and a press on a palette row, where the row is over
+/// the sheet's panel and where it is beside it, runs the row's command: the
+/// press reaches the palette, not the sheet or its overlay.
+#[test]
+fn the_palette_is_over_the_narrow_windows_sheet_and_takes_its_presses() {
+    use brindle_ui::SidebarPresentation::Sheet;
+    let mut w = opened(CONFIG);
+    w.cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
+    w.settle();
+    for (place, row) in [("over the panel", "palette-row:0+0.1,0.5"), ("beside the panel", "palette-row:0+0.95,0.5")] {
+        w.keys("ctrl-shift-b");
+        assert_eq!(w.sidebar(), Sheet { open: true }, "the sheet, {place}");
+        w.action("open_command_palette");
+        w.send("togsid");
+        assert!(w.block("palette").is_some(), "the palette opened over the sheet, {place}");
+        let at = w.hit_or_panic(row);
+        // The sheet's panel is 18rem (288px) wide.
+        assert_eq!(at.x < gpui::px(288.), place == "over the panel", "the press is {place}: {at:?}");
+        w.press(row);
+        assert_eq!(w.block("palette"), None, "the press chose the palette's row, {place}");
+        assert_eq!(w.sidebar(), Sheet { open: false }, "the row ran Toggle Sidebar, {place}");
+    }
+}
+
 /// `settings-themes-not-a-table`: with a config file whose `themes` is not
 /// a table, which loads as the defaults with its error, the Theme section
 /// says so, naming the key and the file, and still lists the built-ins,

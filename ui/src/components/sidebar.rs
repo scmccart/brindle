@@ -29,13 +29,13 @@
 //! Brindle addition (G-SB1): `SidebarInsetContent`, that block's page body
 //! (`flex flex-1 flex-col gap-4 p-4`), which scrolls.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, CursorStyle, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     Pixels, Refineable, RenderOnce, Rems, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window,
-    deferred, div, prelude::FluentBuilder, px, relative, rems,
+    div, prelude::FluentBuilder, px, relative, rems,
 };
 
 use crate::a11y::{Role, Semantic as _, Semantics};
@@ -45,7 +45,6 @@ use crate::components::{ACTIVATION_KEYS, Button, Separator, Sheet, activates};
 use crate::icon::Icon;
 use crate::primitives::hit_targets::HitTargetExt;
 use crate::primitives::scope::Scope;
-use crate::primitives::theme_scope::ThemeScope;
 use crate::style::{
     ButtonSize, ButtonVariant, SIDEBAR_INPUT_HEIGHT, SIDEBAR_RAIL_LINE, SIDEBAR_SECTION_GAP, SIDEBAR_SECTION_PADDING,
     SIDEBAR_WIDTH, SIDEBAR_WIDTH_ICON, SIDEBAR_WIDTH_MOBILE, sidebar_inset_parts_style, sidebar_inset_style,
@@ -235,6 +234,10 @@ pub(crate) struct SidebarContext {
     sidebar_width: Rems,
     icon_width: Rems,
     facts: Rc<Cell<SidebarFacts>>,
+    /// The narrow-window sheet the [`Sidebar`] built this frame, which the
+    /// provider's last child draws (so it is over the inset and under any
+    /// modal view).
+    sheet: Rc<RefCell<Option<AnyElement>>>,
     /// Set by the [`Sidebar`] for what it holds.
     pub(crate) inside: Option<Inside>,
 }
@@ -250,6 +253,7 @@ impl SidebarContext {
             sidebar_width: SIDEBAR_WIDTH,
             icon_width: SIDEBAR_WIDTH_ICON,
             facts: Rc::default(),
+            sheet: Rc::default(),
             inside: None,
         })
     }
@@ -354,13 +358,37 @@ impl RenderOnce for SidebarProvider {
             sidebar_width: self.width,
             icon_width: self.width_icon,
             facts: Rc::default(),
+            sheet: Rc::default(),
             inside: None,
         };
+        let sheet = SheetSlot(context.sheet.clone());
         // `flex w-full`, and as tall as its owner's area (a tab's body
         // sits under the tab strip, so not `min-h-svh`).
-        let mut area = div().debug_selector(|| "ui-sidebar-provider".into()).relative().flex().size_full().min_h_0().children(self.children);
+        let mut area = div()
+            .debug_selector(|| "ui-sidebar-provider".into())
+            .relative()
+            .flex()
+            .size_full()
+            .min_h_0()
+            .children(self.children)
+            .child(sheet);
         area.style().refine(&self.style);
         Scope::new(context, area)
+    }
+}
+
+/// The provider's last child: draws the sheet the [`Sidebar`] built, when
+/// there is one. Rendered after the sidebar and the inset, as the facts the
+/// inset reads are set by the sidebar before it.
+#[derive(IntoElement)]
+struct SheetSlot(Rc<RefCell<Option<AnyElement>>>);
+
+impl RenderOnce for SheetSlot {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        match self.0.borrow_mut().take() {
+            Some(sheet) => sheet,
+            None => div().into_any_element(),
+        }
     }
 }
 
@@ -454,15 +482,12 @@ impl RenderOnce for Sidebar {
                     .when_some(self.sheet_focus.as_ref(), |sheet, handle| sheet.focus(handle))
                     .when_some(context.close_sheet(), |sheet, close| sheet.on_close(move |window, cx| close(window, cx)))
                     .child(Scope::new(inside, body));
-                // The sheet's parts are painted and prepainted after the
-                // theme scope the sidebar may be in has ended: it carries
-                // the set in, as an overlay's view does.
-                let sheet = match cx.scoped_theme() {
-                    Some(tokens) => ThemeScope::new(tokens, sheet).into_any_element(),
-                    None => sheet.into_any_element(),
-                };
-                // Over the inset beside it, in the provider's area.
-                div().absolute().top_0().left_0().size_full().child(deferred(sheet).with_priority(1)).into_any_element()
+                // Not deferred: a deferred draw paints over every modal
+                // view, which the app renders last in the window's tree. The
+                // provider draws the sheet as its last child, so tree order
+                // puts it over the inset beside it and under the modals.
+                *context.sheet.borrow_mut() = Some(sheet.into_any_element());
+                div().into_any_element()
             }
             SidebarPresentation::Fixed | SidebarPresentation::Expanded | SidebarPresentation::Collapsed(_) => {
                 let panel = div()
