@@ -40,6 +40,8 @@ mod agent_turn;
 mod air_extensions;
 #[path = "agents/background_work.rs"]
 mod background_work;
+#[path = "agents/billing_plan.rs"]
+mod billing_plan;
 #[path = "agents/bounds.rs"]
 mod bounds;
 #[path = "agents/checkpoint_deltas.rs"]
