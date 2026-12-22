@@ -14,14 +14,24 @@
 //! muted `text-sm` `mt-4` under the table, centred as a browser centres a
 //! `<caption>`.
 //!
-//! Two constraints, as Response's tables (`ui/README.md`): the columns
-//! are equal-width and a cell wraps, where a browser sizes columns to
-//! their content and the reference keeps a cell on one line
-//! (`whitespace-nowrap`) inside a container that scrolls sideways
-//! (`overflow-x-auto`). gpui 0.3.0 has no table layout (its grid sizes
-//! columns evenly, not to content), so a long cell would push past the
-//! table's width with nowhere to scroll; it wraps instead, and a head cell
-//! is at least `h-10` rather than exactly.
+//! Its columns are sized to their content, as a browser sizes the
+//! reference's (`primitives::columns`): each at its widest cell when all
+//! fit, the spare shared in proportion; else the ones that can wrap between
+//! words give way, so a number, a date or a word isn't broken while there
+//! is room for it.
+//!
+//! One constraint (`ui/README.md`): a cell wraps and a head cell is at
+//! least `h-10` rather than exactly, where the reference keeps a cell on
+//! one line (`whitespace-nowrap`) inside a container that scrolls sideways
+//! (`overflow-x-auto`). In a table too narrow for its longest words, words
+//! break, those of the columns that wrap first.
+//!
+//! What it costs: a cell's text is measured when the table's texts or font
+//! change, once a cell, and the drawn text finds that shaping in gpui's
+//! line cache. Every other frame compares the texts and shapes nothing. A
+//! table isn't virtualized: each frame builds and lays out every row, which
+//! costs far more than comparing them, so a table of thousands of rows
+//! needs a list and not this.
 //!
 //! Its parts are named from `brindle_ui::table` (`table::Table`): the
 //! crate's top-level `Table` is Response's rich-text table.
@@ -38,12 +48,13 @@
 //! column under its row.
 
 use gpui::{
-    AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    Styled, TextAlign, Window, div, prelude::FluentBuilder, rems,
+    AnyElement, App, ElementId, Font, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
+    SharedString, Styled, TextAlign, Window, div, prelude::FluentBuilder, px, rems,
 };
 
 use crate::a11y::{Role, Semantic as _, Semantics, TablePlace};
 use crate::components::ColumnAlign;
+use crate::primitives::columns::{ColumnTrack, ColumnWidth, LaidOut, column_tracks, text_width};
 use crate::theme::ActiveTheme;
 
 /// Which kind of cell: a head cell (`TableHead`, `<th>`) or a body or
@@ -239,6 +250,81 @@ pub fn row_look(part: TablePart, index: usize, count: usize) -> RowLook {
     }
 }
 
+/// A cell's text size (`text-sm`), padding either side (`px-2`), and the
+/// gap before an owner's element, in rems.
+const TEXT: f32 = 0.875;
+const PADDING: f32 = 0.5;
+const GAP: f32 = 0.25;
+
+/// The weight a cell's text is drawn in: medium in the head and the footer.
+fn cell_weight(part: TablePart) -> Option<FontWeight> {
+    match part {
+        TablePart::Header | TablePart::Footer => Some(FontWeight::MEDIUM),
+        TablePart::Body => None,
+    }
+}
+
+/// The widths of a table's texts, kept from frame to frame: measured again
+/// only when a text, the font or the size changed.
+#[derive(Default)]
+struct Measured {
+    font: Option<(Font, Pixels)>,
+    texts: Vec<(TablePart, SharedString)>,
+    widths: Vec<ColumnWidth>,
+}
+
+impl Measured {
+    /// The width of each of `texts`, in order, in the window's text style
+    /// at `size`.
+    fn widths<'a>(
+        &mut self,
+        texts: impl Iterator<Item = (TablePart, &'a SharedString)> + Clone,
+        size: Pixels,
+        window: &Window,
+    ) -> Vec<ColumnWidth> {
+        let style = window.text_style();
+        let font = (style.font(), size);
+        let unchanged = self.font.as_ref() == Some(&font)
+            && self.texts.len() == texts.clone().count()
+            && self.texts.iter().zip(texts.clone()).all(|((part, text), now)| *part == now.0 && text == now.1);
+        if !unchanged {
+            let width = |(part, text): (TablePart, &SharedString)| {
+                let mut style = style.clone();
+                if let Some(weight) = cell_weight(part) {
+                    style.font_weight = weight;
+                }
+                text_width(text, &style, size, window)
+            };
+            self.widths = texts.clone().map(width).collect();
+            self.texts = texts.map(|(part, text)| (part, text.clone())).collect();
+            self.font = Some(font);
+        }
+        self.widths.clone()
+    }
+}
+
+/// A cell's width: its text's with its owner's elements, `children` wide,
+/// after it on one line, a gap between each two, or the widest of them alone
+/// once they wrap; and the padding. `rem` pixels to a rem.
+fn cell_width(text: ColumnWidth, children: &[f32], rem: f32) -> ColumnWidth {
+    let padding = 2. * PADDING * rem;
+    let gaps = if text.natural > 0. { children.len() } else { children.len().saturating_sub(1) };
+    let beside = children.iter().sum::<f32>() + gaps as f32 * GAP * rem;
+    let widest = children.iter().copied().fold(text.narrowest, f32::max);
+    ColumnWidth { natural: text.natural + beside + padding, narrowest: widest + padding }
+}
+
+/// Each column's width: its widest cell's, over `rows` of cells.
+fn column_widths(columns: usize, rows: impl IntoIterator<Item = Vec<ColumnWidth>>) -> Vec<ColumnWidth> {
+    let mut widths = vec![ColumnWidth::default(); columns];
+    for row in rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = width.max(cell);
+        }
+    }
+    widths
+}
+
 /// The columns a table has: as many as its widest row's cells.
 pub fn table_columns(rows: impl IntoIterator<Item = usize>) -> usize {
     rows.into_iter().max().unwrap_or(0)
@@ -323,38 +409,67 @@ impl Table {
 }
 
 impl RenderOnce for Table {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
         let Self { id, name, caption, header, body, footer } = self;
-        let all = || header.iter().chain(&body).chain(&footer);
-        let columns = table_columns(all().map(|row| row.cells.len()));
+        let parts = [(TablePart::Header, header), (TablePart::Body, body), (TablePart::Footer, footer)];
+        let all = || parts.iter().flat_map(|(part, rows)| rows.iter().map(|row| (*part, row)));
+        let columns = table_columns(all().map(|(_, row)| row.cells.len()));
         let count = all().count();
         let semantics = table_semantics(&name, caption.as_ref(), count, columns);
-        let grid_columns = u16::try_from(columns.max(1)).unwrap_or(u16::MAX);
-        let parts = [(TablePart::Header, header), (TablePart::Body, body), (TablePart::Footer, footer)];
+
+        let rem = window.rem_size();
+        let measured = window.use_keyed_state(id.clone(), cx, |_, _| Measured::default());
+        let texts = all().flat_map(|(part, row)| row.cells.iter().map(move |cell| (part, &cell.text)));
+        let mut widths = measured.update(cx, |measured, _| measured.widths(texts, rem * TEXT, window)).into_iter();
+        // Each cell's own elements, laid out now: its column's width depends
+        // on theirs.
+        let parts = parts.map(|(part, rows)| {
+            let sized = rows.into_iter().map(|TableRow { id, cells }| {
+                let cells = cells.into_iter().map(|mut cell| {
+                    let children = std::mem::take(&mut cell.children);
+                    let children: Vec<LaidOut> = children.into_iter().map(|child| LaidOut::new(child, window, cx)).collect();
+                    let beside: Vec<f32> = children.iter().map(LaidOut::width).collect();
+                    let width = cell_width(widths.next().unwrap_or_default(), &beside, rem.into());
+                    (cell, children, width)
+                });
+                (id, cells.collect::<Vec<_>>())
+            });
+            (part, sized.collect::<Vec<_>>())
+        });
+        let rows = parts.iter().flat_map(|(_, rows)| rows);
+        let widths = column_widths(columns, rows.map(|(_, cells)| cells.iter().map(|cell| cell.2).collect()));
+        let tracks = column_tracks(&widths, 2. * PADDING * f32::from(rem));
+        // Every row is as wide as the table and has the same tracks, so the
+        // columns line up. The padding is part of a track: a flex item
+        // shrinks by its width less its padding, so a short row's missing
+        // cells have it too.
+        let tracked = |cell: gpui::Stateful<gpui::Div>, column: usize| match tracks.get(column) {
+            Some(&ColumnTrack { basis, grow, shrink, floor }) => {
+                cell.px(rems(PADDING)).flex_basis(px(basis)).flex_grow(grow).flex_shrink(shrink).min_w(px(floor))
+            }
+            None => cell,
+        };
         let mut index = 0;
         let mut rows = Vec::with_capacity(count);
         for (part, part_rows) in parts {
             let in_part = part_rows.len();
-            for (at, row) in part_rows.into_iter().enumerate() {
+            for (at, (id, row)) in part_rows.into_iter().enumerate() {
                 let look = row_look(part, at, in_part);
                 let row_index = index;
                 index += 1;
                 let mut cells: Vec<AnyElement> = Vec::with_capacity(columns);
-                let drawn = row.cells.len();
-                for (column, cell) in row.cells.into_iter().enumerate() {
-                    let Cell { kind, text, name, align, children } = cell;
+                let drawn = row.len();
+                for (column, (cell, children, _)) in row.into_iter().enumerate() {
+                    let Cell { kind, text, name, align, .. } = cell;
                     let name = name.unwrap_or_else(|| text.clone());
-                    let base = div()
-                        .id(("table-cell", column))
+                    let base = tracked(div().id(("table-cell", column)), column)
                         .semantics(&cell_semantics(kind, &name, row_index, column))
                         .debug_selector(move || format!("table-cell {row_index},{column}"))
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .gap_1()
-                        .min_w_0()
-                        .px_2()
+                        .gap(rems(GAP))
                         .text_align(text_align(align))
                         .when(align == ColumnAlign::End, |d| d.justify_end())
                         .when(align == ColumnAlign::Center, |d| d.justify_center());
@@ -362,16 +477,17 @@ impl RenderOnce for Table {
                         CellKind::Head => base.min_h(rems(2.5)).font_weight(FontWeight::MEDIUM).text_color(t.foreground),
                         CellKind::Data => base.py_2(),
                     };
-                    cells.push(base.child(div().min_w_0().child(text)).children(children).into_any_element());
+                    // No text before an owner's element: no gap either.
+                    let text = (!text.is_empty() || children.is_empty()).then(|| div().min_w_0().child(text));
+                    cells.push(base.children(text).children(children).into_any_element());
                 }
                 // A short row's missing cells, so its columns line up.
-                cells.extend((drawn..columns).map(|_| div().into_any_element()));
+                cells.extend((drawn..columns).map(|column| tracked(div().id(("table-pad", column)), column).into_any_element()));
                 rows.push(
                     div()
-                        .id(row.id)
+                        .id(id)
                         .semantics(&row_semantics(row_index))
-                        .grid()
-                        .grid_cols(grid_columns)
+                        .flex()
                         .w_full()
                         .when(look.topped, |d| d.border_t_1().border_color(t.border))
                         .when(look.ruled, |d| d.border_b_1().border_color(t.border))
@@ -389,7 +505,7 @@ impl RenderOnce for Table {
             .flex_col()
             .w_full()
             .min_w_0()
-            .text_sm()
+            .text_size(rems(TEXT))
             .children(rows)
             .when_some(caption, |d, caption| {
                 d.child(
@@ -407,6 +523,8 @@ impl RenderOnce for Table {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{Bounds, Context, Entity, Render, VisualTestContext};
+
     use super::*;
 
     /// A line under every row but the body's last and the footer's last;
@@ -419,6 +537,164 @@ mod tests {
         assert_eq!(row_look(TablePart::Body, 1, 2), plain(false));
         assert_eq!(row_look(TablePart::Footer, 0, 2), RowLook { ruled: true, filled: true, topped: true });
         assert_eq!(row_look(TablePart::Footer, 1, 2), RowLook { ruled: false, filled: true, topped: false });
+    }
+
+    /// A table of `rows` of cells `width` wide, its first row the head and
+    /// its last the footer; `badge` after the first body cell.
+    struct Drawn {
+        rows: Vec<Vec<&'static str>>,
+        badge: Option<&'static str>,
+        width: f32,
+    }
+
+    impl Render for Drawn {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let row = |at: usize| TableRow::new(("row", at));
+            let last = self.rows.len() - 1;
+            let cells = |at: usize| self.rows[at].iter().map(|text| TableCell::new(*text)).collect::<Vec<_>>();
+            let body = (1..last).map(|at| {
+                let mut cells = cells(at);
+                if at == 1
+                    && let Some(badge) = self.badge
+                {
+                    let first = cells.remove(0).child(crate::Badge::outline(badge));
+                    cells.insert(0, first);
+                }
+                row(at).cells(cells)
+            });
+            div().w(px(self.width)).child(
+                Table::new("table", "Usage")
+                    .header(TableHeader::new().row(row(0).cells(self.rows[0].iter().map(|text| TableHead::new(*text)))))
+                    .body(TableBody::new().rows(body))
+                    .footer(TableFooter::new().row(row(last).cells(cells(last)))),
+            )
+        }
+    }
+
+    /// The bounds of the cells drawn, by row.
+    fn cells(cx: &mut VisualTestContext, rows: &[Vec<&'static str>]) -> Vec<Vec<Bounds<Pixels>>> {
+        let mut cell = |row: usize, column: usize| {
+            let selector: &'static str = format!("table-cell {row},{column}").leak();
+            cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} isn't drawn"))
+        };
+        rows.iter().enumerate().map(|(at, row)| (0..row.len()).map(|column| cell(at, column)).collect()).collect()
+    }
+
+    fn drawn(rows: Vec<Vec<&'static str>>, badge: Option<&'static str>, width: f32) -> (Entity<Drawn>, &'static mut VisualTestContext) {
+        let app = Box::leak(Box::new(crate::test_support::app()));
+        app.add_window_view(|_, _| Drawn { rows, badge, width })
+    }
+
+    fn at_width(view: &Entity<Drawn>, cx: &mut VisualTestContext, width: f32) {
+        view.update(cx, |view, cx| {
+            view.width = width;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    const USAGE: [&[&str]; 4] = [
+        &["Profile", "Agent · model", "Cache read", "Billed"],
+        &["Claude API", "Claude Agent · claude-opus-5-5", "12.3M", "$1234.56"],
+        &["Claude", "Codex"],
+        &["Sum", "", "24.7M", "$1234.56"],
+    ];
+
+    fn usage() -> Vec<Vec<&'static str>> {
+        USAGE.iter().map(|row| row.to_vec()).collect()
+    }
+
+    /// The columns every row draws are a browser's, whatever the table's
+    /// width, a short row's among them; no number breaks while there is
+    /// room, and the table is as wide as its owner.
+    #[test]
+    fn the_columns_are_sized_to_their_content_and_line_up() {
+        let (view, cx) = drawn(usage(), None, 1400.);
+        // The test font's glyphs are all as wide, so the widths are the
+        // characters'.
+        let mut wide = |characters: usize| {
+            cx.update(|window, _| {
+                let text = "m".repeat(characters).into();
+                text_width(&text, &window.text_style(), window.rem_size() * TEXT, window).natural + 16.
+            })
+        };
+        let line = |cells: &[Vec<Bounds<Pixels>>]| cells[2][0].size.height;
+        let columns = [
+            ColumnWidth { natural: wide(10), narrowest: wide(7) },
+            ColumnWidth { natural: wide(30), narrowest: wide(8) },
+            ColumnWidth { natural: wide(10), narrowest: wide(6) },
+            ColumnWidth { natural: wide(8), narrowest: wide(8) },
+        ];
+        let least: f32 = columns.iter().map(|column| column.narrowest + 1.).sum();
+        for width in [1400., 900., 700., 600., 500., least.ceil()] {
+            at_width(&view, cx, width);
+            let cells = cells(cx, &usage());
+            let want = crate::primitives::columns::browser_widths(&columns, width).expect("room for the longest words");
+            for row in &cells {
+                for (column, cell) in row.iter().enumerate() {
+                    let (got, want) = (f32::from(cell.size.width), want[column]);
+                    assert!((got - want).abs() <= 1., "column {column} at {width}: {got}, a browser's {want}");
+                    assert!((cell.left() - cells[0][column].left()).abs() <= px(1.), "column {column} at {width} doesn't line up");
+                }
+            }
+            assert!((f32::from(cells[0][3].right()) - width).abs() <= 1., "the table fills its owner at {width}");
+            // A row is as tall as its tallest cell, so a number is looked at
+            // in the footer, whose cells hold nothing longer.
+            assert_eq!(cells[3][3].size.height, line(&cells), "a cost breaks at {width}");
+        }
+        // Narrower than the longest words: still no wider than its owner.
+        at_width(&view, cx, 240.);
+        let cells = cells(cx, &usage());
+        assert!(cells[0][3].right() <= px(241.), "{cells:?}");
+        let cost = columns[3].natural + 1.;
+        assert!((f32::from(cells[0][3].size.width) - cost).abs() <= 1.5, "the cost keeps its width: {cells:?}");
+    }
+
+    /// A cell's badge counts in its column's width: beside the text while
+    /// there is room, under it when there isn't, and never cut off.
+    #[test]
+    fn a_cells_badge_counts_in_its_columns_width() {
+        let rows = || vec![vec!["Profile", "Tokens"], vec!["Old", "12.3M"], vec!["Sum", "12.3M"]];
+        let (view, cx) = drawn(rows(), Some("No current profile"), 600.);
+        let wide = cells(cx, &rows());
+        let (_, plain) = drawn(rows(), None, 600.);
+        assert!(wide[1][0].size.width > cells(plain, &rows())[1][0].size.width, "the badge widens its column");
+        assert_eq!(wide[1][0].size.height, wide[2][0].size.height, "on one line with its text");
+        let badge: f32 = f32::from(wide[1][0].size.width);
+        at_width(&view, cx, 230.);
+        let narrow = cells(cx, &rows());
+        assert!(narrow[1][0].size.height > wide[1][0].size.height, "the badge wraps under the text: {narrow:?}");
+        assert!(f32::from(narrow[1][0].size.width) < badge && narrow[1][1].right() <= px(231.), "{narrow:?}");
+    }
+
+    /// A frame with the same texts measures none (`process R14`); a changed
+    /// text measures them again.
+    #[test]
+    fn texts_are_measured_only_when_one_changed() {
+        use crate::primitives::columns::shapings;
+        shapings::take();
+        let (view, cx) = drawn(usage(), None, 900.);
+        assert!(shapings::take() >= 14, "each cell's text once");
+        for width in [900., 640.] {
+            at_width(&view, cx, width);
+            assert_eq!(shapings::take(), 0, "the same texts at {width}");
+        }
+        view.update(cx, |view, cx| {
+            view.rows[1][3] = "$0.42";
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(shapings::take(), 14);
+    }
+
+    #[test]
+    fn a_cell_is_as_wide_as_its_text_and_what_follows_it() {
+        let text = ColumnWidth { natural: 60., narrowest: 30. };
+        assert_eq!(cell_width(text, &[], 16.), ColumnWidth { natural: 76., narrowest: 46. });
+        assert_eq!(cell_width(text, &[40.], 16.), ColumnWidth { natural: 120., narrowest: 56. });
+        assert_eq!(cell_width(ColumnWidth::default(), &[40.], 16.), ColumnWidth { natural: 56., narrowest: 56. });
+        let number = ColumnWidth { natural: 50., narrowest: 50. };
+        assert_eq!(column_widths(2, [vec![text], vec![number, text]]), [ColumnWidth { natural: 60., narrowest: 50. }, text]);
     }
 
     #[test]
