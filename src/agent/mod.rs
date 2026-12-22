@@ -74,7 +74,7 @@ use crate::agent::commands::{CompletionKey, RenameRoute, ZoneCommand, ZoneRun};
 use crate::agent::spawn::AgentSpawnRequest;
 use crate::agent::shared::AgentShared;
 use crate::agent::sink::{AgentEvent, Feed, Sink, Taker};
-use crate::agent::spawn::{AgentRestartRequest, OpenedBy, agent_spawn_request, continuing_profile};
+use crate::agent::spawn::{AgentRestartRequest, ChoosingDir, OpenedBy, agent_spawn_request, continuing_profile};
 use crate::agent::transcript::{Conversation, EntryId, GoalAction, ThreadId};
 use crate::config::{Config, Profile, Suggestions};
 use crate::notify::osc::{Notice, Source};
@@ -721,12 +721,14 @@ impl Agent {
     /// conversation to be chosen, then does what a launch's `launch` asked
     /// (`-c`, `-r`) and sends its `first` prompt once ready. In `cwd` as
     /// [`Self::spawn`] says; a new conversation chosen starts with the
-    /// profile's values and `remembered`.
+    /// profile's values and `remembered`. A `Chosen` directory is the one a
+    /// person chose, which the server starts the agent in or refuses, as
+    /// [`Self::spawn_in`] has it (`agents-resume-asks-directory`).
     #[allow(clippy::too_many_arguments, reason = "the profile, host and directory, and what the launch asked")]
     pub fn spawn_choosing(
         profile: &Profile,
         host: &Host,
-        cwd: Option<PathBuf>,
+        cwd: ChoosingDir,
         opened: OpenedBy,
         first: Option<FirstPrompt>,
         launch: Option<LaunchChoice>,
@@ -735,10 +737,17 @@ impl Agent {
     ) -> Self {
         let home = dirs::home_dir();
         let remote_cwd = remote_default(&Settings::get(cx).config, host);
-        let directory = spawn::directory(profile, host, cwd.clone(), &opened, home.as_deref(), remote_cwd, LOCAL_PATH_STYLE);
+        let (asked, chosen) = match cwd {
+            ChoosingDir::Asked(dir) => (dir, None),
+            ChoosingDir::Chosen(dir) => {
+                let text = dir.to_string_lossy().into_owned();
+                (Some(dir), Some(text))
+            }
+        };
+        let directory = spawn::directory(profile, host, asked.clone(), &opened, home.as_deref(), remote_cwd, LOCAL_PATH_STYLE);
         let model = ChatModel::choosing(profile.name.clone(), first, launch, Self::dir_shown(host, directory.as_deref(), cx));
         let starting = Starting { remembered, launch: &[] };
-        Self::spawned(model, profile, host, cwd, opened, starting, AgentSpawnRequest::choosing, cx)
+        Self::spawned(model, profile, host, asked, opened, starting, move |request| request.choosing_in(chosen), cx)
     }
 
     /// Starts an agent of `profile` on `host` in `cwd` continuing the listed

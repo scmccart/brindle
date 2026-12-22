@@ -44,7 +44,7 @@
 - **THEN** `~/src/web`, as written, is the most recent directory
 
 #### Scenario: Continued where it was listed
-- **WHEN** the home directory on `A8` is `/home/u`, the user chose `~/src/web` for a list, chooses a conversation, and then New Tab
+- **WHEN** the home directory on `A8` is `/home/u`, a zone of `A8 Claude` started in `~/src/web` is ready, the user chose `~/src/web` for a list, which that zone's agent gave, chooses a conversation, and then New Tab
 - **THEN** the new tab's agent is asked to continue that conversation in `/home/u/src/web`
 
 ### Requirement: A directory chosen for a list that is gone

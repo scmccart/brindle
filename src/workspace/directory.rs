@@ -15,7 +15,8 @@ use brindle_term_core::shell_integration::PathStyle;
 use brindle_ui::TextInputEvent;
 
 use crate::directory_palette::{DirChoice, DirectoryModel, Opening, Unanswered, home_start, profile_dir, terminal_start};
-use crate::agent::spawn::OpenedBy;
+use crate::agent::conversations::ZoneAt;
+use crate::agent::spawn::{ChoosingDir, OpenedBy};
 use crate::config::{Profile, ProfileKind};
 use crate::ids::{TabId, ZoneId};
 use crate::palette_rows::PaletteGroup;
@@ -35,11 +36,14 @@ use super::{Overlay, PaletteKind, Workspace};
 /// (`Lookups::Unreachable`).
 const LOOKUP_LIMIT: Duration = Duration::from_secs(10);
 
-/// What a choice starts: a new tab, or a split of a zone of a tab.
+/// What a choice starts: a new tab, or a split of a zone of a tab; or no
+/// agent but the list of the conversations of the directory, asked from the
+/// pane `from` (OpenSpec change `agents-resume-asks-directory`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DirThen {
     Tab,
     Split { tab: TabId, zone: ZoneId, axis: SplitAxis },
+    List { from: ZoneAt },
 }
 
 /// The open directory palette: its model, and what a choice starts.
@@ -248,6 +252,18 @@ impl Workspace {
             *palette
         };
         self.dismiss_overlay(window, cx);
+        // A list starts no zone: the conversations palette opens for the
+        // directory, as picked or typed (the home row's is named, never none,
+        // as for a new agent). It records the directory once a conversation
+        // opens from it, not before (decision 3).
+        if let DirThen::List { from } = then {
+            let dir = match choice {
+                DirChoice::In(dir) => ChoosingDir::Chosen(dir),
+                DirChoice::Home => ChoosingDir::Asked(home_start(host.is_local(), dirs::home_dir())),
+            };
+            self.list_conversations(profile, host, dir, from, window, cx);
+            return;
+        }
         // A directory chosen is the host's most recent, for both kinds; home
         // isn't recorded.
         if let DirChoice::In(dir) = &choice {
@@ -280,6 +296,8 @@ impl Workspace {
             DirThen::Tab => {
                 self.insert_zone_tab(profile, host, start, true, window, cx);
             }
+            // Taken above, before any start.
+            DirThen::List { .. } => {}
             DirThen::Split { tab, zone, axis } => {
                 let spec = ZoneSpec::of(profile, host, Self::settings(cx));
                 let started = match &start {

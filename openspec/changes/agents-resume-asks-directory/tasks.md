@@ -6,23 +6,23 @@ Before starting:
 
 ## 1. Pure code
 
-- [ ] 1.1 Add `ListStart` and `list_start` (`src/workspace/launch.rs`, decision 1) over the existing `asks`. Verify with a table unit test over `AskCwd` × `cwd` set or not, giving the same answer as a new tab (`zone_start`) for each.
-- [ ] 1.2 Give `open_plan` the listed directory, the host's home and path style (`src/agent/conversations.rs`, decision 5). Verify with unit tests: a stopped zone in the same directory gives `Here`, in another `Ask`, a choosing zone likewise, a conversation already open `Show` in either, and a zone written with `~` against the listed directory in full (and the other way round) on a host that says its home gives `Here`.
+- [x] 1.1 Add `ListStart` and `list_start` (`src/workspace/launch.rs`, decision 1) over the existing `asks`. Verify with a table unit test over `AskCwd` × `cwd` set or not, giving the same answer as a new tab (`zone_start`) for each.
+- [x] 1.2 Give `open_plan` the listed directory, the host's home and path style (`src/agent/conversations.rs`, decision 5). Verify with unit tests: a stopped zone in the same directory gives `Here`, in another `Ask`, a choosing zone likewise, a conversation already open `Show` in either, and a zone written with `~` against the listed directory in full (and the other way round) on a host that says its home gives `Here`.
 - [x] 1.3 Rename `agent_continue`'s label and add `PaletteFacts.agent_continue` to `palette_lists` (`src/actions.rs`, decision 6). Verify by updating the tests that name "Continue This Conversation", and with one that the command is listed only with the fact true.
 
 ## 2. Shell
 
-- [ ] 2.1 Let `NewAgent::Choosing` say that its directory was chosen, as `ChoosingDir` (`src/zone_view/starts.rs`), and set `cwd_required` on the request (`Agent::spawn_choosing`, `AgentSpawnRequest::choosing_in`; decision 4). Verify with unit tests in `src/server/agent.rs`: a choosing request with a chosen directory carries it as written and requires it, still choosing, and one without is unchanged.
+- [x] 2.1 Let `NewAgent::Choosing` say that its directory was chosen, as `ChoosingDir` (`src/zone_view/starts.rs`), and set `cwd_required` on the request (`Agent::spawn_choosing`, `AgentSpawnRequest::choosing_in`; decision 4). Verify with unit tests in `src/server/agent.rs`: a choosing request with a chosen directory carries it as written and requires it, still choosing, and one without is unchanged.
 - [x] 2.2 Set `PaletteFacts.agent_continue` from the active zone's offer in `src/workspace.rs` (`Agent::offer`). Verify with a window test: absent while the fake agent runs, there once it exits.
 - [x] 2.3 On `Offer::None`, send `NoOffer::text` to the notice line (`Agent::continue_conversation`). Verify with window tests: `agent_continue` in a running zone and in one that can't continue each show their reason and make no call.
 
 ## 3. Palettes
 
-- [ ] 3.1 Split `open_conversations` into the decision and `list_conversations(profile, host, dir, from, …)` with no change in behaviour. Verify that the existing conversations window tests pass unchanged (those whose profile asks, now answering the question, as `launch_profile` does with the home row).
-- [ ] 3.2 Add `DirThen::List { from }` and open the directory palette (the existing `Palette`) for a profile that asks, including after the profile question (decision 2). Verify with `Workspace` window tests: the question opens and no agent starts; a choice lists that directory, as written on a remote; the home row lists home; escape starts nothing and restores focus; `ask_cwd = false` and a `cwd` skip it; a zone's Agent Conversations… never asks.
-- [ ] 3.3 Record the directory as recent only when a conversation opens, as written (decision 3). Verify with a window test: closing the list leaves the recents as they were, opening from it adds the directory.
-- [ ] 3.4 Show a refused lister's reason in the conversations palette. Verify with a window test on the fake agents: a start refused for a missing directory names it and the host, with no rows.
-- [ ] 3.5 Verify with a window test that a conversation of another directory, chosen from a stopped zone, asks where to open and leaves that zone alone; and with one on a remote that a directory chosen as `~/src/web` continues the conversation in the lister's full directory, and that a stopped zone started in `~/src/web` takes a conversation listed for `/home/u/src/web` in place.
+- [x] 3.1 Split `open_conversations` into the decision and `list_conversations(profile, host, dir, from, …)` with no change in behaviour. Verify that the existing conversations window tests pass unchanged (those whose profile asks, now answering the question, as `launch_profile` does with the home row).
+- [x] 3.2 Add `DirThen::List { from }` and open the directory palette (the existing `Palette`) for a profile that asks, including after the profile question (decision 2). Verify with `Workspace` window tests: the question opens and no agent starts; a choice lists that directory, as written on a remote; the home row lists home; escape starts nothing and restores focus; `ask_cwd = false` and a `cwd` skip it; a zone's Agent Conversations… never asks.
+- [x] 3.3 Record the directory as recent only when a conversation opens, as written (decision 3). Verify with a window test: closing the list leaves the recents as they were, opening from it adds the directory.
+- [x] 3.4 Show a refused lister's reason in the conversations palette. Verify with a window test on the fake agents: a start refused for a missing directory names it and the host, with no rows.
+- [x] 3.5 Verify with a window test that a conversation of another directory, chosen from a stopped zone, asks where to open and leaves that zone alone; and with one on a remote that a directory chosen as `~/src/web` continues the conversation in the lister's full directory, and that a stopped zone started in `~/src/web` takes a conversation listed for `/home/u/src/web` in place.
 
 ## 4. Docs and checks
 

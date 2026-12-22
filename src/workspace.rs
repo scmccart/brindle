@@ -1390,6 +1390,7 @@ impl Workspace {
                 }
                 let cwd = self.agent_start_cwd(start, &host, cx);
                 let (remembered, profile, host) = (AgentOptionsStore::starting(&profile, cx), profile.clone(), host.clone());
+                let cwd = crate::agent::spawn::ChoosingDir::Asked(cwd);
                 let request = NewAgent::Choosing { profile, host, cwd, opened, first, launch: Some(choose), remembered };
                 ZoneStart::Agent(self.starts.agent(request, cx))
             }
