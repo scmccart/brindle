@@ -18,7 +18,7 @@ You are editing the shared UI crate. Read `docs/architecture/ports-and-adapters.
 - Each component's module doc starts `//! Follows:` and its counterpart's docs URL, or `//! Gap:` and the change that approved it (`design R6`).
 - A difference is a constraint (naming the gpui fact or rule that forces it) or a gap the user approved (naming the change), listed in `ui/README.md`; any other is a defect (`design R2`–`R4`). A variant or part the counterpart lacks is a Brindle addition: `//! Brindle addition (Gn): …` in the component and a line in `ui/README.md`'s "Brindle additions" (`design R8`).
 - An interactive component sets its counterpart's semantics through `a11y::Semantic` (`.semantics(..)`, `.on_assistive(..)`), takes a required name where a person can't read one, and keys item ids by value; only `ui/src/a11y.rs` calls gpui's `aria_*`, `on_a11y_action` or `Role` (`design R9`).
-- Behaviour changes get a gallery check (`-- --check`); the gallery opens a window, so ask first (`testing R5`).
+- Behaviour changes get a gallery check (`-- --check`); the gallery opens a window, so ask first (`testing R5`). A new component gets a page in `ui/examples/gallery/` (`catalogue.rs`, `pages/<slug>.rs`), and each check is registered with its page in `registry.rs` (`ui/README.md`, "Gallery"); a unit test fails for a component on no page.
 
 If a component needs to know about a terminal, a profile or a config key, that knowledge belongs in `src/`, passed in as a value or a callback the app supplies.
 
