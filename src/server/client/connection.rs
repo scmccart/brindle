@@ -1828,13 +1828,30 @@ impl Connection {
     /// reconnects). [`UsageError::NotOffered`] when the link's `WELCOME`
     /// didn't say the core takes it; any other failure is the core's
     /// `ERROR` or the link's, as text. Blocks: not on the UI thread.
+    #[cfg(test)]
     pub fn usage_within(&self, since: Option<u32>, limit: Option<Duration>) -> Result<client::UsageLedger, UsageError> {
+        self.usage_over(since, None, false, limit)
+    }
+
+    /// [`Connection::usage_within`] over the UTC days `since` to `until`,
+    /// both included (today when `until` is `None`), and with
+    /// `conversations` the conversations active in them too (OpenSpec
+    /// change `agents-billing-plan`, decisions 4 and 5). A core older than
+    /// that change ignores `until` and `conversations`, and its answer has
+    /// no `listed`.
+    pub fn usage_over(
+        &self,
+        since: Option<u32>,
+        until: Option<u32>,
+        conversations: bool,
+        limit: Option<Duration>,
+    ) -> Result<client::UsageLedger, UsageError> {
         match self.state.lock().link {
             LinkPhase::Up(Negotiated { usage: false, .. }) => return Err(UsageError::NotOffered),
             LinkPhase::Up(Negotiated { usage: true, .. }) | LinkPhase::NeverUp | LinkPhase::Down(_) => {}
         }
         self.ask("read its usage ledger", None, limit, |req, reply| {
-            (Waiting::Usage(reply), Some(ToCore::Usage(client::Usage { req, since, ..Default::default() })))
+            (Waiting::Usage(reply), Some(ToCore::Usage(client::Usage { req, since, until, conversations })))
         })
         .map_err(|failure| UsageError::Failed(format!("{failure:#}")))
     }
@@ -5423,6 +5440,42 @@ mod tests {
         connection.state.lock().link = LinkPhase::Up(Negotiated { usage: true, ..Negotiated::on(4) });
         let refused = connection.usage_within(Some(1), limit);
         assert_eq!(refused, Err(UsageError::Failed("this host keeps no usage ledger".into())));
+    }
+
+    /// `agents-billing-plan` 4.2: a usage request names the span's last day
+    /// and asks for its conversations only when told to, and the answer's
+    /// `listed` comes back as the core sent it.
+    #[test]
+    fn a_usage_request_carries_the_spans_end_and_the_conversations_ask() {
+        let (connection, plan) = relay("A8");
+        let (link, far) = fake::link(&[], |message, out| match message {
+            ToCore::Usage(usage) => {
+                let listed = usage.conversations.then(Vec::new);
+                out.send(ToClient::UsageLedger(client::UsageLedger { req: usage.req, listed, ..Default::default() }));
+            }
+            _ => fake::spawning(message, out),
+        });
+        plan.link(link);
+        let limit = Some(Duration::from_secs(10));
+        connection.state.lock().link = LinkPhase::Up(Negotiated::on(4));
+        assert_eq!(connection.usage_over(None, None, true, limit), Err(UsageError::NotOffered));
+        // The fake core's `WELCOME` has come by now, and offers none.
+        connection.state.lock().link = LinkPhase::Up(Negotiated { usage: true, ..Negotiated::on(4) });
+        let last = connection.usage_over(Some(20_758), Some(20_787), true, limit).unwrap();
+        assert_eq!(last.listed, Some(Vec::new()), "asked for, so there, if empty");
+        let next_usage = || loop {
+            if let ToCore::Usage(usage) = far.next() {
+                return usage;
+            }
+        };
+        let usage = next_usage();
+        assert_eq!((usage.since, usage.until, usage.conversations), (Some(20_758), Some(20_787), true));
+        // The link came up while the first request waited, with the fake core's `WELCOME`.
+        connection.state.lock().link = LinkPhase::Up(Negotiated { usage: true, ..Negotiated::on(4) });
+        let days = connection.usage_within(Some(20_771), limit).unwrap();
+        assert_eq!(days.listed, None, "not asked for");
+        let usage = next_usage();
+        assert_eq!((usage.since, usage.until, usage.conversations), (Some(20_771), None, false));
     }
 
     /// `agents-quota-status` 4.1: a `QUOTA_READ` goes only on a link whose

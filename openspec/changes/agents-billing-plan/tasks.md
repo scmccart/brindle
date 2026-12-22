@@ -27,8 +27,8 @@ Before starting:
 ## 4. Brindle's config, client and models
 
 - [x] 4.1 Add `billing` to agent profiles in `src/config.rs` (`auto` default, `subscription`, `api`; a finding naming the profile for another value or on a terminal profile), sent on `SPAWN_AGENT` and `AGENT_RESTART`; document it in README's profile keys. Verify with unit tests of the config parsing and findings and of the spawn request's field.
-- [ ] 4.2 Extend `src/settings_dialog/usage_model.rs`: `Period::{ThisMonth, LastMonth}` with their spans, the three cost columns in rows and sum, conversations per host, plans with the profile's own setting (decisions 4, 5, 7 and 10). Verify with unit tests: last month's span on 2026-12-18; the sum never adding billed and list price; the conversations' rows; `Subscription (set in the profile)`; late answers dropped as today.
-- [ ] 4.3 Make the zone's cost text read `details.spent` (billed, then `list price`, then unknown, joined by commas), else `details.cost`, in `src/agent/model/usage.rs`, and add `spent=` to the dump (decision 6). Verify with unit tests of each scenario of the agent-zones delta and of the dump line; update `docs/reference/debug-hooks.md` in the same commit.
+- [x] 4.2 Extend `src/settings_dialog/usage_model.rs`: `Period::{ThisMonth, LastMonth}` with their spans, the three cost columns in rows and sum, conversations per host, plans with the profile's own setting (decisions 4, 5, 7 and 10). Verify with unit tests: last month's span on 2026-12-18; the sum never adding billed and list price; the conversations' rows; `Subscription (set in the profile)`; late answers dropped as today.
+- [x] 4.3 Make the zone's cost text read `details.spent` (billed, then `list price`, then unknown, joined by commas), else `details.cost`, in `src/agent/model/usage.rs`, and add `spent=` to the dump (decision 6). Verify with unit tests of each scenario of the agent-zones delta and of the dump line; update `docs/reference/debug-hooks.md` in the same commit.
 
 ## 5. The views
 

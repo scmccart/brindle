@@ -31,8 +31,8 @@ use brindle_ui::{
 };
 
 use super::usage_model::{
-    self, Day, Figure, HostAnswer, LimitsRead, Period, RowLabel, ShownFigures, ShownLimits, ShownPool, ShownRow,
-    figure_columns, reported_label, window_item,
+    self, ConversationList, Day, Figure, HostAnswer, LimitsRead, Period, RowLabel, ShownConversation, ShownFigures,
+    ShownLimits, ShownPool, ShownRow, Span, cost_note, figure_columns, reported_label, window_item,
 };
 use super::SettingsDialog;
 use crate::agent::model::EpochSeconds;
@@ -52,7 +52,8 @@ const USAGE_WAIT: Duration = Duration::from_secs(5);
 /// subscription: a change asks again.
 pub(super) fn period_select(cx: &mut Context<SettingsDialog>) -> (Entity<Select>, Subscription) {
     let options = Period::ALL.map(|period| SelectOption::new(period.label()));
-    let select = cx.new(|cx| Select::new(options, Some(0), cx).with_name(PERIOD));
+    let first = Period::ALL.iter().position(|period| *period == Period::default());
+    let select = cx.new(|cx| Select::new(options, first, cx).with_name(PERIOD));
     let changed = cx.subscribe(&select, |this, select, event: &SelectEvent, cx| {
         let SelectEvent::Changed(key) = event;
         let Some(ix) = option_keyed(select.read(cx).options(), key) else { return };
@@ -70,11 +71,11 @@ fn wall_now() -> EpochSeconds {
     EpochSeconds(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs())
 }
 
-/// Reads `host`'s ledger over `since`'s days: this machine's through
-/// `local`'s connection, made if needed; a remote one's through the
-/// connection the process already has, never a new one. Blocks: on the
-/// background executor only.
-fn read_ledger(host: &Host, local: &LocalServer, since: Option<u32>) -> HostAnswer {
+/// Reads `host`'s ledger over `span`'s days, with the conversations active
+/// in them: this machine's through `local`'s connection, made if needed; a
+/// remote one's through the connection the process already has, never a new
+/// one. Blocks: on the background executor only.
+fn read_ledger(host: &Host, local: &LocalServer, span: Span) -> HostAnswer {
     let connection = match host {
         Host::Local => match client::shared(host, local) {
             Ok(connection) => connection,
@@ -85,7 +86,7 @@ fn read_ledger(host: &Host, local: &LocalServer, since: Option<u32>) -> HostAnsw
             None => return HostAnswer::Offline("not connected".into()),
         },
     };
-    HostAnswer::of(connection.usage_within(since, Some(USAGE_WAIT)))
+    HostAnswer::of(connection.usage_over(span.since.map(|day| day.0), span.until.map(|day| day.0), true, Some(USAGE_WAIT)))
 }
 
 /// Asks `host`'s core for its agents' quota now (OpenSpec change
@@ -116,10 +117,13 @@ impl SettingsDialog {
     pub(super) fn ask_usage(&mut self, cx: &mut Context<Self>) {
         let remotes = cx.try_global::<Hosts>().map(Hosts::states).unwrap_or_default();
         let hosts = usage_model::first_answers(remotes);
-        let since = self.model.usage.period().since(Day::of(wall_now())).map(|day| day.0);
+        let span = self.model.usage.period().span(Day::of(wall_now()));
         let asking: Vec<Host> =
             hosts.iter().filter(|(_, answer)| matches!(answer, HostAnswer::Waiting)).map(|(host, _)| host.clone()).collect();
         let asked = self.model.usage.ask(hosts);
+        // The `billing` the profiles set, which the plans show.
+        let set = cx.try_global::<crate::settings::Settings>().map(|settings| usage_model::set_billings(&settings.config));
+        self.model.usage.set_profile_billing(set.unwrap_or_default());
         let local = cx.try_global::<LocalServer>().cloned();
         for host in asking {
             // The host's Antigravity profiles, whose limits it reads with
@@ -153,7 +157,7 @@ impl SettingsDialog {
             let ask = host.clone();
             let task = cx.background_executor().spawn(async move {
                 match local {
-                    Some(local) => read_ledger(&ask, &local, since),
+                    Some(local) => read_ledger(&ask, &local, span),
                     None => HostAnswer::Failed("no terminal server".into()),
                 }
             });
@@ -216,11 +220,21 @@ impl SettingsDialog {
         let profiles = self.model.profiles.profile_names();
         let rows = usage.rows(&profiles);
         let sum = usage.sum();
-        let columns = figure_columns(rows.iter().map(|row| &row.figures).chain([&sum.figures]));
+        let conversations = usage.conversations(&profiles);
+        // The conversations' figures count too, so a column some of them
+        // report is there in both tables.
+        let columns = figure_columns(
+            rows.iter()
+                .map(|row| &row.figures)
+                .chain([&sum.figures])
+                .chain(conversations.iter().flat_map(|(_, list)| list.figures())),
+        );
         let several = usage.hosts().len() > 1;
 
         let hosts = usage.hosts().iter().enumerate().map(|(ix, host)| {
-            let content = CardContent::new().children(host_parts(ix, &host.answer, &rows, &columns));
+            let listed = conversations.iter().find(|(at, _)| *at == ix).map(|(_, list)| list);
+            let parts = HostParts { ix, rows: &rows, columns: &columns, conversations: listed, cant_total: usage.cant_total_month(ix) };
+            let content = CardContent::new().children(host_parts(&host.answer, &parts));
             Card::new(("usage-host", ix))
                 .flex_none()
                 .header(CardHeader::new(("usage-host-header", ix)).title(host.name.clone()).description(
@@ -247,7 +261,8 @@ impl SettingsDialog {
                                 String::new(),
                                 &sum.figures,
                                 &columns,
-                            ))),
+                            )))
+                            .when_some(cost_note(&columns), |table, note| table.caption(TableCaption::new(note))),
                     ),
                 )
             });
@@ -300,7 +315,8 @@ impl SettingsDialog {
 /// What a host's card holds under its description: a spinner while it
 /// answers, why it couldn't be counted, or its ledger's notes and its rows
 /// (an empty state when it has none in the period).
-fn host_parts(ix: usize, answer: &HostAnswer, rows: &[ShownRow], columns: &[Figure]) -> Vec<AnyElement> {
+fn host_parts(answer: &HostAnswer, shown: &HostParts) -> Vec<AnyElement> {
+    let HostParts { ix, rows, columns, conversations, cant_total } = *shown;
     match answer {
         HostAnswer::Waiting => vec![Spinner::new().id(("usage-waiting", ix)).name("Asking for its usage").into_any_element()],
         HostAnswer::Offline(why) => {
@@ -334,6 +350,15 @@ fn host_parts(ix: usize, answer: &HostAnswer, rows: &[ShownRow], columns: &[Figu
                         .into_any_element(),
                 );
             }
+            if cant_total {
+                // An older core counts from the month's start to today.
+                parts.push(
+                    Alert::new(("usage-no-month", ix), "Can't total a calendar month")
+                        .description("Its terminal server is older than this Brindle, so it can't end a period on a given day. Pick \"This month\" or a number of days.")
+                        .into_any_element(),
+                );
+                return parts;
+            }
             let own: Vec<&ShownRow> = rows.iter().filter(|row| row.host == ix).collect();
             if own.is_empty() {
                 parts.push(Empty::new("No usage in this period").into_any_element());
@@ -355,17 +380,94 @@ fn host_parts(ix: usize, answer: &HostAnswer, rows: &[ShownRow], columns: &[Figu
                         figures_row(("row", at), first, String::new(), &row.figures, columns)
                     }
                 });
+                let caption = match cost_note(columns) {
+                    Some(note) => format!("{} conversations followed. {note}", ledger.conversations),
+                    None => format!("{} conversations followed", ledger.conversations),
+                };
                 parts.push(
                     Table::new(("usage-table", ix), "Usage by profile, agent and model")
                         .header(TableHeader::new().row(head_row(columns)))
                         .body(TableBody::new().rows(body))
-                        .caption(TableCaption::new(format!("{} conversations followed", ledger.conversations)))
+                        .caption(TableCaption::new(caption))
                         .into_any_element(),
                 );
             }
+            parts.extend(conversations.map(|list| conversations_block(ix, list, columns)));
             parts
         }
     }
+}
+
+/// What [`host_parts`] draws a host's card from.
+#[derive(Clone, Copy)]
+struct HostParts<'a> {
+    ix: usize,
+    rows: &'a [ShownRow],
+    columns: &'a [Figure],
+    /// The host's conversations of the period, when it gave totals.
+    conversations: Option<&'a ConversationList>,
+    /// The host answered but can't total last month.
+    cant_total: bool,
+}
+
+/// The conversations of the period in a `Card` of their own under a host's
+/// totals (OpenSpec change `agents-billing-plan`, decision 5; approved gap
+/// G30): a `Table` with the same figure columns, newest first, then how
+/// many more there were; or an `Alert` when the host's core can't list
+/// them, or an `Empty` when there were none.
+fn conversations_block(ix: usize, list: &ConversationList, columns: &[Figure]) -> AnyElement {
+    let header = CardHeader::new(("usage-conversations-header", ix)).title("Conversations").description(CardDescription::new(
+        "Conversations active in this period, newest first, each with its whole totals, not only this period's share.",
+    ));
+    let content = match list {
+        ConversationList::Unsupported => Alert::new(("usage-no-conversations", ix), "Can't list its conversations")
+            .description("Its terminal server is older than this Brindle.")
+            .into_any_element(),
+        ConversationList::Listed { rows, .. } if rows.is_empty() => {
+            Empty::new("No conversations in this period").into_any_element()
+        }
+        ConversationList::Listed { rows, more } => {
+            let body = rows.iter().enumerate().map(|(at, row)| conversation_row(at, row, columns)).chain((*more > 0).then(|| {
+                let label = if *more == 1 { "1 more conversation".to_string() } else { format!("{more} more conversations") };
+                TableRow::new("more")
+                    .cell(TableCell::new(label))
+                    .cell(TableCell::new(""))
+                    .cell(TableCell::new(""))
+                    .cells(columns.iter().map(|_| TableCell::new("")))
+            }));
+            Table::new(("usage-conversations-table", ix), "Conversations of the period")
+                .header(TableHeader::new().row(conversation_head(columns)))
+                .body(TableBody::new().rows(body))
+                .into_any_element()
+        }
+    };
+    Card::new(("usage-conversations", ix)).flex_none().header(header).child(CardContent::new().child(content)).into_any_element()
+}
+
+/// The conversations table's head: the title, the profile and model, the
+/// last day, then each figure shown.
+fn conversation_head(columns: &[Figure]) -> TableRow {
+    TableRow::new("head")
+        .cell(TableHead::new("Conversation"))
+        .cell(TableHead::new("Profile · model"))
+        .cell(TableHead::new("Last day"))
+        .cells(columns.iter().map(|figure| TableHead::new(figure.label()).align(ColumnAlign::End)))
+}
+
+/// One conversation's row.
+fn conversation_row(at: usize, row: &ShownConversation, columns: &[Figure]) -> TableRow {
+    let profile = if row.no_current_profile {
+        TableCell::new(format!("{} · {}", row.profile, row.model))
+            .name(format!("{}, no current profile · {}", row.profile, row.model))
+            .child(Badge::outline("No current profile"))
+    } else {
+        TableCell::new(format!("{} · {}", row.profile, row.model))
+    };
+    TableRow::new(("conversation", at))
+        .cell(TableCell::new(row.title.clone()))
+        .cell(profile)
+        .cell(TableCell::new(row.last_day.clone()))
+        .cells(columns.iter().map(|figure| TableCell::new(figure.of(&row.figures).to_string()).align(ColumnAlign::End)))
 }
 
 /// The head row: the profile, the agent and model, then each figure shown.
@@ -426,7 +528,12 @@ fn pool_items(ix: usize, at: usize, who: &str, when: &str, shown: &ShownPool, no
 /// in one ItemGroup with what was last read.
 fn limit_items(ix: usize, shown: &ShownLimits, host: Option<&str>, now: EpochSeconds) -> Vec<AnyElement> {
     let on = host.map(|host| format!(" on {host}")).unwrap_or_default();
-    let who = format!("{} · {}{on}", shown.profile, shown.agent);
+    // A plan a profile's own setting gives names no agent.
+    let who = if shown.agent.is_empty() {
+        format!("{}{on}", shown.profile)
+    } else {
+        format!("{} · {}{on}", shown.profile, shown.agent)
+    };
     let items = read_items(ix, shown, &who, now);
     let Some(failed) = &shown.failed else { return items };
     let alert = Alert::new(SharedString::from(format!("usage-limits-failed-{ix}")), format!("Couldn't read {who}'s limits"))
@@ -448,13 +555,32 @@ fn read_items(ix: usize, shown: &ShownLimits, who: &str, now: EpochSeconds) -> V
     let when = format!("reported {}", reported_label(shown.reported_at, now));
     // A report older than six hours is marked (`agents-quota-status`).
     let old = || shown.old.then(|| Badge::outline("old"));
+    // The profile's plan (`agents-billing-plan`, decision 7) is a badge on
+    // the first item drawn for the profile.
+    let plan = std::cell::RefCell::new(shown.plan.clone());
+    let plan_badge = || plan.borrow_mut().take().map(Badge::outline);
     match &shown.read {
-        LimitsRead::NoRead => Vec::new(),
+        // Limits never read: the plan alone, when there is one.
+        LimitsRead::NoRead => shown
+            .plan
+            .iter()
+            .map(|_| {
+                let item = Item::new().size(ItemSize::Sm).title(who.clone()).children(plan_badge());
+                // A plan the profile's own setting gives has no report.
+                match shown.reported_at.0 {
+                    0 => item.into_any_element(),
+                    _ => item.description(when.clone()).into_any_element(),
+                }
+            })
+            .collect(),
         LimitsRead::Pools { pools } => vec![
             ItemGroup::new(SharedString::from(format!("usage-quota-{ix}")))
                 .size(ItemSize::Sm)
                 .children(pools.iter().enumerate().flat_map(|(at, shown_pool)| {
-                    pool_items(ix, at, &who, &when, shown_pool, now).into_iter().map(|item| item.children(old()).into_any_element())
+                    pool_items(ix, at, &who, &when, shown_pool, now)
+                        .into_iter()
+                        .map(|item| item.children(plan_badge()).children(old()).into_any_element())
+                        .collect::<Vec<_>>()
                 }))
                 .into_any_element(),
         ],
@@ -463,6 +589,7 @@ fn read_items(ix: usize, shown: &ShownLimits, who: &str, now: EpochSeconds) -> V
                 .size(ItemSize::Sm)
                 .title(who)
                 .description(format!("Limits from {source} this Brindle can't read; {when}"))
+                .children(plan_badge())
                 .children(old())
                 .into_any_element(),
         ],
@@ -480,6 +607,7 @@ fn read_items(ix: usize, shown: &ShownLimits, who: &str, now: EpochSeconds) -> V
                         .children(item.share.map(|share| {
                             Progress::new(SharedString::from(format!("usage-limit-{ix}-{at}")), title, share)
                         }))
+                        .children(plan_badge())
                         .children(old())
                         .into_any_element()
                 })
@@ -490,6 +618,7 @@ fn read_items(ix: usize, shown: &ShownLimits, who: &str, now: EpochSeconds) -> V
                         .size(ItemSize::Sm)
                         .title(format!("{who} · credits"))
                         .description(format!("Balance {balance}; {when}"))
+                        .children(plan_badge())
                         .children(old())
                         .into_any_element(),
                 );
