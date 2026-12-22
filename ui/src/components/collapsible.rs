@@ -378,7 +378,7 @@ mod tests {
                 let (own, asked) = (self.order.clone(), self.order.clone());
                 let (own_two, own_three) = (self.order.clone(), self.order.clone());
                 div().size_full().child(
-                    SidebarProvider::new(SidebarState::default()).child(
+                    SidebarProvider::new("sidebar", SidebarState::default()).child(
                         Sidebar::new().child(
                             Collapsible::new("all", false)
                                 .disabled(self.disabled)

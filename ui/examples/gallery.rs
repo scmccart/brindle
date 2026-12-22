@@ -536,7 +536,7 @@ fn sidebar_sample(
     collapsible: SidebarCollapsible,
     open: bool,
 ) -> SidebarProvider {
-    SidebarProvider::new(SidebarState { open, open_mobile: false })
+    SidebarProvider::new(name, SidebarState { open, open_mobile: false })
         .child(
             Sidebar::new()
                 .side(side)
@@ -2821,7 +2821,7 @@ impl Gallery {
                     ),
             );
         let interactive = div().debug_selector(|| "sidebar-demo".into()).size_full().child(
-            SidebarProvider::new(self.sidebar)
+            SidebarProvider::new("sidebar-demo", self.sidebar)
                 .on_change(on_change)
                 .child(
                     Sidebar::new()

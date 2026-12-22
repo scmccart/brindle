@@ -231,7 +231,7 @@ mod sidebars {
             div()
                 .size_full()
                 .child(
-                    SidebarProvider::new(SidebarState::default())
+                    SidebarProvider::new("sidebar", SidebarState::default())
                         .on_change(|_, _, _| {})
                         .child(
                             Sidebar::new().child(
@@ -289,7 +289,7 @@ mod sidebars {
     #[test]
     fn a_narrow_windows_sheet_reads_as_a_dialog_named_sidebar() {
         let (_, cx) = open(|_, _, _| {
-            SidebarProvider::new(SidebarState { open: true, open_mobile: true })
+            SidebarProvider::new("sidebar", SidebarState { open: true, open_mobile: true })
                 .on_change(|_, _, _| {})
                 .child(Sidebar::new().child(SidebarContent::new().child(
                     SidebarMenu::new("menu").item(SidebarMenuItem::new("one").button(SidebarMenuButton::new("one-button", "Sessions"))),
@@ -311,7 +311,7 @@ mod sidebars {
     fn a_button_collapsed_to_icons_keeps_its_name() {
         use brindle_ui::SidebarCollapsible;
         let (_, cx) = open(|handles, _, _| {
-            SidebarProvider::new(SidebarState { open: false, open_mobile: false })
+            SidebarProvider::new("sidebar", SidebarState { open: false, open_mobile: false })
                 .on_change(|_, _, _| {})
                 .child(Sidebar::new().collapsible(SidebarCollapsible::Icon).child(SidebarContent::new().child(
                     SidebarMenu::new("menu").item(SidebarMenuItem::new("one").button(

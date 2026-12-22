@@ -796,8 +796,10 @@ rule, not a convenience.
     window draws one through a crate-private constructor that has no
     header and no close button.
   - Sidebar (`components/sidebar.rs`, `sidebar_menu.rs`, shadcn's Sidebar):
-    `SidebarProvider` (the owner's `SidebarState`, `.on_change`, `.width`,
-    `.width_icon`; it makes the state readable to its parts), `Sidebar`
+    `SidebarProvider::new(id, state)` (the owner's `SidebarState`,
+    `.on_change`, `.width`, `.width_icon`; it makes the state readable to
+    its parts, and its id keeps their element state apart from another
+    sidebar's in the window), `Sidebar`
     (`.side`, `.variant` of `Sidebar`, `Floating` and `Inset`,
     `.collapsible` of `Offcanvas`, `Icon` and `None`; 16rem, 3rem collapsed
     to icons, a sheet in a window narrower than 768px), `SidebarHeader`,

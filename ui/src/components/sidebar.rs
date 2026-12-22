@@ -305,8 +305,13 @@ pub(crate) fn drawn() -> bool {
 /// The sidebar's provider: the state the owner holds, and what a
 /// toggle asks it for. It fills its owner's area as a row, holding the
 /// [`Sidebar`] and the [`SidebarInset`].
+///
+/// Its id is the namespace of its parts' element state (gpui keys the
+/// rail's tooltip and the scrolled content by the path of ids), so two
+/// sidebars in one window need two ids.
 #[derive(IntoElement)]
 pub struct SidebarProvider {
+    id: ElementId,
     state: SidebarState,
     on_change: Option<SidebarChange>,
     width: Rems,
@@ -316,8 +321,9 @@ pub struct SidebarProvider {
 }
 
 impl SidebarProvider {
-    pub fn new(state: SidebarState) -> Self {
+    pub fn new(id: impl Into<ElementId>, state: SidebarState) -> Self {
         Self {
+            id: id.into(),
             state,
             on_change: None,
             width: SIDEBAR_WIDTH,
@@ -377,6 +383,7 @@ impl RenderOnce for SidebarProvider {
         // `flex w-full`, and as tall as its owner's area (a tab's body
         // sits under the tab strip, so not `min-h-svh`).
         let mut area = div()
+            .id(self.id)
             .debug_selector(|| "ui-sidebar-provider".into())
             .relative()
             .flex()
@@ -1121,7 +1128,7 @@ mod view_tests {
             let open = self.group_open;
             let this = cx.entity();
             FocusScope::new(&this).size_full().child(
-                SidebarProvider::new(self.state)
+                SidebarProvider::new("sidebar", self.state)
                     .on_change(move |next, _, _| asked.borrow_mut().push(*next))
                     .child(
                         Sidebar::new()
@@ -1407,6 +1414,43 @@ mod view_tests {
         }
     }
 
+    /// Two sidebars in one window (as the gallery's page has) keep their
+    /// parts' state apart, each under its provider's id: resting on either
+    /// rail shows its tooltip, which the other rail, away from the pointer,
+    /// would cancel if they shared one element state.
+    #[test]
+    fn each_of_two_sidebars_rails_shows_its_tooltip() {
+        struct Two;
+        impl Render for Two {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let provider = |id: &'static str| {
+                    SidebarProvider::new(id, SidebarState::default())
+                        .child(Sidebar::new().child(SidebarRail::new()))
+                        .child(SidebarInset::new())
+                };
+                div()
+                    .size_full()
+                    .flex()
+                    .child(div().debug_selector(|| "first".into()).w(px(500.)).h_full().child(provider("one")))
+                    .child(div().debug_selector(|| "second".into()).w(px(500.)).h_full().child(provider("two")))
+            }
+        }
+        let mut app = test_support::app();
+        let (_, cx) = app.add_window_view(|_, _| Two);
+        cx.run_until_parked();
+        for name in ["first", "second"] {
+            let area = cx.debug_bounds(name).expect("drawn");
+            cx.simulate_mouse_move(point(area.left() + px(100.), area.center().y), None, Modifiers::none());
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("tooltip").is_none(), "{name}: no tooltip before the pointer is on the rail");
+            // The rail is centred on the sidebar's 16rem edge.
+            cx.simulate_mouse_move(point(area.left() + px(256.), area.center().y), None, Modifiers::none());
+            cx.executor().advance_clock(Duration::from_millis(800));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("tooltip").is_some(), "{name}: resting on its rail shows the tooltip");
+        }
+    }
+
     /// The rail is a 1rem strip straddling the sidebar's inner edge, drawn
     /// by the provider over the inset beside it: at the edge of whatever
     /// the sidebar draws, on either side.
@@ -1570,7 +1614,7 @@ mod view_tests {
                     .button(SidebarMenuButton::new("button", "A label far too long to fit in the width of a sidebar column"))
                     .when(self.action, |item| item.action(SidebarMenuAction::new("action", Icon::X, "Close")))
                     .when(self.badge, |item| item.badge(SidebarMenuBadge::new("24")));
-                SidebarProvider::new(SidebarState::default())
+                SidebarProvider::new("sidebar", SidebarState::default())
                     .child(Sidebar::new().child(SidebarContent::new().child(SidebarMenu::new("menu").item(item))))
             }
         }

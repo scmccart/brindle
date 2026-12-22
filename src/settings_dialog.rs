@@ -1987,7 +1987,7 @@ impl Render for SettingsDialog {
             .error
             .clone()
             .map(|error| Alert::untitled("settings-error").variant(AlertVariant::Destructive).description(error));
-        let provider = SidebarProvider::new(self.sidebar)
+        let provider = SidebarProvider::new("settings-sidebar", self.sidebar)
             .on_change(move |state, window, cx| {
                 let state = *state;
                 this.update(cx, |this, cx| this.set_sidebar(state, window, cx));
