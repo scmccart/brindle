@@ -619,7 +619,7 @@ pub fn earlier_scroll(ctx: &Ctx) -> Result<Outcome> {
 }
 
 /// What `--wait-for` waits for until a turn has ended normally.
-const ENDED: &str = "turn=ended:end_turn";
+pub(super) const ENDED: &str = "turn=ended:end_turn";
 
 /// An agent profile `Fake` whose agent answers the first prompt with
 /// `text`, in one chunk, and ends the turn; its script is `NAME.script`
@@ -1672,7 +1672,7 @@ const TWO_BLOCKS: &str = "Two blocks:\n\n```sh\necho one\n```\n\nand\n\n```sh\ne
 /// clipboard is `agent::view`'s tests'.)
 pub fn pointer_copy(ctx: &Ctx) -> Result<Outcome> {
     let profile = answering(ctx, "copy", TWO_BLOCKS)?;
-    let answered = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for(ENDED);
+    let answered = |label| Run::new(ctx, label).config(&profile).agent("Fake").no_git_row().first_prompt("hi").wait_for(ENDED);
     // The first block's code as its part holds it, line end included.
     let code = "echo one\n";
     // A `--dump-when` text reads `\n` as a line break, so it names the
@@ -1720,7 +1720,7 @@ const SELECTABLE_TOO: &str = "Across parts too.";
 /// `agent::view`'s tests'.)
 pub fn select_copy(ctx: &Ctx) -> Result<Outcome> {
     let profile = answering(ctx, "select", &format!("{SELECTABLE}\n\n{SELECTABLE_TOO}"))?;
-    let answered = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for(ENDED);
+    let answered = |label| Run::new(ctx, label).config(&profile).agent("Fake").no_git_row().first_prompt("hi").wait_for(ENDED);
     let whole = format!("from=2.0.0:0 to=2.0.0:{}", SELECTABLE.len());
     let across = format!("from=2.0.0:0 to=2.1.0:{}", SELECTABLE_TOO.len());
     let both = format!("{SELECTABLE}\n\n{SELECTABLE_TOO}");
@@ -1783,6 +1783,7 @@ pub fn pointer_links(ctx: &Ctx) -> Result<Outcome> {
         .config(&profile)
         .env("BRINDLE_LINK_OPENER", &opener.display().to_string())
         .agent("Fake")
+        .no_git_row()
         .first_prompt("hi")
         .wait_for(ENDED)
         .click_element("link:2.0.0")
@@ -1991,6 +1992,7 @@ pub fn question_answered(ctx: &Ctx) -> Result<Outcome> {
     let out = Run::new(ctx, "run")
         .config(&profile)
         .agent("Fake")
+        .no_git_row()
         .first_prompt("hi")
         .wait_for_dump("--- card entry=2 submit=disabled step=\"question_0\" 1/3")
         .click_element("question:2:option:question_0=tracing")

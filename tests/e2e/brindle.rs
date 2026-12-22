@@ -403,6 +403,21 @@ impl<'a> Run<'a> {
         self
     }
 
+    /// Works in the case's directory, taken as outside any repository, so an
+    /// agent zone gets no git row. In the suite's own directory, a
+    /// repository, the row comes once the terminal server has read the git
+    /// state, up to seconds later (it spaces a directory's reads), and moves
+    /// the conversation up. A pointer step finds its element once and
+    /// presses that point, so it misses when the row comes in the middle of
+    /// it.
+    pub fn no_git_row(self) -> Self {
+        let dir = self.ctx.dir.to_string_lossy().into_owned();
+        // Git looks for a repository in the directory itself, but no longer
+        // in this one or above it.
+        let above = self.ctx.dir.parent().unwrap_or(&self.ctx.dir).to_string_lossy().into_owned();
+        self.arg("-d").arg(&dir).env("GIT_CEILING_DIRECTORIES", &above)
+    }
+
     /// Gives Brindle `stdin` as its standard input (for `-p -`), in place
     /// of the harness's own.
     pub fn stdin(mut self, stdin: Stdin) -> Self {
