@@ -31,5 +31,5 @@ Before starting:
 ## 5. Docs and checks
 
 - [x] 5.1 Update `README.md`'s directory palette text and `docs/code-map.md`'s protocol, client, and directory entries.
-- [ ] 5.2 Run `cargo test --workspace`, clippy as CI does, and the existing e2e cases for the directory palette and git state. No new e2e case: the window and real-process tests cover it.
+- [x] 5.2 Run `cargo test --workspace`, clippy as CI does, and the existing e2e cases for the directory palette and git state. No new e2e case: the window and real-process tests cover it.
 - [ ] 5.3 Manual, by the user: on A8, pick `~/src/garden` from the list and check that the branch shows and the breadcrumb reads `A8:~/src/garden`.
