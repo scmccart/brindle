@@ -27,6 +27,6 @@ Before starting:
 
 ## 5. Docs and checks
 
-- [ ] 5.1 Update `README.md` (copying, and the two commands), `docs/code-map.md`, and `docs/reference/debug-hooks.md` (the targets).
+- [x] 5.1 Update `README.md` (copying, and the two commands), `docs/code-map.md`, and `docs/reference/debug-hooks.md` (the targets).
 - [ ] 5.2 Run `cargo test --workspace` and clippy as CI does. No new e2e case: GPUI window tests read the clipboard.
 - [ ] 5.3 Manual, by the user, on Linux and on Windows: copy a table each way and paste it into another application.

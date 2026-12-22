@@ -1265,7 +1265,19 @@ math and smart punctuation stay as written. Your own messages, tool and
 permission titles and notices stay plain text. Copying a message, or Copy
 Last Agent Message, copies its Markdown source; Copy Last Code Block
 (`copy_last_code_block`, no default key) copies the last code block of the
-latest message that has one.
+latest message that has one. Every table has a header with two buttons,
+Copy Markdown and Copy HTML, that copy the whole table as the agent wrote
+it (a long table is copied whole, not by the parts it is drawn in, and a
+table still streaming as far as it has come). The Markdown is the table's
+own cells, with a delimiter row for its alignment. The HTML is a plain
+`<table>` that holds only the table's text, emphasis, code, links to
+`http`, `https`, and `mailto:`, and line breaks, with everything else from
+the agent escaped, so a pasted table runs nothing. Both go on the clipboard
+as plain text, because the clipboard Brindle writes has no HTML flavour.
+Copy Last Table as Markdown (`copy_last_table_markdown`) and Copy Last Table
+as HTML (`copy_last_table_html`), with no default keys, copy the last table of
+the latest message that has one. The buttons are for the pointer: they take
+no tab stop, so a keyboard user copies from the palette.
 
 Links in a message are drawn underlined in the link colour. Ctrl-click opens
 one, as in a terminal, and a plain click does nothing; the pointer is a hand
@@ -1315,10 +1327,12 @@ is stopped, fails or ends for a limit holds the waiting prompt instead (the
 row says why), which you can send again or discard. Commands in the palette
 while an agent zone has focus: Send Prompt, Stop Agent Turn, Remove Queued
 Prompt, Send Held Prompt Again, Copy, Copy Queued Prompt, Copy Last Agent Message,
-Copy Last Code Block, Toggle Agent Thoughts, Toggle Agent Steps, Previous
+Copy Last Code Block, Copy Last Table as Markdown, Copy Last Table as HTML,
+Toggle Agent Thoughts, Toggle Agent Steps, Previous
 Tool Call, Next Tool Call and Scroll Agent to Bottom (the actions
 `agent_submit`, `agent_cancel`, `agent_unqueue`, `agent_resend`, `copy`,
 `copy_queued_prompt`, `copy_last_agent_message`, `copy_last_code_block`,
+`copy_last_table_markdown`, `copy_last_table_html`,
 `toggle_agent_thoughts`, `toggle_agent_steps`,
 `agent_previous_tool_call`, `agent_next_tool_call`, `toggle_detail_notices`,
 `agent_scroll_to_bottom`; the tool call ones have no default key),
