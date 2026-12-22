@@ -2287,8 +2287,9 @@ impl AgentView {
         self.agent.update(cx, |agent, cx| agent.resend(cx));
     }
 
-    /// `agent_continue`: as the Continue conversation button, nothing when
-    /// it isn't offered.
+    /// `agent_continue`: as the Continue conversation button; when it
+    /// isn't offered, nothing is started and the notice line says why
+    /// (OpenSpec change `agents-resume-asks-directory`).
     fn continue_conversation(&mut self, _: &AgentContinue, _: &mut Window, cx: &mut Context<Self>) {
         self.agent.update(cx, |agent, cx| agent.continue_conversation(cx));
     }
