@@ -44,7 +44,7 @@ use brindle_ui::{CodeLine, CodeLineVariant, ContextLimit, ContextUsage, ContextV
 use brindle_ui::{Attachment, AttachmentSize, AttachmentState, Sheet, SheetFooter};
 use brindle_ui::{ChainOfThought, StepInset};
 use brindle_ui::{
-    Collapsible, CollapsibleContent, CollapsibleTrigger, Sidebar, SidebarCollapsible, SidebarContent, SidebarFooter, SidebarGroup,
+    Collapsible, CollapsibleContent, Sidebar, SidebarCollapsible, SidebarContent, SidebarFooter, SidebarGroup,
     SidebarGroupAction, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarInsetContent,
     SidebarInsetHeader, SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuButtonSize,
     SidebarMenuButtonVariant, SidebarMenuItem, SidebarMenuSkeleton, SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem,
@@ -2862,9 +2862,14 @@ impl Gallery {
             .on_open_change(set(&gallery, |gallery, open| gallery.collapsible_open = open))
             .child(
                 div().flex().items_center().gap_2().child("3 starred repositories").child(
-                    CollapsibleTrigger::new("collapsible-demo-trigger", "Toggle repositories")
+                    // The reference's `<CollapsibleTrigger asChild><Button …>`:
+                    // the button is the trigger, not a button inside one.
+                    Button::new("collapsible-demo-button", "Toggle")
+                        .name("Toggle repositories")
+                        .collapsible_trigger()
                         .focus(&self.handle("collapsible-trigger"))
-                        .child(Button::new("collapsible-demo-button", "Toggle").variant(ButtonVariant::Ghost).size(ButtonSize::Sm)),
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm),
                 ),
             )
             .child(div().rounded_md().border_1().border_color(t.border).px_3().py_2().child("brindle-ui"))
