@@ -181,6 +181,7 @@ pub fn agent_spawn_request(
         options: starting_options(profile, &[], &[]),
         terminals: profile.terminals(),
         alone: !profile.share_process(),
+        billing: profile.billing(),
         cwd_required: false,
         // `[agent] prompt_suggestions` is the zone's to set
         // ([`AgentSpawnRequest::suggesting`]).
@@ -281,6 +282,22 @@ mod tests {
         assert!(own.restart().alone);
         let fork = shared.continuing_listed("fork-1", "/home/u/src", Vec::new());
         assert!(!fork.alone, "a sharing profile's fork joins its source's process");
+    }
+
+    /// `agents-billing-plan` 4.1: the profile's `billing` goes with a new
+    /// zone's start, a continue (a fork's included) and a restart.
+    #[test]
+    fn a_spawn_request_carries_its_profiles_billing() {
+        use crate::config::ProfileBilling::{Api, Auto, Subscription};
+        let start = |extra: &str| request(&agent(extra), &Host::Local, None, &OpenedBy::Window);
+        assert_eq!(start("").billing, Auto, "the agent's own report decides by default");
+        let api = start("billing = \"api\"\n");
+        assert_eq!(api.billing, Api);
+        assert_eq!(continuing(api.clone(), &conversation(), PathStyle::Posix, Vec::new()).billing, Api);
+        assert_eq!(api.clone().continuing_listed("fork-1", "/home/u/src", Vec::new()).billing, Api, "a fork's continue");
+        assert_eq!(api.restart().billing, Api);
+        assert_eq!(start("billing = \"subscription\"\n").restart().billing, Subscription);
+        assert_eq!(start("billing = \"free\"\n").billing, Auto, "a bad value reads as auto, with a finding");
     }
 
     #[test]
@@ -481,6 +498,7 @@ mod tests {
                     terminals: true,
                     suggestions: crate::config::Suggestions::On,
                     alone: false,
+                    billing: crate::config::ProfileBilling::Auto,
                 }
             );
             assert_eq!(restart.env.get("TERM"), None, "{host:?}");

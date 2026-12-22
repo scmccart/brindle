@@ -1736,7 +1736,7 @@ impl Connection {
         let abandon = abandon.map(|abandon| (Arc::downgrade(self), abandon));
         let AgentSpawnRequest {
             command, args, cwd, env, profile, conversation, start, keeping, options, terminals, cwd_required, suggestions,
-            alone,
+            alone, billing,
         } = request;
         let started = self.ask("start the agent session", abandon, None, |req, reply| {
             let spawn = SpawnAgent {
@@ -1756,8 +1756,7 @@ impl Connection {
                 cwd_required,
                 suggestions: wire_suggestions(suggestions),
                 alone,
-                // The profile's `billing` (`agents-billing-plan` 4.1).
-                billing: client::BillingSetting::Auto,
+                billing: wire_billing(billing),
             };
             (Waiting::Spawn { sink, reply }, Some(ToCore::SpawnAgent(spawn)))
         })?;
@@ -3163,6 +3162,16 @@ impl Ending {
     }
 }
 
+/// A profile's `billing` as the client protocol carries it (OpenSpec
+/// change `agents-billing-plan`, decision 2).
+fn wire_billing(billing: crate::config::ProfileBilling) -> client::BillingSetting {
+    match billing {
+        crate::config::ProfileBilling::Auto => client::BillingSetting::Auto,
+        crate::config::ProfileBilling::Subscription => client::BillingSetting::Subscription,
+        crate::config::ProfileBilling::Api => client::BillingSetting::Api,
+    }
+}
+
 /// `[agent] prompt_suggestions` as the client protocol carries it
 /// (OpenSpec change `agents-air-extensions`, decision 8).
 fn wire_suggestions(suggestions: crate::config::Suggestions) -> client::Suggestions {
@@ -3702,10 +3711,9 @@ impl Running {
     /// as transcript events.
     pub fn restart(&self, request: AgentRestartRequest) -> Result<RequestId, NotSent> {
         let session = self.id;
-        let AgentRestartRequest { command, args, env, terminals, suggestions, alone } = request;
+        let AgentRestartRequest { command, args, env, terminals, suggestions, alone, billing } = request;
         let suggestions = wire_suggestions(suggestions);
-        // The profile's `billing` (`agents-billing-plan` 4.1).
-        let billing = client::BillingSetting::Auto;
+        let billing = wire_billing(billing);
         self.agent_request(|req| ToCore::AgentRestart(AgentRestart { req, session, command, args, env, terminals, suggestions, alone, billing }))
     }
 
@@ -3731,7 +3739,7 @@ impl Running {
         let clear = match restart {
             // A clear keeps its agent process's sharing: `AGENT_CLEAR` has
             // no `alone` (`agents-shared-process`, decision 15).
-            Some(AgentRestartRequest { command, args, env, terminals, suggestions, alone: _ }) => client::AgentClear {
+            Some(AgentRestartRequest { command, args, env, terminals, suggestions, alone: _, billing: _ }) => client::AgentClear {
                 req,
                 session,
                 command,

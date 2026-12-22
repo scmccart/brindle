@@ -39,6 +39,10 @@ pub enum ConfigFinding {
     /// A key only an agent profile takes, set on a terminal profile
     /// `profile`: ignored (OpenSpec change `agents-option-defaults`).
     AgentOnly { key: &'static str, profile: String },
+    /// An agent profile's `billing` that is none of `auto`, `subscription`
+    /// and `api`: read as `auto` (OpenSpec change `agents-billing-plan`).
+    /// `value` is the value as written, cut short.
+    InvalidBilling { profile: String, value: String },
     /// A profile with an inline `remote = { … }` table, which is no longer
     /// read: the profile's launches are refused (`RemoteProblem::InlineTable`).
     InlineRemote { profile: String },
@@ -81,6 +85,9 @@ impl fmt::Display for ConfigFinding {
             Self::InvalidKeys { keys, error } => write!(f, "keybinding {keys:?} is invalid ({error}), ignored"),
             Self::AgentOnly { key, profile } => {
                 write!(f, "profile {profile:?}: {key} is ignored: only an agent profile takes it")
+            }
+            Self::InvalidBilling { profile, value } => {
+                write!(f, "profile {profile:?}: billing {value} must be `auto`, `subscription` or `api`, using `auto`")
             }
             Self::InlineRemote { profile } => write!(
                 f,
@@ -416,6 +423,62 @@ impl Transcript {
 
 fn transcript<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Transcript, D::Error> {
     Transcript::read(deserializer)
+}
+
+/// How an agent profile's agent is paid for: its `billing` key (OpenSpec
+/// change `agents-billing-plan`, decision 2). With `auto` the agent's own
+/// report of its login decides, and Brindle never reads environment
+/// variables or credential files to guess.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProfileBilling {
+    #[default]
+    Auto,
+    /// Under a subscription, whatever the agent reports.
+    Subscription,
+    /// Billed per use, whatever the agent reports.
+    Api,
+}
+
+impl ProfileBilling {
+    /// The `billing` key that says this: none for [`ProfileBilling::Auto`].
+    pub fn key(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Subscription => Some("subscription"),
+            Self::Api => Some("api"),
+        }
+    }
+}
+
+/// A `billing` key as the file wrote it: one of the three values, or what
+/// it said in place of one, which loading reports and reads as `auto`
+/// rather than refusing the file (`railway R10`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BillingKey {
+    Valid(ProfileBilling),
+    /// The value as TOML text, cut to [`MAX_INVALID_BILLING`] characters.
+    Invalid(String),
+}
+
+/// How much of a wrong `billing` value a finding quotes.
+const MAX_INVALID_BILLING: usize = 40;
+
+impl<'de> Deserialize<'de> for BillingKey {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let value = toml::Value::deserialize(deserializer)?;
+        Ok(match value.as_str() {
+            Some("auto") => Self::Valid(ProfileBilling::Auto),
+            Some("subscription") => Self::Valid(ProfileBilling::Subscription),
+            Some("api") => Self::Valid(ProfileBilling::Api),
+            Some(_) | None => {
+                let text = value.to_string();
+                match text.char_indices().nth(MAX_INVALID_BILLING) {
+                    Some((end, _)) => Self::Invalid(format!("{}…", &text[..end])),
+                    None => Self::Invalid(text),
+                }
+            }
+        })
+    }
 }
 
 /// Whether agents are asked for a predicted next prompt and agent zones
@@ -888,6 +951,14 @@ pub struct Profile {
     /// terminal profile.
     #[serde(rename = "share_process")]
     pub(crate) share_process_key: Option<bool>,
+    /// How an agent profile's agent is paid for (OpenSpec change
+    /// `agents-billing-plan`, decision 2): read through
+    /// [`Profile::billing`], `auto` when absent. A value that is none of
+    /// the three is kept as written for the finding and reads as `auto`
+    /// ([`ConfigFinding::InvalidBilling`]); on a terminal profile it is
+    /// ignored ([`ConfigFinding::AgentOnly`]).
+    #[serde(rename = "billing")]
+    pub(crate) billing_key: Option<BillingKey>,
     /// Whether a new zone of the profile asks for its directory first
     /// (`ask_cwd`, OpenSpec change `profiles-ask-directory`, decision 1):
     /// `true` always, `false` never, absent as the profile's kind does.
@@ -1315,6 +1386,24 @@ impl Profile {
         self.share_process_key.unwrap_or(true)
     }
 
+    /// Sets the `billing` key as the settings dialog writes it
+    /// ([`ProfileBilling::Auto`] is written as no key).
+    pub(crate) fn set_billing(&mut self, billing: ProfileBilling) {
+        self.billing_key = match billing {
+            ProfileBilling::Auto => None,
+            ProfileBilling::Subscription | ProfileBilling::Api => Some(BillingKey::Valid(billing)),
+        };
+    }
+
+    /// How the profile's agent is paid for (`billing`, `auto` when absent
+    /// or not one of the three). Only an agent profile's is read.
+    pub fn billing(&self) -> ProfileBilling {
+        match &self.billing_key {
+            Some(BillingKey::Valid(billing)) => *billing,
+            Some(BillingKey::Invalid(_)) | None => ProfileBilling::Auto,
+        }
+    }
+
     /// Whether the profile names what its kind needs to run: a terminal
     /// profile always does (no command runs the default shell); an agent
     /// profile only with a command that isn't blank.
@@ -1467,10 +1556,21 @@ impl Config {
             let terminal = profile.kind == ProfileKind::Terminal;
             let options = (terminal && !profile.options.is_empty()).then_some("options");
             let remember = (terminal && profile.remember_options).then_some("remember_options");
-            [options, remember]
+            let billing = (terminal && profile.billing_key.is_some()).then_some("billing");
+            [options, remember, billing]
                 .into_iter()
                 .flatten()
                 .map(|key| ConfigFinding::AgentOnly { key, profile: profile.name.clone() })
+        }));
+        // An agent profile's `billing` that is none of the three reads as
+        // `auto` (a terminal profile's is already reported above).
+        findings.extend(config.profiles.iter().filter(|profile| profile.kind != ProfileKind::Terminal).filter_map(|profile| {
+            match &profile.billing_key {
+                Some(BillingKey::Invalid(value)) => {
+                    Some(ConfigFinding::InvalidBilling { profile: profile.name.clone(), value: value.clone() })
+                }
+                Some(BillingKey::Valid(_)) | None => None,
+            }
         }));
         Ok(Loaded { config, findings })
     }
@@ -2339,6 +2439,39 @@ mod tests {
         assert_eq!(lines, ["profile \"work\": remember_options is ignored: only an agent profile takes it"]);
         let loaded = Config::parse("[[profiles]]\nname = \"work\"\nremember_options = false").expect("it loads");
         assert!(loaded.findings.is_empty(), "off is the default: nothing ignored");
+    }
+
+    /// `agents-billing-plan` 4.1: an agent profile's `billing` is `auto`
+    /// unless it says `subscription` or `api`; another value is a finding
+    /// that names the profile, read as `auto`, and never stops the file
+    /// loading; a terminal profile's is ignored and said.
+    #[test]
+    fn an_agent_profile_says_how_its_agent_is_paid_for() {
+        let agent = |extra: &str| {
+            let text = format!("[[profiles]]\nname = \"Claude\"\ntype = \"agent\"\ncommand = \"x\"\n{extra}");
+            let loaded = Config::parse(&text).expect("it loads");
+            let lines: Vec<String> = loaded.findings.iter().map(ToString::to_string).collect();
+            (loaded.config.profiles[0].billing(), lines)
+        };
+        assert_eq!(agent(""), (ProfileBilling::Auto, vec![]));
+        assert_eq!(agent("billing = \"auto\""), (ProfileBilling::Auto, vec![]));
+        assert_eq!(agent("billing = \"subscription\""), (ProfileBilling::Subscription, vec![]));
+        assert_eq!(agent("billing = \"api\""), (ProfileBilling::Api, vec![]));
+        let said = "profile \"Claude\": billing \"free\" must be `auto`, `subscription` or `api`, using `auto`";
+        assert_eq!(agent("billing = \"free\""), (ProfileBilling::Auto, vec![said.to_string()]));
+        let (billing, lines) = agent("billing = true");
+        assert_eq!(billing, ProfileBilling::Auto);
+        assert_eq!(lines, ["profile \"Claude\": billing true must be `auto`, `subscription` or `api`, using `auto`"]);
+        let (_, lines) = agent(&format!("billing = \"{}\"", "x".repeat(200)));
+        assert!(lines[0].len() < 140, "a long value is cut: {}", lines[0]);
+        let loaded = Config::parse("[[profiles]]\nname = \"Shell\"\nbilling = \"api\"").expect("it loads");
+        let lines: Vec<String> = loaded.findings.iter().map(ToString::to_string).collect();
+        assert_eq!(lines, ["profile \"Shell\": billing is ignored: only an agent profile takes it"]);
+        let mut profile = Profile::with_kind(ProfileKind::Agent, "Mine");
+        profile.set_billing(ProfileBilling::Api);
+        assert_eq!(profile.billing(), ProfileBilling::Api);
+        profile.set_billing(ProfileBilling::Auto);
+        assert_eq!((profile.billing(), profile.billing_key), (ProfileBilling::Auto, None));
     }
 
     /// `agents-client-terminals` decision 1: an agent profile offers its
