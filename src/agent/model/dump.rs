@@ -310,7 +310,7 @@ fn limits_lines(limits: &super::limits::Limits, view: Option<super::limits::Limi
 /// the bound left out.
 fn session_info_line(details: &SessionDetails) -> String {
     // The quota has its own `--- limits` line (`agents-quota-status`).
-    let SessionDetails { updated_at, cost: _, info, usage, files, quota: _, omitted } = details;
+    let SessionDetails { updated_at, cost: _, info, usage, files, quota: _, omitted, login: _, spent: _ } = details;
     if updated_at.is_none() && info.is_empty() && usage.is_empty() && files.is_empty() && *omitted == 0 {
         return String::new();
     }

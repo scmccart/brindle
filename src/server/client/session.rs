@@ -2271,6 +2271,7 @@ mod tests {
             terminals: true,
             suggestions: client::Suggestions::Off,
             alone: true,
+            billing: client::BillingSetting::Auto,
         };
         assert_eq!(recv(&agent.core), ToCore::AgentRestart(sent));
         let ready = |log: &Transcript| matches!(log.agent(), AgentState::Ready { .. }) && log.entries().count() == 1;

@@ -663,6 +663,30 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             client::MSG_WELCOME,
             format!(r#"{{"protocol":4,"core_version":"v","pid":1,"usage":{value}}}"#),
         ));
+        // Billing (`agents-billing-plan`).
+        cases.push((client::MSG_USAGE, format!(r#"{{"req":1,"until":{value},"conversations":{value}}}"#)));
+        cases.push((client::MSG_SPAWN_AGENT, format!(r#"{{"req":1,"command":"a","billing":{value}}}"#)));
+        cases.push((client::MSG_AGENT_RESTART, format!(r#"{{"req":1,"session":1,"command":"a","billing":{value}}}"#)));
+        cases.push((
+            client::MSG_USAGE_LEDGER,
+            format!(r#"{{"req":1,"listed":{value},"more_conversations":{value},"plans":{value}}}"#),
+        ));
+        cases.push((
+            client::MSG_USAGE_LEDGER,
+            format!(
+                r#"{{"req":1,"listed":[{{"agent":{value},"title":{value},"session":{value},"profile":{value},"model":{value},"first_day":{value},"last_day":{value},"figures":{value}}}]}}"#
+            ),
+        ));
+        cases.push((
+            client::MSG_USAGE_LEDGER,
+            format!(
+                r#"{{"req":1,"plans":[{{"profile":{value},"agent":{value},"billing":{value},"label":{value},"plan":{value},"reported_at":{value}}}]}}"#
+            ),
+        ));
+        cases.push((
+            client::MSG_USAGE_LEDGER,
+            format!(r#"{{"req":1,"rows":[{{"agent":"a","figures":{{"billed":{value},"subscription":{{"USD":{value}}}}}}}]}}"#),
+        ));
         // Quota (`agents-quota-status`).
         cases.push((client::MSG_QUOTA_READ, format!(r#"{{"req":{value}}}"#)));
         cases.push((client::MSG_QUOTA, format!(r#"{{"req":{value},"limits":{value}}}"#)));

@@ -2918,6 +2918,7 @@ mod tests {
                     terminals: false,
                     suggestions: Default::default(),
                     alone: false,
+                    billing: Default::default(),
                 },
                 cwd: "/w".into(),
             },
@@ -3463,7 +3464,7 @@ mod tests {
                 Some(5),
                 None,
             ),
-            (ToCore::Usage(client::Usage { req: 5, since: None }), AgentRequest::Usage, Some(5), None),
+            (ToCore::Usage(client::Usage { req: 5, ..Default::default() }), AgentRequest::Usage, Some(5), None),
             (
                 ToCore::QuotaRead(client::QuotaRead { req: 5, ..Default::default() }),
                 AgentRequest::QuotaRead,

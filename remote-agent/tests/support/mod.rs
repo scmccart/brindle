@@ -1780,7 +1780,13 @@ impl TestClient {
     /// `USAGE`: the usage ledger's totals since UTC day `since` (days since
     /// 1970-01-01), or for all time (OpenSpec change `agents-usage-ledger`).
     pub fn usage(&mut self, since: Option<u32>) -> Result<client::UsageLedger, client::ErrorMessage> {
-        match self.request(|req| client::ToCore::Usage(client::Usage { req, since })) {
+        self.usage_of(client::Usage { since, ..Default::default() })
+    }
+
+    /// `USAGE` as `asked` says, under a request id of its own (OpenSpec
+    /// change `agents-billing-plan`: `until` and `conversations`).
+    pub fn usage_of(&mut self, asked: client::Usage) -> Result<client::UsageLedger, client::ErrorMessage> {
+        match self.request(|req| client::ToCore::Usage(client::Usage { req, ..asked })) {
             ToClient::UsageLedger(answer) => Ok(answer),
             ToClient::Error(error) => Err(error),
             other => panic!("expected USAGE_LEDGER or ERROR, got {other:?}"),
@@ -1937,6 +1943,7 @@ impl TestClient {
             terminals: false,
             suggestions: client::Suggestions::On,
             alone: false,
+            billing: client::BillingSetting::Auto,
         }));
         self.agent_reply(req)
     }
@@ -2619,6 +2626,7 @@ pub fn client_agent(script: &Path) -> client::SpawnAgent {
         cwd_required: false,
         suggestions: client::Suggestions::On,
         alone: false,
+        billing: client::BillingSetting::Auto,
     }
 }
 

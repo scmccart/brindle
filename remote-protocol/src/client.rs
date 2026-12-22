@@ -25,13 +25,13 @@
 //! |   12 | `STEP_DOWN`     | client → core | `req`                                                          |
 //! |   13 | `REPARENT`      | client → core | `session, hwnd` (reserved; a Linux core refuses it)            |
 //! |   14 | `SET_LAYOUT`    | client → core | `session, layout?` (protocol 3 only)                           |
-//! |   15 | `SPAWN_AGENT`   | client → core | `req, command, args, cwd, env, policy, profile?, conversation?, start?, attachments_dir?, attachments_keep_days?, suggestions?, alone?` (protocol 4) |
+//! |   15 | `SPAWN_AGENT`   | client → core | `req, command, args, cwd, env, policy, profile?, conversation?, start?, attachments_dir?, attachments_keep_days?, suggestions?, alone?, billing?` (protocol 4) |
 //! |   16 | `AGENT_PROMPT`  | client → core | `req, session, text, attachments?` (protocol 4)                |
 //! |   17 | `AGENT_CANCEL`  | client → core | `session` (protocol 4)                                         |
 //! |   18 | `AGENT_PERMISSION` | client → core | `req, session, entry, option?, thread?` (protocol 4)        |
 //! |   19 | `AGENT_UNQUEUE` | client → core | `req, session` (protocol 4)                                    |
 //! |   20 | `AGENT_RESEND`  | client → core | `req, session` (protocol 4)                                    |
-//! |   21 | `AGENT_RESTART` | client → core | `req, session, command, args, env, suggestions?, alone?` (protocol 4) |
+//! |   21 | `AGENT_RESTART` | client → core | `req, session, command, args, env, suggestions?, alone?, billing?` (protocol 4) |
 //! |   22 | `AGENT_LOGIN`   | client → core | `req, session, method` (protocol 4)                            |
 //! |   23 | `AGENT_FETCH`   | client → core | `req, session, before, max_bytes, thread?` (protocol 4)        |
 //! |   24 | `AGENT_SET_OPTION` | client → core | `req, session, option, value` (protocol 4)                  |
@@ -55,7 +55,7 @@
 //! |   75 | `AGENT_STOP_TASK` | client → core | `req, session, task` (protocol 4)                            |
 //! |   76 | `AGENT_GOAL`    | client → core | `req, session, action` (protocol 4)                            |
 //! |   77 | `AGENT_REPLY`   | client → core | `req, session, entry, reply` (protocol 4)                      |
-//! |   78 | `USAGE`         | client → core | `req, since?` (protocol 4)                                     |
+//! |   78 | `USAGE`         | client → core | `req, since?, until?, conversations?` (protocol 4)             |
 //! |   79 | `GIT_STATUS`    | client → core | `req, dir` (protocol 4)                                        |
 //! |   81 | `QUOTA_READ`    | client → core | `req, session?, readers?: [{profile, program, env}]` (protocol 4) |
 //! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?, usage?, manage?, background?, quota?, git?` |
@@ -74,7 +74,7 @@
 //! |   45 | `AGENT_CONVERSATIONS` | core → client | `req, session, conversations: [{id, title?, updated?, archived?, state?, prompted?}], next? (Brindle's cursor), index?` (protocol 4) |
 //! |   46 | `AGENT_FILES`   | core → client | `req, session, query, paths, partial?` (protocol 4)            |
 //! |   48 | `AGENT_FORKED`  | core → client | `req, session, conversation: {id, cwd}` (protocol 4)           |
-//! |   49 | `USAGE_LEDGER`  | core → client | `req, rows, limits, conversations, more?, kept_aside?, unsaved?` (protocol 4) |
+//! |   49 | `USAGE_LEDGER`  | core → client | `req, rows, limits, conversations, more?, kept_aside?, unsaved?, listed?, more_conversations?, plans?` (protocol 4) |
 //! |   50 | `GIT`           | core → client | `req?, dir, state: {kind, …}` (protocol 4)                     |
 //! |   51 | `QUOTA`         | core → client | `req, limits` (protocol 4)                                     |
 //!
@@ -341,6 +341,23 @@
 //!   of the profile's limits failed, and then may have no `value` when no
 //!   read ever succeeded. A core without this change ignores both fields
 //!   and answers with what it has.
+//! - Billing (OpenSpec change `agents-billing-plan`, its design decision 8,
+//!   amending the released protocol 4 in place, the user's decision as its
+//!   only consumer): `SPAWN_AGENT`'s and `AGENT_RESTART`'s `billing`
+//!   ([`BillingSetting`]) says how the profile's agent is paid for, left
+//!   out when the agent's own report decides. A [`UsageFigures`]' cost is
+//!   split by how it was paid for, `billed`, `subscription` and `cost` (not
+//!   known), which are never summed. `USAGE` may end on UTC day `until`,
+//!   and with `conversations` asks for the conversations last active in the
+//!   span too: `listed` ([`UsageConversation`]), newest first, at most
+//!   [`MAX_USAGE_CONVERSATIONS`], each with its whole totals, and
+//!   `more_conversations`, how many were left out. `listed` is there, maybe
+//!   empty, whenever it was asked for, so its absence is a core that
+//!   ignored `until` and `conversations`. `plans` ([`UsagePlan`]) is how
+//!   each profile's agent was last paid for. A conversation's own login and
+//!   total ride in its `Conversation` event's `details.login` and
+//!   `details.spent`. No message carries an account's email, organization
+//!   or user name: the core drops them as it reads the agent's.
 //! - Git state (OpenSpec change `agents-git-status`, its design decision 4,
 //!   amending the released protocol 4 in place, the user's decision as its
 //!   only consumer): a core that reads git state says so with `WELCOME`'s
@@ -963,12 +980,41 @@ pub struct SpawnAgent {
     /// starts one others may join.
     #[serde(default, skip_serializing_if = "is_false")]
     pub alone: bool,
+    /// How the profile says its agent is paid for (OpenSpec change
+    /// `agents-billing-plan`, decision 2). Left out, the agent's own report
+    /// of its login decides.
+    #[serde(default, skip_serializing_if = "BillingSetting::is_auto")]
+    pub billing: BillingSetting,
 }
 
 debug_without_env_values!(SpawnAgent {
     req, command, args, cwd, policy, profile, conversation, start, attachments_dir, attachments_keep_days, options, terminals,
-    cwd_required, suggestions, alone,
+    cwd_required, suggestions, alone, billing,
 });
+
+/// How an agent profile says its agent is paid for (its `billing`;
+/// `SPAWN_AGENT`'s and `AGENT_RESTART`'s `billing`; OpenSpec change
+/// `agents-billing-plan`, decision 2). `auto` is left out, so a request
+/// that doesn't say, or comes from a client that predates it, leaves it to
+/// what the agent reports of its login.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BillingSetting {
+    #[default]
+    Auto,
+    /// Under a subscription, whatever the agent reports.
+    Subscription,
+    /// Billed per use, whatever the agent reports.
+    Api,
+}
+
+impl BillingSetting {
+    /// Whether this is the value that encodes as nothing (`serde`'s
+    /// `skip_serializing_if` wants a function).
+    pub fn is_auto(&self) -> bool {
+        matches!(self, Self::Auto)
+    }
+}
 
 /// Whether an agent session keeps the agent's predicted next prompt
 /// (`SPAWN_AGENT`'s, `AGENT_CHOOSE`'s and `AGENT_RESTART`'s
@@ -1180,9 +1226,12 @@ pub struct AgentRestart {
     /// conversation continues in.
     #[serde(default, skip_serializing_if = "is_false")]
     pub alone: bool,
+    /// As [`SpawnAgent::billing`] says, from here on.
+    #[serde(default, skip_serializing_if = "BillingSetting::is_auto")]
+    pub billing: BillingSetting,
 }
 
-debug_without_env_values!(AgentRestart { req, session, command, args, terminals, suggestions, alone });
+debug_without_env_values!(AgentRestart { req, session, command, args, terminals, suggestions, alone, billing });
 
 /// `AGENT_LOGIN` (protocol 4): log the agent in with the login method whose
 /// id is `method`, which the core runs.
@@ -1278,8 +1327,9 @@ debug_without_env_values!(AgentClear { req, session, command, args, terminals, s
 
 impl AgentClear {
     /// The `AGENT_RESTART` a refused second conversation starts the agent
-    /// again with.
-    pub fn restart(&self) -> AgentRestart {
+    /// again with, `billing` being the session's own: a clear doesn't
+    /// change how its agent is paid for.
+    pub fn restart(&self, billing: BillingSetting) -> AgentRestart {
         AgentRestart {
             req: self.req,
             session: self.session,
@@ -1289,6 +1339,7 @@ impl AgentClear {
             terminals: self.terminals,
             suggestions: self.suggestions,
             alone: false,
+            billing,
         }
     }
 }
@@ -1751,6 +1802,10 @@ pub struct DirCompletion {
 /// The most rows a `USAGE_LEDGER` holds; past it, `more` sums the rest.
 pub const MAX_USAGE_ROWS: usize = 2048;
 
+/// The most conversations a `USAGE_LEDGER` lists; past it,
+/// `more_conversations` counts the rest.
+pub const MAX_USAGE_CONVERSATIONS: usize = 50;
+
 /// `USAGE` (protocol 4, OpenSpec change `agents-usage-ledger`, decision
 /// 11): the ledger's totals since UTC day `since` (days since 1970-01-01),
 /// or for all time without it, answered by `USAGE_LEDGER` or `ERROR`. Sent
@@ -1760,13 +1815,22 @@ pub struct Usage {
     pub req: RequestId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<u32>,
+    /// The last UTC day of the span, included (OpenSpec change
+    /// `agents-billing-plan`, decision 4); left out, today.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u32>,
+    /// Whether to list the conversations last active in the span
+    /// (`agents-billing-plan`, decision 5).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub conversations: bool,
 }
 
 /// `USAGE_LEDGER` (protocol 4, `agents-usage-ledger`): the answer to a
 /// `USAGE`. `rows` are sorted by profile, agent and model, at most
 /// [`MAX_USAGE_ROWS`]; `more` counts and sums the rows left out, so the sum
 /// stays whole. `kept_aside` names the file an unreadable ledger was kept
-/// under, and `unsaved` says why the ledger couldn't be saved.
+/// under, and `unsaved` says why the ledger couldn't be saved. `listed`,
+/// `more_conversations` and `plans` are `agents-billing-plan`'s.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageLedger {
     pub req: RequestId,
@@ -1784,6 +1848,69 @@ pub struct UsageLedger {
     pub kept_aside: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsaved: Option<String>,
+    /// The conversations last active in the span, newest first, at most
+    /// [`MAX_USAGE_CONVERSATIONS`]: there, maybe empty, when the `USAGE`
+    /// asked for them, and left out otherwise, as by a core that doesn't
+    /// know `until` and `conversations`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed: Option<Vec<UsageConversation>>,
+    /// How many conversations of the span `listed` left out.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub more_conversations: u32,
+    /// How each profile's agent was last paid for, sorted by profile and
+    /// agent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plans: Vec<UsagePlan>,
+}
+
+/// A conversation in a `USAGE_LEDGER` (`agents-billing-plan`, decision 5):
+/// `session` the id its agent gave it, `title` its own title, `model` the
+/// one most of its tokens went to, `first_day` and `last_day` the UTC days
+/// it first and last reported, and `figures` its whole totals, whatever the
+/// span.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageConversation {
+    #[serde(default)]
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub first_day: u32,
+    pub last_day: u32,
+    #[serde(default)]
+    pub figures: UsageFigures,
+}
+
+/// How a profile's agent was last paid for (`agents-billing-plan`, decision
+/// 7): what a cost it reported then counted as, and the label and plan of
+/// the login it reported (`Claude Max`, `max`), at `reported_at` in unix
+/// seconds. Never the account's email, organization or user name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsagePlan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub agent: String,
+    pub billing: UsageBilling,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    pub reported_at: u64,
+}
+
+/// How a cost is paid for: per use, under a subscription (the amount is
+/// what the use would cost at list prices), or not known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageBilling {
+    Billed,
+    Subscription,
+    Unknown,
 }
 
 /// One profile's agent and model in a `USAGE_LEDGER`: `profile` as the
@@ -1814,8 +1941,10 @@ pub struct UsageMore {
 
 /// The figures of a ledger row, each left out when no agent reported it
 /// (absent is not zero). AI credits are Copilot's nano-AIU, premium
-/// requests thousandths, and `cost` one whole nano amount per currency,
-/// never summed across them.
+/// requests thousandths, and a cost one whole nano amount per currency,
+/// never summed across them, nor across how it was paid for (OpenSpec
+/// change `agents-billing-plan`, decision 3): `billed` per use,
+/// `subscription` at list prices, and `cost` when that isn't known.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageFigures {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1838,6 +1967,10 @@ pub struct UsageFigures {
     pub premium_milli: Option<u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cost: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub billed: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub subscription: BTreeMap<String, u64>,
 }
 
 /// The last limits a profile's agent reported, as it sent them: `source`
@@ -2970,6 +3103,7 @@ pub(crate) mod samples {
                 cwd_required: false,
                 suggestions: Suggestions::On,
                 alone: false,
+                billing: BillingSetting::Auto,
             }),
             ToCore::SpawnAgent(SpawnAgent {
                 req: 15,
@@ -2997,6 +3131,7 @@ pub(crate) mod samples {
                 cwd_required: true,
                 suggestions: Suggestions::Off,
                 alone: true,
+                billing: BillingSetting::Subscription,
             }),
             ToCore::AgentPrompt(AgentPrompt::text(10, 9, "Write notes.md\n")),
             ToCore::AgentUploadBegin(AgentUploadBegin {
@@ -3073,6 +3208,7 @@ pub(crate) mod samples {
                 terminals: true,
                 suggestions: Suggestions::Off,
                 alone: true,
+                billing: BillingSetting::Api,
             }),
             ToCore::AgentLogin(AgentLogin {
                 req: 17,
@@ -3208,8 +3344,10 @@ pub(crate) mod samples {
                 },
             }),
             ToCore::AgentReply(AgentReply { req: 35, session: 9, entry: 6, reply: Reply::Skip }),
-            ToCore::Usage(Usage { req: 36, since: Some(20_430) }),
-            ToCore::Usage(Usage { req: 37, since: None }),
+            ToCore::Usage(Usage { req: 36, since: Some(20_430), ..Default::default() }),
+            ToCore::Usage(Usage { req: 37, ..Default::default() }),
+            // `agents-billing-plan`.
+            ToCore::Usage(Usage { req: 54, since: Some(20_758), until: Some(20_787), conversations: true }),
             // `agents-air-session-management`.
             ToCore::AgentRewind(AgentRewind { req: 38, session: 9, entry: 3 }),
             ToCore::AgentFork(AgentFork { req: 39, session: 9, entry: Some(3) }),
@@ -3267,6 +3405,8 @@ pub(crate) mod samples {
                         cache_read: Some(11_008),
                         turns: Some(1),
                         cost: BTreeMap::from([("USD".into(), 9_030_000)]),
+                        billed: BTreeMap::from([("USD".into(), 420_000_000)]),
+                        subscription: BTreeMap::from([("EUR".into(), 5), ("USD".into(), 100_000_000)]),
                         ..Default::default()
                     },
                 },
@@ -3304,6 +3444,29 @@ pub(crate) mod samples {
             })),
             kept_aside: Some("usage-ledger-1f2e.unread-1765000000.json".into()),
             unsaved: Some("No space left on device (os error 28)".into()),
+            listed: Some(vec![UsageConversation {
+                agent: "@agentclientprotocol/claude-agent-acp".into(),
+                title: Some("Fix the parser".into()),
+                session: "sess-4f1c".into(),
+                profile: Some("Claude".into()),
+                model: Some("claude-sonnet-5-5".into()),
+                first_day: 20_426,
+                last_day: 20_430,
+                figures: UsageFigures {
+                    output: Some(80),
+                    billed: BTreeMap::from([("USD".into(), 420_000_000)]),
+                    ..Default::default()
+                },
+            }]),
+            more_conversations: 2,
+            plans: vec![UsagePlan {
+                profile: Some("Claude".into()),
+                agent: "@agentclientprotocol/claude-agent-acp".into(),
+                billing: UsageBilling::Subscription,
+                label: Some("Claude Max".into()),
+                plan: Some("max".into()),
+                reported_at: 1_765_000_000,
+            }],
         }
     }
 
@@ -3580,6 +3743,8 @@ pub(crate) mod samples {
             }),
             ToClient::UsageLedger(usage_ledger()),
             ToClient::UsageLedger(UsageLedger { req: 37, ..Default::default() }),
+            // `agents-billing-plan`: asked for, and none to list.
+            ToClient::UsageLedger(UsageLedger { req: 54, listed: Some(Vec::new()), ..Default::default() }),
             // `agents-quota-status`.
             ToClient::Quota(Quota { req: 38, limits: usage_ledger().limits }),
             ToClient::Quota(Quota { req: 39, limits: Vec::new() }),
@@ -4067,10 +4232,15 @@ mod tests {
     /// optional.
     #[test]
     fn usage_messages_use_the_documented_field_names() {
-        assert_eq!(ToCore::Usage(Usage { req: 3, since: None }).encode().unwrap().payload, br#"{"req":3}"#);
+        assert_eq!(ToCore::Usage(Usage { req: 3, ..Default::default() }).encode().unwrap().payload, br#"{"req":3}"#);
         assert_eq!(
-            ToCore::Usage(Usage { req: 3, since: Some(20_430) }).encode().unwrap().payload,
+            ToCore::Usage(Usage { req: 3, since: Some(20_430), ..Default::default() }).encode().unwrap().payload,
             br#"{"req":3,"since":20430}"#
+        );
+        // `agents-billing-plan` decision 8.
+        assert_eq!(
+            ToCore::Usage(Usage { req: 3, since: Some(20_758), until: Some(20_787), conversations: true }).encode().unwrap().payload,
+            br#"{"req":3,"since":20758,"until":20787,"conversations":true}"#
         );
         assert_eq!(
             ToClient::UsageLedger(UsageLedger { req: 3, ..Default::default() }).encode().unwrap().payload,
@@ -4107,6 +4277,45 @@ mod tests {
         for payload in [&br#"{}"#[..], br#"{"req":3,"since":-1}"#, br#"{"req":3,"since":"20430"}"#] {
             let frame = Frame::new(MSG_USAGE, payload.to_vec()).unwrap();
             assert!(ToCore::decode(&frame).is_err(), "{}", String::from_utf8_lossy(payload));
+        }
+    }
+
+    /// `agents-billing-plan` decision 8: a cost is split by how it was paid
+    /// for, a list asked for is there even when empty, and an `auto`
+    /// billing is left out of a spawn and a restart.
+    #[test]
+    fn billing_fields_are_left_out_when_unset() {
+        let ledger = UsageLedger {
+            req: 4,
+            rows: vec![UsageRow {
+                agent: "a".into(),
+                figures: UsageFigures {
+                    cost: BTreeMap::from([("USD".into(), 1)]),
+                    billed: BTreeMap::from([("USD".into(), 2)]),
+                    subscription: BTreeMap::from([("USD".into(), 3)]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            listed: Some(Vec::new()),
+            ..Default::default()
+        };
+        assert_eq!(
+            ToClient::UsageLedger(ledger).encode().unwrap().payload,
+            br#"{"req":4,"rows":[{"agent":"a","figures":{"cost":{"USD":1},"billed":{"USD":2},"subscription":{"USD":3}}}],"limits":[],"conversations":0,"listed":[]}"#
+        );
+        let text = |message: ToCore| String::from_utf8(message.encode().unwrap().payload).unwrap();
+        for (setting, word) in [
+            (BillingSetting::Auto, None),
+            (BillingSetting::Subscription, Some(r#""billing":"subscription""#)),
+            (BillingSetting::Api, Some(r#""billing":"api""#)),
+        ] {
+            let spawn = text(ToCore::SpawnAgent(SpawnAgent { req: 1, billing: setting, ..Default::default() }));
+            let restart = text(ToCore::AgentRestart(AgentRestart { req: 1, billing: setting, ..Default::default() }));
+            for sent in [spawn, restart] {
+                assert_eq!(sent.contains("billing"), word.is_some(), "{sent}");
+                assert!(word.is_none_or(|word| sent.contains(word)), "{sent}");
+            }
         }
     }
 
@@ -4583,9 +4792,10 @@ mod tests {
             ToCore::AgentClear(full.clone()).encode().unwrap().payload,
             br#"{"req":4,"session":5,"command":"agy","args":["acp"],"env":{"HOME":"/h"},"terminals":true,"suggestions":"off"}"#
         );
-        // Its restart is the same command's.
-        let restart = full.restart();
+        // Its restart is the same command's, billed as the session is.
+        let restart = full.restart(BillingSetting::Api);
         assert_eq!((restart.req, restart.session, restart.command.as_str()), (4, 5, "agy"));
+        assert_eq!(restart.billing, BillingSetting::Api);
         assert_eq!((restart.args, restart.env, restart.terminals, restart.suggestions), (full.args, full.env, true, Suggestions::Off));
         // The restart's fields may be left out.
         let bare = Frame::new(MSG_AGENT_CLEAR, br#"{"req":4,"session":5}"#.to_vec()).unwrap();

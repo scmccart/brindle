@@ -67,6 +67,9 @@ forms!(row_state_form, ROW_STATE_FORMS, client::RowState, "client::RowState::":
     Running, Idle, NeedsInput, Reviewing, Failed);
 forms!(reply_form, REPLY_FORMS, client::Reply, "client::Reply::": Submit, Skip);
 forms!(suggestions_form, SUGGESTIONS_FORMS, client::Suggestions, "client::Suggestions::": On, Off);
+forms!(billing_form, BILLING_FORMS, client::BillingSetting, "client::BillingSetting::": Auto, Subscription, Api);
+forms!(usage_billing_form, USAGE_BILLING_FORMS, client::UsageBilling, "client::UsageBilling::":
+    Billed, Subscription, Unknown);
 forms!(option_value_form, OPTION_VALUE_FORMS, client::OptionValue, "client::OptionValue::":
     Choice, Toggle);
 forms!(prompt_attachment_form, PROMPT_ATTACHMENT_FORMS, client::PromptAttachment,
@@ -297,6 +300,47 @@ fn usage_since_form(usage: &client::Usage) -> &'static str {
     }
 }
 const USAGE_SINCE_FORMS: &[&str] = &["client::Usage.since=Some", "client::Usage.since=None"];
+
+/// Whether a `USAGE` ends on a day and lists conversations, and what a
+/// `USAGE_LEDGER` answers of both and of the plans
+/// (`agents-billing-plan`).
+fn usage_span_forms(usage: &client::Usage) -> [&'static str; 2] {
+    [
+        match usage.until {
+            Some(_) => "client::Usage.until=Some",
+            None => "client::Usage.until=None",
+        },
+        match usage.conversations {
+            true => "client::Usage.conversations=true",
+            false => "client::Usage.conversations=false",
+        },
+    ]
+}
+fn usage_listed_forms(ledger: &client::UsageLedger) -> Vec<&'static str> {
+    let mut forms = vec![match &ledger.listed {
+        None => "client::UsageLedger.listed=None",
+        Some(listed) if listed.is_empty() => "client::UsageLedger.listed=Some,none",
+        Some(_) => "client::UsageLedger.listed=Some,some",
+    }];
+    forms.extend((ledger.more_conversations > 0).then_some("client::UsageLedger.more_conversations"));
+    forms.extend(ledger.plans.iter().map(|plan| usage_billing_form(&plan.billing)));
+    let split = |figures: &client::UsageFigures| {
+        !figures.cost.is_empty() && !figures.billed.is_empty() && !figures.subscription.is_empty()
+    };
+    forms.extend(ledger.rows.iter().any(|row| split(&row.figures)).then_some("client::UsageFigures=every cost"));
+    forms
+}
+const USAGE_BILLING_FORMS_MORE: &[&str] = &[
+    "client::Usage.until=Some",
+    "client::Usage.until=None",
+    "client::Usage.conversations=true",
+    "client::Usage.conversations=false",
+    "client::UsageLedger.listed=None",
+    "client::UsageLedger.listed=Some,none",
+    "client::UsageLedger.listed=Some,some",
+    "client::UsageLedger.more_conversations",
+    "client::UsageFigures=every cost",
+];
 
 /// Whether a `QUOTA_READ` names a session and readers
 /// (`agents-usage-antigravity`).
@@ -537,6 +581,9 @@ fn expected_forms() -> Vec<&'static str> {
         HEAD_FORMS,
         GIT_ANSWER_FORMS,
         USAGE_LEDGER_FORMS,
+        BILLING_FORMS,
+        USAGE_BILLING_FORMS,
+        USAGE_BILLING_FORMS_MORE,
         MANAGE_FORMS,
         ROW_STATE_FORMS,
         BACKGROUND_FORMS,
@@ -624,6 +671,7 @@ impl Step {
                     forms.push(cwd_required_form(spawn));
                     forms.push(suggestions_form(&spawn.suggestions));
                     forms.push(spawn_alone_form(spawn));
+                    forms.push(billing_form(&spawn.billing));
                 }
                 if let client::ToCore::AgentChoose(choose) = message {
                     forms.push(suggestions_form(&choose.suggestions));
@@ -631,12 +679,14 @@ impl Step {
                 if let client::ToCore::AgentRestart(restart) = message {
                     forms.push(suggestions_form(&restart.suggestions));
                     forms.push(restart_alone_form(restart));
+                    forms.push(billing_form(&restart.billing));
                 }
                 if let client::ToCore::AgentReply(reply) = message {
                     forms.push(reply_form(&reply.reply));
                 }
                 if let client::ToCore::Usage(usage) = message {
                     forms.push(usage_since_form(usage));
+                    forms.extend(usage_span_forms(usage));
                 }
                 if let client::ToCore::QuotaRead(read) = message {
                     forms.extend(quota_read_forms(read));
@@ -698,6 +748,7 @@ impl Step {
                 }
                 if let client::ToClient::UsageLedger(ledger) = message {
                     forms.extend(usage_ledger_forms(ledger));
+                    forms.extend(usage_listed_forms(ledger));
                 }
                 if let client::ToClient::Quota(quota) = message {
                     forms.extend(quota_failed_forms(quota));
@@ -2077,6 +2128,7 @@ fn transcripts() -> Vec<Transcript> {
     .chain(clear_transcripts())
     .chain(reply_transcripts())
     .chain(usage_transcripts())
+    .chain(billing_transcripts())
     .chain(quota_transcripts())
     .chain(agy_quota_transcripts())
     .chain(git_transcripts())
@@ -2149,6 +2201,7 @@ fn shared_process_transcripts() -> Vec<Transcript> {
                     terminals: false,
                     suggestions: client::Suggestions::On,
                     alone: true,
+                    billing: client::BillingSetting::Auto,
                 })),
                 ok(2),
                 transcript(1, vec![ready()]),
@@ -2369,7 +2422,7 @@ fn member_meta(key: &str) -> serde_json::Value {
 }
 
 fn usage(req: u64, since: Option<u32>) -> Step {
-    c(client::ToCore::Usage(client::Usage { req, since }))
+    c(client::ToCore::Usage(client::Usage { req, since, ..Default::default() }))
 }
 
 /// A protocol 4 `WELCOME` from a core that keeps a usage ledger.
@@ -2496,6 +2549,7 @@ fn usage_transcripts() -> Vec<Transcript> {
                     })),
                     kept_aside: Some("usage-ledger-9c3e5a17.unread-1764900000.json".into()),
                     unsaved: Some("No space left on device (os error 28)".into()),
+                    ..Default::default()
                 })),
                 usage(2, None),
                 s(client::ToClient::UsageLedger(client::UsageLedger { req: 2, ..Default::default() })),
@@ -2541,6 +2595,201 @@ fn usage_transcripts() -> Vec<Transcript> {
                 })),
                 usage(2, None),
                 error(Some(2), None, "USAGE needs client protocol 4"),
+            ],
+        },
+    ]
+}
+
+/// Added by `agents-billing-plan` (its design decision 8), amending the
+/// released protocol 4 in place by the user's rule.
+fn billing_transcripts() -> Vec<Transcript> {
+    let usd = |nano: u64| BTreeMap::from([("USD".to_owned(), nano)]);
+    let spawn = |req, billing| {
+        c(client::ToCore::SpawnAgent(client::SpawnAgent {
+            req,
+            command: "fake-acp-agent".into(),
+            cwd: Some("/home/u/src".into()),
+            policy: Policy::Detach,
+            profile: Some("Agent".into()),
+            billing,
+            ..Default::default()
+        }))
+    };
+    let conversations = |req, since, until| {
+        c(client::ToCore::Usage(client::Usage { req, since, until, conversations: true }))
+    };
+    vec![
+        Transcript {
+            name: "client-usage-until",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 usage for a span: USAGE from UTC day 20758 to 20787, both included, answered with that span's rows alone and no list, since none was asked for.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_usage(),
+                c(client::ToCore::Usage(client::Usage { req: 1, since: Some(20_758), until: Some(20_787), ..Default::default() })),
+                s(client::ToClient::UsageLedger(client::UsageLedger {
+                    req: 1,
+                    rows: vec![client::UsageRow {
+                        profile: Some("Claude".into()),
+                        agent: CLAUDE_AGENT.into(),
+                        figures: client::UsageFigures { turns: Some(3), billed: usd(250_000_000), ..Default::default() },
+                        ..Default::default()
+                    }],
+                    conversations: 1,
+                    ..Default::default()
+                })),
+            ],
+        },
+        Transcript {
+            name: "client-usage-conversations",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 usage with conversations: the ones last active in the span, newest first, each with its whole totals, one with no title, profile, or model; then a span with none, whose list is there and empty.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_usage(),
+                conversations(1, Some(20_788), None),
+                s(client::ToClient::UsageLedger(client::UsageLedger {
+                    req: 1,
+                    conversations: 2,
+                    listed: Some(vec![
+                        client::UsageConversation {
+                            agent: CLAUDE_AGENT.into(),
+                            title: Some("Fix the parser".into()),
+                            session: "sess-4f1c".into(),
+                            profile: Some("Claude".into()),
+                            model: Some("claude-sonnet-5-5".into()),
+                            first_day: 20_780,
+                            last_day: 20_805,
+                            figures: client::UsageFigures {
+                                input: Some(1200),
+                                output: Some(80),
+                                turns: Some(2),
+                                billed: usd(420_000_000),
+                                ..Default::default()
+                            },
+                        },
+                        client::UsageConversation {
+                            agent: String::new(),
+                            title: None,
+                            session: "s1".into(),
+                            profile: None,
+                            model: None,
+                            first_day: 20_804,
+                            last_day: 20_804,
+                            figures: client::UsageFigures { subscription: usd(100_000_000), ..Default::default() },
+                        },
+                    ]),
+                    ..Default::default()
+                })),
+                conversations(2, Some(20_758), Some(20_787)),
+                s(client::ToClient::UsageLedger(client::UsageLedger { req: 2, listed: Some(Vec::new()), ..Default::default() })),
+            ],
+        },
+        Transcript {
+            name: "client-usage-ledger-billing",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 usage by how it was paid for: a row with a billed, a subscription and an unknown cost, never summed; a conversation listed with 10 more left out; and each profile's plan as last reported, one of them with neither a label nor a plan.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_usage(),
+                conversations(1, None, None),
+                s(client::ToClient::UsageLedger(client::UsageLedger {
+                    req: 1,
+                    rows: vec![client::UsageRow {
+                        profile: Some("Claude".into()),
+                        agent: CLAUDE_AGENT.into(),
+                        title: Some("Claude Agent".into()),
+                        model: Some("claude-sonnet-5-5".into()),
+                        figures: client::UsageFigures {
+                            output: Some(80),
+                            cost: usd(50_000_000),
+                            billed: BTreeMap::from([("EUR".into(), 200_000_000), ("USD".into(), 420_000_000)]),
+                            subscription: usd(1_100_000_000),
+                            ..Default::default()
+                        },
+                    }],
+                    conversations: 11,
+                    listed: Some(vec![client::UsageConversation {
+                        agent: CLAUDE_AGENT.into(),
+                        title: Some("Fix the parser".into()),
+                        session: "sess-4f1c".into(),
+                        profile: Some("Claude".into()),
+                        model: Some("claude-sonnet-5-5".into()),
+                        first_day: 20_805,
+                        last_day: 20_805,
+                        figures: client::UsageFigures {
+                            billed: usd(150_000_000),
+                            subscription: usd(100_000_000),
+                            ..Default::default()
+                        },
+                    }]),
+                    more_conversations: 10,
+                    plans: vec![
+                        client::UsagePlan {
+                            profile: None,
+                            agent: "fake".into(),
+                            billing: client::UsageBilling::Unknown,
+                            label: None,
+                            plan: None,
+                            reported_at: 1_797_570_000,
+                        },
+                        client::UsagePlan {
+                            profile: Some("Claude".into()),
+                            agent: CLAUDE_AGENT.into(),
+                            billing: client::UsageBilling::Subscription,
+                            label: Some("Claude Max".into()),
+                            plan: Some("max".into()),
+                            reported_at: 1_797_570_018,
+                        },
+                        client::UsagePlan {
+                            profile: Some("Claude API".into()),
+                            agent: CLAUDE_AGENT.into(),
+                            billing: client::UsageBilling::Billed,
+                            label: Some("Anthropic API key".into()),
+                            plan: None,
+                            reported_at: 1_797_570_100,
+                        },
+                    ],
+                    ..Default::default()
+                })),
+            ],
+        },
+        Transcript {
+            name: "client-spawn-agent-billing",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 SPAWN_AGENT with billing: a profile that says its agent is billed per use, and one that says it runs under a subscription.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                spawn(1, client::BillingSetting::Api),
+                spawned(1, 1, 5000),
+                spawn(2, client::BillingSetting::Subscription),
+                spawned(2, 2, 5001),
+            ],
+        },
+        Transcript {
+            name: "client-agent-restart-billing",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 AGENT_RESTART with billing: a session whose agent exited is continued with its profile now saying the agent is billed per use.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                spawn(1, client::BillingSetting::Auto),
+                spawned(1, 1, 5000),
+                transcript(1, vec![conversation("resume"), ready()]),
+                transcript(
+                    1,
+                    vec![json!({"event": "agent", "state": {"agent": "exited", "code": 1, "stderr": ""}})],
+                ),
+                c(client::ToCore::AgentRestart(client::AgentRestart {
+                    req: 2,
+                    session: 1,
+                    command: "fake-acp-agent".into(),
+                    billing: client::BillingSetting::Api,
+                    ..Default::default()
+                })),
+                ok(2),
+                transcript(1, vec![ready()]),
             ],
         },
     ]
@@ -3892,6 +4141,7 @@ fn air_transcripts() -> Vec<Transcript> {
                     terminals: false,
                     suggestions: client::Suggestions::Off,
                     alone: false,
+                    billing: client::BillingSetting::Auto,
                 })),
                 ok(3),
                 transcript(1, vec![ready()]),
@@ -4079,6 +4329,7 @@ fn client_terminal_transcripts() -> Vec<Transcript> {
                     terminals: true,
                     suggestions: client::Suggestions::On,
                     alone: false,
+                    billing: client::BillingSetting::Auto,
                 })),
                 ok(2),
             ],
@@ -6188,6 +6439,7 @@ fn agent_transcripts() -> Vec<Transcript> {
                     terminals: false,
                     suggestions: client::Suggestions::On,
                     alone: false,
+                    billing: client::BillingSetting::Auto,
                 })),
                 ok(12),
                 transcript(

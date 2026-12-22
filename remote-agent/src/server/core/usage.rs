@@ -282,6 +282,7 @@ impl Usage {
             more: totals.more.map(Box::new),
             kept_aside: self.kept_aside.clone(),
             unsaved: self.unsaved.clone(),
+            ..UsageLedger::default()
         })
     }
 

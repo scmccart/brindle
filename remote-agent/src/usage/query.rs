@@ -151,6 +151,7 @@ pub fn wire_figures(figures: &Figures) -> UsageFigures {
         credits_nano: figures.credits_nano,
         premium_milli: figures.premium_milli,
         cost: figures.cost.iter().map(|(currency, nano)| (currency.as_str().to_string(), nano.get())).collect(),
+        ..UsageFigures::default()
     }
 }
 

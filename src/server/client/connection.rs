@@ -1756,6 +1756,8 @@ impl Connection {
                 cwd_required,
                 suggestions: wire_suggestions(suggestions),
                 alone,
+                // The profile's `billing` (`agents-billing-plan` 4.1).
+                billing: client::BillingSetting::Auto,
             };
             (Waiting::Spawn { sink, reply }, Some(ToCore::SpawnAgent(spawn)))
         })?;
@@ -1833,7 +1835,7 @@ impl Connection {
             LinkPhase::Up(Negotiated { usage: true, .. }) | LinkPhase::NeverUp | LinkPhase::Down(_) => {}
         }
         self.ask("read its usage ledger", None, limit, |req, reply| {
-            (Waiting::Usage(reply), Some(ToCore::Usage(client::Usage { req, since })))
+            (Waiting::Usage(reply), Some(ToCore::Usage(client::Usage { req, since, ..Default::default() })))
         })
         .map_err(|failure| UsageError::Failed(format!("{failure:#}")))
     }
@@ -3702,7 +3704,9 @@ impl Running {
         let session = self.id;
         let AgentRestartRequest { command, args, env, terminals, suggestions, alone } = request;
         let suggestions = wire_suggestions(suggestions);
-        self.agent_request(|req| ToCore::AgentRestart(AgentRestart { req, session, command, args, env, terminals, suggestions, alone }))
+        // The profile's `billing` (`agents-billing-plan` 4.1).
+        let billing = client::BillingSetting::Auto;
+        self.agent_request(|req| ToCore::AgentRestart(AgentRestart { req, session, command, args, env, terminals, suggestions, alone, billing }))
     }
 
     /// Starts a new conversation with the running agent (`AGENT_CLEAR`,
@@ -4703,7 +4707,7 @@ mod tests {
             ..SpawnAgent::default()
         });
         let restart =
-            ToCore::AgentRestart(AgentRestart { req: 6, session: 9, command: "agy".into(), args: Vec::new(), env: own.clone(), terminals: true, suggestions: client::Suggestions::On, alone: false });
+            ToCore::AgentRestart(AgentRestart { req: 6, session: 9, command: "agy".into(), args: Vec::new(), env: own.clone(), terminals: true, suggestions: client::Suggestions::On, alone: false, billing: Default::default() });
         assert_eq!(env_of(frame(&restart, None)), own);
         let started = env_of(frame(&agent, Some(&endpoint)));
         assert_eq!((started["PATH"].as_str(), started["MODEL"].as_str()), ("/home/u/.local/bin:/usr/bin", "small"));

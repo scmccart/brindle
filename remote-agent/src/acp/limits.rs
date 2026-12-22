@@ -1533,6 +1533,8 @@ mod tests {
                         files: full_details(),
                         omitted: u64::MAX,
                         quota: Some(largest_quota()),
+                        login: None,
+                        spent: Vec::new(),
                     }),
                 },
             }),
