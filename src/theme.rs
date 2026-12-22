@@ -386,6 +386,16 @@ impl Theme {
         // Legible on the card is legible on the background too, since the
         // card sits between the background and the foreground.
         tokens.link = accent.legible_on(raised, 4.5).hsla();
+        // The sidebar takes the set's own colours (`ui-sidebar` decision 7):
+        // the card, the primary, the accent, the border and the ring.
+        tokens.sidebar = tokens.card;
+        tokens.sidebar_foreground = tokens.card_foreground;
+        tokens.sidebar_primary = tokens.primary;
+        tokens.sidebar_primary_foreground = tokens.primary_foreground;
+        tokens.sidebar_accent = tokens.accent;
+        tokens.sidebar_accent_foreground = tokens.accent_foreground;
+        tokens.sidebar_border = tokens.border;
+        tokens.sidebar_ring = tokens.ring;
         tokens.dark = self.is_dark();
         tokens
     }
@@ -962,6 +972,31 @@ mod tests {
         assert_eq!(css_color(zone.ring), "#7aa2f7");
     }
 
+    /// The `ui-theme-tokens` scenario "Sidebar on the card": the sidebar
+    /// colours of a derived set are its own card, primary, accent, border
+    /// and ring, in both the window and the zone set, so a previewed theme
+    /// moves them with the rest.
+    #[test]
+    fn the_sidebar_tokens_derive_from_the_sets_own() {
+        let theme = Theme { accent: Some(Color::hex(0x7aa2f7)), ..Theme::default() };
+        for t in [theme.ui_tokens(), theme.zone_tokens()] {
+            assert_eq!(t.sidebar, t.card);
+            assert_eq!(t.sidebar_foreground, t.card_foreground);
+            assert_eq!(t.sidebar_primary, t.primary);
+            assert_eq!(t.sidebar_primary_foreground, t.primary_foreground);
+            assert_eq!(t.sidebar_accent, t.accent);
+            assert_eq!(t.sidebar_accent_foreground, t.accent_foreground);
+            assert_eq!(t.sidebar_border, t.border);
+            assert_eq!(t.sidebar_ring, t.ring);
+            assert_eq!(css_color(t.sidebar_ring), "#7aa2f7");
+            assert_eq!(css_color(t.sidebar_primary), "#7aa2f7");
+        }
+        // Another theme gives other colours: nothing is left from the neutral set.
+        let other = builtin_theme("tokyo-night").unwrap().ui_tokens();
+        assert_ne!(other.sidebar, brindle_ui::Tokens::neutral_dark().sidebar);
+        assert_eq!(other.sidebar, other.card);
+    }
+
     /// The tint goes the whole 12% when that stays legible, stops short
     /// when it wouldn't, and is the card when no step is.
     #[test]
@@ -1012,6 +1047,10 @@ mod tests {
                 ("destructive on destructive_tint", t.destructive, t.destructive_tint, 3.0),
                 // A code block's added and removed lines (agents-ui-ai-elements).
                 ("foreground on destructive_tint", t.foreground, t.destructive_tint, 4.5),
+                // The sidebar (ui-sidebar, spec "Legible sidebar pairs").
+                ("sidebar_foreground on sidebar", t.sidebar_foreground, t.sidebar, 4.5),
+                ("sidebar_accent_foreground on sidebar_accent", t.sidebar_accent_foreground, t.sidebar_accent, 4.5),
+                ("sidebar_primary_foreground on sidebar_primary", t.sidebar_primary_foreground, t.sidebar_primary, 4.5),
             ];
             for (label, fg, bg, min) in pairs {
                 let ratio = color_of(fg).contrast(color_of(bg));

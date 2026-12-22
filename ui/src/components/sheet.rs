@@ -28,9 +28,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, hsla, prelude::FluentBuilder, relative,
-    rems,
+    AnyElement, App, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Rems, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, hsla, prelude::FluentBuilder,
+    relative, rems,
 };
 
 use crate::actions::Dismiss;
@@ -50,10 +50,33 @@ pub const SHEET_CONTEXT: &str = "UiSheet";
 /// The close button's tooltip.
 pub const CLOSE_SHEET: &str = "Close";
 
+/// The side of its owner's area a sheet is at (the reference's `side`,
+/// of which Brindle draws the two it uses: `top` and `bottom` wait for a
+/// use, `types R12`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SheetSide {
+    Left,
+    #[default]
+    Right,
+}
+
+/// What the Sidebar's narrow-window sheet sets on a [`Sheet`]
+/// (`sidebar.tsx`'s own classes on `SheetContent`): its width, its
+/// surface and text, no padding, no close button, and a title and
+/// description that are read but not seen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SidebarLook {
+    width: Rems,
+    surface: Hsla,
+    text: Hsla,
+}
+
 /// A sheet.
 #[derive(IntoElement)]
 pub struct Sheet {
     id: ElementId,
+    side: SheetSide,
+    sidebar: Option<SidebarLook>,
     title: SharedString,
     title_font: Option<SharedString>,
     description: Option<SharedString>,
@@ -103,6 +126,8 @@ impl Sheet {
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
+            side: SheetSide::default(),
+            sidebar: None,
             title: title.into(),
             title_font: None,
             description: None,
@@ -114,6 +139,23 @@ impl Sheet {
             close_target: None,
             footer: None,
         }
+    }
+
+    /// The side of its area the sheet is at, `right` unless given.
+    pub fn side(mut self, side: SheetSide) -> Self {
+        self.side = side;
+        self
+    }
+
+    /// The Sidebar's narrow-window sheet: `width` wide on `surface` in
+    /// `text`, with no padding and no close button, its title and
+    /// description unseen (`w-(--sidebar-width) bg-sidebar p-0
+    /// text-sidebar-foreground [&>button]:hidden`, `SheetHeader
+    /// className="sr-only"`). Its content scrolls itself.
+    pub(crate) fn sidebar(mut self, width: Rems, surface: Hsla, text: Hsla) -> Self {
+        self.sidebar = Some(SidebarLook { width, surface, text });
+        self.scrolls_itself = true;
+        self
     }
 
     /// The sheet's footer, below its content.
@@ -180,6 +222,7 @@ impl ParentElement for Sheet {
 impl RenderOnce for Sheet {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
+        let sidebar = self.sidebar;
         // Radix's sheet is a dialog, named by its title.
         let semantics = dialog_semantics(&self.title, self.description.as_ref());
         let (on_overlay, on_escape, on_button) = (self.on_close.clone(), self.on_close.clone(), self.on_close);
@@ -224,20 +267,25 @@ impl RenderOnce for Sheet {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .absolute()
             .top_0()
-            .right_0()
             .h_full()
-            .w(relative(0.75))
-            .max_w(rems(24.))
+            .map(|d| match sidebar {
+                Some(look) => d.w(look.width),
+                None => d.w(relative(0.75)).max_w(rems(24.)),
+            })
+            // `side-left:border-r`, `side-right:border-l`.
+            .map(|d| match self.side {
+                SheetSide::Left => d.left_0().border_r_1(),
+                SheetSide::Right => d.right_0().border_l_1(),
+            })
             .flex()
             .flex_col()
             .gap_4()
-            .bg(t.popover)
-            .border_l_1()
+            .bg(sidebar.map_or(t.popover, |look| look.surface))
             .border_color(t.border)
             .shadow_lg()
             .text_size(rems(0.875))
-            .text_color(t.popover_foreground)
-            .child(header)
+            .text_color(sidebar.map_or(t.popover_foreground, |look| look.text))
+            .when(sidebar.is_none(), |d| d.child(header))
             .child(
                 div()
                     .id("ui-sheet-content")
@@ -245,20 +293,21 @@ impl RenderOnce for Sheet {
                     .flex_1()
                     .min_h_0()
                     .map(|d| if self.scrolls_itself { d.flex().flex_col() } else { d.overflow_y_scroll() })
-                    .px_4()
-                    .when(self.footer.is_none(), |d| d.pb_4())
+                    .when(sidebar.is_none(), |d| d.px_4().when(self.footer.is_none(), |d| d.pb_4()))
                     .children(self.children),
             )
             .children(self.footer)
-            .child(
-                div()
-                    .debug_selector(|| "ui-sheet-close".into())
-                    .absolute()
-                    .top_3()
-                    .right_3()
-                    .child(close)
-                    .maybe_hit_target(self.close_target),
-            );
+            .when(sidebar.is_none(), |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "ui-sheet-close".into())
+                        .absolute()
+                        .top_3()
+                        .right_3()
+                        .child(close)
+                        .maybe_hit_target(self.close_target),
+                )
+            });
         div()
             .debug_selector(|| "ui-sheet-overlay".into())
             .absolute()
@@ -288,6 +337,7 @@ mod tests {
     struct Host {
         open: bool,
         footer: bool,
+        side: SheetSide,
         panel: FocusHandle,
         close: FocusHandle,
         closed: Rc<Cell<u32>>,
@@ -297,9 +347,11 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let closed = self.closed.clone();
             let footer = self.footer;
+            let side = self.side;
             div().relative().w(px(800.)).h(px(400.)).when(self.open, |d| {
                 d.child(
                     Sheet::new("sheet", "cargo test")
+                        .side(side)
                         .description("3 bytes")
                         .focus(&self.panel)
                         .close_focus(&self.close)
@@ -327,11 +379,20 @@ mod tests {
         cx: &mut gpui::TestAppContext,
         footer: bool,
     ) -> (gpui::Entity<Host>, &mut gpui::VisualTestContext, Rc<Cell<u32>>) {
+        host_on(cx, footer, SheetSide::Right)
+    }
+
+    fn host_on(
+        cx: &mut gpui::TestAppContext,
+        footer: bool,
+        side: SheetSide,
+    ) -> (gpui::Entity<Host>, &mut gpui::VisualTestContext, Rc<Cell<u32>>) {
         let closed = Rc::new(Cell::new(0));
         let shared = closed.clone();
         let (host, vcx) = cx.add_window_view(move |_, cx| Host {
             open: true,
             footer,
+            side,
             panel: cx.focus_handle(),
             close: cx.focus_handle(),
             closed: shared,
@@ -379,6 +440,56 @@ mod tests {
             cx.debug_bounds("body").expect("drawn"),
         );
         assert!(title.bottom() <= description.top() && description.bottom() <= body.top());
+    }
+
+    /// The spec's "A sheet at the start side": on the left, the panel is at
+    /// its area's left edge with its border on its right, and escape still
+    /// asks the owner to close it.
+    #[test]
+    fn a_left_sheet_is_at_the_start_side_and_escape_closes_it() {
+        let mut app = test_support::app();
+        let (left, cx, closed) = host_on(&mut app, false, SheetSide::Left);
+        let panel = cx.update(|_, cx| left.read(cx).panel.clone());
+        cx.update(|window, cx| window.focus(&panel, cx));
+        cx.run_until_parked();
+        let sheet = cx.debug_bounds("ui-sheet").expect("drawn");
+        assert_eq!((sheet.left(), sheet.top(), sheet.size.height), (px(0.), px(0.), px(400.)));
+        assert_eq!(sheet.size.width, px(24. * 16.), "as wide as on the right");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(closed.get(), 1);
+        // The right one is still at the right edge.
+        let (_, cx, _) = host(&mut app);
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("ui-sheet").expect("drawn").right(), px(800.));
+    }
+
+    /// The Sidebar's sheet: its own width, no title, description or close
+    /// button drawn, but still the dialog the owner names.
+    #[test]
+    fn the_sidebars_sheet_draws_no_header_and_no_close_button() {
+        struct Sidebar;
+        impl Render for Sidebar {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let t = cx.ui_theme();
+                div().relative().w(px(800.)).h(px(400.)).child(
+                    Sheet::new("sheet", "Sidebar")
+                        .description("Displays the mobile sidebar.")
+                        .side(SheetSide::Left)
+                        .sidebar(rems(18.), t.sidebar, t.sidebar_foreground)
+                        .child(div().debug_selector(|| "body".into()).size_full().child("menu")),
+                )
+            }
+        }
+        let mut app = test_support::app();
+        let (_, cx) = app.add_window_view(|_, _| Sidebar);
+        cx.run_until_parked();
+        let sheet = cx.debug_bounds("ui-sheet").expect("drawn");
+        assert_eq!((sheet.left(), sheet.size.width), (px(0.), px(18. * 16.)));
+        for gone in ["ui-sheet-title", "ui-sheet-description", "ui-sheet-close"] {
+            assert!(cx.debug_bounds(gone).is_none(), "{gone}");
+        }
+        let body = cx.debug_bounds("body").expect("drawn");
+        assert_eq!((body.left(), body.top()), (sheet.left(), sheet.top()), "no padding");
     }
 
     /// The spec's "Escape closes": escape in the panel, the close button and

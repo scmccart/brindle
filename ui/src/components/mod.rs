@@ -78,6 +78,9 @@ pub mod select;
 pub mod separator;
 pub mod sheet;
 pub mod shimmer;
+pub mod sidebar;
+pub mod sidebar_menu;
+pub mod skeleton;
 pub mod spinner;
 /// AI Elements' Suggestion row, named by its module
 /// (`suggestion::{Suggestion, Suggestions}`), as the prompt input's

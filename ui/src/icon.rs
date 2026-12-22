@@ -109,6 +109,9 @@ pub enum Icon {
     /// `agents-air-background-work`).
     Bot,
     Target,
+    /// The sidebar trigger's (OpenSpec change `ui-sidebar`, shadcn's
+    /// `PanelLeftIcon`).
+    PanelLeft,
 }
 
 /// One stroke of an icon, in unit coordinates.
@@ -660,8 +663,12 @@ const TARGET: &[Stroke] = &[
     Stroke::Circle { center: p(12., 12.), radius: 2. / GRID },
 ];
 
+// lucide `panel-left`: rect width=18 height=18 x=3 y=3 rx=2, M9 3v18 (the
+// sidebar trigger)
+const PANEL_LEFT: &[Stroke] = &[rect(3., 3., 18., 18., 2.), Stroke::Polyline(&[p(9., 3.), p(9., 21.)])];
+
 impl Icon {
-    pub const ALL: [Icon; 49] = [
+    pub const ALL: [Icon; 50] = [
         Icon::Check,
         Icon::ChevronDown,
         Icon::ChevronUp,
@@ -711,6 +718,7 @@ impl Icon {
         Icon::GitFork,
         Icon::Bot,
         Icon::Target,
+        Icon::PanelLeft,
     ];
 
     pub(crate) fn strokes(self) -> &'static [Stroke] {
@@ -764,6 +772,7 @@ impl Icon {
             Icon::GitFork => GIT_FORK,
             Icon::Bot => BOT,
             Icon::Target => TARGET,
+            Icon::PanelLeft => PANEL_LEFT,
         }
     }
 
@@ -1193,6 +1202,31 @@ mod tests {
             })
             .collect();
         assert_eq!(rings, [((12., 12.), 10.), ((12., 12.), 6.), ((12., 12.), 2.)]);
+    }
+
+    /// `panel-left` (the sidebar trigger): lucide's 18-unit square with a
+    /// rule at x = 9; and the chevrons the collapsible triggers end in.
+    #[test]
+    fn the_sidebar_icons_are_lucides() {
+        let grid = |(x, y): (f32, f32)| ((x * GRID).round(), (y * GRID).round());
+        let Stroke::Rect { x, y, width, height, radius } = Icon::PanelLeft.strokes()[0] else {
+            panic!("panel-left starts with its rectangle");
+        };
+        assert_eq!([x, y, width, height, radius].map(|v| (v * GRID).round()), [3., 3., 18., 18., 2.]);
+        let Stroke::Polyline(rule) = Icon::PanelLeft.strokes()[1] else {
+            panic!("panel-left ends with its rule");
+        };
+        assert_eq!(rule.iter().copied().map(grid).collect::<Vec<_>>(), [(9., 3.), (9., 21.)]);
+        for (icon, points) in [
+            (Icon::ChevronUp, [(18., 15.), (12., 9.), (6., 15.)]),
+            (Icon::ChevronDown, [(6., 9.), (12., 15.), (18., 9.)]),
+            (Icon::ChevronRight, [(9., 18.), (15., 12.), (9., 6.)]),
+        ] {
+            let Stroke::Polyline(line) = icon.strokes()[0] else {
+                panic!("{icon:?} is a polyline");
+            };
+            assert_eq!(line.iter().copied().map(grid).collect::<Vec<_>>(), points, "{icon:?}");
+        }
     }
 
     #[test]

@@ -43,6 +43,8 @@ pub enum Role {
     ListBoxOption,
     ListItem,
     Log,
+    /// A sidebar inset's (`<main>`): the page's main region.
+    Main,
     Menu,
     MenuItem,
     MenuItemCheckBox,
@@ -72,7 +74,7 @@ pub enum Role {
 
 impl Role {
     /// Every role, for the mapping's test.
-    pub const ALL: [Role; 38] = [
+    pub const ALL: [Role; 39] = [
         Role::Alert,
         Role::Article,
         Role::Button,
@@ -88,6 +90,7 @@ impl Role {
         Role::ListBoxOption,
         Role::ListItem,
         Role::Log,
+        Role::Main,
         Role::Menu,
         Role::MenuItem,
         Role::MenuItemCheckBox,
@@ -131,6 +134,7 @@ impl Role {
             Role::ListBoxOption => accesskit::Role::ListBoxOption,
             Role::ListItem => accesskit::Role::ListItem,
             Role::Log => accesskit::Role::Log,
+            Role::Main => accesskit::Role::Main,
             Role::Menu => accesskit::Role::Menu,
             Role::MenuItem => accesskit::Role::MenuItem,
             Role::MenuItemCheckBox => accesskit::Role::MenuItemCheckBox,
