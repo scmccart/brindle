@@ -631,6 +631,10 @@ mod tests {
         assert_eq!(own_dir(Some("~/src"), Some("/data/u/src"), POSIX).as_deref(), Some("/data/u/src"));
         assert_eq!(own_dir(None, Some("/home/u/src"), POSIX).as_deref(), Some("/home/u/src"));
         assert_eq!(own_dir(Some("~/src"), None, POSIX), None, "the host's home is no answer");
+        // On Windows a share names its place in full, as a drive does.
+        let share = r"\\server\code\api";
+        assert_eq!(own_dir(Some(share), Some(r"C:\w"), PathStyle::Windows).as_deref(), Some(share));
+        assert_eq!(own_dir(Some(r"~\src"), Some(share), PathStyle::Windows).as_deref(), Some(share));
         assert_eq!(own_dir(Some("~/src"), Some("~/src"), POSIX), None);
         assert_eq!(own_dir(Some("~/src"), Some(r"C:\Users\u\src"), WINDOWS).as_deref(), Some(r"C:\Users\u\src"));
     }
