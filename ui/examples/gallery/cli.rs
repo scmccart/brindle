@@ -18,6 +18,9 @@ pub(crate) enum Usage {
     MissingPage,
     /// `--page` with a name no page has.
     UnknownPage(String),
+    /// An argument the gallery doesn't take (a misspelt `--page` would
+    /// otherwise open the first page, and `--chek` run no checks).
+    UnknownArgument(String),
 }
 
 impl Usage {
@@ -27,6 +30,7 @@ impl Usage {
         match self {
             Usage::MissingPage => format!("--page takes a page name. The pages are:\n  {slugs}"),
             Usage::UnknownPage(name) => format!("no page named {name:?}. The pages are:\n  {slugs}"),
+            Usage::UnknownArgument(arg) => format!("unknown argument {arg:?}. The gallery takes --check and --page NAME."),
         }
     }
 }
@@ -44,7 +48,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, Usage> {
             "--page" => args.next().ok_or(Usage::MissingPage)?.as_str(),
             other => match other.strip_prefix("--page=") {
                 Some(name) => name,
-                None => continue,
+                None => return Err(Usage::UnknownArgument(other.to_string())),
             },
         };
         options.page = Some(page_named(name).ok_or_else(|| Usage::UnknownPage(name.to_string()))?);
@@ -77,5 +81,11 @@ mod tests {
         assert_eq!(unknown, Usage::UnknownPage("buton".to_string()));
         assert!(unknown.message().contains("\n  button\n"), "{}", unknown.message());
         assert_eq!(parsed(&["--check", "--page"]), Err(Usage::MissingPage));
+    }
+
+    #[test]
+    fn an_argument_the_gallery_doesnt_take_is_a_usage_error() {
+        assert_eq!(parsed(&["--chek"]), Err(Usage::UnknownArgument("--chek".to_string())));
+        assert_eq!(parsed(&["--page", "button", "extra"]), Err(Usage::UnknownArgument("extra".to_string())));
     }
 }

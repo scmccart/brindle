@@ -664,7 +664,6 @@ impl Checker {
     }
 }
 
-
 /// Runs every check (with `only`, the checks of that page) and exits with 0
 /// when all passed or were skipped.
 pub async fn run(window: WindowHandle<Gallery>, title: SharedString, only: Option<Page>, cx: AsyncApp) {
@@ -720,7 +719,6 @@ pub(crate) fn backdrop_point(viewport: gpui::Size<Pixels>) -> Point<Pixels> {
     point(viewport.width / 2., px(24.))
 }
 
-
 pub(crate) async fn theme_switch(c: &mut Checker) -> Check {
     c.focus("theme").await?;
     c.key("space").await?;
@@ -735,17 +733,6 @@ pub(crate) async fn theme_switch(c: &mut Checker) -> Check {
     ensure!(!dark, "space again didn't bring the light set back");
     Ok(())
 }
-
-
-
-
-
-
-
-
-
-
-
 
 /// Tab from nothing focused reaches the first control and goes on;
 /// shift-Tab goes back and wraps from the first to the last. Without a
@@ -834,17 +821,6 @@ pub(crate) async fn ring_paints(c: &mut Checker) -> Check {
     Ok(())
 }
 
-
-
-
-
-
-
-
-
-
-
-
 /// Longer than gpui's 500 ms hover delay.
 pub(crate) const TOOLTIP_WAIT: Duration = Duration::from_millis(800);
 
@@ -887,16 +863,6 @@ pub(crate) async fn pointer_away_after(c: &mut Checker, check: Check) -> Check {
     check.and(away)
 }
 
-
-
-
-
-
-
-
-
-
-
 /// Opens the demo dialog from its button with the keyboard and returns
 /// the view.
 pub(crate) async fn open_dialog(c: &mut Checker, stubborn: bool) -> Result<Entity<super::DemoDialog>, Failure> {
@@ -910,68 +876,15 @@ pub(crate) async fn open_dialog(c: &mut Checker, stubborn: bool) -> Result<Entit
     Ok(view)
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
 pub(crate) fn highlighted(c: &mut Checker, select: &Entity<Select>) -> Result<Option<usize>, Failure> {
     let select = select.clone();
     c.with(move |_, _, cx| select.read(cx).highlighted(cx))
 }
 
-
 pub(crate) fn is_open(c: &mut Checker, select: &Entity<Select>) -> Result<bool, Failure> {
     let select = select.clone();
     c.with(move |_, _, cx| select.read(cx).is_open())
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 /// The gallery's menus.
 #[derive(Clone, Copy, Debug)]
@@ -1017,7 +930,6 @@ pub(crate) fn menu_log(c: &mut Checker) -> Result<Vec<String>, Failure> {
     c.with(|gallery, _, _| gallery.menu_log.clone())
 }
 
-
 /// Within a pixel, for positions that went through a message's whole
 /// physical pixels.
 pub(crate) fn close_to(a: Pixels, b: Pixels) -> bool {
@@ -1036,91 +948,10 @@ pub(crate) fn in_view(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
     inner.top() >= outer.top() - px(0.5) && inner.bottom() <= outer.bottom() + px(0.5)
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 /// Within `tolerance` on every channel.
 pub(crate) fn within(a: [u8; 3], b: [u8; 3], tolerance: u8) -> bool {
     a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= tolerance)
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 /// Half a pixel, for bounds laid out to the half pixel.
 pub(crate) const HALF: Pixels = px(0.5);
@@ -1128,8 +959,3 @@ pub(crate) const HALF: Pixels = px(0.5);
 /// A pixel: two boxes of one layout at different places can paint a
 /// pixel apart once snapped. A label's wrapped line adds far more.
 pub(crate) const SNAPPED: Pixels = px(1.);
-
-
-
-
-

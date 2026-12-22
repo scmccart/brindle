@@ -3,7 +3,9 @@
 //!
 //! ```sh
 //! cargo run -p brindle-ui --example gallery              # for a person
+//! cargo run -p brindle-ui --example gallery -- --page button   # on a page, by its slug
 //! cargo run -p brindle-ui --example gallery -- --check   # drives the checks
+//! cargo run -p brindle-ui --example gallery -- --check --page button   # one page's
 //! ```
 //!
 //! `--check` runs the scenarios of the `ui-components` spec from inside the
@@ -83,7 +85,6 @@ use gpui::{
     MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Subscription, TitlebarOptions, Window, WindowBounds,
     WindowOptions, div, prelude::*, px, rems, rgb, size,
 };
-
 
 /// The layout section's widths: a conversation's row, and a narrow column
 /// (a split zone's prompt input, a code block's label without room).
@@ -672,7 +673,6 @@ impl Gallery {
         });
     }
 
-
     /// Puts the AI elements back as they started (the checks' reset).
     pub fn reset_ai(&mut self, cx: &mut Context<Self>) {
         self.prompt.update(cx, |prompt, cx| {
@@ -697,7 +697,6 @@ impl Gallery {
         self.response_log.clear();
         cx.notify();
     }
-
 
     fn status(&self, cx: &mut Context<Self>) -> Div {
         let t = cx.ui_theme();
@@ -789,4 +788,3 @@ impl Render for Gallery {
         )
     }
 }
-

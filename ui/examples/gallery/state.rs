@@ -155,4 +155,3 @@ pub struct Gallery {
     pub(crate) viewport_width: Pixels,
     pub(crate) _subscriptions: Vec<Subscription>,
 }
-

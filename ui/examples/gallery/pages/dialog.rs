@@ -136,7 +136,6 @@ impl Render for DemoDialog {
     }
 }
 
-
 impl Gallery {
     pub(crate) fn dialog_section(&self, cx: &mut Context<Self>) -> Div {
         div()

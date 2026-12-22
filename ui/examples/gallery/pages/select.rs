@@ -302,4 +302,3 @@ pub(crate) async fn select_typeahead_closed(c: &mut Checker) -> Check {
     ensure!(changes[before..] == [1, 2], "the owner heard {:?}", &changes[before..]);
     Ok(())
 }
-
