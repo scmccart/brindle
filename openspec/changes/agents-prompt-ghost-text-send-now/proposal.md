@@ -3,7 +3,7 @@
 **Depends on:** nothing unlanded.
 **Next:** `agents-breadcrumb-menus`, which rewrites the dock rows this change takes the suggestion button out of. Land this one first.
 
-**Status: designed; two questions wait for the user** (design.md, "Questions for the user"). From the user's feedback of 2026-12-22, with the approved mockup.
+**Status: designed; the questions are answered** (design.md, "Questions for the user"). From the user's feedback of 2026-12-22, with the approved mockup.
 
 ## Why
 
@@ -29,9 +29,9 @@ None.
 
 ## Impact
 
-- `transcript/`: `Slot::Sending`, its encoding and fold.
+- `transcript/`: `Slot::Sending`, `HoldReason::Unconfirmed`, and `AgentState::Ready`'s `steering`, their encoding and fold.
 - `remote-protocol/`: `AGENT_SEND_NOW`, `Welcome::send_now`, transcripts, fuzz cases.
-- `remote-agent/`: `acp/forms.rs`, `acp/dialect.rs`, `acp/v1/`, `acp/rpc.rs`, `acp/reduce/turn.rs`, the checkpoint, `server/core/agents.rs`, and `brindle-fake-acp-agent`.
+- `remote-agent/`: `acp/forms.rs`, `acp/dialect.rs`, `acp/v1/`, `acp/rpc.rs`, `acp/reduce/send_now.rs`, the checkpoint, `server/core/agents.rs`, and `brindle-fake-acp-agent`.
 - `ui/`: ghost text in `PromptInput`; a `Send now` action in its queue row.
 - `src/agent/`: `model/suggestion.rs`, `model/queue.rs`, `view.rs`, `model/dump.rs`; `src/actions.rs`; `src/server/client`.
 - Docs: `docs/code-map.md`, `docs/reference/debug-hooks.md`, `docs/reference/e2e.md`, `docs/manual-checks/README.md`, README.

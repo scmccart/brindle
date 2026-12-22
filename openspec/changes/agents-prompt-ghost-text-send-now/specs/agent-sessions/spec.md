@@ -14,7 +14,7 @@ On protocol 4, when the server's welcome says it can, a client SHALL be able to 
 - **THEN** the request is refused, and the agent receives the prompt once
 
 ### Requirement: Sent into the running turn
-The server SHALL steer with `_session/steering`, holding the prompt's content blocks and `idleBehavior` `promptRequired`. On the outcome `injected` it SHALL add the prompt to the log as a user message and empty the slot. On `promptRequired` it SHALL send the prompt as a new turn when nothing runs, else let it wait again. On an error or an answer it can't read, the prompt SHALL wait again, or be held when no turn runs, and the log SHALL say why.
+The server SHALL steer with `_session/steering`, holding the prompt's content blocks and `idleBehavior` `promptRequired`. On the outcome `injected` it SHALL add the prompt to the log as a user message and empty the slot. On `promptRequired` it SHALL send the prompt as a new turn when nothing runs, else let it wait again. On an error, the prompt SHALL wait again, or be held when no turn runs, and the log SHALL say why. A prompt the agent didn't take while its turn is being stopped SHALL be held.
 
 #### Scenario: Injected
 - **WHEN** Claude's turn runs, `next` waits with an attached image, the client asks to send it now, and the agent answers `injected`
@@ -32,6 +32,21 @@ The server SHALL steer with `_session/steering`, holding the prompt's content bl
 - **WHEN** the agent answers the steer with the error `The current model does not support image input` while the turn runs
 - **THEN** the prompt waits again, and the log holds a notice with those words
 
+#### Scenario: The turn is stopped meanwhile
+- **WHEN** a client cancels the turn while a steer is unanswered, and the agent then answers `injected`
+- **THEN** the log holds the user message once, and the slot is empty
+
+### Requirement: A steered prompt the agent may have
+When the server can't know whether the agent has a steered prompt, it SHALL NOT send it again on its own, and the log SHALL say the agent may have received it. On an answer it can't read, or an outcome it doesn't know, it SHALL hold the prompt, with that as the reason, whether or not a turn runs. While a steer is unanswered, a clear SHALL be refused.
+
+#### Scenario: An unknown outcome
+- **WHEN** the agent answers the steer with an outcome Brindle doesn't know while the turn runs, and the turn then ends normally
+- **THEN** the prompt is held because the agent may have received it, the log says so, and the agent receives nothing more
+
+#### Scenario: The agent exits mid-steer
+- **WHEN** the agent exits before answering a steer, and the conversation is then continued
+- **THEN** the prompt is held because the agent stopped, the log says the agent may have received it, and the new agent isn't sent it
+
 ### Requirement: Sent after stopping the turn
 With an agent that doesn't advertise steering, sending a waiting prompt now SHALL cancel the running turn as a client's cancel does, pending permission requests answered `cancelled`, but keep the prompt to be sent, and once that turn ends in any way with the agent ready, SHALL send it as a new turn. Discarding it before then SHALL empty the slot and leave the turn stopping.
 
@@ -44,7 +59,7 @@ With an agent that doesn't advertise steering, sending a waiting prompt now SHAL
 - **THEN** the agent receives no second `session/cancel`, and receives the prompt once the turn ends
 
 ### Requirement: A prompt being sent survives a restart
-A prompt being sent SHALL survive detaches, core restarts, and upgrades, the agent's later answer or the turn's end then deciding it as without the restart. The server SHALL NOT send it a second time on its own: when the answer was lost with the agent's output, or the agent stops, the prompt SHALL be held with that reason. A client SHALL be able to discard a steered prompt once no turn runs, and a later answer to it SHALL change nothing.
+A prompt being sent SHALL survive detaches, core restarts, and upgrades, the agent's later answer or the turn's end then deciding it as without the restart. The server SHALL NOT send it a second time on its own: when the answer was lost with the agent's output, or the agent stops, the prompt SHALL be held with that reason. A client SHALL be able to discard a steered prompt once no turn runs, not before, and a later answer to it SHALL change nothing.
 
 #### Scenario: A restart mid-steer
 - **WHEN** the core restarts after writing the steer, and the agent then answers `injected`
@@ -52,11 +67,15 @@ A prompt being sent SHALL survive detaches, core restarts, and upgrades, the age
 
 #### Scenario: The answer lost
 - **WHEN** the core restarts after writing the steer and the agent's output meanwhile was lost
-- **THEN** the prompt is held because output was lost, and the agent receives nothing more
+- **THEN** the prompt is held because output was lost, the log says the agent may have received it, and the agent receives nothing more
+
+#### Scenario: Discarded while its turn runs
+- **WHEN** a client discards a steered prompt whose turn still runs
+- **THEN** the request is refused, saying the message is with the agent, and the slot is unchanged
 
 #### Scenario: The agent never answers
 - **WHEN** the turn has ended, the steer is still unanswered, and the client discards it
-- **THEN** the slot is empty, and a new prompt is sent
+- **THEN** the slot is empty, the log says the agent may have received it, and a new prompt is sent
 
 ## MODIFIED Requirements
 

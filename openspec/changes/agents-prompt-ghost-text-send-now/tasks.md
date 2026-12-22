@@ -8,14 +8,14 @@ Never run `cargo fmt`. No `_ =>` arm on a Brindle enum. Agents never run a real 
 
 ## 1. Shared contracts
 
-- [ ] 1.1 Add `Slot::Sending {text, attachments, how}` with closed `SendingHow::{Steering, Stopping}` and the agent state's optional `steering` to `brindle-transcript`, with fold and round-trip tests. Verify: `cargo test -p brindle-transcript`.
+- [ ] 1.1 Add `Slot::Sending {text, attachments, how}` with closed `SendingHow::{Steering, Stopping}`, `HoldReason::Unconfirmed`, and the agent state's optional `steering` to `brindle-transcript`, with fold and round-trip tests. Verify: `cargo test -p brindle-transcript`.
 - [ ] 1.2 Add `AGENT_SEND_NOW` and `Welcome::send_now` to `brindle-remote-protocol`, with transcripts (old-client variant included), fuzz cases, and the module doc. Verify: `cargo test -p brindle-remote-protocol`.
 
 ## 2. The terminal server
 
 - [ ] 2.1 Decode `_meta.steering.supported`, encode the steering request, and decode its answers into a closed `Steered::{Injected, PromptRequired}` in `acp/v1/`, through `forms.rs` and `Dialect`; an unknown outcome is an error. Verify: unit tests over 0.1's fixtures; `cargo test -p brindle --test architecture`.
 - [ ] 2.2 Add the pure `send_now` decision with a test per row of design decision 3's table. Verify: `cargo test -p brindle-remote-agent send_now`.
-- [ ] 2.3 Add `Purpose::Steer` and `Step::send_now`, with the answers of decision 4: injected, prompt required with and without a turn, refused, unreadable, turn ended first, discarded, and stopped by the user. Verify: a reducer test for each, one of them with an image and a file attached.
+- [ ] 2.3 Add `Purpose::Steer` and `Step::send_now`, with the answers of decision 4: injected, prompt required with and without a turn, refused, unreadable (held as `Unconfirmed`), turn ended first, discarded, stopped by the user, the agent's exit, and a clear. Verify: a reducer test for each, one of them with an image and a file attached.
 - [ ] 2.4 Send a `Stopping` prompt at the cancelled turn's end, answering open permission requests and questions cancelled. Verify: reducer tests for a cancelled, a normal, and a failed end, for removal meanwhile, and for an exit.
 - [ ] 2.5 Checkpoint `Sending` and `Purpose::Steer` before the request is written, and update `acp/limits.rs`'s sums. Verify: checkpoint round-trip tests, and restore tests with the answer arriving after and with the output lost.
 - [ ] 2.6 Handle `AGENT_SEND_NOW` in `server/core/agents.rs` and set the capability. Verify: a core test for `OK`, each refusal, and a client that isn't attached.

@@ -56,6 +56,8 @@ The ghost has a key context of its own on the input (`PromptGhost`, as the `/` l
 | Turn already cancelling | `StopThenSend`, with no second cancel |
 | Nothing running | `Prompt` |
 
+`ready` is false too while a clear or a rewind is out: its answer sends a waiting prompt already, in the conversation it leads to. `steering` is the agent state's own `steering` field (decision 8), so what the client is told and what the core does can't differ, and it survives a core restart with the log.
+
 `OK` answers the request once the slot has moved; what the agent then says arrives as transcript events.
 
 ### 4. `Slot::Sending {text, attachments, how}`
@@ -65,10 +67,13 @@ The ghost has a key context of its own on the input (`PromptGhost`, as the `/` l
 - **Steering.** The core checkpoints the slot and `Purpose::Steer`, then writes the request, always with `idleBehavior: "promptRequired"`, so the agent never starts a turn Brindle doesn't own.
   - `injected`: the user entry is added there, at the end of the log, the slot empties, and the prediction clears. A chunk run is cut, as a prompt cuts it.
   - `promptRequired`: with nothing running it is sent as a prompt; else the slot goes back to `Waiting`, with a notice that the agent will get it when the turn ends.
-  - An error or an unreadable answer: `Waiting` again while a turn runs, with the agent's words in a notice; `Held {Failed}` when none does.
-  - The turn may end first. The slot stays `Sending` until the answer, and the row then offers `Discard`, so an agent that never answers can't block the input. A late answer to a discarded steer changes nothing.
-- **Stopping.** `cancel`'s steps without holding the prompt. When the cancelled turn ends, by whatever stop reason or a failure, with the agent ready, the prompt is sent. Pending permission requests and questions are answered cancelled, as by any stop. Removing the message meanwhile empties the slot; the turn still stops. An agent that loses readiness holds it as today.
-- **The user stops a turn while a steer is out:** the cancel goes out, and the steer's answer decides the message as above.
+  - An error: the agent refused, so it doesn't have the message. `Waiting` again while a turn runs, with the agent's words in a notice; `Held {Failed}` when none does.
+  - An answer Brindle can't read (an outcome it doesn't know, a broken answer, or one over the line limit): the agent may have the message, so `Waiting` would send it twice. It is `Held {Unconfirmed}`, whose words are "the agent may have received it", with a notice saying why, whether or not a turn runs. The person sends it again or discards it. `Unconfirmed` is a new `HoldReason`.
+  - The turn may end first. The slot stays `Sending` until the answer, and the row then offers `Discard`, so an agent that never answers can't block the input. A discard says in a notice that the agent may have received the message. A late answer to a discarded steer changes nothing. While a turn runs, a steered message can't be removed: the request is refused, saying it is with the agent.
+- **Stopping.** `cancel`'s steps without holding the prompt. When the cancelled turn ends, by whatever stop reason or a failure, with the agent ready, the prompt is sent. Pending permission requests and questions are answered cancelled, as by any stop. Removing the message meanwhile empties the slot; the turn still stops. An agent that loses readiness holds it as today. A second stop changes nothing, as during any stopping turn: the message is still sent, and removing it is how to keep it back.
+- **The user stops a turn while a steer is out:** the cancel goes out, and the steer's answer decides the message as above, but for one it didn't take: with the turn stopping, that is `Held {Cancelled}` at once, as a waiting prompt is held by a stop, rather than `Waiting` with a promise to send it.
+- **A clear.** With a steer out it is refused, saying the message is with the agent: the answer belongs to the conversation being cleared. A `Stopping` message becomes `Waiting` again and goes to the new conversation, as one queued while a clear waits does.
+- **No room.** A steer whose line doesn't fit isn't written (decision 5).
 
 ### 5. Attachments
 
@@ -76,14 +81,15 @@ Both paths build the content blocks with `attach::parts`, as a prompt does, at s
 
 ### 6. Restarts, crashes, and upgrades
 
-- **Core restart or upgrade mid-steer:** the slot and `Purpose::Steer` are in the checkpoint, written before the request (`process R2`), so the answer reaches the new core and is applied as usual. If the agent's output was lost meanwhile, the prompt is held as `OutputLost`, whose words already say the agent may have received it. It is never sent again on its own.
-- **Core restart mid-stop:** `Stopping` is in the checkpoint, and the turn's end sends the prompt.
-- **The agent exits:** held, `AgentStopped`.
+- **Core restart or upgrade mid-steer:** the slot and `Purpose::Steer` are in the checkpoint, written before the request (`process R2`), so the answer reaches the new core and is applied as usual. If the agent's output was lost meanwhile, the prompt is held as `OutputLost`. That reason's words don't say the agent may have received it, so a notice does. It is never sent again on its own. A core that ends between the checkpoint and the write leaves a steer no one will answer: the message reads as being sent until the turn ends, and can then be discarded.
+- **Core restart mid-stop:** `Stopping` is in the checkpoint, and the turn's end sends the prompt. If the output was lost, the turn's end may be too: held as `OutputLost`, as a waiting prompt is. It was never sent, so no notice.
+- **The agent exits, or its handling fails:** held, `AgentStopped`. For a steer still unanswered, a notice says the agent may have received it, which matters when the conversation is continued.
+- **A checkpoint that says otherwise:** a `Steering` slot with no steer out, or the reverse, is one this core never writes, and reads as unreadable.
 - **Brindle crashes:** nothing changes; the state is the core's, and a replay carries the slot.
 
 ### 7. Wire
 
-`AGENT_SEND_NOW` takes the next free client message number (82 at 881b465d; recheck at landing, since other open changes add messages). `Welcome` gains `send_now`, optional and absent by default, set only when 4 is negotiated; a client without it shows no `Send now`. `Slot::Sending` amends protocol 4, which shipped in v0.4.0, in place, by the user's decision as its only consumer. Transcripts: the request, the slot in both forms, and `WELCOME` with and without the flag; a fuzz case for each (`process R4`–`R6`). The ACP side is one form in `forms.rs`, one `Dialect` method, and v1's encoder and decoder (`ports R14`).
+`AGENT_SEND_NOW` takes the next free client message number (82 at 881b465d; recheck at landing, since other open changes add messages). `Welcome` gains `send_now`, optional and absent by default, set only when 4 is negotiated; a client without it shows no `Send now`. `Slot::Sending` and `HoldReason::Unconfirmed` amend protocol 4, which shipped in v0.4.0, in place, by the user's decision as its only consumer. Transcripts: the request, the slot in both forms, and `WELCOME` with and without the flag; a fuzz case for each (`process R4`–`R6`). The ACP side is one form in `forms.rs`, one `Dialect` method, and v1's encoder and decoder (`ports R14`).
 
 ### 8. The queue row
 
@@ -93,7 +99,8 @@ Both paths build the content blocks with `attach::parts`, as a prompt does, at s
 
 - **Pure:** `ghost_shown`; `shown_suggestion`; `queue_row` with a `Sending` arm; the core's `send_now`; steering's encode and decode.
 - **Seam:** `src/server/client` alone names the envelope (`types R9`).
-- **Shell:** `Step::send_now` and its answers in `acp/reduce/turn.rs`; `server/core/agents.rs`; `AgentView`.
+- **Reducer:** `Step::send_now` and its answers, with the pure `send_now`, in a module of their own, `acp/reduce/send_now.rs`.
+- **Shell:** `server/core/agents.rs`; `AgentView`.
 
 ## Design system
 
@@ -108,7 +115,8 @@ Both paths build the content blocks with `attach::parts`, as a prompt does, at s
 
 - [`injected` means accepted, not read: Claude may take it only after the cycle] → the message is in the log from then on; the tooltip promises to give it, not that the agent acts at once.
 - [Stop then send throws away the turn's unfinished work] → question 2; the tooltip says it stops the turn.
-- [Copilot's errors are unread] → anything unknown is an error, which puts the message back in the queue.
+- [Copilot's errors are unread] → an error is a refusal, which puts the message back in the queue; an outcome Brindle doesn't know holds it, since the agent may have it.
+- [An older client attached to a session whose message a newer one is sending can't read the `sending` slot] → only a client that knows it asks for it, and the state lasts until the agent answers or the turn ends; the user is protocol 4's only consumer.
 - [Tab no longer leaves an empty input that shows ghost text] → shift-tab and a second Tab do.
 
 ## Migration Plan
