@@ -23,6 +23,7 @@ None.
 
 ## Impact
 
-- `src/workspace/conversations.rs`, `src/workspace/directory.rs`, `src/workspace/launch.rs`, `src/agent/conversations.rs`, `src/server/agent.rs`, `src/agent/mod.rs`, `src/actions.rs`, and `src/workspace.rs`.
+- `src/workspace/conversations.rs`, `src/workspace/directory.rs`, `src/workspace/launch.rs`, `src/agent/conversations.rs`, `src/zone_view/starts.rs`, `src/server/agent.rs`, `src/agent/mod.rs`, `src/actions.rs`, and `src/workspace.rs`.
+- It stacks on `agents-remote-home-paths` (archived, PR #330): a directory chosen for a list is kept as picked or typed, `~` included, and compared in full.
 - `README.md`, `docs/code-map.md`, and `docs/manual-checks/README.md` where they name the command.
 - No wire, config, or state-file change, no new dependency, and no new key.

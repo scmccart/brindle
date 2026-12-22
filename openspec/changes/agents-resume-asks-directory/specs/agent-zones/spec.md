@@ -31,6 +31,22 @@
 - **WHEN** an agent zone of `Claude` in `~/src/api` has focus, and the user runs Agent Conversations… or presses its Conversations… button
 - **THEN** no directory palette opens, and the conversations of `~/src/api` are listed
 
+#### Scenario: A directory typed on a remote
+- **WHEN** the home directory on `A8` is `/home/u`, the agent profile `A8 Claude` has no `cwd`, and the user runs Continue Agent Conversation…, types `~/src/web`, and presses enter
+- **THEN** the conversations palette is titled with `A8 Claude` and `~/src/web`, and the agent that lists is asked to start in `~/src/web`, as typed
+
+#### Scenario: Closed without opening
+- **WHEN** the user chose `~/src/web` for a list and closes the list with escape
+- **THEN** the recent directories are as they were before
+
+#### Scenario: A conversation opened
+- **WHEN** the user chose `~/src/web` for a list and opens a conversation from it
+- **THEN** `~/src/web`, as written, is the most recent directory
+
+#### Scenario: Continued where it was listed
+- **WHEN** the home directory on `A8` is `/home/u`, the user chose `~/src/web` for a list, chooses a conversation, and then New Tab
+- **THEN** the new tab's agent is asked to continue that conversation in `/home/u/src/web`
+
 ### Requirement: A directory chosen for a list that is gone
 An agent started to list the conversations of a directory chosen in the directory palette SHALL NOT be started anywhere else when that directory isn't one on its host: the conversations palette SHALL say that the agent can't start there, naming the directory and the host, with nothing listed.
 
@@ -107,6 +123,10 @@ A conversation chosen from the palette SHALL open in the pane the palette was op
 #### Scenario: A stopped zone in another directory
 - **WHEN** a stopped `Claude` zone in `~/src/api` has focus, and the user lists `~/src/web`'s conversations through the directory palette, chooses one, and then New Tab
 - **THEN** the conversation opens in a new tab whose zone is in `~/src/web`, and the stopped zone is left as it is
+
+#### Scenario: The same directory written another way
+- **WHEN** the home directory on `A8` is `/home/u`, a stopped `A8 Claude` zone was started in `~/src/web`, and the user lists `/home/u/src/web`'s conversations through the directory palette and chooses one
+- **THEN** that zone shows the chosen conversation, its agent starting
 
 ### Requirement: Continuing a conversation
 A zone whose agent exited or was lost with a conversation it can continue SHALL show a Continue conversation button, and the `agent_continue` action (Restart Agent and Continue) SHALL do the same. Either SHALL start the zone's agent profile's command again with its current arguments and environment on the same session, or in a new session when the server lost it, and the zone SHALL say the agent is starting until it is ready. Nothing SHALL be continued without the user asking.
