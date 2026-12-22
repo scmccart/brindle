@@ -2126,13 +2126,19 @@ page an interactive sidebar (its search input, group action, item actions,
 badge, sub-menu, skeletons, a collapsible group, and the inset) with every
 variant on both sides beside it.
 
-A page with no demo of its own shows its component inside another's: Prompt
-Input, Suggestion, Message, Message Scroller and Textarea on Conversation,
-Shimmer on Spinner, and Badge, Skeleton, Diff and the menu pieces where they
-are used. The module list in `ui/src/components/mod.rs` is read by a unit
-test, which fails for a component no page shows and not on its list of
-exceptions (`hover_card`, `input_group`, `scroll_bar` and `choice_preview`
-have no demo yet).
+Every component whose module's `Follows:` line names a docs page of its own
+has a page of its own, with the component by itself in its variants, sizes
+and states: Badge, Hover Card, Input Group, Message, Message Scroller,
+Skeleton, Textarea and Trace among the components, Prompt Input and
+Suggestion among the AI Elements, and Choice Preview (no docs page) under
+Brindle. A demo may use more than one component: Conversation keeps the
+whole composition of messages, suggestion and prompt input. `TextInput` has
+no page, as the engine inside the Input frame; the Input page's Password row
+shows its masked look. The module list in `ui/src/components/mod.rs` is read
+by a unit test, which fails for a component no page shows, and for a module
+that shares a page without being one of the listed parts of another
+component (`menu`, `sidebar_menu`, `edge_bar`, `diff`, `scroll_bar` and
+`shimmer`).
 
 The code is `ui/examples/gallery/`:
 
@@ -2141,7 +2147,11 @@ The code is `ui/examples/gallery/`:
 - `nav.rs`: the sidebar layout, the `OpenPage` action a sidebar item
   dispatches, and the gallery's own ctrl-shift-b binding.
 - `cli.rs`: the command line (`--check`, `--page NAME`). An unknown NAME
-  prints the slugs and exits with status 2.
+  prints the slugs, and an argument the gallery doesn't take names it; both
+  exit with status 2.
+- `main.rs` and `state.rs`: the `Gallery` view (its focus stops, render and
+  the `--check` entry point) and the demo state every page keeps while the
+  person is on another.
 - `pages/<slug>.rs`: one module per page, with its section of the page, its
   demo state and its checks; `pages/body.rs` picks the selected page's body
   and its Tab stops.
@@ -2151,9 +2161,10 @@ The code is `ui/examples/gallery/`:
 **A check names its page.** In `registry.rs` each check is a
 `case!("check-name", Page, check_fn)`; the runner opens that page first, by
 dispatching `OpenPage(page)` as a press on the page's sidebar item does,
-then runs the check, which finds its controls drawn. A check that has to
-look at another page opens it itself (`c.open_page(page)`). Check names are
-stable. Besides each page's own, `every-page-draws` opens every page in turn
+then runs the check, which finds its controls drawn. Opening a page clears
+the bounds the last one recorded, so a control a page doesn't draw fails its
+check in a full run and under `--page` alike. A check that has to look at
+another page opens it itself (`c.open_page(page)`). Check names are stable. Besides each page's own, `every-page-draws` opens every page in turn
 and `sidebar-item-opens-its-page` chooses an item (by Enter, and on Windows
 by a pointer press) and reads the page it opened.
 
@@ -2172,6 +2183,10 @@ scripts/with-xvfb target/debug/examples/gallery --check
 
 Without it the commands open a window on the desktop, so ask before running
 them on a machine someone is using.
+
+The example's unit tests (the catalogue's and the navigation's) are not
+`--check`: they open no window, and `cargo test --workspace` runs them
+because `ui/Cargo.toml` marks the example `test = true`.
 
 ## Testing
 

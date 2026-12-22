@@ -22,6 +22,12 @@
 - [ ] 4.2 Ask the brindle-windows session to run `--check` on Windows, where the pointer checks run; verify that every check is `ok`.
 - [x] 4.3 Add a manual check to `docs/manual-checks/README.md`: browse the gallery with the pointer and keys, collapse to icons, narrow the window to get the sheet, and use ctrl-shift-b. Verify that the entry names its steps and expected results.
 
+## 5. Review fixes
+
+- [x] 5.1 A page for every component whose module follows a docs page of its own (Badge, Hover Card, Input Group, Message, Message Scroller, Skeleton, Textarea, Trace, Prompt Input, Suggestion, and Choice Preview under Brindle), with each part by itself in its variants and states; move their checks onto them. Verify with `--check --page SLUG` for each page, and the catalogue's unit tests.
+- [x] 5.2 Opening a page clears the recorded bounds, so a control a page lacks fails its check everywhere; the focus-visible, sidebar-collapsed, context-menu outside-press and code-block copy checks find their controls on their own pages. Verify with a headless pointer run (not committed) that removing a drawn control fails its page's checks.
+- [x] 5.3 Mark the example `test = true` so `cargo test --workspace` runs its unit tests. Verify by the test count.
+
 ## Workflow follow-up
 
 - Archive the change on the implementation PR (no specs to sync).
