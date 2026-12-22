@@ -862,7 +862,7 @@ family = ["Inter", "Segoe UI"]
 | ctrl-shift-f | find in the scrollback (see below) |
 | ctrl-= / ctrl-- / ctrl-0 | font size |
 | ctrl-shift-, | settings (profiles, theme picker with live preview, custom theme editor, fonts, clipboard; also the `⌄` menu's Settings) |
-| ctrl-shift-b | Toggle Sidebar: show or hide the settings tab's section list (nothing in a terminal tab; plain ctrl-b stays the terminal's) |
+| ctrl-shift-b | Toggle Sidebar: show or hide the settings tab's section list (Brindle does nothing in a terminal tab, which has no sidebar, so the key reaches the program there as ^B, tmux's prefix; plain ctrl-b stays the terminal's too) |
 | ctrl-, | edit config |
 
 The `⌄` button at the end of the tab strip opens the profile menu: every profile
