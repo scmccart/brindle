@@ -17,9 +17,9 @@ Before starting:
 
 ## 3. Component
 
-- [ ] 3.1 Compare the header with Streamdown's own table controls (done in design.md's Design system section) and note the result and gap G38 in `ui/README.md`; ask the user only about a difference the mockup didn't settle.
-- [ ] 3.2 Add `TableFormat`, `TableCopy`, `Response::on_copy_table`, and `ResponseTarget::CopyTable`, drawing the header with two ghost `Button`s (decision 3). Verify with GPUI tests in `ui`: each press reports its table and format, only whole and first pieces have the header, no owner draws none, focus stays, and both labels show whole at 160 px.
-- [ ] 3.3 Add tables with the buttons to the gallery's response page, wide and narrow, and document them in `ui/README.md`.
+- [x] 3.1 Compare the header with Streamdown's own table controls (done in design.md's Design system section) and note the result and gap G38 in `ui/README.md`; ask the user only about a difference the mockup didn't settle.
+- [x] 3.2 Add `TableFormat`, `TableCopy`, `Response::on_copy_table`, and `ResponseTarget::CopyTable`, drawing the header with two ghost `Button`s (decision 3). Verify with GPUI tests in `ui`: each press reports its table and format, only whole and first pieces have the header, no owner draws none, focus stays, and both labels show whole at 160 px.
+- [x] 3.3 Add tables with the buttons to the gallery's response page, wide and narrow, and document them in `ui/README.md`.
 
 ## 4. View
 

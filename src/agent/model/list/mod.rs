@@ -9,6 +9,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use brindle_ui::TableFormat;
 use gpui::SharedString;
 
 use crate::agent::markdown::{self, Part};
@@ -572,6 +573,22 @@ impl ChatModel {
     /// `copy_last_code_block`: the last code block's text.
     pub fn last_code_block(&self) -> Option<String> {
         self.list.last_code_block()
+    }
+
+    /// A table's copy in `format`: the `index`-th table of entry `id`'s
+    /// rendered part `part` (a message's part or a thought's block), as the
+    /// agent wrote it (OpenSpec change `agents-table-copy`). `None` for a
+    /// table the entry no longer has.
+    pub fn table_copy(&self, id: EntryId, part: usize, index: usize, format: TableFormat) -> Option<String> {
+        let range = self.list.table_range(id, part, index)?;
+        self.list.table_text(id, range, format)
+    }
+
+    /// `copy_last_table_markdown` and `copy_last_table_html`: the last
+    /// table of the latest agent message that has one, in `format`.
+    pub fn last_table_copy(&self, format: TableFormat) -> Option<String> {
+        let (id, range) = self.list.last_table()?;
+        self.list.table_text(id, range, format)
     }
 
     /// Entry `id`'s rendered parts' places in the dump's numbering.

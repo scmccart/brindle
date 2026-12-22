@@ -3097,6 +3097,8 @@ fn hit_kind(name: &crate::pointer_hook::HitName) -> &'static str {
             AgentHit::Steps(_) => "steps",
             AgentHit::Commentary(_) => "commentary",
             AgentHit::CopyCode(_) => "copy-code",
+            AgentHit::CopyTableMarkdown(_) => "copy-table-md",
+            AgentHit::CopyTableHtml(_) => "copy-table-html",
             AgentHit::Link(_) => "link",
             AgentHit::Citation(_) => "citation",
             AgentHit::Text(_) => "text",

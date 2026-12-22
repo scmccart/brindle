@@ -205,6 +205,11 @@ actions!(
         /// Copies the last code block of the agent's latest message that
         /// has one.
         CopyLastCodeBlock,
+        /// Copies the last table of the agent's latest message that has
+        /// one as Markdown (OpenSpec change `agents-table-copy`).
+        CopyLastTableMarkdown,
+        /// The same, as plain HTML.
+        CopyLastTableHtml,
         /// Opens every thought when one is closed, else closes them all.
         ToggleAgentThoughts,
         /// Opens every step group when one is closed, else closes them all
@@ -338,6 +343,8 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("copy_queued_prompt", Some("Copy Queued Prompt"), || Box::new(CopyQueuedPrompt)),
     ("copy_last_agent_message", Some("Copy Last Agent Message"), || Box::new(CopyLastAgentMessage)),
     ("copy_last_code_block", Some("Copy Last Code Block"), || Box::new(CopyLastCodeBlock)),
+    ("copy_last_table_markdown", Some("Copy Last Table as Markdown"), || Box::new(CopyLastTableMarkdown)),
+    ("copy_last_table_html", Some("Copy Last Table as HTML"), || Box::new(CopyLastTableHtml)),
     ("toggle_agent_thoughts", Some("Toggle Agent Thoughts"), || Box::new(ToggleAgentThoughts)),
     ("toggle_agent_steps", Some("Toggle Agent Steps"), || Box::new(ToggleAgentSteps)),
     ("agent_previous_tool_call", Some("Previous Tool Call"), || Box::new(AgentPreviousToolCall)),

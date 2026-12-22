@@ -4267,9 +4267,10 @@ fn a_component_without_its_counterpart_is_found() {
 /// (`agents-chat-selection`), which call no `.on_click(` there. A `Label`
 /// is no node: its click is a pointer forward to the owner's control, which
 /// carries the name and the state.
-const SEMANTICS_COMPOSED: [(&str, &str); 4] = [
+const SEMANTICS_COMPOSED: [(&str, &str); 5] = [
     ("label.rs", "its click forwards to the owner's control, which carries the semantics"),
     ("code_block.rs", "its copy and show-all controls are Buttons"),
+    ("response.rs", "its table copy controls are Buttons"),
     ("prompt_input.rs", "its controls are a TextArea, Buttons and DropdownMenus"),
     ("suggestion.rs", "its suggestions are Buttons"),
 ];

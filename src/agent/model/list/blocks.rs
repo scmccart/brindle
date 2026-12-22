@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use brindle_ui::{Code, Inline, RichBlock};
+use brindle_ui::{Code, Inline, RichBlock, TableFormat};
 use gpui::SharedString;
 
 use crate::agent::markdown::{self, Part};
+use crate::agent::table_copy;
 use crate::agent::tool::{self, DetailPart, HintIcon, RowState};
 use crate::agent::transcript::{
     Attachment, Citation, CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, MessagePhase, NoticeLevel, PermissionKind,
@@ -1335,6 +1336,45 @@ impl ChatList {
         self.entries.iter().rev().filter(|(_, entry)| matches!(entry, Entry::Agent { .. })).find_map(|(id, _)| {
             let parts = self.rendered.get(id)?;
             parts.iter().rev().find_map(|part| markdown::last_code(&part.block)).map(Code::copy_text)
+        })
+    }
+
+    /// `copy_last_table_*`: the last table, at any depth, of the latest
+    /// agent message that has one (thoughts don't count): its entry and its
+    /// range in the entry's text.
+    pub(super) fn last_table(&self) -> Option<(EntryId, Range<usize>)> {
+        self.entries.iter().rev().filter(|(_, entry)| matches!(entry, Entry::Agent { .. })).find_map(|(id, _)| {
+            let parts = self.rendered.get(id)?;
+            parts.iter().rev().find_map(|part| part.tables.last().cloned()).map(|range| (*id, range))
+        })
+    }
+
+    /// The range in entry `id`'s text of the `index`-th table of its
+    /// rendered part `part`, as a response numbers them.
+    pub(super) fn table_range(&self, id: EntryId, part: usize, index: usize) -> Option<Range<usize>> {
+        self.rendered.get(&id)?.get(part)?.tables.get(index).cloned()
+    }
+
+    /// The table at `range` of agent message or thought `id`'s text, as
+    /// `format` says, built now and not kept (`process R14`). `None` when
+    /// the entry has no such table, which leaves the clipboard alone.
+    pub(super) fn table_text(&self, id: EntryId, range: Range<usize>, format: TableFormat) -> Option<String> {
+        let index = self.entries.binary_search_by_key(&id, |(own, _)| *own).ok()?;
+        let text = match &self.entries[index].1 {
+            Entry::Agent { text, .. } | Entry::Thought { text } => text,
+            Entry::User { .. }
+            | Entry::Relayed { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Question { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => return None,
+        };
+        let table = markdown::table_at(text, range)?;
+        Some(match format {
+            TableFormat::Markdown => table_copy::table_markdown(&table),
+            TableFormat::Html => table_copy::table_html(&table),
         })
     }
 
