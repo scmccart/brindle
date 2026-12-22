@@ -375,3 +375,42 @@ fn a_waiting_conversations_crumb_carries_a_badge() {
     f.cx.run_until_parked();
     assert!(f.cx.debug_bounds("breadcrumb-badge-0").is_none(), "answered, no badge");
 }
+
+/// Main's entries 1 and 2 (a message and a call) and the shown subagent's
+/// entries 1 and 2 (`sub`), which number from 1 as main's do: the
+/// conversation shown after the subagent's page came.
+fn subagent_shown(f: &mut Fixture, main: &str, sub: [&str; 2]) {
+    f.feed(&[
+        ready(),
+        added(1, agent(main)),
+        added(2, call("call_a", "Agent: explore", ToolStatus::Completed)),
+        child(1, Some(2), ChildState::Running),
+    ]);
+    f.calls();
+    let line = f.hit_starting("tool:");
+    f.press(&line);
+    let watch = f.zone.last_request();
+    let page = vec![added(1, agent(sub[0])).to_value(), added(2, agent(sub[1])).to_value()];
+    f.zone.sink.thread_page(watch, ThreadId(1), page, Some(false)).unwrap();
+    f.zone.sink.reply(watch, Ok(()));
+    f.settle();
+    f.cx.run_until_parked();
+    assert!(f.cx.debug_bounds("agent-subagent-conversation").is_some(), "the subagent's conversation is drawn");
+}
+
+fn clipboard_text(f: &mut Fixture) -> Option<String> {
+    f.cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+/// A message's Copy button in a subagent's conversation copies that
+/// conversation's entry, not main's entry of the same number.
+#[test]
+fn a_subagents_message_copies_its_own_text() {
+    let mut f = Fixture::new();
+    subagent_shown(&mut f, "main text", ["sub one", "sub two"]);
+    f.press("copy-message:1");
+    assert_eq!(clipboard_text(&mut f).as_deref(), Some("sub one"));
+    f.press("copy-message:2");
+    assert_eq!(clipboard_text(&mut f).as_deref(), Some("sub two"), "main has no entry 2 message");
+}
+

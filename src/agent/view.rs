@@ -3474,6 +3474,9 @@ fn block_element(
     selecting: Selecting,
 ) -> gpui::AnyElement {
     let entry = block.entry;
+    // The conversation the block is drawn in: an entry's number means its
+    // own in each, so a copy reads this list's.
+    let which = selecting.which;
     // The part's place in the dump's numbering, which its texts' names
     // count on from (`agents-chat-selection`).
     let place = places.get(block.part).copied().unwrap_or(PartPlace { group: block.part, ..PartPlace::default() });
@@ -3495,7 +3498,7 @@ fn block_element(
             .tooltip_for("Copy", None)
             .on_click(move |_, _, cx| {
                 let Some(view) = view.upgrade() else { return };
-                let text = view.read(cx).agent.read(cx).model().message_text(entry).map(str::to_string);
+                let text = view.read(cx).agent.read(cx).model().message_text_of(which, entry).map(str::to_string);
                 if let Some(text) = text {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
