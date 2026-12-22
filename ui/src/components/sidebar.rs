@@ -470,13 +470,17 @@ impl RenderOnce for Sidebar {
         let t = cx.ui_theme();
         let context = SidebarContext::current();
         let presentation = presentation(context.state, self.collapsible, context.width);
-        let style = sidebar_style(self.variant, &t);
-        let column_width = sidebar_width(presentation, self.variant, context.sidebar_width, context.icon_width);
-        // The sidebar's own side is out of flow, as the reference's is
-        // (`fixed`): the inset beside it leaves its room.
-        let out_of_flow = self.side == SidebarSide::Right && presentation != SidebarPresentation::Fixed;
+        // A non-collapsible sidebar is the reference's plain column: no
+        // variant's chrome, and no effect on the inset beside it.
+        let variant = if presentation == SidebarPresentation::Fixed { SidebarVariant::Sidebar } else { self.variant };
+        let style = sidebar_style(variant, &t);
+        let column_width = sidebar_width(presentation, variant, context.sidebar_width, context.icon_width);
+        // A sidebar on the right is out of flow (the reference's `fixed`
+        // is): the inset beside it leaves its room, a non-collapsible one
+        // included, which is drawn at its side.
+        let out_of_flow = self.side == SidebarSide::Right;
         context.facts.set(SidebarFacts {
-            variant: self.variant,
+            variant,
             presentation,
             reserved_right: if out_of_flow { column_width.unwrap_or(rems(0.)) } else { rems(0.) },
         });
@@ -1202,6 +1206,39 @@ mod view_tests {
         let (_, cx) = open(&mut app, collapsed_to(SidebarCollapsible::None));
         assert_eq!(cx.debug_bounds("ui-sidebar").expect("drawn").size.width, px(256.));
         assert!(cx.debug_bounds("ui-sidebar-menu-button").is_some());
+    }
+
+    /// A non-collapsible sidebar is a plain column (the reference draws
+    /// `collapsible="none"` with no variant's chrome and no effect on the
+    /// inset): a floating one has no frame round it, an inset one leaves
+    /// the page unframed, and a right one is at the right edge with the
+    /// inset leaving its room.
+    #[test]
+    fn a_non_collapsible_sidebar_is_a_plain_column_at_its_side() {
+        let mut app = test_support::app();
+        let (_, cx) = open(&mut app, |page| {
+            page.mode = SidebarCollapsible::None;
+            page.variant = SidebarVariant::Floating;
+        });
+        assert_eq!(cx.debug_bounds("ui-sidebar").expect("drawn").size.width, px(256.), "floating: no frame");
+
+        let mut app = test_support::app();
+        let (_, cx) = open(&mut app, |page| {
+            page.mode = SidebarCollapsible::None;
+            page.variant = SidebarVariant::Inset;
+        });
+        let inset = cx.debug_bounds("ui-sidebar-inset").expect("drawn");
+        assert_eq!((inset.top(), inset.left()), (px(0.), px(256.)), "inset: the page is not framed");
+
+        let mut app = test_support::app();
+        let (_, cx) = open(&mut app, |page| {
+            page.mode = SidebarCollapsible::None;
+            page.side = SidebarSide::Right;
+        });
+        let window = cx.update(|window, _| window.viewport_size());
+        let (sidebar, inset) = (cx.debug_bounds("ui-sidebar").expect("drawn"), cx.debug_bounds("ui-sidebar-inset").expect("drawn"));
+        assert_eq!((sidebar.right(), sidebar.size.width), (window.width, px(256.)), "drawn at its side");
+        assert_eq!((inset.left(), inset.right()), (px(0.), window.width - px(256.)));
     }
 
     /// A sidebar on the right is at the right edge, the inset leaving its
