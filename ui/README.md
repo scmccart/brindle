@@ -904,7 +904,11 @@ rule, not a convenience.
     the timing, a pure model of Radix's open and close delays
     (`HOVER_OPEN_DELAY`, `HOVER_CLOSE_DELAY`) from the pointer's moves and
     the times the owner passes in, with `next_change` for the owner's
-    timer. Neither part takes focus (G9).
+    timer. Neither part takes focus (G9). The open card occludes what it
+    is drawn over, as every overlay's panel does (`occlude`): a press, a
+    hover style, a cursor, a tooltip or the wheel over it doesn't reach
+    what is under it, and a press on it moves no focus. A citation's
+    card (`Response`) does the same.
   - `ContextUsage` (`components/context.rs`, AI Elements' Context): a
     `HoverCard` whose trigger is an outline `sm` button reading the
     owner's text (`7% context`), and whose card reads `Context` and the

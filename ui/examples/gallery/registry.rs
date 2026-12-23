@@ -246,6 +246,7 @@ pub(crate) fn cases() -> Vec<CheckCase> {
         case!("breadcrumb-menu-items-start-further-in-by-their-depth", Breadcrumb, crumb_menu_indents_by_depth),
         case!("prompt-reason-wraps", PromptInput, prompt_reason_wraps),
         case!("hover-card-opens-after-its-delay-and-closes-after-the-pointer-leaves", HoverCard, hover_card_opens_and_closes, away),
+        case!("hover-card-takes-the-pointer-from-what-is-under-it", HoverCard, hover_card_takes_the_pointer, away),
         case!("tab-trigger-long-label-at-maximum-width", Tabs, tab_trigger_long_label_at_maximum_width),
         CheckCase { name: "every-page-draws", page: None, run: |c| Box::pin(every_page_draws(c)) },
         CheckCase { name: "sidebar-item-opens-its-page", page: None, run: |c| Box::pin(sidebar_item_opens_its_page(c)) },

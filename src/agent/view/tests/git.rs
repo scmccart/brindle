@@ -13,7 +13,7 @@ use crate::server::{Host, HostHome};
 /// Directories of this machine, in its own path style: git is asked only of
 /// a full path (`agents-remote-home-paths` decision 1), and a POSIX one is
 /// none on Windows. A repository's top level, one below it, and one outside.
-const BRINDLE: &str = if cfg!(windows) { r"C:\w\brindle" } else { "/w/brindle" };
+pub(super) const BRINDLE: &str = if cfg!(windows) { r"C:\w\brindle" } else { "/w/brindle" };
 const BRINDLE_SRC: &str = if cfg!(windows) { r"C:\w\brindle\src" } else { "/w/brindle/src" };
 const ELSEWHERE: &str = if cfg!(windows) { r"C:\w\plain" } else { "/w/plain" };
 
@@ -31,7 +31,7 @@ fn in_dir(dir: &str) -> Fixture {
 /// Makes the window the focused one, as the user's is (GPUI's test window
 /// starts inactive, and a focus change in an inactive window is no focus
 /// in for the zone's listeners).
-fn activate(f: &mut Fixture) {
+pub(super) fn activate(f: &mut Fixture) {
     f.cx.deactivate_window();
     f.cx.update(|window, _| window.activate_window());
     f.settle();
@@ -210,7 +210,7 @@ fn a_remembered_home_gone_stale_names_no_directory() {
 
 /// [`in_dir`], the window active and the opening's asks answered with
 /// `state`, nothing left waiting.
-fn settled_in(dir: &str, state: GitState) -> Fixture {
+pub(super) fn settled_in(dir: &str, state: GitState) -> Fixture {
     let mut f = in_dir(dir);
     activate(&mut f);
     while !asked(&f).is_empty() {
@@ -226,7 +226,7 @@ fn asked(f: &Fixture) -> Vec<String> {
 
 /// `main` two ahead of its upstream, with `changed` unstaged files, at
 /// top level `top` (`prefix` below it).
-fn repo(top: &str, prefix: &str, changed: u32) -> GitState {
+pub(super) fn repo(top: &str, prefix: &str, changed: u32) -> GitState {
     GitState::Repo(Box::new(GitRepo {
         head: Head::Branch { name: "main".into() },
         oid: Some("e8d58a52e671d21db4e9a04cab2ca6fbbbd7814f".into()),

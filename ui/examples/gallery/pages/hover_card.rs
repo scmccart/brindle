@@ -48,8 +48,19 @@ impl Gallery {
         let live = if self.hover.open { live.open(self.hover_card_content(cx)) } else { live };
         // The card is drawn above its trigger, its end aligned with the
         // trigger's: room above the triggers for it.
-        let shown = HoverCard::new("demo-hover-card-open", Button::new("hover-open-trigger", "@brindle").variant(ButtonVariant::Link))
-            .open(self.hover_card_content(cx));
+        let shown = HoverCard::new(
+            "demo-hover-card-open",
+            recorded(Button::new("hover-open-trigger", "@brindle").variant(ButtonVariant::Link), "hover-open-trigger", &self.records),
+        )
+        .open(self.hover_card_content(cx));
+        // Two buttons for the open card to be drawn over, one under it and
+        // one above it: a card takes the pointer from what it covers.
+        let beneath = |name: &'static str, top: f32, text: &'static str| {
+            recorded(Button::new(name, text).variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(self.count(name)), name, &self.records)
+                .absolute()
+                .top(px(top))
+                .right_0()
+        };
         div()
             .flex()
             .flex_col()
@@ -60,10 +71,20 @@ impl Gallery {
                     .flex()
                     .items_end()
                     .gap_6()
-                    .pt(px(110.))
+                    .pt(px(170.))
                     .pl(px(200.))
                     .child(div().flex().flex_col().gap_1().child(heading("Resting on it", cx)).child(live))
-                    .child(div().flex().flex_col().gap_1().child(heading("Open", cx)).child(shown)),
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(heading("Open", cx))
+                            .child(shown)
+                            .child(beneath("hover-card-under", -64., "Under"))
+                            .child(beneath("hover-card-above", -150., "Above")),
+                    ),
             )
     }
 }
@@ -85,5 +106,22 @@ pub(crate) async fn hover_card_opens_and_closes(c: &mut Checker) -> Check {
     c.cx.background_executor().timer(brindle_ui::HOVER_CLOSE_DELAY).await;
     let closed = c.until(brindle_ui::HOVER_CLOSE_DELAY, |gallery| !gallery.hover.open).await?;
     ensure!(closed, "leaving the trigger didn't close the card after the close delay");
+    Ok(())
+}
+
+/// An open card takes the pointer from what it is drawn over: a press on a
+/// button under it runs nothing, and one on a button above it still does.
+pub(crate) async fn hover_card_takes_the_pointer(c: &mut Checker) -> Check {
+    let (under, above) = (center(c.reveal("hover-card-under").await?), center(c.reveal("hover-card-above").await?));
+    let card = c.reveal("hover-open-trigger").await?;
+    // The card is about 96px tall, 4px above the trigger: one button's
+    // centre is within it, the other's above it.
+    ensure!(under.y > card.top() - px(96.) && under.y < card.top() - px(8.), "the button isn't under the card: {under:?} {card:?}");
+    ensure!(above.y < card.top() - px(110.), "the other button isn't above the card: {above:?} {card:?}");
+    c.press(above).await?;
+    ensure!(c.clicks("hover-card-above")? == 1, "a press on the button beside the card didn't run it");
+    c.press(under).await?;
+    let ran = c.clicks("hover-card-under")?;
+    ensure!(ran == 0, "a press on the button under the open card ran it {ran} times");
     Ok(())
 }
