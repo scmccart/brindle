@@ -557,6 +557,7 @@ impl Gallery {
             prompt,
             full_prompt,
             narrow_prompts,
+            table_narrow: pages::TABLE_NARROW,
             prompt_log: Vec::new(),
             thought_open: false,
             sidebar: SidebarState::default(),

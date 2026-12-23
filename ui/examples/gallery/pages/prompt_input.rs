@@ -7,7 +7,8 @@ impl Gallery {
     pub(crate) fn prompt_input_section(&self, cx: &mut Context<Self>) -> Div {
         let records = &self.records;
         // Two narrow disabled inputs: a reason that wraps, and a one-letter
-        // one to measure it against, with a line of the small text size.
+        // one to measure it against, with a line of the reason's own text
+        // size (the reason line's `text-sm`), which is what a wrap adds.
         let [reason, reference] = &self.narrow_prompts;
         let reasons = div()
             .flex()
@@ -15,7 +16,7 @@ impl Gallery {
             .gap_6()
             .child(div().w(px(LAYOUT_NARROW)).child(recorded(reason.clone(), "reason:long", records)))
             .child(div().w(px(LAYOUT_NARROW)).child(recorded(reference.clone(), "reason:x", records)))
-            .child(recorded(div().text_size(rems(0.75)).child("x"), "line:xs", records));
+            .child(recorded(div().text_size(rems(0.875)).child("x"), "line:sm", records));
         div()
             .flex()
             .flex_col()
@@ -206,11 +207,13 @@ pub(crate) async fn prompt_attachments_add_no_stops(c: &mut Checker) -> Check {
 /// The spec's "Reason line in a narrow input", with the platform's
 /// fonts: a 240px prompt input's `connecting to the terminal server` is
 /// at most a line taller than a one-letter reason's input (so on at
-/// most two lines), and the input stays in its column.
+/// most two lines), and the input stays in its column. A line is the
+/// height of the reason's own text size, which the font sets: a wider font
+/// wraps the reason where a narrower one doesn't, and neither takes more.
 pub(crate) async fn prompt_reason_wraps(c: &mut Checker) -> Check {
     let long = c.recorded("reason:long")?;
     let short = c.recorded("reason:x")?;
-    let line = c.recorded("line:xs")?;
+    let line = c.recorded("line:sm")?;
     ensure!(
         long.size.height <= short.size.height + line.size.height + HALF,
         "the reason's input is {long:?}, more than a line ({line:?}) taller than a one-letter reason's ({short:?})"
