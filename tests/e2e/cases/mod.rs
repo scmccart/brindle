@@ -81,7 +81,7 @@ fn unix() -> Vec<Case> {
         display("remote-ssh-home-directory", remote::ssh_home_directory),
         display("remote-ssh-terminal-directory-gone", remote::ssh_terminal_directory_gone),
         display("remote-agent-ssh", remote::agent_ssh),
-        display("remote-agent-send-files", remote::agent_send_files),
+        display("remote-agent-sends-files", remote::agent_send_files),
         display("remote-agent-directory", remote::agent_directory),
         display("remote-agent-split-asks", remote::agent_split_asks),
         display("remote-agent-login-terminal", remote::agent_login_terminal),
