@@ -11,7 +11,7 @@ Agents make files the user wants to see: a screenshot, a chart, a report. In an 
 
 Claude Code has a tool of its own for this, `SendUserFile`. Brindle doesn't read it: it exists only with Remote Control or the desktop app, and one way for every agent is what the user chose.
 
-Whether agents choose Brindle's tool is unknown. A live check answers it before anything that depends on the answer is built.
+Whether agents choose Brindle's tool was unknown, so a live check came before anything that depends on it (`live-check.md`, 2026-12-23): Claude, Codex, and Antigravity do, and Copilot doesn't.
 
 ## What Changes
 

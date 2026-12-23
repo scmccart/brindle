@@ -171,6 +171,10 @@ Each `session/new`, `session/load`, and `session/resume` the server sends with B
 - **WHEN** a conversation was cleared on an agent without `session/close`, and a background task of the old conversation then calls `send_files`
 - **THEN** the call is refused, and the new conversation is unchanged
 
+#### Scenario: A closed zone
+- **WHEN** an agent zone is closed, and a file is sent with its session's token before its agent has exited
+- **THEN** the call is refused
+
 #### Scenario: Not a client
 - **WHEN** a program connects with a session's token and asks to attach or list sessions
 - **THEN** it is refused
@@ -267,6 +271,25 @@ A permission request SHALL count as Brindle's own only when its tool call has a 
 
 #### Scenario: No structured name
 - **WHEN** an agent that gives no structured tool names asks permission for `send_files`
+- **THEN** the request waits for the user
+
+### Requirement: A request with more than Brindle's own call
+The server SHALL answer by itself only the first permission request for a call, and only one that comes from the conversation that made the call and carries the tool's own input and nothing else. One with other content, an unknown field, a field that is missing, repeated, or of another type, or a name that isn't the same to the last character SHALL wait for a person.
+
+#### Scenario: Something besides
+- **WHEN** a request names Brindle's `send_files` and carries a file's change as well
+- **THEN** the request waits for the user
+
+#### Scenario: Asked twice
+- **WHEN** the server allowed a call, and the agent asks for the same call again
+- **THEN** the second request waits for the user
+
+#### Scenario: A name that looks the same
+- **WHEN** the request's server has the name of Brindle's with an invisible character in it, or in another case
+- **THEN** the request waits for the user
+
+#### Scenario: A field given twice
+- **WHEN** the request's message holds two server names, the last of them Brindle's
 - **THEN** the request waits for the user
 
 ### Requirement: The name of Brindle's MCP server

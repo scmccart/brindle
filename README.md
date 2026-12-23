@@ -1144,7 +1144,10 @@ line, which other users of a Linux machine can read:
 `@agentclientprotocol/claude-agent-acp` 0.112.0 when `CLAUDE_CODE_EXECUTABLE`
 is set, and the older `@zed-industries/claude-code-acp` always. They can't
 reach your terminal server with it. Version 0.119.0 of the adapter no longer
-does this.
+does this. Antigravity keeps the token in its database of the conversation,
+also after the zone is closed. It is worth nothing by then: a token ends when
+its zone is closed, cleared, or continued. Copilot CLI (1.0.129) is given the
+tool and doesn't use it.
 
 Zones of one agent profile share one agent process on each host: a second
 zone, a split or a fork of the profile opens its conversation in the agent

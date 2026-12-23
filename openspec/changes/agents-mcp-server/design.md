@@ -36,8 +36,10 @@ See proposal.md for why, and for why this is two changes. What matters from the 
 | The tool protocol's messages | pure codec | `remote-protocol/src/tools.rs` |
 | MCP messages and what each gets as an answer | pure | `remote-agent/src/server/mcp/protocol.rs` |
 | Reading stdin, calling the core, writing stdout | shell | `remote-agent/src/server/mcp.rs` |
-| Which server a start names; whether a permission is its own tool's; which conversation a send goes to; a replayed send | pure reducer | `acp/reduce/tools_server.rs`, `acp/reduce/sent.rs` |
-| An agent's structured tool name and input | pure, v1's names only there | `acp/v1/decode.rs`, form in `acp/forms.rs` (`ports R14`) |
+| Which server a start names | pure reducer | `acp/reduce/tools_server.rs` |
+| Which calls are the tool's own; whether a permission is for one; which conversation a send goes to; a replayed send | pure reducer | `acp/reduce/own_calls.rs`, and the entry in `acp/reduce/sent.rs` |
+| An agent's structured tool name and input; whether a request carries more | pure, v1's names only there | `acp/v1/mcp.rs`, forms in `acp/forms.rs` (`ports R14`) |
+| Whether a line gives a key twice | pure | `acp/envelope.rs` |
 | Which session a token names, repeated calls, the rate | pure | `server/core/tools.rs` |
 | Which path may be opened, what a found file becomes | pure | `server/core/sent.rs` |
 | Which look gets a thread, how long it holds a place, when a call is answered | pure | `server/core/looks.rs` |
@@ -93,7 +95,7 @@ Starts { now: Option<Start>, next: Option<Start> }
 Start  { token: ToolToken, seen: bool, judged: bool, calls: LastCalls }
 ```
 
-**Every start is `next` until the agent answers it.** The answer that opens the conversation makes it `now`, and an answer that doesn't drops it. A tool process may say it is there for either, since an agent starts its servers before it answers. Only `now` takes files. So a clear has both while its `session/new` is out: the cut makes `next` the only one, and a clear that fails drops it. An old conversation's agent, or a background task of it that still runs, can't put files into the new one. Agents without `session/close` keep the old MCP server running, which is how that would happen. Both go when the session is done with its agent process.
+**Every start is `next` until the agent answers it.** The answer that opens the conversation makes it `now`, and an answer that doesn't drops it. A tool process may say it is there for either, since an agent starts its servers before it answers. Only `now` takes files. So a clear has both while its `session/new` is out: the cut makes `next` the only one, and a clear that fails drops it. An old conversation's agent, or a background task of it that still runs, can't put files into the new one. Agents without `session/close` keep the old MCP server running, which is how that would happen. Both go when the session is done with its agent process, and **when a zone is closed, at the close**: its agent may take a second to go, and its token took files for as long until 2026-12-23. A token is worthless from then on, whoever has kept it.
 
 **Where the random bits come from:** the core's shell makes them and gives the reducer a fresh token before each step that may write a start (`fcis R2`), which the step uses up when it does. With no helper file or no random bytes it gives none, and the start names no server.
 
@@ -105,11 +107,11 @@ The token is not a defence against the user's own processes, since those can alr
 | --- | --- |
 | The ACP line to the agent | the agent, which needs it |
 | The tool process's environment | the user's processes and root |
-| The agent's own files | whatever the agent writes there (task 1 looks) |
+| The agent's own files | Antigravity 1.6.1 writes it in each conversation's database (`.gemini/…/conversations/<id>.db`) and leaves it there after the session. The check found it in no file of Claude's, Codex's, or Copilot's. Whoever finds one later has the token of a start that is over |
 | The session's checkpoint | in the holder's memory, never on disk |
 | Logs, dumps, the transcript, `sessions` output | never: `ToolToken`'s `Debug` prints `[token]`, and the ACP line isn't logged |
 
-**It is never on a command line of Brindle's.** An agent may put it on one of its own, and Claude's adapter does in one case, read in its packages and not seen in a run (task 1's Q13 looks):
+**It is never on a command line of Brindle's.** An agent may put it on one of its own, and Claude's adapter does in one case, read in its packages and not seen in a run (the check's results don't name one with `CLAUDE_CODE_EXECUTABLE` set):
 
 | Adapter | How `claude` gets the servers, with their environment |
 | --- | --- |
@@ -184,18 +186,38 @@ The server's `instructions`, which Claude has from the start even when the tool 
 
 A permission request names a tool call and has a title that the agent wrote. Titles are never read for this. A request is for Brindle's tool only when all of these hold:
 
-1. Its `toolCallId` is a call the session holds, on which the agent gave a **structured** server and tool name, in a field that a fixture pins for that agent. For Claude that is `_meta.claudeCode.toolName`, or the AIR record beside it. The decoder gives one form, `McpCall { server, tool }`, compared whole, before anything is cut.
+1. Its `toolCallId` is a call the session holds and that still runs, on which the agent gave a **structured** server and tool name, in a field that a fixture pins for that agent, on the line that opened the call. The decoder gives one form, `McpCall { server, tool }`, compared whole, before anything is cut. The request is of that call's own conversation.
 2. They are exactly the server name of this host and `send_files`.
 3. This start's own tool process has said it is there, with the current token (`seen`).
 4. The options hold exactly one of the kind `allow_once`. That one is chosen, never an `allow_always`.
 
+**The fields**, from task 1.2's captures. An agent is told by the name it gives itself in `initialize`, since what is structure from one agent is in another's calls a tool's arguments, which the model words.
+
+| Agent | Server and tool | Input | Asked for permission |
+| --- | --- | --- | --- |
+| Claude | `_meta.claudeCode.toolName`, or the AIR record beside it. All that are there must say the same, `name` too. | `rawInput` | no |
+| Codex | `rawInput.server` and `.tool`, with `_meta.is_mcp_tool_call` | `rawInput.arguments` | no |
+| Antigravity | `rawInput.ServerName` and `.ToolName` | `rawInput.Arguments` | yes, with `allow_once` and `reject_once` |
+| Copilot | none known: 1.0.129 was given the server and never called it | | |
+
+**Antigravity's row is seen by its keys only.** The capture's mask hid the values of `ServerName` and `ToolName`, and `Arguments` whole. So that they hold the server's plain name, the tool's, and an object with the input is an assumption. Where it is wrong, the comparison fails and the person is asked. Task 6.5 has to confirm it.
+
+**What else sends a request to the person**, each being a thing that the core can compare for itself:
+
+- It carries more than the call: a key that isn't known, any content, place, or output, an input that isn't exactly the tool's (`files`, and at most `caption`), or an option with more than its id, name, and kind. Titles and AIR's description may be there, and nothing reads them. Antigravity says its input twice (`args`), so both must be equal.
+- A field is missing or of another type, or a key is given twice anywhere in the line. A parsed object shows only the last of two, so the line itself is read for it.
+- It is the second one for its call, whoever answered the first.
+- A line after the first one names the call otherwise.
+
+A look-alike name (another case, an invisible or a similar character, a space) isn't equal, and nothing is made alike before it is compared.
+
 **The server's name** ends in 8 hex digits made once for each host and kept in the state directory, beside the usage ledger, readable by the user alone. A repository's `.mcp.json` can't name a server the same without knowing it. It is the same for every session, so a resumed conversation finds the tool under the name it had, and a rule the user writes for it keeps working. Two cores that start at once take a lock before one of them makes it. A damaged file, or a link in its place, is replaced and never followed. Where it can't be kept (no state directory, or one that others can enter), the core makes a name for its own life and logs why, so the tool still works.
 
-**If the name is known anyway**, and a server of that name replaces Brindle's (Claude Code connects to one server per name), Brindle's own process never starts, and condition 3 fails. The person is asked.
+**If the name is known anyway**, and a server of that name replaces Brindle's (Claude Code connects to one server per name), Brindle's own process never starts, and condition 3 fails. The person is asked. In the check it was the other way round: a `.mcp.json` server of the same name never started, and Brindle's got the call.
 
 An agent with no pinned field, or a request that fails any condition, gets the ordinary permission row. No agent is guessed at.
 
-The core decides before it tells anyone of the request, so an approved one never marks the zone blocked, notifies, or shows as a subagent's request in the main conversation (`agents-breadcrumb-menus`, `Event::Asked`). The request and its answer are in the log. The answer is an outcome of its own (`AllowedByBrindle`), not a mark on a person's choice, so no reader can take one for the other, and the call's line shows it.
+The core decides before it tells anyone of the request, so an approved one never marks the zone blocked, notifies, or shows as a subagent's request in the main conversation (`agents-breadcrumb-menus`, `Event::Asked`). The request is in the log with its answer from the moment it is added, so no copy of the log ever shows it waiting. The answer is an outcome of its own (`AllowedByBrindle`), not a mark on a person's choice, so no reader can take one for the other, and the call's line shows it.
 
 ### 9. The entry
 
@@ -223,7 +245,7 @@ NotShown    = Missing | NotAFile | Unreadable | Network | TooSlow | Hidden
 
 An item on the tool call was the alternative. Tool calls sit in collapsed step groups, so the files would be hidden behind a closed line.
 
-**Which conversation.** The entry goes to the subagent whose log holds a running call that the core recognises as this tool, when it is the only conversation with one, else to the session's main conversation. Only a subagent that still runs counts, so a call that an earlier agent process left open takes nothing. It is decided when the look ends, not when the call arrives: the call comes over the socket and its line over the agent's stdout, and either may be first. An agent without structured names always sends to the main one.
+**Which conversation.** The entry goes to the subagent whose log holds a running call that the core recognises as this tool, when it is the only conversation with one, else to the session's main conversation. Only a subagent that still runs counts, so a call that an earlier agent process left open takes nothing. It is decided when the look ends, not when the call arrives: the call comes over the socket and its line over the agent's stdout, and either may be first. An agent without structured names always sends to the main one. The session holds at most 8 such calls that haven't ended, in its checkpoint. Past that the oldest is forgotten, so its files may go to the main conversation, and a permission for it is the person's.
 
 ### 10. Looking at a file
 
@@ -267,7 +289,7 @@ An entry of a conversation loaded again waits up to 60 s for a place, since nobo
 
 **Rate:** 30 calls in 10 minutes for a session, a clear and a new start included. Beyond that the tool says to try later. The count is the core's memory only, so a core restart starts it again. A call that is only repeated for its answer doesn't count.
 
-**The checkpoint:** two starts of a token and 8 calls of 20 answers each add 5,440 bytes to `LARGEST_CHECKPOINT`, which was 85,003,237 since `agents-breadcrumb-menus` and is 85,008,677, of 100,663,296. An entry at its bounds is far under the largest entry the logs already allow for, so the logs' part doesn't change.
+**The checkpoint:** two starts of a token and 8 calls of 20 answers each add 5,440 bytes to `LARGEST_CHECKPOINT`, which was 85,003,237 since `agents-breadcrumb-menus`. The 8 calls held (decision 9) add 1,469,472, nearly all of it for 20 paths of 4 KiB in each, which is kept only while a load replays the call. So it is 86,478,149, of 100,663,296. An entry at its bounds is far under the largest entry the logs already allow for, so the logs' part doesn't change.
 
 ### 12. When the tool isn't there
 
@@ -298,7 +320,7 @@ An agent may take no `mcpServers`, its user may have turned MCP off or denied th
 | Fork, a conversation continued from the list, restore after a reboot | The log is new, and the agent replays the conversation. Each replayed call of Brindle's own tool that completed shows its files again, **as they are now**; one that went shows as missing. |
 | Session end | The token dies with it. |
 
-**A replayed call** is known by the same structured name as decision 8's first two conditions, and its input is read by the same decoder. No permission is involved, so a look-alike server's call could at most list a file, which any call can. An agent whose replay lacks the name or the input shows the tool's line alone. `resume` replays nothing, so nothing is shown again there, as for every other message.
+**A replayed call** is known by the same structured name as decision 8's first two conditions, and its input is read by the same decoder. No permission is involved, so a look-alike server's call could at most list a file, which any call can. An agent whose replay lacks the name or the input shows the tool's line alone. The captured replays of Claude and Codex have both, and Antigravity's has the keys (decision 8). A path that held a hidden character is refused again, and not looked for as the entry shows it. `resume` replays nothing, so nothing is shown again there, as for every other message.
 
 **The same file sent twice** makes two entries, each where it was sent. They are two things the agent said.
 
@@ -332,36 +354,37 @@ A sent-files entry ends a step group's run, as any entry that isn't a step does.
 
 No gap to approve.
 
-## What the live check can change
+## What the live check said
 
-Task 1 runs real agents through the brindle-windows session, with the user's leave, against a stand-in server that has decision 7's name, description, and instructions. The request is ready to run in one sitting: `~/.cache/claude-tasks/brindle/feedback-1222/send-files-live-check.md`.
+Task 1 ran real agents through the brindle-windows session on 2026-12-23, against a stand-in server that has decision 7's name, description, and instructions. `live-check.md` has the results, and `remote-agent/tests/fixtures/acp/*-send-files-*.log` the masked logs. Case R (Remote Control) wasn't run.
 
-| Question | If yes | If no |
+| Question | Answer | What it means |
 | --- | --- | --- |
-| Q1. Does Claude, asked to show a chart, call the tool unasked in most tries, with Remote Control off? | as designed | Reword the description and instructions and try twice more. If it still doesn't, **stop** and take it to the user: the tool would have no use. |
-| Q2. Do the other agents? | as designed | The tool stays for them, since it costs little. The README names those that rarely use it. |
-| Q3. Does each agent leave the tool alone after an ordinary edit? | as designed | Reword. |
-| Q4. With Remote Control on, does Claude call both tools? | as designed | Reword once. If it goes on choosing one, take what it chose to the user. |
-| Q5. Does each agent start a stdio server from `session/new`, and end it with itself? | as designed | It gets none, and HTTP is looked at again for it. |
-| Q6. Does the call carry a structured server and tool name, and the permission request an `allow_once`? | automatic approval for that agent | The person is asked, and a subagent's files go to the main conversation. |
-| Q7. Do two sessions on one process each get their own server and token? | as designed | The name gets a part for each session, for that agent alone; if that doesn't help either, that agent runs alone while the tool is on. |
-| Q8. Do `session/load` and `session/resume` start the server named in them, once? | as designed | The list is left out of that request for that agent, and its continued conversations have no tool. |
-| Q9. Does a replayed call carry the name and the input? | its sends show again | Only the tool's line shows after a reload, for that agent. |
-| Q10. Does a session start as usual when the server can't start? | as designed | That agent's start is tried once more with no server. |
-| Q11. Does a project's server of the same name replace Brindle's? | condition 3 holds, and the fixture becomes its test | Both run; the names in the call must then tell them apart, or that agent has no automatic approval. |
-| Q12. Does a console window show on Windows? | The role is started through a windowless launcher. | as designed |
-| Q13. Is the token in a file or on a command line after the run, `claude`'s own with `CLAUDE_CODE_EXECUTABLE` set included (decision 4)? | Named in the README, and that agent's exposure is taken to the user. | as designed |
-| Q14. Does a call that takes 45 s end in the client's own timeout? | The 15 s and 10 s bounds are checked against the time seen. | as designed |
+| Q1. Does Claude, asked to show a chart, call the tool unasked, with Remote Control off? | Yes, 7 of 7 tries | As designed. No stop. |
+| Q2. Do the other agents? | Codex 3 of 3, Antigravity 3 of 3, **Copilot 0 of 3** | Copilot 1.0.129 lists the tool and never calls it. It is still given the server, which costs little, and the README names it. |
+| Q3. Does each agent leave the tool alone after an ordinary edit? | Yes, all four | As designed |
+| Q4. With Remote Control on, does Claude call both tools? | **Not run** | Task 6.5 runs it against the real build. Until then decision 7's words for it are untried. |
+| Q5. Does each agent start a stdio server from `session/new`, and end it with itself? | Yes, all four: one process a session, gone 0.2 to 0.4 s after a killed agent | As designed |
+| Q6. Does the call carry a structured server and tool name, and the permission request an `allow_once`? | The call does for Claude, Codex, and Antigravity, whose values the mask hid. Only Antigravity asked, with `allow_once` | Decision 8's table. Copilot has no field, so its calls are the person's. |
+| Q7. Do two sessions on one process each get their own server and token? | Yes for Claude, Codex, and Antigravity, a second `session/new` of the same name included for Claude. Copilot made no call | As designed |
+| Q8. Do `session/load` and `session/resume` start the server named in them, once? | Yes, all that offer them. Copilot has no `session/resume` | As designed |
+| Q9. Does a replayed call carry the name and the input? | Claude and Codex yes, after a load and a fork; Antigravity by its keys | Their sends show again (decision 13). |
+| Q10. Does a session start as usual when the server can't start? | Yes, all four, within 1 s | As designed |
+| Q11. Does a project's server of the same name replace Brindle's? | No, for Claude: Brindle's ran and got the call | Condition 3 stands for the case that it does, as a test of the reducer. |
+| Q12. Does a console window show on Windows? | No | As designed |
+| Q13. Is the token in a file or on a command line after the run? | On no command line. In a file for **Antigravity** alone, its conversation database, still there after the session | Decision 4: a token is worthless once its start is over. The README names it. |
+| Q14. Does a call that takes 45 s end in the client's own timeout? | No, for Claude and Codex. Claude sends three calls at once, Codex one after another | As designed. The other two weren't tried. |
 
-**What doesn't wait for it:** everything in task groups 2, 4, and 5, and in group 3 all but the tasks marked *after the check*. If Q1 ends in a stop, that work is lost, so building starts with the shared contracts and the entry, which `agents-sent-files` needs in any case.
+A subagent's call came in the subagent's own conversation (Claude), as decision 9 needs.
 
 ## Risks / Trade-offs
 
-- [Agents don't choose the tool] → The live check, first. Instructions as well as a description, and the tool loaded upfront for Claude.
+- [Agents don't choose the tool] → In the live check Copilot alone didn't. Instructions as well as a description, and the tool loaded upfront for Claude.
+- [Antigravity's names aren't what is assumed] → Then its requests go to the person, as before. Task 6.5 looks.
 - [An injected agent lists files that the user didn't expect] → Decision 11: it reaches nobody but the user. The user accepted this for any readable file.
 - [A process for each session] → It is a small Rust binary that idles on a read. Task 6.3 measures its memory.
 - [About 200 context tokens in every session] → One tool, short texts, and the profile setting.
-- [The approval exception weakens a clear rule] → It is one tool, one call at a time, under four conditions, and `process R19` says so with its reason.
+- [The approval exception weakens a clear rule] → It is one tool, one call at a time, once a call, under four conditions, and `process R19` says so with its reason.
 - [A reload shows files as they are now] → The README says so. Keeping them as they were would need copies that outlast every session.
 - [A remote's files can only be read about, not reached, until the next change] → The rows say where the files are, and promise nothing more.
 
