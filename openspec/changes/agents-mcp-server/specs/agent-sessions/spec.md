@@ -78,7 +78,7 @@ The tool's result SHALL say for each file whether it is shown, and why not when 
 - **THEN** it gets a tool error saying that 1 to 20 paths are taken, and nothing is added
 
 ### Requirement: What a sent-files entry holds
-A sent-files entry SHALL hold the caption and, for each file in the order given, its name, its path as the agent gave it, and either its size, real path, and modification time when it was sent, or why it can't be shown. The entry SHALL NOT name the tool that sent the files, and no file's bytes SHALL be in the log or a checkpoint.
+A sent-files entry SHALL hold the caption and, for each file in the order given, its name, its path as the agent gave it, and either its size, real path, and modification time when it was sent, or why it can't be shown. The entry SHALL NOT name the tool that sent the files, and no file's bytes SHALL be in the log or a checkpoint. In the name, the path, and the caption, control characters and the characters that turn or hide text SHALL be replaced by U+FFFD.
 
 #### Scenario: Replayed
 - **WHEN** a client attaches a session with such an entry
@@ -87,6 +87,32 @@ A sent-files entry SHALL hold the caption and, for each file in the order given,
 #### Scenario: Across a core restart
 - **WHEN** a file was sent, and the core restarts
 - **THEN** a client attaching afterwards is shown the entry once
+
+#### Scenario: A name that imitates another
+- **WHEN** an agent sends `/p/a.png` and `/p/invoice<U+202E>fdp.sh`, which both exist
+- **THEN** the second file's name reads `invoice<U+FFFD>fdp.sh`, it isn't opened, and the entry says it isn't there
+
+### Requirement: Paths that are refused unopened
+The server SHALL refuse a path by its text alone, without looking at the file, when it is over 4 KiB or holds a character the entry would replace; on Linux when it is under `/proc` or `/sys`; and on Windows when it names a device, an alternate data stream, or a name that ends in a dot or a space. What a link leads to SHALL be judged the same way before it is followed.
+
+#### Scenario: The server's own process
+- **WHEN** an agent on Linux sends `/proc/self/environ`
+- **THEN** the file isn't opened, and the agent is told that it was not found or isn't a readable file
+
+#### Scenario: A device name on Windows
+- **WHEN** an agent on Windows sends `C:\p\NUL.txt`, or `C:\p\a.txt:hidden`
+- **THEN** neither is opened, and the agent is told the same of both
+
+#### Scenario: A link swapped while it is followed
+- **WHEN** a directory in the path is replaced by a link to `/proc/self` after it was checked and before the file in it is opened
+- **THEN** the file opened is the one in the directory that was checked, or none
+
+### Requirement: Places that would connect when looked at
+A Windows drive that stands for a network share SHALL be refused as a network path is. A Linux automount that isn't mounted SHALL be left unmounted, and a file under it told as not found.
+
+#### Scenario: A mapped drive
+- **WHEN** drive `Z:` stands for `\\host\share`, and an agent sends `Z:\a.png`
+- **THEN** no connection to `host` is made, and the agent is told that a path on another computer can't be sent
 
 ### Requirement: Which files can be sent
 The server SHALL take only regular files that it can open, following links to the file they lead to, and SHALL resolve `~` as the agent's home and a relative path against the conversation's directory. It SHALL NOT open a network path or a device path, given or led to by a link, and SHALL NOT wait on a pipe.

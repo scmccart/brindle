@@ -41,7 +41,8 @@ See proposal.md for why, and for why this is two changes. What matters from the 
 | Which session a token names, repeated calls, the rate | pure | `server/core/tools.rs` |
 | Which path may be opened, what a found file becomes | pure | `server/core/sent.rs` |
 | The connection, and the worker that looks at files | shell | `server/core/clients.rs`, `server/core/sent_files.rs` |
-| Following a path's links | seam | `server/platform/{unix,windows}/files.rs` |
+| Following a path's links: which name next, what a link leads to, when to stop | pure | `server/platform/follow.rs` |
+| Opening one name in a directory | seam | `server/platform/{unix,windows}/follow.rs` |
 | Rows, and what a press does | GPUI-free model | `src/agent/model/sent.rs` |
 | Showing a file in its folder | seam | `src/links.rs`, "opening links" |
 
@@ -85,11 +86,16 @@ Stdio is the one that covers every agent. MCP over ACP is better for the agents 
 The core makes 128 random bits for **each `session/new`, `session/load`, and `session/resume` it writes**, and keeps them in the session's state. They say which conversation a call belongs to. They stop a mix-up between sessions, and a tool process left over from an earlier start.
 
 ```
-Tools = Off | NoProgram | Given { now: Start, next: Option<Start> }
-Start { token: ToolToken, seen: bool, calls: LastCalls }
+Tools  = Off | On { starts: Starts, missing: Missing }
+Starts { now: Option<Start>, next: Option<Start> }
+Start  { token: ToolToken, seen: bool, judged: bool, calls: LastCalls }
 ```
 
-**A clear** has two: `now`, and `next` for the `session/new` under way. The cut makes `next` the only one, and a clear that fails drops it. So an old conversation's agent, or a background task of it that still runs, can't put files into the new one. Agents without `session/close` keep the old MCP server running, which is how that would happen.
+**Every start is `next` until the agent answers it.** The answer that opens the conversation makes it `now`, and an answer that doesn't drops it. A tool process may say it is there for either, since an agent starts its servers before it answers. Only `now` takes files. So a clear has both while its `session/new` is out: the cut makes `next` the only one, and a clear that fails drops it. An old conversation's agent, or a background task of it that still runs, can't put files into the new one. Agents without `session/close` keep the old MCP server running, which is how that would happen. Both go when the session is done with its agent process.
+
+**Where the random bits come from:** the core's shell makes them and gives the reducer a fresh token before each step (`fcis R2`), which the step uses up when it writes a start. With no helper file or no random bytes it gives none, and the start names no server.
+
+**Comparing** a token goes through all 16 bytes whatever differs, and through every session and both its starts whatever matches. One that names nothing, one of an earlier start, and one that was never given get the same words.
 
 The token is not a defence against the user's own processes, since those can already use the core's socket. So it isn't treated as a password, but it isn't scattered either:
 
@@ -107,8 +113,10 @@ It is never on a command line.
 
 The tool process speaks its own small protocol on the core's socket, version 1, negotiated as the others are (`process R4`):
 
-- `TOOL_HELLO { versions, token, build }` in place of `HELLO`, answered by `TOOL_WELCOME { version }` or `ERROR`.
-- `TOOL_SEND { call, files, caption }`, answered by `TOOL_SENT { files: [Shown | NotShown(why)] }`, in the order given, or `ERROR`.
+- `TOOL_HELLO { min, max, token, build }` in place of `HELLO`, answered by `TOOL_WELCOME { version }` or `ERROR`.
+- `TOOL_SEND { call, files, caption }`, answered by `TOOL_SENT { files }`, one of `shown`, `not_found`, `network`, and `too_slow` for each file in the order given, or `ERROR`. A send holds 1 to 20 paths of at most 4 KiB and a caption of at most 4 KiB, or it doesn't read.
+
+A message that doesn't read is an `ERROR` that names the message alone, never what was in it: the decoder's own words could quote a token or a path. Its frame types are a range of their own (`0xE0` to `0xE3`), so a core that knows none of them refuses the first one, as any unknown message.
 
 A tool connection isn't a client. It can send nothing else, sees no session, isn't counted when the core decides to exit, and doesn't change who has a session attached. At most 2 are open for a session.
 
@@ -164,14 +172,21 @@ The core decides before it tells anyone of the request, so an approved one never
 
 ```
 Entry::Sent { caption: Option<String>, files: SentFiles }
-SentFiles   = Looking { names } | Looked { files: Vec<SentFile> }
+SentFiles   = Looking { files: Vec<SentPath> } | Looked { files: Vec<SentFile> }
+SentPath    { name, path }
 SentFile    { name, path, state: SentState }
 SentState   = There { original: Original } | NotShown { why: NotShown }
-Original    { path: Option<String>, bytes, modified }
+Original    { path: Option<String>, bytes, modified: Option<i64> }
 NotShown    = Missing | NotAFile | Unreadable | Network | TooSlow
 ```
 
-`name` is the path's last component, cleaned as other names are, bidirectional overrides included. `path` is what the agent gave. `Original` is what the server saw on the handle it opened: the real path after links, the length, and the modification time in nanoseconds. A path that isn't Unicode is absent. The entry names no tool.
+`name` is the path's last component by either separator, at most 256 bytes, its extension kept when it is cut. `path` is what the agent gave. `Original` is what the server saw on the handle it opened: the real path after links, the length, and the modification time in nanoseconds since 1970. The entry names no tool.
+
+**No text in the entry can mislead.** Control characters, line separators, and the characters that turn or hide text (bidirectional overrides, isolates and marks, zero-width spaces, tags) become U+FFFD in the name, the path, and the caption, whose line breaks stay. A path that holds one is never looked at: what the entry would show isn't the file it would open. So the path of a file that is there is exactly the agent's. A real path that holds one, isn't Unicode, or is over 4 KiB is absent, and that file can't be shown in its folder.
+
+**Its size.** At its bounds an entry encodes to under 512 KiB, so it is one event. In a subagent's short log it may be the newest entry and larger than the log's mark (`agents-breadcrumb-menus`, decision 5). A cut then keeps the caption's start, every name, size, and reason, drops the real paths, and shortens the paths the agent gave.
+
+**As text.** No view exports a conversation, so nothing writes the entry as Markdown today but what copies a selection. One pure function gives its Markdown, for that and for any later export: every punctuation character of a name or a caption is escaped, so no link, image, heading, or HTML can come out of one.
 
 **A live call** is looked at first, and the entry is added when that ends, once and complete. Until then the call's own line shows it running. The agent waits for the answer, so nothing of that conversation comes between the call and its files. When no file can be shown, no entry is added and the answer is a tool error: an agent that got a path wrong corrects itself without leaving a row behind.
 
@@ -179,18 +194,24 @@ NotShown    = Missing | NotAFile | Unreadable | Network | TooSlow
 
 An item on the tool call was the alternative. Tool calls sit in collapsed step groups, so the files would be hidden behind a closed line.
 
-**Which conversation.** The entry goes to the subagent whose log holds a running call that the core recognises as this tool, when exactly one does, else to the session's main conversation. An agent without structured names always sends to the main one.
+**Which conversation.** The entry goes to the subagent whose log holds a running call that the core recognises as this tool, when it is the only conversation with one, else to the session's main conversation. Only a subagent that still runs counts, so a call that an earlier agent process left open takes nothing. It is decided when the look ends, not when the call arrives: the call comes over the socket and its line over the agent's stdout, and either may be first. An agent without structured names always sends to the main one.
 
 ### 10. Looking at a file
 
 A worker looks at one call's files, on the places the file searches share, at most two at once in the core so searches always have room, under `catch_unwind`, for at most 10 s a call. `process R8` gets the kind and its bounds. For each path:
 
-1. Resolve `~` as the agent's home and a relative path against the conversation's directory.
-2. Refuse a network or device path (`plan` in `server/core/sent.rs`): on Windows anything but a drive path. Opening `\\host\share` would send the user's credentials to that host.
-3. Follow links one at a time, at most 40, and check each target by the same rule **before** it is followed. Asking the system for the real path at once would already contact the host that a link names.
-4. Open it with `open_regular`, which refuses links, FIFOs, devices, and directories, and never waits. Take the length and the time from the handle. Nothing is read.
+1. Resolve `~` as the agent's home and a relative path against the conversation's directory. `~name` is a file of that name, not another user's home.
+2. Refuse by the path's text alone (`server/core/sent.rs`). On Windows: anything but a drive path, so no `\\host\share`, `\\?\`, or `\\.\`; an alternate data stream (a second `:`); a device name such as `CON`, with or without an extension; a name that ends in a dot or a space, which Windows would open as another one. On Linux: `/proc`, which would mean the server's own process and not the agent's, and `/sys`.
+3. Follow the path one name at a time (`follow_links`), at most 40 links and 128 names deep. Each link's target is checked by step 2 **before** it is followed. Asking the system for the real path at once would already contact the host that a link names: opening `\\host\share` sends the user's credentials to it.
+4. Open the last name when it is a regular file, and nothing else ever: not a directory, FIFO, socket, or device. Take the length and the time from the handle. Nothing is read.
 
-**One answer for what can't be sent.** The person sees the exact reason on a replayed row. The agent is told one thing for missing, unreadable, and not a file: an agent whose sandbox hides a file would otherwise learn whether it exists. A network path that the agent wrote out has its own words, since that is judged by its text alone.
+**Nothing can be swapped between the check and the open.** Each name is opened relative to the handle of the directory before it, as itself when it is a link, and looked at on that handle. What was checked is what is opened, whatever is renamed meanwhile. On Linux those handles are `O_PATH`, which runs no device's open and waits for no FIFO, and the file is opened for reading through its own handle. On Windows they are opened relative to a directory handle with `OBJ_DONT_REPARSE`, so the system itself refuses a link that appears later. `open_regular` can't be used here: it opens before it looks, and follows the links in the directories before the file.
+
+**What reaches a network without looking like it.** On Windows a drive letter can stand for a share. What it stands for is asked of the system by name, which contacts nobody, and what was answered is what is opened; a drive that stands for a share is refused as a network path is. On Linux an automount that isn't mounted yet is refused, since looking inside would mount it. A network file system that is already mounted is the user's own and is used.
+
+**One answer for what can't be sent.** The person sees the exact reason on a replayed row. The agent is told one thing for missing, unreadable, not a file, and led elsewhere by a link: it would otherwise learn which of them is true of a file its sandbox hides. A network path that the agent wrote out has its own words, since that is judged by its text alone.
+
+**What it still learns:** that a file is there and the user can read it, when it is shown. No answer can hide that and still tell an agent which of its files the user sees. It costs the agent a row in the user's conversation each time, and 30 calls in 10 minutes bound it. It learns no size, time, real path, or contents.
 
 ### 11. What sending a file can do
 
@@ -198,10 +219,12 @@ A worker looks at one call's files, on the places the file searches share, at mo
 
 - **An agent acting on a prompt injection can send a file the user didn't expect**, a private key included, without a question. What happens is that a row names it in the user's own conversation, and a press shows it in the user's file manager. Nothing is opened, run, or sent on.
 - **Nothing leaves the user's machines through this tool.** The tool's answer holds no contents, so the model and its provider get nothing they didn't have. Entries go to the user's own Brindle, on this computer or over its own connection to a remote.
-- **It is no way around a file the agent can't read**, except for the one bit above, which the single answer closes.
+- **It is no way around a file the agent can't read**, except that a file shown is known to be there (decision 10).
 - **`SendUserFile` is another matter.** It is Claude Code's own, asks by Claude's own rules, and sends to Anthropic's servers. The description asks Claude to use it only where Claude already has it, and Brindle never approves it.
 
-**Rate:** 30 calls in 10 minutes for a session. Beyond that the tool says to try later.
+**Rate:** 30 calls in 10 minutes for a session, a clear and a new start included. Beyond that the tool says to try later. The count is the core's memory only, so a core restart starts it again. A call that is only repeated for its answer doesn't count.
+
+**The checkpoint:** two starts of a token and 8 calls of 20 answers each add under 8 KiB to `LARGEST_CHECKPOINT`, which is 85,003,237 bytes since `agents-breadcrumb-menus`, of 100,663,296. An entry at its bounds is far under the largest entry the logs already allow for, so the logs' part doesn't change.
 
 ### 12. When the tool isn't there
 
@@ -210,7 +233,7 @@ An agent may take no `mcpServers`, its user may have turned MCP off or denied th
 | Case | The person | The agent |
 | --- | --- | --- |
 | `brindle_tools = false` | nothing | no tool |
-| No helper file, or no random bytes | a `detail` notice: `Brindle's file tool isn't available here`; a line in the core's log | no tool |
+| No helper file, or no random bytes | when the agent is ready, a `detail` notice: `Brindle's file tool isn't available here`; a line in the core's log | no tool |
 | The agent never started the server | at the end of the start's first turn, one `detail` notice: `the agent didn't start Brindle's file tool, so it can't show files here` | what the agent says itself; Claude Code tells Claude which server failed, and with `agents-remote-control` its notice of that shows too |
 | The core can't be reached for 15 s | the call's line, failed | a tool error |
 | The start is over (a clear, a restart, a closed zone) | the call's line, failed | a tool error saying that Brindle no longer has this conversation |
@@ -304,6 +327,8 @@ Task 1 runs real agents through the brindle-windows session, with the user's lea
 Nothing to move. Turning `brindle_tools` off, or rolling back, leaves the entries of live sessions in place.
 
 ## Spec notes
+
+Compared with the main specs on 2026-12-23, after `agents-prompt-ghost-text-send-now` was archived and with `agents-breadcrumb-menus` before it: every changed requirement starts from today's, and neither change touches one of them.
 
 Three changed requirements are over the validator's length, so parts of them move, word for word, into requirements of their own:
 
