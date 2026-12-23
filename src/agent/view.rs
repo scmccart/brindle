@@ -1871,7 +1871,8 @@ impl AgentView {
                 self.highlight_splices(Which::Subagent, splices, cx);
             }
             AgentUpdate::ClearDraft => self.prompt.update(cx, |prompt, cx| prompt.set_text("", cx)),
-            AgentUpdate::SetDraft(text) => self.prompt.update(cx, |prompt, cx| prompt.set_text(text, cx)),
+            AgentUpdate::PromptTaken => self.prompt.update(cx, |prompt, cx| prompt.take_handed(cx)),
+            AgentUpdate::SetDraft(text) => self.prompt.update(cx, |prompt, cx| prompt.put_back(text, cx)),
             AgentUpdate::SetDraftAt(text, cursor) => {
                 self.prompt.update(cx, |prompt, cx| prompt.set_text_at(text, *cursor, cx));
             }
@@ -1882,8 +1883,7 @@ impl AgentView {
         match event {
             PromptInputEvent::Submit(text) => {
                 let composing = self.prompt.read(cx).area().read(cx).composing();
-                let text = text.clone();
-                self.agent.update(cx, |agent, cx| agent.prompt(&text, composing, cx));
+                self.send(text, composing, cx);
             }
             PromptInputEvent::Stop => self.agent.update(cx, |agent, cx| agent.cancel(cx)),
             PromptInputEvent::RemoveQueued => self.agent.update(cx, |agent, cx| agent.unqueue(cx)),
@@ -2288,7 +2288,15 @@ impl AgentView {
     fn submit(&mut self, _: &AgentSubmit, _: &mut Window, cx: &mut Context<Self>) {
         let area = self.prompt.read(cx).area().read(cx);
         let (text, composing) = (area.text().to_string(), area.composing());
-        self.agent.update(cx, |agent, cx| agent.prompt(&text, composing, cx));
+        self.send(&text, composing, cx);
+    }
+
+    /// Enter with the input's `text`: one that goes is taken out of the
+    /// input once the server took it, whatever was typed around it by then.
+    fn send(&mut self, text: &str, composing: bool, cx: &mut Context<Self>) {
+        if self.agent.update(cx, |agent, cx| agent.prompt(text, composing, cx)) {
+            self.prompt.update(cx, |prompt, cx| prompt.hand_over(cx));
+        }
     }
 
     fn cancel(&mut self, _: &AgentCancel, _: &mut Window, cx: &mut Context<Self>) {

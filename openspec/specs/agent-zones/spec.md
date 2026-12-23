@@ -25,7 +25,11 @@ Opening an agent profile (from a shortcut, the picker, the profile menu, `brindl
 - **THEN** the agent runs with `MODEL=small` and without the variables Brindle sets only for terminals, such as `TERM`
 
 ### Requirement: A launch's first prompt
-A tab opened by `brindle agent … -p PROMPT` SHALL hand PROMPT to the terminal server as the zone's first prompt once its session is set up, whether or not the agent is ready, and SHALL send it only once; the server queues it until the agent is ready (see `agent-sessions`' "Prompts while the agent starts"), and the queue row SHALL show it as queued meanwhile. When the session is never set up (the agent session can't start, is lost, or Brindle can't show it), PROMPT SHALL be left in the prompt input as a draft, unsent. When the agent needs a login before it is ready and offers a method Brindle can run, PROMPT SHALL stay queued and SHALL be sent once the agent is ready after a login in that zone. When it offers no method Brindle can run, PROMPT SHALL be left in the prompt input as a draft, unsent, with no queue row, whether the login demand came before or after PROMPT was handed to the server; one the server had queued SHALL be taken out of its queue. When the agent fails or exits before it is ready, the queue row SHALL show PROMPT as not sent. A prompt not yet handed to the server when Brindle quits SHALL be dropped; one the server has queued SHALL be sent when the agent is ready, whether or not Brindle is attached, and restoring or attaching the session SHALL NOT send it again.
+A tab opened by `brindle agent … -p PROMPT` SHALL hand PROMPT to the terminal server as the zone's first prompt once its session is set up, whether or not the agent is ready, and SHALL send it only once; the server queues it until the agent is ready (see `agent-sessions`' "Prompts while the agent starts"), and the queue row SHALL show it as queued meanwhile. When the session is never set up (the agent session can't start, is lost, or Brindle can't show it), PROMPT SHALL be left in the prompt input as a draft, unsent. When the agent needs a login before it is ready and offers a method Brindle can run, PROMPT SHALL stay queued and SHALL be sent once the agent is ready after a login in that zone. When it offers no method Brindle can run, PROMPT SHALL be left in the prompt input as a draft, unsent, with no queue row, whether the login demand came before or after PROMPT was handed to the server; one the server had queued SHALL be taken out of its queue. When the agent fails or exits before it is ready, the queue row SHALL show PROMPT as not sent. A prompt not yet handed to the server when Brindle quits SHALL be dropped; one the server has queued SHALL be sent when the agent is ready, whether or not Brindle is attached, and restoring or attaching the session SHALL NOT send it again. PROMPT left in a prompt input that already holds text SHALL go before that text, on a line of its own.
+
+#### Scenario: Refused with text already typed
+- **WHEN** the server refuses the first prompt `launch it` after the user typed `three`
+- **THEN** the prompt input holds `launch it` and `three` on two lines, the cursor where it was in `three`, with the reason beside it
 
 #### Scenario: Sent when ready
 - **WHEN** the user runs `brindle agent Agent -p hi` and the agent takes a second to become ready
@@ -187,7 +191,7 @@ An agent zone SHALL NOT answer a permission request or a question on its own, by
 - **THEN** the typed text goes on into the prompt input, and the question stays waiting
 
 ### Requirement: The prompt input
-An agent zone SHALL have a multi-line prompt input under the conversation, taking typing from the moment the zone opens. Enter SHALL send its text except on a list item (see "Continuing a list in the prompt input"), ctrl-enter SHALL always send it, and shift-enter SHALL add a line. A sent prompt SHALL leave the input empty once the server accepts it; a refused one SHALL stay in the input, with the reason shown beside it. Blank text SHALL NOT be sent.
+An agent zone SHALL have a multi-line prompt input under the conversation, taking typing from the moment the zone opens. Enter SHALL send its text except on a list item (see "Continuing a list in the prompt input"), ctrl-enter SHALL always send it, and shift-enter SHALL add a line. A sent prompt SHALL leave the input once the server accepts it, and SHALL leave it empty but for what was typed since; a refused one SHALL stay in the input, with the reason shown beside it. Text typed before or after the sent prompt meanwhile SHALL stay, with the cursor, the selection, and an open input method composition where they were on it. When the sent text itself was edited meanwhile, the whole input SHALL stay. Blank text SHALL NOT be sent.
 
 #### Scenario: Send
 - **WHEN** the agent is ready, the user types `hi` and presses enter
@@ -196,6 +200,14 @@ An agent zone SHALL have a multi-line prompt input under the conversation, takin
 #### Scenario: Two lines
 - **WHEN** the user types `one`, presses shift-enter, types `two` and presses enter
 - **THEN** the conversation shows one user message of two lines, `one` and `two`
+
+#### Scenario: Typed before the server accepts
+- **WHEN** the user sends `two`, types `three` before the server accepts it, and moves the cursor before `three`
+- **THEN** once it is accepted the input holds `three` with the cursor before it
+
+#### Scenario: Replaced before the server accepts
+- **WHEN** the user sends `y`, selects it, and types `yes please` before the server accepts it
+- **THEN** once it is accepted the input still holds `yes please`
 
 #### Scenario: Refused prompt
 - **WHEN** the user sends a prompt the server refuses
@@ -1497,11 +1509,15 @@ When keyboard focus moves with tab or shift-tab onto a button of a pending permi
 - **THEN** the prompt input has focus, and the request stays pending
 
 ### Requirement: Attachments in the prompt input
-An agent zone SHALL show the attachments waiting to go with the next prompt as a row of items above the prompt input's text, each with its kind, its name and, for text, its size. Sending the prompt SHALL send them with it and clear them once the server accepts it; a refused prompt SHALL keep its attachments with its text. Blank text SHALL NOT be sent, with attachments or without. The items SHALL NOT be keyboard stops.
+An agent zone SHALL show the attachments waiting to go with the next prompt as a row of items above the prompt input's text, each with its kind, its name and, for text, its size. Sending the prompt SHALL send them with it and clear them once the server accepts it, and one attached after the send started SHALL stay for the next prompt; a refused prompt SHALL keep its attachments with its text. Blank text SHALL NOT be sent, with attachments or without. The items SHALL NOT be keyboard stops.
 
 #### Scenario: Sent with the prompt
 - **WHEN** the prompt input holds one text attachment and the user types `why?` and presses enter
 - **THEN** the agent receives the prompt with the attachment, and the input has neither text nor attachments
+
+#### Scenario: Attached during the send
+- **WHEN** a prompt's text attachment is still being sent to the server and the user attaches the file `late.rs`
+- **THEN** the prompt goes without `late.rs`, which is still in the prompt input's row once the prompt is accepted
 
 #### Scenario: Attachments need words
 - **WHEN** the prompt input holds an attachment and no text, and the user presses enter
