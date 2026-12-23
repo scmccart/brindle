@@ -64,7 +64,12 @@ public static class Embedded {
     $stage = Join-Path $dist $name
     Remove-Item -Recurse -Force $stage, "$stage.zip" -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force $stage | Out-Null
-    Copy-Item $Exe, $RemoteAgent, scripts\uninstall.ps1, LICENSE-MIT, LICENSE-APACHE, packaging\windows\THIRD-PARTY-NOTICES.txt $stage
+    Copy-Item $Exe, $RemoteAgent, scripts\uninstall.ps1, LICENSE-MIT, LICENSE-APACHE $stage
+    # ConPTY's notice, then Oniguruma's and the grammars' (OpenSpec change
+    # agents-code-highlighting), as one file: both are LF, and so is the result.
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $notices = [System.IO.File]::ReadAllText((Resolve-Path packaging\windows\THIRD-PARTY-NOTICES.txt), $utf8) + "`n" + [System.IO.File]::ReadAllText((Resolve-Path packaging\grammar-notices.txt), $utf8)
+    [System.IO.File]::WriteAllText((Join-Path (Resolve-Path $stage) 'THIRD-PARTY-NOTICES.txt'), $notices, $utf8)
     # Brindle looks for the helper by this name beside brindle.exe.
     Copy-Item $Helper (Join-Path $stage 'brindle-remote.exe')
     Compress-Archive -Path "$stage\*" -DestinationPath "$stage.zip"

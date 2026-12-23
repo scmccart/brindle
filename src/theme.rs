@@ -397,8 +397,45 @@ impl Theme {
         tokens.sidebar_border = tokens.border;
         tokens.sidebar_ring = tokens.ring;
         tokens.dark = self.is_dark();
-        tokens
+        with_code_colors(tokens, self.code_colors(), brindle_ui::CODE_CONTRAST)
     }
+
+    /// The seven code colours this theme gives a highlighted code block, in
+    /// `CodeToken::ALL`'s order, before they are made legible
+    /// (`agents-code-highlighting`, gap H1, approved 2026-12-18): comment in
+    /// the muted foreground, keyword in the red, string in the cyan, constant
+    /// in the blue, entity in the magenta, variable in the yellow and tag in
+    /// the green of the ANSI palette.
+    fn code_colors(&self) -> [Color; 7] {
+        [self.muted_foreground(), self.ansi[1], self.ansi[6], self.ansi[4], self.ansi[5], self.ansi[3], self.ansi[2]]
+    }
+}
+
+impl Color {
+    /// The colour of an opaque `Hsla`, as 8-bit channels.
+    fn of_hsla(color: Hsla) -> Self {
+        let c = color.to_rgb();
+        let channel = |v: f32| (v * 255.0).round() as u8;
+        Self { r: channel(c.r), g: channel(c.g), b: channel(c.b) }
+    }
+}
+
+/// `tokens` with the code colours `colors` (in `CodeToken::ALL`'s order),
+/// each kept at `min` contrast on every background a line of code can have
+/// in that set (`Tokens::code_backgrounds`): unchanged when it reads, else
+/// pushed towards black or white as far as it must.
+fn with_code_colors(mut tokens: brindle_ui::Tokens, colors: [Color; 7], min: f32) -> brindle_ui::Tokens {
+    let backgrounds = tokens.code_backgrounds().map(Color::of_hsla);
+    let [comment, keyword, string, constant, entity, variable, tag] =
+        colors.map(|color| legible_on_all(color, &backgrounds, min).hsla());
+    tokens.code_comment = comment;
+    tokens.code_keyword = keyword;
+    tokens.code_string = string;
+    tokens.code_constant = constant;
+    tokens.code_entity = entity;
+    tokens.code_variable = variable;
+    tokens.code_tag = tag;
+    tokens
 }
 
 /// The app icon's five colours ([`Theme::icon_colors`]): the tile's
@@ -415,6 +452,11 @@ pub struct IconColors {
 /// does, or to that end when no step does. Pushing against one and then
 /// the other could undo the first push on a mid-grey pair.
 fn legible_on_both(color: Color, bgs: [Color; 2], min: f32) -> Color {
+    legible_on_all(color, &bgs, min)
+}
+
+/// [`legible_on_both`] against any number of backgrounds.
+fn legible_on_all(color: Color, bgs: &[Color], min: f32) -> Color {
     let reads = |c: Color| bgs.iter().all(|bg| c.contrast(*bg) >= min);
     if reads(color) {
         return color;
@@ -609,6 +651,15 @@ fn theme_css_vars(theme: &Theme) -> Vec<(String, String)> {
         ("border", t.border),
         ("input", t.input),
         ("ring", t.ring),
+        // Brindle's, not shadcn's: the colours of a highlighted code
+        // block's seven roles (`agents-code-highlighting`).
+        ("code-comment", t.code_comment),
+        ("code-keyword", t.code_keyword),
+        ("code-string", t.code_string),
+        ("code-constant", t.code_constant),
+        ("code-entity", t.code_entity),
+        ("code-variable", t.code_variable),
+        ("code-tag", t.code_tag),
     ]
     .into_iter()
     .map(|(var, color)| (var.to_string(), css_color(color)))
@@ -660,7 +711,10 @@ mod tests {
         assert!(root < dark, ".dark must follow :root to win on the root element");
         let blocks = css.matches("color-scheme:").count();
         assert_eq!(blocks, BUILTIN_THEMES.len());
-        for var in ["background", "primary-foreground", "muted-foreground", "ring", "radius"] {
+        for var in [
+            "background", "primary-foreground", "muted-foreground", "ring", "radius", "code-comment", "code-keyword", "code-string",
+            "code-constant", "code-entity", "code-variable", "code-tag",
+        ] {
             assert_eq!(css.matches(&format!("  --{var}: ")).count(), blocks, "{var}");
         }
         let dark = builtin_theme("brindle-dark").unwrap();
@@ -1023,6 +1077,25 @@ mod tests {
     }
 
     #[test]
+    fn the_e2e_theme_gives_the_code_colours_the_e2e_harness_expects() {
+        // `tests/e2e/brindle.rs`'s `theme::CODE_KEYWORD` and `CODE_STRING`:
+        // the `e2e` theme's red and cyan, pushed to the contrast code needs
+        // on the zone's code fill (the keyword's red lighter, the cyan as it is).
+        let mut ansi = Theme::default().ansi;
+        for (at, value) in [(1, 0xe04040), (6, 0x40d0d0)] {
+            ansi[at] = Color::hex(value);
+        }
+        let t = Theme { foreground: Color::hex(0xc0c0c0), background: Color::hex(0x101418), ansi, ..Theme::default() };
+        let zone = t.zone_tokens();
+        let rgb = |color| {
+            let c = Color::of_hsla(color);
+            (c.r, c.g, c.b)
+        };
+        assert_eq!(rgb(zone.code_keyword), (0xe6, 0x66, 0x66));
+        assert_eq!(rgb(zone.code_string), (0x40, 0xd0, 0xd0));
+    }
+
+    #[test]
     fn ui_tokens_are_legible_for_every_builtin() {
         for (name, set, t) in BUILTIN_THEMES.iter().flat_map(|name| {
             let theme = builtin_theme(name).unwrap();
@@ -1059,7 +1132,63 @@ mod tests {
                 let ratio = color_of(fg).contrast(color_of(bg));
                 assert!(ratio >= min, "{name} ({set} set): {label} contrast {ratio:.2} < {min}");
             }
+            // The ui-theme-tokens scenario "Every built-in theme": each of
+            // the seven code colours reads on every background a code line
+            // can have (the block's own over the card, the background and a
+            // permission's tint, an added line's `muted`, a removed line's
+            // tint).
+            for (role, colour) in ["comment", "keyword", "string", "constant", "entity", "variable", "tag"]
+                .into_iter()
+                .zip(t.code_colors())
+            {
+                for (n, backdrop) in t.code_backgrounds().into_iter().enumerate() {
+                    let ratio = color_of(colour).contrast(color_of(backdrop));
+                    assert!(ratio >= 4.5, "{name} ({set} set): code {role} on backdrop {n} contrast {ratio:.2} < 4.5");
+                }
+            }
         }
+    }
+
+    /// The ui-theme-tokens scenario "Keywords from the theme's red": the
+    /// keyword colour is `gruvbox-dark`'s red, pushed only as far as
+    /// legibility needs, in the window's set and the zone's; the other roles
+    /// are the palette's cyan, blue, magenta, yellow and green, and the
+    /// comment its muted foreground.
+    #[test]
+    fn code_colours_come_from_the_palette_pushed_only_as_far_as_they_must() {
+        let theme = builtin_theme("gruvbox-dark").unwrap();
+        for (set, t) in [("window", theme.ui_tokens()), ("zone", theme.zone_tokens())] {
+            let backdrops = t.code_backgrounds().map(color_of);
+            let red = theme.ansi[1];
+            let keyword = color_of(t.code_keyword);
+            assert_eq!(keyword, legible_on_all(red, &backdrops, 4.5), "{set}");
+            // gruvbox's red is short on a dark set, so it is pushed, towards white, by whole steps.
+            assert_ne!(keyword, red, "{set}: the red already read");
+            let steps: Vec<Color> = (0..=20).map(|step| red.mix(Color::hex(0xffffff), step as f32 / 20.0)).collect();
+            let at = steps.iter().position(|step| *step == keyword).expect("a step towards white");
+            let before = backdrops.iter().map(|backdrop| steps[at - 1].contrast(*backdrop)).fold(f32::INFINITY, f32::min);
+            assert!(before < 4.5, "{set}: the step before it read already ({before:.2})");
+            // The rest are the palette's own wherever that reads.
+            let palette = [theme.muted_foreground(), red, theme.ansi[6], theme.ansi[4], theme.ansi[5], theme.ansi[3], theme.ansi[2]];
+            for (n, (drawn, own)) in t.code_colors().into_iter().zip(palette).enumerate() {
+                assert_eq!(color_of(drawn), legible_on_all(own, &backdrops, 4.5), "{set}: role {n}");
+            }
+        }
+    }
+
+    /// A theme whose palette already reads keeps its colours exactly.
+    #[test]
+    fn a_palette_that_reads_is_not_pushed() {
+        let light = Theme {
+            ansi: {
+                let mut ansi = builtin_theme("brindle-light").unwrap().ansi;
+                ansi[1] = Color::hex(0x7a0000);
+                ansi
+            },
+            ..builtin_theme("brindle-light").unwrap()
+        };
+        let t = light.zone_tokens();
+        assert_eq!(color_of(t.code_keyword), Color::hex(0x7a0000));
     }
 
     /// The app icon (`themed-app-icon`): every built-in's coat has 3:1

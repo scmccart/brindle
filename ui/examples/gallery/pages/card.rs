@@ -142,7 +142,7 @@ fn inset(bounds: Bounds<Pixels>, inset: Pixels) -> Bounds<Pixels> {
 /// antialiasing gives each channel its own coverage, so few pixels have
 /// the text's colour on all three at once, but each channel reaches it
 /// where a stroke covers its subpixel.
-fn ink(row: &[[u8; 3]], surface: [u8; 3]) -> [u8; 3] {
+pub(crate) fn ink(row: &[[u8; 3]], surface: [u8; 3]) -> [u8; 3] {
     std::array::from_fn(|i| row.iter().map(|p| p[i]).max_by_key(|v| v.abs_diff(surface[i])).unwrap_or(surface[i]))
 }
 

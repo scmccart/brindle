@@ -818,7 +818,28 @@ rule, not a convenience.
     line number or a sign (Code Block's `select-none`).
     `.scroll_area(state, lines, title)` (G42) draws a code longer than
     `lines` lines, as they wrap, in a `ScrollArea` that tall, under
-    `title` while it scrolls.
+    `title` while it scrolls, highlighted or not. Syntax
+    highlighting is the reference's (its "Syntax Highlighting" section: a
+    hook gives the owner coloured spans): the block tokenizes nothing and
+    takes a `CodeHighlight` (`.highlight`) from its owner, spans of
+    seven `CodeToken` roles (comment, keyword, string, constant, entity,
+    variable, tag) over its text, checked by `CodeHighlight::new` (inside
+    the text, on char boundaries, in order, apart, none empty; a prefix
+    may be all there is, and the rest draws plain). The roles are the
+    reference's `github-light` and `github-dark` colour groups, and their
+    colours are tokens (`Tokens::code_*`: the reference's own in the
+    neutral sets, pushed where short of 4.5:1 on every backdrop in
+    `Tokens::code_backgrounds`: the block's own, a pending permission's,
+    `muted` and `destructive_tint`), so a theme scope recolours them. They
+    are drawn as runs of the text the block already has (`code_runs`; a
+    `StyledText`, or the `.code_text`'s `SelectableText`), so the text,
+    its selection, copy text, size and line height are the unhighlighted
+    block's, and a highlight over another text than the one shown is
+    ignored. `CodeLine.highlight` does the same for a line beside its sign
+    and number (`Diff::highlights`, one per row), and
+    `Response::code_highlights` takes one per code block in
+    `code_blocks`' order. The differences from Shiki are listed with the
+    approved gaps.
   - `Sheet` (`components/sheet.rs`, shadcn's Sheet, side `right`): drawn
     by its owner as the last child of the `relative` area it covers (an
     agent zone, not the window): an overlay (`bg-black/10`) and a panel
@@ -1660,8 +1681,20 @@ forces it), an *approved gap* (naming the change and gap id), or a
   buttons, links, the footer items and the scroll button take no focus: a
   conversation holds many, and Tab through each would bury the prompt.
   The owner gives each a keyboard path (an action).
-- **G12, no syntax highlighting** in code blocks or inline code, and no
-  Mermaid diagrams or math: plain code until `agents-code-highlighting`.
+- **G12, no syntax highlighting in inline code, no Mermaid diagrams and
+  no math**: inline code stays plain (Streamdown highlights it neither),
+  and a `math` or `mermaid` fence is shown as its source, until
+  `agents-markdown-math-diagrams`. Code blocks are highlighted
+  (`agents-code-highlighting`), by spans their owner computes with TextMate
+  grammars, not Shiki (a constraint: gpui has no JavaScript engine; the
+  grammar format and state model are the same), in seven colour roles of
+  the reference's themes (a constraint: tokens are colours, so a bold
+  heading's weight or an inserted line's background is drawn in the
+  foreground), and a block is plain until its owner's job returns
+  (`process R13`: no tokenizing on the UI thread). A set derived from a
+  terminal theme takes its code colours from the theme's ANSI palette
+  (gap H1, approved 2026-12-18), which the reference has no counterpart
+  for.
 - **G2, the reason line's action**: one labelled button after the reason,
   for what to do while the input can't send (an agent zone's Continue
   conversation), a focus stop right after the text area.

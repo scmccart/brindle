@@ -148,6 +148,18 @@ Run the throwaway as in Setup, with Codex or Copilot. Check each in brindle-ligh
   - pressing it opens a menu headed by the name, with `On` and `Off`, the current one checked;
   - choosing the other changes the button's value, and the agent takes it (its next reply follows the setting).
 
+## 7. Highlighted code (`agents-code-highlighting`)
+
+Run the throwaway as in Setup, with a real agent, in a zone as wide as the window.
+
+- [ ] **Each built-in theme reads well:** ask for a reply with a Rust, a Python, a JSON and a shell block, and a file edit whose sheet you open. In each built-in theme (brindle-dark, brindle-light, tokyo-night, gruvbox-dark, solarized-dark), in the Settings theme preview too:
+  - the keywords, strings, comments, names and types are told apart at a glance, and every one reads on the block's fill, in the sheet and in a permission request's diff;
+  - selecting a line of code (drag over it) keeps the text readable on the selection colour. Review finding S5 measured the worst code colour on the selection at 2.25 to 2.90 to 1, so say here which themes it is too faint in.
+- [ ] **A long streaming block stays smooth while you type elsewhere:** ask for a long file's contents (a few hundred lines). While it streams, type in another zone's prompt and in a terminal zone.
+  - Typing doesn't lag and the conversation doesn't jump or change height as the colours arrive.
+  - The block is plain first and coloured soon after, and a block that is still open keeps the colours of its earlier lines as it grows.
+- [ ] **On Windows,** the same run with a PowerShell block (it needs the Oniguruma-based grammar) and the Babel JavaScript one: both are coloured, and the first coloured block after starting Brindle doesn't freeze the window.
+
 ## Not yet testable
 
 - **What a real pointer adds.** Presses on named elements are tested now (OpenSpec change `debug-pointer-hook`): view and `Workspace` tests press the permission and stop buttons, the queue row, thoughts, tool lines, the copy buttons, the Earlier row and the scroll button, Continue conversation and the choosing screen, the login row, the close confirmation, the zone header's splits, the palettes and the settings dialog by the names e2e cases' `--click @NAME` steps use, and e2e cases press through that hook in the launched app. What these checks keep needs a real pointer or a person: wheel scrolling and drags, hover tooltips and cards and their timing, the pointing hand and other cursor shapes, legibility, IME and real agents.

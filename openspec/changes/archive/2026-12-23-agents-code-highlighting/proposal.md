@@ -5,6 +5,8 @@
 
 **Status: designed (2026-12-11); gaps H1 and H2 approved, and the engine and languages decided, 2026-12-18.** Specs, design and tasks are written. It is the follow-up the user asked for when answering gap G12 of `agents-ui-ai-elements` (2026-12-03): plain code there, and a change of its own for syntax highlighting, math and diagrams. Math and diagrams proved much larger than highlighting (design decision 11) and are split into `agents-markdown-math-diagrams`. On 2026-12-18 the user approved H1 (derived sets' code colours from the theme's ANSI palette) and H2 (command output plain, its ANSI colours deferred to `agents-tool-output-ansi`), chose Oniguruma over fancy-regex so PowerShell and Babel JSX highlight (design decision 1), and added hcl, dart, graphql and powershell to the languages (decision 9).
 
+**Refreshed 2026-12-23** against what landed since: selectable code in responses (`agents-chat-selection`), tables' copy header (`agents-table-copy`), the gallery's pages (`ui-gallery-navigation`) and tool detail in a sheet, shown cut in a permission request; design.md's context, decisions 4, 7 and 12, the specs' scenarios and tasks 2.3 to 2.5 and 4.2 say how each touches this change. No decision or answered gap changed.
+
 ## Why
 
 shadcn/ui's Code Block, which `agents-ui-ai-elements` follows, highlights its code (Shiki, TextMate grammars, the `github-light` and `github-dark` themes, at the pinned commit), and AI Elements' Message renders Markdown with math and diagrams (Streamdown). Brindle's agent zones draw every code block and diff as plain text in the terminal's font, and a fenced `math` or `mermaid` block as its source. Highlighting is the largest difference from the reference left after that change, and the one most visible in a conversation about code.
@@ -30,6 +32,7 @@ The proposal's open questions, answered in design.md: the dependency (decision 1
 - `ui-components`: Code Block and diff lines drawn from highlight spans; code token colours in the neutral sets.
 - `agent-zones`: highlighted code in messages, thoughts, tool text, file changes and opened attachments; streaming, bounds and the dump.
 - `ui-theme-tokens`: code token colours derived from a terminal theme and kept legible.
+- `command-line`: `--export-ui-tokens` prints the seven code colours of each built-in theme (`--code-*`).
 
 ## Impact
 

@@ -62,7 +62,7 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
           name=brindle-$version-x86_64-unknown-linux-gnu
-          expected=$(printf '%s\n' "$name/" "$name/LICENSE-APACHE" "$name/LICENSE-MIT" "$name/brindle" "$name/brindle-remote-linux-x86_64" "$name/uninstall.sh" | LC_ALL=C sort)
+          expected=$(printf '%s\n' "$name/" "$name/LICENSE-APACHE" "$name/LICENSE-MIT" "$name/THIRD-PARTY-NOTICES.txt" "$name/brindle" "$name/brindle-remote-linux-x86_64" "$name/uninstall.sh" | LC_ALL=C sort)
           actual=$(tar -tzf "target/dist/$name.tar.gz" | LC_ALL=C sort)
           echo "$actual"
           if [ "$actual" != "$expected" ]; then
