@@ -832,7 +832,7 @@ mod tests {
     #[test]
     fn a_switch_to_a_subagent_and_back_drops_the_selection() {
         use crate::agent::model::Shown;
-        use crate::agent::transcript::{Child, ChildLog, ChildState, Event, ThreadId};
+        use crate::agent::transcript::{Child, ChildState, Event, ThreadId};
         let child = Child {
             thread: ThreadId(3),
             parent: None,
@@ -840,7 +840,6 @@ mod tests {
             task: String::new(),
             call: None,
             state: ChildState::Running,
-            log: ChildLog::Kept,
         };
         let mut zone = Zone::ready();
         zone.feed(&[added(1, user("go there")), Event::Child { child }]);

@@ -4893,7 +4893,7 @@ impl FakeAgents {
 }
 
 fn subagent(thread: u32) -> Event {
-    use crate::agent::transcript::{Child, ChildLog, ChildState, ThreadId};
+    use crate::agent::transcript::{Child, ChildState, ThreadId};
     Event::Child {
         child: Child {
             thread: ThreadId(thread),
@@ -4902,7 +4902,6 @@ fn subagent(thread: u32) -> Event {
             task: String::new(),
             call: None,
             state: ChildState::Running,
-            log: ChildLog::Kept,
         },
     }
 }

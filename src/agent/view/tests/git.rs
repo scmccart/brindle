@@ -419,7 +419,7 @@ fn the_row_reads_as_one_named_button_after_the_breadcrumb() {
 /// conversation's.
 #[test]
 fn a_shown_subagent_keeps_the_same_row_as_the_docks_last() {
-    use crate::agent::transcript::{Child, ChildLog, ChildState, ThreadId, ToolKind, ToolStatus};
+    use crate::agent::transcript::{Child, ChildState, ThreadId, ToolKind, ToolStatus};
     let mut f = settled_in(BRINDLE, repo(BRINDLE, "", 1));
     let before = shown(&mut f).expect("a row");
     f.feed(&[
@@ -434,7 +434,6 @@ fn a_shown_subagent_keeps_the_same_row_as_the_docks_last() {
                 task: "Look around".into(),
                 call: Some(EntryId(2)),
                 state: ChildState::Running,
-                log: ChildLog::Kept,
             },
         },
     ]);

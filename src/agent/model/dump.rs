@@ -15,7 +15,7 @@ use crate::links::Plan;
 use super::{ChatModel, Removal, SendNowHow, Shown, ZoneSheet};
 use crate::agent::transcript::SendingHow;
 use super::list::ChatList;
-use crate::agent::transcript::{ChildEnd, ChildLog, ChildState};
+use crate::agent::transcript::{ChildEnd, ChildState};
 use super::attach::{AttachedState, Draft};
 use super::limits::EpochSeconds;
 use super::usage::UsageLevel;
@@ -1026,10 +1026,6 @@ impl ChatModel {
             out.push_str(&format!("--- child thread={} parent={parent} name={:?} state={state}", child.thread.0, child.name));
             if let Some(call) = child.call {
                 out.push_str(&format!(" call={call}"));
-            }
-            match child.log {
-                ChildLog::Kept => {}
-                ChildLog::Dropped => out.push_str(" log=dropped"),
             }
             out.push('\n');
         }

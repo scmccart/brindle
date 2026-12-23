@@ -10,16 +10,16 @@ Never run `cargo fmt`. No `_ =>` arm on a Brindle enum. Land after `agents-promp
 ## 2. Subagent logs
 
 - [x] 2.1 Add the pure `cut` of an entry to a byte bound for every entry kind: text keeps its end on a character boundary, a tool call the end of its output. Verify: a test per kind, and a property test that the result is within the bound.
-- [ ] 2.2 Add `LogSize`, the short bounds, and the sums to `acp/limits.rs`. Verify: its asserts hold with the figures in design decision 6, and the largest-checkpoint test builds 4 full and 60 short logs.
-- [ ] 2.3 Shorten instead of dropping in `room_for_a_log`, start a short log when four full ones run, cut in `trim_child`, keep the logs of subagents a rewind or another conversation leaves behind, and remove `drop_log`. Verify: reducer tests for a fifth subagent, a fifth while four run, a newest entry over the mark, a request trimmed away, a cut call's open output, a rewind, and a resumed subagent with a short log.
-- [ ] 2.4 Checkpoint the size, and read an older dropped log as an empty short one. Verify: round-trip and old-checkpoint tests, and a property test that drives subagents, requests, and cuts, and reads a checkpoint back after every step.
+- [x] 2.2 Add `LogSize`, the short bounds, and the sums to `acp/limits.rs`. Verify: its asserts hold with the figures in design decision 6, and the largest-checkpoint test builds 4 full and 60 short logs.
+- [x] 2.3 Shorten instead of dropping in `room_for_a_log`, start a short log when four full ones run, cut in `trim_child`, keep the logs of subagents a rewind or another conversation leaves behind, and remove `drop_log`. Verify: reducer tests for a fifth subagent, a fifth while four run, a newest entry over the mark, a request trimmed away, a cut call's open output, a rewind, and a resumed subagent with a short log.
+- [x] 2.4 Checkpoint the size, and read an older dropped log as an empty short one. Verify: round-trip and old-checkpoint tests, and a property test that drives subagents, requests, and cuts, and reads a checkpoint back after every step.
 - [ ] 2.5 Let a segment carry a subagent log's trim, and add a performance case that checkpoints a session with 64 logs. Verify: a `policy` test of the form; `BRINDLE_PERF=1 cargo test --test perf` after a release build; record the figure in the PR.
 
 ## 3. Asks
 
-- [ ] 3.1 Derive `Asked` and `AskSettled` from the subagents' logs in the core, live and in replay. Verify: reducer tests for asked, answered, cancelled by a stop, trimmed, the subagent's end, a call that changes, and the agent's exit; a core test that a client not watching the subagent receives them, and again after a restart.
+- [x] 3.1 Derive `Asked` and `AskSettled` from the subagents' logs in the core, live and in replay. Verify: reducer tests for asked, answered, cancelled by a stop, trimmed, the subagent's end, a call that changes, and the agent's exit; a core test that a client not watching the subagent receives them, and again after a restart.
 
-- [ ] 3.2 Read a blocked subagent as `blocked` in `Transcript::activity` while the agent is ready. Verify: fold tests with the main turn working, ended, and the agent exited; a session list test.
+- [x] 3.2 Read a blocked subagent as `blocked` in `Transcript::activity` while the agent is ready. Verify: fold tests with the main turn working, ended, and the agent exited; a session list test.
 
 ## 4. The zone's models
 
@@ -27,7 +27,7 @@ Never run `cargo fmt`. No `_ =>` arm on a Brindle enum. Land after `agents-promp
 - [ ] 4.2 Add the line's `fit` steps to `model/git.rs`, in design decision 3's order. Verify: a test per step, and one that no width drops the two buttons.
 - [ ] 4.3 Hold the asks and give the main conversation their rows and titles; settle them. Verify: model tests with two subagents asking, and with a subagent's conversation shown.
 - [ ] 4.4 Count asks in `ChatModel::activity` and `blocked_body` in `model/attention.rs`, naming the subagent. Verify: model tests for the status and the notice, one after the main turn ended, and none from a replay.
-- [ ] 4.5 Give the trim marker's count for both the page and a live trim, and remove `LOG_DROPPED`. Verify: model tests with earlier entries still to fetch, and with none.
+- [ ] 4.5 Give the trim marker's count for both the page and a live trim. (`LOG_DROPPED` went with `ChildLog` in group 2.) Verify: model tests with earlier entries still to fetch, and with none.
 - [ ] 4.6 Update the dump (`--- line`, `--- ask`, `--- menu`, the marker) and `docs/reference/debug-hooks.md`. Verify: dump tests.
 
 ## 5. The view

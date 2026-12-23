@@ -141,7 +141,7 @@ use crate::acp::checkpoint;
 use crate::acp::quota::QuotaMark;
 use crate::acp::lines::Partial;
 use crate::acp::reduce::{
-    self, AgentSession, Command, Input, ListAnswer, Managed, Output, Refused, Release, Settled, Store, ThreadGone,
+    self, AgentSession, Command, Input, ListAnswer, Managed, Output, Refused, Release, Settled, Store,
 };
 use super::policy::processes::{self as plan, ProcessId, StartAgain};
 use super::processes::{Answers, Start};
@@ -529,12 +529,17 @@ impl Agent {
     }
 
     /// The events that rebuild the newest page of its log within `budget`
-    /// bytes of entries ([`brindle_transcript::Transcript::page`]),
-    /// encoded once for `TRANSCRIPT`.
+    /// bytes of entries ([`brindle_transcript::Transcript::page`]), then the
+    /// subagents' requests still waiting (`agents-breadcrumb-menus`,
+    /// decision 4), encoded once for `TRANSCRIPT`.
     pub(super) fn replay(&self, budget: usize) -> io::Result<Vec<JsonObject>> {
         match &self.acp {
             Acp::Adopting { .. } => Ok(Vec::new()),
-            Acp::Running(acp) => encoded_events(&acp.transcript().page(budget)),
+            Acp::Running(acp) => {
+                let mut events = acp.transcript().page(budget);
+                events.extend(acp.asks());
+                encoded_events(&events)
+            }
         }
     }
 
@@ -542,15 +547,15 @@ impl Agent {
     /// stand now ([`brindle_transcript::Transcript::fetch`]). One still
     /// being adopted has none yet (its client waits for its replay). A
     /// subagent `thread`'s are its own log's (`agents-air-background-work`,
-    /// decision 14), or why it has none.
-    fn fetch(&self, thread: Option<ThreadId>, before: EntryId, budget: usize) -> Result<Fetched, ThreadGone> {
+    /// decision 14); `None` for one the session doesn't hold.
+    fn fetch(&self, thread: Option<ThreadId>, before: EntryId, budget: usize) -> Option<Fetched> {
         match (&self.acp, thread) {
-            (Acp::Adopting { .. }, None) => Ok(Fetched {
+            (Acp::Adopting { .. }, None) => Some(Fetched {
                 events: Vec::new(),
                 more: false,
             }),
-            (Acp::Adopting { .. }, Some(_)) => Err(ThreadGone::Unknown),
-            (Acp::Running(acp), None) => Ok(acp.transcript().fetch(before, budget)),
+            (Acp::Adopting { .. }, Some(_)) => None,
+            (Acp::Running(acp), None) => Some(acp.transcript().fetch(before, budget)),
             (Acp::Running(acp), Some(thread)) => acp.thread_log(thread).map(|log| log.fetch(before, budget)),
         }
     }
@@ -558,16 +563,16 @@ impl Agent {
     /// The events that rebuild the newest page of subagent `thread`'s log
     /// within `budget` bytes of entries, as [`Agent::replay`] gives the
     /// main log's, and whether kept entries precede it: a watch's answer
-    /// (`agents-air-background-work`, decision 14). One still being adopted
-    /// knows no thread yet.
-    fn thread_page(&self, thread: ThreadId, budget: usize) -> Result<(Vec<Event>, bool), ThreadGone> {
+    /// (`agents-air-background-work`, decision 14); `None` for one the
+    /// session doesn't hold. One still being adopted knows no thread yet.
+    fn thread_page(&self, thread: ThreadId, budget: usize) -> Option<(Vec<Event>, bool)> {
         match &self.acp {
-            Acp::Adopting { .. } => Err(ThreadGone::Unknown),
+            Acp::Adopting { .. } => None,
             Acp::Running(acp) => {
                 let log = acp.thread_log(thread)?;
                 let events = log.page(budget);
                 let more = events.iter().any(|event| matches!(event, Event::Window { .. }));
-                Ok((events, more))
+                Some((events, more))
             }
         }
     }
@@ -581,9 +586,9 @@ impl Agent {
 /// Each of `events` encoded once, as `TRANSCRIPT` and `AGENT_PAGE` carry
 /// it (OpenSpec change `agents-checkpoint-deltas`, decision 9): the bytes
 /// [`Event::encoded_len`] counts.
-pub(super) fn encoded_events(events: &[Event]) -> io::Result<Vec<JsonObject>> {
+pub(super) fn encoded_events<'a>(events: impl IntoIterator<Item = &'a Event>) -> io::Result<Vec<JsonObject>> {
     events
-        .iter()
+        .into_iter()
         .map(|event| {
             let bytes = serde_json::to_vec(event)?;
             JsonObject::new(bytes).map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused.to_string()))
@@ -1388,9 +1393,9 @@ impl<L: EventLoop> Core<L> {
             return;
         };
         match fetched {
-            Ok(Fetched { events, more }) => self.send_page(client, id, req, thread, &events, more),
-            Err(gone) => {
-                let refusal = policy::ThreadRefusal { session: id, thread: thread.unwrap_or_default(), gone };
+            Some(Fetched { events, more }) => self.send_page(client, id, req, thread, &events, more),
+            None => {
+                let refusal = policy::NoThread { session: id, thread: thread.unwrap_or_default() };
                 self.send_client(client, error(Some(req), Some(id), refusal.to_string()));
             }
         }
@@ -1446,8 +1451,8 @@ impl<L: EventLoop> Core<L> {
     /// events go to this connection as `TRANSCRIPT`s with the thread,
     /// replacing the watch it had; with none, the watch ends and `OK`
     /// answers. Refused as a fetch is ([`policy::agent_fetch_refusal`]),
-    /// and for a thread with no log ([`policy::ThreadRefusal`]), which
-    /// leaves the watch it had. Nothing is stepped: a watch reads the
+    /// and for a thread the session doesn't hold ([`policy::NoThread`]),
+    /// which leaves the watch it had. Nothing is stepped: a watch reads the
     /// core's logs.
     pub(super) fn client_agent_watch(&mut self, client: Token, watch: client::AgentWatch) {
         let client::AgentWatch { req, session: id, thread } = watch;
@@ -1462,12 +1467,12 @@ impl<L: EventLoop> Core<L> {
             return self.send_client(client, ToClient::Ok(client::Request { req }));
         };
         match agent.thread_page(ThreadId(thread), policy::page_budget(None)) {
-            Ok((events, more)) => {
+            Some((events, more)) => {
                 agent.watch = Some((client, ThreadId(thread)));
                 self.send_page(client, id, req, Some(thread), &events, more);
             }
-            Err(gone) => {
-                let refusal = policy::ThreadRefusal { session: id, thread, gone };
+            None => {
+                let refusal = policy::NoThread { session: id, thread };
                 self.send_client(client, error(Some(req), Some(id), refusal.to_string()));
             }
         }
@@ -1636,6 +1641,10 @@ impl<L: EventLoop> Core<L> {
             // its thread (`agents-air-background-work`, decision 14), and
             // the checkpoint keeps them all.
             threads,
+            // The subagents' requests the main conversation is told of
+            // (`agents-breadcrumb-menus`, decision 4): the client's alone,
+            // never a checkpoint's.
+            asks,
             stdin,
             reply,
             checkpoint,
@@ -1687,14 +1696,14 @@ impl<L: EventLoop> Core<L> {
         // Each event is encoded once, for the client, then moved into what
         // the next checkpoint holds.
         let sent = client
-            .filter(|_| !events.is_empty())
-            .map(|client| (client, encoded_events(&events)));
+            .filter(|_| !events.is_empty() || !asks.is_empty())
+            .map(|client| (client, encoded_events(events.iter().chain(&asks))));
         // The watched thread's events, to its watcher while it has the
-        // session; a watch whose thread has no log any more (dropped, or
-        // forgotten by a clear) ends, as its client goes back to main.
+        // session; a watch whose thread a clear took ends, as its client
+        // goes back to main.
         if let Some((_, thread)) = agent.watch
             && let Acp::Running(acp) = &agent.acp
-            && acp.thread_log(thread).is_err()
+            && acp.thread_log(thread).is_none()
         {
             agent.unwatch();
         }
@@ -1898,13 +1907,7 @@ impl<L: EventLoop> Core<L> {
         if agent.unstorable {
             return;
         }
-        // A subagent log's trim, as the main log's, makes the next
-        // checkpoint whole, so what is stored shrinks with it.
-        let trimmed = agent
-            .unsaved
-            .iter()
-            .chain(agent.unsaved_threads.iter().map(|(_, event)| event))
-            .any(|event| matches!(event, Event::Trimmed { .. }));
+        let trimmed = policy::trims_main(&agent.unsaved);
         // The events since the last checkpoint are the segment's, moved;
         // a whole checkpoint has them in its log.
         let unsaved = std::mem::take(&mut agent.unsaved);

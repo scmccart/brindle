@@ -52,7 +52,7 @@ use brindle_transcript::PAGE_BYTES;
 use super::clients::ClientToken;
 use super::sessions::{CHECKPOINT_AFTER, Life, Ownership, RestartStage};
 use crate::acp::checkpoint::{LineWritten, Written, WrittenChanges};
-use crate::acp::reduce::{KeptValue, Moment, ThreadGone, brought_refusal};
+use crate::acp::reduce::{KeptValue, Moment, brought_refusal};
 use super::{CLIENT_QUEUE_HIGH, CLIENT_QUEUE_LOW, MAX_LINGER, RECONNECT_GRACE, UNUSED_LIMIT};
 use crate::pty::Foreground;
 use crate::server::event_loop::Token;
@@ -829,6 +829,17 @@ pub(super) fn holder_appends(protocol: Option<u32>) -> HolderAppends {
     }
 }
 
+/// Whether `events`, the main log's since the last checkpoint, trimmed it,
+/// which makes the next checkpoint whole, so what is stored shrinks with
+/// the log. A subagent log's trim or cut isn't asked about: with 64
+/// subagents streaming, one short log or another trims all the time, and
+/// each whole checkpoint would write every log again (OpenSpec change
+/// `agents-breadcrumb-menus`, decision 6). A segment carries it as any
+/// event, and [`chain_form`] bounds what stays stored beside it.
+pub(super) fn trims_main(events: &[brindle_transcript::Event]) -> bool {
+    events.iter().any(|event| matches!(event, brindle_transcript::Event::Trimmed { .. }))
+}
+
 /// Whether a segment is worth encoding for a checkpoint due `at`: what is
 /// stored is known, it isn't a step-down, nothing was trimmed since, and
 /// the holder takes appends (any build that negotiated H1 3). Otherwise
@@ -1324,24 +1335,19 @@ pub(super) fn offers_background(protocol: u32) -> bool {
 }
 
 /// Why a watch or a fetch of subagent thread `thread` of `session` is
-/// refused (`agents-air-background-work`, decision 14): what
-/// [`ThreadGone`] says of it. Its text is the `ERROR`'s.
+/// refused (`agents-air-background-work`, decision 14): the session holds
+/// no such subagent. Every one it holds has a log
+/// (`agents-breadcrumb-menus`, decision 5). Its text is the `ERROR`'s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct ThreadRefusal {
+pub(super) struct NoThread {
     pub(super) session: SessionId,
     pub(super) thread: u32,
-    pub(super) gone: ThreadGone,
 }
 
-impl fmt::Display for ThreadRefusal {
+impl fmt::Display for NoThread {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self { session, thread, gone } = self;
-        match gone {
-            ThreadGone::Unknown => write!(f, "session {session}: no subagent thread {thread}"),
-            ThreadGone::Dropped => {
-                write!(f, "session {session}: subagent thread {thread}'s conversation was too long to keep")
-            }
-        }
+        let Self { session, thread } = self;
+        write!(f, "session {session}: no subagent thread {thread}")
     }
 }
 
@@ -3485,16 +3491,10 @@ mod tests {
     }
 
     /// `agents-air-background-work`, decision 14: a watch or fetch of a
-    /// thread with no log says why.
+    /// thread the session doesn't hold says so.
     #[test]
-    fn a_thread_with_no_log_is_refused_with_why() {
-        let cases = [
-            (ThreadGone::Unknown, "session 9: no subagent thread 2"),
-            (ThreadGone::Dropped, "session 9: subagent thread 2's conversation was too long to keep"),
-        ];
-        for (gone, text) in cases {
-            assert_eq!(ThreadRefusal { session: 9, thread: 2, gone }.to_string(), text);
-        }
+    fn a_thread_the_session_doesnt_hold_is_refused_by_name() {
+        assert_eq!(NoThread { session: 9, thread: 2 }.to_string(), "session 9: no subagent thread 2");
     }
 
     #[test]
@@ -4349,11 +4349,7 @@ mod tests {
         fn checkpoint(&mut self, at: AgentCheckpoint) {
             use crate::acp::checkpoint::{encode, encode_segment};
             let threads = std::mem::take(&mut self.threads);
-            let trimmed = self
-                .unsaved
-                .iter()
-                .chain(threads.iter().map(|(_, event)| event))
-                .any(|event| matches!(event, brindle_transcript::Event::Trimmed { .. }));
+            let trimmed = trims_main(&self.unsaved);
             let events_len: u64 = self
                 .unsaved
                 .iter()
@@ -4393,8 +4389,10 @@ mod tests {
                         line: segment.line,
                     };
                     let len = size.len;
+                    // Each subagent's place, whole in every record.
+                    let children = 256 * self.session.transcript().children().len() as u64;
                     assert!(
-                        len <= events_len + gain + RECORD_ALLOWANCE,
+                        len <= events_len + gain + RECORD_ALLOWANCE + children,
                         "segment {} is {len} bytes for {events_len} of events and {gain} of \
                          the partial line",
                         self.stored.next_seq()
@@ -4478,6 +4476,57 @@ mod tests {
             core.written,
             core.wholes_after_trims
         );
+    }
+
+    /// `agents-breadcrumb-menus` decision 6: with 64 subagents streaming,
+    /// one short log or another trimmed between nearly every two
+    /// checkpoints, those append, and what is written stays a small
+    /// multiple of what the subagents said, not of what the 64 logs hold.
+    /// What is stored reads back as the session, and only a trim of the
+    /// main log makes a checkpoint whole.
+    #[test]
+    fn checkpoints_of_64_streaming_subagents_append_their_trims() {
+        use brindle_remote_protocol::serde_json::{Value, json};
+        use brindle_transcript::Event;
+        use crate::acp::limits::MAX_CHILDREN;
+        use crate::acp::reduce::{AgentSession, Input};
+        let mut session = AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix);
+        crate::acp::reduce::greeted(&mut session, json!({"protocolVersion": 1}), Instant::now());
+        let mut core = Checkpointing::new(session);
+        core.step(Input::Stdout(&json_line(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1"}}))));
+        let on = |session: &str, update: Value| json_line(json!({"jsonrpc": "2.0", "method": "session/update",
+            "params": {"sessionId": session, "update": update}}));
+        for n in 0..MAX_CHILDREN {
+            core.step(Input::Stdout(&on("s1", json!({"sessionUpdate": "subagent_spawned",
+                "subagentSessionId": format!("c{n}"), "name": "Worker", "task": "look"}))));
+        }
+        let text = "x".repeat(8 * 1024);
+        let (mut added, mut trims) = (0u64, 0u64);
+        for round in 0..40 {
+            for n in 0..MAX_CHILDREN {
+                let out = core.step(Input::Stdout(&on(&format!("c{n}"), json!({"sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": text}}))));
+                added += text.len() as u64;
+                trims += out.threads.iter().filter(|(_, event)| matches!(event, Event::Trimmed { .. })).count() as u64;
+            }
+            if round % 10 == 9 {
+                core.checkpoint(AgentCheckpoint::Detach);
+                assert!(core.decodes(), "round {round}");
+            }
+        }
+        eprintln!(
+            "64 subagents: written={} added={added} trims={trims} records={} wholes={}",
+            core.written, core.records, core.wholes
+        );
+        assert!(trims > 500, "{trims}");
+        assert_eq!(core.wholes_after_trims, 0, "the main log was never trimmed");
+        assert!(core.wholes < core.records / 2, "{} of {} whole", core.wholes, core.records);
+        assert!(core.written < 4 * added, "{} bytes written for {added} added", core.written);
+        assert!(!trims_main(&[Event::AskSettled {
+            thread: brindle_transcript::ThreadId(1),
+            entry: brindle_transcript::EntryId(1),
+        }]));
+        assert!(trims_main(&[Event::Trimmed { through: brindle_transcript::EntryId(1), dropped: 1 }]));
     }
 
     /// `agents-checkpoint-deltas` decision 7: through 5,000 permission-gated

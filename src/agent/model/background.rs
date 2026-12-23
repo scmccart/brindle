@@ -213,7 +213,6 @@ pub struct BackgroundActions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::transcript::ChildLog;
 
     /// The Stop Background Task… palette's rows: each stoppable task by
     /// name, its state and kind beside it, in the order given.
@@ -236,7 +235,6 @@ mod tests {
             task: String::new(),
             call: None,
             state,
-            log: ChildLog::Kept,
         }
     }
 

@@ -16,7 +16,7 @@ use crate::agent::markdown::PartPlace;
 use crate::agent::shared::Changes;
 use crate::agent::tool::{self, BackgroundLine, SubagentLine};
 use crate::agent::transcript::{
-    BackgroundTask, Child, ChildLog, ChildState, Entry, EntryId, Goal, GoalAction, PAGE_BYTES, ThreadId, ToolStatus, Transcript,
+    BackgroundTask, Child, ChildState, Entry, EntryId, Goal, GoalAction, PAGE_BYTES, ThreadId, ToolStatus, Transcript,
     Window,
 };
 
@@ -25,10 +25,6 @@ use super::list::change::{Copied, Due};
 use super::list::{ChatList, Context};
 use super::paging::{Earlier, Fetch, Pages};
 use super::{Block, ChatModel, Splice, TailItem, ZoneSheet};
-
-/// What the zone says when a subagent's log is gone: its record stays, but
-/// nothing of its conversation can show.
-pub const LOG_DROPPED: &str = "This subagent's conversation was too long to keep";
 
 /// The conversation an agent zone shows: each window's own choice, never
 /// on the wire.
@@ -156,43 +152,21 @@ pub fn step(children: &[Child], shown: Shown, step: Step) -> Shown {
     target.map_or(shown, |thread| Shown::Child(*thread))
 }
 
-/// What choosing a conversation does (decision 13).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Showing {
-    /// The zone shows it.
-    Show(Shown),
-    /// The zone stays as it is, saying why when it says anything: a
-    /// subagent whose log is gone shows [`LOG_DROPPED`]; one the session no
-    /// longer holds, nothing.
-    Stay(Option<&'static str>),
-}
-
-/// What choosing `target` does, among the session's `children`.
-pub fn choose(children: &[Child], target: Shown) -> Showing {
-    let Shown::Child(thread) = target else { return Showing::Show(Shown::Main) };
-    match record(children, thread).map(|child| child.log) {
-        Some(ChildLog::Kept) => Showing::Show(target),
-        Some(ChildLog::Dropped) => Showing::Stay(Some(LOG_DROPPED)),
-        None => Showing::Stay(None),
+/// Whether `target` can show, among the session's `children` (decision
+/// 13): the main conversation always, a subagent's while its record is
+/// held, since every held one has a log (OpenSpec change
+/// `agents-breadcrumb-menus`, decision 5).
+pub fn can_show(children: &[Child], target: Shown) -> bool {
+    match target {
+        Shown::Main => true,
+        Shown::Child(thread) => record(children, thread).is_some(),
     }
-}
-
-/// The zone going back to the main conversation, and what it says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Back {
-    pub notice: Option<&'static str>,
 }
 
 /// Whether the zone goes back to the main conversation now: when the shown
-/// subagent's record went (a clear), silently; when its log was dropped,
-/// saying so.
-pub fn follow(children: &[Child], shown: Shown) -> Option<Back> {
-    let Shown::Child(thread) = shown else { return None };
-    match record(children, thread).map(|child| child.log) {
-        Some(ChildLog::Kept) => None,
-        Some(ChildLog::Dropped) => Some(Back { notice: Some(LOG_DROPPED) }),
-        None => Some(Back { notice: None }),
-    }
+/// subagent's record went (a clear).
+pub fn shown_went(children: &[Child], shown: Shown) -> bool {
+    !can_show(children, shown)
 }
 
 /// What the main transcript says of the session's work beside its main
@@ -323,14 +297,15 @@ impl Threads {
     }
 
     /// The main transcript's subagents, tasks and goal, copied: the zone
-    /// goes back to the main conversation when [`follow`] says so.
-    fn set(&mut self, copy: BackgroundCopy) -> Option<Back> {
+    /// goes back to the main conversation when [`shown_went`] says so, and
+    /// this says it did.
+    fn set(&mut self, copy: BackgroundCopy) -> bool {
         let BackgroundCopy { children, tasks, goal } = copy;
         self.children = children;
         self.tasks = tasks;
         self.goal = goal;
-        let back = follow(&self.children, self.shown);
-        if back.is_some() {
+        let back = shown_went(&self.children, self.shown);
+        if back {
             self.go_main();
         }
         back
@@ -402,31 +377,21 @@ impl ChatModel {
         trail(directory, self.threads.children(), self.threads.shown(), self.main_waits())
     }
 
-    /// Shows `target` when it can show ([`choose`]): the watch to send, or
-    /// nothing, the notice line saying why a gone log can't show.
+    /// Shows `target` when it can show ([`can_show`]): the watch to send,
+    /// or nothing.
     pub fn show(&mut self, target: Shown) -> ShowStep {
-        if target == self.threads.shown {
+        if target == self.threads.shown || !can_show(self.threads.children(), target) {
             return ShowStep::Stay;
         }
-        match choose(self.threads.children(), target) {
-            Showing::Show(shown) => {
-                self.threads.shown = shown;
-                self.threads.drop_copy();
-                // A selection is the conversation's it was made in
-                // (`agents-chat-selection`, decision 8): the subagent's went
-                // with its copy, the main one's goes as it is left.
-                self.list.clear_selection();
-                // The sheet was the other conversation's.
-                self.close_sheet();
-                ShowStep::Watch(shown.thread())
-            }
-            Showing::Stay(notice) => {
-                if let Some(notice) = notice {
-                    self.refusal = Some(notice.into());
-                }
-                ShowStep::Stay
-            }
-        }
+        self.threads.shown = target;
+        self.threads.drop_copy();
+        // A selection is the conversation's it was made in
+        // (`agents-chat-selection`, decision 8): the subagent's went with
+        // its copy, the main one's goes as it is left.
+        self.list.clear_selection();
+        // The sheet was the other conversation's.
+        self.close_sheet();
+        ShowStep::Watch(target.thread())
     }
 
     /// Next or Previous Subagent ([`step`]), shown as [`ChatModel::show`]
@@ -516,12 +481,11 @@ impl ChatModel {
         if reset {
             self.threads.main_reset();
         }
-        let Some(back) = self.threads.set(copy) else { return false };
-        self.close_sheet();
-        if let Some(notice) = back.notice {
-            self.refusal = Some(notice.into());
+        let back = self.threads.set(copy);
+        if back {
+            self.close_sheet();
         }
-        true
+        back
     }
 
     /// The first half for the watched subagent's fold, under its lock:
@@ -851,17 +815,11 @@ mod tests {
             task: String::new(),
             call: None,
             state: ChildState::Running,
-            log: ChildLog::Kept,
         }
     }
 
     fn blocked(mut child: Child) -> Child {
         child.state = ChildState::Blocked;
-        child
-    }
-
-    fn dropped(mut child: Child) -> Child {
-        child.log = ChildLog::Dropped;
         child
     }
 
@@ -943,26 +901,20 @@ mod tests {
         assert_eq!(step(&[], Shown::Main, Step::Next), Shown::Main);
     }
 
-    /// Choosing a gone log says so and stays; a record that went stays
-    /// silently; main always shows.
+    /// Any held subagent can show, ended ones too, and main always; one the
+    /// session no longer holds can't, and takes the zone that shows it back.
     #[test]
-    fn choosing_a_dropped_log_says_why_and_stays() {
-        let children = [child(1, None, "a"), dropped(child(2, None, "b"))];
-        assert_eq!(choose(&children, Shown::Child(ThreadId(1))), Showing::Show(Shown::Child(ThreadId(1))));
-        assert_eq!(choose(&children, Shown::Child(ThreadId(2))), Showing::Stay(Some(LOG_DROPPED)));
-        assert_eq!(choose(&children, Shown::Child(ThreadId(3))), Showing::Stay(None));
-        assert_eq!(choose(&[], Shown::Main), Showing::Show(Shown::Main));
-    }
-
-    /// A shown subagent whose record went goes back to main silently; one
-    /// whose log was dropped says so; one still kept, or main, stays.
-    #[test]
-    fn a_gone_record_or_log_goes_back_to_main() {
-        let one = Shown::Child(ThreadId(1));
-        assert_eq!(follow(&[child(1, None, "a")], one), None);
-        assert_eq!(follow(&[dropped(child(1, None, "a"))], one), Some(Back { notice: Some(LOG_DROPPED) }));
-        assert_eq!(follow(&[], one), Some(Back { notice: None }));
-        assert_eq!(follow(&[], Shown::Main), None);
+    fn a_held_subagent_shows_and_a_gone_one_goes_back_to_main() {
+        let mut ended = child(2, None, "b");
+        ended.state = ChildState::Ended { end: ChildEnd::Completed };
+        let children = [child(1, None, "a"), ended];
+        for thread in [1, 2] {
+            assert!(can_show(&children, Shown::Child(ThreadId(thread))), "{thread}");
+            assert!(!shown_went(&children, Shown::Child(ThreadId(thread))), "{thread}");
+        }
+        let gone = Shown::Child(ThreadId(3));
+        assert!(!can_show(&children, gone) && shown_went(&children, gone));
+        assert!(can_show(&[], Shown::Main) && !shown_went(&[], Shown::Main));
     }
 
     /// Task 5.1, through the zone's model: showing a subagent sends its
@@ -1044,24 +996,23 @@ mod tests {
         assert!(main.contains("--- suggestion \"Run the tests\"\n"), "{main}");
     }
 
-    /// Task 5.1: the shown subagent whose log drops, or whose record goes,
-    /// takes the zone back to main with the entity told to end the watch;
-    /// a dropped log can't be chosen; a refused watch goes back too.
+    /// Task 5.1: the shown subagent whose record goes takes the zone back
+    /// to main with the entity told to end the watch; a refused watch goes
+    /// back too.
     #[test]
     fn a_shown_subagent_that_goes_takes_the_zone_back_to_main() {
         use super::super::harness::Zone;
         use crate::agent::transcript::Event;
         let mut zone = Zone::ready();
-        zone.feed(&[Event::Child { child: child(1, None, "a") }, Event::Child { child: child(2, None, "b") }]);
+        zone.feed(&[Event::Child { child: child(1, None, "a") }]);
         zone.model.show(Shown::Child(ThreadId(1)));
-        let absorbed = zone.feed(&[Event::Child { child: dropped(child(1, None, "a")) }]);
+        let absorbed = zone.feed(&[Event::Cleared { through: EntryId(1), listed: false }]);
         assert!(absorbed.unwatch);
         assert_eq!(zone.model.shown(), Shown::Main);
-        assert_eq!(zone.model.refusal.as_deref(), Some(LOG_DROPPED));
-        assert_eq!(zone.model.show(Shown::Child(ThreadId(1))), ShowStep::Stay, "a dropped log stays unshown");
+        assert_eq!(zone.model.show(Shown::Child(ThreadId(1))), ShowStep::Stay, "a gone one stays unshown");
         assert_eq!(zone.model.shown(), Shown::Main);
 
-        assert_eq!(zone.model.step_subagent(Step::Next), ShowStep::Stay, "the first, whose log dropped");
+        zone.feed(&[Event::Child { child: child(2, None, "b") }]);
         assert_eq!(zone.model.step_subagent(Step::Previous), ShowStep::Watch(Some(ThreadId(2))), "the newest");
         assert!(!zone.model.watch_refused(ThreadId(1), "not this one".into()), "another subagent's refusal");
         assert!(zone.model.watch_refused(ThreadId(2), "the core has no subagent 2".into()));
@@ -1083,7 +1034,7 @@ mod tests {
                 && !dump.contains("--- background"),
             "{dump}"
         );
-        let mut nested = dropped(child(2, Some(1), "code-reviewer"));
+        let mut nested = child(2, Some(1), "code-reviewer");
         nested.call = Some(EntryId(4));
         nested.state = ChildState::Ended { end: ChildEnd::Other { name: "merged".into() } };
         let task = BackgroundTask {
@@ -1116,7 +1067,7 @@ mod tests {
         let wanted = [
             "--- shown main\n",
             "--- child thread=1 parent=main name=\"Explore\" state=blocked\n",
-            "--- child thread=2 parent=1 name=\"code-reviewer\" state=other:merged call=4 log=dropped\n",
+            "--- child thread=2 parent=1 name=\"code-reviewer\" state=other:merged call=4\n",
             "--- task id=\"ping\" kind=shell state=paused thread=1 call=6\n",
             "--- goal status=active tokens=6149 seconds=17 objective=\"Ship it\"\n",
             // The menu, by `background-item:N`'s index: 0 is the label.

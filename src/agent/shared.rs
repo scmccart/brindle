@@ -370,6 +370,9 @@ impl Fold {
             | Event::Compacted { .. }
             | Event::Suggested { .. }
             | Event::Child { .. }
+            | Event::Asked(_)
+            | Event::AskSettled { .. }
+            | Event::Cut { .. }
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
             | Event::Goal { .. } => None,
@@ -396,6 +399,7 @@ impl Fold {
             | Event::Replied { id, .. }
             | Event::Revised { id, .. }
             | Event::Compacted { id, .. }
+            | Event::Cut { id, .. }
             | Event::Pointed { id, .. }
                 if !held(id) => {}
             Event::Added { id, .. } => changes.added(*id),
@@ -412,6 +416,9 @@ impl Fold {
             // A user message's point redraws it (`agents-air-session-management`,
             // decision 3).
             Event::Pointed { id, .. } => changes.replaced(*id),
+            // A cut entry is another in its place (`agents-breadcrumb-menus`,
+            // decision 5).
+            Event::Cut { id, .. } => changes.replaced(*id),
             // A rewind (decision 4) cuts entries the zone shows: it starts
             // over from the transcript, as after a clear.
             Event::Rewound { .. } => changes.reset = true,
@@ -445,9 +452,15 @@ impl Fold {
             // Only in a replay, after its reset: the zone reads the window
             // from the transcript on every absorb.
             Event::Window { .. } => {}
-            // The background work (`agents-air-background-work`): session
-            // state the zone reads from the transcript whole.
-            Event::Child { .. } | Event::Task { .. } | Event::TaskRemoved { .. } | Event::Goal { .. } => {
+            // The background work (`agents-air-background-work`), and the
+            // subagents' requests (`agents-breadcrumb-menus`, decision 4):
+            // session state the zone reads from the transcript whole.
+            Event::Child { .. }
+            | Event::Asked(_)
+            | Event::AskSettled { .. }
+            | Event::Task { .. }
+            | Event::TaskRemoved { .. }
+            | Event::Goal { .. } => {
                 changes.background_changed = true;
             }
         }
@@ -1072,7 +1085,7 @@ mod tests {
     /// The background work's events say so, and no more.
     #[test]
     fn the_background_works_events_say_the_background_changed() {
-        use crate::agent::transcript::{Child, ChildLog, ChildState, Goal, GoalStatus};
+        use crate::agent::transcript::{Child, ChildState, Goal, GoalStatus};
         let mut shared = AgentShared::new();
         let child = Child {
             thread: ThreadId(1),
@@ -1081,7 +1094,6 @@ mod tests {
             task: "List files".into(),
             call: None,
             state: ChildState::Running,
-            log: ChildLog::Kept,
         };
         let goal = Goal { objective: "Ship".into(), status: GoalStatus::Active, tokens: None, budget: None, seconds: None, actions: Vec::new() };
         for event in [Event::Child { child }, Event::Goal { goal: Some(goal) }, Event::TaskRemoved { id: "t".into() }] {

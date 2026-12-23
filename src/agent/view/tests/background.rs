@@ -7,7 +7,7 @@ use crate::actions::{AgentBackToMain, AgentClearGoal, AgentNextSubagent, AgentPa
 use crate::agent::model::Shown;
 use crate::agent::test_support::agent;
 use crate::agent::transcript::{
-    BackgroundTask, Child, ChildLog, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, ThreadId, ToolKind,
+    BackgroundTask, Child, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, ThreadId, ToolKind,
     ToolStatus,
 };
 
@@ -20,7 +20,6 @@ fn child(thread: u32, call: Option<u64>, state: ChildState) -> Event {
             task: "Look around".into(),
             call: call.map(EntryId),
             state,
-            log: ChildLog::Kept,
         },
     }
 }
