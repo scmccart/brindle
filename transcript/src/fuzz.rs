@@ -411,6 +411,7 @@ fn entry(rng: &mut XorShift) -> Entry {
                 .then(|| CALLS[rng.below(CALLS.len())].to_string()),
             title: text(rng),
             description: rng.chance(3).then(|| short_text(rng)),
+            asks: rng.chance(3).then(|| asked(rng)),
             options: (0..rng.below(4))
                 .map(|_| PermissionOption {
                     id: text(rng),
@@ -1039,6 +1040,26 @@ fn child(rng: &mut XorShift) -> Child {
     }
 }
 
+/// What a permission request asked.
+fn asked(rng: &mut XorShift) -> Asked {
+    Asked {
+        run: match rng.below(4) {
+            0 => None,
+            1 => Some(AskedRun::Unread),
+            2 => Some(AskedRun::Missing),
+            _ => Some(AskedRun::Command(AskedCommand {
+                text: text(rng),
+                cwd: rng.chance(2).then(|| AskedDir {
+                    path: short_text(rng),
+                    session: rng.chance(2),
+                }),
+                cut: rng.chance(4),
+            })),
+        },
+        input: rng.chance(2).then(|| text(rng)),
+    }
+}
+
 /// A subagent's request, of one of four threads and four entries, waiting
 /// on a person or, once in eight, not one the fold takes.
 fn ask(rng: &mut XorShift) -> Ask {
@@ -1050,6 +1071,7 @@ fn ask(rng: &mut XorShift) -> Ask {
             call: rng.chance(2).then(|| CALLS[rng.below(CALLS.len())].into()),
             title: text(rng),
             description: rng.chance(3).then(|| text(rng)),
+            asks: rng.chance(3).then(|| asked(rng)),
             options: vec![PermissionOption {
                 id: "allow".into(),
                 name: "Allow".into(),

@@ -9,7 +9,7 @@
 //! | --- | --- | --- |
 //! | A message, a thought, a relayed text | its end, with the citations in it | its start; a prompt's attachments and point when they are large |
 //! | A tool call | its id, title, kind, state, and the end of its last output | its other content, locations, input, and result; `more` says so |
-//! | A permission request | its options' ids, and the start of its other texts, ending in `…` | the ends of those texts |
+//! | A permission request | its options' ids, and the start of its other texts, ending in `…`; what it asked, its command marked `cut` | the ends of those texts |
 //! | A notice, a failure, a compaction | the start of its fields, ending in `…`, and the end of a compaction's summary | the rest |
 //! | Sent files | every file's name, size, and why it isn't shown, and the start of the caption and of each path given, ending in `…` | the real paths; files not looked at yet never are |
 //!
@@ -18,9 +18,35 @@
 
 use crate::event::counted;
 use crate::{
-    Citation, CompactionStatus, CompactionTrigger, Entry, Failure, Form, NotShown, Original, Output, PermissionOption,
-    QuestionOutcome, SentFile, SentFiles, SentPath, SentState, ToolItem, escaped_len,
+    Asked, AskedCommand, AskedDir, AskedRun, Citation, CompactionStatus, CompactionTrigger, Entry, Failure, Form,
+    NotShown, Original, Output, PermissionOption, QuestionOutcome, SentFile, SentFiles, SentPath, SentState, ToolItem,
+    escaped_len,
 };
+
+/// What `asks` says within `room` more encoded bytes than its marks take:
+/// a command that lost its end is `cut`, and a directory or a raw input
+/// that did ends in `…`, as the producer keeps one past its bound.
+fn asked_within(asks: &Asked, room: usize) -> Asked {
+    let run = asks.run.as_ref().map(|run| match run {
+        AskedRun::Command(command) => {
+            let text = id_within(&command.text, room / 2);
+            AskedRun::Command(AskedCommand {
+                cut: command.cut || text.len() < command.text.len(),
+                text,
+                cwd: command.cwd.as_ref().map(|cwd| AskedDir {
+                    path: start_within(&cwd.path, room / 8),
+                    session: cwd.session,
+                }),
+            })
+        }
+        AskedRun::Unread => AskedRun::Unread,
+        AskedRun::Missing => AskedRun::Missing,
+    });
+    Asked {
+        run,
+        input: asks.input.as_deref().map(|input| start_within(input, room / 4)),
+    }
+}
 
 /// The smallest bound any entry a producer makes can be cut to: a
 /// permission request keeps its options' ids whole, since an answer sends
@@ -178,17 +204,22 @@ impl Entry {
                 call,
                 title,
                 description,
+                asks,
                 options,
                 outcome,
             } => {
-                let with = |options: Vec<PermissionOption>| Self::Permission {
+                let with = |options: Vec<PermissionOption>, asks: Option<Asked>| Self::Permission {
                     call: call.as_deref().map(|call| id_within(call, id_share)),
                     title: start_within(title, text_share),
                     description: description.as_deref().map(|text| start_within(text, text_share)),
+                    asks,
                     options,
                     outcome: outcome.clone(),
                 };
-                let mut room = limit.saturating_sub(with(Vec::new()).measure());
+                // What is left of what was asked says what was cut from it,
+                // so its marks alone always fit.
+                let least = asks.as_ref().map(|asks| asked_within(asks, 0));
+                let mut room = limit.saturating_sub(with(Vec::new(), least).measure());
                 // An id is kept whole or its option isn't offered: leaving
                 // an option out never approves anything.
                 let kept = options
@@ -204,7 +235,7 @@ impl Entry {
                         fits
                     })
                     .collect();
-                with(kept)
+                with(kept, asks.as_ref().map(|asks| asked_within(asks, room)))
             }
             // No subagent's log holds one: the agent's forms are the main
             // conversation's. A form can't be cut and still be answered, so
@@ -566,15 +597,27 @@ mod tests {
                 call: Some(quotes(TEXT_CHUNK)),
                 title: format!("rm {}", quotes(TEXT_CHUNK)),
                 description: Some(quotes(TEXT_CHUNK)),
+                asks: Some(Asked {
+                    run: Some(AskedRun::Command(AskedCommand {
+                        text: format!("rm {}", quotes(TEXT_CHUNK - 3)),
+                        cwd: Some(AskedDir { path: quotes(MAX_PATH), session: false }),
+                        cut: false,
+                    })),
+                    input: Some(quotes(RAW_LIMIT)),
+                }),
                 options: options.clone(),
                 outcome: outcome.clone(),
             };
             let cut = entry.cut_to(LEAST_CUT);
             assert!(cut.measure() <= LEAST_CUT, "{}", cut.measure());
             assert!(cut.is_cut_of(&entry));
-            let Entry::Permission { title, options: kept, outcome: own, .. } = &cut else {
+            let Entry::Permission { title, options: kept, outcome: own, asks: Some(asks), .. } = &cut else {
                 panic!("{cut:?}");
             };
+            // What it asked says that it was cut.
+            let Asked { run: Some(AskedRun::Command(command)), input: Some(input) } = asks else { panic!("{asks:?}") };
+            assert!(command.cut && command.text.starts_with("rm ") && input.ends_with('…'), "{asks:?}");
+            assert!(command.cwd.as_ref().is_some_and(|cwd| cwd.path.ends_with('…')), "{asks:?}");
             assert!(title.starts_with("rm ") && title.ends_with('…'));
             assert_eq!(*own, outcome);
             let ids = |options: &[PermissionOption]| options.iter().map(|option| option.id.clone()).collect::<Vec<_>>();
@@ -753,6 +796,18 @@ mod tests {
                 call: Some(sized(rng, field)),
                 title: sized(rng, field),
                 description: Some(sized(rng, field)),
+                asks: Some(Asked {
+                    run: match rng.below(4) {
+                        0 => None,
+                        1 => Some(AskedRun::Unread),
+                        _ => Some(AskedRun::Command(AskedCommand {
+                            text: sized(rng, field),
+                            cwd: Some(AskedDir { path: sized(rng, MAX_PATH), session: rng.below(2) == 0 }),
+                            cut: false,
+                        })),
+                    },
+                    input: Some(sized(rng, RAW_LIMIT)),
+                }),
                 options: (0..rng.below(17))
                     .map(|_| PermissionOption {
                         id: sized(rng, 1024),

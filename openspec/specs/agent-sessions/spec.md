@@ -154,7 +154,7 @@ When the turn a prompt waits for, not being sent now, ends any other way than `e
 - **THEN** the client is told the prompt is held because the agent stopped, then the agent's exit, and the agent never receives it
 
 ### Requirement: A held prompt is sent again or discarded by the client
-A client attached to an agent session SHALL be able to send a held prompt again: with no turn running and the agent ready it is sent as a new turn, while a turn runs it waits again, and while the agent isn't ready the request is refused. A client SHALL be able to discard a waiting or held prompt, which empties the slot. Either request with no fitting prompt in the slot SHALL be refused with an error. A new prompt with no turn running SHALL be sent and leave a held prompt held.
+A client attached to an agent session SHALL be able to send a held prompt again: with no turn running and the agent ready it is sent as a new turn, while a turn runs it waits again, and while the agent isn't ready the request is refused. Sent again while the turn is being cancelled, it SHALL be sent once that turn ends in any way with the agent ready, and that end SHALL NOT hold it again. A client SHALL be able to discard a waiting or held prompt, which empties the slot. Either request with no fitting prompt in the slot SHALL be refused with an error. A new prompt with no turn running SHALL be sent and leave a held prompt held.
 
 #### Scenario: Sent again when idle
 - **WHEN** a prompt is held, no turn is running, and the client sends it again
@@ -163,6 +163,10 @@ A client attached to an agent session SHALL be able to send a held prompt again:
 #### Scenario: Sent again during a turn
 - **WHEN** a prompt is held, the client starts a new turn with another prompt, then sends the held one again
 - **THEN** the held prompt waits, and the agent receives it after the new turn ends with `end_turn`
+
+#### Scenario: Sent again while the turn is stopping
+- **WHEN** a cancel holds the waiting prompt, the client sends it again before the agent has answered the running prompt, and that turn then ends with stop reason `cancelled`
+- **THEN** the agent receives the held prompt once, after the turn's end, and it isn't held again
 
 #### Scenario: Discarded
 - **WHEN** a client discards a waiting prompt, and the turn then ends with `end_turn`
@@ -4126,6 +4130,47 @@ A cursor anchored after an entity SHALL be placed as though a user message given
 #### Scenario: Taken in the middle of a message
 - **WHEN** the running turn takes `next` in the middle of the agent's message `m1`, the turn ends, the client sends `two`, and the agent announces a cursor anchored after `m1`
 - **THEN** `two` has that point, and `next` has none
+
+### Requirement: A permission request keeps what it asked
+The log SHALL keep a permission request's own raw input with the request, else the one its tool call held when it was asked, bounded as a tool call's is. Later updates of the call SHALL NOT change it.
+
+#### Scenario: Updated while it waits
+- **WHEN** the agent asks permission for `call_1` with the raw input `{"command": "npm test", "force": true}`, then updates `call_1` with `{"command": "npm test"}`
+- **THEN** the request still holds the first raw input, and the call the second
+
+### Requirement: A permission request keeps its command
+When the agent gives the command a permission request asks to run in a structured field, the log SHALL keep it with the request: the request's own, else the one its tool call already holds. It SHALL keep the directory the agent gives, saying whether it is the session's. A command longer than 64 KiB SHALL be cut and marked as cut. A command SHALL NOT be read from prose or joined from a list of arguments.
+
+#### Scenario: Codex's command
+- **WHEN** Codex asks permission titled `Run command?` for a tool call whose raw input is `{"command": "npm publish", "cwd": "/w/pkg"}`, in a session in `/w`
+- **THEN** the log's request is titled `Run command?` and holds the command `npm publish` and the directory `/w/pkg`
+
+#### Scenario: The session's own directory
+- **WHEN** the raw input's `cwd` is the session's directory
+- **THEN** the request holds the command and that directory, marked as the session's
+
+#### Scenario: Only the tool call names the command
+- **WHEN** the agent reports tool call `call_1` with the raw input `{"command": "npm publish"}`, then asks permission for `call_1` with only its id and the title `Run command?`
+- **THEN** the request holds the command `npm publish`
+
+#### Scenario: Prose only
+- **WHEN** the agent asks permission titled `Run npm publish?` for a tool call with no raw input
+- **THEN** the request holds no command, and, when its call runs one, says that the agent didn't give it
+
+### Requirement: A permission request says when its command isn't known
+The log SHALL say of a permission request that it names a command that can't be read, or that its call runs a command and the agent gave none. When either the request or its call names one that can't be read, no other command SHALL stand for it.
+
+#### Scenario: A command that can't be read
+- **WHEN** tool call `call_1` holds the raw input `{"command": "echo old"}`, and the agent asks permission for it with the raw input `{"command": ["rm", "-rf", "x"]}`
+- **THEN** the request holds its own raw input and no command, and says that it can't be read
+
+#### Scenario: Two commands
+- **WHEN** the agent asks permission with the raw input `{"command": "ls", "cmd": "rm -rf x"}`
+- **THEN** the request holds no command, and says that it can't be read
+
+#### Scenario: Across a core restart
+- **WHEN** a request holding a command waits, and the core is upgraded
+- **THEN** a client attaching afterwards is sent the request with its command
 
 ### Requirement: The main conversation is told of subagents' requests
 On protocol 4 the server SHALL send the attached client, with the main log's events, each permission request pending in a subagent's log: the subagent, the request's entry, the request, and its tool call when that log holds it, again when that call changes. A replay SHALL hold those still pending, oldest first. The main log SHALL NOT hold them.

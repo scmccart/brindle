@@ -4990,9 +4990,10 @@ mod tests {
         let mut differ = Vec::new();
         for (name, log, before) in BEFORE_AIR {
             // Whether the conversation forks came later, with
-            // `agents-air-session-management` (decision 5), and whether the
+            // `agents-air-session-management` (decision 5), whether the
             // agent takes steering with `agents-prompt-ghost-text-send-now`
-            // (decision 8): the snapshots predate both.
+            // (decision 8), and what a permission request asked with
+            // `agents-permission-command`: the snapshots predate them.
             let now: Vec<Value> = replay_before(log)
                 .events
                 .iter()
@@ -5003,6 +5004,11 @@ mod tests {
                     }
                     if let Some(conversation) = value.get_mut("conversation").and_then(Value::as_object_mut) {
                         conversation.remove("fork");
+                    }
+                    if let Some(entry) = value.get_mut("entry").and_then(Value::as_object_mut)
+                        && entry["type"] == "permission"
+                    {
+                        entry.remove("asks");
                     }
                     value
                 })

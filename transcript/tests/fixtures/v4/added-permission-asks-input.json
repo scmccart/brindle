@@ -1,0 +1,1 @@
+{"entry":{"asks":{"input":"{\n  \"url\": \"https://e.example\"\n}"},"call":"call_1","options":[{"id":"allow-once","kind":"allow_once","name":"Allow"}],"title":"Run command?","type":"permission"},"event":"added","id":5}

@@ -50,7 +50,7 @@ A terminal SHALL be a focusable region node named `Terminal` followed by its zon
 - **THEN** the focused node is a region named `Terminal build` whose description reads running
 
 ### Requirement: An agent zone's conversation is a log
-An agent zone's conversation SHALL be a log named `Conversation` whose messages are nodes named by their author (`You` or the agent's name), each with the message's plain text, and in the order shown. A pending permission SHALL be an alert node holding its buttons.
+An agent zone's conversation SHALL be a log named `Conversation` whose messages are nodes named by their author (`You` or the agent's name), each with the message's plain text, and in the order shown. A pending permission SHALL be an alert node holding its buttons and, as its text, what its row shows of what is approved: the command and its directory, the raw input, the files, or that the agent gave none of them.
 
 #### Scenario: A reply arrives
 - **WHEN** a screen reader is active and an agent's reply `Done.` is drawn after the person's prompt `Fix it`
@@ -59,6 +59,10 @@ An agent zone's conversation SHALL be a log named `Conversation` whose messages 
 #### Scenario: A permission is pending
 - **WHEN** an agent asks permission to run a command
 - **THEN** the conversation holds an alert node naming the request, with its allow and reject buttons named by their labels
+
+#### Scenario: A command the title doesn't hold
+- **WHEN** a screen reader is active and an agent asks permission titled `Run command?` to run `npm publish`
+- **THEN** the alert node named `Run command?` holds the text `npm publish`
 
 ### Requirement: An agent zone's prompt is a named text input
 An agent zone's prompt input SHALL be a multi-line text input named `Prompt`, exposing its text and its placeholder while empty, and its buttons (attach, submit or stop, its options) SHALL be named by what they do.

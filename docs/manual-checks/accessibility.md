@@ -43,7 +43,8 @@ once with Brindle already open (the tree starts when it connects).
 - [ ] Conversation: reading the conversation gives `You` then the prompt's
       text, then the agent's name then its reply's text, in order.
 - [ ] Permission: a pending permission is announced as an alert naming the
-      request; its buttons are read by their labels.
+      request; its buttons are read by their labels. One Codex titles
+      `Run command?` reads its command too.
 
 ## Palettes and dialogs
 

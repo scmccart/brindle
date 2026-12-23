@@ -5,6 +5,7 @@
 use gpui::SharedString;
 
 use crate::agent::close::AgentBusy;
+use crate::agent::asked::{self, Says};
 use crate::agent::transcript::{
     Activity, AgentState, AgentTurn, BackgroundTask, Entry, EntryId, TaskKind, TaskState, ToolKind, TurnState, status_of,
 };
@@ -112,6 +113,39 @@ pub fn notice_title(profile: &str, zone_title: &str, state: State, asking: Askin
     title
 }
 
+/// The most characters of a command a notification shows, `…` included.
+const NOTICE_COMMAND: usize = 200;
+
+/// What a permission notification says is asked (OpenSpec change
+/// `agents-permission-command`): the request's `title`, then the command it
+/// doesn't hold, on one line with its breaks as `↵`, and the directory that
+/// isn't the session's. Nothing in it hides or reorders the rest
+/// ([`asked::written_out`]).
+fn asked_line(title: &str, says: &Says, directory: Option<&str>, parameters: bool) -> String {
+    let mut line = asked::written_out(title);
+    match says {
+        Says::Command { text, cut } => {
+            let text = text.trim().replace("\r\n", "\n").replace('\n', " ↵ ");
+            line.push_str(" — ");
+            if *cut || text.chars().count() > NOTICE_COMMAND {
+                line.extend(text.chars().take(NOTICE_COMMAND - 1));
+                line.push('…');
+            } else {
+                line.push_str(&text);
+            }
+        }
+        Says::Unread => line.push_str(" (Brindle can't tell which command)"),
+        Says::Shown | Says::NoCommand | Says::NoDetails => {}
+    }
+    if let Some(directory) = directory {
+        line.push_str(&format!(" (in {directory})"));
+    }
+    if parameters {
+        line.push_str(" (with other parameters)");
+    }
+    line
+}
+
 /// A permission notification's body (decision 6): the request's title,
 /// after its tool call's kind word and a colon when `kind` has one; then,
 /// on a second line, the options' names in the row's order joined by
@@ -129,11 +163,12 @@ pub fn permission_body(title: &str, kind: Option<ToolKind>, options: &[Permissio
 }
 
 /// A subagent's request's notification body: [`permission_body`] of its
-/// title, which names the subagent, with its call's kind and its options.
+/// title, which names the subagent, and what it asks ([`asked_line`]), with
+/// its call's kind and its options.
 fn ask_body(row: &AskRow, more: usize) -> String {
     match &row.block.body {
-        BlockBody::Permission { title, options, call, .. } => {
-            permission_body(title, call.map(|(kind, _)| kind), options, more)
+        BlockBody::Permission { title, options, call, says, directory, parameters, .. } => {
+            permission_body(&asked_line(title, says, directory.as_deref(), *parameters), call.map(|(kind, _)| kind), options, more)
         }
         BlockBody::UserText { .. }
         | BlockBody::AgentPart { .. }
@@ -416,10 +451,15 @@ impl ChatModel {
     /// zone still holds that call, and how many others wait; `Waiting for
     /// permission` when none is pending.
     fn pending_body(&self) -> String {
-        let latest = self.list.facts().pending.keys().next_back().and_then(|id| match self.held(*id) {
+        let latest = self.list.facts().pending.iter().next_back().and_then(|(id, pending)| match self.held(*id) {
             // The request shows its description (`agents-air-extensions`);
             // the notification keeps the title.
-            Some(Entry::Permission { call, title, options, outcome: None, description: _ }) => Some((call, title.as_str(), options.as_slice())),
+            Some(Entry::Permission { call, title, asks, options, outcome: None, description: _ }) => {
+                let tool = pending.tool.and_then(|tool| self.held(tool));
+                let request = asked::request(title, asks.as_ref(), tool);
+                let line = asked_line(title, &request.says, request.directory.as_deref(), request.parameters);
+                Some((call, line, options.as_slice()))
+            }
             Some(
                 Entry::Permission { outcome: Some(_), .. }
                 | Entry::Question { .. }
@@ -435,7 +475,7 @@ impl ChatModel {
         });
         let Some((call, title, options)) = latest else { return "Waiting for permission".into() };
         let kind = call.as_deref().and_then(|call| self.tool_kind(call));
-        permission_body(title, kind, &buttons(options), self.list.facts().asks() - 1)
+        permission_body(&title, kind, &buttons(options), self.list.facts().asks() - 1)
     }
 
     /// The kind of tool call `call`, while the zone holds its entry.
@@ -476,7 +516,7 @@ impl ChatModel {
 
 #[cfg(test)]
 mod tests {
-    use crate::agent::transcript::{Event, PermissionKind, PermissionOutcome, StopReason, ToolStatus};
+    use crate::agent::transcript::{Asked, AskedCommand, AskedDir, AskedRun, Event, PermissionKind, PermissionOutcome, StopReason, ToolStatus};
 
     use super::super::harness::*;
     use super::super::*;
@@ -609,6 +649,7 @@ mod tests {
             call: None,
             title: "Run cargo test?".into(),
             description: None,
+            asks: None,
             options: vec![
                 option("allow-always", "Always allow", PermissionKind::AllowAlways),
                 option("allow-once", "Allow once", PermissionKind::AllowOnce),
@@ -870,6 +911,7 @@ mod tests {
                     call: Some(call.into()),
                     title: title.into(),
                     description: None,
+                    asks: None,
                     options: vec![
                         option("allow-once", "Allow once", PermissionKind::AllowOnce),
                         option("reject-once", "Reject", PermissionKind::RejectOnce),
@@ -889,6 +931,51 @@ mod tests {
             two.feed(&[turn(TurnState::Blocked), asking(3, "call_2", "Write a.txt"), asking(4, "call_9", "Run it")]);
         // The later names a call the zone doesn't hold: no kind word.
         assert_eq!(absorbed.notice.unwrap().body, "Run it\nReject · Allow once · +1 more");
+
+        // `agents-permission-command`: a command the title doesn't hold
+        // follows it on the one line, cut past 200 characters, with its
+        // directory; nothing in it reorders the line.
+        for (text, cwd, line) in [
+            ("npm publish".to_string(), None, "Command: Run command? — npm publish".to_string()),
+            ("make\nmake\u{202e} install".into(), Some("/srv/app"), "Command: Run command? — make ↵ make⟨U+202E⟩ install (in /srv/app)".into()),
+            ("x".repeat(300), None, format!("Command: Run command? — {}…", "x".repeat(199))),
+        ] {
+            let Event::Added { id, entry: Entry::Permission { call, title, description, options, outcome, .. } } =
+                asking(3, "call_2", "Run command?")
+            else {
+                unreachable!()
+            };
+            let cwd = cwd.map(|path| AskedDir { path: path.to_string(), session: false });
+            let asks = Some(Asked { run: Some(AskedRun::Command(AskedCommand { text, cwd, cut: false })), input: None });
+            let entry = Entry::Permission { call, title, description, asks, options, outcome };
+            let mut zone = Zone::ready();
+            zone.feed(&[added(1, user("hi")), turn(TurnState::Working), tool("call_2", ToolKind::Execute)]);
+            let absorbed = zone.feed(&[turn(TurnState::Blocked), Event::Added { id, entry }]);
+            assert_eq!(absorbed.notice.unwrap().body, format!("{line}\nReject · Allow once"));
+        }
+        // The security review's 1 and 4: other parameters, and a command
+        // that is there but can't be read, are said too.
+        for (input, command, line) in [
+            (r#"{"command": "cargo test", "sandbox": "off"}"#, Some("cargo test"), "Command: cargo test (with other parameters)"),
+            (r#"{"command": ["cargo", "test"]}"#, None, "Command: cargo test (Brindle can't tell which command)"),
+        ] {
+            let mut call = tool("call_2", ToolKind::Execute);
+            if let Event::Added { entry: Entry::Tool { input: own, .. }, .. } = &mut call {
+                *own = Some(input.into());
+            }
+            let mut ask = asking(3, "call_2", "cargo test");
+            if let Event::Added { entry: Entry::Permission { asks, .. }, .. } = &mut ask {
+                let run = match command {
+                    Some(text) => AskedRun::Command(AskedCommand { text: text.into(), cwd: None, cut: false }),
+                    None => AskedRun::Unread,
+                };
+                *asks = Some(Asked { run: Some(run), input: Some(input.into()) });
+            }
+            let mut zone = Zone::ready();
+            zone.feed(&[added(1, user("hi")), turn(TurnState::Working), call]);
+            let absorbed = zone.feed(&[turn(TurnState::Blocked), ask]);
+            assert_eq!(absorbed.notice.unwrap().body, format!("{line}\nReject · Allow once"));
+        }
 
         let mut none = Zone::ready();
         none.feed(&[turn(TurnState::Working)]);
@@ -914,6 +1001,7 @@ mod tests {
                 call: Some("c1".into()),
                 title: title.into(),
                 description: None,
+                asks: None,
                 options: vec![PermissionOption { id: "allow".into(), name: "Allow".into(), kind: PermissionKind::AllowOnce }],
                 outcome: None,
             },
@@ -949,6 +1037,35 @@ mod tests {
         assert_eq!(body, "Explore asks: npm test\nAllow", "the other names its own subagent, none more");
         zone.feed(&[settled(1, 3)]);
         assert_eq!(zone.model.shown_status(), Some(State::Done));
+    }
+
+    /// OpenSpec change `agents-permission-command`: a subagent's request in
+    /// the main conversation says its command, directory and other
+    /// parameters in the notification and the dump, as its own does.
+    #[test]
+    fn a_subagents_ask_says_its_command() {
+        use crate::agent::transcript::{Asked, AskedCommand, AskedDir, AskedRun};
+        let mut zone = Zone::ready();
+        let mut event = asked(1, 3, "Run command?");
+        let Event::Asked(ask) = &mut event else { unreachable!() };
+        let Entry::Permission { asks, .. } = &mut ask.request else { unreachable!() };
+        let command = AskedCommand { text: "npm publish".into(), cwd: Some(AskedDir { path: "/srv/app".into(), session: false }), cut: false };
+        let input = Some(r#"{"command": "npm publish", "force": true}"#.into());
+        *asks = Some(Asked { run: Some(AskedRun::Command(command)), input });
+        let Entry::Tool { call, title, status, .. } = in_progress("c1", Vec::new()) else { unreachable!() };
+        ask.call = Some(Entry::tool(call, title, ToolKind::Execute, status));
+        let notice = zone.feed(&[added(1, user("go")), subagent(1, "Explore"), event]).notice.expect("it notifies");
+        assert_eq!(
+            notice.body,
+            "Command: Explore asks to run Run command? \u{2014} npm publish (in /srv/app) (with other parameters)\nAllow"
+        );
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let line = dump.lines().find(|line| line.starts_with("--- ask ")).expect("its line");
+        assert_eq!(
+            line,
+            "--- ask thread=1 entry=3 title=\"Explore asks to run Run command?\" options=[\"Allow\"] detail=3 \
+             command=\"npm publish\" cwd=\"/srv/app\" parameters=yes"
+        );
     }
 
     /// 4.3: two subagents' requests with the same entry number are two rows
@@ -991,8 +1108,8 @@ mod tests {
         assert_eq!(
             asks,
             [
-                r#"--- ask thread=2 entry=3 title="Plan asks: rm -r build" options=["Allow"]"#,
-                r#"--- ask thread=1 entry=3 title="Explore asks: npm test" options=["Allow"]"#,
+                r#"--- ask thread=2 entry=3 title="Plan asks: rm -r build" options=["Allow"] detail=1 details=none"#,
+                r#"--- ask thread=1 entry=3 title="Explore asks: npm test" options=["Allow"] detail=1 details=none"#,
             ]
         );
         // Answering one, only a person's press (the entry point is the

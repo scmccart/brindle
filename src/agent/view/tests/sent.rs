@@ -421,9 +421,9 @@ fn a_call_brindle_allowed_says_so_and_asks_nothing() {
     f.feed(&[ready(), added(1, user("go")), working()]);
     f.feed(&[added(2, Entry::tool("call_1".into(), "brindle: send_files".into(), ToolKind::Other, ToolStatus::InProgress))]);
     // The server adds it answered already, so no window ever sees it wait.
-    let Entry::Permission { call, title, description, options, .. } = permission() else { unreachable!() };
+    let Entry::Permission { call, title, description, asks, options, .. } = permission() else { unreachable!() };
     let outcome = Some(PermissionOutcome::AllowedByBrindle { option: "allow-once".into() });
-    f.feed(&[added(3, Entry::Permission { call, title, description, options, outcome })]);
+    f.feed(&[added(3, Entry::Permission { call, title, description, asks, options, outcome })]);
     assert_eq!(lines(&mut f), ["brindle: send_files|Brindle allowed send_files"], "on the call's line");
     assert_eq!(requests(&mut f), 0, "no request row");
     assert!(f.cx.debug_bounds("confirmation-destructive").is_none(), "no alert");

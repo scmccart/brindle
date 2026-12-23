@@ -1,0 +1,1 @@
+{"entry":{"asks":{"input":"[\n  \"ls\"\n]","run":{"is":"unread"}},"call":"call_1","options":[{"id":"allow-once","kind":"allow_once","name":"Allow"}],"title":"Run command?","type":"permission"},"event":"added","id":5}

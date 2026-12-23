@@ -1,6 +1,7 @@
 //! The zone's dump lines (`--dump-screen-after`).
 
 use crate::agent::login::MethodOffer;
+use crate::agent::asked::Says;
 use crate::agent::tool;
 use crate::agent::transcript::{
     AgentState, Attachment, CompactionStatus, CompactionTrigger, Conversation, DiffLine, Entry, EntryId, Exit, FailureCategory, FileOp,
@@ -1145,13 +1146,14 @@ impl ChatModel {
             menu_lines(&mut out, "tasks", &self.tasks_menu());
         }
         // A subagent's pending requests the main conversation shows,
-        // oldest first (decision 4), with the title it draws.
+        // oldest first (decision 4), with the title it draws and what it
+        // says it approves.
         for row in self.threads.ask_rows() {
             if let BlockBody::Permission { title, options, .. } = &row.block.body {
                 let words: Vec<&str> = options.iter().map(|option| option.name.as_ref()).collect();
                 out.push_str(&format!(
-                    "--- ask thread={} entry={} title={:?} options={words:?}\n",
-                    row.thread.0, row.entry.0, title.as_ref() as &str
+                    "--- ask thread={} entry={} title={:?} options={words:?}{}\n",
+                    row.thread.0, row.entry.0, title.as_ref() as &str, asked_words(&row.block.body)
                 ));
             }
         }
@@ -1256,7 +1258,7 @@ impl ChatModel {
                     content.len()
                 )
             }
-            Entry::Permission { call, title, options, outcome, description } => {
+            Entry::Permission { call, title, options, outcome, description, asks: _ } => {
                 let call = call.as_ref().map(|call| format!(" call={call:?}")).unwrap_or_default();
                 // The agent's order, not the row's (the spec's "Debug hooks
                 // in an agent zone").
@@ -1269,10 +1271,9 @@ impl ChatModel {
                 };
                 // The parts of its tool call's detail shown with it, only
                 // when there are some (decision 12).
-                let shown = match list.own_block(id).map(|(_, body)| body) {
-                    Some(BlockBody::Permission { detail, .. }) if !detail.is_empty() => format!(" detail={}", detail.len()),
-                    Some(_) | None => String::new(),
-                };
+                // The command, or what is missing, only as the row says it
+                // (`agents-permission-command`).
+                let shown = list.own_block(id).map(|(_, body)| asked_words(body)).unwrap_or_default();
                 // The agent's description of it (`agents-air-extensions`).
                 let description = description.as_ref().map(|d| format!(" description={d:?}")).unwrap_or_default();
                 format!("permission{call} options={} outcome={outcome}{shown}{description} {title:?}", options.join("|"))
@@ -1344,6 +1345,27 @@ impl ChatModel {
             }
         }
     }
+}
+
+/// What a pending request's `body` says it approves, after its line's
+/// options: the count of its detail's parts, then the command, or what is
+/// missing, the directory that isn't the session's, and whether there are
+/// other parameters, only as the row says it (`agents-permission-command`).
+fn asked_words(body: &BlockBody) -> String {
+    let BlockBody::Permission { detail, says, directory, parameters, .. } = body else { return String::new() };
+    if detail.is_empty() {
+        return String::new();
+    }
+    let says = match says {
+        Says::Shown => String::new(),
+        Says::Command { text, cut } => format!(" command={:?}{}", text.as_ref(), if *cut { " cut=yes" } else { "" }),
+        Says::Unread => " command=unread".into(),
+        Says::NoCommand => " command=none".into(),
+        Says::NoDetails => " details=none".into(),
+    };
+    let cwd = directory.as_ref().map(|cwd| format!(" cwd={:?}", cwd.as_ref())).unwrap_or_default();
+    let parameters = if *parameters { " parameters=yes" } else { "" };
+    format!(" detail={}{says}{cwd}{parameters}", detail.len())
 }
 
 fn severity_word(severity: Severity) -> &'static str {
@@ -1615,7 +1637,7 @@ mod tests {
 --- entry 3 thought open=false \"Considering\"
 --- block entry=3 part=0 kind=paragraph \"Considering\"
 --- entry 4 tool call=\"call_1\" kind=read status=completed open=none items=0 \"Read main.rs\"
---- entry 5 permission call=\"call_2\" options=reject-once:\"Reject\"|allow-once:\"Allow once\" outcome=pending \"Run cargo test?\"
+--- entry 5 permission call=\"call_2\" options=reject-once:\"Reject\"|allow-once:\"Allow once\" outcome=pending detail=1 details=none \"Run cargo test?\"
 --- entry 6 notice level=warn \"1 line was not an ACP message\"
 --- working \"Working…\"
 --- queued waiting \"next\"
@@ -2466,7 +2488,7 @@ mod tests {
             took_ms: Some(5_300),
         };
         let Entry::Permission { call, title, options, outcome, .. } = permission("npm test") else { unreachable!() };
-        let asked = Entry::Permission { call, title, description: Some("Reason: verify".into()), options, outcome };
+        let asked = Entry::Permission { call, title, description: Some("Reason: verify".into()), asks: None, options, outcome };
         let commands = vec![
             SlashCommand { name: "compact".into(), description: "Free up context".into(), hint: None, skill: None, sets: None, prefix: false },
             SlashCommand {
@@ -2644,9 +2666,9 @@ mod tests {
         ];
         for (outcome, allowed) in outcomes {
             let mut zone = Zone::ready();
-            let Entry::Permission { call, title, description, options, .. } = permission("Send files") else { unreachable!() };
+            let Entry::Permission { call, title, description, asks, options, .. } = permission("Send files") else { unreachable!() };
             zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, in_progress("call_2", Vec::new()))]);
-            zone.feed(&[added(3, Entry::Permission { call, title, description, options, outcome: None })]);
+            zone.feed(&[added(3, Entry::Permission { call, title, description, asks, options, outcome: None })]);
             if let Some(outcome) = outcome {
                 zone.feed(&[Event::Answered { id: EntryId(3), outcome }]);
             }

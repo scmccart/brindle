@@ -45,6 +45,10 @@ pub mod table_copy;
 // A tool call's detail, summary, copy text and open state.
 pub mod tool;
 
+// What a pending permission request shows of what it approves
+// (`agents-permission-command`).
+pub mod asked;
+
 // The chat model and the protocol gate.
 pub mod model;
 

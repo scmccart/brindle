@@ -1909,7 +1909,7 @@ mod tests {
                 }
                 "ask" => {
                     let title = "Write a file".to_string();
-                    let permission = Entry::Permission { call: Some("call_1".into()), title, description: None, options: Vec::new(), outcome: None };
+                    let permission = Entry::Permission { call: Some("call_1".into()), title, description: None, asks: None, options: Vec::new(), outcome: None };
                     events.push(self.added(permission));
                     events.push(Event::Turn { state: TurnState::Blocked });
                 }

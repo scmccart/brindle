@@ -1158,7 +1158,7 @@ pub fn quit_restore(ctx: &Ctx) -> Result<Outcome> {
         entries.len() == 3
             && entries[0] == "user \"one\""
             && entries[1].starts_with("tool call=\"call_1\"")
-            && entries[2].ends_with("outcome=pending \"Write a file\""),
+            && entries[2].ends_with("outcome=pending detail=1 details=none \"Write a file\""),
         "entries: {entries:?}"
     );
     ensure!(prompts_sent(&received)? == ["one"], "sent: {:?}", prompts_sent(&received)?);

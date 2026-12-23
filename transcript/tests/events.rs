@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::Once;
 
 use brindle_transcript::{
-    AgentState, StartStage, Attachment, Citation, OptionDefault, AttachmentId, ImageType, ContextUsage, Continuation, Conversation, DiffLine, Entry, EntryId, Event, Exit, FileChange,
+    AgentState, Asked, AskedCommand, AskedDir, AskedRun, StartStage, Attachment, Citation, OptionDefault, AttachmentId, ImageType, ContextUsage, Continuation, Conversation, DiffLine, Entry, EntryId, Event, Exit, FileChange,
     FileOp, HoldReason, Hunk, Location, LoginKind, LoginMethod, NoticeLevel, NoticeWeight, OptionCategory,
     ItemStatus, OptionChoice, OptionControl, Output, PermissionKind, PermissionOption,
     PermissionOutcome, Plan, PlanBody, PlanItem, Priority, SendingHow, SessionOption, SlashCommand, Slot, StopReason, ToolItem, ToolKind, ToolStatus, TurnState,
@@ -135,6 +135,7 @@ forms!(notice_weight_form, NOTICE_WEIGHT_FORMS, NoticeWeight, "NoticeWeight::": 
 forms!(permission_kind_form, PERMISSION_KIND_FORMS, PermissionKind, "PermissionKind::":
     AllowOnce, AllowAlways, RejectOnce, RejectAlways);
 forms!(outcome_form, OUTCOME_FORMS, PermissionOutcome, "PermissionOutcome::": Selected, Cancelled, AllowedByBrindle);
+forms!(asked_run_form, ASKED_RUN_FORMS, AskedRun, "AskedRun::": Command, Unread, Missing);
 forms!(slot_form, SLOT_FORMS, Slot, "Slot::": Empty, Waiting, Held, Sending);
 forms!(sending_form, SENDING_FORMS, SendingHow, "SendingHow::": Steering, Stopping);
 forms!(hold_form, HOLD_FORMS, HoldReason, "HoldReason::":
@@ -172,6 +173,7 @@ fn expected_forms() -> Vec<&'static str> {
         NOTICE_WEIGHT_FORMS,
         PERMISSION_KIND_FORMS,
         OUTCOME_FORMS,
+        ASKED_RUN_FORMS,
         SLOT_FORMS,
         SENDING_FORMS,
         HOLD_FORMS,
@@ -302,8 +304,9 @@ fn entry_forms(entry: &Entry, forms: &mut Vec<&'static str>) {
         Entry::Failure(failure) => failure_forms(failure, forms),
         Entry::Compaction { status, facts, .. } => compaction_forms(status, facts, forms),
         Entry::Permission {
-            options, outcome, ..
+            options, outcome, asks, ..
         } => {
+            forms.extend(asks.iter().filter_map(|asks| asks.run.as_ref()).map(asked_run_form));
             forms.extend(
                 options
                     .iter()
@@ -602,6 +605,25 @@ fn option(id: &str, name: &str, kind: PermissionKind) -> PermissionOption {
     }
 }
 
+/// A permission request that asked `asks`.
+fn asking(asks: Asked) -> Event {
+    added(
+        5,
+        Entry::Permission {
+            call: Some("call_1".into()),
+            title: "Run command?".into(),
+            description: None,
+            asks: Some(asks),
+            options: vec![PermissionOption {
+                id: "allow-once".into(),
+                name: "Allow".into(),
+                kind: PermissionKind::AllowOnce,
+            }],
+            outcome: None,
+        },
+    )
+}
+
 /// Every fixture: its name and its event.
 fn fixtures() -> Vec<(&'static str, Event)> {
     vec![
@@ -703,6 +725,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                     call: Some("call_1".into()),
                     title: "Write notes.md".into(),
                     description: None,
+                    asks: None,
                     options: vec![
                         option("allow-once", "Allow", PermissionKind::AllowOnce),
                         option("allow-always", "Always allow", PermissionKind::AllowAlways),
@@ -725,6 +748,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                     call: None,
                     title: "Run make".into(),
                     description: None,
+                    asks: None,
                     options: vec![option("allow-once", "Allow", PermissionKind::AllowOnce)],
                     outcome: Some(PermissionOutcome::Selected {
                         option: "allow-once".into(),
@@ -2104,10 +2128,62 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                     call: Some("call_1".into()),
                     title: "Ready to code?".into(),
                     description: Some("Reason: Needed to verify the change.".into()),
+                    asks: None,
                     options: vec![option("allow-once", "Allow", PermissionKind::AllowOnce)],
                     outcome: None,
                 },
             ),
+        ),
+        // What a request asked (`agents-permission-command`): each form of
+        // what it runs, the command with and without its optional fields.
+        (
+            "added-permission-asks-command",
+            asking(Asked {
+                run: Some(AskedRun::Command(AskedCommand {
+                    text: "npm publish".into(),
+                    cwd: Some(AskedDir {
+                        path: "/srv/app".into(),
+                        session: false,
+                    }),
+                    cut: false,
+                })),
+                input: Some("{\n  \"command\": \"npm publish\",\n  \"cwd\": \"/srv/app\"\n}".into()),
+            }),
+        ),
+        (
+            "added-permission-asks-command-cut",
+            asking(Asked {
+                run: Some(AskedRun::Command(AskedCommand {
+                    text: "make all\nmake install".into(),
+                    cwd: Some(AskedDir {
+                        path: "/home/u/src".into(),
+                        session: true,
+                    }),
+                    cut: true,
+                })),
+                input: None,
+            }),
+        ),
+        (
+            "added-permission-asks-unread",
+            asking(Asked {
+                run: Some(AskedRun::Unread),
+                input: Some("[\n  \"ls\"\n]".into()),
+            }),
+        ),
+        (
+            "added-permission-asks-missing",
+            asking(Asked {
+                run: Some(AskedRun::Missing),
+                input: None,
+            }),
+        ),
+        (
+            "added-permission-asks-input",
+            asking(Asked {
+                run: None,
+                input: Some("{\n  \"url\": \"https://e.example\"\n}".into()),
+            }),
         ),
         (
             "added-tool-hint-command",
@@ -2468,6 +2544,7 @@ fn asked_permission() -> Entry {
         call: Some("toolu_1".into()),
         title: "npm test".into(),
         description: None,
+        asks: None,
         options: vec![PermissionOption {
             id: "allow".into(),
             name: "Allow once".into(),

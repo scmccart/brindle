@@ -3256,6 +3256,7 @@ mod tests {
             call: None,
             title: "Run cargo test?".into(),
             description: None,
+            asks: None,
             options: vec![
                 option("reject-once", "Reject", PermissionKind::RejectOnce),
                 option("allow-once", "Allow once", PermissionKind::AllowOnce),

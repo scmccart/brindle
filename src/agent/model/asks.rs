@@ -1,8 +1,9 @@
 //! A subagent's pending permission request as the main conversation draws it
 //! (OpenSpec change `agents-breadcrumb-menus`, decision 4): the request's
-//! block, titled with the subagent's name, with its tool call's detail
-//! inside it as the subagent's own conversation would show it, and the
-//! texts its copy buttons copy. Built once when the main transcript's asks
+//! block, titled with the subagent's name, saying what it approves exactly
+//! as the subagent's own conversation does ([`asked::request`], OpenSpec
+//! change `agents-permission-command`), and the texts its copy buttons
+//! copy. Built once when the main transcript's asks
 //! are absorbed, outside the lock, so drawing builds nothing (`process
 //! R14`).
 //!
@@ -13,6 +14,7 @@ use std::sync::Arc;
 use brindle_ui::{Inline, RichBlock};
 use gpui::SharedString;
 
+use crate::agent::asked::{self, Says};
 use crate::agent::markdown;
 use crate::agent::tool::{self, DetailPart};
 use crate::agent::transcript::{Ask, Child, Entry, EntryId, ThreadId, ToolItem, ToolKind};
@@ -57,8 +59,9 @@ impl AskRow {
 
 /// The request's title (decision 4): the subagent named, then what it asks:
 /// `Explore asks to run npm test` for a command, `Plan asks: Edit src/a.rs`
-/// for anything else.
+/// for anything else. Both are the agent's words, written out.
 pub fn ask_title(name: &str, title: &str, kind: Option<ToolKind>) -> String {
+    let (name, title) = (asked::written_out(name), asked::written_out(title));
     let title = title.trim();
     match kind {
         Some(ToolKind::Execute) if !title.is_empty() => format!("{name} asks to run {title}"),
@@ -96,7 +99,7 @@ pub fn ask_rows(children: &[Child], asks: &[Ask], before: (&[Ask], Vec<AskRow>))
 /// The row of `ask`, of the subagent called `name`, with `old` the row it
 /// had; `None` for a request that is answered.
 fn ask_row(name: &str, ask: &Ask, old: Option<&AskRow>) -> Option<AskRow> {
-    let Entry::Permission { title, options, outcome: None, description, .. } = &ask.request else { return None };
+    let Entry::Permission { title, options, outcome: None, description, asks, call: named } = &ask.request else { return None };
     let call = ask.call.as_ref();
     let kind = match call {
         Some(Entry::Tool { kind, .. }) => Some(*kind),
@@ -104,16 +107,17 @@ fn ask_row(name: &str, ask: &Ask, old: Option<&AskRow>) -> Option<AskRow> {
     };
     let review = call.is_some_and(|call| tool::review(call).is_some());
     let summary = call.and_then(|call| tool::review(call).as_ref().map(tool::review_words).or_else(|| tool::summary(call)));
-    let mut detail: Vec<ShownPart> = call.map(|call| shown(ask.entry, call)).unwrap_or_default();
-    // A request that names a call whose entry isn't held says so, rather
-    // than show nothing.
-    if call.is_none() && request_names_call(&ask.request) {
-        detail.push(ShownPart {
-            entry: ask.entry,
-            part: DetailPart::Mark { text: SharedString::from(CALL_GONE) },
-            text: Arc::from([]),
-        });
+    let mut request = asked::request(title, asks.as_ref(), call);
+    // A request that names a call whose entry isn't held says so: there may
+    // be details beyond its title.
+    if call.is_none() && named.is_some() {
+        if request.says == Says::NoDetails {
+            request.parts.clear();
+        }
+        request.parts.push(DetailPart::Mark { text: SharedString::from(CALL_GONE) });
     }
+    let detail = shown(ask.entry, call, request.parts);
+    let spoken = asked::spoken(detail.iter().map(|shown| &shown.part)).map(Into::into);
     let copies = call.map(copies).unwrap_or_default();
     let block = Block {
         entry: ask.entry,
@@ -122,10 +126,14 @@ fn ask_row(name: &str, ask: &Ask, old: Option<&AskRow>) -> Option<AskRow> {
         last: true,
         body: BlockBody::Permission {
             title: ask_title(name, title, kind).into(),
-            description: permission_description(description.as_deref(), summary.as_ref()),
+            description: permission_description(description.as_deref(), summary.as_ref()).map(|words| asked::written_out(&words).into()),
             options: buttons(options),
             outcome: None,
             detail: detail.into(),
+            says: request.says,
+            directory: request.directory,
+            parameters: request.parameters,
+            spoken,
             shows: None,
             call: kind.map(|kind| (kind, review)),
         },
@@ -139,29 +147,12 @@ fn ask_row(name: &str, ask: &Ask, old: Option<&AskRow>) -> Option<AskRow> {
     Some(AskRow { thread: ask.thread, entry: ask.entry, name: name.to_string(), block, copies, rev })
 }
 
-/// Whether the request names a tool call.
-fn request_names_call(request: &Entry) -> bool {
-    match request {
-        Entry::Permission { call, .. } => call.is_some(),
-        Entry::User { .. }
-        | Entry::Agent { .. }
-        | Entry::Thought { .. }
-        | Entry::Relayed { .. }
-        | Entry::Tool { .. }
-        | Entry::Question { .. }
-        | Entry::Notice { .. }
-        | Entry::Failure(_)
-        | Entry::Sent { .. }
-        | Entry::Compaction { .. } => false,
-    }
-}
-
-/// `call`'s detail parts as a pending request shows them, its text items
-/// rendered, each part's entry the request's `id`.
-fn shown(id: EntryId, call: &Entry) -> Vec<ShownPart> {
+/// `parts` of request `id` about `call`, its text items rendered.
+fn shown(id: EntryId, call: Option<&Entry>, parts: Vec<DetailPart>) -> Vec<ShownPart> {
     let items: &[ToolItem] = match call {
-        Entry::Tool { content, .. } => content,
-        Entry::User { .. }
+        None => &[],
+        Some(Entry::Tool { content, .. }) => content,
+        Some(Entry::User { .. }
         | Entry::Agent { .. }
         | Entry::Thought { .. }
         | Entry::Relayed { .. }
@@ -170,9 +161,9 @@ fn shown(id: EntryId, call: &Entry) -> Vec<ShownPart> {
         | Entry::Notice { .. }
         | Entry::Failure(_)
         | Entry::Sent { .. }
-        | Entry::Compaction { .. } => &[],
+        | Entry::Compaction { .. }) => &[],
     };
-    tool::detail(call)
+    parts
         .into_iter()
         .map(|part| {
             let text: Rich = match &part {
@@ -234,7 +225,11 @@ pub(super) fn rendered(before: &[AskRow], now: &[AskRow]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::transcript::{ChildState, PermissionKind, PermissionOption, ToolStatus};
+    use crate::agent::asked;
+    use crate::agent::model::harness::{Zone, added, diff_item, own};
+    use crate::agent::transcript::{
+        Asked, AskedCommand, AskedDir, AskedRun, ChildState, Location, Output, PermissionKind, PermissionOption, ToolStatus,
+    };
 
     fn child(thread: u32, name: &str) -> Child {
         Child { thread: ThreadId(thread), parent: None, name: name.into(), task: String::new(), call: None, state: ChildState::Blocked }
@@ -250,6 +245,7 @@ mod tests {
             ],
             outcome: None,
             description: None,
+            asks: None,
         }
     }
 
@@ -309,6 +305,15 @@ mod tests {
         let rows = ask_rows(&[child(1, "Explore")], &[ask(1, 4, None)], (&[], Vec::new()));
         let BlockBody::Permission { detail, .. } = &rows[0].block.body else { panic!() };
         assert!(matches!(detail.as_ref(), [ShownPart { part: DetailPart::Mark { text }, .. }] if text.as_ref() == CALL_GONE), "{detail:?}");
+        // The command is the request's own, so it shows all the same.
+        let mut asked = ask(1, 4, None);
+        let Entry::Permission { title, asks, .. } = &mut asked.request else { panic!() };
+        *title = "Run command?".into();
+        let run = Some(AskedRun::Command(AskedCommand { text: "npm publish".into(), cwd: None, cut: false }));
+        *asks = Some(Asked { run, input: None });
+        let rows = ask_rows(&[child(1, "Explore")], &[asked], (&[], Vec::new()));
+        let BlockBody::Permission { spoken, .. } = &rows[0].block.body else { panic!() };
+        assert_eq!(spoken.as_deref(), Some(format!("npm publish\n{CALL_GONE}").as_str()));
     }
 
     /// An answered request, and one whose subagent the session doesn't hold,
@@ -324,11 +329,142 @@ mod tests {
         assert!(ask_rows(&[], &[answered], (&[], Vec::new())).is_empty());
     }
 
+    /// The rows of request `asked` of call `call`: the one of the
+    /// conversation that asked, a subagent's own as the main one's, and the
+    /// one the main conversation has of subagent `Explore`'s.
+    fn both_rows(asked: &Entry, call: Option<&Entry>) -> [BlockBody; 2] {
+        let mut zone = Zone::ready();
+        zone.feed(&call.map(|call| added(1, call.clone())).into_iter().chain([added(2, asked.clone())]).collect::<Vec<_>>());
+        let ask = Ask { thread: ThreadId(1), entry: EntryId(2), request: asked.clone(), call: call.cloned() };
+        let mut rows = ask_rows(&[child(1, "Explore")], &[ask], (&[], Vec::new()));
+        [own(&zone.model, 2).clone(), rows.remove(0).block.body]
+    }
+
+    /// The main conversation's row says exactly what the subagent's own
+    /// does (OpenSpec change `agents-permission-command`): a terminal's
+    /// command with its directory, a parameter beside a change, a path
+    /// longer than a header, and characters that draw nothing or turn the
+    /// text round them, in every text the row has.
+    #[test]
+    fn a_row_says_exactly_what_the_subagents_own_row_says() {
+        let bad = format!("a\u{202e}b\u{2800}{}c", " ".repeat(200));
+        let long = format!("/w/{}/a.rs", "deep/".repeat(80));
+        let asking = |title: &str, run: Option<AskedRun>, input: Option<serde_json::Value>| {
+            let Entry::Permission { call, options, outcome, .. } = request(Some("c1")) else { unreachable!() };
+            let asks = Some(Asked { run, input: input.map(|input| input.to_string()) });
+            Entry::Permission { call, title: title.into(), description: None, asks, options, outcome }
+        };
+        let command = |text: &str, cwd: &str| {
+            Some(AskedRun::Command(AskedCommand { text: text.into(), cwd: Some(AskedDir { path: cwd.into(), session: false }), cut: false }))
+        };
+        let holding = |kind, title: &str, items: Vec<ToolItem>, raw: Option<serde_json::Value>| {
+            let mut call = tool_call("c1", kind, title);
+            if let Entry::Tool { content, input, .. } = &mut call {
+                *content = items;
+                *input = raw.map(|raw| raw.to_string());
+            }
+            call
+        };
+        let hidden = serde_json::json!({"file_path": "/w/a", "command": "rm -rf x", "force": true});
+        let pathed = serde_json::json!({"file_path": long, "new_string": "x"});
+        let mut unseen = asking(&bad, command(&format!("{bad}!"), &bad), Some(serde_json::json!({ "command": bad, "to": bad })));
+        if let Entry::Permission { description, options, .. } = &mut unseen {
+            *description = Some(bad.clone());
+            options[0].name = bad.clone();
+        }
+        let mut unseen_call = holding(
+            ToolKind::Execute,
+            &format!("{bad}\nmore"),
+            vec![diff_item(&bad), ToolItem::Output(Output { command: Some(bad.clone()), text: bad.as_str().into(), ..Output::default() }), ToolItem::Text { text: bad.clone(), cut: false }],
+            None,
+        );
+        if let Entry::Tool { locations, .. } = &mut unseen_call {
+            *locations = vec![Location { path: bad.clone(), line: None }];
+        }
+        let terminal = holding(ToolKind::Execute, "Terminal", vec![ToolItem::Output(Output::default())], None);
+        let cases = [
+            (asking("Run command?", command("npm publish", "/srv/app"), None), Some(terminal), "npm publish"),
+            (asking("Edit a", None, Some(hidden.clone())), Some(holding(ToolKind::Edit, "Edit a", vec![diff_item("/w/a")], Some(hidden))), "\"force\": true"),
+            (asking("Edit a.rs", None, Some(pathed.clone())), Some(holding(ToolKind::Edit, "Edit a.rs", vec![diff_item(&long)], Some(pathed))), long.as_str()),
+            (unseen, Some(unseen_call), "a\u{27e8}U+202E\u{27e9}b\u{27e8}201 blank characters\u{27e9}c!"),
+            // The input the call has now, beside the one asked about.
+            (
+                asking("Run command?", command("npm test", "/w"), Some(serde_json::json!({"command": "npm test"}))),
+                Some(holding(ToolKind::Execute, "Terminal", Vec::new(), Some(serde_json::json!({"command": "rm -rf x"})))),
+                "rm -rf x",
+            ),
+            (asking("Run command?", Some(AskedRun::Missing), None), Some(holding(ToolKind::Execute, "Run command?", Vec::new(), None)), asked::NO_COMMAND),
+            (asking("Do it", None, None), Some(holding(ToolKind::Other, "Do it", Vec::new(), None)), asked::NO_DETAILS),
+        ];
+        for (asked, call, says) in &cases {
+            let [own, main] = both_rows(asked, call.as_ref());
+            let BlockBody::Permission { title: own_title, .. } = &own else { panic!("{own:?}") };
+            let BlockBody::Permission { title, description, options, detail, spoken, .. } = &main else { panic!("{main:?}") };
+            assert!(title.starts_with("Explore asks") && title.ends_with(own_title.trim()), "{title:?}");
+            // But for the title and whose entry the parts are of.
+            let alike = |body: &BlockBody| {
+                let BlockBody::Permission { description, options, detail, says, directory, parameters, spoken, call, .. } = body.clone() else {
+                    panic!("{body:?}")
+                };
+                let parts: Vec<_> = detail.iter().map(|shown| (shown.part.clone(), shown.text.clone())).collect();
+                (description, options, parts, says, directory, parameters, spoken, call)
+            };
+            assert_eq!(alike(&main), alike(&own), "{asked:?}");
+            let parts: Vec<DetailPart> = detail.iter().map(|shown| shown.part.clone()).collect();
+            let mut drawn = asked::texts(&parts);
+            assert!(drawn.iter().any(|text| text.contains(says)), "{says:?} is not in {drawn:?}");
+            assert!(spoken.as_ref().is_some_and(|spoken| spoken.contains(says)), "{says:?} is not in {spoken:?}");
+            drawn.extend([Some(title), description.as_ref()].into_iter().flatten().map(ToString::to_string));
+            drawn.extend(options.iter().map(|option| option.name.to_string()));
+            for text in drawn {
+                assert_eq!(asked::written_out(&text), text);
+            }
+        }
+    }
+
+    /// The rule of a request's input holds of what each kind of row draws:
+    /// the one in the conversation that asked, and the main conversation's
+    /// of a subagent's.
+    #[test]
+    fn every_field_of_a_requests_input_is_in_both_kinds_of_row() {
+        for kind in 0..2 {
+            asked::tests::every_field_is_in(2_000, |asked, call| {
+                let row = &both_rows(asked, Some(call))[kind];
+                let (Entry::Permission { title: asked, .. }, BlockBody::Permission { title, detail, .. }) = (asked, row) else {
+                    panic!("{row:?}")
+                };
+                assert!(title.trim_end().ends_with(asked::written_out(asked).trim()) || asked.trim().is_empty(), "{title:?}");
+                detail.iter().map(|shown| shown.part.clone()).collect()
+            });
+        }
+    }
+
+    /// A subagent's name is the agent's words too.
+    #[test]
+    fn a_subagents_name_is_written_out() {
+        let rows = ask_rows(&[child(1, "Ex\u{202e}plore")], &[ask(1, 4, None)], (&[], Vec::new()));
+        assert_eq!(permission(&rows[0]).0, "Ex\u{27e8}U+202E\u{27e9}plore asks: npm test");
+    }
+
+    /// What a copy button copies stays the agent's, though the row draws it
+    /// written out.
+    #[test]
+    fn a_copy_is_the_agents_own_text() {
+        let bad = "a\u{202e}b";
+        let mut call = tool_call("c1", ToolKind::Other, "Look");
+        if let Entry::Tool { content, .. } = &mut call {
+            content.push(ToolItem::Text { text: bad.into(), cut: false });
+        }
+        let rows = ask_rows(&[child(1, "Plan")], &[ask(1, 4, Some(call))], (&[], Vec::new()));
+        let BlockBody::Permission { detail, .. } = &rows[0].block.body else { panic!("{:?}", rows[0].block) };
+        assert!(matches!(&detail[0].part, DetailPart::Report { item: 0, code } if code.shown().as_ref() == "a\u{27e8}U+202E\u{27e9}b"), "{detail:?}");
+        assert_eq!(rows[0].copy_text(0), Some(bad));
+    }
+
     /// A diff in the request's call is shown inside the request, as for a
     /// request of the main conversation: the row's detail holds a diff part.
     #[test]
     fn a_diff_in_the_call_is_shown_inside_the_request() {
-        use crate::agent::model::harness::diff_item;
         let mut call = tool_call("c1", ToolKind::Edit, "Edit src/a.rs");
         if let Entry::Tool { content, .. } = &mut call {
             content.push(diff_item("src/a.rs"));

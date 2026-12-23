@@ -2829,6 +2829,7 @@ mod tests {
                 call: Some("c1".into()),
                 title: title.into(),
                 description: None,
+                asks: None,
                 options: vec![PermissionOption {
                     id: "allow".into(),
                     name: "Allow".into(),
