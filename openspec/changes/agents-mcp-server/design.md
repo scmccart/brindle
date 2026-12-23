@@ -328,10 +328,12 @@ An agent may take no `mcpServers`, its user may have turned MCP off or denied th
 
 ### 14. In the zone
 
-A sent-files entry ends a step group's run, as any entry that isn't a step does. It shows the caption, then one row a file: its name, its size, and for one that can't be shown, why.
+A sent-files entry ends a step group's run, as any entry that isn't a step does. It shows the caption, then one row a file: its name and its size, and for one that can't be shown, why.
+
+**A text that may be long is on a line of its own under the name:** a remote's host and path, why a file isn't shown, and what a press found. An Attachment is 16 rem wide at most and never cuts its description, so there such a text left the name no room. The final review measured `report.pdf` at no width at all beside its own size, host, and path. The line is cut with an ellipsis at the conversation's edge, and the tooltip has the whole path. A marker has no node for a screen reader, so the line is given one of its own.
 
 - **An agent on this machine:** a press, or choosing it from the keyboard, shows the file selected in its folder. If it has gone since, the row says so.
-- **An agent on a remote:** the row's description names the host and the path, `~` for the home directory (`agents-remote-home-paths`). It is no link, since its folder isn't on this computer.
+- **An agent on a remote:** the line under the name has the host and the path, `~` for the home directory (`agents-remote-home-paths`). It is no link, since its folder isn't on this computer.
 
 `src/links.rs` gets `show_in_folder`, which answers as `open` does:
 
@@ -348,7 +350,7 @@ A sent-files entry ends a step group's run, as any entry that isn't a step does.
 | Part | Follows | Differences |
 | --- | --- | --- |
 | A sent file's row | Attachment, `sm`, https://ui.shadcn.com/docs/components, with `on_press` where it leads somewhere, and its error state | none |
-| The caption and count | the conversation's own muted text | none |
+| The caption and count, and the line under a file's name | the conversation's own muted text (`Marker`, the line under a name with `truncate`, G18) | none |
 | "Brindle tools" switch and its note | Switch, https://ui.shadcn.com/docs/components/switch, laid out as "Share agent process" | none |
 | "Allowed by Brindle" on the call's line | the tool line's existing description for a chosen option | new words only |
 

@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Sent files in the conversation
-Files an agent sent to the user SHALL show in the conversation where they were sent, outside any step group: a line saying how many, the caption, and for each file a row with its name and its size. A file that can't be shown SHALL have a row with its name and why. While the files of a conversation loaded again are still being looked at, the entry SHALL say so with their names.
+Files an agent sent to the user SHALL show in the conversation where they were sent, outside any step group: a line saying how many, the caption, and for each file a row with its name and its size. A file that can't be shown SHALL have a row with its name, and why on a line under it. What a row says besides the name SHALL take none of the name's room but the size's. While the files of a conversation loaded again are still being looked at, the entry SHALL say so with their names.
 
 #### Scenario: Two files with a caption
 - **WHEN** an agent sends `chart.png` and `report.pdf` with the caption `Before and after`
@@ -19,7 +19,7 @@ Files an agent sent to the user SHALL show in the conversation where they were s
 
 #### Scenario: Gone after a reload
 - **WHEN** a conversation is loaded again, and a file its agent sent is gone
-- **THEN** the file's row shows its name and says that the file isn't there
+- **THEN** the file's row shows its name, and the line under it says that the file isn't there
 
 ### Requirement: Showing a sent file in its folder
 For an agent on the machine Brindle runs on, a sent file's row SHALL be a link. Pressing it, or choosing it from the keyboard, SHALL show the file selected in its folder in the system's file manager, or its folder alone where the file manager can't select. It SHALL NOT open the file, run it, or interpret its contents. When the file can't be shown, its row SHALL say why.
@@ -41,11 +41,11 @@ For an agent on the machine Brindle runs on, a sent file's row SHALL be a link. 
 - **THEN** that program is run with `/p/report.pdf` as its one argument, and `BRINDLE_LINK_OPENER` isn't used
 
 ### Requirement: Where a remote's sent file is
-For an agent on a remote, a sent file's row SHALL name the remote and the file's path there, written as the zone writes directories of that remote, and SHALL NOT be a link.
+For an agent on a remote, a sent file's row SHALL name the remote and the file's path there on a line under the file's name, written as the zone writes directories of that remote, and SHALL NOT be a link.
 
 #### Scenario: On a remote
 - **WHEN** the home directory on `A8` is `/home/u`, and an agent there sent `/home/u/out/report.pdf`
-- **THEN** its row reads `report.pdf` with its size and `A8:~/out/report.pdf`
+- **THEN** its row reads `report.pdf`, whole, with its size, and `A8:~/out/report.pdf` under it
 
 ### Requirement: A permission Brindle answered
 A tool call whose permission Brindle answered itself SHALL show no permission row and SHALL NOT mark the zone or its tab as needing attention. The call's line SHALL say that Brindle allowed it, in place of an option's name.

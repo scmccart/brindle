@@ -15,11 +15,6 @@ use crate::directory_palette;
 
 use super::{ChatModel, Shown, Splice, Which};
 
-/// The most of a remote's path a row's description shows, in characters:
-/// the end of it, since a name and its folder say most. The tooltip and the
-/// accessible text hold it whole.
-const SHOWN_PATH: usize = 36;
-
 /// Where the agent that sent the files runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Place {
@@ -44,9 +39,12 @@ pub struct SentRow {
     pub index: usize,
     /// The name the agent's path ends in.
     pub name: String,
-    /// What follows the name: its size (and, on a remote, where it is), or
-    /// why it isn't shown.
-    pub description: String,
+    /// What follows the name, short enough to leave it room: its size, or
+    /// that it is still being looked at.
+    pub description: Option<String>,
+    /// The line under the name, which may be long: where a remote's file is,
+    /// or why the file isn't shown.
+    pub under: Option<String>,
     /// Whether the file can't be shown (its row is in the error state).
     pub error: bool,
     /// The real path to show in its folder when the row is pressed: only for
@@ -74,7 +72,8 @@ pub fn rows(files: &SentFiles, place: &Place) -> Vec<SentRow> {
             .map(|(index, file)| SentRow {
                 index,
                 name: file.name.clone(),
-                description: LOOKING.to_string(),
+                description: Some(LOOKING.to_string()),
+                under: None,
                 error: false,
                 show: None,
                 tip: tip(place, &file.path),
@@ -88,30 +87,26 @@ pub fn rows(files: &SentFiles, place: &Place) -> Vec<SentRow> {
                     // The real path is the file's, once links are followed;
                     // the agent's own is what it said.
                     let at = original.path.as_deref().unwrap_or(&file.path);
-                    let size = crate::agent::model::size(original.bytes);
-                    match place {
-                        Place::Here => SentRow {
-                            index,
-                            name: file.name.clone(),
-                            description: size,
-                            error: false,
-                            show: original.path.clone(),
-                            tip: at.to_string(),
-                        },
-                        Place::Remote { host, home, style } => SentRow {
-                            index,
-                            name: file.name.clone(),
-                            description: format!("{size} \u{b7} {host}:{}", cut(&directory_palette::shown(at, home.as_deref(), *style))),
-                            error: false,
-                            show: None,
-                            tip: tip(place, at),
-                        },
+                    let tip = tip(place, at);
+                    let (under, show) = match place {
+                        Place::Here => (None, original.path.clone()),
+                        Place::Remote { .. } => (Some(tip.clone()), None),
+                    };
+                    SentRow {
+                        index,
+                        name: file.name.clone(),
+                        description: Some(crate::agent::model::size(original.bytes)),
+                        under,
+                        error: false,
+                        show,
+                        tip,
                     }
                 }
                 SentState::NotShown { why } => SentRow {
                     index,
                     name: file.name.clone(),
-                    description: why.words().to_string(),
+                    description: None,
+                    under: Some(why.words().to_string()),
                     error: true,
                     show: None,
                     tip: tip(place, &file.path),
@@ -162,12 +157,12 @@ impl SentNotes {
 
 impl ChatModel {
     /// The rows of sent-files entry `entry` of list `which`, each with what
-    /// a press that couldn't show it found in place of its description.
+    /// a press that couldn't show it found under its name.
     pub fn sent_rows(&self, which: Which, entry: EntryId, files: &SentFiles, place: &Place) -> Vec<SentRow> {
         let mut rows = rows(files, place);
         for row in &mut rows {
             if let Some(note) = self.sent_at(which, entry, row).and_then(|at| self.sent_notes.of(&at)) {
-                row.description = note.to_string();
+                row.under = Some(note.to_string());
                 row.error = true;
             }
         }
@@ -203,9 +198,10 @@ impl ChatModel {
 }
 
 /// The whole entry as plain text: the heading, the caption, and a line for
-/// each file with its description, as the rows say them, which a test reads
+/// each file with its size and what is under its name, which a test reads
 /// the entry as. The rows' own words are the accessible text (each
-/// attachment's name and description), so there is one set of words.
+/// attachment's name and description, and the line under it), so there is
+/// one set of words.
 #[cfg(test)]
 pub fn plain_text(caption: Option<&str>, files: &SentFiles, place: &Place) -> String {
     let mut out = heading(files);
@@ -214,7 +210,8 @@ pub fn plain_text(caption: Option<&str>, files: &SentFiles, place: &Place) -> St
         out.push_str(caption);
     }
     for row in rows(files, place) {
-        out.push_str(&format!("\n{} ({})", row.name, row.description));
+        let says: Vec<String> = row.description.into_iter().chain(row.under).collect();
+        out.push_str(&format!("\n{} ({})", row.name, says.join(", ")));
     }
     out
 }
@@ -227,21 +224,6 @@ fn tip(place: &Place, path: &str) -> String {
     }
 }
 
-/// `path` cut to its last [`SHOWN_PATH`] characters, at a separator when one
-/// is near, with `…` in place of the start.
-fn cut(path: &str) -> String {
-    let count = path.chars().count();
-    if count <= SHOWN_PATH {
-        return path.to_string();
-    }
-    let tail: String = path.chars().skip(count - (SHOWN_PATH - 1)).collect();
-    let tail = match tail.find('/') {
-        Some(at) if at < 12 => &tail[at..],
-        Some(_) | None => &tail,
-    };
-    format!("\u{2026}{tail}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,6 +234,11 @@ mod tests {
             SentPath::new(path),
             SentState::There { original: Original { path: real.map(str::to_string), bytes, modified: None } },
         )
+    }
+
+    /// What `row` says beside the name, and under it.
+    fn said(row: &SentRow) -> (Option<&str>, Option<&str>) {
+        (row.description.as_deref(), row.under.as_deref())
     }
 
     fn looked(files: Vec<SentFile>) -> SentFiles {
@@ -277,7 +264,7 @@ mod tests {
         let files = looked(vec![there("~/out/../r.pdf", Some("/home/u/r.pdf"), 2048)]);
         let rows = rows(&files, &Place::Here);
         assert_eq!(rows.len(), 1);
-        assert_eq!((rows[0].name.as_str(), rows[0].description.as_str()), ("r.pdf", "2 KiB"));
+        assert_eq!((rows[0].name.as_str(), said(&rows[0])), ("r.pdf", (Some("2 KiB"), None)));
         assert_eq!(rows[0].show.as_deref(), Some("/home/u/r.pdf"));
         assert_eq!(rows[0].tip, "/home/u/r.pdf");
         assert!(!rows[0].error);
@@ -290,7 +277,7 @@ mod tests {
         let files = looked(vec![there("/p/a.png", None, 10)]);
         let rows = rows(&files, &Place::Here);
         assert_eq!(rows[0].show, None);
-        assert_eq!(rows[0].description, "10 bytes");
+        assert_eq!(said(&rows[0]), (Some("10 bytes"), None));
         assert_eq!(rows[0].tip, "/p/a.png");
     }
 
@@ -301,7 +288,7 @@ mod tests {
         for why in NotShown::ALL {
             let file = SentFile::new(SentPath::new("/p/gone.png"), SentState::NotShown { why });
             let rows = rows(&looked(vec![file]), &Place::Here);
-            assert_eq!((rows[0].description.as_str(), rows[0].error, rows[0].show.clone()), (why.words(), true, None), "{why:?}");
+            assert_eq!((said(&rows[0]), rows[0].error, rows[0].show.clone()), ((None, Some(why.words())), true, None), "{why:?}");
         }
         assert_eq!(NotShown::Network.words(), "on another computer");
         assert_eq!(NotShown::Hidden.words(), "a hidden character in its path");
@@ -313,22 +300,12 @@ mod tests {
     fn a_remotes_file_names_its_host_and_path_and_is_no_link() {
         let files = looked(vec![there("/home/u/out/report.pdf", Some("/home/u/out/report.pdf"), 2048)]);
         let rows = rows(&files, &remote(Some("/home/u")));
-        assert_eq!(rows[0].description, "2 KiB \u{b7} A8:~/out/report.pdf");
+        assert_eq!(said(&rows[0]), (Some("2 KiB"), Some("A8:~/out/report.pdf")));
         assert_eq!(rows[0].show, None, "its folder isn't on this computer");
         assert_eq!(rows[0].tip, "A8:~/out/report.pdf");
         // Before its home is known, the path as it is.
         let rows = super::rows(&files, &remote(None));
-        assert_eq!(rows[0].description, "2 KiB \u{b7} A8:/home/u/out/report.pdf");
-    }
-
-    #[test]
-    fn a_long_path_on_a_remote_keeps_its_end_in_the_description_and_all_in_the_tip() {
-        let long = format!("/home/u/{}/deeper/still/report.pdf", "folder".repeat(12));
-        let files = looked(vec![there(&long, Some(&long), 1)]);
-        let rows = rows(&files, &remote(Some("/home/u")));
-        let shown = rows[0].description.strip_prefix("1 bytes \u{b7} A8:").expect("the host");
-        assert!(shown.starts_with('\u{2026}') && shown.ends_with("/still/report.pdf") && shown.chars().count() <= SHOWN_PATH, "{shown}");
-        assert!(rows[0].tip.ends_with("/deeper/still/report.pdf") && rows[0].tip.starts_with("A8:~/folder"), "{}", rows[0].tip);
+        assert_eq!(said(&rows[0]), (Some("2 KiB"), Some("A8:/home/u/out/report.pdf")));
     }
 
     /// What a press found is said on the row of that file alone, until it is
@@ -346,15 +323,15 @@ mod tests {
         let at = |shown, path: &str| SentAt { shown, entry: EntryId(2), index: 0, path: path.into() };
         let said = |zone: &Zone, files: &SentFiles| {
             let rows = zone.model.sent_rows(Which::Main, EntryId(2), files, &Place::Here);
-            rows.iter().map(|row| (row.description.clone(), row.error)).collect::<Vec<_>>()
+            rows.iter().map(|row| (row.under.clone(), row.error)).collect::<Vec<_>>()
         };
-        let clean = vec![("1 bytes".to_string(), false), ("2 bytes".to_string(), false)];
+        let clean = vec![(None, false), (None, false)];
 
         let gone = || Some("the file is gone".to_string());
         let (which, splice) = zone.model.sent_tried(at(Shown::Main, "/p/a.png"), gone()).expect("the row is drawn again");
         assert_eq!((which, splice.count, splice.range.len()), (Which::Main, 1, 1));
         assert_eq!(zone.model.sent_tried(at(Shown::Main, "/p/a.png"), gone()), None, "the same again changes nothing");
-        assert_eq!(said(&zone, &files), [("the file is gone".to_string(), true), clean[1].clone()]);
+        assert_eq!(said(&zone, &files), [(gone(), true), clean[1].clone()]);
         let other = looked(vec![there("/p/c.png", Some("/p/c.png"), 1), there("/p/b.png", Some("/p/b.png"), 2)]);
         assert_eq!(said(&zone, &other), clean, "another file has its number now");
         assert!(zone.model.sent_tried(at(Shown::Main, "/p/a.png"), None).is_some(), "shown after all");
@@ -378,7 +355,7 @@ mod tests {
         let files = SentFiles::Looking { files: SentPath::all(&["/p/a.png", "/p/b.png"]).unwrap() };
         let rows = rows(&files, &Place::Here);
         assert_eq!(rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["a.png", "b.png"]);
-        assert!(rows.iter().all(|row| row.description == LOOKING && row.show.is_none() && !row.error));
+        assert!(rows.iter().all(|row| said(row) == (Some(LOOKING), None) && row.show.is_none() && !row.error));
         assert_eq!(plain_text(None, &files, &Place::Here), "Sent 2 files\na.png (looking\u{2026})\nb.png (looking\u{2026})");
     }
 

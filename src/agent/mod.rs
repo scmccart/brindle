@@ -2781,20 +2781,22 @@ impl Agent {
                 log::warn!("{}", links::show_failure_text(&at.path, &error));
                 links::reason(&error)
             });
-            this.update(cx, |this, cx| {
-                // What is waiting to be drawn goes first, so the block's
-                // place is the scroller's.
-                this.emit_splices(Due::All, cx);
-                match this.model.sent_tried(at, note) {
-                    Some((model::Which::Main, splice)) => this.splices(vec![splice], cx),
-                    Some((model::Which::Subagent, splice)) => this.subagent_splices(vec![splice], cx),
-                    None => {}
-                }
-                cx.notify();
-            })
-            .ok();
+            this.update(cx, |this, cx| this.sent_tried(at, note, cx)).ok();
         })
         .detach();
+    }
+
+    /// Showing `at` in its folder worked, or `note` says why not, on its row.
+    fn sent_tried(&mut self, at: model::sent::SentAt, note: Option<String>, cx: &mut Context<Self>) {
+        // What is waiting to be drawn goes first, so the block's place is
+        // the scroller's.
+        self.emit_splices(Due::All, cx);
+        match self.model.sent_tried(at, note) {
+            Some((model::Which::Main, splice)) => self.splices(vec![splice], cx),
+            Some((model::Which::Subagent, splice)) => self.subagent_splices(vec![splice], cx),
+            None => {}
+        }
+        cx.notify();
     }
 
     /// The full directory the agent really runs in, as far as the zone's

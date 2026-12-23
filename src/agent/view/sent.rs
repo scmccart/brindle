@@ -1,6 +1,8 @@
 //! Files an agent sent, in an agent zone (OpenSpec change
 //! `agents-mcp-server`, decisions 9 and 14): a line saying how many, the
-//! caption under it, and a row for each file on shadcn's Attachment (`sm`).
+//! caption under it, and a row for each file on shadcn's Attachment (`sm`),
+//! with its name and size. Where a remote's file is, and why one isn't
+//! shown, may be long, so it is a muted line under the attachment.
 //!
 //! A row of a file on this machine leads somewhere: a press (or an assistive
 //! technology's click, which gpui turns into a press at the row's centre)
@@ -17,6 +19,7 @@ use std::sync::Arc;
 
 use gpui::{App, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, div};
 
+use brindle_ui::a11y::{Role, Semantic as _, Semantics};
 use brindle_ui::{Attachment, AttachmentSize, AttachmentState, ChatInset, HitTargetExt as _, Icon, Marker, TooltipFor as _, chat_inset};
 
 use super::{AgentView, hit_name, item_padding};
@@ -41,9 +44,10 @@ pub(super) fn element(
     let id = |what: &str, index: usize| ElementId::Name(format!("agent-sent-{what}-{}-{index}", entry.0).into());
     let heading = sent::heading(files);
     let row_elements = rows.into_iter().map(|row| {
-        let mut attachment = Attachment::new(id("row", row.index), Icon::FileText, row.name.clone())
-            .description(row.description.clone())
-            .size(AttachmentSize::Sm);
+        let mut attachment = Attachment::new(id("row", row.index), Icon::FileText, row.name.clone()).size(AttachmentSize::Sm);
+        if let Some(description) = row.description.clone() {
+            attachment = attachment.description(description);
+        }
         if row.error {
             attachment = attachment.state(AttachmentState::Error);
         }
@@ -54,15 +58,28 @@ pub(super) fn element(
                 agent.update(cx, |agent, cx| agent.show_sent(at, cx)).ok();
             });
         }
+        // The attachment is narrow and keeps its description whole, so a
+        // text that may be long is a line of its own, as wide as the
+        // conversation. A marker has no node, so the line is given one.
+        let under = row.under.map(|under| {
+            div()
+                .id(id("under", row.index))
+                .semantics(&Semantics::new(Role::Group).name(under.clone()))
+                .w_full()
+                .min_w_0()
+                .child(Marker::new(under).truncate().debug_selector("agent-sent-under"))
+        });
         div()
             .id(id("tip", row.index))
             .debug_selector(|| "agent-sent-row".into())
             .flex()
-            .self_start()
+            .flex_col()
+            .items_start()
             .max_w_full()
-            .tooltip_for(SharedString::from(row.tip.clone()), None)
-            .child(attachment)
-            .hit_target(hit_name(AgentHit::Sent(entry.0, row.index)))
+            .min_w_0()
+            .tooltip_for(SharedString::from(row.tip), None)
+            .child(div().flex().max_w_full().child(attachment).hit_target(hit_name(AgentHit::Sent(entry.0, row.index))))
+            .children(under)
     });
     let caption = caption.map(|caption| Marker::new(caption.clone()).debug_selector("agent-sent-caption"));
     chat_inset(ChatInset::Item { top, bottom })

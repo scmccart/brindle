@@ -5,7 +5,10 @@
 //! by its host and path with no press at all.
 
 use super::*;
+use crate::agent::model::sent::SentAt;
 use crate::agent::transcript::{NotShown, Original, SentFile, SentFiles, SentPath, SentState};
+#[cfg(unix)]
+use crate::links::{Gone, OpenError};
 #[cfg(unix)]
 use crate::server::{Host, HostHome};
 #[cfg(unix)]
@@ -106,8 +109,6 @@ fn files_draw_as_a_heading_a_caption_and_a_row_each() {
     ]);
     assert!(f.cx.debug_bounds("agent-sent-heading").is_some(), "the line saying how many");
     assert!(f.cx.debug_bounds("agent-sent-caption").is_some(), "the caption");
-    let rows = f.cx.update(|window, _| window.rem_size());
-    let _ = rows;
     let model_rows =
         f.zone.agent.read_with(f.cx, |agent, _| match agent.model().blocks_of(crate::agent::model::Which::Main).iter().find(|b| b.entry == EntryId(2)) {
             Some(block) => match &block.body {
@@ -117,18 +118,99 @@ fn files_draw_as_a_heading_a_caption_and_a_row_each() {
             None => panic!("no block"),
         });
     assert_eq!(model_rows.len(), 3);
-    assert_eq!(model_rows[0].description, "2 KiB");
-    assert!(model_rows[1].error && model_rows[1].description == "not found");
+    assert_eq!(model_rows[0].description.as_deref(), Some("2 KiB"));
+    assert!(model_rows[1].error && model_rows[1].under.as_deref() == Some("not found"));
     let scroller = f.cx.debug_bounds("message-scroller").expect("the conversation");
     let row = f.cx.debug_bounds("agent-sent").expect("the entry drawn");
     assert!(row.right() <= scroller.right(), "a long name is cut inside the conversation: {row:?} in {scroller:?}");
     assert_eq!(f.hit_names().iter().filter(|name| name.starts_with("sent:2.")).count(), 3, "{:?}", f.hit_names());
 }
 
-/// What an assistive technology reads: each row a group named by the file's
-/// name, its size or why it isn't shown as its description.
+/// How wide the row's name is drawn, and would be whole, after checking that
+/// what the row says stays inside its box, and its line inside the
+/// conversation. The zone has one sent file.
+#[cfg(unix)]
+fn name_widths(f: &mut Fixture, name: &str) -> (Pixels, Pixels) {
+    use brindle_ui::ActiveFont as _;
+    let within = |f: &mut Fixture, inner: &'static str, outer: &'static str| {
+        let outer = f.cx.debug_bounds(outer).expect("drawn");
+        if let Some(inner) = f.cx.debug_bounds(inner) {
+            assert!(inner.right() <= outer.right(), "{name}: {inner:?} in {outer:?}");
+        }
+    };
+    within(f, "attachment-description", "attachment");
+    within(f, "agent-sent-under", "message-scroller");
+    let drawn = f.cx.debug_bounds("attachment-title").expect("the name").size.width;
+    // Its text is half as high as the square beside it (`text-xs` and
+    // `size-6`), in the zone's own rems.
+    let size = f.cx.debug_bounds("attachment-media").expect("the square").size.width / 2.;
+    let name = SharedString::from(name.to_string());
+    let whole = f.cx.update(|window, cx| {
+        let run = gpui::TextStyle { font_family: cx.ui_font(), ..window.text_style() }.to_run(name.len());
+        window.text_system().shape_line(name, size, &[run], None).width
+    });
+    (drawn, whole)
+}
+
+/// The spec's "On a remote", and every reason a file isn't shown for: the
+/// file's name is drawn whole, whatever else the row says of it.
+#[cfg(unix)]
 #[test]
-fn a_row_is_a_group_named_by_its_file_with_its_size_or_why() {
+fn a_files_name_is_whole_beside_its_place_and_every_reason() {
+    for path in ["/home/u/out/report.pdf", "/home/u/src/brindle/target/screenshots/after.png", "/srv/builds/nightly/artifacts/2026/chart.png"] {
+        let mut f = on_a8();
+        let name = path.rsplit('/').next().unwrap();
+        f.feed(&[ready(), added(1, user("go")), added(2, sent(None, vec![there(path, path, 2048)]))]);
+        let (drawn, whole) = name_widths(&mut f, name);
+        assert!(drawn >= whole, "{path}: {drawn} of {whole}");
+        assert!(f.cx.debug_bounds("agent-sent-under").is_some(), "{path}: where it is");
+    }
+    for why in NotShown::ALL {
+        let mut f = Fixture::new();
+        let file = SentFile::new(SentPath::new("/p/report.pdf"), SentState::NotShown { why });
+        f.feed(&[ready(), added(1, user("go")), added(2, sent(None, vec![file]))]);
+        let (drawn, whole) = name_widths(&mut f, "report.pdf");
+        assert!(drawn >= whole, "{why:?}: {drawn} of {whole}");
+    }
+    let gone = [Gone::Missing, Gone::Link, Gone::NotAFile, Gone::Unreadable("Permission denied (os error 13)".into())];
+    for why in gone {
+        let mut f = Fixture::new();
+        f.feed(&[ready(), added(1, user("go")), added(2, sent(None, vec![there("/p/report.pdf", "/p/report.pdf", 2048)]))]);
+        let words = crate::links::reason(&OpenError::Gone(why));
+        found(&mut f, "/p/report.pdf", &words);
+        let (drawn, whole) = name_widths(&mut f, "report.pdf");
+        assert!(drawn >= whole, "{words}: {drawn} of {whole}");
+        assert!(says(&mut f, &words) && says(&mut f, "2 KiB"), "{words}: beside its size");
+    }
+}
+
+/// As a press on the first file of entry 2, whose real path is `path`, ends
+/// that found `words` wrong with it.
+fn found(f: &mut Fixture, path: &str, words: &str) {
+    let at = SentAt { shown: Shown::Main, entry: EntryId(2), index: 0, path: path.into() };
+    f.zone.agent.update(f.cx, |agent, cx| agent.sent_tried(at, Some(words.into()), cx));
+    f.settle();
+}
+
+/// A row that gets a line under it takes the room for it: what follows in
+/// the conversation is drawn below, not over it.
+#[test]
+fn a_row_that_says_more_after_a_press_moves_what_follows_down() {
+    let mut f = Fixture::new();
+    let file = || sent(None, vec![there("/p/a.png", "/p/a.png", 1)]);
+    f.feed(&[ready(), added(1, user("go")), added(2, file()), added(3, file())]);
+    let gap = |f: &mut Fixture| f.hit_or_panic("sent:3.0").y - f.hit_or_panic("sent:2.0").y;
+    let before = gap(&mut f);
+    found(&mut f, "/p/a.png", "the file is gone");
+    let under = f.cx.debug_bounds("agent-sent-under").expect("the line under the row").size.height;
+    assert!(under > px(0.) && gap(&mut f) - before >= under - px(1.), "{} and {under} more", before);
+}
+
+/// What an assistive technology reads: each row a group named by the file's
+/// name, its size as its description, and the line under it a group named by
+/// its words.
+#[test]
+fn a_row_is_a_group_named_by_its_file_with_its_size_and_why_under_it() {
     use crate::test_support::a11y::A11yTree;
     use brindle_ui::a11y::Role;
     let mut f = Fixture::new();
@@ -137,7 +219,8 @@ fn a_row_is_a_group_named_by_its_file_with_its_size_or_why() {
     f.cx.update(|window, _| window.refresh());
     let tree = A11yTree::read(f.cx);
     assert_eq!(tree.find(Role::Group, "a.png").description.as_deref(), Some("2 KiB"), "{}", tree.outline());
-    assert_eq!(tree.find(Role::Group, "gone.png").description.as_deref(), Some("not found"));
+    assert_eq!(tree.find(Role::Group, "gone.png").description, None);
+    tree.find(Role::Group, "not found");
 }
 
 /// A press on a file of this machine runs the folder opener's program once,
@@ -285,7 +368,8 @@ fn a_remotes_file_names_its_host_and_path_and_a_press_runs_nothing() {
     crate::test_support::a11y::activate(f.cx);
     f.cx.update(|window, _| window.refresh());
     let tree = A11yTree::read(f.cx);
-    assert_eq!(tree.find(Role::Group, "report.pdf").description.as_deref(), Some("2 KiB \u{b7} A8:~/out/report.pdf"), "{}", tree.outline());
+    assert_eq!(tree.find(Role::Group, "report.pdf").description.as_deref(), Some("2 KiB"), "{}", tree.outline());
+    tree.find(Role::Group, "A8:~/out/report.pdf");
     f.press("sent:2.0");
     f.press("sent:2.1");
     f.settle();
