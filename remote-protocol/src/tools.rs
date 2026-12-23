@@ -93,10 +93,8 @@ impl ToolToken {
             _ => None,
         };
         let mut token = [0; 16];
-        for (byte, pair) in token.iter_mut().zip(digits.chunks_exact(2)) {
-            let [high, low] = pair else {
-                return None;
-            };
+        let (pairs, _) = digits.as_chunks::<2>();
+        for (byte, [high, low]) in token.iter_mut().zip(pairs) {
             *byte = digit(*high)? << 4 | digit(*low)?;
         }
         Some(Self(token))

@@ -34,6 +34,11 @@
 //!   `open_regular`, an ignore file opened only when it is a regular file,
 //!   never through a link and never waiting (change
 //!   `agents-file-mentions-ignore-files`);
+//! - `follow_links`: a path that an agent gave, followed to its regular
+//!   file and opened for reading (OpenSpec change `agents-mcp-server`), one
+//!   name at a time from the handle of the directory before it, each link's
+//!   target given to a check before it is followed, so nothing is opened
+//!   that could wait, run or connect somewhere;
 //! - `PATH_STYLE` ([`PathStyle`]) and `home_directory`: how this host writes
 //!   its paths, and the user's home directory there;
 //! - `run_bounded`: a program the core runs to read something (OpenSpec
@@ -59,6 +64,8 @@
 //!   with what it found (`dir`);
 //! - `pipe_state`: the Windows pipes' read and write buffers and their
 //!   readiness (`pipe`);
+//! - `follow`: where a path goes, what a link in it leads to and when to
+//!   stop, and what Windows says of a link and a drive (both `follow`s);
 //! - `wait`: a wait's timeout in whole milliseconds, never `INFINITE`
 //!   (the Windows `event_loop`, `pipe` and `listen`);
 //! - `piped`: a pipe session's Windows creation flags, handle list and job
@@ -99,6 +106,13 @@ mod pipe_state;
     allow(dead_code, reason = "only the Windows waits take milliseconds")
 )]
 mod wait;
+
+// What Windows says of its links and drives is read here too
+// (`follow::reparse_target`, `follow::drive`), which only its seam calls.
+// Nothing follows a path until the core looks at the files an agent sends
+// (`agents-mcp-server`, task 4.4), which takes this `allow` away on Windows.
+#[allow(dead_code)]
+pub mod follow;
 
 #[cfg_attr(
     all(not(windows), not(test)),
