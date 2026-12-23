@@ -435,22 +435,23 @@ mod tests {
     #[test]
     fn a_file_that_is_there_keeps_what_the_handle_said_of_it() {
         let look = plan(&["~/link.png"], LINUX).remove(0);
-        let modified = UNIX_EPOCH + Duration::new(1_766_448_000, 123_456_789);
+        // Windows keeps a time in steps of 100 ns, and only up to the year 30828.
+        let modified = UNIX_EPOCH + Duration::new(1_766_448_000, 123_456_700);
         let (file, told) = looked(look, |path| {
             assert_eq!(path, "/home/u/link.png");
             Ok(Seen { path: "/real/a.png".into(), bytes: 2048, modified: Some(modified) })
         });
         assert_eq!(told, FileAnswer::Shown);
         assert_eq!((file.name.as_str(), file.path.as_str()), ("link.png", "~/link.png"));
-        let original = Original { path: Some("/real/a.png".into()), bytes: 2048, modified: Some(1_766_448_000_123_456_789) };
+        let original = Original { path: Some("/real/a.png".into()), bytes: 2048, modified: Some(1_766_448_000_123_456_700) };
         assert_eq!(file.state, SentState::There { original });
 
         // A real path that can't be shown as it is, and no time.
         let look = plan(&["/p/a"], LINUX).remove(0);
         let (file, _) = looked(look, |_| Ok(Seen { path: "/p/\u{202e}a".into(), bytes: 0, modified: None }));
         assert_eq!(file.state, SentState::There { original: Original { path: None, bytes: 0, modified: None } });
-        assert_eq!(nanoseconds(UNIX_EPOCH - Duration::from_nanos(5)), Some(-5));
-        assert_eq!(nanoseconds(UNIX_EPOCH + Duration::from_secs(1 << 40)), None);
+        assert_eq!(nanoseconds(UNIX_EPOCH - Duration::from_nanos(500)), Some(-500));
+        assert_eq!(nanoseconds(UNIX_EPOCH + Duration::from_secs(1 << 35)), None);
     }
 
     /// The agent's one answer: whatever stops a path after its text was
