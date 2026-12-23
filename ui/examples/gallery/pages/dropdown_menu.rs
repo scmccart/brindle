@@ -212,9 +212,7 @@ pub(crate) async fn dropdown_enter_keyup(c: &mut Checker) -> Check {
     let log = menu_log(c)?;
     ensure!(log[before..] == ["dropdown:bash"], "the owner heard {:?}", &log[before..]);
     ensure!(c.focused_name("dropdown-trigger")?, "focus didn't return to the trigger");
-    if !c.key_up("enter").await? {
-        return Err(Failure::Skip(NO_KEY_UP.to_string()));
-    }
+    c.key_up("enter").await?;
     ensure!(c.layers()? == 0, "the enter key-up reopened the menu");
     Ok(())
 }

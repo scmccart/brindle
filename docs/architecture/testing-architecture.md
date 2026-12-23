@@ -20,7 +20,7 @@ Each kind of test answers one question and has one home:
 | view and `Workspace` tests | does this view or window behave: focus, keys, menus, palettes, and the model behind what is drawn? | `#[cfg(test)]` modules in `src/`, on a GPUI test window |
 | end-to-end cases | does the shipped app behave, seen from outside, where only the launched app shows it? | `tests/e2e/` (opt-in) |
 | performance cases | how fast, compared with last time? | `tests/perf/` (opt-in, numbers only) |
-| gallery checks | does each `brindle-ui` component meet its scenarios? | `cargo run -p brindle-ui --example gallery -- --check` |
+| gallery checks | does each `brindle-ui` component meet its scenarios? | `cargo run -p brindle-ui --example gallery -- --check` (headless under `scripts/with-xvfb`, in CI's `test` job) |
 | manual checks | what needs real keys or a pointer | the list in `docs/manual-checks/README.md` |
 
 ## Idioms

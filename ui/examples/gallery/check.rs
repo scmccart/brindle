@@ -10,8 +10,8 @@ pub(crate) use brindle_ui::{
     modality, primitives::layer, set_modality,
 };
 pub(crate) use gpui::{
-    App, AppContext, AsyncApp, Bounds, Context, Entity, FocusHandle, Focusable, Keystroke, MouseButton, Pixels,
-    Point, SharedString, Window, WindowHandle, point, px,
+    App, AppContext, AsyncApp, Bounds, Context, Entity, FocusHandle, Focusable, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, SharedString, Window, WindowHandle, point, px,
 };
 
 use crate::catalogue::Page;
@@ -19,29 +19,18 @@ use crate::nav::OpenPage;
 pub(crate) use super::Gallery;
 use brindle_ui::SidebarState;
 
-/// The window messages the checks post, and the user32 calls for them.
+/// The window's pixels on Linux, from the X server (`x11.rs`).
+#[cfg(target_os = "linux")]
+use crate::x11;
+
+/// The user32 and gdi32 calls that read the window's pixels on Windows.
 /// Declared here so the example adds no dependency.
 #[cfg(windows)]
 mod win {
-    pub const WM_MOUSEMOVE: u32 = 0x0200;
-    pub const WM_LBUTTONDOWN: u32 = 0x0201;
-    pub const WM_LBUTTONUP: u32 = 0x0202;
-    pub const WM_RBUTTONDOWN: u32 = 0x0204;
-    pub const WM_RBUTTONUP: u32 = 0x0205;
-    pub const WM_MBUTTONDOWN: u32 = 0x0207;
-    pub const WM_MBUTTONUP: u32 = 0x0208;
-    pub const WM_KEYUP: u32 = 0x0101;
-    pub const MK_LBUTTON: usize = 0x0001;
-    pub const MK_RBUTTON: usize = 0x0002;
-    pub const MK_MBUTTON: usize = 0x0010;
-    /// A key-up's lparam: repeat count 1, previous state down, transition up.
-    pub const KEYUP_LPARAM: isize = 0xC000_0001u32 as isize;
-
     #[link(name = "user32")]
     unsafe extern "system" {
         pub fn FindWindowW(class_name: *const u16, window_name: *const u16) -> isize;
         pub fn GetActiveWindow() -> isize;
-        pub fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
     }
 
     /// The top-level window titled `title`, else this thread's active
@@ -52,10 +41,6 @@ mod win {
             0 => unsafe { GetActiveWindow() },
             hwnd => hwnd,
         }
-    }
-
-    pub fn post(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> bool {
-        unsafe { PostMessageW(hwnd, msg, wparam, lparam) != 0 }
     }
 
     /// What the window shows, as `PrintWindow` renders it: its client
@@ -167,40 +152,11 @@ mod win {
             (printed && lines == height).then_some(Capture { width: width as usize, height: height as usize, bgra })
         }
     }
-
-    /// The virtual-key code of a key the checks release.
-    pub fn virtual_key(key: &str) -> Option<usize> {
-        Some(match key {
-            "enter" => 0x0D,
-            "space" => 0x20,
-            "escape" => 0x1B,
-            "tab" => 0x09,
-            _ => return None,
-        })
-    }
 }
-
-/// A mouse button's down and up messages, and its flag in a message's
-/// wparam while it is held.
-#[cfg(windows)]
-pub(crate) fn button_messages(button: MouseButton) -> (u32, u32, usize) {
-    match button {
-        MouseButton::Right => (win::WM_RBUTTONDOWN, win::WM_RBUTTONUP, win::MK_RBUTTON),
-        MouseButton::Middle => (win::WM_MBUTTONDOWN, win::WM_MBUTTONUP, win::MK_MBUTTON),
-        _ => (win::WM_LBUTTONDOWN, win::WM_LBUTTONUP, win::MK_LBUTTON),
-    }
-}
-
-/// Why the pointer checks can't run on this platform.
-#[cfg(not(windows))]
-pub(crate) const NO_MESSAGES: &str = "needs a real pointer: the gallery posts presses as window messages on Windows only";
 
 /// Why a check of what the window shows can't run on this platform.
-#[cfg(not(windows))]
-pub(crate) const NO_PIXELS: &str = "reads the window's pixels, which the gallery does on Windows only";
-
-/// Why a check about a key's release can't run on this platform.
-pub(crate) const NO_KEY_UP: &str = "needs a real key release: the gallery posts those as window messages on Windows only";
+#[cfg(not(any(windows, target_os = "linux")))]
+pub(crate) const NO_PIXELS: &str = "reads the window's pixels, which the gallery does on Windows and Linux (X11) only";
 
 /// Why a check didn't pass.
 pub enum Failure {
@@ -218,18 +174,50 @@ macro_rules! ensure {
     ($cond:expr, $($arg:tt)*) => { if !$cond { fail!($($arg)*) } };
 }
 
-/// A frame's worth of waiting: gpui draws dirty windows on the next
-/// vsync, and deferred effects run between.
-pub(crate) const TICK: Duration = Duration::from_millis(60);
-
-/// Long enough for a posted mouse move to be handled.
-pub(crate) const HOVER_TICK: Duration = Duration::from_millis(12);
+/// The frames a [`Checker::tick`] waits for: the first draws what the last
+/// event changed (gpui draws a dirty window on its next frame, and the
+/// effects it deferred run before it), and the second draws what that
+/// frame's own callbacks changed.
+pub(crate) const TICK_FRAMES: usize = 2;
 
 /// Longer than the typeahead's accumulation window.
-pub(crate) const TYPEAHEAD_GAP: Duration = Duration::from_millis(1200);
+pub(crate) const TYPEAHEAD_GAP: Duration = brindle_ui::TYPEAHEAD_TIMEOUT.saturating_add(Duration::from_millis(200));
 
-/// The run can't hang: the process dies after this.
-pub(crate) const DEADLINE: Duration = Duration::from_secs(150);
+/// The run can't hang: the process dies after this. It is a guard, and no
+/// check is held to it: a run takes 55 to 100 seconds in a debug build on a
+/// 16-core machine, the longer ones with the machine's load average at 60 or
+/// more, and a CI runner (4 cores, a software renderer) is slower. A check
+/// waits for frames, so a window that draws none is what this ends.
+pub(crate) const DEADLINE: Duration = Duration::from_secs(300);
+
+/// The capability a machine has when it can give the window's pixels (an X
+/// server to read, on Linux). `BRINDLE_TEST_REQUIRE` lists it where the
+/// checks that read pixels must run, as it lists the capabilities of the
+/// workspace's tests ([`docs/reference/ci.md`]).
+pub(crate) const PIXELS_CAPABILITY: &str = "gallery-pixels";
+
+/// Whether the comma-separated `list` names `capability`.
+pub(crate) fn requires(list: &str, capability: &str) -> bool {
+    list.split(',').any(|item| item.trim() == capability)
+}
+
+/// The colours at `points` (logical pixels) from a capture of physical
+/// pixels, read through `rgb`.
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+fn sample(
+    points: &[Point<Pixels>],
+    scale: f32,
+    rgb: impl Fn(usize, usize) -> Option<[u8; 3]>,
+) -> Result<Vec<[u8; 3]>, Failure> {
+    points
+        .iter()
+        .map(|at| {
+            let (x, y) = ((f32::from(at.x) * scale).floor(), (f32::from(at.y) * scale).floor());
+            let inside = if x >= 0. && y >= 0. { rgb(x as usize, y as usize) } else { None };
+            inside.ok_or_else(|| Failure::Fail(format!("{at:?} is outside the window")))
+        })
+        .collect()
+}
 
 /// A panic anywhere ends the run as a failure, and a hung run ends.
 pub fn install_guards() {
@@ -248,14 +236,21 @@ pub fn install_guards() {
 }
 
 use std::io::Write as _;
-
 pub struct Checker {
     pub(crate) window: WindowHandle<Gallery>,
     pub(crate) cx: AsyncApp,
-    /// The platform window the messages go to (Windows), else 0.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    /// The platform window whose pixels are read (Windows).
+    #[cfg(windows)]
     pub(crate) hwnd: isize,
-    /// Physical pixels per logical pixel, for the messages' coordinates.
+    /// The window's title, which is how its pixels are found on an X server
+    /// (Linux).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) title: String,
+    /// Whether a machine that can't give the window's pixels fails the
+    /// checks that read them, not skips them (`BRINDLE_TEST_REQUIRE`).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) require_pixels: bool,
+    /// Physical pixels per logical pixel, for the pixels' coordinates.
     pub(crate) scale: f32,
     pub(crate) ok: usize,
     pub(crate) skipped: usize,
@@ -263,31 +258,107 @@ pub struct Checker {
 }
 
 impl Checker {
+    /// Waits for the window to draw [`TICK_FRAMES`] frames: what the last
+    /// event changed is on screen, and recorded, when this returns. It waits
+    /// for the frames and not for a time, so a slow renderer or a busy
+    /// machine makes it longer and never makes a check read a frame early.
     pub(crate) async fn tick(&self) {
-        self.cx.background_executor().timer(TICK).await;
-    }
-
-    /// Posts a message to the gallery's window. The platform handles it
-    /// on the main thread before the next tick's continuation runs.
-    #[cfg(windows)]
-    pub(crate) fn post(&mut self, msg: u32, wparam: usize, lparam: isize) -> Result<(), Failure> {
-        if self.hwnd == 0 {
-            return Err(Failure::Skip("the gallery window wasn't found by its title".to_string()));
+        for _ in 0..TICK_FRAMES {
+            self.next_frame().await;
         }
-        if win::post(self.hwnd, msg, wparam, lparam) { Ok(()) } else { fail!("PostMessageW failed") }
     }
 
-    #[cfg(not(windows))]
-    pub(crate) fn post(&mut self, _msg: u32, _wparam: usize, _lparam: isize) -> Result<(), Failure> {
-        Err(Failure::Skip(NO_MESSAGES.to_string()))
+    /// Waits for what just opened to be fully drawn: an overlay fades in over
+    /// [`brindle_ui::ENTER_DURATION`] of real time (gpui's animations run on
+    /// the clock, not on frames), so a pixel read before it ends sees the
+    /// layer part way between the window and its own colour. The first
+    /// frames start the fade, and one more draws its end.
+    pub(crate) async fn faded_in(&self) {
+        self.tick().await;
+        self.cx.background_executor().timer(brindle_ui::ENTER_DURATION).await;
+        self.tick().await;
     }
 
-    /// A point in the window as a mouse message's lparam: client
-    /// coordinates in physical pixels, y in the high word.
-    pub(crate) fn mouse_lparam(&self, at: Point<Pixels>) -> isize {
-        let x = (f32::from(at.x) * self.scale).round() as i32;
-        let y = (f32::from(at.y) * self.scale).round() as i32;
-        (((y as u32) << 16) | (x as u32 & 0xffff)) as i32 as isize
+    /// Returns once the window has drawn a frame after this call. A window
+    /// that draws none (minimised, say) leaves it waiting, until
+    /// [`DEADLINE`] ends the run.
+    async fn next_frame(&self) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use std::task::{Poll, Waker};
+        let shared: Rc<RefCell<(bool, Option<Waker>)>> = Rc::default();
+        let signal = shared.clone();
+        let mut cx = self.cx.clone();
+        let scheduled = self.window.update(&mut cx, move |_, window, _| {
+            window.on_next_frame(move |_, _| {
+                let mut shared = signal.borrow_mut();
+                shared.0 = true;
+                if let Some(waker) = shared.1.take() {
+                    waker.wake();
+                }
+            });
+        });
+        if scheduled.is_err() {
+            return;
+        }
+        std::future::poll_fn(move |task| {
+            let mut shared = shared.borrow_mut();
+            if shared.0 {
+                Poll::Ready(())
+            } else {
+                shared.1 = Some(task.waker().clone());
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+
+    /// Waits frame by frame until `done` holds of the gallery, for at most
+    /// `patience`; whether it did. For what a timer of the component's own
+    /// brings about, which no event of the check's causes.
+    pub(crate) async fn until(&mut self, patience: Duration, done: impl Fn(&Gallery) -> bool) -> Result<bool, Failure> {
+        let start = std::time::Instant::now();
+        loop {
+            if self.with(|gallery, _, _| done(gallery))? {
+                return Ok(true);
+            }
+            if start.elapsed() >= patience {
+                return Ok(false);
+            }
+            self.next_frame().await;
+        }
+    }
+
+    /// Hands `event` to the gallery's window, as its platform window does for
+    /// what the platform delivers: `Window::dispatch_event`, in this
+    /// process, to this window and no other. The handlers run before this
+    /// returns, and the next frame shows what they changed.
+    pub(crate) fn send(&mut self, event: PlatformInput) -> Result<(), Failure> {
+        self.dispatch(move |window, cx| {
+            window.dispatch_event(event, cx);
+        })
+    }
+
+    /// The pointer moves to `position`, with `pressed_button` held.
+    fn moved(&mut self, pressed_button: Option<MouseButton>, position: Point<Pixels>) -> Result<(), Failure> {
+        self.send(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button, modifiers: Modifiers::default() }))
+    }
+
+    /// `button` goes down or comes up at `position`, after the pointer's
+    /// move there, as a pointer's events arrive.
+    fn mouse(&mut self, button: MouseButton, down: bool, position: Point<Pixels>) -> Result<(), Failure> {
+        self.moved(if down { None } else { Some(button) }, position)?;
+        self.send(if down {
+            PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            })
+        } else {
+            PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers: Modifiers::default(), click_count: 1 })
+        })
     }
 
     /// Reads or changes the gallery. Events are never dispatched from
@@ -325,122 +396,60 @@ impl Checker {
     }
 
     /// The release of `key`, which gpui turns into a keyboard click on
-    /// the focused control: a `WM_KEYUP` to the window. Returns whether
-    /// a release could be sent at all: where it can't, a check that
-    /// needs the release itself skips, and the others go on without it
-    /// (the controls act on the key-down).
-    pub(crate) async fn key_up(&mut self, key: &str) -> Result<bool, Failure> {
-        #[cfg(windows)]
-        {
-            let Some(vk) = win::virtual_key(key) else { fail!("no virtual key for {key:?}") };
-            self.post(win::WM_KEYUP, vk, win::KEYUP_LPARAM)?;
-            self.tick().await;
-            Ok(true)
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = key;
-            Ok(false)
-        }
+    /// the focused control, then a frame.
+    pub(crate) async fn key_up(&mut self, key: &str) -> Result<(), Failure> {
+        let os = self.cx.update(|cx| cx.platform_info().os);
+        let keystroke = Keystroke::parse_with_os(key, os).map_err(|err| Failure::Fail(format!("bad keystroke {key:?}: {err:?}")))?;
+        self.send(PlatformInput::KeyUp(KeyUpEvent { keystroke }))?;
+        self.tick().await;
+        Ok(())
     }
 
     /// A press and release of the primary button at `at`, a frame apart.
     pub(crate) async fn press(&mut self, at: Point<Pixels>) -> Result<(), Failure> {
-        let lparam = self.mouse_lparam(at);
-        #[cfg(windows)]
-        {
-            self.post(win::WM_LBUTTONDOWN, win::MK_LBUTTON, lparam)?;
-            self.tick().await;
-            self.post(win::WM_LBUTTONUP, 0, lparam)?;
-        }
-        #[cfg(not(windows))]
-        self.post(0, 0, lparam)?;
+        self.mouse(MouseButton::Left, true, at)?;
+        self.tick().await;
+        self.mouse(MouseButton::Left, false, at)?;
         self.tick().await;
         Ok(())
     }
 
     /// One press-drag-release gesture: the primary button goes down at
     /// `from`, the pointer moves to `to` with it held, and it comes up
-    /// there, a frame (and a hover tick) apart.
+    /// there, a frame apart.
     pub(crate) async fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) -> Result<(), Failure> {
-        let (down, up) = (self.mouse_lparam(from), self.mouse_lparam(to));
-        #[cfg(windows)]
-        {
-            self.post(win::WM_LBUTTONDOWN, win::MK_LBUTTON, down)?;
-            self.tick().await;
-            self.post(win::WM_MOUSEMOVE, win::MK_LBUTTON, up)?;
-            self.cx.background_executor().timer(HOVER_TICK).await;
-            self.tick().await;
-            self.post(win::WM_LBUTTONUP, 0, up)?;
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = up;
-            self.post(0, 0, down)?;
-        }
+        self.mouse(MouseButton::Left, true, from)?;
+        self.tick().await;
+        self.moved(Some(MouseButton::Left), to)?;
+        self.tick().await;
+        self.mouse(MouseButton::Left, false, to)?;
         self.tick().await;
         Ok(())
     }
 
-    /// Moves the pointer to `at`, and gives the message a moment.
+    /// Moves the pointer to `at`. The handlers have run when this returns;
+    /// a check that reads what the move drew waits a frame itself.
     pub(crate) async fn hover(&mut self, at: Point<Pixels>) -> Result<(), Failure> {
-        let lparam = self.mouse_lparam(at);
-        #[cfg(windows)]
-        self.post(win::WM_MOUSEMOVE, 0, lparam)?;
-        #[cfg(not(windows))]
-        self.post(0, 0, lparam)?;
-        self.cx.background_executor().timer(HOVER_TICK).await;
-        Ok(())
+        self.moved(None, at)
     }
 
     /// `button` goes down at `at` (and stays down), then a frame.
     pub(crate) async fn button_down(&mut self, button: MouseButton, at: Point<Pixels>) -> Result<(), Failure> {
-        let lparam = self.mouse_lparam(at);
-        #[cfg(windows)]
-        {
-            let (down, _, held) = button_messages(button);
-            self.post(down, held, lparam)?;
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = button;
-            self.post(0, 0, lparam)?;
-        }
+        self.mouse(button, true, at)?;
         self.tick().await;
         Ok(())
     }
 
     /// The pointer moves to `at` with `button` held, then a frame.
     pub(crate) async fn button_move(&mut self, button: MouseButton, at: Point<Pixels>) -> Result<(), Failure> {
-        let lparam = self.mouse_lparam(at);
-        #[cfg(windows)]
-        {
-            let (_, _, held) = button_messages(button);
-            self.post(win::WM_MOUSEMOVE, held, lparam)?;
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = button;
-            self.post(0, 0, lparam)?;
-        }
-        self.cx.background_executor().timer(HOVER_TICK).await;
+        self.moved(Some(button), at)?;
         self.tick().await;
         Ok(())
     }
 
     /// `button` comes up at `at`, then a frame.
     pub(crate) async fn button_up(&mut self, button: MouseButton, at: Point<Pixels>) -> Result<(), Failure> {
-        let lparam = self.mouse_lparam(at);
-        #[cfg(windows)]
-        {
-            let (_, up, _) = button_messages(button);
-            self.post(up, 0, lparam)?;
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = button;
-            self.post(0, 0, lparam)?;
-        }
+        self.mouse(button, false, at)?;
         self.tick().await;
         Ok(())
     }
@@ -457,9 +466,13 @@ impl Checker {
             window.dispatch_action(Box::new(OpenPage(page)), cx);
         })?;
         self.tick().await;
-        self.tick().await;
         ensure!(self.with(|gallery, _, _| gallery.page)? == page, "OpenPage({}) didn't open the page", page.slug());
         Ok(())
+    }
+
+    /// The page the gallery shows.
+    pub(crate) fn page(&mut self) -> Result<Page, Failure> {
+        self.with(|gallery, _, _| gallery.page)
     }
 
     /// Focuses the control called `name`, as Tab would land on it.
@@ -561,18 +574,33 @@ impl Checker {
             .spawn(async move { win::capture(hwnd) })
             .await
             .ok_or_else(|| Failure::Skip("PrintWindow couldn't render the window".to_string()))?;
-        let scale = self.scale;
-        points
-            .iter()
-            .map(|at| {
-                let x = (f32::from(at.x) * scale).floor() as usize;
-                let y = (f32::from(at.y) * scale).floor() as usize;
-                capture.rgb(x, y).ok_or_else(|| Failure::Fail(format!("{at:?} is outside the window")))
-            })
-            .collect()
+        sample(points, self.scale, |x, y| capture.rgb(x, y))
     }
 
-    #[cfg(not(windows))]
+    /// The colours at each of `points`, from one read of the window's
+    /// contents off the X server. A machine with no server to read from
+    /// skips these checks, unless `BRINDLE_TEST_REQUIRE` lists
+    /// `gallery-pixels`, as CI's gallery step does.
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn pixels(&mut self, points: &[Point<Pixels>]) -> Result<Vec<[u8; 3]>, Failure> {
+        self.tick().await;
+        let title = self.title.clone();
+        let capture = self
+            .cx
+            .background_executor()
+            .spawn(async move { x11::capture(&title) })
+            .await
+            .map_err(|why| {
+                if self.require_pixels {
+                    Failure::Fail(format!("{why} (BRINDLE_TEST_REQUIRE lists {PIXELS_CAPABILITY})"))
+                } else {
+                    Failure::Skip(why)
+                }
+            })?;
+        sample(points, self.scale, |x, y| capture.rgb(x, y))
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub(crate) async fn pixels(&mut self, _points: &[Point<Pixels>]) -> Result<Vec<[u8; 3]>, Failure> {
         Err(Failure::Skip(NO_PIXELS.to_string()))
     }
@@ -637,7 +665,6 @@ impl Checker {
             window.refresh();
         })?;
         self.tick().await;
-        self.tick().await;
         Ok(())
     }
 
@@ -667,7 +694,19 @@ impl Checker {
 /// Runs every check (with `only`, the checks of that page) and exits with 0
 /// when all passed or were skipped.
 pub async fn run(window: WindowHandle<Gallery>, title: SharedString, only: Option<Page>, cx: AsyncApp) {
-    let mut c = Checker { window, cx, hwnd: 0, scale: 1., ok: 0, skipped: 0, failed: 0 };
+    let require_pixels = requires(std::env::var("BRINDLE_TEST_REQUIRE").as_deref().unwrap_or(""), PIXELS_CAPABILITY);
+    let mut c = Checker {
+        window,
+        cx,
+        #[cfg(windows)]
+        hwnd: 0,
+        title: title.to_string(),
+        require_pixels,
+        scale: 1.,
+        ok: 0,
+        skipped: 0,
+        failed: 0,
+    };
     // Let the first frames paint, so every control has recorded bounds.
     for _ in 0..5 {
         c.tick().await;
@@ -680,8 +719,6 @@ pub async fn run(window: WindowHandle<Gallery>, title: SharedString, only: Optio
             std::process::exit(1);
         }
     }
-    #[cfg(not(windows))]
-    let _ = title;
     c.scale = match c.with(|_, window, _| window.scale_factor()) {
         Ok(scale) => scale,
         Err(_) => {
@@ -694,10 +731,14 @@ pub async fn run(window: WindowHandle<Gallery>, title: SharedString, only: Optio
             continue;
         }
         // Each check finds its page open, as a press on its sidebar item
-        // leaves it; a check of the whole gallery opens its own.
-        let opened = match case.page {
-            Some(page) => c.open_page(page).await,
-            None => Ok(()),
+        // leaves it; a check of the whole gallery opens its own. The check
+        // before this one reset the page it left open, so one of the same
+        // page is run on it as it stands: opening it again would change
+        // nothing but the time.
+        let opened = match (case.page, c.page()) {
+            (Some(page), Ok(open)) if open != page => c.open_page(page).await,
+            (_, Err(failure)) => Err(failure),
+            _ => Ok(()),
         };
         let check = match opened {
             Ok(()) => (case.run)(&mut c).await,
@@ -959,3 +1000,27 @@ pub(crate) const HALF: Pixels = px(0.5);
 /// A pixel: two boxes of one layout at different places can paint a
 /// pixel apart once snapped. A label's wrapped line adds far more.
 pub(crate) const SNAPPED: Pixels = px(1.);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_capability_is_required_when_the_list_names_it() {
+        assert!(requires("fault-switches,gallery-pixels,git", PIXELS_CAPABILITY));
+        assert!(requires(" gallery-pixels ", PIXELS_CAPABILITY));
+        assert!(!requires("", PIXELS_CAPABILITY));
+        assert!(!requires("fault-switches,gallery-pixels-more", PIXELS_CAPABILITY));
+    }
+
+    #[test]
+    fn a_sample_scales_floors_and_stays_inside_the_capture() {
+        let rgb = |x: usize, y: usize| (x < 4 && y < 2).then_some([x as u8, y as u8, 7]);
+        let at = |x: f32, y: f32| point(px(x), px(y));
+        // At 1.5 a point of (1.4, 0.9) is device pixel (2, 1).
+        assert_eq!(sample(&[at(1.4, 0.9)], 1.5, rgb).ok(), Some(vec![[2, 1, 7]]));
+        assert!(sample(&[at(4., 0.)], 1., rgb).is_err(), "past the right edge");
+        assert!(sample(&[at(0., 2.)], 1., rgb).is_err(), "past the bottom edge");
+        assert!(sample(&[at(-0.5, 0.)], 1., rgb).is_err(), "left of the window, not clamped to its first column");
+    }
+}

@@ -88,5 +88,5 @@ pub(crate) use prompt_input::*;
 pub(crate) use suggestion::*;
 pub(crate) use textarea::*;
 pub(crate) use response::*;
-pub(crate) use table::table_columns_fit;
+pub(crate) use table::{TABLE_NARROW, table_columns_fit};
 pub(crate) use theme_scope::*;
