@@ -3053,6 +3053,50 @@ pub(crate) mod tests {
         }
     }
 
+    /// Antigravity's captured question forms (`antigravity-1.6.1-question-
+    /// form-*`) read as forms of four known properties in the line's order,
+    /// with no `required` and no mark anywhere: a select and its `Other`
+    /// text field, and a multi-select and its own. Its "Other" is told only
+    /// by its key, which the reducer's rule reads.
+    #[test]
+    fn antigravitys_captured_question_forms_decode_with_no_mark() {
+        let logs = [
+            include_str!("../../../tests/fixtures/acp/antigravity-1.6.1-question-form-1.log"),
+            include_str!("../../../tests/fixtures/acp/antigravity-1.6.1-question-form-2.log"),
+            include_str!("../../../tests/fixtures/acp/antigravity-1.6.1-question-form-3.log"),
+        ];
+        for (n, log) in logs.iter().enumerate() {
+            let params = log
+                .lines()
+                .filter_map(|line| line.strip_prefix("a>c\t"))
+                .filter_map(|json| serde_json::from_str::<Value>(json).ok())
+                .find(|line| line["method"] == json!("elicitation/create"))
+                .map(|line| line["params"].clone())
+                .expect("the capture's form");
+            assert!(params["requestedSchema"].get("required").is_none(), "{n}: no `required`");
+            assert!(!params.to_string().contains("_meta"), "{n}: no `_meta` anywhere");
+            let form = asked(params);
+            assert_eq!(form.call.as_deref(), Some("t1"), "{n}");
+            let keys: Vec<&str> = form.properties.iter().map(|(key, _)| key.as_str()).collect();
+            assert_eq!(keys, ["q1", "q1_other", "q2", "q2_other"], "{n}");
+            let [q1, q1_other, q2, q2_other] = [0, 1, 2, 3].map(|at| known(&form.properties[at].1));
+            assert!(matches!(&q1.kind, FieldKind::Single { choices, other: None, .. } if choices.len() >= 4 && choices[0].value == "1"), "{n}");
+            assert!(matches!(&q2.kind, FieldKind::Multi { choices, other: None, .. } if choices.len() >= 4 && choices[0].value == "1"), "{n}");
+            assert_eq!(q1.title.as_deref(), Some("What is your favourite color?"), "{n}");
+            assert_eq!(q2.title.as_deref(), Some("What are your favourite animals?"), "{n}");
+            for (other, question) in [(q1_other, &q1.title), (q2_other, &q2.title)] {
+                assert_eq!(other.title.as_deref(), Some("Other"), "{n}");
+                let description = other.description.as_deref().unwrap_or_default();
+                assert!(description.ends_with(question.as_deref().unwrap_or_default()), "{n}: {description}");
+                assert!(matches!(&other.kind, FieldKind::Text { format: None, min_length: None, max_length: None, pattern: None, default: None }), "{n}");
+            }
+            for property in &form.properties {
+                assert_eq!(known(&property.1).custom, AirRecord::Absent, "{n}: {}", property.0);
+                assert!(!known(&property.1).secret, "{n}: {}", property.0);
+            }
+        }
+    }
+
     /// Every line of the elicitation captures reads, and each form is shown
     /// whole: every property known, each custom field marked for its select,
     /// Claude's naming its tool call.
