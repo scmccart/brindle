@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use brindle_remote_protocol::client::{self, ErrorMessage, Hello, ToClient, ToCore, Welcome};
-use brindle_remote_protocol::{Frame, RequestId, SessionId};
+use brindle_remote_protocol::{Frame, RequestId, SessionId, tools};
 
 use super::agents::AgentCommand;
 use super::policy::{self, ClientOptions, Gated, Mark};
@@ -18,8 +18,6 @@ use crate::server::conn::Conn;
 use crate::server::event_loop::{EventLoop, Interest, Token};
 use crate::server::platform;
 
-/// A connection must send `HELLO` within this long.
-const HELLO_LIMIT: Duration = Duration::from_secs(5);
 /// At most this many connections may wait to say `HELLO`.
 const MAX_PENDING: usize = 64;
 /// Once this much is queued to a client, [`Core::send_client`] sends what
@@ -27,9 +25,6 @@ const MAX_PENDING: usize = 64;
 /// turn can read and feed a megabyte of a holder's output, and the client
 /// would otherwise get none of it until the core had fed all of it.
 const EAGER_FLUSH: usize = 64 * 1024;
-/// How long a refused client gets to read its `ERROR` and the end
-/// ([`refuse`]).
-const REFUSAL_CLOSE_LIMIT: Duration = Duration::from_secs(1);
 
 /// A connection that hasn't sent `HELLO` yet.
 pub(super) struct Pending {
@@ -141,7 +136,7 @@ impl<L: EventLoop> Core<L> {
         let expired: Vec<Token> = self
             .pending
             .iter()
-            .filter(|(_, pending)| now.duration_since(pending.since) >= HELLO_LIMIT)
+            .filter(|(_, pending)| now.duration_since(pending.since) >= policy::GREETING_LIMIT)
             .map(|(&token, _)| token)
             .collect();
         for token in expired {
@@ -158,6 +153,11 @@ impl<L: EventLoop> Core<L> {
         match pending.conn.next_frame() {
             Ok(Some(frame)) => {
                 let mut conn = self.pending.remove(&token).expect("pending").conn;
+                // Brindle's MCP server, which is no client (OpenSpec change
+                // `agents-mcp-server`).
+                if tools::opens_a_tool(frame.msg_type) {
+                    return self.tool_opens(token, conn, &frame);
+                }
                 match ToCore::decode(&frame) {
                     Ok(ToCore::Hello(hello)) => self.welcome(token, conn, hello),
                     _ => {
@@ -165,8 +165,7 @@ impl<L: EventLoop> Core<L> {
                             &mut conn,
                             &error(None, None, "the first message must be HELLO"),
                         );
-                        refuse(&mut conn);
-                        self.drop_source(token);
+                        self.close_refused(token, conn);
                     }
                 }
             }
@@ -190,8 +189,7 @@ impl<L: EventLoop> Core<L> {
                     refusal.message
                 );
                 queue_or_log(&mut conn, &ToClient::Error(refusal));
-                refuse(&mut conn);
-                self.drop_source(token);
+                self.close_refused(token, conn);
                 return;
             }
         };
@@ -676,16 +674,6 @@ fn unsendable_text(message: &ToClient, failure: &io::Error) -> String {
         ToClient::Git(_) => "git state",
     };
     format!("the terminal server couldn't send its {what}: {failure}")
-}
-
-/// Closes a refused connection gracefully, within [`REFUSAL_CLOSE_LIMIT`]:
-/// the client reads its `ERROR`, then the end, even with bytes of its own
-/// still unread, which closing at once would turn into a reset
-/// (`process R10`).
-fn refuse(conn: &mut Conn) {
-    if let Err(error) = conn.close_for(REFUSAL_CLOSE_LIMIT) {
-        log!("a refused client didn't close in time: {error}");
-    }
 }
 
 #[cfg(test)]

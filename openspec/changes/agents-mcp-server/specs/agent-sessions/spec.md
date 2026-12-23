@@ -205,6 +205,14 @@ Brindle's MCP server SHALL take calls made at once in turn. The server SHALL tak
 - **WHEN** an agent makes two `send_files` calls without waiting for the first's answer
 - **THEN** both are answered, and the conversation has both entries
 
+#### Scenario: A file server that is gone
+- **WHEN** an agent sends a file that is there and one on a mounted file server that no longer answers, and another session's agent sends a file meanwhile
+- **THEN** the first call ends within 10 seconds, showing the first file and saying that looking at the second took too long, and the other session's file is shown without waiting for it
+
+#### Scenario: Cancelled
+- **WHEN** an agent cancels a call that waits for another one
+- **THEN** its files aren't looked at, and it gets no answer
+
 #### Scenario: A broken line
 - **WHEN** the MCP server is sent a line that isn't JSON, then a `tools/list`
 - **THEN** it answers the first with a parse error and the second with its tool

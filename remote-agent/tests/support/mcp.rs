@@ -4,24 +4,83 @@
 //! test wants it to.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use brindle_remote_protocol::Frame;
 use brindle_remote_protocol::serde_json::{self, Value, json};
 use brindle_remote_protocol::tools::{CoreToTool, ToolHello, ToolSend, ToolToCore, ToolToken};
+use brindle_remote_protocol::{Frame, client};
+use brindle_transcript::{Entry, SentFile, SentFiles, Transcript};
 
-use super::{BIN, TIMEOUT, connect, eventually, limit};
+use super::fake_agent::recorded;
+use super::{BIN, TIMEOUT, client_agent, connect, eventually, limit};
 
 pub const ENDPOINT: &str = "BRINDLE_TOOLS_ENDPOINT";
 pub const TOKEN: &str = "BRINDLE_TOOLS_TOKEN";
 
 /// A token no core gave.
 pub const NO_ONES: &str = "00112233445566778899aabbccddeeff";
+
+/// A `SPAWN_AGENT` of `script` with Brindle's tools, in the script's folder.
+pub fn with_tools(script: &Path) -> client::SpawnAgent {
+    let cwd = script.parent().and_then(Path::to_str).map(str::to_owned);
+    client::SpawnAgent { tools: true, cwd, ..client_agent(script) }
+}
+
+/// Brindle's MCP server as a core named it to an agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Server {
+    pub name: String,
+    pub command: String,
+    pub endpoint: PathBuf,
+    pub token: String,
+}
+
+impl Server {
+    /// It started as an agent starts it, and initialized.
+    pub fn start(&self) -> Mcp {
+        Mcp::begun(&self.endpoint, &self.token)
+    }
+}
+
+/// The server that the `at`th `session/new`, `session/load` or
+/// `session/resume` in the fake agent's `record` names: that and no other.
+#[track_caller]
+pub fn server_named(record: &Path, at: usize) -> Server {
+    let opens = |message: &Value| matches!(message["method"].as_str(), Some("session/new" | "session/load" | "session/resume"));
+    let open = recorded(record).into_iter().filter(opens).nth(at).expect("a conversation was opened");
+    let servers = open["params"]["mcpServers"].as_array().unwrap_or_else(|| panic!("no servers: {open}"));
+    let [server] = servers.as_slice() else {
+        panic!("one server: {open}");
+    };
+    assert_eq!(server["args"], json!(["mcp"]), "the token isn't on its command line");
+    let text = |value: &Value| value.as_str().unwrap_or_else(|| panic!("{server}")).to_owned();
+    let env = server["env"].as_array().unwrap();
+    let variable = |name: &str| text(&env.iter().find(|variable| variable["name"] == name).unwrap()["value"]);
+    assert_eq!(env.len(), 2);
+    let (name, command) = (text(&server["name"]), text(&server["command"]));
+    assert!(Path::new(&command).is_absolute() && name.strip_prefix("brindle-").is_some_and(|digits| digits.len() == 8), "{server}");
+    Server { name, command, endpoint: variable(ENDPOINT).into(), token: variable(TOKEN) }
+}
+
+/// The caption and the files of each entry of files the agent sent.
+pub fn sent(log: &Transcript) -> Vec<(Option<String>, Vec<SentFile>)> {
+    log.entries()
+        .filter_map(|(_, entry)| match entry {
+            Entry::Sent { caption, files: SentFiles::Looked { files } } => Some((caption.clone(), files.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether a log has `count` such entries.
+pub fn sent_entries(count: usize) -> impl FnMut(&Transcript) -> bool {
+    move |log| sent(log).len() == count
+}
 
 /// `brindle-remote mcp` with what a core would tell it, not started yet.
 pub fn command(endpoint: &Path, token: &str) -> Command {

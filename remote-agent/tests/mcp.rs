@@ -6,18 +6,74 @@
 
 mod support;
 
+#[path = "mcp/connections.rs"]
+mod connections;
+#[path = "mcp/files.rs"]
+mod files;
+
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use brindle_remote_protocol::serde_json::json;
+use brindle_remote_protocol::client::{self, ToClient};
+use brindle_remote_protocol::serde_json::{Value, json};
+use brindle_remote_protocol::tools::{BUSY, CoreToTool, OVER, ToolSend, ToolToCore};
+use brindle_remote_protocol::{Frame, SessionId};
+use brindle_transcript::{AgentState, Entry, NotShown, SentState, TurnState};
 
-use support::mcp::{ENDPOINT, Mcp, NO_ONES, TOKEN};
+use support::fake_agent::{
+    AgentScript, NEITHER, RESUME_ONLY, ask, continuable, initialized, methods, recorded, responses, started, stop,
+};
+use support::mcp::{ENDPOINT, Mcp, NO_ONES, Server, TOKEN, Tool, sent, sent_entries, server_named, with_tools};
 use support::*;
 
 /// The words for a core that can't be asked.
 const NOT_NOW: &str = "Brindle can't show files right now";
+
+/// A core in a fresh directory and a client `a` of it.
+fn agent_core(tag: &str, env: &[(&str, &str)]) -> (TempDir, TestClient) {
+    let mut dir = TempDir::new(tag);
+    start_core(&dir.path, env).unwrap();
+    let client = TestClient::hello(&dir.path, "a");
+    dir.track(client.core_pid());
+    (dir, client)
+}
+
+fn ready(log: &Transcript) -> bool {
+    matches!(log.agent(), AgentState::Ready { .. })
+}
+
+/// A ready agent session with Brindle's tools, and the MCP server its agent
+/// was told of.
+fn zone(dir: &mut TempDir, client: &mut TestClient) -> (SessionId, Server) {
+    zone_named(dir, client, "zone")
+}
+
+fn zone_named(dir: &mut TempDir, client: &mut TestClient, name: &str) -> (SessionId, Server) {
+    let (script, record) = started(&dir.path, name);
+    let (id, pid) = client.spawn_agent(client::SpawnAgent { alone: true, ..with_tools(&script.write()) });
+    dir.track(pid);
+    client.transcript_until(id, "is ready", ready);
+    let server = server_named(&record, news(&record).len() - 1);
+    (id, server)
+}
+
+/// The requests that opened a conversation, in the record of a fake agent.
+fn news(record: &Path) -> Vec<Value> {
+    let opens = |message: &Value| matches!(message["method"].as_str(), Some("session/new" | "session/load" | "session/resume"));
+    recorded(record).into_iter().filter(opens).collect()
+}
+
+/// Kills the client's core, and gives client `a` of the next one.
+fn restarted(dir: &mut TempDir, client: &mut TestClient) -> TestClient {
+    kill(client.core_pid());
+    assert!(client.closes());
+    start_core(&dir.path, &[]).unwrap();
+    let client = TestClient::hello(&dir.path, "a");
+    dir.track(client.core_pid());
+    client
+}
 
 /// Where a core would listen, with none there.
 fn no_core(tag: &str) -> (TempDir, PathBuf) {
@@ -134,7 +190,7 @@ fn it_ends_with_its_stdin_during_a_call() {
 fn it_ends_when_its_agent_is_killed() {
     let (dir, endpoint) = no_core("mcp-killed");
     // An agent that waits for a message and writes nothing.
-    let mut script = support::fake_agent::AgentScript::new(&dir.path, "agent");
+    let mut script = AgentScript::new(&dir.path, "agent");
     script.step("expect initialize");
     let script = script.write();
     let (server_reads, agent_writes) = std::io::pipe().unwrap();
@@ -167,8 +223,7 @@ fn it_ends_when_its_agent_is_killed() {
 mod a_core_that_misbehaves {
     use std::os::unix::net::{UnixListener, UnixStream};
 
-    use brindle_remote_protocol::Frame;
-    use brindle_remote_protocol::tools::{CoreToTool, FileAnswer, ToolSend, ToolSent, ToolToCore, ToolWelcome};
+    use brindle_remote_protocol::tools::{FileAnswer, ToolSent, ToolWelcome};
 
     use super::*;
 

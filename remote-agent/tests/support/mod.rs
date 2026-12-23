@@ -134,6 +134,13 @@ impl TempDir {
         self.pids.push(pid);
     }
 
+    /// Writes `bytes` to the file `name` in it, and gives its path.
+    pub fn file(&self, name: &str, bytes: &[u8]) -> String {
+        let path = self.path.join(name);
+        fs::write(&path, bytes).unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+
     /// Every log in the directory, concatenated.
     pub fn logs(&self) -> String {
         let mut text = String::new();
@@ -1942,6 +1949,23 @@ impl TestClient {
         args: &[&str],
         env: BTreeMap<String, String>,
     ) -> Result<(), client::ErrorMessage> {
+        self.restart_as(session, command, args, env, false)
+    }
+
+    /// [`TestClient::restart`], its agent given Brindle's MCP server
+    /// (OpenSpec change `agents-mcp-server`).
+    pub fn restart_with_tools(&mut self, session: SessionId, script: &Path) -> Result<(), client::ErrorMessage> {
+        self.restart_as(session, FAKE_AGENT, &[&script.display().to_string()], base_env(), true)
+    }
+
+    fn restart_as(
+        &mut self,
+        session: SessionId,
+        command: &str,
+        args: &[&str],
+        env: BTreeMap<String, String>,
+        tools: bool,
+    ) -> Result<(), client::ErrorMessage> {
         let req = self.take_req();
         self.send(client::ToCore::AgentRestart(client::AgentRestart {
             req,
@@ -1953,7 +1977,7 @@ impl TestClient {
             suggestions: client::Suggestions::On,
             alone: false,
             billing: client::BillingSetting::Auto,
-            tools: false,
+            tools,
         }));
         self.agent_reply(req)
     }

@@ -43,7 +43,6 @@ pub enum ToolAnswer {
 
 /// The files of a replayed call that the log shows as still to be looked
 /// at, after a core restart too.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToLookAt {
     pub thread: Thread,
@@ -54,8 +53,7 @@ pub struct ToLookAt {
 
 impl AgentSession {
     /// Every entry of the session's conversations whose files are still to
-    /// be looked at: what a core that adopted it starts again (task 4.4).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// be looked at: what a core that adopted it starts again.
     pub fn to_look_at(&self) -> Vec<ToLookAt> {
         let logs = std::iter::once((Thread::Main, &self.transcript))
             .chain(self.children.all().map(|held| (Thread::Child(held.thread), &held.log.transcript)));
@@ -78,6 +76,22 @@ impl AgentSession {
             })
         })
         .collect()
+    }
+
+    /// Adds what a replayed call of `paths` adds to `thread`'s log, for
+    /// tests: an entry whose files are still to be looked at.
+    #[cfg(test)]
+    pub fn replay_sent_for_test(&mut self, thread: Thread, paths: &[&str]) -> EntryId {
+        let files = paths.iter().map(|path| brindle_transcript::SentPath::new(path)).collect();
+        let mut step = Step {
+            asking: Vec::new(),
+            s: self,
+            out: super::Output::default(),
+            fault: None,
+            now: std::time::Instant::now(),
+            event_limit: brindle_transcript::MAX_EVENT,
+        };
+        step.add_in(thread, Entry::Sent { caption: None, files: SentFiles::Looking { files } })
     }
 }
 
@@ -448,23 +462,8 @@ mod tests {
         let mut agent = ready();
         agent.turn("go");
         let child = spawn_child(&mut agent, "c1");
-        let looking = |path: &str| Entry::Sent {
-            caption: None,
-            files: SentFiles::Looking { files: vec![SentPath::new(path)] },
-        };
-        // What a replayed call adds.
-        let main = {
-            let mut step = Step {
-                asking: Vec::new(),
-                s: &mut agent.s,
-                out: Output::default(),
-                fault: None,
-                now: agent.now,
-                event_limit: MAX_EVENT,
-            };
-            step.add_in(Thread::Child(child), looking("/p/child.png"));
-            step.add(looking("~/main.png"))
-        };
+        agent.s.replay_sent_for_test(Thread::Child(child), &["/p/child.png"]);
+        let main = agent.s.replay_sent_for_test(Thread::Main, &["~/main.png"]);
         agent.client = agent.s.transcript.clone();
         agent.threads.insert(child, agent.s.thread_log(child).expect("its log").clone());
         let adopted = agent.round_trip();

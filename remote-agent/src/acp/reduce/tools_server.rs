@@ -201,6 +201,15 @@ impl Tools {
         }
     }
 
+    /// Whether the server's process has said it is there, for the start
+    /// `token` names.
+    pub fn is_seen(&self, token: &ToolToken) -> bool {
+        let Self::On(Starts { now, next, .. }) = self else {
+            return false;
+        };
+        now.iter().chain(next).any(|start| start.token == *token && start.seen)
+    }
+
     /// The conversation's own start.
     pub fn now(&self) -> Option<&Start> {
         match self {

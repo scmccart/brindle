@@ -14,11 +14,8 @@ pub mod event_loop;
 pub mod files;
 pub use files::PATH_STYLE;
 // Its item is the platform's; `platform::follow` is the neutral module that
-// decides where a path goes. Read by the core from task 4.4 of
-// `agents-mcp-server` on.
-#[allow(dead_code)]
+// decides where a path goes.
 mod follow;
-#[allow(unused_imports)]
 pub use follow::follow_links;
 pub mod listen;
 pub mod lock;

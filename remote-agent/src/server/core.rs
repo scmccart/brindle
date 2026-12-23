@@ -41,6 +41,11 @@
 //!   [`MAX_LINGER`]): its `kill` sessions then wait that long for it after
 //!   its connection ends. Each session has an emulator ([`screen`]) fed with
 //!   all of its output.
+//! - **Files an agent sends** (OpenSpec change `agents-mcp-server`): its
+//!   agent sessions are offered Brindle's MCP server ([`tool_server`]),
+//!   whose connections are apart from the clients' ([`tool_conns`]) and can
+//!   do nothing but hand over the files of one call, which threads look at
+//!   ([`sent_files`]).
 //! - **Directory lookups** ([`dirs`], run by `finder`'s workers): `FIND_DIRS`
 //!   checks paths and lists a typed path's folders for a client's directory
 //!   picker, one directory per lookup, with no session and no state kept.
@@ -53,7 +58,9 @@
 //!   asked are told of their sessions' foreground programs (`PROCESS`),
 //!   looked at once a second in sessions that had output or input. A
 //!   Windows core reports none.
-//! - **Exit:** after [`UNUSED_LIMIT`] with no sessions and no clients, once
+//! - **Exit:** after [`UNUSED_LIMIT`] with no sessions and no clients (one
+//!   that hasn't said `HELLO` puts it off by [`policy::GREETING_LIMIT`] at
+//!   most), once
 //!   `STOP` has ended every session, or after `STEP_DOWN`. On Linux the
 //!   socket is removed first.
 //! - **Windows:** a client's `REPARENT` goes to its session's holder, and
@@ -74,20 +81,18 @@ mod git;
 mod git_reads;
 mod ignore;
 mod kept;
+mod looks;
 mod holders;
 mod manage;
 mod policy;
 mod process;
 mod processes;
 mod screen;
-// The worker that looks at an agent's files comes with task 4.4 of
-// `agents-mcp-server`, and is all that will name it.
-#[allow(dead_code)]
 mod sent;
+mod sent_files;
 mod sessions;
-// So is what the core decides of a tool's connection, until task 4.3
-// accepts one.
-#[allow(dead_code)]
+mod tool_conns;
+mod tool_server;
 mod tools;
 mod usage;
 
@@ -194,10 +199,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let state = dir::state_directory();
     let ledger = crate::usage::file::ledger_path(&dir, dir::named_by_env(), state.as_deref());
     let ledger = usage::Usage::open(&dir, ledger, usage::epoch_seconds());
-    let core = Core::new(ev, dir, paths, lock, build, Identity::own(), ledger).map_err(|error| {
+    // The name of Brindle's MCP server, kept beside the ledger.
+    let kept = match dir::named_by_env() {
+        true => Some((dir.as_path(), tool_server::Checked::Yes)),
+        false => state.as_deref().map(|state| (state, tool_server::Checked::No)),
+    };
+    let offer = tool_server::Offer::open(&paths.endpoint, kept);
+    let mut core = Core::new(ev, dir, paths, lock, build, Identity::own(), ledger).map_err(|error| {
         log!("can't start: {error}");
         format!("can't start the core: {error}")
     })?;
+    core.offer = offer;
     if let Some(ready) = ready
         && let Err(error) = ready.signal()
     {
@@ -276,6 +288,10 @@ enum Source {
     Listener,
     Pending,
     Client,
+    /// A connection from Brindle's MCP server (`tool_conns.rs`).
+    Tool,
+    /// One that was told its last, and is closing.
+    Closing,
     Holder,
     HolderReady,
 }
@@ -365,6 +381,20 @@ pub(super) struct Core<L: EventLoop> {
     /// the reads in flight (OpenSpec change `agents-git-status`), on
     /// `children`; memory only.
     git: git_reads::GitReads,
+    /// Brindle's MCP server, as this core offers it to its agents (OpenSpec
+    /// change `agents-mcp-server`): none until [`run`] sets it.
+    offer: tool_server::Offer,
+    /// The connections of the MCP servers that agents started, apart from
+    /// the clients'; memory only, since a server connects again.
+    tools: HashMap<Token, tool_conns::ToolConn>,
+    /// Refused and answered connections, read to their end.
+    closing: HashMap<Token, tool_conns::Closing>,
+    /// The files of the agents' calls that are being looked at, on the
+    /// finder's places; memory only, since a server repeats its call.
+    sent_files: sent_files::SentFiles,
+    /// What the last `Input::ToolSent` step answered, and the checkpoint
+    /// that has it, for the call it was stepped for.
+    tool_told: Option<(crate::acp::reduce::ToolAnswer, tool_conns::Stored)>,
 }
 
 impl<L: EventLoop> Core<L> {
@@ -420,6 +450,11 @@ impl<L: EventLoop> Core<L> {
             children: finder::ChildPlaces::default(),
             readers: usage::Readers::default(),
             git: git_reads::GitReads::default(),
+            offer: tool_server::Offer::none(),
+            tools: HashMap::new(),
+            closing: HashMap::new(),
+            sent_files: sent_files::SentFiles::default(),
+            tool_told: None,
         })
     }
 
@@ -451,6 +486,7 @@ impl<L: EventLoop> Core<L> {
             self.dispatch(*event);
         }
         self.answer_searches();
+        self.tend_looks(Instant::now());
         self.take_reads();
         self.take_cli_reads();
         self.take_git_reads();
@@ -484,6 +520,9 @@ impl<L: EventLoop> Core<L> {
                     self.read_client(event.token);
                 }
             }
+            // What is queued goes out with the next flush.
+            Some(Source::Tool) => self.read_tool(event.token),
+            Some(Source::Closing) => self.tend_closing(event.token),
             Some(Source::Holder) => {
                 if event.writable {
                     self.flush_holder(event.token);
@@ -507,6 +546,8 @@ impl<L: EventLoop> Core<L> {
             self.flush_holder(holder);
         }
         self.send_stored_replays();
+        self.send_tool_answers();
+        self.flush_tools();
         let clients: Vec<Token> = self.clients.keys().copied().collect();
         for client in clients {
             self.flush_client(client);
@@ -540,6 +581,7 @@ impl<L: EventLoop> Core<L> {
                 holder.interest = want;
             }
         }
+        self.update_tool_interests();
     }
 
     fn reap_starters(&mut self) {
@@ -551,6 +593,7 @@ impl<L: EventLoop> Core<L> {
     /// answer it applies (`fcis R2`).
     fn tick(&mut self, now: Instant) {
         self.expire_pending(now);
+        self.expire_tools(now);
         self.end_lingering(now);
         self.tick_agents(now);
         self.tick_quota(now);
@@ -572,12 +615,13 @@ impl<L: EventLoop> Core<L> {
                     | Ownership::Lingering { .. }
                     | Ownership::Detached { .. } => false,
                 }),
+            // Not a tool's connection, nor one that is closing.
             busy: !(self.sessions.is_empty()
                 && self.clients.is_empty()
-                && self.pending.is_empty()
                 && self.waiting.is_empty()
                 && self.holder_start.is_none()
                 && !self.processes_busy()),
+            greeting: !self.pending.is_empty(),
         };
         let tick = self.lifecycle.tick(now, seen);
         match tick.accept {

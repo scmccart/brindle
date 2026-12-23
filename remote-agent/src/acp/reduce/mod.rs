@@ -142,11 +142,7 @@ pub use tools::{MAX_OPEN_OUTPUTS, OpenOutput};
 pub(in crate::acp) use usage::UsageFacts;
 pub(super) use tools::{ToolBook, tool_index};
 pub use sent::{SentCall, ToolAnswer};
-// The core's shell names these once it has a server to offer and files to
-// look at (`agents-mcp-server`, tasks 4.3 to 4.5).
-#[allow(unused_imports)]
-pub use {sent::ToLookAt, tools_server::ToolServer};
-pub use tools_server::{ENDPOINT_VARIABLE, TOKEN_VARIABLE, TOOL, ToolSupply, Tools, Which};
+pub use tools_server::{ENDPOINT_VARIABLE, TOKEN_VARIABLE, TOOL, ToolServer, ToolSupply, Tools, Which};
 pub(in crate::acp) use tools_server::{LastCalls, MAX_LAST_CALLS, MAX_SERVER_NAME, Missing, Start as ToolStart, Starts, Told};
 
 #[cfg(test)]
@@ -1052,17 +1048,13 @@ pub enum Input<'a> {
     /// changed it, and when the conversation opens.
     Spent(Vec<brindle_transcript::SpentCost>),
     /// The process of Brindle's MCP server that was given `token` is there
-    /// (OpenSpec change `agents-mcp-server`, decision 4). The core steps
-    /// these three once it takes tool connections (its tasks 4.3 and 4.4).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// (OpenSpec change `agents-mcp-server`, decision 4).
     ToolSeen { token: &'a ToolToken },
     /// The files of a call of its tool were looked at (decisions 5 and 10):
     /// answered in [`Output::tool`].
-    #[cfg_attr(not(test), allow(dead_code))]
     ToolSent(SentCall<'a>),
     /// The files of an entry shown as still to be looked at were
     /// ([`AgentSession::to_look_at`]).
-    #[cfg_attr(not(test), allow(dead_code))]
     ToolLooked {
         thread: Thread,
         entry: EntryId,

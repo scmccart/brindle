@@ -107,11 +107,13 @@ mod pipe_state;
 )]
 mod wait;
 
-// What Windows says of its links and drives is read here too
-// (`follow::reparse_target`, `follow::drive`), which only its seam calls.
-// Nothing follows a path until the core looks at the files an agent sends
-// (`agents-mcp-server`, task 4.4), which takes this `allow` away on Windows.
-#[allow(dead_code)]
+#[cfg_attr(
+    not(windows),
+    allow(
+        dead_code,
+        reason = "what Windows says of its links and drives is read here (`reparse_target`, `drive`), and only its seam calls that"
+    )
+)]
 pub mod follow;
 
 #[cfg_attr(

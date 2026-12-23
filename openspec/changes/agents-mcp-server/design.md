@@ -40,7 +40,9 @@ See proposal.md for why, and for why this is two changes. What matters from the 
 | An agent's structured tool name and input | pure, v1's names only there | `acp/v1/decode.rs`, form in `acp/forms.rs` (`ports R14`) |
 | Which session a token names, repeated calls, the rate | pure | `server/core/tools.rs` |
 | Which path may be opened, what a found file becomes | pure | `server/core/sent.rs` |
-| The connection, and the worker that looks at files | shell | `server/core/clients.rs`, `server/core/sent_files.rs` |
+| Which look gets a thread, how long it holds a place, when a call is answered | pure | `server/core/looks.rs` |
+| The connection, and the worker that looks at files | shell | `server/core/tool_conns.rs`, `server/core/sent_files.rs` |
+| The server's name, its program, and a start's token | shell | `server/core/tool_server.rs` |
 | Following a path's links: which name next, what a link leads to, when to stop | pure | `server/platform/follow.rs` |
 | Opening one name in a directory | seam | `server/platform/{unix,windows}/follow.rs` |
 | Rows, and what a press does | GPUI-free model | `src/agent/model/sent.rs` |
@@ -107,7 +109,15 @@ The token is not a defence against the user's own processes, since those can alr
 | The session's checkpoint | in the holder's memory, never on disk |
 | Logs, dumps, the transcript, `sessions` output | never: `ToolToken`'s `Debug` prints `[token]`, and the ACP line isn't logged |
 
-It is never on a command line.
+It is never on a command line. On Linux the environment is `/proc/<pid>/environ`, which the same user and root can read; on Windows the same user can read it from the process's memory. The agent has it in its own configuration of the server, and may give it to more than the server.
+
+**What a leaked token allows**, until its start is over (a clear, a restart, the session's end):
+
+- To put rows that name files into that one conversation, 30 calls in 10 minutes, with any caption. They are the agent's words to the user, so a row or a caption may lie as the agent's own text may.
+- To learn that a file is there and the user can read it, a row each time (decision 10).
+- To keep the real tool process out, by holding the session's two connections or using up its calls.
+
+It gives no other session, no list of them, no typing, no answer to a permission, and no contents of a file. A program that runs as the user can do more than this through the same socket as a client. A sandboxed one that reaches the socket can as well, so what keeps it out is the socket's folder, not the token.
 
 ### 5. The tool protocol
 
@@ -118,7 +128,12 @@ The tool process speaks its own small protocol on the core's socket, version 1, 
 
 A message that doesn't read is an `ERROR` that names the message alone, never what was in it: the decoder's own words could quote a token or a path. Its frame types are a range of their own (`0xE0` to `0xE3`), so a core that knows none of them refuses the first one, as any unknown message.
 
-A tool connection isn't a client. It can send nothing else, sees no session, isn't counted when the core decides to exit, and doesn't change who has a session attached. At most 2 are open for a session.
+A tool connection isn't a client. It can hand over the files of one call and nothing else, sees no session, isn't counted when the core decides to exit, and doesn't change who has a session attached. Any other message, a client's hello included, is refused and ends it. At most 2 are open for a session, and each has 5 s for its hello and 5 s for its call.
+
+- **The core never waits for one.** A refused or answered connection has 1 s to read and close, while the loop goes on. The same now holds for a refused client, which held the loop for that second before.
+- **A connection that says nothing** could be a client, so an unused core waits for it, but for 5 s in all, however many come one after the other.
+- **An answer waits for the checkpoint** that has it to be in the holder's socket, so a core that is killed right after it has shown the files.
+- **While a session is being adopted** its tokens aren't known yet. A token that names nothing then gets no answer, and the tool process tries again.
 
 **It connects for each call.** The process keeps no connection, so a core restart or upgrade between calls needs nothing. It also connects once when it starts, to say it is there (decision 8). For a call it tries for up to 15 s, which covers an upgrade.
 
@@ -163,7 +178,7 @@ A permission request names a tool call and has a title that the agent wrote. Tit
 3. This start's own tool process has said it is there, with the current token (`seen`).
 4. The options hold exactly one of the kind `allow_once`. That one is chosen, never an `allow_always`.
 
-**The server's name** ends in 8 hex digits made once for each host and kept in the state directory, beside the usage ledger, readable by the user alone. A repository's `.mcp.json` can't name a server the same without knowing it. It is the same for every session, so a resumed conversation finds the tool under the name it had, and a rule the user writes for it keeps working.
+**The server's name** ends in 8 hex digits made once for each host and kept in the state directory, beside the usage ledger, readable by the user alone. A repository's `.mcp.json` can't name a server the same without knowing it. It is the same for every session, so a resumed conversation finds the tool under the name it had, and a rule the user writes for it keeps working. Two cores that start at once take a lock before one of them makes it. A damaged file, or a link in its place, is replaced and never followed. Where it can't be kept (no state directory, or one that others can enter), the core makes a name for its own life and logs why, so the tool still works.
 
 **If the name is known anyway**, and a server of that name replaces Brindle's (Claude Code connects to one server per name), Brindle's own process never starts, and condition 3 fails. The person is asked.
 
@@ -201,7 +216,16 @@ An item on the tool call was the alternative. Tool calls sit in collapsed step g
 
 ### 10. Looking at a file
 
-A worker looks at one call's files, on the places the file searches share, at most two at once in the core so searches always have room, under `catch_unwind`, for at most 10 s a call. `process R8` gets the kind and its bounds. For each path:
+A worker looks at one call's files, on the places the file searches share, under `catch_unwind`. `process R8` gets the kind and its bounds.
+
+**A lookup can hold its thread for good**, on a file server that is gone, and an agent can ask for that at will. So `core/looks.rs` keeps the thread and the answer apart:
+
+- A call is answered within 10 s of being taken, its wait for a place included, with what was found by then. The file still being looked at, and those after it, were too slow. The entry shows the others.
+- At most two looks hold a place, so searches always have room, and each for 2 s at most. One that goes on after that is only counted, at most 8 in all sessions. Past those a look keeps its place, so there are never more than 10 threads.
+- A session has at most two threads. An agent whose own two are stuck gets "too slow" for its next calls until one ends, or the core restarts, and no other session notices.
+- Nothing waits for a thread: not the core's loop, a stop, or an upgrade. It holds nothing of the core's, whose lock goes before the process does.
+
+An entry of a conversation loaded again waits up to 60 s for a place, since nobody waits for it, and then has the same 10 s. For each path:
 
 1. Resolve `~` as the agent's home and a relative path against the conversation's directory. `~name` is a file of that name, not another user's home.
 2. Refuse by the path's text alone (`server/core/sent.rs`). On Windows: anything but a drive path, so no `\\host\share`, `\\?\`, or `\\.\`; an alternate data stream (a second `:`); a device name such as `CON`, with or without an extension; a name that ends in a dot or a space, which Windows would open as another one. On Linux: `/proc`, which would mean the server's own process and not the agent's, and `/sys`.

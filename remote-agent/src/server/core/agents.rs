@@ -125,6 +125,7 @@ use std::time::Instant;
 use brindle_remote_protocol::client::{self, AgentActivity, AgentInfo, Exit, JsonObject, ToClient};
 use brindle_remote_protocol::holder as h1;
 use brindle_remote_protocol::serde_json;
+use brindle_remote_protocol::tools::ToolToken;
 use brindle_remote_protocol::{RequestId, SessionId};
 use brindle_term_core::directory::normal_dir;
 use brindle_transcript::{
@@ -136,6 +137,7 @@ use super::clients::error;
 use super::git;
 use super::policy::{self, AgentCheckpoint, CheckpointForm, FetchView, Stored};
 use super::sessions::{Life, PendingReplay, Restart, RestartStage, SpawnRequest, command_line};
+use super::tools::{self, Begin, Calls};
 use super::{Core, log};
 use crate::acp::checkpoint;
 use crate::acp::quota::QuotaMark;
@@ -245,6 +247,10 @@ pub(super) struct Agent {
     /// when no snapshot came since. Memory only: a turn adopted by a new
     /// core counts as begun at its end.
     turn_began: Option<QuotaMark>,
+    /// When its calls of Brindle's own tool were taken (OpenSpec change
+    /// `agents-mcp-server`, decision 11), whichever start they were of.
+    /// Memory only: a new core counts from none.
+    tool_calls: Calls,
 }
 
 /// An `AGENT_RESTART` waiting for its agent's exit, and the directory the
@@ -386,6 +392,17 @@ impl Agent {
             released: false,
             start: None,
             turn_began: None,
+            tool_calls: Calls::default(),
+        }
+    }
+
+    /// Whether call `call` of the start `token` names is looked at at `now`,
+    /// `running` being those that are ([`tools::begin`]). None while it is
+    /// adopted.
+    pub(super) fn begin_call(&mut self, token: &ToolToken, call: u64, running: &[u64], now: Instant) -> Option<Begin> {
+        match &self.acp {
+            Acp::Adopting { .. } => None,
+            Acp::Running(acp) => Some(tools::begin(acp.tools(), token, call, running, &mut self.tool_calls, now)),
         }
     }
 
@@ -1581,6 +1598,11 @@ impl<L: EventLoop> Core<L> {
         }
         acp.others = others;
         acp.quota_offered = quota_offered;
+        // What a start this step writes names (`agents-mcp-server`, decision
+        // 4), its token used once: a step that writes none leaves it.
+        if acp.tools().is_on() {
+            acp.tool_supply = self.offer.supply(now);
+        }
         let logging_in = acp.logging_in();
         // A step that only carries the total the ledger already has is never
         // recounted: its events would give the ledger that session's title,
@@ -1679,9 +1701,9 @@ impl<L: EventLoop> Core<L> {
             managed,
             turn_began,
             turn_ended,
-            // No tool process connects yet, so none waits for it
-            // (`agents-mcp-server`, task 4.4 sends it after the checkpoint).
-            tool: _,
+            // The answer to a call of Brindle's own tool
+            // (`agents-mcp-server`, decision 5).
+            tool,
         } = output;
         // What the agent reported for the usage ledger (`agents-usage-ledger`).
         self.fold_usage(id, usage);
@@ -1766,6 +1788,13 @@ impl<L: EventLoop> Core<L> {
         let at = AgentCheckpoint::Stepped(checkpoint);
         if policy::agent_checkpoint_due(at, since) {
             self.checkpoint_agent(id, at);
+        }
+        // With where the checkpoint that has it ends, which its connection
+        // waits for (`tool_conns.rs`).
+        if let Some(answer) = tool {
+            let holder = self.sessions.get(&id).map(|session| session.holder);
+            let stored = holder.and_then(|holder| Some((holder, self.holder_queue_end(holder)?)));
+            self.tool_told = Some((answer, stored));
         }
         // Nothing reaches an agent being hung up, or gone. A line longer
         // than a frame (a prompt with its images) goes in pieces, to the
@@ -2131,6 +2160,9 @@ impl<L: EventLoop> Core<L> {
             Stepped::Clean(output) => self.agent_apply(id, output, Delivery::Events, Answers::Write),
             Stepped::Faulted(output) => self.agent_faulted(id, output, Answers::Write),
         };
+        // The files its log shows as still to be looked at
+        // (`agents-mcp-server`, decision 9).
+        self.look_again(id, now);
         // A member's record holds no output: its process's tail is fed once
         // the holder's records are all in (`agents-shared-process`,
         // decision 14), and one stored before its agent was greeted joins

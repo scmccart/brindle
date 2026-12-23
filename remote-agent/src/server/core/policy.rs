@@ -60,6 +60,10 @@ use crate::server::event_loop::Token;
 /// Activity this recent at a look keeps the session flagged for the next.
 pub(super) const ACTIVITY_SETTLE: Duration = Duration::from_millis(250);
 
+/// A connection must send its first message within this long, and one that
+/// hasn't yet keeps an unused core for no longer.
+pub(super) const GREETING_LIMIT: Duration = Duration::from_secs(5);
+
 /// Where the core is in its life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
@@ -80,6 +84,8 @@ pub(super) struct Lifecycle {
     grace_until: Option<Instant>,
     /// Since when it has been idle (nothing in [`Seen::busy`]).
     idle_since: Option<Instant>,
+    /// [`Seen::greeting`] at the last tick.
+    greeting: bool,
 }
 
 /// What the core's loop gathers for [`Lifecycle::tick`].
@@ -89,9 +95,14 @@ pub(super) struct Seen {
     pub(super) startup_adopted: bool,
     /// Some adopted session's owner hasn't come back yet.
     pub(super) awaiting_owner: bool,
-    /// It has sessions, clients, connections still to say `HELLO`, spawns
-    /// waiting for a holder, or a holder starting.
+    /// It has sessions, clients, spawns waiting for a holder, or a holder
+    /// starting.
     pub(super) busy: bool,
+    /// A connection hasn't said yet what it is. It may be a client, so the
+    /// core waits for it, but never longer than [`GREETING_LIMIT`] in all:
+    /// connections that say nothing, or turn out to be a tool's (OpenSpec
+    /// change `agents-mcp-server`), don't keep it however many come.
+    pub(super) greeting: bool,
 }
 
 /// What a [`Lifecycle::tick`] tells the loop to do.
@@ -142,6 +153,7 @@ impl Lifecycle {
             phase: Phase::Adopting,
             grace_until: None,
             idle_since: None,
+            greeting: false,
         }
     }
 
@@ -178,6 +190,7 @@ impl Lifecycle {
             (false, Some(since)) => Some(since),
             (false, None) => Some(now),
         };
+        self.greeting = seen.greeting;
         Tick { accept, end_grace }
     }
 
@@ -196,13 +209,15 @@ impl Lifecycle {
     }
 
     /// Whether the core exits now: at once after a `STEP_DOWN`, once a
-    /// `STOP` has ended every session, or after [`UNUSED_LIMIT`] idle.
+    /// `STOP` has ended every session, or after [`UNUSED_LIMIT`] idle, with
+    /// [`GREETING_LIMIT`] more while a connection hasn't said what it is.
     pub(super) fn should_exit(&self, now: Instant, ending: Ending) -> bool {
+        let limit = if self.greeting { UNUSED_LIMIT + GREETING_LIMIT } else { UNUSED_LIMIT };
         match ending {
             Ending::SteppingDown | Ending::Stopping { sessions_left: false } => true,
-            Ending::Stopping { sessions_left: true } | Ending::No => self
-                .idle_since
-                .is_some_and(|since| now.duration_since(since) >= UNUSED_LIMIT),
+            Ending::Stopping { sessions_left: true } | Ending::No => {
+                self.idle_since.is_some_and(|since| now.duration_since(since) >= limit)
+            }
         }
     }
 }
@@ -2695,6 +2710,7 @@ mod tests {
         startup_adopted: true,
         awaiting_owner: false,
         busy: false,
+        greeting: false,
     };
 
     // 3.1: the lifecycle.
@@ -2792,6 +2808,34 @@ mod tests {
         let mut life = Lifecycle::new();
         life.tick(t0, Seen { startup_adopted: false, ..QUIET });
         assert!(life.should_exit(t0 + UNUSED_LIMIT, Ending::No));
+    }
+
+    /// `agents-mcp-server`: a connection that hasn't said what it is may be
+    /// a client, so it is waited for, and however many come one after the
+    /// other, for no longer in all.
+    #[test]
+    fn connections_that_say_nothing_dont_keep_an_unused_core() {
+        let t0 = Instant::now();
+        let mut life = Lifecycle::new();
+        let greeting = Seen { greeting: true, ..QUIET };
+        life.tick(t0, QUIET);
+        life.tick(t0 + UNUSED_LIMIT, greeting);
+        assert!(!life.should_exit(t0 + UNUSED_LIMIT, Ending::No), "it may be a client");
+        for n in 0..5 {
+            life.tick(t0 + UNUSED_LIMIT + secs(n), greeting);
+        }
+        let limit = t0 + UNUSED_LIMIT + GREETING_LIMIT;
+        assert!(!life.should_exit(limit - Duration::from_millis(1), Ending::No));
+        assert!(life.should_exit(limit, Ending::No));
+        // It was one: the core is used again.
+        life.tick(limit, Seen { busy: true, ..QUIET });
+        assert!(!life.should_exit(limit + secs(60), Ending::No));
+        // It said something else, or went: the core exits as it would have.
+        let mut life = Lifecycle::new();
+        life.tick(t0, greeting);
+        life.tick(t0 + UNUSED_LIMIT, QUIET);
+        assert!(life.should_exit(t0 + UNUSED_LIMIT, Ending::No));
+        assert!(life.should_exit(t0, Ending::SteppingDown));
     }
 
     #[test]
