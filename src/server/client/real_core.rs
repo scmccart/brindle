@@ -530,6 +530,9 @@ impl RealCore {
             suggestions: crate::config::Suggestions::On,
             alone: false,
             billing: crate::config::ProfileBilling::Auto,
+            // The tool the server is given in `session/new` is a test's own
+            // to switch on (`agents-mcp-server`): the fake agent ignores it.
+            tools: false,
         }
     }
 

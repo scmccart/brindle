@@ -205,6 +205,7 @@ pub fn agent_spawn_request(
         terminals: profile.terminals(),
         alone: !profile.share_process(),
         billing: profile.billing(),
+        tools: profile.brindle_tools(),
         cwd_required: false,
         // `[agent] prompt_suggestions` is the zone's to set
         // ([`AgentSpawnRequest::suggesting`]).
@@ -305,6 +306,21 @@ mod tests {
         assert!(own.restart().alone);
         let fork = shared.continuing_listed("fork-1", "/home/u/src", Vec::new());
         assert!(!fork.alone, "a sharing profile's fork joins its source's process");
+    }
+
+    /// `agents-mcp-server` 5.1: `tools` is the profile's `brindle_tools`, on
+    /// by default, in a new zone's start, a continue and a restart.
+    #[test]
+    fn a_spawn_request_carries_its_profiles_brindle_tools() {
+        let on = request(&agent(""), &Host::Local, None, &OpenedBy::Window);
+        assert!(on.tools, "on by default");
+        assert!(on.clone().restart().tools);
+        assert!(continuing(on.clone(), &conversation(), PathStyle::Posix, Vec::new()).tools);
+        let off = request(&agent("brindle_tools = false\n"), &Host::Local, None, &OpenedBy::Window);
+        assert!(!off.tools);
+        assert!(!continuing(off.clone(), &conversation(), PathStyle::Posix, Vec::new()).tools);
+        assert!(!off.clone().continuing_listed("fork-1", "/home/u/src", Vec::new()).tools);
+        assert!(!off.restart().tools);
     }
 
     /// `agents-billing-plan` 4.1: the profile's `billing` goes with a new
@@ -522,6 +538,7 @@ mod tests {
                     suggestions: crate::config::Suggestions::On,
                     alone: false,
                     billing: crate::config::ProfileBilling::Auto,
+                    tools: true,
                 }
             );
             assert_eq!(restart.env.get("TERM"), None, "{host:?}");

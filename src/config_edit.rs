@@ -719,6 +719,9 @@ fn write_profile(table: &mut dyn TableLike, opened: Option<&Profile>, p: &Profil
         if changed(&|o| o.share_process() == p.share_process()) {
             set_or_remove(table, "share_process", (!p.share_process()).then(|| Value::from(false)));
         }
+        if changed(&|o| o.brindle_tools() == p.brindle_tools()) {
+            set_or_remove(table, "brindle_tools", (!p.brindle_tools()).then(|| Value::from(false)));
+        }
         // `auto` is the default, so it is written as no key.
         if changed(&|o| o.billing() == p.billing()) {
             set_or_remove(table, "billing", p.billing().key().map(Value::from));
