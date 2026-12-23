@@ -6,7 +6,7 @@
 //! own text, whole: no colours, no line numbers, however much of it is
 //! drawn or coloured, and while it streams.
 
-use super::highlight::{conversation, edit, fixture, open_tool_sheet};
+use super::highlight::{conversation, edit, fixture, meter, open_tool_sheet};
 use super::*;
 use crate::agent::test_support::agent;
 use crate::agent::transcript::{AttachmentId, ToolItem, ToolKind, ToolStatus};
@@ -170,6 +170,8 @@ fn a_plans_fence_copies_its_code() {
     f.cx.simulate_click(title.center(), Modifiers::none());
     f.settle();
     assert_eq!(copy_the_one(&mut f).as_deref(), Some("fn plan() {}\n"));
+    // It is drawn plain (the user's answer of 2026-12-23): nothing asks for it.
+    assert!(meter(f.cx).0.is_empty());
 }
 
 /// The opened text attachment's sheet.
