@@ -587,7 +587,7 @@ mod tests {
         assert_eq!(zone.model.session_running().first, Some(First::SendTyped("early".into())));
         assert_eq!(zone.model.session_running().first, None, "once");
         zone.model.sent(3, zone.model.sent_prompt("early", false));
-        assert_eq!(zone.model.replied(3, Ok(())), Replied::ClearDraft);
+        assert_eq!(zone.model.replied(3, Ok(())), Replied::Taken);
         // The server's queue event, then no more blocking once it is sent.
         zone.feed(&[queue(waiting())]);
         assert_eq!(zone.model.submit("again", false), Submit::Nothing(Why::AlreadyQueued));
@@ -687,7 +687,7 @@ mod tests {
         assert_eq!(zone.model.submit(" \n", false), Submit::Nothing(Why::Blank));
         zone.model.sent(1, zone.model.sent_prompt("again", false));
         assert_eq!(zone.model.submit("again", false), Submit::Nothing(Why::InFlight));
-        assert_eq!(zone.model.replied(1, Ok(())), Replied::ClearDraft);
+        assert_eq!(zone.model.replied(1, Ok(())), Replied::Taken);
         zone.model.sent(2, zone.model.sent_prompt("again", false));
         assert_eq!(zone.model.replied(2, Err("no".into())), Replied::Nothing, "a refused prompt keeps the draft");
         assert_eq!(zone.model.refusal(), Some("no"));

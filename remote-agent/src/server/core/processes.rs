@@ -80,7 +80,7 @@ use super::{Core, log};
 use crate::acp::quota::{Ask, QuotaMark};
 use crate::acp::checkpoint::connection as bacn;
 use crate::acp::lines::Partial;
-use crate::acp::reduce::{AgentSession, Input};
+use crate::acp::reduce::{AgentSession, Input, Moment};
 use crate::acp::share::{self, Connection, Delivery, Greeting, RouteKey, Routed, Sharing, Target};
 use crate::server::event_loop::{EventLoop, Token};
 use crate::server::fault;
@@ -961,6 +961,10 @@ impl<L: EventLoop> Core<L> {
                             process.session()
                         );
                     }
+                } else if adopted.is_none_or(|streams| streams.values().all(|&from| end > from)) {
+                    // One a member's stored stream is past was answered by
+                    // the core before.
+                    self.answer_unowned(process, &[line]);
                 }
             }
             Target::Everyone => {
@@ -1020,12 +1024,37 @@ impl<L: EventLoop> Core<L> {
                         .is_some_and(|acp| acp.creating())
                 });
                 if !creating {
-                    entry.connection.drop_held();
+                    let dropped = entry.connection.drop_held();
+                    self.answer_unowned(process, &dropped);
                 }
                 return;
             };
             self.feed_member(id, &line.delivery, Answers::Write);
         }
+    }
+
+    /// `lines` of process `process` name sessions no member holds, such as
+    /// the one a clear left, and are dropped: the permission requests and
+    /// forms among them are answered cancelled
+    /// ([`Connection::unowned_answer`]). A member is checkpointed first, so
+    /// a core that reads the lines again finds them past its stream.
+    fn answer_unowned(&mut self, process: ProcessId, lines: &[Routed]) {
+        let Some(entry) = self.processes.get(&process) else {
+            return;
+        };
+        let answers: Vec<Vec<u8>> = lines.iter().filter_map(|line| entry.connection.unowned_answer(line)).collect();
+        if answers.is_empty() {
+            return;
+        }
+        log!(
+            "agent process {}: answered {} request(s) for a session no member holds cancelled",
+            process.session(),
+            answers.len()
+        );
+        if let Some(&member) = entry.members.first() {
+            self.checkpoint_agent(member, AgentCheckpoint::Stepped(Some(Moment::Answered)));
+        }
+        self.write_process(process, answers.concat());
     }
 
     /// Process `process`'s greeting was answered: its connection is

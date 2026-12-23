@@ -8,7 +8,7 @@ use crate::FirstPrompt;
 use crate::agent::transcript::{AgentState, Entry, EntryId, Slot, Window};
 
 use super::{ChatModel, LINK_DOWN, NotSent, ReplyError, RequestId};
-use super::attach::{Draft, SendStep, same_attachments};
+use super::attach::{Attached, SendStep, same_attachments};
 use super::choosing::{LaunchChoice, ListDone, ListFor};
 use super::options::ClearProgress;
 use super::phase::AgentPhase;
@@ -38,8 +38,9 @@ pub const PROMPT_MAYBE_TAKEN: &str =
 pub struct PromptSent {
     pub text: String,
     /// Its attachments (OpenSpec change `agents-prompt-context`, decision
-    /// 13): [`taken`] compares them as well as the text.
-    pub attachments: Vec<Draft>,
+    /// 13): [`taken`] compares them as well as the text, and an answer that
+    /// it was taken lets these go by their keys, no others.
+    pub attachments: Vec<Attached>,
     pub after: Option<EntryId>,
 }
 
@@ -268,10 +269,12 @@ pub enum Tidy {
 /// What a reply does to the prompt input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Replied {
-    /// A prompt was accepted: the input empties.
-    ClearDraft,
+    /// A prompt was accepted: its text leaves the input, which keeps what
+    /// was typed since.
+    Taken,
     /// The first prompt was refused, or a rewind removed a message the
-    /// empty input takes back: it becomes the draft.
+    /// empty input takes back: it goes back into the input, before what was
+    /// typed meanwhile.
     SetDraft(String),
     /// The first prompt was taken by the server, which holds it as waiting
     /// while the agent needs a login the zone can't run, the demand having
@@ -343,8 +346,8 @@ impl ChatModel {
                 if first {
                     Replied::Nothing
                 } else {
-                    self.outbox.prompt_taken();
-                    Replied::ClearDraft
+                    self.outbox.prompt_taken(&sent.attachments);
+                    Replied::Taken
                 }
             }
             Taken::No => {
@@ -386,8 +389,9 @@ impl ChatModel {
     /// a typed one): the newest entry the zone holds now, which the replay
     /// is searched after if its answer is lost (decision 5).
     pub fn sent_prompt(&self, text: impl Into<String>, first: bool) -> Sent {
-        // A launch's first prompt has none: `-p` takes no attachments.
-        let attachments = if first { Vec::new() } else { self.drafts() };
+        // A launch's first prompt has none: `-p` takes no attachments. A
+        // typed one has those its send started with.
+        let attachments = if first { Vec::new() } else { self.outbox.carried().to_vec() };
         let sent = PromptSent { text: text.into(), attachments, after: self.list.entries().last().map(|(id, _)| *id) };
         if first { Sent::FirstPrompt(sent) } else { Sent::Prompt(sent) }
     }
@@ -603,11 +607,11 @@ impl ChatModel {
             (sent, outcome) => (sent, outcome.map_err(|why| why.text().to_string())),
         };
         match outcome {
-            (Sent::Prompt(_), Ok(())) => {
+            (Sent::Prompt(sent), Ok(())) => {
                 self.handed_answered();
                 self.refusal = None;
-                self.outbox.prompt_taken();
-                Replied::ClearDraft
+                self.outbox.prompt_taken(&sent.attachments);
+                Replied::Taken
             }
             // From an older core, whose agent wasn't ready, or refused
             // because the agent asked for a login meanwhile: held again, to
@@ -897,7 +901,7 @@ mod tests {
         zone.model.set_link(Link::Up);
         let absorbed = zone.replay(&[ready(), added(1, user("hi")), added(2, agent("Hello!")), added(3, user("next"))]);
         assert_eq!(zone.model.refusal(), None);
-        assert_eq!(absorbed.replied, Some(Replied::ClearDraft));
+        assert_eq!(absorbed.replied, Some(Replied::Taken));
         assert_eq!(zone.model.prompt_status(), PromptStatus::Ready, "settled");
     }
 
@@ -1071,7 +1075,7 @@ mod tests {
         zone.feed(&[added(1, user("hi")), turn(TurnState::Working)]);
         lose_prompt(&mut zone, "next", false);
         let absorbed = zone.replay(&[ready(), added(1, user("hi")), turn(TurnState::Working), queue(Slot::waiting("next"))]);
-        assert_eq!((absorbed.replied, zone.model.refusal()), (Some(Replied::ClearDraft), None));
+        assert_eq!((absorbed.replied, zone.model.refusal()), (Some(Replied::Taken), None));
     }
 
     #[test]
@@ -1107,7 +1111,7 @@ mod tests {
         let mut zone = Zone::ready();
         lose_prompt(&mut zone, "ring \u{7} me", false);
         let absorbed = zone.replay(&[ready(), added(1, user(&crate::agent::transcript::clean("ring \u{7} me")))]);
-        assert_eq!((absorbed.replied, zone.model.refusal()), (Some(Replied::ClearDraft), None));
+        assert_eq!((absorbed.replied, zone.model.refusal()), (Some(Replied::Taken), None));
     }
 
     #[test]

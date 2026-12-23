@@ -44,7 +44,7 @@ use brindle_transcript::{Login, MAX_PATH, QuotaSnapshot, clean};
 
 use super::dialect::{self, Dialect, Unsupported};
 use super::envelope::{self, Id, Malformed, Message};
-use super::forms::{Failure, Initialized, Methods, NotificationKind, QuotaRead, Request, RequestKind};
+use super::forms::{self, Failure, Initialized, Methods, NotificationKind, QuotaRead, Request, RequestKind};
 use super::quota::{Ask, QUOTA_REFRESH, QuotaMark, QuotaWatch, SendQuota};
 use super::limits::MAX_SESSION_ID;
 use super::lines::{Lines, Piece};
@@ -721,12 +721,30 @@ impl Connection {
     }
 
     /// No member waits for a `session/new` answer any more: what is kept
-    /// goes. Gives how many lines went.
-    pub fn drop_held(&mut self) -> usize {
-        let dropped = self.held.len();
-        self.held.clear();
+    /// goes. Gives the lines let go, for [`Self::unowned_answer`].
+    pub fn drop_held(&mut self) -> Vec<Routed> {
         self.held_bytes = 0;
-        dropped
+        std::mem::take(&mut self.held).into()
+    }
+
+    /// The answer to `line`, which names a session no member holds (one a
+    /// clear just left), when it asks a person for a permission or for a
+    /// form's values: cancelled, since no log can show it and the agent
+    /// would wait for good. `None` for any other line.
+    pub fn unowned_answer(&self, line: &Routed) -> Option<Vec<u8>> {
+        let Delivery::Line(bytes) = &line.delivery else {
+            return None;
+        };
+        let Ok(Message::Request { id, method, .. }) = envelope::decode(bytes) else {
+            return None;
+        };
+        let dialect = self.dialect();
+        let answer = match dialect.request_kind(&method) {
+            RequestKind::Permission => Request::PermissionAnswer { id: &id, option: None },
+            RequestKind::Elicitation => Request::ElicitationAnswer { id: &id, answer: forms::Answer::Cancel },
+            RequestKind::Terminal(_) | RequestKind::Unoffered => return None,
+        };
+        Some(dialect.encode(answer))
     }
 
     /// The process's stdout `bytes`, as lines routed by decision 4's table.
@@ -1477,9 +1495,36 @@ mod tests {
         assert_eq!(connection.take_held(s1).map(|line| line.end), Some(3));
         assert_eq!(connection.take_held(s1), None);
         assert!(connection.holds_lines());
-        assert_eq!(connection.drop_held(), 1);
+        assert_eq!(connection.drop_held().iter().map(|line| line.end).collect::<Vec<_>>(), [2]);
         assert!(!connection.holds_lines());
         assert_eq!(connection.held_bytes, 0);
+    }
+
+    /// A person's request for a session no member holds is answered as its
+    /// kind is cancelled; nothing else gets an answer from here.
+    #[test]
+    fn only_a_persons_request_for_an_unowned_session_is_answered() {
+        let connection = Connection::new(Sharing::Shared);
+        let answer = |line: &str| {
+            let line = Routed { delivery: Delivery::Line(line.as_bytes().to_vec()), ..held("s1", 0, 1) };
+            connection.unowned_answer(&line).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        };
+        assert_eq!(
+            answer(r#"{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{"sessionId":"s1"}}"#).as_deref(),
+            Some("{\"jsonrpc\":\"2.0\",\"id\":\"p1\",\"result\":{\"outcome\":{\"outcome\":\"cancelled\"}}}\n")
+        );
+        assert_eq!(
+            answer(r#"{"jsonrpc":"2.0","id":7,"method":"elicitation/create","params":{"sessionId":"s1"}}"#).as_deref(),
+            Some("{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"action\":\"cancel\"}}\n")
+        );
+        for line in [
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1"}}"#,
+            r#"{"jsonrpc":"2.0","id":8,"method":"fs/read_text_file","params":{"sessionId":"s1"}}"#,
+            r#"{"jsonrpc":"2.0","id":9,"result":{}}"#,
+            "not JSON",
+        ] {
+            assert_eq!(answer(line), None, "{line}");
+        }
     }
 
     /// `process R9`: what is kept costs at most `HELD_BYTES`, the oldest

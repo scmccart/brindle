@@ -125,6 +125,9 @@ impl SessionSink for Tap {
     fn files(&mut self, request: RequestId, found: FoundFiles) {
         self.sink.files(request, found);
     }
+    fn git(&mut self, request: Option<RequestId>, dir: &str, state: brindle_remote_protocol::client::GitState) {
+        self.sink.git(request, dir, state);
+    }
     fn link_down(&mut self) {
         self.sink.link_down();
     }
@@ -365,7 +368,10 @@ impl Real {
             done(&dump)
         });
         if !shown {
-            panic!("never showed {what}; the dump:\n{dump}\n{}", self.core.logs());
+            // The dump leaves the input's text out: a prompt never sent is
+            // still there.
+            let input = self.draft();
+            panic!("never showed {what}; the input holds {input:?}; the dump:\n{dump}\n{}", self.core.logs());
         }
         dump
     }
@@ -1263,7 +1269,7 @@ fn a_login_demanded_mid_session_holds_the_waiting_prompt_until_discarded() {
     real.until(&["agent \"Hello!\""]);
     real.cx.simulate_input("two");
     real.cx.simulate_keystrokes("enter");
-    real.until(&["turn=working"]);
+    real.until(&[sessions::WORKING]);
     real.cx.simulate_input("three");
     real.cx.simulate_keystrokes("enter");
     real.until(&["--- queued waiting \"three\""]);
@@ -1402,7 +1408,7 @@ fn a_prompt_held_for_a_login_is_sent_again_after_it() {
     }) else {
         return;
     };
-    real.until(&["turn=working"]);
+    real.until(&[sessions::WORKING]);
     real.cx.simulate_input("two");
     real.cx.simulate_keystrokes("enter");
     real.until(&["--- queued waiting \"two\""]);
