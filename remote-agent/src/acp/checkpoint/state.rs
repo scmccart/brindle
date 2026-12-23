@@ -788,8 +788,9 @@ fn purpose_name(purpose: &Purpose) -> Option<&'static str> {
         Purpose::NewSession => "new_session",
         Purpose::Prompt => "prompt",
         // The slot's message waits on it (`agents-prompt-ghost-text-send-now`,
-        // decision 6).
-        Purpose::Steer => "steer",
+        // decision 6), and starts no turn once the person stopped it.
+        Purpose::Steer { stopped: false } => "steer",
+        Purpose::Steer { stopped: true } => "steer_stopped",
         Purpose::Resume => "resume",
         Purpose::Load => "load",
         Purpose::Authenticate => "authenticate",
@@ -835,7 +836,7 @@ fn rpc_value(rpc: &Rpc) -> Value {
                 Purpose::Rewind { entry, .. } => json!([id, name, entry.0]),
                 Purpose::NewSession
                 | Purpose::Prompt
-                | Purpose::Steer
+                | Purpose::Steer { .. }
                 | Purpose::Resume
                 | Purpose::Load
                 | Purpose::Authenticate
@@ -1248,7 +1249,7 @@ pub(super) fn restore(
     // about it is awaited, once (`agents-prompt-ghost-text-send-now`,
     // decision 6): otherwise nothing would ever settle the slot, or an
     // answer would settle another prompt.
-    let steers = rpc.outgoing().values().filter(|purpose| **purpose == Purpose::Steer).count();
+    let steers = rpc.outgoing().values().filter(|purpose| matches!(purpose, Purpose::Steer { .. })).count();
     if steers != usize::from(matches!(transcript.slot(), QueueSlot::Sending { how: SendingHow::Steering, .. })) {
         return Err(Unreadable::Field { name: "steer" });
     }
@@ -2113,7 +2114,8 @@ fn restore_rpc(parts: &Map<String, Value>) -> Result<Rpc, Unreadable> {
         let purpose = match (purpose.as_str(), entry) {
             (Some("new_session"), None) => Purpose::NewSession,
             (Some("prompt"), None) => Purpose::Prompt,
-            (Some("steer"), None) => Purpose::Steer,
+            (Some("steer"), None) => Purpose::Steer { stopped: false },
+            (Some("steer_stopped"), None) => Purpose::Steer { stopped: true },
             (Some("resume"), None) => Purpose::Resume,
             (Some("load"), None) => Purpose::Load,
             (Some("authenticate"), None) => Purpose::Authenticate,

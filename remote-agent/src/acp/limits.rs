@@ -2625,7 +2625,7 @@ mod tests {
                         None => step(&mut s, Input::Command(command), now),
                     }
                 }
-                Move::Steer(answer) => match s.rpc().awaited(super::super::rpc::Purpose::Steer) {
+                Move::Steer(answer) => match s.rpc().steer_out() {
                     Some(id) => {
                         let answer = match answer {
                             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),

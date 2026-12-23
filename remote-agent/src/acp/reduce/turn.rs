@@ -290,8 +290,13 @@ impl Step<'_> {
     /// A prompt being sent isn't held (OpenSpec change
     /// `agents-prompt-ghost-text-send-now`, decision 4): this is how one
     /// goes after stopping the turn, and one given to the turn is the
-    /// agent's to answer about.
+    /// agent's to answer about. A stop with one of those out is kept beside
+    /// it, also when the turn ended as the stop travelled: if the agent
+    /// didn't take it, it starts no turn.
     pub(super) fn cancel(&mut self) {
+        if self.s.rpc.stop_steer() {
+            self.mark(Moment::QueueChanged);
+        }
         if let Phase::LoggingIn { login, .. } = &self.s.phase {
             let login = login.clone();
             return self.cancel_login(login);

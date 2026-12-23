@@ -2754,7 +2754,7 @@ impl Step<'_> {
         match purpose {
             Purpose::NewSession => self.created(result),
             Purpose::Prompt => self.prompted(result),
-            Purpose::Steer => self.steered(result),
+            Purpose::Steer { stopped } => self.steered(result, stopped),
             Purpose::Resume | Purpose::Load => self.continued(result),
             Purpose::Authenticate => self.authenticated(result),
             Purpose::List { req, agent, skip } => self.listed(req, ListCursor::new(agent, skip), result),

@@ -14,7 +14,7 @@ On protocol 4, when the server's welcome says it can, a client SHALL be able to 
 - **THEN** the request is refused, and the agent receives the prompt once
 
 ### Requirement: Sent into the running turn
-The server SHALL steer with `_session/steering`, holding the prompt's content blocks and `idleBehavior` `promptRequired`. On the outcome `injected` it SHALL add the prompt to the log as a user message and empty the slot. On `promptRequired` it SHALL send the prompt as a new turn when nothing runs, else let it wait again. On an error, the prompt SHALL wait again, or be held when no turn runs, and the log SHALL say why. A prompt the agent didn't take while its turn is being stopped SHALL be held.
+The server SHALL steer with `_session/steering`, holding the prompt's content blocks and `idleBehavior` `promptRequired`. On the outcome `injected` it SHALL add the prompt to the log as a user message and empty the slot. On `promptRequired` it SHALL send the prompt as a new turn when nothing runs, else let it wait again. On an error, the prompt SHALL wait again, or be held when no turn runs, and the log SHALL say why. Once a client has cancelled the turn, a prompt the agent then says it didn't take SHALL be held as cancelled, not sent, whether or not that turn has ended.
 
 #### Scenario: Injected
 - **WHEN** Claude's turn runs, `next` waits with an attached image, the client asks to send it now, and the agent answers `injected`
@@ -35,6 +35,10 @@ The server SHALL steer with `_session/steering`, holding the prompt's content bl
 #### Scenario: The turn is stopped meanwhile
 - **WHEN** a client cancels the turn while a steer is unanswered, and the agent then answers `injected`
 - **THEN** the log holds the user message once, and the slot is empty
+
+#### Scenario: Stopped, and not taken
+- **WHEN** a client cancels the turn while a steer is unanswered, the turn ends, and the agent then answers `promptRequired`
+- **THEN** the prompt is held as cancelled, and the agent receives nothing more
 
 ### Requirement: A steered prompt the agent may have
 When the server can't know whether the agent has a steered prompt, it SHALL NOT send it again on its own, and the log SHALL say the agent may have received it. On an answer it can't read, or an outcome it doesn't know, it SHALL hold the prompt, with that as the reason, whether or not a turn runs. While a steer is unanswered, a clear SHALL be refused.

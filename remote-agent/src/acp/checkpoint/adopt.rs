@@ -297,6 +297,22 @@ mod tests {
         assert_eq!(*new.s.transcript.slot(), Slot::held("next", HoldReason::Unconfirmed));
     }
 
+    /// The person's stop survives a restart, so the new core holds a
+    /// message the agent didn't take rather than start a turn with it.
+    #[test]
+    fn a_core_restarted_after_a_stop_mid_steer_still_starts_nothing() {
+        let (mut agent, prompt, steer) = sending_now(Agent::steerable());
+        let steer = steer[0]["id"].as_u64().expect("an id");
+        agent.step(Input::Command(Command::Cancel));
+        agent.feed(&result(prompt, json!({"stopReason": "end_turn"})));
+        let (mut new, _) = adopted(&agent, false);
+        assert_eq!(new.s, agent.s);
+        let out = new.feed(&result(steer, json!({"outcome": "promptRequired"})));
+        assert!(out.stdin.is_empty());
+        assert_eq!(*new.s.transcript.slot(), Slot::held("next", HoldReason::Cancelled));
+        assert_eq!(users(&new), ["one"]);
+    }
+
     /// Spec "The answer lost".
     #[test]
     fn a_core_that_lost_the_answer_holds_it_saying_the_agent_may_have_it() {

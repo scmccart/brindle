@@ -60,7 +60,9 @@ pub enum Purpose {
     /// `agents-prompt-ghost-text-send-now`, decision 4): its answer decides
     /// the slot. Awaited exactly while the slot says it is being steered,
     /// and checkpointed, so a new core settles it on the late answer.
-    Steer,
+    /// `stopped` once the person stopped the agent with it out: a message
+    /// the agent then says it didn't take starts no turn.
+    Steer { stopped: bool },
     /// `session/resume`: continue a conversation with no replay.
     Resume,
     /// `session/load`: continue a conversation, replayed first.
@@ -137,7 +139,7 @@ impl Purpose {
             | Self::Goal { req, .. } => Some(*req),
             Self::NewSession
             | Self::Prompt
-            | Self::Steer
+            | Self::Steer { .. }
             | Self::Resume
             | Self::Load
             | Self::Authenticate
@@ -404,7 +406,7 @@ impl Rpc {
             Purpose::Rewind { entry, .. } => Some(*entry),
             Purpose::NewSession
             | Purpose::Prompt
-            | Purpose::Steer
+            | Purpose::Steer { .. }
             | Purpose::Resume
             | Purpose::Load
             | Purpose::Authenticate
@@ -428,7 +430,7 @@ impl Rpc {
             Purpose::Rewind { req, .. } => Some((*id, *req)),
             Purpose::NewSession
             | Purpose::Prompt
-            | Purpose::Steer
+            | Purpose::Steer { .. }
             | Purpose::Resume
             | Purpose::Load
             | Purpose::Authenticate
@@ -521,7 +523,7 @@ impl Rpc {
             }
             Purpose::NewSession
             | Purpose::Prompt
-            | Purpose::Steer
+            | Purpose::Steer { .. }
             | Purpose::Resume
             | Purpose::Load
             | Purpose::Authenticate
@@ -540,7 +542,7 @@ impl Rpc {
             Purpose::List { req, .. } => Some(*req),
             Purpose::NewSession
             | Purpose::Prompt
-            | Purpose::Steer
+            | Purpose::Steer { .. }
             | Purpose::Resume
             | Purpose::Load
             | Purpose::Authenticate
@@ -659,7 +661,7 @@ impl Rpc {
     /// `agents-prompt-ghost-text-send-now`, decision 5), when its line is at
     /// most `room` bytes; otherwise `None`, and no id is taken.
     pub fn steer_within(&mut self, session: &str, parts: &[PromptPart<'_>], room: u64) -> Option<Vec<u8>> {
-        self.within(Purpose::Steer, |id| Request::Steer { id, session, parts }, room)
+        self.within(Purpose::Steer { stopped: false }, |id| Request::Steer { id, session, parts }, room)
     }
 
     /// The line `request` makes with the next id, awaited for `purpose`,
@@ -677,7 +679,33 @@ impl Rpc {
 
     /// Whether a message given to the running turn awaits its answer.
     pub fn steering(&self) -> bool {
-        self.awaited(Purpose::Steer).is_some()
+        self.steer_out().is_some()
+    }
+
+    /// The id of the request that gave a message to the running turn, while
+    /// its answer is awaited.
+    pub fn steer_out(&self) -> Option<u64> {
+        self.outgoing
+            .iter()
+            .find_map(|(id, purpose)| matches!(purpose, Purpose::Steer { .. }).then_some(*id))
+    }
+
+    /// The person stopped the agent: a message out to its turn starts none
+    /// of its own ([`Purpose::Steer`]). Whether this says anything new.
+    pub fn stop_steer(&mut self) -> bool {
+        let mut marked = false;
+        for purpose in self.outgoing.values_mut() {
+            if *purpose == (Purpose::Steer { stopped: false }) {
+                *purpose = Purpose::Steer { stopped: true };
+                marked = true;
+            }
+        }
+        marked
+    }
+
+    /// Stops awaiting the answer about a message given to the turn.
+    pub fn forget_steer(&mut self) {
+        self.outgoing.retain(|_, purpose| !matches!(purpose, Purpose::Steer { .. }));
     }
 
     /// The request a response or error answers, which is then no longer

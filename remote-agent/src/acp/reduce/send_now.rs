@@ -12,8 +12,10 @@
 //! read, or one that will never come), it is held with a notice saying so
 //! ([`MAY_HAVE_IT`]), and only the person sends it again.
 //!
-//! The steer out is the awaited [`Purpose::Steer`]: it is awaited exactly
-//! while the slot says `Steering`, which the checkpoint checks too.
+//! The steer out is the awaited `Purpose::Steer` ([`crate::acp::rpc`]): it
+//! is awaited exactly while the slot says `Steering`, which the checkpoint
+//! checks too, and it keeps whether the person stopped the agent
+//! meanwhile, after which nothing starts a turn with the message.
 //!
 //! A whole pure module (`fcis` R2, R3; `PURE_MODULES`), as the rest of the
 //! reducer.
@@ -21,7 +23,6 @@
 use brindle_transcript::{AgentTurn, Attachment, Event, HoldReason, NoticeLevel, NoticeWeight, SendingHow, Slot, TurnState};
 
 use crate::acp::forms::Steered;
-use crate::acp::rpc::Purpose;
 
 use super::failures::error_words;
 use super::lifecycle::Phase;
@@ -156,8 +157,9 @@ impl Step<'_> {
     /// whether or not that turn still runs: taken, it is a user entry at
     /// the log's end; not taken, it goes where [`Self::not_taken`] says;
     /// an answer Brindle can't read leaves it held, since the agent may
-    /// have it.
-    pub(super) fn steered(&mut self, result: Answer<'_>) {
+    /// have it. `stopped` is whether the person stopped the agent
+    /// meanwhile.
+    pub(super) fn steered(&mut self, result: Answer<'_>, stopped: bool) {
         // Awaited only while the slot says so.
         let Some((text, attachments)) = self.steering() else {
             return;
@@ -170,7 +172,7 @@ impl Step<'_> {
             Answer::Error(error) => {
                 let words = format!("the agent didn't take the queued message: {}", error_words(error));
                 self.notice(NoticeLevel::Warning, NoticeWeight::Normal, words);
-                return match self.not_taken() {
+                return match self.not_taken(stopped) {
                     NotTaken::Waits => self.slot_is(Slot::Waiting { text, attachments }),
                     NotTaken::Held(reason) => self.slot_is(Slot::Held { text, reason, attachments }),
                     // Refused with no turn running: the person decides.
@@ -190,7 +192,7 @@ impl Step<'_> {
                 // It is no run the agent's chunks extend.
                 self.s.process.run = None;
             }
-            Ok(Steered::PromptRequired) => match self.not_taken() {
+            Ok(Steered::PromptRequired) => match self.not_taken(stopped) {
                 NotTaken::Waits => {
                     self.notice(NoticeLevel::Info, NoticeWeight::Normal, AT_THE_TURNS_END.to_owned());
                     self.slot_is(Slot::Waiting { text, attachments });
@@ -210,15 +212,14 @@ impl Step<'_> {
     }
 
     /// Where a message the agent doesn't have goes: it waits while a turn
-    /// runs on, and is held by one being stopped, as a waiting prompt is by
-    /// a stop, or by a login the turn's end asked for meanwhile.
-    fn not_taken(&self) -> NotTaken {
-        let stopping =
-            *self.s.transcript.turn() == TurnState::Cancelling || self.s.transcript.agent_turn() == AgentTurn::Stopping;
+    /// runs on, and is held by the person's stop, whether or not the turn
+    /// they stopped has ended (nothing starts a turn after it), or by a
+    /// login the turn's end asked for meanwhile.
+    fn not_taken(&self, stopped: bool) -> NotTaken {
         match self.readiness() {
             Err(Refused::LoginRequired | Refused::LoggingIn) => NotTaken::Held(HoldReason::LoginRequired),
             Err(_) => NotTaken::Held(HoldReason::AgentStopped),
-            Ok(_) if stopping => NotTaken::Held(HoldReason::Cancelled),
+            Ok(_) if stopped => NotTaken::Held(HoldReason::Cancelled),
             Ok(_) if self.holds_prompts() => NotTaken::Waits,
             Ok(_) => NotTaken::Prompt,
         }
@@ -229,7 +230,7 @@ impl Step<'_> {
     /// in lost output (decision 6). The message is held with `reason`, and
     /// a notice says the agent may have it. Nothing without one out.
     pub(super) fn steer_unanswered(&mut self, reason: HoldReason) {
-        self.s.rpc.forget(Purpose::Steer);
+        self.s.rpc.forget_steer();
         let Some((text, attachments)) = self.steering() else {
             return;
         };
@@ -247,7 +248,7 @@ impl Step<'_> {
         if self.occupied() {
             return Err(Refused::WithTheAgent);
         }
-        self.s.rpc.forget(Purpose::Steer);
+        self.s.rpc.forget_steer();
         let words = format!("the queued message was discarded before the agent said whether it took it; {MAY_HAVE_IT}");
         self.notice(NoticeLevel::Warning, NoticeWeight::Normal, words);
         self.slot_is(Slot::Empty);
@@ -269,6 +270,8 @@ impl Step<'_> {
 mod tests {
     use brindle_remote_protocol::serde_json::json;
     use brindle_transcript::{AttachmentId, ImageType, PermissionOutcome, StopReason};
+
+    use crate::acp::rpc::Purpose;
 
     use super::super::harness::*;
     use super::super::*;
@@ -691,13 +694,73 @@ mod tests {
             agent.end(prompt, "cancelled");
             assert_eq!(times_sent(&agent), 1);
         }
-        // The turn over first, an agent without a turn is sent it.
+    }
+
+    /// Spec "Stopped, and not taken": nothing starts a turn after the
+    /// person's stop, whichever answer comes first and however the stopped
+    /// turn ends.
+    #[test]
+    fn a_message_not_taken_after_the_persons_stop_is_held_however_the_turn_ended() {
+        for stop in ["cancelled", "end_turn", "max_tokens"] {
+            for answer in [|id| outcome(id, "promptRequired"), |id| error(id, -32603, "no")] {
+                let (mut agent, prompt, steer) = steering();
+                agent.cmd(Command::Cancel);
+                agent.end(prompt, stop);
+                assert_eq!(*agent.slot(), sending("next", SendingHow::Steering));
+                let out = agent.feed(&answer(steer));
+                assert!(out.stdin.is_empty(), "{stop}");
+                assert_eq!(*agent.slot(), held("next", HoldReason::Cancelled), "{stop}");
+                assert_eq!((times_sent(&agent), users(&agent)), (1, vec!["one".to_owned()]));
+                // The person can still send it.
+                assert_eq!(agent.cmd(Command::Resend).reply, Some(Ok(())));
+                assert_eq!(times_sent(&agent), 2);
+            }
+        }
+        // The stopped turn failed.
+        let (mut agent, prompt, steer) = steering();
+        agent.cmd(Command::Cancel);
+        agent.feed(&error(prompt, -32603, "overloaded"));
+        agent.feed(&outcome(steer, "promptRequired"));
+        assert_eq!(*agent.slot(), held("next", HoldReason::Cancelled));
+        // The turn ended as the stop travelled: there is nothing to cancel,
+        // and the stop still counts.
+        let (mut agent, prompt, steer) = steering();
+        agent.end(prompt, "end_turn");
+        let out = agent.cmd(Command::Cancel);
+        assert!(out.stdin.is_empty() && out.events.is_empty());
+        assert!(out.checkpoint.is_some(), "a core restart keeps it");
+        agent.feed(&outcome(steer, "promptRequired"));
+        assert_eq!(*agent.slot(), held("next", HoldReason::Cancelled));
+        // Taken, it is a user entry as ever.
         let (mut agent, prompt, steer) = steering();
         agent.cmd(Command::Cancel);
         agent.end(prompt, "cancelled");
-        assert_eq!(*agent.slot(), sending("next", SendingHow::Steering));
-        agent.feed(&outcome(steer, "promptRequired"));
-        assert_eq!(count(&agent, "session/prompt"), 2);
+        agent.feed(&outcome(steer, "injected"));
+        assert_eq!((agent.slot(), users(&agent)), (&Slot::Empty, vec!["one".to_owned(), "next".to_owned()]));
+        // The agent's own turn, stopped.
+        let mut agent = steerable();
+        agent.feed(&status("active"));
+        agent.prompt("next");
+        agent.cmd(Command::SendNow);
+        agent.cmd(Command::Cancel);
+        agent.feed(&status("idle"));
+        agent.feed(&outcome(steer_id(&agent), "promptRequired"));
+        assert_eq!(*agent.slot(), held("next", HoldReason::Cancelled));
+        assert_eq!(count(&agent, "session/prompt"), 0);
+    }
+
+    /// Without a stop of the person's, any ending leaves the message to be
+    /// sent: they asked for it now. A `cancelled` of the agent's own
+    /// (Codex after a rejected permission) is no stop of theirs.
+    #[test]
+    fn a_message_not_taken_by_a_turn_nobody_stopped_is_sent_whatever_the_ending() {
+        for stop in ["end_turn", "max_tokens", "refusal", "cancelled"] {
+            let (mut agent, prompt, steer) = steering();
+            agent.end(prompt, stop);
+            agent.feed(&outcome(steer, "promptRequired"));
+            assert_eq!(count(&agent, "session/prompt"), 2, "{stop}");
+            assert_eq!(*agent.slot(), Slot::Empty, "{stop}");
+        }
     }
 
     #[test]
@@ -1037,7 +1100,7 @@ mod tests {
             for at in 0..50 {
                 let before = slot_text(&agent);
                 let prompt = agent.s.rpc().awaited(Purpose::Prompt);
-                let steer = agent.s.rpc().awaited(Purpose::Steer);
+                let steer = agent.s.rpc().steer_out();
                 let sent = agent.sent.len();
                 match rng.below(16) {
                     0..=2 => {

@@ -2325,7 +2325,7 @@ mod tests {
                             2 => json!({"outcome": "later"}),
                             _ => Value::Null,
                         };
-                        match agent.s.rpc.awaited(crate::acp::rpc::Purpose::Steer) {
+                        match agent.s.rpc.steer_out() {
                             Some(id) if answer.is_null() => agent.feed(&auth_error(id, "no")),
                             Some(id) => {
                                 steers += 1;
