@@ -442,8 +442,8 @@
 //!   `thread` holding the thread's newest page, then the thread's live
 //!   `TRANSCRIPT`s with its `thread`; without one it stops the watch and
 //!   is answered `OK`. One thread is watched per connection and session, a
-//!   later watch replacing the last; an unknown thread or one whose log
-//!   wasn't kept is refused. `AGENT_FETCH` and `AGENT_PERMISSION` with a
+//!   later watch replacing the last; an unknown thread is refused.
+//!   `AGENT_FETCH` and `AGENT_PERMISSION` with a
 //!   `thread` name that thread's entries. `AGENT_STOP_TASK` → `OK` or
 //!   `ERROR` asks the agent to stop background task `task`, answered once
 //!   the agent answers; `AGENT_GOAL` → `OK` or `ERROR` asks it to pause,
@@ -451,6 +451,17 @@
 //!   `child`, `task`, `task_removed` and `goal` events, a tool call's
 //!   `backgrounded` and the `subagent` hint, which this crate carries
 //!   without reading.
+//! - Subagents' requests in the main conversation (OpenSpec change
+//!   `agents-breadcrumb-menus`, its design decisions 4 and 5, amending the
+//!   released protocol 4 in place, the user's decision as its only
+//!   consumer): the main transcript gains the `asked` event, a subagent's
+//!   permission request that waits on a person, with its tool call, and
+//!   `ask_settled`, both also outside a watch of its thread, and a replay
+//!   ends with those still waiting. It is answered as any of the thread's
+//!   requests, by `AGENT_PERMISSION` with the `thread`; the first answer
+//!   counts. A thread's transcript gains `cut`, an entry in place of the
+//!   larger one held. A `child` lost its `log`: every held subagent has
+//!   one. This crate carries them without reading. `WELCOME` gains no flag.
 //! - Shared agent processes (OpenSpec change `agents-shared-process`, its
 //!   design decision 15, amending protocol 4 in place before it shipped):
 //!   agent sessions started the same way (profile, command, arguments,

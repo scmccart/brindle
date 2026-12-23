@@ -75,6 +75,21 @@ impl ToolBook {
         self.diffs.forget_through(through);
     }
 
+    /// Entry `cut` of `transcript` was cut to what it holds now (OpenSpec
+    /// change `agents-breadcrumb-menus`, decision 5), of its items only the
+    /// one that was at `kept`: an output open there follows it to its new
+    /// place, any other of the entry's closes, the diffs its items were
+    /// made from are forgotten, and the calls are read again, since a cut
+    /// may shorten an overlong id.
+    pub(super) fn cut(&mut self, cut: EntryId, kept: Option<usize>, transcript: &Transcript) {
+        self.outputs.retain(|_, open| open.entry != cut || Some(open.item as usize) == kept);
+        for open in self.outputs.values_mut().filter(|open| open.entry == cut) {
+            open.item = 0;
+        }
+        self.diffs.digests.retain(|(entry, _), _| *entry != cut);
+        self.tools = tool_index(transcript, self.tool_epoch);
+    }
+
     /// Forgets the calls, outputs and diffs whose entries are `from` or
     /// later, as a rewind cuts them (OpenSpec change
     /// `agents-air-session-management`, decision 4): the next entry takes
@@ -871,6 +886,7 @@ mod tests {
             fault: None,
             now: agent.now,
             event_limit: MAX_EVENT,
+            asking: Vec::new(),
         };
         step.tool_change(Thread::Main, change(Patch::Keep, Patch::Keep, Patch::Keep));
         step.tool_change(Thread::Main, change(Patch::Clear, Patch::Clear, Patch::Clear));
@@ -1115,6 +1131,7 @@ mod tests {
             fault: None,
             now: agent.now,
             event_limit: MAX_EVENT,
+            asking: Vec::new(),
         };
         step.respawn(Start::New);
         assert!(agent.s.process.book.outputs.is_empty());
@@ -1216,6 +1233,7 @@ mod tests {
             fault: None,
             now: agent.now,
             event_limit: MAX_EVENT,
+            asking: Vec::new(),
         };
         let filler = "f".repeat(TEXT_CHUNK);
         while step.s.transcript.encoded_len() <= LOG_LIMIT {
@@ -1304,6 +1322,9 @@ mod tests {
                 | Event::Compacted { .. }
                 | Event::Suggested { .. }
                 | Event::Child { .. }
+                | Event::Asked(_)
+                | Event::AskSettled { .. }
+                | Event::Cut { .. }
                 | Event::Task { .. }
                 | Event::TaskRemoved { .. }
                 | Event::Goal { .. } => None,
@@ -1389,6 +1410,7 @@ mod tests {
             fault: None,
             now: agent.now,
             event_limit: MAX_EVENT,
+            asking: Vec::new(),
         };
         let filler = "f".repeat(TEXT_CHUNK);
         while step.s.transcript.encoded_len() <= LOG_LIMIT {

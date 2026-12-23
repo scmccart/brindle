@@ -1589,7 +1589,7 @@ fn a_mention_searches_through_the_sink_and_a_choice_attaches_the_file() {
 /// main sends the watch's end; a refusal goes back to main with why.
 #[test]
 fn a_shown_subagent_is_watched_folded_and_watched_again_after_a_replay() {
-    use crate::agent::transcript::{Child, ChildLog, ChildState, ThreadId};
+    use crate::agent::transcript::{Child, ChildState, ThreadId};
     let child = |thread| Event::Child {
         child: Child {
             thread: ThreadId(thread),
@@ -1598,7 +1598,6 @@ fn a_shown_subagent_is_watched_folded_and_watched_again_after_a_replay() {
             task: String::new(),
             call: None,
             state: ChildState::Running,
-            log: ChildLog::Kept,
         },
     };
     let mut cx = app();
@@ -1659,7 +1658,7 @@ fn a_shown_subagent_is_watched_folded_and_watched_again_after_a_replay() {
 /// line, as the window test of a refused stop shows).
 #[test]
 fn a_shown_subagent_is_answered_and_paged_back_in_its_thread() {
-    use crate::agent::transcript::{Child, ChildLog, ChildState, PAGE_BYTES, PermissionKind, PermissionOption, ThreadId};
+    use crate::agent::transcript::{Child, ChildState, PAGE_BYTES, PermissionKind, PermissionOption, ThreadId};
     let mut cx = app();
     let mut zone = Zone::new(None, &mut cx);
     let child = Child {
@@ -1669,7 +1668,6 @@ fn a_shown_subagent_is_answered_and_paged_back_in_its_thread() {
         task: String::new(),
         call: None,
         state: ChildState::Blocked,
-        log: ChildLog::Kept,
     };
     zone.feed(&[ready(), added(1, user("go")), Event::Child { child }]);
     settle(&cx);

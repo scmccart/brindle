@@ -631,6 +631,10 @@ rule, not a convenience.
     decides). An action may be `disabled` (muted, no stop, asking nothing).
     `.spoken(text)` gives its alert node the text its detail shows, since a
     code block's text is no node of its own; nothing drawn changes.
+    A double click asks once, where shadcn's button would run its handler
+    twice: the first click may take the request out of the owner's list and
+    bring another one's button under the pointer
+    (`agents-breadcrumb-menus`).
   - `RadioGroup` (`components/radio_group.rs`, shadcn's Radio Group): a
     column of `RadioItem { key, label, description, disabled }` rows, each
     a round `size-4` radio (a `primary` dot when chosen) beside its label
@@ -902,7 +906,11 @@ rule, not a convenience.
     the timing, a pure model of Radix's open and close delays
     (`HOVER_OPEN_DELAY`, `HOVER_CLOSE_DELAY`) from the pointer's moves and
     the times the owner passes in, with `next_change` for the owner's
-    timer. Neither part takes focus (G9).
+    timer. Neither part takes focus (G9). The open card occludes what it
+    is drawn over, as every overlay's panel does (`occlude`): a press, a
+    hover style, a cursor, a tooltip or the wheel over it doesn't reach
+    what is under it, and a press on it moves no focus. A citation's
+    card (`Response`) does the same.
   - `ContextUsage` (`components/context.rs`, AI Elements' Context): a
     `HoverCard` whose trigger is an outline `sm` button reading the
     owner's text (`7% context`), and whose card reads `Context` and the
@@ -1779,6 +1787,24 @@ forces it), an *approved gap* (naming the change and gap id), or a
   parts: a text area paints one faded string, so the key hint can't sit
   inside it, and the prompt input draws the ghost over the empty area. The
   text area has no undo, so the fill has no undo step of its own.
+- **G40, an indented menu item** (`agents-breadcrumb-menus`, approved with
+  the change's mockup): shadcn's Dropdown Menu has no item nested under
+  another, and the conversation menu lists each subagent under the one
+  that started it. `MenuItem::indent` sets how many levels an item sits in
+  (0.75rem each, at most six), the item's text starting that far in; the
+  item is otherwise a plain one, with the keys, check and mark of the rest.
+- **G41, a menu as a breadcrumb item, in one row** (`agents-breadcrumb-menus`,
+  approved with the change's mockup): shadcn's Breadcrumb has `BreadcrumbItem`
+  parts for a link, a page and an ellipsis, and its dropdown example puts a
+  `DropdownMenu` around the ellipsis; an item whose button is a stop with
+  a name and a badge, and a list that never wraps, are not there.
+  `BreadcrumbItem::Menu` is a `DropdownMenu` the owner holds, drawn as the
+  item, with `Breadcrumb::badge` (G26) after it; `Breadcrumb::one_line`
+  makes the list one row, and `Breadcrumb::cap` sets a text item's greatest
+  width, the owner having measured the room (`join_width` gives the space
+  between two items, `Button::trailing_icon_width` a button's width);
+  `Breadcrumb::tooltip` puts shadcn's Tooltip over one page item, not over
+  the trail, so a menu button beside it has none.
 - **G-S1, a masked input** (`env-secrets`, approved by the user
   2026-12-19): gpui has no password input, and the Secrets section's Set
   and Replace form takes a value that must never show. `TextInput::masked`
@@ -1924,7 +1950,8 @@ the additions listed for it.
 - `MenuItem::mark` (G21): muted words at a menu item's end in
   `DropdownMenuShortcut`'s place and look, the highlight's foreground
   while highlighted (a recommended model or effort's `Recommended`,
-  `agents-air-extensions`).
+  `agents-air-extensions`; a subagent's state in the conversation menu,
+  `agents-breadcrumb-menus`).
 - `ChainOfThought::waiting` (agents-tool-steps): a run held on the
   person's answer, drawn with `circle-dot` and no motion.
 - `FooterTone::Destructive` (G22): a footer select's value
@@ -1952,6 +1979,12 @@ the additions listed for it.
 - `Breadcrumb::badge` (G26): a `Badge` after an item's text, inside the
   item (a destructive `waiting` on the trail's conversation that waits,
   `agents-air-background-work`).
+- `MenuItem::indent` (G40): an item nested under another, its text
+  starting 0.75rem in for each level (the conversation menu's subagents,
+  `agents-breadcrumb-menus`).
+- `BreadcrumbItem::Menu` (G41): a `DropdownMenu` the owner holds, as an
+  item of the trail, with `Breadcrumb::one_line` and `Breadcrumb::cap`
+  (the zone's dock line, `agents-breadcrumb-menus`).
 - `Response::on_copy_table` (G38): a header above each table's head,
   inside its frame, on the `sidebar` surface, with two ghost `Sm` text
   buttons at its end, `Copy Markdown` and `Copy HTML`, that ask the owner

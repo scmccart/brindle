@@ -15,7 +15,7 @@ use crate::agent::asked::{self, Says};
 use crate::agent::tool::{self, DetailPart, HintIcon, RowState};
 use crate::agent::transcript::{
     Attachment, Citation, CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, MessagePhase, NoticeLevel, PermissionKind,
-    PermissionOption, PermissionOutcome, Severity, ToolKind, ToolStatus,
+    PermissionOption, PermissionOutcome, Severity, ThreadId, ToolKind, ToolStatus,
 };
 
 use super::super::attach::AttachedState;
@@ -462,6 +462,11 @@ pub struct Splice {
 pub enum TailItem {
     Working,
     Step(Step, StepState),
+    /// A subagent's pending request, after the main conversation's last
+    /// entry (OpenSpec change `agents-breadcrumb-menus`, decision 4): its
+    /// subagent and entry, and how many times it changed, so a changed one
+    /// is drawn again.
+    Ask { thread: ThreadId, entry: EntryId, rev: u32 },
 }
 
 /// The list's change for the items after the model's `len` blocks (the
@@ -669,15 +674,23 @@ impl ChatList {
         self.blocks.len() + self.tail_now(context).len()
     }
 
-    /// The items after the blocks as they should be now: the working row,
-    /// or the startup block's steps.
+    /// The items after the blocks as they should be now: the subagents'
+    /// requests, then the working row, or the startup block's steps.
     pub(in crate::agent::model) fn tail_now(&self, context: &Context) -> Vec<TailItem> {
+        // The subagents' requests come first, oldest first (decision 4);
+        // the main turn may run on, so its working row comes after them.
+        let mut tail: Vec<TailItem> =
+            context.asked.iter().map(|row| TailItem::Ask { thread: row.thread, entry: row.entry, rev: row.rev }).collect();
         // A live step group's summary stands for the working row (OpenSpec
         // change `agents-tool-steps`, decision 3).
         if context.working(self.facts.asks()).is_some() {
-            return if self.steps_live { Vec::new() } else { vec![TailItem::Working] };
+            if !self.steps_live {
+                tail.push(TailItem::Working);
+            }
+            return tail;
         }
-        context.startup().iter().map(|row| TailItem::Step(row.step, row.state)).collect()
+        tail.extend(context.startup().iter().map(|row| TailItem::Step(row.step, row.state)));
+        tail
     }
 
     /// Draws entry `id` again, splicing only the blocks that differ (a
@@ -938,20 +951,24 @@ impl ChatList {
 
     /// Tool entry `entry`'s sheet (OpenSpec change `agents-ui-reference-gaps`,
     /// decision 5): its title, in the code family for a command, the
-    /// summary (else the kind's word) and its whole detail as drawn.
-    pub(super) fn tool_sheet(&self, entry: EntryId) -> Option<ToolSheet> {
+    /// summary (else the kind's word) and its whole detail as drawn. A
+    /// background task's call says what `task` says first, in the kind
+    /// word's place (`agents-breadcrumb-menus`).
+    pub(super) fn tool_sheet(&self, entry: EntryId, task: Option<String>) -> Option<ToolSheet> {
         let held = self.held(entry)?;
         let Entry::Tool { title, kind, content, .. } = held else { return None };
-        let description = tool::review(held)
-            .as_ref()
-            .map(tool::review_words)
-            .or_else(|| tool::summary(held))
-            .or_else(|| super::super::attention::kind_word(*kind).map(SharedString::from));
+        let summary = tool::review(held).as_ref().map(tool::review_words).or_else(|| tool::summary(held));
+        let description = match (task, summary) {
+            (Some(task), Some(summary)) => Some(format!("{task} · {summary}").into()),
+            (Some(task), None) => Some(task.into()),
+            (None, Some(summary)) => Some(summary),
+            (None, None) => super::super::attention::kind_word(*kind).map(SharedString::from),
+        };
         // A pending request's `Show all` opens it: written out as the
         // request is (`agents-permission-command`).
         let (title, description, parts) = if self.facts.shown_by_permission(entry) {
             let parts = tool::sheet_detail(held).into_iter().map(|part| asked::spelled_text(part, content)).collect();
-            (asked::written_out(title), description.map(|words| asked::written_out(&words).into()), parts)
+            (asked::written_out(title), description.map(|words: SharedString| asked::written_out(&words).into()), parts)
         } else {
             (title.clone(), description, tool::sheet_detail(held))
         };

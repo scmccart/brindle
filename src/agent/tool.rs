@@ -791,7 +791,6 @@ mod tests {
     /// log it was started from, and none of another log's.
     #[test]
     fn a_subagents_line_follows_the_subagent_then_the_call() {
-        use crate::agent::transcript::ChildLog;
         let child = |parent: Option<u32>, state| Child {
             thread: ThreadId(4),
             parent: parent.map(ThreadId),
@@ -799,7 +798,6 @@ mod tests {
             task: String::new(),
             call: Some(EntryId(7)),
             state,
-            log: ChildLog::Kept,
         };
         let line = |log, status, children: &[Child]| {
             subagent_line(log, EntryId(7), (status, false, false), children).map(|line| (line.status, line.description))

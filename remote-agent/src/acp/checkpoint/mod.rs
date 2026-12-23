@@ -551,13 +551,15 @@ fn decode_2(mut rest: &[u8], now: Instant) -> Result<Restored, Unreadable> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
     use brindle_remote_protocol::serde_json::{self, Value, json};
     use brindle_transcript::{Entry, NoticeWeight, Slot, TEXT_CHUNK};
 
     use crate::acp::dialect::Dialect;
     use crate::acp::lines::{Lines, Partial};
     use crate::acp::limits;
-    use crate::acp::reduce::{self, Command, Input, Output, Phase, Refused, Replay, step};
+    use crate::acp::reduce::{self, Command, Input, LogSize, Output, Phase, Refused, Replay, step};
     use crate::acp::rpc::BadParts;
 
     use super::format::{Limited, RECORD_HEADER_LEN};
@@ -1093,7 +1095,7 @@ mod tests {
         stored.saw(agent.prompt("first"));
         stored.append(&agent.s);
         with_children(&mut stored, &mut agent);
-        assert_eq!(agent.s.children.kept_logs(), 2);
+        assert_eq!(agent.s.children.full_logs(), 2);
         assert_eq!(agent.s.rpc.children_waiting().len(), 1);
         assert_eq!(agent.s.task_ends, ["b2"]);
         // Whole.
@@ -1132,20 +1134,220 @@ mod tests {
         assert!(String::from_utf8_lossy(&out.stdin).contains("\"cp1\""));
     }
 
+    /// `agents-breadcrumb-menus` task 2.4: a log made short between two
+    /// records, its trim and its cut carried by the segment, reads back
+    /// short; whole too.
     #[test]
-    fn a_child_log_dropped_or_begun_between_records_follows_the_last_records_children() {
+    fn a_child_log_made_short_or_begun_between_records_follows_the_last_records_children() {
         let mut agent = Agent::ready();
         let mut stored = Stored::whole(&agent.s);
         with_children(&mut stored, &mut agent);
+        for _ in 0..3 {
+            stored.saw(agent.feed(&child_said("c2", &"\"".repeat(60 * 1024))));
+        }
         stored.append(&agent.s);
-        // Three more children: the fifth log replaces ended `c2`'s.
-        for child in ["c3", "c4", "c5"] {
+        // Four more children: the fifth log makes ended `c2`'s short, and
+        // the sixth, no other having ended, starts so.
+        for child in ["c3", "c4", "c5", "c6"] {
             stored.saw(agent.feed(&spawned(child)));
             stored.saw(agent.feed(&child_said(child, "hi")));
         }
-        assert!(agent.s.children.log(ThreadId(2)).is_none(), "c2's log dropped");
+        for thread in [2, 6] {
+            assert_eq!(agent.s.children.log(ThreadId(thread)).map(|log| log.size), Some(LogSize::Short), "{thread}");
+        }
+        for kind in ["trimmed", "cut"] {
+            assert!(stored.threads.iter().any(|(_, event)| event.kind() == kind), "a segment with a {kind}");
+        }
         stored.append(&agent.s);
         assert_eq!(stored.decode(agent.now), agent.s);
+        assert_eq!(agent.round_trip(), agent.s);
+        // A full log's size is left out, as every log's was before.
+        let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        let sizes: Vec<&Value> = state["children"]["sessions"].as_array().expect("sessions").iter()
+            .map(|session| &session["log"]["size"]).collect();
+        assert_eq!(sizes, [&Value::Null, &json!("short"), &Value::Null, &Value::Null, &Value::Null, &json!("short")]);
+    }
+
+    /// `agents-breadcrumb-menus` task 2.4: a state an older core wrote may
+    /// hold a subagent whose log it dropped, or, after a rewind, only the
+    /// record of one. Each reads with an empty short log, so it can be
+    /// watched, and takes what the agent says next; the record's old `log`
+    /// field is ignored.
+    #[test]
+    fn an_older_states_dropped_logs_read_as_empty_short_ones() {
+        let mut agent = Agent::ready();
+        let mut stored = Stored::whole(&agent.s);
+        with_children(&mut stored, &mut agent);
+        stored.saw(agent.feed(&spawned("c3")));
+        let (mut state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        // c2 ended with its log dropped, c3 runs with none, and c4, thread
+        // 4, is a record a rewind left.
+        for (at, thread) in [(1, "2"), (2, "3")] {
+            state["children"]["sessions"][at].as_object_mut().expect("a session").remove("log");
+            state["child_logs"].as_object_mut().expect("logs").remove(thread);
+        }
+        state["children"]["next"] = json!(5);
+        let log = state["log"].as_array_mut().expect("a log");
+        for event in log.iter_mut().filter(|event| event["event"] == "child") {
+            let kept = event["child"]["thread"] == 1;
+            event["child"]["log"] = json!(if kept { "kept" } else { "dropped" });
+        }
+        log.push(json!({"event": "child", "child": {"thread": 4, "name": "Old", "task": "look",
+            "state": {"state": "ended", "end": {"end": "disconnected"}}, "log": "dropped"}}));
+        let session = decode(&rebuild(&state, &partial), agent.now).expect("an older state reads");
+        let of = |thread| session.children.log(ThreadId(thread)).expect("a log");
+        assert_eq!((of(1).size, of(1).transcript.entries().count()), (LogSize::Full, 3));
+        let ended = |stop| brindle_transcript::TurnState::Ended { stop };
+        let turns = [
+            (2, ended(brindle_transcript::StopReason::EndTurn)),
+            (3, brindle_transcript::TurnState::Working),
+            (4, brindle_transcript::TurnState::failed("the agent stopped reporting this subagent")),
+        ];
+        for (thread, turn) in turns {
+            let log = of(thread);
+            assert_eq!((log.size, log.transcript.entries().count(), log.transcript.dropped()), (LogSize::Short, 0, 0));
+            assert_eq!(*log.transcript.turn(), turn, "thread {thread}");
+            assert!(session.thread_log(ThreadId(thread)).is_some());
+        }
+        assert_eq!(session.asks(), agent.s.asks(), "c1's request still waits");
+        let mut restored = Agent::with(session, agent.now);
+        restored.feed(&child_said("c3", "still here"));
+        assert_eq!(restored.s.children.log(ThreadId(3)).map(|log| log.transcript.entries().count()), Some(1));
+        assert_eq!(restored.round_trip(), restored.s);
+    }
+
+    /// Every way a subagent's log is cut or trimmed, with requests coming,
+    /// answered, withdrawn, and stopped, subagents ending and coming back,
+    /// and the core restarting at any step (OpenSpec change
+    /// `agents-breadcrumb-menus`, task 2.4): after
+    /// every step the session reads back from a whole checkpoint, and at
+    /// some from the base and its segments, exactly as it was, with the
+    /// same requests waiting. A checkpoint that names an entry a cut took
+    /// wouldn't read. Each request is answered once, and never with an
+    /// option but by the person.
+    #[test]
+    fn a_checkpoint_reads_back_after_every_step_of_busy_subagents() {
+        let (mut trims, mut cuts, mut answered, mut restarts) = (0, 0, 0, 0);
+        for seed in 1..=6u64 {
+            let mut rng = Rng(0x5eed_0b5e ^ (seed << 40));
+            let mut agent = Agent::ready();
+            let mut stored = Stored::whole(&agent.s);
+            stored.saw(agent.prompt("go"));
+            // Four quiet ones take the full logs, so the busy ones' are
+            // short and are trimmed and cut often.
+            for child in ["q0", "q1", "q2", "q3", "c0", "c1", "c2", "c3", "c4"] {
+                stored.saw(agent.feed(&spawned(child)));
+            }
+            let mut next = 100u64;
+            let mut answers: BTreeMap<u64, Vec<Value>> = BTreeMap::new();
+            let mut chosen: BTreeSet<u64> = BTreeSet::new();
+            for at in 0..140 {
+                let child = format!("c{}", rng.below(5));
+                let quotes = |len: usize| "\"".repeat(len);
+                let out = match rng.below(16) {
+                    0 | 1 => agent.feed(&spawned(&child)),
+                    2 => agent.feed(&update(json!({"sessionUpdate": "subagent_state_update",
+                        "subagentSessionId": child, "state": "completed"}))),
+                    3..=5 => agent.feed(&child_said(&child, &quotes(rng.below(20 * 1024)))),
+                    6 | 7 => {
+                        let content = match rng.below(3) {
+                            0 => json!([{"type": "terminal", "terminalId": format!("{child}-t")}]),
+                            1 => json!([{"type": "content", "content": {"type": "text", "text": quotes(40 * 1024)}}]),
+                            _ => json!([{"type": "diff", "path": "/w/a", "oldText": "o\n".repeat(rng.below(8000)),
+                                "newText": "n\n"}, {"type": "terminal", "terminalId": format!("{child}-t")}]),
+                        };
+                        agent.feed(&on(&child, json!({"sessionUpdate": "tool_call", "toolCallId": format!("k{}", rng.below(3)),
+                            "title": "Run", "kind": "execute", "status": "in_progress", "content": content})))
+                    }
+                    8 | 9 => agent.feed(&on(&child, json!({"sessionUpdate": "tool_call_update",
+                        "toolCallId": format!("k{}", rng.below(3)), "_meta": {"terminal_output_delta":
+                            {"terminal_id": format!("{child}-t"), "data": format!("{}\n", quotes(rng.below(30 * 1024)))}}}))),
+                    10..=12 => {
+                        next += 1;
+                        let title = quotes(if rng.below(4) == 0 { 60 * 1024 } else { 20 });
+                        agent.feed(&line(json!({"jsonrpc": "2.0", "id": next, "method": "session/request_permission",
+                            "params": {"sessionId": child, "toolCall": {"toolCallId": format!("k{}", rng.below(3)), "title": title},
+                                "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]}})))
+                    }
+                    13 => match agent.s.rpc.children_waiting().first().cloned() {
+                        Some(held) => {
+                            let id = held.id.to_value().as_u64().expect("our id");
+                            chosen.insert(id);
+                            answered += 1;
+                            let answer = || Command::AnswerSubagent { thread: held.thread, entry: held.entry,
+                                option: Some("allow".into()) };
+                            let out = agent.step(Input::Command(answer()));
+                            assert_eq!(out.reply, Some(Ok(())));
+                            let again = agent.step(Input::Command(answer()));
+                            assert!(matches!(again.reply, Some(Err(_))) && again.stdin.is_empty(), "answered once");
+                            out.then(again)
+                        }
+                        None => continue,
+                    },
+                    14 if rng.below(3) == 0 => agent.step(Input::Command(Command::Cancel)),
+                    14 => match agent.s.rpc.children_waiting().last().cloned() {
+                        Some(held) => agent.feed(&line(json!({"jsonrpc": "2.0", "method": "$/cancel_request",
+                            "params": {"requestId": held.id.to_value()}}))),
+                        None => continue,
+                    },
+                    _ => {
+                        // The core restarts from what it stored.
+                        restarts += 1;
+                        stored.append(&agent.s);
+                        let restored = stored.decode(agent.now);
+                        assert_eq!(restored.asks(), agent.s.asks());
+                        agent = Agent::with(restored, agent.now);
+                        stored = Stored::whole(&agent.s);
+                        continue;
+                    }
+                };
+                for sent in out.stdin.split(|byte| *byte == b'\n').filter(|sent| !sent.is_empty()) {
+                    let sent: Value = serde_json::from_slice(sent).expect("a line");
+                    if let (Some(id), Some(result)) = (sent["id"].as_u64(), sent.get("result")) {
+                        answers.entry(id).or_default().push(result["outcome"].clone());
+                    }
+                }
+                let out = stored.saw(out);
+                trims += out.threads.iter().filter(|(_, event)| event.kind() == "trimmed").count();
+                cuts += out.threads.iter().filter(|(_, event)| event.kind() == "cut").count();
+                reduce::check_children(&agent.s);
+                let restored = agent.round_trip();
+                assert_eq!(restored, agent.s, "seed {seed}, step {at}");
+                assert_eq!(restored.asks(), agent.s.asks(), "seed {seed}, step {at}");
+                if rng.below(4) == 0 {
+                    stored.append(&agent.s);
+                    assert_eq!(stored.decode(agent.now), agent.s, "seed {seed}, step {at}, from segments");
+                }
+            }
+            let waiting: BTreeSet<u64> =
+                agent.s.rpc.children_waiting().iter().filter_map(|held| held.id.to_value().as_u64()).collect();
+            for id in 101..=next {
+                let given = answers.get(&id).map(Vec::as_slice).unwrap_or_default();
+                match given {
+                    // Still waiting, or for a subagent never announced,
+                    // which is the main conversation's or nobody's.
+                    [] => {}
+                    [only] => {
+                        assert!(!waiting.contains(&id), "seed {seed}: {id} answered and still waiting");
+                        assert_eq!(only["outcome"] == "selected", chosen.contains(&id), "seed {seed}: {id} is {only}");
+                    }
+                    more => panic!("seed {seed}: {id} answered {} times", more.len()),
+                }
+            }
+        }
+        assert!(trims > 20 && cuts > 20 && answered > 10 && restarts > 10, "{trims} {cuts} {answered} {restarts}");
+    }
+
+    /// A seeded XorShift.
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n.max(1) as u64) as usize
+        }
     }
 
     #[test]
@@ -1183,6 +1385,25 @@ mod tests {
         assert_eq!(bad(&|state| state["children"]["next"] = json!(1)), field("children"));
         assert_eq!(bad(&|state| state["children"]["sessions"][1]["thread"] = json!(1)), field("children"));
         assert_eq!(bad(&|state| state["children"]["sessions"][0]["session"] = json!("")), field("children"));
+        assert_eq!(bad(&|state| state["children"]["sessions"][0]["log"]["size"] = json!("huge")), field("children"));
+        assert_eq!(bad(&|state| state["children"]["past"] = json!([{"thread": 2}])), field("children"));
+        // More full logs than a core keeps, or more subagents.
+        let past = |count: u32, size: Option<&str>| -> Value {
+            (10..10 + count)
+                .map(|thread| match size {
+                    Some(size) => json!({"thread": thread, "log": {"tool_epoch": 1, "size": size}}),
+                    None => json!({"thread": thread, "log": {"tool_epoch": 1}}),
+                })
+                .collect()
+        };
+        let with_past = |past: Value| bad(&|state| {
+            state["children"]["next"] = json!(200);
+            state["children"]["past"] = past.clone();
+        });
+        assert!(with_past(past(2, None)).is_ok());
+        assert_eq!(with_past(past(3, None)), field("children"));
+        assert!(with_past(past(62, Some("short"))).is_ok());
+        assert_eq!(with_past(past(63, Some("short"))), field("children"));
         assert_eq!(bad(&|state| state["task_ends"] = json!("b2")), field("task_ends"));
         // A waiting request the child's log doesn't show, and the converse.
         assert!(matches!(bad(&|state| state["rpc"]["child_permissions"][0][1] = json!(1)),

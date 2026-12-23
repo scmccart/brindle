@@ -71,7 +71,7 @@ use super::forms::{
     self, BackgroundKind, Content, ContentKind, NotificationKind, OptionKey, PromptSupport, Refusal,
     Request, RequestKind, Update,
 };
-use super::limits::{CHILD_ENTRY_LIMIT, ENTRY_LIMIT, LOG_LIMIT, LOG_TRIM_TO, MAX_PROMPT};
+use super::limits::{ENTRY_LIMIT, LOG_LIMIT, LOG_TRIM_TO, MAX_PROMPT, SHORT_ENTRY_LIMIT};
 use super::lines::{Lines, Piece};
 use super::rpc::{Ask, Cancelled, Purpose, Rpc};
 use super::scan::Head;
@@ -83,6 +83,7 @@ use tools::placeholder;
 
 pub use attach::Store;
 
+mod asks;
 pub mod attach;
 mod billing;
 mod children;
@@ -121,7 +122,7 @@ mod usage;
 #[cfg(test)]
 mod harness;
 
-pub(in crate::acp) use children::{Announced, Children, ThreadLog};
+pub(in crate::acp) use children::{Announced, Children, LogSize, ThreadLog, ended_turn};
 pub(in crate::acp) use plans::keep_plan_file;
 pub use clear::{Clearing, Via};
 pub(in crate::acp) use cursors::{Anchors, bound as anchor_bound, weight as anchor_weight};
@@ -139,6 +140,8 @@ pub use tools::{MAX_OPEN_OUTPUTS, OpenOutput};
 pub(in crate::acp) use usage::UsageFacts;
 pub(super) use tools::{ToolBook, tool_index};
 
+#[cfg(test)]
+pub(super) use harness::{blocked_apart, check_children};
 #[cfg(test)]
 pub(super) use permission::pending_permissions;
 
@@ -789,15 +792,11 @@ impl AgentSession {
 
     /// Subagent thread `thread`'s log, which a watch pages and a thread's
     /// fetch reads (OpenSpec change `agents-air-background-work`, decision
-    /// 14), or why there is none: no record names the thread, or its log
-    /// wasn't kept (decision 4).
-    pub fn thread_log(&self, thread: ThreadId) -> Result<&Transcript, ThreadGone> {
-        let child = self.transcript.children().iter().find(|child| child.thread == thread);
-        match (child, self.children.log(thread)) {
-            (None, _) => Err(ThreadGone::Unknown),
-            (Some(_), None) => Err(ThreadGone::Dropped),
-            (Some(_), Some(log)) => Ok(&log.transcript),
-        }
+    /// 14); `None` when no record names the thread: never announced, or
+    /// forgotten by a clear.
+    pub fn thread_log(&self, thread: ThreadId) -> Option<&Transcript> {
+        self.transcript.child(thread)?;
+        self.children.log(thread).map(|log| &log.transcript)
     }
 
     /// Where the session keeps attached text.
@@ -1150,17 +1149,6 @@ impl Command {
             attachments: Vec::new(),
         }
     }
-}
-
-/// Why a subagent thread has no log to watch or fetch from
-/// ([`AgentSession::thread_log`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ThreadGone {
-    /// No subagent record names it: never announced, or forgotten by a
-    /// clear, a new conversation or a rewind.
-    Unknown,
-    /// Its record says its log wasn't kept (`ChildLog::Dropped`).
-    Dropped,
 }
 
 /// Why a client's command was refused; its text is the `ERROR`'s, which
@@ -1549,6 +1537,11 @@ pub struct Output {
     /// change `agents-air-background-work`, decision 3), for the thread's
     /// watchers.
     pub threads: Vec<(ThreadId, Event)>,
+    /// The subagents' requests the main conversation is told of, and those
+    /// settled (OpenSpec change `agents-breadcrumb-menus`, decision 4), for
+    /// the attached client after `events`. In no log, so in no checkpoint:
+    /// a restored session gives them again ([`AgentSession::asks`]).
+    pub asks: Vec<Event>,
     pub stdin: Vec<u8>,
     /// The answer to a client's command or an [`Input::Restart`]; `None`
     /// for other inputs and for a cancel, which is never refused here.
@@ -1606,7 +1599,7 @@ pub enum Settled {
 }
 
 impl Output {
-    /// This output and then `later`'s, as one: the events, thread events, stdin,
+    /// This output and then `later`'s, as one: the events, thread events, asks, stdin,
     /// terminal operations, usage reports and managed answers appended, the later reply, wake, list answer and read (the earlier
     /// reply, list answer and read when the later has none), the
     /// checkpoint by [`Moment::wins`], and a release from either, the
@@ -1615,6 +1608,7 @@ impl Output {
         let Output {
             events,
             threads,
+            asks,
             stdin,
             reply,
             checkpoint,
@@ -1631,6 +1625,7 @@ impl Output {
         let mut both = self;
         both.events.extend(events);
         both.threads.extend(threads);
+        both.asks.extend(asks);
         both.stdin.extend(stdin);
         both.terminals.extend(terminals);
         both.usage.extend(usage);
@@ -1674,6 +1669,7 @@ pub fn greeted(session: &mut AgentSession, result: Value, now: Instant) -> Outpu
 /// the tests lower to reach the emit guard (`testing R7`: no environment).
 fn run(session: &mut AgentSession, input: Input<'_>, now: Instant, event_limit: usize) -> Output {
     let mut step = Step {
+        asking: asks::waiting(&session.rpc),
         s: session,
         out: Output::default(),
         fault: None,
@@ -1750,6 +1746,10 @@ struct Step<'s> {
     now: Instant,
     /// The most one event may encode to: [`MAX_EVENT`], lower in tests.
     event_limit: usize,
+    /// The subagents' requests that waited before the step, which the main
+    /// conversation was told of (OpenSpec change `agents-breadcrumb-menus`,
+    /// decision 4).
+    asking: Vec<asks::Place>,
 }
 
 impl Step<'_> {
@@ -1763,8 +1763,12 @@ impl Step<'_> {
             self.out.usage.clear();
             self.fail(&reason);
         }
+        // Before the trims, which may take a request's call; settled after
+        // them, since they may take the request.
+        let asks = self.new_asks();
         self.trim();
         self.trim_children();
+        self.settle_asks(asks);
         self.out.wake = self.s.process.bad.map(|bad| bad.last + BAD_RUN_QUIET);
         self.out
     }
@@ -1781,7 +1785,7 @@ impl Step<'_> {
 
     /// [`Step::emit`] to the log `thread` names (OpenSpec change
     /// `agents-air-background-work`, decision 3): a subagent's event goes
-    /// out with its thread. One for a log not kept is dropped.
+    /// out with its thread. One for a subagent not held is dropped.
     fn emit_in(&mut self, thread: Thread, event: Event) {
         if self.fault.is_some() {
             return;
@@ -1848,9 +1852,21 @@ impl Step<'_> {
     }
 
     /// The id `thread`'s log gives its next entry; the main log's for a
-    /// log not kept, whose events are dropped.
+    /// subagent not held, whose events are dropped.
     fn next_id_in(&self, thread: Thread) -> EntryId {
         self.log(thread).map_or_else(|| self.s.transcript.next_id(), |log| log.transcript.next_id())
+    }
+
+    /// The most text one text entry of `thread`'s log holds:
+    /// [`ENTRY_LIMIT`] in the main log, its size's in a subagent's, so a
+    /// subagent log's trim reaches its mark (OpenSpec changes
+    /// `agents-air-background-work`, decision 4, and
+    /// `agents-breadcrumb-menus`, decision 5).
+    fn entry_limit(&self, thread: Thread) -> usize {
+        match thread {
+            Thread::Main => ENTRY_LIMIT,
+            Thread::Child(child) => self.s.children.log(child).map_or(SHORT_ENTRY_LIMIT, |log| log.size.entry_limit()),
+        }
     }
 
     /// Sets `thread`'s chunk run.
@@ -1882,8 +1898,7 @@ impl Step<'_> {
     /// Streams `text` into the chunk run of `kind` in `thread`'s log
     /// (`agents-event-bounds` decision 2, A-1): appended to the run's
     /// entry while it holds less than its log's entry limit
-    /// ([`ENTRY_LIMIT`] in the main log, `CHILD_ENTRY_LIMIT` in a
-    /// subagent's: `agents-air-background-work`, decision 4), and
+    /// ([`Step::entry_limit`]), and
     /// continued past it in a new entry of the same kind, cut at the last
     /// line break in the room when there is one, else at a character
     /// boundary. With no run of `kind`, it starts one, even for no text. So
@@ -1896,7 +1911,7 @@ impl Step<'_> {
     /// in the log, so the run and the checkpoint carry none. Every other
     /// kind passes `None`.
     fn text_run_in(&mut self, thread: Thread, kind: RunKind, phase: Option<MessagePhase>, text: &str) {
-        let limit = entry_limit(thread);
+        let limit = self.entry_limit(thread);
         let mut rest = text;
         loop {
             let open = self
@@ -2874,6 +2889,9 @@ impl Step<'_> {
             | Event::Compacted { .. }
             | Event::Suggested { .. }
             | Event::Child { .. }
+            | Event::Asked(_)
+            | Event::AskSettled { .. }
+            | Event::Cut { .. }
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
             | Event::Goal { .. } => return,
@@ -2968,6 +2986,7 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
         | Event::Replied { id, .. }
         | Event::Revised { id, .. }
         | Event::Compacted { id, .. }
+        | Event::Cut { id, .. }
         | Event::Pointed { id, .. } => Some((*id, None)),
         Event::Suggested { .. }
         | Event::Rewound { .. }
@@ -2985,6 +3004,8 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
         | Event::PlanAppended { .. }
         | Event::PlanRemoved { .. }
         | Event::Child { .. }
+        | Event::Asked(_)
+        | Event::AskSettled { .. }
         | Event::Task { .. }
         | Event::TaskRemoved { .. }
         | Event::Goal { .. } => None,
@@ -2997,17 +3018,6 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
             format!("{article} {kind}{entry_kind} event for entry {id} {rest}")
         }
         None => format!("the session's {kind} event {rest}"),
-    }
-}
-
-/// The most text one text entry of `thread`'s log holds: [`ENTRY_LIMIT`]
-/// in the main log, [`CHILD_ENTRY_LIMIT`] in a subagent's, so a subagent
-/// log's trim reaches its mark (OpenSpec change
-/// `agents-air-background-work`, decision 4).
-fn entry_limit(thread: Thread) -> usize {
-    match thread {
-        Thread::Main => ENTRY_LIMIT,
-        Thread::Child(_) => CHILD_ENTRY_LIMIT,
     }
 }
 
@@ -4243,8 +4253,8 @@ mod tests {
                                     .rpc()
                                     .children_waiting()
                                     .iter()
-                                    .find(|(_, held)| **held == wire)
-                                    .map(|((thread, entry), _)| (Some(*thread), *entry))
+                                    .find(|held| held.id == wire)
+                                    .map(|held| (Some(held.thread), held.entry))
                             })
                             .expect("a waiting request");
                         let held = match thread {
@@ -4610,8 +4620,7 @@ mod tests {
         assert_eq!(shown.s.transcript.children().len(), 1);
         let (session, announced) = shown.s.children.sessions.iter().next().expect("the child");
         assert!(session.starts_with(&format!("{root}:replay-subagent:")), "{session}");
-        let log = announced.log.as_ref().expect("its log");
-        assert!(log.transcript.entries().count() > 0);
+        assert!(announced.log.transcript.entries().count() > 0);
         let bytes = crate::acp::checkpoint::encode(&shown.s).expect("it fits").bytes;
         let restored = crate::acp::checkpoint::decode(&bytes, shown.now).expect("it reads");
         assert_eq!(restored, shown.s);
@@ -6692,6 +6701,7 @@ mod tests {
                 state: TurnState::Working,
             }],
             threads: vec![(ThreadId(1), Event::Turn { state: TurnState::Working })],
+            asks: vec![Event::AskSettled { thread: ThreadId(1), entry: EntryId(4) }],
             stdin: b"one\n".to_vec(),
             reply: Some(Err(Refused::NotReady)),
             checkpoint: Some(Moment::BeforeRequest),
@@ -6722,6 +6732,7 @@ mod tests {
                 state: TurnState::Idle,
             }],
             threads: vec![(ThreadId(2), Event::Turn { state: TurnState::Idle })],
+            asks: vec![Event::AskSettled { thread: ThreadId(2), entry: EntryId(5) }],
             stdin: b"two\n".to_vec(),
             reply: Some(Ok(())),
             checkpoint: Some(Moment::Stopped),
@@ -6750,6 +6761,14 @@ mod tests {
             both.threads.iter().map(|(thread, _)| *thread).collect::<Vec<_>>(),
             [ThreadId(1), ThreadId(2)],
             "both outputs' thread events, in order"
+        );
+        assert_eq!(
+            both.asks,
+            [
+                Event::AskSettled { thread: ThreadId(1), entry: EntryId(4) },
+                Event::AskSettled { thread: ThreadId(2), entry: EntryId(5) },
+            ],
+            "both outputs' asks, in order"
         );
         assert_eq!(both.terminals.len(), 2, "both outputs' terminal ops, in order");
         assert_eq!(both.stdin, b"one\ntwo\n");

@@ -725,6 +725,125 @@ fn an_other_answer_and_a_note_go_under_the_custom_key() {
     assert_eq!(f.calls(), [sent(&[("db", json!("pg")), ("db_custom", json!("only for tests"))])]);
 }
 
+/// Antigravity's question `n`, as the helper shows its form: `q<n>` with
+/// four options, its `q<n>_other` text field folded in as the `Other` row
+/// (a multi-select for every second question).
+fn agy_question(n: usize) -> Field {
+    let title = format!("Question {n} of the form?");
+    let choices = vec![choice("1", "Blue"), choice("2", "Green"), choice("3", "Red"), choice("4", "Purple")];
+    let other = Some(OtherAnswer { key: format!("q{n}_other"), title: "Other".into(), description: None });
+    let kind = if n % 2 == 1 {
+        FieldKind::Single { choices, default: None, other }
+    } else {
+        FieldKind::Multi { choices, min_items: None, max_items: None, default: Vec::new(), other }
+    };
+    field(&format!("q{n}"), &title, false, kind)
+}
+
+/// The spec's "Antigravity's `Other`": six questions, each with its
+/// `Other` text field folded in, are six pages and a review page, not
+/// twelve and a review; no page is the repeated question behind a prefix,
+/// the tabs and the review rows name the questions alone, and the
+/// `Other` row is the last row of its question's page, as Claude's is.
+#[test]
+fn six_questions_with_their_other_fields_are_six_pages_and_a_review() {
+    use crate::test_support::a11y::{self as tree, A11yTree};
+    use brindle_ui::a11y::Role;
+    let mut f = Fixture::active();
+    let fields: Vec<Field> = (1..=6).map(agy_question).collect();
+    f.feed(&[ready(), added(1, user("hi")), working(), said(), added(3, ask(None, fields))]);
+    let steps: Vec<QuestionStep> = (1..=6).map(|n| QuestionStep::Field(format!("q{n}"))).chain([QuestionStep::Review]).collect();
+    assert_eq!(f.step(3), steps.first().cloned());
+    let counter = f.tabs_of(3).map(|tabs| (tabs.tabs.len(), tabs.counter.words()));
+    assert_eq!(counter, Some((7, "1 of 6".to_string())));
+    tree::activate(f.cx);
+    let read = A11yTree::read(f.cx);
+    let tabs: Vec<&str> = read.with_role(Role::Tab).iter().map(|node| node.name()).collect();
+    let expected: Vec<String> = (1..=6).map(|n| format!("Question {n} of the form?")).chain(["Review".to_string()]).collect();
+    assert_eq!(tabs, expected.iter().map(String::as_str).collect::<Vec<_>>(), "{}", read.outline());
+    // The first page is the question with its `Other` row last, and the
+    // text field that was folded in has no input of its own.
+    assert!(read.try_find(Role::RadioGroup, "Question 1 of the form?").is_some(), "{}", read.outline());
+    assert!(read.try_find(Role::TextInput, "Other").is_some(), "the Other row's input: {}", read.outline());
+    assert!(read.with_role(Role::TextInput).iter().all(|node| node.name() != "q1_other"), "{}", read.outline());
+    assert_eq!(f.inputs(3, "q1_other"), (None, None), "no field of its own");
+    // Next goes to the second question, not to a page for `q1_other`.
+    f.press("question:3:next");
+    assert_eq!(f.step(3), at("q2"));
+    f.press("question:3:review");
+    tree::activate(f.cx);
+    let read = A11yTree::read(f.cx);
+    let rows: Vec<&str> = read.with_role(Role::Button).iter().map(|node| node.name()).filter(|name| name.contains(": ")).collect();
+    let expected: Vec<String> = (1..=6).map(|n| format!("Question {n} of the form?: No answer")).collect();
+    assert_eq!(rows, expected.iter().map(String::as_str).collect::<Vec<_>>(), "{}", read.outline());
+}
+
+/// Antigravity's three captured replies, from the card as a person fills
+/// it (`antigravity-1.6.1-question-form-1` to `-3`): picks alone, `Other`
+/// alone with no pick, a single choice's pick with its note in `Other`, and
+/// a multi-select's picks beside its `Other` text, each under the keys
+/// the agent took; what is sent is what the page shows, and the review
+/// row and the summary read it as Claude's do.
+#[test]
+fn antigravitys_picks_other_alone_and_a_pick_with_other_are_sent_under_both_keys() {
+    let two = || vec![agy_question(1), agy_question(2)];
+    let start = |f: &mut Fixture| f.feed(&[ready(), added(1, user("hi")), working(), said(), added(3, ask(None, two()))]);
+    let pick = |f: &mut Fixture, key: &str, value: &str| {
+        f.focus_part(3, QuestionPart::Option(key.into(), value.into()));
+        f.keys("space");
+    };
+    let submit = |f: &mut Fixture| {
+        f.press("question:3:review");
+        f.calls();
+        f.press("question:3:submit");
+        f.calls()
+    };
+
+    // Picks alone: no `Other` key at all.
+    let mut f = Fixture::active();
+    start(&mut f);
+    pick(&mut f, "q1", "1");
+    f.press("question:3:tab:q2");
+    pick(&mut f, "q2", "1");
+    pick(&mut f, "q2", "2");
+    assert_eq!(submit(&mut f), [sent(&[("q1", json!("1")), ("q2", json!(["1", "2"]))])]);
+
+    // `Other` alone on the single choice (no pick sent), and a multi-select's
+    // pick beside its `Other`.
+    let mut f = Fixture::active();
+    start(&mut f);
+    let (Some(typed), Some(_)) = f.inputs(3, "q1") else { panic!("the Other input and the note box") };
+    f.type_into(&typed, "teal");
+    assert_eq!(f.draft_of(3, "q1"), Some(FieldDraft::Single(Some(SingleChoice::Other("teal".into())))));
+    f.press("question:3:tab:q2");
+    pick(&mut f, "q2", "1");
+    let (Some(otter), None) = f.inputs(3, "q2") else { panic!("the multi-select's Other input") };
+    f.type_into(&otter, "otter");
+    assert_eq!(
+        submit(&mut f),
+        [sent(&[("q1_other", json!("teal")), ("q2", json!(["1"])), ("q2_other", json!("otter"))])]
+    );
+
+    // A pick and its `Other` on the single choice: the note beside the pick.
+    let mut f = Fixture::active();
+    start(&mut f);
+    pick(&mut f, "q1", "1");
+    let (_, Some(note)) = f.inputs(3, "q1") else { panic!("the note box") };
+    f.type_into(&note, "teal");
+    f.press("question:3:tab:q2");
+    pick(&mut f, "q2", "1");
+    f.press("question:3:review");
+    {
+        use crate::test_support::a11y::{self as tree, A11yTree};
+        use brindle_ui::a11y::Role;
+        tree::activate(f.cx);
+        let read = A11yTree::read(f.cx);
+        let rows: Vec<&str> = read.with_role(Role::Button).iter().map(|node| node.name()).filter(|name| name.contains(": ")).collect();
+        assert_eq!(rows, ["Question 1 of the form?: Blue (note: teal)", "Question 2 of the form?: Blue"], "{}", read.outline());
+    }
+    assert_eq!(submit(&mut f), [sent(&[("q1", json!("1")), ("q1_other", json!("teal")), ("q2", json!(["1"]))])]);
+}
+
 /// The spec's "The agent's own turn" and "Stop the agent's own turn": the
 /// working row reads `<profile> is working`, the stop button shows and
 /// stops it, `Stopping…` follows; a question during it holds prompts, and

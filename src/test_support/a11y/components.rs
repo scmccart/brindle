@@ -420,6 +420,58 @@ mod menus {
         // Its element id is its key's, not its place's.
         assert_eq!(fish.element_id.as_deref(), Some("Name(\"ui-menu-item-fish\")"));
     }
+
+    /// A breadcrumb's menu item (G41): in the trail's navigation its button
+    /// reads expanded or not, named with its badge's word (G26) when the
+    /// owner names it so; enter opens its menu and escape closes it, focus
+    /// back on the button; an indented item is as any other to assistive
+    /// technology.
+    #[test]
+    fn a_breadcrumb_menu_item_is_a_button_that_opens_its_menu() {
+        use brindle_ui::{Breadcrumb, BreadcrumbItem};
+        let slot = shared(None::<(gpui::Entity<DropdownMenu>, gpui::FocusHandle)>);
+        let held = slot.clone();
+        let (_, cx) = open(move |_, _, cx| {
+            let (menu, handle) = held
+                .borrow_mut()
+                .get_or_insert_with(|| {
+                    let handle = cx.focus_handle();
+                    let button = handle.clone();
+                    let menu = cx.new(|_| {
+                        DropdownMenu::new(
+                            move |trigger: &DropdownTrigger, _: &mut Window, _: &mut App| {
+                                Button::new("conversation", "Explore")
+                                    .dropdown(trigger)
+                                    .name("Explore, waiting for approval in another conversation")
+                                    .focus(&button)
+                            },
+                            vec![MenuEntry::from(MenuItem::new("Main")), MenuEntry::from(MenuItem::new("Explore").indent(1))],
+                        )
+                    });
+                    (menu, handle)
+                })
+                .clone();
+            let _ = handle;
+            Breadcrumb::new("trail", [BreadcrumbItem::link("~/src", |_, _| {}), BreadcrumbItem::Menu(menu)]).into_any_element()
+        });
+        let (menu, handle) = slot.borrow().clone().expect("drawn");
+        let tree = A11yTree::read(cx);
+        let nav = tree.find(Role::Navigation, "breadcrumb");
+        let inside: Vec<String> = tree.descendants_of(nav).iter().map(|node| format!("{} {}", node.role, node.name())).collect();
+        assert!(inside.contains(&"Button Explore, waiting for approval in another conversation".to_string()), "{inside:?}");
+        assert_eq!(tree.find(Role::Button, "Explore, waiting for approval in another conversation").expanded, Some(false));
+
+        cx.update(|window, cx| window.focus(&handle, cx));
+        cx.simulate_keystrokes("enter");
+        assert!(cx.update(|_, cx| menu.read(cx).is_open()), "enter opens the menu");
+        let tree = A11yTree::read(cx);
+        let items: Vec<String> =
+            tree.descendants_of(tree.with_role(Role::Menu)[0]).iter().map(|node| format!("{} {}", node.role, node.name())).collect();
+        assert_eq!(items, ["MenuItem Main", "MenuItem Explore"]);
+        cx.simulate_keystrokes("escape");
+        assert!(!cx.update(|_, cx| menu.read(cx).is_open()), "escape closes it");
+        assert!(cx.update(|window, _| handle.is_focused(window)), "focus is back on the button");
+    }
 }
 
 mod selects {

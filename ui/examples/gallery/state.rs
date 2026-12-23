@@ -88,6 +88,8 @@ pub struct Gallery {
     pub(crate) context_menu: Entity<ContextMenu>,
     pub(crate) dropdown: Entity<DropdownMenu>,
     pub(crate) long_dropdown: Entity<DropdownMenu>,
+    /// The breadcrumb page's menu item.
+    pub(crate) crumb_menu: Entity<DropdownMenu>,
     /// What the menus chose, in order, as `menu:label`.
     pub(crate) menu_log: Vec<String>,
     /// The tab lists' tabs and active indices, by list name.

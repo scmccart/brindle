@@ -55,7 +55,11 @@
 //!   and the optional `backgrounded` on a tool call and its change;
 //!   `agents-prompt-ghost-text-send-now`, its design decisions 7 and 9:
 //!   [`Slot::Sending`], [`HoldReason::Unconfirmed`], and the optional
-//!   `steering` on a ready agent and `steered` on an [`Entry::User`]).
+//!   `steering` on a ready agent and `steered` on an [`Entry::User`];
+//!   `agents-breadcrumb-menus`, its design decisions 4 and 5:
+//!   [`Event::Asked`], [`Event::AskSettled`] and [`Event::Cut`], and a
+//!   [`Child`] without the `log` it had, amending the released protocol 4
+//!   in place by the user's rule).
 //!   Once shipped, an event may only gain
 //!   optional fields, defaulted and omitted when unset;
 //!   [`Event::from_value`] ignores fields it doesn't know, and an unknown
@@ -77,6 +81,7 @@ use std::collections::VecDeque;
 mod background;
 mod billing;
 mod blank;
+mod cut;
 mod event;
 mod fold;
 pub mod form;
@@ -117,9 +122,10 @@ pub use quota::{
     WindowLength, parse_rfc3339,
 };
 pub use background::{
-    BackgroundTask, Child, ChildEnd, ChildLog, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, Thread,
+    Ask, BackgroundTask, Child, ChildEnd, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, Thread,
     ThreadId,
 };
+pub use cut::{LEAST_CUT, kept_item};
 pub use fold::{Activity, FoldError, Folded, chunks, escaped_len};
 pub use list_pages::{LIST_PAGE_ROOM, command_pages, option_pages, pages_len};
 pub use output::{Output, OutputText};
@@ -199,6 +205,11 @@ pub struct Transcript {
     /// were first set, threads unique (OpenSpec change
     /// `agents-air-background-work`, decision 4).
     children: Vec<Child>,
+    /// Set by [`Event::Asked`] and [`Event::AskSettled`]: the subagents'
+    /// requests that wait on a person, oldest first, each thread and entry
+    /// once (OpenSpec change `agents-breadcrumb-menus`, decision 4). Always
+    /// empty in the core's own log, which derives them from the subagents'.
+    asks: Vec<Ask>,
     /// Set by [`Event::Task`] and [`Event::TaskRemoved`]: the agent's
     /// background tasks, in the order they were first set, ids unique
     /// (decision 7).
@@ -228,6 +239,7 @@ impl Default for Transcript {
             plans: Vec::new(),
             suggestion: None,
             children: Vec::new(),
+            asks: Vec::new(),
             tasks: Vec::new(),
             goal: None,
         }

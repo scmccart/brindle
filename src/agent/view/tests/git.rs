@@ -13,7 +13,7 @@ use crate::server::{Host, HostHome};
 /// Directories of this machine, in its own path style: git is asked only of
 /// a full path (`agents-remote-home-paths` decision 1), and a POSIX one is
 /// none on Windows. A repository's top level, one below it, and one outside.
-const BRINDLE: &str = if cfg!(windows) { r"C:\w\brindle" } else { "/w/brindle" };
+pub(super) const BRINDLE: &str = if cfg!(windows) { r"C:\w\brindle" } else { "/w/brindle" };
 const BRINDLE_SRC: &str = if cfg!(windows) { r"C:\w\brindle\src" } else { "/w/brindle/src" };
 const ELSEWHERE: &str = if cfg!(windows) { r"C:\w\plain" } else { "/w/plain" };
 
@@ -31,7 +31,7 @@ fn in_dir(dir: &str) -> Fixture {
 /// Makes the window the focused one, as the user's is (GPUI's test window
 /// starts inactive, and a focus change in an inactive window is no focus
 /// in for the zone's listeners).
-fn activate(f: &mut Fixture) {
+pub(super) fn activate(f: &mut Fixture) {
     f.cx.deactivate_window();
     f.cx.update(|window, _| window.activate_window());
     f.settle();
@@ -210,7 +210,7 @@ fn a_remembered_home_gone_stale_names_no_directory() {
 
 /// [`in_dir`], the window active and the opening's asks answered with
 /// `state`, nothing left waiting.
-fn settled_in(dir: &str, state: GitState) -> Fixture {
+pub(super) fn settled_in(dir: &str, state: GitState) -> Fixture {
     let mut f = in_dir(dir);
     activate(&mut f);
     while !asked(&f).is_empty() {
@@ -226,7 +226,7 @@ fn asked(f: &Fixture) -> Vec<String> {
 
 /// `main` two ahead of its upstream, with `changed` unstaged files, at
 /// top level `top` (`prefix` below it).
-fn repo(top: &str, prefix: &str, changed: u32) -> GitState {
+pub(super) fn repo(top: &str, prefix: &str, changed: u32) -> GitState {
     GitState::Repo(Box::new(GitRepo {
         head: Head::Branch { name: "main".into() },
         oid: Some("e8d58a52e671d21db4e9a04cab2ca6fbbbd7814f".into()),
@@ -278,10 +278,13 @@ fn the_row_shows_below_the_breadcrumb_with_the_repositorys_name_in_a_subdirector
     assert_eq!(labels.first(), Some(&"brindle"), "{labels:?}");
     assert!(labels.contains(&"main"), "{labels:?}");
     assert_eq!(view.name, "Repository brindle: main, 2 ahead, 5 changed files");
+    // The git badges end the dock's one line (`agents-breadcrumb-menus`).
     let (trail, git, prompt) =
         (bounds_of(&mut f, "agent-trail"), bounds_of(&mut f, "agent-git"), bounds_of(&mut f, "agent-prompt-drop"));
-    assert!(trail.bottom() <= git.top(), "{trail:?} above {git:?}");
-    assert!(git.bottom() <= prompt.top(), "{git:?} above {prompt:?}");
+    let crumbs = bounds_of(&mut f, "breadcrumb");
+    assert!(trail.top() <= git.top() && git.bottom() <= trail.bottom(), "{git:?} on the line {trail:?}");
+    assert!(crumbs.right() <= git.left(), "after the crumbs: {crumbs:?} {git:?}");
+    assert!(trail.bottom() <= prompt.top(), "{trail:?} above {prompt:?}");
     assert!(f.hit_names().iter().any(|name| name == "git"), "the row is @git");
 }
 
@@ -370,19 +373,19 @@ fn a_narrowed_row_stays_one_line_and_keeps_the_branch() {
     let kept = |f: &mut Fixture| {
         f.settle();
         f.settle();
-        f.view.read_with(f.cx, |view, _| view.git_kept.borrow().clone()).expect("measured")
+        f.view.read_with(f.cx, |view, _| view.line_kept.borrow().clone()).expect("measured").fit.git
     };
     f.cx.simulate_resize(gpui::size(px(640.), px(480.)));
     let wide = kept(&mut f);
-    assert!(wide.kept.iter().all(|kept| *kept), "every badge with room: {wide:?}");
+    assert!(wide.iter().all(|kept| *kept), "every badge with room: {wide:?}");
     let one_line = bounds_of(&mut f, "agent-git").size.height;
 
     f.cx.simulate_resize(gpui::size(px(90.), px(480.)));
     let narrow = kept(&mut f);
     let view = shown(&mut f).expect("a row");
     let branch = view.badges.iter().position(|badge| badge.label == "main").expect("a branch badge");
-    assert!(narrow.kept[branch], "the branch stays: {narrow:?}");
-    assert!(narrow.kept.iter().any(|kept| !kept), "some dropped: {narrow:?}");
+    assert!(narrow[branch], "the branch stays: {narrow:?}");
+    assert!(narrow.iter().any(|kept| !kept), "some dropped: {narrow:?}");
     assert_eq!(bounds_of(&mut f, "agent-git").size.height, one_line, "one line");
 
     f.cx.simulate_resize(gpui::size(px(640.), px(480.)));
@@ -419,7 +422,7 @@ fn the_row_reads_as_one_named_button_after_the_breadcrumb() {
 /// conversation's.
 #[test]
 fn a_shown_subagent_keeps_the_same_row_as_the_docks_last() {
-    use crate::agent::transcript::{Child, ChildLog, ChildState, ThreadId, ToolKind, ToolStatus};
+    use crate::agent::transcript::{Child, ChildState, ThreadId, ToolKind, ToolStatus};
     let mut f = settled_in(BRINDLE, repo(BRINDLE, "", 1));
     let before = shown(&mut f).expect("a row");
     f.feed(&[
@@ -434,7 +437,6 @@ fn a_shown_subagent_keeps_the_same_row_as_the_docks_last() {
                 task: "Look around".into(),
                 call: Some(EntryId(2)),
                 state: ChildState::Running,
-                log: ChildLog::Kept,
             },
         },
     ]);
@@ -443,7 +445,7 @@ fn a_shown_subagent_keeps_the_same_row_as_the_docks_last() {
     assert!(f.cx.debug_bounds("agent-prompt-drop").is_none(), "no prompt input");
     assert_eq!(shown(&mut f), Some(before), "the same row");
     let (trail, git) = (bounds_of(&mut f, "agent-trail"), bounds_of(&mut f, "agent-git"));
-    assert!(trail.bottom() <= git.top(), "{trail:?} above {git:?}");
+    assert!(trail.top() <= git.top() && git.bottom() <= trail.bottom(), "{git:?} on the line {trail:?}");
     let git = git_focus(&mut f);
     assert_eq!(f.view.read_with(f.cx, |view, cx| view.stops(cx)).last(), Some(&git), "the last stop");
 }
@@ -461,13 +463,17 @@ fn the_git_row_appearing_keeps_the_conversations_end_in_view() {
     f.settle();
     assert!(f.cx.debug_bounds("agent-git").is_none(), "no row before the answer");
     let last = bounds_of(&mut f, "agent-part 12-0");
-    assert!(last.bottom() <= bounds_of(&mut f, "agent-trail").top(), "at the end before: {last:?}");
+    let before = bounds_of(&mut f, "agent-trail");
+    assert!(last.bottom() <= before.top(), "at the end before: {last:?}");
 
     answer(&mut f, true, BRINDLE, repo(BRINDLE, "", 5));
     f.settle();
     let (trail, git) = (bounds_of(&mut f, "agent-trail"), bounds_of(&mut f, "agent-git"));
     let last = bounds_of(&mut f, "agent-part 12-0");
-    assert!(trail.bottom() <= git.top(), "the row came: {trail:?} above {git:?}");
+    assert!(trail.top() <= git.top() && git.bottom() <= trail.bottom(), "the row came on the line: {git:?} in {trail:?}");
+    // The line is one row whether or not git has badges: nothing above it
+    // moves, and the conversation never jumps when they arrive.
+    assert_eq!(trail, before, "the line didn't move or change size");
     assert!(last.bottom() <= trail.top(), "the end still in view: {last:?} above the dock at {trail:?}");
 }
 
@@ -526,4 +532,45 @@ fn a_pushed_state_changes_the_row_and_an_idle_zone_asks_nothing() {
     assert!(view.name.ends_with("4 changed files"), "{}", view.name);
     f.feed(&[ended(StopReason::EndTurn)]);
     assert!(asked(&f).is_empty(), "no ask from the zone");
+}
+
+/// `agents-breadcrumb-menus` 5.2 (design decisions 1 and 3): the dock's
+/// line stays one row at 320, 560, and 1200 px with a long path, a long
+/// branch, a long and a right-to-left subagent name, and tasks; its two
+/// buttons are drawn at every width, and the line's top and height stay as
+/// they were when the git badges come (what is on it may move sideways).
+#[test]
+fn the_line_stays_one_row_at_any_width() {
+    use super::background::{child_named, task};
+    use crate::agent::transcript::{ChildState, TaskState};
+    let long = if cfg!(windows) { r"C:\w\a-rather-long-directory-name\another-quite-long-one\brindle\src" } else { "/w/a-rather-long-directory-name/another-quite-long-one/brindle/src" };
+    let mut f = in_dir(long);
+    activate(&mut f);
+    f.feed(&[ready(), added(1, user("go"))]);
+    f.feed(&[child_named(1, "a-subagent-with-a-remarkably-long-name-indeed", ChildState::Running), child_named(2, "בדיקה של שם ארוך מאוד", ChildState::Running)]);
+    f.feed(&[Event::Task { task: task("t1", None, TaskState::Running) }, Event::Task { task: task("t2", None, TaskState::Running) }]);
+    f.record_hits();
+    let row = |f: &mut Fixture, width: f32| {
+        f.cx.simulate_resize(gpui::size(px(width), px(480.)));
+        f.settle();
+        f.settle();
+        let line = bounds_of(f, "agent-trail");
+        assert!(line.size.height <= px(33.), "{width}px: the line is {:?} tall, not one row", line.size.height);
+        for name in ["breadcrumb-conversation", "breadcrumb-tasks"] {
+            assert!(f.hit(name).is_ok(), "{width}px: {name} isn't drawn: {:?}", f.hit_names());
+        }
+        line
+    };
+    let before: Vec<_> = [320., 560., 1200.].into_iter().map(|width| row(&mut f, width)).collect();
+    // A long branch, then the git badges arriving: still one row, and the
+    // line's top and height are what they were without them.
+    let mut state = repo(long, "", 7);
+    if let GitState::Repo(repo) = &mut state {
+        repo.head = Head::Branch { name: "feature/a-branch-with-a-name-that-is-far-too-long-to-keep".into() };
+    }
+    answer(&mut f, true, long, state);
+    for (width, without) in [320., 560., 1200.].into_iter().zip(before) {
+        let with = row(&mut f, width);
+        assert_eq!((with.origin.y, with.size.height), (without.origin.y, without.size.height), "{width}px: the line moved when git's badges came");
+    }
 }

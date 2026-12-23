@@ -68,11 +68,12 @@ use crate::pointer_hook::{AgentHit, AgentStop, FailureWord, HitName, PartItem};
 use crate::agent::model::{ZoneSheet, CompactionTone, Inset, ShownAction, SummaryTone, MessageActions, FORK_FROM_HERE, REWIND_TO_HERE,
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
     QueueRow, Removal, Resend, SendNowHow, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
-    BackgroundChoice, Crumb, LinePress, MAIN_CONVERSATION, Place, Shown, Step, ToolLine, UserShown, Which, ChatPoint,
+    BackgroundChoice, DirFit, LineFit, LineWidths, LinePress, Place, Shown, Step, ToolLine, UserShown, Which, ChatPoint,
+    AskRow, WAITING_BADGE, ellipsize, fit_line, short_dir,
 };
 use crate::agent::tool::{self, DetailPart};
 use crate::motion::{self, Motion};
-use crate::agent::transcript::{Attachment, EntryId, GoalAction, HoldReason, NoticeLevel, PermissionKind, PermissionOutcome, Severity};
+use crate::agent::transcript::{Attachment, EntryId, GoalAction, HoldReason, NoticeLevel, PermissionKind, PermissionOutcome, Severity, ThreadId};
 use crate::agent::{Agent, AgentAsk, AgentUpdate, AttachRefused};
 use crate::directory_palette::directory_label;
 use crate::server::homes::home_of;
@@ -796,12 +797,39 @@ fn crumb_root_of(agent: &Agent, cx: &App) -> Option<(SharedString, SharedString)
     Some((text.into(), agent.full_dir(cx).unwrap_or(dir).into()))
 }
 
-/// What of the git row the dock's width keeps, as its last prepaint
-/// measured it: each badge kept or not, and the room in pixels.
+/// What of the dock's line its width keeps, as its last prepaint measured
+/// it (`agents-breadcrumb-menus`, decision 3): the fit, the room in pixels
+/// it was made for, and the conversation's label as the fit cuts it.
 #[derive(Clone, Debug, PartialEq)]
-struct GitFit {
-    kept: Vec<bool>,
+struct LineKept {
+    fit: LineFit,
     room: f32,
+    /// What the line was measured for: the git badges' count, so a fit for
+    /// another row is never used.
+    git: usize,
+    conversation: Option<SharedString>,
+}
+
+/// What the line's trigger buttons read, as the model gave them: the
+/// conversation button's words and badge, the tasks button's words, and
+/// the directory's full path, which the conversation's tooltip takes over
+/// once the width leaves the directory no room.
+#[derive(Clone, Debug, Default)]
+struct CrumbWords {
+    conversation: SharedString,
+    waiting: bool,
+    tasks: Option<(SharedString, SharedString)>,
+    path: Option<SharedString>,
+}
+
+impl CrumbWords {
+    /// The conversation item's tooltip on the line `kept` leaves
+    /// ([`model::conversation_tip`]).
+    fn conversation_tip(&self, kept: Option<&LineKept>) -> Option<SharedString> {
+        let kept = kept?;
+        let gone = self.path.as_ref().filter(|_| kept.fit.dir == DirFit::Gone);
+        model::conversation_tip(&self.conversation, kept.conversation.is_some(), gone.map(SharedString::as_ref)).map(SharedString::from)
+    }
 }
 
 /// How wide a git row badge reading `label` takes in the row (OpenSpec
@@ -826,15 +854,29 @@ pub struct AgentView {
     subagent_epoch: u64,
     /// The shown subagent's Earlier row as the model last gave it.
     subagent_earlier: Earlier,
+    /// The shown subagent's trim marker's count as the model last gave it.
+    subagent_trimmed: Option<u64>,
     /// Which conversation the view last drew: focus moves with a change.
     shown_which: Which,
     /// The shown subagent's conversation's own stop, focused while it
     /// shows in the prompt input's place.
     conversation_focus: FocusHandle,
-    /// The background-work dropdown at the breadcrumb row's end (decision
-    /// 9), and its trigger's words while the session has background work.
-    background_menu: Entity<DropdownMenu>,
-    background_label: Rc<RefCell<Option<SharedString>>>,
+    /// The dock line's two menus (`agents-breadcrumb-menus`, decision 1):
+    /// the conversation's and the tasks', each a dropdown whose trigger
+    /// button is a stop, and what their triggers read.
+    conversation_menu: Entity<DropdownMenu>,
+    tasks_menu: Entity<DropdownMenu>,
+    conversation_button: FocusHandle,
+    tasks_button: FocusHandle,
+    crumb_words: Rc<RefCell<CrumbWords>>,
+    /// Whether the line shows its tasks button now.
+    tasks_shown: bool,
+    /// Whether the conversation button is a menu now (the session holds a
+    /// subagent), so a stop.
+    conversation_menu_shown: bool,
+    /// The subagents' pending requests' buttons, in the order they are
+    /// drawn, keyed by thread, entry and option (`types R3`).
+    asks: Vec<((ThreadId, EntryId, SharedString), FocusHandle)>,
     /// The task Stop in the sheet's footer, a stop beside its close button.
     sheet_stop: FocusHandle,
     /// A user message's sheet's `Copy`, a stop beside its close button
@@ -956,7 +998,7 @@ pub struct AgentView {
     git_focus: FocusHandle,
     git_card: HoverCardState,
     git_timer: Option<gpui::Task<()>>,
-    git_kept: Rc<RefCell<Option<GitFit>>>,
+    line_kept: Rc<RefCell<Option<LineKept>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -995,9 +1037,10 @@ impl FocusStops for AgentView {
             let mut stops = vec![self.conversation_focus.clone()];
             stops.extend(self.permissions.iter().map(|(_, handle)| handle.clone()));
             stops.extend(self.messages.iter().map(|(_, handle)| handle.clone()));
-            // The git row's stop, just before the conversation going round
-            // (`agents-git-status`, decision 7).
-            stops.extend(self.git_view.is_some().then(|| self.git_focus.clone()));
+            // The line's stops: the conversation button, the tasks button,
+            // then the git row's, just before the conversation going round
+            // (`agents-breadcrumb-menus`, `agents-git-status` decision 7).
+            stops.extend(self.line_stops());
             return stops;
         }
         let prompt = self.prompt.read(cx);
@@ -1006,13 +1049,17 @@ impl FocusStops for AgentView {
         stops.extend(prompt.row_stops());
         stops.extend(self.login_stops());
         stops.extend(self.permissions.iter().map(|(_, handle)| handle.clone()));
+        // The subagents' requests', after the main conversation's own
+        // (`agents-breadcrumb-menus`, decision 4).
+        stops.extend(self.asks.iter().map(|(_, handle)| handle.clone()));
         stops.extend(self.question_stops(cx).into_iter().map(|(_, handle)| handle));
         stops.extend(self.failures.iter().map(|(_, handle)| handle.clone()));
         stops.extend(self.messages.iter().map(|(_, handle)| handle.clone()));
         stops.extend(prompt.stop_button());
-        // The git row's stop, just before the prompt going round: after the
-        // breadcrumb row's controls (`agents-git-status`, decision 7).
-        stops.extend(self.git_view.is_some().then(|| self.git_focus.clone()));
+        // The line's stops, just before the prompt going round: the
+        // conversation button, the tasks button, then the git row's
+        // (`agents-breadcrumb-menus`; `agents-git-status`, decision 7).
+        stops.extend(self.line_stops());
         stops
     }
 }
@@ -1082,28 +1129,76 @@ impl AgentView {
                         .ok();
                 })
         });
-        let background_label: Rc<RefCell<Option<SharedString>>> = Rc::default();
-        let background_menu = {
-            let label = background_label.clone();
+        // The line's two menus: ghost `sm` buttons that are stops of the
+        // zone, in the order the spec gives (`agents-breadcrumb-menus`,
+        // decision 1 and the stops' order); the keyboard opens them with
+        // enter, space or down, and closing returns focus to the button.
+        let crumb_words: Rc<RefCell<CrumbWords>> = Rc::default();
+        let line_kept: Rc<RefCell<Option<LineKept>>> = Rc::default();
+        let conversation_button = cx.focus_handle();
+        let tasks_button = cx.focus_handle();
+        let conversation_menu = {
+            let (words, kept, handle) = (crumb_words.clone(), line_kept.clone(), conversation_button.clone());
             cx.new(|_| {
-                // An outline `sm` Model Selector button, as the prompt
-                // input's options are, with no stop (G9): the palette's
-                // Next and Previous Subagent are the keyboard's way.
                 DropdownMenu::new(
                     move |trigger: &DropdownTrigger, _: &mut Window, _: &mut App| {
-                        let words = label.borrow().clone().unwrap_or_default();
-                        Button::new("agent-background", words)
+                        let (words, kept) = (words.borrow(), kept.borrow());
+                        let label = kept
+                            .as_ref()
+                            .and_then(|kept| kept.conversation.clone())
+                            .unwrap_or_else(|| words.conversation.clone());
+                        // The whole name whatever the width cuts, with the
+                        // badge's word (gap G26) and what waits.
+                        let name = match words.waiting {
+                            true => format!("{}, {WAITING_BADGE} for approval in another conversation", words.conversation).into(),
+                            false => words.conversation.clone(),
+                        };
+                        let mut button = Button::new("agent-crumb-conversation", label)
                             .dropdown(trigger)
                             .trailing_icon(Icon::ChevronDown)
-                            .variant(ButtonVariant::Outline)
+                            .variant(ButtonVariant::Ghost)
                             .size(ButtonSize::Sm)
-                            .hit_target(hit_name(AgentHit::Background))
+                            .focus(&handle)
+                            .name(name);
+                        // None over its own open menu.
+                        if let Some(tip) = words.conversation_tip(kept.as_ref()).filter(|_| !trigger.open) {
+                            button = button.tooltip_for(tip, None);
+                        }
+                        button.hit_target(hit_name(AgentStop::ConversationMenu))
                     },
                     Vec::<MenuEntry>::new(),
                 )
             })
         };
-        background_menu.update(cx, |menu, _| menu.set_hit_targets(|ix| hit_name(AgentHit::BackgroundItem(ix))));
+        conversation_menu.update(cx, |menu, _| menu.set_hit_targets(|ix| hit_name(AgentHit::ConversationItem(ix))));
+        let tasks_menu = {
+            let (words, kept, handle) = (crumb_words.clone(), line_kept.clone(), tasks_button.clone());
+            cx.new(|_| {
+                DropdownMenu::new(
+                    move |trigger: &DropdownTrigger, _: &mut Window, _: &mut App| {
+                        let words = words.borrow();
+                        let short = kept.borrow().as_ref().is_some_and(|kept| kept.fit.tasks_short);
+                        let (full, narrow) = words.tasks.clone().unwrap_or_default();
+                        // `2` for `2 tasks`: the words are its tooltip.
+                        let tip = (short && narrow != full && !trigger.open).then(|| full.clone());
+                        let button = Button::new("agent-crumb-tasks", if short { narrow } else { full.clone() })
+                            .dropdown(trigger)
+                            .trailing_icon(Icon::ChevronDown)
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .focus(&handle)
+                            .name(full);
+                        match tip {
+                            Some(tip) => button.tooltip_for(tip, None),
+                            None => button,
+                        }
+                        .hit_target(hit_name(AgentStop::TasksMenu))
+                    },
+                    Vec::<MenuEntry>::new(),
+                )
+            })
+        };
+        tasks_menu.update(cx, |menu, _| menu.set_hit_targets(|ix| hit_name(AgentHit::TasksItem(ix))));
         let area = prompt.read(cx).area().clone();
         let conversation_focus = cx.focus_handle();
         let git_focus = cx.focus_handle();
@@ -1130,7 +1225,11 @@ impl AgentView {
                 this.sync(window, cx);
             }),
             cx.subscribe(&prompt, |this, _, event: &PromptInputEvent, cx| this.on_prompt(event, cx)),
-            cx.subscribe_in(&background_menu, window, |this, _, event: &MenuEvent, window, cx| {
+            cx.subscribe_in(&conversation_menu, window, |this, _, event: &MenuEvent, window, cx| {
+                let MenuEvent::Selected(key) = event;
+                this.choose_background(key, window, cx);
+            }),
+            cx.subscribe_in(&tasks_menu, window, |this, _, event: &MenuEvent, window, cx| {
                 let MenuEvent::Selected(key) = event;
                 this.choose_background(key, window, cx);
             }),
@@ -1156,10 +1255,17 @@ impl AgentView {
             subagent_scroller,
             subagent_epoch: 0,
             subagent_earlier: Earlier::None,
+            subagent_trimmed: None,
             shown_which: Which::Main,
             conversation_focus,
-            background_menu,
-            background_label,
+            conversation_menu,
+            tasks_menu,
+            conversation_button,
+            tasks_button,
+            crumb_words,
+            tasks_shown: false,
+            conversation_menu_shown: false,
+            asks: Vec::new(),
             sheet_stop: cx.focus_handle(),
             sheet_copy: cx.focus_handle(),
             prompt,
@@ -1209,7 +1315,7 @@ impl AgentView {
             git_focus,
             git_card: HoverCardState::closed(Instant::now()),
             git_timer: None,
-            git_kept: Rc::new(RefCell::new(None)),
+            line_kept,
             _subscriptions: subscriptions,
         };
         this.refresh(cx);
@@ -1253,14 +1359,20 @@ impl AgentView {
             self.agent.update(cx, |agent, cx| agent.fetch_if_due(true, true, cx));
         }
         // The shown subagent's, in its own scroller.
-        let earlier = self.agent.read(cx).model().subagent_earlier();
-        if earlier != self.subagent_earlier {
-            let shown = earlier != Earlier::None;
+        // Its top row is the Earlier row, or, with nothing earlier to fetch,
+        // the trim marker (`agents-breadcrumb-menus`, decision 7).
+        let (earlier, trimmed) = {
+            let model = self.agent.read(cx).model();
+            (model.subagent_earlier(), model.subagent_trimmed())
+        };
+        if earlier != self.subagent_earlier || trimmed != self.subagent_trimmed {
+            let shown = earlier != Earlier::None || trimmed.is_some();
             self.subagent_scroller.update(cx, |scroller, cx| {
                 scroller.show_top_row(shown, cx);
                 scroller.refresh_top_row(cx);
             });
             self.subagent_earlier = earlier;
+            self.subagent_trimmed = trimmed;
             self.refresh_motion(cx);
         }
         if self.agent.read(cx).model().shown_which() == Which::Subagent && self.subagent_scroller.read(cx).top_row_in_view() {
@@ -1279,8 +1391,9 @@ impl AgentView {
     /// The zone's stop with keyboard focus, for the dump's focus line
     /// (`agent stop=…`): `prompt`, `continue`, `queued:remove`,
     /// `queued:send-now`, `queued:send-again`, `queued:discard`,
-    /// `permission:<entry>:<option>`, `failure:<entry>:<action>` or
-    /// `stop`. The words are
+    /// `permission:<entry>:<option>`, `ask:<thread>:<entry>:<option>`,
+    /// `failure:<entry>:<action>`, `breadcrumb-conversation`,
+    /// `breadcrumb-tasks`, `git` or `stop`. The words are
     /// [`AgentStop`]'s, which the pointer steps name the stops by, so the
     /// focus line and the names are one vocabulary.
     pub fn focused_stop(&self, window: &Window, cx: &App) -> Option<String> {
@@ -1330,8 +1443,17 @@ impl AgentView {
         if self.cancel_login.is_focused(window) {
             return Some(AgentStop::LoginCancel);
         }
+        if self.conversation_button.is_focused(window) {
+            return Some(AgentStop::ConversationMenu);
+        }
+        if self.tasks_button.is_focused(window) {
+            return Some(AgentStop::TasksMenu);
+        }
         if self.git_focus.is_focused(window) {
             return Some(AgentStop::Git);
+        }
+        if let Some(((thread, entry, option), _)) = self.asks.iter().find(|(_, handle)| handle.is_focused(window)) {
+            return Some(AgentStop::Ask(thread.0, entry.0, option.to_string()));
         }
         if let Some(((entry, action), _)) = self.failures.iter().find(|(_, handle)| handle.is_focused(window)) {
             return Some(AgentStop::Failure(entry.0, failure_word(*action)));
@@ -1708,10 +1830,35 @@ impl AgentView {
         &self.sheet_panel
     }
 
-    /// The background-work dropdown's handle, for the tests.
+    /// The line's conversation menu, for the tests.
     #[cfg(test)]
-    pub fn background_menu(&self) -> &Entity<DropdownMenu> {
-        &self.background_menu
+    pub fn conversation_menu(&self) -> &Entity<DropdownMenu> {
+        &self.conversation_menu
+    }
+
+    /// The line's tasks menu, for the tests.
+    #[cfg(test)]
+    pub fn tasks_menu(&self) -> &Entity<DropdownMenu> {
+        &self.tasks_menu
+    }
+
+    /// The line's conversation button's handle, for the tests.
+    #[cfg(test)]
+    pub fn conversation_button(&self) -> &FocusHandle {
+        &self.conversation_button
+    }
+
+    /// The line's tasks button's handle, for the tests.
+    #[cfg(test)]
+    pub fn tasks_button(&self) -> &FocusHandle {
+        &self.tasks_button
+    }
+
+    /// The focus handle of subagent `thread`'s request `entry`'s button
+    /// `option`, while it is pending, for the tests.
+    #[cfg(test)]
+    pub fn ask_handle(&self, thread: ThreadId, entry: EntryId, option: &str) -> Option<&FocusHandle> {
+        self.asks.iter().find(|((t, e, o), _)| *t == thread && *e == entry && o == option).map(|(_, handle)| handle)
     }
 
     /// The task Stop's handle in the sheet's footer, for the tests.
@@ -2136,15 +2283,29 @@ impl AgentView {
     /// is taller than the view); any other stop is in the prompt area,
     /// always shown.
     fn reveal_permission(&mut self, handle: &FocusHandle, cx: &mut Context<Self>) {
-        let model = self.agent.read(cx).model();
-        let block = match (self.permission_of(handle), self.question_of(handle, cx)) {
-            (Some(entry), _) => model.permission_block(entry),
-            (None, Some(entry)) => model.question_block(entry),
-            (None, None) => return,
-        };
-        if let Some(block) = block {
-            self.shown_scroller(cx).clone().update(cx, |scroller, cx| scroller.reveal(block, cx));
+        if let Some(Some(item)) = self.request_item(handle, cx) {
+            self.shown_scroller(cx).clone().update(cx, |scroller, cx| scroller.reveal(item, cx));
         }
+    }
+
+    /// Where the conversation shown draws the request whose button or
+    /// control `handle` is: `Some(None)` for a request that is gone, `None`
+    /// for a handle that is no request's.
+    fn request_item(&self, handle: &FocusHandle, cx: &App) -> Option<Option<usize>> {
+        let model = self.agent.read(cx).model();
+        if let Some(entry) = self.permission_of(handle) {
+            return Some(model.permission_block(entry));
+        }
+        if let Some((thread, entry)) = self.ask_of(handle) {
+            return Some(model.ask_item(thread, entry));
+        }
+        self.question_of(handle, cx).map(|entry| model.question_block(entry))
+    }
+
+    /// The subagent's pending request whose button `handle` is, if it is
+    /// one the main conversation draws.
+    fn ask_of(&self, handle: &FocusHandle) -> Option<(ThreadId, EntryId)> {
+        self.asks.iter().find(|(_, own)| own == handle).map(|((thread, entry, _), _)| (*thread, *entry))
     }
 
     /// A frame changed the items in view to `in_view`: a focused permission
@@ -2153,13 +2314,8 @@ impl AgentView {
     /// answered, and a question's values are kept.
     fn give_back(&mut self, in_view: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(focused) = window.focused(cx) else { return };
-        let model = self.agent.read(cx).model();
-        let block = match (self.permission_of(&focused), self.question_of(&focused, cx)) {
-            (Some(entry), _) => model.permission_block(entry),
-            (None, Some(entry)) => model.question_block(entry),
-            (None, None) => return,
-        };
-        if gives_back(block, &in_view) {
+        let Some(item) = self.request_item(&focused, cx) else { return };
+        if gives_back(item, &in_view) {
             let home = self.home_focus(cx);
             window.focus(&home, cx);
         }
@@ -2192,71 +2348,233 @@ impl AgentView {
     /// The dock's breadcrumb row: the zone's directory as the trail's
     /// current page, its full path the tooltip, the row's end left free
     /// (OpenSpec change `agents-zone-breadcrumb`, decision 3).
-    /// While a subagent shows, the trail runs from the directory, a link
-    /// back to main, through the subagent's ancestors to it, each crumb
-    /// whose conversation waits carrying a destructive `waiting` badge (gap
-    /// G26); the background-work dropdown at the row's end while the
-    /// session has background work (`agents-air-background-work`,
-    /// decisions 9 and 13).
-    fn trail(&self, view: WeakEntity<Self>, cx: &App) -> Option<gpui::Div> {
-        // A zone with no directory has no row until it has background
-        // work, whose trail then starts at the main conversation.
-        let background = self.background_label.borrow().is_some();
-        let (label, full) = match self.crumb_root.clone() {
-            Some(root) => root,
-            None if background => (SharedString::from(MAIN_CONVERSATION), SharedString::from(MAIN_CONVERSATION)),
-            None => return None,
-        };
-        let crumbs = self.agent.read(cx).model().trail(&label);
-        let mut badges = Vec::new();
-        let items: Vec<BreadcrumbItem> = crumbs
-            .into_iter()
-            .enumerate()
-            .map(|(ix, crumb)| match crumb {
-                Crumb::Link { label, shows, waiting } => {
-                    if waiting {
-                        badges.push(ix);
-                    }
-                    let view = view.clone();
-                    BreadcrumbItem::link(label, move |window, cx| {
-                        view.update(cx, |view, cx| view.show_conversation(shows, window, cx)).ok();
-                    })
-                }
-                Crumb::Ellipsis => BreadcrumbItem::Ellipsis,
-                Crumb::Page { label } => BreadcrumbItem::page(label),
-            })
-            .collect();
-        let trail = badges
-            .into_iter()
-            .fold(Breadcrumb::new("agent-trail", items), |trail, ix| trail.badge(ix, Badge::destructive(WAITING_BADGE)));
-        let menu = background.then(|| self.background_menu.clone());
-        Some(
-            div()
-                .debug_selector(|| "agent-trail".into())
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .min_w_0()
-                .child(div().id("agent-trail-root").min_w_0().tooltip_for(full, None).child(trail))
-                .children(menu.map(|menu| div().debug_selector(|| "agent-background".into()).flex_none().child(menu))),
-        )
+    /// The line's stops, in the spec's order: the conversation button while
+    /// it is a menu, the tasks button while there is one, then the git
+    /// row's.
+    fn line_stops(&self) -> Vec<FocusHandle> {
+        let mut stops = Vec::new();
+        if self.conversation_menu_shown {
+            stops.push(self.conversation_button.clone());
+        }
+        if self.tasks_shown {
+            stops.push(self.tasks_button.clone());
+        }
+        if self.git_view.is_some() {
+            stops.push(self.git_focus.clone());
+        }
+        stops
     }
 
-    /// The background-work dropdown follows the model: its button's words,
-    /// or none while the session has no background work, and its rows.
+    /// The dock's one line (OpenSpec change `agents-breadcrumb-menus`,
+    /// decisions 1 and 3): the zone's directory, the conversation button
+    /// (a menu while the session holds a subagent, with the destructive
+    /// `waiting` badge while a request waits that the conversation shown
+    /// doesn't show, gap G26), the tasks button while the session has tasks,
+    /// and the git badges at the end. It is one row at any width and font
+    /// size: a prepaint canvas measures every part and [`fit_line`] gives up
+    /// the git details, the directory and the words in the design's order;
+    /// the two buttons never go. Its height is the row's, whether or not
+    /// git has badges, so the conversation never moves when they arrive.
+    fn line(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let model = self.agent.read(cx).model();
+        let dock = model.dock_line();
+        let git = self.git_view.clone();
+        let git_count = git.as_ref().map_or(0, |view| view.badges.len());
+        let kept = self.line_kept.borrow().clone().filter(|kept| kept.git == git_count);
+        let fit = kept.as_ref().map(|kept| kept.fit.clone());
+        let dir = self.crumb_root.clone();
+        let dir_shown = fit.as_ref().map_or(DirFit::Full, |fit| fit.dir);
+        let mut items = Vec::new();
+        let mut cap = None;
+        if let Some((label, _)) = &dir {
+            match dir_shown {
+                DirFit::Full => items.push(BreadcrumbItem::page(label.clone())),
+                DirFit::Short => items.push(BreadcrumbItem::page(short_dir(label))),
+                DirFit::Gone => {}
+            }
+        }
+        let conversation_at = items.len();
+        let conversation_label: SharedString = kept
+            .as_ref()
+            .and_then(|kept| kept.conversation.clone())
+            .unwrap_or_else(|| SharedString::from(dock.conversation.label.clone()));
+        if dock.conversation.menu {
+            items.push(BreadcrumbItem::Menu(self.conversation_menu.clone()));
+        } else {
+            cap = fit.as_ref().and_then(|fit| fit.conversation_max);
+            items.push(BreadcrumbItem::page(conversation_label));
+        }
+        if dock.tasks.is_some() {
+            items.push(BreadcrumbItem::Menu(self.tasks_menu.clone()));
+        }
+        let mut trail = Breadcrumb::new("agent-trail", items).one_line();
+        if let Some(width) = cap {
+            trail = trail.cap(conversation_at, px(width));
+        }
+        // The directory's full path is the tooltip, over the directory alone.
+        if let (Some((_, full)), true) = (&dir, conversation_at > 0) {
+            trail = trail.tooltip(0, full.clone());
+        }
+        // What the width takes from a conversation that is no button (its
+        // button has a tooltip of its own).
+        let tip = self.crumb_words.borrow().conversation_tip(kept.as_ref()).filter(|_| !dock.conversation.menu);
+        if let Some(tip) = tip {
+            trail = trail.tooltip(conversation_at, tip);
+        }
+        if dock.conversation.waiting {
+            trail = trail.badge(conversation_at, Badge::destructive(WAITING_BADGE));
+        }
+        let measure = self.measure_line(&dock, git.as_ref(), dir.as_ref().map(|(label, _)| label.clone()), cx);
+        let git_row = self.git_row(fit.as_ref(), window, cx);
+        div()
+            .debug_selector(|| "agent-trail".into())
+            .relative()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .w_full()
+            .min_w_0()
+            .min_h(gpui::rems(2.))
+            .overflow_hidden()
+            .child(measure)
+            .child(div().min_w_0().child(trail))
+            .children(git_row)
+            .into_any_element()
+    }
+
+    /// A prepaint canvas over the line that measures each part and stores
+    /// what [`fit_line`] keeps at the line's width, drawing the line again
+    /// when that changed (decision 3). Measured with the text system and
+    /// the components' own width functions, never in `render`.
+    fn measure_line(
+        &self,
+        dock: &model::DockLine,
+        git: Option<&model::GitView>,
+        dir: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let stored = self.line_kept.clone();
+        let handle = cx.weak_entity();
+        let git = git.cloned();
+        let labels: Vec<SharedString> = git
+            .iter()
+            .flat_map(|view| view.badges.iter().map(|badge| SharedString::from(badge.label.clone())))
+            .collect();
+        let conversation = SharedString::from(dock.conversation.label.clone());
+        let (menu, waiting) = (dock.conversation.menu, dock.conversation.waiting);
+        let tasks = dock.tasks.as_ref().map(|tasks| (SharedString::from(tasks.words.clone()), SharedString::from(tasks.short.clone())));
+        gpui::canvas(
+            move |bounds, window, cx| {
+                let room = f32::from(bounds.size.width);
+                let rem = window.rem_size();
+                let button = |label: &SharedString, window: &mut Window, cx: &mut App| {
+                    f32::from(Button::trailing_icon_width(label.clone(), ButtonVariant::Ghost, ButtonSize::Sm, window, cx))
+                };
+                let badge = f32::from(Badge::label_width(WAITING_BADGE, window, cx)) + f32::from(rem * 0.375);
+                let join = f32::from(brindle_ui::breadcrumb_join_width(window));
+                let ellipsis = SharedString::from("…");
+                // The conversation: a button with a menu, else a page.
+                let text = |label: &SharedString, window: &mut Window, cx: &mut App| {
+                    f32::from(brindle_ui::breadcrumb_text_width(label.clone(), window, cx))
+                };
+                let (full, least) = if menu {
+                    (button(&conversation, window, cx), button(&ellipsis, window, cx))
+                } else {
+                    (text(&conversation, window, cx), text(&ellipsis, window, cx))
+                };
+                let extra = if waiting { badge } else { 0. };
+                let widths = LineWidths {
+                    dir: dir.as_ref().map(|label| (text(label, window, cx), text(&SharedString::from(short_dir(label)), window, cx))),
+                    conversation: full + extra,
+                    conversation_least: least + extra,
+                    tasks: tasks.as_ref().map(|(words, short)| (button(words, window, cx), button(short, window, cx))),
+                    join,
+                    git_gap: f32::from(rem * 0.5),
+                    git: labels.iter().map(|label| git_badge_width(label, window, cx)).collect(),
+                    // The branch cut to its ellipsis and a few letters.
+                    branch_least: git_badge_width(&SharedString::from("…"), window, cx) * 3.,
+                };
+                let fit = fit_line(git.as_ref(), &widths, room);
+                // The conversation's label as the fit cuts it: the longest
+                // prefix with an ellipsis that fits what the fit left it.
+                let cut = fit.conversation_max.map(|max| {
+                    let fits = |candidate: &str| {
+                        let candidate = SharedString::from(candidate.to_string());
+                        let width = if menu { button(&candidate, window, cx) } else { text(&candidate, window, cx) };
+                        width + extra <= max + 0.5
+                    };
+                    SharedString::from(ellipsize(&conversation, fits))
+                });
+                let kept = LineKept { fit, room, git: labels.len(), conversation: cut };
+                if stored.borrow().as_ref() != Some(&kept) {
+                    *stored.borrow_mut() = Some(kept);
+                    cx.defer(move |cx| {
+                        handle.update(cx, |_, cx| cx.notify()).ok();
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
+    }
+
+    /// The dock line's menus and the subagents' request buttons follow the
+    /// model: the buttons' words, each menu's entries, and one handle per
+    /// request button kept by its key while its stop stays.
     fn refresh_background(&mut self, cx: &mut Context<Self>) {
         let model = self.agent.read(cx).model();
-        let (children, tasks, shown, waits) = (model.subagents(), model.background_tasks(), model.shown(), model.main_waits());
-        let words = model::background_trigger(children, tasks, shown, waits).map(SharedString::from);
-        let entries: Vec<MenuEntry> =
-            model::background_menu(children, tasks, shown, waits).into_iter().map(|row| row.entry).collect();
-        *self.background_label.borrow_mut() = words;
-        self.background_menu.update(cx, |menu, _| {
-            if menu.entries() != entries.as_slice() {
-                menu.set_entries(entries);
+        let line = model.dock_line();
+        *self.crumb_words.borrow_mut() = CrumbWords {
+            conversation: line.conversation.label.clone().into(),
+            waiting: line.conversation.waiting,
+            tasks: line.tasks.as_ref().map(|tasks| (tasks.words.clone().into(), tasks.short.clone().into())),
+            path: self.crumb_root.as_ref().map(|(_, full)| full.clone()),
+        };
+        self.tasks_shown = line.tasks.is_some();
+        self.conversation_menu_shown = line.conversation.menu;
+        let (conversation, tasks) = (model.conversation_menu(), model.tasks_menu());
+        for (menu, entries) in [(&self.conversation_menu, conversation), (&self.tasks_menu, tasks)] {
+            menu.update(cx, |menu, _| {
+                if menu.entries() != entries.as_slice() {
+                    menu.set_entries(entries);
+                }
+            });
+        }
+        // The requests' buttons, keyed by thread, entry and option.
+        let model = self.agent.read(cx).model();
+        let keys: Vec<(ThreadId, EntryId, SharedString)> = model
+            .ask_rows()
+            .iter()
+            .flat_map(|row| match &row.block.body {
+                BlockBody::Permission { options, .. } => {
+                    options.iter().map(|option| (row.thread, row.entry, option.id.clone())).collect::<Vec<_>>()
+                }
+                BlockBody::UserText { .. }
+                | BlockBody::AgentPart { .. }
+                | BlockBody::Thought { .. }
+                | BlockBody::Tool { .. }
+                | BlockBody::Notice { .. }
+                | BlockBody::Question { .. }
+                | BlockBody::Failure { .. }
+                | BlockBody::Compaction { .. }
+                | BlockBody::Relayed { .. }
+                | BlockBody::Commentary { .. }
+                | BlockBody::Steps { .. } => Vec::new(),
+            })
+            .collect();
+        if !keys.iter().eq(self.asks.iter().map(|(key, _)| key)) {
+            let mut kept = std::mem::take(&mut self.asks);
+            for key in keys {
+                let handle = match kept.iter().position(|(own, _)| *own == key) {
+                    Some(at) => kept.swap_remove(at).1,
+                    None => cx.focus_handle(),
+                };
+                self.asks.push((key, handle));
             }
-        });
+        }
     }
 
     fn submit(&mut self, _: &AgentSubmit, _: &mut Window, cx: &mut Context<Self>) {
@@ -2496,40 +2814,20 @@ impl AgentView {
     /// card trigger and one stop, its card open while the pointer rests
     /// on it or the stop has focus; `None` for no row, which takes no
     /// height. The same whichever conversation the zone shows.
-    fn git_row(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn git_row(&self, fit: Option<&LineFit>, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let view = self.git_view.clone()?;
-        let fitted = self.git_kept.borrow().clone().filter(|fitted| fitted.kept.len() == view.badges.len());
+        // What the line's last prepaint kept of the badges, and the room it
+        // left them (`agents-breadcrumb-menus`, decision 3).
+        let fitted = fit.filter(|fit| fit.git.len() == view.badges.len());
         let badges = view
             .badges
             .iter()
             .enumerate()
-            .filter(|(ix, _)| fitted.as_ref().is_none_or(|fitted| fitted.kept[*ix]))
+            .filter(|(ix, _)| fitted.is_none_or(|fit| fit.git[*ix]))
             .map(|(_, badge)| match view.tone {
                 model::RowTone::Normal => Badge::outline(badge.label.clone()),
                 model::RowTone::Stale | model::RowTone::Muted => Badge::secondary(badge.label.clone()),
             });
-        // Each badge's width, measured in prepaint across the dock's room;
-        // a change of what fits draws the row again.
-        let measure = {
-            let labels: Vec<SharedString> = view.badges.iter().map(|badge| SharedString::from(badge.label.clone())).collect();
-            let (stored, view_handle, fit) = (self.git_kept.clone(), cx.weak_entity(), view.clone());
-            gpui::canvas(
-                move |bounds, window, cx| {
-                    let widths: Vec<f32> = labels.iter().map(|label| git_badge_width(label, window, cx)).collect();
-                    let room = f32::from(bounds.size.width);
-                    let fitted = GitFit { kept: fit.fit(&widths, room), room };
-                    if stored.borrow().as_ref() != Some(&fitted) {
-                        *stored.borrow_mut() = Some(fitted);
-                        cx.defer(move |cx| {
-                            view_handle.update(cx, |_, cx| cx.notify()).ok();
-                        });
-                    }
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .size_full()
-        };
         let open = self.git_card.open || self.git_focus.is_focused(window);
         let host = {
             let host = self.agent.read(cx).host();
@@ -2555,7 +2853,7 @@ impl AgentView {
             .gap_1()
             .min_w_0()
             .overflow_hidden()
-            .when_some(fitted.as_ref().map(|fitted| fitted.room), |row, room| row.max_w(px(room)))
+            .when_some(fitted.map(|fit| fit.git_room), |row, room| row.max_w(px(room)))
             .children(badges)
             .hit_target(hit_name(AgentStop::Git));
         let card = HoverCard::new("agent-git-card", row).on_hover({
@@ -2578,7 +2876,7 @@ impl AgentView {
             ),
             None => card,
         };
-        Some(div().relative().flex().w_full().min_w_0().child(measure).child(card).into_any_element())
+        Some(div().flex().flex_none().min_w_0().child(card).into_any_element())
     }
 
     /// Block `at`'s open citation card, if its citation's.
@@ -3029,9 +3327,6 @@ pub const CONVERSATION: &str = "Conversation";
 /// `agents-air-background-work`).
 pub const SUBAGENT_CONVERSATION: &str = "Subagent conversation";
 
-/// The badge on a crumb whose conversation waits for an answer (gap G26).
-const WAITING_BADGE: &str = "waiting";
-
 /// The task Stop in a sheet's footer (decision 10).
 const STOP_TASK: &str = "Stop";
 
@@ -3056,15 +3351,35 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
     let blocks = this.agent.read(cx).model().blocks_of(which).len();
     if ix >= blocks {
         let model = this.agent.read(cx).model();
-        return match model.tail_of(which).get(ix - blocks) {
+        let tail = model.tail_of(which);
+        return match tail.get(ix - blocks) {
             Some(TailItem::Working) => match model.working_row_of(which) {
                 Some(row) => working_row(&row, Motion::step(cx)),
                 None => div().into_any_element(),
             },
             Some(TailItem::Step(..)) => {
+                // The startup steps come after the subagents' requests.
+                let asked = tail.iter().take_while(|item| matches!(item, TailItem::Ask { .. })).count();
                 let rows = model.startup_rows(cx.background_executor().now());
-                match rows.get(ix - blocks) {
+                match rows.get(ix - blocks - asked) {
                     Some(row) => startup_row(row, Motion::step(cx)),
+                    None => div().into_any_element(),
+                }
+            }
+            // A subagent's request in the main conversation (decision 4).
+            Some(TailItem::Ask { thread, entry, .. }) => {
+                match model.ask_rows().iter().find(|row| row.thread == *thread && row.entry == *entry) {
+                    Some(row) => {
+                        let handles: Vec<(SharedString, FocusHandle)> = this
+                            .asks
+                            .iter()
+                            .filter(|((t, e, _), _)| t == thread && e == entry)
+                            .map(|((_, _, option), handle)| (option.clone(), handle.clone()))
+                            .collect();
+                        let code_font = Settings::get(cx).font().family;
+                        let element = ask_element(view.clone(), row, &handles, &code_font);
+                        chat_inset(ChatInset::Item { top: true, bottom: true }).child(element).into_any_element()
+                    }
                     None => div().into_any_element(),
                 }
             }
@@ -3166,6 +3481,61 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
         Inset::None => body,
     };
     chat_inset(ChatInset::Item { top, bottom }).child(body).into_any_element()
+}
+
+/// A subagent's pending request as the main conversation draws it
+/// (`agents-breadcrumb-menus`, decision 4): the same `Confirmation` as a
+/// main request, titled with the subagent's name (`Explore asks to run npm
+/// test`), its call's detail inside it, its buttons stops of the zone's.
+/// Only a person's press on a button answers it, naming its thread; its
+/// `Show all` and copy buttons read the request, not an entry of main.
+fn ask_element(
+    view: WeakEntity<AgentView>,
+    row: &AskRow,
+    handles: &[(SharedString, FocusHandle)],
+    code_font: &SharedString,
+) -> gpui::AnyElement {
+    let (thread, entry) = (row.thread, row.entry);
+    let BlockBody::Permission { title, description, options, detail, call, .. } = &row.block.body else {
+        return div().into_any_element();
+    };
+    let mut confirmation = Confirmation::new(
+        ElementId::Name(format!("agent-ask-{}-{}", thread.0, entry.0).into()),
+        title.clone(),
+        ConfirmationState::Requested,
+    )
+    .tone(ConfirmationTone::Destructive)
+    .hit_targets(move |option| hit_name(AgentStop::Ask(thread.0, entry.0, option.as_str().to_string())));
+    if let Some((kind, review)) = call {
+        confirmation = confirmation.icon(tool::tool_icon(*kind, *review));
+    }
+    if let Some(description) = description {
+        confirmation = confirmation.description(description.clone());
+    }
+    for option in options.iter() {
+        let mut action = ConfirmationAction::new(option.name.clone())
+            .key(ItemKey::new(option.id.clone()))
+            .variant(permission_variant(option.kind));
+        if let Some((_, handle)) = handles.iter().find(|(own, _)| *own == option.id) {
+            action = action.focus(handle);
+        }
+        confirmation = confirmation.action(action);
+    }
+    let parts: Vec<gpui::AnyElement> = detail
+        .iter()
+        .enumerate()
+        .map(|(k, shown)| {
+            let id = ElementId::Name(format!("agent-ask-detail-{}-{}-{k}", thread.0, entry.0).into());
+            detail_element(&view, id, shown, code_font, Some(thread))
+        })
+        .collect();
+    let confirmation = confirmation
+        .when(!parts.is_empty(), |c| c.child(div().debug_selector(|| "agent-ask-detail".into()).flex().flex_col().children(parts)))
+        .on_action(move |key: &ItemKey, _, cx| {
+            let option = key.as_str().to_string();
+            view.update(cx, |view, cx| view.agent.update(cx, |agent, cx| agent.answer_ask(thread, entry, &option, cx))).ok();
+        });
+    div().debug_selector(|| "agent-ask".into()).child(confirmation).into_any_element()
 }
 
 /// The handles a user message's bubble tracks: the attachment row whose
@@ -3277,6 +3647,15 @@ fn earlier_row(view: &WeakEntity<AgentView>, which: Which, cx: &mut App) -> gpui
     };
     let agent = this.agent.downgrade();
     let marker = match earlier {
+        // A subagent's log that lost entries and has none to fetch: the
+        // trim marker, as it draws (a `Marker` separator; no dashed form),
+        // no focus and nothing to press (decision 7).
+        Earlier::None if which == Which::Subagent && this.subagent_trimmed.is_some() => {
+            let words = model::trim_marker_words(this.subagent_trimmed.unwrap_or_default());
+            return chat_inset(ChatInset::Marker)
+                .child(Marker::new(words).variant(MarkerVariant::Separator).debug_selector("agent-trimmed"))
+                .into_any_element();
+        }
         Earlier::None => {
             return div().debug_selector(|| "agent-earlier".into()).into_any_element();
         }
@@ -3393,18 +3772,31 @@ fn copy_table(view: &WeakEntity<AgentView>, which: Which, entry: EntryId, part: 
 
 /// Writes the copy text of item `item` of tool call `entry` (a unified
 /// diff, an output's text) to the clipboard.
-fn copy_tool_item(view: &WeakEntity<AgentView>, entry: EntryId, item: usize, cx: &mut App) {
+/// `ask` is the subagent whose request the detail is, when it is one the
+/// main conversation draws (`agents-breadcrumb-menus`, decision 4): its
+/// entry is then in that subagent's log, and its copy text is the ask's.
+fn copy_tool_item(view: &WeakEntity<AgentView>, ask: Option<ThreadId>, entry: EntryId, item: usize, cx: &mut App) {
     let Some(view) = view.upgrade() else { return };
-    let text = view.read(cx).agent.read(cx).model().tool_copy_text(entry, item);
+    let model = view.read(cx).agent.read(cx).model();
+    let text = match ask {
+        Some(thread) => model.ask_copy_text(thread, entry, item),
+        None => model.tool_copy_text(entry, item),
+    };
     if let Some(text) = text {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 }
 
 /// `Show all` on a pending permission's detail: its call's sheet (OpenSpec
-/// change `agents-ui-reference-gaps`, decision 5).
-fn show_all(view: &WeakEntity<AgentView>, entry: EntryId, window: &mut Window, cx: &mut App) {
-    view.update(cx, |view, cx| view.open_sheet(ZoneSheet::Tool { entry }, window, cx)).ok();
+/// change `agents-ui-reference-gaps`, decision 5); on a subagent's request
+/// in the main conversation, the subagent's conversation, where the call is
+/// drawn whole.
+fn show_all(view: &WeakEntity<AgentView>, ask: Option<ThreadId>, entry: EntryId, window: &mut Window, cx: &mut App) {
+    view.update(cx, |view, cx| match ask {
+        Some(thread) => view.show_conversation(Shown::Child(thread), window, cx),
+        None => view.open_sheet(ZoneSheet::Tool { entry }, window, cx),
+    })
+    .ok();
 }
 
 /// One part of a tool call's detail (`agents-tool-content` decision 10):
@@ -3418,6 +3810,7 @@ fn detail_element(
     id: ElementId,
     shown: &ShownPart,
     code_font: &SharedString,
+    ask: Option<ThreadId>,
 ) -> gpui::AnyElement {
     let entry = shown.entry;
     match &shown.part {
@@ -3429,8 +3822,8 @@ fn detail_element(
             Diff::new(id, rows.iter().cloned())
                 .font(code_font.clone())
                 .header(head.op.clone(), head.path.clone(), head.from.clone())
-                .on_copy(move |_, cx| copy_tool_item(&copying, entry, item, cx))
-                .when(*more, |diff| diff.show_all(move |window, cx| show_all(&showing, entry, window, cx)))
+                .on_copy(move |_, cx| copy_tool_item(&copying, ask, entry, item, cx))
+                .when(*more, |diff| diff.show_all(move |window, cx| show_all(&showing, ask, entry, window, cx)))
                 .into_any_element()
         }
         DetailPart::Output { item, code, more, .. } => {
@@ -3438,8 +3831,8 @@ fn detail_element(
             CodeBlock::new(id, code.clone())
                 .size(CodeBlockSize::Sm)
                 .font(code_font.clone())
-                .on_copy(move |_, _, cx| copy_tool_item(&copying, entry, item, cx))
-                .when(*more, |block| block.show_all(move |window, cx| show_all(&showing, entry, window, cx)))
+                .on_copy(move |_, _, cx| copy_tool_item(&copying, ask, entry, item, cx))
+                .when(*more, |block| block.show_all(move |window, cx| show_all(&showing, ask, entry, window, cx)))
                 .into_any_element()
         }
         DetailPart::Title { code } => CodeBlock::new(id, code.clone())
@@ -3450,7 +3843,7 @@ fn detail_element(
             let (view, item) = (view.clone(), *item);
             CodeBlock::new(id, code.clone())
                 .font(code_font.clone())
-                .on_copy(move |_, _, cx| copy_tool_item(&view, entry, item, cx))
+                .on_copy(move |_, _, cx| copy_tool_item(&view, ask, entry, item, cx))
                 .into_any_element()
         }
         DetailPart::Raw { code, .. } => {
@@ -3726,7 +4119,7 @@ fn block_element(
             // between the title and the buttons.
             let parts = detail.iter().enumerate().map(|(k, shown)| {
                 let id = ElementId::Name(format!("agent-permission-detail-{}-{k}", entry.0).into());
-                detail_element(&view, id, shown, &code_font)
+                detail_element(&view, id, shown, &code_font, None)
             });
             let parts: Vec<gpui::AnyElement> = parts.collect();
             confirmation
@@ -3979,7 +4372,7 @@ fn render_sheet_item(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> g
             let id = ElementId::Name(format!("agent-sheet-part-{}-{ix}", shown.entry.0).into());
             div()
                 .debug_selector(|| "agent-sheet-part".into())
-                .child(detail_element(view, id, &shown, &code_font))
+                .child(detail_element(view, id, &shown, &code_font, None))
                 .into_any_element()
         }
         None => div().into_any_element(),
@@ -4123,8 +4516,7 @@ impl Render for AgentView {
         let alert = self.alert(cx);
         let login = self.login_row(cx.weak_entity(), cx);
         let plans = self.plans(cx.weak_entity(), cx);
-        let trail = self.trail(cx.weak_entity(), cx);
-        let git_row = self.git_row(window, cx);
+        let line = self.line(window, cx);
         let family = Settings::get(cx).ui_font_family();
         // A subagent's conversation in its own scroller, the main one's kept
         // hidden with its place; no prompt input while it shows (decision
@@ -4273,12 +4665,12 @@ impl Render for AgentView {
                             .children(plans)
                             .children(alert)
                             .children(login)
-                            // The breadcrumb, directly above the input
-                            // (gap G23 of `agents-zone-breadcrumb`).
-                            .children(trail)
-                            // The git row, a row of its own below the
-                            // breadcrumb's (gap G35 of `agents-git-status`).
-                            .children(git_row)
+                            // The line, directly above the input: the
+                            // directory, the conversation and tasks
+                            // buttons, and the git badges at its end, one
+                            // row (`agents-breadcrumb-menus`; gap G23 of
+                            // `agents-zone-breadcrumb`).
+                            .child(line)
                             // Files hovering over the zone highlight the
                             // prompt input they would join.
                             .children(prompt),

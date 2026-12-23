@@ -4210,6 +4210,7 @@ fn profile_menu_entries(
         disabled: false,
         checked: None,
         mark: None,
+        indent: 0,
     };
     rows.into_iter()
         .enumerate()
@@ -4223,6 +4224,7 @@ fn profile_menu_entries(
                 disabled: false,
                 checked: None,
                 mark: None,
+                indent: 0,
             }
             .into()
         })

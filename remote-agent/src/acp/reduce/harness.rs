@@ -1,5 +1,5 @@
 use brindle_remote_protocol::serde_json::{self, json};
-use brindle_transcript::{Activity, AgentTurn, Continuation, LoginKind, SendingHow, StopReason, ToolItem};
+use brindle_transcript::{Activity, AgentTurn, ChildState, Continuation, LoginKind, SendingHow, StopReason, ToolItem};
 
 use super::list::Page;
 use super::*;
@@ -22,11 +22,59 @@ pub(super) struct Agent {
     pub(super) event_limit: usize,
     /// Each subagent's log as its watcher folds it.
     pub(super) threads: std::collections::BTreeMap<brindle_transcript::ThreadId, Transcript>,
+    /// The subagents' requests as an attached client folds them from
+    /// `Output::asks` (`agents-breadcrumb-menus`, decision 4): apart from
+    /// `client`, which is compared whole with the session's log.
+    pub(super) told: Transcript,
     /// The process's connection standing in for the core's while it greets
     /// the agent (OpenSpec change `agents-shared-process`, decision 4): the
     /// stdout fed is read through it too, and its greeting's answer steps
     /// `Input::Joined`.
     pub(super) greeting: Option<Greeter>,
+}
+
+/// The first subagent whose record reads blocked with no request of its own
+/// waiting, or the other way round: an ended one with a request waiting is
+/// one.
+pub(in crate::acp) fn blocked_apart(s: &AgentSession) -> Option<(brindle_transcript::ThreadId, ChildState)> {
+    let apart = |child: &&brindle_transcript::Child| {
+        (child.state == ChildState::Blocked) != s.rpc.child_waiting(child.thread).next().is_some()
+    };
+    s.transcript.children().iter().find(apart).map(|child| (child.thread, child.state.clone()))
+}
+
+/// What holds of every subagent's log after a step (OpenSpec change
+/// `agents-breadcrumb-menus`, decision 5): it is within its size's limit,
+/// at most four are full, the requests it shows pending are the ones
+/// awaited, its record reads blocked exactly while one waits, and nothing
+/// the session keeps points at an entry or an item a trim or a cut took.
+pub(in crate::acp) fn check_children(s: &AgentSession) {
+    assert_eq!(blocked_apart(s), None, "a subagent's record and its waiting requests differ");
+    for Announced { thread, log, .. } in s.children.all() {
+        assert_eq!(
+            log.book.tools,
+            tool_index(&log.transcript, log.book.tool_epoch),
+            "thread {thread}'s tool book isn't its log's tool entries"
+        );
+        assert_eq!(
+            pending_permissions(&log.transcript),
+            s.rpc.child_waiting(*thread).collect::<Vec<_>>(),
+            "thread {thread}'s pending permission requests aren't the ones awaited"
+        );
+        if let Some(run) = log.run {
+            assert!(log.transcript.entry(run.entry).is_some(), "thread {thread}'s run is at a gone entry");
+        }
+        for (terminal, open) in &log.book.outputs {
+            let item = match log.transcript.entry(open.entry) {
+                Some(Entry::Tool { content, .. }) => content.get(open.item as usize),
+                _ => None,
+            };
+            assert!(matches!(item, Some(ToolItem::Output(_))), "thread {thread}'s output {terminal} is gone");
+        }
+        assert!(log.transcript.encoded_len() <= log.size.limit(), "thread {thread} is past its limit");
+    }
+    assert!(s.children.full_logs() <= crate::acp::limits::MAX_FULL_LOGS);
+    assert!(s.children.held() <= crate::acp::limits::MAX_CHILDREN);
 }
 
 impl Agent {
@@ -43,6 +91,7 @@ impl Agent {
             sent: Vec::new(),
             event_limit: MAX_EVENT,
             threads: std::collections::BTreeMap::new(),
+            told: Transcript::new(),
             greeting: None,
         }
     }
@@ -128,24 +177,27 @@ impl Agent {
                 .apply(event)
                 .unwrap_or_else(|e| panic!("thread {thread}: {event:?}: {e}"));
         }
-        for announced in self.s.children.sessions.values() {
-            if let Some(log) = &announced.log {
-                let watched = self.threads.get(&announced.thread).cloned().unwrap_or_default();
-                assert_eq!(watched, log.transcript, "thread {}'s fold differs", announced.thread);
-                assert_eq!(
-                    log.book.tools,
-                    tool_index(&log.transcript, log.book.tool_epoch),
-                    "thread {}'s tool book isn't its log's tool entries",
-                    announced.thread
-                );
-                assert_eq!(
-                    pending_permissions(&log.transcript),
-                    self.s.rpc.child_waiting(announced.thread).collect::<Vec<_>>(),
-                    "thread {}'s pending permission requests aren't the ones awaited",
-                    announced.thread
-                );
-            }
+        for Announced { thread, log, .. } in self.s.children.all() {
+            let watched = self.threads.get(thread).cloned().unwrap_or_default();
+            assert_eq!(watched, log.transcript, "thread {thread}'s fold differs");
         }
+        check_children(&self.s);
+        // A client that was told of each request as it came, and one that
+        // attaches now, know the same ones, in the same order; and the
+        // session's own log holds none.
+        for event in &out.asks {
+            assert_eq!(Event::from_value(&event.to_value()).as_ref(), Ok(event));
+            assert!(event.encoded_len() <= MAX_EVENT);
+            self.told.apply(event).unwrap_or_else(|e| panic!("{event:?}: {e}"));
+        }
+        let mut attached = Transcript::new();
+        for event in self.s.asks() {
+            attached.apply(&event).unwrap_or_else(|e| panic!("{event:?}: {e}"));
+        }
+        let places = |copy: &Transcript| copy.asks().iter().map(|ask| (ask.thread, ask.entry)).collect::<Vec<_>>();
+        assert_eq!(places(&self.told), places(&attached), "a live client's requests aren't a new one's");
+        assert_eq!(places(&attached).len(), self.s.rpc.children_waiting().len(), "a waiting request isn't told");
+        assert!(self.s.transcript.asks().is_empty());
         assert_eq!(
             self.s.process.book.tools,
             tool_index(&self.s.transcript, self.s.process.book.tool_epoch),
@@ -185,6 +237,12 @@ impl Agent {
         }
         self.events.extend(out.events.iter().cloned());
         out
+    }
+
+    /// The session as a core that adopts its checkpoint has it.
+    pub(super) fn round_trip(&self) -> AgentSession {
+        let bytes = crate::acp::checkpoint::encode(&self.s).expect("it fits").bytes;
+        crate::acp::checkpoint::decode(&bytes, self.now).expect("it reads")
     }
 
     pub(super) fn feed(&mut self, line: &str) -> Output {
@@ -424,6 +482,9 @@ pub(super) fn shape(events: &[Event]) -> Vec<String> {
             Event::Suggested { text: Some(_) } => "suggested".into(),
             Event::Suggested { text: None } => "suggestion cleared".into(),
             Event::Child { .. } => "child".into(),
+            Event::Asked(_) => "asked".into(),
+            Event::AskSettled { .. } => "ask_settled".into(),
+            Event::Cut { .. } => "cut".into(),
             Event::Task { .. } => "task".into(),
             Event::TaskRemoved { .. } => "task removed".into(),
             Event::Goal { goal: Some(_) } => "goal".into(),

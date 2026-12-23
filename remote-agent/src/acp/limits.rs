@@ -48,6 +48,9 @@
 //! | `PlanAppended` | a [`MAX_PLAN_ID`] id and one `chunks` piece of appended text (`agents-air-codex`) | [`PLAN_APPENDED_EVENT`] |
 //! | `PlanRemoved` | a [`MAX_PLAN_ID`] id | 2 × [`MAX_PLAN_ID`] + F |
 //! | `Child` (`agents-air-background-work`, decision 4) | a [`MAX_CHILD_NAME`] name, a [`MAX_CHILD_TASK`] task, a [`MAX_OTHER_NAME`] end, three numbers | [`CHILD_EVENT`] |
+//! | `Asked` (`agents-breadcrumb-menus`, decision 4) | a permission request as above, and its tool call cut to [`ASKED_CALL`] | `MAX_EVENT` |
+//! | `AskSettled` | two integers | F |
+//! | `Cut` (its decision 5) | an entry within its log's trim mark | [`CUT_EVENT`] |
 //! | `Task` (decision 7) | a [`MAX_TASK_ID`] id, a [`MAX_TASK_NAME`] name, a description and a summary of [`MAX_TASK_TEXT`], a [`MAX_PATH`] output file, a [`MAX_OTHER_NAME`] kind | [`TASK_EVENT`] |
 //! | `TaskRemoved` | a [`MAX_TASK_ID`] id | [`TASK_REMOVED_EVENT`] |
 //! | `Goal` (decision 12) | a [`MAX_GOAL_OBJECTIVE`] objective, three numbers, three actions | [`GOAL_EVENT`] |
@@ -79,12 +82,15 @@
 //! (each id's bytes plus [`ANCHOR_OVERHEAD`]), so they encode to at most
 //! twice that; they are trimmed with the log, cut with a rewind and
 //! emptied by a clear.
-//! A subagent's log (`agents-air-background-work`, decision 4) is trimmed
-//! the same way, from [`CHILD_LOG_LIMIT`] to [`CHILD_LOG_TRIM_TO`]: its
-//! text entries hold at most [`CHILD_ENTRY_LIMIT`], so its largest text
-//! entry ([`CHILD_LARGEST_TEXT`]) is within its mark, and a log whose
-//! newest entry of another kind alone passes the mark is dropped. At most
-//! [`MAX_CHILD_LOGS`] are kept, each with [`CHILD_LOG_STATE`] beside it
+//! A subagent's log (`agents-air-background-work`, decision 4, and
+//! `agents-breadcrumb-menus`, decision 5) is trimmed the same way: a full
+//! one from [`CHILD_LOG_LIMIT`] to [`CHILD_LOG_TRIM_TO`], its text entries
+//! holding at most [`CHILD_ENTRY_LIMIT`], so its largest text entry
+//! ([`CHILD_LARGEST_TEXT`]) is within its mark; a short one from
+//! [`SHORT_LOG_LIMIT`] to [`SHORT_LOG_TRIM_TO`], its text entries holding
+//! at most [`SHORT_ENTRY_LIMIT`]. A newest entry that alone passes the
+//! mark is cut to it. At most [`MAX_FULL_LOGS`] are full and the rest of
+//! the [`MAX_CHILDREN`] short, each with [`CHILD_LOG_STATE`] beside it
 //! (an open output and [`CHILD_PLANS_LIMIT`] of plans); they, the
 //! [`MAX_CHILDREN`] records, the
 //! [`MAX_TASKS`] tasks, the goal and the plan files are
@@ -125,7 +131,7 @@ use brindle_remote_protocol::client::{AGENT_PAGE_ENVELOPE, TRANSCRIPT_ENVELOPE};
 use brindle_remote_protocol::holder::MAX_CHECKPOINT_LEN;
 use brindle_remote_protocol::client::{MAX_STARTING_OPTIONS, MAX_STARTING_TEXT};
 use brindle_transcript::{
-    ENTRY_FRAMING, IMAGE_LIMIT, ITEM_LIMIT, LIST_LIMIT, MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, MAX_EVENT,
+    ENTRY_FRAMING, IMAGE_LIMIT, ITEM_LIMIT, LEAST_CUT, LIST_LIMIT, MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, MAX_EVENT,
     MAX_ITEMS, MAX_LIST_PAGES, MAX_LOCATIONS, MAX_OPTIONS, MAX_PATH, MAX_PLAN_ITEMS, PLAN_ITEM_TEXT,
     PLAN_TEXT, PLANS_LIMIT, MAX_CITATIONS, PROMPT_IMAGES, RAW_LIMIT, SIGNAL_RESERVE, TEXT_CHUNK,
 };
@@ -589,25 +595,35 @@ pub const PLAN_APPENDED_EVENT: usize = 2 * TEXT_CHUNK + 2 * MAX_PLAN_ID + EVENT_
 /// traffic is dropped, and the main log says so once.
 pub const MAX_CHILDREN: usize = 64;
 
-/// The most subagent logs kept, in memory and in the checkpoint alike
-/// (decision 4, the user's answer to open question 8): a fifth drops the
-/// log of the subagent that ended first, or, when every kept log's
-/// subagent still runs, starts without one.
-pub const MAX_CHILD_LOGS: usize = 4;
+/// The most full subagent logs kept, in memory and in the checkpoint alike
+/// (`agents-breadcrumb-menus`, decision 5, the user's answer to its
+/// question 1); every other of the [`MAX_CHILDREN`] keeps a short one. A
+/// fifth subagent makes the full log of the one that ended first short,
+/// or, when every full log's subagent still runs, starts with a short one.
+pub const MAX_FULL_LOGS: usize = 4;
 
-/// The most a subagent's log keeps, measured as the main log is: past it
-/// the oldest entries are dropped whole down to [`CHILD_LOG_TRIM_TO`].
-/// The user's "about 640 KiB", less what a kept log's open output and
-/// plans take beside it ([`CHILD_LOG_STATE`]), so four fit the checkpoint.
+/// The most a subagent's full log keeps, measured as the main log is: past
+/// it the oldest entries are dropped whole down to [`CHILD_LOG_TRIM_TO`].
+/// The user's "about 640 KiB", less what a log's open output and plans take
+/// beside it ([`CHILD_LOG_STATE`]).
 pub const CHILD_LOG_LIMIT: usize = 624 * 1024;
 
-/// What a subagent log's trim leaves it at, three quarters of
-/// [`CHILD_LOG_LIMIT`] as the main log's mark is of [`LOG_LIMIT`]. A log
-/// whose newest entry alone passes it (a tool call, a permission request,
-/// a failure, a compaction or a cited message near every field's bound) is
-/// dropped, so each subagent log is within [`CHILD_LOG_LIMIT`] after every
-/// step.
+/// What a full subagent log's trim leaves it at, three quarters of
+/// [`CHILD_LOG_LIMIT`] as the main log's mark is of [`LOG_LIMIT`]. A newest
+/// entry that alone passes it (a tool call, a permission request, a
+/// compaction or a cited message near every field's bound) is cut to it
+/// (`Entry::cut_to`), so each subagent log is within its limit after every
+/// step and none is ever dropped.
 pub const CHILD_LOG_TRIM_TO: usize = 468 * 1024;
+
+/// The most a subagent's short log keeps, past which it is trimmed as a
+/// full one is, down to [`SHORT_LOG_TRIM_TO`].
+pub const SHORT_LOG_LIMIT: usize = 64 * 1024;
+
+/// What a short subagent log's trim leaves it at, and what its newest entry
+/// is cut to: the end of every subagent's conversation that always
+/// survives. At least `LEAST_CUT`, which any entry can be cut to.
+pub const SHORT_LOG_TRIM_TO: usize = 48 * 1024;
 
 /// The most outputs a subagent's log keeps open, appended to as its
 /// terminals write (Codex's subagents run commands, B11): a newer one
@@ -626,15 +642,27 @@ pub const CHILD_PLANS_LIMIT: usize = 16 * 1024;
 pub const CHILD_LOG_STATE: usize =
     MAX_CHILD_OPEN_OUTPUTS * (MAX_TERMINAL_ID + 2 * ITEM_LIMIT + 128) + CHILD_PLANS_LIMIT + 1024;
 
-/// The most text one of a subagent's user, agent, thought or relayed
-/// entries holds: streamed text past it continues in a new entry, and a
-/// relayed prompt is cut there.
+/// The most text one user, agent, thought or relayed entry of a full
+/// subagent log holds: streamed text past it continues in a new entry, and
+/// a relayed prompt is cut there.
 pub const CHILD_ENTRY_LIMIT: usize = 128 * 1024;
+
+/// [`CHILD_ENTRY_LIMIT`] of a short subagent log: escaped, still within
+/// [`SHORT_LOG_TRIM_TO`].
+pub const SHORT_ENTRY_LIMIT: usize = 16 * 1024;
 
 /// The largest text entry a subagent's log holds, measured: a
 /// [`CHILD_ENTRY_LIMIT`] text escaped, with its framing and its fields.
 /// Under [`CHILD_LOG_TRIM_TO`], so a trim reaches its mark past one.
 pub const CHILD_LARGEST_TEXT: usize = 2 * CHILD_ENTRY_LIMIT + ENTRY_FRAMING + 64;
+
+/// The most a `Cut` encodes to: an entry within a full log's trim mark.
+pub const CUT_EVENT: usize = CHILD_LOG_TRIM_TO + EVENT_FIELDS;
+
+/// The most the tool call in an `Asked` measures, cut to it when larger
+/// (`agents-breadcrumb-menus`, decision 4): what a permission request at
+/// its bounds and the event's own fields leave of `MAX_EVENT`.
+pub const ASKED_CALL: usize = MAX_EVENT - PERMISSION_EVENT - 2 * EVENT_FIELDS;
 
 /// The longest subagent name kept, cut at a character boundary.
 pub const MAX_CHILD_NAME: usize = 256;
@@ -647,8 +675,8 @@ pub const MAX_CHILD_TASK: usize = 1024;
 pub const MAX_OTHER_NAME: usize = 64;
 
 /// The most a subagent's record encodes to: its name, task and an `Other`
-/// end's name, escaped, its three numbers, its state's and log's names and
-/// the field names.
+/// end's name, escaped, its three numbers, its state's name and the field
+/// names.
 pub const CHILD_RECORD: usize = 2 * (MAX_CHILD_NAME + MAX_CHILD_TASK + MAX_OTHER_NAME) + 256;
 
 /// The most a `Child` event encodes to.
@@ -710,12 +738,15 @@ pub const MAX_PLAN_FILES: usize = 8;
 pub const PLAN_FILES_STATE: usize = MAX_PLAN_FILES * (2 * MAX_PLAN_ID + 2 * MAX_PATH + 32);
 
 /// What the subagents, the tasks, the goal and the plan files add to a
-/// whole checkpoint (decision 4): the kept logs, each stored at twice its
+/// whole checkpoint (decision 4): the full logs and the short ones
+/// (`agents-breadcrumb-menus`, decision 6), each stored at twice its
 /// measure as the main log is with its own state, every record with its
 /// state, every task, the goal, the plan files and the next thread id.
 /// The records, tasks and goal are held once, in the main transcript's
-/// state.
-pub const CHILDREN_CHECKPOINT: usize = MAX_CHILD_LOGS * (2 * CHILD_LOG_LIMIT + CHILD_LOG_STATE)
+/// state. The requests the main conversation is told of are read from the
+/// logs, so they add nothing.
+pub const CHILDREN_CHECKPOINT: usize = MAX_FULL_LOGS * (2 * CHILD_LOG_LIMIT + CHILD_LOG_STATE)
+    + (MAX_CHILDREN - MAX_FULL_LOGS) * (2 * SHORT_LOG_LIMIT + CHILD_LOG_STATE)
     + MAX_CHILDREN * CHILD_STATE
     + MAX_TASKS * TASK_RECORD
     + GOAL_RECORD
@@ -786,11 +817,18 @@ const _: () = assert!(LARGEST_ENTRY <= LOG_TRIM_TO);
 const _: () = assert!(TOOL_HEADER_EVENT + 2 * 256 * 1024 + MAX_ITEMS * 192 <= LOG_TRIM_TO);
 const _: () = assert!(LOG_TRIM_TO < LOG_LIMIT);
 // A subagent log's trim reaches its mark past its largest text entry, and
-// its log is far smaller than the main one's.
+// its log is far smaller than the main one's; an entry of another kind that
+// passes the mark can be cut to it, whole or short.
 const _: () = assert!(CHILD_LARGEST_TEXT <= CHILD_LOG_TRIM_TO);
 const _: () = assert!(CHILD_LOG_TRIM_TO < CHILD_LOG_LIMIT);
 const _: () = assert!(CHILD_ENTRY_LIMIT <= ENTRY_LIMIT);
-const _: () = assert!(MAX_CHILD_LOGS <= MAX_CHILDREN);
+const _: () = assert!(2 * SHORT_ENTRY_LIMIT + ENTRY_FRAMING + 64 <= SHORT_LOG_TRIM_TO);
+const _: () = assert!(SHORT_LOG_TRIM_TO < SHORT_LOG_LIMIT);
+const _: () = assert!(SHORT_LOG_TRIM_TO >= LEAST_CUT);
+const _: () = assert!(SHORT_LOG_LIMIT <= CHILD_LOG_LIMIT);
+const _: () = assert!(MAX_FULL_LOGS <= MAX_CHILDREN);
+const _: () = assert!(CUT_EVENT <= MAX_EVENT);
+const _: () = assert!(ASKED_CALL >= LEAST_CUT);
 const _: () = assert!(LARGEST_CHECKPOINT <= MAX_CHECKPOINT_LEN);
 // The rest of the state at its parts' bounds is design decision 9's sum of
 // `agents-bounds-no-silent-loss`: a change to a part changes the figure
@@ -910,7 +948,7 @@ mod tests {
     #[test]
     fn the_largest_child_task_and_goal_fit_their_rows() {
         use brindle_transcript::{
-            BackgroundTask, Child, ChildEnd, ChildLog, ChildState, Goal, GoalAction, GoalStatus,
+            BackgroundTask, Child, ChildEnd, ChildState, Goal, GoalAction, GoalStatus,
             TaskKind, TaskState, ThreadId,
         };
         macro_rules! encoded {
@@ -925,7 +963,6 @@ mod tests {
             task: quotes(MAX_CHILD_TASK),
             call: Some(EntryId(u64::MAX)),
             state: ChildState::Ended { end: ChildEnd::Other { name: quotes(MAX_OTHER_NAME) } },
-            log: ChildLog::Dropped,
         };
         assert!(encoded!(&child) <= CHILD_RECORD, "{}", encoded!(&child));
         let event = Event::Child { child };
@@ -967,20 +1004,83 @@ mod tests {
         assert!(event.encoded_len() <= GOAL_EVENT, "{}", event.encoded_len());
     }
 
+    /// What a request asked, at every bound (`agents-permission-command`).
+    fn largest_asked() -> brindle_transcript::Asked {
+        use brindle_transcript::{Asked, AskedCommand, AskedDir, AskedRun};
+        Asked {
+            run: Some(AskedRun::Command(AskedCommand {
+                text: quotes(FIELD_LIMIT),
+                cwd: Some(AskedDir { path: quotes(MAX_PATH), session: true }),
+                cut: true,
+            })),
+            input: Some(quotes(RAW_LIMIT)),
+        }
+    }
+
+    /// `agents-breadcrumb-menus`, decisions 4 and 5: a request at every
+    /// bound with a call cut to [`ASKED_CALL`] is one event, and an entry
+    /// cut to a full log's mark is one, whatever it was.
+    #[test]
+    fn the_largest_ask_and_cut_fit_an_event() {
+        use brindle_transcript::{Ask, ThreadId};
+        let request = Entry::Permission {
+            call: Some(quotes(FIELD_LIMIT)),
+            title: quotes(FIELD_LIMIT),
+            description: Some(quotes(FIELD_LIMIT)),
+            asks: Some(largest_asked()),
+            options: (0..MAX_PERMISSION_OPTIONS)
+                .map(|_| PermissionOption {
+                    id: quotes(MAX_PERMISSION_ID),
+                    name: quotes(MAX_PERMISSION_NAME),
+                    kind: PermissionKind::RejectAlways,
+                })
+                .collect(),
+            outcome: None,
+        };
+        let call = Entry::Tool {
+            call: quotes(FIELD_LIMIT),
+            title: quotes(FIELD_LIMIT),
+            kind: ToolKind::Execute,
+            status: ToolStatus::InProgress,
+            content: vec![ToolItem::Output(Output { text: quotes(ITEM_LIMIT).into(), ..Output::default() }); 4],
+            more: u32::MAX,
+            locations: vec![Location { path: quotes(MAX_PATH), line: Some(u32::MAX) }; MAX_LOCATIONS],
+            input: Some(quotes(RAW_LIMIT)),
+            result: Some(quotes(RAW_LIMIT)),
+            hint: Some(largest_hint()),
+            backgrounded: true,
+        };
+        let ask = Ask {
+            thread: ThreadId(u32::MAX),
+            entry: EntryId(u64::MAX),
+            request: request.clone(),
+            call: Some(call.cut_to(ASKED_CALL)),
+        };
+        assert_fits("asked", &Event::Asked(Box::new(ask)));
+        assert_fits("settled", &Event::AskSettled { thread: ThreadId(u32::MAX), entry: EntryId(u64::MAX) });
+        for entry in [request, call] {
+            let cut = Event::Cut { id: EntryId(u64::MAX), entry: entry.cut_to(CHILD_LOG_TRIM_TO) };
+            assert_fits("cut", &cut);
+            assert!(cut.encoded_len() <= CUT_EVENT, "{}", cut.encoded_len());
+        }
+    }
+
     /// `agents-air-background-work` task 3.6: `session` given the most
     /// subagents, tasks, goal and plan files a checkpoint holds
     /// ([`CHILDREN_CHECKPOINT`]): [`MAX_CHILDREN`] records and child
-    /// sessions at the longest ids, [`MAX_CHILD_LOGS`] kept logs of
-    /// [`CHILD_LOG_LIMIT`] in empty user entries at 20-digit ids, each with
-    /// its run, an open output with a full held line and plans at
-    /// [`CHILD_PLANS_LIMIT`], [`MAX_TASKS`] tasks at their bounds and all
-    /// ended, the largest goal and [`MAX_PLAN_FILES`] plan files.
+    /// sessions at the longest ids, [`MAX_FULL_LOGS`] logs of
+    /// [`CHILD_LOG_LIMIT`] and the rest of [`SHORT_LOG_LIMIT`]
+    /// (`agents-breadcrumb-menus`, decision 6) in empty user entries at
+    /// 20-digit ids, each with its run, an open output with a full held line
+    /// and plans at [`CHILD_PLANS_LIMIT`], [`MAX_TASKS`] tasks at their
+    /// bounds and all ended, the largest goal and [`MAX_PLAN_FILES`] plan
+    /// files.
     fn largest_background(session: &mut AgentSession) {
         use brindle_transcript::{
-            BackgroundTask, Child, ChildEnd, ChildLog, ChildState, Goal, GoalAction, GoalStatus, TaskKind,
+            BackgroundTask, Child, ChildEnd, ChildState, Goal, GoalAction, GoalStatus, TaskKind,
             TaskState, ThreadId,
         };
-        use crate::acp::reduce::{Announced, Run, RunKind, ThreadLog, ToolBook};
+        use crate::acp::reduce::{Announced, LogSize, Run, RunKind, ThreadLog, ToolBook};
         let thread = |n: usize| ThreadId(u32::MAX - 1 - n as u32);
         for n in 0..MAX_CHILDREN {
             let child = Child {
@@ -990,10 +1090,10 @@ mod tests {
                 task: quotes(MAX_CHILD_TASK),
                 call: Some(EntryId(u64::MAX)),
                 state: ChildState::Ended { end: ChildEnd::Other { name: quotes(MAX_OTHER_NAME) } },
-                log: ChildLog::Dropped,
             };
             session.transcript.apply(&Event::Child { child }).expect("a child");
-            let log = (n < MAX_CHILD_LOGS).then(|| {
+            let size = if n < MAX_FULL_LOGS { LogSize::Full } else { LogSize::Short };
+            let log = {
                 let mut transcript = brindle_transcript::Transcript::new();
                 transcript
                     .apply(&Event::Trimmed { through: EntryId(10_000_000_000_000_000_000), dropped: 1 })
@@ -1013,7 +1113,7 @@ mod tests {
                     transcript.apply(&Event::Plan { plan }).expect("a plan");
                     k += 1;
                 }
-                while transcript.encoded_len() + 100 <= CHILD_LOG_LIMIT {
+                while transcript.encoded_len() + 100 <= size.limit() {
                     let id = transcript.next_id();
                     transcript.apply(&Event::Added { id, entry: Entry::user("") }).expect("an entry");
                 }
@@ -1027,11 +1127,12 @@ mod tests {
                     },
                 );
                 ThreadLog {
+                    size,
                     transcript,
                     run: Some(Run { kind: RunKind::Relayed, entry: EntryId(u64::MAX) }),
                     book,
                 }
-            });
+            };
             let id = format!("{n}{}", "\"".repeat(MAX_SESSION_ID - 2));
             session.children.sessions.insert(id, Announced { thread: thread(n), log, ended: Some(u64::MAX - 1 - n as u64) });
         }
@@ -1196,14 +1297,17 @@ mod tests {
         assert_eq!(CHILD_STATE, 5_248);
         assert_eq!(CHILD_LOG_STATE, 149_632);
         assert_eq!(PLAN_FILES_STATE, 82_176);
-        assert_eq!(CHILDREN_CHECKPOINT, 6_624_448);
+        // Sixty short logs more (`agents-breadcrumb-menus`, decision 6).
+        assert_eq!(CHILDREN_CHECKPOINT, 6_624_448 + 16_842_240);
         assert_eq!(MAX_CHECKPOINT_LEN, 100_663_296);
         // With a member's slot and stream (`agents-shared-process`), and
         // the conversation's quota (`agents-quota-status`, 16 KiB more), and
         // its login and total (`agents-billing-plan`, under 6 KiB more),
-        // and one more request out (`agents-prompt-ghost-text-send-now`).
-        assert_eq!(LARGEST_CHECKPOINT, 68_160_997);
-        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 32_502_299);
+        // and one more request out (`agents-prompt-ghost-text-send-now`):
+        // 68,160,997 with four subagent logs, and sixty short ones more
+        // (`agents-breadcrumb-menus`).
+        assert_eq!(LARGEST_CHECKPOINT, 85_003_237);
+        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 15_660_059);
     }
 
     /// The largest tool hint: an MCP call's two fields at their bound.
@@ -1507,14 +1611,7 @@ mod tests {
                     call: Some(field.clone()),
                     title: field.clone(),
                     description: Some(field.clone()),
-                    asks: Some(brindle_transcript::Asked {
-                        run: Some(brindle_transcript::AskedRun::Command(brindle_transcript::AskedCommand {
-                            text: field.clone(),
-                            cwd: Some(brindle_transcript::AskedDir { path: quotes(MAX_PATH), session: true }),
-                            cut: true,
-                        })),
-                        input: Some(quotes(RAW_LIMIT)),
-                    }),
+                    asks: Some(largest_asked()),
                     options,
                     outcome: Some(PermissionOutcome::Selected { option: quotes(MAX_PERMISSION_ID) }),
                 },
@@ -2397,7 +2494,9 @@ mod tests {
             Event::Added { id, .. }
             | Event::ToolChanged { id, .. }
             | Event::ToolItems { id, .. }
+            | Event::Cut { id, .. }
             | Event::ToolOutput { id, .. } => Some(*id),
+            Event::Asked(_) | Event::AskSettled { .. } => None,
             Event::Appended { .. } | Event::Cited { .. }
             | Event::Answered { .. }
             | Event::Replied { .. }

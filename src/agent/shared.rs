@@ -83,6 +83,12 @@ pub struct Changes {
     /// goal whole with [`Transcript::children`], [`Transcript::tasks`] and
     /// [`Transcript::goal`].
     pub background_changed: bool,
+    /// An `Asked` or `AskSettled` event came (OpenSpec change
+    /// `agents-breadcrumb-menus`, decision 4): read the subagents' requests
+    /// whole with [`Transcript::asks`]. Apart from `background_changed`,
+    /// since a request holds a tool call's whole detail and a task's change
+    /// has nothing to do with it.
+    pub asks_changed: bool,
     /// A replay started: the transcript was rebuilt from nothing, and the
     /// zone starts over from it.
     pub reset: bool,
@@ -370,6 +376,9 @@ impl Fold {
             | Event::Compacted { .. }
             | Event::Suggested { .. }
             | Event::Child { .. }
+            | Event::Asked(_)
+            | Event::AskSettled { .. }
+            | Event::Cut { .. }
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
             | Event::Goal { .. } => None,
@@ -396,6 +405,7 @@ impl Fold {
             | Event::Replied { id, .. }
             | Event::Revised { id, .. }
             | Event::Compacted { id, .. }
+            | Event::Cut { id, .. }
             | Event::Pointed { id, .. }
                 if !held(id) => {}
             Event::Added { id, .. } => changes.added(*id),
@@ -412,6 +422,9 @@ impl Fold {
             // A user message's point redraws it (`agents-air-session-management`,
             // decision 3).
             Event::Pointed { id, .. } => changes.replaced(*id),
+            // A cut entry is another in its place (`agents-breadcrumb-menus`,
+            // decision 5).
+            Event::Cut { id, .. } => changes.replaced(*id),
             // A rewind (decision 4) cuts entries the zone shows: it starts
             // over from the transcript, as after a clear.
             Event::Rewound { .. } => changes.reset = true,
@@ -450,6 +463,9 @@ impl Fold {
             Event::Child { .. } | Event::Task { .. } | Event::TaskRemoved { .. } | Event::Goal { .. } => {
                 changes.background_changed = true;
             }
+            // The subagents' requests (`agents-breadcrumb-menus`, decision
+            // 4), read whole too.
+            Event::Asked(_) | Event::AskSettled { .. } => changes.asks_changed = true,
         }
         Ok(())
     }
@@ -1073,7 +1089,7 @@ mod tests {
     /// The background work's events say so, and no more.
     #[test]
     fn the_background_works_events_say_the_background_changed() {
-        use crate::agent::transcript::{Child, ChildLog, ChildState, Goal, GoalStatus};
+        use crate::agent::transcript::{Child, ChildState, Goal, GoalStatus};
         let mut shared = AgentShared::new();
         let child = Child {
             thread: ThreadId(1),
@@ -1082,12 +1098,13 @@ mod tests {
             task: "List files".into(),
             call: None,
             state: ChildState::Running,
-            log: ChildLog::Kept,
         };
         let goal = Goal { objective: "Ship".into(), status: GoalStatus::Active, tokens: None, budget: None, seconds: None, actions: Vec::new() };
         for event in [Event::Child { child }, Event::Goal { goal: Some(goal) }, Event::TaskRemoved { id: "t".into() }] {
             shared.apply(&values(&[event])).unwrap();
             assert_eq!(shared.take_changes(), Changes { background_changed: true, ..Changes::default() });
         }
+        shared.apply(&values(&[Event::AskSettled { thread: ThreadId(1), entry: EntryId(4) }])).unwrap();
+        assert_eq!(shared.take_changes(), Changes { asks_changed: true, ..Changes::default() }, "a request's, that alone");
     }
 }

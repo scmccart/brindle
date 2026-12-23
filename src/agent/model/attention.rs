@@ -11,8 +11,9 @@ use crate::agent::transcript::{
 };
 use brindle_term_core::status::State;
 
+use super::asks::AskRow;
 use super::{AgentTurnEnd, ChatModel, running};
-use super::blocks::{PermissionButton, buttons};
+use super::blocks::{BlockBody, PermissionButton, buttons};
 use super::phase::{AgentPhase, Link, Session, SessionLife};
 use super::queue::stop_word;
 
@@ -161,6 +162,27 @@ pub fn permission_body(title: &str, kind: Option<ToolKind>, options: &[Permissio
     if second.is_empty() { first } else { format!("{first}\n{}", second.join(" · ")) }
 }
 
+/// A subagent's request's notification body: [`permission_body`] of its
+/// title, which names the subagent, with its call's kind and its options.
+fn ask_body(row: &AskRow, more: usize) -> String {
+    match &row.block.body {
+        BlockBody::Permission { title, options, call, .. } => {
+            permission_body(title, call.map(|(kind, _)| kind), options, more)
+        }
+        BlockBody::UserText { .. }
+        | BlockBody::AgentPart { .. }
+        | BlockBody::Thought { .. }
+        | BlockBody::Tool { .. }
+        | BlockBody::Notice { .. }
+        | BlockBody::Question { .. }
+        | BlockBody::Failure { .. }
+        | BlockBody::Compaction { .. }
+        | BlockBody::Relayed { .. }
+        | BlockBody::Commentary { .. }
+        | BlockBody::Steps { .. } => format!("{} asks permission", row.name),
+    }
+}
+
 /// A question notification's body (OpenSpec change
 /// `agents-form-elicitation`, decision 9): the question's message, cut to
 /// its first line; then, on a second line, its fields' titles in the
@@ -218,7 +240,7 @@ impl ChatModel {
     /// decision 4: a running call shimmers on its line); `Stopping…` while a cancel is on
     /// its way; none while it waits on a permission or once it is over.
     pub fn working_row(&self) -> Option<WorkingRow> {
-        working_row(&self.session, &self.profile, self.list.facts().asks(), self.threads.tasks())
+        working_row(&self.session, &self.profile, self.list.facts().asks() + self.threads.asks().len(), self.threads.tasks())
     }
 }
 
@@ -286,8 +308,10 @@ impl ChatModel {
             Activity::Idle | Activity::Working | Activity::Done | Activity::Error if !ready => return activity,
             Activity::Idle | Activity::Working | Activity::Done | Activity::Error => {}
         }
-        // A permission request never outlives its turn; a question can.
-        if !self.list.facts().questions.is_empty() {
+        // A permission request never outlives its turn; a question can. A
+        // subagent's request waits on the person whatever the main turn
+        // does (`agents-breadcrumb-menus`, decision 4).
+        if !self.list.facts().questions.is_empty() || !self.threads.asks().is_empty() {
             return Activity::Blocked;
         }
         match (self.session.agent_turn(), self.session.agent_turn_end()) {
@@ -404,12 +428,19 @@ impl ChatModel {
             )
             | None => None,
         });
+        let waiting = facts.asks() + self.threads.asks().len();
         match asked {
             Some((message, form)) => {
                 let titles: Vec<&str> = form.fields.iter().map(|field| field.label()).collect();
-                (Asking::Question, question_body(message, &titles, facts.asks() - 1))
+                (Asking::Question, question_body(message, &titles, waiting - 1))
             }
-            None => (Asking::Permission, self.pending_body()),
+            // A subagent's request is the newest thing drawn, after the main
+            // conversation's last entry, and names the subagent in its title
+            // (`agents-breadcrumb-menus`, decision 4).
+            None => match self.threads.ask_rows().last() {
+                Some(row) => (Asking::Permission, ask_body(row, waiting - 1)),
+                None => (Asking::Permission, self.pending_body()),
+            },
         }
     }
 
@@ -946,5 +977,115 @@ mod tests {
         none.feed(&[turn(TurnState::Working)]);
         let absorbed = none.feed(&[turn(TurnState::Blocked)]);
         assert_eq!(absorbed.notice.unwrap().body, "Waiting for permission");
+    }
+
+    fn subagent(thread: u32, name: &str) -> Event {
+        use crate::agent::transcript::{Child, ChildState, ThreadId};
+        Event::Child {
+            child: Child { thread: ThreadId(thread), parent: None, name: name.into(), task: String::new(), call: None, state: ChildState::Running },
+        }
+    }
+
+    /// A pending request of subagent `thread`'s entry `entry`, naming the
+    /// call `c1` (which no list holds, so it has no tool kind).
+    fn asked(thread: u32, entry: u64, title: &str) -> Event {
+        use crate::agent::transcript::{Ask, PermissionOption, ThreadId};
+        Event::Asked(Box::new(Ask {
+            thread: ThreadId(thread),
+            entry: EntryId(entry),
+            request: Entry::Permission {
+                call: Some("c1".into()),
+                title: title.into(),
+                description: None,
+                asks: None,
+                options: vec![PermissionOption { id: "allow".into(), name: "Allow".into(), kind: PermissionKind::AllowOnce }],
+                outcome: None,
+            },
+            call: None,
+        }))
+    }
+
+    fn settled(thread: u32, entry: u64) -> Event {
+        Event::AskSettled { thread: crate::agent::transcript::ThreadId(thread), entry: EntryId(entry) }
+    }
+
+    /// `agents-breadcrumb-menus` 4.3 and 4.4 (decision 4): a subagent's
+    /// request blocks the zone after the main turn has ended, notifies once
+    /// with the subagent named and the others counted, and ends the block
+    /// when each is settled; a replay notifies nothing.
+    #[test]
+    fn a_subagents_ask_blocks_the_zone_and_names_the_subagent() {
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go")), subagent(1, "Explore"), subagent(2, "Plan"), turn(TurnState::Ended { stop: StopReason::EndTurn })]);
+        assert_eq!(zone.model.shown_status(), Some(State::Done), "the main turn ended");
+        let absorbed = zone.feed(&[asked(1, 3, "npm test"), asked(2, 3, "rm -r build")]);
+        assert_eq!(zone.model.shown_status(), Some(State::Blocked), "after the main turn's end");
+        let notice = absorbed.notice.expect("it notifies");
+        assert_eq!(notice.title, "Fake needs permission");
+        assert_eq!(notice.body, "Plan asks: rm -r build\nAllow · +1 more", "the newest, its subagent named, one other");
+        assert_eq!(zone.model.notice(Some(State::Working), Some(State::Blocked), true), None, "never from a replay");
+        assert_eq!(zone.model.asks().len(), 2);
+
+        // Each settles on its own; the last ends the block.
+        zone.feed(&[settled(2, 3)]);
+        assert_eq!(zone.model.shown_status(), Some(State::Blocked), "one still waits");
+        let body = zone.model.notice(Some(State::Working), Some(State::Blocked), false).unwrap().body;
+        assert_eq!(body, "Explore asks: npm test\nAllow", "the other names its own subagent, none more");
+        zone.feed(&[settled(1, 3)]);
+        assert_eq!(zone.model.shown_status(), Some(State::Done));
+    }
+
+    /// 4.3: two subagents' requests with the same entry number are two rows
+    /// in the main conversation's tail, oldest first, before its working row;
+    /// they go with their requests.
+    #[test]
+    fn two_subagents_asks_are_two_rows_in_the_main_tail() {
+        use crate::agent::transcript::ThreadId;
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go")), subagent(1, "Explore"), subagent(2, "Plan"), turn(TurnState::Working)]);
+        assert_eq!(zone.model.working_row(), Some(WorkingRow::Working));
+        zone.feed(&[asked(2, 3, "rm -r build"), asked(1, 3, "npm test")]);
+        let tail: Vec<(u32, u64)> = zone
+            .model
+            .tail_of(Which::Main)
+            .iter()
+            .filter_map(|item| match item {
+                TailItem::Ask { thread, entry, .. } => Some((thread.0, entry.0)),
+                TailItem::Working | TailItem::Step(..) => None,
+            })
+            .collect();
+        assert_eq!(tail, [(2, 3), (1, 3)], "oldest first");
+        // The main turn still runs, and its row follows the requests.
+        assert_eq!(zone.model.working_row(), Some(WorkingRow::Working));
+        assert_eq!(zone.model.tail_of(Which::Main).last(), Some(&TailItem::Working), "after the requests");
+        assert!(zone.model.ask_rows().iter().all(|row| row.thread != ThreadId(0)));
+        let titles: Vec<String> = zone
+            .model
+            .ask_rows()
+            .iter()
+            .map(|row| match &row.block.body {
+                BlockBody::Permission { title, .. } => title.to_string(),
+                _ => String::new(),
+            })
+            .collect();
+        assert_eq!(titles, ["Plan asks: rm -r build", "Explore asks: npm test"]);
+        // The dump (task 4.6) says each, oldest first, as drawn.
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let asks: Vec<&str> = dump.lines().filter(|line| line.starts_with("--- ask ")).collect();
+        assert_eq!(
+            asks,
+            [
+                r#"--- ask thread=2 entry=3 title="Plan asks: rm -r build" options=["Allow"]"#,
+                r#"--- ask thread=1 entry=3 title="Explore asks: npm test" options=["Allow"]"#,
+            ]
+        );
+        // Answering one, only a person's press (the entry point is the
+        // button's own), is offered for the held option alone.
+        assert!(zone.model.answer_ask(ThreadId(2), EntryId(3), "allow"));
+        assert!(!zone.model.answer_ask(ThreadId(2), EntryId(3), "nope"), "an option the request doesn't offer");
+        assert!(!zone.model.answer_ask(ThreadId(3), EntryId(3), "allow"), "a request nobody asked");
+        zone.feed(&[settled(1, 3), settled(2, 3)]);
+        assert!(zone.model.tail_of(Which::Main).iter().all(|item| !matches!(item, TailItem::Ask { .. })), "gone with the requests");
+        assert_eq!(zone.model.working_row(), Some(WorkingRow::Working), "the working row is back");
     }
 }

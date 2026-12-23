@@ -21,6 +21,10 @@
 //! The owner keys each action ([`ItemKey`]), so a press names the action
 //! the person saw even when the list is rebuilt.
 //!
+//! A double click asks once: the second click of a run asks nothing, since
+//! an answered request may leave the list and bring another one's button
+//! under the pointer (OpenSpec change `agents-breadcrumb-menus`).
+//!
 //! An action may be disabled (drawn muted, no stop, asking nothing). The
 //! described, stacked actions the login row used are gone: the login is a
 //! questionnaire on [`RadioGroup`](crate::RadioGroup) (G1).
@@ -28,7 +32,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     SharedString, Styled, Window, div,
 };
 
@@ -256,6 +260,15 @@ pub fn confirmation_semantics(title: &SharedString, description: Option<&SharedS
     Semantics::new(Role::Alert).name(title.clone()).maybe_description(description.cloned())
 }
 
+/// Whether `event` presses an action: any press but a double click's second
+/// click, or a later one of the same run. An answered request may leave the
+/// owner's list, which moves another request's button under a pointer that
+/// hasn't moved, and the run's next click was meant for the first. A key's
+/// press, and assistive technology's, which comes as one, is always a first.
+fn first_press(event: &ClickEvent) -> bool {
+    event.click_count() <= 1
+}
+
 impl RenderOnce for Confirmation {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
@@ -282,7 +295,11 @@ impl RenderOnce for Confirmation {
             }
             if let Some(on_action) = on_action.clone().filter(|_| !action.disabled) {
                 let key = action.key;
-                button = button.on_click(move |_, window, cx| on_action(&key, window, cx));
+                button = button.on_click(move |event, window, cx| {
+                    if first_press(event) {
+                        on_action(&key, window, cx);
+                    }
+                });
             }
             div()
                 .debug_selector(move || format!("confirmation-action-{ix}"))
@@ -485,5 +502,50 @@ mod tests {
         cx.simulate_keystrokes("space");
         cx.simulate_click(allow.center(), gpui::Modifiers::none());
         assert_eq!(asked.borrow().len(), 2);
+    }
+
+    /// A double click asks for its action once: the list under the pointer
+    /// may have moved another request there by its second click. Enter,
+    /// space, and an assistive press ask each time, as they carry no count.
+    #[test]
+    fn a_double_clicks_second_click_asks_nothing() {
+        let mut app = test_support::app();
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let asked2 = asked.clone();
+        let (host, cx) = app.add_window_view(move |_, cx| Host {
+            state: ConfirmationState::Requested,
+            allow: cx.focus_handle(),
+            reject: cx.focus_handle(),
+            asked: asked2,
+            footer_drawn: Rc::default(),
+        });
+        cx.run_until_parked();
+        let at = cx.debug_bounds("confirmation-action-0").expect("Allow once shows").center();
+        let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+        for (click_count, want) in [(1, 1), (2, 1), (3, 1), (1, 2)] {
+            cx.simulate_event(gpui::MouseDownEvent { button, position: at, modifiers, click_count, first_mouse: false });
+            cx.simulate_event(gpui::MouseUpEvent { button, position: at, modifiers, click_count });
+            assert_eq!(asked.borrow().len(), want, "click {click_count}");
+        }
+        let allow = host.read_with(cx, |host, _| host.allow.clone());
+        cx.update(|window, cx| allow.focus(window, cx));
+        cx.run_until_parked();
+        for (key, want) in [("enter", 3), ("space", 4), ("enter", 5)] {
+            cx.simulate_keystrokes(key);
+            assert_eq!(asked.borrow().len(), want, "{key}");
+        }
+    }
+
+    /// A press by key, or by assistive technology (which a control answers
+    /// as one), is a first press.
+    #[test]
+    fn only_a_repeated_click_is_a_repeat() {
+        use gpui::{KeyboardClickEvent, MouseClickEvent, MouseUpEvent};
+        let click = |click_count| {
+            ClickEvent::Mouse(MouseClickEvent { up: MouseUpEvent { click_count, ..Default::default() }, ..Default::default() })
+        };
+        assert!(first_press(&ClickEvent::Keyboard(KeyboardClickEvent::default())));
+        assert!(first_press(&click(0)) && first_press(&click(1)));
+        assert!(!first_press(&click(2)) && !first_press(&click(3)));
     }
 }

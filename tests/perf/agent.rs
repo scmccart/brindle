@@ -777,6 +777,110 @@ pub fn self_test_tool_heavy() -> Result {
     Ok(())
 }
 
+// `agent-subagents` (OpenSpec change `agents-breadcrumb-menus`, design.md
+// decision 6): every subagent a session holds streams at once, so each
+// checkpoint has 64 logs to keep and the short ones are trimmed all the
+// time.
+
+/// The subagents: as many as a session holds (`acp::limits::MAX_CHILDREN`).
+pub const SUBAGENTS: usize = 64;
+/// How many chunks each sends, one a round.
+pub const SUBAGENT_ROUNDS: usize = 160;
+/// A chunk's text.
+pub const SUBAGENT_CHUNK_BYTES: usize = 4 * 1024;
+/// A subagent asks, and withdraws, a permission every this many chunks of
+/// all: each is a checkpoint of its own.
+pub const SUBAGENT_ASK_EVERY: usize = 32;
+/// The turn's last message, and what Brindle's `--wait-for` waits for.
+pub const SUBAGENTS_LAST: &str = "Every subagent is done.";
+
+/// The fake agent's script: ready at once; on the prompt it waits for
+/// `gate`, then announces [`SUBAGENTS`] subagents, sends
+/// [`SUBAGENT_ROUNDS`] rounds of one chunk from each with a request
+/// withdrawn every [`SUBAGENT_ASK_EVERY`] chunks, ends them, and ends the
+/// turn after [`SUBAGENTS_LAST`].
+pub fn subagents_script(record: &Path, gate: &Path) -> String {
+    let on = |session: &str, update: &str| {
+        format!(r#"send {{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{session}","update":{update}}}}}"#)
+    };
+    let mut lines = vec![
+        format!("record {}", record.display()),
+        "expect initialize".to_string(),
+        r#"respond {"protocolVersion":1,"agentInfo":{"name":"Fake Agent","version":"1.0"}}"#.to_string(),
+        "expect session/new".to_string(),
+        r#"respond {"sessionId":"s1"}"#.to_string(),
+        "expect session/prompt".to_string(),
+        format!("wait-file {}", gate.display()),
+    ];
+    for n in 0..SUBAGENTS {
+        lines.push(on("s1", &format!(
+            r#"{{"sessionUpdate":"subagent_spawned","subagentSessionId":"c{n}","name":"Worker {n}","task":"look","capabilities":{{}}}}"#
+        )));
+    }
+    let text = "w".repeat(SUBAGENT_CHUNK_BYTES);
+    for round in 0..SUBAGENT_ROUNDS {
+        for n in 0..SUBAGENTS {
+            lines.push(on(&format!("c{n}"), &format!(
+                r#"{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"{text}"}}}}"#
+            )));
+            let sent = round * SUBAGENTS + n + 1;
+            if sent.is_multiple_of(SUBAGENT_ASK_EVERY) {
+                lines.push(format!(
+                    r#"send {{"jsonrpc":"2.0","id":"p{sent}","method":"session/request_permission","params":{{"sessionId":"c{n}","toolCall":{{"toolCallId":"t{sent}","title":"Run"}},"options":[{{"optionId":"allow","name":"Allow","kind":"allow_once"}}]}}}}"#
+                ));
+                lines.push(format!(r#"send {{"jsonrpc":"2.0","method":"$/cancel_request","params":{{"requestId":"p{sent}"}}}}"#));
+            }
+        }
+    }
+    for n in 0..SUBAGENTS {
+        lines.push(on("s1", &format!(
+            r#"{{"sessionUpdate":"subagent_state_update","subagentSessionId":"c{n}","state":"completed"}}"#
+        )));
+    }
+    lines.push(on("s1", &format!(
+        r#"{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"{SUBAGENTS_LAST}"}}}}"#
+    )));
+    lines.push(r#"respond {"stopReason":"end_turn"}"#.to_string());
+    lines.join("\n") + "\n"
+}
+
+pub fn subagents(ctx: &Ctx) -> Result<Measured> {
+    let agent = fake_agent::find(&ctx.default_bin);
+    if let Err(why) = fake_agent::check(&agent, &ctx.default_bin) {
+        return Ok(Measured::Skip(why));
+    }
+    let took = run(ctx, &agent.path, "subagents", SUBAGENTS_LAST, &subagents_script)?;
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let chunks = SUBAGENTS * SUBAGENT_ROUNDS;
+    Ok(Measured::Subagents(crate::report::SubagentsResult {
+        subagents: SUBAGENTS as u64,
+        text_bytes: (chunks * SUBAGENT_CHUNK_BYTES) as u64,
+        requests: (chunks / SUBAGENT_ASK_EVERY) as u64,
+        turn_ms: ms(took),
+        step_interval_ms: ms(STEP_INTERVAL),
+    }))
+}
+
+/// The subagents' script (`--self-test`): its steps counted, and each line
+/// it sends an object.
+pub fn self_test_subagents() -> Result {
+    let script = subagents_script(Path::new("/case/r.jsonl"), &PathBuf::from("/case/g"));
+    let lines: Vec<&str> = script.lines().collect();
+    let chunks = SUBAGENTS * SUBAGENT_ROUNDS;
+    // Seven steps before the subagents, each announced, its chunks, two
+    // lines a request, each ended, the last message and the turn's end.
+    let wanted = 7 + SUBAGENTS + chunks + 2 * (chunks / SUBAGENT_ASK_EVERY) + SUBAGENTS + 2;
+    ensure!(lines.len() == wanted, "{} steps, not {wanted}", lines.len());
+    ensure!(lines[6] == "wait-file /case/g", "the gate doesn't follow the prompt: {:?}", lines[6]);
+    for line in lines.iter().filter_map(|line| line.strip_prefix("send ")) {
+        let value: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("{e}: {line}"))?;
+        ensure!(value.is_object(), "not an object: {line}");
+    }
+    ensure!(script.matches(SUBAGENTS_LAST).count() == 1, "the last message shows twice");
+    ensure!(lines.last().is_some_and(|l| *l == r#"respond {"stopReason":"end_turn"}"#), "no end of turn");
+    Ok(())
+}
+
 /// The output, its deltas and the script (`--self-test`).
 pub fn self_test_tool_output() -> Result {
     let text = command_output();

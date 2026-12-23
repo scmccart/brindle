@@ -3953,7 +3953,10 @@ fn hit_kind(name: &crate::pointer_hook::HitName) -> &'static str {
                 AgentStop::LoginSubmit => "login:submit",
                 AgentStop::LoginCancel => "login:cancel",
                 AgentStop::Permission(..) => "permission",
+                AgentStop::Ask(..) => "ask",
                 AgentStop::Failure(..) => "failure",
+                AgentStop::ConversationMenu => "breadcrumb-conversation",
+                AgentStop::TasksMenu => "breadcrumb-tasks",
                 AgentStop::Git => "git",
                 AgentStop::Sheet => "sheet",
                 AgentStop::SheetClose => "sheet:close",
@@ -3984,8 +3987,8 @@ fn hit_kind(name: &crate::pointer_hook::HitName) -> &'static str {
             AgentHit::PromptAdd => "prompt-add",
             AgentHit::Submit => "submit",
             AgentHit::Option(_) => "option",
-            AgentHit::Background => "background",
-            AgentHit::BackgroundItem(_) => "background-item",
+            AgentHit::ConversationItem(_) => "breadcrumb-conversation-item",
+            AgentHit::TasksItem(_) => "breadcrumb-tasks-item",
         },
     }
 }
@@ -4895,7 +4898,7 @@ impl FakeAgents {
 }
 
 fn subagent(thread: u32) -> Event {
-    use crate::agent::transcript::{Child, ChildLog, ChildState, ThreadId};
+    use crate::agent::transcript::{Child, ChildState, ThreadId};
     Event::Child {
         child: Child {
             thread: ThreadId(thread),
@@ -4904,7 +4907,6 @@ fn subagent(thread: u32) -> Event {
             task: String::new(),
             call: None,
             state: ChildState::Running,
-            log: ChildLog::Kept,
         },
     }
 }

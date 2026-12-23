@@ -1991,8 +1991,8 @@ impl Agent {
 
     /// Shows `target`, the main conversation or a subagent's (OpenSpec
     /// change `agents-air-background-work`, decision 13): the model decides,
-    /// and its watch is sent; a subagent whose log is gone stays unshown,
-    /// the notice line saying why.
+    /// and its watch is sent; a subagent the session no longer holds stays
+    /// unshown.
     pub fn show(&mut self, target: model::Shown, cx: &mut Context<Self>) {
         let step = self.model.show(target);
         self.apply_show(step, cx);
@@ -2580,6 +2580,17 @@ impl Agent {
                 self.send(Sent::AnswerIn, |requests| requests.answer_in(thread.0, entry.0, Some(option)), cx);
             }
             None => {}
+        }
+    }
+
+    /// Chooses `option` for subagent `thread`'s pending request `entry`, as
+    /// the main conversation draws it (OpenSpec change
+    /// `agents-breadcrumb-menus`, decision 4): sent naming its thread, to
+    /// the conversation that asked, once. Only a person's press comes here.
+    pub fn answer_ask(&mut self, thread: ThreadId, entry: EntryId, option: &str, cx: &mut Context<Self>) {
+        if self.model.answer_ask(thread, entry, option) {
+            let option = option.to_string();
+            self.send(Sent::AnswerIn, |requests| requests.answer_in(thread.0, entry.0, Some(option)), cx);
         }
     }
 

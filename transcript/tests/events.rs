@@ -46,7 +46,7 @@ use brindle_transcript::{
 use brindle_transcript::AgentTurn;
 use brindle_transcript::{Point, PointUse};
 use brindle_transcript::{
-    BackgroundTask, Child, ChildEnd, ChildLog, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, ThreadId,
+    Ask, BackgroundTask, Child, ChildEnd, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, ThreadId,
 };
 use serde_json::{Map, Value, json};
 
@@ -79,11 +79,10 @@ macro_rules! forms {
 forms!(event_form, EVENT_FORMS, Event, "Event::":
     Added, Appended, ToolChanged, ToolItems, ToolOutput, Answered, Queue, Turn, Agent,
     Conversation, Trimmed, Window, Commands, Options, Plan, PlanAppended, PlanRemoved, Cited, Revised,
-    Compacted, Suggested, Cleared, Replied, AgentTurn, Pointed, Rewound, Child, Task, TaskRemoved, Goal);
+    Compacted, Suggested, Cleared, Replied, AgentTurn, Pointed, Rewound, Child, Asked, AskSettled, Cut, Task, TaskRemoved, Goal);
 forms!(child_state_form, CHILD_STATE_FORMS, ChildState, "ChildState::": Running, Blocked, Ended);
 forms!(child_end_form, CHILD_END_FORMS, ChildEnd, "ChildEnd::":
     Completed, Failed, Cancelled, Disconnected, Other);
-forms!(child_log_form, CHILD_LOG_FORMS, ChildLog, "ChildLog::": Kept, Dropped);
 forms!(task_kind_form, TASK_KIND_FORMS, TaskKind, "TaskKind::": Shell, Workflow, Monitor, Task, Turn, Other);
 forms!(task_state_form, TASK_STATE_FORMS, TaskState, "TaskState::":
     Running, Paused, Completed, Failed, Stopped, Lost);
@@ -207,7 +206,6 @@ fn expected_forms() -> Vec<&'static str> {
         POINT_USE_FORMS,
         CHILD_STATE_FORMS,
         CHILD_END_FORMS,
-        CHILD_LOG_FORMS,
         TASK_KIND_FORMS,
         TASK_STATE_FORMS,
         GOAL_STATUS_FORMS,
@@ -394,8 +392,14 @@ fn forms(event: &Event) -> Vec<&'static str> {
             if let ChildState::Ended { end } = &child.state {
                 forms.push(child_end_form(end));
             }
-            forms.push(child_log_form(&child.log));
         }
+        Event::Asked(ask) => {
+            entry_forms(&ask.request, &mut forms);
+            if let Some(call) = &ask.call {
+                entry_forms(call, &mut forms);
+            }
+        }
+        Event::Cut { entry, .. } => entry_forms(entry, &mut forms),
         Event::Task { task } => {
             forms.push(task_kind_form(&task.kind));
             forms.push(task_state_form(&task.state));
@@ -407,6 +411,7 @@ fn forms(event: &Event) -> Vec<&'static str> {
             }
         }
         Event::Appended { .. }
+        | Event::AskSettled { .. }
         | Event::TaskRemoved { .. }
         | Event::Trimmed { .. }
         | Event::Cleared { .. }
@@ -1882,14 +1887,45 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                 },
             },
         ),
-        ("child-ended-completed", child_ended(ChildEnd::Completed, ChildLog::Kept)),
-        ("child-ended-failed", child_ended(ChildEnd::Failed, ChildLog::Kept)),
-        ("child-ended-cancelled", child_ended(ChildEnd::Cancelled, ChildLog::Kept)),
-        ("child-ended-disconnected", child_ended(ChildEnd::Disconnected, ChildLog::Dropped)),
+        ("child-ended-completed", child_ended(ChildEnd::Completed)),
+        ("child-ended-failed", child_ended(ChildEnd::Failed)),
+        ("child-ended-cancelled", child_ended(ChildEnd::Cancelled)),
+        ("child-ended-disconnected", child_ended(ChildEnd::Disconnected)),
+        ("child-ended-other", child_ended(ChildEnd::Other { name: "timed_out".into() })),
+        // `agents-breadcrumb-menus`, its design decisions 4 and 5: protocol
+        // 4 amended in place, with the `log` a subagent's record had gone.
         (
-            "child-ended-other",
-            child_ended(ChildEnd::Other { name: "timed_out".into() }, ChildLog::Kept),
+            "asked",
+            Event::Asked(Box::new(Ask {
+                thread: ThreadId(1),
+                entry: id(7),
+                request: asked_permission(),
+                call: Some(Entry::Tool {
+                    call: "toolu_1".into(),
+                    title: "npm test".into(),
+                    kind: ToolKind::Execute,
+                    status: ToolStatus::Pending,
+                    content: Vec::new(),
+                    more: 0,
+                    locations: Vec::new(),
+                    input: Some(r#"{"command":"npm test"}"#.into()),
+                    result: None,
+                    hint: None,
+                    backgrounded: false,
+                }),
+            })),
         ),
+        (
+            "asked-without-its-call",
+            Event::Asked(Box::new(Ask {
+                thread: ThreadId(2),
+                entry: id(7),
+                request: asked_permission(),
+                call: None,
+            })),
+        ),
+        ("ask-settled", Event::AskSettled { thread: ThreadId(1), entry: id(7) }),
+        ("cut", Event::Cut { id: id(3), entry: Entry::agent("the end of a long message") }),
         (
             "task",
             Event::Task {
@@ -2427,8 +2463,35 @@ fn failure(incident: &str, revision: u64, category: FailureCategory, severity: S
 }
 
 /// A tool entry with `hint`.
-/// A subagent `thread` started by the main conversation, unlinked, its log
-/// kept.
+/// A permission request no one has answered, about call `toolu_1`.
+fn asked_permission() -> Entry {
+    Entry::Permission {
+        call: Some("toolu_1".into()),
+        title: "npm test".into(),
+        description: None,
+        asks: None,
+        options: vec![PermissionOption {
+            id: "allow".into(),
+            name: "Allow once".into(),
+            kind: PermissionKind::AllowOnce,
+        }],
+        outcome: None,
+    }
+}
+
+/// A record from before `agents-breadcrumb-menus` said whether its log was
+/// kept: an older checkpoint's still reads, as the same record.
+#[test]
+fn a_subagents_record_with_the_log_field_it_had_decodes_the_same() {
+    let event = child_ended(ChildEnd::Completed);
+    for log in ["kept", "dropped"] {
+        let mut value = event.to_value();
+        value["child"]["log"] = json!(log);
+        assert_eq!(Event::from_value(&value), Ok(event.clone()), "{log}");
+    }
+}
+
+/// A subagent `thread` started by the main conversation, unlinked.
 fn child_of(thread: u32, state: ChildState) -> Child {
     Child {
         thread: ThreadId(thread),
@@ -2437,17 +2500,13 @@ fn child_of(thread: u32, state: ChildState) -> Child {
         task: "List the files here and report their names.".into(),
         call: None,
         state,
-        log: ChildLog::Kept,
     }
 }
 
-/// Subagent 3 ended so, its log `log`.
-fn child_ended(end: ChildEnd, log: ChildLog) -> Event {
+/// Subagent 3 ended so.
+fn child_ended(end: ChildEnd) -> Event {
     Event::Child {
-        child: Child {
-            log,
-            ..child_of(3, ChildState::Ended { end })
-        },
+        child: child_of(3, ChildState::Ended { end }),
     }
 }
 
