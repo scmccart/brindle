@@ -29,8 +29,10 @@ use super::PathStyle;
 /// The most links one path is followed through, as Linux counts.
 pub const MAX_LINKS: usize = 40;
 
-/// How many directories deep a path is followed: each is held open.
-pub const MAX_DEPTH: usize = 128;
+/// How many directories deep a path is followed. Each is held open, so ten
+/// stuck looks (`core/looks.rs`) hold under 700 handles, and a core with the
+/// usual limit of 1,024 can still take a connection.
+pub const MAX_DEPTH: usize = 64;
 
 /// What a name in a directory is, as the handle opened on it says.
 #[derive(Debug)]

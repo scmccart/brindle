@@ -19,6 +19,11 @@
 //!   have given their places up, in all sessions; past that a look keeps
 //!   its place until it ends, so there are never more than `MAX_SLOW +
 //!   MAX_LOOKS` threads.
+//! - **Eight sessions can stop every look.** From [`CROWDED`] stuck looks on
+//!   a session gets one thread, so seven sessions whose every path is stuck
+//!   leave one for the others. With eight, every session's calls end as too
+//!   slow until a thread ends or the core restarts, and two of the places
+//!   that searches share are gone for as long. Any bound has such a point.
 //!
 //! A whole pure module (`fcis` R1–R3; `PURE_MODULES`): the time is given,
 //! and `sent_files.rs` runs the threads.
@@ -41,6 +46,10 @@ pub const MAX_SESSION_LOOKS: usize = 2;
 
 /// How many looks go on without a place, for all sessions.
 pub const MAX_SLOW: usize = 8;
+
+/// From how many looks without a place on a session gets one thread, not
+/// [`MAX_SESSION_LOOKS`], so that a few sessions can't take them all.
+pub const CROWDED: usize = MAX_SLOW / 2;
 
 /// How long a look holds its place.
 pub const PLACE_TIME: Duration = Duration::from_secs(2);
@@ -162,8 +171,9 @@ impl Looks {
             return None;
         }
         let threads = |session: SessionId| self.looks.values().filter(|one| one.session == session && one.runs()).count();
+        let most = if self.slow_looks() < CROWDED { MAX_SESSION_LOOKS } else { 1 };
         let id = self.looks.iter().find_map(|(id, one)| match one.stage {
-            Stage::Waiting(_) if now < one.answer_by && threads(one.session) < MAX_SESSION_LOOKS => Some(*id),
+            Stage::Waiting(_) if now < one.answer_by && threads(one.session) < most => Some(*id),
             Stage::Waiting(_) | Stage::Running { .. } | Stage::Ended => None,
         })?;
         if !place() {
@@ -180,7 +190,7 @@ impl Looks {
     /// How many looks give their places up now, having held them for
     /// [`PLACE_TIME`]: the shell frees that many.
     pub fn slow(&mut self, now: Instant) -> usize {
-        let slow = self.looks.values().filter(|one| one.runs() && !one.is_placed()).count();
+        let slow = self.slow_looks();
         let mut freed = 0;
         for one in self.looks.values_mut() {
             if let Stage::Running { since, placed } = &mut one.stage
@@ -193,6 +203,11 @@ impl Looks {
             }
         }
         freed
+    }
+
+    /// How many looks go on without a place.
+    fn slow_looks(&self) -> usize {
+        self.looks.values().filter(|one| one.runs() && !one.is_placed()).count()
     }
 
     /// Look `id`'s file `index` was looked at. One that comes after the
@@ -409,6 +424,32 @@ mod tests {
         assert_eq!(looks.slow(now), 1);
         looks.ask(50, call(1, 50), files(&["a"]), now);
         assert!(looks.start(now, || true).is_some());
+    }
+
+    /// What sessions whose every path is stuck cost the others: with seven
+    /// of them, however they ask, another's file is still looked at, and it
+    /// takes eight to stop every look.
+    #[test]
+    fn a_few_sessions_stuck_looks_leave_a_thread_for_the_others() {
+        for (hostile, looked_at) in [(5, true), (7, true), (8, false)] {
+            let mut now = Instant::now();
+            let mut looks = Looks::default();
+            // Each has as many calls waiting as its two connections allow,
+            // for a minute.
+            for round in 0..30 {
+                for session in 0..hostile {
+                    looks.ask(session, call(1, round), files(&["stuck"]), now);
+                    looks.ask(session, call(2, round), files(&["stuck"]), now);
+                }
+                while looks.start(now, || true).is_some() {}
+                now += PLACE_TIME;
+                looks.slow(now);
+                looks.answered(now);
+            }
+            looks.ask(99, call(9, 9), files(&["a"]), now);
+            let started = std::iter::from_fn(|| looks.start(now, || true)).any(|work| work.files == files(&["a"]));
+            assert_eq!(started, looked_at, "{hostile} sessions");
+        }
     }
 
     /// An entry's files aren't waited for, so they wait longer for a place,
