@@ -48,6 +48,14 @@ pub struct ToLookAt {
     pub paths: Vec<String>,
 }
 
+/// The files of an entry that was still to be looked at, as they were found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryLooked {
+    pub thread: Thread,
+    pub entry: EntryId,
+    pub files: Vec<SentFile>,
+}
+
 impl AgentSession {
     /// Every entry of the session's conversations whose files are still to
     /// be looked at: what a core that adopted it starts again.
@@ -122,10 +130,11 @@ impl Step<'_> {
         self.mark(Moment::Tools);
     }
 
-    /// The files of entry `entry` of `thread`'s log, shown as still to be
-    /// looked at, were: they are completed in place, or nothing happens when
-    /// the entry is gone, cut, or completed meanwhile.
-    pub(super) fn files_looked_at(&mut self, thread: Thread, entry: EntryId, files: Vec<SentFile>) {
+    /// The files of an entry shown as still to be looked at were: they are
+    /// completed in place, or nothing happens when the entry is gone, cut,
+    /// or completed meanwhile.
+    pub(super) fn files_looked_at(&mut self, looked: EntryLooked) {
+        let EntryLooked { thread, entry, files } = looked;
         let waits = match self.entry_in(thread, entry) {
             Some(Entry::Sent { files: SentFiles::Looking { files: held }, .. }) => {
                 held.len() == files.len()
@@ -416,16 +425,16 @@ mod tests {
         let work = agent.s.to_look_at();
         let paths: Vec<(Thread, &str)> = work.iter().map(|look| (look.thread, look.paths[0].as_str())).collect();
         assert_eq!(paths, [(Thread::Main, "~/main.png"), (Thread::Child(child), "/p/child.png")]);
-        for look in &work {
-            let files = vec![there(&look.paths[0]).0];
-            let done = Input::ToolLooked { thread: look.thread, entry: look.entry, files: files.clone() };
-            assert_eq!(agent.step(done.clone()).checkpoint, Some(Moment::Tools));
-            // A second answer, and one for another entry, change nothing.
-            let out = agent.step(done);
-            assert!(out.events.is_empty() && out.threads.is_empty());
-            let other = Input::ToolLooked { thread: look.thread, entry: EntryId(999), files };
-            assert!(agent.step(other).events.is_empty());
-        }
+        // One step completes them all, and one for another entry changes
+        // nothing.
+        let looked = |look: &ToLookAt| EntryLooked { thread: look.thread, entry: look.entry, files: vec![there(&look.paths[0]).0] };
+        let mut done: Vec<EntryLooked> = work.iter().map(looked).collect();
+        done.insert(1, EntryLooked { entry: EntryId(999), ..done[0].clone() });
+        let out = agent.step(Input::ToolLooked(done.clone()));
+        assert_eq!((out.checkpoint, out.events.len(), out.threads.len()), (Some(Moment::Tools), 1, 1));
+        // A second answer changes nothing.
+        let out = agent.step(Input::ToolLooked(done));
+        assert!(out.events.is_empty() && out.threads.is_empty() && out.checkpoint.is_none());
         assert!(agent.s.to_look_at().is_empty());
         assert_eq!((sent_by(&agent, Thread::Main), main), (vec![vec!["main.png".to_owned()]], work[0].entry));
         assert_eq!(sent_by(&agent, Thread::Child(child)), [["child.png"]]);

@@ -144,7 +144,7 @@ pub use tools::{MAX_OPEN_OUTPUTS, OpenOutput};
 pub(in crate::acp) use usage::UsageFacts;
 pub(super) use tools::{ToolBook, tool_index};
 pub(in crate::acp) use own_calls::{MAX_OWN_CALL_ID, MAX_OWN_CALLS, OwnCall, OwnCalls, OwnStage, Resent};
-pub use sent::{SentCall, ToLookAt, ToolAnswer};
+pub use sent::{EntryLooked, SentCall, ToLookAt, ToolAnswer};
 pub use tools_server::{ENDPOINT_VARIABLE, TOKEN_VARIABLE, TOOL, ToolServer, ToolSupply, Tools, Which};
 pub(in crate::acp) use tools_server::{LastCalls, MAX_LAST_CALLS, MAX_SERVER_NAME, Missing, Start as ToolStart, Starts, Told};
 
@@ -1066,13 +1066,10 @@ pub enum Input<'a> {
     /// The files of a call of its tool were looked at (decisions 5 and 10):
     /// answered in [`Output::tool`].
     ToolSent(SentCall<'a>),
-    /// The files of an entry shown as still to be looked at were
-    /// ([`AgentSession::to_look_at`]).
-    ToolLooked {
-        thread: Thread,
-        entry: EntryId,
-        files: Vec<brindle_transcript::SentFile>,
-    },
+    /// The files of entries shown as still to be looked at were
+    /// ([`AgentSession::to_look_at`]): every one that is done now in one
+    /// step, since each step that completes any makes a checkpoint.
+    ToolLooked(Vec<EntryLooked>),
 }
 
 /// A read of the agent's own files the core's shell runs for the reducer
@@ -1804,7 +1801,7 @@ fn run(session: &mut AgentSession, input: Input<'_>, now: Instant, event_limit: 
             step.flush_bad();
             step.files_sent(sent);
         }
-        Input::ToolLooked { thread, entry, files } => step.files_looked_at(thread, entry, files),
+        Input::ToolLooked(looked) => looked.into_iter().for_each(|looked| step.files_looked_at(looked)),
     }
     step.finish()
 }

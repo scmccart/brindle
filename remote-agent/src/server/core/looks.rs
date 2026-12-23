@@ -24,6 +24,11 @@
 //!   leave one for the others. With eight, every session's calls end as too
 //!   slow until a thread ends or the core restarts, and two of the places
 //!   that searches share are gone for as long. Any bound has such a point.
+//! - **A reload can't hold up a call.** An agent may replay any number of
+//!   sends. A call's look goes before every entry's, at most
+//!   [`MAX_WAITING_ENTRIES`] of a session's entries wait and the rest are
+//!   too slow at once, and a turn of the core's loop goes through the looks
+//!   a fixed number of times.
 //!
 //! A whole pure module (`fcis` R1–R3; `PURE_MODULES`): the time is given,
 //! and `sent_files.rs` runs the threads.
@@ -36,6 +41,7 @@ use brindle_remote_protocol::tools::{FileAnswer, ToolToken};
 use brindle_transcript::{EntryId, NotShown, SentFile, SentPath, SentState, Thread};
 
 use super::sent::Look;
+use crate::acp::reduce::EntryLooked;
 
 /// How many looks hold a place at once. The searches share the places
 /// (`finder.rs`), and always have the others.
@@ -61,6 +67,11 @@ pub const LOOK_TIME: Duration = Duration::from_secs(10);
 /// a conversation loaded again may have many.
 pub const ENTRY_WAIT: Duration = Duration::from_secs(60);
 
+/// How many of a session's entries wait at once. An agent may say of an old
+/// conversation that it sent any number of files, and each look that waits
+/// keeps its paths. The ones past it aren't looked at, and end as too slow.
+pub const MAX_WAITING_ENTRIES: usize = 256;
+
 /// What files are looked at for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asker {
@@ -85,6 +96,35 @@ pub struct Looked {
     pub session: SessionId,
     pub asker: Asker,
     pub files: Vec<(SentFile, FileAnswer)>,
+}
+
+/// A call whose files were looked at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LookedCall {
+    pub session: SessionId,
+    pub token: ToolToken,
+    pub call: u64,
+    pub caption: Option<String>,
+    pub files: Vec<(SentFile, FileAnswer)>,
+}
+
+/// What was answered in a turn, as the sessions are stepped with it: the
+/// calls one by one, since each has its answer, and a session's entries
+/// together. A step makes a checkpoint of the whole session, so a step for
+/// each of a reload's many entries would hold the loop.
+pub fn by_step(answered: Vec<Looked>) -> (Vec<LookedCall>, BTreeMap<SessionId, Vec<EntryLooked>>) {
+    let mut calls = Vec::new();
+    let mut entries: BTreeMap<SessionId, Vec<EntryLooked>> = BTreeMap::new();
+    for Looked { session, asker, files } in answered {
+        match asker {
+            Asker::Call { token, call, caption } => calls.push(LookedCall { session, token, call, caption, files }),
+            Asker::Entry { thread, entry } => {
+                let files = files.into_iter().map(|(file, _)| file).collect();
+                entries.entry(session).or_default().push(EntryLooked { thread, entry, files });
+            }
+        }
+    }
+    (calls, entries)
 }
 
 /// Every look that waits for a place, or whose thread hasn't ended.
@@ -117,11 +157,34 @@ enum Stage {
     Ended,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often a look's stage was asked for, for the bound on one turn.
+    static SEEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl One {
     fn runs(&self) -> bool {
+        #[cfg(test)]
+        SEEN.set(SEEN.get() + 1);
         match self.stage {
             Stage::Running { .. } => true,
             Stage::Waiting(_) | Stage::Ended => false,
+        }
+    }
+
+    fn waits(&self) -> bool {
+        match self.stage {
+            Stage::Waiting(_) => true,
+            Stage::Running { .. } | Stage::Ended => false,
+        }
+    }
+
+    /// It is a call's, whose agent waits for its answer.
+    fn is_calls(&self) -> bool {
+        match self.asker {
+            Some(Asker::Call { .. }) => true,
+            Some(Asker::Entry { .. }) | None => false,
         }
     }
 
@@ -138,6 +201,8 @@ impl Looks {
     pub fn ask(&mut self, session: SessionId, asker: Asker, files: Vec<Look>, now: Instant) {
         let limit = match asker {
             Asker::Call { .. } => LOOK_TIME,
+            // Out of time at once: the next turn answers it.
+            Asker::Entry { .. } if self.waits_enough(session) => Duration::ZERO,
             Asker::Entry { .. } => ENTRY_WAIT,
         };
         let one = One {
@@ -152,6 +217,14 @@ impl Looks {
         self.next += 1;
     }
 
+    /// Whether [`MAX_WAITING_ENTRIES`] of session `session` wait. It stops
+    /// at that many, so asking for a reload's sends one after another looks
+    /// at each a bounded number of times.
+    fn waits_enough(&self, session: SessionId) -> bool {
+        let waiting = self.looks.values().filter(|one| one.session == session && one.waits() && !one.is_calls());
+        waiting.take(MAX_WAITING_ENTRIES).count() == MAX_WAITING_ENTRIES
+    }
+
     /// The calls of the start `token` names whose files are being looked at,
     /// or wait for it.
     pub fn calls(&self, session: SessionId, token: &ToolToken) -> Vec<u64> {
@@ -164,18 +237,22 @@ impl Looks {
     }
 
     /// The next look to start, if one may: the first of those waiting whose
-    /// session has a thread left. `place` takes one of the places that the
-    /// searches share, or finds none free.
+    /// session has a thread left, a call's before any entry's, since its
+    /// agent waits and nobody does for an entry. `place` takes one of the
+    /// places that the searches share, or finds none free.
     pub fn start(&mut self, now: Instant, place: impl FnOnce() -> bool) -> Option<Work> {
         if self.looks.values().filter(|one| one.is_placed()).count() >= MAX_LOOKS {
             return None;
         }
-        let threads = |session: SessionId| self.looks.values().filter(|one| one.session == session && one.runs()).count();
+        // Once, not for each look that waits: a reload may have many.
+        let mut threads: BTreeMap<SessionId, usize> = BTreeMap::new();
+        for one in self.looks.values().filter(|one| one.runs()) {
+            *threads.entry(one.session).or_default() += 1;
+        }
         let most = if self.slow_looks() < CROWDED { MAX_SESSION_LOOKS } else { 1 };
-        let id = self.looks.iter().find_map(|(id, one)| match one.stage {
-            Stage::Waiting(_) if now < one.answer_by && threads(one.session) < most => Some(*id),
-            Stage::Waiting(_) | Stage::Running { .. } | Stage::Ended => None,
-        })?;
+        let may = |one: &One| one.waits() && now < one.answer_by && threads.get(&one.session).copied().unwrap_or(0) < most;
+        let first = |calls: bool| self.looks.iter().find(|(_, one)| one.is_calls() == calls && may(one)).map(|(id, _)| *id);
+        let id = first(true).or_else(|| first(false))?;
         if !place() {
             return None;
         }
@@ -450,6 +527,42 @@ mod tests {
             let started = std::iter::from_fn(|| looks.start(now, || true)).any(|work| work.files == files(&["a"]));
             assert_eq!(started, looked_at, "{hostile} sessions");
         }
+    }
+
+    /// A conversation loaded again, whose agent says that it sent any number
+    /// of files, against another session's live call: the call is next, one
+    /// turn of the loop looks at each look a few times at most, and only so
+    /// many entries wait. The rest are answered at once, as too slow.
+    #[test]
+    fn a_reload_of_many_sends_holds_up_no_call_and_is_bounded() {
+        let now = Instant::now();
+        let mut looks = Looks::default();
+        let entry = |n| Asker::Entry { thread: Thread::Main, entry: EntryId(n) };
+        for n in 0..5_000 {
+            looks.ask(1, entry(n), files(&["stuck"]), now);
+        }
+        // Its two threads are stuck, and hold no place any more.
+        assert!(looks.start(now, || true).is_some() && looks.start(now, || true).is_some());
+        let now = now + PLACE_TIME;
+        assert_eq!(looks.slow(now), 2);
+
+        let told = looks.answered(now);
+        assert_eq!(told.len(), 5_000 - MAX_WAITING_ENTRIES, "past the bound they aren't kept waiting");
+        let too_slow = SentState::NotShown { why: NotShown::TooSlow };
+        assert!(told.iter().all(|looked| looked.files.iter().all(|(file, _)| file.state == too_slow)));
+        let (calls, entries) = by_step(told);
+        assert_eq!((calls.len(), entries.len(), entries[&1].len()), (0, 1, 5_000 - MAX_WAITING_ENTRIES), "in one step");
+
+        SEEN.set(0);
+        assert_eq!(looks.start(now, || true), None, "it has no thread left");
+        let held = looks.looks.len();
+        assert_eq!(held, MAX_WAITING_ENTRIES);
+        assert!(SEEN.get() <= 6 * held, "{} looks at {held}", SEEN.get());
+
+        looks.ask(2, entry(1), files(&["old"]), now);
+        looks.ask(3, call(3, 7), files(&["live"]), now);
+        assert_eq!(looks.start(now, || true).unwrap().files, files(&["live"]), "somebody waits for it");
+        assert_eq!(looks.start(now, || true).unwrap().files, files(&["old"]));
     }
 
     /// An entry's files aren't waited for, so they wait longer for a place,

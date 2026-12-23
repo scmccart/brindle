@@ -1021,7 +1021,7 @@ mod tests {
                 .iter()
                 .map(|path| SentFile::new(SentPath::new(path), SentState::NotShown { why: brindle_transcript::NotShown::Missing }))
                 .collect();
-            agent.step(Input::ToolLooked { thread, entry, files });
+            agent.step(Input::ToolLooked(vec![crate::acp::reduce::EntryLooked { thread, entry, files }]));
             assert!(!sent_in(agent.s.transcript())[0].2);
         }
     }

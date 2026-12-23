@@ -26,7 +26,7 @@ use brindle_remote_protocol::SessionId;
 use brindle_remote_protocol::tools::{FileAnswer, ToolSend, ToolToken};
 use brindle_transcript::{NotShown, SentFile};
 
-use super::looks::{Asker, Looked, Looks, Work};
+use super::looks::{self, Asker, LookedCall, Looks, Work};
 use super::sent::{self, Look, Place, Seen};
 use super::{Core, log};
 use crate::acp::reduce::{Input, SentCall, ToLookAt, ToolAnswer};
@@ -113,8 +113,12 @@ impl<L: EventLoop> Core<L> {
                 News::Ended { id } => freed += usize::from(self.sent_files.looks.ended(id)),
             }
         }
-        for looked in self.sent_files.looks.answered(now) {
-            self.looked_at(looked);
+        let (calls, entries) = looks::by_step(self.sent_files.looks.answered(now));
+        for call in calls {
+            self.call_looked_at(call);
+        }
+        for (id, looked) in entries {
+            self.agent_step(id, Input::ToolLooked(looked));
         }
         freed += self.sent_files.looks.slow(now);
         for _ in 0..freed {
@@ -165,25 +169,18 @@ impl<L: EventLoop> Core<L> {
         }
     }
 
-    /// Steps the session that `looked` is of. Its call is over when the
-    /// session is gone or being hung up, or its step failed.
-    fn looked_at(&mut self, looked: Looked) {
-        let Looked { session: id, asker, files } = looked;
-        match asker {
-            Asker::Entry { thread, entry } => {
-                let files = files.into_iter().map(|(file, _)| file).collect();
-                self.agent_step(id, Input::ToolLooked { thread, entry, files });
-            }
-            Asker::Call { token, call, caption } => {
-                self.tool_told = None;
-                if self.sessions.get(&id).is_some_and(|session| !session.life.is_hung_up()) {
-                    let sent = SentCall { token: &token, call, caption: caption.as_deref(), files };
-                    self.agent_step(id, Input::ToolSent(sent));
-                }
-                let (answer, stored) = self.tool_told.take().unwrap_or((ToolAnswer::Over, None));
-                self.answer_call(id, &token, call, answer, stored);
-            }
+    /// Steps the session that `looked` is a call of, and answers it. The
+    /// call is over when the session is gone or being hung up, or its step
+    /// failed.
+    fn call_looked_at(&mut self, looked: LookedCall) {
+        let LookedCall { session: id, token, call, caption, files } = looked;
+        self.tool_told = None;
+        if self.sessions.get(&id).is_some_and(|session| !session.life.is_hung_up()) {
+            let sent = SentCall { token: &token, call, caption: caption.as_deref(), files };
+            self.agent_step(id, Input::ToolSent(sent));
         }
+        let (answer, stored) = self.tool_told.take().unwrap_or((ToolAnswer::Over, None));
+        self.answer_call(id, &token, call, answer, stored);
     }
 }
 

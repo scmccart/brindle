@@ -207,7 +207,7 @@ A core restart or upgrade SHALL NOT end a session's MCP server or change its tok
 - **THEN** its MCP server exits too
 
 ### Requirement: Brindle's tool is bounded
-Brindle's MCP server SHALL take calls made at once in turn. The server SHALL take at most 30 calls in 10 minutes from a session, and SHALL refuse more with a tool error that says to try later. Looking at one call's files SHALL take at most 10 seconds. A message to the MCP server that is longer than 1 MiB or can't be read SHALL be answered with an error or ignored, and SHALL NOT end it.
+Brindle's MCP server SHALL take calls made at once in turn. The server SHALL take at most 30 calls in 10 minutes from a session, and SHALL refuse more with a tool error that says to try later. Looking at one call's files SHALL take at most 10 seconds. A call's files SHALL be looked at before those of any conversation loaded again, of which at most 256 entries a session SHALL wait to be looked at; the files of more SHALL be told as having taken too long. A message to the MCP server that is longer than 1 MiB or can't be read SHALL be answered with an error or ignored, and SHALL NOT end it.
 
 #### Scenario: Too many calls
 - **WHEN** an agent calls `send_files` 31 times within a minute
@@ -220,6 +220,10 @@ Brindle's MCP server SHALL take calls made at once in turn. The server SHALL tak
 #### Scenario: A file server that is gone
 - **WHEN** an agent sends a file that is there and one on a mounted file server that no longer answers, and another session's agent sends a file meanwhile
 - **THEN** the first call ends within 10 seconds, showing the first file and saying that looking at the second took too long, and the other session's file is shown without waiting for it
+
+#### Scenario: A reload of very many sends
+- **WHEN** an agent replays 5,000 completed `send_files` calls in one conversation, and another session's agent sends a file
+- **THEN** the other session's file is the next to be looked at, and all but 256 of the replayed entries that wait say at once that looking took too long
 
 #### Scenario: Cancelled
 - **WHEN** an agent cancels a call that waits for another one

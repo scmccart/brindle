@@ -379,7 +379,7 @@ impl Run {
             .map(|path| SentFile::new(SentPath::new(path), SentState::NotShown { why: NotShown::Missing }))
             .collect();
         let entry = if rng.below(4) == 0 { EntryId(look.entry.0 + 1) } else { look.entry };
-        self.step(Input::ToolLooked { thread: look.thread, entry, files });
+        self.step(Input::ToolLooked(vec![crate::acp::reduce::EntryLooked { thread: look.thread, entry, files }]));
         let now = self.agent.s.to_look_at().len();
         assert_eq!(now + usize::from(entry == look.entry), left.len(), "its own entry, and no other");
         self.cuts.looked += left.len() - now;

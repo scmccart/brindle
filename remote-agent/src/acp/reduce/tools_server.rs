@@ -298,7 +298,7 @@ impl AgentSession {
             | Input::CutUnanswered(_)
             | Input::ToolSeen { .. }
             | Input::ToolSent(_)
-            | Input::ToolLooked { .. } => false,
+            | Input::ToolLooked(_) => false,
         }
     }
 }

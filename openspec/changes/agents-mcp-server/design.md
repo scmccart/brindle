@@ -259,7 +259,13 @@ A worker looks at one call's files, on the places the file searches share, under
 - **Eight sessions whose every path is stuck stop looks for all of them**, for as long, and take two of the four places that searches share. Seven can't: they leave a thread for the others. One agent can't do it alone, and any bound has such a point.
 - Nothing waits for a thread: not the core's loop, a stop, or an upgrade. It holds nothing of the core's, whose lock goes before the process does.
 
-An entry of a conversation loaded again waits up to 60 s for a place, since nobody waits for it, and then has the same 10 s. For each path:
+An entry of a conversation loaded again waits up to 60 s for a place, since nobody waits for it, and then has the same 10 s. An agent may say of an old conversation that it sent any number of files, so:
+
+- A call's look goes before every entry's.
+- At most 256 of a session's entries wait. The rest are too slow at once. An honest conversation has a few dozen.
+- The entries of a session that are done in one turn of the core's loop are one step of it, since each step that completes any makes a checkpoint of the whole session.
+
+For each path:
 
 1. Resolve `~` as the agent's home and a relative path against the conversation's directory. `~name` is a file of that name, not another user's home.
 2. Refuse by the path's text alone (`server/core/sent.rs`). On Windows: anything but a drive path, so no `\\host\share`, `\\?\`, or `\\.\`; an alternate data stream (a second `:`); a device name such as `CON`, with or without an extension; a name that ends in a dot or a space, which Windows would open as another one. On Linux: `/proc`, which would mean the server's own process and not the agent's, and `/sys`.
