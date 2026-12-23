@@ -1,5 +1,8 @@
 // OpenSpec change `agents-clear-rename`: a clear opens a new conversation.
 
+use brindle_remote_protocol::holder::ToHolder;
+
+use super::support::fake_agent::{elicit, fruit_form};
 use super::*;
 
 /// What a fake agent offers to clear on its own process: both ways to
@@ -267,4 +270,216 @@ fn a_clear_under_way_when_the_core_is_killed_is_finished_by_the_next_core() {
     let log = client.transcript_until(id, "has the new conversation's turn", ended(1));
     assert_eq!(says(&log), ["user: two", "agent: second"]);
     assert_eq!(sent(&record, "session/close", 0)["params"], json!({"sessionId": "s1"}));
+}
+
+// --- requests open at the cut (`process R2`, `R19`) ---------------------------
+
+/// What the agent is answered for its permission request `p1` and its form
+/// `q1` when nobody will answer them.
+fn both_cancelled() -> [Value; 2] {
+    [
+        json!({"jsonrpc": "2.0", "id": "p1", "result": {"outcome": {"outcome": "cancelled"}}}),
+        json!({"jsonrpc": "2.0", "id": "q1", "result": {"action": "cancel"}}),
+    ]
+}
+
+/// Adds a first turn that leaves `p1` and `q1` open.
+fn asks_past_its_turn(script: &mut AgentScript) {
+    script
+        .step("expect session/prompt")
+        .step(said("first"))
+        .step(ask("p1"))
+        .step(elicit("q1", fruit_form()))
+        .step(stop("end_turn"));
+}
+
+/// Two requests outlive their turn, a clear cuts them, and the core is
+/// killed: the agent was answered once for each, before its old session was
+/// closed, and the next core has the new conversation.
+#[test]
+fn a_clear_answers_the_requests_it_cuts_and_the_new_conversation_outlives_the_core() {
+    let token = "token-agent-clear-open-requests";
+    let (mut dir, mut client) = agent_core("agent-clear-open-requests", &[]);
+    let (mut script, record) = continuable(&dir.path, "clear-open-requests", CLOSES);
+    asks_past_its_turn(&mut script);
+    script
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s2"}"#)
+        .step(r#"expect-response "p1""#)
+        .step(r#"expect-response "q1""#)
+        .step("expect session/close")
+        .step("respond {}")
+        .step("expect session/prompt")
+        .step(said_in("s2", "second"))
+        .step(stop("end_turn"));
+    let script = script.write();
+    let (id, _) = spawned(&mut client, &mut dir, detached(&script));
+    client.transcript_until(id, "is ready", ready);
+    client.prompt(id, "one").unwrap();
+    client.transcript_until(id, "has the first turn", ended(1));
+    client.clear(id, &script).unwrap();
+    client.transcript_until(id, "is ready in the new conversation", ready_in("s2"));
+    client.prompt(id, "two").unwrap();
+    client.transcript_until(id, "has the new conversation's turn", ended(1));
+    assert_eq!(responses(&record), both_cancelled());
+
+    let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {});
+    client.reconnect_replay();
+    let log = client.transcript_until(id, "has the new conversation", ready_in("s2"));
+    assert_eq!(says(&log), ["user: two", "agent: second"]);
+    assert_eq!(notices(&log), Vec::<String>::new());
+    assert_eq!(responses(&record), both_cancelled(), "answered once");
+}
+
+/// Requests the agent makes of the old conversation once the clear's
+/// `session/new` is out, which no log can show any more: the core keeps the
+/// lines until the answer names the new session, then answers them.
+#[test]
+fn requests_made_while_the_new_conversation_opens_are_answered_cancelled() {
+    let token = "token-agent-clear-late-requests";
+    let (mut dir, mut client) = agent_core("agent-clear-late-requests", &[]);
+    let (mut script, record) = continuable(&dir.path, "clear-late-requests", RESUME_AND_LOAD);
+    script
+        .step("expect session/prompt")
+        .step(said("first"))
+        .step(stop("end_turn"))
+        .step("expect session/new")
+        .step(ask("p1"))
+        .step(elicit("q1", fruit_form()))
+        .step(r#"respond {"sessionId":"s2"}"#)
+        .step(r#"expect-response "p1""#)
+        .step(r#"expect-response "q1""#)
+        // Asked of the conversation it left after the cut, too.
+        .step(ask("p2"))
+        .step(r#"expect-response "p2""#);
+    let answered = script.reached();
+    script.step("expect session/prompt").step(said_in("s2", "second")).step(stop("end_turn"));
+    let script = script.write();
+    let (id, _) = spawned(&mut client, &mut dir, detached(&script));
+    client.transcript_until(id, "is ready", ready);
+    client.prompt(id, "one").unwrap();
+    client.transcript_until(id, "has the first turn", ended(1));
+    client.clear(id, &script).unwrap();
+    client.transcript_until(id, "is ready in the new conversation", ready_in("s2"));
+    reaches(&answered);
+    client.prompt(id, "two").unwrap();
+    let log = client.transcript_until(id, "has the new conversation's turn", ended(1));
+    assert_eq!(says(&log), ["user: two", "agent: second"]);
+    assert!(permissions(&log).is_empty(), "nothing of the old conversation is shown");
+    let mut answers = both_cancelled().to_vec();
+    answers.push(json!({"jsonrpc": "2.0", "id": "p2", "result": {"outcome": {"outcome": "cancelled"}}}));
+    assert_eq!(responses(&record), answers);
+
+    // The next core reads the holder's tail without answering them again.
+    let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {});
+    client.reconnect_replay();
+    let log = client.transcript_until(id, "has the new conversation", ready_in("s2"));
+    assert_eq!(says(&log), ["user: two", "agent: second"]);
+    let again = "for a session no member holds cancelled";
+    assert_eq!(dir.logs().lines().filter(|line| line.contains(again)).count(), 2, "{}", dir.logs());
+}
+
+/// The same while the clear waits for a login, whose session the old
+/// conversation isn't either.
+#[test]
+fn a_request_made_while_a_clear_waits_for_a_login_is_answered_cancelled() {
+    let (mut dir, mut client) = agent_core("agent-clear-login-request", &[]);
+    let (mut script, record) = offering_logins(&dir.path, "clear-login-request", RESUME_AND_LOAD, TWO_LOGINS);
+    script
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#)
+        .step("expect session/prompt")
+        .step(said("first"))
+        .step(stop("end_turn"))
+        .step("expect session/new")
+        .step(r#"respond-error -32000 "sign in""#)
+        .step(ask("p1"))
+        .step(r#"expect-response "p1""#);
+    let answered = script.reached();
+    let script = script.write();
+    let (id, _) = spawned(&mut client, &mut dir, client_agent(&script));
+    client.transcript_until(id, "is ready", ready);
+    client.prompt(id, "one").unwrap();
+    client.transcript_until(id, "has the first turn", ended(1));
+    client.clear(id, &script).unwrap();
+    let log = client.transcript_until(id, "needs a login", |log| matches!(log.agent(), AgentState::LoginRequired { .. }));
+    assert_eq!(says(&log), ["user: one", "agent: first"], "nothing is cut yet");
+    reaches(&answered);
+    assert_eq!(responses(&record), both_cancelled()[..1]);
+}
+
+/// The checkpoint a core at 9e0b0e06 left after a clear cut `p1` and `q1`
+/// unanswered (`acp/checkpoint/adopt.rs`, `CLEARED`).
+const CLEARED: &[u8] = include_bytes!("../fixtures/checkpoint/cleared-with-open-requests.bacp");
+
+/// [`CLEARED`] for the session whose own checkpoint is `live`: this run's
+/// directory, store, and place in its agent process's output.
+fn cleared_like(live: &[u8]) -> Vec<u8> {
+    let state = |blob: &[u8]| -> Value {
+        let (_, state, _) = checkpoint_parts(blob).pop().expect("a record");
+        serde_json::from_slice(&state).expect("a JSON state")
+    };
+    let live = state(live);
+    let mut old = state(CLEARED);
+    for field in ["cwd", "store", "slot", "stream", "lines", "files_home"] {
+        old[field] = live[field].clone();
+    }
+    let old = old.to_string();
+    let mut blob = b"BACP\x00\x02B\x00\x00\x00\x00".to_vec();
+    blob.extend_from_slice(&(old.len() as u32).to_be_bytes());
+    blob.extend_from_slice(old.as_bytes());
+    blob.extend_from_slice(&[0; 4]);
+    blob
+}
+
+/// An earlier core cleared a conversation with two requests open and left
+/// a checkpoint that still awaited them. This core shows the new
+/// conversation, not that it couldn't be restored, and answers the agent.
+#[test]
+fn a_conversation_an_older_core_cleared_with_requests_open_is_restored() {
+    let token = "token-agent-clear-old-fault";
+    let (mut dir, mut client) = agent_core("agent-clear-old-fault", &[]);
+    let (mut script, record) = continuable(&dir.path, "clear-old-fault", CLOSES);
+    asks_past_its_turn(&mut script);
+    script.step(r#"expect-response "p1""#).step(r#"expect-response "q1""#);
+    let answered = script.reached();
+    script.step("expect session/prompt").step(said_in("s2", "third")).step(stop("end_turn"));
+    let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
+    client.transcript_until(id, "is ready", ready);
+    client.prompt(id, "one").unwrap();
+    client.transcript_until(id, "has the first turn", ended(1));
+
+    // The test's core stands in for the older one, whose clear the agent
+    // isn't told of.
+    kill(client.core_pid());
+    assert!(client.closes());
+    let mut older = TestCore::connect_to(&dir);
+    let live = older.hello(77).checkpoints.remove(&id).expect("the session's checkpoint");
+    for message in ToHolder::checkpoint(id, &cleared_like(&live), 0) {
+        older.send(message);
+    }
+    drop(older);
+    assert_eq!(responses(&record), Vec::<Value>::new());
+
+    start_core(&dir.path, &[]).unwrap();
+    let mut client = TestClient::hello(&dir.path, token);
+    dir.track(client.core_pid());
+    client.reconnect_replay();
+    let log = client.transcript_until(id, "has the new conversation", ready_in("s2"));
+    assert_eq!(says(&log), ["user: two", "agent: second"]);
+    assert_eq!(notices(&log), Vec::<String>::new());
+    reaches(&answered);
+    assert_eq!(responses(&record), both_cancelled());
+    let logs = dir.logs();
+    assert!(logs.contains("still awaited requests that a clear or a rewind had cut from its log (entries 4, 5)"), "{logs}");
+
+    // The conversation goes on, and a further core finds nothing to repair.
+    client.prompt(id, "three").unwrap();
+    client.transcript_until(id, "has the next turn", ended(2));
+    let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {});
+    client.reconnect_replay();
+    let log = client.transcript_until(id, "has the whole conversation", ended(2));
+    assert_eq!(says(&log), ["user: two", "agent: second", "user: three", "agent: third"]);
+    assert_eq!(responses(&record), both_cancelled(), "answered once");
+    assert_eq!(dir.logs().matches("still awaited requests").count(), 1);
 }
