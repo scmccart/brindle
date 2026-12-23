@@ -17,6 +17,7 @@ impl Gallery {
                     .focus(&self.handle("confirm-allow")),
             )
             .action(ConfirmationAction::new("Reject").key("reject").focus(&self.handle("confirm-reject")))
+            .hit_targets(|key| format!("permission:{}", key.as_str()).into())
             .on_action(move |key, _, cx| {
                 let (label, state): (SharedString, fn(SharedString) -> ConfirmationState) = match key.as_str() {
                     "allow-once" => ("Allow once".into(), |label| ConfirmationState::Accepted { label }),
@@ -65,6 +66,19 @@ pub(crate) async fn confirmation_space_on_reject(c: &mut Checker) -> Check {
         gallery.stops(cx).contains(&reject)
     })?;
     ensure!(!listed, "an answered permission's button is still a stop");
+    Ok(())
+}
+
+/// A double click's second click presses no action: it may have been meant
+/// for a request that left the list. A first click does.
+pub(crate) async fn confirmation_second_click(c: &mut Checker) -> Check {
+    let at = center(c.hit_target("permission:allow-once")?);
+    c.click(at, 2).await?;
+    let log = c.with(|gallery, _, _| gallery.permission_log.clone())?;
+    ensure!(log.is_empty(), "a double click's second click asked {log:?}");
+    c.click(at, 1).await?;
+    let log = c.with(|gallery, _, _| gallery.permission_log.clone())?;
+    ensure!(log == ["Allow once"], "a click on Allow once asked {log:?}");
     Ok(())
 }
 

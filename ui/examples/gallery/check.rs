@@ -414,6 +414,17 @@ impl Checker {
         Ok(())
     }
 
+    /// Click `count` of a run of clicks at `at` (2 is a double click's
+    /// second), a press and a release in one frame, then a frame.
+    pub(crate) async fn click(&mut self, at: Point<Pixels>, count: usize) -> Result<(), Failure> {
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        self.moved(None, at)?;
+        self.send(PlatformInput::MouseDown(MouseDownEvent { button, position: at, modifiers, click_count: count, first_mouse: false }))?;
+        self.send(PlatformInput::MouseUp(MouseUpEvent { button, position: at, modifiers, click_count: count }))?;
+        self.tick().await;
+        Ok(())
+    }
+
     /// One press-drag-release gesture: the primary button goes down at
     /// `from`, the pointer moves to `to` with it held, and it comes up
     /// there, a frame apart.

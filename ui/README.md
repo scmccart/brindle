@@ -629,6 +629,10 @@ rule, not a convenience.
     `Requested` its media is `triangle-alert` in `destructive`, over the
     `destructive_tint` with a `destructive` border (`confirmation_frame`
     decides). An action may be `disabled` (muted, no stop, asking nothing).
+    A double click asks once, where shadcn's button would run its handler
+    twice: the first click may take the request out of the owner's list and
+    bring another one's button under the pointer
+    (`agents-breadcrumb-menus`).
   - `RadioGroup` (`components/radio_group.rs`, shadcn's Radio Group): a
     column of `RadioItem { key, label, description, disabled }` rows, each
     a round `size-4` radio (a `primary` dot when chosen) beside its label

@@ -215,6 +215,7 @@ pub(crate) fn cases() -> Vec<CheckCase> {
         ),
         case!("prompt-input-attachments-add-no-stops", PromptInput, prompt_attachments_add_no_stops),
         case!("confirmation-space-on-reject-asks-for-it-then-shows-the-outcome", Confirmation, confirmation_space_on_reject),
+        case!("confirmation-a-double-clicks-second-click-asks-nothing", Confirmation, confirmation_second_click),
         case!("confirmation-described-actions-stack-and-a-disabled-one-is-no-stop", RadioGroup, radio_group_login),
         case!(
             "confirmation-destructive-answered-draws-in-the-default-tone",
