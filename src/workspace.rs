@@ -3584,7 +3584,7 @@ impl Workspace {
 
     /// Where keyboard focus is, for `--dump-screen-after`: `terminal` (the
     /// active tab's active terminal), `agent stop=STOP` (on one of the
-    /// active agent zone's stops: `prompt`, `queued:remove`,
+    /// active agent zone's stops: `prompt`, `queued:send-now`, `queued:remove`,
     /// `queued:send-again`, `queued:discard`, `permission:ENTRY:OPTION`,
     /// `stop`), `palette` (inside an open palette), `confirm stop=cancel|close`
     /// (the close confirmation), `confirm stop=cancel|open` (the link

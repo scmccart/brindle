@@ -311,7 +311,7 @@ impl ChatModel {
                     self.refusal = local.reason();
                     Submit::Nothing(match why {
                         Unoffered::NoRename => Why::NoRename,
-                        Unoffered::NoServerClear | Unoffered::ClearUnderWay => Why::NoClear,
+                        Unoffered::NoServerClear | Unoffered::ClearUnderWay | Unoffered::MessageWithAgent => Why::NoClear,
                     })
                 }
             };
@@ -320,7 +320,7 @@ impl ChatModel {
         match why {
             Some(why) => {
                 if why == Why::AlreadyQueued {
-                    self.refusal = Some(ALREADY_QUEUED.into());
+                    self.refusal = Some(self.already_queued().into());
                 }
                 Submit::Nothing(why)
             }
@@ -337,6 +337,12 @@ impl ChatModel {
         }
     }
 
+    /// The words for a prompt kept because one is already queued: a message
+    /// with the agent says so.
+    fn already_queued(&self) -> &'static str {
+        if self.with_agent() { commands::WITH_AGENT } else { ALREADY_QUEUED }
+    }
+
     /// A zone command to run: a rename by the agent's own command goes as
     /// a prompt would, so one that couldn't is kept, as a prompt is
     /// (OpenSpec change `agents-clear-rename`, decision 7).
@@ -346,7 +352,7 @@ impl ChatModel {
         match why {
             Some(why) => {
                 if why == Why::AlreadyQueued {
-                    self.refusal = Some(ALREADY_QUEUED.into());
+                    self.refusal = Some(self.already_queued().into());
                 }
                 Submit::Nothing(why)
             }
@@ -373,14 +379,20 @@ impl ChatModel {
                 }
                 PromptStatus::Starting => match self.session.slot() {
                     Slot::Empty => None,
-                    Slot::Waiting { .. } | Slot::Held { .. } => Some(Why::AlreadyQueued),
+                    Slot::Waiting { .. } | Slot::Held { .. } | Slot::Sending { .. } => Some(Why::AlreadyQueued),
                 },
                 PromptStatus::Submitted | PromptStatus::Sending { .. } => Some(Why::InFlight),
                 PromptStatus::Streaming => match self.session.slot() {
                     Slot::Empty => None,
-                    Slot::Waiting { .. } | Slot::Held { .. } => Some(Why::AlreadyQueued),
+                    Slot::Waiting { .. } | Slot::Held { .. } | Slot::Sending { .. } => Some(Why::AlreadyQueued),
                 },
-                PromptStatus::Ready => None,
+                // A message with the agent, which hasn't said whether it
+                // took it, holds the one place even when no turn runs: the
+                // core refuses a second one as already queued.
+                PromptStatus::Ready => match self.session.slot() {
+                    Slot::Sending { .. } => Some(Why::AlreadyQueued),
+                    Slot::Empty | Slot::Waiting { .. } | Slot::Held { .. } => None,
+                },
             }
         }
     }
@@ -627,7 +639,7 @@ mod tests {
     fn an_early_prompt_is_handed_only_when_everything_allows() {
         let launch = Early::Launch(FirstPrompt::new("hi".to_string()).unwrap());
         let typed = Early::Typed("hi".into());
-        let ready = AgentPhase::Live(AgentState::Ready { name: None, version: None });
+        let ready = AgentPhase::Live(AgentState::Ready { name: None, version: None, steering: false });
         let starting = AgentPhase::Live(AgentState::starting());
         let at = |handle, link, life, phase| Handover { handle, link, life, phase };
         fn all(phase: &AgentPhase) -> Handover<'_> {

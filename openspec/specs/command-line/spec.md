@@ -620,7 +620,7 @@ When the active zone is an agent zone, `--dump-screen-after` SHALL print, in pla
 - **THEN** the later steps run once the zone holds the session's whole log
 
 ### Requirement: Driving an agent zone
-`--send` SHALL type into the agent zone's prompt input, as into any focused text input. `--key` SHALL press keys there (enter sends, shift-enter adds a line, escape stops a turn, tab moves among the zone's stops), and `--action` SHALL run the agent actions. The `--- focus` line SHALL report `agent stop=prompt`, `agent stop=queued:remove`, `agent stop=queued:send-again`, `agent stop=queued:discard`, `agent stop=permission:<entry>:<option>` or `agent stop=stop`.
+`--send` SHALL type into the agent zone's prompt input, as into any focused text input. `--key` SHALL press keys there (enter sends, shift-enter adds a line, escape stops a turn, tab fills in ghost text, else moves among the zone's stops), and `--action` SHALL run the agent actions. The `--- focus` line SHALL report `agent stop=NAME`, NAME being `prompt`, `queued:send-now`, `queued:remove`, `queued:send-again`, `queued:discard`, `permission:<entry>:<option>` or `stop`.
 
 #### Scenario: Focus on an option
 - **WHEN** permission request entry 3 with options `allow-once` and `reject-once` is pending, nothing is queued, the prompt input has focus, and Brindle runs `--key tab --dump-screen-after 2`
@@ -637,6 +637,10 @@ When the active zone is an agent zone, `--dump-screen-after` SHALL print, in pla
 #### Scenario: Send a held prompt from the keyboard
 - **WHEN** `next` is held, no turn runs, the prompt input has focus, and Brindle runs `--key tab --key enter --dump-screen-after 2`
 - **THEN** the dump has no `--- queued` line and an entry `user "next"`
+
+#### Scenario: Focus on Send now
+- **WHEN** a turn runs, `next` is queued with `Send now` offered, the prompt input has focus, and Brindle runs `--key tab --dump-screen-after 2`
+- **THEN** the dump's focus line reads `--- focus agent stop=queued:send-now modality=keyboard`
 
 ### Requirement: Driving the close confirmation
 While the close confirmation is open, `--dump-screen-after` SHALL print a `--- confirm close` line naming the zones it would close and their agents' statuses, and the `--- focus` line SHALL report `confirm stop=cancel` or `confirm stop=close`. `--key` SHALL drive it as real keys do.
@@ -1153,7 +1157,7 @@ In an agent zone's dump, a compaction entry SHALL be a `--- entry N compaction` 
 - **THEN** the dump has `--- entry N compaction status=completed trigger=automatic before=180000 after=42000 took=5300 summary=900`
 
 ### Requirement: The predicted prompt in the dump
-In an agent zone's dump, a `--- suggestion "TEXT"` line SHALL follow the `--- prompt` line while the predicted prompt's button shows, TEXT the whole prediction.
+In an agent zone's dump, a `--- suggestion "TEXT"` line SHALL follow the `--- prompt` line while the prompt input has the predicted prompt to show as ghost text, also while a draft hides it, TEXT the whole prediction.
 
 #### Scenario: A prediction shown
 - **WHEN** no turn runs, the agent predicted `Run the tests`, and the dump is taken
@@ -1216,7 +1220,7 @@ Element names SHALL number things as the dump numbers them. The window's names S
 - **THEN** the dump has no `--- zones` line and shows zone 1's screen
 
 ### Requirement: Agent zone control names
-An agent zone's controls SHALL be named by the words its focus stops print on the dump's focus line, such as `prompt`, `stop`, `continue`, `queued:remove`, `login:ID`, `permission:N:OPTION`, `failure:N:ACTION`, `suggestion`, `sheet:close` and `attachment:N:I`, and its scroll-to-bottom button, Earlier row, and prompt input's `+`, submit and option buttons `scroll-to-bottom`, `earlier`, `prompt-add`, `submit` and `option:ID` (ID as the `--- option` lines print it).
+An agent zone's controls SHALL be named by the words its focus stops print on the dump's focus line, such as `prompt`, `stop`, `continue`, `queued:send-now`, `queued:remove`, `login:ID`, `permission:N:OPTION`, `failure:N:ACTION`, `sheet:close` and `attachment:N:I`, and its scroll-to-bottom button, Earlier row, and prompt input's `+`, submit and option buttons `scroll-to-bottom`, `earlier`, `prompt-add`, `submit` and `option:ID` (ID as the `--- option` lines print it).
 
 #### Scenario: Answering a permission by a press
 - **WHEN** an agent zone shows a pending permission at entry 3 with an option `allow-once`, and Brindle runs with `--click @permission:3:allow-once --dump-screen-after 3`
@@ -1229,6 +1233,10 @@ An agent zone's controls SHALL be named by the words its focus stops print on th
 #### Scenario: A message's copy button
 - **WHEN** an agent zone shows agent message 2, and Brindle runs with `--click @copy-message:2 --action text_input_paste --dump-screen-after 4`
 - **THEN** the dump's `--- input` line holds message 2's Markdown source
+
+#### Scenario: Sending a queued message now by a press
+- **WHEN** an agent zone's turn runs with `next` queued and `Send now` offered, and Brindle runs with `--click @queued:send-now`
+- **THEN** `next` is sent as a press of `Send now` sends it
 
 ### Requirement: Agent zone entry names
 An agent zone's entries SHALL be named `entry:N`, `copy-message:N`, `thought:N`, `tool:N` (a tool call's line) and `steps:N` (a step group's summary), N as the entry lines number them, and a part's items `copy-code:N.P.K`, `copy-table-md:N.P.K`, `copy-table-html:N.P.K`, `link:N.P.K` and `citation:N.P.K`, as the `--- block`, `--- link` and `--- citation` lines number them, K from 0 in their order.
@@ -1515,3 +1523,18 @@ The `secret` subcommands SHALL NOT show an unlock prompt or search a locked Linu
 #### Scenario: List while a Linux keyring is locked
 - **WHEN** the Linux keyring is locked and holds `github`, and an agent runs `brindle secret list`
 - **THEN** no prompt appears and the keyring isn't searched; a running Brindle with its secrets unlocked lists its names and the command prints `github`; otherwise the command exits with status 1 saying secrets are locked and to unlock them in Brindle
+
+### Requirement: A message sent now in the dump
+In an agent zone's dump, a `--- send-now how=steer|stop` line SHALL follow the `--- queued waiting` line while its `Send now` button shows, saying what it does. A message on its way SHALL read `--- queued sending how=steering|stopping remove=no|remove|discard "TEXT"`, `remove` naming its row's button, and a held one the agent may have `reason=unconfirmed`. A user message a running turn took SHALL add ` steered=yes` to its entry line. `--wait-for` SHALL match these lines.
+
+#### Scenario: Offered
+- **WHEN** an agent without steering works, `next` is queued, and the dump is taken
+- **THEN** the dump has `--- queued waiting "next"` followed by `--- send-now how=stop`
+
+#### Scenario: With the agent
+- **WHEN** `next` was given to the running turn, the agent hasn't answered, and the dump is taken
+- **THEN** the dump has `--- queued sending how=steering remove=no "next"` and no `--- send-now` line
+
+#### Scenario: Taken by the turn
+- **WHEN** the running turn took `next` as entry 3, and the dump is taken
+- **THEN** the dump has `--- entry 3 user steered=yes "next"` and no `--- queued` line

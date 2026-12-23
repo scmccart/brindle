@@ -80,7 +80,7 @@ fn a_login_at_the_start_sends_authenticate_then_session_new_and_takes_prompts() 
             needs_login("log in first"),
             logging_in("oauth-personal", "Log in with Google"),
             AgentState::starting_in(StartStage::Opening),
-            AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()) },
+            AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()), steering: false },
         ]
     );
     assert_in_order(&client.events(id), &["state LoggingIn", "state Starting", "conversation s1", "state Ready"]);
@@ -125,7 +125,7 @@ fn a_failed_login_offers_the_methods_again() {
             needs_login("browser login timed out"),
             logging_in("oauth-personal", "Log in with Google"),
             AgentState::starting_in(StartStage::Opening),
-            AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()) },
+            AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()), steering: false },
         ]
     );
     let chosen: Vec<Value> = (0..2).map(|n| sent(&record, "authenticate", n)["params"]["methodId"].clone()).collect();
@@ -179,7 +179,7 @@ fn a_cancelled_login_sends_cancel_request_and_ignores_the_late_answer() {
             needs_login("log in first"),
             logging_in("api-key", "API Key"),
             AgentState::starting_in(StartStage::Opening),
-            AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()) },
+            AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()), steering: false },
         ]
     );
     assert_eq!(

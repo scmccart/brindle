@@ -205,6 +205,7 @@ pub(crate) fn cases() -> Vec<CheckCase> {
             prompt_enter_submits_and_blank_asks_nothing
         ),
         case!("prompt-input-escape-and-the-stop-button-stop-while-streaming", PromptInput, prompt_stop_while_streaming),
+        case!("prompt-input-ghost-text-is-filled-by-tab-and-sent-by-nothing", PromptInput, prompt_ghost_text_tab_fills),
         case!("prompt-input-queue-row-buttons-are-stops-asking-the-owner", PromptInput, prompt_queue_row),
         case!("prompt-input-reason-action-is-a-stop-asking-the-owner", PromptInput, prompt_reason_action),
         case!(

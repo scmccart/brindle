@@ -10,7 +10,7 @@ pub use brindle_transcript::{
     Activity, AgentState, Attachment, Citation, ContextUsage, Conversation, Cost, IMAGE_HEAD, IMAGE_LIMIT, ImageType, MAX_ATTACHMENTS,
     PROMPT_IMAGES, UPLOAD_LIMIT, DiffLine, Entry, EntryId, Event, Exit, FileChange, FileOp, HoldReason, image_type,
     LoginKind, LoginMethod, NoticeLevel, NoticeWeight, OptionCategory, OptionChoice, OptionControl, Output, PAGE_BYTES, PermissionKind,
-    PermissionOption, PermissionOutcome, SessionOption, Slot, SlashCommand, StopReason, ToolItem, ToolKind, ToolStatus,
+    PermissionOption, PermissionOutcome, SendingHow, SessionOption, Slot, SlashCommand, StopReason, ToolItem, ToolKind, ToolStatus,
     StartStage, Transcript, TurnState, Window, clean,
 };
 /// The size an agent's text arrives in, for the tests that cut a message there.

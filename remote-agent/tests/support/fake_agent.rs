@@ -403,6 +403,12 @@ pub const MANAGES: &str =
 /// `initialize` answer's own `_meta` (decision 2).
 pub const MANAGES_AIR: &str = r#"{"jetbrains":{"air":{"version":1,"capabilities":["sessionIndex","sessionArchive","sessionRename","sessionRewind"]}}}"#;
 
+/// The declaration of an agent that takes a message into its running turn
+/// (`_session/steering`, OpenSpec change
+/// `agents-prompt-ghost-text-send-now`), in its `initialize` answer's own
+/// `_meta`, as the Claude, Codex, and Copilot captures send it.
+pub const STEERS: &str = r#"{"steering":{"supported":true}}"#;
+
 /// A script whose agent answers `initialize` as `fake` 1.0 offering
 /// `capabilities` (as [`initialized`]) with `air` as the answer's own
 /// `_meta` (such as [`MANAGES_AIR`]), its record kept; the test adds the

@@ -1396,6 +1396,7 @@ mod tests {
                 quota: false,
                 git: false,
                 home: None,
+                send_now: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             let mut got = Vec::new();

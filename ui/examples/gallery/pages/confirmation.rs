@@ -93,7 +93,8 @@ pub(crate) async fn confirmation_destructive_answered(c: &mut Checker) -> Check 
             ensure!(near(shown, expected), "the answered row at {sample:?} is {shown:?}, not the card {expected:?}");
             Ok(())
         }
-        // No pixel reads on Linux: the frame's decision is checked.
+        // Where the window's pixels can't be read: the frame's decision is
+        // checked.
         Err(Failure::Skip(_)) => Ok(()),
         Err(failure) => Err(failure),
     }

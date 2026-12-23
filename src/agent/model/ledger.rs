@@ -131,7 +131,9 @@ pub enum Taken {
 pub fn taken(prompt: &PromptSent, entries: &[(EntryId, Entry)], window: Option<Window>, slot: &Slot) -> Taken {
     let kept = crate::agent::transcript::clean(&prompt.text);
     let queued = match slot {
-        Slot::Waiting { text, attachments } | Slot::Held { text, attachments, .. } => {
+        Slot::Waiting { text, attachments }
+        | Slot::Held { text, attachments, .. }
+        | Slot::Sending { text, attachments, .. } => {
             *text == kept && same_attachments(&prompt.attachments, attachments)
         }
         Slot::Empty => false,
@@ -219,6 +221,12 @@ pub enum Sent {
     /// the reply ([`ChatModel::forked`]); a refusal, or one that couldn't
     /// go, goes to the window's notice line.
     Fork,
+    /// `AGENT_SEND_NOW` from the queue row's `Send now` (OpenSpec change
+    /// `agents-prompt-ghost-text-send-now`): the slot's own events say what
+    /// became of the message, an `OK` only that the core took the request;
+    /// a refusal, or one that couldn't go, goes to the window's notice
+    /// line. Held until answered, so a second press does nothing.
+    SendNow,
     /// `AGENT_ARCHIVE` or `AGENT_RENAME` of a listed conversation, from
     /// the conversations palette's row menu (decisions 6, 7 and 11): the
     /// answer goes to the palette, whatever it is.
@@ -296,6 +304,10 @@ pub enum Replied {
     /// `agents-air-session-management`): this text goes to the window's
     /// notice line.
     ForkRefused(String),
+    /// `Send now` was refused or couldn't go (OpenSpec change
+    /// `agents-prompt-ghost-text-send-now`): this text goes to the window's
+    /// notice line, and the row is as it was.
+    SendNowRefused(String),
     /// A palette's archive or rename was answered: the palette is told
     /// what it asked and the outcome, the server's words on a refusal.
     Tidied(Tidy, Result<(), String>),
@@ -368,12 +380,6 @@ impl ChatModel {
     /// its button: no attachments, the draft's staying where they are.
     pub fn suggested_prompt(&self, text: impl Into<String>) -> Sent {
         Sent::Suggested(PromptSent { text: text.into(), attachments: Vec::new(), after: self.list.entries().last().map(|(id, _)| *id) })
-    }
-
-    /// The predicted prompt the button sends now: the one it shows, while
-    /// no prompt of the zone's is on its way or being sent.
-    pub fn suggestion_to_send(&self) -> Option<String> {
-        self.suggestion().filter(|_| !self.in_flight() && self.sending().is_none()).map(str::to_string)
     }
 
     /// A request went out as `request`.
@@ -452,7 +458,7 @@ impl ChatModel {
             Sent::SetTitle => Replied::Nothing,
             // The plan stays, and the notice line says why.
             Sent::DismissPlan => Replied::PlanRefused(format!("{PLAN_NOT_DISMISSED}: {text}")),
-            Sent::Clear | Sent::Rewind { .. } | Sent::Fork | Sent::Tidy(_) => {
+            Sent::Clear | Sent::Rewind { .. } | Sent::Fork | Sent::SendNow | Sent::Tidy(_) => {
                 self.answered(sent, Err(ReplyError::Failed(text.into())))
             }
             // A watch with the link down is sent again after the
@@ -523,6 +529,9 @@ impl ChatModel {
             // offers Rewind again once the session runs; nothing was
             // forked either.
             Sent::Rewind { .. } | Sent::Fork => Replied::Nothing,
+            // The message stays queued, which says it plainly; the press
+            // can be made again once the session runs.
+            Sent::SendNow => Replied::Nothing,
             // No subagent shows before the session runs, and none has a
             // request, a task or a goal to act on.
             Sent::Watch(_) | Sent::ThreadFetch(_) | Sent::AnswerIn | Sent::StopTask { .. } | Sent::Goal(_) => Replied::Nothing,
@@ -596,6 +605,10 @@ impl ChatModel {
                 self.ledger.set_uncertain(sent, true);
                 return Replied::Nothing;
             }
+            // The core may have sent the message: the replay shows the
+            // slot as it is, or the message in the log (OpenSpec change
+            // `agents-prompt-ghost-text-send-now`, decision 8).
+            (Sent::SendNow, Err(ReplyError::Unanswered(_))) => return Replied::Nothing,
             (sent, outcome) => (sent, outcome.map_err(|why| why.text().to_string())),
         };
         match outcome {
@@ -768,6 +781,10 @@ impl ChatModel {
             // `OK` answers none.
             (Sent::Fork, Ok(())) => Replied::Nothing,
             (Sent::Fork, Err(why)) => Replied::ForkRefused(super::points::fork_refused(&why)),
+            // The slot's `Sending` came as an event before this `OK`, or
+            // comes after it; the answer adds nothing.
+            (Sent::SendNow, Ok(())) => Replied::Nothing,
+            (Sent::SendNow, Err(why)) => Replied::SendNowRefused(super::queue::send_now_refused(&why)),
             (Sent::Tidy(tidy), outcome) => Replied::Tidied(tidy, outcome.map_err(|why| without_session(&why).to_string())),
             // The page came before the `OK`; an end of a watch answers
             // nothing more.
@@ -1152,17 +1169,13 @@ mod tests {
 
     // --- OpenSpec change `agents-air-extensions` -------------------------
 
-    /// Decision 8: the predicted prompt goes while nothing else is on its
-    /// way; its answer never touches the draft, and a refusal shows beside
-    /// the input.
+    /// A prompt the zone sends on its own (a `/rename`'s) leaves the draft:
+    /// its answer never touches it, and a refusal shows beside the input.
     #[test]
     fn a_suggested_prompt_leaves_the_draft_and_shows_a_refusal() {
         let mut zone = Zone::ready();
-        zone.feed(&[Event::Suggested { text: Some("Run the tests".into()) }]);
-        assert_eq!(zone.model.suggestion_to_send().as_deref(), Some("Run the tests"));
         let sent = zone.model.suggested_prompt("Run the tests");
         zone.model.sent(3, sent);
-        assert_eq!(zone.model.suggestion_to_send(), None, "one at a time");
         assert_eq!(zone.model.replied(3, Ok(())), Replied::Nothing, "the draft stays");
         assert_eq!(zone.model.refusal(), None);
         zone.model.sent(4, zone.model.suggested_prompt("Run the tests"));

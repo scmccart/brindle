@@ -135,6 +135,17 @@ impl AgentLink {
         self.0.unqueue()
     }
 
+    /// Gives the waiting prompt to the agent now (`AGENT_SEND_NOW`), as
+    /// [`AgentLink::prompt`]; never to a core that doesn't offer it.
+    pub fn send_now(&self) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.send_now()
+    }
+
+    /// Whether the session's core takes `AGENT_SEND_NOW`.
+    pub fn offers_send_now(&self) -> bool {
+        self.0.offers_send_now()
+    }
+
     /// Answers the permission request in entry `entry` (`None`: cancelled),
     /// as [`AgentLink::prompt`].
     pub fn answer(&self, entry: u64, option: Option<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
@@ -380,6 +391,14 @@ impl AgentLink {
     }
 
     pub fn unqueue(&self) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn send_now(&self) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn offers_send_now(&self) -> bool {
         match *self {}
     }
 

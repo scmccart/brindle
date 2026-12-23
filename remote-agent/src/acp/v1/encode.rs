@@ -20,7 +20,10 @@
 //! `session.cursors` ([`SESSION`]) and declares AIR's `sessionIndex` and
 //! `sessionRewind`, and writes AIR's `_session/rewind`, `_session/archive`,
 //! `_session/unarchive` and `_session/rename`, ACP's `session/fork`, and
-//! `session/list`'s index `_meta`. Every string goes through
+//! `session/list`'s index `_meta`. Since
+//! `agents-prompt-ghost-text-send-now` it writes the adapters'
+//! `_session/steering`, only to an agent whose `initialize` answer offers
+//! it. Every string goes through
 //! JSON's own escaping, so no line holds a raw newline, and a request id
 //! from the agent is echoed as it was sent.
 
@@ -116,18 +119,23 @@ pub fn encode(request: Request<'_>) -> Vec<u8> {
             );
             call(id, method, &params)
         }
-        Request::Prompt { id, session, parts } => {
-            let blocks: Vec<String> = parts.iter().map(|part| block(*part)).collect();
-            call(
-                id,
-                "session/prompt",
-                &format!(
-                    r#"{{"sessionId":{},"prompt":[{}]}}"#,
-                    quote(session),
-                    blocks.join(",")
-                ),
-            )
-        }
+        Request::Prompt { id, session, parts } => call(
+            id,
+            "session/prompt",
+            &format!(r#"{{"sessionId":{},"prompt":[{}]}}"#, quote(session), blocks(parts)),
+        ),
+        // The adapters' extension (`agents-prompt-ghost-text-send-now`),
+        // always with the opt-in, so the agent never starts a turn of its
+        // own for it.
+        Request::Steer { id, session, parts } => call(
+            id,
+            "_session/steering",
+            &format!(
+                r#"{{"sessionId":{},"prompt":[{}],"_meta":{{"steering":{{"idleBehavior":"promptRequired"}}}}}}"#,
+                quote(session),
+                blocks(parts)
+            ),
+        ),
         Request::List {
             id,
             cwd,
@@ -300,6 +308,12 @@ pub fn encode(request: Request<'_>) -> Vec<u8> {
             ))
         }
     }
+}
+
+/// `parts` as the content blocks of a `prompt` array.
+fn blocks(parts: &[PromptPart<'_>]) -> String {
+    let blocks: Vec<String> = parts.iter().map(|part| block(*part)).collect();
+    blocks.join(",")
 }
 
 /// A terminal request's refusal as its JSON-RPC code and message: `-32602`
@@ -571,6 +585,52 @@ mod tests {
         let request: agent_client_protocol_schema::v1::PromptRequest =
             serde_json::from_value(value["params"].clone()).unwrap();
         assert_eq!(request.prompt.len(), 3);
+    }
+
+    /// OpenSpec change `agents-prompt-ghost-text-send-now`, task 2.1: a
+    /// message for the running turn carries a prompt's content blocks and
+    /// the opt-in that keeps the agent from starting a turn, and Brindle
+    /// writes each captured steer as the capture script did.
+    #[test]
+    fn a_steer_carries_a_prompts_blocks_and_is_written_as_captured() {
+        let parts = [
+            PromptPart::Text("a \"b\""),
+            PromptPart::Image { kind: brindle_transcript::ImageType::Png, data: "iVBORw0K" },
+            PromptPart::Link { uri: "file:///a", name: "a" },
+        ];
+        let line = text(encode(Request::Steer { id: 4, session: "s\"1", parts: &parts }));
+        assert!(line.ends_with('\n') && line.matches('\n').count() == 1);
+        let steer: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let prompt: serde_json::Value =
+            serde_json::from_str(&text(encode(Request::Prompt { id: 4, session: "s\"1", parts: &parts }))).unwrap();
+        assert_eq!(steer["method"], "_session/steering");
+        assert_eq!(steer["params"]["sessionId"], "s\"1");
+        assert_eq!(steer["params"]["prompt"], prompt["params"]["prompt"]);
+        assert_eq!(steer["params"]["_meta"], serde_json::json!({"steering": {"idleBehavior": "promptRequired"}}));
+
+        let mut checked = 0;
+        for bytes in [
+            &include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.119.2-steering.log")[..],
+            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.119.2-steering-permission.log"),
+            include_bytes!("../../../tests/fixtures/acp/codex-acp-2.17.0-steering.log"),
+            include_bytes!("../../../tests/fixtures/acp/copilot-1.0.129-steering.log"),
+        ] {
+            for line in std::str::from_utf8(bytes).unwrap_or_default().lines() {
+                let Some(line) = line.strip_prefix("c>a\t").filter(|line| line.contains("_session/steering")) else {
+                    continue;
+                };
+                let sent: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+                let words = sent["params"]["prompt"][0]["text"].as_str().unwrap_or_default();
+                let written = encode(Request::Steer {
+                    id: sent["id"].as_u64().unwrap_or_default(),
+                    session: sent["params"]["sessionId"].as_str().unwrap_or_default(),
+                    parts: &[PromptPart::Text(words)],
+                });
+                assert_eq!(serde_json::from_slice::<serde_json::Value>(&written).unwrap_or_default(), sent);
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 6);
     }
 
     /// OpenSpec change `agents-prompt-images`, task 2.3: an image is v1's

@@ -218,6 +218,7 @@ impl<L: EventLoop> Core<L> {
                 quota: policy::offers_quota(protocol),
                 git: policy::offers_git(protocol),
                 home: policy::home_said(protocol, home, platform::pty::PATH_STYLE),
+                send_now: policy::offers_send_now(protocol),
             }),
         );
         let ClientOptions {
@@ -397,6 +398,9 @@ impl<L: EventLoop> Core<L> {
             }
             ToCore::AgentResend(request) => {
                 self.client_agent_command(client, AgentCommand::resend(request))
+            }
+            ToCore::AgentSendNow(request) => {
+                self.client_agent_command(client, AgentCommand::send_now(request))
             }
             ToCore::AgentRestart(restart) => self.client_agent_restart(client, restart),
             ToCore::AgentLogin(login) => {

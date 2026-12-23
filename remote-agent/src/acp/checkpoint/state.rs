@@ -7,7 +7,7 @@ use brindle_remote_protocol::serde_json::{self, Map, Value, json};
 use brindle_term_core::shell_integration::PathStyle;
 use brindle_transcript::{
     Attachment, Continuation, Conversation, Entry, EntryId, Event, ITEM_LIMIT, LoginMethod,
-    MAX_OPTIONS, MAX_PATH, Plan, ReplayRef, TEXT_CHUNK, ThreadId, ToolItem, Transcript,
+    MAX_OPTIONS, MAX_PATH, Plan, ReplayRef, SendingHow, Slot as QueueSlot, TEXT_CHUNK, ThreadId, ToolItem, Transcript,
 };
 
 use crate::agent_files::Source;
@@ -736,9 +736,9 @@ fn login_value(phase: &str, login: &Login) -> Value {
     }
 }
 
-/// The phase's greeting; `retitle` is left out when false
-/// (`agents-session-info`, decision 11), so a greeting that offers no
-/// title encodes as before the change.
+/// The phase's greeting; `retitle` (`agents-session-info`, decision 11) and
+/// `steering` (`agents-prompt-ghost-text-send-now`) are left out when
+/// false, so a greeting that offers neither encodes as before them.
 fn greeting_value(phase: &str, greeting: &Greeting) -> Value {
     let mut value = json!({
         "phase": phase,
@@ -748,6 +748,9 @@ fn greeting_value(phase: &str, greeting: &Greeting) -> Value {
     });
     if greeting.retitle {
         value["retitle"] = json!(true);
+    }
+    if greeting.steering {
+        value["steering"] = json!(true);
     }
     value
 }
@@ -784,6 +787,10 @@ fn purpose_name(purpose: &Purpose) -> Option<&'static str> {
     Some(match purpose {
         Purpose::NewSession => "new_session",
         Purpose::Prompt => "prompt",
+        // The slot's message waits on it (`agents-prompt-ghost-text-send-now`,
+        // decision 6), and starts no turn once the person stopped it.
+        Purpose::Steer { stopped: false } => "steer",
+        Purpose::Steer { stopped: true } => "steer_stopped",
         Purpose::Resume => "resume",
         Purpose::Load => "load",
         Purpose::Authenticate => "authenticate",
@@ -829,6 +836,7 @@ fn rpc_value(rpc: &Rpc) -> Value {
                 Purpose::Rewind { entry, .. } => json!([id, name, entry.0]),
                 Purpose::NewSession
                 | Purpose::Prompt
+                | Purpose::Steer { .. }
                 | Purpose::Resume
                 | Purpose::Load
                 | Purpose::Authenticate
@@ -1236,6 +1244,14 @@ pub(super) fn restore(
         {
             return Err(Unreadable::Entry { name: "rewind", entry: *entry });
         }
+    }
+    // A message is being given to the running turn exactly while the answer
+    // about it is awaited, once (`agents-prompt-ghost-text-send-now`,
+    // decision 6): otherwise nothing would ever settle the slot, or an
+    // answer would settle another prompt.
+    let steers = rpc.outgoing().values().filter(|purpose| matches!(purpose, Purpose::Steer { .. })).count();
+    if steers != usize::from(matches!(transcript.slot(), QueueSlot::Sending { how: SendingHow::Steering, .. })) {
+        return Err(Unreadable::Field { name: "steer" });
     }
     let pending_clear = flag("pending_clear")?;
     let (files_source, files_home) = restore_files(state)?;
@@ -1900,15 +1916,16 @@ fn restore_login(phase: &Map<String, Value>) -> Result<Login, Unreadable> {
 /// What `initialize` said; a state without `continuation` predates it, and
 /// its agent offers nothing.
 fn restore_greeting(phase: &Map<String, Value>) -> Result<Greeting, Unreadable> {
-    let retitle = match phase.get("retitle") {
-        None => false,
-        Some(value) => value.as_bool().ok_or(Unreadable::Field { name: "retitle" })?,
+    let flag = |name: &'static str| match phase.get(name) {
+        None => Ok(false),
+        Some(value) => value.as_bool().ok_or(Unreadable::Field { name }),
     };
     Ok(Greeting {
         name: optional_text(phase, "name")?,
         version: optional_text(phase, "version")?,
         continuation: restore_continuation(phase.get("continuation"))?,
-        retitle,
+        retitle: flag("retitle")?,
+        steering: flag("steering")?,
     })
 }
 
@@ -2097,6 +2114,8 @@ fn restore_rpc(parts: &Map<String, Value>) -> Result<Rpc, Unreadable> {
         let purpose = match (purpose.as_str(), entry) {
             (Some("new_session"), None) => Purpose::NewSession,
             (Some("prompt"), None) => Purpose::Prompt,
+            (Some("steer"), None) => Purpose::Steer { stopped: false },
+            (Some("steer_stopped"), None) => Purpose::Steer { stopped: true },
             (Some("resume"), None) => Purpose::Resume,
             (Some("load"), None) => Purpose::Load,
             (Some("authenticate"), None) => Purpose::Authenticate,
@@ -2352,6 +2371,7 @@ mod tests {
             version: version.map(Into::into),
             continuation,
             retitle: false,
+            steering: false,
         }
     }
 
@@ -3794,6 +3814,43 @@ mod tests {
         }));
         assert_eq!(out.reply, Some(Ok(())));
         assert_eq!(sent(&out.stdin)[0]["method"], "session/set_title");
+    }
+
+    /// OpenSpec change `agents-prompt-ghost-text-send-now`, decision 8:
+    /// whether the agent takes steering is kept in a phase's greeting and in
+    /// the log's ready state, so a core restart keeps it, and is left out of
+    /// both when it doesn't.
+    #[test]
+    fn a_greeting_that_takes_steering_is_kept_in_its_phase_and_its_ready_state() {
+        let start = |steering: bool| {
+            let mut agent = Agent::new();
+            agent.spawned();
+            let mut answer = json!({"protocolVersion": 1, "agentInfo": {"name": "fake", "version": "1.0"},
+                "authMethods": auth_methods()});
+            if steering {
+                answer["_meta"] = json!({"steering": {"supported": true}});
+            }
+            agent.feed(&result(1, answer));
+            agent.feed(&auth_error(2, "Authentication required"));
+            agent
+        };
+        let plain = start(false);
+        let (state, _) = state_of(&encode(&plain.s).expect("it fits").bytes);
+        assert!(state["phase"].get("steering").is_none());
+        let mut agent = start(true);
+        assert!(matches!(&agent.s.phase, Phase::LoginRequired(login) if login.greeting.steering));
+        let (state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert_eq!(state["phase"]["steering"], true);
+        assert_eq!(agent.round_trip(), agent.s);
+        let mut bad = state.clone();
+        bad["phase"]["steering"] = json!("yes");
+        assert_eq!(decode(&rebuild(&bad, &partial), agent.now), Err(Unreadable::Field { name: "steering" }));
+        // Ready, it is the log's.
+        agent.step(Input::Authenticated);
+        agent.feed(&result(3, json!({"sessionId": "s1"})));
+        let steers = |session: &AgentSession| matches!(session.transcript().agent(), AgentState::Ready { steering: true, .. });
+        assert!(steers(&agent.s), "{:?}", agent.s.transcript.agent());
+        assert!(steers(&agent.round_trip()));
     }
 
     #[test]

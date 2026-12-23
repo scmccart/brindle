@@ -12,14 +12,16 @@
 //! app, the way Brindle's `--action` and `--dump-screen-after` hooks do:
 //! key presses go through `Window::dispatch_keystroke` (gpui's own key
 //! dispatch, bindings and all), and the state is read back from the
-//! components' entities and focus handles. Key releases and pointer presses
-//! have no such hook (`Window::dispatch_event` returns a type private to
-//! gpui), so on Windows they are posted as `WM_KEYUP` and mouse messages to
-//! the gallery's own window, at the bounds the components painted: messages
-//! to one window, not input to the desktop (the rule Brindle's e2e probes
-//! follow). Where a check is about what is drawn (the focus ring), the
-//! gallery renders its own window with `PrintWindow`, also on Windows only.
-//! Elsewhere those checks are skipped. It prints one `ok NAME`,
+//! components' entities and focus handles. Key releases and pointer events
+//! go through `Window::dispatch_event`, which hands a `PlatformInput` to
+//! this window's own handlers, at the bounds the components painted: input
+//! to one window of this process, never to the desktop (the rule Brindle's
+//! e2e probes follow). Where a check is about what is drawn (the focus
+//! ring), the gallery reads its own window's pixels: `PrintWindow` on
+//! Windows, the X server on Linux (`x11.rs`, so run under
+//! `scripts/with-xvfb`). Where there is nothing to read from (a Wayland
+//! session, no `DISPLAY`) those checks skip, or fail when
+//! `BRINDLE_TEST_REQUIRE` lists `gallery-pixels`. It prints one `ok NAME`,
 //! `FAIL NAME: why` or `SKIP NAME: why` line per check and exits non-zero
 //! when any check failed or the app panicked.
 
@@ -31,6 +33,8 @@ mod nav;
 mod pages;
 mod registry;
 mod state;
+#[cfg(target_os = "linux")]
+mod x11;
 
 use catalogue::*;
 use nav::*;
@@ -82,7 +86,7 @@ use std::sync::Arc;
 use gpui::{
     App, Bounds, ClickEvent, Context, DismissEvent, Div, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable, Hsla,
-    MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Subscription, TitlebarOptions, Window, WindowBounds,
+    Pixels, Point, ScrollHandle, SharedString, Subscription, TitlebarOptions, Window, WindowBounds,
     WindowOptions, div, prelude::*, px, rems, rgb, size,
 };
 
@@ -93,6 +97,8 @@ const LAYOUT_NARROW: f32 = 240.;
 
 /// The narrow prompt input's reason, an agent zone's while it connects.
 const LAYOUT_REASON: &str = "connecting to the terminal server";
+/// The prediction the page's second prompt input shows as ghost text.
+const GHOST_DEMO: &str = "Run the tests and commit";
 
 /// An 8×8 PNG, a red and green gradient on blue: the image attachment's
 /// picture in the prompt input's row.
@@ -124,7 +130,7 @@ fn main() {
         check::install_guards();
     }
     // A title of its own per check run, which is how the checks find the
-    // window to post messages to.
+    // window to read the pixels of.
     let title: SharedString =
         if check { format!("brindle-ui gallery --check {}", std::process::id()).into() } else { "brindle-ui gallery".into() };
     gpui_platform::application().run(move |cx: &mut App| {
@@ -391,6 +397,9 @@ impl Gallery {
         let full_prompt = cx.new(|cx| {
             let mut prompt = PromptInput::new(cx);
             prompt.set_placeholder("Ask anything…", cx);
+            // The agent's predicted next prompt, as faded text with its key
+            // (G39).
+            prompt.set_ghost(Some(GHOST_DEMO.into()), cx);
             prompt.set_context(
                 Some(ContextValues {
                     trigger: "85% context".into(),
@@ -491,6 +500,7 @@ impl Gallery {
                     PromptInputEvent::Stop => "stop".to_string(),
                     PromptInputEvent::RemoveQueued => "remove".to_string(),
                     PromptInputEvent::ResendQueued => "resend".to_string(),
+                    PromptInputEvent::SendNow => "send-now".to_string(),
                     PromptInputEvent::Action(_) => "action".to_string(),
                     PromptInputEvent::FooterChoice { item, choice } => format!("footer-choice:{item}={choice}"),
                     PromptInputEvent::SuggestionKey(key) => format!("suggestion-key:{key:?}"),
@@ -553,6 +563,7 @@ impl Gallery {
             prompt,
             full_prompt,
             narrow_prompts,
+            table_narrow: pages::TABLE_NARROW,
             prompt_log: Vec::new(),
             thought_open: false,
             sidebar: SidebarState::default(),

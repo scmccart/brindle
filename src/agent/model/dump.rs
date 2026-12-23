@@ -12,7 +12,8 @@ use crate::agent::transcript::{AgentTurn, FieldKind, QuestionOutcome};
 use brindle_term_core::status::State;
 use crate::links::Plan;
 
-use super::{ChatModel, Shown, ZoneSheet};
+use super::{ChatModel, Removal, SendNowHow, Shown, ZoneSheet};
+use crate::agent::transcript::SendingHow;
 use super::list::ChatList;
 use crate::agent::transcript::{ChildEnd, ChildLog, ChildState};
 use super::attach::{AttachedState, Draft};
@@ -665,6 +666,29 @@ impl ChatModel {
             QueueRow::None => {}
             QueueRow::Waiting { text, attachments } => {
                 out.push_str(&format!("--- queued waiting{} {:?}\n", counted(*attachments), text.as_ref()));
+                // What Send now would do, on a line of its own while its
+                // button shows.
+                match self.send_now_offer() {
+                    Some(SendNowHow::Steer) => out.push_str("--- send-now how=steer\n"),
+                    Some(SendNowHow::Stop) => out.push_str("--- send-now how=stop\n"),
+                    None => {}
+                }
+            }
+            QueueRow::Sending { text, attachments, how, removal } => {
+                let how = match how {
+                    SendingHow::Steering => "steering",
+                    SendingHow::Stopping => "stopping",
+                };
+                let remove = match removal {
+                    Removal::No => "no",
+                    Removal::Remove => "remove",
+                    Removal::Discard => "discard",
+                };
+                out.push_str(&format!(
+                    "--- queued sending how={how} remove={remove}{} {:?}\n",
+                    counted(*attachments),
+                    text.as_ref()
+                ));
             }
             QueueRow::Held { text, attachments, reason, resend, .. } => {
                 let resend = match resend {
@@ -1068,14 +1092,17 @@ impl ChatModel {
             // Its point's uses, only when it has one (OpenSpec change
             // `agents-air-session-management`, decision 10), so a line
             // without reads as before.
-            Entry::User { text, attachments, point } => {
+            Entry::User { text, attachments, point, steered } => {
                 let attachments =
                     if attachments.is_empty() { String::new() } else { format!(" attachments={}", attachments.len()) };
                 let point = point.as_ref().map(|point| format!(" point={}", super::points::point_word(point.uses))).unwrap_or_default();
                 // `open=yes` while the zone's sheet shows the whole message
                 // (OpenSpec change `agents-user-bubble-one-part`).
                 let open = if self.sheet == (ZoneSheet::Message { entry: id }) { " open=yes" } else { "" };
-                format!("user{attachments}{point}{open} {text:?}")
+                // Given to a turn already running (OpenSpec change
+                // `agents-prompt-ghost-text-send-now`, decision 9).
+                let steered = if *steered { " steered=yes" } else { "" };
+                format!("user{attachments}{point}{steered}{open} {text:?}")
             }
             // Its phase, and for a commentary step whether its sheet shows
             // (`agents-air-codex`); an unphased message as before.

@@ -195,8 +195,8 @@ fn the_agents_quota_fills_the_context_card_and_a_refused_turn_says_so() {
     let dump = real.until(&["turn=failed", "limit-failure=", "--- queued held reason=failed"]);
     assert!(dump.contains(" limit-failure=\"Usage limit reached (5h) \u{b7} resets 2h\""), "{dump}");
     let queued = real.cx.update(|_, cx| view.read(cx).prompt.read(cx).queued().cloned());
-    let Some(Queued::Held { reason, .. }) = queued else { panic!("a held row: {queued:?}") };
-    assert_eq!(reason.as_ref(), "Usage limit reached (5h) \u{b7} resets 2h");
+    let Some(Queued::Held { why, .. }) = queued else { panic!("a held row: {queued:?}") };
+    assert_eq!(why, brindle_ui::HeldWhy::NotSent("Usage limit reached (5h) \u{b7} resets 2h".into()));
     real.stop();
 }
 

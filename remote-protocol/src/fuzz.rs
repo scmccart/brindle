@@ -361,6 +361,13 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
         ));
         cases.push((client::MSG_AGENT_UNQUEUE, format!(r#"{{"req":{value},"session":1}}"#)));
         cases.push((client::MSG_AGENT_RESEND, format!(r#"{{"req":1,"session":{value}}}"#)));
+        // Sending a waiting prompt now (`agents-prompt-ghost-text-send-now`).
+        cases.push((client::MSG_AGENT_SEND_NOW, format!(r#"{{"req":{value},"session":1}}"#)));
+        cases.push((client::MSG_AGENT_SEND_NOW, format!(r#"{{"req":1,"session":{value}}}"#)));
+        cases.push((
+            client::MSG_WELCOME,
+            format!(r#"{{"protocol":4,"core_version":"v","pid":1,"send_now":{value}}}"#),
+        ));
         cases.push((
             client::MSG_SPAWN_AGENT,
             format!(r#"{{"req":1,"command":"a","conversation":{value}}}"#),

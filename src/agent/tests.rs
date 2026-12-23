@@ -81,6 +81,45 @@ fn clear_sends_once_its_restart_is_built_when_idle_and_asks_the_window_when_busy
     assert!(matches!(zone.take_calls().as_slice(), [Call::Clear(Some(_))]));
 }
 
+/// `agents-prompt-ghost-text-send-now` 4.3: `Send now` sends
+/// `AGENT_SEND_NOW` once for a waiting message while a turn runs and the
+/// core offers it; a press with nothing waiting, or one the core refuses,
+/// goes to the notice line, and a second press with the request out does
+/// nothing.
+#[test]
+fn send_now_asks_the_core_once_and_its_refusals_go_to_the_notice_line() {
+    let mut cx = app();
+    let mut zone = Zone::new(None, &mut cx);
+    let mut refused = cx.events::<OptionRefused, _>(&zone.agent);
+    zone.send_nows.set(true);
+    zone.feed(&[ready(), added(1, user("go")), Event::Turn { state: TurnState::Working }]);
+    settle(&cx);
+    // Nothing waits: the notice line says so, and nothing is sent.
+    zone.agent.update(&mut cx, |agent, cx| agent.send_now(cx));
+    assert_eq!(drained(&mut refused), [OptionRefused("nothing is queued".into())]);
+    assert!(zone.take_calls().is_empty());
+
+    zone.feed(&[Event::Queue { slot: Slot::waiting("next") }]);
+    settle(&cx);
+    zone.agent.update(&mut cx, |agent, cx| agent.send_now(cx));
+    zone.agent.update(&mut cx, |agent, cx| agent.send_now(cx));
+    assert_eq!(zone.take_calls(), [Call::SendNow], "once: the second press finds the request out");
+    assert!(drained(&mut refused).is_empty());
+    // The core's refusal is the notice line's, and the button is back.
+    zone.sink.reply(zone.last_request(), Err("session 7: the agent is busy".into()));
+    settle(&cx);
+    assert_eq!(drained(&mut refused), [OptionRefused("the message wasn't sent now: the agent is busy".into())]);
+    zone.agent.read_with(&cx, |agent, _| assert!(agent.model().send_now_offer().is_some()));
+
+    // A core that doesn't take the request: no button, and the palette's
+    // press sends nothing and says so.
+    zone.send_nows.set(false);
+    zone.agent.update(&mut cx, |agent, cx| agent.send_now(cx));
+    assert!(zone.take_calls().is_empty());
+    assert_eq!(drained(&mut refused), [OptionRefused("this server can't send a queued message during a turn".into())]);
+    zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().send_now_offer(), None));
+}
+
 /// `windows-env-from-registry` review S1, `agent-zones` "When /clear is
 /// available", scenario "Twice": a `/clear` is under way as soon as it is
 /// chosen, though its restart waits for the base environment, so a second
