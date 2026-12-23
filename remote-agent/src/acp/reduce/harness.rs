@@ -138,6 +138,19 @@ impl Agent {
         agent
     }
 
+    /// Ready in ACP session `s1` as Antigravity, by the name it gives
+    /// `initialize`.
+    pub(super) fn antigravity() -> Self {
+        let mut agent = Self::new();
+        agent.spawned();
+        agent.feed(&result(
+            1,
+            json!({"protocolVersion": 1, "agentInfo": {"name": "Antigravity ACP Server", "version": "1.5.17"}}),
+        ));
+        agent.feed(&result(2, json!({"sessionId": "s1"})));
+        agent
+    }
+
     /// One step, then `Input::Joined` when the stdout fed answered the
     /// process's greeting.
     pub(super) fn step(&mut self, input: Input<'_>) -> Output {
