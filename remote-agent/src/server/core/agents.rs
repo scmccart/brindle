@@ -1275,7 +1275,7 @@ impl<L: EventLoop> Core<L> {
                 .or(session_cwd)
                 .filter(|_| !clear.command.is_empty())
                 .map(|cwd| LoginRestart {
-                    restart: clear.restart(billing),
+                    restart: clear.restart(billing, false),
                     cwd,
                 });
         }

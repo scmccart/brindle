@@ -1174,7 +1174,7 @@ fn brindle_ui_does_no_io_of_its_own() {
 /// process R6: the protocols' message modules are codecs and nothing else.
 #[test]
 fn the_wire_modules_do_no_io() {
-    let files: Vec<PathBuf> = ["client", "holder", "wire", "version", "relay", "fuzz"]
+    let files: Vec<PathBuf> = ["client", "holder", "wire", "version", "relay", "tools", "fuzz"]
         .iter()
         .map(|module| PathBuf::from(format!("remote-protocol/src/{module}.rs")))
         .collect();

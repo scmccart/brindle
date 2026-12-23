@@ -6,7 +6,8 @@
 //! (client ↔ core, protocols 1–3) and [`holder`] (core ↔ holder, H1).
 //! [`relay`] adds the frames of the link between Brindle and a
 //! `brindle-remote relay`, which pipes the client protocol, after the
-//! [`FRAME_STREAM_MARKER`].
+//! [`FRAME_STREAM_MARKER`]. [`tools`] is what Brindle's MCP server says to
+//! the core, on the socket or pipe that clients use.
 
 // railway R3, types R2: no `_ =>` on one of Brindle's own enums. railway R5,
 // R9: a decoder never panics on bytes from outside, and non-test code has no
@@ -45,6 +46,7 @@ pub mod relay;
 #[cfg(unix)]
 pub mod scope;
 pub mod server_dir;
+pub mod tools;
 pub mod upgrade;
 pub mod version;
 #[cfg(windows)]

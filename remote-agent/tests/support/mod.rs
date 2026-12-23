@@ -1952,6 +1952,7 @@ impl TestClient {
             suggestions: client::Suggestions::On,
             alone: false,
             billing: client::BillingSetting::Auto,
+            tools: false,
         }));
         self.agent_reply(req)
     }
@@ -2635,6 +2636,7 @@ pub fn client_agent(script: &Path) -> client::SpawnAgent {
         suggestions: client::Suggestions::On,
         alone: false,
         billing: client::BillingSetting::Auto,
+        tools: false,
     }
 }
 

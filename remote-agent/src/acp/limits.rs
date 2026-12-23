@@ -131,6 +131,7 @@ use brindle_remote_protocol::MAX_FRAME_PAYLOAD_SIZE;
 use brindle_remote_protocol::client::{AGENT_PAGE_ENVELOPE, TRANSCRIPT_ENVELOPE};
 use brindle_remote_protocol::holder::MAX_CHECKPOINT_LEN;
 use brindle_remote_protocol::client::{MAX_STARTING_OPTIONS, MAX_STARTING_TEXT};
+use brindle_remote_protocol::tools::{MAX_SEND_CAPTION, MAX_SEND_FILES, MAX_SEND_PATH};
 use brindle_transcript::{
     ENTRY_FRAMING, IMAGE_LIMIT, ITEM_LIMIT, LEAST_CUT, LIST_LIMIT, MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, MAX_EVENT,
     MAX_ITEMS, MAX_LIST_PAGES, MAX_LOCATIONS, MAX_OPTIONS, MAX_PATH, MAX_PLAN_ITEMS, PLAN_ITEM_TEXT,
@@ -809,6 +810,11 @@ const _: () = assert!(COMPACTION_EVENT <= MAX_EVENT);
 const _: () = assert!(SUGGESTED_EVENT <= MAX_EVENT);
 // Sent files are one event, and far under the largest entry (I2).
 const _: () = assert!(SENT_EVENT <= MAX_EVENT && SENT_EVENT <= LARGEST_ENTRY);
+// What the tool protocol lets through is what an entry holds: the two
+// crates can't name each other.
+const _: () = assert!(
+    MAX_SEND_FILES == MAX_SENT_FILES && MAX_SEND_PATH == MAX_PATH && MAX_SEND_CAPTION == MAX_SENT_CAPTION
+);
 const _: () = assert!(CHILD_EVENT <= MAX_EVENT);
 const _: () = assert!(TASK_EVENT <= MAX_EVENT);
 const _: () = assert!(TASK_REMOVED_EVENT <= MAX_EVENT);

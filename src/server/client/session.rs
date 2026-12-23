@@ -2301,6 +2301,7 @@ mod tests {
             suggestions: client::Suggestions::Off,
             alone: true,
             billing: client::BillingSetting::Api,
+            tools: false,
         };
         assert_eq!(recv(&agent.core), ToCore::AgentRestart(sent));
         let ready = |log: &Transcript| matches!(log.agent(), AgentState::Ready { .. }) && log.entries().count() == 1;

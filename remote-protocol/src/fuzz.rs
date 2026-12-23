@@ -8,7 +8,7 @@ use std::io;
 use std::time::{Duration, SystemTime};
 
 use crate::{
-    FRAME_STREAM_MARKER, Frame, MAX_PREAMBLE_NOISE, client, holder, relay, server_dir, upgrade,
+    FRAME_STREAM_MARKER, Frame, MAX_PREAMBLE_NOISE, client, holder, relay, server_dir, tools, upgrade,
 };
 
 pub(crate) struct XorShift(u64);
@@ -51,6 +51,8 @@ fn decoders() -> Vec<Decoder> {
         ("relay::RelayMessage", |f| {
             relay::RelayMessage::decode(f).map(drop)
         }),
+        ("tools::ToolToCore", |f| tools::ToolToCore::decode(f).map(drop)),
+        ("tools::CoreToTool", |f| tools::CoreToTool::decode(f).map(drop)),
     ]
 }
 
@@ -81,6 +83,8 @@ fn seeds() -> Vec<Frame> {
             .iter()
             .map(|m| m.encode().unwrap()),
     );
+    frames.extend(tools::samples::to_core().iter().map(|m| m.encode().unwrap()));
+    frames.extend(tools::samples::to_tool().iter().map(|m| m.encode().unwrap()));
     frames
 }
 

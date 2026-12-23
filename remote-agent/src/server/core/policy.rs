@@ -3010,6 +3010,7 @@ mod tests {
                     suggestions: Default::default(),
                     alone: false,
                     billing: Default::default(),
+                    tools: false,
                 },
                 cwd: "/w".into(),
             },

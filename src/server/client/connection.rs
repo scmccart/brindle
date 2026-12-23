@@ -1791,6 +1791,9 @@ impl Connection {
                 suggestions: wire_suggestions(suggestions),
                 alone,
                 billing: wire_billing(billing),
+                // The profile's `brindle_tools` once it exists
+                // (`agents-mcp-server`, task 5.1).
+                tools: false,
             };
             (Waiting::Spawn { sink, reply }, Some(ToCore::SpawnAgent(spawn)))
         })?;
@@ -3805,7 +3808,9 @@ impl Running {
         let AgentRestartRequest { command, args, env, terminals, suggestions, alone, billing } = request;
         let suggestions = wire_suggestions(suggestions);
         let billing = wire_billing(billing);
-        self.agent_request(|req| ToCore::AgentRestart(AgentRestart { req, session, command, args, env, terminals, suggestions, alone, billing }))
+        // As a spawn's (`agents-mcp-server`, task 5.1).
+        let tools = false;
+        self.agent_request(|req| ToCore::AgentRestart(AgentRestart { req, session, command, args, env, terminals, suggestions, alone, billing, tools }))
     }
 
     /// Starts a new conversation with the running agent (`AGENT_CLEAR`,
@@ -4827,7 +4832,7 @@ mod tests {
             ..SpawnAgent::default()
         });
         let restart =
-            ToCore::AgentRestart(AgentRestart { req: 6, session: 9, command: "agy".into(), args: Vec::new(), env: own.clone(), terminals: true, suggestions: client::Suggestions::On, alone: false, billing: Default::default() });
+            ToCore::AgentRestart(AgentRestart { req: 6, session: 9, command: "agy".into(), args: Vec::new(), env: own.clone(), terminals: true, suggestions: client::Suggestions::On, alone: false, billing: Default::default(), tools: false });
         assert_eq!(env_of(frame(&restart, None)), own);
         let started = env_of(frame(&agent, Some(&endpoint)));
         assert_eq!((started["PATH"].as_str(), started["MODEL"].as_str()), ("/home/u/.local/bin:/usr/bin", "small"));

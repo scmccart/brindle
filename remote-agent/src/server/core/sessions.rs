@@ -935,6 +935,7 @@ impl<L: EventLoop> Core<L> {
                         suggestions: spawn.suggestions,
                         alone: spawn.alone,
                         billing: spawn.billing,
+                        tools: spawn.tools,
                     };
                     agent.start = Some(LoginRestart { restart, cwd: cwd.clone() });
                 }
@@ -2423,6 +2424,7 @@ mod tests {
                     suggestions: Default::default(),
                     alone: false,
                     billing: Default::default(),
+                    tools: false,
                 },
                 cwd: "/w".into(),
             },

@@ -25,13 +25,13 @@
 //! |   12 | `STEP_DOWN`     | client → core | `req`                                                          |
 //! |   13 | `REPARENT`      | client → core | `session, hwnd` (reserved; a Linux core refuses it)            |
 //! |   14 | `SET_LAYOUT`    | client → core | `session, layout?` (protocol 3 only)                           |
-//! |   15 | `SPAWN_AGENT`   | client → core | `req, command, args, cwd, env, policy, profile?, conversation?, start?, attachments_dir?, attachments_keep_days?, suggestions?, alone?, billing?` (protocol 4) |
+//! |   15 | `SPAWN_AGENT`   | client → core | `req, command, args, cwd, env, policy, profile?, conversation?, start?, attachments_dir?, attachments_keep_days?, suggestions?, alone?, billing?, tools?` (protocol 4) |
 //! |   16 | `AGENT_PROMPT`  | client → core | `req, session, text, attachments?` (protocol 4)                |
 //! |   17 | `AGENT_CANCEL`  | client → core | `session` (protocol 4)                                         |
 //! |   18 | `AGENT_PERMISSION` | client → core | `req, session, entry, option?, thread?` (protocol 4)        |
 //! |   19 | `AGENT_UNQUEUE` | client → core | `req, session` (protocol 4)                                    |
 //! |   20 | `AGENT_RESEND`  | client → core | `req, session` (protocol 4)                                    |
-//! |   21 | `AGENT_RESTART` | client → core | `req, session, command, args, env, suggestions?, alone?, billing?` (protocol 4) |
+//! |   21 | `AGENT_RESTART` | client → core | `req, session, command, args, env, suggestions?, alone?, billing?, tools?` (protocol 4) |
 //! |   22 | `AGENT_LOGIN`   | client → core | `req, session, method` (protocol 4)                            |
 //! |   23 | `AGENT_FETCH`   | client → core | `req, session, before, max_bytes, thread?` (protocol 4)        |
 //! |   24 | `AGENT_SET_OPTION` | client → core | `req, session, option, value` (protocol 4)                  |
@@ -462,6 +462,15 @@
 //!   counts. A thread's transcript gains `cut`, an entry in place of the
 //!   larger one held. A `child` lost its `log`: every held subagent has
 //!   one. This crate carries them without reading. `WELCOME` gains no flag.
+//! - Brindle's MCP server (OpenSpec change `agents-mcp-server`, its design
+//!   decisions 9 and 15, amending the released protocol 4 in place by the
+//!   same rule): `SPAWN_AGENT`'s and `AGENT_RESTART`'s `tools` asks that the
+//!   agent is given the server, with which it sends files to the user, and
+//!   is left out when it isn't. The transcript gains the `sent` entry, the
+//!   `sent_looked` event and the outcome `allowed_by_brindle`, which this
+//!   crate carries without reading. The server itself speaks [`crate::tools`]
+//!   on the same socket. `WELCOME` gains no flag: a core that predates
+//!   `tools` ignores it.
 //! - Shared agent processes (OpenSpec change `agents-shared-process`, its
 //!   design decision 15, amending protocol 4 in place before it shipped):
 //!   agent sessions started the same way (profile, command, arguments,
@@ -1036,11 +1045,17 @@ pub struct SpawnAgent {
     /// of its login decides.
     #[serde(default, skip_serializing_if = "BillingSetting::is_auto")]
     pub billing: BillingSetting,
+    /// Whether the agent is given Brindle's own MCP server, with which it
+    /// sends files to the user (OpenSpec change `agents-mcp-server`,
+    /// decision 15: the profile's `brindle_tools`). Left out, it is given
+    /// none.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tools: bool,
 }
 
 debug_without_env_values!(SpawnAgent {
     req, command, args, cwd, policy, profile, conversation, start, attachments_dir, attachments_keep_days, options, terminals,
-    cwd_required, suggestions, alone, billing,
+    cwd_required, suggestions, alone, billing, tools,
 });
 
 /// How an agent profile says its agent is paid for (its `billing`;
@@ -1280,9 +1295,12 @@ pub struct AgentRestart {
     /// As [`SpawnAgent::billing`] says, from here on.
     #[serde(default, skip_serializing_if = "BillingSetting::is_auto")]
     pub billing: BillingSetting,
+    /// As [`SpawnAgent::tools`] says, for the agent started again.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tools: bool,
 }
 
-debug_without_env_values!(AgentRestart { req, session, command, args, terminals, suggestions, alone, billing });
+debug_without_env_values!(AgentRestart { req, session, command, args, terminals, suggestions, alone, billing, tools });
 
 /// `AGENT_LOGIN` (protocol 4): log the agent in with the login method whose
 /// id is `method`, which the core runs.
@@ -1378,9 +1396,10 @@ debug_without_env_values!(AgentClear { req, session, command, args, terminals, s
 
 impl AgentClear {
     /// The `AGENT_RESTART` a refused second conversation starts the agent
-    /// again with, `billing` being the session's own: a clear doesn't
-    /// change how its agent is paid for.
-    pub fn restart(&self, billing: BillingSetting) -> AgentRestart {
+    /// again with, `billing` and `tools` being the session's own: a clear
+    /// changes neither how its agent is paid for nor whether it is given
+    /// Brindle's MCP server.
+    pub fn restart(&self, billing: BillingSetting, tools: bool) -> AgentRestart {
         AgentRestart {
             req: self.req,
             session: self.session,
@@ -1391,6 +1410,7 @@ impl AgentClear {
             suggestions: self.suggestions,
             alone: false,
             billing,
+            tools,
         }
     }
 }
@@ -3160,6 +3180,7 @@ pub(crate) mod samples {
                 suggestions: Suggestions::On,
                 alone: false,
                 billing: BillingSetting::Auto,
+                tools: false,
             }),
             ToCore::SpawnAgent(SpawnAgent {
                 req: 15,
@@ -3188,6 +3209,7 @@ pub(crate) mod samples {
                 suggestions: Suggestions::Off,
                 alone: true,
                 billing: BillingSetting::Subscription,
+                tools: true,
             }),
             ToCore::AgentPrompt(AgentPrompt::text(10, 9, "Write notes.md\n")),
             ToCore::AgentUploadBegin(AgentUploadBegin {
@@ -3269,6 +3291,7 @@ pub(crate) mod samples {
                 suggestions: Suggestions::Off,
                 alone: true,
                 billing: BillingSetting::Api,
+                tools: true,
             }),
             ToCore::AgentLogin(AgentLogin {
                 req: 17,
@@ -4384,6 +4407,27 @@ mod tests {
         }
     }
 
+    /// `agents-mcp-server` task 2.4: `tools` is left out when false, so an
+    /// older spawn and restart encode as they did, and read as false.
+    #[test]
+    fn tools_is_left_out_of_a_spawn_and_a_restart_that_ask_for_none() {
+        let text = |message: ToCore| String::from_utf8(message.encode().unwrap().payload).unwrap();
+        let spawn = |tools| text(ToCore::SpawnAgent(SpawnAgent { req: 1, tools, ..Default::default() }));
+        let restart = |tools| text(ToCore::AgentRestart(AgentRestart { req: 1, tools, ..Default::default() }));
+        assert_eq!(spawn(false), r#"{"req":1,"command":"","args":[],"cwd":null,"env":{},"policy":"kill"}"#);
+        assert_eq!(restart(false), r#"{"req":1,"session":0,"command":"","args":[],"env":{}}"#);
+        for sent in [spawn(true), restart(true)] {
+            assert!(sent.ends_with(r#","tools":true}"#), "{sent}");
+        }
+        for (msg_type, payload) in [(MSG_SPAWN_AGENT, spawn(false)), (MSG_AGENT_RESTART, restart(false))] {
+            let read = ToCore::decode(&Frame::new(msg_type, payload.into_bytes()).unwrap()).unwrap();
+            assert!(!matches!(
+                read,
+                ToCore::SpawnAgent(SpawnAgent { tools: true, .. }) | ToCore::AgentRestart(AgentRestart { tools: true, .. })
+            ));
+        }
+    }
+
     #[test]
     fn hello_is_answered_with_the_highest_common_version() {
         let hello = |min, max| Hello {
@@ -4859,10 +4903,12 @@ mod tests {
             ToCore::AgentClear(full.clone()).encode().unwrap().payload,
             br#"{"req":4,"session":5,"command":"agy","args":["acp"],"env":{"HOME":"/h"},"terminals":true,"suggestions":"off"}"#
         );
-        // Its restart is the same command's, billed as the session is.
-        let restart = full.restart(BillingSetting::Api);
+        // Its restart is the same command's, billed as the session is, and
+        // given Brindle's MCP server as the session is.
+        let restart = full.restart(BillingSetting::Api, true);
         assert_eq!((restart.req, restart.session, restart.command.as_str()), (4, 5, "agy"));
-        assert_eq!(restart.billing, BillingSetting::Api);
+        assert_eq!((restart.billing, restart.tools), (BillingSetting::Api, true));
+        assert!(!full.restart(BillingSetting::Api, false).tools);
         assert_eq!((restart.args, restart.env, restart.terminals, restart.suggestions), (full.args, full.env, true, Suggestions::Off));
         // The restart's fields may be left out.
         let bare = Frame::new(MSG_AGENT_CLEAR, br#"{"req":4,"session":5}"#.to_vec()).unwrap();
