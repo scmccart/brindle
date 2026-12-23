@@ -203,6 +203,15 @@ pub enum RunKind {
     Relayed,
 }
 
+/// What a user entry of a prompt holds beside its text: its attachments
+/// (OpenSpec change `agents-prompt-context`), and whether the agent took it
+/// into the turn it ran (`agents-prompt-ghost-text-send-now`, decision 9).
+#[derive(Debug, Default)]
+struct UserParts {
+    attachments: Vec<Attachment>,
+    steered: bool,
+}
+
 /// The chunk run in progress: chunks of `kind` append to `entry` (decision
 /// 7); a chunk of another kind, any other new entry or a turn's end ends it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1920,7 +1929,7 @@ impl Step<'_> {
                     // when this is the last, so the loop ends whatever
                     // `emit` did.
                     let (now, later) = within_room(rest, limit);
-                    self.new_text_entry_with(thread, kind, phase, now, Vec::new());
+                    self.new_text_entry_with(thread, kind, phase, now, UserParts::default());
                     rest = later;
                     if rest.is_empty() {
                         return;
@@ -1944,25 +1953,24 @@ impl Step<'_> {
     /// A prompt's user entry, with its attachments (OpenSpec change
     /// `agents-prompt-context`): one entry, since a prompt is at most
     /// [`MAX_PROMPT`], within [`ENTRY_LIMIT`]. Returns its id.
-    fn add_prompt(&mut self, text: &str, attachments: Vec<Attachment>) -> EntryId {
+    fn add_prompt(&mut self, text: &str, user: UserParts) -> EntryId {
         const _: () = assert!(MAX_PROMPT <= ENTRY_LIMIT);
         let id = self.s.transcript.next_id();
         self.s.process.run = None;
-        self.new_text_entry_with(Thread::Main, RunKind::User, None, text, attachments);
+        self.new_text_entry_with(Thread::Main, RunKind::User, None, text, user);
         id
     }
 
     /// A new text entry of `kind` in `thread`'s log holding `text`, an
     /// agent message's in `phase`, split into `Appended`s, made the chunk
-    /// run; a user entry with its attachments, which any other kind leaves
-    /// out.
+    /// run; a user entry with `user`, which any other kind leaves out.
     fn new_text_entry_with(
         &mut self,
         thread: Thread,
         kind: RunKind,
         phase: Option<MessagePhase>,
         text: &str,
-        attachments: Vec<Attachment>,
+        user: UserParts,
     ) {
         let id = self.next_id_in(thread);
         let mut pieces = chunks(text);
@@ -1970,8 +1978,9 @@ impl Step<'_> {
         let entry = match kind {
             RunKind::User => Entry::User {
                 text: first,
-                attachments,
+                attachments: user.attachments,
                 point: None,
+                steered: user.steered,
             },
             RunKind::Agent => Entry::agent_in(first, phase),
             RunKind::Thought => Entry::Thought { text: first },
@@ -2703,7 +2712,7 @@ impl Step<'_> {
             Some((id, at, _)) => (id, at),
             None => {
                 let id = self.next_id_in(thread);
-                self.new_text_entry_with(thread, RunKind::Agent, phase, "", Vec::new());
+                self.new_text_entry_with(thread, RunKind::Agent, phase, "", UserParts::default());
                 (id, 0)
             }
         };

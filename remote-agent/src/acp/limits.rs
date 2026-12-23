@@ -1588,6 +1588,7 @@ mod tests {
                     text: text.clone(),
                     attachments: attachments.clone(),
                     point: Some(largest_point()),
+                    steered: true,
                 },
             }),
             ("relayed", Event::Added { id, entry: Entry::Relayed { text: text.clone() } }),

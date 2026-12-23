@@ -634,7 +634,7 @@ mod tests {
         assert_eq!(rows(&zone.model), ["/clear"]);
 
         // Taken: under way until the cut.
-        zone.feed(&[added(1, Entry::User { text: "hi".into(), attachments: Vec::new(), point: None })]);
+        zone.feed(&[added(1, Entry::user("hi"))]);
         zone.model.sent(6, Sent::Clear);
         assert_eq!(zone.model.replied(6, Ok(())), Replied::Nothing);
         zone.feed(&[agent_state(AgentState::Starting { stage: crate::agent::transcript::StartStage::Opening })]);

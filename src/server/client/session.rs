@@ -2139,7 +2139,7 @@ mod tests {
         use client::PromptAttachment;
         let kept = Attachment::Text { id: AttachmentId(1), name: "cargo test".into(), bytes: 3 };
         let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into() };
-        let entry = Entry::User { text: "why?".into(), attachments: vec![kept.clone(), link.clone()], point: None };
+        let entry = Entry::User { text: "why?".into(), attachments: vec![kept.clone(), link.clone()], point: None, steered: false };
         let mut mini = MiniAgent::default();
         let mut agent = agent_session_with("agent-attach", None, move |message, stream| match message {
             ToCore::AgentUploadBegin(begin) => ok(stream, begin.req),
@@ -2186,7 +2186,7 @@ mod tests {
         let ended = |log: &Transcript| *log.turn() == TurnState::Ended { stop: StopReason::EndTurn };
         assert_eq!(shows(&mut agent.feed, "the turn's end", ended), [reply(upload), reply(prompt)]);
         let held: Vec<Entry> = agent.feed.shared.lock().transcript().entries().map(|(_, entry)| entry.clone()).collect();
-        assert_eq!(held, [Entry::User { text: "why?".into(), attachments: vec![kept, link], point: None }]);
+        assert_eq!(held, [Entry::User { text: "why?".into(), attachments: vec![kept, link], point: None, steered: false }]);
 
         let read = agent.session.read_attachment(1, 0).unwrap();
         let asked = client::AgentReadAttachment { req: read, session: AGENT, id: 1, offset: 0 };

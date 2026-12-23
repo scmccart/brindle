@@ -91,11 +91,29 @@ Both paths build the content blocks with `attach::parts`, as a prompt does, at s
 
 ### 7. Wire
 
-`AGENT_SEND_NOW` takes the next free client message number (82 at 881b465d; recheck at landing, since other open changes add messages). `Welcome` gains `send_now`, optional and absent by default, set only when 4 is negotiated; a client without it shows no `Send now`. `Slot::Sending` and `HoldReason::Unconfirmed` amend protocol 4, which shipped in v0.4.0, in place, by the user's decision as its only consumer. Transcripts: the request, the slot in both forms, and `WELCOME` with and without the flag; a fuzz case for each (`process R4`–`R6`). The ACP side is one form in `forms.rs`, one `Dialect` method, and v1's encoder and decoder (`ports R14`).
+`AGENT_SEND_NOW` takes the next free client message number (82 at 881b465d; recheck at landing, since other open changes add messages). `Welcome` gains `send_now`, optional and absent by default, set only when 4 is negotiated; a client without it shows no `Send now`. `Slot::Sending`, `HoldReason::Unconfirmed`, and a user entry's `steered` (decision 9) amend protocol 4, which shipped in v0.4.0, in place, by the user's decision as its only consumer. Transcripts: the request, the slot in both forms, and `WELCOME` with and without the flag; a fuzz case for each (`process R4`–`R6`). The ACP side is one form in `forms.rs`, one `Dialect` method, and v1's encoder and decoder (`ports R14`).
 
 ### 8. The queue row
 
 `Send now` shows while the prompt waits, something runs, the host is connected, and the server has the capability; not while the agent starts, and not on a held prompt, which has send-again. Its tooltip says what it will do: `Give it to the agent now`, or `Stop the turn, then send`. The client knows which from a `steering` field on the agent's state event, optional and false by default. While sending, the row reads `Sending…` in place of `Queued`. A link that drops after the request was written loses only its answer: the zone says nothing, and the reconnect's replay shows the slot, or the message in the conversation. A request that never left is a refusal.
+
+### 9. A steered message isn't its turn's prompt
+
+**Decided 2026-12-23 from the review's recommendation while the user was asleep; the user may reverse it.** Until now every user entry of a live turn was a turn's prompt, and readers took "the last user entry" for it. A steer adds a second one. `Entry::User` gains `steered`, set only when the agent answered `injected`, and omitted when false, so every existing transcript stays byte for byte. `Entry::began_turn` is what a reader of a turn's prompt asks. Every reader of user entries was checked:
+
+| Reader | With a steered entry |
+| --- | --- |
+| A failure's `Retry` | skips it: the turn's own prompt is sent again, and with that above the page there is no `Retry` |
+| Rewind and fork points (`cursors::place`) | a cursor after an entity passes over it. It took the point before, so a rewind cut more of the log than the agent forgot |
+| Commentary drawn as steps | doesn't end the turn, so commentary before it still counts as answered by what follows |
+| Rewind and Fork buttons and their palettes | follow the point alone, so it offers neither unless the agent anchors a cursor right before it |
+| A lost answer's check (`ledger::taken`), the relayed text's parent, the unfinished calls' recheck | want the latest user message, or any: unchanged |
+| The conversation's title and the conversation list | come from the agent |
+| Notifications | read the asks, the turn's end, and failures, never a user entry |
+| Usage | counted by turn, and a steer begins none |
+| Search | a zone searches files for mentions, not its messages |
+
+A conversation the agent replays (`session/load` into a fresh log) says nothing of steering, so its user messages are all unmarked, and `Retry` there may still take a steered one.
 
 ## Layer map
 

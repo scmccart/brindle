@@ -122,7 +122,7 @@ impl Step<'_> {
             self.mark(Moment::QueueChanged);
             return;
         };
-        self.add_prompt(&text, attachments);
+        self.add_prompt(&text, super::UserParts { attachments, steered: false });
         self.went_without(missing);
         // A prompt is no run the agent's chunks extend.
         self.s.process.run = None;

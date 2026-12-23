@@ -315,7 +315,8 @@ fn entry(rng: &mut XorShift) -> Entry {
             // From what was drawn, so the generator's stream stays as it was
             // (`agents-air-session-management`).
             let point = point_of(text.len());
-            Entry::User { text, attachments, point }
+            let steered = text.len() % 4 == 1;
+            Entry::User { text, attachments, point, steered }
         }
         1 => {
             let text = text(rng);
@@ -1341,6 +1342,7 @@ const WORDS: &[&str] = &[
     "goal",
     "subagent",
     "backgrounded",
+    "steered",
     "thread",
     "end",
     "log",

@@ -2897,7 +2897,7 @@ mod tests {
         let replay = transcript.replay();
         assert!(replay.contains(&Event::Added {
             id: EntryId(3),
-            entry: Entry::User { text: "Say two".into(), attachments: Vec::new(), point: Some(c2) },
+            entry: Entry::User { text: "Say two".into(), attachments: Vec::new(), point: Some(c2), steered: false },
         }));
         assert!(!replay.iter().any(|event| matches!(event, Event::Pointed { .. })));
         assert_eq!(fold(&replay).unwrap(), transcript);
@@ -2930,7 +2930,7 @@ mod tests {
         let mut transcript = fold(&[
             added(1, Entry::user("one")),
             added(2, agent("One")),
-            added(3, Entry::User { text: "two".into(), attachments: Vec::new(), point: Some(point("c2", PointUse::Rewind)) }),
+            added(3, Entry::User { text: "two".into(), attachments: Vec::new(), point: Some(point("c2", PointUse::Rewind)), steered: false }),
             added(4, agent("Two")),
             added(5, Entry::user("three")),
             added(6, agent("Three")),

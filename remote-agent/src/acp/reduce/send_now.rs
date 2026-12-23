@@ -212,7 +212,7 @@ impl Step<'_> {
                     self.emit(Event::Suggested { text: None });
                 }
                 self.slot_is(Slot::Empty);
-                self.add_prompt(&text, attachments);
+                self.add_prompt(&text, super::UserParts { attachments, steered: true });
                 // It is no run the agent's chunks extend.
                 self.s.process.run = None;
             }
@@ -478,10 +478,46 @@ mod tests {
         agent.end(prompt, "end_turn");
         assert_eq!(
             agent.entries(),
-            [Entry::user("one"), Entry::agent("Wor"), Entry::user("next"), Entry::agent("king")]
+            [Entry::user("one"), Entry::agent("Wor"), Entry::steered("next"), Entry::agent("king")],
+            "marked as no turn's prompt"
         );
         assert_eq!(times_sent(&agent), 1);
         assert_eq!(agent.turn("again"), steer + 1);
+    }
+
+    /// Decision 9: a message the turn took in the middle of `m1` is no
+    /// turn's prompt, so a cursor after `m1` isn't its point: a rewind to
+    /// it would cut more of the log than the agent forgets. The next prompt
+    /// has the point.
+    #[test]
+    fn a_cursor_passes_over_a_message_given_to_the_turn() {
+        let part = |text: &str| {
+            update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}, "messageId": "m1"}))
+        };
+        let cursor = |id: &str| {
+            update(json!({"sessionUpdate": "cursor_update", "cursorId": id, "capabilities": {"fork": {}, "rewind": {}},
+                "anchor": {"type": "agent_message", "messageId": "m1", "position": "after"}}))
+        };
+        let points = |agent: &Agent| -> Vec<(String, Option<String>)> {
+            let entries = agent.entries().into_iter();
+            entries
+                .filter_map(|entry| match entry {
+                    Entry::User { text, point, .. } => Some((text, point.map(|point| point.cursor))),
+                    _ => None,
+                })
+                .collect()
+        };
+        let (mut agent, prompt, steer) = steering();
+        agent.feed(&part("Wor"));
+        agent.feed(&outcome(steer, "injected"));
+        agent.feed(&part("king"));
+        // The turn's end cursor finds no prompt after `m1`.
+        agent.feed(&cursor("e1"));
+        agent.end(prompt, "end_turn");
+        assert_eq!(points(&agent), [("one".into(), None), ("next".into(), None)]);
+        agent.turn("two");
+        agent.feed(&cursor("c2"));
+        assert_eq!(points(&agent), [("one".into(), None), ("next".into(), None), ("two".into(), Some("c2".into()))]);
     }
 
     /// The turn's end first, then `injected`: the turn that is over took
@@ -542,7 +578,7 @@ mod tests {
         assert_eq!(shape(&out.events), ["queue empty", "added user", "turn working"]);
         assert_eq!(out.checkpoint, Some(Moment::BeforeRequest));
         assert_eq!(count(&agent, "session/prompt"), 2);
-        assert_eq!(users(&agent), ["one", "next"]);
+        assert_eq!(agent.entries(), [Entry::user("one"), Entry::user("next")], "a turn's prompt after all");
     }
 
     /// Codex compacting: its prompt is out, but it has no turn to take the

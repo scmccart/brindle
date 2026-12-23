@@ -285,12 +285,19 @@ pub enum Entry {
     /// encodes as before attachments existed), and the agent's point
     /// before it, while it has one (OpenSpec change
     /// `agents-air-session-management`, decision 3; left out when unset).
+    ///
+    /// `steered` when the agent took it into the turn it ran, so it began
+    /// none and isn't its turn's prompt (OpenSpec change
+    /// `agents-prompt-ghost-text-send-now`, decision 9); left out when
+    /// false. [`Entry::began_turn`] reads it.
     User {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<Attachment>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         point: Option<Point>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        steered: bool,
     },
     /// What the agent said, with the links it cited in it (OpenSpec
     /// change `agents-ui-reference-gaps`, decision 3), in the order they
@@ -587,6 +594,36 @@ impl Entry {
             text: text.into(),
             attachments: Vec::new(),
             point: None,
+            steered: false,
+        }
+    }
+
+    /// A user entry the agent took into its running turn, with no
+    /// attachments and no point.
+    pub fn steered(text: impl Into<String>) -> Self {
+        Self::User {
+            text: text.into(),
+            attachments: Vec::new(),
+            point: None,
+            steered: true,
+        }
+    }
+
+    /// Whether the entry is a turn's prompt: a user message, but for one
+    /// given to a turn already running. What reads a turn's prompt, or
+    /// where a turn starts, asks this.
+    pub fn began_turn(&self) -> bool {
+        match self {
+            Self::User { steered, .. } => !steered,
+            Self::Agent { .. }
+            | Self::Thought { .. }
+            | Self::Relayed { .. }
+            | Self::Tool { .. }
+            | Self::Permission { .. }
+            | Self::Question { .. }
+            | Self::Notice { .. }
+            | Self::Failure(_)
+            | Self::Compaction { .. } => false,
         }
     }
 
@@ -2752,6 +2789,7 @@ mod tests {
                     text: "what is wrong here?".into(),
                     attachments: vec![image.clone()],
                     point: None,
+                    steered: false,
                 },
             };
             let value = event.to_value();
@@ -2780,6 +2818,7 @@ mod tests {
                     bytes: 1,
                 }],
                 point: None,
+                steered: false,
             },
         }
         .to_value();
@@ -2911,6 +2950,7 @@ mod tests {
                     text: "why?".into(),
                     attachments: attachments.clone(),
                     point: None,
+                    steered: false,
                 },
             },
             Event::Queue {

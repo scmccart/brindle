@@ -380,6 +380,7 @@ fn replay_entry(id: EntryId, entry: &Entry, events: &mut Vec<Event>) {
             text,
             attachments,
             point,
+            steered,
         } => replay_text(
             id,
             text,
@@ -387,6 +388,7 @@ fn replay_entry(id: EntryId, entry: &Entry, events: &mut Vec<Event>) {
                 text,
                 attachments: attachments.clone(),
                 point: point.clone(),
+                steered: *steered,
             },
             events,
         ),

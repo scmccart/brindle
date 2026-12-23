@@ -137,6 +137,25 @@ Tab on a list item of the prompt input SHALL nest it under the item above it at 
 - **WHEN** the input holds `fix the build` and the user presses tab
 - **THEN** focus moves to the zone's next keyboard stop
 
+### Requirement: A failure record's actions
+While no turn runs and the agent is ready, the conversation's newest failure record SHALL show a button per action it offers, in the agent's order: `Retry` asks the server to send the failed turn's prompt again, not a message given to that turn while it ran, and `New conversation` does what the zone's New conversation button does. A login action, an older record and any record while a turn runs SHALL show no button. A refused retry SHALL show its reason on the notice line.
+
+#### Scenario: Retry
+- **WHEN** a turn failed with a record offering `retry` and the user presses `Retry`
+- **THEN** the conversation shows the failed turn's prompt again as a new user message, and the turn works
+
+#### Scenario: Retry after a message given to the turn
+- **WHEN** the turn of `implement the parser` took `also update the changelog` while it ran, then failed with a record offering `retry`, and the user presses `Retry`
+- **THEN** the agent receives `implement the parser` again, and not the changelog message
+
+#### Scenario: An older record
+- **WHEN** two failure records offering `retry` are in the conversation
+- **THEN** only the newer shows `Retry`
+
+#### Scenario: Login isn't offered
+- **WHEN** a record offers `login` and `retry`
+- **THEN** its alert shows `Retry` alone
+
 ## REMOVED Requirements
 
 ### Requirement: The predicted prompt in the prompt input

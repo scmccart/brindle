@@ -1234,7 +1234,7 @@ Data flows **terminal server session → `Terminal` (model) → `TerminalView` (
     a refusal, or one that couldn't go once the session is gone or the link is down, is `Replied::PlanRefused` on the notice line.
     The dump adds `--- plan` and `--- plan-item` lines after `--- session-info`.
   - **AIR's records (OpenSpec change `agents-air-extensions`, group 4):** `Entry::Failure` and `Entry::Compaction` become `BlockBody::Failure { severity, title, details, actions }` and `BlockBody::Compaction { line, tone, summary }`, drawn at every `[agent] transcript` level.
-    A failure's actions come from `model/failure.rs` (a whole pure module): `shown_actions` offers Retry (resending the last user entry before it) and New conversation only on the newest failure (`Facts::failures`), while no turn runs and the agent is ready, never Login;
+    A failure's actions come from `model/failure.rs` (a whole pure module): `shown_actions` offers Retry (resending the last turn's prompt before it, `Entry::began_turn`, never a message a turn took while it ran) and New conversation only on the newest failure (`Facts::failures`), while no turn runs and the agent is ready, never Login;
     `ChatModel::refresh_failures` redraws an alert whose actions changed on each draw and life event, and an `Event::Revised` splices that entry alone.
     `blocks::compaction_line` turns a compaction's status, facts and error into its marker line and `CompactionTone`;
     its summary opens in `ZoneSheet::Compaction { entry }`, which closes when the entry leaves.

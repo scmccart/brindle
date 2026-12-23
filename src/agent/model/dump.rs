@@ -1092,14 +1092,17 @@ impl ChatModel {
             // Its point's uses, only when it has one (OpenSpec change
             // `agents-air-session-management`, decision 10), so a line
             // without reads as before.
-            Entry::User { text, attachments, point } => {
+            Entry::User { text, attachments, point, steered } => {
                 let attachments =
                     if attachments.is_empty() { String::new() } else { format!(" attachments={}", attachments.len()) };
                 let point = point.as_ref().map(|point| format!(" point={}", super::points::point_word(point.uses))).unwrap_or_default();
                 // `open=yes` while the zone's sheet shows the whole message
                 // (OpenSpec change `agents-user-bubble-one-part`).
                 let open = if self.sheet == (ZoneSheet::Message { entry: id }) { " open=yes" } else { "" };
-                format!("user{attachments}{point}{open} {text:?}")
+                // Given to a turn already running (OpenSpec change
+                // `agents-prompt-ghost-text-send-now`, decision 9).
+                let steered = if *steered { " steered=yes" } else { "" };
+                format!("user{attachments}{point}{steered}{open} {text:?}")
             }
             // Its phase, and for a commentary step whether its sheet shows
             // (`agents-air-codex`); an unphased message as before.

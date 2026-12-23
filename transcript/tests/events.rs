@@ -806,9 +806,13 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                     text: "why does this fail?".into(),
                     attachments: attachments(),
                     point: None,
+                    steered: false,
                 },
             ),
         ),
+        // OpenSpec change `agents-prompt-ghost-text-send-now`, its design
+        // decision 9: a message the agent took into its running turn.
+        ("added-user-steered", added(4, Entry::steered("also update the changelog"))),
         (
             "queue-waiting-attachments",
             Event::Queue {
@@ -838,6 +842,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                     text: "what is wrong here?".into(),
                     attachments: images(),
                     point: None,
+                    steered: false,
                 },
             ),
         ),
@@ -1807,6 +1812,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                         cursor: "before:9a4c5158-d871-46ce-925f-03446949d9b0".into(),
                         uses: PointUse::ForkAndRewind,
                     }),
+                    steered: false,
                 },
             ),
         ),

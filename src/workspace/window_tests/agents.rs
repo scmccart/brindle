@@ -4046,7 +4046,7 @@ fn every_name_kind_is_recorded_where_the_dump_numbers_it() {
     };
     f.feed(0, &[
         ready(),
-        added(1, Entry::User { text: "hi".into(), attachments: vec![attached], point: None }),
+        added(1, Entry::User { text: "hi".into(), attachments: vec![attached], point: None, steered: false }),
         working(),
         added(2, Entry::Thought { text: "hmm".into() }),
         added(3, agent(source)),
@@ -4526,7 +4526,7 @@ fn clear_asks_first_while_working_and_its_landing_drops_the_manual_title() {
 /// User entry `id` saying `text`, with a point that allows `uses`.
 fn pointed(id: u64, text: &str, uses: crate::agent::transcript::PointUse) -> Event {
     let point = crate::agent::transcript::Point { cursor: format!("c{id}"), uses };
-    added(id, Entry::User { text: text.into(), attachments: Vec::new(), point: Some(point) })
+    added(id, Entry::User { text: text.into(), attachments: Vec::new(), point: Some(point), steered: false })
 }
 
 /// The zone's conversation, `sess-1`, which forks, in the home directory

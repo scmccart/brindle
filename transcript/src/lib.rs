@@ -49,10 +49,13 @@
 //!   `agents-air-session-management`, its design decision 13:
 //!   the optional [`Point`] `point` on an [`Entry::User`], the optional
 //!   `fork` on a [`Conversation`], and [`Event::Pointed`] and
-//!   [`Event::Rewound`]; the latest, `agents-air-background-work`, its
+//!   [`Event::Rewound`]; `agents-air-background-work`, its
 //!   design decision 14: [`Event::Child`], [`Event::Task`],
 //!   [`Event::TaskRemoved`] and [`Event::Goal`], [`ToolHint::Subagent`],
-//!   and the optional `backgrounded` on a tool call and its change).
+//!   and the optional `backgrounded` on a tool call and its change;
+//!   `agents-prompt-ghost-text-send-now`, its design decisions 7 and 9:
+//!   [`Slot::Sending`], [`HoldReason::Unconfirmed`], and the optional
+//!   `steering` on a ready agent and `steered` on an [`Entry::User`]).
 //!   Once shipped, an event may only gain
 //!   optional fields, defaulted and omitted when unset;
 //!   [`Event::from_value`] ignores fields it doesn't know, and an unknown

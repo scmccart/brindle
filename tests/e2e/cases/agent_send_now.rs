@@ -76,7 +76,7 @@ pub fn steer(ctx: &Ctx) -> Result<Outcome> {
     waited(&out)?;
     let entries = out.dump.agent_entries();
     ensure!(
-        entries == ["user \"one\"", "user \"two\"", "agent \"Both done.\""],
+        entries == ["user \"one\"", "user steered=yes \"two\"", "agent \"Both done.\""],
         "the message joined the turn, before its answer: {entries:?}"
     );
     ensure!(!out.dump.agent.iter().any(|line| line.starts_with("queued ")), "no row is left: {:?}", out.dump.agent);

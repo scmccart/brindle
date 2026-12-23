@@ -2468,7 +2468,7 @@ fn closing_an_attachments_sheet_gives_focus_back_to_its_row() {
     use crate::agent::transcript::AttachmentId;
     let mut f = Fixture::new();
     let kept = Attachment::Text { id: AttachmentId(1), name: "out".into(), bytes: 2 };
-    f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept], point: None })]);
+    f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept], point: None, steered: false })]);
     let stops = f.tabs(2);
     f.focus_prompt();
     let row = f.cx.debug_bounds("agent-attached-text").expect("the attachment");
@@ -2782,7 +2782,7 @@ fn a_send_with_an_image_lets_the_motion_clock_go_at_the_turns_end() {
     assert_eq!(f.calls(), [Call::PromptWith("what is it?".into(), vec![PromptAttachment::Upload { upload: 1 }])]);
     f.zone.sink.reply(2, Ok(()));
     let image = Attachment::Image { id: AttachmentId(1), name: "shot.png".into(), kind: ImageType::Png, bytes: 166 };
-    f.feed(&[added(1, Entry::User { text: "what is it?".into(), attachments: vec![image], point: None }), working()]);
+    f.feed(&[added(1, Entry::User { text: "what is it?".into(), attachments: vec![image], point: None, steered: false }), working()]);
     assert!(running(&mut f), "the turn's working row wants the clock");
     f.feed(&[added(2, crate::agent::test_support::agent("A picture.")), ended(StopReason::EndTurn)]);
     assert_eq!(f.draft(), "");
@@ -3016,7 +3016,7 @@ fn a_tool_calls_line_opens_its_whole_detail_in_the_sheet() {
     let mut f = Fixture::new();
     let kept = Attachment::Text { id: AttachmentId(1), name: "out".into(), bytes: 2 };
     let call = call_with("c1", "cargo test", ToolKind::Execute, ToolStatus::Completed, vec![cargo_output(&lines_of(40))]);
-    f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept], point: None }), added(2, call)]);
+    f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept], point: None, steered: false }), added(2, call)]);
     f.focus_prompt();
     let items = |f: &mut Fixture| f.view.read_with(f.cx, |view, cx| view.scroller.read(cx).item_count());
     let before = items(&mut f);
@@ -4125,7 +4125,7 @@ mod a11y {
 /// `uses` at.
 fn pointed(id: u64, text: &str, uses: crate::agent::transcript::PointUse) -> Event {
     let point = crate::agent::transcript::Point { cursor: format!("c{id}"), uses };
-    added(id, Entry::User { text: text.into(), attachments: Vec::new(), point: Some(point) })
+    added(id, Entry::User { text: text.into(), attachments: Vec::new(), point: Some(point), steered: false })
 }
 
 /// The conversation, which forks.

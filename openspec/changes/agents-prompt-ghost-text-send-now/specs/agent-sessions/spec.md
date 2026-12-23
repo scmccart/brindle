@@ -14,7 +14,7 @@ On protocol 4, when the server's welcome says it can, a client SHALL be able to 
 - **THEN** the request is refused, and the agent receives the prompt once
 
 ### Requirement: Sent into the running turn
-The server SHALL steer with `_session/steering`, holding the prompt's content blocks and `idleBehavior` `promptRequired`. On the outcome `injected` it SHALL add the prompt to the log as a user message and empty the slot. On `promptRequired` it SHALL send the prompt as a new turn when nothing runs, else let it wait again. On an error, the prompt SHALL wait again, or be held when no turn runs, and the log SHALL say why. Once a client has cancelled the turn, a prompt the agent then says it didn't take SHALL be held as cancelled, not sent, whether or not that turn has ended.
+The server SHALL steer with `_session/steering`, holding the prompt's content blocks and `idleBehavior` `promptRequired`. On the outcome `injected` it SHALL add the prompt to the log as a user message marked as given to a running turn, and empty the slot; no other user message SHALL be marked so. On `promptRequired` it SHALL send the prompt as a new turn when nothing runs, else let it wait again. On an error, the prompt SHALL wait again, or be held when no turn runs, and the log SHALL say why. Once a client has cancelled the turn, a prompt the agent then says it didn't take SHALL be held as cancelled, not sent, whether or not that turn has ended.
 
 #### Scenario: Injected
 - **WHEN** Claude's turn runs, `next` waits with an attached image, the client asks to send it now, and the agent answers `injected`
@@ -124,3 +124,53 @@ When the turn a prompt waits for, not being sent now, ends any other way than `e
 #### Scenario: A start that ends with a prompt waiting
 - **WHEN** a prompt is waiting while the agent starts, and the agent exits before answering `session/new`
 - **THEN** the client is told the prompt is held because the agent stopped, then the agent's exit, and the agent never receives it
+
+### Requirement: Cursors before user messages become points
+The server SHALL place each session cursor the agent announces that sits right before a user message on that message, as a point allowing rewind, fork or both: anchored before that message, or after the last agent entity the log identifies before it with none identified between. A cursor anchored after an entity SHALL pass over a message given to a running turn, which begins no turn. A cursor SHALL be placed when first announced or never; one that can't be read or placed, or allows nothing, SHALL be ignored. Points SHALL be kept with the log, sent to clients and kept across a core restart.
+
+#### Scenario: A live prompt's cursor
+- **WHEN** the agent's message `m1` is in the log, the client sends a prompt, and the agent announces cursor `c2` anchored after `m1` allowing fork and rewind
+- **THEN** the prompt's user message has a point `c2` allowing fork and rewind
+
+#### Scenario: An end cursor
+- **WHEN** the agent's turn ends with message `m1` and the agent announces cursor `e1` anchored after `m1` allowing fork, before any later prompt
+- **THEN** no user message gets a point from `e1`, and the next prompt's cursor anchored after `m1` is placed on that prompt
+
+#### Scenario: A message given to the turn meanwhile
+- **WHEN** the running turn takes `next` in the middle of the agent's message `m1`, the turn ends, the client sends `two`, and the agent announces a cursor anchored after `m1`
+- **THEN** `two` has that point, and `next` has none
+
+#### Scenario: A cursor after a compaction
+- **WHEN** the agent compacts the conversation, the client sends a prompt, and the agent announces a cursor anchored after that compaction allowing fork and rewind
+- **THEN** the prompt's user message has that point
+
+#### Scenario: A replayed cursor
+- **WHEN** a load replays user message `u1` into a fresh log and the agent announces cursor `c1` anchored before `u1` allowing fork
+- **THEN** that user message has a point allowing fork
+
+#### Scenario: A cursor that can't be placed
+- **WHEN** the agent announces a cursor anchored after a tool call that is followed by another agent message before the next user message
+- **THEN** no user message gets a point, and the session goes on
+
+#### Scenario: A notice between
+- **WHEN** the agent's message `m1` is followed in the log by a notice, the client sends a prompt, and the agent announces a cursor anchored after `m1`
+- **THEN** the prompt's user message has that point
+
+### Requirement: Cancelling a turn
+A client attached to an agent session SHALL be able to cancel the running turn. The server SHALL first hold a waiting prompt, then send `session/cancel`, answer each of the session's pending permission requests with the `cancelled` outcome and record that outcome, and end the turn when the agent answers the prompt. A prompt being sent now SHALL NOT be held by a cancel: with its turn already being stopped for it, a cancel SHALL change nothing, and the prompt is still sent; a steered one is settled by the agent's answer. While the agent is logging in, a cancel SHALL cancel the login instead (see "A login can be cancelled"). A cancel with no turn, agent's own turn or login running SHALL do nothing but keep a steered prompt from starting a turn.
+
+#### Scenario: Cancel while waiting for permission
+- **WHEN** a turn is waiting on a permission request and the client cancels
+- **THEN** the agent receives `session/cancel` and the `cancelled` outcome for that request, and the turn ends with stop reason `cancelled` once the agent answers
+
+#### Scenario: Cancel holds the waiting prompt
+- **WHEN** a turn is running with a prompt waiting, and the client cancels
+- **THEN** the client is told the prompt is held because the turn was cancelled, with its text, before the turn ends, and the agent never receives it
+
+#### Scenario: Cancel while the turn stops for a prompt
+- **WHEN** a client asked to send `next` now, the turn is being stopped for it, and the client cancels
+- **THEN** the agent receives no second `session/cancel`, and receives `next` once the turn ends
+
+#### Scenario: Cancel while logging in
+- **WHEN** the agent is logging in and the client cancels
+- **THEN** the agent receives `$/cancel_request` and no `session/cancel`, and the agent state is "login required"
