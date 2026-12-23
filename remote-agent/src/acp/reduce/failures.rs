@@ -75,7 +75,7 @@ pub(super) fn applies(log: &Transcript, failure: &Failure) -> Applies {
         | Entry::Permission { .. }
         | Entry::Question { .. }
         | Entry::Notice { .. }
-        | Entry::Failure(_)
+        | Entry::Failure(_) | Entry::Sent { .. }
         | Entry::Compaction { .. } => None,
     });
     match held {
@@ -168,7 +168,8 @@ mod tests {
                 | Entry::Permission { .. }
                 | Entry::Question { .. }
                 | Entry::Notice { .. }
-                | Entry::Compaction { .. } => None,
+                | Entry::Compaction { .. }
+                | Entry::Sent { .. } => None,
             })
             .collect()
     }

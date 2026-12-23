@@ -314,7 +314,7 @@ impl ChatList {
                     | Entry::Permission { .. }
                     | Entry::Question { .. }
                     | Entry::Notice { .. }
-                    | Entry::Failure(_)
+                    | Entry::Failure(_) | Entry::Sent { .. }
                     | Entry::Compaction { .. } => Vec::new(),
                 })
                 .collect();
@@ -661,7 +661,7 @@ impl ChatList {
                 | Entry::Permission { .. }
                 | Entry::Question { .. }
                 | Entry::Notice { .. }
-                | Entry::Failure(_)
+                | Entry::Failure(_) | Entry::Sent { .. }
                 | Entry::Compaction { .. },
             )
             | None => None,
@@ -733,7 +733,7 @@ impl ChatList {
             | Entry::Relayed { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => {
                 // A step group's summary before it is kept when unchanged
                 // (`agents-tool-steps`).

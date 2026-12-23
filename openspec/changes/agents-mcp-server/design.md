@@ -166,7 +166,7 @@ A permission request names a tool call and has a title that the agent wrote. Tit
 
 An agent with no pinned field, or a request that fails any condition, gets the ordinary permission row. No agent is guessed at.
 
-The core decides before it tells anyone of the request, so an approved one never marks the zone blocked, notifies, or shows as a subagent's request in the main conversation (`agents-breadcrumb-menus`, `Event::Asked`). The request and its answer are in the log, marked as Brindle's by an optional field on the outcome, so it can be seen on the call's line.
+The core decides before it tells anyone of the request, so an approved one never marks the zone blocked, notifies, or shows as a subagent's request in the main conversation (`agents-breadcrumb-menus`, `Event::Asked`). The request and its answer are in the log. The answer is an outcome of its own (`AllowedByBrindle`), not a mark on a person's choice, so no reader can take one for the other, and the call's line shows it.
 
 ### 9. The entry
 

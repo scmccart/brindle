@@ -3,7 +3,7 @@ use std::fmt;
 use crate::output::output_fields_len;
 use crate::{
     AgentState, AgentTurn, Ask, BackgroundTask, Child, ChildState, Conversation, Entry, EntryId, Event, Goal, Kept, ListPage, MAX_CITATIONS,
-    MAX_LIST_PAGES, MoreChoices, OptionControl, Pending, Plan, PlanBody, SessionOption, SlashCommand, Slot, StopReason, TEXT_CHUNK, ThreadId, ToolItem, Transcript, Trim, TurnState, Window,
+    MAX_LIST_PAGES, MoreChoices, OptionControl, Pending, Plan, PlanBody, SentFiles, SessionOption, SlashCommand, Slot, StopReason, TEXT_CHUNK, ThreadId, ToolItem, Transcript, Trim, TurnState, Window,
 };
 
 /// An event [`Transcript::apply`] couldn't apply. The log is unchanged.
@@ -112,6 +112,11 @@ pub enum FoldError {
     /// A `Cut` to another kind of entry, or to a request answered
     /// otherwise than the one held.
     NotACut { id: EntryId },
+    /// A `SentLooked` for an entry that isn't a sent-files entry.
+    NotSentFiles { id: EntryId },
+    /// A `SentLooked` for an entry whose files were looked at already, or
+    /// naming other files than the entry's.
+    NotLooking { id: EntryId },
 }
 
 impl fmt::Display for FoldError {
@@ -240,6 +245,10 @@ impl fmt::Display for FoldError {
                 write!(f, "subagent {thread}'s entry {entry} isn't a permission request that waits")
             }
             Self::NotACut { id } => write!(f, "entry {id} was cut to an entry that isn't a cut of it"),
+            Self::NotSentFiles { id } => write!(f, "entry {id} isn't files the agent sent"),
+            Self::NotLooking { id } => {
+                write!(f, "the sent files of entry {id} were looked at already, or are others")
+            }
         }
     }
 }
@@ -381,6 +390,7 @@ impl Transcript {
             | Event::Asked(_)
             | Event::AskSettled { .. }
             | Event::Cut { .. }
+            | Event::SentLooked { .. }
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
             | Event::Goal { .. } => {}
@@ -731,6 +741,17 @@ impl Transcript {
                 }
                 kept.entry.clone_from(entry);
                 kept.entry.bound_tool();
+                self.resize_entry(*id);
+            }
+            Event::SentLooked { id, files: looked } => {
+                let kept = self.kept_mut(*id)?;
+                let Entry::Sent { files, .. } = &mut kept.entry else {
+                    return Err(FoldError::NotSentFiles { id: *id });
+                };
+                if !files.completed_by(looked) {
+                    return Err(FoldError::NotLooking { id: *id });
+                }
+                *files = SentFiles::Looked { files: looked.clone() };
                 self.resize_entry(*id);
             }
             Event::Task { task } => match self.tasks.iter_mut().find(|held| held.id == task.id) {
@@ -1173,6 +1194,7 @@ pub(crate) fn entry_change(event: &Event) -> Option<EntryId> {
         | Event::Revised { id, .. }
         | Event::Compacted { id, .. }
         | Event::Cut { id, .. }
+        | Event::SentLooked { id, .. }
         | Event::Pointed { id, .. } => Some(*id),
         Event::Added { .. }
         | Event::Queue { .. }
@@ -2877,6 +2899,55 @@ mod tests {
         assert_eq!(transcript, Transcript::new());
     }
 
+    /// `agents-mcp-server` task 2.2: a look completes a sent-files entry in
+    /// place, once, and with the same files alone; the measure follows it,
+    /// and a paged copy ignores one below its window.
+    #[test]
+    fn a_look_completes_its_sent_files_once_and_no_other_entry() {
+        let paths = SentPath::all(&["/p/a.png", "/p/gone.png"]).unwrap();
+        let looked = |id: u64, paths: &[SentPath]| Event::SentLooked {
+            id: EntryId(id),
+            files: paths
+                .iter()
+                .enumerate()
+                .map(|(n, path)| {
+                    let state = match n {
+                        0 => SentState::There {
+                            original: Original { path: Some("/real/a.png".into()), bytes: 2048, modified: Some(7) },
+                        },
+                        _ => SentState::NotShown { why: NotShown::Missing },
+                    };
+                    SentFile::new(path.clone(), state)
+                })
+                .collect(),
+        };
+        let sent = Entry::Sent { caption: None, files: SentFiles::Looking { files: paths.clone() } };
+        let mut transcript = fold(&[added(1, agent("Here.")), added(2, sent), added(3, agent("Done."))]).unwrap();
+        // Another kind, and other files.
+        assert_eq!(transcript.apply(&looked(1, &paths)), Err(FoldError::NotSentFiles { id: EntryId(1) }));
+        assert_eq!(transcript.apply(&looked(2, &paths[..1])), Err(FoldError::NotLooking { id: EntryId(2) }));
+        assert_eq!(transcript.apply(&looked(9, &paths)), Err(FoldError::UnknownEntry { id: EntryId(9) }));
+        // A copy whose window starts past it ignores the look.
+        let mut paged = Transcript::new();
+        for event in transcript.page(1) {
+            paged.apply(&event).unwrap();
+        }
+        let before = paged.clone();
+        paged.apply(&looked(2, &paths)).unwrap();
+        assert_eq!(paged, before);
+
+        transcript.apply(&looked(2, &paths)).unwrap();
+        let Some(Entry::Sent { files: SentFiles::Looked { files }, .. }) = transcript.entry(EntryId(2)) else {
+            panic!("not looked at");
+        };
+        assert_eq!(files.iter().map(SentFile::is_there).collect::<Vec<_>>(), [true, false]);
+        assert_eq!(transcript.encoded_len(), measured(&transcript));
+        let done = transcript.clone();
+        assert_eq!(transcript.apply(&looked(2, &paths)), Err(FoldError::NotLooking { id: EntryId(2) }), "a second time");
+        assert_eq!(transcript, done);
+        assert_eq!(fold(&transcript.replay()).unwrap(), transcript, "a replay holds it as it is");
+    }
+
     /// `agents-breadcrumb-menus` decision 5: a cut replaces its entry, and
     /// is refused when it is of another kind or would answer a request, so
     /// no cut approves anything; a paged copy ignores one below its window.
@@ -2900,6 +2971,7 @@ mod tests {
         for entry in [
             agent("another kind"),
             with_outcome(PermissionOutcome::Cancelled),
+            with_outcome(PermissionOutcome::AllowedByBrindle { option: "allow".into() }),
             with_outcome(PermissionOutcome::Selected { option: "allow".into() }),
         ] {
             let cut = Event::Cut { id: EntryId(2), entry };

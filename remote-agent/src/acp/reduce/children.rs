@@ -594,7 +594,7 @@ impl Step<'_> {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => None,
         };
         let event = Event::Cut { id, entry: entry.cut_to(mark) };

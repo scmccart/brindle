@@ -13,7 +13,7 @@ use brindle_term_core::status::State;
 use crate::links::Plan;
 
 use super::{ChatModel, Removal, SendNowHow, Shown, ZoneSheet};
-use crate::agent::transcript::SendingHow;
+use crate::agent::transcript::{SendingHow, SentFiles};
 use super::list::ChatList;
 use crate::agent::transcript::{ChildEnd, ChildState};
 use super::attach::{AttachedState, Draft};
@@ -1167,6 +1167,7 @@ impl ChatModel {
                     None => "pending".to_string(),
                     Some(PermissionOutcome::Selected { option }) => format!("selected:{option}"),
                     Some(PermissionOutcome::Cancelled) => "cancelled".to_string(),
+                    Some(PermissionOutcome::AllowedByBrindle { option }) => format!("brindle:{option}"),
                 };
                 // The parts of its tool call's detail shown with it, only
                 // when there are some (decision 12).
@@ -1232,6 +1233,16 @@ impl ChatModel {
                 // `yes` while the zone's sheet shows its summary.
                 let open = if self.sheet == (ZoneSheet::Compaction { entry: id }) { " open=yes" } else { "" };
                 format!("{line} summary={}{open}", summary.len())
+            }
+            // Each file's own line comes with its row (`agents-mcp-server`,
+            // task 5.6).
+            Entry::Sent { caption, files } => {
+                let state = match files {
+                    SentFiles::Looking { .. } => "looking",
+                    SentFiles::Looked { .. } => "looked",
+                };
+                let caption = caption.as_ref().map(|caption| format!(" {caption:?}")).unwrap_or_default();
+                format!("sent files={} state={state}{caption}", files.len())
             }
         }
     }

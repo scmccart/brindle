@@ -117,7 +117,7 @@ pub(in crate::acp) fn tool_index(transcript: &Transcript, epoch: EntryId) -> BTr
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => None,
         })
         .collect()
@@ -1325,6 +1325,7 @@ mod tests {
                 | Event::Asked(_)
                 | Event::AskSettled { .. }
                 | Event::Cut { .. }
+                | Event::SentLooked { .. }
                 | Event::Task { .. }
                 | Event::TaskRemoved { .. }
                 | Event::Goal { .. } => None,

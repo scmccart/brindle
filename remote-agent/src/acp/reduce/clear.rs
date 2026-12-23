@@ -827,7 +827,7 @@ mod tests {
                     | Entry::Permission { .. }
                     | Entry::Question { .. }
                     | Entry::Notice { .. }
-                    | Entry::Failure(_)
+                    | Entry::Failure(_) | Entry::Sent { .. }
                     | Entry::Compaction { .. } => None,
                 })
                 .collect();
@@ -867,7 +867,7 @@ mod tests {
                 | Entry::Permission { .. }
                 | Entry::Question { .. }
                 | Entry::Notice { .. }
-                | Entry::Failure(_)
+                | Entry::Failure(_) | Entry::Sent { .. }
                 | Entry::Compaction { .. } => None,
             })
             .collect();
@@ -903,7 +903,7 @@ mod tests {
                 | Entry::Permission { .. }
                 | Entry::Question { .. }
                 | Entry::Notice { .. }
-                | Entry::Failure(_)
+                | Entry::Failure(_) | Entry::Sent { .. }
                 | Entry::Compaction { .. } => None,
             })
             .collect();

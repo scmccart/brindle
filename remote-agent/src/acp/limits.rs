@@ -29,6 +29,7 @@
 //! | `Added` of a failure; `Revised` | an incident, title, details and reason of [`FIELD_LIMIT`] each, three actions (`agents-air-extensions`) | [`FAILURE_EVENT`] |
 //! | `Added` of a compaction; `Compacted` | one `chunks` piece of its summary, an id, error and two `Other` names of [`FIELD_LIMIT`], three counts | [`COMPACTION_EVENT`] |
 //! | `Suggested` | a [`MAX_SUGGESTION`] prediction | [`SUGGESTED_EVENT`] |
+//! | `Added` of sent files; `SentLooked` (`agents-mcp-server`, decision 9) | a [`MAX_SENT_CAPTION`] caption and [`MAX_SENT_FILES`] files of a [`MAX_SENT_NAME`] name, the [`MAX_PATH`] path given and the real one, a size and a time | [`SENT_EVENT`] |
 //! | `ToolItems` | items of at most T of `wire_len` together, or one larger item alone (at most [`LARGEST_ITEM`]) | [`TOOL_ITEMS_EVENT`] |
 //! | `ToolOutput` | a piece or the filter's held line, a [`SIGNAL_RESERVE`] name | 2T + 128 + F |
 //! | `Added` of a permission | call, title, an AIR description of [`FIELD_LIMIT`], [`MAX_PERMISSION_OPTIONS`] options of [`MAX_PERMISSION_ID`] and [`MAX_PERMISSION_NAME`] | [`PERMISSION_EVENT`] |
@@ -133,7 +134,8 @@ use brindle_remote_protocol::client::{MAX_STARTING_OPTIONS, MAX_STARTING_TEXT};
 use brindle_transcript::{
     ENTRY_FRAMING, IMAGE_LIMIT, ITEM_LIMIT, LEAST_CUT, LIST_LIMIT, MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, MAX_EVENT,
     MAX_ITEMS, MAX_LIST_PAGES, MAX_LOCATIONS, MAX_OPTIONS, MAX_PATH, MAX_PLAN_ITEMS, PLAN_ITEM_TEXT,
-    PLAN_TEXT, PLANS_LIMIT, MAX_CITATIONS, PROMPT_IMAGES, RAW_LIMIT, SIGNAL_RESERVE, TEXT_CHUNK,
+    PLAN_TEXT, PLANS_LIMIT, MAX_CITATIONS, MAX_SENT_CAPTION, MAX_SENT_FILES, MAX_SENT_NAME, PROMPT_IMAGES, RAW_LIMIT,
+    SIGNAL_RESERVE, TEXT_CHUNK,
 };
 pub use brindle_transcript::form::{MAX_ANSWER_TEXT, MAX_FORM_PATTERN};
 
@@ -428,6 +430,13 @@ pub const COMPACTION_EVENT: usize = 2 * TEXT_CHUNK + COMPACTION_FIELDS + EVENT_F
 
 /// The most a `Suggested` encodes to (decision 8).
 pub const SUGGESTED_EVENT: usize = 2 * MAX_SUGGESTION + EVENT_FIELDS;
+
+/// The most a sent-files entry's `Added` or a `SentLooked` encodes to
+/// (OpenSpec change `agents-mcp-server`, decision 9): its caption, and each
+/// file's name, the path given and the real one, none of which holds a
+/// control character, escaped, with a size, a time and the field names.
+pub const SENT_EVENT: usize =
+    2 * MAX_SENT_CAPTION + MAX_SENT_FILES * (2 * MAX_SENT_NAME + 2 * 2 * MAX_PATH + 192) + EVENT_FIELDS;
 
 /// The largest one tool item measures (`ToolItem::wire_len`): an output's
 /// text, command, directory and exit.
@@ -798,6 +807,8 @@ const _: () = assert!(CITED_EVENT <= MAX_EVENT);
 const _: () = assert!(FAILURE_EVENT <= MAX_EVENT);
 const _: () = assert!(COMPACTION_EVENT <= MAX_EVENT);
 const _: () = assert!(SUGGESTED_EVENT <= MAX_EVENT);
+// Sent files are one event, and far under the largest entry (I2).
+const _: () = assert!(SENT_EVENT <= MAX_EVENT && SENT_EVENT <= LARGEST_ENTRY);
 const _: () = assert!(CHILD_EVENT <= MAX_EVENT);
 const _: () = assert!(TASK_EVENT <= MAX_EVENT);
 const _: () = assert!(TASK_REMOVED_EVENT <= MAX_EVENT);
@@ -1698,6 +1709,31 @@ mod tests {
             error: Some(field.clone()),
             clear_summary: true,
         };
+        // Sent files at every bound (`agents-mcp-server`, decision 9): what
+        // the producer's constructors make of the longest texts given.
+        let sent = |n: usize| {
+            let path = brindle_transcript::SentPath::new(&format!("{}/{n}{}", quotes(MAX_PATH - 300), quotes(400)));
+            let original = brindle_transcript::Original {
+                path: Some(quotes(MAX_PATH)),
+                bytes: u64::MAX,
+                modified: Some(i64::MIN),
+            };
+            brindle_transcript::SentFile::new(path, brindle_transcript::SentState::There { original })
+        };
+        let sent: Vec<brindle_transcript::SentFile> = (0..MAX_SENT_FILES).map(sent).collect();
+        assert!(sent.iter().all(|file| file.path.len() == MAX_PATH && file.name.len() > MAX_SENT_NAME - 4));
+        let sent_entry = Entry::Sent {
+            caption: brindle_transcript::sent_caption(&quotes(2 * MAX_SENT_CAPTION)),
+            files: brindle_transcript::SentFiles::Looked { files: sent.clone() },
+        };
+        for (name, event) in [
+            ("sent", Event::Added { id, entry: sent_entry.clone() }),
+            ("sent looked", Event::SentLooked { id, files: sent }),
+            ("sent cut", Event::Cut { id, entry: sent_entry.cut_to(SHORT_LOG_TRIM_TO) }),
+        ] {
+            assert_fits(name, &event);
+            assert!(event.encoded_len() <= SENT_EVENT, "{name}: {} bytes", event.encoded_len());
+        }
         let air: [(&str, Event, usize); 5] = [
             ("failure", Event::Added { id, entry: Entry::Failure(failure.clone()) }, FAILURE_EVENT),
             ("revised", Event::Revised { id, failure }, FAILURE_EVENT),
@@ -1912,6 +1948,12 @@ mod tests {
                 options: Vec::new(),
                 outcome: Some(PermissionOutcome::Cancelled),
             },
+            Entry::Sent {
+                caption: None,
+                files: brindle_transcript::SentFiles::Looking {
+                    files: vec![brindle_transcript::SentPath { name: String::new(), path: String::new() }],
+                },
+            },
         ];
         for entry in smallest {
             let mut log = Transcript::new();
@@ -1935,7 +1977,7 @@ mod tests {
                         | Entry::Permission { .. }
                         | Entry::Question { .. }
                         | Entry::Notice { .. }
-                        | Entry::Failure(_)
+                        | Entry::Failure(_) | Entry::Sent { .. }
                         | Entry::Compaction { .. } => 0,
                     })
                     .sum::<usize>();
@@ -2476,7 +2518,8 @@ mod tests {
             | Event::Cut { id, .. }
             | Event::ToolOutput { id, .. } => Some(*id),
             Event::Asked(_) | Event::AskSettled { .. } => None,
-            Event::Appended { .. } | Event::Cited { .. }
+            Event::SentLooked { .. }
+            | Event::Appended { .. } | Event::Cited { .. }
             | Event::Answered { .. }
             | Event::Replied { .. }
             | Event::Queue { .. }
@@ -2682,7 +2725,7 @@ mod tests {
                         | Entry::Permission { .. }
                         | Entry::Question { .. }
                         | Entry::Notice { .. }
-                        | Entry::Failure(_)
+                        | Entry::Failure(_) | Entry::Sent { .. }
                         | Entry::Compaction { .. } => None,
                     });
                     let waiting = s.transcript().entries().find_map(|(id, entry)| match entry {
@@ -2696,7 +2739,7 @@ mod tests {
                         | Entry::Permission { .. }
                         | Entry::Question { .. }
                         | Entry::Notice { .. }
-                        | Entry::Failure(_)
+                        | Entry::Failure(_) | Entry::Sent { .. }
                         | Entry::Compaction { .. } => None,
                     });
                     let command = match (waiting, s.transcript().slot()) {
@@ -2935,7 +2978,7 @@ mod tests {
                     | Entry::Permission { .. }
                     | Entry::Question { .. }
                     | Entry::Notice { .. }
-                    | Entry::Failure(_)
+                    | Entry::Failure(_) | Entry::Sent { .. }
                     | Entry::Compaction { .. } => None,
                 });
                 let command = match (waiting, s.transcript().slot()) {

@@ -89,7 +89,7 @@ pub use background::{
 };
 pub use goal::{goal_actions, goal_line, goal_on};
 pub use list::blocks::{
-    Block, BlockBody, CompactionTone, Inset, ShownPart, Splice, TailItem, ToolSheet, UserShown, line_summary,
+    ALLOWED_BY_BRINDLE, Block, BlockBody, CompactionTone, Inset, ShownPart, Splice, TailItem, ToolSheet, UserShown, line_summary,
     message_size_words, more_lines_words,
 };
 pub use list::steps::SummaryTone;
@@ -209,7 +209,7 @@ impl RenderStats {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => {}
         }
     }

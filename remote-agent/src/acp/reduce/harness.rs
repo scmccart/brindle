@@ -320,7 +320,7 @@ impl Agent {
                 | Entry::Tool { .. }
                 | Entry::Permission { .. }
                 | Entry::Question { .. }
-                | Entry::Failure(_)
+                | Entry::Failure(_) | Entry::Sent { .. }
                 | Entry::Compaction { .. } => None,
             })
             .collect()
@@ -474,6 +474,7 @@ pub(super) fn shape(events: &[Event]) -> Vec<String> {
             Event::Asked(_) => "asked".into(),
             Event::AskSettled { .. } => "ask_settled".into(),
             Event::Cut { .. } => "cut".into(),
+            Event::SentLooked { .. } => "sent looked".into(),
             Event::Task { .. } => "task".into(),
             Event::TaskRemoved { .. } => "task removed".into(),
             Event::Goal { goal: Some(_) } => "goal".into(),
@@ -494,6 +495,7 @@ pub(super) fn entry_kind(entry: &Entry) -> &'static str {
         Entry::Notice { .. } => "notice",
         Entry::Failure(_) => "failure",
         Entry::Compaction { .. } => "compaction",
+        Entry::Sent { .. } => "sent",
     }
 }
 

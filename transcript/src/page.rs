@@ -81,7 +81,8 @@ impl Transcript {
                 | Entry::Tool { .. }
                 | Entry::Notice { .. }
                 | Entry::Failure(_)
-                | Entry::Compaction { .. } => continue,
+                | Entry::Compaction { .. }
+                | Entry::Sent { .. } => continue,
             };
             start = start.min(index);
             if let Some(call) = call
@@ -165,6 +166,7 @@ impl Transcript {
             | Event::Asked(_)
             | Event::AskSettled { .. }
             | Event::Cut { .. }
+            | Event::SentLooked { .. }
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
             | Event::Goal { .. }
@@ -495,7 +497,9 @@ fn replay_entry(id: EntryId, entry: &Entry, events: &mut Vec<Event>) {
                 from += piece.len();
             }
         }
-        Entry::Notice { .. } | Entry::Failure(_) => events.push(Event::Added {
+        // Sent files as they are now, looked at or not: one event at their
+        // bounds (`agents-mcp-server`).
+        Entry::Notice { .. } | Entry::Failure(_) | Entry::Sent { .. } => events.push(Event::Added {
             id,
             entry: entry.clone(),
         }),

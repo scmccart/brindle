@@ -1490,6 +1490,7 @@ mod tests {
             | Event::Asked(_)
             | Event::AskSettled { .. }
             | Event::Cut { .. }
+            | Event::SentLooked { .. }
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
             | Event::Goal { .. } => None,

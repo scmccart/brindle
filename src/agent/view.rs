@@ -65,7 +65,7 @@ use crate::agent::markdown::{LinkAction, PartPlace, link_action};
 use brindle_ui::{HitTargetExt as _, PromptTarget, ResponseTarget};
 use std::rc::Rc;
 use crate::pointer_hook::{AgentHit, AgentStop, FailureWord, HitName, PartItem};
-use crate::agent::model::{ZoneSheet, CompactionTone, Inset, ShownAction, SummaryTone, MessageActions, FORK_FROM_HERE, REWIND_TO_HERE,
+use crate::agent::model::{ALLOWED_BY_BRINDLE, ZoneSheet, CompactionTone, Inset, ShownAction, SummaryTone, MessageActions, FORK_FROM_HERE, REWIND_TO_HERE,
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
     QueueRow, Removal, Resend, SendNowHow, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
     BackgroundChoice, Crumb, LinePress, MAIN_CONVERSATION, Place, Shown, Step, ToolLine, UserShown, Which, ChatPoint,
@@ -3690,6 +3690,7 @@ fn block_element(
                     None => ConfirmationState::Accepted { label: option.clone().into() },
                 },
                 Some(PermissionOutcome::Cancelled) => ConfirmationState::Cancelled,
+                Some(PermissionOutcome::AllowedByBrindle { .. }) => ConfirmationState::Accepted { label: ALLOWED_BY_BRINDLE.into() },
             };
             // Drawn as a risk while pending; the component draws an
             // answered one plain whatever its tone.

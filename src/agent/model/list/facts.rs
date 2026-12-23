@@ -85,7 +85,8 @@ impl Facts {
             | Entry::Thought { .. }
             | Entry::Relayed { .. }
             | Entry::Notice { .. }
-            | Entry::Compaction { .. } => {}
+            | Entry::Compaction { .. }
+            | Entry::Sent { .. } => {}
         }
         self.status(id, entry);
     }
@@ -124,7 +125,7 @@ impl Facts {
             | Entry::Relayed { .. }
             | Entry::Tool { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => {}
         }
         self.status(id, entry);
@@ -157,7 +158,7 @@ impl Facts {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => {
                 self.unfinished.remove(&id);
             }

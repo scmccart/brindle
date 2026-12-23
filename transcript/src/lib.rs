@@ -59,7 +59,10 @@
 //!   `agents-breadcrumb-menus`, its design decisions 4 and 5:
 //!   [`Event::Asked`], [`Event::AskSettled`] and [`Event::Cut`], and a
 //!   [`Child`] without the `log` it had, amending the released protocol 4
-//!   in place by the user's rule).
+//!   in place by the user's rule;
+//!   `agents-mcp-server`, its design decisions 8 and 9, by the same rule:
+//!   [`Entry::Sent`] with [`Event::SentLooked`], and
+//!   [`PermissionOutcome::AllowedByBrindle`]).
 //!   Once shipped, an event may only gain
 //!   optional fields, defaulted and omitted when unset;
 //!   [`Event::from_value`] ignores fields it doesn't know, and an unknown
@@ -88,6 +91,7 @@ mod list_pages;
 mod output;
 mod page;
 mod quota;
+mod sent;
 
 #[cfg(test)]
 mod fuzz;
@@ -128,6 +132,10 @@ pub use fold::{Activity, FoldError, Folded, chunks, escaped_len};
 pub use list_pages::{LIST_PAGE_ROOM, command_pages, option_pages, pages_len};
 pub use output::{Output, OutputText};
 pub use page::{Fetched, PAGE_BYTES, ReplayRef, Window};
+pub use sent::{
+    MAX_SENT_CAPTION, MAX_SENT_FILES, MAX_SENT_NAME, NotShown, Original, SentFile, SentFiles, SentPath, SentState,
+    plain_path, sent_caption, sent_markdown,
+};
 
 /// An entry the log keeps, with its measure: its encoded length and
 /// [`ENTRY_FRAMING`].

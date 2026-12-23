@@ -2886,6 +2886,7 @@ impl Step<'_> {
             | Event::Asked(_)
             | Event::AskSettled { .. }
             | Event::Cut { .. }
+            | Event::SentLooked { .. }
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
             | Event::Goal { .. } => return,
@@ -2980,6 +2981,7 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
         | Event::Revised { id, .. }
         | Event::Compacted { id, .. }
         | Event::Cut { id, .. }
+        | Event::SentLooked { id, .. }
         | Event::Pointed { id, .. } => Some((*id, None)),
         Event::Suggested { .. }
         | Event::Rewound { .. }
@@ -3025,7 +3027,7 @@ fn text_len(entry: &Entry) -> Option<usize> {
         | Entry::Permission { .. }
         | Entry::Question { .. }
         | Entry::Notice { .. }
-        | Entry::Failure(_)
+        | Entry::Failure(_) | Entry::Sent { .. }
         | Entry::Compaction { .. } => None,
     }
 }
@@ -4992,7 +4994,7 @@ mod tests {
                 | Entry::Tool { .. }
                 | Entry::Question { .. }
                 | Entry::Notice { .. }
-                | Entry::Failure(_)
+                | Entry::Failure(_) | Entry::Sent { .. }
                 | Entry::Compaction { .. } => None,
             })
             .collect();

@@ -48,6 +48,7 @@ use brindle_transcript::{Point, PointUse};
 use brindle_transcript::{
     Ask, BackgroundTask, Child, ChildEnd, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, ThreadId,
 };
+use brindle_transcript::{NotShown, Original, SentFile, SentFiles, SentPath, SentState};
 use serde_json::{Map, Value, json};
 
 /// A JSON object's map, for a conversation's details.
@@ -79,7 +80,10 @@ macro_rules! forms {
 forms!(event_form, EVENT_FORMS, Event, "Event::":
     Added, Appended, ToolChanged, ToolItems, ToolOutput, Answered, Queue, Turn, Agent,
     Conversation, Trimmed, Window, Commands, Options, Plan, PlanAppended, PlanRemoved, Cited, Revised,
-    Compacted, Suggested, Cleared, Replied, AgentTurn, Pointed, Rewound, Child, Asked, AskSettled, Cut, Task, TaskRemoved, Goal);
+    Compacted, Suggested, Cleared, Replied, AgentTurn, Pointed, Rewound, Child, Asked, AskSettled, Cut, SentLooked, Task, TaskRemoved, Goal);
+forms!(sent_files_form, SENT_FILES_FORMS, SentFiles, "SentFiles::": Looking, Looked);
+forms!(sent_state_form, SENT_STATE_FORMS, SentState, "SentState::": There, NotShown);
+forms!(not_shown_form, NOT_SHOWN_FORMS, NotShown, "NotShown::": Missing, NotAFile, Unreadable, Network, TooSlow);
 forms!(child_state_form, CHILD_STATE_FORMS, ChildState, "ChildState::": Running, Blocked, Ended);
 forms!(child_end_form, CHILD_END_FORMS, ChildEnd, "ChildEnd::":
     Completed, Failed, Cancelled, Disconnected, Other);
@@ -121,7 +125,7 @@ forms!(file_op_form, FILE_OP_FORMS, FileOp, "FileOp::": Add, Delete, Modify, Mov
 forms!(diff_line_form, DIFF_LINE_FORMS, DiffLine, "DiffLine::": Context, Added, Removed);
 forms!(exit_form, EXIT_FORMS, Exit, "Exit::": Code, Signal);
 forms!(entry_form, ENTRY_FORMS, Entry, "Entry::":
-    User, Agent, Thought, Relayed, Tool, Permission, Question, Notice, Failure, Compaction);
+    User, Agent, Thought, Relayed, Tool, Permission, Question, Notice, Failure, Compaction, Sent);
 forms!(tool_kind_form, TOOL_KIND_FORMS, ToolKind, "ToolKind::":
     Read, Edit, Delete, Move, Search, Execute, Think, Fetch, SwitchMode, Other);
 forms!(tool_status_form, TOOL_STATUS_FORMS, ToolStatus, "ToolStatus::":
@@ -130,7 +134,7 @@ forms!(notice_level_form, NOTICE_LEVEL_FORMS, NoticeLevel, "NoticeLevel::": Info
 forms!(notice_weight_form, NOTICE_WEIGHT_FORMS, NoticeWeight, "NoticeWeight::": Normal, Detail);
 forms!(permission_kind_form, PERMISSION_KIND_FORMS, PermissionKind, "PermissionKind::":
     AllowOnce, AllowAlways, RejectOnce, RejectAlways);
-forms!(outcome_form, OUTCOME_FORMS, PermissionOutcome, "PermissionOutcome::": Selected, Cancelled);
+forms!(outcome_form, OUTCOME_FORMS, PermissionOutcome, "PermissionOutcome::": Selected, Cancelled, AllowedByBrindle);
 forms!(slot_form, SLOT_FORMS, Slot, "Slot::": Empty, Waiting, Held, Sending);
 forms!(sending_form, SENDING_FORMS, SendingHow, "SendingHow::": Steering, Stopping);
 forms!(hold_form, HOLD_FORMS, HoldReason, "HoldReason::":
@@ -208,8 +212,21 @@ fn expected_forms() -> Vec<&'static str> {
         TASK_STATE_FORMS,
         GOAL_STATUS_FORMS,
         GOAL_ACTION_FORMS,
+        SENT_FILES_FORMS,
+        SENT_STATE_FORMS,
+        NOT_SHOWN_FORMS,
     ]
     .concat()
+}
+
+/// Looked-at files' forms: each one's state, and why it isn't shown.
+fn sent_file_forms(files: &[SentFile], forms: &mut Vec<&'static str>) {
+    for file in files {
+        forms.push(sent_state_form(&file.state));
+        if let SentState::NotShown { why } = &file.state {
+            forms.push(not_shown_form(why));
+        }
+    }
 }
 
 /// A question outcome's forms: its own and its values'.
@@ -309,6 +326,12 @@ fn entry_forms(entry: &Entry, forms: &mut Vec<&'static str>) {
             forms.extend(point.iter().map(|point| point_use_form(&point.uses)));
         }
         Entry::Agent { phase, .. } => forms.extend(phase.iter().map(message_phase_form)),
+        Entry::Sent { files, .. } => {
+            forms.push(sent_files_form(files));
+            if let SentFiles::Looked { files } = files {
+                sent_file_forms(files, forms);
+            }
+        }
         Entry::Thought { .. } | Entry::Relayed { .. } => {}
     }
 }
@@ -397,6 +420,7 @@ fn forms(event: &Event) -> Vec<&'static str> {
             }
         }
         Event::Cut { entry, .. } => entry_forms(entry, &mut forms),
+        Event::SentLooked { files, .. } => sent_file_forms(files, &mut forms),
         Event::Task { task } => {
             forms.push(task_kind_form(&task.kind));
             forms.push(task_state_form(&task.state));
@@ -502,6 +526,25 @@ fn held(reason: HoldReason) -> Event {
     Event::Queue {
         slot: Slot::held("and then the tests", reason),
     }
+}
+
+/// A sent file that is there, one with neither a real path nor a time, and
+/// one for each reason a file can't be shown.
+fn sent_files() -> Vec<SentFile> {
+    let there = |path: &str, original: Original| SentFile::new(SentPath::new(path), SentState::There { original });
+    let mut files = vec![
+        there(
+            "~/out/chart.png",
+            Original {
+                path: Some("/home/u/out/chart.png".into()),
+                bytes: 2048,
+                modified: Some(1_766_448_000_123_456_789),
+            },
+        ),
+        there("/p/a.png", Original { path: None, bytes: 0, modified: None }),
+    ];
+    files.extend(NotShown::ALL.map(|why| SentFile::new(SentPath::new("/p/gone.png"), SentState::NotShown { why })));
+    files
 }
 
 /// An image of each type, then a kept text.
@@ -1902,6 +1945,38 @@ fn fixtures() -> Vec<(&'static str, Event)> {
         ),
         ("ask-settled", Event::AskSettled { thread: ThreadId(1), entry: id(7) }),
         ("cut", Event::Cut { id: id(3), entry: Entry::agent("the end of a long message") }),
+        // `agents-mcp-server`, its design decisions 8 and 9: protocol 4
+        // amended in place.
+        (
+            "added-sent",
+            added(
+                8,
+                Entry::Sent {
+                    caption: Some("Before and after".into()),
+                    files: SentFiles::Looked { files: sent_files() },
+                },
+            ),
+        ),
+        (
+            "added-sent-looking",
+            added(
+                9,
+                Entry::Sent {
+                    caption: None,
+                    files: SentFiles::Looking {
+                        files: sent_files().into_iter().map(|SentFile { name, path, .. }| SentPath { name, path }).collect(),
+                    },
+                },
+            ),
+        ),
+        ("sent-looked", Event::SentLooked { id: id(9), files: sent_files() }),
+        (
+            "answered-by-brindle",
+            Event::Answered {
+                id: id(7),
+                outcome: PermissionOutcome::AllowedByBrindle { option: "allow_once".into() },
+            },
+        ),
         (
             "task",
             Event::Task {

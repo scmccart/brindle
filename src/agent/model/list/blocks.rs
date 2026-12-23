@@ -14,7 +14,7 @@ use crate::agent::table_copy;
 use crate::agent::tool::{self, DetailPart, HintIcon, RowState};
 use crate::agent::transcript::{
     Attachment, Citation, CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, MessagePhase, NoticeLevel, PermissionKind,
-    PermissionOption, PermissionOutcome, Severity, ToolKind, ToolStatus,
+    PermissionOption, PermissionOutcome, SentFiles, SentState, Severity, ToolKind, ToolStatus,
 };
 
 use super::super::attach::AttachedState;
@@ -353,6 +353,10 @@ pub fn line_summary(answer: Option<&SharedString>, summary: Option<&SharedString
     }
 }
 
+/// What a request the server answered itself says in an option's place
+/// (OpenSpec change `agents-mcp-server`, decision 8).
+pub const ALLOWED_BY_BRINDLE: &str = "Allowed by Brindle";
+
 /// What an answered permission request's call line says first: the chosen
 /// option's name (its id when the request lists none by it), or
 /// `Cancelled`; `None` for a request not answered.
@@ -364,6 +368,7 @@ pub(super) fn answer_words(entry: &Entry) -> Option<SharedString> {
             None => option.clone().into(),
         },
         PermissionOutcome::Cancelled => "Cancelled".into(),
+        PermissionOutcome::AllowedByBrindle { .. } => ALLOWED_BY_BRINDLE.into(),
     })
 }
 
@@ -377,7 +382,7 @@ pub(in crate::agent::model) fn relayed_parent(entries: &[(EntryId, Entry)], id: 
         Entry::Tool { .. } | Entry::Permission { .. } | Entry::Question { .. } | Entry::Thought { .. } | Entry::User { .. } => {
             Some(*own)
         }
-        Entry::Agent { .. } | Entry::Relayed { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Compaction { .. } => None,
+        Entry::Agent { .. } | Entry::Relayed { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Sent { .. } | Entry::Compaction { .. } => None,
     })
 }
 
@@ -608,7 +613,31 @@ pub(in crate::agent::model) fn blocks_of(id: EntryId, entry: &Entry, rendered: &
             let (line, tone) = compaction_line(status, facts, error.as_deref());
             one(BlockBody::Compaction { line: line.into(), tone, summary: !summary.is_empty() })
         }
+        // One plain line until the entry has rows of its own
+        // (`agents-mcp-server`, task 5.4).
+        Entry::Sent { caption, files } => {
+            one(BlockBody::Notice { level: NoticeLevel::Info, text: sent_line(caption.as_deref(), files).into() })
+        }
     }
+}
+
+/// What sent files read as on one line: how many, the caption, and each
+/// file's name, with why when it can't be shown. Plain text: a name or a
+/// caption is an agent's.
+fn sent_line(caption: Option<&str>, files: &SentFiles) -> String {
+    let names: Vec<String> = match files {
+        SentFiles::Looking { files } => files.iter().map(|file| file.name.clone()).collect(),
+        SentFiles::Looked { files } => files
+            .iter()
+            .map(|file| match &file.state {
+                SentState::There { .. } => file.name.clone(),
+                SentState::NotShown { why } => format!("{} ({})", file.name, why.words()),
+            })
+            .collect(),
+    };
+    let count = files.len();
+    let caption = caption.map(|caption| format!("{} \u{b7} ", relayed_line(caption))).unwrap_or_default();
+    format!("Sent {count} file{}: {caption}{}", if count == 1 { "" } else { "s" }, names.join(", "))
 }
 
 /// An agent message's or thought's text rendered ([`markdown::render`]),
@@ -630,7 +659,7 @@ pub(in crate::agent::model) fn render_entry(entry: &Entry) -> Option<(Vec<Part>,
         | Entry::Permission { .. }
         | Entry::Question { .. }
         | Entry::Notice { .. }
-        | Entry::Failure(_)
+        | Entry::Failure(_) | Entry::Sent { .. }
         | Entry::Compaction { .. } => return None,
     };
     let render = || if whole { markdown::render_whole(text) } else { markdown::render_cited(text, citations) };
@@ -741,7 +770,7 @@ impl ChatList {
                     | Entry::Permission { .. }
                     | Entry::Question { .. }
                     | Entry::Notice { .. }
-                    | Entry::Failure(_)
+                    | Entry::Failure(_) | Entry::Sent { .. }
                     | Entry::Compaction { .. } => None,
                 };
                 let call_summary = tool::review(tool_entry).as_ref().map(tool::review_words).or_else(|| tool::summary(tool_entry));
@@ -761,9 +790,11 @@ impl ChatList {
             },
             Entry::Relayed { .. } => ToolDraw { after: relayed_parent(&self.entries, id), ..ToolDraw::default() },
             Entry::Agent { .. } => ToolDraw { commentary: self.commentary_steps.contains(&id), ..ToolDraw::default() },
-            Entry::Thought { .. } | Entry::Notice { .. } | Entry::Compaction { .. } | Entry::Question { .. } => {
-                ToolDraw::default()
-            }
+            Entry::Thought { .. }
+            | Entry::Notice { .. }
+            | Entry::Compaction { .. }
+            | Entry::Question { .. }
+            | Entry::Sent { .. } => ToolDraw::default(),
         }
     }
 
@@ -799,7 +830,7 @@ impl ChatList {
             | Entry::Thought { .. }
             | Entry::Relayed { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => Place::Own,
         }
     }
@@ -853,7 +884,7 @@ impl ChatList {
                         | Entry::Agent { .. }
                         | Entry::Thought { .. } | Entry::Relayed { .. }
                         | Entry::Notice { .. }
-                        | Entry::Failure(_)
+                        | Entry::Failure(_) | Entry::Sent { .. }
                         | Entry::Compaction { .. },
                         _,
                     ) => false,
@@ -899,7 +930,7 @@ impl ChatList {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_) => None,
+            | Entry::Failure(_) | Entry::Sent { .. } => None,
         }
     }
 
@@ -914,7 +945,7 @@ impl ChatList {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => None,
         }
     }
@@ -951,7 +982,7 @@ impl ChatList {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => None,
         }
     }
@@ -967,7 +998,7 @@ impl ChatList {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => None,
         }
     }
@@ -1049,7 +1080,7 @@ impl ChatList {
             Entry::User { .. }
             | Entry::Agent { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => Role::Cut,
         }
     }
@@ -1325,7 +1356,7 @@ impl ChatList {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => None,
         })
     }
@@ -1370,7 +1401,7 @@ impl ChatList {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => return None,
         };
         let table = markdown::table_at(text, start)?;
@@ -1398,7 +1429,7 @@ impl ChatList {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => None,
         }
     }
@@ -1422,7 +1453,7 @@ impl ChatList {
                     })
                     .sum(),
                 Entry::Compaction { summary, .. } => summary.len(),
-                Entry::Permission { .. } | Entry::Question { .. } | Entry::Notice { .. } | Entry::Failure(_) => 0,
+                Entry::Permission { .. } | Entry::Question { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Sent { .. } => 0,
             };
         }
         held.rendered = self.rendered.values().flatten().map(|part| markdown::shown_text(&part.block).len()).sum();
@@ -2186,6 +2217,8 @@ mod tests {
         for (outcome, words) in [
             (PermissionOutcome::Selected { option: "reject-once".into() }, "Reject"),
             (PermissionOutcome::Cancelled, "Cancelled"),
+            // The server's own answer (`agents-mcp-server`, decision 8).
+            (PermissionOutcome::AllowedByBrindle { option: "allow-once".into() }, ALLOWED_BY_BRINDLE),
         ] {
             let mut zone = Zone::ready();
             zone.feed(&[added(1, user("go")), turn(TurnState::Working)]);
@@ -2206,6 +2239,29 @@ mod tests {
         zone.feed(&[Event::Answered { id: EntryId(2), outcome: PermissionOutcome::Cancelled }]);
         assert!(!hidden(&zone.model, 2), "a request naming no held call keeps its line");
         assert_eq!(line_summary(Some(&"Allow once".into()), Some(&"+12 \u{2212}3".into())).map(|s| s.to_string()).as_deref(), Some("Allow once · +12 \u{2212}3"));
+    }
+
+    /// OpenSpec change `agents-mcp-server`, task 2.2: sent files are a line
+    /// of their own, which says their names and why one can't be shown, and
+    /// a look that ends draws it again.
+    #[test]
+    fn sent_files_draw_as_a_line_that_a_look_completes() {
+        use crate::agent::transcript::{NotShown, Original, SentFile, SentPath};
+        let paths = SentPath::all(&["/p/a.png", "/p/gone.png"]).expect("files");
+        let line = |zone: &Zone| {
+            let BlockBody::Notice { text, .. } = own(&zone.model, 2) else { panic!("not a line") };
+            text.to_string()
+        };
+        let mut zone = Zone::ready();
+        let sent = Entry::Sent { caption: Some("Before\nand after".into()), files: SentFiles::Looking { files: paths.clone() } };
+        zone.feed(&[added(1, user("go")), added(2, sent)]);
+        assert_eq!(line(&zone), "Sent 2 files: Before and after \u{b7} a.png, gone.png");
+        let there = SentState::There { original: Original { path: None, bytes: 9, modified: None } };
+        let gone = SentState::NotShown { why: NotShown::Missing };
+        let files = paths.into_iter().zip([there, gone]).map(|(path, state)| SentFile::new(path, state)).collect();
+        zone.feed(&[Event::SentLooked { id: EntryId(2), files }]);
+        assert_eq!(line(&zone), "Sent 2 files: Before and after \u{b7} a.png, gone.png (not found)");
+        assert_drawn_afresh(&zone.model);
     }
 
     /// OpenSpec change `agents-ui-reference-gaps`, decision 5: a tool call

@@ -918,7 +918,7 @@ fn waiting_shown(entry: &Entry) -> Option<Ask> {
         | Entry::Relayed { .. }
         | Entry::Tool { .. }
         | Entry::Notice { .. }
-        | Entry::Failure(_)
+        | Entry::Failure(_) | Entry::Sent { .. }
         | Entry::Compaction { .. } => None,
     }
 }

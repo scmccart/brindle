@@ -466,7 +466,7 @@ pub(super) fn in_step(model: &ChatModel) {
             | Entry::Permission { .. }
             | Entry::Question { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
+            | Entry::Failure(_) | Entry::Sent { .. }
             | Entry::Compaction { .. } => {}
         }
     }

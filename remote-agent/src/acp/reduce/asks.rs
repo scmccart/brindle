@@ -108,6 +108,7 @@ impl Step<'_> {
                         | Event::Asked(_)
                         | Event::AskSettled { .. }
                         | Event::Cut { .. }
+                        | Event::SentLooked { .. }
                         | Event::Task { .. }
                         | Event::TaskRemoved { .. }
                         | Event::Goal { .. } => false,
