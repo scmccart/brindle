@@ -1177,17 +1177,19 @@ impl ChatModel {
                 // The command, or what is missing, only as the row says it
                 // (`agents-permission-command`).
                 let shown = match list.own_block(id).map(|(_, body)| body) {
-                    Some(BlockBody::Permission { detail, says, directory, .. }) if !detail.is_empty() => {
+                    Some(BlockBody::Permission { detail, says, directory, parameters, .. }) if !detail.is_empty() => {
                         let says = match says {
                             Says::Shown => String::new(),
                             Says::Command { text, cut } => {
                                 format!(" command={:?}{}", text.as_ref(), if *cut { " cut=yes" } else { "" })
                             }
+                            Says::Unread => " command=unread".into(),
                             Says::NoCommand => " command=none".into(),
                             Says::NoDetails => " details=none".into(),
                         };
                         let cwd = directory.as_ref().map(|cwd| format!(" cwd={:?}", cwd.as_ref())).unwrap_or_default();
-                        format!(" detail={}{says}{cwd}", detail.len())
+                        let parameters = if *parameters { " parameters=yes" } else { "" };
+                        format!(" detail={}{says}{cwd}{parameters}", detail.len())
                     }
                     Some(_) | None => String::new(),
                 };

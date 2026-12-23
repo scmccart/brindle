@@ -11,7 +11,7 @@ use brindle_transcript::Login;
 
 use super::envelope::{BadParams, Id, RpcError};
 use super::forms::{
-    Answered, CommandForm, Continued, Elicitation, Failure, Initialized, Listing, Methods, NewSession, NotificationKind, Offered, OfferedOption, OptionKey,
+    Answered, Continued, Elicitation, Failure, Initialized, InputCommand, Listing, Methods, NewSession, NotificationKind, Offered, OfferedOption, OptionKey,
     PermissionRequest, QuotaRead, Request, RequestKind, SessionUpdate, Steered, StopAnswer, TerminalMethod, TerminalRequest,
 };
 use super::v1;
@@ -221,10 +221,10 @@ impl Dialect {
         }
     }
 
-    /// The command a tool entry's raw input runs, read from the text the
+    /// What a tool entry's raw input says it runs, read from the text the
     /// log keeps of it (OpenSpec change `agents-permission-command`,
     /// decision 1).
-    pub fn command_in(self, input: &str) -> Option<CommandForm> {
+    pub fn command_in(self, input: &str) -> InputCommand {
         match self {
             Self::V1 => v1::decode::command_in(input),
         }

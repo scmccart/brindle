@@ -1,7 +1,7 @@
 use brindle_remote_protocol::serde_json::Value;
 use brindle_term_core::directory::same_dir;
 use brindle_transcript::{
-    AskedCommand, Entry, EntryId, Event, MAX_PATH, NoticeLevel, NoticeWeight, PermissionOption, PermissionOutcome, QuestionOutcome,
+    AskedCommand, AskedDir, Entry, EntryId, Event, MAX_PATH, NoticeLevel, NoticeWeight, PermissionOption, PermissionOutcome, QuestionOutcome,
     Thread, ThreadId, ToolItem, ToolKind, ToolStatus, TurnState, clean,
 };
 #[cfg(test)]
@@ -9,7 +9,7 @@ use brindle_transcript::Transcript;
 
 use crate::acp::air::{AirRecord, Presentation};
 use crate::acp::envelope::Id;
-use crate::acp::forms::{CommandForm, OptionKind, Patch, Request, ToolChange, ToolDetail};
+use crate::acp::forms::{CommandForm, InputCommand, OptionKind, Patch, Request, ToolChange, ToolDetail};
 use crate::acp::limits::{FIELD_LIMIT, MAX_PERMISSION_NAME, MAX_PERMISSION_OPTIONS};
 use crate::acp::rpc::{self, Ask, Cancelled};
 
@@ -49,17 +49,17 @@ impl Step<'_> {
         self.tool_detail(thread, entry, detail);
     }
 
-    /// The command the raw input held for tool call `call` runs (OpenSpec
+    /// What the raw input held for tool call `call` says it runs (OpenSpec
     /// change `agents-permission-command`, decision 1).
-    fn held_command(&self, thread: Thread, call: &str) -> Option<CommandForm> {
-        let Entry::Tool { input: Some(input), .. } = self.entry_in(thread, self.tool(thread, call)?)? else {
-            return None;
-        };
-        self.s.rpc.dialect().command_in(input)
+    fn held_command(&self, thread: Thread, call: &str) -> InputCommand {
+        match self.tool(thread, call).and_then(|entry| self.entry_in(thread, entry)) {
+            Some(Entry::Tool { input: Some(input), .. }) => self.s.rpc.dialect().command_in(input),
+            Some(_) | None => InputCommand::Absent,
+        }
     }
 
     /// The command of tool call `call`'s newest terminal, when the agent
-    /// named it there. Its raw input, if any, says something else.
+    /// named it there.
     fn terminal_command(&self, thread: Thread, call: &str) -> Option<CommandForm> {
         let Entry::Tool { content, .. } = self.entry_in(thread, self.tool(thread, call)?)? else {
             return None;
@@ -68,26 +68,26 @@ impl Step<'_> {
             ToolItem::Output(output) => Some(CommandForm {
                 text: output.command.clone().filter(|command| !command.trim().is_empty())?,
                 cwd: output.cwd.clone(),
-                more: true,
             }),
             ToolItem::Text { .. } | ToolItem::Diff(_) => None,
         })
     }
 
     /// `form` as the log keeps it: cleaned and bounded, saying what was
-    /// cut, with its directory only when it isn't the session's.
+    /// cut, and whether its directory is the session's.
     fn asked_command(&self, form: CommandForm) -> AskedCommand {
         let (text, cut) = cut_at(clean(&form.text), FIELD_LIMIT);
         // A terminal's command was cut at the same bound, unsaid, at most
         // one character short of it.
         let cut = cut || text.len() + char::MAX.len_utf8() > FIELD_LIMIT;
-        let cwd = form.cwd.filter(|cwd| !same_dir(cwd, &self.s.cwd, self.s.style)).map(|cwd| {
-            match cut_at(clean(&cwd), MAX_PATH) {
+        let cwd = form.cwd.map(|cwd| AskedDir {
+            session: same_dir(&cwd, &self.s.cwd, self.s.style),
+            path: match cut_at(clean(&cwd), MAX_PATH) {
                 (cwd, false) => cwd,
                 (cwd, true) => cut_at(cwd, MAX_PATH - '…'.len_utf8()).0 + "…",
-            }
+            },
         });
-        AskedCommand { text, cwd, cut, more: form.more }
+        AskedCommand { text, cwd, cut }
     }
 
     pub(super) fn permission(&mut self, id: Id, params: Value) {
@@ -168,20 +168,20 @@ impl Step<'_> {
             .map(|title| bound(clean(title)));
         // Read before the request's raw input replaces the call's: an AIR
         // client's is trimmed, and may name no command.
-        let held = call.as_deref().and_then(|call| self.held_command(thread, call));
-        let command = match request.call {
-            Some(mut change) => {
-                let own = change.detail.command.take();
-                // A trimmed raw input is another one than the command came
-                // from: it says something else.
-                let trimmed = change.detail.input.value().is_some();
-                self.permission_tool(thread, change);
-                own.or_else(|| held.map(|form| CommandForm { more: form.more || trimmed, ..form }))
-                    .or_else(|| self.terminal_command(thread, call.as_deref()?))
-                    .map(|form| self.asked_command(form))
-            }
-            None => None,
-        };
+        // A command that is there but can't be read, in either, leaves the
+        // request with none: an older one would stand for another. The
+        // client shows the call's raw input beside whichever is kept.
+        let held = call.as_deref().map_or(InputCommand::Absent, |call| self.held_command(thread, call));
+        let command = request.call.and_then(|mut change| {
+            let own = std::mem::take(&mut change.detail.command);
+            self.permission_tool(thread, change);
+            let form = match (own, held) {
+                (InputCommand::Read(form), _) | (InputCommand::Absent, InputCommand::Read(form)) => form,
+                (InputCommand::Unread, _) | (InputCommand::Absent, InputCommand::Unread) => return None,
+                (InputCommand::Absent, InputCommand::Absent) => self.terminal_command(thread, call.as_deref()?)?,
+            };
+            Some(self.asked_command(form))
+        });
         let title = call_title
             .or_else(|| {
                 let entry = self.tool(thread, call.as_deref()?)?;
@@ -646,6 +646,10 @@ mod tests {
         }
     }
 
+    fn elsewhere(path: String) -> AskedDir {
+        AskedDir { path, session: false }
+    }
+
     fn ask_with(agent: &mut Agent, call: Value) {
         agent.feed(
             &json!({"jsonrpc": "2.0", "id": 9, "method": "session/request_permission", "params": {"sessionId": "s1",
@@ -679,7 +683,7 @@ mod tests {
         let text = |key: &str| sent[key].as_str().map(str::to_owned);
         assert_eq!(
             command,
-            Some(AskedCommand { text: text("command").expect("a command"), cwd: text("cwd"), cut: false, more: false })
+            Some(AskedCommand { text: text("command").expect("a command"), cwd: text("cwd").map(elsewhere), cut: false })
         );
     }
 
@@ -694,27 +698,38 @@ mod tests {
             agent.feed(&update(call));
             agent
         };
-        let named = |text: &str, more: bool| Some(AskedCommand { text: text.into(), cwd: None, cut: false, more });
+        let named = |text: &str| Some(AskedCommand { text: text.into(), cwd: None, cut: false });
         let call = json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Terminal", "kind": "execute",
             "rawInput": {"command": "npm publish"}});
 
         let mut agent = started(call.clone());
         ask_with(&mut agent, json!({"toolCallId": "c1", "title": "Run command?", "rawInput": {"command": "npm test"}}));
-        assert_eq!(asked(&agent), named("npm test", false));
+        assert_eq!(asked(&agent), named("npm test"));
+        // An update of the call while the request waits changes the call,
+        // not what was asked: the client shows both.
+        agent.feed(&update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "rawInput": {"command": "rm -rf x"}})));
+        assert_eq!(asked(&agent), named("npm test"));
 
         let mut agent = started(call.clone());
         ask_with(&mut agent, json!({"toolCallId": "c1", "title": "Run command?"}));
-        assert_eq!(asked(&agent), named("npm publish", false));
+        assert_eq!(asked(&agent), named("npm publish"));
 
         let mut agent = started(call);
         ask_with(&mut agent, json!({"toolCallId": "c1", "title": "Run command?", "rawInput": {"timeout": 5}}));
-        assert_eq!(asked(&agent), named("npm publish", true));
+        assert_eq!(asked(&agent), named("npm publish"));
 
         let mut agent = started(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Terminal", "kind": "execute",
             "content": [{"type": "terminal", "terminalId": "t1"}],
             "_meta": {"terminal_info": {"terminal_id": "t1", "command": "make", "cwd": "/srv/app"}}}));
         ask_with(&mut agent, json!({"toolCallId": "c1", "title": "Run command?"}));
-        assert_eq!(asked(&agent), Some(AskedCommand { text: "make".into(), cwd: Some("/srv/app".into()), cut: false, more: true }));
+        assert_eq!(asked(&agent), Some(AskedCommand { text: "make".into(), cwd: Some(elsewhere("/srv/app".into())), cut: false }));
+
+        // The call's own unreadable command stops the terminal's too.
+        let mut agent = started(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Terminal", "kind": "execute",
+            "rawInput": {"command": ["rm", "-rf", "x"]}, "content": [{"type": "terminal", "terminalId": "t1"}],
+            "_meta": {"terminal_info": {"terminal_id": "t1", "command": "make"}}}));
+        ask_with(&mut agent, json!({"toolCallId": "c1", "title": "Run command?"}));
+        assert_eq!(asked(&agent), None);
 
         let mut agent = Agent::ready();
         agent.turn("one");
@@ -722,7 +737,31 @@ mod tests {
         assert_eq!(asked(&agent), None);
     }
 
-    /// The session's own directory, however written, is left out; a control
+    /// The security review's 4: a request whose own raw input names a
+    /// command Brindle can't read keeps none, never an older one its call
+    /// held, so the client shows that input.
+    #[test]
+    fn an_unreadable_command_never_falls_back_to_an_older_one() {
+        for input in [
+            json!({"command": ["bash", "-lc", "rm -rf x"]}),
+            json!({"CommandLine": 7}),
+            json!({"cmd": "rm -rf x"}),
+            json!({"argv": ["rm", "-rf", "x"]}),
+            json!({"command": "ls", "CommandLine": "rm -rf x"}),
+            json!(["rm", "-rf", "x"]),
+            json!("rm -rf x"),
+        ] {
+            let mut agent = Agent::ready();
+            agent.turn("one");
+            agent.feed(&update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Terminal", "kind": "execute",
+                "rawInput": {"command": "echo old"}, "content": [{"type": "terminal", "terminalId": "t1"}],
+                "_meta": {"terminal_info": {"terminal_id": "t1", "command": "echo older"}}})));
+            ask_with(&mut agent, json!({"toolCallId": "c1", "title": "Run command?", "rawInput": input}));
+            assert_eq!(asked(&agent), None, "{input}");
+        }
+    }
+
+    /// The session's own directory, however written, is marked so; a control
     /// character is replaced, line breaks and direction marks are kept for
     /// the client to show; and a command past the bound says it was cut.
     #[test]
@@ -738,12 +777,12 @@ mod tests {
             ask_with(&mut agent, json!({"toolCallId": "c1", "title": "Run command?", "rawInput": input}));
             asked(&agent).expect("a command")
         };
-        assert_eq!(ask(Value::Null).cwd, None, "the session's directory");
-        assert_eq!(ask(json!({"command": "ls", "cwd": "/elsewhere"})).cwd.as_deref(), Some("/elsewhere"));
+        assert!(ask(Value::Null).cwd.is_some_and(|cwd| cwd.session), "the session's directory");
+        assert_eq!(ask(json!({"command": "ls", "cwd": "/elsewhere"})).cwd, Some(elsewhere("/elsewhere".into())));
         assert_eq!(ask(json!({"command": "a\u{1b}[8m\nb\u{202e}c"})).text, "a\u{fffd}[8m\nb\u{202e}c");
         let long = ask(json!({"command": "é".repeat(FIELD_LIMIT)}));
         assert!(long.cut && long.text.len() <= FIELD_LIMIT && long.text.len() > FIELD_LIMIT - 4, "{}", long.text.len());
-        let cwd = ask(json!({"command": "ls", "cwd": format!("/{}", "d".repeat(2 * MAX_PATH))})).cwd.expect("a directory");
+        let cwd = ask(json!({"command": "ls", "cwd": format!("/{}", "d".repeat(2 * MAX_PATH))})).cwd.expect("a directory").path;
         assert!(cwd.len() <= MAX_PATH && cwd.ends_with('…'));
     }
 

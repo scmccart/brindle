@@ -108,7 +108,7 @@ use crate::acp::forms::PlanChange;
 use crate::acp::forms::{BackgroundKind, ProgressForm, SpawnForm, Steered, StopAnswer, TaskForm};
 use brindle_transcript::{ChildEnd, TaskKind, TaskState};
 use crate::acp::forms::{AnswerUsage, MAX_ANSWER_MODELS, Tokens};
-use crate::acp::forms::CommandForm;
+use crate::acp::forms::{CommandForm, InputCommand};
 use crate::acp::forms::{Activity, AskedForm, AskedProperty, Elicitation, KnownProperty};
 
 pub fn request_kind(method: &str) -> RequestKind {
@@ -1949,7 +1949,7 @@ fn tool_detail(mut taken: Map<String, Value>) -> ToolDetail {
     }
     let input = taken.remove("rawInput");
     detail.plan_file = input.as_ref().and_then(air::plan_file);
-    detail.command = input.as_ref().and_then(command);
+    detail.command = input.as_ref().map_or(InputCommand::Absent, command);
     detail.input = raw(input);
     detail.result = raw(taken.remove("rawOutput"));
     if let Some(meta) = taken.get("_meta") {
@@ -1969,28 +1969,52 @@ fn tool_detail(mut taken: Map<String, Value>) -> ToolDetail {
 /// captures of every agent's permission requests).
 const COMMAND_KEYS: [&str; 2] = ["command", "CommandLine"];
 
-/// The command a `rawInput` runs (OpenSpec change
+/// The names that say a field is a command, in lower case without `_` or
+/// `-`: [`COMMAND_KEYS`], which are read, and others no captured agent
+/// uses, which only say that one is there.
+const COMMAND_LIKE: [&str; 6] = ["command", "commandline", "cmd", "argv", "script", "shellcommand"];
+
+/// What a `rawInput` says it runs (OpenSpec change
 /// `agents-permission-command`, decision 1): the string under one of
-/// [`COMMAND_KEYS`], when it isn't blank, with its `cwd`. A list of
-/// arguments is none: joining it would make up its quoting.
-fn command(input: &Value) -> Option<CommandForm> {
-    let fields = input.as_object()?;
-    let text = |key: &str| fields.get(key).and_then(Value::as_str).filter(|text| !text.trim().is_empty());
-    let (key, line) = COMMAND_KEYS.iter().find_map(|key| Some((*key, text(key)?)))?;
-    let cwd = text("cwd");
+/// [`COMMAND_KEYS`], when it isn't blank and no other field is like a
+/// command, with its `cwd`. A list of arguments isn't read: joining it
+/// would make up its quoting. Copilot's `commands` lists the programs its
+/// `command` runs, so it counts only alone.
+fn command(input: &Value) -> InputCommand {
+    let fields = match input {
+        Value::Null => return InputCommand::Absent,
+        Value::Object(fields) => fields,
+        Value::String(_) | Value::Array(_) | Value::Bool(_) | Value::Number(_) => return InputCommand::Unread,
+    };
+    let like = |key: &str| {
+        let key = key.to_lowercase().replace(['_', '-'], "");
+        COMMAND_LIKE.contains(&key.as_str())
+    };
+    let mut named = fields.iter().filter(|(key, _)| like(key));
+    let (key, value) = match (named.next(), named.next()) {
+        (Some(field), None) => field,
+        (Some(_), Some(_)) => return InputCommand::Unread,
+        (None, _) if fields.contains_key("commands") => return InputCommand::Unread,
+        (None, _) => return InputCommand::Absent,
+    };
     // A little past the reducer's bounds, so it can tell one that was cut
     // and a huge one costs no more (`agents-event-bounds` decision 5).
-    Some(CommandForm {
-        text: within(line, FIELD_LIMIT + 4).to_owned(),
-        cwd: cwd.map(|cwd| within(cwd, MAX_PATH + 4).to_owned()),
-        more: fields.keys().any(|name| name != key && !(name == "cwd" && cwd.is_some())),
-    })
+    let text = |value: &Value, limit: usize| {
+        value.as_str().filter(|text| !text.trim().is_empty()).map(|text| within(text, limit + 4).to_owned())
+    };
+    match text(value, FIELD_LIMIT).filter(|_| COMMAND_KEYS.contains(&key.as_str())) {
+        Some(line) => InputCommand::Read(CommandForm {
+            text: line,
+            cwd: fields.get("cwd").and_then(|cwd| text(cwd, MAX_PATH)),
+        }),
+        None => InputCommand::Unread,
+    }
 }
 
-/// The command a raw input kept as text runs ([`raw`] made it from the
-/// `rawInput`); none for one that was cut, which no longer reads.
-pub fn command_in(input: &str) -> Option<CommandForm> {
-    command(&serde_json::from_str(input).ok()?)
+/// [`command`] of a raw input kept as text ([`raw`] made it from the
+/// `rawInput`). One that was cut no longer reads, so it says nothing sure.
+pub fn command_in(input: &str) -> InputCommand {
+    serde_json::from_str(input).map_or(InputCommand::Unread, |input| command(&input))
 }
 
 /// One content item, through the crate's `ToolCallContent`; an item of a
@@ -6119,7 +6143,7 @@ pub(crate) mod tests {
             kind: Patch::Set(ToolKind::Edit),
             status: Patch::Set(ToolStatus::InProgress),
             detail: ToolDetail {
-                command: None,
+                command: InputCommand::Absent,
                 content: Patch::Set(vec![
                     ToolItemForm::Content(Content::Text("plan".into())),
                     ToolItemForm::RawDiff {
@@ -6235,7 +6259,7 @@ pub(crate) mod tests {
     /// and a plan's have none.
     #[test]
     fn each_agents_captured_requests_name_their_command() {
-        let asked = |bytes: &[u8]| -> Vec<(String, Option<CommandForm>)> {
+        let asked = |bytes: &[u8]| -> Vec<(String, InputCommand)> {
             decode_capture(bytes)
                 .1
                 .into_iter()
@@ -6250,11 +6274,11 @@ pub(crate) mod tests {
         let codex = asked(include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-goal-codex.log"));
         assert_eq!(codex.len(), 4);
         for (title, command) in &codex {
-            let command = command.as_ref().unwrap_or_else(|| panic!("{title}: no command"));
+            let InputCommand::Read(command) = command else { panic!("{title}: {command:?}") };
             assert!(command.text.starts_with("\"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command '"), "{command:?}");
-            assert!(command.cwd.as_deref().is_some_and(|cwd| cwd.starts_with("C:\\Users\\")) && !command.more, "{command:?}");
+            assert!(command.cwd.as_deref().is_some_and(|cwd| cwd.starts_with("C:\\Users\\")), "{command:?}");
         }
-        // The others' title is the command, and their raw input says more.
+        // The others' title is the command.
         for (bytes, count) in [
             (&include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.119.2-steering.log")[..], 1),
             (include_bytes!("../../../tests/fixtures/acp/copilot-1.0.127-shared-cwd.log"), 1),
@@ -6263,7 +6287,7 @@ pub(crate) mod tests {
             let requests = asked(bytes);
             assert_eq!(requests.len(), count);
             for (title, command) in requests {
-                assert_eq!(command, Some(CommandForm { text: title, cwd: None, more: true }));
+                assert_eq!(command, InputCommand::Read(CommandForm { text: title, cwd: None }));
             }
         }
         // An edit, a read outside the workspace, and plans.
@@ -6277,32 +6301,45 @@ pub(crate) mod tests {
             let requests = asked(bytes);
             assert!(!requests.is_empty());
             for (title, command) in requests {
-                assert_eq!(command, None, "{title}");
+                assert_eq!(command, InputCommand::Absent, "{title}");
             }
         }
     }
 
-    /// A raw input that names no command in a string has none, and one kept
-    /// as text reads as it did.
+    /// A raw input's command is one string field of a name agents use; one
+    /// that is there in any other form is unread, never joined or guessed;
+    /// and a raw input kept as text reads as it did.
     #[test]
     fn a_command_is_a_string_field_of_the_raw_input() {
-        for none in [
+        for unread in [
             json!("rm -rf /"),
             json!({"command": ["bash", "-lc", "ls"]}),
             json!({"command": "  "}),
-            json!({"cmd": "ls"}),
             json!({"command": 7}),
+            json!({"cmd": "ls"}),
+            json!({"shell_command": "ls"}),
+            json!({"argv": ["ls"]}),
+            json!({"commands": ["ls", "rm"]}),
+            json!({"command": "ls", "CommandLine": "rm"}),
+            json!({"command": "ls", "Command": "rm"}),
             json!(["ls"]),
         ] {
-            assert_eq!(command(&none), None, "{none}");
+            assert_eq!(command(&unread), InputCommand::Unread, "{unread}");
+        }
+        for absent in [json!(null), json!({}), json!({"file_path": "/w/a"}), json!({"timeout": 5})] {
+            assert_eq!(command(&absent), InputCommand::Absent, "{absent}");
         }
         let whole = json!({"command": "ls", "cwd": "/w"});
-        let form = CommandForm { text: "ls".into(), cwd: Some("/w".into()), more: false };
-        assert_eq!(command(&whole), Some(form.clone()));
-        assert_eq!(command_in(&pretty_capped(&whole, RAW_CAP).text()), Some(form.clone()));
-        assert_eq!(command_in("{\n  \"command\": \"ls…"), None, "one that was cut");
-        // A directory that isn't text is something else it says.
-        assert_eq!(command(&json!({"command": "ls", "cwd": 1})), Some(CommandForm { cwd: None, more: true, ..form }));
+        let form = CommandForm { text: "ls".into(), cwd: Some("/w".into()) };
+        assert_eq!(command(&whole), InputCommand::Read(form.clone()));
+        assert_eq!(command_in(&pretty_capped(&whole, RAW_CAP).text()), InputCommand::Read(form.clone()));
+        assert_eq!(command_in("{\n  \"command\": \"ls…"), InputCommand::Unread, "one that was cut");
+        assert_eq!(command(&json!({"command": "ls", "cwd": 1})), InputCommand::Read(CommandForm { cwd: None, ..form.clone() }));
+        // Copilot's list of the programs beside the command.
+        assert_eq!(
+            command(&json!({"command": "ls", "commands": ["ls"]})),
+            InputCommand::Read(CommandForm { cwd: None, ..form })
+        );
     }
 
     // --- AIR (`agents-air-extensions` tasks 3.2, 3.3 and 3.8) ------------

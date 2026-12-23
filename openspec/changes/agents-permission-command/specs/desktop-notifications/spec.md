@@ -1,11 +1,18 @@
 ## ADDED Requirements
 
 ### Requirement: A permission notification names the command
-When a permission request asks to run a command its title doesn't hold, its notification's first line SHALL go on with ` — ` and the command, each line break written as `↵`, cut to 200 characters ending `…`, then its directory when that isn't the session's (` (in /srv/app)`). Invisible, direction-turning, and control characters in the line SHALL be written as their code points.
+When a permission request asks to run a command its title doesn't hold, its notification's first line SHALL go on with ` — ` and the command, each line break written as `↵`, cut to 200 characters ending `…`, then its directory when that isn't the session's (` (in /srv/app)`). Hidden characters SHALL be written as in the row.
 
 #### Scenario: A command the title doesn't hold
 - **WHEN** the agent asks permission titled `Run command?` for an `execute` tool call whose raw input's command is `npm publish`, with options `Allow once` and `Reject`
 - **THEN** the notification's body is `Command: Run command? — npm publish` then `Reject · Allow once`
+
+### Requirement: A permission notification says when it names less than the row
+When a request's row shows other parameters beside its command, its notification's first line SHALL end ` (with other parameters)`. When Brindle can't read a command that the row's raw input holds, the line SHALL end ` (Brindle can't tell which command)`.
+
+#### Scenario: Other parameters
+- **WHEN** the agent asks permission titled `cargo test` for an `execute` tool call whose raw input is `{"command": "cargo test", "sandbox": "off"}`
+- **THEN** the notification's first line is `Command: cargo test (with other parameters)`
 
 ## MODIFIED Requirements
 

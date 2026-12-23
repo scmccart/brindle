@@ -95,6 +95,8 @@ pub enum BlockBody {
         /// decision 2: [`tool::request`]).
         says: Says,
         directory: Option<SharedString>,
+        /// Its command has other parameters, shown in the detail.
+        parameters: bool,
         /// What the detail reads to a screen reader ([`tool::spoken`]).
         spoken: Option<SharedString>,
         shows: Option<EntryId>,
@@ -255,6 +257,7 @@ pub(in crate::agent::model) struct ToolDraw {
     /// A pending request's words ([`tool::request`]).
     says: Says,
     directory: Option<SharedString>,
+    parameters: bool,
     shows: Option<EntryId>,
     /// A user message's attachments' rows, in order.
     rows: Vec<AttachedState>,
@@ -489,7 +492,7 @@ pub(in crate::agent::model) fn buttons(options: &[PermissionOption]) -> Vec<Perm
     let allow = options.iter().filter(|o| is_allow(o.kind));
     reject
         .chain(allow)
-        .map(|o| PermissionButton { id: o.id.clone().into(), name: o.name.clone().into(), kind: o.kind })
+        .map(|o| PermissionButton { id: o.id.clone().into(), name: tool::written_out(&o.name).into(), kind: o.kind })
         .collect()
 }
 
@@ -589,12 +592,13 @@ pub(in crate::agent::model) fn blocks_of(id: EntryId, entry: &Entry, rendered: &
             })
         }
         Entry::Permission { title, options, outcome, description, .. } => one(BlockBody::Permission {
-            title: tool::spell_out(title).into(),
+            title: tool::written_out(title).into(),
             says: draw.says,
             directory: draw.directory,
+            parameters: draw.parameters,
             spoken: tool::spoken(draw.detail.iter().map(|shown| &shown.part)).map(Into::into),
             description: if outcome.is_none() {
-                permission_description(description.as_deref(), draw.call_summary.as_ref())
+                permission_description(description.as_deref().map(tool::written_out).as_deref(), draw.call_summary.as_ref())
             } else {
                 None
             },
@@ -742,7 +746,14 @@ impl ChatList {
                 let shown = pending.tool.and_then(|tool| Some((tool, self.held(tool)?)));
                 let request = tool::request(title, command.as_ref(), shown.map(|(_, entry)| entry));
                 let detail = self.shown(shown.map_or(id, |(tool, _)| tool), request.parts);
-                let draw = ToolDraw { detail, says: request.says, directory: request.directory, place, ..ToolDraw::default() };
+                let draw = ToolDraw {
+                    detail,
+                    says: request.says,
+                    directory: request.directory,
+                    parameters: request.parameters,
+                    place,
+                    ..ToolDraw::default()
+                };
                 let Some((tool, tool_entry)) = shown else { return draw };
                 let call = match tool_entry {
                     Entry::Tool { kind, .. } => Some((*kind, tool::review(tool_entry).is_some())),
@@ -929,17 +940,25 @@ impl ChatList {
     /// summary (else the kind's word) and its whole detail as drawn.
     pub(super) fn tool_sheet(&self, entry: EntryId) -> Option<ToolSheet> {
         let held = self.held(entry)?;
-        let Entry::Tool { title, kind, .. } = held else { return None };
+        let Entry::Tool { title, kind, content, .. } = held else { return None };
         let description = tool::review(held)
             .as_ref()
             .map(tool::review_words)
             .or_else(|| tool::summary(held))
             .or_else(|| super::super::attention::kind_word(*kind).map(SharedString::from));
+        // A pending request's `Show all` opens it: spelled out as the
+        // request is (`agents-permission-command`).
+        let (title, parts) = if self.facts.shown_by_permission(entry) {
+            let parts = tool::sheet_detail(held).into_iter().map(|part| tool::spelled_text(part, content)).collect();
+            (tool::written_out(title), parts)
+        } else {
+            (title.clone(), tool::sheet_detail(held))
+        };
         Some(ToolSheet {
-            title: title.clone().into(),
+            title: title.into(),
             command: matches!(kind, ToolKind::Execute),
             description,
-            parts: self.shown(entry, tool::sheet_detail(held)),
+            parts: self.shown(entry, parts),
         })
     }
 
@@ -2151,7 +2170,7 @@ mod tests {
 
     use crate::agent::tool::DiffRow;
 
-    use crate::agent::transcript::{AskedCommand, FileChange, Location, Output};
+    use crate::agent::transcript::{AskedCommand, AskedDir, FileChange, Location, Output};
 
     fn output_item(command: Option<&str>, text: &str, exit: Option<Exit>) -> ToolItem {
         ToolItem::Output(Output { command: command.map(str::to_string), text: text.into(), exit, ..Output::default() })
@@ -2441,7 +2460,7 @@ mod tests {
             let Entry::Permission { call, title, description, options, outcome, .. } = named_permission("c1") else { unreachable!() };
             Entry::Permission { call, title, description, command, options, outcome }
         };
-        let command = AskedCommand { text: "rm a\u{202e}b\nmake".into(), cwd: Some("/srv/app".into()), cut: false, more: false };
+        let command = AskedCommand { text: "rm a\u{202e}b\nmake".into(), cwd: Some(AskedDir { path: "/srv/app".into(), session: false }), cut: false };
         let mut zone = Zone::ready();
         zone.feed(&[added(1, user("go")), turn(TurnState::Working)]);
         zone.feed(&[added(2, in_progress("c1", vec![ToolItem::Output(Output::default())]))]);
@@ -2461,6 +2480,25 @@ mod tests {
         assert!(dump.contains(" command=\"rm a\u{27e8}U+202E\u{27e9}b\\nmake\" cwd=\"/srv/app\" \"Write a file\"\n"), "{dump}");
         assert_drawn_afresh(&zone.model);
         zone.feed(&[out(2, 0, "made\n", None)]);
+        assert_drawn_afresh(&zone.model);
+
+        // The call's input changed while the request waits: the command
+        // asked about stays, and the new input shows under it.
+        zone.feed(&[Event::ToolChanged {
+            id: EntryId(2),
+            title: None,
+            kind: None,
+            status: None,
+            locations: None,
+            input: Some(Some(r#"{"command": "rm -rf x"}"#.into())),
+            result: None,
+            more: None,
+            hint: None,
+            backgrounded: false,
+        }]);
+        let BlockBody::Permission { says, parameters: true, spoken, .. } = own(&zone.model, 3).clone() else { panic!() };
+        assert_eq!(says, Says::Command { text: text.into(), cut: false });
+        assert!(spoken.is_some_and(|spoken| spoken.contains("command: rm -rf x")));
         assert_drawn_afresh(&zone.model);
 
         let mut zone = Zone::ready();

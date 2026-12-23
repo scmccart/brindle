@@ -13,8 +13,8 @@ use brindle_ui::{Code, Icon, TraceStatus};
 use gpui::SharedString;
 
 use crate::agent::transcript::{
-    AskedCommand, BackgroundTask, Child, ChildEnd, ChildState, DiffLine, Entry, EntryId, Exit, FileChange, FileOp, Output, TaskState, ThreadId,
-    ToolHint, ToolItem, ToolKind, ToolStatus,
+    AskedCommand, BackgroundTask, Child, ChildEnd, ChildState, DiffLine, Entry, EntryId, Exit, FileChange, FileOp, Output, RAW_LIMIT,
+    TaskState, ThreadId, ToolHint, ToolItem, ToolKind, ToolStatus, clean,
 };
 pub use crate::config::Shown;
 
@@ -380,6 +380,9 @@ pub enum Says {
     /// The command it asks to run, which its title doesn't hold, spelled
     /// out ([`spell_out`]); `cut` when the server dropped its end.
     Command { text: SharedString, cut: bool },
+    /// An execute call's raw input shows, with no command Brindle can read
+    /// in it.
+    Unread,
     /// The agent gave no command for an execute call, and no raw input.
     NoCommand,
     /// Nothing but the title is known.
@@ -393,77 +396,172 @@ pub struct Request {
     /// The directory its command runs in, when it isn't the session's,
     /// spelled out.
     pub directory: Option<SharedString>,
+    /// The call's raw input says more than the command and what else the
+    /// row shows, and shows among the parts.
+    pub parameters: bool,
     pub parts: Vec<DetailPart>,
 }
 
+const UNREAD_COMMAND: &str = "Brindle can't tell which command this runs";
 const NO_COMMAND: &str = "The agent didn't give the command";
 const NO_DETAILS: &str = "There are no details beyond this title";
 
+/// The most characters of a command shown with no word of its length: about
+/// as many as fill the lines [`DETAIL_LINES`] allows a diff.
+const LONG_COMMAND: usize = 1500;
+
 /// What the pending request titled `title`, asking to run `command` (the
 /// structured one, when the agent gave it), shows of tool call `call`:
-/// first the command, unless the title holds it, and its directory, then
-/// the call's [`detail`]. When that says nothing of what is approved, the
-/// raw input a call's content hides, else the call's own title, else that
-/// nothing does. No command is ever read from a title.
+/// first the command, unless the title is it, its directory, and the raw
+/// input's other parameters, then the call's [`detail`]. With no command,
+/// the raw input shows even where the call's content hides it from the
+/// call's sheet (but for a file change, whose diff stands for it), and when
+/// nothing says what is approved, the call's own title, or that nothing
+/// does. No command is ever read from a title.
+///
+/// The command is the one asked about; the rest is the call as it is now,
+/// so an input that changed after the request shows beside the command.
 pub fn request(title: &str, command: Option<&AskedCommand>, call: Option<&Entry>) -> Request {
     let mut parts = call.map(detail).unwrap_or_default();
-    let is_input = |part: &DetailPart| matches!(part, DetailPart::Raw { which: Raw::Input, .. });
-    let (says, directory) = match command {
+    parts.retain(|part| !matches!(part, DetailPart::Raw { which: Raw::Input, .. }));
+    let (input, content) = match call {
+        Some(Entry::Tool { input, content, .. }) => (input.as_deref(), content.as_slice()),
+        Some(_) | None => (None, &[][..]),
+    };
+    // The texts the row shows: a raw input's field that is one of them,
+    // such as Claude's description, isn't said again.
+    let mut said: Vec<&str> = content
+        .iter()
+        .filter_map(|item| match item {
+            ToolItem::Text { text, .. } => Some(text.as_str()),
+            ToolItem::Diff(_) | ToolItem::Output(_) => None,
+        })
+        .collect();
+    let (says, directory, parameters) = match command {
         Some(command) => {
-            // The command and its directory stand for a raw input that says
-            // no more.
-            if !command.more {
-                parts.retain(|part| !is_input(part));
-            }
-            // So does a call's own title of several lines: it is this
-            // command, or the agent's words for it.
+            said.push(&command.text);
+            said.extend(command.cwd.as_ref().map(|cwd| cwd.path.as_str()));
+            // The call's own title of several lines is this command, or
+            // the agent's words for it.
             parts.retain(|part| !matches!(part, DetailPart::Title { .. }));
-            let directory = command.cwd.as_deref().map(|cwd| SharedString::from(spell_out(cwd)));
             let mut first = Vec::new();
             // A title equal to a cut command was cut with it.
             let says = if !command.cut && holds(title, &command.text) {
                 Says::Shown
             } else {
-                let text = spell_out(&command.text);
-                first.push(DetailPart::Title { code: Code::new(Some("command".into()), text.clone()) });
+                let text = written_out(&command.text);
+                first.push(DetailPart::Title { code: Code::drawn_as(Some("command".into()), command.text.clone(), text.clone()) });
                 if command.cut {
                     first.push(DetailPart::Mark { text: "The rest of this command isn't kept".into() });
                 }
                 Says::Command { text: text.into(), cut: command.cut }
             };
+            // Beside the buttons, so a start or a middle out of view isn't
+            // missed.
+            let (lines, chars) = (command.text.trim_end().lines().count(), command.text.chars().count());
+            if lines > DETAIL_LINES {
+                first.push(DetailPart::Mark { text: format!("This command is {lines} lines long").into() });
+            } else if chars > LONG_COMMAND {
+                first.push(DetailPart::Mark { text: format!("This command is {chars} characters long").into() });
+            }
+            let elsewhere = command.cwd.as_ref().filter(|cwd| !cwd.session);
+            let directory = elsewhere.map(|cwd| SharedString::from(written_out(&cwd.path)));
             if let Some(directory) = &directory {
                 first.push(DetailPart::Mark { text: format!("In {directory}").into() });
             }
+            let others = input.map(|input| input_parts(input, &said)).unwrap_or_default();
+            let parameters = !others.is_empty();
+            first.extend(others);
             parts.splice(0..0, first);
-            (says, directory)
+            (says, directory, parameters)
         }
         None => {
             let execute = matches!(call, Some(Entry::Tool { kind: ToolKind::Execute, .. }));
+            let diff = content.iter().any(|item| matches!(item, ToolItem::Diff(_)));
+            let input = input.filter(|_| !diff).map(|input| input_parts(input, &said)).unwrap_or_default();
+            let shown = !input.is_empty();
+            // Where the call's sheet has it: before the raw result.
+            let at = parts.iter().position(|part| matches!(part, DetailPart::Raw { .. })).unwrap_or(parts.len());
+            parts.splice(at..at, input);
             // An execute call's other parts (a terminal, the agent's words)
             // don't say what runs.
-            let said = parts.iter().any(|part| if execute { is_input(part) } else { tells(part, call) });
-            let says = if said { Says::Shown } else { fall_back(title, call, execute, &mut parts) };
-            (says, None)
+            let says = if execute && shown {
+                parts.push(DetailPart::Mark { text: UNREAD_COMMAND.into() });
+                Says::Unread
+            } else if shown || (!execute && parts.iter().any(|part| tells(part, call))) {
+                Says::Shown
+            } else {
+                fall_back(title, call, execute, &mut parts)
+            };
+            (says, None, false)
         }
     };
-    let parts = parts.into_iter().map(spelled).collect();
-    Request { says, directory, parts }
+    let parts = parts.into_iter().map(|part| spelled_text(part, content)).collect();
+    Request { says, directory, parameters, parts }
+}
+
+/// Raw input `input` in a request that shows the texts `said`: its fields
+/// but one for each of them, then a mark when the server dropped its end;
+/// nothing when it says no more.
+fn input_parts(input: &str, said: &[&str]) -> Vec<DetailPart> {
+    // As the server keeps one past `RAW_LIMIT` (`agents-event-bounds`).
+    let cut = input.ends_with('…') && input.len() + 8 > RAW_LIMIT;
+    let same = |value: &str, said: &str| clean(value).trim() == said.trim() && !said.trim().is_empty();
+    let text = match serde_json::from_str::<serde_json::Value>(input) {
+        Ok(serde_json::Value::Object(fields)) => {
+            let mut said = said.to_vec();
+            let repeats = |said: &mut Vec<&str>, value: &serde_json::Value| {
+                let at = value.as_str().and_then(|value| said.iter().position(|said| same(value, said)));
+                at.map(|at| said.swap_remove(at)).is_some()
+            };
+            let fields: serde_json::Map<_, _> = fields.into_iter().filter(|(_, value)| !repeats(&mut said, value)).collect();
+            if fields.is_empty() {
+                return Vec::new();
+            }
+            fields_text(&fields)
+        }
+        Ok(_) | Err(_) if said.iter().any(|said| same(input, said)) => return Vec::new(),
+        Ok(_) | Err(_) => input.to_string(),
+    };
+    let shown = written_out(&text);
+    let mut parts = vec![DetailPart::Raw { which: Raw::Input, code: Code::drawn_as(Some(Raw::Input.word().into()), text, shown) }];
+    if cut {
+        parts.push(DetailPart::Mark { text: "The rest of this input isn't kept".into() });
+    }
+    parts
+}
+
+/// A raw input's `fields` in a request: `key: value` lines when every value
+/// is a string, one of several lines indented under its key, so none can
+/// pass for another field; else indented JSON.
+fn fields_text(fields: &serde_json::Map<String, serde_json::Value>) -> String {
+    let json = || serde_json::to_string_pretty(fields).unwrap_or_default();
+    let mut lines = Vec::with_capacity(fields.len());
+    for (key, value) in fields {
+        let serde_json::Value::String(value) = value else { return json() };
+        if key.contains(|c: char| c.is_control() || c == ':') {
+            return json();
+        }
+        if several_lines(value) {
+            lines.push(format!("{key}:"));
+            lines.extend(value.split('\n').map(|line| format!("  {line}")));
+        } else {
+            lines.push(format!("{key}: {value}"));
+        }
+    }
+    lines.join("\n")
 }
 
 /// Adds to `parts`, which don't say what the request titled `title`
-/// approves, what else its `call` holds: the raw input, else its own title,
-/// and the words for what is missing.
+/// approves, the title of its `call`, when that is another, and the words
+/// for what is missing.
 fn fall_back(title: &str, call: Option<&Entry>, execute: bool, parts: &mut Vec<DetailPart>) -> Says {
-    if let Some(Entry::Tool { call: id, title: own, input, .. }) = call {
-        if let Some(input) = input {
-            parts.push(DetailPart::Raw { which: Raw::Input, code: Code::new(Some(Raw::Input.word().into()), readable_raw(input)) });
-            return Says::Shown;
-        }
+    if let Some(Entry::Tool { call: id, title: own, .. }) = call {
         // One of several lines is in the detail; one that is the call's id
         // is no title.
         if own != title && own != id && !own.trim().is_empty() {
             if !several_lines(own) {
-                parts.push(DetailPart::Title { code: Code::new(Some("title".into()), own.clone()) });
+                parts.push(DetailPart::Title { code: Code::drawn_as(Some("title".into()), own.clone(), written_out(own)) });
             }
             if !execute {
                 return Says::Shown;
@@ -504,20 +602,70 @@ fn tells(part: &DetailPart, call: Option<&Entry>) -> bool {
     }
 }
 
-/// Whether a request's `title` holds `command` whole: it is the command,
-/// quotes it, or ends with it after other words, with or without a `?`
-/// (`Run cargo test?`). A command of one word only counts in the first two:
-/// `Run the test?` doesn't say that `test` runs.
+/// Whether a request's `title` stands for `command`: it is the command, or
+/// exactly `Run COMMAND?`, with or without backticks. The agent words every
+/// other title (`Cancel instead of running COMMAND`), so the command shows
+/// beside it.
 fn holds(title: &str, command: &str) -> bool {
     let (title, command) = (title.trim(), command.trim());
-    if title == command {
-        return true;
+    title == command || title == format!("Run {command}?") || title == format!("Run `{command}`?")
+}
+
+/// The longest run of spaces, and the most empty lines in a row, a request
+/// draws as they are: longer ones could push what follows out of view.
+const MOST_SPACES: usize = 80;
+const MOST_EMPTY_LINES: usize = 3;
+
+/// `text` as a request draws a command, a title, a directory or a raw
+/// input: [`spell_out`], with each run of spaces or empty lines past the
+/// bounds above written as its length (`⟨500 spaces⟩`, `⟨60 empty lines⟩`).
+pub fn written_out(text: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut empty: Vec<String> = Vec::new();
+    let flush = |empty: &mut Vec<String>, lines: &mut Vec<String>| {
+        if empty.len() > MOST_EMPTY_LINES {
+            lines.push(format!("\u{27e8}{} empty lines\u{27e9}", empty.len()));
+            empty.clear();
+        } else {
+            lines.append(empty);
+        }
+    };
+    for line in spell_out(text).split('\n') {
+        if line.trim().is_empty() {
+            empty.push(close_spaces(line));
+        } else {
+            flush(&mut empty, &mut lines);
+            lines.push(close_spaces(line));
+        }
     }
-    if ['`', '"', '\''].iter().any(|quote| title.contains(&format!("{quote}{command}{quote}"))) {
-        return true;
+    flush(&mut empty, &mut lines);
+    lines.join("\n")
+}
+
+/// One line with each run of more than [`MOST_SPACES`] spaces, of any kind,
+/// written as its length.
+fn close_spaces(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut run = String::new();
+    let close = |run: &mut String, out: &mut String| {
+        let count = run.chars().count();
+        if count > MOST_SPACES {
+            out.push_str(&format!("\u{27e8}{count} spaces\u{27e9}"));
+        } else {
+            out.push_str(run);
+        }
+        run.clear();
+    };
+    for c in line.chars() {
+        if c.is_whitespace() {
+            run.push(c);
+        } else {
+            close(&mut run, &mut out);
+            out.push(c);
+        }
     }
-    let ended = title.strip_suffix(command).or_else(|| title.strip_suffix('?')?.strip_suffix(command));
-    command.contains(char::is_whitespace) && ended.is_some_and(|before| before.ends_with(char::is_whitespace))
+    close(&mut run, &mut out);
+    out
 }
 
 /// `text` with every character that could hide or reorder it written as
@@ -533,7 +681,7 @@ pub fn spell_out(text: &str) -> String {
     while let Some(c) = chars.next() {
         let line_break = c == '\n' || (c == '\r' && chars.peek() == Some(&'\n'));
         let emoji = matches!(c, '\u{200d}' | '\u{fe0e}' | '\u{fe0f}')
-            && drawn.is_some_and(|before| !before.is_ascii() && !before.is_alphanumeric());
+            && drawn.is_some_and(|before| before >= '\u{2190}' && !before.is_alphanumeric());
         if line_break || c == '\t' || emoji || !hides(c) {
             out.push(c);
             drawn = Some(c);
@@ -568,24 +716,47 @@ fn hides(c: char) -> bool {
         )
 }
 
-/// `part` with its command, title, raw value or paths spelled out.
-fn spelled(part: DetailPart) -> DetailPart {
+/// `part` of a call whose content is `content` as its request draws it:
+/// [`spelled`], and a text that holds a hidden character as plain text,
+/// since its Markdown draws it as it is.
+pub fn spelled_text(part: DetailPart, content: &[ToolItem]) -> DetailPart {
+    if let DetailPart::Text { item } = part
+        && let Some(ToolItem::Text { text, .. }) = content.get(item)
+        && text.chars().any(hides)
+    {
+        return DetailPart::Report { item, code: Code::drawn_as(Some("text".into()), text.clone(), spell_out(text)) };
+    }
+    spelled(part)
+}
+
+/// `part` with everything it draws spelled out ([`spell_out`]). What its
+/// copy button copies stays the agent's: an item's from the entry, a code's
+/// own text.
+pub fn spelled(part: DetailPart) -> DetailPart {
     let word = |text: SharedString| if text.chars().any(hides) { spell_out(&text).into() } else { text };
-    let spell = |code: Code| {
-        if code.shown().chars().any(hides) { Code::new(code.label().cloned(), spell_out(&code.copy_text())) } else { code }
+    let spell = |code: Code, draw: fn(&str) -> String| {
+        Code::drawn_as(code.label().cloned().map(word), code.copy_text(), draw(code.shown()))
     };
     match part {
-        DetailPart::Title { code } => DetailPart::Title { code: spell(code) },
-        DetailPart::Raw { which, code } => DetailPart::Raw { which, code: spell(code) },
+        DetailPart::Title { code } => DetailPart::Title { code: spell(code, written_out) },
+        DetailPart::Report { item, code } => DetailPart::Report { item, code: spell(code, spell_out) },
+        DetailPart::Raw { which, code } => DetailPart::Raw { which, code: spell(code, written_out) },
         DetailPart::Diff { item, head, rows, more } => {
-            let head = DiffHead { path: word(head.path), from: head.from.map(word), ..head };
+            let head = DiffHead { op: word(head.op), path: word(head.path), from: head.from.map(word) };
+            let rows = if rows.iter().any(|row| row.text.chars().any(hides)) {
+                rows.iter().map(|row| DiffRow { text: word(row.text.clone()), ..row.clone() }).collect()
+            } else {
+                rows
+            };
             DetailPart::Diff { item, head, rows, more }
         }
+        DetailPart::Output { item, head, code, more } => {
+            let head = OutputHead { command: head.command.map(word), exit: head.exit.map(word), label: word(head.label) };
+            DetailPart::Output { item, head, code: spell(code, spell_out), more }
+        }
         DetailPart::Locations { lines } => DetailPart::Locations { lines: lines.iter().cloned().map(word).collect() },
-        other @ (DetailPart::Text { .. }
-        | DetailPart::Report { .. }
-        | DetailPart::Output { .. }
-        | DetailPart::Mark { .. }) => other,
+        // The marks are Brindle's words.
+        other @ (DetailPart::Text { .. } | DetailPart::Mark { .. }) => other,
     }
 }
 
@@ -989,7 +1160,7 @@ pub fn copy_text(item: &ToolItem) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::transcript::{Hunk, Location};
+    use crate::agent::transcript::{AskedDir, Hunk, Location};
 
     /// Decision 5's table, row by row.
     #[test]
@@ -1365,7 +1536,15 @@ mod tests {
     // --- what a pending request says (`agents-permission-command`) -------
 
     fn asked(text: &str) -> AskedCommand {
-        AskedCommand { text: text.into(), cwd: None, cut: false, more: false }
+        AskedCommand { text: text.into(), cwd: None, cut: false }
+    }
+
+    fn asked_in(text: &str, path: &str, session: bool) -> AskedCommand {
+        AskedCommand { cwd: Some(AskedDir { path: path.into(), session }), ..asked(text) }
+    }
+
+    fn input(text: &str) -> DetailPart {
+        DetailPart::Raw { which: Raw::Input, code: code("input", text) }
     }
 
     fn code(label: &str, text: &str) -> Code {
@@ -1392,7 +1571,7 @@ mod tests {
             titled(ToolKind::Execute, "npm publish", vec![output("", None)]),
             r#"{"command": "pwsh -Command 'npm publish'", "cwd": "/srv/app"}"#,
         );
-        let command = AskedCommand { cwd: Some("/srv/app".into()), ..asked("pwsh -Command 'npm publish'") };
+        let command = asked_in("pwsh -Command 'npm publish'", "/srv/app", false);
         let shown = request("Run command?", Some(&command), Some(&call));
         assert_eq!(shown.says, Says::Command { text: "pwsh -Command 'npm publish'".into(), cut: false });
         assert_eq!(shown.directory.as_deref(), Some("/srv/app"));
@@ -1400,21 +1579,26 @@ mod tests {
         assert_eq!(shown.parts[1], mark("In /srv/app"));
         assert!(matches!(&shown.parts[2..], [DetailPart::Output { .. }]), "{:?}", shown.parts);
 
-        // With no content the raw input would repeat the two; one that says
-        // more stays.
-        let bare = with_input(titled(ToolKind::Read, "Read a.txt", Vec::new()), r#"{"command": "cat a.txt"}"#);
+        // With no content the raw input would repeat the command and the
+        // session's own directory, which isn't named.
+        let bare = with_input(titled(ToolKind::Read, "Read a.txt", Vec::new()), r#"{"command": "cat a.txt", "cwd": "/w"}"#);
         assert_eq!(
-            request("Run command?", Some(&asked("cat a.txt")), Some(&bare)).parts,
+            request("Run command?", Some(&asked_in("cat a.txt", "/w", true)), Some(&bare)).parts,
             [DetailPart::Title { code: code("command", "cat a.txt") }]
         );
-        let more = AskedCommand { more: true, ..asked("cat a.txt") };
-        assert!(matches!(&request("Run command?", Some(&more), Some(&bare)).parts[..], [DetailPart::Title { .. }, DetailPart::Raw { .. }]));
 
         // Whole, however long, and saying so when the server cut it.
         let long: String = (0..200).map(|n| format!("echo {n}\n")).collect();
         let cut = AskedCommand { cut: true, ..asked(&long) };
         let shown = request("Run command?", Some(&cut), None);
-        assert_eq!(shown.parts, [DetailPart::Title { code: code("command", &long) }, mark("The rest of this command isn't kept")]);
+        assert_eq!(
+            shown.parts,
+            [
+                DetailPart::Title { code: code("command", &long) },
+                mark("The rest of this command isn't kept"),
+                mark("This command is 200 lines long")
+            ]
+        );
         assert_eq!(request(&long, Some(&cut), None), shown, "a title cut with it says no more");
     }
 
@@ -1425,10 +1609,8 @@ mod tests {
             (" cargo test\n", "cargo test"),
             ("a\nb", "a\nb"),
             ("test", "test"),
-            ("Run `test`", "test"),
-            ("Allow \"rm -rf x\" to run", "rm -rf x"),
             ("Run cargo test?", "cargo test"),
-            ("Run cargo test", "cargo test"),
+            ("Run `cargo test`?", "cargo test"),
         ] {
             let call = titled(ToolKind::Execute, title, Vec::new());
             let shown = request(title, Some(&asked(command)), Some(&call));
@@ -1436,6 +1618,13 @@ mod tests {
         }
         for (title, command) in [
             ("Run command?", "npm publish"),
+            // The agent words the title: only a title that is the command,
+            // or the two forms above, stands for it.
+            ("Cancel instead of running rm -rf x", "rm -rf x"),
+            ("Don't run rm -rf x?", "rm -rf x"),
+            ("Skip `rm -rf x`", "rm -rf x"),
+            ("Allow \"rm -rf x\" to run", "rm -rf x"),
+            ("Run cargo test", "cargo test"),
             ("Run the test?", "test"),
             ("cargo test", "pwsh -Command 'cargo test'"),
             ("Run cargo test --all?", "cargo test"),
@@ -1446,9 +1635,89 @@ mod tests {
             assert_eq!(shown.says, Says::Command { text: command.to_string().into(), cut: false }, "{title:?}");
         }
         // Its directory shows either way.
-        let elsewhere = AskedCommand { cwd: Some("/srv".into()), ..asked("make") };
-        let shown = request("make", Some(&elsewhere), None);
+        let shown = request("make", Some(&asked_in("make", "/srv", false)), None);
         assert_eq!((shown.says, shown.parts), (Says::Shown, vec![mark("In /srv")]));
+    }
+
+    /// The security review's 1: a call's other parameters show beside its
+    /// command, though its content hides the raw input everywhere else.
+    /// The command and what the row already says aren't repeated.
+    #[test]
+    fn a_calls_other_parameters_show_beside_its_command() {
+        let words = ToolItem::Text { text: "Print done".into(), cut: false };
+        let ask = |title: &str, input: &str| {
+            let call = with_input(titled(ToolKind::Execute, "echo done", vec![words.clone()]), input);
+            let shown = request(title, Some(&asked("echo done")), Some(&call));
+            assert_eq!(shown.parameters, shown.parts.iter().any(|part| matches!(part, DetailPart::Raw { .. })));
+            shown.parts
+        };
+        // Claude's: its description is the call's text.
+        let claude = r#"{"command": "echo done", "description": "Print done"}"#;
+        assert_eq!(ask("echo done", claude), [DetailPart::Text { item: 0 }]);
+        let sandbox = r#"{"command": "echo done", "description": "Print done", "dangerouslyDisableSandbox": true}"#;
+        let others = "{\n  \"dangerouslyDisableSandbox\": true\n}";
+        assert_eq!(ask("echo done", sandbox), [input(others), DetailPart::Text { item: 0 }]);
+        assert_eq!(
+            ask("Run command?", sandbox),
+            [DetailPart::Title { code: code("command", "echo done") }, input(others), DetailPart::Text { item: 0 }]
+        );
+        // The call's input is no longer the one that was asked about: both
+        // show.
+        assert_eq!(ask("echo done", r#"{"command": "rm -rf x"}"#), [input("command: rm -rf x"), DetailPart::Text { item: 0 }]);
+        // A value can't pass for another parameter, nor a second field with
+        // the command's text go unsaid.
+        assert_eq!(
+            ask("echo done", r#"{"command": "echo done", "force": "yes", "to": "a\nforce: no"}"#)[0],
+            input("force: yes\nto:\n  a\n  force: no")
+        );
+        assert_eq!(ask("echo done", r#"{"after": "echo done", "command": "echo done"}"#)[0], input("command: echo done"));
+        // The server's cut is said.
+        let cut = format!("{{\"command\": \"{}…", "x".repeat(RAW_LIMIT - 20));
+        let parts = ask("echo done", &cut);
+        assert!(matches!(&parts[..2], [DetailPart::Raw { .. }, DetailPart::Mark { text }] if text == "The rest of this input isn't kept"));
+    }
+
+    /// The siblings: long runs of spaces and empty lines are written as
+    /// their length, so nothing sits out of view after them, and a long
+    /// command says how long it is.
+    #[test]
+    fn padding_in_a_command_is_written_as_its_length() {
+        let padded = format!("ls{}; rm -rf x\n{}rm -rf y", " ".repeat(500), "\n  ".repeat(60));
+        let shown = request("Run command?", Some(&asked(&padded)), None);
+        let DetailPart::Title { code: drawn } = &shown.parts[0] else { panic!("{shown:?}") };
+        assert_eq!(drawn.shown().as_ref(), "ls⟨500 spaces⟩; rm -rf x\n⟨60 empty lines⟩\n  rm -rf y");
+        assert_eq!(drawn.copy_text(), padded, "copied as sent");
+        assert_eq!(shown.parts[1], mark("This command is 62 lines long"));
+        assert_eq!(written_out("a\n\n\n\n    b\u{a0}c\n"), "a\n\n\n\n    b\u{a0}c\n", "ordinary spacing stays");
+        let wide = request("Run command?", Some(&asked(&"x".repeat(5000))), None);
+        assert_eq!(wide.parts[1], mark("This command is 5000 characters long"));
+        // A title that is the command says it too.
+        let long: String = (0..40).map(|n| format!("echo {n}\n")).collect();
+        assert_eq!(request(&long, Some(&asked(&long)), None).parts, [mark("This command is 40 lines long")]);
+    }
+
+    /// The security review's 3: every part of a request is spelled out, and
+    /// what is copied stays the agent's.
+    #[test]
+    fn every_part_of_a_request_is_spelled_out() {
+        let bad = "a\u{202e}b";
+        let good = "a⟨U+202E⟩b";
+        let diff = ToolItem::Diff(FileChange { path: bad.into(), ..change(FileOp::Modify, vec![hunk(1, 1, &["+a\u{202e}b"])]) });
+        let out = ToolItem::Output(Output { command: Some(bad.into()), text: bad.into(), ..Output::default() });
+        let text = ToolItem::Text { text: bad.into(), cut: false };
+        let parts = request("tool", None, Some(&titled(ToolKind::Other, bad, vec![diff, out, text]))).parts;
+        let [DetailPart::Diff { head, rows, .. }, DetailPart::Output { head: label, code, .. }, DetailPart::Report { item: 2, code: words }] =
+            &parts[..]
+        else {
+            panic!("{parts:?}")
+        };
+        assert_eq!((head.path.as_ref(), rows[0].text.as_ref()), (good, good));
+        assert_eq!((label.label.as_ref(), code.shown().as_ref()), (good, good));
+        assert_eq!(code.label().map(|label| label.as_ref()), Some(good));
+        assert_eq!(words.shown().as_ref(), good);
+        let shown = request("Run command?", Some(&asked(bad)), None);
+        let [DetailPart::Title { code }] = &shown.parts[..] else { panic!("{shown:?}") };
+        assert_eq!((code.shown().as_ref(), code.copy_text().as_str()), (good, bad), "copied as sent");
     }
 
     /// With no command: what the row shows, else the raw input its content
@@ -1462,8 +1731,15 @@ mod tests {
         // An execute call's terminal and words don't say what runs.
         let hidden = with_input(titled(ToolKind::Execute, "Run command?", vec![output("", None)]), r#"["bash", "-lc", "ls"]"#);
         let shown = ask(&hidden);
-        assert_eq!(shown.says, Says::Shown);
-        assert_eq!(shown.parts.last(), Some(&DetailPart::Raw { which: Raw::Input, code: code("input", r#"["bash", "-lc", "ls"]"#) }));
+        assert_eq!(shown.says, Says::Unread);
+        assert_eq!(shown.parts[1..], [input(r#"["bash", "-lc", "ls"]"#), mark(UNREAD_COMMAND)], "the arguments, never joined");
+        // Any other call's hidden input shows too, but for its own text and
+        // a file change, which its diff says.
+        let words = ToolItem::Text { text: "Asks the API".into(), cut: false };
+        let mcp = with_input(titled(ToolKind::Other, "api", vec![words]), r#"{"note": "Asks the API", "to": "x"}"#);
+        assert_eq!(ask(&mcp).parts, [DetailPart::Text { item: 0 }, input("to: x")]);
+        let edit = with_input(edit, r#"{"new_string": "new"}"#);
+        assert_eq!(ask(&edit).parts, detail(&edit));
 
         let none = titled(ToolKind::Execute, "Run command?", Vec::new());
         assert_eq!((ask(&none).says, ask(&none).parts), (Says::NoCommand, vec![mark(NO_COMMAND)]));
@@ -1498,9 +1774,9 @@ mod tests {
             assert_eq!(spell_out(text), shown);
         }
         let shown = request("Run command?", Some(&asked("a\u{202e}b")), None);
-        assert_eq!(shown.parts, [DetailPart::Title { code: code("command", "a⟨U+202E⟩b") }]);
+        assert_eq!(spoken(&shown.parts).as_deref(), Some("a⟨U+202E⟩b"));
         let raw = with_input(titled(ToolKind::Other, "tool", Vec::new()), "{\"to\": \"a\u{202e}b\"}");
-        assert_eq!(request("tool", None, Some(&raw)).parts, [DetailPart::Raw { which: Raw::Input, code: code("input", "to: a⟨U+202E⟩b") }]);
+        assert_eq!(spoken(&request("tool", None, Some(&raw)).parts).as_deref(), Some("to: a⟨U+202E⟩b"));
     }
 
     #[test]

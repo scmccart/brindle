@@ -121,7 +121,7 @@ const NOTICE_COMMAND: usize = 200;
 /// isn't the session's. Nothing in it hides or reorders the rest
 /// ([`tool::spell_out`]).
 fn asked_line(title: &str, request: &tool::Request) -> String {
-    let mut line = tool::spell_out(title);
+    let mut line = tool::written_out(title);
     match &request.says {
         Says::Command { text, cut } => {
             let text = text.trim().replace("\r\n", "\n").replace('\n', " ↵ ");
@@ -133,10 +133,14 @@ fn asked_line(title: &str, request: &tool::Request) -> String {
                 line.push_str(&text);
             }
         }
+        Says::Unread => line.push_str(" (Brindle can't tell which command)"),
         Says::Shown | Says::NoCommand | Says::NoDetails => {}
     }
     if let Some(directory) = &request.directory {
         line.push_str(&format!(" (in {directory})"));
+    }
+    if request.parameters {
+        line.push_str(" (with other parameters)");
     }
     line
 }
@@ -477,7 +481,7 @@ impl ChatModel {
 
 #[cfg(test)]
 mod tests {
-    use crate::agent::transcript::{AskedCommand, Event, PermissionKind, PermissionOutcome, StopReason, ToolStatus};
+    use crate::agent::transcript::{AskedCommand, AskedDir, Event, PermissionKind, PermissionOutcome, StopReason, ToolStatus};
 
     use super::super::harness::*;
     use super::super::*;
@@ -906,11 +910,31 @@ mod tests {
             else {
                 unreachable!()
             };
-            let command = Some(AskedCommand { text, cwd: cwd.map(str::to_string), cut: false, more: false });
+            let cwd = cwd.map(|path| AskedDir { path: path.to_string(), session: false });
+            let command = Some(AskedCommand { text, cwd, cut: false });
             let entry = Entry::Permission { call, title, description, command, options, outcome };
             let mut zone = Zone::ready();
             zone.feed(&[added(1, user("hi")), turn(TurnState::Working), tool("call_2", ToolKind::Execute)]);
             let absorbed = zone.feed(&[turn(TurnState::Blocked), Event::Added { id, entry }]);
+            assert_eq!(absorbed.notice.unwrap().body, format!("{line}\nReject · Allow once"));
+        }
+        // The security review's 1 and 4: other parameters, and a command
+        // that is there but can't be read, are said too.
+        for (input, command, line) in [
+            (r#"{"command": "cargo test", "sandbox": "off"}"#, Some("cargo test"), "Command: cargo test (with other parameters)"),
+            (r#"{"command": ["cargo", "test"]}"#, None, "Command: cargo test (Brindle can't tell which command)"),
+        ] {
+            let mut call = tool("call_2", ToolKind::Execute);
+            if let Event::Added { entry: Entry::Tool { input: own, .. }, .. } = &mut call {
+                *own = Some(input.into());
+            }
+            let mut ask = asking(3, "call_2", "cargo test");
+            if let Event::Added { entry: Entry::Permission { command: own, .. }, .. } = &mut ask {
+                *own = command.map(|text| AskedCommand { text: text.into(), cwd: None, cut: false });
+            }
+            let mut zone = Zone::ready();
+            zone.feed(&[added(1, user("hi")), turn(TurnState::Working), call]);
+            let absorbed = zone.feed(&[turn(TurnState::Blocked), ask]);
             assert_eq!(absorbed.notice.unwrap().body, format!("{line}\nReject · Allow once"));
         }
 

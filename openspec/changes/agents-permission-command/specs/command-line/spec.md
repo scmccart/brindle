@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Permission details in the dump
-A pending permission request's `--- entry` line SHALL say, after its outcome, how many parts its row shows above the buttons (`detail=N`), then only what the row shows: the command (`command="…"`, with ` cut=yes` when it was cut) or that there is none (`command=none`), that there are no details (`details=none`), and the command's directory (`cwd="…"`). An answered request's line SHALL have none of these.
+A pending permission request's `--- entry` line SHALL say, after its outcome, how many parts its row shows above the buttons (`detail=N`), then only what the row shows: the command (`command="…"`, with ` cut=yes` when it was cut), that it can't be read or isn't there (`command=unread|none`), that there are no details (`details=none`), the command's directory (`cwd="…"`), and that it has other parameters (`parameters=yes`). An answered request's line SHALL have none of these.
 
 #### Scenario: A pending permission's detail
 - **WHEN** the fake ACP agent asks permission for a tool call that holds one file change, and the dump is taken

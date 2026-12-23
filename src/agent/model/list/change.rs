@@ -754,6 +754,8 @@ impl ChatList {
         Some(
             tool::output_parts(item, output, Some(tool::DETAIL_LINES))
                 .into_iter()
+                // As the whole request draws them (`tool::request`).
+                .map(tool::spelled)
                 .map(|part| ShownPart { entry: id, part, text: Arc::from([]) })
                 .collect(),
         )
@@ -1167,6 +1169,22 @@ mod tests {
         assert_eq!(absorbed.splices, [Splice { range: permission, count: 1 }]);
         assert_eq!(zone.model.render_stats(), before);
         in_step_whole(&zone);
+    }
+
+    /// The security review's 3: an output that grows while its call's
+    /// request waits is spelled out as the whole row is.
+    #[test]
+    fn a_grown_output_in_a_request_is_spelled_out() {
+        let mut zone = Zone::ready();
+        asked_tool(&mut zone, "one\n");
+        zone.feed(&[out(2, 1, "a\u{202e}b\n")]);
+        in_step_whole(&zone);
+        let Some((_, BlockBody::Permission { detail, .. })) = zone.model.list.own_block(EntryId(3)) else { panic!() };
+        let shown = detail.iter().find_map(|shown| match &shown.part {
+            DetailPart::Output { code, .. } => Some(code.shown().to_string()),
+            _ => None,
+        });
+        assert_eq!(shown.as_deref(), Some("one\na⟨U+202E⟩b"));
     }
 
     #[test]

@@ -4111,9 +4111,10 @@ mod a11y {
     /// holds the command and its directory as text.
     #[test]
     fn a_pending_permission_reads_its_command() {
-        use crate::agent::transcript::AskedCommand;
+        use crate::agent::transcript::{AskedCommand, AskedDir};
         let Entry::Permission { call, description, options, outcome, .. } = permission() else { unreachable!() };
-        let command = AskedCommand { text: "npm publish".into(), cwd: Some("/srv/app".into()), cut: false, more: false };
+        let cwd = AskedDir { path: "/srv/app".into(), session: false };
+        let command = AskedCommand { text: "npm publish".into(), cwd: Some(cwd), cut: false };
         let ask = Entry::Permission { call, title: "Run command?".into(), description, command: Some(command), options, outcome };
         let mut f = Fixture::new();
         f.feed(&[ready(), added(1, user("go")), added(2, ask)]);

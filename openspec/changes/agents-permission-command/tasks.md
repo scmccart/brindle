@@ -4,21 +4,21 @@ Never run `cargo fmt`. No `_ =>` arm on a Brindle enum. Agents never run a real 
 
 ## 1. Shared contracts
 
-- [ ] 1.1 Add `AskedCommand` and `Entry::Permission.command` to `brindle-transcript`, optional and left out when unset, kept by a replay and a page, with new fixtures and a fuzz case. Verify: `cargo test -p brindle-transcript`, with no existing fixture changed.
+- [x] 1.1 Add `AskedCommand` and `Entry::Permission.command` to `brindle-transcript`, optional and left out when unset, kept by a replay and a page, with new fixtures and a fuzz case. Verify: `cargo test -p brindle-transcript`, with no existing fixture changed.
 
 ## 2. The terminal server
 
-- [ ] 2.1 Decode the command and its directory in `acp/v1/decode.rs` into `forms::CommandForm`. Verify: a test over every captured request, and one over shapes that don't read.
-- [ ] 2.2 Keep it on the permission entry in `reduce/permission.rs`: the request's, else its call's, bounded, with the directory only when it isn't the session's; add it to `acp/limits.rs`'s sums. Verify: reducer tests from the captures, and a checkpoint round trip.
+- [x] 2.1 Decode the command and its directory in `acp/v1/decode.rs` into `forms::CommandForm`. Verify: a test over each agent's captured requests, and one over shapes that don't read.
+- [x] 2.2 Keep it on the permission entry in `reduce/permission.rs`: the request's, else its call's, bounded, with the directory only when it isn't the session's; add it to `acp/limits.rs`'s sums. Verify: reducer tests from the captures, and a checkpoint round trip.
 
 ## 3. The zone
 
-- [ ] 3.1 Add `tool::request` and `tool::spell_out`, pure. Verify: unit tests for each `Says`, each way a title holds a command, and hidden characters.
-- [ ] 3.2 Draw its parts in the row (Code Block, the detail's muted marks), and use it in the notification and the dump. Verify: model tests, and a real-core test that sends Codex's captured lines.
-- [ ] 3.3 Give `Confirmation` (AI Elements' Confirmation) text for its alert node. Verify: a tree test.
+- [x] 3.1 Add `tool::request` and `tool::spell_out`, pure. Verify: unit tests for each `Says`, each way a title holds a command, and hidden characters.
+- [x] 3.2 Draw its parts in the row (Code Block, the detail's muted marks), and use it in the notification and the dump. Verify: model tests, and a real-core test that sends Codex's captured lines.
+- [x] 3.3 Give `Confirmation` (AI Elements' Confirmation) text for its alert node. Verify: a tree test.
 
 ## 4. Docs and end to end
 
-- [ ] 4.1 Update `docs/code-map.md`, `docs/reference/debug-hooks.md`, and `ui/README.md`. Verify: the architecture tests.
-- [ ] 4.2 Run the agent e2e cases that show a permission request, headless. Verify: they pass.
-- [ ] 4.3 Run `cargo test --workspace` and the clippy command from AGENTS.md, and clippy for Windows. Verify: all pass.
+- [x] 4.1 Update `docs/code-map.md`, `docs/reference/debug-hooks.md`, and `ui/README.md`. Verify: the architecture tests.
+- [x] 4.2 Run the agent e2e cases that show a permission request, headless. Verify: they pass.
+- [x] 4.3 Run `cargo test --workspace` and the clippy command from AGENTS.md, and clippy for Windows. Verify: all pass.

@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::Once;
 
 use brindle_transcript::{
-    AgentState, AskedCommand, StartStage, Attachment, Citation, OptionDefault, AttachmentId, ImageType, ContextUsage, Continuation, Conversation, DiffLine, Entry, EntryId, Event, Exit, FileChange,
+    AgentState, AskedCommand, AskedDir, StartStage, Attachment, Citation, OptionDefault, AttachmentId, ImageType, ContextUsage, Continuation, Conversation, DiffLine, Entry, EntryId, Event, Exit, FileChange,
     FileOp, HoldReason, Hunk, Location, LoginKind, LoginMethod, NoticeLevel, NoticeWeight, OptionCategory,
     ItemStatus, OptionChoice, OptionControl, Output, PermissionKind, PermissionOption,
     PermissionOutcome, Plan, PlanBody, PlanItem, Priority, SendingHow, SessionOption, SlashCommand, Slot, StopReason, ToolItem, ToolKind, ToolStatus, TurnState,
@@ -2013,9 +2013,11 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                     description: None,
                     command: Some(AskedCommand {
                         text: "npm publish".into(),
-                        cwd: None,
+                        cwd: Some(AskedDir {
+                            path: "/srv/app".into(),
+                            session: false,
+                        }),
                         cut: false,
-                        more: false,
                     }),
                     options: vec![option("allow-once", "Allow", PermissionKind::AllowOnce)],
                     outcome: None,
@@ -2032,9 +2034,11 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                     description: None,
                     command: Some(AskedCommand {
                         text: "make all\nmake install".into(),
-                        cwd: Some("/srv/app".into()),
+                        cwd: Some(AskedDir {
+                            path: "/home/u/src".into(),
+                            session: true,
+                        }),
                         cut: true,
-                        more: true,
                     }),
                     options: vec![option("allow-once", "Allow", PermissionKind::AllowOnce)],
                     outcome: None,

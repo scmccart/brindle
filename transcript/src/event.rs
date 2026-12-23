@@ -282,17 +282,23 @@ impl MessagePhase {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskedCommand {
     pub text: String,
-    /// The directory it runs in, only when the agent gave one that isn't
-    /// the session's.
+    /// The directory it runs in, when the agent gave one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<String>,
+    pub cwd: Option<AskedDir>,
     /// The end of `text` was dropped at the producer's bound.
     #[serde(default, skip_serializing_if = "is_false")]
     pub cut: bool,
-    /// The call's raw input says more than the command and its directory,
-    /// so showing the two doesn't stand for it.
+}
+
+/// A directory a permission request's command runs in, as the agent wrote
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskedDir {
+    pub path: String,
+    /// It is the session's own directory, which a client needn't name;
+    /// left out when it isn't.
     #[serde(default, skip_serializing_if = "is_false")]
-    pub more: bool,
+    pub session: bool,
 }
 
 /// One entry of the log.

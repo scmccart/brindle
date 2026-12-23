@@ -437,7 +437,7 @@ pub const TOOL_ITEMS_EVENT: usize = 2 * LARGEST_ITEM + MAX_ITEMS * 192 + EVENT_F
 pub const PERMISSION_EVENT: usize = 2 * FIELD_LIMIT
     + 2 * FIELD_LIMIT
     + 2 * FIELD_LIMIT
-    + (2 * FIELD_LIMIT + 2 * MAX_PATH + 64)
+    + (2 * FIELD_LIMIT + 2 * MAX_PATH + 96)
     + MAX_PERMISSION_OPTIONS * (2 * MAX_PERMISSION_ID + 2 * MAX_PERMISSION_NAME + 48)
     + 2 * MAX_PERMISSION_ID
     + 48
@@ -1509,9 +1509,8 @@ mod tests {
                     description: Some(field.clone()),
                     command: Some(brindle_transcript::AskedCommand {
                         text: field.clone(),
-                        cwd: Some(quotes(MAX_PATH)),
+                        cwd: Some(brindle_transcript::AskedDir { path: quotes(MAX_PATH), session: true }),
                         cut: true,
-                        more: true,
                     }),
                     options,
                     outcome: Some(PermissionOutcome::Selected { option: quotes(MAX_PERMISSION_ID) }),

@@ -362,9 +362,11 @@ fn entry(rng: &mut XorShift) -> Entry {
             description: rng.chance(3).then(|| short_text(rng)),
             command: rng.chance(3).then(|| AskedCommand {
                 text: text(rng),
-                cwd: rng.chance(2).then(|| short_text(rng)),
+                cwd: rng.chance(2).then(|| AskedDir {
+                    path: short_text(rng),
+                    session: rng.chance(2),
+                }),
                 cut: rng.chance(4),
-                more: rng.chance(2),
             }),
             options: (0..rng.below(4))
                 .map(|_| PermissionOption {
