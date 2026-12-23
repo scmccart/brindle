@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Sent files in the dump
-In an agent zone's dump, a sent-files entry's `--- entry` line SHALL give its kind as `sent`, how many files it holds, `state=looking|looked`, and its caption when it has one, followed by one `--- sent` line for each file with its entry, index, name, path, and either its size or `why=missing|not-a-file|unreadable|network|too-slow`. `--wait-for` SHALL match these lines.
+In an agent zone's dump, a sent-files entry's `--- entry` line SHALL give its kind as `sent`, how many files it holds, `state=looking|looked`, and its caption when it has one, followed by one `--- sent` line for each file with its entry, index, name, path, and its size, `why=missing|not-a-file|unreadable|network|too-slow|hidden`, or `looking` while it is still to be looked at. `--wait-for` SHALL match these lines.
 
 #### Scenario: A file and a missing one
 - **WHEN** a conversation loaded again holds a call that sent `/p/a.png`, of 2048 bytes, and `/p/gone.png`, which is gone, and the dump is taken

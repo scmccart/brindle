@@ -24,6 +24,8 @@ flowchart TB
             *[Container instance]*`"]:::container
             children["`**Programs and agents**
             *[The holder's children]*`"]:::external
+            mcp["`**brindle-remote mcp**
+            *[The agent's child, one per agent session]*`"]:::container
         end
         config[("`**~/.config/brindle/config.toml**`")]:::container
         state[("`**~/.local/state/brindle/**
@@ -41,6 +43,8 @@ flowchart TB
     app -->|"core.sock"| core
     core -->|"holder socket"| holder
     holder --> children
+    children -->|"stdio"| mcp
+    mcp -->|"core.sock"| core
     core --> run
     holder --> run
     core --> cache
@@ -85,6 +89,8 @@ flowchart TB
         *[conpty.dll and OpenConsole.exe, packaged in the helper]*`"]:::external
         children["`**Programs and agents**
         *[The holder's children]*`"]:::external
+        mcp["`**brindle-remote.exe mcp**
+        *[The agent's child, one per agent session, run from the core's own copy]*`"]:::container
         config[("`**%APPDATA%\brindle\config.toml**`")]:::container
         state[("`**%LOCALAPPDATA%\brindle**
         session.toml, session.lock`")]:::container
@@ -102,6 +108,8 @@ flowchart TB
     holder --> conpty
     conpty --> children
     holder -->|"Plain pipes, in a job"| children
+    children -->|"stdio"| mcp
+    mcp -->|"Named pipe ...-core"| core
     core --> run
     holder --> run
     core --> cache
@@ -179,6 +187,7 @@ flowchart TB
     style container fill:none,stroke:#888,stroke-dasharray:5 5
 ```
 
+- **An agent there** starts `brindle-remote mcp` from the same helper, as in the Linux diagram above. It speaks to the core beside it and needs nothing from the user's machine.
 - **One relay per connection, one server per user.** The relay ends with its link. The core and holders stay, with the sessions, which is how a remote tab survives a dropped link or a quit.
 - **Scopes on a host:** the relay starts the core in a scope only when the user has lingering enabled (`/var/lib/systemd/linger/<name>`) and a user manager answers. Otherwise it starts it directly.
 - **The endpoint's server directory** resolves as on Linux above, in the endpoint user's own environment.

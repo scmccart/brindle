@@ -200,56 +200,6 @@ pub fn sent_caption(given: &str) -> Option<String> {
     (!caption.is_empty()).then_some(caption)
 }
 
-/// The entry as Markdown: the caption as a quotation, then the files as a
-/// list, each with its size or why it isn't shown. Every punctuation
-/// character of a name or the caption is escaped, so neither can make a
-/// link, an image, a heading, code or HTML, or end the list.
-pub fn sent_markdown(caption: Option<&str>, files: &SentFiles) -> String {
-    let count = files.len();
-    let mut out = format!("Sent {count} file{}\n", if count == 1 { "" } else { "s" });
-    if let Some(caption) = caption {
-        out.push('\n');
-        for line in caption.lines() {
-            // Leading space would make the line code.
-            let line = escaped(line.trim());
-            out.push_str(if line.is_empty() { ">" } else { "> " });
-            out.push_str(&line);
-            out.push('\n');
-        }
-    }
-    out.push('\n');
-    match files {
-        SentFiles::Looking { files } => {
-            for file in files {
-                out.push_str(&format!("- {}\n", escaped(&file.name)));
-            }
-        }
-        SentFiles::Looked { files } => {
-            for file in files {
-                let said = match &file.state {
-                    SentState::There { original } => format!("{} bytes", original.bytes),
-                    SentState::NotShown { why } => why.words().to_owned(),
-                };
-                out.push_str(&format!("- {} ({said})\n", escaped(&file.name)));
-            }
-        }
-    }
-    out
-}
-
-/// `text` with a backslash before each ASCII punctuation character, which
-/// Markdown then reads as that character and nothing else.
-fn escaped(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c.is_ascii_punctuation() {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
-}
-
 fn breaks_lines(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\t')
 }
@@ -418,32 +368,6 @@ mod tests {
         }
         let long = sent_caption(&"é".repeat(MAX_SENT_CAPTION)).expect("a caption");
         assert_eq!(long.len(), MAX_SENT_CAPTION);
-    }
-
-    #[test]
-    fn markdown_reads_a_name_and_a_caption_as_plain_text() {
-        let file = |path: &str, state: SentState| SentFile::new(SentPath::new(path), state);
-        let there = SentState::There { original: Original { path: None, bytes: 12, modified: None } };
-        let files = SentFiles::Looked {
-            files: vec![
-                file("/p/[x](http:evil).png", there.clone()),
-                file("/p/![x]<img src=y>`*_#.md", SentState::NotShown { why: NotShown::Missing }),
-            ],
-        };
-        let caption = sent_caption("# Title\n    code\n\n- [link](https://e.example) & <b>\n1. one | two").expect("a caption");
-        let markdown = sent_markdown(Some(&caption), &files);
-        assert_eq!(
-            markdown,
-            "Sent 2 files\n\n\
-             > \\# Title\n> code\n>\n> \\- \\[link\\]\\(https\\:\\/\\/e\\.example\\) \\& \\<b\\>\n> 1\\. one \\| two\n\n\
-             - \\[x\\]\\(http\\:evil\\)\\.png (12 bytes)\n\
-             - \\!\\[x\\]\\<img src\\=y\\>\\`\\*\\_\\#\\.md (not found)\n"
-        );
-        // No punctuation of an agent's is left bare.
-        let theirs = escaped("[]()<>!*_`#&|~:/.-+=\"'\\{}^$%@,;?");
-        assert!(theirs.chars().collect::<Vec<_>>().chunks(2).all(|pair| pair[0] == '\\'));
-        let one = SentFiles::Looking { files: vec![SentPath::new("/p/a.png")] };
-        assert_eq!(sent_markdown(None, &one), "Sent 1 file\n\n- a\\.png\n");
     }
 
     #[test]

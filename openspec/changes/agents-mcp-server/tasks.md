@@ -10,7 +10,7 @@ Tasks marked *after the check* wait for task 1.3. The others don't depend on its
 
 ## 2. The shared contracts
 
-- [x] 2.1 Add `transcript/src/sent.rs` and `Entry::Sent`: `SentFiles`, `SentPath`, `SentFile`, `SentState`, `NotShown`, `Original`, the limits, the cut for a subagent's log, and the entry as Markdown; verify with unit tests over names with separators, control characters, and bidirectional overrides, a caption of Markdown syntax, and 21 files
+- [x] 2.1 Add `transcript/src/sent.rs` and `Entry::Sent`: `SentFiles`, `SentPath`, `SentFile`, `SentState`, `NotShown`, `Original`, the limits, and the cut for a subagent's log; verify with unit tests over names with separators, control characters, and bidirectional overrides, and 21 files. (The entry as Markdown was built too, and removed on 2026-12-23, since nothing used it)
 - [x] 2.2 Add `Event::SentLooked`, the fold, the log's bounds, and `PermissionOutcome::AllowedByBrindle`; verify with `transcript/tests/events.rs`, the fold's tests for a second completion and a wrong kind, `fuzz.rs`, the older fixtures unchanged, and `limits.rs`'s assertions for the largest entry
 - [x] 2.3 Add `remote-protocol/src/tools.rs`: `TOOL_HELLO`, `TOOL_WELCOME`, `TOOL_SEND`, `TOOL_SENT`, the version range, bounds, and `ToolToken`, whose `Debug` hides it; verify with the transcripts `tools-send` and `tools-refused`, the decoder in `fuzz.rs`, and a test that no debug form holds a token
 - [x] 2.4 Add `tools` to `SPAWN_AGENT` and `AGENT_RESTART`, left out when false; verify the older fixtures are unchanged and `client-agent-tools` pins the new form

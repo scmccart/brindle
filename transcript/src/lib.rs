@@ -134,7 +134,7 @@ pub use output::{Output, OutputText};
 pub use page::{Fetched, PAGE_BYTES, ReplayRef, Window};
 pub use sent::{
     MAX_SENT_CAPTION, MAX_SENT_FILES, MAX_SENT_NAME, NotShown, Original, SentFile, SentFiles, SentPath, SentState,
-    path_refusal, plain_path, sent_caption, sent_markdown,
+    path_refusal, plain_path, sent_caption,
 };
 
 /// An entry the log keeps, with its measure: its encoded length and

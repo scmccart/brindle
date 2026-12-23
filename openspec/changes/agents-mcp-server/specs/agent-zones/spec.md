@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Sent files in the conversation
-Files an agent sent to the user SHALL show in the conversation where they were sent, outside any step group: a line saying how many, the caption, and for each file a row with its name and its size. A file that can't be shown SHALL have a row with its name, and why on a line under it. What a row says besides the name SHALL take none of the name's room but the size's. While the files of a conversation loaded again are still being looked at, the entry SHALL say so with their names.
+Files an agent sent to the user SHALL show in the conversation where they were sent, outside any step group: a line saying how many, the caption, and for each file a row with its name and its size. A file that can't be shown SHALL have a row with its name, and why on a line under it. While the files of a conversation loaded again are still being looked at, the entry SHALL say so with their names.
 
 #### Scenario: Two files with a caption
 - **WHEN** an agent sends `chart.png` and `report.pdf` with the caption `Before and after`
@@ -20,6 +20,17 @@ Files an agent sent to the user SHALL show in the conversation where they were s
 #### Scenario: Gone after a reload
 - **WHEN** a conversation is loaded again, and a file its agent sent is gone
 - **THEN** the file's row shows its name, and the line under it says that the file isn't there
+
+### Requirement: Long texts beside a sent file
+What a sent file's row says besides the file's name SHALL take none of the name's room but what the size needs, however long it is. A caption SHALL show at most its first 20 lines, and how many more it has.
+
+#### Scenario: A long reason
+- **WHEN** a press on the row of `report.pdf` finds that the file, or a folder above it, is a link now
+- **THEN** the row reads `report.pdf`, whole, with its size, and the reason under it
+
+#### Scenario: A caption of line breaks
+- **WHEN** an agent sends a file with a caption of 23 lines
+- **THEN** the conversation shows the first 20, then `3 more lines`, then the file's row
 
 ### Requirement: Showing a sent file in its folder
 For an agent on the machine Brindle runs on, a sent file's row SHALL be a link. Pressing it SHALL show the file selected in its folder in the system's file manager, or its folder alone where the file manager can't select. It SHALL NOT open the file, run it, or interpret its contents. When the file can't be shown, its row, and no other, SHALL say why.
@@ -80,3 +91,12 @@ A tool call whose permission Brindle answered itself SHALL show no permission ro
 #### Scenario: Another server's tool
 - **WHEN** Claude asks permission to use a tool titled `brindle: send_files` from a server that isn't Brindle's
 - **THEN** the request is shown and waits for the user
+
+## MODIFIED Requirements
+
+### Requirement: Conversation items that aren't selectable
+Tool call lines, permissions, notices, failures, markers, sent files, and the plan SHALL NOT be selectable: a press on one SHALL start no selection.
+
+#### Scenario: A press on a tool line
+- **WHEN** text is selected in an agent message and the user presses on a tool call line's title
+- **THEN** no new selection starts, and nothing is selected in the conversation

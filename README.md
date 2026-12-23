@@ -1167,17 +1167,19 @@ now: one that has gone shows as not found.
 
 The tool is for Claude (`@agentclientprotocol/claude-agent-acp`), Codex, and
 Antigravity. Copilot CLI (1.0.129) is given the tool and doesn't use it. When
-one of these agents asks permission to use Brindle's own `send_files`, Brindle
-answers it with Allow once itself, with no request, no mark on the tab, and
-`Brindle allowed send_files` on the call's line; a tool of another server that is
-titled alike is asked about as usual. An agent profile's `brindle_tools = false`
+one of these agents asks permission to use the tool, and its request is
+certainly for Brindle's own `send_files`, Brindle answers it with Allow once
+itself, with no request, no mark on the tab, and `Brindle allowed send_files`
+on the call's line. You are asked about any other as usual, a tool of another
+server that is titled alike included. An agent profile's `brindle_tools = false`
 (the profile editor's "Brindle tools" switch, on by default, an error on a
 terminal profile) gives the agent no tool; it applies when an agent starts or
 a conversation is continued. A profile whose own command crosses into
 another system (`wsl.exe codex-acp`, `docker exec …`, or `ssh host …` as a
 local profile's command) runs the agent where Brindle's program isn't, so the
 tool can't start there: use a remote profile for that. When an agent never
-started the tool, a detail notice says so at the end of its first turn.
+started the tool, a detail notice says so at the end of its first turn, or of
+the next one if you stopped that or it failed.
 With Remote Control on, Claude is asked to send a file with both its own
 `SendUserFile` and this tool, which reach the phone and the window. Brindle
 never approves `SendUserFile`.

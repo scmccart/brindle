@@ -1,7 +1,9 @@
 //! The rows of a sent-files entry (OpenSpec change `agents-mcp-server`,
-//! decision 14): what the zone shows of the files an agent sent, and what a
-//! press does. GPUI-free (`fcis R1`): the entry and where its agent runs in,
-//! the rows out.
+//! decision 14): what the zone shows of the files an agent sent, what a
+//! press on one found, and the palette that lists them.
+//!
+//! A whole pure module (`fcis R1`–`R3`): the entry and where its agent runs
+//! in, the rows out.
 //!
 //! Everything here is an agent's text, made safe when the entry was made
 //! (`brindle_transcript::sent`): a name, a path and a caption never hide or
@@ -58,6 +60,21 @@ pub struct SentRow {
 pub fn heading(files: &SentFiles) -> String {
     let count = files.len();
     format!("Sent {count} file{}", if count == 1 { "" } else { "s" })
+}
+
+/// The most lines of a caption the zone draws. A caption's 4 KiB may be two
+/// thousand line breaks, which would push the files out of view.
+const SHOWN_CAPTION_LINES: usize = 20;
+
+/// A caption as the zone draws it: its first [`SHOWN_CAPTION_LINES`] lines,
+/// and how many more there are.
+pub fn caption(text: &str) -> (&str, usize) {
+    let more = text.lines().count().saturating_sub(SHOWN_CAPTION_LINES);
+    let end = match more {
+        0 => text.len(),
+        _ => text.match_indices('\n').nth(SHOWN_CAPTION_LINES - 1).map_or(text.len(), |(at, _)| at),
+    };
+    (text[..end].trim_end(), more)
 }
 
 /// What a row says of a file still being looked at.
@@ -386,6 +403,16 @@ mod tests {
         zone.model.sent_tried(at(Shown::Main, "/p/a.png"), gone());
         zone.replay(&[added(1, user("go")), entry()]);
         assert_eq!(said(&zone, &files), clean, "a new session's log");
+    }
+
+    #[test]
+    fn a_caption_of_many_lines_is_cut_and_says_how_many_are_left() {
+        assert_eq!(caption("Before\nand after"), ("Before\nand after", 0));
+        let lines = |count: usize| (0..count).map(|n| n.to_string()).collect::<Vec<_>>().join("\r\n");
+        assert_eq!(caption(&lines(20)), (lines(20).as_str(), 0));
+        assert_eq!(caption(&lines(23)), (lines(20).as_str(), 3));
+        let breaks = format!("a{}b", "\n".repeat(2046));
+        assert_eq!(caption(&breaks), ("a", 2027));
     }
 
     /// The palette's rows: the files that lead somewhere, the newest entry's

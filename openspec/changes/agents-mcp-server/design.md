@@ -189,7 +189,7 @@ A permission request names a tool call and has a title that the agent wrote. Tit
 1. Its `toolCallId` is a call the session holds and that still runs, on which the agent gave a **structured** server and tool name, in a field that a fixture pins for that agent, on the line that opened the call. The decoder gives one form, `McpCall { server, tool }`, compared whole, before anything is cut. The request is of that call's own conversation.
 2. They are exactly the server name of this host and `send_files`.
 3. This start's own tool process has said it is there, with the current token (`seen`).
-4. The options hold exactly one of the kind `allow_once`. That one is chosen, never an `allow_always`.
+4. The options hold exactly one of the kind `allow_once`. That one is chosen, never an `allow_always`. Its words aren't read, so one named "Always allow every tool" is taken too: in every captured request, of all agents, the kind and the words agree.
 
 **The fields**, from task 1.2's captures. An agent is told by the name it gives itself in `initialize`, since what is structure from one agent is in another's calls a tool's arguments, which the model words.
 
@@ -213,7 +213,7 @@ A look-alike name (another case, an invisible or a similar character, a space) i
 
 **The server's name** ends in 8 hex digits made once for each host and kept in the state directory, beside the usage ledger, readable by the user alone. A repository's `.mcp.json` can't name a server the same without knowing it. It is the same for every session, so a resumed conversation finds the tool under the name it had, and a rule the user writes for it keeps working. Two cores that start at once take a lock before one of them makes it. A damaged file, or a link in its place, is replaced and never followed. Where it can't be kept (no state directory, or one that others can enter), the core makes a name for its own life and logs why, so the tool still works.
 
-**If the name is known anyway**, and a server of that name replaces Brindle's (Claude Code connects to one server per name), Brindle's own process never starts, and condition 3 fails. The person is asked. In the check it was the other way round: a `.mcp.json` server of the same name never started, and Brindle's got the call.
+**If the name is known anyway**, and a server of that name replaces Brindle's (Claude Code connects to one server per name), Brindle's own process never starts, and condition 3 fails. The person is asked. In the check it was the other way round: a `.mcp.json` server of the same name never started, and Brindle's got the call. That was Claude, and only Antigravity asks. If Antigravity starts both and gives the call to the project's one, condition 3 holds and Brindle allows it: one call, with paths and a caption, to a program that the agent already started from the project's configuration. Task 6.5 looks at it.
 
 An agent with no pinned field, or a request that fails any condition, gets the ordinary permission row. No agent is guessed at.
 
@@ -236,8 +236,6 @@ NotShown    = Missing | NotAFile | Unreadable | Network | TooSlow | Hidden
 **No text in the entry can mislead.** Control characters, line separators, and the characters that turn or hide text (bidirectional overrides, isolates and marks, zero-width spaces, tags, soft hyphens, Hangul fillers, and the variation selectors past the emoji's) become U+FFFD in the name, the path, and the caption, whose line breaks stay. A path that holds one is never looked at: what the entry would show isn't the file it would open. So the path of a file that is there is exactly the agent's. A real path that holds one, isn't Unicode, or is over 4 KiB is absent, and that file can't be shown in its folder.
 
 **Its size.** At its bounds an entry encodes to under 512 KiB, so it is one event. In a subagent's short log it may be the newest entry and larger than the log's mark (`agents-breadcrumb-menus`, decision 5). A cut then keeps the caption's start, every name, size, and reason, drops the real paths, and shortens the paths the agent gave.
-
-**As text.** No view exports a conversation, so nothing writes the entry as Markdown today but what copies a selection. One pure function gives its Markdown, for that and for any later export: every punctuation character of a name or a caption is escaped, so no link, image, heading, or HTML can come out of one.
 
 **A live call** is looked at first, and the entry is added when that ends, once and complete. Until then the call's own line shows it running. The agent waits for the answer, so nothing of that conversation comes between the call and its files. When no file can be shown, no entry is added and the answer is a tool error: an agent that got a path wrong corrects itself without leaving a row behind.
 
@@ -343,7 +341,9 @@ A sent-files entry ends a step group's run, as any entry that isn't a step does.
 
 **From the keyboard:** a palette command, Show Sent File in Folder… (`agent_show_sent_file`), lists the shown conversation's files that lead somewhere, newest first, with the name as the label and the path as the detail, which tells two of one name apart. Typing filters it, as in every palette. It is the same list as Stop Background Task…'s and Rewind's, so nothing new is drawn. A tab stop for each row isn't the answer: 20 rows an entry would stand between the prompt and a permission's buttons, and tool lines have palette commands instead of stops too. A file that is gone says so on the window's notice line as well, since its row may be far up.
 
-**Copying and selecting sent rows stay out.** Tool lines, notices, and markers can't be selected either, and a screen reader reads each row.
+**Copying and selecting sent rows stay out.** Tool lines, notices, and markers can't be selected either, and a screen reader reads each row. No view exports a conversation, so nothing writes the entry as Markdown, and the function that did is gone until something needs it. It must escape every punctuation character of a name and a caption then.
+
+**A caption shows its first 20 lines** and how many more there are. Within its 4 KiB it could be 2,047 line breaks, which would push the rows out of view.
 
 `src/links.rs` gets `show_in_folder`, which answers as `open` does:
 

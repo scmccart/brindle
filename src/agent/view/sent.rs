@@ -23,7 +23,7 @@ use brindle_ui::a11y::{Role, Semantic as _, Semantics};
 use brindle_ui::{Attachment, AttachmentSize, AttachmentState, ChatInset, HitTargetExt as _, Icon, Marker, TooltipFor as _, chat_inset};
 
 use super::{AgentView, hit_name, item_padding};
-use crate::agent::model::{Block, Which, sent};
+use crate::agent::model::{Block, Which, more_lines_words, sent};
 use crate::agent::transcript::SentFiles;
 use crate::pointer_hook::AgentHit;
 
@@ -81,7 +81,11 @@ pub(super) fn element(
             .child(div().flex().max_w_full().child(attachment).hit_target(hit_name(AgentHit::Sent(entry.0, row.index))))
             .children(under)
     });
-    let caption = caption.map(|caption| Marker::new(caption.clone()).debug_selector("agent-sent-caption"));
+    let caption = caption.into_iter().flat_map(|caption| {
+        let (shown, more) = sent::caption(caption);
+        let shown = Marker::new(shown.to_string()).debug_selector("agent-sent-caption");
+        std::iter::once(shown).chain((more > 0).then(|| Marker::new(more_lines_words(more)).debug_selector("agent-sent-more")))
+    });
     chat_inset(ChatInset::Item { top, bottom })
         .child(
             div()
