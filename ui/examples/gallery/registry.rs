@@ -240,6 +240,7 @@ pub(crate) fn cases() -> Vec<CheckCase> {
         case!("table-columns-fit-their-content-and-line-up", Table, table_columns_fit),
         case!("message-parts-line-up", Message, message_parts_line_up),
         case!("code-block-label-one-line", CodeBlock, code_block_label_one_line),
+        case!("code-block-scroll-area-shows-its-bar-and-takes-the-wheel-to-its-end", CodeBlock, code_block_scroll_area, away),
         case!("text-paints-inside-its-box", Breadcrumb, text_paints_inside_its_box),
         case!("breadcrumb-menu-button-is-as-wide-as-its-measure-in-the-font-in-use", Breadcrumb, crumb_button_width_is_measured),
         case!("breadcrumb-menu-enter-space-down-open-it-and-escape-returns-focus", Breadcrumb, crumb_menu_keys),

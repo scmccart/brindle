@@ -34,6 +34,7 @@
 //! the frame reads as one (a block joined above has no header).
 //!
 //! Brindle addition (G8): `CodeBlock::show_all`, a footer holding a small ghost `Show all` button that asks the owner and takes no focus.
+//! Brindle addition (G42): `CodeBlock::scroll_area`, a long code in a [`ScrollArea`] under its header, which then says how much there is.
 //! Brindle addition (G11): `CodeLine::number`, a line's number given by the owner, in one column before its sign.
 
 use std::rc::Rc;
@@ -44,6 +45,7 @@ use gpui::{
 };
 
 use crate::components::response::Code;
+use crate::components::scroll_area::{ScrollArea, ScrollAreaState};
 use crate::components::tooltip::TooltipFor;
 use crate::components::{Button, one_line};
 use crate::icon::Icon;
@@ -168,6 +170,16 @@ pub struct CodeBlock {
     copy_target: Option<SharedString>,
     /// The code drawn as a selectable text, when its owner selects in it.
     code_text: Option<SelectableText>,
+    /// Its content in a Scroll Area (G42).
+    scroll: Option<Scrolled>,
+}
+
+/// A code's Scroll Area: its state, the most lines in view, and the title
+/// while it scrolls.
+struct Scrolled {
+    state: ScrollAreaState,
+    lines: usize,
+    title: SharedString,
 }
 
 impl CodeBlock {
@@ -197,7 +209,17 @@ impl CodeBlock {
             joined: (false, false),
             copy_target: None,
             code_text: None,
+            scroll: None,
         }
+    }
+
+    /// Draws a block of code ([`CodeBlock::new`]) longer than `lines` lines,
+    /// as they wrap, in a [`ScrollArea`] of `state` that tall, titled
+    /// `title` in place of its label while it scrolls, so its header says
+    /// how much there is (G42). The copy button still copies all of it.
+    pub fn scroll_area(mut self, state: &ScrollAreaState, lines: usize, title: impl Into<SharedString>) -> Self {
+        self.scroll = Some(Scrolled { state: state.clone(), lines, title: title.into() });
+        self
     }
 
     /// Draws a block of code ([`CodeBlock::new`]) as `text`, a
@@ -316,6 +338,11 @@ impl RenderOnce for CodeBlock {
                 })
             }
         };
+        let scrolls = self.scroll.as_ref().is_some_and(|scroll| scroll.state.scrolls());
+        let title = match &self.scroll {
+            Some(scroll) if scrolls => Some(scroll.title.clone()),
+            Some(_) | None => self.title,
+        };
         let copy = Button::icon_only("copy", Icon::Copy, self.copy_tooltip)
             .variant(ButtonVariant::Ghost)
             .size(ButtonSize::IconXs)
@@ -347,7 +374,7 @@ impl RenderOnce for CodeBlock {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .child(one_line(self.title.unwrap_or_default()))
+                        .child(one_line(title.unwrap_or_default()))
                         .debug_selector(|| "code-block-label".into())
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(t.foreground),
@@ -384,7 +411,18 @@ impl RenderOnce for CodeBlock {
                     Some(text) => d.child(text),
                     None => d.child(code.shown().clone()),
                 })
-                .into_any_element(),
+                .map(|code| match self.scroll {
+                    // As tall as `lines` lines with their padding, so a
+                    // longer code always shows part of its next line.
+                    Some(Scrolled { state, lines, title }) => {
+                        let rem = window.rem_size();
+                        let mut style = window.text_style();
+                        style.font_size = rems(size.text()).into();
+                        let height = style.line_height_in_pixels(rem) * lines as f32 + top.to_pixels(rem) + bottom.to_pixels(rem);
+                        ScrollArea::new("scroll", &state, title).max_height(height).child(code).into_any_element()
+                    }
+                    None => code.into_any_element(),
+                }),
             Content::Lines(lines) => {
                 let line_height = whole_pixel_line_height(window.rem_size() * size.text(), window.scale_factor());
                 let numbered = lines.iter().any(|line| line.number.is_some());
@@ -447,7 +485,8 @@ impl RenderOnce for CodeBlock {
             .when(t.dark, |d| d.bg(t.input.opacity(0.3)))
             .when(!above, |d| d.border_t_1().rounded_t(radius))
             .when(!below, |d| d.border_b_1().rounded_b(radius))
-            .overflow_hidden()
+            // A Scroll Area clips itself, and its focus ring is round it.
+            .when(!scrolls, |d| d.overflow_hidden())
             .children(header)
             .child(content)
             .children(footer)
