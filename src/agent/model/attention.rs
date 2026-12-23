@@ -121,9 +121,9 @@ const NOTICE_COMMAND: usize = 200;
 /// doesn't hold, on one line with its breaks as `↵`, and the directory that
 /// isn't the session's. Nothing in it hides or reorders the rest
 /// ([`asked::written_out`]).
-fn asked_line(title: &str, request: &asked::Request) -> String {
+fn asked_line(title: &str, says: &Says, directory: Option<&str>, parameters: bool) -> String {
     let mut line = asked::written_out(title);
-    match &request.says {
+    match says {
         Says::Command { text, cut } => {
             let text = text.trim().replace("\r\n", "\n").replace('\n', " ↵ ");
             line.push_str(" — ");
@@ -137,10 +137,10 @@ fn asked_line(title: &str, request: &asked::Request) -> String {
         Says::Unread => line.push_str(" (Brindle can't tell which command)"),
         Says::Shown | Says::NoCommand | Says::NoDetails => {}
     }
-    if let Some(directory) = &request.directory {
+    if let Some(directory) = directory {
         line.push_str(&format!(" (in {directory})"));
     }
-    if request.parameters {
+    if parameters {
         line.push_str(" (with other parameters)");
     }
     line
@@ -163,11 +163,12 @@ pub fn permission_body(title: &str, kind: Option<ToolKind>, options: &[Permissio
 }
 
 /// A subagent's request's notification body: [`permission_body`] of its
-/// title, which names the subagent, with its call's kind and its options.
+/// title, which names the subagent, and what it asks ([`asked_line`]), with
+/// its call's kind and its options.
 fn ask_body(row: &AskRow, more: usize) -> String {
     match &row.block.body {
-        BlockBody::Permission { title, options, call, .. } => {
-            permission_body(title, call.map(|(kind, _)| kind), options, more)
+        BlockBody::Permission { title, options, call, says, directory, parameters, .. } => {
+            permission_body(&asked_line(title, says, directory.as_deref(), *parameters), call.map(|(kind, _)| kind), options, more)
         }
         BlockBody::UserText { .. }
         | BlockBody::AgentPart { .. }
@@ -454,7 +455,9 @@ impl ChatModel {
             // the notification keeps the title.
             Some(Entry::Permission { call, title, asks, options, outcome: None, description: _ }) => {
                 let tool = pending.tool.and_then(|tool| self.held(tool));
-                Some((call, asked_line(title, &asked::request(title, asks.as_ref(), tool)), options.as_slice()))
+                let request = asked::request(title, asks.as_ref(), tool);
+                let line = asked_line(title, &request.says, request.directory.as_deref(), request.parameters);
+                Some((call, line, options.as_slice()))
             }
             Some(
                 Entry::Permission { outcome: Some(_), .. }
@@ -1035,6 +1038,35 @@ mod tests {
         assert_eq!(zone.model.shown_status(), Some(State::Done));
     }
 
+    /// OpenSpec change `agents-permission-command`: a subagent's request in
+    /// the main conversation says its command, directory and other
+    /// parameters in the notification and the dump, as its own does.
+    #[test]
+    fn a_subagents_ask_says_its_command() {
+        use crate::agent::transcript::{Asked, AskedCommand, AskedDir, AskedRun};
+        let mut zone = Zone::ready();
+        let mut event = asked(1, 3, "Run command?");
+        let Event::Asked(ask) = &mut event else { unreachable!() };
+        let Entry::Permission { asks, .. } = &mut ask.request else { unreachable!() };
+        let command = AskedCommand { text: "npm publish".into(), cwd: Some(AskedDir { path: "/srv/app".into(), session: false }), cut: false };
+        let input = Some(r#"{"command": "npm publish", "force": true}"#.into());
+        *asks = Some(Asked { run: Some(AskedRun::Command(command)), input });
+        let Entry::Tool { call, title, status, .. } = in_progress("c1", Vec::new()) else { unreachable!() };
+        ask.call = Some(Entry::tool(call, title, ToolKind::Execute, status));
+        let notice = zone.feed(&[added(1, user("go")), subagent(1, "Explore"), event]).notice.expect("it notifies");
+        assert_eq!(
+            notice.body,
+            "Command: Explore asks to run Run command? \u{2014} npm publish (in /srv/app) (with other parameters)\nAllow"
+        );
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let line = dump.lines().find(|line| line.starts_with("--- ask ")).expect("its line");
+        assert_eq!(
+            line,
+            "--- ask thread=1 entry=3 title=\"Explore asks to run Run command?\" options=[\"Allow\"] detail=3 \
+             command=\"npm publish\" cwd=\"/srv/app\" parameters=yes"
+        );
+    }
+
     /// 4.3: two subagents' requests with the same entry number are two rows
     /// in the main conversation's tail, oldest first, before its working row;
     /// they go with their requests.
@@ -1075,8 +1107,8 @@ mod tests {
         assert_eq!(
             asks,
             [
-                r#"--- ask thread=2 entry=3 title="Plan asks: rm -r build" options=["Allow"]"#,
-                r#"--- ask thread=1 entry=3 title="Explore asks: npm test" options=["Allow"]"#,
+                r#"--- ask thread=2 entry=3 title="Plan asks: rm -r build" options=["Allow"] detail=1 details=none"#,
+                r#"--- ask thread=1 entry=3 title="Explore asks: npm test" options=["Allow"] detail=1 details=none"#,
             ]
         );
         // Answering one, only a person's press (the entry point is the

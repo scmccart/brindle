@@ -1106,13 +1106,14 @@ impl ChatModel {
             menu_lines(&mut out, "tasks", &self.tasks_menu());
         }
         // A subagent's pending requests the main conversation shows,
-        // oldest first (decision 4), with the title it draws.
+        // oldest first (decision 4), with the title it draws and what it
+        // says it approves.
         for row in self.threads.ask_rows() {
             if let BlockBody::Permission { title, options, .. } = &row.block.body {
                 let words: Vec<&str> = options.iter().map(|option| option.name.as_ref()).collect();
                 out.push_str(&format!(
-                    "--- ask thread={} entry={} title={:?} options={words:?}\n",
-                    row.thread.0, row.entry.0, title.as_ref() as &str
+                    "--- ask thread={} entry={} title={:?} options={words:?}{}\n",
+                    row.thread.0, row.entry.0, title.as_ref() as &str, asked_words(&row.block.body)
                 ));
             }
         }
@@ -1221,23 +1222,7 @@ impl ChatModel {
                 // when there are some (decision 12).
                 // The command, or what is missing, only as the row says it
                 // (`agents-permission-command`).
-                let shown = match list.own_block(id).map(|(_, body)| body) {
-                    Some(BlockBody::Permission { detail, says, directory, parameters, .. }) if !detail.is_empty() => {
-                        let says = match says {
-                            Says::Shown => String::new(),
-                            Says::Command { text, cut } => {
-                                format!(" command={:?}{}", text.as_ref(), if *cut { " cut=yes" } else { "" })
-                            }
-                            Says::Unread => " command=unread".into(),
-                            Says::NoCommand => " command=none".into(),
-                            Says::NoDetails => " details=none".into(),
-                        };
-                        let cwd = directory.as_ref().map(|cwd| format!(" cwd={:?}", cwd.as_ref())).unwrap_or_default();
-                        let parameters = if *parameters { " parameters=yes" } else { "" };
-                        format!(" detail={}{says}{cwd}{parameters}", detail.len())
-                    }
-                    Some(_) | None => String::new(),
-                };
+                let shown = list.own_block(id).map(|(_, body)| asked_words(body)).unwrap_or_default();
                 // The agent's description of it (`agents-air-extensions`).
                 let description = description.as_ref().map(|d| format!(" description={d:?}")).unwrap_or_default();
                 format!("permission{call} options={} outcome={outcome}{shown}{description} {title:?}", options.join("|"))
@@ -1299,6 +1284,27 @@ impl ChatModel {
             }
         }
     }
+}
+
+/// What a pending request's `body` says it approves, after its line's
+/// options: the count of its detail's parts, then the command, or what is
+/// missing, the directory that isn't the session's, and whether there are
+/// other parameters, only as the row says it (`agents-permission-command`).
+fn asked_words(body: &BlockBody) -> String {
+    let BlockBody::Permission { detail, says, directory, parameters, .. } = body else { return String::new() };
+    if detail.is_empty() {
+        return String::new();
+    }
+    let says = match says {
+        Says::Shown => String::new(),
+        Says::Command { text, cut } => format!(" command={:?}{}", text.as_ref(), if *cut { " cut=yes" } else { "" }),
+        Says::Unread => " command=unread".into(),
+        Says::NoCommand => " command=none".into(),
+        Says::NoDetails => " details=none".into(),
+    };
+    let cwd = directory.as_ref().map(|cwd| format!(" cwd={:?}", cwd.as_ref())).unwrap_or_default();
+    let parameters = if *parameters { " parameters=yes" } else { "" };
+    format!(" detail={}{says}{cwd}{parameters}", detail.len())
 }
 
 fn severity_word(severity: Severity) -> &'static str {

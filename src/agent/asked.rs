@@ -17,7 +17,7 @@ use brindle_ui::Code;
 use gpui::SharedString;
 
 use crate::agent::tool::{self, DETAIL_LINES, DetailPart, DiffHead, DiffRow, OutputHead, Raw};
-use crate::agent::transcript::{Asked, AskedCommand, AskedRun, DiffLine, Entry, FileChange, RAW_LIMIT, ToolItem, draws_blank};
+use crate::agent::transcript::{Asked, AskedCommand, AskedRun, DiffLine, Entry, FileChange, ToolItem, draws_blank};
 
 /// How a pending permission request says what it approves.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -283,11 +283,13 @@ fn reads_as_written(text: &str) -> bool {
 /// else as JSON; anything but an object whole; then a mark when the server
 /// dropped its end. Nothing when every field is drawn.
 fn input_parts(input: &str, drawn: &Drawn) -> Vec<DetailPart> {
-    let text = match serde_json::from_str::<serde_json::Value>(input) {
+    let whole = serde_json::from_str::<serde_json::Value>(input);
+    let text = match &whole {
         Ok(serde_json::Value::Object(fields)) => {
             let shown: serde_json::Map<_, _> = fields
-                .into_iter()
+                .iter()
                 .filter(|(key, value)| !value.as_str().is_some_and(|value| drawn.holds(key, value)))
+                .map(|(key, value)| (key.clone(), value.clone()))
                 .collect();
             if shown.is_empty() {
                 return Vec::new();
@@ -298,8 +300,9 @@ fn input_parts(input: &str, drawn: &Drawn) -> Vec<DetailPart> {
     };
     let shown = written_out(&text);
     let mut parts = vec![DetailPart::Raw { which: Raw::Input, code: Code::drawn_as(Some(Raw::Input.word().into()), text, shown) }];
-    // As the server keeps one past `RAW_LIMIT` (`agents-event-bounds`).
-    if input.ends_with('…') && input.len() + 8 > RAW_LIMIT {
+    // As the server keeps one past `RAW_LIMIT` (`agents-event-bounds`), and
+    // a subagent's shorter log an earlier one.
+    if whole.is_err() && input.ends_with('…') {
         parts.push(mark(INPUT_CUT));
     }
     parts
@@ -467,12 +470,12 @@ pub fn texts(parts: &[DetailPart]) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::agent) mod tests {
     use brindle_ui::RichBlock;
 
     use super::*;
     use crate::agent::markdown;
-    use crate::agent::transcript::{AskedDir, FileOp, Hunk, Output, ToolKind, ToolStatus};
+    use crate::agent::transcript::{AskedDir, FileOp, Hunk, Output, RAW_LIMIT, ToolKind, ToolStatus};
 
     fn call(kind: ToolKind, title: &str, items: Vec<ToolItem>, raw: Option<&str>) -> Entry {
         let mut entry = Entry::tool("c1".into(), title.into(), kind, ToolStatus::Pending);
@@ -656,8 +659,11 @@ mod tests {
         assert_eq!(input(r#"["ls", "-la"]"#), [r#"input: ["ls", "-la"]"#]);
         assert_eq!(input("ls -la"), ["input: ls -la"]);
         assert_eq!(input("{}"), [""; 0]);
-        let cut = format!("{{\"a\": \"{}…", "x".repeat(RAW_LIMIT - 12));
-        assert_eq!(input(&cut)[1], format!("({INPUT_CUT})"));
+        // At the server's bound, and where a subagent's log cut it shorter.
+        for kept in [RAW_LIMIT - 12, 40] {
+            let cut = format!("{{\"a\": \"{}…", "x".repeat(kept));
+            assert_eq!(input(&cut)[1], format!("({INPUT_CUT})"));
+        }
     }
 
     /// Blank and direction-turning characters are written out, long runs of
@@ -818,15 +824,25 @@ mod tests {
         raw || drawn.any(|drawn| drawn) || titled
     }
 
-    /// The rule itself, as the spec words it: whatever the title, the
-    /// content, the input, and the updates since, every field of the
-    /// request's input is found in its row, with its key, and so is every
-    /// field of the input the call has now. The server's reading of the
-    /// command is any of its answers, right or wrong.
+    /// The rule itself, as the spec words it ([`every_field_is_in`]), of
+    /// what a request says. That each kind of row draws it is
+    /// `model/asks.rs`'s test of both.
     #[test]
     fn every_field_of_a_requests_input_is_in_its_row() {
+        every_field_is_in(20_000, |asked, call| {
+            let Entry::Permission { title, asks, .. } = asked else { unreachable!() };
+            request(title, asks.as_ref(), Some(call)).parts
+        });
+    }
+
+    /// Whatever the title, the content, the input, and the updates since,
+    /// every field of the request's input is found in the parts `row` draws
+    /// of it and its call, with its key, and so is every field of the input
+    /// the call has now. The server's reading of the command is any of its
+    /// answers, right or wrong. `row` answers for the title being drawn.
+    pub(in crate::agent) fn every_field_is_in(cases: usize, mut row: impl FnMut(&Entry, &Entry) -> Vec<DetailPart>) {
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-        for _ in 0..20_000 {
+        for _ in 0..cases {
             let title = rng.pick(&VALUES);
             let input = random_input(&mut rng);
             let kept = |input: &serde_json::Value| match input.as_str() {
@@ -858,7 +874,15 @@ mod tests {
                     _ => items.push(random_item(&mut rng)),
                 }
                 let held = call(kind, rng.pick(&VALUES), items.clone(), now.as_deref());
-                let parts = request(title, Some(&asks), Some(&held)).parts;
+                let asked = Entry::Permission {
+                    call: Some("c1".into()),
+                    title: title.into(),
+                    description: None,
+                    asks: Some(asks.clone()),
+                    options: Vec::new(),
+                    outcome: None,
+                };
+                let parts = row(&asked, &held);
                 for text in texts(&parts) {
                     assert_eq!(written_out(&text), text, "drawn as it was sent");
                 }

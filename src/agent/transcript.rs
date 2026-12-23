@@ -79,9 +79,11 @@ pub use brindle_transcript::OptionDefault;
 /// What the zone's tests build tool content with.
 #[cfg(test)]
 pub use brindle_transcript::{AskedDir, Hunk, ITEM_LIMIT, Location};
-/// The bound the server cuts a raw input at, and which characters a
-/// permission request writes out.
-pub use brindle_transcript::{RAW_LIMIT, draws_blank};
+/// Which characters a permission request writes out.
+pub use brindle_transcript::draws_blank;
+/// The bound the server cuts a raw input at, for the tests.
+#[cfg(test)]
+pub use brindle_transcript::RAW_LIMIT;
 
 /// What the zone's tests build conversations with; the zone itself reads
 /// only whether one is continuable.

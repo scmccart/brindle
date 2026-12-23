@@ -4893,6 +4893,10 @@ A pending permission row, a subagent's included, SHALL show the command its requ
 - **WHEN** a request to run `npm test` waits, and the agent updates its call's raw input to the command `rm -rf x`
 - **THEN** the row still shows `npm test`, and says that the call's input changed, with the new input under it
 
+#### Scenario: A subagent's request in the main conversation
+- **WHEN** subagent `Explore` asks permission titled `Run command?` for a call whose raw input is `{"command": "npm publish", "force": true}`, and the main conversation is shown
+- **THEN** its row there shows `npm publish` and `force`, as the row in `Explore`'s own conversation does, under a title that names `Explore`
+
 ### Requirement: A permission row says where and how long its command is
 A pending permission row SHALL name the directory the agent gives for its command, and say when it is the session's. It SHALL say when the command was cut, and how long it is when it is longer than 16 lines or 1,500 characters.
 

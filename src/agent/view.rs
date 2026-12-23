@@ -3496,7 +3496,7 @@ fn ask_element(
     code_font: &SharedString,
 ) -> gpui::AnyElement {
     let (thread, entry) = (row.thread, row.entry);
-    let BlockBody::Permission { title, description, options, detail, call, .. } = &row.block.body else {
+    let BlockBody::Permission { title, description, options, detail, spoken, call, .. } = &row.block.body else {
         return div().into_any_element();
     };
     let mut confirmation = Confirmation::new(
@@ -3505,6 +3505,7 @@ fn ask_element(
         ConfirmationState::Requested,
     )
     .tone(ConfirmationTone::Destructive)
+    .spoken(spoken.clone())
     .hit_targets(move |option| hit_name(AgentStop::Ask(thread.0, entry.0, option.as_str().to_string())));
     if let Some((kind, review)) = call {
         confirmation = confirmation.icon(tool::tool_icon(*kind, *review));

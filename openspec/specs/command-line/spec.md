@@ -730,6 +730,10 @@ A pending permission request's `--- entry` line SHALL say, after its outcome, ho
 - **WHEN** the agent asks permission titled `Run command?` for a call whose raw input's command is `npm publish`, and the dump is taken
 - **THEN** the permission's `--- entry` line has `command="npm publish"` and ends with `"Run command?"`
 
+#### Scenario: A subagent's request in the main conversation
+- **WHEN** subagent `Explore` asks permission titled `Run command?` for a call whose raw input's command is `npm publish`, and the dump is taken with the main conversation shown
+- **THEN** the request's `--- ask` line has `command="npm publish"` after its options, in the same words as a `--- entry` line's
+
 #### Scenario: A permission with nothing to show
 - **WHEN** the fake ACP agent asks permission `Write a file` for a tool call with no content, and the dump is taken
 - **THEN** the permission's `--- entry` line ends with `outcome=pending detail=1 details=none "Write a file"`, and the tool call's line has `open=none items=0`

@@ -371,6 +371,10 @@ When a permission request asks to run a command that isn't its title, its notifi
 - **WHEN** the agent asks permission titled `Run command?` for an `execute` tool call whose raw input's command is `npm publish`, with options `Allow once` and `Reject`
 - **THEN** the notification's body is `Command: Run command? — npm publish` then `Reject · Allow once`
 
+#### Scenario: A subagent's command
+- **WHEN** subagent `Explore` asks permission titled `Run command?` for an `execute` tool call whose raw input's command is `npm publish`
+- **THEN** the notification's first line names `Explore` and ends ` — npm publish`
+
 ### Requirement: A permission notification says when it names less than the row
 When a request's row shows other parameters beside its command, its notification's first line SHALL end ` (with other parameters)`. When the row says that Brindle can't tell which command runs, the line SHALL end ` (Brindle can't tell which command)`.
 

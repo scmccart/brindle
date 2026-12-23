@@ -4262,7 +4262,7 @@ mod a11y {
     /// holds the command and its directory as text.
     #[test]
     fn a_pending_permission_reads_its_command() {
-        use crate::agent::transcript::{Asked, AskedCommand, AskedDir, AskedRun};
+        use crate::agent::transcript::{Ask, Asked, AskedCommand, AskedDir, AskedRun, ThreadId, ToolKind, ToolStatus};
         let Entry::Permission { call, description, options, outcome, .. } = permission() else { unreachable!() };
         let cwd = AskedDir { path: "/srv/app".into(), session: false };
         let command = AskedCommand { text: "npm publish".into(), cwd: Some(cwd), cut: false };
@@ -4272,6 +4272,19 @@ mod a11y {
         f.feed(&[ready(), added(1, user("go")), added(2, ask)]);
         let tree = f.tree();
         let alert = tree.find(Role::Alert, "Run command?");
+        assert_eq!(spoken(&tree, alert), Some("npm publish\nIn /srv/app"), "{}", tree.outline());
+
+        // A subagent's, in the main conversation.
+        let Entry::Permission { call, description, options, outcome, .. } = permission() else { unreachable!() };
+        let cwd = AskedDir { path: "/srv/app".into(), session: false };
+        let command = AskedCommand { text: "npm publish".into(), cwd: Some(cwd), cut: false };
+        let asks = Some(Asked { run: Some(AskedRun::Command(command)), input: None });
+        let request = Entry::Permission { call, title: "Run command?".into(), description, asks, options, outcome };
+        let held = Some(Entry::tool("c1".into(), "Terminal".into(), ToolKind::Execute, ToolStatus::Pending));
+        let mut f = Fixture::new();
+        f.feed(&[ready(), added(1, user("go")), Event::Asked(Box::new(Ask { thread: ThreadId(1), entry: EntryId(3), request, call: held }))]);
+        let tree = f.tree();
+        let alert = tree.find(Role::Alert, "Subagent asks to run Run command?");
         assert_eq!(spoken(&tree, alert), Some("npm publish\nIn /srv/app"), "{}", tree.outline());
     }
 

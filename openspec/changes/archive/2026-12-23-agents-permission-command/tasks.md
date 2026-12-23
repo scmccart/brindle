@@ -16,6 +16,7 @@ Never run `cargo fmt`. No `_ =>` arm on a Brindle enum. Agents never run a real 
 - [x] 3.1 Add the pure `asked.rs`. Verify: unit tests, and the property test of design decision 2, which fails when the rule is loosened.
 - [x] 3.2 Draw its parts in the row (Code Block, the detail's muted marks), and use it in the notification and the dump. Verify: model tests, and a real-core test that sends Codex's captured lines.
 - [x] 3.3 Give `Confirmation` (AI Elements' Confirmation) text for its alert node. Verify: a tree test.
+- [x] 3.4 Draw a subagent's request in the main conversation (`agents-breadcrumb-menus`) from the same function, in its row, notification, accessible text, and dump. Verify: a test that both kinds of row say the same, and the property test over each.
 
 ## 4. Docs and end to end
 
