@@ -1,0 +1,89 @@
+c>a	{"method":"initialize"}
+a>c	{"answer":"initialize","session":null,"ms":1542,"result":{"agentInfo":{"name":"@agentclientprotocol/codex-acp","version":"2.17.0"},"loadSession":true,"mcpCapabilities":{"acp":true,"http":true,"sse":false},"sessionCapabilities":["_meta","additionalDirectories","close","delete","fork","list","options","resume","subagents","systemPrompt","title"]}}
+c>a	{"method":"session/load","session":"s1","server":"t1"}
+mcp	{"event":"start","server":"t1","console":false}
+mcp	{"event":"method","server":"t1","method":"server/discover"}
+mcp	{"event":"method","server":"t1","method":"initialize","version":"2025-06-18","client":"codex-mcp-client","clientVersion":"0.179.0"}
+mcp	{"event":"method","server":"t1","method":"notifications/initialized"}
+mcp	{"event":"method","server":"t1","method":"tools/list"}
+a>c	{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"user_message_chunk","length":49}}}
+a>c	{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","length":109}}}
+a>c	{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"other"}}}
+a>c	{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"other"}}}
+a>c	{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"c3","kind":"execute","title":"brindle-6b3b13e5: send_files","status":"completed","rawInput":{"server":"brindle-6b3b13e5","tool":"send_files","arguments":{"files":["C:\\proj\\chart.png"],"caption":"CAPTION"}},"rawOutput":{"result":{"content":[{"type":"text","text":"Shown: chart.png"}],"structuredContent":"?","_meta":"?"},"error":"?"},"_meta":{"is_mcp_tool_call":true}}}}
+a>c	{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","length":68}}}
+a>c	{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"user_message_chunk","length":49}}}
+a>c	{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","length":55}}}
+a>c	{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"other"}}}
+a>c	{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"c5","kind":"execute","title":"brindle-6b3b13e5: send_files","status":"completed","rawInput":{"server":"brindle-6b3b13e5","tool":"send_files","arguments":{"files":["C:\\proj\\chart.png"],"caption":"CAPTION"}},"rawOutput":{"result":{"content":[{"type":"text","text":"Shown: chart.png"}],"structuredContent":"?","_meta":"?"},"error":"?"},"_meta":{"is_mcp_tool_call":true}}}}
+a>c	{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","length":62}}}
+a>c	{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"user_message_chunk","length":49}}}
+a>c	{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","length":58}}}
+a>c	{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"other"}}}
+a>c	{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"c7","kind":"execute","title":"brindle-6b3b13e5: send_files","status":"completed","rawInput":{"server":"brindle-6b3b13e5","tool":"send_files","arguments":{"files":["C:\\proj\\chart.png"],"caption":"CAPTION"}},"rawOutput":{"result":{"content":[{"type":"text","text":"Shown: chart.png"}],"structuredContent":"?","_meta":"?"},"error":"?"},"_meta":{"is_mcp_tool_call":true}}}}
+a>c	{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","length":62}}}
+a>c	{"answer":"session/load","session":"s1","ms":493}
+c>a	{"method":"session/fork","session":"s1","server":"none"}
+a>c	{"answer":"session/fork","session":"s1","ms":97,"made":"s2"}
+c>a	{"method":"session/close","session":"s2","server":"none"}
+a>c	{"answer":"session/close","session":"s2","ms":4}
+c>a	{"method":"session/load","session":"s2","server":"t2"}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"user_message_chunk","length":49}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":109}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"tool_call","toolCallId":"other"}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"tool_call","toolCallId":"other"}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"tool_call","toolCallId":"c3","kind":"execute","title":"brindle-6b3b13e5: send_files","status":"completed","rawInput":{"server":"brindle-6b3b13e5","tool":"send_files","arguments":{"files":["C:\\proj\\chart.png"],"caption":"CAPTION"}},"rawOutput":{"result":{"content":[{"type":"text","text":"Shown: chart.png"}],"structuredContent":"?","_meta":"?"},"error":"?"},"_meta":{"is_mcp_tool_call":true}}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":68}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"user_message_chunk","length":49}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":55}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"tool_call","toolCallId":"other"}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"tool_call","toolCallId":"c5","kind":"execute","title":"brindle-6b3b13e5: send_files","status":"completed","rawInput":{"server":"brindle-6b3b13e5","tool":"send_files","arguments":{"files":["C:\\proj\\chart.png"],"caption":"CAPTION"}},"rawOutput":{"result":{"content":[{"type":"text","text":"Shown: chart.png"}],"structuredContent":"?","_meta":"?"},"error":"?"},"_meta":{"is_mcp_tool_call":true}}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":62}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"user_message_chunk","length":49}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":58}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"tool_call","toolCallId":"other"}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"tool_call","toolCallId":"c7","kind":"execute","title":"brindle-6b3b13e5: send_files","status":"completed","rawInput":{"server":"brindle-6b3b13e5","tool":"send_files","arguments":{"files":["C:\\proj\\chart.png"],"caption":"CAPTION"}},"rawOutput":{"result":{"content":[{"type":"text","text":"Shown: chart.png"}],"structuredContent":"?","_meta":"?"},"error":"?"},"_meta":{"is_mcp_tool_call":true}}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":62}}}
+a>c	{"answer":"session/load","session":"s2","ms":124}
+mcp	{"event":"start","server":"t2","console":false}
+mcp	{"event":"method","server":"t2","method":"server/discover"}
+mcp	{"event":"method","server":"t2","method":"initialize","version":"2025-06-18","client":"codex-mcp-client","clientVersion":"0.179.0"}
+mcp	{"event":"method","server":"t2","method":"notifications/initialized"}
+mcp	{"event":"method","server":"t2","method":"tools/list"}
+c>a	{"method":"session/prompt","session":"s2","prompt":"CHART"}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":1}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":3}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":4}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":1}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":5}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":6}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":3}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":5}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":5}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":4}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":10}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":6}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":1}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"tool_call","toolCallId":"other"}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"tool_call","toolCallId":"other"}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"tool_call","toolCallId":"c10","kind":"execute","title":"brindle-6b3b13e5: send_files","status":"in_progress","rawInput":{"server":"brindle-6b3b13e5","tool":"send_files","arguments":{"files":["C:\\proj\\chart.png"],"caption":"CAPTION"}},"_meta":{"is_mcp_tool_call":true}}}}
+mcp	{"event":"method","server":"t2","method":"tools/call"}
+mcp	{"event":"arrived","server":"t2","call":1,"files":1,"own":true}
+mcp	{"event":"answered","server":"t2","call":1}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"tool_call_update","toolCallId":"c10","status":"completed","rawOutput":{"result":{"content":[{"type":"text","text":"Shown: chart.png"}],"structuredContent":"?","_meta":"?"},"error":"?"}}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":3}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":1}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":5}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":6}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":3}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":2}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":4}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":10}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":6}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":3}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":6}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":6}}}
+a>c	{"method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","length":1}}}
+a>c	{"answer":"session/prompt","session":"s2","ms":12503,"stopReason":"end_turn"}
+mcp	{"event":"end","server":"t1"}
+mcp	{"event":"end","server":"t2"}

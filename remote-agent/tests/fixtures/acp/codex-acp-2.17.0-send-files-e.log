@@ -1,0 +1,10 @@
+c>a	{"method":"initialize"}
+a>c	{"answer":"initialize","session":null,"ms":1473,"result":{"agentInfo":{"name":"@agentclientprotocol/codex-acp","version":"2.17.0"},"loadSession":true,"mcpCapabilities":{"acp":true,"http":true,"sse":false},"sessionCapabilities":["_meta","additionalDirectories","close","delete","fork","list","options","resume","subagents","systemPrompt","title"]}}
+c>a	{"method":"session/new","session":null,"server":"t1"}
+a>c	{"answer":"session/new","session":null,"ms":544,"made":"s1"}
+mcp	{"event":"start","server":"t1","console":false}
+mcp	{"event":"method","server":"t1","method":"server/discover"}
+mcp	{"event":"method","server":"t1","method":"initialize","version":"2025-06-18","client":"codex-mcp-client","clientVersion":"0.179.0"}
+mcp	{"event":"method","server":"t1","method":"notifications/initialized"}
+mcp	{"event":"method","server":"t1","method":"tools/list"}
+mcp	{"event":"end","server":"t1"}
