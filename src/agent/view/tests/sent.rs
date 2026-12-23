@@ -57,6 +57,7 @@ fn recording(f: &mut Fixture, dir: &std::path::Path) -> (std::path::PathBuf, std
 
 /// Whether a row, or the line under one, says `words` to an assistive
 /// technology.
+#[cfg(unix)]
 fn says(f: &mut Fixture, words: &str) -> bool {
     use crate::test_support::a11y::{A11yTree, activate};
     use brindle_ui::a11y::Role;
