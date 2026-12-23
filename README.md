@@ -1259,7 +1259,18 @@ emphasis, inline code, code blocks in the terminal's font with a label and a
 copy button, lists, quotes, rules, tables as a grid, and links. A line break
 inside a paragraph reads as a space, as CommonMark says. A message is drawn
 again from its whole text as it streams, so a code fence not yet closed shows
-as code to the end. Raw HTML shows as written, images are never fetched (they
+as code to the end. Code is coloured by its language (34 of them, from the
+fence's word, or from a file's name in a file change's sheet, a permission
+request's diff and an open text attachment) in the zone's theme: it shows plain
+at once and takes its colours a moment later, from a background job that runs
+one at a time for the whole window, so typing and scrolling never wait for it.
+The languages are Bash, C, C++, C#, CSS, Dart, Diff, Dockerfile, Go, GraphQL,
+HCL, HTML, INI, Java, JavaScript, JSON, JSX, Kotlin, LaTeX, Lua, Makefile,
+Markdown, PHP, PowerShell, Python, Ruby, Rust, SQL, Swift, TOML, TSX,
+TypeScript, XML and YAML, under the names and short forms fences use (`rs`,
+`py`, `sh`, `ts`, ...). A very long block is coloured to a limit (2,000 lines, 256 KiB, 4,096 bytes
+a line), and command output stays plain. Copying and selecting are of the plain
+text. Raw HTML shows as written, images are never fetched (they
 show as a muted `[image: ALT]` and their target, as a link), and footnotes,
 math and smart punctuation stay as written. Your own messages, tool and
 permission titles and notices stay plain text. Copying a message, or Copy
