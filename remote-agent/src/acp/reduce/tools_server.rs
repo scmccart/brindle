@@ -49,8 +49,8 @@ pub const MAX_LAST_CALLS: usize = 8;
 /// digits.
 pub const MAX_SERVER_NAME: usize = 64;
 
-/// The notice when the agent's first turn ended and it never started the
-/// server it was given.
+/// The notice when the agent's first turn ended by itself and it never
+/// started the server it was given.
 pub const NOT_STARTED: &str = "the agent didn't start Brindle's file tool, so it can't show files here";
 
 /// The notice when there was no server to give the agent.
@@ -110,7 +110,7 @@ pub struct Start {
     pub(in crate::acp) server: String,
     /// The server's process said it is there, with this token.
     pub(in crate::acp) seen: bool,
-    /// The start's first turn has ended.
+    /// The start's first turn that ended by itself has ended.
     pub(in crate::acp) judged: bool,
     pub(in crate::acp) calls: LastCalls,
 }
@@ -389,8 +389,10 @@ impl Step<'_> {
         }
     }
 
-    /// A turn ended: the first of a start whose server was given and never
-    /// said it is there says so (decision 12).
+    /// A turn ended by itself: the first of a start whose server was given
+    /// and never said it is there says so (decision 12). One that was
+    /// stopped or failed may have ended before the agent started its
+    /// servers, so it judges nothing.
     pub(super) fn judge_tools(&mut self) {
         let Some(start) = self.s.tools.starts().and_then(|starts| starts.now.as_mut()) else {
             return;
@@ -654,6 +656,44 @@ mod tests {
         assert_eq!(said(&agent), Vec::<String>::new());
         turn(&mut agent, "four");
         assert_eq!(said(&agent), [NOT_STARTED]);
+    }
+
+    /// A turn that was stopped, that failed, or that the agent refused says
+    /// nothing of the server, which may still be starting: the first one
+    /// that ends by itself does.
+    #[test]
+    fn a_first_turn_that_didnt_end_by_itself_isnt_judged() {
+        let stopped = |agent: &mut Agent, answer: &dyn Fn(u64) -> String| {
+            let id = agent.turn("one");
+            agent.cmd(Command::Cancel);
+            agent.feed(&answer(id));
+        };
+        let failed = |agent: &mut Agent, answer: &dyn Fn(u64) -> String| {
+            let id = agent.turn("one");
+            agent.feed(&answer(id));
+        };
+        let ended = |reason: &'static str| move |id: u64| result(id, json!({"stopReason": reason}));
+        type EndsEarly<'a> = (&'a str, &'a dyn Fn(&mut Agent));
+        let ways: [EndsEarly<'_>; 3] = [
+            ("cancelled", &|agent| stopped(agent, &ended("cancelled"))),
+            // Some agents end a stopped turn as any other.
+            ("stopped, and ended", &|agent| stopped(agent, &ended("end_turn"))),
+            ("failed", &|agent| failed(agent, &|id| error(id, -32603, "the network is down"))),
+        ];
+        for (way, ends_early) in ways {
+            let mut agent = ready();
+            ends_early(&mut agent);
+            assert_eq!(said(&agent), Vec::<String>::new(), "{way}");
+            // The server is there after all.
+            agent.step(Input::ToolSeen { token: &token(1) });
+            turn(&mut agent, "two");
+            assert_eq!(said(&agent), Vec::<String>::new(), "{way}, then seen");
+
+            let mut agent = ready();
+            ends_early(&mut agent);
+            turn(&mut agent, "two");
+            assert_eq!(said(&agent), [NOT_STARTED], "{way}, then a turn that ended by itself");
+        }
     }
 
     #[test]

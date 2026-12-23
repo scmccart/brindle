@@ -71,11 +71,13 @@ impl Step<'_> {
         // For the process's quota watch (`agents-quota-status`, decision
         // 4), before a waiting prompt starts the next turn.
         self.out.turn_ended = true;
-        self.judge_tools();
+        let cancelling = *self.s.transcript.turn() == TurnState::Cancelling;
+        if !cancelling && ending.by_itself() {
+            self.judge_tools();
+        }
         // By any ending: Codex writes the turn's limits before its answer
         // (`agents-usage-codex`, decision 4 and capture C2).
         self.ask_read();
-        let cancelling = *self.s.transcript.turn() == TurnState::Cancelling;
         let ready = self.readiness().is_ok();
         // A clear waiting for this end keeps a waiting prompt for the new
         // conversation (`agents-clear-rename`, decision 3).

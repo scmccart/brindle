@@ -22,7 +22,7 @@ For a session started with Brindle's tools, the server SHALL name one MCP server
 - **THEN** the session becomes ready with no MCP server
 
 ### Requirement: An agent that doesn't start Brindle's MCP server
-A session SHALL become ready and work as usual when its agent doesn't start the MCP server it was given. When the first turn after a start ends and that server hasn't reported to the core, the log SHALL get one notice of weight `detail` saying that the agent didn't start Brindle's file tool, so it can't show files.
+A session SHALL become ready and work as usual when its agent doesn't start the MCP server it was given. When the first turn after a start that ends by itself has ended and that server hasn't reported to the core, the log SHALL get one notice of weight `detail` saying that the agent didn't start Brindle's file tool, so it can't show files. A turn that was stopped or that failed SHALL add none.
 
 #### Scenario: MCP turned off
 - **WHEN** an agent whose user has turned MCP servers off ends its first turn
@@ -31,6 +31,10 @@ A session SHALL become ready and work as usual when its agent doesn't start the 
 #### Scenario: Said once
 - **WHEN** that agent then ends a second turn
 - **THEN** no further notice is added
+
+#### Scenario: Stopped before the server was there
+- **WHEN** the user stops the first turn before the agent's MCP server reported, and the server reports afterwards
+- **THEN** no notice is added, then or when the next turn ends
 
 #### Scenario: Started
 - **WHEN** an agent started the server and ends its first turn without sending a file

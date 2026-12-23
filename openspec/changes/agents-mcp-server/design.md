@@ -299,7 +299,7 @@ An agent may take no `mcpServers`, its user may have turned MCP off or denied th
 | --- | --- | --- |
 | `brindle_tools = false` | nothing | no tool |
 | No helper file, or no random bytes | when the agent is ready, a `detail` notice: `Brindle's file tool isn't available here`; a line in the core's log | no tool |
-| The agent never started the server | at the end of the start's first turn, one `detail` notice: `the agent didn't start Brindle's file tool, so it can't show files here` | what the agent says itself; Claude Code tells Claude which server failed, and with `agents-remote-control` its notice of that shows too |
+| The agent never started the server | at the end of the start's first turn that ends by itself (one that was stopped or failed may end before the server is there), one `detail` notice: `the agent didn't start Brindle's file tool, so it can't show files here` | what the agent says itself; Claude Code tells Claude which server failed, and with `agents-remote-control` its notice of that shows too |
 | The core can't be reached for 15 s | the call's line, failed | a tool error |
 | The start is over (a clear, a restart, a closed zone) | the call's line, failed | a tool error saying that Brindle no longer has this conversation |
 | An older terminal server on a remote | nothing: it doesn't know the field and names no server | no tool, until the remote's Brindle is updated |

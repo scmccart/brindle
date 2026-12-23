@@ -283,6 +283,21 @@ pub(super) enum Ending {
 }
 
 impl Ending {
+    /// Whether the agent ended the turn when it was done with it, by its
+    /// own word: nobody stopped it, and it didn't fail.
+    pub(super) fn by_itself(&self) -> bool {
+        match self {
+            Self::Stop(
+                StopReason::EndTurn
+                | StopReason::MaxTokens
+                | StopReason::MaxTurnRequests
+                | StopReason::Refusal
+                | StopReason::Other { .. },
+            ) => true,
+            Self::Stop(StopReason::Cancelled) | Self::Failed(_) | Self::Refused(..) => false,
+        }
+    }
+
     pub(super) fn state(&self) -> TurnState {
         match self {
             Self::Stop(stop) => TurnState::Ended { stop: stop.clone() },
