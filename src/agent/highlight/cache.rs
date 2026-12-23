@@ -1132,7 +1132,7 @@ mod tests {
         let wanted: Vec<_> = texts.iter().enumerate().map(|(n, text)| want(key(n as u64), text)).collect();
         cache.note(&wanted);
         assert!(cache.len() <= MAX_KEYS, "{}", cache.len());
-        assert!(cache.len() > 0);
+        assert_ne!(cache.len(), 0);
     }
 
     #[test]

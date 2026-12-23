@@ -160,12 +160,15 @@ enum Turn {
     Running,
 }
 
+/// A file change shown whole, with the highlight of each of its rows.
+type DiffLights = (DiffSlot, Arc<[Option<CodeHighlight>]>);
+
 /// What a zone has highlighted and what it still shows of it.
 pub(super) struct Highlighting {
     cache: HighlightCache,
     /// The file changes shown, whole, with the highlight of each of their
     /// rows (`rows`, kept so a draw clones one `Arc`).
-    diffs: HashMap<(List, EntryId, usize), (DiffSlot, Arc<[Option<CodeHighlight>]>)>,
+    diffs: HashMap<(List, EntryId, usize), DiffLights>,
     /// The keys of the blocks in view, and of the sheet's parts and open
     /// attachment: what a job takes first.
     in_view: HashSet<CodeKey>,
@@ -353,7 +356,16 @@ impl AgentView {
             match &block.body {
                 BlockBody::AgentPart { .. } => parts.entry((block.entry.0, block.part)).or_default().extend(slots.iter().map(&word)),
                 BlockBody::Thought { .. } => thoughts.entry(block.entry.0).or_default().extend(slots.iter().map(&word)),
-                _ => {}
+                BlockBody::UserText { .. }
+                | BlockBody::Tool { .. }
+                | BlockBody::Permission { .. }
+                | BlockBody::Notice { .. }
+                | BlockBody::Question { .. }
+                | BlockBody::Failure { .. }
+                | BlockBody::Compaction { .. }
+                | BlockBody::Relayed { .. }
+                | BlockBody::Steps { .. }
+                | BlockBody::Commentary { .. } => {}
             }
         }
         let open = model.open_attachment();

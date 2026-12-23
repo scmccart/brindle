@@ -315,6 +315,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::single_range_in_vec_init)]
     fn splices_touch_the_blocks_they_brought_moved_by_the_splices_after_them() {
         let splice = |from: usize, to: usize, count| Splice { range: from..to, count };
         // One block replaced at the end, as a stream does.

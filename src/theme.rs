@@ -1081,12 +1081,11 @@ mod tests {
         // `tests/e2e/brindle.rs`'s `theme::CODE_KEYWORD` and `CODE_STRING`:
         // the `e2e` theme's red and cyan, pushed to the contrast code needs
         // on the zone's code fill (the keyword's red lighter, the cyan as it is).
-        let mut t = Theme::default();
-        t.foreground = Color::hex(0xc0c0c0);
-        t.background = Color::hex(0x101418);
+        let mut ansi = Theme::default().ansi;
         for (at, value) in [(1, 0xe04040), (6, 0x40d0d0)] {
-            t.ansi[at] = Color::hex(value);
+            ansi[at] = Color::hex(value);
         }
+        let t = Theme { foreground: Color::hex(0xc0c0c0), background: Color::hex(0x101418), ansi, ..Theme::default() };
         let zone = t.zone_tokens();
         let rgb = |color| {
             let c = Color::of_hsla(color);

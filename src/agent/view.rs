@@ -3190,9 +3190,9 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
             this.open_citation((block.entry, block.part)).filter(|_| which == Which::Main),
             places,
             line,
+            this.block_lights(which, &block),
         ),
         selecting,
-        this.block_lights(which, &block),
     ));
     let (top, bottom) = item_padding(&block);
     // An open step group's steps, each inset on its own (decision 5).
@@ -3525,9 +3525,15 @@ fn block_element(
     (handles, code_font): (&[(SharedString, FocusHandle)], SharedString),
     actions: MessageActions,
     (as_user, as_agent): (Speech, Speech),
-    (focus, motion, open_citation, places, line): (UserFocus, LineMotion, Option<CitationKey>, Rc<[PartPlace]>, ToolLine),
+    (focus, motion, open_citation, places, line, lights): (
+        UserFocus,
+        LineMotion,
+        Option<CitationKey>,
+        Rc<[PartPlace]>,
+        ToolLine,
+        highlights::BlockLights,
+    ),
     selecting: Selecting,
-    lights: highlights::BlockLights,
 ) -> gpui::AnyElement {
     let entry = block.entry;
     // The conversation the block is drawn in: an entry's number means its

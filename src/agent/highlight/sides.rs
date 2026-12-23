@@ -140,7 +140,8 @@ pub fn split_lines(text: &str, spans: &[CodeSpan]) -> Vec<Vec<CodeSpan>> {
 pub fn row_highlights(sides: &Sides, highlight_of: impl Fn(usize, Side) -> Option<CodeHighlight>) -> Vec<Option<CodeHighlight>> {
     // Each side's lines and their spans, made once: a row finds its line by
     // index, not by walking the text (rows times lines is quadratic).
-    let mut per_side: HashMap<(usize, Side), (Vec<&str>, Vec<Vec<CodeSpan>>)> = HashMap::new();
+    type Lines<'a> = (Vec<&'a str>, Vec<Vec<CodeSpan>>);
+    let mut per_side: HashMap<(usize, Side), Lines> = HashMap::new();
     for (at, hunk) in sides.hunks.iter().enumerate() {
         for side in [Side::Old, Side::New] {
             if let Some(highlight) = highlight_of(at, side) {
