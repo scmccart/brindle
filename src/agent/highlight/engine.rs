@@ -535,7 +535,9 @@ mod tests {
 
     #[test]
     fn the_retry_limits_are_set_before_the_first_match() {
-        grammars();
+        // The one way to a pattern is decoding the set, which sets them: a
+        // job's `tokenize` reaches it by `start_state` and by `run`.
+        Grammars::new().set();
         // SAFETY: both only read a global of the C library.
         let (per_match, per_search) = unsafe { (onig_sys::onig_get_retry_limit_in_match(), onig_sys::onig_get_retry_limit_in_search()) };
         // `c_ulong` is 64 bits on Linux and 32 on Windows.
