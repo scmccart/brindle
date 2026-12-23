@@ -223,7 +223,10 @@ fn the_fake_agent_calls_the_server_it_is_given_from_its_script() {
         .step("expect session/new")
         .step(r#"respond {"sessionId":"s1"}"#)
         .step(format!("record-mcp {}", told.display()))
-        .step(r#"mcp-call send_files {"files":["a.png","gone.png"],"caption":"Here"}"#);
+        // The call is told of by the server's name, which is made at the start.
+        .step(own_call("<mcp-server>", &json!({"files": ["a.png", "gone.png"], "caption": "Here"})))
+        .step(r#"mcp-call send_files {"files":["a.png","gone.png"],"caption":"Here"}"#)
+        .step(update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"})));
     let (id, pid) = client.spawn_agent(with_tools(&script.write()));
     dir.track(pid);
     let log = client.transcript_until(id, "has its files", |log| ready(log) && sent(log).len() == 1);
@@ -231,6 +234,8 @@ fn the_fake_agent_calls_the_server_it_is_given_from_its_script() {
     assert_eq!(caption.as_deref(), Some("Here"));
     assert!(matches!(&files[0].state, SentState::There { original } if original.bytes == 3), "{files:?}");
     assert_eq!(files[1].state, SentState::NotShown { why: NotShown::Missing });
+    let entries: Vec<&Entry> = log.entries().map(|(_, entry)| entry).collect();
+    assert!(matches!(entries[..], [.., Entry::Tool { .. }, Entry::Sent { .. }]), "after the call it names: {entries:?}");
     // Its answer is written after the call returns, so the log may be a
     // moment behind the transcript.
     assert!(eventually(TIMEOUT, || fs::read_to_string(&told).is_ok_and(|text| text.contains("Shown: a.png"))), "the answer it was told");

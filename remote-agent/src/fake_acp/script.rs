@@ -78,6 +78,9 @@
 //!   creates (never a sleep).
 //! - `record-env <path>`: write the agent's environment to the file, one
 //!   `KEY=value` line per variable, sorted by name ([`env_text`]).
+//! - `mcp-start`: start that server and initialize it at once, as an agent
+//!   does when it opens a conversation, so Brindle knows it is there
+//!   before the agent asks permission to use it.
 //! - `mcp-call <tool> [<json>]`: call `tool` of the MCP server the last
 //!   `session/new`, `session/load` or `session/resume` an `expect` matched
 //!   gave the agent (its command, arguments and variables, as the agent
@@ -88,6 +91,9 @@
 //!   An agent that names itself `claude-agent-acp` in its `initialize`
 //!   (`agentInfo.name`) is the one Brindle gives its server, and lets the
 //!   call be allowed by Brindle (OpenSpec change `agents-mcp-server`).
+//! - A `send` writes `<mcp-server>` as the name that conversation gave the
+//!   MCP server ([`with_server`]), for the tool name `mcp__NAME__TOOL` a
+//!   call of it is told by.
 //! - `record-mcp <path>`: each later `mcp-call`'s answer is appended to
 //!   this file, one JSON line each.
 //! - `exit <code>`: exit with that status.
@@ -195,6 +201,10 @@ pub enum Step {
     RecordMcp {
         path: String,
     },
+    /// Starts the MCP server the agent was last given and initializes it,
+    /// as an agent does when it opens a conversation; an `mcp-call` that
+    /// comes first starts it as late as that.
+    McpStart,
     /// Calls `tool` of the MCP server the agent was last given in a
     /// `session/new`, `session/load` or `session/resume`, with `arguments`,
     /// and waits for its answer (OpenSpec change `agents-mcp-server`).
@@ -386,6 +396,7 @@ pub fn parse(text: &str) -> Result<Script, BadScript> {
             | Step::Pace { .. }
             | Step::RecordEnv { .. }
             | Step::RecordMcp { .. }
+            | Step::McpStart
             | Step::McpCall { .. }
             | Step::Exit { .. }
             | Step::Once { .. } => {}
@@ -517,6 +528,7 @@ fn step(word: &str, rest: &str) -> Result<Step, Problem> {
         "record-mcp" => Step::RecordMcp {
             path: needed("record-mcp", "a file")?,
         },
+        "mcp-start" => Step::McpStart,
         "mcp-call" => {
             let text = needed("mcp-call", "a tool")?;
             let (tool, arguments) = text
@@ -680,6 +692,9 @@ pub struct Received {
 /// An MCP server an agent is given to start, as a client names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpServer {
+    /// The name the conversation gave it, which an agent that joins it to
+    /// a tool's name (`mcp__NAME__TOOL`) calls the server by.
+    pub name: String,
     pub command: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
@@ -697,6 +712,7 @@ impl McpServer {
         let args = server.get("args").and_then(Value::as_array);
         let env = server.get("env").and_then(Value::as_array);
         Some(Self {
+            name: server.get("name").and_then(text).unwrap_or_default(),
             command: text(server.get("command")?)?,
             args: args
                 .map(|args| args.iter().filter_map(text).collect())
@@ -711,6 +727,19 @@ impl McpServer {
                 })
                 .unwrap_or_default(),
         })
+    }
+}
+
+/// What a script writes where the name of its MCP server goes: the name is
+/// made at each start, so a `send` can't spell it.
+pub const SERVER_NAME: &str = "<mcp-server>";
+
+/// `line` with [`SERVER_NAME`] replaced by the name of `server`, the last
+/// one a conversation gave the agent; as it is when there is none.
+pub fn with_server(line: &str, server: Option<&McpServer>) -> String {
+    match server {
+        Some(server) => line.replace(SERVER_NAME, &server.name),
+        None => line.to_owned(),
     }
 }
 
@@ -1952,6 +1981,7 @@ mod tests {
         let server = json!([{"name": "brindle-0a1b2c3d", "command": "/h/brindle-remote", "args": ["mcp"],
             "env": [{"name": "BRINDLE_TOOLS_ENDPOINT", "value": "/r/tools.sock"}, {"name": "BRINDLE_TOOLS_TOKEN", "value": "abc"}]}]);
         let expected = McpServer {
+            name: "brindle-0a1b2c3d".into(),
             command: "/h/brindle-remote".into(),
             args: vec!["mcp".into()],
             env: vec![
@@ -1976,6 +2006,20 @@ mod tests {
         }
     }
 
+    /// Task 6.2: a `send` names its MCP server where the script writes the
+    /// placeholder, once a conversation has given one.
+    #[test]
+    fn a_send_names_the_server_the_conversation_gave() {
+        let server = McpServer { name: "brindle-0a1b2c3d".into(), command: "/h/b".into(), args: Vec::new(), env: Vec::new() };
+        let line = r#"{"name":"mcp__<mcp-server>__send_files","again":"<mcp-server>"}"#;
+        assert_eq!(
+            with_server(line, Some(&server)),
+            r#"{"name":"mcp__brindle-0a1b2c3d__send_files","again":"brindle-0a1b2c3d"}"#
+        );
+        assert_eq!(with_server(line, None), line);
+        assert_eq!(with_server("{}", Some(&server)), "{}");
+    }
+
     /// Task 6.1: `mcp-call` names a tool and its arguments, an object by
     /// default; `record-mcp` a file.
     #[test]
@@ -1985,6 +2029,7 @@ mod tests {
             Step::McpCall { tool: "send_files".into(), arguments: json!({"files": ["a.png"], "caption": "Here"}) }
         );
         assert_eq!(one("mcp-call send_files"), Step::McpCall { tool: "send_files".into(), arguments: json!({}) });
+        assert_eq!(one("mcp-start"), Step::McpStart);
         assert_eq!(
             problem("mcp-call").problem,
             Problem::Missing { step: "mcp-call", what: "a tool" }

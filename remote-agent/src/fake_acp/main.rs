@@ -170,6 +170,26 @@ impl McpClient {
     }
 }
 
+/// The client of the server a conversation gave, started now if it isn't:
+/// a new conversation's server is another process. `step` names the step
+/// that needs it, for the fault.
+fn running<'a>(
+    mcp: &'a mut Option<McpClient>,
+    server: Option<&McpServer>,
+    step: &str,
+) -> Result<&'a mut McpClient, Fault> {
+    let Some(named) = server else {
+        return Err(Fault::NoServer {
+            tool: step.to_owned(),
+        });
+    };
+    let client = match mcp.take() {
+        Some(client) if client.server == *named => client,
+        Some(_) | None => McpClient::start(named)?,
+    };
+    Ok(mcp.insert(client))
+}
+
 impl Drop for McpClient {
     fn drop(&mut self) {
         self.child.kill().ok();
@@ -385,7 +405,7 @@ fn play(steps: &[Step]) -> Result<End, Fault> {
             }
             Step::Send { line } => {
                 pacing.wait();
-                write_line(&mut output, line)?;
+                write_line(&mut output, &script::with_server(line, server.as_ref()))?;
             }
             Step::SendRaw { text } => {
                 pacing.wait();
@@ -423,16 +443,11 @@ fn play(steps: &[Step]) -> Result<End, Fault> {
             }
             Step::RecordEnv { path } => record_env(path)?,
             Step::RecordMcp { path } => mcp_record = Some(appending(path)?),
+            Step::McpStart => {
+                running(&mut mcp, server.as_ref(), "mcp-start")?;
+            }
             Step::McpCall { tool, arguments } => {
-                let Some(named) = server.as_ref() else {
-                    return Err(Fault::NoServer { tool: tool.clone() });
-                };
-                // A new conversation's server is another process.
-                let client = match mcp.take() {
-                    Some(client) if client.server == *named => client,
-                    Some(_) | None => McpClient::start(named)?,
-                };
-                let answer = mcp.insert(client).call(tool, arguments)?;
+                let answer = running(&mut mcp, server.as_ref(), tool)?.call(tool, arguments)?;
                 if let Some(file) = mcp_record.as_mut() {
                     writeln!(file, "{answer}").map_err(Fault::io("writing the MCP answers"))?;
                 }
