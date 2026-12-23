@@ -4,7 +4,7 @@ Tasks marked *after the check* wait for task 1.3. The others don't depend on its
 
 ## 1. The live check
 
-- [ ] 1.1 Add `scripts/capture-send-files.py`: the stand-in stdio server with design decision 7's name, description, and instructions, the scenarios of the request in `~/.cache/claude-tasks/brindle/feedback-1222/send-files-live-check.md`, and its masking filter, applied in memory before a log is opened; verify it runs every scenario against `brindle-fake-acp-agent` or a scripted client with no real agent, and that a test message holding an email, a path, a token, and a Remote Control link leaves none of them in its output
+- [x] 1.1 Add `scripts/capture-send-files.py`: the stand-in stdio server with design decision 7's name, description, and instructions, the scenarios of the request in `~/.cache/claude-tasks/brindle/feedback-1222/send-files-live-check.md`, and its masking filter, applied in memory before a log is opened; verify it runs every scenario against `brindle-fake-acp-agent` or a scripted client with no real agent, and that a test message holding an email, a path, a token, and a Remote Control link leaves none of them in its output
 - [ ] 1.2 Once the user agrees, have the brindle-windows session run that request with Claude, Codex, Copilot, and Antigravity; verify the masked fixtures are in `remote-agent/tests/fixtures/acp/` with a note in its README, and that the request's results table is filled in
 - [ ] 1.3 Apply the answers to design.md ("What the live check can change"), the specs, and these tasks, and take a stop result to the user before going on; verify `openspec validate agents-mcp-server --strict` passes and no row of that table is left open
 
