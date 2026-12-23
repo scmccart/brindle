@@ -131,7 +131,8 @@ pub fn restore(ctx: &Ctx) -> Result<Outcome> {
     let config = profile(ctx, "Fake", "restore", script)?;
     let waiting = "queued waiting attachments=1 \"two\"";
     let run = Run::new(ctx, "live").config(&config).agent("Fake").keep_detached().wait_for(READY);
-    let run = send_output(ctx, run, true, 2, "echo a-$((0+1))", "a-1").send("one").key("enter").wait_for("turn=working");
+    // Streaming only once `one` is answered: enter sends nothing before.
+    let run = send_output(ctx, run, true, 2, "echo a-$((0+1))", "a-1").send("one").key("enter").wait_for("--- prompt status=streaming");
     let out = send_output(ctx, run, false, 2, "echo b-$((1+1))", "b-2")
         .send("two")
         .key("enter")
