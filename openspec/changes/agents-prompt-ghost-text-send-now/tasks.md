@@ -35,9 +35,9 @@ Never run `cargo fmt`. No `_ =>` arm on a Brindle enum. Agents never run a real 
 
 ## 5. End to end and docs
 
-- [ ] 5.1 Add an e2e case with the fake agent: `Send now` steers into a running turn, and with steering off stops and sends. Run it under `scripts/with-xvfb`. Verify: the case passes.
-- [ ] 5.2 Update `docs/code-map.md` and `docs/manual-checks/README.md`: the ghost text replaces the button's entry; add an IME check on ghost text, and `Send now` with real Claude, Codex, and Antigravity.
-- [ ] 5.3 Run `cargo test --workspace` and the clippy command from AGENTS.md. Verify: both pass.
+- [x] 5.1 Add an e2e case with the fake agent: `Send now` steers into a running turn, and with steering off stops and sends. Run it under `scripts/with-xvfb`. Verify: the case passes.
+- [x] 5.2 Update `docs/code-map.md` and `docs/manual-checks/README.md`: the ghost text replaces the button's entry; add an IME check on ghost text, and `Send now` with real Claude, Codex, and Antigravity.
+- [x] 5.3 Run `cargo test --workspace` and the clippy command from AGENTS.md. Verify: both pass.
 
 ## Workflow follow-up
 

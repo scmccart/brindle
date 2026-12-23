@@ -118,6 +118,8 @@ Both paths build the content blocks with `attach::parts`, as a prompt does, at s
 - [Copilot's errors are unread] → an error is a refusal, which puts the message back in the queue; an outcome Brindle doesn't know holds it, since the agent may have it.
 - [An older client attached to a session whose message a newer one is sending can't read the `sending` slot] → only a client that knows it asks for it, and the state lasts until the agent answers or the turn ends; the user is protocol 4's only consumer.
 - [Tab no longer leaves an empty input that shows ghost text] → shift-tab and a second Tab do.
+- **Accepted risk (2026-12-22): a prediction can hold invisible characters.** Ghost text drops control and bidirectional-reordering characters when drawn and filled, but other invisible Unicode (zero-width characters, for example) can stay in what Tab fills. The user accepted this: the prediction comes from the model and goes back to the model, so it is treated as safe, and the person can read what Tab filled before pressing enter.
+- **Accepted risk (2026-12-22): a prediction that is a slash command runs as one once accepted and sent.** Nothing is sent until the person fills it with Tab and presses enter, and the zone's commands (`/clear`, `/exit`, and the agent's own) take their usual path. The user accepted this for the same reason: the suggestion comes from the model and feeds back into it, and the person can inspect it before running it.
 
 ## Migration Plan
 
