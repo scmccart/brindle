@@ -12,19 +12,13 @@
 use std::sync::Arc;
 
 use brindle_ui::{Inline, RichBlock};
-use gpui::SharedString;
 
-use crate::agent::asked::{self, Heading, Pending, Says};
+use crate::agent::asked::{self, Call, Heading, Pending};
 use crate::agent::markdown;
 use crate::agent::tool::{self, DetailPart};
 use crate::agent::transcript::{Ask, Child, Entry, EntryId, ThreadId, ToolItem};
 
 use super::list::blocks::{Block, BlockBody, Inset, Rich, ShownPart, buttons, permission_description};
-
-/// What a request's detail says when its call's entry isn't held any more
-/// (the subagent's log was trimmed, or the call was too large): it names
-/// the call, so the person knows to look in the subagent's conversation.
-pub const CALL_GONE: &str = "The call's details aren't held here. Open the subagent's conversation to see them.";
 
 /// One subagent request, as the main conversation draws it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,19 +89,9 @@ fn ask_row(name: &str, ask: &Ask, old: Option<&AskRow>) -> Option<AskRow> {
     let review = call.is_some_and(|call| tool::review(call).is_some());
     let summary = call.and_then(|call| tool::review(call).as_ref().map(tool::review_words).or_else(|| tool::summary(call)));
     // The title names the subagent (decision 4), so it stands for nothing.
-    let pending = Pending { heading: Heading::Named(name), title, description: description.as_deref(), asks: asks.as_ref(), call };
-    let mut request = asked::request(pending);
-    // A request that names a call whose entry isn't held says so: there may
-    // be details beyond its title.
-    if call.is_none() && named.is_some() {
-        if request.says == Says::NoDetails {
-            request.parts.clear();
-        }
-        // In the call's detail's place, above what the request itself holds.
-        request.parts.insert(0, DetailPart::Mark { text: SharedString::from(CALL_GONE) });
-    }
+    let pending = Pending { heading: Heading::Named(name), title, description: description.as_deref(), asks: asks.as_ref(), call: Call::of(named.as_deref(), call) };
+    let request = asked::request(pending);
     let detail = shown(ask.entry, call, request.parts);
-    let spoken = asked::spoken(detail.iter().map(|shown| &shown.part)).map(Into::into);
     let copies = call.map(copies).unwrap_or_default();
     let block = Block {
         entry: ask.entry,
@@ -123,7 +107,7 @@ fn ask_row(name: &str, ask: &Ask, old: Option<&AskRow>) -> Option<AskRow> {
             says: request.says,
             directory: request.directory,
             parameters: request.parameters,
-            spoken,
+            spoken: request.spoken,
             shows: None,
             call: kind.map(|kind| (kind, review)),
         },
@@ -213,7 +197,7 @@ pub(super) fn rendered(before: &[AskRow], now: &[AskRow]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::asked;
+    use crate::agent::asked::{self, CALL_IN_SUBAGENT as CALL_GONE, Says};
     use crate::agent::model::harness::{Zone, added, diff_item, own};
     use crate::agent::transcript::{
         Asked, AskedCommand, AskedDir, AskedRun, ChildState, Location, Output, PermissionKind, PermissionOption, ToolKind, ToolStatus,

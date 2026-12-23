@@ -5,7 +5,7 @@
 use gpui::SharedString;
 
 use crate::agent::close::AgentBusy;
-use crate::agent::asked::{self, Heading, ONE_LINE, Pending, Says};
+use crate::agent::asked::{self, Call, Heading, ONE_LINE, Pending, Says};
 use crate::agent::transcript::{
     Activity, AgentState, AgentTurn, BackgroundTask, Entry, EntryId, TaskKind, TaskState, ToolKind, TurnState, status_of,
 };
@@ -131,7 +131,8 @@ fn asked_line(title: &str, says: &Says, directory: Option<&str>, parameters: boo
             }
         }
         Says::Unread => line.push_str(" (Brindle can't tell which command)"),
-        Says::Shown | Says::NoCommand | Says::NoDetails => {}
+        Says::Garbled => line.push_str(" (Brindle can't read what it asks)"),
+        Says::Shown | Says::NoCommand | Says::NoDetails | Says::Incomplete => {}
     }
     if let Some(directory) = directory {
         line.push_str(&format!(" (in {})", asked::on_one_line(directory, ONE_LINE)));
@@ -452,8 +453,13 @@ impl ChatModel {
             Some(Entry::Permission { call, title, asks, options, outcome: None, description }) => {
                 let tool = pending.tool.and_then(|tool| self.held(tool));
                 let description = description.as_deref();
-                let request = asked::request(Pending { heading: Heading::Title, title, description, asks: asks.as_ref(), call: tool });
-                let line = asked_line(title, &request.says, request.directory.as_deref(), request.parameters);
+                let tool = Call::of(call.as_deref(), tool);
+                let pending = Pending { heading: Heading::Title, title, description, asks: asks.as_ref(), call: tool };
+                let request = asked::request(pending);
+                // Its row may show the command beside a title that is it;
+                // one line says it once.
+                let says = if pending.titled_by_command() { Says::Shown } else { request.says };
+                let line = asked_line(title, &says, request.directory.as_deref(), request.parameters);
                 Some((call, line, options.as_slice()))
             }
             Some(
@@ -1116,8 +1122,8 @@ mod tests {
         assert_eq!(
             asks,
             [
-                r#"--- ask thread=2 entry=3 title="Plan asks: rm -r build" options=["Allow"] detail=1 details=none"#,
-                r#"--- ask thread=1 entry=3 title="Explore asks: npm test" options=["Allow"] detail=1 details=none"#,
+                r#"--- ask thread=2 entry=3 title="Plan asks: rm -r build" options=["Allow"] detail=1 details=incomplete"#,
+                r#"--- ask thread=1 entry=3 title="Explore asks: npm test" options=["Allow"] detail=1 details=incomplete"#,
             ]
         );
         // Answering one, only a person's press (the entry point is the

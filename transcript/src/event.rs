@@ -300,6 +300,10 @@ pub enum AskedRun {
     Unread,
     /// It runs a command and names none.
     Missing,
+    /// The tool call it carries can't be read, so what it asks isn't known;
+    /// its `input` is that call as the agent sent it (OpenSpec change
+    /// `agents-permission-row-order`, decision 3).
+    Garbled,
 }
 
 /// The command a permission request asks to run, from a structured field

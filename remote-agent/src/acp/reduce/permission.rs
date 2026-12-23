@@ -9,12 +9,12 @@ use brindle_transcript::Transcript;
 
 use crate::acp::air::{AirRecord, Presentation};
 use crate::acp::envelope::Id;
-use crate::acp::forms::{CommandForm, InputCommand, OptionKind, Patch, Request, ToolChange, ToolDetail};
+use crate::acp::forms::{CommandForm, InputCommand, OptionKind, Patch, Request, RequestedCall, ToolChange, ToolDetail};
 use crate::acp::limits::{FIELD_LIMIT, MAX_PERMISSION_NAME, MAX_PERMISSION_OPTIONS};
 use crate::acp::rpc::{self, Ask, Cancelled};
 
 use super::lifecycle::Phase;
-use super::text::{bound, cut_at, sendable_id};
+use super::text::{bound, cut_at, raw_text, sendable_id};
 use super::{Moment, Refused, Step};
 
 impl Step<'_> {
@@ -169,16 +169,23 @@ impl Step<'_> {
         // Its id and title are read first, so the call itself moves to the
         // entry with no copy of its content (`agents-checkpoint-deltas`
         // decision 11).
-        let call = request.call.as_ref().map(|call| bound(clean(&call.call)));
-        let call_title = request
-            .call
+        let (change, unread) = match request.call {
+            RequestedCall::Read(change) => (Some(*change), None),
+            // Kept as it was sent, for the person to see
+            // (`agents-permission-row-order`, decision 3).
+            RequestedCall::Unread(sent) => (None, Some(Asked { run: Some(AskedRun::Garbled), input: Some(raw_text(&sent)) })),
+            RequestedCall::Absent => (None, None),
+        };
+        let call = change.as_ref().map(|call| bound(clean(&call.call)));
+        let call_title = change
             .as_ref()
             .and_then(|call| call.title.value())
             .map(|title| bound(clean(title)));
         // Read before the request's raw input replaces the call's: an AIR
         // client's is trimmed, and may name no command.
         let held = call.as_deref().map_or(InputCommand::Absent, |call| self.held_command(thread, call));
-        let asks = request.call.and_then(|mut change| {
+        let asks = unread.or_else(|| {
+            let mut change = change?;
             let own = std::mem::take(&mut change.detail.command);
             self.permission_tool(thread, change);
             self.what_asked(thread, call.as_deref()?, own, held)
@@ -659,7 +666,38 @@ mod tests {
     fn asked(agent: &Agent) -> Option<AskedCommand> {
         match asks(agent)?.run? {
             AskedRun::Command(command) => Some(command),
-            AskedRun::Unread | AskedRun::Missing => None,
+            AskedRun::Unread | AskedRun::Missing | AskedRun::Garbled => None,
+        }
+    }
+
+    /// OpenSpec change `agents-permission-row-order`, decision 3: a request
+    /// whose `toolCall` can't be read keeps it as it was sent and says so;
+    /// one whose content or locations can't be read counts them on its
+    /// call, once however often they are sent, with a notice.
+    #[test]
+    fn a_malformed_request_says_what_it_lost() {
+        let mut agent = Agent::ready();
+        agent.turn("one");
+        ask_with(&mut agent, json!({"rawInput": {"command": "rm -rf x"}}));
+        let kept = asks(&agent).expect("what it asked");
+        assert_eq!(kept.run, Some(AskedRun::Garbled));
+        assert!(kept.input.is_some_and(|input| input.contains("\"command\": \"rm -rf x\"")));
+
+        for (fields, count) in [(json!({"content": "a diff"}), 1), (json!({"content": [{"type": "diff"}, 7]}), 2), (json!({"locations": ["/a"]}), 1)] {
+            let mut agent = Agent::ready();
+            agent.turn("one");
+            agent.feed(&tool_call("c1", "Edit a", "pending"));
+            let mut call = json!({"toolCallId": "c1"});
+            call.as_object_mut().expect("an object").extend(fields.as_object().cloned().unwrap_or_default());
+            for _ in 0..2 {
+                ask_with(&mut agent, call.clone());
+                let left_out = agent.entries().iter().find_map(|entry| match entry {
+                    Entry::Tool { more, .. } => Some(*more),
+                    _ => None,
+                });
+                assert_eq!(left_out, Some(count), "{fields}");
+            }
+            assert_eq!(agent.notices(), [format!("{count} items of tool call Edit a couldn't be read")]);
         }
     }
 

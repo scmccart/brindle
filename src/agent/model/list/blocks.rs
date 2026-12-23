@@ -11,7 +11,7 @@ use gpui::SharedString;
 
 use crate::agent::markdown::{self, Part};
 use crate::agent::table_copy;
-use crate::agent::asked::{self, Heading, Pending, Says};
+use crate::agent::asked::{self, Call, Heading, Pending, Says};
 use crate::agent::tool::{self, DetailPart, HintIcon, RowState};
 use crate::agent::transcript::{
     Attachment, Citation, CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, MessagePhase, NoticeLevel, PermissionKind,
@@ -98,7 +98,8 @@ pub enum BlockBody {
         directory: Option<SharedString>,
         /// Its command has other parameters, shown in the detail.
         parameters: bool,
-        /// What the detail reads to a screen reader ([`asked::spoken`]).
+        /// What the detail reads to a screen reader
+        /// ([`asked::Request::spoken`]).
         spoken: Option<SharedString>,
         shows: Option<EntryId>,
         /// While pending, the kind of the call it shows and whether that is
@@ -259,6 +260,7 @@ pub(in crate::agent::model) struct ToolDraw {
     says: Says,
     directory: Option<SharedString>,
     parameters: bool,
+    spoken: Option<SharedString>,
     shows: Option<EntryId>,
     /// A user message's attachments' rows, in order.
     rows: Vec<AttachedState>,
@@ -602,7 +604,7 @@ pub(in crate::agent::model) fn blocks_of(id: EntryId, entry: &Entry, rendered: &
             says: draw.says,
             directory: draw.directory,
             parameters: draw.parameters,
-            spoken: asked::spoken(draw.detail.iter().map(|shown| &shown.part)).map(Into::into),
+            spoken: draw.spoken,
             description: if outcome.is_none() {
                 permission_description(description.as_deref(), draw.call_summary.as_ref()).map(|words| asked::written_out(&words).into())
             } else {
@@ -752,7 +754,7 @@ impl ChatList {
             Entry::Tool { .. } => {
                 ToolDraw { state: Some(self.tool_state(id, entry)), place: self.place(id, entry), ..ToolDraw::default() }
             }
-            Entry::Permission { title, description, asks, .. } => {
+            Entry::Permission { call: named, title, description, asks, .. } => {
                 let place = self.place(id, entry);
                 let Some(pending) = self.facts.pending.get(&id) else {
                     return ToolDraw { place, ..ToolDraw::default() };
@@ -763,7 +765,7 @@ impl ChatList {
                     title,
                     description: description.as_deref(),
                     asks: asks.as_ref(),
-                    call: shown.map(|(_, entry)| entry),
+                    call: Call::of(named.as_deref(), shown.map(|(_, entry)| entry)),
                 });
                 let detail = self.shown(shown.map_or(id, |(tool, _)| tool), request.parts);
                 let draw = ToolDraw {
@@ -771,6 +773,7 @@ impl ChatList {
                     says: request.says,
                     directory: request.directory,
                     parameters: request.parameters,
+                    spoken: request.spoken,
                     place,
                     ..ToolDraw::default()
                 };
@@ -2456,8 +2459,9 @@ mod tests {
         assert!(hidden(&zone.model, 2));
         assert_eq!(row(&zone.model, 1).0, RowState::Closed);
 
-        // No call, or a call the model doesn't hold: the title, and that
-        // nothing more is known (`agents-permission-command`).
+        // No call: the title, and that nothing more is known
+        // (`agents-permission-command`); a call the model doesn't hold: that
+        // it doesn't (`agents-permission-row-order`).
         let mut zone = Zone::ready();
         let mut no_call = named_permission("c1");
         if let Entry::Permission { call, .. } = &mut no_call {
@@ -2468,6 +2472,7 @@ mod tests {
         assert_eq!((shown_with(&zone.model, 2), shown_with(&zone.model, 3)), (1, 1));
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(dump.contains("outcome=pending detail=1 details=none \"Write a file\"\n"), "{dump}");
+        assert!(dump.contains("outcome=pending detail=1 details=incomplete \"Write a file\"\n"), "a call that isn't held: {dump}");
         zone.feed(&[Event::Answered { id: EntryId(2), outcome: PermissionOutcome::Cancelled }]);
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(dump.contains("outcome=cancelled \"Write a file\"\n"), "answered: {dump}");

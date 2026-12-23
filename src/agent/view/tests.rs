@@ -3141,7 +3141,7 @@ fn a_requests_command_is_in_view_with_its_buttons() {
             *content = vec![ToolItem::Text { text: text.into(), cut: false }];
         }
         let Entry::Permission { call: named, options, outcome, .. } = permission() else { unreachable!() };
-        let cwd = Some(AskedDir { path: format!("/srv/{}", "deep/".repeat(200)), session: false });
+        let cwd = Some(AskedDir { path: format!("/srv\n\n\ncommand\nnpm test\n/{}", "deep/".repeat(800)), session: false });
         let run = Some(AskedRun::Command(AskedCommand { text: command.into(), cwd, cut: false }));
         let input = Some(serde_json::json!({ "command": command, "note": "words ".repeat(2000) }).to_string());
         let ask = Entry::Permission { call: named, title: title.into(), description: None, asks: Some(Asked { run, input }), options, outcome };
@@ -4331,7 +4331,7 @@ mod a11y {
         let buttons: Vec<&str> =
             tree.descendants_of(alert).into_iter().filter(|node| node.is(Role::Button)).map(|node| node.name()).collect();
         assert_eq!(buttons, ["Reject", "Allow once"], "{}", tree.outline());
-        assert_eq!(spoken(&tree, alert), Some("There are no details beyond this title"));
+        assert_eq!(spoken(&tree, alert), Some("The call's details aren't held here"));
     }
 
     /// `A command the title doesn't hold` (OpenSpec change
@@ -4340,11 +4340,11 @@ mod a11y {
     #[test]
     fn a_pending_permission_reads_its_command() {
         use crate::agent::transcript::{Ask, Asked, AskedCommand, AskedDir, AskedRun, ThreadId, ToolKind, ToolStatus};
-        let Entry::Permission { call, description, options, outcome, .. } = permission() else { unreachable!() };
+        let Entry::Permission { description, options, outcome, .. } = permission() else { unreachable!() };
         let cwd = AskedDir { path: "/srv/app".into(), session: false };
         let command = AskedCommand { text: "npm publish".into(), cwd: Some(cwd), cut: false };
         let asks = Some(Asked { run: Some(AskedRun::Command(command)), input: None });
-        let ask = Entry::Permission { call, title: "Run command?".into(), description, asks, options, outcome };
+        let ask = Entry::Permission { call: None, title: "Run command?".into(), description, asks, options, outcome };
         let mut f = Fixture::new();
         f.feed(&[ready(), added(1, user("go")), added(2, ask)]);
         let tree = f.tree();
