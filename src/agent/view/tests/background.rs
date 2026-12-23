@@ -599,3 +599,39 @@ fn the_conversation_menu_works_from_the_keyboard() {
     assert_eq!(f.calls(), [Call::Watch(Some(1))]);
     assert_eq!(f.model_shown(), Shown::Child(ThreadId(1)));
 }
+
+/// Decision 7: a subagent whose log lost entries, with none earlier to
+/// fetch, starts with a marker saying how many (`142 earlier entries
+/// trimmed` style); it takes no focus; main's conversation has none.
+#[test]
+fn a_trimmed_subagent_log_starts_with_a_marker() {
+    let mut f = Fixture::new();
+    f.feed(&[
+        ready(),
+        added(1, agent("main")),
+        added(2, call("call_a", "Agent: explore", ToolStatus::Completed)),
+        child(1, Some(2), ChildState::Running),
+    ]);
+    f.calls();
+    let line = f.hit_starting("tool:");
+    f.press(&line);
+    let watch = f.zone.last_request();
+    let page = vec![
+        added(1, agent("one")).to_value(),
+        added(2, agent("two")).to_value(),
+        added(3, agent("three")).to_value(),
+        Event::Trimmed { through: EntryId(2), dropped: 2 }.to_value(),
+    ];
+    f.zone.sink.thread_page(watch, ThreadId(1), page, Some(false)).unwrap();
+    f.zone.sink.reply(watch, Ok(()));
+    f.settle();
+    f.cx.run_until_parked();
+    assert!(f.cx.debug_bounds("agent-trimmed").is_some(), "the marker above the first entry");
+    let words = f.view.read_with(f.cx, |view, cx| view.agent.read(cx).model().subagent_trimmed());
+    assert_eq!(words.map(model::trim_marker_words).as_deref(), Some("2 earlier entries trimmed"));
+    assert!(f.cx.debug_bounds("agent-earlier").is_none(), "nothing earlier to fetch: not the Earlier row");
+    f.cx.dispatch_action(AgentBackToMain);
+    f.settle();
+    f.cx.run_until_parked();
+    assert!(f.cx.debug_bounds("agent-trimmed").is_none(), "main has none");
+}

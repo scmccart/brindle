@@ -84,7 +84,7 @@ pub use attention::WorkingRow;
 #[cfg(test)]
 pub use attention::{PROMPT_PLACEHOLDER, QUESTION_PLACEHOLDER, QUEUED_UNTIL_ANSWERED};
 pub use sheet::{Direction, ZoneSheet, opened_line};
-pub use children::{LinePress, ShowStep, Shown, Step, ToolLine, Which};
+pub use children::{LinePress, ShowStep, Shown, Step, ToolLine, Which, trim_marker_words};
 pub use background::{
     BackgroundChoice, DockLine, MAIN_CONVERSATION, STOP_TASK_PALETTE_TITLE, WAITING_BADGE, ellipsize, short_dir,
     stop_task_rows,

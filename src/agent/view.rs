@@ -842,6 +842,8 @@ pub struct AgentView {
     subagent_epoch: u64,
     /// The shown subagent's Earlier row as the model last gave it.
     subagent_earlier: Earlier,
+    /// The shown subagent's trim marker's count as the model last gave it.
+    subagent_trimmed: Option<u64>,
     /// Which conversation the view last drew: focus moves with a change.
     shown_which: Which,
     /// The shown subagent's conversation's own stop, focused while it
@@ -1230,6 +1232,7 @@ impl AgentView {
             subagent_scroller,
             subagent_epoch: 0,
             subagent_earlier: Earlier::None,
+            subagent_trimmed: None,
             shown_which: Which::Main,
             conversation_focus,
             conversation_menu,
@@ -1333,14 +1336,20 @@ impl AgentView {
             self.agent.update(cx, |agent, cx| agent.fetch_if_due(true, true, cx));
         }
         // The shown subagent's, in its own scroller.
-        let earlier = self.agent.read(cx).model().subagent_earlier();
-        if earlier != self.subagent_earlier {
-            let shown = earlier != Earlier::None;
+        // Its top row is the Earlier row, or, with nothing earlier to fetch,
+        // the trim marker (`agents-breadcrumb-menus`, decision 7).
+        let (earlier, trimmed) = {
+            let model = self.agent.read(cx).model();
+            (model.subagent_earlier(), model.subagent_trimmed())
+        };
+        if earlier != self.subagent_earlier || trimmed != self.subagent_trimmed {
+            let shown = earlier != Earlier::None || trimmed.is_some();
             self.subagent_scroller.update(cx, |scroller, cx| {
                 scroller.show_top_row(shown, cx);
                 scroller.refresh_top_row(cx);
             });
             self.subagent_earlier = earlier;
+            self.subagent_trimmed = trimmed;
             self.refresh_motion(cx);
         }
         if self.agent.read(cx).model().shown_which() == Which::Subagent && self.subagent_scroller.read(cx).top_row_in_view() {
@@ -3584,6 +3593,15 @@ fn earlier_row(view: &WeakEntity<AgentView>, which: Which, cx: &mut App) -> gpui
     };
     let agent = this.agent.downgrade();
     let marker = match earlier {
+        // A subagent's log that lost entries and has none to fetch: the
+        // trim marker, as it draws (a `Marker` separator; no dashed form),
+        // no focus and nothing to press (decision 7).
+        Earlier::None if which == Which::Subagent && this.subagent_trimmed.is_some() => {
+            let words = model::trim_marker_words(this.subagent_trimmed.unwrap_or_default());
+            return chat_inset(ChatInset::Marker)
+                .child(Marker::new(words).variant(MarkerVariant::Separator).debug_selector("agent-trimmed"))
+                .into_any_element();
+        }
         Earlier::None => {
             return div().debug_selector(|| "agent-earlier".into()).into_any_element();
         }

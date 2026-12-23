@@ -70,6 +70,12 @@ pub fn trim_marker(window: Option<Window>, dropped: u64) -> Option<u64> {
     (window.is_none() && dropped > 0).then_some(dropped)
 }
 
+/// The trim marker's words: `142 earlier entries trimmed`, `1 earlier entry
+/// trimmed`.
+pub fn trim_marker_words(count: u64) -> String {
+    format!("{count} earlier {} trimmed", if count == 1 { "entry" } else { "entries" })
+}
+
 /// The subagents in the order a menu lists them (OpenSpec change
 /// `agents-breadcrumb-menus`, decision 2): each below the subagent that
 /// started it, the ones the main conversation started and the children of
@@ -930,6 +936,8 @@ mod tests {
         assert_eq!(trim_marker(None, 1), Some(1));
         assert_eq!(trim_marker(None, 0), None, "nothing was trimmed");
         assert_eq!(trim_marker(window, 142), None, "earlier entries can still be fetched: the Earlier row says so");
+        assert_eq!(trim_marker_words(142), "142 earlier entries trimmed");
+        assert_eq!(trim_marker_words(1), "1 earlier entry trimmed");
     }
 
     /// Sixty-four subagents in one chain and 64 in one fan are each 64
@@ -1022,6 +1030,48 @@ mod tests {
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(dump.contains("--- shown main\n"), "{dump}");
         assert_eq!(zone.model.rewatch(), None);
+    }
+
+    /// Task 4.5 (decision 7), through the zone's model: the trim marker's
+    /// count is what the shown subagent's log lost, when its page held
+    /// everything kept (a live trim moves it), and none while earlier
+    /// entries can still be fetched; the dump says it as `--- trimmed`.
+    #[test]
+    fn the_trim_marker_follows_the_shown_subagents_page_and_live_trims() {
+        use super::super::harness::{DUMP_NOW, Zone, added, agent, found, linux};
+        use crate::agent::transcript::Event;
+        let mut zone = Zone::ready();
+        zone.feed(&[Event::Child { child: child(3, None, "Explore") }]);
+        let thread = ThreadId(3);
+        zone.model.show(Shown::Child(thread));
+        let fold = |zone: &mut Zone| {
+            let (thread, changes) = zone.shared.take_thread_changes().expect("the watched copy changed");
+            let (_, transcript) = zone.shared.thread().expect("watched");
+            let copy = zone.model.copy_thread_changes(thread, transcript, changes).expect("shown");
+            zone.model.absorb_thread(copy);
+        };
+        // A page that trimmed two entries away, all that is kept held.
+        let page: Vec<_> =
+            [added(1, agent("one")), added(2, agent("two")), added(3, agent("three")), Event::Trimmed { through: EntryId(2), dropped: 2 }]
+                .iter()
+                .map(Event::to_value)
+                .collect();
+        zone.shared.watch_page(thread, &page).unwrap();
+        fold(&mut zone);
+        assert_eq!(zone.model.subagent_trimmed(), Some(2), "two entries trimmed, none earlier to fetch");
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(dump.contains("--- trimmed count=2\n"), "{dump}");
+        // A live trim adds to it.
+        zone.shared.apply_thread(thread, &[added(4, agent("four")).to_value(), Event::Trimmed { through: EntryId(3), dropped: 1 }.to_value()]).unwrap();
+        fold(&mut zone);
+        assert_eq!(zone.model.subagent_trimmed(), Some(3), "a live trim moves the count");
+        // Main shown, or no trim: no marker.
+        zone.model.show(Shown::Main);
+        assert_eq!(zone.model.subagent_trimmed(), None);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(!dump.contains("--- trimmed"), "{dump}");
+        // With earlier entries still to fetch the Earlier row speaks and no
+        // marker shows: `trim_marker`'s own test holds that case.
     }
 
     /// The dump describes what is drawn: while a subagent is shown neither
