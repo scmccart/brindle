@@ -55,6 +55,17 @@ pub const MAX_SEND_PATH: usize = 4 * 1024;
 /// longer one (`brindle_transcript::MAX_SENT_CAPTION`).
 pub const MAX_SEND_CAPTION: usize = 4 * 1024;
 
+/// The `ERROR` for a token that names no conversation, in answer to a
+/// `TOOL_HELLO` or a `TOOL_SEND`. The tool passes it and [`BUSY`] on to its
+/// agent word for word, and any other `ERROR` before a `TOOL_WELCOME` as
+/// its own words: that one may be an older core's, which speaks of
+/// messages the agent never heard of.
+pub const OVER: &str = "Brindle no longer has this conversation";
+
+/// The `ERROR` when a conversation already has as many tool connections as
+/// it may.
+pub const BUSY: &str = "Brindle is still taking this conversation's last files; try again later";
+
 /// The longest build id a `TOOL_HELLO` names.
 const MAX_BUILD: usize = 256;
 

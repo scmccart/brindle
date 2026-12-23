@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use brindle_remote_protocol::SessionId;
 use brindle_remote_protocol::client::{NegotiationError, negotiate};
-use brindle_remote_protocol::tools::{FileAnswer, PROTOCOLS, ToolHello, ToolToken};
+use brindle_remote_protocol::tools::{BUSY, FileAnswer, OVER, PROTOCOLS, ToolHello, ToolToken};
 
 use crate::acp::reduce::{Tools, Which};
 
@@ -52,8 +52,8 @@ impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Version(error) => error.fmt(f),
-            Self::Over => f.write_str("Brindle no longer has this conversation"),
-            Self::Busy => f.write_str("Brindle is still taking this conversation's last files; try again later"),
+            Self::Over => f.write_str(OVER),
+            Self::Busy => f.write_str(BUSY),
             Self::TooMany => write!(
                 f,
                 "too many files were sent in the last {} minutes; try again later",

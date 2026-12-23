@@ -51,6 +51,8 @@ fn run() -> Result<(), String> {
         Some("serve") => serve(&rest),
         Some("hold") => hold(&rest),
         Some("relay") => relay(&rest),
+        // Brindle's MCP server, which an agent it runs starts.
+        Some("mcp") => mcp(&rest),
         // What the relay's login shell `exec`s to report its environment.
         #[cfg(target_os = "linux")]
         Some("login-env") => server::relay::login_env_role(&rest),
@@ -70,6 +72,11 @@ fn serve(args: &[String]) -> Result<(), String> {
 #[cfg(any(target_os = "linux", windows))]
 fn hold(args: &[String]) -> Result<(), String> {
     server::holder::run(args)
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn mcp(args: &[String]) -> Result<(), String> {
+    server::mcp::run(args)
 }
 
 #[cfg(target_os = "linux")]
@@ -96,6 +103,11 @@ fn serve(_args: &[String]) -> Result<(), String> {
 
 #[cfg(not(any(target_os = "linux", windows)))]
 fn hold(_args: &[String]) -> Result<(), String> {
+    Err("the terminal server runs only on Linux and Windows".into())
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn mcp(_args: &[String]) -> Result<(), String> {
     Err("the terminal server runs only on Linux and Windows".into())
 }
 

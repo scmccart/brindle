@@ -146,7 +146,7 @@ pub use sent::{SentCall, ToolAnswer};
 // look at (`agents-mcp-server`, tasks 4.3 to 4.5).
 #[allow(unused_imports)]
 pub use {sent::ToLookAt, tools_server::ToolServer};
-pub use tools_server::{ToolSupply, Tools, Which};
+pub use tools_server::{ENDPOINT_VARIABLE, TOKEN_VARIABLE, TOOL, ToolSupply, Tools, Which};
 pub(in crate::acp) use tools_server::{LastCalls, MAX_LAST_CALLS, MAX_SERVER_NAME, Missing, Start as ToolStart, Starts, Told};
 
 #[cfg(test)]

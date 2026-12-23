@@ -31,8 +31,8 @@ Tasks marked *after the check* wait for task 1.3. The others don't depend on its
 
 ## 4. The MCP role and the core
 
-- [ ] 4.1 Add `server/mcp/protocol.rs`: both kinds of client, `ping`, `tools/list` with the description, annotations, and `anthropic/alwaysLoad`, `tools/call`, and errors; verify with unit tests over both kinds, unknown versions, over-long lines, wrong arguments, and arbitrary bytes
-- [ ] 4.2 Add the `mcp` role in `server/mcp.rs`, with its environment, bounded waits, one repeat of an unanswered send, calls taken in turn, and its end when stdin closes; verify with real-process tests in `remote-agent/tests/` on Linux and Windows
+- [x] 4.1 Add `server/mcp/protocol.rs`: both kinds of client, `ping`, `tools/list` with the description, annotations, and `anthropic/alwaysLoad`, `tools/call`, and errors; verify with unit tests over both kinds, unknown versions, over-long lines, wrong arguments, and arbitrary bytes
+- [ ] 4.2 Add the `mcp` role in `server/mcp.rs`, with its environment, bounded waits, one repeat of an unanswered send, calls taken in turn, and its end when stdin closes; verify with real-process tests in `remote-agent/tests/` on Linux and Windows. (2026-12-23: built, and `remote-agent/tests/mcp.rs` passes on Linux; its Windows build is type-checked only. Check this off once it passes on Windows)
 - [ ] 4.3 Accept tool connections in the core apart from clients; verify with real-process tests that one can't attach or list sessions, doesn't keep an unused core running, and is refused with a wrong or old token
 - [ ] 4.4 Add the worker that looks at a call's files in `server/core/sent_files.rs`, two at once and 10 s a call at most, and answer when it ends; verify with real-process tests for two sessions on one agent process, a link, a FIFO, a missing and an unreadable file getting the same answer, and the rate limit
 - [ ] 4.5 Make the host's name suffix once, readable by the user alone, on both platforms; verify with tests for a missing, damaged, and link-replaced file, and two cores starting at once

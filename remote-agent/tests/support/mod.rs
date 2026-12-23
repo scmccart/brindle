@@ -21,6 +21,7 @@ mod capability;
 #[allow(unused_imports)]
 pub use capability::*;
 pub mod fake_agent;
+pub mod mcp;
 pub mod programs;
 #[cfg(unix)]
 pub mod relay;

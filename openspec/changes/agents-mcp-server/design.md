@@ -122,7 +122,7 @@ A tool connection isn't a client. It can send nothing else, sees no session, isn
 
 **It connects for each call.** The process keeps no connection, so a core restart or upgrade between calls needs nothing. It also connects once when it starts, to say it is there (decision 8). For a call it tries for up to 15 s, which covers an upgrade.
 
-**A lost answer.** `call` is a random 64-bit number, so a tool process that an agent restarted can't repeat an earlier one's. If the connection ends after `TOOL_SEND`, the process sends the same `call` once more. The core keeps a start's last 8 calls with their answers in the checkpoint, and answers a repeat with what happened the first time. The answers hold no paths, so 8 of them are under 2 KiB.
+**A lost answer.** `call` is a random 64-bit number, so a tool process that an agent restarted can't repeat an earlier one's. If the connection ends after `TOOL_SEND`, the process sends the same `call` once more, and a call takes 45 s at most with both. When the second answer is lost too, or none comes within 20 s, the agent is told that the files may or may not be shown. The core keeps a start's last 8 calls with their answers in the checkpoint, and answers a repeat with what happened the first time. The answers hold no paths, so 8 of them are under 2 KiB.
 
 **Versions meeting.** A tool process may be older or newer than the core. Each speaks every tool version up to its own, and an unreadable `TOOL_HELLO` is an `ERROR` that the tool reports as "Brindle can't show files right now".
 
@@ -133,7 +133,10 @@ A tool connection isn't a client. It can send nothing else, sees no session, isn
 - It answers `ping`, `tools/list`, and `tools/call`. Any other request gets `-32601`; notifications are ignored; a broken line gets `-32700`; nothing panics (`railway R5`).
 - A call's failure is a result with `isError: true` that says what to change, so the model can correct itself.
 - It is written by hand over `serde_json`, which `brindle-remote-protocol` gives the helper. An MCP crate would bring an async runtime for four methods (`ports R3`).
-- It reads, calls, and answers on one thread, every wait bounded, and exits when stdin closes. So calls that an agent makes at once are taken in turn. Claude does make them at once for a tool marked read-only, and none of them is refused for it. It serves one peer and holds no state, so `process R8`'s readiness loop isn't used; R8 gets that written in.
+- One thread judges, calls, and answers, every wait bounded, and it alone writes to stdout. Calls that an agent makes at once are taken in turn, at most 32 waiting. Claude does make them at once for a tool marked read-only, and none of them is refused for it. It serves one peer and holds no state, so `process R8`'s readiness loop isn't used; R8 gets that written in.
+- **A second thread only reads stdin's lines.** With one thread, a call that waits for a core that is away couldn't see that the agent was gone, or cancelled it, for the whole wait. So the process ends with its stdin at any time, within 5 s even when the other thread is held by a core that hangs or an agent that reads nothing.
+- **Cancelling:** a call that waits is never made, and one under way gets no answer, though the core may still show its files.
+- **What is refused as a message:** a batch (only revision `2025-03-26` had them), an id that isn't a whole number or a text of at most 1 KiB, an id of a call not answered yet, and `tools/list` or `tools/call` from a client that neither initialized nor named its revision.
 
 ### 7. The tool
 
