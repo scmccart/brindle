@@ -459,6 +459,9 @@ fn told(path: &str, answer: FileAnswer) -> String {
         FileAnswer::NotFound => format!("Not shown: {name} (not found, or not a readable file)"),
         FileAnswer::Network => format!("Not shown: {name} (a file on another computer can't be sent)"),
         FileAnswer::TooSlow => format!("Not shown: {name} (looking at it took too long)"),
+        FileAnswer::Hidden => {
+            format!("Not shown: {name} (its path has a hidden or control character, so it wasn't looked for)")
+        }
     }
 }
 
@@ -630,12 +633,13 @@ mod tests {
     #[test]
     fn a_call_is_answered_with_a_line_for_each_file() {
         let mut server = begun();
-        let files = json!(["/p/a.png", "C:\\p\\b.txt", "//host/c", "d\n\u{202e}e"]);
+        let files = json!(["/p/a.png", "C:\\p\\b.txt", "//host/c", "/slow/d", "e\n\u{202e}f"]);
         assert_eq!(ask(&mut server, request(1, "tools/call", sending(files))), None, "not before it is made");
         let call = server.next_call().unwrap();
         let send = call.send(7).unwrap();
-        assert_eq!((send.call(), send.files().len(), send.caption()), (7, 4, None));
-        let told = vec![FileAnswer::Shown, FileAnswer::NotFound, FileAnswer::Network, FileAnswer::TooSlow];
+        assert_eq!((send.call(), send.files().len(), send.caption()), (7, 5, None));
+        let told =
+            vec![FileAnswer::Shown, FileAnswer::NotFound, FileAnswer::Network, FileAnswer::TooSlow, FileAnswer::Hidden];
         let answer = read(&server.answer(&call, Outcome::Told(told)).unwrap());
         assert_eq!(answer["id"], 1);
         assert_eq!(answer["result"]["isError"], false, "one of them is shown");
@@ -644,7 +648,8 @@ mod tests {
             json!([{"type": "text", "text": "Shown: a.png\n\
                 Not shown: b.txt (not found, or not a readable file)\n\
                 Not shown: c (a file on another computer can't be sent)\n\
-                Not shown: d\u{fffd}\u{fffd}e (looking at it took too long)"}])
+                Not shown: d (looking at it took too long)\n\
+                Not shown: e\u{fffd}\u{fffd}f (its path has a hidden or control character, so it wasn't looked for)"}])
         );
     }
 

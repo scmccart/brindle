@@ -529,7 +529,7 @@ forms!(relay_form, RELAY_FORMS, relay::RelayMessage, "relay::RelayMessage::":
 forms!(tool_to_core_form, TOOL_TO_CORE_FORMS, tools::ToolToCore, "tools::ToolToCore::": Hello, Send);
 forms!(core_to_tool_form, CORE_TO_TOOL_FORMS, tools::CoreToTool, "tools::CoreToTool::": Welcome, Sent, Error);
 forms!(file_answer_form, FILE_ANSWER_FORMS, tools::FileAnswer, "tools::FileAnswer::":
-    Shown, NotFound, Network, TooSlow);
+    Shown, NotFound, Network, TooSlow, Hidden);
 forms!(policy_form, POLICY_FORMS, Policy, "client::Policy::": Kill, Detach);
 forms!(kill_target_form, KILL_TARGET_FORMS, KillTarget, "client::KillTarget::": Session, All);
 forms!(previous_form, PREVIOUS_FORMS, Previous, "holder::Previous::": None, Handover, Crash);
@@ -2265,6 +2265,17 @@ fn tool_transcripts() -> Vec<Transcript> {
                     tools::FileAnswer::Network,
                     tools::FileAnswer::TooSlow,
                 ]),
+            ],
+        },
+        Transcript {
+            name: "tools-send-hidden",
+            protocol: Protocol::Tool,
+            about: "A call for one file whose name holds a zero-width space: the answer says so, and not whether the file is there.",
+            steps: vec![
+                hello(token('a')),
+                welcome(),
+                send(9, &["/p/a\u{200b}.png"], None),
+                sent(&[tools::FileAnswer::Hidden]),
             ],
         },
         Transcript {

@@ -143,6 +143,7 @@ pub struct Original {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NotShown {
+    /// It isn't there, or its path is empty or longer than [`MAX_PATH`].
     Missing,
     /// A directory, a pipe, a device, or anything else but a file.
     NotAFile,
@@ -151,11 +152,15 @@ pub enum NotShown {
     Network,
     /// It wasn't looked at in time.
     TooSlow,
+    /// Its path holds a character that an entry would replace, so it wasn't
+    /// looked at.
+    Hidden,
 }
 
 impl NotShown {
     /// Every reason.
-    pub const ALL: [Self; 5] = [Self::Missing, Self::NotAFile, Self::Unreadable, Self::Network, Self::TooSlow];
+    pub const ALL: [Self; 6] =
+        [Self::Missing, Self::NotAFile, Self::Unreadable, Self::Network, Self::TooSlow, Self::Hidden];
 
     /// What a person reads after the file's name.
     pub fn words(self) -> &'static str {
@@ -165,14 +170,26 @@ impl NotShown {
             Self::Unreadable => "can't be read",
             Self::Network => "on another computer",
             Self::TooSlow => "took too long to look at",
+            Self::Hidden => "a hidden character in its path",
         }
     }
 }
 
-/// Whether `path` can be looked at: not empty, at most [`MAX_PATH`], and
-/// nothing in it that an entry would replace.
+/// Whether `path` can be looked at ([`path_refusal`]).
 pub fn plain_path(path: &str) -> bool {
-    !path.is_empty() && path.len() <= MAX_PATH && !path.chars().any(misleads)
+    path_refusal(path).is_none()
+}
+
+/// Why `path` can't be looked at, by its text alone: something in it that
+/// an entry would replace, else that it is empty or over [`MAX_PATH`].
+pub fn path_refusal(path: &str) -> Option<NotShown> {
+    if path.chars().any(misleads) {
+        Some(NotShown::Hidden)
+    } else if path.is_empty() || path.len() > MAX_PATH {
+        Some(NotShown::Missing)
+    } else {
+        None
+    }
 }
 
 /// A caption as an entry keeps it: made safe to show, its line breaks kept,
@@ -244,23 +261,32 @@ fn shown(c: char) -> char {
 /// Whether `c` can make one line of text read as another: a control
 /// character, a line or paragraph separator, or an invisible one that turns
 /// text (the bidirectional marks, embeddings, overrides and isolates) or
-/// hides in it (zero-width spaces, the word joiner and its neighbours, a
-/// byte order mark, tags). The joiners that Persian, Indic scripts and
-/// emoji need stay.
+/// hides in it, so that two names look the same (the soft hyphen, the
+/// grapheme joiner, the Hangul fillers, zero-width spaces, the word joiner
+/// and its neighbours, a byte order mark, tags, and the variation selectors
+/// past the emoji's). The joiners that Persian, Indic scripts and emoji need
+/// stay, and so do the emoji's variation selectors.
 fn misleads(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
-            '\u{61c}'
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{115f}'
+                | '\u{1160}'
                 | '\u{180e}'
                 | '\u{200b}'
                 | '\u{200e}'
                 | '\u{200f}'
                 | '\u{2028}'..='\u{202e}'
                 | '\u{2060}'..='\u{206f}'
+                | '\u{3164}'
                 | '\u{feff}'
+                | '\u{ffa0}'
                 | '\u{fff9}'..='\u{fffb}'
                 | '\u{e0000}'..='\u{e007f}'
+                | '\u{e0100}'..='\u{e01ef}'
         )
 }
 
@@ -333,19 +359,24 @@ mod tests {
             ("/p/a\u{2028}b\u{2029}c\u{85}", "a\u{fffd}b\u{fffd}c\u{fffd}"),
             ("/p/a\u{200b}\u{feff}\u{2060}.png", "a\u{fffd}\u{fffd}\u{fffd}.png"),
             ("/p/a\u{e0041}.png", "a\u{fffd}.png"),
+            // What only makes two names look the same.
+            ("/p/a\u{ad}\u{34f}.png", "a\u{fffd}\u{fffd}.png"),
+            ("/p/a\u{115f}\u{1160}\u{3164}\u{ffa0}.png", "a\u{fffd}\u{fffd}\u{fffd}\u{fffd}.png"),
+            ("/p/a\u{e0100}\u{e01ef}.png", "a\u{fffd}\u{fffd}.png"),
         ] {
             let sent = SentPath::new(path);
             assert_eq!(sent.name, name, "{path:?}");
             assert!(!sent.path.chars().any(misleads));
-            assert!(!plain_path(path), "{path:?}");
+            assert_eq!(path_refusal(path), Some(NotShown::Hidden), "{path:?}");
         }
         // What other scripts and emoji need stays, and is looked at.
-        for path in ["/p/نامه\u{200c}ها.pdf", "/p/👩\u{200d}💻.png", "/p/שלום.txt", "/p/a b's \"c\".png"] {
+        for path in ["/p/نامه\u{200c}ها.pdf", "/p/👩\u{200d}💻.png", "/p/❤\u{fe0f}.png", "/p/한글.txt", "/p/שלום.txt", "/p/a b's \"c\".png"] {
             assert_eq!(SentPath::new(path).path, path);
             assert!(plain_path(path), "{path:?}");
         }
-        assert!(!plain_path(""));
-        assert!(plain_path(&"a".repeat(MAX_PATH)) && !plain_path(&"a".repeat(MAX_PATH + 1)));
+        assert_eq!(path_refusal(""), Some(NotShown::Missing));
+        assert!(plain_path(&"a".repeat(MAX_PATH)));
+        assert_eq!(path_refusal(&"a".repeat(MAX_PATH + 1)), Some(NotShown::Missing));
     }
 
     #[test]

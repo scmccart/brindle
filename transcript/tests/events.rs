@@ -83,7 +83,7 @@ forms!(event_form, EVENT_FORMS, Event, "Event::":
     Compacted, Suggested, Cleared, Replied, AgentTurn, Pointed, Rewound, Child, Asked, AskSettled, Cut, SentLooked, Task, TaskRemoved, Goal);
 forms!(sent_files_form, SENT_FILES_FORMS, SentFiles, "SentFiles::": Looking, Looked);
 forms!(sent_state_form, SENT_STATE_FORMS, SentState, "SentState::": There, NotShown);
-forms!(not_shown_form, NOT_SHOWN_FORMS, NotShown, "NotShown::": Missing, NotAFile, Unreadable, Network, TooSlow);
+forms!(not_shown_form, NOT_SHOWN_FORMS, NotShown, "NotShown::": Missing, NotAFile, Unreadable, Network, TooSlow, Hidden);
 forms!(child_state_form, CHILD_STATE_FORMS, ChildState, "ChildState::": Running, Blocked, Ended);
 forms!(child_end_form, CHILD_END_FORMS, ChildEnd, "ChildEnd::":
     Completed, Failed, Cancelled, Disconnected, Other);

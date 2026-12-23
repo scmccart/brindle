@@ -125,7 +125,7 @@ It gives no other session, no list of them, no typing, no answer to a permission
 The tool process speaks its own small protocol on the core's socket, version 1, negotiated as the others are (`process R4`):
 
 - `TOOL_HELLO { min, max, token, build }` in place of `HELLO`, answered by `TOOL_WELCOME { version }` or `ERROR`.
-- `TOOL_SEND { call, files, caption }`, answered by `TOOL_SENT { files }`, one of `shown`, `not_found`, `network`, and `too_slow` for each file in the order given, or `ERROR`. A send holds 1 to 20 paths of at most 4 KiB and a caption of at most 4 KiB, or it doesn't read.
+- `TOOL_SEND { call, files, caption }`, answered by `TOOL_SENT { files }`, one of `shown`, `not_found`, `network`, `too_slow`, and `hidden` for each file in the order given, or `ERROR`. A send holds 1 to 20 paths of at most 4 KiB and a caption of at most 4 KiB, or it doesn't read.
 
 A message that doesn't read is an `ERROR` that names the message alone, never what was in it: the decoder's own words could quote a token or a path. Its frame types are a range of their own (`0xE0` to `0xE3`), so a core that knows none of them refuses the first one, as any unknown message.
 
@@ -196,12 +196,12 @@ SentPath    { name, path }
 SentFile    { name, path, state: SentState }
 SentState   = There { original: Original } | NotShown { why: NotShown }
 Original    { path: Option<String>, bytes, modified: Option<i64> }
-NotShown    = Missing | NotAFile | Unreadable | Network | TooSlow
+NotShown    = Missing | NotAFile | Unreadable | Network | TooSlow | Hidden
 ```
 
 `name` is the path's last component by either separator, at most 256 bytes, its extension kept when it is cut. `path` is what the agent gave. `Original` is what the server saw on the handle it opened: the real path after links, the length, and the modification time in nanoseconds since 1970. The entry names no tool.
 
-**No text in the entry can mislead.** Control characters, line separators, and the characters that turn or hide text (bidirectional overrides, isolates and marks, zero-width spaces, tags) become U+FFFD in the name, the path, and the caption, whose line breaks stay. A path that holds one is never looked at: what the entry would show isn't the file it would open. So the path of a file that is there is exactly the agent's. A real path that holds one, isn't Unicode, or is over 4 KiB is absent, and that file can't be shown in its folder.
+**No text in the entry can mislead.** Control characters, line separators, and the characters that turn or hide text (bidirectional overrides, isolates and marks, zero-width spaces, tags, soft hyphens, Hangul fillers, and the variation selectors past the emoji's) become U+FFFD in the name, the path, and the caption, whose line breaks stay. A path that holds one is never looked at: what the entry would show isn't the file it would open. So the path of a file that is there is exactly the agent's. A real path that holds one, isn't Unicode, or is over 4 KiB is absent, and that file can't be shown in its folder.
 
 **Its size.** At its bounds an entry encodes to under 512 KiB, so it is one event. In a subagent's short log it may be the newest entry and larger than the log's mark (`agents-breadcrumb-menus`, decision 5). A cut then keeps the caption's start, every name, size, and reason, drops the real paths, and shortens the paths the agent gave.
 
@@ -240,7 +240,7 @@ An entry of a conversation loaded again waits up to 60 s for a place, since nobo
 
 **No system dialog.** By default Windows answers a drive that isn't ready (an empty card reader or optical drive) with a message box on the user's desktop, and the call waits for it. The thread that looks asks for the error instead ([`SetThreadErrorMode`](https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-setthreaderrormode) with `SEM_FAILCRITICALERRORS`). Microsoft advises the process-wide call, but child processes inherit that one, so the user's own programs would change too.
 
-**One answer for what can't be sent.** The person sees the exact reason on a replayed row. The agent is told one thing for missing, unreadable, not a file, and led elsewhere by a link: it would otherwise learn which of them is true of a file its sandbox hides. A network path that the agent wrote out has its own words, since that is judged by its text alone.
+**One answer for what can't be sent.** The person sees the exact reason on a replayed row. The agent is told one thing for missing, unreadable, not a file, and led elsewhere by a link: it would otherwise learn which of them is true of a file its sandbox hides. Two answers are judged by the agent's own text alone, so they give nothing away and have their own words: a network path that it wrote out, and a path that holds a hidden or control character, which "not found" would send it looking for. Where a link led to either, it gets the one answer.
 
 **What it still learns:** that a file is there and the user can read it, when it is shown. No answer can hide that and still tell an agent which of its files the user sees. It costs the agent a row in the user's conversation each time, and 30 calls in 10 minutes bound it. It learns no size, time, real path, or contents.
 

@@ -286,6 +286,9 @@ pub enum FileAnswer {
     Network,
     /// It wasn't looked at in time.
     TooSlow,
+    /// The path itself holds a hidden or a control character, so it wasn't
+    /// looked at. It says nothing of whether the file is there.
+    Hidden,
 }
 
 /// `TOOL_SENT`: what became of each file of a `TOOL_SEND`, in its order.
@@ -410,8 +413,14 @@ pub(crate) mod samples {
         vec![
             CoreToTool::Welcome(ToolWelcome { version: 1 }),
             CoreToTool::Sent(
-                ToolSent::new(vec![FileAnswer::Shown, FileAnswer::NotFound, FileAnswer::Network, FileAnswer::TooSlow])
-                    .unwrap(),
+                ToolSent::new(vec![
+                    FileAnswer::Shown,
+                    FileAnswer::NotFound,
+                    FileAnswer::Network,
+                    FileAnswer::TooSlow,
+                    FileAnswer::Hidden,
+                ])
+                .unwrap(),
             ),
             CoreToTool::error("Brindle no longer has this conversation"),
         ]

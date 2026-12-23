@@ -73,6 +73,10 @@ The tool's result SHALL say for each file whether it is shown, and why not when 
 - **WHEN** an agent calls `send_files` with a path that exists and that the user can't read, and with one that doesn't exist
 - **THEN** the result says the same of both
 
+#### Scenario: A hidden character
+- **WHEN** an agent calls `send_files` with a path that holds a zero-width space
+- **THEN** the result says that the path has a hidden or control character, whether or not the file exists
+
 #### Scenario: Wrong arguments
 - **WHEN** an agent calls `send_files` with no files, or with 21
 - **THEN** it gets a tool error saying that 1 to 20 paths are taken, and nothing is added
@@ -90,7 +94,7 @@ A sent-files entry SHALL hold the caption and, for each file in the order given,
 
 #### Scenario: A name that imitates another
 - **WHEN** an agent sends `/p/a.png` and `/p/invoice<U+202E>fdp.sh`, which both exist
-- **THEN** the second file's name reads `invoice<U+FFFD>fdp.sh`, it isn't opened, and the entry says it isn't there
+- **THEN** the second file's name reads `invoice<U+FFFD>fdp.sh`, it isn't opened, and the entry says that its path has a hidden character
 
 ### Requirement: Paths that are refused unopened
 The server SHALL refuse a path by its text alone, without looking at the file, when it is over 4 KiB or holds a character the entry would replace; on Linux when it is under `/proc` or `/sys`; and on Windows when it names a device, an alternate data stream, or a name that ends in a dot or a space. What a link leads to SHALL be judged the same way before it is followed.

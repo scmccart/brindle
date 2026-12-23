@@ -35,6 +35,9 @@ fn sent_files_show_in_the_conversation_once_each_time() {
     client.transcript_until(id, "has the files twice", sent_entries(2));
     // Nothing to show: a tool error, and no entry.
     assert_eq!(mcp.sent(&[gone.to_str().unwrap()]), (not_found("gone.png"), true));
+    let hidden = format!("{a}\u{200b}");
+    let words = "Not shown: a.png\u{fffd} (its path has a hidden or control character, so it wasn't looked for)";
+    assert_eq!(mcp.sent(&[&hidden]), (words.into(), true));
     client.detach(id);
     client.attach_agent(id).unwrap();
     assert_eq!(sent(&client.transcript(id)).len(), 2, "a client that comes later sees the same");

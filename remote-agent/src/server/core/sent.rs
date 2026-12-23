@@ -9,8 +9,9 @@
 //!
 //! **The person and the agent are told different things.** The entry says
 //! why a file can't be shown. The agent gets [`FileAnswer::NotFound`] for
-//! every reason but its own path's text, since any other would tell it
-//! something of a file that its sandbox may hide.
+//! every reason but its own path's text (it names another computer, or
+//! holds a hidden character), since any other would tell it something of a
+//! file that its sandbox may hide.
 //!
 //! Pure (`fcis` R1–R3): the style, the home directory and the
 //! conversation's directory come as values, either platform's paths on any
@@ -19,7 +20,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use brindle_remote_protocol::tools::FileAnswer;
-use brindle_transcript::{MAX_PATH, NotShown, Original, SentFile, SentPath, SentState, plain_path};
+use brindle_transcript::{MAX_PATH, NotShown, Original, SentFile, SentPath, SentState, path_refusal, plain_path};
 
 use crate::server::platform::PathStyle;
 use crate::server::platform::follow::Stopped;
@@ -100,6 +101,7 @@ fn not_shown(file: SentPath, why: NotShown, told: FileAnswer) -> (SentFile, File
 fn told_of_text(why: NotShown) -> FileAnswer {
     match why {
         NotShown::Network => FileAnswer::Network,
+        NotShown::Hidden => FileAnswer::Hidden,
         NotShown::Missing | NotShown::NotAFile | NotShown::Unreadable | NotShown::TooSlow => FileAnswer::NotFound,
     }
 }
@@ -120,8 +122,8 @@ fn nanoseconds(time: SystemTime) -> Option<i64> {
 /// (`C:a.png`), whose own the core can't know.
 fn resolve(given: &str, place: Place<'_>) -> Result<String, NotShown> {
     let Place { style, home, cwd } = place;
-    if !plain_path(given) {
-        return Err(NotShown::Missing);
+    if let Some(why) = path_refusal(given) {
+        return Err(why);
     }
     // Before anything is joined to it: `\\host` starts no relative path.
     foreign(style, given)?;
@@ -161,8 +163,8 @@ fn resolve(given: &str, place: Place<'_>) -> Result<String, NotShown> {
 ///   name; and a name that ends in a dot or a space, or holds a character no
 ///   file's can.
 pub fn refusal(style: PathStyle, path: &str) -> Result<(), NotShown> {
-    if !plain_path(path) {
-        return Err(NotShown::Missing);
+    if let Some(why) = path_refusal(path) {
+        return Err(why);
     }
     foreign(style, path)?;
     if !is_whole(style, path) {
@@ -391,9 +393,17 @@ mod tests {
         }
         let long = format!("/{}", "a".repeat(MAX_PATH));
         let joined = "a".repeat(MAX_PATH - 4);
-        for given in ["", "/p/a\u{202e}gnp.sh", "/p/a\nb", "/p/a\0b", &long, &joined] {
+        for (given, why) in [
+            ("", NotShown::Missing),
+            ("/p/a\u{202e}gnp.sh", NotShown::Hidden),
+            ("/p\u{200b}/a.png", NotShown::Hidden),
+            ("/p/a\nb", NotShown::Hidden),
+            ("/p/a\0b", NotShown::Hidden),
+            (&long, NotShown::Missing),
+            (&joined, NotShown::Missing),
+        ] {
             for place in [LINUX, WINDOWS] {
-                assert_eq!(at(place, given), Err(NotShown::Missing), "{given:?}");
+                assert_eq!(at(place, given), Err(why), "{given:?}");
             }
         }
         // Nothing relative is a place a link leads to.
@@ -431,6 +441,8 @@ mod tests {
             (Stopped::Unreadable, NotShown::Unreadable),
             (Stopped::Refused(NotShown::Network), NotShown::Network),
             (Stopped::Refused(NotShown::NotAFile), NotShown::NotAFile),
+            // What a link holds isn't the agent's own text.
+            (Stopped::Refused(NotShown::Hidden), NotShown::Hidden),
             (Stopped::Network { by_link: true }, NotShown::Network),
         ] {
             let (file, told) = looked(plan(&["/p/a.png"], LINUX).remove(0), |_| Err(stopped));
@@ -446,6 +458,7 @@ mod tests {
         let asked = Cell::new(false);
         for (given, answer) in [
             (r"\\host\share\a.png", FileAnswer::Network),
+            ("C:\\p\\a\u{200b}.png", FileAnswer::Hidden),
             (r"C:\p\NUL", FileAnswer::NotFound),
             (r"C:\p\a.txt:hidden", FileAnswer::NotFound),
             (r"\\?\C:\p\a.png", FileAnswer::NotFound),
