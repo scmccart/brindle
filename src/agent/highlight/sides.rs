@@ -106,7 +106,8 @@ pub fn split_lines(text: &str, spans: &[CodeSpan]) -> Vec<Vec<CodeSpan>> {
     if starts.last() == Some(&text.len()) {
         starts.pop();
     }
-    let mut spans = spans.iter().filter(|(range, _)| range.start < range.end && range.end <= text.len()).peekable();
+    let mut spans =
+        spans.iter().filter(|(range, _)| range.start < range.end && range.end <= text.len() && text.is_char_boundary(range.start) && text.is_char_boundary(range.end)).peekable();
     for (n, start) in starts.iter().enumerate() {
         let end = starts.get(n + 1).map_or(text.len(), |next| next - 1);
         let mut line = Vec::new();
@@ -244,6 +245,62 @@ mod tests {
         assert_eq!(lines, [vec![(0..2, CodeToken::Tag)], vec![(0..2, CodeToken::String)]]);
         // Out of order spans cost lines their spans, not a panic.
         let _ = split_lines("ab\ncd\n", &[(3..5, CodeToken::String), (0..2, CodeToken::Tag)]);
+    }
+
+    /// Arbitrary Unicode lines in arbitrary hunks, through the sides, the
+    /// engine and the split: every row's spans fit its own text, as
+    /// `CodeHighlight::new` checks, and nothing panics.
+    #[test]
+    fn arbitrary_lines_give_rows_whose_spans_fit_their_text() {
+        use super::super::engine::{Grammars, Work, tokenize};
+        use super::super::language::Language;
+        const PIECES: &[&str] = &["fn ", "let x = ", "\"", "'", "/*", "*/", "//", "\u{e9}", "\u{20ac}", "\u{1f980}", "e\u{301}", "\t", "\0", "\r", "\n", "{", "}", "<b>", "#", " "];
+        let grammars = Grammars::new();
+        let mut seed = 0x1234_5678_9abc_def1_u64;
+        let mut next = move |bound: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) as usize) % bound.max(1)
+        };
+        let languages: Vec<Language> = Language::all().collect();
+        for round in 0..60 {
+            let language = languages[round % languages.len()];
+            let mut hunks = Vec::new();
+            let mut row_texts = Vec::new();
+            for _ in 0..1 + next(3) {
+                let mut lines = Vec::new();
+                for _ in 0..next(12) {
+                    let text: String = (0..next(8)).map(|_| PIECES[next(PIECES.len())]).collect();
+                    row_texts.push(text.clone());
+                    lines.push(match next(3) {
+                        0 => DiffLine::Added(text),
+                        1 => DiffLine::Removed(text),
+                        _ => DiffLine::Context(text),
+                    });
+                }
+                hunks.push(Hunk { old_start: 1, new_start: 1, lines });
+            }
+            let sides = diff_sides(&hunks);
+            assert_eq!(sides.rows.len(), row_texts.len());
+            let mut per_side = std::collections::HashMap::new();
+            for (at, hunk) in sides.hunks.iter().enumerate() {
+                for side in [Side::Old, Side::New] {
+                    let text = hunk.text(side);
+                    let out = tokenize(&grammars, &Work { language, text: text.to_string(), base: 0, lines_before: 0, resume: None });
+                    let spans: Vec<CodeSpan> = out.spans.iter().chain(&out.tail).cloned().collect();
+                    per_side.insert((at, side), split_lines(text, &spans));
+                }
+            }
+            for (row, shown) in sides.rows.iter().zip(&row_texts) {
+                let lines = &per_side[&(row.hunk, row.side)];
+                let spans = lines.get(row.line).cloned().unwrap_or_default();
+                // A row's text is its side's line but for the line breaks inside it, so its spans may
+                // reach past it only through those: the checked constructor takes them or refuses them.
+                let flat: String = shown.chars().map(|ch| if ch == '\n' { ' ' } else { ch }).collect();
+                if let Some(highlight) = brindle_ui::CodeHighlight::new(flat.clone(), spans) {
+                    let _ = highlight.slice(0..flat.len() / 2);
+                }
+            }
+        }
     }
 
     #[test]

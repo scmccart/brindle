@@ -307,9 +307,15 @@ fn run(grammars: &Grammars, work: &Work) -> Output {
     let mut names: HashMap<Scope, Box<str>> = HashMap::new();
     let mut at = 0;
     while at < work.text.len() {
-        let rest = &work.text[at..];
-        let (piece, complete) = match rest.find('\n') {
-            Some(newline) => (&rest[..=newline], true),
+        // `at` is always the start of a line (0, or just past a newline), so
+        // these cannot miss; if one ever did, the text ends there as a cut.
+        let Some(rest) = work.text.get(at..) else {
+            out.cut = Some(Cut::Failed);
+            out.resume = None;
+            return out;
+        };
+        let (piece, complete) = match rest.find('\n').and_then(|newline| rest.get(..=newline)) {
+            Some(piece) => (piece, true),
             None => (rest, false),
         };
         let content = piece.strip_suffix('\n').unwrap_or(piece);

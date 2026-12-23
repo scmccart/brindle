@@ -291,7 +291,7 @@ impl HighlightCache {
             let text = clip(want.text);
             let entry = self.entries.entry(want.key).or_insert_with(|| Entry::new(now, want.language, now));
             entry.used.set(now);
-            let continues = entry.language == want.language && text.starts_with(&entry.covered[..entry.done_to]);
+            let continues = entry.language == want.language && entry.covered.get(..entry.done_to).is_some_and(|done| text.starts_with(done));
             if !continues {
                 entry.restart(now, want.language, now);
             }
@@ -340,8 +340,8 @@ impl HighlightCache {
             }
             let before = (entry.settled(), entry.cut);
             changed |= !output.spans.is_empty() || output.tail != entry.tail;
-            entry.covered.truncate(entry.done_to);
-            entry.covered.push_str(&entry.wanted[base..end]);
+            truncate_at(&mut entry.covered, entry.done_to);
+            entry.covered.push_str(entry.wanted.get(base..end).unwrap_or_default());
             entry.spans.extend(output.spans);
             entry.tail = output.tail;
             entry.done_to = output.end;
@@ -350,7 +350,7 @@ impl HighlightCache {
             entry.cut = output.cut;
             // The tail of a cut is not covered: the cover ends where the lines do.
             if entry.cut.is_some() {
-                entry.covered.truncate(output.tail_end);
+                truncate_at(&mut entry.covered, output.tail_end);
             }
             changed |= before != (entry.settled(), entry.cut);
             if !changed {
@@ -450,15 +450,18 @@ impl HighlightCache {
         let mut bytes = 0;
         for (_, key) in waiting {
             let Some(entry) = self.entries.get_mut(&key) else { continue };
-            let rest = &entry.wanted[entry.done_to..];
+            let rest = entry.wanted.get(entry.done_to..).unwrap_or_default();
             let room = BUDGET.saturating_sub(bytes);
             let slice = if rest.len() <= room {
                 rest
             } else {
-                // Whole lines that fit; the first line of a job always goes in.
-                match rest[..room].rfind('\n') {
-                    Some(newline) => &rest[..=newline],
-                    None if items.is_empty() => rest.find('\n').map_or(rest, |newline| &rest[..=newline]),
+                // Whole lines that fit; the first line of a job always goes in. The
+                // newline is looked for among the bytes: `room` may fall inside a
+                // character, and a newline's index is always a boundary.
+                let fits = rest.as_bytes().get(..room).and_then(|head| head.iter().rposition(|byte| *byte == b'\n'));
+                match fits {
+                    Some(newline) => rest.get(..=newline).unwrap_or_default(),
+                    None if items.is_empty() => rest.find('\n').and_then(|newline| rest.get(..=newline)).unwrap_or(rest),
                     None => break,
                 }
             };
@@ -496,6 +499,16 @@ impl Entry {
     fn running_free(&self) -> bool {
         !self.running
     }
+}
+
+/// `text` cut to `len` bytes, or to the character boundary below it: never a
+/// panic on a length inside a character.
+fn truncate_at(text: &mut String, len: usize) {
+    let mut len = len.min(text.len());
+    while !text.is_char_boundary(len) {
+        len -= 1;
+    }
+    text.truncate(len);
 }
 
 /// `text` cut to one byte past [`MAX_BYTES`], on a char boundary: the engine
@@ -890,6 +903,104 @@ mod tests {
         assert_eq!(cache.state(&key(1), &text), State::Cut(Cut::Line));
         let shown = cache.get(&key(1), &text).expect("the first line is coloured");
         assert!(shown.spans().iter().all(|(range, _)| range.end <= 11));
+    }
+
+    /// The budget falls inside a character: 2, 3 and 4-byte characters at
+    /// every alignment, with and without a smaller item ahead (which moves
+    /// `room`), and with no newline at all.
+    #[test]
+    fn the_budget_may_fall_inside_a_character() {
+        for ch in ['\u{e9}', '\u{20ac}', '\u{1f980}'] {
+            for shift in 0..4 {
+                for ahead in [0usize, 1, 2, 3, 5] {
+                    for newline_at in [None, Some(10), Some(BUDGET - 3), Some(BUDGET + 3)] {
+                        let mut text = "a".repeat(shift);
+                        while text.len() < BUDGET * 2 {
+                            text.push(ch);
+                        }
+                        if let Some(at) = newline_at {
+                            // Replace the characters at `at` by a newline, on a boundary.
+                            let mut at = at.min(text.len() - 1);
+                            while !text.is_char_boundary(at) {
+                                at += 1;
+                            }
+                            let end = text[at..].chars().next().map_or(at, |c| at + c.len_utf8());
+                            text.replace_range(at..end, "\n");
+                        }
+                        let mut cache = HighlightCache::new();
+                        let small = "b".repeat(ahead);
+                        let wants = [want(key(1), &small), want(key(2), &text)];
+                        let mut job = cache.want(if ahead == 0 { &wants[1..] } else { &wants });
+                        let mut taken = 0;
+                        while let Some(next) = job {
+                            for item in &next.items {
+                                assert!(item.work.text.is_char_boundary(item.work.text.len()));
+                            }
+                            taken += next.items.iter().filter(|item| item.key == key(2)).map(|item| item.work.text.len()).sum::<usize>();
+                            job = cache.apply(answer(next)).next;
+                        }
+                        assert_eq!(taken, text.len(), "{ch:?} shift {shift} ahead {ahead} newline {newline_at:?}: every byte goes out once");
+                        assert_eq!(cache.state(&key(2), &text), State::Done);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Anything an agent can write, streamed in pieces that end anywhere,
+    /// through the real engine: nothing panics and every span is on
+    /// character boundaries and inside the text.
+    #[test]
+    fn arbitrary_text_streamed_in_odd_pieces_never_panics_and_spans_fit() {
+        const ALPHABET: &[&str] = &[
+            "a", "Z", "0", " ", "  ", "\t", "\n", "\r\n", "\r", "\0", "{", "}", "(", ")", "[", "]", "<", ">", "\"", "'", "`", "\\", "/", "*", "#", "$", "=", "-",
+            "//", "/*", "*/", "fn ", "let ", "if ", "<div>", "\u{e9}", "e\u{301}", "\u{4e2d}", "\u{20ac}", "\u{1f980}", "\u{200d}", "\u{feff}", "\u{202e}", "\u{10ffff}",
+        ];
+        let grammars = Grammars::new();
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move |bound: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) as usize) % bound.max(1)
+        };
+        let languages: Vec<Language> = Language::all().collect();
+        for round in 0..120 {
+            let language = languages[round % languages.len()];
+            let pieces = if round % 40 == 0 { BUDGET / 2 } else { 20 + next(400) };
+            let mut text = String::new();
+            for _ in 0..pieces {
+                text.push_str(ALPHABET[next(ALPHABET.len())]);
+            }
+            let mut cache = HighlightCache::new();
+            let mut at = 0;
+            while at < text.len() {
+                at = (at + 1 + next(97)).min(text.len());
+                while !text.is_char_boundary(at) {
+                    at += 1;
+                }
+                let shown = &text[..at];
+                settle(&mut cache, &grammars, &[want_in(key(1), language, shown)]);
+                if let Some(highlight) = cache.get(&key(1), shown) {
+                    assert_eq!(highlight.text().as_str(), shown);
+                    for (range, _) in highlight.spans() {
+                        assert!(shown.is_char_boundary(range.start) && shown.is_char_boundary(range.end) && range.end <= shown.len());
+                    }
+                    // Every way to slice what the cache gives back is a value, not a panic.
+                    let (a, b) = (next(shown.len() + 3), next(shown.len() + 3));
+                    let _ = highlight.slice(a.min(b)..a.max(b));
+                }
+                cache.state(&key(1), shown);
+            }
+            // The text then changes under the key: a new prefix, and a language that moves.
+            let edited = format!("x{text}");
+            settle(&mut cache, &grammars, &[want_in(key(1), languages[(round + 7) % languages.len()], &edited)]);
+            if let Some(highlight) = cache.get(&key(1), &edited) {
+                assert_eq!(highlight.text().as_str(), edited);
+            }
+        }
+    }
+
+    fn want_in<'a>(key: CodeKey, language: Language, text: &'a str) -> Want<'a> {
+        Want { key, language, text }
     }
 
     #[test]

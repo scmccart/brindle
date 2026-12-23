@@ -321,4 +321,20 @@ mod tests {
         assert_eq!(language_for_path("Dockerfil\u{e9}.x"), None);
         assert_eq!(language_for_path("dockerfil\u{1f980}z"), None);
     }
+
+    /// Words and paths of multi-byte characters, at every length around the
+    /// bound and with a character split by no cut: nothing panics, nothing is named.
+    #[test]
+    fn unicode_words_and_paths_name_nothing_and_never_panic() {
+        for ch in ['\u{e9}', '\u{20ac}', '\u{1f980}', '\u{0}', '\u{202e}'] {
+            for count in 0..40 {
+                let word: String = std::iter::repeat_n(ch, count).collect();
+                assert_eq!(language_for_fence(&word), None);
+                for path in [format!("{word}.rs"), format!("{word}/{word}.PY"), format!("{word}\\Dockerfile"), format!("{word}.")] {
+                    let _ = language_for_path(&path);
+                }
+                assert_eq!(language_for_path(&format!("{word}.rs")), if count == 0 { None } else { Some(Language::Rust) });
+            }
+        }
+    }
 }

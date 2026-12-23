@@ -221,7 +221,7 @@ impl CodeHighlight {
             let (start, end) = (span.start.max(range.start), span.end.min(range.end));
             (start < end).then(|| (start - range.start..end - range.start, *token))
         });
-        Self::new(self.text[range.clone()].to_string(), spans)
+        Self::new(self.text.get(range.clone())?.to_string(), spans)
     }
 }
 
