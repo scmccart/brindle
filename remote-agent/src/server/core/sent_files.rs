@@ -161,7 +161,7 @@ impl<L: EventLoop> Core<L> {
     }
 
     /// Steps the session that `looked` is of. Its call is over when the
-    /// session is gone, or its step failed.
+    /// session is gone or being hung up, or its step failed.
     fn looked_at(&mut self, looked: Looked) {
         let Looked { session: id, asker, files } = looked;
         match asker {
@@ -171,8 +171,10 @@ impl<L: EventLoop> Core<L> {
             }
             Asker::Call { token, call, caption } => {
                 self.tool_told = None;
-                let sent = SentCall { token: &token, call, caption: caption.as_deref(), files };
-                self.agent_step(id, Input::ToolSent(sent));
+                if self.sessions.get(&id).is_some_and(|session| !session.life.is_hung_up()) {
+                    let sent = SentCall { token: &token, call, caption: caption.as_deref(), files };
+                    self.agent_step(id, Input::ToolSent(sent));
+                }
                 let (answer, stored) = self.tool_told.take().unwrap_or((ToolAnswer::Over, None));
                 self.answer_call(id, &token, call, answer, stored);
             }

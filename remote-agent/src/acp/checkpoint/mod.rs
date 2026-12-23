@@ -111,14 +111,14 @@
 //! **Reading one never panics** (`railway R5`). A checkpoint that isn't one,
 //! that a newer core wrote in a format this one doesn't know, or whose state
 //! doesn't hold together is adopted as a session whose conversation could
-//! not be restored ([`adopt`]): a log holding one notice, the agent
+//! not be restored ([`adopt_with`]): a log holding one notice, the agent
 //! `Failed` and left running, its lines ignored, so prompts are refused
 //! rather than sent with lost ids.
 //!
 //! One fault is repaired instead, since an earlier core wrote it in ordinary
 //! use: a clear or a rewind that cut an open permission request or question
 //! from the log and went on awaiting it. The request is taken out
-//! ([`Restored::cut`]), and [`adopt`] has it answered cancelled.
+//! ([`Restored::cut`]), and [`adopt_with`] has it answered cancelled.
 //!
 //! A whole pure module (`fcis` R2, R3; `PURE_MODULES`): time is an argument.
 
@@ -142,7 +142,9 @@ mod cuts;
 #[cfg(test)]
 mod harness;
 
-pub use adopt::{NOT_RESTORED, adopt};
+#[cfg(test)]
+pub use adopt::adopt;
+pub use adopt::{NOT_RESTORED, adopt_with};
 pub use format::{FORMAT, MAGIC, TooLarge, Unreadable};
 
 use format::{BASE, PREFIX_LEN, SEGMENT, next_record, push_record};

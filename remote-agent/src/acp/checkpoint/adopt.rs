@@ -3,7 +3,7 @@ use std::time::Instant;
 use brindle_term_core::shell_integration::PathStyle;
 use brindle_transcript::{AgentState, Entry, EntryId, Event, NoticeLevel, NoticeWeight, Slot};
 
-use crate::acp::reduce::{self, AgentSession, BAD_RUN_QUIET, Input, Output, Phase};
+use crate::acp::reduce::{self, AgentSession, BAD_RUN_QUIET, Input, Output, Phase, ToolSupply};
 
 use super::format::Unreadable;
 use super::{Restored, read};
@@ -83,13 +83,18 @@ pub struct Adopted {
 /// is stepped `Input::Joined` with the answer.
 /// - One that doesn't read: [`not_restored`]. Its lines are ignored, so a
 ///   truncation changes nothing but where the next line starts.
-pub fn adopt(
+///
+/// The end of a turn that a clear waited for may be in what was cut, so
+/// adopting writes that clear's start. `supply` gives what it names (OpenSpec
+/// change `agents-mcp-server`, decision 4), and is asked only then.
+pub fn adopt_with(
     checkpoint: &[u8],
     truncated: bool,
     cwd: &str,
     version: &str,
     style: PathStyle,
     now: Instant,
+    supply: impl FnOnce() -> Option<ToolSupply>,
 ) -> Adopted {
     if checkpoint.is_empty() {
         let mut session = AgentSession::new(cwd.to_owned(), version.to_owned(), style);
@@ -116,7 +121,12 @@ pub fn adopt(
                 reduce::step(&mut session, Input::CutUnanswered(cut), now)
             };
             let after = if truncated {
-                reduce::step(&mut session, Input::OutputLost, now)
+                if session.tools().is_on() && session.may_start(&Input::OutputLost) {
+                    session.tool_supply = supply();
+                }
+                let after = reduce::step(&mut session, Input::OutputLost, now);
+                session.tool_supply = None;
+                after
             } else {
                 Output {
                     wake: session.process.bad.map(|bad| bad.last + BAD_RUN_QUIET),
@@ -154,14 +164,21 @@ pub fn adopt(
     }
 }
 
+/// [`adopt_with`] on a host that has no server to give.
+#[cfg(test)]
+pub fn adopt(checkpoint: &[u8], truncated: bool, cwd: &str, version: &str, style: PathStyle, now: Instant) -> Adopted {
+    adopt_with(checkpoint, truncated, cwd, version, style, now, || None)
+}
+
 #[cfg(test)]
 mod tests {
     use brindle_remote_protocol::serde_json::{Value, json};
     use brindle_transcript::{Continuation, Conversation, HoldReason, Slot, TurnState};
 
     use crate::acp::lines::Partial;
-    use crate::acp::reduce::{Command, Start};
+    use crate::acp::reduce::{Command, Start, ToolServer, Which};
     use crate::acp::rpc::Purpose;
+    use brindle_remote_protocol::tools::ToolToken;
 
     use super::super::harness::*;
     use super::super::*;
@@ -249,6 +266,43 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Event::Queue { .. }))
         );
+    }
+
+    /// `agents-mcp-server`, decision 4: a clear waits for its turn's end,
+    /// which is in the output that was cut, so its start is written here.
+    /// Its new conversation has the tool as any other.
+    #[test]
+    fn a_clear_that_the_adoption_starts_names_the_server() {
+        let mut agent = Agent::new();
+        agent.s.set_tools(true);
+        agent.spawned();
+        agent.feed(&result(1, json!({"protocolVersion": 1, "agentInfo": {"name": "fake", "version": "1.0"}})));
+        agent.feed(&result(2, json!({"sessionId": "s1"})));
+        agent.prompt("one");
+        assert_eq!(agent.step(Input::Command(Command::Clear)).reply, Some(Ok(())));
+        let bytes = encode(&agent.s).expect("it fits").bytes;
+        let token = ToolToken::new([7; 16]);
+        let server = ToolServer { name: "brindle-3f9c2a1b".into(), command: "/opt/helper".into(), endpoint: "/run/core".into() };
+        let supply = || Some(ToolSupply { server, token: token.clone() });
+        let adopted = adopt_with(&bytes, true, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now, supply);
+        let written = sent(&adopted.output.stdin);
+        let new = written.iter().find(|line| line["method"] == "session/new").expect("the clear's start");
+        assert_eq!(new["params"]["mcpServers"][0]["env"][1]["value"], token.reveal());
+        assert!(adopted.output.checkpoint.is_some(), "a new core knows the token before the agent does");
+        let mut agent = Agent::with(adopted.session, agent.now);
+        // The rest of the line that the cut fell in.
+        agent.feed(b"\n");
+        agent.feed(&result(new["id"].as_u64().expect("an id"), json!({"sessionId": "s2"})));
+        assert_eq!(agent.s.tools().named(&token), Some(Which::Now));
+        assert_eq!(agent.s.transcript.conversation().map(|held| held.id.as_str()), Some("s2"), "and it is cleared");
+        assert!(!said(&agent.s).iter().any(|text| text.contains("file tool")));
+
+        // Nothing is asked for a session that starts nothing.
+        for (session, truncated) in [(&Agent::busy().s, true), (&agent.s, true), (&agent.s, false)] {
+            let bytes = encode(session).expect("it fits").bytes;
+            let adopted = adopt_with(&bytes, truncated, "/", "0.3.0", PathStyle::Posix, agent.now, || panic!("asked"));
+            assert_eq!(adopted.session.tool_supply, None);
+        }
     }
 
     // --- requests an earlier core cut unanswered ------------------------

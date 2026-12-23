@@ -10,7 +10,8 @@
 //!   (`Core::tick`).
 //! - **Its token names its session** (the pure [`tools`]), and only that
 //!   session's log can get its files. A token that names nothing gets one
-//!   answer. While a session is still being adopted its tokens aren't known,
+//!   answer, and so does one whose session is being hung up, though its agent
+//!   may still run. While a session is still being adopted its tokens aren't known,
 //!   so the connection is closed without a word, which the server takes for
 //!   a core that isn't there yet.
 //! - **It has [`SAY_LIMIT`] for each thing it says.** At most
@@ -102,7 +103,9 @@ impl<L: EventLoop> Core<L> {
         // A session that is still being adopted has starts nobody knows yet.
         let mut adopting = false;
         let mut sessions: Vec<(SessionId, &Tools, usize)> = Vec::new();
-        for (&id, session) in &self.sessions {
+        // One that is being hung up takes nothing, whatever its agent does
+        // until it has gone.
+        for (&id, session) in self.sessions.iter().filter(|(_, session)| !session.life.is_hung_up()) {
             let Some(agent) = session.agent_ref() else {
                 continue;
             };
@@ -179,6 +182,7 @@ impl<L: EventLoop> Core<L> {
         let begun = self
             .sessions
             .get_mut(&id)
+            .filter(|session| !session.life.is_hung_up())
             .and_then(|session| session.agent())
             .and_then(|agent| agent.begin_call(&start, send.call(), &running, now))
             .unwrap_or(Begin::Refused(Refused::Over));

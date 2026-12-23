@@ -2346,13 +2346,13 @@ impl Step<'_> {
         if self.stopping() {
             self.hold_unsent(HoldReason::OutputLost);
         }
-        if self.s.rpc.forget(Purpose::Prompt) {
+        let turn_lost = self.s.rpc.forget(Purpose::Prompt);
+        if turn_lost {
             self.hold_unsent(HoldReason::OutputLost);
             self.cancel_lost_turn();
             self.s.process.run = None;
             self.turn(TurnState::failed(lost));
             self.mark(Moment::TurnEnded);
-            self.clear_after_turn();
         }
         // A rewind's answer lost with the tail: the log stays, and says so
         // (`agents-air-session-management`, decision 13).
@@ -2429,6 +2429,12 @@ impl Step<'_> {
                 | Phase::Lost => format!("the agent couldn't start: {lost}"),
             };
             self.refuse(message);
+        }
+        // The clear that waited for the turn's end starts last: nothing
+        // above, which forgets what was asked before the loss, is to take
+        // its `session/new` for one whose answer was lost.
+        if turn_lost {
+            self.clear_after_turn();
         }
     }
 

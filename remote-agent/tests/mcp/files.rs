@@ -210,6 +210,86 @@ fn a_server_of_an_earlier_start_puts_nothing_in_the_new_conversation() {
     assert_eq!(mcp.sent(&[&file]), (OVER.into(), true));
 }
 
+/// A core that was gone knows which starts are over: one from before a
+/// clear, and one whose agent died while no core ran. The one that isn't
+/// over takes files.
+#[cfg(unix)]
+#[test]
+fn a_start_that_is_over_stays_over_in_the_next_core() {
+    let (mut dir, mut client) = agent_core("mcp-gone", &[]);
+    let (mut script, record) = started(&dir.path, "cleared");
+    script.step("expect session/new").step(r#"respond {"sessionId":"s2"}"#);
+    let script = script.write();
+    let (cleared, pid) = client.spawn_agent(client::SpawnAgent { alone: true, ..with_tools(&script) });
+    dir.track(pid);
+    client.transcript_until(cleared, "is ready", ready);
+    client.clear(cleared, &script).unwrap();
+    client.transcript_until(cleared, "is cleared", |log| log.conversation().is_some_and(|held| held.id == "s2"));
+    let (old, new) = (server_named(&record, 0), server_named(&record, 1));
+    let (died, crashed) = zone_named(&mut dir, &mut client, "died");
+    let agent = client.list().into_iter().find(|session| session.session == died).unwrap().pid;
+
+    kill(client.core_pid());
+    assert!(client.closes());
+    kill(agent);
+    start_core(&dir.path, &[]).unwrap();
+    let mut client = TestClient::hello(&dir.path, "a");
+    dir.track(client.core_pid());
+    let file = dir.file("a.png", b"x");
+    assert_eq!(old.start().sent(&[&file]), (OVER.into(), true), "cleared before");
+    assert_eq!(crashed.start().sent(&[&file]), (OVER.into(), true), "its agent died meanwhile");
+    assert_eq!(new.start().sent(&[&file]), ("Shown: a.png".into(), false));
+    client.reconnect_replay();
+}
+
+/// A process that is stopped until this is dropped.
+#[cfg(unix)]
+struct Stopped(libc::pid_t);
+
+#[cfg(unix)]
+impl Stopped {
+    fn new(pid: u32) -> Self {
+        let pid = libc::pid_t::try_from(pid).unwrap();
+        // SAFETY: plain signals, to a process of this test's own.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+        Self(pid)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        // SAFETY: as above.
+        unsafe { libc::kill(self.0, libc::SIGCONT) };
+    }
+}
+
+/// A closed zone's token is over when it is closed, not once its agent has
+/// gone, which here nobody hangs up: its holder is stopped.
+#[cfg(unix)]
+#[test]
+fn a_closed_zones_token_is_over_while_its_agent_still_runs() {
+    let (mut dir, mut client) = agent_core("mcp-closed", &[]);
+    let (script, record) = started(&dir.path, "zone");
+    let (id, pid) = client.spawn_agent(with_tools(&script.write()));
+    dir.track(pid);
+    client.transcript_until(id, "is ready", ready);
+    let server = server_named(&record, 0);
+    let file = dir.file("a.png", b"x");
+    // One connection from before the close, and one from after it.
+    let mut held = Tool::welcomed(&server.endpoint, &server.token);
+    let holder = Stopped::new(parent(pid).unwrap());
+    client.send(client::ToCore::Close(client::SessionRef { session: id }));
+    // Its answer comes after the close was read.
+    client.list();
+    held.send_call(1, &[&file]);
+    assert_eq!(held.refused(), OVER);
+    assert_eq!(Tool::hello(&server.endpoint, &server.token).refused(), OVER);
+    assert!(alive(pid));
+    drop(holder);
+    client.exit_code(id);
+}
+
 /// The spec's "Continued": a server of the same name and another token.
 #[test]
 fn a_continued_session_names_the_same_server_with_a_new_token() {

@@ -64,7 +64,7 @@
 //!   connection's, memory only, and ends at its detach or the session's next
 //!   replay. A thread's fetch reads its own log.
 //! - **Adopting:** the holder's checkpoint is kept until its tail comes;
-//!   then [`checkpoint::adopt`] rebuilds the session and the tail is fed
+//!   then [`checkpoint::adopt_with`] rebuilds the session and the tail is fed
 //!   as stdout. A session that exited while no core ran gets its exit once
 //!   its stderr tail follows the tail.
 //! - **Ending** (change `agents-session-recovery`, decisions 5 and 6): an
@@ -2115,7 +2115,7 @@ impl<L: EventLoop> Core<L> {
     }
 
     /// An adopted agent session's tail came after its checkpoint: the
-    /// session is rebuilt ([`checkpoint::adopt`], under `catch_unwind`),
+    /// session is rebuilt ([`checkpoint::adopt_with`], under `catch_unwind`),
     /// what that did is applied, and the tail is fed as stdout.
     pub(super) fn agent_adopted(&mut self, id: SessionId, truncated: bool, tail: &[u8]) {
         let now = Instant::now();
@@ -2130,7 +2130,7 @@ impl<L: EventLoop> Core<L> {
             return;
         };
         let adopted = panic::catch_unwind(AssertUnwindSafe(|| {
-            checkpoint::adopt(stored, truncated, &cwd, VERSION, platform::DIRECTORY_STYLE, now)
+            checkpoint::adopt_with(stored, truncated, &cwd, VERSION, platform::DIRECTORY_STYLE, now, || self.offer.supply(now))
         }));
         let (acp, stepped) = match adopted {
             Ok(adopted) => {
@@ -2207,7 +2207,7 @@ impl<L: EventLoop> Core<L> {
     /// its new agent there under its own id, with its meta (the new command
     /// in it) in the `SPAWN_PIPES`. Its state is stored right after, so a
     /// core that adopts the agent before its `SPAWNED` continues the
-    /// conversation ([`checkpoint::adopt`](crate::acp::checkpoint::adopt)).
+    /// conversation ([`checkpoint::adopt_with`](crate::acp::checkpoint::adopt_with)).
     /// Nothing for a session that isn't a waiting restart.
     pub(super) fn send_restart(&mut self, holder: Token, id: SessionId) {
         let Some(session) = self.sessions.get_mut(&id) else {
