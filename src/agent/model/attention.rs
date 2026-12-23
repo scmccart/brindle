@@ -119,7 +119,7 @@ const NOTICE_COMMAND: usize = 200;
 /// `agents-permission-command`): the request's `title`, then the command it
 /// doesn't hold, on one line with its breaks as `↵`, and the directory that
 /// isn't the session's. Nothing in it hides or reorders the rest
-/// ([`asked::spell_out`]).
+/// ([`asked::written_out`]).
 fn asked_line(title: &str, request: &asked::Request) -> String {
     let mut line = asked::written_out(title);
     match &request.says {

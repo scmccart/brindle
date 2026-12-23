@@ -2,12 +2,14 @@
 //! `agents-permission-command`), under one rule: **the row shows the
 //! command and every field of the request's own raw input. A field is left
 //! out only when its key and its value are both already drawn, exactly, in
-//! a part Brindle made. If in doubt, it shows**, and twice is fine.
+//! a part Brindle made. If in doubt, it shows**, and twice is fine. Drawn
+//! means whole: not cut by a width or for `Show all`, nor written out in
+//! other words.
 //!
 //! The row, its accessible text, the dump and the notification all read
-//! [`request`]. Everything it draws is written out ([`spell_out`],
-//! [`written_out`]), so nothing hides, turns or pads away what runs; what a
-//! copy button copies stays the agent's.
+//! [`request`]. Every piece of the agent's text in a pending request goes
+//! through the one [`written_out`], so nothing hides, turns or pads away
+//! what runs; what a copy button copies stays the agent's.
 //!
 //! Pure: values in, values out (`fcis R1`).
 
@@ -220,10 +222,14 @@ struct Drawn<'a> {
 }
 
 impl Drawn<'_> {
-    /// Whether field `key` holding `value` is drawn, exactly: the key by
-    /// the part's own kind, the value by comparing it. Every key that isn't
-    /// here shows.
+    /// Whether field `key` holding `value` is drawn whole: the key by the
+    /// part's own kind, the value by comparing it. Every key that isn't
+    /// here shows, a path among them, since a diff's header is cut to its
+    /// width; so does a value that is written out in other words.
     fn holds(&self, key: &str, value: &str) -> bool {
+        if written_out(value) != value {
+            return false;
+        }
         match key {
             "command" | "CommandLine" => self.command.is_some_and(|command| !command.cut && command.text == value),
             "cwd" => self.command.and_then(|command| command.cwd.as_ref()).is_some_and(|cwd| cwd.path == value),
@@ -231,7 +237,6 @@ impl Drawn<'_> {
                 ToolItem::Text { text, cut } => !cut && text == value && reads_as_written(value),
                 ToolItem::Diff(_) | ToolItem::Output(_) => false,
             }),
-            "file_path" | "path" | "Path" => self.diffs().any(|change| change.path == value),
             "old_string" | "Target" => self.diffs().any(|change| {
                 draws_side(change, value, |line| matches!(line, DiffLine::Context(_) | DiffLine::Removed(_)))
             }),
@@ -317,31 +322,16 @@ fn fields_text(fields: &serde_json::Map<String, serde_json::Value>) -> String {
     lines.join("\n")
 }
 
-/// `text` with every character that draws blank or turns the text round it
-/// ([`draws_blank`]) written as its code point (`⟨U+202E⟩`), but an
-/// ordinary space, a tab, and a line break.
-pub fn spell_out(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        let plain = matches!(c, ' ' | '\t' | '\n') || (c == '\r' && chars.peek() == Some(&'\n'));
-        if plain || !draws_blank(c) {
-            out.push(c);
-        } else {
-            out.push_str(&format!("\u{27e8}U+{:04X}\u{27e9}", u32::from(c)));
-        }
-    }
-    out
-}
-
 /// The longest run of blank characters, and the most blank lines in a row,
 /// drawn as they are: longer ones could push what follows out of view.
 const MOST_BLANKS: usize = 80;
 const MOST_EMPTY_LINES: usize = 3;
 
-/// `text` as a request draws a command, a title, a directory or a raw
-/// input: [`spell_out`], with each longer run of blank characters or lines
-/// written as its length (`⟨500 spaces⟩`, `⟨60 empty lines⟩`).
+/// `text` as a pending request draws any of the agent's: every character
+/// that draws blank or turns the text round it ([`draws_blank`]) as its code
+/// point (`⟨U+202E⟩`), but an ordinary space, a tab, and a line break, and
+/// each longer run of blank characters or lines as its length (`⟨500
+/// spaces⟩`, `⟨60 empty lines⟩`). What it wrote out, it leaves alone.
 pub fn written_out(text: &str) -> String {
     let mut lines: Vec<String> = Vec::new();
     let mut empty: Vec<&str> = Vec::new();
@@ -352,22 +342,30 @@ pub fn written_out(text: &str) -> String {
         }
         lines.extend(empty.drain(..).map(line_out));
     }
-    for line in text.split('\n') {
+    // Every line but the last ends in a line break, which a `\r` before it
+    // is part of.
+    let (broken, last) = text.rsplit_once('\n').map_or((None, text), |(broken, last)| (Some(broken), last));
+    let last = std::iter::once((last, ""));
+    let broken = broken.into_iter().flat_map(|broken| broken.split('\n')).map(|line| match line.strip_suffix('\r') {
+        Some(line) => (line, "\r"),
+        None => (line, ""),
+    });
+    for (line, end) in broken.chain(last) {
         if line.chars().all(draws_blank) {
             empty.push(line);
         } else {
             flush(&mut empty, &mut lines);
-            lines.push(line_out(line));
+            lines.push(line_out(line) + end);
         }
     }
     flush(&mut empty, &mut lines);
     lines.join("\n")
 }
 
-/// One line of [`written_out`].
+/// One line of [`written_out`], without its line break.
 fn line_out(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
-    let mut rest = line.strip_suffix('\r').unwrap_or(line);
+    let mut rest = line;
     while let Some(first) = rest.chars().next() {
         let blank = draws_blank(first);
         let end = rest.find(|c| draws_blank(c) != blank).unwrap_or(rest.len());
@@ -377,7 +375,13 @@ fn line_out(line: &str) -> String {
             let what = if run.chars().all(|c| c == ' ') { "spaces" } else { "blank characters" };
             out.push_str(&format!("\u{27e8}{count} {what}\u{27e9}"));
         } else {
-            out.push_str(&spell_out(run));
+            for c in run.chars() {
+                if blank && !matches!(c, ' ' | '\t') {
+                    out.push_str(&format!("\u{27e8}U+{:04X}\u{27e9}", u32::from(c)));
+                } else {
+                    out.push(c);
+                }
+            }
         }
         rest = after;
     }
@@ -385,13 +389,13 @@ fn line_out(line: &str) -> String {
 }
 
 /// `part` of a call whose content is `content` as its request draws it:
-/// [`spelled`], and a text with something to spell out as plain text, since
+/// [`spelled`], and a text with something to write out as plain text, since
 /// its Markdown would draw it as it is.
 pub fn spelled_text(part: DetailPart, content: &[ToolItem]) -> DetailPart {
     if let DetailPart::Text { item } = part
         && let Some(ToolItem::Text { text, .. }) = content.get(item)
     {
-        let shown = spell_out(text);
+        let shown = written_out(text);
         if shown != *text {
             return DetailPart::Report { item, code: Code::drawn_as(Some("text".into()), text.clone(), shown) };
         }
@@ -399,17 +403,15 @@ pub fn spelled_text(part: DetailPart, content: &[ToolItem]) -> DetailPart {
     spelled(part)
 }
 
-/// `part` with everything it draws spelled out. What its copy button copies
+/// `part` with everything it draws written out. What its copy button copies
 /// stays the agent's: an item's from the entry, a code's own text.
 pub fn spelled(part: DetailPart) -> DetailPart {
-    let word = |text: SharedString| SharedString::from(spell_out(&text));
-    let spell = |code: Code, draw: fn(&str) -> String| {
-        Code::drawn_as(code.label().cloned().map(word), code.copy_text(), draw(code.shown()))
-    };
+    let word = |text: SharedString| SharedString::from(written_out(&text));
+    let spell = |code: Code| Code::drawn_as(code.label().cloned().map(word), code.copy_text(), written_out(code.shown()));
     match part {
-        DetailPart::Title { code } => DetailPart::Title { code: spell(code, written_out) },
-        DetailPart::Report { item, code } => DetailPart::Report { item, code: spell(code, spell_out) },
-        DetailPart::Raw { which, code } => DetailPart::Raw { which, code: spell(code, written_out) },
+        DetailPart::Title { code } => DetailPart::Title { code: spell(code) },
+        DetailPart::Report { item, code } => DetailPart::Report { item, code: spell(code) },
+        DetailPart::Raw { which, code } => DetailPart::Raw { which, code: spell(code) },
         DetailPart::Diff { item, head, rows, more } => DetailPart::Diff {
             item,
             head: DiffHead { op: word(head.op), path: word(head.path), from: head.from.map(word) },
@@ -418,7 +420,7 @@ pub fn spelled(part: DetailPart) -> DetailPart {
         },
         DetailPart::Output { item, head, code, more } => {
             let head = OutputHead { command: head.command.map(word), exit: head.exit.map(word), label: word(head.label) };
-            DetailPart::Output { item, head, code: spell(code, spell_out), more }
+            DetailPart::Output { item, head, code: spell(code), more }
         }
         DetailPart::Locations { lines } => DetailPart::Locations { lines: lines.iter().cloned().map(word).collect() },
         // A text's is `spelled_text`'s; a mark is written out as it is made.
@@ -441,6 +443,27 @@ pub fn spoken<'a>(parts: impl IntoIterator<Item = &'a DetailPart>) -> Option<Str
         }
     }
     (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// Every text `parts` draw but a Markdown text's, for the tests.
+#[cfg(test)]
+pub fn texts(parts: &[DetailPart]) -> Vec<String> {
+    let label = |code: &Code| code.label().map(ToString::to_string).into_iter();
+    parts
+        .iter()
+        .flat_map(|part| match part {
+            DetailPart::Title { code } | DetailPart::Report { code, .. } | DetailPart::Raw { code, .. } => {
+                label(code).chain([code.shown().to_string()]).collect::<Vec<_>>()
+            }
+            DetailPart::Output { code, head, .. } => label(code).chain([code.shown().to_string(), head.label.to_string()]).collect(),
+            DetailPart::Diff { head, rows, .. } => {
+                [head.path.to_string()].into_iter().chain(rows.iter().map(|row| row.text.to_string())).collect()
+            }
+            DetailPart::Locations { lines } => lines.iter().map(ToString::to_string).collect(),
+            DetailPart::Mark { text } => vec![text.to_string()],
+            DetailPart::Text { .. } => Vec::new(),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -569,12 +592,20 @@ mod tests {
             shown(&request("Edit a", Some(&Asked { run: None, input: Some(input.into()) }), Some(&edit)).parts)
         };
         let change = || vec![diff("/w/a", &["-apple", "+pear"])];
-        assert_eq!(edit(r#"{"file_path": "/w/a", "old_string": "apple", "new_string": "pear\n"}"#, change()), ["diff"]);
+        assert_eq!(edit(r#"{"old_string": "apple", "new_string": "pear\n"}"#, change()), ["diff"]);
+        // A diff's header is cut to its width, so a path shows whole.
+        assert_eq!(edit(r#"{"file_path": "/w/a", "new_string": "pear"}"#, change()), ["diff", "input: file_path: /w/a"]);
+        // Blanks folded in the diff's rows aren't its text.
+        let padded = format!("a{}b", " ".repeat(200));
+        assert_eq!(
+            edit(&format!(r#"{{"content": "{padded}"}}"#), vec![diff("/w/a", &[&format!("+{padded}")])]),
+            ["diff", "input: content: a⟨200 spaces⟩b"]
+        );
         assert_eq!(
             edit(r#"{"file_path": "/w/b", "old_string": "apples", "new_string": "pear", "to": "/w/a"}"#, change()),
             ["diff", "input: file_path: /w/b\nold_string: apples\nto: /w/a"]
         );
-        assert_eq!(edit(r#"{"command": "rm -rf x", "file_path": "/w/a"}"#, change()), ["diff", "input: command: rm -rf x"]);
+        assert_eq!(edit(r#"{"command": "rm -rf x", "file_path": "/w/a"}"#, change()), ["diff", "input: command: rm -rf x\nfile_path: /w/a"]);
         // A diff with more to show doesn't draw its new text.
         let long: Vec<String> = (0..DETAIL_LINES + 1).map(|n| format!("+{n}")).collect();
         let lines: Vec<&str> = long.iter().map(String::as_str).collect();
@@ -639,6 +670,7 @@ mod tests {
             ("a\u{2800}b\u{3164}", "a⟨U+2800⟩b⟨U+3164⟩"),
             ("a\rb\u{7f}\u{1b}[8m", "a⟨U+000D⟩b⟨U+007F⟩⟨U+001B⟩[8m"),
             ("a\n\n\n\n    b\tשלום\n", "a\n\n\n\n    b\tשלום\n"),
+            ("a\r\nb\r", "a\r\nb⟨U+000D⟩"),
         ] {
             assert_eq!(written_out(text), out);
             assert_eq!(written_out(out), out, "what is written out stays");
@@ -729,17 +761,26 @@ mod tests {
     }
 
     fn random_item(rng: &mut Rng) -> ToolItem {
-        let line = |rng: &mut Rng, sign: &str| format!("{sign}{}", rng.pick(&["ls", "rm -rf x", "/w", "a\u{202e}b"]));
+        let line = |rng: &mut Rng, sign: &str| format!("{sign}{}", rng.pick(&["ls", "rm -rf x", "/w", "a\u{202e}b", VALUES[15]]));
         match rng.below(4) {
-            0 => diff(rng.pick(&["/w/a", "/w"]), &[&line(rng, "-"), &line(rng, "+")]),
+            0 => {
+                // Now and then longer than the row draws.
+                let more = if rng.below(4) == 0 { DETAIL_LINES } else { 0 };
+                let mut lines = vec![line(rng, "-"), line(rng, "+")];
+                lines.extend((0..more).map(|_| line(rng, "+")));
+                diff(rng.pick(&["/w/a", "/w"]), &lines.iter().map(String::as_str).collect::<Vec<_>>())
+            }
             1 => ToolItem::Output(Output { text: rng.pick(&VALUES).into(), ..Output::default() }),
             _ => text(rng.pick(&VALUES)),
         }
     }
 
     /// Whether `field: value` can be found in what the row titled `title`
-    /// draws: in a raw input's part, with its key; or as the whole of the
-    /// part its key names. Its own reading of the row, not the code's.
+    /// draws: in a raw input's part, with its key, written out; or letter
+    /// for letter and whole in the part its key names. A diff's header and a
+    /// code block's label are cut to their width, and a diff with more
+    /// behind `Show all` isn't whole, so none of them counts. Its own
+    /// reading of the row, not the code's.
     fn found(key: &str, value: &serde_json::Value, title: &str, parts: &[DetailPart], call: &Entry) -> bool {
         let raw = parts.iter().any(|part| {
             let DetailPart::Raw { which: Raw::Input, code } = part else { return false };
@@ -756,25 +797,25 @@ mod tests {
         let trimmed = |text: &str| text.trim_matches([' ', '\n']).to_string();
         let mut drawn = parts.iter().map(|part| match (key, part) {
             ("command" | "CommandLine", DetailPart::Title { code }) => {
-                code.label().is_some_and(|label| label == "command") && code.copy_text() == value && *code.shown() == Code::new(None, written_out(value)).shown().clone()
+                code.label().is_some_and(|label| label == "command") && code.shown().as_ref() == value.strip_suffix('\n').unwrap_or(value)
             }
             ("cwd", DetailPart::Mark { text }) => {
-                *text == format!("In {}", written_out(value)) || *text == format!("In {}, the session's directory", written_out(value))
+                *text == format!("In {value}") || *text == format!("In {value}, the session's directory")
             }
             ("description", DetailPart::Text { item }) => {
                 let Some(ToolItem::Text { text, .. }) = content.get(*item) else { return false };
                 let blocks = markdown::render_whole(text);
                 matches!(&blocks[..], [only] if matches!(&*only.block, RichBlock::Paragraph(line) if line.text() == value))
             }
-            ("file_path" | "path" | "Path", DetailPart::Diff { head, .. }) => head.path == spell_out(value),
             ("old_string" | "Target" | "new_string" | "content" | "Replacement" | "Content", DetailPart::Diff { rows, more: false, .. }) => {
                 let other = if matches!(key, "old_string" | "Target") { tool::Sign::Added } else { tool::Sign::Removed };
                 let side: Vec<&str> = rows.iter().filter(|row| row.variant != other).map(|row| row.text.as_ref()).collect();
-                side.join("\n") == spell_out(value.strip_suffix('\n').unwrap_or(value))
+                side.join("\n") == value.strip_suffix('\n').unwrap_or(value)
             }
             _ => false,
         });
-        raw || drawn.any(|drawn| drawn) || (matches!(key, "command" | "CommandLine") && trimmed(title) == trimmed(value))
+        let titled = matches!(key, "command" | "CommandLine") && trimmed(title) == trimmed(value) && written_out(title) == title;
+        raw || drawn.any(|drawn| drawn) || titled
     }
 
     /// The rule itself, as the spec words it: whatever the title, the
@@ -818,6 +859,14 @@ mod tests {
                 }
                 let held = call(kind, rng.pick(&VALUES), items.clone(), now.as_deref());
                 let parts = request(title, Some(&asks), Some(&held)).parts;
+                for text in texts(&parts) {
+                    assert_eq!(written_out(&text), text, "drawn as it was sent");
+                }
+                for (item, content) in items.iter().enumerate() {
+                    let ToolItem::Text { text, .. } = content else { continue };
+                    let markdown = parts.contains(&DetailPart::Text { item });
+                    assert!(!markdown || written_out(text) == *text, "{text:?} is drawn as Markdown");
+                }
                 for input in asks.input.iter().chain(&now) {
                     let read = serde_json::from_str::<serde_json::Value>(input);
                     match &read {

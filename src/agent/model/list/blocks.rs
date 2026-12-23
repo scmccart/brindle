@@ -599,7 +599,7 @@ pub(in crate::agent::model) fn blocks_of(id: EntryId, entry: &Entry, rendered: &
             parameters: draw.parameters,
             spoken: asked::spoken(draw.detail.iter().map(|shown| &shown.part)).map(Into::into),
             description: if outcome.is_none() {
-                permission_description(description.as_deref().map(asked::written_out).as_deref(), draw.call_summary.as_ref())
+                permission_description(description.as_deref(), draw.call_summary.as_ref()).map(|words| asked::written_out(&words).into())
             } else {
                 None
             },
@@ -947,13 +947,13 @@ impl ChatList {
             .map(tool::review_words)
             .or_else(|| tool::summary(held))
             .or_else(|| super::super::attention::kind_word(*kind).map(SharedString::from));
-        // A pending request's `Show all` opens it: spelled out as the
+        // A pending request's `Show all` opens it: written out as the
         // request is (`agents-permission-command`).
-        let (title, parts) = if self.facts.shown_by_permission(entry) {
+        let (title, description, parts) = if self.facts.shown_by_permission(entry) {
             let parts = tool::sheet_detail(held).into_iter().map(|part| asked::spelled_text(part, content)).collect();
-            (asked::written_out(title), parts)
+            (asked::written_out(title), description.map(|words| asked::written_out(&words).into()), parts)
         } else {
-            (title.clone(), tool::sheet_detail(held))
+            (title.clone(), description, tool::sheet_detail(held))
         };
         Some(ToolSheet {
             title: title.into(),
@@ -2519,6 +2519,61 @@ mod tests {
         zone.feed(&[out(2, 0, "it writes\n", None)]);
         assert!(matches!(own(&zone.model, 3), BlockBody::Permission { says: Says::Shown, .. }));
         assert_drawn_afresh(&zone.model);
+    }
+
+    /// Every text a pending request's block holds is written out: its title,
+    /// reason with its call's summary, buttons, directory, parts and spoken
+    /// text, and its call's sheet, as added and as its output grows.
+    #[test]
+    fn every_text_of_a_pending_request_is_written_out() {
+        let bad = format!("a\u{202e}b\u{2800}{}c", " ".repeat(200));
+        let good = "a\u{27e8}U+202E\u{27e9}b\u{27e8}201 blank characters\u{27e9}c";
+        let mut change = diff_item(&bad);
+        if let ToolItem::Diff(change) = &mut change {
+            change.hunks[0].lines = vec![crate::agent::transcript::DiffLine::Added(bad.clone())];
+        }
+        let ended = Some(Exit::Signal { name: bad.clone() });
+        let mut called = in_progress("c1", vec![change, output_item(Some(&bad), &bad, None), ToolItem::Text { text: bad.clone(), cut: false }]);
+        if let Entry::Tool { title, locations, input, .. } = &mut called {
+            *title = bad.clone();
+            *locations = vec![Location { path: bad.clone(), line: None }];
+            *input = Some(serde_json::json!({ "command": bad, "to": bad }).to_string());
+        }
+        let Entry::Permission { call, outcome, mut options, .. } = named_permission("c1") else { unreachable!() };
+        options[0].name = bad.clone();
+        let cwd = Some(AskedDir { path: bad.clone(), session: false });
+        let run = Some(AskedRun::Command(AskedCommand { text: format!("{bad}!"), cwd, cut: false }));
+        let ask = Entry::Permission {
+            call,
+            title: bad.clone(),
+            description: Some(bad.clone()),
+            asks: Some(Asked { run, input: None }),
+            options,
+            outcome,
+        };
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, called)]);
+        zone.feed(&[turn(TurnState::Blocked), added(3, ask)]);
+        for grown in [None, Some(out(2, 1, &format!("\n{bad}"), None)), Some(out(2, 1, "", ended))] {
+            zone.feed(grown.as_slice());
+            assert_drawn_afresh(&zone.model);
+            let BlockBody::Permission { title, description, options, directory, spoken, detail, .. } = own(&zone.model, 3).clone() else {
+                panic!()
+            };
+            let sheet = zone.model.tool_sheet(EntryId(2)).expect("a sheet");
+            let words = [Some(title), description, directory, spoken, Some(sheet.title), sheet.description].into_iter().flatten();
+            let mut drawn: Vec<String> = words.chain(options.into_iter().map(|option| option.name)).map(|words| words.to_string()).collect();
+            for parts in [&detail[..], &sheet.parts[..]] {
+                let parts: Vec<DetailPart> = parts.iter().map(|shown| shown.part.clone()).collect();
+                assert!(!parts.iter().any(|part| matches!(part, DetailPart::Text { .. })), "its Markdown would draw it as it is");
+                drawn.extend(asked::texts(&parts));
+            }
+            assert!(drawn.len() > 20, "{drawn:?}");
+            for drawn in drawn {
+                assert_eq!(asked::written_out(&drawn), drawn);
+            }
+            assert!(format!("{detail:?}").contains(good));
+        }
     }
 
     /// Decision 15: a restored page whose first entry is the permission's

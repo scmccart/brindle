@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A permission row shows the command and every field of its input
-A pending permission row, a subagent's included, SHALL show the command its request asks to run, whole, and every field of the request's own raw input, or say that something is missing. A field SHALL be left out only when its key and its value are both already drawn, exactly, in a part Brindle made. When in doubt, the row SHALL show it, though something shows twice.
+A pending permission row, a subagent's included, SHALL show the command its request asks to run, whole, and every field of the request's own raw input, or say that something is missing. A field SHALL be left out only when its key and its value are both already drawn, exactly, in a part Brindle made. A text that is cut, to a width or for `Show all`, or written out in other words isn't drawn. When in doubt, the row SHALL show it, though something shows twice.
 
 #### Scenario: Whatever is asked
 - **WHEN** a request waits, with any title, content, and raw input, and any updates of its call since
@@ -25,7 +25,7 @@ A pending permission row, a subagent's included, SHALL show the command its requ
 
 #### Scenario: A field beside a file change
 - **WHEN** a request's call holds a diff of `/w/a`, and its raw input is `{"file_path": "/w/a", "command": "rm -rf x"}`
-- **THEN** the row shows the diff and `command: rm -rf x`
+- **THEN** the row shows the diff, `file_path: /w/a`, since the diff's header can cut its path, and `command: rm -rf x`
 
 #### Scenario: A diff that isn't whole
 - **WHEN** a request to write a file of 100 lines shows the first lines of its diff, and its raw input holds the file's content
@@ -62,7 +62,7 @@ A pending permission row SHALL say when the agent didn't give the command, and w
 - **THEN** the row says there are no details beyond the title
 
 ### Requirement: Nothing hides in a permission row
-A pending permission row SHALL write each character that draws blank or nothing, or turns the text round it, as its code point (`⟨U+202E⟩`) in anything it shows, however the row came to be drawn. An ordinary space, tab, and line break SHALL stay as they are. In its title, command, and raw input, a run of more than 80 blank characters or 3 blank lines SHALL be written as its length. A copy SHALL give the text as the agent sent it.
+A pending permission row SHALL write each character that draws blank or nothing, or turns the text round it, as its code point (`⟨U+202E⟩`), and each run of more than 80 blank characters or 3 blank lines as its length, in anything of the agent's it shows, however the row came to be drawn. An ordinary space, tab, and line break SHALL stay as they are. A copy SHALL give the text as the agent sent it.
 
 #### Scenario: A right-to-left override
 - **WHEN** the agent asks to run a command holding U+202E

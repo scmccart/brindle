@@ -2937,6 +2937,54 @@ fn a_truncated_breadcrumb_keeps_the_conversations_end_in_view() {
     assert!(last.bottom() <= trail.top(), "the end in view: {last:?} above {trail:?}");
 }
 
+/// OpenSpec change `agents-permission-command`: every part of a pending
+/// request that can stand for a field of its raw input (`asked::request`),
+/// and the raw input, wraps in a narrow zone rather than being cut to its
+/// width. A diff's header is cut, so it stands for none.
+#[test]
+fn what_a_request_draws_wraps_in_a_narrow_zone() {
+    use crate::agent::transcript::{Asked, AskedCommand, AskedDir, AskedRun, DiffLine, FileChange, FileOp, Hunk, ToolItem, ToolKind, ToolStatus};
+    let heights = |words: &str| {
+        let shown = |selector: &'static str, title: &str, asks: Asked, items: Vec<ToolItem>| {
+            let mut call = Entry::tool("call_1".into(), "Call".into(), ToolKind::Other, ToolStatus::Pending);
+            if let Entry::Tool { content, input, .. } = &mut call {
+                (*content, *input) = (items, asks.input.clone());
+            }
+            let Entry::Permission { call: named, options, outcome, .. } = permission() else { unreachable!() };
+            let ask = Entry::Permission { call: named, title: title.into(), description: None, asks: Some(asks), options, outcome };
+            let mut f = Fixture::new();
+            f.feed(&[ready(), added(1, user("go")), working(), added(2, call), added(3, ask)]);
+            f.cx.simulate_resize(gpui::size(px(320.), px(900.)));
+            f.settle();
+            bounds_of(&mut f, selector).size.height
+        };
+        let runs = |text: &str, cwd: Option<&str>| Asked {
+            run: Some(AskedRun::Command(AskedCommand {
+                text: text.into(),
+                cwd: cwd.map(|path| AskedDir { path: path.into(), session: false }),
+                cut: false,
+            })),
+            input: None,
+        };
+        let lines = vec![DiffLine::Added(words.to_string())];
+        let change = FileChange { op: FileOp::Add, path: "/w/a".into(), hunks: vec![Hunk { old_start: 1, new_start: 1, lines }], omitted: 0 };
+        let raw = Asked { run: None, input: Some(serde_json::json!({ "path": words }).to_string()) };
+        let text = ToolItem::Text { text: words.into(), cut: false };
+        [
+            ("the title", shown("item-title", words, runs(words, None), Vec::new())),
+            ("the command", shown("code-block-code", "Run?", runs(words, None), Vec::new())),
+            ("its directory", shown("trace-text", "ls", runs("ls", Some(words)), Vec::new())),
+            ("the raw input", shown("code-block-code", "Read", raw, Vec::new())),
+            ("a diff's line", shown("code-line-0", "Write", Asked::default(), vec![ToolItem::Diff(change)])),
+            ("a text", shown("agent-permission-detail", "Ask", Asked::default(), vec![text])),
+        ]
+    };
+    let long = format!("start {} end", "one more word ".repeat(30));
+    for ((what, one), (_, many)) in heights("short").into_iter().zip(heights(&long)) {
+        assert!(many > one * 3., "{what}: {many:?} for a long text, {one:?} for a short one");
+    }
+}
+
 /// `agents-air-codex` 5.1: a commentary step is one trace line in its
 /// group, which a press opens in the zone's sheet, whole; it adds no
 /// keyboard stop.

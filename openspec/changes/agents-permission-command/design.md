@@ -49,9 +49,10 @@ The field is optional and left out when unset, so every existing transcript enco
 | `command`, `CommandLine` | the command's part, or the title when, trimmed, it is the command |
 | `cwd` | the directory's line |
 | `description` | the call's text, when Markdown draws it letter for letter |
-| `file_path`, `path`, `Path` | a diff's header |
 | `old_string`, `Target` | a diff's old side, when the whole diff is drawn |
 | `new_string`, `content`, `Replacement`, `Content` | a diff's new side, when the whole diff is drawn |
+
+Drawn means whole. A diff's header and a code block's label are cut to their width, so neither stands for anything, and a path always shows in the raw input. A diff with more behind `Show all` doesn't either, nor does any part whose text had to be written out in other words. A window test holds that the parts in the table wrap.
 
 No title but the command itself stands for it: the agent words every other one (`Cancel instead of running rm -rf x`), and a template with backticks is ambiguous for a command that holds one.
 
@@ -63,7 +64,7 @@ The rule is guarded by a property test over random titles, contents, raw inputs,
 
 `brindle_transcript::draws_blank` is the one predicate for a character that draws blank, draws nothing, or turns the text round it: Unicode's `White_Space`, `Default_Ignorable_Code_Point`, `Bidi_Control`, `Cc`, and `Cf`, with the braille blank U+2800. A test checks it over every code point against the `regex` crate's Unicode tables.
 
-`asked::spell_out` writes each as its code point (`⟨U+202E⟩`), but an ordinary space, tab, and line break, in everything a pending request draws: its title, reason, option names, and every part, with the call's sheet that `Show all` opens and the parts a growing output redraws. A Markdown text that holds one is drawn as plain text. The server already turns C0 and C1 controls into U+FFFD in a command. In a title, command, directory, or raw input, `asked::written_out` also writes a run of more than 80 blank characters or 3 blank lines as its length.
+`asked::written_out` is the one function that every text of a pending request goes through. It writes each as its code point (`⟨U+202E⟩`), but an ordinary space, tab, and line break, and a run of more than 80 blank characters or 3 blank lines as its length. That is so in everything a pending request draws: its title, reason, option names, and every part, with the call's sheet that `Show all` opens and the parts a growing output redraws. A Markdown text that holds one is drawn as plain text. The server already turns C0 and C1 controls into U+FFFD in a command.
 
 A copy button gives the text as sent (`brindle_ui::Code::drawn_as`). The notification is one line, so it writes a line break as `↵`.
 
