@@ -11,21 +11,27 @@ use std::collections::VecDeque;
 
 use brindle_transcript::{
     Event, ItemStatus, MAX_PATH, MAX_PLAN_ITEMS, NoticeLevel, NoticeWeight, PLAN_ITEM_TEXT, PLAN_TEXT,
-    PLANS_LIMIT, Plan, PlanBody, PlanItem, Priority, Thread, ThreadId, chunks, clean,
+    PLANS_LIMIT, Plan, PlanBody, PlanItem, Priority, Thread, ThreadId, ToolStatus, chunks, clean,
 };
 
-use crate::acp::forms::PlanChange;
+use crate::acp::forms::{Patch, PlanChange, Update};
 use crate::acp::limits::{CHILD_PLANS_LIMIT, MAX_PLAN_FILES, MAX_PLAN_ID, MAX_PLAN_NAME, MAX_UNPLACED_PLANS};
 
 use super::terminals::absolute;
-use super::text::cut_at;
+use super::text::{bound, cut_at};
 use super::{Moment, Phase, Refused, Replay, ReplayEnd, Step};
 
 impl Step<'_> {
     /// A plan the agent sent or removed.
     pub(super) fn plan_change(&mut self, change: PlanChange) {
         match change {
-            PlanChange::Set { plan, unreadable } => self.agent_plan(plan, unreadable),
+            PlanChange::Set { plan, unreadable } => {
+                // An ACP plan wins over the steps (`agents-antigravity-steps`).
+                if plan.id != STEPS_PLAN {
+                    self.agent_removed_plan(STEPS_PLAN);
+                }
+                self.agent_plan(plan, unreadable);
+            }
             PlanChange::Append { id, text } => self.agent_appended(id, &text),
             PlanChange::Removed { id } => self.agent_removed_plan(&id),
             PlanChange::Unreadable { what } => {
@@ -285,6 +291,12 @@ impl Step<'_> {
                 if plan.id.len() > MAX_PLAN_ID || plan.id.chars().any(char::is_control) {
                     return;
                 }
+                if plan.id != STEPS_PLAN && log.transcript.plan(STEPS_PLAN).is_some() {
+                    self.emit_in(child, Event::PlanRemoved { id: STEPS_PLAN.to_owned() });
+                }
+                let Some(log) = self.log(child) else {
+                    return;
+                };
                 let (plan, _) = bounded(plan);
                 if log.transcript.plan(&plan.id) == Some(&plan) {
                     return;
@@ -344,6 +356,66 @@ impl Step<'_> {
         }
     }
 
+    /// Antigravity's `update_steps` call `call` in `thread`'s log, whose
+    /// whole list the decoder read as `steps` (OpenSpec change
+    /// `agents-antigravity-steps`): the plan [`STEPS_PLAN`] set to it, as
+    /// an ACP plan is (so bounds, the dismissed record, checkpoints and
+    /// the dump are the same), or removed when the list is empty. Answers
+    /// whether the plan took the call, so the caller leaves its row out;
+    /// it didn't when:
+    /// - the agent isn't Antigravity (the name it gave `initialize`, which
+    ///   the checkpoint keeps);
+    /// - the call failed;
+    /// - the log holds or has dismissed a plan the agent sent as an ACP
+    ///   plan, which wins (and an ACP plan that comes later takes the
+    ///   steps' plan away, in [`Step::plan_change`]);
+    /// - the call already has a row, which a permission request made: the
+    ///   plan is set all the same, and the row goes on as any call's.
+    ///
+    /// Applied during a muted replay as any plan is, so a replay ends with
+    /// the last list.
+    pub(super) fn steps_update(&mut self, thread: Thread, update: &Update) -> bool {
+        let (call, failed, steps) = if let Update::ToolCall(call) = update {
+            (&call.call, call.status == ToolStatus::Failed, &call.detail.steps)
+        } else if let Update::ToolChanged(change) = update {
+            (&change.call, change.status == Patch::Set(ToolStatus::Failed), &change.detail.steps)
+        } else {
+            return false;
+        };
+        match steps {
+            Some(steps) => self.steps_call(thread, call, failed, steps),
+            None => false,
+        }
+    }
+
+    fn steps_call(&mut self, thread: Thread, call: &str, failed: bool, steps: &[PlanItem]) -> bool {
+        if failed || self.s.usage.agent != ANTIGRAVITY {
+            return false;
+        }
+        let acp = self.log(thread).is_some_and(|log| log.transcript.plans().iter().any(|plan| plan.id != STEPS_PLAN))
+            || (thread == Thread::Main && self.s.dismissed.keys().any(|id| id != STEPS_PLAN));
+        if acp || self.log(thread).is_none() {
+            return false;
+        }
+        let change = if steps.is_empty() {
+            PlanChange::Removed { id: STEPS_PLAN.to_owned() }
+        } else {
+            PlanChange::Set {
+                plan: Plan {
+                    id: STEPS_PLAN.to_owned(),
+                    body: PlanBody::Items { items: steps.to_vec(), omitted: 0 },
+                },
+                unreadable: 0,
+            }
+        };
+        let row = self.tool(thread, &bound(clean(call))).is_some();
+        match thread {
+            Thread::Main => self.plan_change(change),
+            Thread::Child(child) => self.child_plan(child, change),
+        }
+        !row
+    }
+
     /// Whether the agent replays a conversation whose updates aren't
     /// shown: its plans still apply (decision 11), its notices don't.
     fn muted(&self) -> bool {
@@ -357,6 +429,13 @@ impl Step<'_> {
         )
     }
 }
+
+/// The id of the plan Antigravity's `update_steps` keeps, which no ACP
+/// plan of its own sends (`agents-antigravity-steps`).
+pub(super) const STEPS_PLAN: &str = "antigravity-steps";
+
+/// The name Antigravity gives `initialize` as `agentInfo.name`.
+const ANTIGRAVITY: &str = "Antigravity ACP Server";
 
 /// How many bytes a plan takes of [`PLANS_LIMIT`]: its `Plan` event,
 /// encoded.
@@ -1054,6 +1133,188 @@ mod tests {
         let out = agent.feed(&delta("p1", "\n2. Fix it."));
         assert_eq!(shape(&out.events), ["plan appended"]);
         assert_eq!(markdown_text(&agent, "p1"), Some(("1. Read it.\n2. Fix it.".into(), false)));
+    }
+
+    // --- Antigravity's `update_steps` (`agents-antigravity-steps`) --------
+
+    fn step(title: &str, status: &str) -> Value {
+        json!({"title": title, "status": status})
+    }
+
+    /// An `update_steps` call as Antigravity sends it, with the whole list.
+    fn steps(kind: &str, call: &str, status: &str, list: Value) -> String {
+        update(json!({"sessionUpdate": kind, "toolCallId": call, "name": "update_steps", "args": {"steps": list},
+            "status": status, "kind": "other", "title": "Run update_steps", "rawInput": {"steps": list}}))
+    }
+
+    fn two() -> Value {
+        json!([step("Read it", "in_progress"), step("Fix it", "pending")])
+    }
+
+    fn rows(agent: &Agent) -> Vec<String> {
+        agent
+            .s
+            .transcript()
+            .entries()
+            .filter_map(|(_, entry)| match entry {
+                Entry::Tool { title, status, .. } => Some(format!("{title} {status:?}")),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn texts(agent: &Agent, id: &str) -> Vec<(String, ItemStatus)> {
+        match agent.s.transcript().plan(id).map(|plan| &plan.body) {
+            Some(PlanBody::Items { items, .. }) => items.iter().map(|item| (item.text.clone(), item.status.clone())).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn update_steps_is_the_plan_whole_each_time_and_has_no_row() {
+        let mut agent = Agent::antigravity();
+        let out = agent.feed(&steps("tool_call", "c1", "in_progress", two()));
+        assert_eq!(shape(&out.events), ["plan"]);
+        assert_eq!(
+            texts(&agent, STEPS_PLAN),
+            [("Read it".into(), ItemStatus::InProgress), ("Fix it".into(), ItemStatus::Pending)]
+        );
+        // The same list again as the call's update changes nothing.
+        let out = agent.feed(&steps("tool_call_update", "c1", "completed", two()));
+        assert!(out.events.is_empty(), "{:?}", shape(&out.events));
+        // A newer call replaces the list as a whole.
+        let newer = json!([step("Read it", "done"), step("Fix it", "in_progress"), step("Run it", "pending")]);
+        let out = agent.feed(&steps("tool_call", "c2", "in_progress", newer));
+        assert_eq!(shape(&out.events), ["plan"]);
+        assert_eq!(texts(&agent, STEPS_PLAN).len(), 3);
+        assert_eq!(texts(&agent, STEPS_PLAN)[0].1, ItemStatus::Completed);
+        assert_eq!(ids(&agent), [STEPS_PLAN]);
+        assert!(rows(&agent).is_empty(), "{:?}", rows(&agent));
+    }
+
+    #[test]
+    fn an_empty_list_clears_the_plan() {
+        let mut agent = Agent::antigravity();
+        agent.feed(&steps("tool_call", "c1", "in_progress", two()));
+        let out = agent.feed(&steps("tool_call", "c2", "in_progress", json!([])));
+        assert_eq!(shape(&out.events), ["plan removed"]);
+        assert!(ids(&agent).is_empty() && rows(&agent).is_empty());
+        // And again with none held: nothing.
+        assert!(agent.feed(&steps("tool_call", "c3", "in_progress", json!([]))).events.is_empty());
+    }
+
+    #[test]
+    fn a_call_that_differs_stays_a_row_and_the_plan_stays_as_it_was() {
+        let mut agent = Agent::antigravity();
+        agent.feed(&steps("tool_call", "c1", "in_progress", two()));
+        let held = agent.s.transcript().plans().to_vec();
+        let odd: [Value; 6] = [
+            json!([step("A", "blocked")]),
+            json!([step("", "done")]),
+            json!([{"status": "done"}]),
+            json!([step("A", "done"), 3]),
+            json!("A"),
+            json!(null),
+        ];
+        for (n, list) in odd.into_iter().enumerate() {
+            agent.feed(&steps("tool_call", &format!("odd{n}"), "in_progress", list));
+        }
+        // A call without the list, one by another name, and a failed one.
+        agent.feed(&update(json!({"sessionUpdate": "tool_call", "toolCallId": "none", "name": "update_steps",
+            "status": "in_progress", "kind": "other", "title": "Run update_steps"})));
+        agent.feed(&update(json!({"sessionUpdate": "tool_call", "toolCallId": "named", "name": "other_tool",
+            "status": "in_progress", "kind": "other", "title": "Run update_steps",
+            "rawInput": {"steps": [step("A", "done")]}})));
+        agent.feed(&steps("tool_call", "failed", "failed", json!([step("A", "done")])));
+        assert_eq!(agent.s.transcript().plans(), held);
+        assert_eq!(rows(&agent).len(), 9, "{:?}", rows(&agent));
+    }
+
+    #[test]
+    fn another_agents_update_steps_is_an_ordinary_tool_call() {
+        let mut agent = Agent::ready();
+        let out = agent.feed(&steps("tool_call", "c1", "in_progress", two()));
+        assert!(!shape(&out.events).contains(&"plan".to_owned()));
+        assert!(agent.s.transcript().plans().is_empty());
+        assert_eq!(rows(&agent), ["Run update_steps InProgress"]);
+    }
+
+    #[test]
+    fn a_permission_request_for_it_shows_as_usual_and_its_row_goes_on() {
+        let mut agent = Agent::antigravity();
+        agent.turn("go");
+        let out = agent.feed(&permission(json!(7), "c1", &ALLOW_REJECT));
+        assert!(!out.events.is_empty());
+        agent.feed(&steps("tool_call", "c1", "in_progress", two()));
+        agent.feed(&steps("tool_call_update", "c1", "completed", two()));
+        // The plan is set; the row the request made is the call's, as any.
+        assert_eq!(texts(&agent, STEPS_PLAN).len(), 2);
+        assert_eq!(rows(&agent), ["Run update_steps Completed"]);
+    }
+
+    #[test]
+    fn an_acp_plan_wins_over_the_steps() {
+        let mut agent = Agent::antigravity();
+        agent.feed(&steps("tool_call", "c1", "in_progress", two()));
+        // An ACP plan that comes later takes the steps' plan away.
+        let out = agent.feed(&unnamed(&three()));
+        assert!(out.events.contains(&Event::PlanRemoved { id: STEPS_PLAN.into() }), "{:?}", shape(&out.events));
+        assert_eq!(ids(&agent), [""]);
+        // And while it is held, the steps are ordinary rows.
+        let out = agent.feed(&steps("tool_call", "c2", "in_progress", two()));
+        assert!(out.events.iter().all(|event| !matches!(event, Event::Plan { .. })), "{:?}", shape(&out.events));
+        assert_eq!(ids(&agent), [""]);
+        assert_eq!(rows(&agent), ["Run update_steps InProgress"]);
+        // The same when the ACP plan was dismissed: its record still wins.
+        agent.cmd(Command::DismissPlan { plan: None });
+        agent.feed(&steps("tool_call", "c3", "in_progress", two()));
+        assert!(agent.s.transcript().plans().is_empty());
+    }
+
+    #[test]
+    fn a_dismissed_steps_plan_stays_away_until_the_list_changes() {
+        let mut agent = Agent::antigravity();
+        agent.feed(&steps("tool_call", "c1", "in_progress", two()));
+        agent.cmd(Command::DismissPlan { plan: Some(STEPS_PLAN.into()) });
+        assert!(agent.feed(&steps("tool_call", "c2", "in_progress", two())).events.is_empty());
+        let out = agent.feed(&steps("tool_call", "c3", "in_progress", json!([step("Read it", "done")])));
+        assert_eq!(shape(&out.events), ["plan"]);
+        assert!(agent.s.dismissed.is_empty());
+    }
+
+    #[test]
+    fn the_steps_plan_survives_a_core_restart_and_is_replaced_after_it() {
+        let mut agent = Agent::antigravity();
+        agent.feed(&steps("tool_call", "c1", "in_progress", two()));
+        assert_eq!(agent.round_trip(), agent.s);
+        agent.s = agent.round_trip();
+        assert_eq!(texts(&agent, STEPS_PLAN).len(), 2);
+        // The agent's name came back with it, so the next list is the plan.
+        let newer = json!([step("Read it", "done")]);
+        let out = agent.feed(&steps("tool_call", "c2", "in_progress", newer));
+        assert_eq!(shape(&out.events), ["plan"]);
+        assert_eq!(texts(&agent, STEPS_PLAN), [("Read it".into(), ItemStatus::Completed)]);
+        assert!(rows(&agent).is_empty());
+    }
+
+    #[test]
+    fn a_muted_replay_ends_with_the_last_list_and_leaves_the_rows_out() {
+        let mut agent = Agent::ended();
+        let id = agent.restart();
+        agent.feed(&result(
+            id,
+            json!({"protocolVersion": 1, "agentCapabilities": load_only(),
+                   "agentInfo": {"name": "Antigravity ACP Server", "version": "1.5.17"}}),
+        ));
+        agent.feed(&steps("tool_call", "c1", "in_progress", two()));
+        agent.feed(&steps("tool_call_update", "c1", "completed", two()));
+        agent.feed(&steps("tool_call", "c2", "in_progress", json!([step("Read it", "done"), step("Fix it", "done")])));
+        assert_eq!(texts(&agent, STEPS_PLAN).len(), 2);
+        assert_eq!(texts(&agent, STEPS_PLAN)[1].1, ItemStatus::Completed);
+        let out = agent.feed(&result(id + 1, json!(null)));
+        assert!(shape(&out.events).contains(&"agent ready".to_owned()), "{:?}", shape(&out.events));
+        assert_eq!(ids(&agent), [STEPS_PLAN]);
+        assert!(rows(&agent).is_empty(), "{:?}", rows(&agent));
     }
 
     #[test]

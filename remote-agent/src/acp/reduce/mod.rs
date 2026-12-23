@@ -2652,6 +2652,12 @@ impl Step<'_> {
             | Update::Unreadable { .. }
             | Update::Ignored { .. }) => update,
         };
+        // Antigravity's `update_steps` is the plan, muted replay or not
+        // (`agents-antigravity-steps`), and then has no row of its own.
+        if self.steps_update(Thread::Main, &update) {
+            self.mute();
+            return;
+        }
         if self.mute() {
             // A muted replay's subagent adds no record: the kept log holds
             // the live ones, under other ids (`agents-air-background-work`,
@@ -4763,8 +4769,10 @@ mod tests {
     /// in a worktree of that commit, by replaying each capture as
     /// `replay_before` does and writing each event's `to_value()` as a JSON
     /// line; it is never regenerated, so a difference is a change in what
-    /// these agents' sessions show.
-    const BEFORE_AIR: [(&str, &[u8], &str); 88] = [
+    /// these agents' sessions show. Antigravity's `plan-multistep-advertised`
+    /// capture is no longer here: its `update_steps` calls are a plan now
+    /// (`agents-antigravity-steps`), which `PLAN_CAPTURES` pins.
+    const BEFORE_AIR: [(&str, &[u8], &str); 87] = [
         before!("agy-1.5.17-attach-embedded"),
         before!("agy-1.5.17-attach-link-at-appdata"),
         before!("agy-1.5.17-attach-link-at-home"),
@@ -4784,7 +4792,6 @@ mod tests {
         before!("antigravity-1.5.16-trusted-workspace"),
         before!("antigravity-1.5.17-client-terminal"),
         before!("antigravity-1.5.17-option-restore"),
-        before!("antigravity-1.5.17-plan-multistep-advertised"),
         before!("claude-0.113.0-attach-link-at-appdata"),
         before!("claude-0.113.0-attach-link-at-home"),
         before!("claude-0.113.0-attach-link-perm-acceptEdits-at-appdata"),
@@ -5100,11 +5107,13 @@ mod tests {
     /// `clientCapabilities.plan`; the plans the session holds at its end,
     /// as `ID DONE/TOTAL`; and how many `Plan` events the reducer sent.
     const PLAN_CAPTURES: [(&str, &[u8], &[&str], usize); 9] = [
+        // Antigravity sends no ACP plan: its `update_steps` calls are the
+        // plan (`agents-antigravity-steps`), four lists each sent twice.
         (
             "antigravity-1.5.17-plan-multistep-advertised",
             include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.17-plan-multistep-advertised.log"),
-            &[],
-            0,
+            &["antigravity-steps 3/3"],
+            4,
         ),
         (
             "claude-agent-acp-0.113.0-plan-multistep",
@@ -5174,7 +5183,8 @@ mod tests {
     /// `agents-plans` 2.5: each agent's plans from the captures. No agent
     /// sends a plan unprompted; Claude and Copilot keep a task list as one
     /// whole-list plan, which ends with every item completed; Codex sends
-    /// none, and Antigravity's own `update_steps` is a tool call. An update
+    /// none, and Antigravity's own `update_steps` is a tool call that
+    /// the reducer makes its plan (`agents-antigravity-steps`). An update
     /// the same as the plan held sends no event, so Claude's repeats leave
     /// the log as it was (and with no change, nothing for a client to draw
     /// again) and the turn ends as captured.
@@ -5200,6 +5210,10 @@ mod tests {
                 })
                 .collect();
             assert_eq!(plans, expected, "{name}");
+            assert!(
+                !agent.s.transcript.entries().any(|(_, entry)| matches!(entry, Entry::Tool { title, .. } if title == "Run update_steps")),
+                "{name}: the plan took the calls, so no row is left"
+            );
             let sent = agent.events.iter().filter(|event| matches!(event, Event::Plan { .. })).count();
             assert_eq!(sent, events, "{name}: one event per plan that changed");
             assert!(

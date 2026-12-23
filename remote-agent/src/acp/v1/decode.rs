@@ -1868,7 +1868,7 @@ fn content(block: acp::ContentBlock) -> Content {
 /// The fields of a tool call read by hand (design decision 3): taken out
 /// before the crate decodes the rest, so one bad item never costs the
 /// update.
-const BY_HAND: [&str; 5] = ["content", "locations", "rawInput", "rawOutput", "_meta"];
+const BY_HAND: [&str; 6] = ["content", "locations", "rawInput", "rawOutput", "_meta", "name"];
 
 /// The update without [`BY_HAND`]'s fields, and those fields.
 fn split(mut rest: Value) -> (Value, Map<String, Value>) {
@@ -1950,6 +1950,7 @@ fn tool_detail(mut taken: Map<String, Value>) -> ToolDetail {
     let input = taken.remove("rawInput");
     detail.plan_file = input.as_ref().and_then(air::plan_file);
     detail.command = input.as_ref().map_or(InputCommand::Absent, command);
+    detail.steps = update_steps(taken.remove("name").as_ref(), input.as_ref());
     detail.input = raw(input);
     detail.result = raw(taken.remove("rawOutput"));
     if let Some(meta) = taken.get("_meta") {
@@ -2015,6 +2016,34 @@ fn command(input: &Value) -> InputCommand {
 /// `rawInput`). One that was a string, or was cut, no longer reads.
 pub fn command_in(input: &str) -> InputCommand {
     serde_json::from_str(input).map_or(InputCommand::Unnamed, |input| command(&input))
+}
+
+/// Antigravity's `update_steps` (OpenSpec change
+/// `agents-antigravity-steps`, decision 1), read by structure: the call's
+/// own `name` is `update_steps` and `rawInput.steps` is a list in which
+/// every item has a title that is a string with something in it and a
+/// status of `pending`, `in_progress` or `done`. The whole list, empty
+/// included. Anything else, one odd item too, is `None`, so the call stays
+/// an ordinary tool call; the call's title is never read.
+fn update_steps(name: Option<&Value>, input: Option<&Value>) -> Option<Vec<PlanItem>> {
+    if name?.as_str()? != "update_steps" {
+        return None;
+    }
+    input?
+        .get("steps")?
+        .as_array()?
+        .iter()
+        .map(|step| {
+            let title = step.get("title")?.as_str().filter(|title| !title.trim().is_empty())?;
+            let status = match step.get("status")?.as_str()? {
+                "pending" => ItemStatus::Pending,
+                "in_progress" => ItemStatus::InProgress,
+                "done" => ItemStatus::Completed,
+                _ => return None,
+            };
+            Some(PlanItem { text: title.to_owned(), status, priority: Priority::Medium })
+        })
+        .collect()
 }
 
 /// One content item, through the crate's `ToolCallContent`; an item of a
@@ -4207,6 +4236,92 @@ pub(crate) mod tests {
         PlanItem { text: text.into(), status, priority: Priority::Medium }
     }
 
+    // `agents-antigravity-steps` 1.
+
+    /// The steps `update_steps`-shaped `update` carries, as the decoder reads them.
+    fn steps_of(update: Value) -> Option<Vec<PlanItem>> {
+        let params = json!({"sessionId": "s1", "update": update});
+        match session_update(params).expect("decodes").update {
+            Update::ToolCall(call) => call.detail.steps,
+            Update::ToolChanged(change) => change.detail.steps,
+            other => panic!("not a tool call: {other:?}"),
+        }
+    }
+
+    fn steps_call(name: Value, steps: Value) -> Value {
+        json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "name": name, "kind": "other",
+            "title": "Run update_steps", "status": "in_progress", "rawInput": {"steps": steps}})
+    }
+
+    #[test]
+    fn an_update_steps_call_reads_its_whole_list_by_structure() {
+        let steps = json!([
+            {"status": "in_progress", "title": "Read it"},
+            {"status": "pending", "title": "Fix it"},
+            {"status": "done", "title": "Run it"},
+        ]);
+        let want = Some(vec![
+            medium("Read it", ItemStatus::InProgress),
+            medium("Fix it", ItemStatus::Pending),
+            medium("Run it", ItemStatus::Completed),
+        ]);
+        assert_eq!(steps_of(steps_call(json!("update_steps"), steps.clone())), want);
+        let mut update = steps_call(json!("update_steps"), steps);
+        update["sessionUpdate"] = json!("tool_call_update");
+        assert_eq!(steps_of(update), want);
+        assert_eq!(steps_of(steps_call(json!("update_steps"), json!([]))), Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_call_that_differs_in_any_way_has_no_steps() {
+        let good = json!([{"status": "done", "title": "A"}]);
+        // Not the name, however its title reads.
+        assert_eq!(steps_of(steps_call(json!("update_step"), good.clone())), None);
+        assert_eq!(steps_of(steps_call(json!(3), good.clone())), None);
+        let mut titled = steps_call(json!("update_steps"), good.clone());
+        titled.as_object_mut().unwrap().remove("name");
+        assert_eq!(steps_of(titled), None);
+        let mut other_title = steps_call(json!("read_file"), good);
+        other_title["title"] = json!("Run update_steps");
+        assert_eq!(steps_of(other_title), None);
+        for odd in [
+            json!([{"status": "blocked", "title": "A"}]),
+            json!([{"status": "done", "title": "A"}, {"status": "Done", "title": "B"}]),
+            json!([{"status": "done"}]),
+            json!([{"status": "done", "title": ""}]),
+            json!([{"status": "done", "title": "  "}]),
+            json!([{"status": "done", "title": 4}]),
+            json!([{"title": "A"}]),
+            json!(["A"]),
+            json!({"status": "done", "title": "A"}),
+            json!("A"),
+            json!(null),
+        ] {
+            assert_eq!(steps_of(steps_call(json!("update_steps"), odd.clone())), None, "{odd}");
+        }
+        let mut none = steps_call(json!("update_steps"), json!([]));
+        none.as_object_mut().unwrap().remove("rawInput");
+        assert_eq!(steps_of(none), None);
+    }
+
+    #[test]
+    fn every_update_steps_call_of_the_capture_reads() {
+        let log = include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.17-plan-multistep-advertised.log");
+        let mut read = Vec::new();
+        for decoded in decode_capture(log).1 {
+            match decoded {
+                Ok(Decoded::Update(Update::ToolCall(call))) if call.title == "Run update_steps" => read.push(call.detail.steps),
+                Ok(Decoded::Update(Update::ToolChanged(change))) if change.title == Patch::Set("Run update_steps".into()) => {
+                    read.push(change.detail.steps);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(read.len(), 8);
+        assert!(read.iter().all(|steps| steps.as_ref().is_some_and(|steps| !steps.is_empty())), "{read:?}");
+        assert_eq!(read[0].as_ref().map(Vec::len), Some(3));
+    }
+
     // agents-plans 2.1.
 
     #[test]
@@ -6228,6 +6343,7 @@ pub(crate) mod tests {
                 backgrounded: false,
                 parent: None,
                 plan_file: None,
+                steps: None,
             },
         }
     }
