@@ -47,6 +47,9 @@ mod tables;
 /// (OpenSpec change `agents-code-highlighting`, tasks 4.1 to 4.4).
 mod highlight;
 
+/// What highlighting costs and holds, by counts (same change).
+mod highlight_bounds;
+
 /// The copy button of every place the zone draws code (same change).
 mod code_copy;
 

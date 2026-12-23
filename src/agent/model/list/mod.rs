@@ -95,6 +95,21 @@ pub(super) struct ChatList {
     /// Taken by [`ChatList::hold_whole`], kept in step as copies are
     /// applied.
     whole: Option<(EntryId, SharedString)>,
+    /// Which session's log the entries are of ([`LogCount`]).
+    log: LogCount,
+}
+
+/// How many sessions' logs a list has held (OpenSpec change
+/// `agents-code-highlighting`): another session's entries take the same
+/// numbers (`agents-client-state-fixes`, decision 9), so what is kept by an
+/// entry's number outside the list is of one log. A replay of the same
+/// session, and a clear, whose numbers carry on, are the same log.
+#[derive(Debug, Clone, Copy, Default)]
+struct LogCount {
+    logs: u64,
+    /// A new session began, and its first entries have not come: the ones
+    /// held are still the old log's.
+    due: bool,
 }
 
 /// What the list reads of the rest of the zone as it draws: the session's

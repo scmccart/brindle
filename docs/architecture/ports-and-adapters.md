@@ -44,6 +44,7 @@ use crate::server::platform::{Loop, Source, Listener, Pty};
 | local environment variable name case sensitivity (`LOCAL_ENV_IGNORES_CASE`) | `src/session_env/platform.rs` |
 | the primary selection | `src/primary.rs` |
 | showing the pointer a frame sets at once, not at the mouse's next move | `src/cursor.rs` |
+| the processor time a thread has used, for a highlight job's clock | `src/agent/highlight/clock.rs` |
 | desktop notifications and window activation | `src/notify/{dbus,toast,activation}.rs` |
 | launcher registration | `src/desktop.rs` |
 | opening links | `src/links.rs` |

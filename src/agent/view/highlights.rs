@@ -14,17 +14,22 @@
 //!   [`Highlighting::lights`] and the like, which clone a finished highlight.
 //!   Code is drawn plain until its job comes back, so height never changes.
 //! - **One job at a time in the whole app**, whatever the zones: a regular
-//!   expression engine in C cannot be interrupted, and a hostile fence can
-//!   hold it for seconds, so the [`Highlighter`] global hands out one turn.
-//!   Each job is at most 64 KiB, and the zone that ends one asks again at the
-//!   back of the line, so every zone, and every key a zone shows, gets its
-//!   turn; a zone showing its code goes before one that does not. The turn
-//!   is held until the job ends, whether or not its zone is still there,
-//!   because the job cannot be stopped; a job that has not started when its
-//!   zone closes is dropped, and a zone that closes while it waits is
-//!   skipped.
+//!   expression engine in C cannot be interrupted inside a line, and a zone
+//!   may hold any number of hostile fences, so the [`Highlighter`] global
+//!   hands out one turn. Each job ends between two lines after a quarter of
+//!   a second, and the zone that ends one asks again at the back of the line,
+//!   so every zone, and every key a zone shows, gets its turn. A zone that
+//!   closes stops its job between two lines and leaves the line; the turn is
+//!   held until the job ends, whether or not its zone is still there.
 //! - **A job is made at its turn** from the text as it is then, so a text
 //!   that moved on while the zone waited is never tokenized as it was.
+//! - **What is shown** is worked out from the items in view of the
+//!   conversation that shows ([`InView`]) and the sheet, after a scroll and
+//!   after a splice: code that appears in a block already in view is shown
+//!   too.
+//! - **A redraw is handed a bounded number of spans** (`highlight::drawn`),
+//!   and only the rows of a file change whose highlight a job changed are
+//!   built again.
 //!
 //! Without the [`Highlighter`] global (a test window that does not
 //! highlight) nothing is asked for and every block draws plain.
@@ -37,18 +42,24 @@ use brindle_ui::CodeHighlight;
 use gpui::{App, EntityId, Global};
 
 use super::*;
-use crate::agent::highlight::cache::{CodeKey, Finished, HighlightCache, List, State, Want};
+use crate::agent::highlight::cache::{Clock, CodeKey, Finished, HighlightCache, List, Side, State, Want};
+use crate::agent::highlight::clock::ThreadClock;
+use crate::agent::highlight::drawn::Drawn;
 use crate::agent::highlight::engine::Grammars;
 use crate::agent::highlight::language::{Language, language_for_fence, language_for_path};
 use crate::agent::highlight::turns::{Asked, Turns};
 use crate::agent::model::{DiffSlot, CodeSlot, Splice, block_slots, diff_items, part_slots, touched_blocks};
-use crate::agent::transcript::AttachmentId;
+use crate::agent::transcript::{AttachmentId, FileChange};
+
+/// Starts a job's clock, on the thread that runs the job.
+type StartClock = fn() -> Box<dyn Clock>;
 
 /// The app's one highlighting state, set in `main.rs` before a window opens
 /// (`ports R11`): the grammars (decoded by the first job, on the background
 /// executor) and the turn every zone's job waits for.
 pub struct Highlighter {
     grammars: Grammars,
+    clock: StartClock,
     turns: Turns<EntityId>,
     /// The zones in line for the turn, to be woken when it is theirs.
     wake: HashMap<EntityId, WeakEntity<AgentView>>,
@@ -71,8 +82,14 @@ impl Global for Highlighter {}
 
 impl Highlighter {
     pub fn new() -> Self {
+        Self::with_clock(|| Box::new(ThreadClock::start()))
+    }
+
+    /// One whose jobs run by the clock `clock` starts, as a test sets it.
+    pub fn with_clock(clock: StartClock) -> Self {
         Self {
             grammars: Grammars::new(),
+            clock,
             turns: Turns::new(),
             wake: HashMap::new(),
             #[cfg(test)]
@@ -110,7 +127,7 @@ impl Highlighter {
     }
 
     /// A zone that is closing leaves the line for the turn (one that holds it
-    /// keeps it until its job ends, which cannot be stopped sooner).
+    /// keeps it until its job ends, at the end of the line it is on).
     pub fn leave(&mut self, zone: EntityId) {
         self.turns.withdraw(zone);
         self.wake.remove(&zone);
@@ -160,35 +177,87 @@ enum Turn {
     Running,
 }
 
-/// A file change shown whole, with the highlight of each of its rows.
-type DiffLights = (DiffSlot, Arc<[Option<CodeHighlight>]>);
+/// A file change's item in a log.
+type DiffId = (List, EntryId, usize);
+
+/// A file change shown, whole.
+struct DiffLights {
+    slot: DiffSlot,
+    /// The highlight of each of its rows, kept so a draw clones one `Arc`.
+    rows: Arc<[Option<CodeHighlight>]>,
+    /// How many spans the rows have.
+    spans: usize,
+}
+
+/// The items in view of each of the zone's two conversations, as their
+/// scrollers last said: refreshed by a frame that changed them, and read
+/// again after a splice, which may change what is at the same place.
+#[derive(Debug, Default)]
+struct InView {
+    main: Range<usize>,
+    subagent: Range<usize>,
+}
+
+impl InView {
+    fn of(&mut self, which: Which) -> &mut Range<usize> {
+        match which {
+            Which::Main => &mut self.main,
+            Which::Subagent => &mut self.subagent,
+        }
+    }
+}
 
 /// What a zone has highlighted and what it still shows of it.
 pub(super) struct Highlighting {
     cache: HighlightCache,
-    /// The file changes shown, whole, with the highlight of each of their
-    /// rows (`rows`, kept so a draw clones one `Arc`).
-    diffs: HashMap<(List, EntryId, usize), DiffLights>,
-    /// The keys of the blocks in view, and of the sheet's parts and open
-    /// attachment: what a job takes first.
-    in_view: HashSet<CodeKey>,
+    /// Which session's log the keys are of (`ChatModel::log`).
+    log: u64,
+    /// The file changes the sheet or a pending request shows.
+    diffs: HashMap<DiffId, DiffLights>,
+    in_view: InView,
+    /// The keys of the sheet's parts and of the open attachment. With those
+    /// of the blocks in view they are what a job takes first.
     sheet: HashSet<CodeKey>,
     /// The open attachment's key and the length of its text when it was last
     /// noted.
     attached: Option<(AttachmentId, usize)>,
     turn: Turn,
+    /// What the redraw under way has been handed.
+    drawn: RefCell<Drawn>,
+    /// How many rows of file changes were built.
+    #[cfg(test)]
+    rows_rebuilt: usize,
 }
 
 impl Highlighting {
     pub(super) fn new() -> Self {
         Self {
             cache: HighlightCache::new(),
+            log: 0,
             diffs: HashMap::new(),
-            in_view: HashSet::new(),
+            in_view: InView::default(),
             sheet: HashSet::new(),
             attached: None,
             turn: Turn::Idle,
+            drawn: RefCell::default(),
+            #[cfg(test)]
+            rows_rebuilt: 0,
         }
+    }
+
+    /// A redraw of the zone begins.
+    pub(super) fn begin_draw(&mut self) {
+        self.drawn = RefCell::default();
+    }
+
+    /// Another session's entries took the zone's place: nothing held by an
+    /// entry's number is theirs.
+    fn start_over(&mut self, log: u64) {
+        self.log = log;
+        self.cache.start_over();
+        self.diffs.clear();
+        self.sheet.clear();
+        self.attached = None;
     }
 
     /// The zone is closing: its job that is out ends between two lines, and
@@ -200,43 +269,55 @@ impl Highlighting {
     /// What the zone shows now: texts to highlight, and file changes (each
     /// as its sides' texts). Nothing is started.
     fn note(&mut self, mut slots: Vec<CodeSlot>, diffs: Vec<DiffSlot>) {
-        let ids: Vec<_> = diffs.iter().map(|diff| (diff.list, diff.entry, diff.item)).collect();
-        for diff in diffs {
-            slots.extend(diff.slots());
-            self.diffs.insert((diff.list, diff.entry, diff.item), (diff, Arc::from([])));
+        let mut moved = Vec::new();
+        for slot in diffs {
+            slots.extend(slot.slots());
+            let id = (slot.list, slot.entry, slot.item);
+            // A change noted again as it was keeps its rows.
+            if self.diffs.get(&id).is_none_or(|held| held.slot != slot) {
+                self.diffs.insert(id, DiffLights { slot, rows: Arc::from([]), spans: 0 });
+                moved.push(id);
+            }
         }
         let wants: Vec<Want> = slots.iter().map(|slot| Want { key: slot.key, language: slot.language, text: &slot.text }).collect();
         self.cache.note(&wants);
+        self.rebuild_rows(moved);
+    }
+
+    /// The rows' highlights of the file changes `ids`.
+    fn rebuild_rows(&mut self, ids: impl IntoIterator<Item = DiffId>) {
         for id in ids {
-            self.rebuild_rows(Some(id));
-        }
-    }
-
-    /// The rows' highlights of one file change, or of all of them.
-    fn rebuild_rows(&mut self, only: Option<(List, EntryId, usize)>) {
-        let cache = &self.cache;
-        for (id, (diff, rows)) in &mut self.diffs {
-            if only.is_some_and(|only| only != *id) {
-                continue;
+            let Some(held) = self.diffs.get_mut(&id) else { continue };
+            held.rows = held.slot.rows(|key, text| self.cache.get(key, text)).into();
+            held.spans = held.rows.iter().flatten().map(|row| row.spans().len()).sum();
+            #[cfg(test)]
+            {
+                self.rows_rebuilt += held.rows.len();
             }
-            *rows = diff.rows(|key, text| cache.get(key, text)).into();
         }
     }
 
-    /// A job's result: whether anything drawn changed. What the cache would
-    /// start next is not started: the next job is made at the zone's turn.
+    /// A job's result: whether anything drawn changed. The next job is made
+    /// at the zone's turn.
     fn settle(&mut self, finished: Finished) -> bool {
         let changed = self.cache.settle(finished);
-        if changed {
-            self.rebuild_rows(None);
-        }
-        changed
+        let diffs: HashSet<DiffId> = changed.iter().filter_map(diff_of).collect();
+        self.rebuild_rows(diffs);
+        !changed.is_empty()
     }
 
-    /// Tells the cache which keys are shown.
-    fn show(&mut self) {
-        let shown: HashSet<CodeKey> = self.in_view.union(&self.sheet).copied().collect();
-        self.cache.show(&shown);
+    /// Whether `key` has been noted: the cache holds it, or the file change
+    /// it is of is held (a change the cache has no room for is not taken
+    /// apart again with every splice).
+    fn noted(&self, key: &CodeKey) -> bool {
+        self.cache.holds(key) || diff_of(key).is_some_and(|id| self.diffs.contains_key(&id))
+    }
+
+    /// The highlight of `text` under `key`, unless this redraw has all the
+    /// spans it is handed.
+    fn light(&self, key: &CodeKey, text: &str) -> Option<CodeHighlight> {
+        let light = self.cache.get(key, text)?;
+        self.drawn.borrow_mut().take(*key, light.spans().len()).then_some(light)
     }
 
     /// The highlight of each code block of a response, in its order: `None`
@@ -245,7 +326,15 @@ impl Highlighting {
         if self.cache.is_empty() || slots.iter().all(Option::is_none) {
             return None;
         }
-        Some(slots.iter().map(|slot| slot.as_ref().and_then(|slot| self.cache.get(&slot.key, &slot.text))).collect())
+        Some(slots.iter().map(|slot| slot.as_ref().and_then(|slot| self.light(&slot.key, &slot.text))).collect())
+    }
+
+    /// The highlight of each row of the file change `id`, from its first.
+    fn rows(&self, id: DiffId) -> Option<Arc<[Option<CodeHighlight>]>> {
+        let held = self.diffs.get(&id).filter(|held| !held.rows.is_empty())?;
+        let (list, entry, item) = id;
+        let whole = CodeKey::Diff { list, entry, item, hunk: 0, side: Side::Old };
+        self.drawn.borrow_mut().take(whole, held.spans).then(|| held.rows.clone())
     }
 
     /// How far `key`'s highlight of `text` has got (the dump's `state=`).
@@ -274,25 +363,109 @@ pub(super) enum PartLights {
     Diff(Arc<[Option<CodeHighlight>]>),
 }
 
-/// The list a conversation `which` is, as a key names it.
-fn list_of(which: Which) -> List {
+/// The list a conversation `which` is, as a key names it: `None` for the
+/// shown subagent's while none shows.
+fn list_of(model: &ChatModel, which: Which) -> Option<List> {
     match which {
-        Which::Main => List::Main,
-        Which::Subagent => List::Subagent,
+        Which::Main => Some(List::Main),
+        Which::Subagent => model.shown().thread().map(List::Subagent),
     }
+}
+
+/// The file change `key` is a side of.
+fn diff_of(key: &CodeKey) -> Option<DiffId> {
+    match key {
+        CodeKey::Diff { list, entry, item, .. } => Some((*list, *entry, *item)),
+        CodeKey::Message { .. } | CodeKey::Nested { .. } | CodeKey::ToolText { .. } | CodeKey::Attachment { .. } => None,
+    }
+}
+
+/// Item `item` of `entry` of `list`, a file change, whole.
+fn change_of(model: &ChatModel, (list, entry, item): DiffId) -> Option<&FileChange> {
+    match list {
+        List::Main => model.tool_change_of(Which::Main, entry, item),
+        List::Subagent(_) => model.tool_change_of(Which::Subagent, entry, item),
+        List::Ask(thread) => model.ask_change(thread, entry, item),
+    }
+}
+
+/// The blocks at `range` of the items of conversation `which` (clamped to
+/// those there are), each with the list its code is named in: the list's own
+/// blocks, then, in the main conversation, the subagents' requests.
+fn blocks_at(model: &ChatModel, which: Which, range: Range<usize>) -> Vec<(List, &Block)> {
+    let blocks = model.blocks_of(which);
+    let clamp = |range: Range<usize>, len: usize| range.start.min(len)..range.end.min(len);
+    let list = list_of(model, which);
+    let own = list.into_iter().flat_map(|list| blocks.get(clamp(range.clone(), blocks.len())).unwrap_or_default().iter().map(move |block| (list, block)));
+    let asks = match which {
+        Which::Main => model.ask_rows(),
+        Which::Subagent => &[],
+    };
+    let after = range.start.saturating_sub(blocks.len())..range.end.saturating_sub(blocks.len());
+    let asks = asks.get(clamp(after, asks.len())).unwrap_or_default();
+    own.chain(asks.iter().map(|row| (List::Ask(row.thread), &row.block))).collect()
+}
+
+/// A pending request's detail parts: none for any other block.
+fn detail_of(block: &Block) -> &[ShownPart] {
+    match &block.body {
+        BlockBody::Permission { detail, .. } => detail,
+        BlockBody::AgentPart { .. }
+        | BlockBody::Thought { .. }
+        | BlockBody::UserText { .. }
+        | BlockBody::Tool { .. }
+        | BlockBody::Notice { .. }
+        | BlockBody::Question { .. }
+        | BlockBody::Failure { .. }
+        | BlockBody::Compaction { .. }
+        | BlockBody::Relayed { .. }
+        | BlockBody::Commentary { .. }
+        | BlockBody::Steps { .. } => &[],
+    }
+}
+
+/// The texts `blocks` draw: their own fences', and their detail parts'.
+fn slots_in(blocks: &[(List, &Block)]) -> Vec<CodeSlot> {
+    let of = |(list, block): &(List, &Block)| {
+        let parts = detail_of(block).iter().flat_map(|shown| part_slots(*list, shown));
+        block_slots(*list, block).into_iter().chain(parts).flatten().collect::<Vec<_>>()
+    };
+    blocks.iter().flat_map(of).collect()
+}
+
+/// The file changes `blocks` draw.
+fn diffs_in(blocks: &[(List, &Block)]) -> HashSet<DiffId> {
+    blocks.iter().flat_map(|(list, block)| diff_items(detail_of(block)).into_iter().map(|(entry, item)| (*list, entry, item))).collect()
+}
+
+/// The slots of the file changes `ids`, each of a language.
+fn diff_slots(model: &ChatModel, ids: impl IntoIterator<Item = DiffId>) -> Vec<DiffSlot> {
+    ids.into_iter().filter_map(|id| DiffSlot::new(id.0, id.1, id.2, change_of(model, id)?)).collect()
 }
 
 impl AgentView {
     /// The highlights `block` is drawn with: nothing for a block that has no
     /// code, or none highlighted yet.
-    pub(super) fn block_lights(&self, which: Which, block: &Block) -> BlockLights {
-        let list = list_of(which);
+    pub(super) fn block_lights(&self, which: Which, block: &Block, cx: &App) -> BlockLights {
+        match list_of(self.agent.read(cx).model(), which) {
+            Some(list) => self.lights_in(list, block),
+            None => BlockLights::default(),
+        }
+    }
+
+    /// The highlights each part of a subagent's request in the main
+    /// conversation is drawn with, in their order.
+    pub(super) fn ask_lights(&self, row: &AskRow) -> Vec<PartLights> {
+        self.lights_in(List::Ask(row.thread), &row.block).parts
+    }
+
+    fn lights_in(&self, list: List, block: &Block) -> BlockLights {
         match &block.body {
             BlockBody::AgentPart { .. } | BlockBody::Thought { .. } => {
                 BlockLights { codes: self.highlighting.lights(&block_slots(list, block)), parts: Vec::new() }
             }
             BlockBody::Permission { detail, .. } => {
-                BlockLights { codes: None, parts: detail.iter().map(|shown| self.part_lights(which, shown)).collect() }
+                BlockLights { codes: None, parts: detail.iter().map(|shown| self.lights_of(list, shown)).collect() }
             }
             BlockBody::UserText { .. }
             | BlockBody::Tool { .. }
@@ -306,18 +479,22 @@ impl AgentView {
         }
     }
 
-    /// The highlights a tool call's detail part is drawn with, in the list
-    /// `which`.
-    pub(super) fn part_lights(&self, which: Which, shown: &ShownPart) -> PartLights {
-        let list = list_of(which);
+    /// The highlights a tool call's detail part is drawn with in the sheet,
+    /// which is of the conversation that shows.
+    pub(super) fn part_lights(&self, shown: &ShownPart, cx: &App) -> PartLights {
+        let model = self.agent.read(cx).model();
+        list_of(model, model.shown_which()).map_or(PartLights::Plain, |list| self.lights_of(list, shown))
+    }
+
+    fn lights_of(&self, list: List, shown: &ShownPart) -> PartLights {
         match &shown.part {
             DetailPart::Text { .. } => match self.highlighting.lights(&part_slots(list, shown)) {
                 Some(lights) => PartLights::Text(lights),
                 None => PartLights::Plain,
             },
-            DetailPart::Diff { item, .. } => match self.highlighting.diffs.get(&(list, shown.entry, *item)) {
-                Some((_, rows)) if !rows.is_empty() => PartLights::Diff(rows.clone()),
-                Some(_) | None => PartLights::Plain,
+            DetailPart::Diff { item, .. } => match self.highlighting.rows((list, shown.entry, *item)) {
+                Some(rows) => PartLights::Diff(rows),
+                None => PartLights::Plain,
             },
             DetailPart::Title { .. }
             | DetailPart::Report { .. }
@@ -331,7 +508,7 @@ impl AgentView {
     /// The highlight of the open attachment's text, when it is highlighted:
     /// over its shown text (without its last line break).
     pub(super) fn attachment_lights(&self, id: AttachmentId, text: &str) -> Option<CodeHighlight> {
-        self.highlighting.cache.get(&CodeKey::Attachment { id }, shown_text(text))
+        self.highlighting.light(&CodeKey::Attachment { id }, shown_text(text))
     }
 
     /// The dump of the shown conversation with its `--- highlight` lines
@@ -342,8 +519,8 @@ impl AgentView {
     pub fn annotate_dump(&self, dump: &str, cx: &App) -> String {
         let model = self.agent.read(cx).model();
         let which = model.shown_which();
-        let list = list_of(which);
-        let word = |slot: &Option<CodeSlot>| match slot {
+        let Some(list) = list_of(model, which) else { return dump.to_string() };
+        let word =|slot: &Option<CodeSlot>| match slot {
             Some(slot) => (slot.language.name(), state_word(self.highlighting.state(&slot.key, &slot.text))),
             None => ("none", "plain".to_string()),
         };
@@ -429,30 +606,104 @@ impl AgentView {
         self.highlighting.state(key, text)
     }
 
-    /// The blocks `ranges` of list `which` are new or changed (a splice): the
-    /// zone notes their code and, when blocks left, forgets the code of what
-    /// is gone.
+    /// The flag that tells the job that is out to stop.
+    #[cfg(test)]
+    pub(crate) fn job_stop(&self) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+        self.highlighting.cache.stop_flag()
+    }
+
+    /// How many spans the last redraw was handed.
+    #[cfg(test)]
+    pub(crate) fn drawn_spans(&self) -> usize {
+        self.highlighting.drawn.borrow().spans()
+    }
+
+    /// How many rows of file changes were built.
+    #[cfg(test)]
+    pub(crate) fn rows_rebuilt(&self) -> usize {
+        self.highlighting.rows_rebuilt
+    }
+
+    /// Splices changed items of conversation `which`: the zone notes the code
+    /// of the blocks they brought, and of what is in view now, and forgets
+    /// the code of the blocks that left.
     pub(super) fn highlight_splices(&mut self, which: Which, splices: &[Splice], cx: &mut Context<Self>) {
         if !cx.has_global::<Highlighter>() {
             return;
         }
-        let ranges = touched_blocks(splices);
-        self.note_blocks(which, &ranges, false, cx);
+        let log = self.agent.read(cx).model().log();
+        if log != self.highlighting.log {
+            self.highlighting.start_over(log);
+        }
+        // Said before noted: a full cache makes room for what is shown.
+        let in_view = self.show_code(cx);
+        self.note_blocks(which, touched_blocks(splices), cx);
+        self.note_missing(&in_view, cx);
         if splices.iter().any(|splice| splice.count < splice.range.len()) {
             self.forget_highlights(cx);
         }
         self.ask_turn(cx);
     }
 
-    /// The items of the conversation in view changed to `in_view`: their
-    /// code is noted (a conversation just opened has had no splice) and is
-    /// what a job takes first.
-    pub(super) fn highlight_view(&mut self, in_view: Range<usize>, cx: &mut Context<Self>) {
+    /// The items of conversation `which` in view changed to `in_view`: their
+    /// code is what a job takes first, and is noted if it is not (a
+    /// conversation just opened has had no splice).
+    pub(super) fn highlight_view(&mut self, which: Which, in_view: Range<usize>, cx: &mut Context<Self>) {
         if !cx.has_global::<Highlighter>() {
             return;
         }
-        self.note_blocks(Which::Main, std::slice::from_ref(&in_view), true, cx);
+        *self.highlighting.in_view.of(which) = in_view;
+        let in_view = self.show_code(cx);
+        self.note_missing(&in_view, cx);
         self.ask_turn(cx);
+    }
+
+    /// The conversation that shows changed, or its list started over empty:
+    /// the code of what is gone is forgotten, and what is in view of the one
+    /// that shows is what is shown.
+    pub(super) fn highlight_shown(&mut self, cx: &mut Context<Self>) {
+        self.forget_highlights(cx);
+        self.highlight_view(Which::Subagent, 0..0, cx);
+    }
+
+    /// The blocks in view of the conversation that shows.
+    fn blocks_in_view<'a>(&self, model: &'a ChatModel) -> Vec<(List, &'a Block)> {
+        let which = model.shown_which();
+        let range = match which {
+            Which::Main => &self.highlighting.in_view.main,
+            Which::Subagent => &self.highlighting.in_view.subagent,
+        };
+        blocks_at(model, which, range.clone())
+    }
+
+    /// The keys of the code in view.
+    fn keys_in_view(&self, cx: &App) -> HashSet<CodeKey> {
+        let model = self.agent.read(cx).model();
+        let blocks = self.blocks_in_view(model);
+        let sides = diffs_in(&blocks).into_iter().filter_map(|id| Some(DiffSlot::keys_of(id.0, id.1, id.2, change_of(model, id)?)));
+        let mut keys: HashSet<CodeKey> = sides.flatten().collect();
+        keys.extend(slots_in(&blocks).into_iter().map(|slot| slot.key));
+        keys
+    }
+
+    /// Tells the cache which keys are shown, those in view, which are given,
+    /// and the sheet's.
+    fn show_code(&mut self, cx: &App) -> HashSet<CodeKey> {
+        let in_view = self.keys_in_view(cx);
+        self.highlighting.cache.show(&in_view.union(&self.highlighting.sheet).copied().collect());
+        in_view
+    }
+
+    /// Notes the code in view when some of its keys, `in_view`, aren't: it
+    /// was never noted, or there was no room for it while it was out of view.
+    fn note_missing(&mut self, in_view: &HashSet<CodeKey>, cx: &App) {
+        if in_view.iter().all(|key| self.highlighting.noted(key)) {
+            return;
+        }
+        let model = self.agent.read(cx).model();
+        let blocks = self.blocks_in_view(model);
+        let (slots, diffs) = (slots_in(&blocks), diff_slots(model, diffs_in(&blocks)));
+        self.highlighting.note(slots, diffs);
     }
 
     /// The sheet changed, or its text did: the code of its parts and of the
@@ -461,18 +712,8 @@ impl AgentView {
         if !cx.has_global::<Highlighter>() {
             return;
         }
-        let which = self.agent.read(cx).model().shown_which();
-        let list = list_of(which);
-        let parts: Vec<&ShownPart> = self
-            .sheet_items
-            .iter()
-            .filter_map(|item| match item {
-                SheetItem::Part(shown) => Some(shown),
-                SheetItem::Text(_) | SheetItem::Message(..) => None,
-            })
-            .collect();
-        let mut slots: Vec<CodeSlot> = parts.iter().flat_map(|shown| part_slots(list, shown)).flatten().collect();
-        let diffs = self.diff_slots(which, &parts, cx);
+        let (mut slots, ids) = self.sheet_code(cx);
+        let diffs = diff_slots(self.agent.read(cx).model(), ids);
         let mut keys: HashSet<CodeKey> = slots.iter().map(|slot| slot.key).chain(diffs.iter().flat_map(DiffSlot::keys)).collect();
         // The open attachment's text.
         let attached = self.attachment_slot(cx);
@@ -481,10 +722,30 @@ impl AgentView {
             keys.insert(slot.key);
             slots.push(slot);
         }
-        self.highlighting.sheet = keys;
-        self.highlighting.show();
+        let before = std::mem::replace(&mut self.highlighting.sheet, keys);
+        // What the sheet showed and nothing shows any more goes with it.
+        if !before.is_subset(&self.highlighting.sheet) {
+            self.forget_highlights(cx);
+        }
+        self.show_code(cx);
         self.highlighting.note(slots, diffs);
         self.ask_turn(cx);
+    }
+
+    /// The fences the sheet's parts draw, and the file changes.
+    fn sheet_code(&self, cx: &App) -> (Vec<CodeSlot>, HashSet<DiffId>) {
+        let model = self.agent.read(cx).model();
+        let Some(list) = list_of(model, model.shown_which()) else { return Default::default() };
+        let parts: Vec<&ShownPart> = self
+            .sheet_items
+            .iter()
+            .filter_map(|item| match item {
+                SheetItem::Part(shown) => Some(shown),
+                SheetItem::Text(_) | SheetItem::Message(..) => None,
+            })
+            .collect();
+        let slots = parts.iter().flat_map(|shown| part_slots(list, shown)).flatten().collect();
+        (slots, diff_items(parts).into_iter().map(|(entry, item)| (list, entry, item)).collect())
     }
 
     /// Whether the open attachment's text changed since it was last noted:
@@ -516,75 +777,29 @@ impl AgentView {
         Some((id, text.len(), CodeSlot { key: CodeKey::Attachment { id }, language, text: shown_text(text).to_string().into() }))
     }
 
-    /// The file changes the detail `parts` draw, whole.
-    fn diff_slots(&self, which: Which, parts: &[&ShownPart], cx: &App) -> Vec<DiffSlot> {
+    /// Notes the code of the items in `ranges` of conversation `which`.
+    fn note_blocks(&mut self, which: Which, ranges: Vec<Range<usize>>, cx: &App) {
         let model = self.agent.read(cx).model();
-        diff_items(parts.iter().copied())
-            .into_iter()
-            .filter_map(|(entry, item)| DiffSlot::new(list_of(which), entry, item, model.tool_change_of(which, entry, item)?))
-            .collect()
-    }
-
-    /// Notes the code of the blocks in `ranges` of list `which` (clamped to
-    /// the blocks there are), and gives the keys it found.
-    fn note_blocks(&mut self, which: Which, ranges: &[Range<usize>], in_view: bool, cx: &mut Context<Self>) -> HashSet<CodeKey> {
-        let list = list_of(which);
-        let (slots, diffs) = {
-            let model = self.agent.read(cx).model();
-            let blocks = model.blocks_of(which);
-            let mut slots = Vec::new();
-            let mut parts: Vec<&ShownPart> = Vec::new();
-            for block in ranges.iter().flat_map(|range| blocks.get(range.start.min(blocks.len())..range.end.min(blocks.len())).unwrap_or_default()) {
-                slots.extend(block_slots(list, block).into_iter().flatten());
-                if let BlockBody::Permission { detail, .. } = &block.body {
-                    slots.extend(detail.iter().flat_map(|shown| part_slots(list, shown)).flatten());
-                    parts.extend(detail.iter());
-                }
-            }
-            (slots, self.diff_slots(which, &parts, cx))
-        };
-        let keys: HashSet<CodeKey> = slots.iter().map(|slot| slot.key).chain(diffs.iter().flat_map(DiffSlot::keys)).collect();
-        if in_view {
-            // Said before noted: a full cache takes in what is shown.
-            self.highlighting.in_view.clone_from(&keys);
-            self.highlighting.show();
-        }
+        let blocks: Vec<(List, &Block)> = ranges.into_iter().flat_map(|range| blocks_at(model, which, range)).collect();
+        let (slots, diffs) = (slots_in(&blocks), diff_slots(model, diffs_in(&blocks)));
         self.highlighting.note(slots, diffs);
-        keys
     }
 
-    /// Blocks left the list: what no block, sheet or open attachment shows
-    /// any more is forgotten.
-    pub(super) fn forget_highlights(&mut self, cx: &mut Context<Self>) {
-        let mut keys: HashSet<CodeKey> = HashSet::new();
-        let mut diffs: HashSet<(List, EntryId, usize)> = HashSet::new();
-        {
-            let model = self.agent.read(cx).model();
-            for which in [Which::Main, Which::Subagent] {
-                let list = list_of(which);
-                for block in model.blocks_of(which) {
-                    keys.extend(block_slots(list, block).into_iter().flatten().map(|slot| slot.key));
-                    if let BlockBody::Permission { detail, .. } = &block.body {
-                        keys.extend(detail.iter().flat_map(|shown| part_slots(list, shown)).flatten().map(|slot| slot.key));
-                        diffs.extend(diff_items(detail.iter()).into_iter().map(|(entry, item)| (list, entry, item)));
-                    }
-                }
-            }
-            let list = list_of(model.shown_which());
-            for item in &self.sheet_items {
-                if let SheetItem::Part(shown) = item {
-                    keys.extend(part_slots(list, shown).into_iter().flatten().map(|slot| slot.key));
-                    diffs.extend(diff_items([shown]).into_iter().map(|(entry, item)| (list, entry, item)));
-                }
-            }
-        }
+    /// Something left what the zone shows: the code that no block, request,
+    /// sheet or open attachment draws any more is forgotten.
+    fn forget_highlights(&mut self, cx: &App) {
+        let model = self.agent.read(cx).model();
+        let blocks: Vec<(List, &Block)> = [Which::Main, Which::Subagent].into_iter().flat_map(|which| blocks_at(model, which, 0..usize::MAX)).collect();
+        let (sheet, sheet_diffs) = self.sheet_code(cx);
+        let mut diffs = diffs_in(&blocks);
+        diffs.extend(sheet_diffs);
+        let mut keys: HashSet<CodeKey> = slots_in(&blocks).into_iter().chain(sheet).map(|slot| slot.key).collect();
         if let Some((id, _)) = self.highlighting.attached {
             keys.insert(CodeKey::Attachment { id });
         }
         self.highlighting.diffs.retain(|id, _| diffs.contains(id));
-        keys.extend(self.highlighting.diffs.values().flat_map(|(diff, _)| diff.keys()));
+        keys.extend(self.highlighting.diffs.values().flat_map(|held| held.slot.keys()));
         self.highlighting.cache.retain(&keys);
-        self.highlighting.in_view.retain(|key| keys.contains(key));
         self.highlighting.sheet.retain(|key| keys.contains(key));
     }
 
@@ -623,7 +838,9 @@ impl AgentView {
         let highlighter = cx.global_mut::<Highlighter>();
         highlighter.begin(id);
         let grammars = highlighter.grammars.clone();
-        let task = cx.background_spawn(async move { job.run(&grammars) });
+        let clock = highlighter.clock;
+        // The clock starts with the job, on the thread that runs it.
+        let task = cx.background_spawn(async move { job.run(&grammars, clock().as_ref()) });
         cx.spawn(async move |this, cx| {
             let finished = task.await;
             let applied = this.update(cx, |view, cx| view.job_ended(finished, cx));

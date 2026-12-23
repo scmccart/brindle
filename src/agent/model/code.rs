@@ -22,6 +22,7 @@ use gpui::SharedString;
 
 use super::list::blocks::{Block, BlockBody, ShownPart, Splice};
 use crate::agent::highlight::cache::{CodeKey, List, Side};
+use crate::agent::highlight::engine::MAX_SPANS;
 use crate::agent::highlight::language::{Language, language_for_fence, language_for_path};
 use crate::agent::highlight::sides::{Sides, diff_sides, row_highlights};
 use crate::agent::tool::DetailPart;
@@ -173,14 +174,21 @@ impl DiffSlot {
         Some(Self { list, entry, item, language, sides: diff_sides(&change.hunks) })
     }
 
-    /// The key of one side of one hunk.
-    pub fn key(&self, hunk: usize, side: Side) -> CodeKey {
-        CodeKey::Diff { list: self.list, entry: self.entry, item: self.item, hunk, side }
+    /// The keys [`DiffSlot::new`] would give `change`, without taking its
+    /// text apart: what is shown is asked with every splice.
+    pub fn keys_of(list: List, entry: EntryId, item: usize, change: &FileChange) -> impl Iterator<Item = CodeKey> + use<> {
+        let hunks = if language_for_path(&change.path).is_some() { change.hunks.len() } else { 0 };
+        side_keys(list, entry, item, hunks)
     }
 
     /// The key of each side of each hunk, in the order of [`DiffSlot::slots`].
-    pub fn keys(&self) -> impl Iterator<Item = CodeKey> + '_ {
-        (0..self.sides.hunks.len()).flat_map(move |hunk| [Side::Old, Side::New].map(move |side| self.key(hunk, side)))
+    pub fn keys(&self) -> impl Iterator<Item = CodeKey> + use<> {
+        side_keys(self.list, self.entry, self.item, self.sides.hunks.len())
+    }
+
+    /// The key of one side of one hunk.
+    pub fn key(&self, hunk: usize, side: Side) -> CodeKey {
+        CodeKey::Diff { list: self.list, entry: self.entry, item: self.item, hunk, side }
     }
 
     /// The slot of each side of each hunk, hunk by hunk, old side first.
@@ -196,10 +204,26 @@ impl DiffSlot {
     }
 
     /// One optional highlight for each row the change draws, from the
-    /// highlights `get` gives each side's key and text.
+    /// highlights `get` gives each side's key and text. A change has as many
+    /// spans as one text may ([`MAX_SPANS`]), however many hunks it has: the
+    /// rows past them are plain.
     pub fn rows(&self, get: impl Fn(&CodeKey, &str) -> Option<CodeHighlight>) -> Vec<Option<CodeHighlight>> {
-        row_highlights(&self.sides, |hunk, side| get(&self.key(hunk, side), self.sides.hunks.get(hunk)?.text(side)))
+        let mut rows = row_highlights(&self.sides, |hunk, side| get(&self.key(hunk, side), self.sides.hunks.get(hunk)?.text(side)));
+        let mut spans = 0;
+        for row in &mut rows {
+            spans += row.as_ref().map_or(0, |row| row.spans().len());
+            if spans > MAX_SPANS {
+                *row = None;
+            }
+        }
+        rows
     }
+}
+
+/// The key of each side of each of a change's `hunks` hunks, hunk by hunk,
+/// old side first.
+fn side_keys(list: List, entry: EntryId, item: usize, hunks: usize) -> impl Iterator<Item = CodeKey> + use<> {
+    (0..hunks).flat_map(move |hunk| [Side::Old, Side::New].map(move |side| CodeKey::Diff { list, entry, item, hunk, side }))
 }
 
 #[cfg(test)]
@@ -242,7 +266,7 @@ mod tests {
         assert!(slots[1].is_none());
         assert_eq!(slots[2].as_ref().map(|slot| slot.key), Some(CodeKey::Nested { list: List::Main, entry: ENTRY, start: 3, index: 2 }));
         // The same entry in the other conversation is another key.
-        let sub = response_slots(List::Subagent, ENTRY, Scope::Message { start: 3 }, [&quote]);
+        let sub = response_slots(List::Subagent(crate::agent::transcript::ThreadId(1)), ENTRY, Scope::Message { start: 3 }, [&quote]);
         assert_ne!(sub[0].as_ref().unwrap().key, slots[0].as_ref().unwrap().key);
     }
 
@@ -293,6 +317,11 @@ mod tests {
         assert_eq!(slots[1].text.as_ref(), "let a = 2;\n");
         assert_eq!(slots[3].key, CodeKey::Diff { list: List::Main, entry: ENTRY, item: 1, hunk: 1, side: Side::New });
         assert_eq!(slots[3].text.as_ref(), "x\ny\n");
+        // The keys alone are the slots' own, in their order.
+        let whole = change("/p/main.rs", vec![hunk(&["-let a = 1;", "+let a = 2;"]), hunk(&[" x", "+y"])]);
+        assert!(DiffSlot::keys_of(List::Main, ENTRY, 1, &whole).eq(slots.iter().map(|slot| slot.key)));
+        assert!(slot.keys().eq(slots.iter().map(|slot| slot.key)));
+        assert_eq!(DiffSlot::keys_of(List::Main, ENTRY, 1, &change("/p/notes.xyz", vec![hunk(&["+a"])])).count(), 0);
         // An unknown extension names no language.
         assert!(DiffSlot::new(List::Main, ENTRY, 1, &change("/p/notes.xyz", vec![hunk(&["+a"])])).is_none());
         assert!(DiffSlot::new(List::Main, ENTRY, 1, &change("/p/Dockerfile", vec![hunk(&["+FROM a"])])).is_some());
@@ -312,6 +341,19 @@ mod tests {
         assert_eq!(rows[1].as_ref().map(|row| row.spans().to_vec()), Some(vec![(0..3, brindle_ui::CodeToken::Keyword)]));
         // Each side is asked for with its whole text.
         assert!(asked.borrow().iter().any(|(_, text)| text == "let b;\n"));
+    }
+
+    /// Each side of each hunk may have a whole text's spans; the change's
+    /// rows have no more than one text's between them.
+    #[test]
+    fn a_change_of_many_dense_hunks_has_the_spans_of_one_text() {
+        let line = "x ".repeat(4_000);
+        let slot = DiffSlot::new(List::Main, ENTRY, 0, &change("a.rs", vec![hunk(&[&format!("+{line}")]); 12])).unwrap();
+        let rows = slot.rows(|_, text| CodeHighlight::new(text.to_string(), (0..4_000).map(|n| (2 * n..2 * n + 1, brindle_ui::CodeToken::Keyword))));
+        assert_eq!(rows.len(), 12);
+        let coloured = rows.iter().take_while(|row| row.is_some()).count();
+        assert_eq!(coloured, MAX_SPANS / 4_000, "the first rows, as many as fit");
+        assert!(rows[coloured..].iter().all(Option::is_none), "the rest plain");
     }
 
     #[test]

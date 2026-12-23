@@ -4,11 +4,13 @@
 //! runs at a time in the whole app. Jobs run on the test executor, so what
 //! the tests count is jobs, never time.
 
+use std::time::Duration;
+
 use brindle_ui::{CodeHighlight, CodeToken};
 
 use super::*;
 use crate::agent::test_support::agent;
-use crate::agent::highlight::cache::{CodeKey, List, State};
+use crate::agent::highlight::cache::{Clock, CodeKey, List, SLICE, State, TOTAL_TIME};
 
 /// A zone whose app highlights, as `main` sets it up.
 fn zone_in(app: &mut gpui::TestAppContext) -> (Zone, Entity<AgentView>, &'static mut VisualTestContext) {
@@ -18,10 +20,62 @@ fn zone_in(app: &mut gpui::TestAppContext) -> (Zone, Entity<AgentView>, &'static
     (zone, view, Box::leak(Box::new(cx.clone())))
 }
 
-fn highlighting_app() -> gpui::TestAppContext {
+/// A clock that stands still: no job ends for its slice and no text costs
+/// anything, so what a test sees doesn't depend on the machine it runs on.
+struct Still;
+
+impl Clock for Still {
+    fn elapsed(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn worked(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+/// A clock by which every line takes a job's whole slice, and no work: each
+/// job ends after its first line, as a block of the slowest lines there are
+/// would end them.
+#[derive(Default)]
+struct SliceALine(std::cell::Cell<u32>);
+
+impl Clock for SliceALine {
+    /// Asked before each line.
+    fn elapsed(&self) -> Duration {
+        let asked = self.0.get();
+        self.0.set(asked + 1);
+        SLICE * asked
+    }
+
+    fn worked(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+/// A clock by which every line takes a job's whole slice and more work than a
+/// text has: each block is cut after its first line.
+#[derive(Default)]
+struct Costly(SliceALine);
+
+impl Clock for Costly {
+    fn elapsed(&self) -> Duration {
+        self.0.elapsed()
+    }
+
+    fn worked(&self) -> Duration {
+        2 * TOTAL_TIME * self.0.0.get()
+    }
+}
+
+fn app_with(clock:fn() -> Box<dyn Clock>) -> gpui::TestAppContext {
     let app = app();
-    app.update(|cx| cx.set_global(Highlighter::new()));
+    app.update(|cx| cx.set_global(Highlighter::with_clock(clock)));
     app
+}
+
+fn highlighting_app() -> gpui::TestAppContext {
+    app_with(|| Box::new(Still))
 }
 
 /// A fixture in an app that highlights.
@@ -56,12 +110,12 @@ fn lights(view: &Entity<AgentView>, cx: &mut VisualTestContext) -> Vec<Option<Co
             .model()
             .blocks_of(Which::Main)
             .iter()
-            .flat_map(|block| view.block_lights(Which::Main, block).codes.into_iter().flat_map(|codes| codes.to_vec()))
+            .flat_map(|block| view.block_lights(Which::Main, block, cx).codes.into_iter().flat_map(|codes| codes.to_vec()))
             .collect()
     })
 }
 
-fn meter(cx: &mut VisualTestContext) -> (Vec<gpui::EntityId>, usize, usize) {
+pub(super) fn meter(cx: &mut VisualTestContext) -> (Vec<gpui::EntityId>, usize, usize) {
     cx.update(|_, cx| {
         let meter = cx.global::<Highlighter>().meter();
         (meter.started.clone(), meter.out, meter.peak)
@@ -159,11 +213,21 @@ fn a_streaming_block_keeps_the_colours_of_its_earlier_lines() {
     f.settle();
     let first = lights(&f.view, f.cx);
     assert!(has_keyword(&first[0]), "{first:?}");
-    f.feed(&[Event::Appended { id: EntryId(2), text: "fn b() {}\n".into() }]);
-    // Between the chunk and the job, the old colours are drawn over the old
-    // text and the new line plain; nothing blinks out.
+    let ran = meter(f.cx).0.len();
+    f.zone.feed(&[Event::Appended { id: EntryId(2), text: "fn b() {}\n".into() }]);
+    // Until the job for the new line is out, and not back.
+    let mut ticks = 0;
+    while meter(f.cx).0.len() == ran {
+        assert!(f.cx.executor().tick(), "a job was started");
+        ticks += 1;
+        assert!(ticks < 10_000);
+    }
+    // The old colours are drawn over the old line and the new line is plain;
+    // nothing blinks out.
     let during = lights(&f.view, f.cx);
-    assert!(during.is_empty() || has_keyword(&during[0]) || during[0].is_none());
+    let light = during[0].as_ref().expect("the earlier line keeps its colours");
+    assert!(light.text().contains("fn b()"), "over the text as it is now");
+    assert_eq!(light.spans(), first[0].as_ref().unwrap().spans(), "the new line has none yet");
     f.settle();
     let after = lights(&f.view, f.cx);
     let light = after[0].as_ref().expect("coloured");
@@ -238,6 +302,105 @@ fn a_zone_closed_in_line_is_skipped_and_the_others_finish() {
     }
 }
 
+/// Runs the app until `done` says so, a task at a time.
+fn until(app: &gpui::TestAppContext, mut done: impl FnMut() -> bool) {
+    let mut ticks = 0;
+    while !done() {
+        assert!(app.executor().tick(), "nothing is left to run");
+        ticks += 1;
+        assert!(ticks < 100_000);
+    }
+}
+
+/// Nothing limits a zone's jobs, so what a zone of thousands of slow blocks
+/// costs another is a turn: the other zone's code waits for the job that is
+/// out and for no more.
+#[test]
+fn a_zone_of_thousands_of_slow_blocks_delays_another_by_one_job() {
+    let mut app = app_with(|| Box::new(SliceALine::default()));
+    let (mut slow, _slow_view, slow_cx) = zone_in(&mut app);
+    let (mut other, view, cx) = zone_in(&mut app);
+    let blocks = "```rust\nfn a() {}\nfn b() {}\n```\n\n".repeat(2_500);
+    slow.feed(&[ready(), added(1, user("hi")), added(2, agent(&blocks)), ended(StopReason::EndTurn)]);
+    until(&app, || meter(slow_cx).0.len() >= 50);
+    let slow_id = meter(slow_cx).0[0];
+    other.feed(&[ready(), added(1, user("hi")), added(2, agent("```rust\nfn main() {}\n```")), ended(StopReason::EndTurn)]);
+    let mut asked = None;
+    until(&app, || {
+        // From when its code is known and its turn asked for.
+        let started = meter(cx).0;
+        if asked.is_none() && view.read_with(cx, |view, _| view.highlighting_len()) > 0 {
+            asked = Some(started.len());
+        }
+        started.last() == Some(&view.entity_id())
+    });
+    let started = meter(cx).0;
+    let between = &started[asked.expect("it asked")..started.len() - 1];
+    assert!(between.len() <= 1, "{} jobs of the slow zone went first", between.len());
+    assert!(started[..started.len() - 1].iter().all(|id| *id == slow_id));
+    // The slow zone still has thousands of lines to go.
+    until(&app, || has_keyword(&lights(&view, cx)[0]));
+    assert!(started.len() < 100);
+}
+
+/// A zone that closes while its job is out stops it between two lines, and
+/// the turn goes on to the zone that waits.
+#[test]
+fn a_zone_closed_in_mid_job_stops_it_and_passes_the_turn() {
+    let mut app = highlighting_app();
+    let (mut closing, view, cx) = zone_in(&mut app);
+    let (mut other, other_view, other_cx) = zone_in(&mut app);
+    closing.feed(&[ready(), added(1, user("hi")), added(2, agent(&rust(2_000))), ended(StopReason::EndTurn)]);
+    until(&app, || meter(cx).1 == 1);
+    other.feed(&[ready(), added(1, user("hi")), added(2, agent("```rust\nfn main() {}\n```")), ended(StopReason::EndTurn)]);
+    until(&app, || other_view.read_with(other_cx, |view, _| view.highlighting_len()) > 0);
+    let stop = view.read_with(cx, |view, _| view.job_stop().expect("its job is out"));
+    let told = || stop.load(std::sync::atomic::Ordering::Acquire);
+    assert!(!told());
+    cx.update(|window, _| window.remove_window());
+    drop((closing, view));
+    settle(&app);
+    assert!(told(), "the job was told to stop");
+    let (started, out, _) = meter(other_cx);
+    assert_eq!((started.len(), out), (2, 0), "the closed zone's one job, then the other's");
+    assert!(has_keyword(&lights(&other_view, other_cx)[0]));
+}
+
+/// The numbers of another session's entries are the old one's again: what a
+/// block of the old log cost is not held against the block that has its
+/// number now, and a block of the same log stays cut.
+#[test]
+fn another_sessions_log_starts_over_and_a_prompt_or_a_replay_does_not() {
+    let mut app = app_with(|| Box::new(Costly::default()));
+    set_config(FAKE_PROFILE, &mut app);
+    let zone = Zone::new(None, &mut app);
+    let mut f = Fixture::over(zone, app);
+    let text = "fn main() {}\n".repeat(20);
+    let shown = text.trim_end();
+    let log = || vec![super::conversation(Continuation::Resume), ready(), added(1, user("go")), added(2, agent(&format!("```rust\n{text}```")))];
+    let cut = State::Cut(crate::agent::highlight::engine::Cut::Time);
+    f.feed(&log());
+    assert_eq!(state(&f.view, f.cx, 2, 0, shown), cut, "by a clock that says it cost too much");
+    let jobs = meter(f.cx).0.len();
+    // The person's next prompt, a turn, and the replay of a reconnect give
+    // the block nothing.
+    f.feed(&[added(3, user("more")), working(), added(4, agent("Sure.")), ended(StopReason::EndTurn)]);
+    f.zone.sink.replay(true);
+    f.zone.feed(&log());
+    f.zone.sink.replay(false);
+    f.settle();
+    assert_eq!(state(&f.view, f.cx, 2, 0, shown), cut);
+    assert_eq!(meter(f.cx).0.len(), jobs, "no job for it");
+    // Another session in the zone: entry 2 is another block.
+    f.feed(&[exited()]);
+    f.zone.agent.update(f.cx, |agent, cx| agent.new_conversation(cx));
+    f.settle();
+    assert_eq!(meter(f.cx).0.len(), jobs, "the old log still shows, as it was");
+    f.zone.feed_new(&log());
+    f.settle();
+    assert!(meter(f.cx).0.len() > jobs, "it has its own two seconds");
+}
+
 // ---- the places the design names ----
 
 use crate::agent::transcript::{AttachmentId, DiffLine, FileChange, FileOp, Hunk, ToolItem, ToolKind, ToolStatus};
@@ -267,11 +430,10 @@ pub(super) fn open_tool_sheet(f: &mut Fixture) {
 /// The lights of each part of the open sheet.
 fn sheet_lights(f: &mut Fixture) -> Vec<highlights::PartLights> {
     f.view.read_with(f.cx, |view, cx| {
-        let which = view.agent.read(cx).model().shown_which();
         view.sheet_items
             .iter()
             .filter_map(|item| match item {
-                SheetItem::Part(shown) => Some(view.part_lights(which, shown)),
+                SheetItem::Part(shown) => Some(view.part_lights(shown, cx)),
                 SheetItem::Text(_) | SheetItem::Message(..) => None,
             })
             .collect()
@@ -307,7 +469,7 @@ fn a_modified_rust_files_removed_and_added_lines_are_highlighted_in_the_sheet_an
             .model()
             .blocks_of(Which::Main)
             .iter()
-            .find_map(|block| matches!(block.body, BlockBody::Permission { .. }).then(|| view.block_lights(Which::Main, block).parts))
+            .find_map(|block| matches!(block.body, BlockBody::Permission { .. }).then(|| view.block_lights(Which::Main, block, cx).parts))
             .expect("the request")
     });
     let request_rows = diff_rows(&in_request[0]).expect("the request's rows are highlighted");

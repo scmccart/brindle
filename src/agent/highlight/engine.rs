@@ -23,17 +23,16 @@
 //!   ([`RETRY_PER_MATCH`] a start position and [`RETRY_PER_SEARCH`] a
 //!   search, set before the first match), and the line's length bound keeps
 //!   the number of start positions small. Between lines a job asks whether
-//!   to go on ([`tokenize_while`]): it ends with what it has when its time
-//!   slice is over ([`SLICE`]) or its zone told it to stop, and a text that
-//!   has used [`TOTAL_TIME`] of jobs is cut for good ([`Cut::Time`]).
-//!   `tests` measures the slowest grammars on the worst input each has.
+//!   to go on ([`tokenize_while`]) and ends with what it has when it is told
+//!   no. The caller has the clock and decides (`cache.rs`): a job is told no
+//!   when its slice is over or its zone wants it no more, and a text that
+//!   cost too much is cut for good ([`Cut::Time`]).
 
 use std::collections::HashMap;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Once, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use brindle_ui::{CodeSpan, CodeToken};
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
@@ -65,19 +64,12 @@ pub const MAX_STATE: usize = 128 * 1024;
 /// window, so a hostile text must not make that cost grow with its size.
 pub const MAX_SPANS: usize = 20_000;
 
-/// A job ends after this long, between two lines, with what it has: the
-/// others waiting for the app's one job get their turn.
-pub const SLICE: Duration = Duration::from_millis(250);
-
-/// A text that has used this much of jobs is not highlighted any more: a
-/// hostile one costs this at most, once, however it is streamed.
-pub const TOTAL_TIME: Duration = Duration::from_secs(2);
-
 /// Why a text is not highlighted to its end. A cut is final for that text:
 /// what comes after is drawn plain (and what comes before keeps its colours).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cut {
-    /// The text has used [`TOTAL_TIME`] of jobs.
+    /// The text cost `cache::TOTAL_TIME` more than an ordinary one of its
+    /// size.
     Time,
     /// The highlight has more than [`MAX_SPANS`] spans.
     Spans,
@@ -330,8 +322,6 @@ pub struct Output {
     /// Whether it was told to stop between two lines: the text goes on from
     /// `end` with `resume`, and nothing is cut.
     pub stopped: bool,
-    /// How long it ran: what [`TOTAL_TIME`] adds up.
-    pub spent: Duration,
 }
 
 /// The state at the start of a [`Work`], or why there is none.
@@ -351,20 +341,10 @@ pub fn tokenize(grammars: &Grammars, work: &Work) -> Output {
 
 /// [`tokenize`], asking `go_on` before each line whether to continue: when
 /// it says no, the job ends with the lines it has and the state after them
-/// (`stopped`). The clock and the stop flag are the caller's, as values in
-/// `go_on` ([`pace`]), so the decision is tested by counting lines.
+/// (`stopped`). The clock and the stop flag are the caller's
+/// (`cache::Job::run`).
 pub fn tokenize_while(grammars: &Grammars, work: &Work, go_on: &mut dyn FnMut() -> bool) -> Output {
-    let started = Instant::now();
-    let mut out = guarded(work, || run(grammars, work, go_on));
-    out.spent = started.elapsed();
-    out
-}
-
-/// What a job asks between lines: whether its zone has not told it to stop
-/// and its [`SLICE`] is not over. The slice starts now.
-pub fn pace(stop: Arc<AtomicBool>) -> impl FnMut() -> bool {
-    let started = Instant::now();
-    move || !stop.load(Ordering::Acquire) && started.elapsed() < SLICE
+    guarded(work, || run(grammars, work, go_on))
 }
 
 /// `run`, with a panic in it turned into a cut at the start of `work`. A
@@ -529,7 +509,6 @@ fn push_span(spans: &mut Vec<CodeSpan>, range: Range<usize>, role: Option<CodeTo
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
 
     use brindle_ui::CodeHighlight;
 
@@ -1019,11 +998,9 @@ mod tests {
     fn a_line_of_a_megabyte_is_refused_without_looking_at_it() {
         let text = "a".repeat(1 << 20);
         for language in Language::all() {
-            let started = Instant::now();
             let out = run_all(language, &text);
             assert_eq!(out.cut, Some(Cut::Line), "{language:?}");
             assert!(out.spans.is_empty() && out.tail.is_empty());
-            assert!(started.elapsed() < Duration::from_secs(5), "{language:?} took {:?}", started.elapsed());
         }
         let with_newline = format!("{text}\nlet a = 1;\n");
         assert_eq!(run_all(Language::Rust, &with_newline).cut, Some(Cut::Line));
@@ -1099,21 +1076,20 @@ mod tests {
     fn hostile_text_in_any_language_gives_spans_that_fit() {
         for language in Language::all() {
             for (what, text) in hostile() {
-                let started = Instant::now();
                 let out = run_all(language, &text);
                 assert_valid(&text, &out);
                 assert!(out.end <= text.len() && out.tail_end <= text.len(), "{language:?} {what}");
-                assert!(started.elapsed() < Duration::from_secs(20), "{language:?} {what} took {:?}", started.elapsed());
             }
         }
     }
 
     /// The slowest grammars on the worst line each has (measured over every
     /// language and a few dozen shapes of line; see the design's decision 5):
-    /// each finishes in bounded time because Oniguruma's retry limits stop
-    /// its searches, which the library offers no other way to interrupt. With
-    /// its own defaults one line of 4,096 spaces in the INI grammar took
-    /// eighteen seconds.
+    /// each is read to its end or to a bound, because Oniguruma's retry limits
+    /// (`the_retry_limits_are_set_before_the_first_match`) stop its searches,
+    /// which the library offers no other way to interrupt. With its own
+    /// defaults one line of 4,096 spaces in the INI grammar took eighteen
+    /// seconds.
     #[test]
     fn the_slowest_grammars_on_their_worst_lines_finish() {
         let cases: [(Language, &str); 8] = [
@@ -1130,31 +1106,25 @@ mod tests {
         for (language, unit) in cases {
             let line = unit.repeat(MAX_LINE / unit.len());
             let text = format!("{line}\n").repeat(lines);
-            let started = Instant::now();
             let out = run_all(language, &text);
-            let took = started.elapsed();
             assert_valid(&text, &out);
-            // Measured well under a second a case; unbounded, the first took over a minute.
-            assert!(took < Duration::from_secs(10), "{language:?} {unit:?}: {lines} lines took {took:?}");
+            assert!(out.lines == lines || out.cut.is_some(), "{language:?} {unit:?}: {} lines", out.lines);
         }
     }
 
     /// Review B1: Python strings that open a quote and then repeat a unit
     /// the grammar backtracks on cost seconds a line under the old per-search
-    /// limit (a 4,096-byte line of `x = "${${${` took 1.7 to 3.2 s). Under
-    /// the limit of 20,000 a line costs well under a second.
+    /// limit (a 4,096-byte line of `x = "${${${` took 1.7 to 3.2 s, against
+    /// 0.2 s in release under the limit of 20,000). They are read whole.
     #[test]
     fn hostile_python_lines_finish_under_the_per_search_limit() {
         for opener in ["x = \"", "$x = \""] {
             for unit in ["${", ".{>"] {
                 let line = format!("{opener}{}", unit.repeat((MAX_LINE - opener.len()) / unit.len()));
                 let text = format!("{line}\n").repeat(4);
-                let started = Instant::now();
                 let out = run_all(Language::Python, &text);
-                let took = started.elapsed();
                 assert_valid(&text, &out);
-                // 0.14 to 0.19 s a line under the limit of 20,000; 1.5 s a line under the old 200,000.
-                assert!(took < Duration::from_secs(2), "{opener:?} {unit:?}: 4 lines took {took:?}");
+                assert_eq!((out.lines, out.cut), (4, None), "{opener:?} {unit:?}");
             }
         }
     }

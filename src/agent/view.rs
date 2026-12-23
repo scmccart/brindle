@@ -1113,7 +1113,7 @@ impl AgentView {
         });
         let sheet_view = cx.weak_entity();
         let sheet_scroller = cx.new(|cx| MessageScroller::new(0, move |ix, _, cx| render_sheet_item(&sheet_view, ix, cx), cx));
-        let (sub_view, sub_top, sub_told) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
+        let (sub_view, sub_top, sub_told, sub_seen) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
         let subagent_scroller = cx.new(|cx| {
             let mut scroller = MessageScroller::new(
                 0,
@@ -1130,6 +1130,10 @@ impl AgentView {
                             this.agent.update(cx, |agent, cx| agent.subagent_fetch_if_due(in_view, !in_view, cx));
                         })
                         .ok();
+                })
+                // The code in view is highlighted first.
+                .on_items_view(move |in_view, cx| {
+                    sub_seen.update(cx, |this, cx| this.highlight_view(Which::Subagent, in_view, cx)).ok();
                 })
         });
         // The line's two menus: ghost `sm` buttons that are stops of the
@@ -2135,8 +2139,9 @@ impl AgentView {
         }
         self.subagent_epoch = epoch;
         self.subagent_scroller.update(cx, |scroller, cx| scroller.reset(0, cx));
-        // Its code is of a list that is gone.
-        self.forget_highlights(cx);
+        // Its code is of a list that is gone, and what is in view may be
+        // another conversation's now.
+        self.highlight_shown(cx);
     }
 
     /// Builds the picture of `bytes` on a background task (`process R13`),
@@ -2346,7 +2351,7 @@ impl AgentView {
     /// answered, and a question's values are kept.
     fn give_back(&mut self, in_view: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
         // The code in view is highlighted first.
-        self.highlight_view(in_view.clone(), cx);
+        self.highlight_view(Which::Main, in_view.clone(), cx);
         let Some(focused) = window.focused(cx) else { return };
         let Some(item) = self.request_item(&focused, cx) else { return };
         if gives_back(item, &in_view) {
@@ -3411,7 +3416,7 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
                             .map(|((_, _, option), handle)| (option.clone(), handle.clone()))
                             .collect();
                         let code_font = Settings::get(cx).font().family;
-                        let element = ask_element(view.clone(), row, &handles, &code_font);
+                        let element = ask_element(view.clone(), row, this.ask_lights(row), &handles, &code_font);
                         chat_inset(ChatInset::Item { top: true, bottom: true }).child(element).into_any_element()
                     }
                     None => div().into_any_element(),
@@ -3505,7 +3510,7 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
             this.open_citation((block.entry, block.part)).filter(|_| which == Which::Main),
             places,
             line,
-            this.block_lights(which, &block),
+            this.block_lights(which, &block, cx),
         ),
         selecting,
     ));
@@ -3527,6 +3532,7 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
 fn ask_element(
     view: WeakEntity<AgentView>,
     row: &AskRow,
+    lights: Vec<PartLights>,
     handles: &[(SharedString, FocusHandle)],
     code_font: &SharedString,
 ) -> gpui::AnyElement {
@@ -3556,12 +3562,13 @@ fn ask_element(
         }
         confirmation = confirmation.action(action);
     }
+    let mut lights = lights.into_iter();
     let parts: Vec<gpui::AnyElement> = detail
         .iter()
         .enumerate()
         .map(|(k, shown)| {
             let id = ElementId::Name(format!("agent-ask-detail-{}-{}-{k}", thread.0, entry.0).into());
-            detail_element(&view, id, shown, code_font, Some(thread), PartLights::default())
+            detail_element(&view, id, shown, code_font, Some(thread), lights.next().unwrap_or_default())
         })
         .collect();
     let confirmation = confirmation
@@ -4428,8 +4435,7 @@ fn render_sheet_item(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> g
             // Keyed by its call, so one call's parts never share another's
             // state.
             let id = ElementId::Name(format!("agent-sheet-part-{}-{ix}", shown.entry.0).into());
-            let which = entity.read(cx).agent.read(cx).model().shown_which();
-            let lights = entity.read(cx).part_lights(which, &shown);
+            let lights = entity.read(cx).part_lights(&shown, cx);
             div()
                 .debug_selector(|| "agent-sheet-part".into())
                 .child(detail_element(view, id, &shown, &code_font, None, lights))
@@ -4568,6 +4574,7 @@ impl Render for AgentView {
         // The texts this frame draws record themselves as they paint
         // (`agents-chat-selection`, decision 4).
         self.selection_frame.clear();
+        self.highlighting.begin_draw();
         let model = self.agent.read(cx).model();
         // While a drag is held, it follows the pointer anywhere in the
         // window, and ends wherever the button comes up.

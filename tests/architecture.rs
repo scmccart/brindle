@@ -1550,6 +1550,7 @@ const PURE_MODULES: &[&str] = &[
     "src/agent/highlight/cache.rs",
     "src/agent/highlight/sides.rs",
     "src/agent/highlight/turns.rs",
+    "src/agent/highlight/drawn.rs",
     "src/agent/model/code.rs",
     "src/agent/tool.rs",
     "src/agent/model/mod.rs",
@@ -1921,6 +1922,8 @@ const SEAMS: &[&str] = &[
     "src/primary.rs",
     // showing a frame's pointer at once
     "src/cursor.rs",
+    // the processor time a thread has used
+    "src/agent/highlight/clock.rs",
     // desktop notifications and window activation
     "src/notify/dbus.rs",
     "src/notify/toast.rs",

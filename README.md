@@ -1263,13 +1263,19 @@ as code to the end. Code is coloured by its language (34 of them, from the
 fence's word, or from a file's name in a file change's sheet, a permission
 request's diff and an open text attachment) in the zone's theme: it shows plain
 at once and takes its colours a moment later, from a background job that runs
-one at a time for the whole window, so typing and scrolling never wait for it.
+one at a time for the whole app, the zones taking turns, so typing and
+scrolling never wait for it and no zone's code holds up another's.
 The languages are Bash, C, C++, C#, CSS, Dart, Diff, Dockerfile, Go, GraphQL,
 HCL, HTML, INI, Java, JavaScript, JSON, JSX, Kotlin, LaTeX, Lua, Makefile,
 Markdown, PHP, PowerShell, Python, Ruby, Rust, SQL, Swift, TOML, TSX,
 TypeScript, XML and YAML, under the names and short forms fences use (`rs`,
-`py`, `sh`, `ts`, ...). A very long block is coloured to a limit (2,000 lines, 256 KiB, 4,096 bytes
-a line), and command output stays plain. Copying and selecting are of the plain
+`py`, `sh`, `ts`, ...). A very long block is coloured to a limit (2,000 lines,
+256 KiB, 4,096 bytes a line, 20,000 coloured pieces), and so is one that costs
+two seconds more of a processor than ordinary code of its size, which only
+text made to be slow does, on a busy machine too; the rest of it is plain, and
+stays so. With more code in view than a zone draws in colour at once (40,000
+pieces) or keeps (16 MiB), some of it is plain until the rest leaves the view.
+Command output and code in a plan stay plain. Copying and selecting are of the plain
 text. Raw HTML shows as written, images are never fetched (they
 show as a muted `[image: ALT]` and their target, as a link), and footnotes,
 math and smart punctuation stay as written. Your own messages, tool and
@@ -1646,7 +1652,7 @@ profile's `remember_options`; a conversation Brindle never showed, such as
 one started from the agent's own command line, starts with the agent's
 values.
 
-Not yet: syntax highlighting, logging in from the zone (`agents-login`), going on after an agent exits (`agents-session-recovery`),
+Not yet: logging in from the zone (`agents-login`), going on after an agent exits (`agents-session-recovery`),
 and ACP version 2
 (`agents-acp-v2`), each a change of its own; nor the agent's file and
 terminal access, or finding or selecting text in a conversation.

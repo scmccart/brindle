@@ -714,6 +714,26 @@ pub fn trace_status(status: ToolStatus, exit_failed: bool, working: bool) -> Tra
     }
 }
 
+/// Item `item` of tool call `call` when it is a file change: the whole of
+/// it, whatever part a block draws.
+pub fn change(call: &Entry, item: usize) -> Option<&FileChange> {
+    match call {
+        Entry::Tool { content, .. } => match content.get(item)? {
+            ToolItem::Diff(change) => Some(change),
+            ToolItem::Text { .. } | ToolItem::Output(_) => None,
+        },
+        Entry::User { .. }
+        | Entry::Agent { .. }
+        | Entry::Thought { .. }
+        | Entry::Relayed { .. }
+        | Entry::Permission { .. }
+        | Entry::Question { .. }
+        | Entry::Notice { .. }
+        | Entry::Failure(_)
+        | Entry::Compaction { .. } => None,
+    }
+}
+
 /// What a content item's copy button copies: a diff as unified diff text,
 /// an output as its text, a text item as its source.
 pub fn copy_text(item: &ToolItem) -> String {
