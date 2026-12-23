@@ -1,0 +1,1 @@
+{"entry":7,"event":"asked","request":{"call":"toolu_1","options":[{"id":"allow","kind":"allow_once","name":"Allow once"}],"title":"npm test","type":"permission"},"thread":2}

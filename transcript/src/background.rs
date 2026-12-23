@@ -7,7 +7,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::EntryId;
+use crate::{Entry, EntryId};
 
 /// A subagent conversation's number within its agent session (design
 /// decision 3): from 1 in the order the agent announced them, never given
@@ -59,8 +59,11 @@ impl Thread {
 /// A subagent the agent started (design decision 4): its conversation's
 /// number, the conversation that started it (`None`, the main one), its
 /// name and task, the tool call in its parent's log that started it once
-/// linked, its state, and whether its log is still kept. The producer keeps
-/// `name` and `task` within its field bound.
+/// linked, and its state. The producer keeps `name` and `task` within its
+/// field bound. Every held subagent has a log (OpenSpec change
+/// `agents-breadcrumb-menus`, decision 5), so nothing here says whether
+/// one is kept; a record written before that carries a `log` field, which
+/// is ignored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Child {
     pub thread: ThreadId,
@@ -71,7 +74,35 @@ pub struct Child {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call: Option<EntryId>,
     pub state: ChildState,
-    pub log: ChildLog,
+}
+
+/// A subagent's permission request that waits on a person, as the main
+/// conversation is told of it (OpenSpec change `agents-breadcrumb-menus`,
+/// decision 4). It is answered by naming its `thread` and its `entry` in
+/// that thread's log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ask {
+    pub thread: ThreadId,
+    pub entry: EntryId,
+    /// The request, an [`Entry::Permission`] with no outcome.
+    pub request: Entry,
+    /// The tool call it asks about, an [`Entry::Tool`], while the
+    /// subagent's log holds it: the command or the change the person
+    /// allows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<Entry>,
+}
+
+impl Ask {
+    /// Whether `request` is a permission no one has answered and `call`,
+    /// when given, a tool call: the only ask the fold takes.
+    pub fn is_pending(&self) -> bool {
+        let call = match &self.call {
+            None => true,
+            Some(call) => matches!(call, Entry::Tool { .. }),
+        };
+        call && matches!(self.request, Entry::Permission { outcome: None, .. })
+    }
 }
 
 /// Where a subagent is. `Blocked` is the server's, never the agent's: the
@@ -105,15 +136,6 @@ pub enum ChildEnd {
     Cancelled,
     Disconnected,
     Other { name: String },
-}
-
-/// Whether a subagent's log is kept (decision 4's bounds): a dropped log's
-/// subagent keeps its record, and its traffic is counted, not kept.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ChildLog {
-    Kept,
-    Dropped,
 }
 
 /// A task the agent runs in the background (decision 7): its id, the

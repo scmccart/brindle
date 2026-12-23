@@ -4,12 +4,12 @@ Never run `cargo fmt`. No `_ =>` arm on a Brindle enum. Land after `agents-promp
 
 ## 1. Shared contracts
 
-- [ ] 1.1 Add `Event::{Asked, AskSettled, Cut}` to `brindle-transcript` and its fold, and remove `Child::log` and `ChildLog`. Verify: round-trip and fold tests, one with a settled ask that was never told; `cargo test -p brindle-transcript`.
-- [ ] 1.2 Update the protocol transcripts and fuzz cases that carry these events, and the module doc in `remote-protocol/src/client.rs`. Verify: `cargo test -p brindle-remote-protocol`.
+- [x] 1.1 Add `Event::{Asked, AskSettled, Cut}` to `brindle-transcript` and its fold, and remove `Child::log` and `ChildLog`. Verify: round-trip and fold tests, one with a settled ask that was never told; `cargo test -p brindle-transcript`.
+- [x] 1.2 Update the protocol transcripts and fuzz cases that carry these events, and the module doc in `remote-protocol/src/client.rs`. Verify: `cargo test -p brindle-remote-protocol`.
 
 ## 2. Subagent logs
 
-- [ ] 2.1 Add the pure `cut` of an entry to a byte bound for every entry kind: text keeps its end on a character boundary, a tool call the end of its output. Verify: a test per kind, and a property test that the result is within the bound.
+- [x] 2.1 Add the pure `cut` of an entry to a byte bound for every entry kind: text keeps its end on a character boundary, a tool call the end of its output. Verify: a test per kind, and a property test that the result is within the bound.
 - [ ] 2.2 Add `LogSize`, the short bounds, and the sums to `acp/limits.rs`. Verify: its asserts hold with the figures in design decision 6, and the largest-checkpoint test builds 4 full and 60 short logs.
 - [ ] 2.3 Shorten instead of dropping in `room_for_a_log`, start a short log when four full ones run, cut in `trim_child`, keep the logs of subagents a rewind or another conversation leaves behind, and remove `drop_log`. Verify: reducer tests for a fifth subagent, a fifth while four run, a newest entry over the mark, a request trimmed away, a cut call's open output, a rewind, and a resumed subagent with a short log.
 - [ ] 2.4 Checkpoint the size, and read an older dropped log as an empty short one. Verify: round-trip and old-checkpoint tests, and a property test that drives subagents, requests, and cuts, and reads a checkpoint back after every step.
