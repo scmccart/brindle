@@ -20,6 +20,11 @@ pub struct Settings {
     /// program of its own; OpenSpec change `e2e-move-down`, design D8). The
     /// desktop's until it is set.
     link_opener: LinkOpener,
+    /// What shows a sent file in its folder, read once from
+    /// `BRINDLE_FOLDER_OPENER` as the link opener is ([`FolderOpener`];
+    /// OpenSpec change `agents-mcp-server`, decision 14). Never the link
+    /// opener, which is often a browser.
+    folder_opener: FolderOpener,
     /// Error from the last config load, which made the defaults apply.
     config_error: Option<String>,
     /// What the config's file says that Brindle didn't use as written.
@@ -60,6 +65,19 @@ pub enum LinkOpener {
     /// `xdg-open`, or on Windows the shell's handler for the link.
     Desktop,
     /// This program, run with the link as its one argument.
+    Program(String),
+}
+
+/// What shows a file in its folder: the system's file manager, or a program
+/// that tests record with. `main` reads it once (`links::folder_opener_from_env`,
+/// from `BRINDLE_FOLDER_OPENER`) into [`Settings`]. It is a type of its own,
+/// so a program meant for links (often a browser, which would open the file)
+/// can't be given a file's path by mistake.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FolderOpener {
+    /// The desktop's file manager: Explorer, or the portal's `OpenDirectory`.
+    Desktop,
+    /// This program, run with the file's path as its one argument.
     Program(String),
 }
 
@@ -141,6 +159,7 @@ impl Settings {
             config,
             config_path,
             link_opener: LinkOpener::Desktop,
+            folder_opener: FolderOpener::Desktop,
             config_error: report.error,
             config_findings: report.findings,
             notices: Vec::new(),
@@ -204,6 +223,23 @@ impl Settings {
     #[cfg(test)]
     pub fn set_link_opener(&mut self, opener: LinkOpener) {
         self.link_opener = opener;
+    }
+
+    /// These settings with `opener` showing sent files in their folders.
+    pub fn with_folder_opener(mut self, opener: FolderOpener) -> Self {
+        self.folder_opener = opener;
+        self
+    }
+
+    /// Makes `opener` show sent files from now on: a test's.
+    #[cfg(test)]
+    pub fn set_folder_opener(&mut self, opener: FolderOpener) {
+        self.folder_opener = opener;
+    }
+
+    /// What shows a sent file in its folder ([`Settings::with_folder_opener`]).
+    pub fn folder_opener(&self) -> &FolderOpener {
+        &self.folder_opener
     }
 
     /// What opens a clicked link ([`Settings::with_link_opener`]).

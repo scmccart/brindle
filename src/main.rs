@@ -1630,7 +1630,11 @@ fn apply_config(config: Config, report: ConfigReport, renames: &[(String, String
     let settings = Settings::get(cx);
     let (zoom, notices, path) = (settings.zoom, settings.notices().to_vec(), settings.config_path().to_path_buf());
     let opener = settings.link_opener().clone();
-    let mut settings = Settings::from_platform(config, report, path, cx).with_notices(notices).with_link_opener(opener);
+    let folder_opener = settings.folder_opener().clone();
+    let mut settings = Settings::from_platform(config, report, path, cx)
+        .with_notices(notices)
+        .with_link_opener(opener)
+        .with_folder_opener(folder_opener);
     settings.zoom = zoom;
     cx.set_global(settings);
     // A renamed profile's remembered option values go with it, once for
@@ -2426,6 +2430,8 @@ fn main() {
     // What opens a clicked link, read once here as the config path is:
     // every link's owner takes it from `Settings` (design D8).
     let link_opener = links::opener_from_env();
+    // And what shows a sent file in its folder (`BRINDLE_FOLDER_OPENER`).
+    let folder_opener = links::folder_opener_from_env();
     // This machine's terminal server, read once here as the config path
     // is: the helper lookup's inputs (the variables and the executable's
     // paths) and the server directory. Every start, attach and listing on
@@ -2501,8 +2507,10 @@ fn main() {
         // when it started.
         let since_epoch = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
         let origin: gpui::SharedString = layout::origin_id(std::process::id(), since_epoch).into();
-        let settings =
-            Settings::from_platform(config, report, config_path, cx).with_notices(notices).with_link_opener(link_opener);
+        let settings = Settings::from_platform(config, report, config_path, cx)
+            .with_notices(notices)
+            .with_link_opener(link_opener)
+            .with_folder_opener(folder_opener);
         cx.set_global(settings);
         cx.set_global(local_server);
         // The app icon follows the chrome's theme, a preview's included,
