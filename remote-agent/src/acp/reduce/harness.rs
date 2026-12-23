@@ -43,6 +43,11 @@ pub(in crate::acp) fn blocked_apart(s: &AgentSession) -> Option<(brindle_transcr
     s.transcript.children().iter().find(apart).map(|child| (child.thread, child.state.clone()))
 }
 
+/// Whether no start of Brindle's MCP server is the session's any more.
+pub(in crate::acp) fn over(s: &AgentSession) -> bool {
+    matches!(&s.tools, Tools::Off | Tools::On(Starts { now: None, next: None, .. })) && s.own_calls.0.is_empty()
+}
+
 /// What holds of every subagent's log after a step (OpenSpec change
 /// `agents-breadcrumb-menus`, decision 5): it is within its size's limit,
 /// at most four are full, the requests it shows pending are the ones
@@ -238,6 +243,9 @@ impl Agent {
                 "a process the session is done with has requests out: {:?}",
                 self.s.rpc
             );
+            // No token of it names anything (`agents-mcp-server`, decision
+            // 4), and none of its calls is held.
+            assert!(over(&self.s), "a start outlives its process: {:?} {:?}", self.s.tools, self.s.own_calls);
         }
         for line in out.stdin.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
             self.sent
@@ -604,10 +612,19 @@ pub(super) fn title_of(agent: &Agent) -> Option<&str> {
 
 /// `initialize`'s answer offering `capabilities`.
 pub(super) fn initialized(id: u64, capabilities: Value) -> String {
+    initialized_as("fake", id, capabilities)
+}
+
+/// Claude's adapter, as it names itself: one whose way of naming an MCP call
+/// a capture pins (`own_calls`).
+pub(super) const CLAUDE: &str = "@agentclientprotocol/claude-agent-acp";
+
+/// [`initialized`] by an agent that calls itself `name`.
+pub(super) fn initialized_as(name: &str, id: u64, capabilities: Value) -> String {
     result(
         id,
         json!({"protocolVersion": 1, "agentCapabilities": capabilities,
-               "agentInfo": {"name": "fake", "version": "2.0"}}),
+               "agentInfo": {"name": name, "version": "2.0"}}),
     )
 }
 

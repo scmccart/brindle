@@ -23,10 +23,11 @@ use brindle_remote_protocol::client::{self, ToClient};
 use brindle_remote_protocol::serde_json::{Value, json};
 use brindle_remote_protocol::tools::{BUSY, CoreToTool, OVER, ToolSend, ToolToCore};
 use brindle_remote_protocol::{Frame, SessionId};
-use brindle_transcript::{AgentState, Entry, NotShown, SentState, TurnState};
+use brindle_transcript::{AgentState, Entry, NotShown, PermissionOutcome, SentState, TurnState};
 
 use support::fake_agent::{
-    AgentScript, NEITHER, RESUME_ONLY, ask, continuable, initialized, methods, recorded, responses, started, stop,
+    AgentScript, NEITHER, RESUME_ONLY, ask, continuable, initialized, methods, recorded, responses, said, started, stop,
+    update, user_said,
 };
 use support::mcp::{ENDPOINT, Mcp, NO_ONES, Server, TOKEN, Tool, sent, sent_entries, server_named, with_tools};
 use support::*;

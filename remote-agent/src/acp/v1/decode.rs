@@ -109,6 +109,7 @@ use crate::acp::forms::{BackgroundKind, ProgressForm, SpawnForm, Steered, StopAn
 use brindle_transcript::{ChildEnd, TaskKind, TaskState};
 use crate::acp::forms::{AnswerUsage, MAX_ANSWER_MODELS, Tokens};
 use crate::acp::forms::{Activity, AskedForm, AskedProperty, Elicitation, KnownProperty};
+use super::mcp;
 
 pub fn request_kind(method: &str) -> RequestKind {
     match method {
@@ -1883,10 +1884,11 @@ fn split(mut rest: Value) -> (Value, Map<String, Value>) {
 }
 
 fn tool_call(update: Value) -> Result<ToolCall, BadParams> {
+    let mcp = mcp::ways(&update);
     let (rest, taken) = split(update);
     let call: acp::ToolCall =
         serde_json::from_value(rest).map_err(|e| BadParams::from_serde(&e))?;
-    let mut detail = tool_detail(taken);
+    let mut detail = ToolDetail { mcp, ..tool_detail(taken) };
     // A new call with no content has none.
     if detail.content == Patch::Keep {
         detail.content = Patch::Set(Vec::new());
@@ -1901,6 +1903,7 @@ fn tool_call(update: Value) -> Result<ToolCall, BadParams> {
 }
 
 fn tool_change(update: Value) -> Result<ToolChange, BadParams> {
+    let mcp = mcp::ways(&update);
     let (rest, taken) = split(update);
     let update: acp::ToolCallUpdate =
         serde_json::from_value(rest).map_err(|e| BadParams::from_serde(&e))?;
@@ -1910,7 +1913,7 @@ fn tool_change(update: Value) -> Result<ToolChange, BadParams> {
         title: Patch::kept_or_set(update.fields.title),
         kind: Patch::kept_or_set(update.fields.kind.map(tool_kind)),
         status: Patch::kept_or_set(update.fields.status.and_then(tool_status)),
-        detail: tool_detail(taken),
+        detail: ToolDetail { mcp, ..tool_detail(taken) },
     })
 }
 
@@ -2199,6 +2202,7 @@ pub fn permission_request(mut params: Value) -> Result<PermissionRequest, BadPar
     // The request's own `_meta`, not its tool call's (`agents-air-extensions`
     // decision 6; the captures of task 1.1).
     let presentation = params.get("_meta").map_or(AirRecord::Absent, air::permission);
+    let bare = mcp::bare(&params);
     let call = params
         .get_mut("toolCall")
         .map(Value::take)
@@ -2208,6 +2212,7 @@ pub fn permission_request(mut params: Value) -> Result<PermissionRequest, BadPar
         call,
         options,
         presentation,
+        bare,
     })
 }
 
@@ -5643,6 +5648,7 @@ pub(crate) mod tests {
                         ),
                     ],
                     presentation: AirRecord::Absent,
+                    bare: true,
                 }),
                 Decoded::Permission(PermissionRequest {
                     session_id: "sess-1".into(),
@@ -5660,6 +5666,7 @@ pub(crate) mod tests {
                         ),
                     ],
                     presentation: AirRecord::Absent,
+                    bare: true,
                 }),
                 Decoded::Stopped(StopReason::Other {
                     name: "paused_for_review".into()
@@ -6128,6 +6135,9 @@ pub(crate) mod tests {
                 backgrounded: false,
                 parent: None,
                 plan_file: None,
+                // Its raw input is no send of Brindle's tool in any
+                // agent's way (`acp/v1/mcp.rs`).
+                mcp: mcp::ways(&json!({"rawInput": {"path": "a.txt"}})),
             },
         }
     }
@@ -6192,6 +6202,7 @@ pub(crate) mod tests {
                     },
                 ],
                 presentation: AirRecord::Absent,
+                bare: false,
             })
         );
     }

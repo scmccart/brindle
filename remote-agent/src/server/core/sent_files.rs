@@ -29,10 +29,13 @@ use brindle_transcript::{NotShown, SentFile};
 use super::looks::{Asker, Looked, Looks, Work};
 use super::sent::{self, Look, Place, Seen};
 use super::{Core, log};
-use crate::acp::reduce::{Input, SentCall, ToolAnswer};
+use crate::acp::reduce::{Input, SentCall, ToLookAt, ToolAnswer};
 use crate::server::event_loop::EventLoop;
 use crate::server::platform::follow::Stopped;
 use crate::server::{fault, platform};
+
+/// What there is to look at for some paths: a call's, or an entry's.
+type Plan = fn(&[String], Place<'_>) -> Vec<Look>;
 
 /// What a thread says of the look `id`.
 enum News {
@@ -66,35 +69,37 @@ impl<L: EventLoop> Core<L> {
     /// `token` names.
     pub(super) fn look_at_call(&mut self, id: SessionId, token: ToolToken, send: &ToolSend, now: Instant) {
         let asker = Asker::Call { token, call: send.call(), caption: send.caption().map(str::to_owned) };
-        self.look(id, asker, send.files(), now);
+        self.look(id, asker, send.files(), sent::plan, now);
     }
 
     /// Has what session `id`'s log shows as still to be looked at looked at:
     /// a core before this one had it to do.
     pub(super) fn look_again(&mut self, id: SessionId, now: Instant) {
         let acp = self.sessions.get(&id).and_then(|session| session.agent_ref()).and_then(|agent| agent.acp());
-        for look in acp.map(|acp| acp.to_look_at()).unwrap_or_default() {
-            let asker = Asker::Entry { thread: look.thread, entry: look.entry };
-            self.look(id, asker, &look.paths, now);
+        let entries = acp.map(|acp| acp.to_look_at()).unwrap_or_default();
+        self.look_at_entries(id, entries, now);
+    }
+
+    /// Has the files of session `id`'s `entries` looked at, as they are now.
+    pub(super) fn look_at_entries(&mut self, id: SessionId, entries: Vec<ToLookAt>, now: Instant) {
+        for ToLookAt { thread, entry, paths } in entries {
+            self.look(id, Asker::Entry { thread, entry }, &paths, sent::plan_again, now);
         }
     }
 
-    fn look(&mut self, id: SessionId, asker: Asker, paths: &[String], now: Instant) {
+    fn look(&mut self, id: SessionId, asker: Asker, paths: &[String], plan: Plan, now: Instant) {
         let Some(session) = self.sessions.get(&id) else {
             return;
         };
         let Some(acp) = session.agent_ref().and_then(|agent| agent.acp()) else {
             return;
         };
-        // The conversation's directory, which ACP ties it to, or the one its
-        // agent was started in.
+        // The conversation's directory, which ACP ties it to, or while a
+        // load replays it, the one it is continued in.
         let cwd = acp.transcript().conversation().map(|conversation| conversation.cwd.as_str());
-        let place = Place {
-            style: platform::PATH_STYLE,
-            home: acp.store().home.as_deref(),
-            cwd: cwd.or(session.meta.cwd.as_deref()).unwrap_or_default(),
-        };
-        let files = sent::plan(paths, place);
+        let place =
+            Place { style: platform::PATH_STYLE, home: acp.store().home.as_deref(), cwd: cwd.unwrap_or(acp.cwd()) };
+        let files = plan(paths, place);
         self.sent_files.looks.ask(id, asker, files, now);
     }
 
@@ -243,7 +248,7 @@ mod tests {
         std::fs::write(temp.0.join("a.png"), "123").unwrap();
         let cwd = temp.0.to_str().unwrap().to_owned();
         let mut before = AgentSession::new(cwd.clone(), "test".into(), platform::DIRECTORY_STYLE);
-        let entry = before.replay_sent_for_test(Thread::Main, &["a.png", "gone.png"]);
+        let (entry, _) = before.replay_sent_for_test(Thread::Main, &["a.png", "gone.png"]);
         let stored = checkpoint::encode(&before).unwrap().bytes;
 
         let paths = Paths::new(&temp.0).unwrap();

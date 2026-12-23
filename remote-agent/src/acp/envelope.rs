@@ -10,6 +10,8 @@
 //!   sent (Antigravity sends `"1"`; others start at `0`), and echoed back
 //!   verbatim.
 
+use std::collections::HashSet;
+
 use brindle_remote_protocol::serde_json::{self, Map, Value};
 
 /// The longest request id kept, as encoded JSON: a request with a longer id
@@ -146,6 +148,53 @@ pub fn decode(line: &[u8]) -> Result<Message, Malformed> {
     }
 }
 
+/// Whether an object anywhere in `line`, which [`decode`] read, has a key
+/// twice, however either is escaped: the [`Value`] it gave holds the last
+/// one alone, and another reader may have taken the first. What decides on
+/// its own from a message asks this first (OpenSpec change
+/// `agents-mcp-server`, decision 8). True for what it can't follow.
+pub fn repeats_a_key(line: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(line);
+    // The keys of each open object, and `None` for an open list.
+    let mut open: Vec<Option<HashSet<String>>> = Vec::new();
+    let mut key_next = false;
+    let mut chars = text.char_indices();
+    while let Some((start, c)) = chars.next() {
+        match c {
+            '{' | '[' => {
+                open.push((c == '{').then(HashSet::new));
+                key_next = c == '{';
+            }
+            '}' | ']' => {
+                open.pop();
+                key_next = false;
+            }
+            ',' => key_next = matches!(open.last(), Some(Some(_))),
+            '"' => {
+                let mut escaped = false;
+                let end = chars.find(|(_, c)| {
+                    let ends = *c == '"' && !escaped;
+                    escaped = *c == '\\' && !escaped;
+                    ends
+                });
+                let Some(literal) = end.and_then(|(end, _)| text.get(start..=end)) else {
+                    return true;
+                };
+                if std::mem::take(&mut key_next) {
+                    let (Ok(key), Some(Some(keys))) = (serde_json::from_str::<String>(literal), open.last_mut()) else {
+                        return true;
+                    };
+                    if !keys.insert(key) {
+                        return true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// A message with no method: a response or an error, or, when its body
 /// doesn't read, a bad answer naming its id when that reads.
 fn answer(mut object: Map<String, Value>, id: Option<Value>) -> Result<Message, Malformed> {
@@ -199,6 +248,29 @@ mod tests {
 
     fn ok(line: &str) -> Message {
         decode(line.as_bytes()).unwrap_or_else(|e| panic!("{line}: {e:?}"))
+    }
+
+    #[test]
+    fn a_key_given_twice_is_seen_wherever_and_however_it_is_written() {
+        for line in [
+            r#"{"a":1,"a":1}"#,
+            r#"{"a":1,"\u0061":2}"#,
+            r#"[{"b":[{"c":{"a":{},"x":"}","a":[]}}]}]"#,
+            r#"{"a\"":1,"b":["a"],"a\"":2}"#,
+            "{\"a\":\"unended",
+        ] {
+            assert!(repeats_a_key(line.as_bytes()), "{line}");
+        }
+        for line in [
+            r#"{"a":{"a":{"a":"a"}},"b":["a","a",{"a":1},{"a":1}]}"#,
+            r#"{"a":"\\","b":"\"a\":1,\"a\":2","A":1,"a\u200b":2}"#,
+            r#"{ "a" : 1 , "b" : { } , "c" : [ ] , "d" : null }"#,
+            "\"a\"",
+            "7",
+        ] {
+            assert!(!repeats_a_key(line.as_bytes()), "{line}");
+            assert!(serde_json::from_str::<Value>(line).is_ok(), "{line}");
+        }
     }
 
     #[test]

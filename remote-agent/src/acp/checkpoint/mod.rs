@@ -61,14 +61,15 @@
 //! | --- | --- |
 //! | `events` | always |
 //! | `lines` and the partial's bytes | always; the bytes as a delta (below) |
-//! | `tool_epoch`, `acp`, `cwd`, `version`, `phase`, `rpc`, `run`, `bad_lines`, `lists`, `option_keys`, `modes`, `files_source` and `files_home` (whose files beside the agent are read and where, by source: OpenSpec change `agents-usage-codex`), and `usage` (the agent process's run, the agent's name and title, and whether the conversation was continued: `agents-usage-ledger`) | always, whole |
+//! | `tool_epoch`, `acp`, `cwd`, `version`, `phase`, `rpc`, `run`, `bad_lines`, `lists`, `option_keys`, `modes`, `files_source` and `files_home` (whose files beside the agent are read and where, by source: OpenSpec change `agents-usage-codex`), and `usage` (the agent process's run, the agent's name and title, and whether the conversation was continued: `agents-usage-ledger`), and `tools` and `own_calls` (the starts of Brindle's MCP server, and its tool's calls that are held: `agents-mcp-server`) | always, whole |
 //! | `methods` | only when they changed since the last record; `[]` when emptied |
 //! | `dismissed` (the plans a client dismissed, OpenSpec change `agents-plans`) | only when they changed since the last record; `[]` when emptied |
 //! | `outputs` | a patch: `{terminal: output}` for each one opened or changed, `{terminal: null}` for each one closed; left out when none changed |
 //!
 //! A new field bounded under 1 KiB in the typical case and under 64 KiB at
 //! worst is written whole in every record; a larger one only when it
-//! changed, or as a patch.
+//! changed, or as a patch. `own_calls` passes the 64 KiB only while a load
+//! replays a call of very long paths, between its line and its result's.
 //!
 //! **The partial line's delta** (decision 3). When the partial line is the
 //! one the last record collected, in the same agent process (the same

@@ -50,6 +50,17 @@ pub fn plan<T: AsRef<str>>(given: &[T], place: Place<'_>) -> Vec<Look> {
         .collect()
 }
 
+/// [`plan`] for the paths an entry kept of a replayed call. The entry holds
+/// U+FFFD in the place of a character that misleads, so a path with one
+/// isn't the path the agent gave, and is refused as that one was.
+pub fn plan_again<T: AsRef<str>>(kept: &[T], place: Place<'_>) -> Vec<Look> {
+    let mut looks = plan(kept, place);
+    for look in looks.iter_mut().filter(|look| look.file.path.contains('\u{fffd}')) {
+        look.at = Err(NotShown::Hidden);
+    }
+    looks
+}
+
 /// A file as the handle opened on it says it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Seen {
@@ -408,6 +419,17 @@ mod tests {
         }
         // Nothing relative is a place a link leads to.
         assert_eq!(refusal(PathStyle::Posix, "a.png"), Err(NotShown::Missing));
+    }
+
+    /// Decision 9: what an entry kept of a path that misleads isn't that
+    /// path, so it is refused as it was, and never looked for.
+    #[test]
+    fn a_path_an_entry_kept_is_looked_at_again_unless_it_was_changed_there() {
+        let given = ["~/a.png", "b.png", "/p/a\u{202e}gnp.sh"];
+        let kept: Vec<String> = given.iter().map(|path| SentPath::new(path).path).collect();
+        let looks = plan_again(&kept, LINUX);
+        assert_eq!(looks[..2], plan(&given[..2], LINUX));
+        assert_eq!(looks[2], Look { file: SentPath::new(given[2]), at: Err(NotShown::Hidden) });
     }
 
     #[test]

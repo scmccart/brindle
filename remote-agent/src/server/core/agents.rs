@@ -1712,6 +1712,8 @@ impl<L: EventLoop> Core<L> {
             // The answer to a call of Brindle's own tool
             // (`agents-mcp-server`, decision 5).
             tool,
+            // The files of replayed calls of it (decision 9).
+            look,
         } = output;
         // What the agent reported for the usage ledger (`agents-usage-ledger`).
         self.fold_usage(id, usage);
@@ -1868,6 +1870,9 @@ impl<L: EventLoop> Core<L> {
         // worker; what it finds is stepped when it returns.
         if let Some(request) = read {
             self.request_read(id, request);
+        }
+        if !look.is_empty() {
+            self.look_at_entries(id, look, Instant::now());
         }
         reply
     }

@@ -917,6 +917,54 @@ pub struct ToolDetail {
     pub parent: Option<String>,
     /// ExitPlanMode's `rawInput.planFilePath` (decision 11).
     pub plan_file: Option<String>,
+    /// What it says of an MCP tool, in each agent's way of saying it
+    /// (OpenSpec change `agents-mcp-server`, decision 8).
+    pub mcp: McpWays,
+}
+
+/// The MCP server and tool a call is of, whole as the agent's own program
+/// wrote them (OpenSpec change `agents-mcp-server`, decision 8). Never read
+/// from a title, which the model may word.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpCall {
+    pub server: String,
+    pub tool: String,
+}
+
+/// What a call asks Brindle's `send_files` for: the tool's whole input, and
+/// nothing beside it, within the tool's own bounds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendForm {
+    pub files: Vec<String>,
+    pub caption: Option<String>,
+}
+
+/// One thing a message may say. `Unreadable` is there and isn't it: of
+/// another type, with a key too many, or at odds with itself. It is never
+/// taken for nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Said<T> {
+    #[default]
+    Nothing,
+    Unreadable,
+    Is(T),
+}
+
+/// What a message says of the MCP tool its call is of, and of its input.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct McpSaid {
+    pub call: Said<McpCall>,
+    pub input: Said<SendForm>,
+}
+
+/// One message read as each agent whose way a capture pins would mean it.
+/// Only the way of the agent that wrote it means anything: in another's
+/// mouth the same field may be the model's own words (a tool's arguments).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct McpWays {
+    pub claude: McpSaid,
+    pub codex: McpSaid,
+    pub antigravity: McpSaid,
 }
 
 impl Default for ToolDetail {
@@ -933,6 +981,7 @@ impl Default for ToolDetail {
             backgrounded: false,
             parent: None,
             plan_file: None,
+            mcp: McpWays::default(),
         }
     }
 }
@@ -1004,6 +1053,9 @@ pub struct PermissionRequest {
     pub options: Vec<RequestedOption>,
     /// AIR's presentation record (`agents-air-extensions`, decision 6).
     pub presentation: AirRecord<Presentation>,
+    /// It is of one call, its input, and its options, and carries nothing
+    /// else (OpenSpec change `agents-mcp-server`, decision 8).
+    pub bare: bool,
 }
 
 /// One option a permission request offers.

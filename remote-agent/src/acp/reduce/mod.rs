@@ -104,6 +104,7 @@ mod lifecycle;
 mod list;
 mod login;
 mod options;
+mod own_calls;
 mod permission;
 mod plans;
 mod question;
@@ -142,12 +143,13 @@ pub(in crate::acp) use terminals::{Offer, Terminal, Terminals, env_len};
 pub use tools::{MAX_OPEN_OUTPUTS, OpenOutput};
 pub(in crate::acp) use usage::UsageFacts;
 pub(super) use tools::{ToolBook, tool_index};
-pub use sent::{SentCall, ToolAnswer};
+pub(in crate::acp) use own_calls::{MAX_OWN_CALL_ID, MAX_OWN_CALLS, OwnCall, OwnCalls, OwnStage, Resent};
+pub use sent::{SentCall, ToLookAt, ToolAnswer};
 pub use tools_server::{ENDPOINT_VARIABLE, TOKEN_VARIABLE, TOOL, ToolServer, ToolSupply, Tools, Which};
 pub(in crate::acp) use tools_server::{LastCalls, MAX_LAST_CALLS, MAX_SERVER_NAME, Missing, Start as ToolStart, Starts, Told};
 
 #[cfg(test)]
-pub(super) use harness::{blocked_apart, check_children};
+pub(super) use harness::{blocked_apart, check_children, over};
 #[cfg(test)]
 pub(super) use permission::pending_permissions;
 
@@ -502,6 +504,9 @@ pub struct AgentSession {
     /// `agents-mcp-server`): whether its starts name it, the tokens they
     /// gave, and the last calls. Checkpointed.
     pub(super) tools: Tools,
+    /// The agent's calls of its tool that are held, by their structured
+    /// names (decision 8). Checkpointed.
+    pub(super) own_calls: OwnCalls,
     /// What a start written by the next step may name (decision 3), its
     /// token fresh: set by the core's shell before a step that may write one
     /// ([`Self::may_start`]), none where the server can't be offered. Never
@@ -597,6 +602,7 @@ impl AgentSession {
             quota_offered: false,
             login: None,
             tools: Tools::default(),
+            own_calls: OwnCalls::default(),
             tool_supply: None,
         }
     }
@@ -959,7 +965,8 @@ impl AgentSession {
         &self.phase
     }
 
-    #[cfg(test)]
+    /// The session's directory, which its conversation is opened or continued
+    /// in.
     pub fn cwd(&self) -> &str {
         &self.cwd
     }
@@ -1628,6 +1635,10 @@ pub struct Output {
     /// checkpoint is taken (OpenSpec change `agents-mcp-server`, decision
     /// 5).
     pub tool: Option<ToolAnswer>,
+    /// The files of replayed calls of that tool to look at, their entries
+    /// added in this step (decision 9). An adopted session gives what a core
+    /// before it left ([`AgentSession::to_look_at`]).
+    pub look: Vec<ToLookAt>,
 }
 
 /// The answer to a client's rewind, fork, archive or rename `req`: what it
@@ -1650,7 +1661,7 @@ pub enum Settled {
 
 impl Output {
     /// This output and then `later`'s, as one: the events, thread events, asks, stdin,
-    /// terminal operations, usage reports and managed answers appended, the later reply, wake, list answer, tool answer and read (the earlier
+    /// terminal operations, usage reports, managed answers and files to look at appended, the later reply, wake, list answer, tool answer and read (the earlier
     /// reply, list answer, tool answer and read when the later has none), the
     /// checkpoint by [`Moment::wins`], and a release from either, the
     /// later's when both have one.
@@ -1672,6 +1683,7 @@ impl Output {
             turn_began,
             turn_ended,
             tool,
+            look,
         } = later;
         let mut both = self;
         both.events.extend(events);
@@ -1681,6 +1693,7 @@ impl Output {
         both.terminals.extend(terminals);
         both.usage.extend(usage);
         both.managed.extend(managed);
+        both.look.extend(look);
         Output {
             turn_began: both.turn_began || turn_began,
             turn_ended: both.turn_ended || turn_ended,
@@ -1727,6 +1740,7 @@ fn run(session: &mut AgentSession, input: Input<'_>, now: Instant, event_limit: 
         fault: None,
         now,
         event_limit,
+        repeats: false,
     };
     match input {
         Input::Joined { greeted } => step.joined(greeted),
@@ -1804,6 +1818,9 @@ struct Step<'s> {
     now: Instant,
     /// The most one event may encode to: [`MAX_EVENT`], lower in tests.
     event_limit: usize,
+    /// The line being read has a key twice, so what it says can't be decided
+    /// on ([`own_calls`]). Looked at only where that is.
+    repeats: bool,
     /// The subagents' requests that waited before the step, which the main
     /// conversation was told of (OpenSpec change `agents-breadcrumb-menus`,
     /// decision 4).
@@ -1821,6 +1838,7 @@ impl Step<'_> {
             self.out.usage.clear();
             // Nor does its tool say files are shown that aren't.
             self.out.tool = self.out.tool.take().map(|_| ToolAnswer::Over);
+            self.out.look.clear();
             self.fail(&reason);
         }
         // Before the trims, which may take a request's call; settled after
@@ -1828,6 +1846,7 @@ impl Step<'_> {
         let asks = self.new_asks();
         self.trim();
         self.trim_children();
+        self.settle_own_calls();
         self.settle_asks(asks);
         self.out.wake = self.s.process.bad.map(|bad| bad.last + BAD_RUN_QUIET);
         self.out
@@ -2489,7 +2508,11 @@ impl Step<'_> {
 
     fn line(&mut self, line: &[u8]) {
         match envelope::decode(line) {
-            Ok(message) => self.message(message),
+            Ok(message) => {
+                self.repeats =
+                    self.s.tools.is_on() && own_calls::decides(&message) && envelope::repeats_a_key(line);
+                self.message(message);
+            }
             // An empty line is no message and no fault.
             Err(Malformed::Blank) => {}
             Err(Malformed::InvalidRequest) => {
@@ -6790,6 +6813,7 @@ mod tests {
             turn_began: false,
             turn_ended: true,
             tool: Some(ToolAnswer::Over),
+            look: vec![ToLookAt { thread: Thread::Main, entry: EntryId(1), paths: Vec::new() }],
         };
         let later = Output {
             events: vec![Event::Turn {
@@ -6815,8 +6839,10 @@ mod tests {
             turn_began: true,
             turn_ended: false,
             tool: None,
+            look: vec![ToLookAt { thread: Thread::Main, entry: EntryId(2), paths: Vec::new() }],
         };
         let both = earlier.clone().then(later);
+        assert_eq!(both.look.iter().map(|look| look.entry.0).collect::<Vec<_>>(), [1, 2], "both outputs' files, in order");
         assert_eq!(both.tool, Some(ToolAnswer::Over), "the earlier answer, the later having none");
         assert_eq!((both.turn_began, both.turn_ended), (true, true), "either output's turn marks");
         assert_eq!(both.managed.iter().map(|m| m.req).collect::<Vec<_>>(), [5, 6], "both outputs' answers, in order");

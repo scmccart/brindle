@@ -97,7 +97,8 @@
 //! [`MAX_TASKS`] tasks, the goal and the plan files are
 //! [`CHILDREN_CHECKPOINT`]. The starts of Brindle's own MCP server, their
 //! tokens and last calls (`agents-mcp-server`, decision 5) are
-//! [`TOOLS_STATE`], under 8 KiB.
+//! [`TOOLS_STATE`], under 8 KiB, and the calls of its tool that are held
+//! (decision 8) are [`OWN_CALLS_STATE`], under 1.5 MiB.
 //! [`LARGEST_CHECKPOINT`] sums them.
 //!
 //! **Every other bound and its home**: `TEXT_CHUNK`, `ITEM_LIMIT`,
@@ -149,7 +150,7 @@ use super::reduce::{MAX_OPTION_ID, MAX_OPTION_NAME};
 use super::rpc::MAX_WAITING;
 use super::scan::MAX_METHOD;
 use crate::usage::{MAX_SPENT, MAX_TEXT as USAGE_TEXT};
-use super::reduce::{MAX_LAST_CALLS, MAX_OPEN_OUTPUTS, MAX_SERVER_NAME};
+use super::reduce::{MAX_LAST_CALLS, MAX_OPEN_OUTPUTS, MAX_OWN_CALL_ID, MAX_OWN_CALLS, MAX_SERVER_NAME};
 use super::reduce::attach::EMBED_LIMIT;
 
 /// The most the log keeps, measured (`agents-sessions` decision 14, each
@@ -767,7 +768,8 @@ pub const CHILDREN_CHECKPOINT: usize = MAX_FULL_LOGS * (2 * CHILD_LOG_LIMIT + CH
 /// the log and the rest of the state, the plans, held and dismissed,
 /// within [`PLANS_LIMIT`] together (`agents-plans`, decision 12), the
 /// subagents, tasks, goal and plan files ([`CHILDREN_CHECKPOINT`]), and the
-/// starts of Brindle's MCP server ([`TOOLS_STATE`]).
+/// starts of Brindle's MCP server ([`TOOLS_STATE`]) with its tool's calls
+/// that are held ([`OWN_CALLS_STATE`]).
 pub const LARGEST_CHECKPOINT: u64 = (2 * LOG_LIMIT
     + PLANS_LIMIT
     + MAX_LINE
@@ -780,6 +782,7 @@ pub const LARGEST_CHECKPOINT: u64 = (2 * LOG_LIMIT
     + CHILDREN_CHECKPOINT
     + LISTS_STATE
     + TOOLS_STATE
+    + OWN_CALLS_STATE
     + STATE_PARTS) as u64;
 
 /// The most the state's `tools` encodes to (OpenSpec change
@@ -789,6 +792,17 @@ pub const LARGEST_CHECKPOINT: u64 = (2 * LOG_LIMIT
 /// answers of at most 12 bytes with their quotes and comma.
 pub const TOOLS_STATE: usize =
     2 * (32 + 2 * MAX_SERVER_NAME + 96 + MAX_LAST_CALLS * (MAX_SEND_FILES * 12 + 64)) + 64;
+
+/// The most the state's `own_calls` encodes to (the same change, decision
+/// 8): [`MAX_OWN_CALLS`] calls, each with its id and its server's name, and
+/// what a replayed one sent, whose texts hold no control character once
+/// they are safe to show, so they at most double. A caption's line breaks do
+/// too.
+pub const OWN_CALLS_STATE: usize = MAX_OWN_CALLS
+    * (2 * (MAX_OWN_CALL_ID + MAX_SERVER_NAME + MAX_SENT_CAPTION)
+        + MAX_SENT_FILES * (2 * (MAX_SENT_NAME + MAX_PATH) + 32)
+        + 128)
+    + 32;
 
 // I1: one event fits either frame with its envelope, and the largest of
 // each row is within `MAX_EVENT`.
@@ -893,9 +907,10 @@ mod tests {
     use super::super::plain;
     use super::super::envelope::Id;
     use super::super::reduce::{
-        AgentSession, Command, CommandEvent, Input, LastCalls, Missing, OpenOutput, Starts, Terminal, Told, ToolStart,
-        Tools, greeted, step,
+        AgentSession, Command, CommandEvent, Input, LastCalls, Missing, OpenOutput, OwnCall, OwnCalls, OwnStage, Resent,
+        Starts, Terminal, Told, ToolStart, Tools, greeted, step,
     };
+    use brindle_transcript::{SentPath, Thread, ThreadId};
     use super::*;
     use brindle_remote_protocol::tools::{FileAnswer, ToolToken};
     use brindle_term_core::shell_integration::PathStyle;
@@ -1301,6 +1316,35 @@ mod tests {
         session.keys = (0..MAX_OPTIONS).map(|n| (id(n), OptionKey::Config { id: id(n) })).collect();
         session.modes = (0..MAX_OPTIONS).map(|n| (id(n), quotes(MAX_OPTION_ID))).collect();
         session.tools = largest_tools();
+        session.own_calls = largest_own_calls();
+    }
+
+    /// As many of its tool's calls as are held, each a replayed one with
+    /// every field at its bound.
+    fn largest_own_calls() -> OwnCalls {
+        let call = |n: usize| OwnCall {
+            thread: Thread::Child(ThreadId(u32::MAX)),
+            call: format!("{n}{}", quotes(MAX_OWN_CALL_ID - 1)),
+            server: quotes(MAX_SERVER_NAME),
+            stage: OwnStage::Replayed {
+                sent: Some(Resent {
+                    caption: brindle_transcript::sent_caption(&quotes(2 * MAX_SENT_CAPTION)),
+                    files: vec![SentPath::new(&quotes(2 * MAX_PATH)); MAX_SENT_FILES],
+                }),
+            },
+        };
+        OwnCalls((0..MAX_OWN_CALLS).map(call).collect())
+    }
+
+    /// `agents-mcp-server`, decision 8: as the test below, for the calls.
+    #[test]
+    fn the_largest_held_calls_fit_their_part() {
+        let mut session = AgentSession::ready_for_test();
+        let encoded = |session: &AgentSession| checkpoint::encode(session).expect("it fits").bytes.len();
+        let without = encoded(&session);
+        session.own_calls = largest_own_calls();
+        let added = encoded(&session) - without;
+        assert!(added <= OWN_CALLS_STATE && added > OWN_CALLS_STATE * 3 / 4, "{added} of {OWN_CALLS_STATE}");
     }
 
     /// Two starts of Brindle's MCP server with every field at its bound.
@@ -1353,10 +1397,11 @@ mod tests {
         // and one more request out (`agents-prompt-ghost-text-send-now`):
         // 68,160,997 with four subagent logs, and sixty short ones more
         // (`agents-breadcrumb-menus`), and Brindle's MCP server's starts
-        // (`agents-mcp-server`).
+        // (`agents-mcp-server`), with its tool's calls that are held.
         assert_eq!(TOOLS_STATE, 5_440);
-        assert_eq!(LARGEST_CHECKPOINT, 85_003_237 + 5_440);
-        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 15_654_619);
+        assert_eq!(OWN_CALLS_STATE, 1_469_472);
+        assert_eq!(LARGEST_CHECKPOINT, 85_003_237 + 5_440 + 1_469_472);
+        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 14_185_147);
     }
 
     /// The largest tool hint: an MCP call's two fields at their bound.

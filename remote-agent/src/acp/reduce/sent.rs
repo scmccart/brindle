@@ -13,11 +13,8 @@
 //! A whole pure module (`fcis` R2, R3; `PURE_MODULES`).
 
 use brindle_remote_protocol::tools::{FileAnswer, ToolToken};
-use brindle_transcript::{
-    ChildState, Entry, EntryId, Event, SentFile, SentFiles, Thread, ToolHint, ToolStatus, sent_caption,
-};
+use brindle_transcript::{Entry, EntryId, Event, SentFile, SentFiles, Thread, sent_caption};
 
-use super::tools_server::TOOL;
 use super::{AgentSession, Moment, Step};
 
 /// A call of the tool whose files were looked at.
@@ -79,42 +76,22 @@ impl AgentSession {
     }
 
     /// Adds what a replayed call of `paths` adds to `thread`'s log, for
-    /// tests: an entry whose files are still to be looked at.
+    /// tests: an entry whose files are still to be looked at, and what the
+    /// step that adds it does.
     #[cfg(test)]
-    pub fn replay_sent_for_test(&mut self, thread: Thread, paths: &[&str]) -> EntryId {
+    pub fn replay_sent_for_test(&mut self, thread: Thread, paths: &[&str]) -> (EntryId, super::Output) {
         let files = paths.iter().map(|path| brindle_transcript::SentPath::new(path)).collect();
         let mut step = Step {
-            asking: Vec::new(),
+            asking: super::asks::waiting(&self.rpc),
             s: self,
             out: super::Output::default(),
             fault: None,
             now: std::time::Instant::now(),
             event_limit: brindle_transcript::MAX_EVENT,
+            repeats: false,
         };
-        step.add_in(thread, Entry::Sent { caption: None, files: SentFiles::Looking { files } })
-    }
-}
-
-/// Whether `entry` is a call of the tool on the server named `server` that
-/// still runs, by the structured name the agent gave it: never its title,
-/// which the agent wrote.
-fn runs_tool(entry: &Entry, server: &str) -> bool {
-    match entry {
-        Entry::Tool { status, hint: Some(ToolHint::Mcp { server: own, tool }), .. } => match status {
-            ToolStatus::Pending | ToolStatus::InProgress => own == server && tool == TOOL,
-            ToolStatus::Completed | ToolStatus::Failed => false,
-        },
-        Entry::Tool { .. }
-        | Entry::User { .. }
-        | Entry::Agent { .. }
-        | Entry::Thought { .. }
-        | Entry::Relayed { .. }
-        | Entry::Permission { .. }
-        | Entry::Question { .. }
-        | Entry::Notice { .. }
-        | Entry::Failure(_)
-        | Entry::Compaction { .. }
-        | Entry::Sent { .. } => false,
+        let entry = step.add_in(thread, Entry::Sent { caption: None, files: SentFiles::Looking { files } });
+        (entry, step.finish())
     }
 }
 
@@ -143,39 +120,6 @@ impl Step<'_> {
         }
         self.out.tool = Some(ToolAnswer::Told(told));
         self.mark(Moment::Tools);
-    }
-
-    /// The conversation a call of the tool is of (decision 9): the subagent
-    /// whose log holds a running one, when no other conversation does, else
-    /// the main one. Only the agent's own process counts: not a subagent
-    /// that ended, nor a call an earlier process left open.
-    fn sender(&self, server: &str) -> Thread {
-        let calls = |thread: Thread| {
-            self.log(thread).is_some_and(|log| {
-                log.book.tools.values().any(|entry| log.transcript.entry(*entry).is_some_and(|entry| runs_tool(entry, server)))
-            })
-        };
-        if calls(Thread::Main) {
-            return Thread::Main;
-        }
-        let mut senders = self
-            .s
-            .children
-            .sessions
-            .values()
-            .map(|held| held.thread)
-            .filter(|thread| {
-                self.s.transcript.child(*thread).is_some_and(|child| match child.state {
-                    ChildState::Running | ChildState::Blocked => true,
-                    ChildState::Ended { .. } => false,
-                })
-            })
-            .map(Thread::Child)
-            .filter(|thread| calls(*thread));
-        match (senders.next(), senders.next()) {
-            (Some(sender), None) => sender,
-            (Some(_), Some(_)) | (None, _) => Thread::Main,
-        }
     }
 
     /// The files of entry `entry` of `thread`'s log, shown as still to be
@@ -225,7 +169,7 @@ mod tests {
         agent.s.set_tools(true);
         agent.s.tool_supply = Some(supply(1));
         agent.spawned();
-        agent.feed(&initialized(1, both()));
+        agent.feed(&initialized_as(CLAUDE, 1, both()));
         agent.feed(&result(2, json!({"sessionId": "s1"})));
         agent
     }
@@ -463,7 +407,7 @@ mod tests {
         agent.turn("go");
         let child = spawn_child(&mut agent, "c1");
         agent.s.replay_sent_for_test(Thread::Child(child), &["/p/child.png"]);
-        let main = agent.s.replay_sent_for_test(Thread::Main, &["~/main.png"]);
+        let (main, _) = agent.s.replay_sent_for_test(Thread::Main, &["~/main.png"]);
         agent.client = agent.s.transcript.clone();
         agent.threads.insert(child, agent.s.thread_log(child).expect("its log").clone());
         let adopted = agent.round_trip();

@@ -210,6 +210,97 @@ fn a_server_of_an_earlier_start_puts_nothing_in_the_new_conversation() {
     assert_eq!(mcp.sent(&[&file]), (OVER.into(), true));
 }
 
+/// An agent that names its MCP calls as Claude's adapter does, by the name
+/// that adapter gives itself, offering a load; its record kept.
+fn as_claude(dir: &Path, name: &str) -> (AgentScript, PathBuf) {
+    let mut script = AgentScript::new(dir, name);
+    let record = script.record();
+    let info = json!({"name": "@agentclientprotocol/claude-agent-acp", "version": "0.119.2"});
+    let answer = json!({"protocolVersion": 1, "agentInfo": info, "agentCapabilities": {"loadSession": true}});
+    script.step("expect initialize").step(format!("respond {answer}"));
+    (script, record)
+}
+
+/// Its line that opens call `c1` of `send_files` on `server`.
+fn own_call(server: &str, input: &Value) -> String {
+    let name = format!("mcp__{server}__send_files");
+    update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "A call", "status": "pending", "name": name,
+        "rawInput": input, "_meta": {"claudeCode": {"toolName": name}}}))
+}
+
+/// The spec's "One file is still there": a conversation loaded into a new
+/// session shows what it sent, in its place, as the files are now.
+#[test]
+fn a_conversation_loaded_again_shows_its_files_as_they_are_now() {
+    let (mut dir, mut client) = agent_core("mcp-again", &[]);
+    let (_, server) = zone(&mut dir, &mut client);
+    dir.file("a.png", b"123");
+    let (mut script, _) = as_claude(&dir.path, "again");
+    script
+        .step("expect session/load")
+        .step(user_said("chart it"))
+        .step(own_call(&server.name, &json!({"files": ["a.png", "gone.png"], "caption": "Here"})))
+        .step(update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"})))
+        .step(said("There it is."))
+        .step("respond {}");
+    let spawn = with_tools(&script.write());
+    let cwd = spawn.cwd.clone().unwrap();
+    let conversation = Some(client::AgentConversation { id: "s1".into(), cwd, kept: Vec::new() });
+    let (id, pid) = client.spawn_agent(client::SpawnAgent { conversation, ..spawn });
+    dir.track(pid);
+    let log = client.transcript_until(id, "has its files", |log| ready(log) && sent(log).len() == 1);
+    let (caption, files) = &sent(&log)[0];
+    assert_eq!(caption.as_deref(), Some("Here"));
+    assert!(matches!(&files[0].state, SentState::There { original } if original.bytes == 3), "{files:?}");
+    assert_eq!(files[1].state, SentState::NotShown { why: NotShown::Missing });
+    let entries: Vec<&Entry> = log.entries().map(|(_, entry)| entry).collect();
+    let [.., Entry::User { .. }, Entry::Tool { .. }, Entry::Sent { .. }, Entry::Agent { .. }] = entries[..] else {
+        panic!("not after its call and before what was said next: {entries:?}");
+    };
+}
+
+/// The spec's "Its own tool": Brindle allows the call, nothing waits, and
+/// the files show.
+#[test]
+fn a_permission_for_the_tool_itself_is_answered_without_a_person() {
+    let (mut dir, mut client) = agent_core("mcp-allowed", &[]);
+    let (_, server) = zone(&mut dir, &mut client);
+    let input = json!({"files": ["a.png"]});
+    let ask = json!({"jsonrpc": "2.0", "id": "p1", "method": "session/request_permission", "params": {"sessionId": "s1",
+        "toolCall": {"toolCallId": "c1", "title": "Send?", "rawInput": input},
+        "options": [{"optionId": "always", "name": "Always", "kind": "allow_always"},
+            {"optionId": "once", "name": "Once", "kind": "allow_once"}, {"optionId": "no", "name": "No", "kind": "reject_once"}]}});
+    let (mut script, record) = as_claude(&dir.path, "asks");
+    script
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#)
+        .step("expect session/prompt")
+        .step(own_call(&server.name, &input))
+        .step(format!("send {ask}"))
+        .step(r#"expect-response "p1""#);
+    let gate = script.gate();
+    script.step(stop("end_turn"));
+    let (id, pid) = client.spawn_agent(with_tools(&script.write()));
+    dir.track(pid);
+    client.transcript_until(id, "is ready", ready);
+    let file = dir.file("a.png", b"x");
+    let mut mcp = server_named(&record, 0).start();
+    client.prompt(id, "chart it").unwrap();
+    let answered = until("the answer", TIMEOUT, || responses(&record).into_iter().find(|answer| answer["id"] == "p1"));
+    assert_eq!(answered["result"], json!({"outcome": {"outcome": "selected", "optionId": "once"}}));
+    assert_eq!(mcp.sent(&[&file]), ("Shown: a.png".into(), false));
+    let log = client.transcript_until(id, "has the file", sent_entries(1));
+    assert_eq!(*log.turn(), TurnState::Working, "nobody was asked");
+    let allowed = |entry: &Entry| match entry {
+        Entry::Permission { outcome, .. } => Some(outcome.clone()),
+        _ => None,
+    };
+    let outcomes: Vec<_> = log.entries().filter_map(|(_, entry)| allowed(entry)).collect();
+    assert_eq!(outcomes, [Some(PermissionOutcome::AllowedByBrindle { option: "once".into() })]);
+    gate.open();
+    client.transcript_until(id, "is done", |log| matches!(log.turn(), TurnState::Ended { .. }));
+}
+
 /// A core that was gone knows which starts are over: one from before a
 /// clear, and one whose agent died while no core ran. The one that isn't
 /// over takes files.

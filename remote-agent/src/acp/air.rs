@@ -359,6 +359,20 @@ pub fn prompt_suggestion(meta: &Value) -> AirRecord<Option<String>> {
     ))
 }
 
+/// The server and tool of an MCP call's record, whole (OpenSpec change
+/// `agents-mcp-server`, decision 8), whatever hint is beside it: unread when
+/// either isn't a text.
+pub fn mcp_call(meta: &Value) -> AirRecord<(String, String)> {
+    match record(meta, "mcp") {
+        AirRecord::Read(mcp) => {
+            let text = |key: &str| mcp.get(key).and_then(Value::as_str).map(str::to_owned);
+            text("server").zip(text("tool")).map_or(AirRecord::malformed("mcp"), AirRecord::Read)
+        }
+        AirRecord::Absent => AirRecord::Absent,
+        AirRecord::Unread { why } => AirRecord::Unread { why },
+    }
+}
+
 /// A tool call's hint (decision 9): a command's title, an MCP call's server
 /// and tool, or a skill's name and path. A call is at most one; when more
 /// than one is sent, the first of that order is taken.

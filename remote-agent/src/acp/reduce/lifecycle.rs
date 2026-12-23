@@ -2952,6 +2952,7 @@ mod tests {
             fault: None,
             now: agent.now,
             event_limit: MAX_EVENT,
+            repeats: false,
             asking: Vec::new(),
         };
         let next = step.s.transcript.next_id();

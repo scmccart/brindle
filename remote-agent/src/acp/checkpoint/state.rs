@@ -35,6 +35,8 @@ use crate::acp::share::{EMPTY_ROOM, Slot};
 use crate::acp::limits::ANCHORS_LIMIT;
 use crate::acp::reduce::{Anchors, REWOUND, UsageFacts, anchor_bound, anchor_weight};
 use crate::acp::reduce::{LastCalls, MAX_LAST_CALLS, MAX_SERVER_NAME, Missing, Starts, Told, ToolStart, Tools};
+use crate::acp::reduce::{MAX_OWN_CALL_ID, MAX_OWN_CALLS, OwnCall, OwnCalls, OwnStage, Resent};
+use brindle_transcript::{MAX_SENT_CAPTION, MAX_SENT_FILES, MAX_SENT_NAME, SentPath, Thread};
 use crate::acp::air::{AgentAir, GoalControl};
 use brindle_transcript::GoalAction;
 use crate::usage::{MAX_TEXT, Origin, RunId};
@@ -368,6 +370,11 @@ pub(super) fn write_state(
     // holder's memory, never on disk (decision 4).
     if let Tools::On(starts) = &session.tools {
         state.value("tools", &tools_value(starts))?;
+    }
+    // Its calls that are held (decision 8), whole in every record as well,
+    // left out when there are none.
+    if !session.own_calls.0.is_empty() {
+        state.value("own_calls", &own_calls_value(&session.own_calls)?)?;
     }
     // Left out when on (`agents-air-extensions`, decision 8).
     if session.suggestions == Suggestions::Off {
@@ -1490,9 +1497,15 @@ pub(super) fn restore(
             }
         }
     }
+    // Each call held as Brindle's own is a tool entry of its log
+    // (`agents-mcp-server`, decision 8).
+    let own_calls = restore_own_calls(state, |thread, call| match thread {
+        Thread::Main => tools.contains_key(call),
+        Thread::Child(child) => children.log(child).is_some_and(|log| log.book.tools.contains_key(call)),
+    })?;
     // The conversation's is the process's last (`agents-billing-plan`,
     // decision 9).
-    let login = transcript.conversation().and_then(|conversation| conversation.details.login.clone());
+    let login =transcript.conversation().and_then(|conversation| conversation.details.login.clone());
     let session = AgentSession {
         transcript,
         rpc,
@@ -1557,6 +1570,7 @@ pub(super) fn restore(
         quota_offered: false,
         login,
         tools: tools_server,
+        own_calls,
         tool_supply: None,
     };
     Ok(Restored { session, cut })
@@ -1668,6 +1682,86 @@ fn restore_usage(state: &Map<String, Value>) -> Result<UsageFacts, Unreadable> {
         Some(_) => return Err(refused),
     };
     Ok(UsageFacts { run, agent, title, origin, billing })
+}
+
+/// The calls held as Brindle's own (OpenSpec change `agents-mcp-server`,
+/// decision 8) as the state's `own_calls`, oldest first: each its call, its
+/// server, its `stage` (`live`, `asked`, or `replayed`), its `thread` when it
+/// is a subagent's, and what a replayed one `sent` once that was said.
+fn own_calls_value(calls: &OwnCalls) -> Result<Value, serde_json::Error> {
+    let value = |held: &OwnCall| {
+        let OwnCall { thread, call, server, stage } = held;
+        let (stage, sent) = match stage {
+            OwnStage::Live { asked: false } => ("live", None),
+            OwnStage::Live { asked: true } => ("asked", None),
+            OwnStage::Replayed { sent } => ("replayed", sent.as_ref()),
+        };
+        let mut value = Map::new();
+        value.insert("call".into(), Value::from(call.as_str()));
+        value.insert("server".into(), Value::from(server.as_str()));
+        value.insert("stage".into(), Value::from(stage));
+        if let Thread::Child(child) = thread {
+            value.insert("thread".into(), Value::from(child.0));
+        }
+        if let Some(Resent { caption, files }) = sent {
+            value.insert("files".into(), serde_json::to_value(files)?);
+            if let Some(caption) = caption {
+                value.insert("caption".into(), Value::from(caption.as_str()));
+            }
+        }
+        Ok(Value::Object(value))
+    };
+    calls.0.iter().map(value).collect::<Result<_, _>>().map(Value::Array)
+}
+
+/// The state's `own_calls`: absent, none (a state written before this
+/// change). One past a bound, held twice, or that no log has (`has`) is
+/// refused.
+fn restore_own_calls(state: &Map<String, Value>, has: impl Fn(Thread, &str) -> bool) -> Result<OwnCalls, Unreadable> {
+    let refused = Unreadable::Field { name: "own_calls" };
+    let Some(stored) = state.get("own_calls") else {
+        return Ok(OwnCalls::default());
+    };
+    let stored = stored.as_array().filter(|stored| stored.len() <= MAX_OWN_CALLS).ok_or(refused.clone())?;
+    let mut calls: VecDeque<OwnCall> = VecDeque::new();
+    for held in stored {
+        let held = object(held, "own_calls")?;
+        let text = |key: &str, most: usize| {
+            held.get(key).and_then(Value::as_str).filter(|text| text.len() <= most).ok_or(refused.clone())
+        };
+        let thread = match held.get("thread") {
+            None => Thread::Main,
+            Some(child) => {
+                let child = child.as_u64().and_then(|child| u32::try_from(child).ok()).ok_or(refused.clone())?;
+                Thread::Child(ThreadId(child))
+            }
+        };
+        let sent = match held.get("files") {
+            None => None,
+            Some(files) => {
+                let files: Vec<SentPath> = serde_json::from_value(files.clone()).map_err(|_| refused.clone())?;
+                let bounded = (1..=MAX_SENT_FILES).contains(&files.len())
+                    && files.iter().all(|file| file.path.len() <= MAX_PATH && file.name.len() <= MAX_SENT_NAME);
+                let caption = held.get("caption").map(|_| text("caption", MAX_SENT_CAPTION)).transpose()?;
+                if !bounded {
+                    return Err(refused);
+                }
+                Some(Resent { caption: caption.map(str::to_owned), files })
+            }
+        };
+        let stage = match (text("stage", 16)?, sent) {
+            ("live", None) => OwnStage::Live { asked: false },
+            ("asked", None) => OwnStage::Live { asked: true },
+            ("replayed", sent) => OwnStage::Replayed { sent },
+            _ => return Err(refused),
+        };
+        let call = text("call", MAX_OWN_CALL_ID)?;
+        if !has(thread, call) || calls.iter().any(|other| other.thread == thread && other.call == call) {
+            return Err(refused);
+        }
+        calls.push_back(OwnCall { thread, call: call.to_owned(), server: text("server", MAX_SERVER_NAME)?.to_owned(), stage });
+    }
+    Ok(OwnCalls(calls))
 }
 
 /// The session's starts as the state's `tools` object: `now`, `next`, and
@@ -4700,6 +4794,73 @@ mod tests {
             let mut odd = state.clone();
             odd["tools"] = whole;
             assert_eq!(decode(&rebuild(&odd, &partial), agent.now), Err(Unreadable::Field { name: "tools" }));
+        }
+    }
+
+    /// `agents-mcp-server`, decision 8: the calls held as Brindle's own, in
+    /// either log and each stage, through the checkpoint. A state without
+    /// them has none; one past a bound, or naming a call no log has, doesn't
+    /// read.
+    #[test]
+    fn the_held_calls_round_trip_and_bad_ones_do_not_read() {
+        let mut agent = codex_agent();
+        agent.feed(&update(json!({"sessionUpdate": "subagent_spawned", "subagentSessionId": "kid", "name": "Kid", "task": "look"})));
+        let kid = agent.s.transcript().children().last().expect("a subagent").thread;
+        for (session, call) in [("s1", "own-1"), ("s1", "own-2"), ("kid", "own-1")] {
+            agent.feed(&line(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session,
+                "update": {"sessionUpdate": "tool_call", "toolCallId": call, "title": "t", "status": "pending"}}})));
+        }
+        let (none, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert!(none.get("own_calls").is_none());
+        let held = |thread, call: &str, stage| OwnCall { thread, call: call.into(), server: "brindle-3f9c2a1b".into(), stage };
+        let sent = Resent { caption: Some("Done\n\"now\"".into()), files: vec![SentPath::new("/p/a.png"), SentPath::new("~/b")] };
+        agent.s.own_calls = OwnCalls(
+            [
+                held(Thread::Main, "own-1", OwnStage::Live { asked: false }),
+                held(Thread::Child(kid), "own-1", OwnStage::Live { asked: true }),
+                held(Thread::Main, "own-2", OwnStage::Replayed { sent: Some(sent) }),
+            ]
+            .into(),
+        );
+        assert_eq!(agent.round_trip(), agent.s);
+        agent.s.own_calls.0[2].stage = OwnStage::Replayed { sent: None };
+        assert_eq!(agent.round_trip(), agent.s);
+
+        let (state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert_eq!(
+            state["own_calls"],
+            json!([
+                {"call": "own-1", "server": "brindle-3f9c2a1b", "stage": "live"},
+                {"call": "own-1", "server": "brindle-3f9c2a1b", "stage": "asked", "thread": kid.0},
+                {"call": "own-2", "server": "brindle-3f9c2a1b", "stage": "replayed"},
+            ])
+        );
+        let file = json!({"name": "a", "path": "a"});
+        for (key, value) in [
+            ("call", json!("own-9")),
+            ("call", json!("own-2")),
+            ("call", json!(7)),
+            ("server", json!("b".repeat(MAX_SERVER_NAME + 1))),
+            ("server", Value::Null),
+            ("stage", json!("allowed")),
+            ("thread", json!(99)),
+            ("thread", json!(-1)),
+            // A live call keeps no files, and a caption is one.
+            ("files", json!([file])),
+        ] {
+            let mut odd = state.clone();
+            odd["own_calls"][0][key] = value;
+            assert_eq!(decode(&rebuild(&odd, &partial), agent.now), Err(Unreadable::Field { name: "own_calls" }), "{}", odd["own_calls"]);
+        }
+        for files in [json!([]), json!("a"), json!(vec![file; MAX_SENT_FILES + 1]), json!([{"name": "a", "path": "a".repeat(MAX_PATH + 1)}])] {
+            let mut odd = state.clone();
+            odd["own_calls"][2]["files"] = files;
+            assert_eq!(decode(&rebuild(&odd, &partial), agent.now), Err(Unreadable::Field { name: "own_calls" }));
+        }
+        for whole in [json!({}), json!([1]), json!(vec![state["own_calls"][0].clone(); 2])] {
+            let mut odd = state.clone();
+            odd["own_calls"] = whole;
+            assert_eq!(decode(&rebuild(&odd, &partial), agent.now), Err(Unreadable::Field { name: "own_calls" }));
         }
     }
 
