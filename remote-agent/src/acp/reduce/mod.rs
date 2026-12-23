@@ -1779,7 +1779,7 @@ impl Step<'_> {
 
     /// [`Step::emit`] to the log `thread` names (OpenSpec change
     /// `agents-air-background-work`, decision 3): a subagent's event goes
-    /// out with its thread. One for a log not kept is dropped.
+    /// out with its thread. One for a subagent not held is dropped.
     fn emit_in(&mut self, thread: Thread, event: Event) {
         if self.fault.is_some() {
             return;
@@ -1846,7 +1846,7 @@ impl Step<'_> {
     }
 
     /// The id `thread`'s log gives its next entry; the main log's for a
-    /// log not kept, whose events are dropped.
+    /// subagent not held, whose events are dropped.
     fn next_id_in(&self, thread: Thread) -> EntryId {
         self.log(thread).map_or_else(|| self.s.transcript.next_id(), |log| log.transcript.next_id())
     }

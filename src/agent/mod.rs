@@ -1983,8 +1983,8 @@ impl Agent {
 
     /// Shows `target`, the main conversation or a subagent's (OpenSpec
     /// change `agents-air-background-work`, decision 13): the model decides,
-    /// and its watch is sent; a subagent whose log is gone stays unshown,
-    /// the notice line saying why.
+    /// and its watch is sent; a subagent the session no longer holds stays
+    /// unshown.
     pub fn show(&mut self, target: model::Shown, cx: &mut Context<Self>) {
         let step = self.model.show(target);
         self.apply_show(step, cx);
