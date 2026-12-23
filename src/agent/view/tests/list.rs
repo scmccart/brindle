@@ -186,16 +186,41 @@ fn tab_moves_an_items_children_with_it() {
 /// over an empty input, so it never takes the key from a draft.
 #[test]
 fn tab_and_shift_tab_leave_the_input_when_no_item_takes_them() {
-    let mut f = Fixture::new();
+    // The git row is the zone's other stop.
+    let mut f = super::git::zone_with_a_git_row();
     f.feed(&[ready(), Event::Suggested { text: Some("Run the tests".into()) }]);
+    let git = super::git::git_focus(&mut f);
+    f.focus_prompt();
     set_draft(&mut f, "fix the build", 13);
     assert!(f.cx.debug_bounds("prompt-ghost").is_none(), "no ghost text over a draft");
     f.cx.simulate_keystrokes("tab");
     assert_eq!(f.draft(), "fix the build", "the prediction wasn't filled in");
+    assert_eq!(f.focused(), Some(git.clone()), "tab moved on");
     f.focus_prompt();
     set_draft(&mut f, "- a", 3);
     f.cx.simulate_keystrokes("shift-tab");
     assert_eq!(f.draft(), "- a");
+    assert_eq!(f.focused(), Some(git), "shift-tab moved back, round to it");
+}
+
+/// Spec "Leaving by keyboard" (`agents-prompt-ghost-text-send-now`): with
+/// ghost text showing the first tab fills the input and the second moves
+/// on to the zone's next stop; shift-tab leaves at once and fills nothing.
+#[test]
+fn a_second_tab_or_a_shift_tab_leaves_an_input_with_ghost_text() {
+    let mut f = super::git::zone_with_a_git_row();
+    f.feed(&[ready(), Event::Suggested { text: Some("Run the tests".into()) }]);
+    let (git, prompt) = (super::git::git_focus(&mut f), f.prompt_handle());
+    f.focus_prompt();
+    assert!(f.cx.debug_bounds("prompt-ghost").is_some());
+    f.cx.simulate_keystrokes("shift-tab");
+    assert_eq!((f.draft().as_str(), f.focused()), ("", Some(git.clone())));
+    f.focus_prompt();
+    f.cx.simulate_keystrokes("tab");
+    f.settle();
+    assert_eq!((f.draft().as_str(), f.focused()), ("Run the tests", Some(prompt)), "filled, still there");
+    f.cx.simulate_keystrokes("tab");
+    assert_eq!((f.draft().as_str(), f.focused()), ("Run the tests", Some(git)));
 }
 
 /// The spec's "A command list": while the `/` command list shows, enter and
