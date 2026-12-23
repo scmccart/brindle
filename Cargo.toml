@@ -55,8 +55,11 @@ resvg = { version = "0.49", default-features = false }
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-onig"] }
 # Oniguruma's own limits on a match's work (`engine.rs`, decision 5): the
 # crate is already locked through syntect, and no feature is turned on.
-onig_sys = { version = "69.9", default-features = false }
-syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-onig"] }
+onig_sys = { version = "=69.9.3", default-features = false }
+# Not named in the source: pinned so that the `unsafe impl Send` in `src/agent/highlight/engine.rs`,
+# argued against these exact versions, is read again when one moves.
+onig = { version = "=6.5.3", default-features = false }
+syntect = { version = "=5.3.0", default-features = false, features = ["parsing", "regex-onig"] }
 # Secret values in memory that is wiped when dropped (OpenSpec change
 # `env-secrets`); already in the lockfile, at this version.
 zeroize = "1.9"

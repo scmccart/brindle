@@ -219,28 +219,61 @@ fn syntax_name(language: Language) -> &'static str {
 
 /// Where a text's tokenizing stands after some lines: the parser's state and
 /// the open scopes. Clone and Send, so the cache keeps it between jobs.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Resume {
-    parse: ParseState,
+    parse: SendState,
     scopes: ScopeStack,
     /// What the state weighs (see [`Resume::weight`]), measured when a job
     /// ends: measuring it costs about its size.
     weight: usize,
 }
 
-// SAFETY: `ParseState` holds Oniguruma match regions (`onig::Region`), which
-// are raw pointers to arrays the library allocated for that region alone:
-// nothing else points to them, they belong to no thread and no thread-local
-// state, and freeing one is a plain `free`. Moving the value to another
-// thread (a job's result going back to the zone's entity, its state going out
-// with the next job) is as sound as moving a `Vec`. It is the only thing that
-// stops `ParseState` being `Send` (the `fancy-regex` build's is), and it is
-// never shared: `Resume` is not `Sync`, and only one thread holds it at a time.
-unsafe impl Send for Resume {}
+/// A [`ParseState`] that may change threads: the one value the `unsafe impl`
+/// below covers, so a field added to [`Resume`] (an `Rc`, a pointer) is not
+/// made `Send` with it.
+#[derive(Clone, Debug)]
+struct SendState(ParseState);
+
+// SAFETY, checked against `syntect` 5.3.0, `onig` 6.5.3 and `onig_sys`
+// 69.9.3 (which are pinned in Cargo.toml with `=`, so a move of any of them
+// is an edit somebody reads this again for):
+//
+// - The only part of a `ParseState` that is not `Send` is the `Region` in a
+//   `StateLevel`'s `captures` (`Option<(Region, String)>`): `onig::Region`
+//   holds an `OnigRegion` whose `beg` and `end` arrays and `history_root`
+//   tree are raw pointers. (`onig` declares `Regex` `Send` and `Sync`, and
+//   leaves `Region` alone.)
+// - Nothing else reaches them. `Region::clone` calls `onig_region_copy`,
+//   which allocates new `beg` and `end` arrays and deep-copies the history
+//   tree, so a clone shares nothing; `Drop` calls `onig_region_free`, which
+//   frees what that region alone owns. There is no reference count, no
+//   cache and no thread-local in either, and the C allocator may free on a
+//   thread other than the one that allocated. A stored region is always a
+//   clone of the parser's working one (`perform_op` stores
+//   `regions.clone()`), so no region in a state is one a search is still
+//   writing to.
+// - What a search reads is not in the state: compiled patterns live in the
+//   `SyntaxSet` (a `OnceCell`, shared by `&`), and the states name contexts
+//   by index. A compiled `Regex` is read-only in a search, and `onig` makes
+//   them under its own lock.
+// - It is never shared between threads at once: `SendState` is not `Sync`
+//   (it has no `unsafe impl Sync`), and a state is held by one thread at a
+//   time: a job's result going back to the zone's entity, its state going
+//   out with the next job.
+unsafe impl Send for SendState {}
+
+/// Only the tests compare states, by what they say (onig compares regions by
+/// pointer, so two equal states with captures would differ).
+#[cfg(test)]
+impl PartialEq for Resume {
+    fn eq(&self, other: &Self) -> bool {
+        format!("{:?}{:?}", self.parse, self.scopes) == format!("{:?}{:?}", other.parse, other.scopes)
+    }
+}
 
 impl Resume {
     fn start(syntax: &SyntaxReference) -> Self {
-        Self { parse: ParseState::new(syntax), scopes: ScopeStack::new(), weight: 0 }
+        Self { parse: SendState(ParseState::new(syntax)), scopes: ScopeStack::new(), weight: 0 }
     }
 
     /// What the state weighs, for the cache's bound: the length of the
@@ -251,7 +284,7 @@ impl Resume {
     }
 
     fn measure(&mut self) {
-        self.weight = format!("{:?}", self.parse).len() + self.scopes.len() * 16;
+        self.weight = format!("{:?}", self.parse.0).len() + self.scopes.len() * 16;
     }
 }
 
@@ -450,7 +483,7 @@ fn tokenize_line(
     let mut line = String::with_capacity(trimmed.len() + 1);
     line.push_str(trimmed);
     line.push('\n');
-    let ops = state.parse.parse_line(&line, set).map_err(|error| log::debug!("highlight: a line failed to parse: {error}"))?;
+    let ops = state.parse.0.parse_line(&line, set).map_err(|error| log::debug!("highlight: a line failed to parse: {error}"))?;
     let mut spans: Vec<CodeSpan> = Vec::new();
     let mut role = role_of(&state.scopes, names);
     let mut from = 0;
@@ -550,7 +583,36 @@ mod tests {
         .join()
         .expect("the other thread");
         assert_eq!(out.cut, None);
-        assert!(has(&roles("let a = \"x\ny\";\n", &out), "y\"", CodeToken::String) || !out.spans.is_empty());
+        assert!(has(&roles("let a = \"x\ny\";\n", &out), "y\"", CodeToken::String), "{:?}", roles("let a = \"x\ny\";\n", &out));
+    }
+
+    /// The case the `unsafe impl` is about: a state that holds an Oniguruma
+    /// region (a Bash heredoc keeps the captured delimiter in a match
+    /// region), made on one thread, dropped on another after it was cloned
+    /// on a third, and continued from there to the spans of one run.
+    #[test]
+    fn a_state_holding_a_region_crosses_threads_and_continues_as_the_whole_does() {
+        let text = "cat <<EOF\nline one\nline two\nEOF\necho done\n";
+        let whole = run_all(Language::Bash, text);
+        let split = text.find("line two").unwrap();
+        let first = run_all(Language::Bash, &text[..split]);
+        let resume = first.resume.clone().expect("a state");
+        assert!(format!("{:?}", resume.parse.0).contains("EOF"), "the state holds the heredoc's delimiter: {:?}", resume.parse.0);
+        let spare = resume.clone();
+        let second = std::thread::spawn(move || {
+            let out = tokenize(
+                &grammars(),
+                &Work { text: text[split..].to_string(), base: split, lines_before: first.lines, resume: Some(resume), ..work(Language::Bash, "") },
+            );
+            (out, spare)
+        })
+        .join()
+        .expect("the other thread");
+        let (out, spare) = second;
+        drop(spare);
+        let joined: Vec<_> = first.spans.iter().chain(&out.spans).cloned().collect();
+        assert_eq!(joined, whole.spans);
+        assert!(has(&roles(text, &whole), "line two", CodeToken::String), "{:?}", roles(text, &whole));
     }
 
     /// Jobs racing to be the first decode the set once, and a set nobody
