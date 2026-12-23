@@ -17,6 +17,11 @@
 //!
 //! A regular file is opened for reading through its own handle
 //! (`ReOpenFile`), so it is the file that was looked at.
+//!
+//! **No dialog is shown.** Windows' default for a drive that isn't ready
+//! (an empty card reader or optical drive) is a message box on the user's
+//! desktop, and the call waits until it is answered. The thread that
+//! follows a path asks for the error instead ([`no_dialogs`]).
 
 use std::fs;
 use std::io;
@@ -35,6 +40,9 @@ use windows::Win32::Storage::FileSystem::{
     FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo, GetFileInformationByHandleEx,
     MAXIMUM_REPARSE_DATA_BUFFER_SIZE, QueryDosDeviceW, ReOpenFile, SYNCHRONIZE,
 };
+use windows::Win32::System::Diagnostics::Debug::{
+    GetThreadErrorMode, SEM_FAILCRITICALERRORS, SetThreadErrorMode, THREAD_ERROR_MODE,
+};
 use windows::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 use windows::core::{HSTRING, PWSTR};
 
@@ -48,13 +56,29 @@ const GET_REPARSE_POINT: u32 = 0x0009_00A8;
 const DEVICE_NAME: usize = 1024;
 
 /// Follows `path` to its regular file and opens it for reading
-/// ([`follow`]).
+/// ([`follow`]). The thread keeps [`no_dialogs`], for what is asked of the
+/// file afterwards.
 pub fn follow_links<R>(
     path: &str,
     check: impl Fn(&str) -> Result<(), R>,
     expired: impl Fn() -> bool,
 ) -> Result<Followed<fs::File>, Stopped<R>> {
+    // Not looked at, rather than with a dialog.
+    no_dialogs().map_err(|_| Stopped::Unreadable)?;
     follow(&Files, PathStyle::Windows, path, check, expired)
+}
+
+/// Has this thread get the error of a drive that isn't ready, or of a disk
+/// that fails, where the system would show a message box and wait for its
+/// answer (`SEM_FAILCRITICALERRORS`). This thread alone: a child process
+/// inherits the process's mode, and the user's programs keep the system's.
+fn no_dialogs() -> io::Result<()> {
+    // SAFETY: both only read or set a number of this thread's.
+    unsafe {
+        let mode = THREAD_ERROR_MODE(GetThreadErrorMode()) | SEM_FAILCRITICALERRORS;
+        SetThreadErrorMode(mode, None)?;
+    }
+    Ok(())
 }
 
 struct Files;
@@ -315,6 +339,27 @@ mod tests {
         Files.read(file).unwrap().read_to_string(&mut text).unwrap();
         assert_eq!(text, "own");
         assert_eq!(fs::read_to_string(root.join("own/a.png")).unwrap(), "other", "its path leads elsewhere now");
+    }
+
+    /// That no dialog shows takes an empty drive and somebody to see it
+    /// (task 4.7). This is the mode that keeps it away, on the thread that
+    /// looks, with the process's as it was.
+    #[test]
+    fn a_thread_that_follows_a_path_shows_no_dialogs_and_the_process_keeps_its_mode() {
+        use windows::Win32::System::Diagnostics::Debug::GetErrorMode;
+        let temp = TempDir::new("follow-dialogs");
+        fs::write(temp.0.join("a.png"), "a").unwrap();
+        // SAFETY: each only reads a number.
+        let process = || unsafe { GetErrorMode() };
+        let quiet = || THREAD_ERROR_MODE(unsafe { GetThreadErrorMode() }).contains(SEM_FAILCRITICALERRORS);
+        let before = process();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert_eq!(go(&temp.0.join("a.png")), Ok("a".into()));
+                assert!(quiet());
+            });
+        });
+        assert_eq!(process(), before);
     }
 
     #[test]

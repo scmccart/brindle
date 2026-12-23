@@ -237,6 +237,8 @@ An entry of a conversation loaded again waits up to 60 s for a place, since nobo
 
 **What reaches a network without looking like it.** On Windows a drive letter can stand for a share. What it stands for is asked of the system by name, which contacts nobody, and what was answered is what is opened; a drive that stands for a share is refused as a network path is. On Linux an automount that isn't mounted yet is refused, since looking inside would mount it. A network file system that is already mounted is the user's own and is used.
 
+**No system dialog.** By default Windows answers a drive that isn't ready (an empty card reader or optical drive) with a message box on the user's desktop, and the call waits for it. The thread that looks asks for the error instead ([`SetThreadErrorMode`](https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-setthreaderrormode) with `SEM_FAILCRITICALERRORS`). Microsoft advises the process-wide call, but child processes inherit that one, so the user's own programs would change too.
+
 **One answer for what can't be sent.** The person sees the exact reason on a replayed row. The agent is told one thing for missing, unreadable, not a file, and led elsewhere by a link: it would otherwise learn which of them is true of a file its sandbox hides. A network path that the agent wrote out has its own words, since that is judged by its text alone.
 
 **What it still learns:** that a file is there and the user can read it, when it is shown. No answer can hide that and still tell an agent which of its files the user sees. It costs the agent a row in the user's conversation each time, and 30 calls in 10 minutes bound it. It learns no size, time, real path, or contents.
