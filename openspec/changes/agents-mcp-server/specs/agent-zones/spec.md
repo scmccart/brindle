@@ -26,7 +26,7 @@ What a sent file's row says besides the file's name SHALL take none of the name'
 
 #### Scenario: A long reason
 - **WHEN** a press on the row of `report.pdf` finds that the file, or a folder above it, is a link now
-- **THEN** the row reads `report.pdf`, whole, with its size, and the reason under it
+- **THEN** the row reads `report.pdf`, whole, with the reason under it, and its tooltip has the path and the reason
 
 #### Scenario: A caption of line breaks
 - **WHEN** an agent sends a file with a caption of 23 lines

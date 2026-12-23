@@ -197,11 +197,15 @@ impl SentNotes {
 
 impl ChatModel {
     /// The rows of sent-files entry `entry` of list `which`, each with what
-    /// a press that couldn't show it found under its name.
+    /// a press that couldn't show it found under its name, and in its
+    /// tooltip, which the pointer that pressed opens over the line. Its size
+    /// goes, as for a file that isn't shown.
     pub fn sent_rows(&self, which: Which, entry: EntryId, files: &SentFiles, place: &Place) -> Vec<SentRow> {
         let mut rows = rows(files, place);
         for row in &mut rows {
             if let Some(note) = self.sent_at(which, entry, row).and_then(|at| self.sent_notes.of(&at)) {
+                row.tip = format!("{}: {note}", row.tip);
+                row.description = None;
                 row.under = Some(note.to_string());
                 row.error = true;
             }
@@ -392,6 +396,8 @@ mod tests {
         assert_eq!((which, splice.count, splice.range.len()), (Which::Main, 1, 1));
         assert_eq!(zone.model.sent_tried(at(Shown::Main, "/p/a.png"), gone()), None, "the same again changes nothing");
         assert_eq!(said(&zone, &files), [(gone(), true), clean[1].clone()]);
+        let row = &zone.model.sent_rows(Which::Main, EntryId(2), &files, &Place::Here)[0];
+        assert_eq!((row.description.as_deref(), row.tip.as_str()), (None, "/p/a.png: the file is gone"));
         let other = looked(vec![there("/p/c.png", Some("/p/c.png"), 1), there("/p/b.png", Some("/p/b.png"), 2)]);
         assert_eq!(said(&zone, &other), clean, "another file has its number now");
         assert!(zone.model.sent_tried(at(Shown::Main, "/p/a.png"), None).is_some(), "shown after all");

@@ -181,7 +181,7 @@ fn a_files_name_is_whole_beside_its_place_and_every_reason() {
         found(&mut f, "/p/report.pdf", &words);
         let (drawn, whole) = name_widths(&mut f, "report.pdf");
         assert!(drawn >= whole, "{words}: {drawn} of {whole}");
-        assert!(says(&mut f, &words) && says(&mut f, "2 KiB"), "{words}: beside its size");
+        assert!(says(&mut f, &words) && !says(&mut f, "2 KiB"), "{words}: in place of its size");
     }
 }
 
