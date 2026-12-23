@@ -1,9 +1,9 @@
 # Proposal
 
-**Depends on:** `agents-prompt-ghost-text-send-now`, which takes the predicted prompt's button out of the dock; land it first.
+**Depends on:** `agents-prompt-ghost-text-send-now` (archived 2026-12-23, PR #339), which took the predicted prompt's button out of the dock; this branch is stacked on it.
 **Next:** nothing depends on it. It meets the open `agents-subagent-spawn-line` (design.md, decision 8); either can land first.
 
-**Status: designed; three questions wait for the user** (design.md, "Questions for the user"). From the user's feedback of 2026-12-22, with the approved mockup.
+**Status: in progress; every question is answered** (design.md, "Questions for the user"). From the user's feedback of 2026-12-22, with the approved mockup. Refreshed on 2026-12-23 against the code after Send now, the remote home paths, the resume directory question, and table copy.
 
 ## Why
 
@@ -33,7 +33,7 @@ None.
 ## Impact
 
 - `transcript/`: `Event::Asked`, `Event::AskSettled`, `Event::Cut`; `Child::log` and `ChildLog` go.
-- `remote-agent/`: `acp/limits.rs`, `acp/reduce/children.rs`, the checkpoint, `server/core/agents.rs`.
+- `remote-agent/`: `acp/limits.rs`, `acp/rpc.rs`, `acp/reduce/children.rs`, `acp/reduce/permission.rs`, `acp/checkpoint/state.rs`, `server/core/agents.rs`, `server/core/policy.rs`.
 - `ui/`: a menu item in `Breadcrumb`; its `badge` addition (G26) stays, on the menu item.
 - `src/agent/`: `model/children.rs`, `model/background.rs`, `model/git.rs`, `model/attention.rs`, `model/list/`, `model/dump.rs`, `view.rs`.
 - Docs: `docs/code-map.md`, `docs/reference/debug-hooks.md`, `docs/manual-checks/README.md`, `ui/README.md`.

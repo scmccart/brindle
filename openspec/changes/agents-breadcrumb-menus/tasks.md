@@ -1,6 +1,6 @@
 # Tasks
 
-Never run `cargo fmt`. No `_ =>` arm on a Brindle enum. Land after `agents-prompt-ghost-text-send-now`.
+Never run `cargo fmt`. No `_ =>` arm on a Brindle enum. Land after `agents-prompt-ghost-text-send-now` (PR #339), which this branch is stacked on.
 
 ## 1. Shared contracts
 
@@ -11,13 +11,13 @@ Never run `cargo fmt`. No `_ =>` arm on a Brindle enum. Land after `agents-promp
 
 - [ ] 2.1 Add the pure `cut` of an entry to a byte bound for every entry kind: text keeps its end on a character boundary, a tool call the end of its output. Verify: a test per kind, and a property test that the result is within the bound.
 - [ ] 2.2 Add `LogSize`, the short bounds, and the sums to `acp/limits.rs`. Verify: its asserts hold with the figures in design decision 6, and the largest-checkpoint test builds 4 full and 60 short logs.
-- [ ] 2.3 Shorten instead of dropping in `room_for_a_log`, start a short log when four full ones run, cut in `trim_child`, and remove `drop_log`. Verify: reducer tests for a fifth subagent, a fifth while four run, a newest entry over the mark, a request trimmed away, and a resumed subagent with a short log.
-- [ ] 2.4 Checkpoint the size, and read an older dropped log as an empty short one. Verify: round-trip and old-checkpoint tests.
-- [ ] 2.5 Add a performance case that checkpoints a session with 64 logs. Verify: `BRINDLE_PERF=1 cargo test --test perf` after a release build; record the figure in the PR.
+- [ ] 2.3 Shorten instead of dropping in `room_for_a_log`, start a short log when four full ones run, cut in `trim_child`, keep the logs of subagents a rewind or another conversation leaves behind, and remove `drop_log`. Verify: reducer tests for a fifth subagent, a fifth while four run, a newest entry over the mark, a request trimmed away, a cut call's open output, a rewind, and a resumed subagent with a short log.
+- [ ] 2.4 Checkpoint the size, and read an older dropped log as an empty short one. Verify: round-trip and old-checkpoint tests, and a property test that drives subagents, requests, and cuts, and reads a checkpoint back after every step.
+- [ ] 2.5 Let a segment carry a subagent log's trim, and add a performance case that checkpoints a session with 64 logs. Verify: a `policy` test of the form; `BRINDLE_PERF=1 cargo test --test perf` after a release build; record the figure in the PR.
 
 ## 3. Asks
 
-- [ ] 3.1 Derive `Asked` and `AskSettled` from the subagents' logs in the core, live and in replay. Verify: reducer tests for asked, answered, cancelled by a stop, trimmed, and the agent's exit; a core test that a client not watching the subagent receives them, and again after a restart.
+- [ ] 3.1 Derive `Asked` and `AskSettled` from the subagents' logs in the core, live and in replay. Verify: reducer tests for asked, answered, cancelled by a stop, trimmed, the subagent's end, a call that changes, and the agent's exit; a core test that a client not watching the subagent receives them, and again after a restart.
 
 - [ ] 3.2 Read a blocked subagent as `blocked` in `Transcript::activity` while the agent is ready. Verify: fold tests with the main turn working, ended, and the agent exited; a session list test.
 
