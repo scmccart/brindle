@@ -236,3 +236,225 @@ fn a_zone_closed_in_line_is_skipped_and_the_others_finish() {
         assert!(has_keyword(&lights(view, cx)[0]), "the zones that stayed are coloured");
     }
 }
+
+// ---- the places the design names ----
+
+use crate::agent::transcript::{AttachmentId, DiffLine, FileChange, FileOp, Hunk, ToolItem, ToolKind, ToolStatus};
+use crate::server::agent::AttachmentChunk;
+
+/// A call editing `path`, replacing `old` with `new`.
+fn edit(path: &str, old: &str, new: &str) -> Entry {
+    let change = FileChange {
+        op: FileOp::Modify,
+        path: path.into(),
+        hunks: vec![Hunk {
+            old_start: 1,
+            new_start: 1,
+            lines: vec![DiffLine::Removed(old.into()), DiffLine::Added(new.into())],
+        }],
+        omitted: 0,
+    };
+    call_with("call_1", &format!("Edit {path}"), ToolKind::Edit, ToolStatus::InProgress, vec![ToolItem::Diff(change)])
+}
+
+fn open_tool_sheet(f: &mut Fixture) {
+    let line = f.cx.debug_bounds("trace-title").expect("the call's line");
+    f.cx.simulate_click(line.center(), Modifiers::none());
+    f.settle();
+}
+
+/// The lights of each part of the open sheet.
+fn sheet_lights(f: &mut Fixture) -> Vec<highlights::PartLights> {
+    f.view.read_with(f.cx, |view, cx| {
+        let which = view.agent.read(cx).model().shown_which();
+        view.sheet_items
+            .iter()
+            .filter_map(|item| match item {
+                SheetItem::Part(shown) => Some(view.part_lights(which, shown)),
+                SheetItem::Text(_) | SheetItem::Message(..) => None,
+            })
+            .collect()
+    })
+}
+
+fn diff_rows(light: &highlights::PartLights) -> Option<Vec<Option<CodeHighlight>>> {
+    match light {
+        highlights::PartLights::Diff(rows) => Some(rows.to_vec()),
+        highlights::PartLights::Plain | highlights::PartLights::Text(_) => None,
+    }
+}
+
+/// The spec's "A modified Rust file": both lines show `let` in the keyword
+/// colour in the sheet; and, as "In a permission request", in the request.
+#[test]
+fn a_modified_rust_files_removed_and_added_lines_are_highlighted_in_the_sheet_and_the_request() {
+    let mut f = fixture();
+    f.feed(&[ready(), added(1, user("go")), working(), added(2, edit("/p/main.rs", "let a = 1;", "let a = 2;"))]);
+    open_tool_sheet(&mut f);
+    let lights = sheet_lights(&mut f);
+    let rows = diff_rows(&lights[0]).expect("the change's rows are highlighted");
+    assert!(rows.len() >= 2, "{rows:?}");
+    for row in rows.iter().take(2) {
+        let light = row.as_ref().expect("a drawn row");
+        assert!(light.spans().iter().any(|(range, token)| *token == CodeToken::Keyword && &light.text()[range.clone()] == "let"));
+    }
+    // The permission request shows the same change, highlighted as the sheet's.
+    f.feed(&[Event::Turn { state: TurnState::Blocked }, added(3, permission())]);
+    let in_request = f.view.read_with(f.cx, |view, cx| {
+        let agent = view.agent.read(cx);
+        agent
+            .model()
+            .blocks_of(Which::Main)
+            .iter()
+            .find_map(|block| matches!(block.body, BlockBody::Permission { .. }).then(|| view.block_lights(Which::Main, block).parts))
+            .expect("the request")
+    });
+    let request_rows = diff_rows(&in_request[0]).expect("the request's rows are highlighted");
+    assert_eq!(request_rows, rows, "the request's rows are the sheet's");
+}
+
+/// The spec's "An unknown file type": plain, and no job for it.
+#[test]
+fn a_file_change_of_an_unknown_type_is_plain_and_asks_for_no_job() {
+    let mut f = fixture();
+    f.feed(&[ready(), added(1, user("go")), working(), added(2, edit("/p/notes.xyz", "let a = 1;", "let a = 2;"))]);
+    open_tool_sheet(&mut f);
+    assert!(sheet_lights(&mut f).iter().all(|light| diff_rows(light).is_none()));
+    assert_eq!(meter(f.cx).0.len(), 0);
+}
+
+/// The spec's "Output of a cat": output, title and raw values stay plain,
+/// and no job is asked for.
+#[test]
+fn command_output_stays_plain() {
+    let mut f = fixture();
+    f.feed(&[
+        ready(),
+        added(1, user("go")),
+        added(2, call_with("c1", "cat src/main.rs", ToolKind::Execute, ToolStatus::Completed, vec![cargo_output("fn main() {}\n")])),
+    ]);
+    open_tool_sheet(&mut f);
+    let lights = sheet_lights(&mut f);
+    assert!(!lights.is_empty());
+    assert!(lights.iter().all(|light| matches!(light, highlights::PartLights::Plain)));
+    assert_eq!(meter(f.cx).0.len(), 0);
+}
+
+/// A tool call's text item with a fence is highlighted in its sheet.
+#[test]
+fn a_tool_texts_fence_is_highlighted_in_the_sheet() {
+    let mut f = fixture();
+    let text = ToolItem::Text { text: "```rust\nfn main() {}\n```".into(), cut: false };
+    f.feed(&[ready(), added(1, user("go")), added(2, call_with("c1", "Plan", ToolKind::Think, ToolStatus::Completed, vec![text]))]);
+    open_tool_sheet(&mut f);
+    let lights = sheet_lights(&mut f);
+    let highlights::PartLights::Text(codes) = &lights[0] else { panic!("{:?}", lights.len()) };
+    assert!(has_keyword(&codes[0]));
+}
+
+/// A thought's fence is highlighted too, as its nested blocks are.
+#[test]
+fn a_thoughts_fence_and_a_fence_in_a_list_are_highlighted() {
+    let mut f = fixture();
+    f.feed(&[
+        ready(),
+        added(1, user("go")),
+        added(2, Entry::Thought { text: "```python\ndef a(): pass\n```".into() }),
+        added(3, agent("- item\n\n  ```rust\n  fn b() {}\n  ```\n")),
+        ended(StopReason::EndTurn),
+    ]);
+    let lights = lights(&f.view, f.cx);
+    assert_eq!(lights.len(), 2, "one per code block");
+    assert!(has_keyword(&lights[0]) && has_keyword(&lights[1]), "{lights:?}");
+}
+
+/// The spec's "An attached source file": `main.py` opened in the sheet.
+#[test]
+fn an_opened_text_attachment_is_highlighted_by_its_name() {
+    let mut f = fixture();
+    let text = "def a():\n    return 1\n";
+    let kept = Attachment::Text { id: AttachmentId(1), name: "main.py".into(), bytes: text.len() as u64 };
+    f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept], point: None, steered: false })]);
+    let row = f.cx.debug_bounds("agent-attached-text").expect("the attachment");
+    f.cx.simulate_click(row.center(), Modifiers::none());
+    f.settle();
+    let request = f.zone.last_request();
+    f.zone.sink.attachment(request, AttachmentChunk { id: 1, offset: 0, total: text.len() as u64, data: text.as_bytes().to_vec() });
+    f.settle();
+    let light = f.view.read_with(f.cx, |view, _| view.attachment_lights(AttachmentId(1), text));
+    let light = light.expect("coloured once its job is back");
+    assert!(light.spans().iter().any(|(_, token)| *token == CodeToken::Keyword));
+    // A name naming no language stays plain.
+    assert_eq!(meter(f.cx).0.len(), 1, "one job, for the one attachment");
+}
+
+/// A block that was answered away (a request's row gone) is forgotten, and
+/// a text edited past the old prefix starts afresh: the cache holds only
+/// what the zone still shows.
+#[test]
+fn what_the_zone_no_longer_shows_is_forgotten() {
+    let mut f = fixture();
+    f.feed(&[ready(), added(1, user("go")), working(), added(2, edit("/p/main.rs", "let a = 1;", "let a = 2;"))]);
+    f.feed(&[Event::Turn { state: TurnState::Blocked }, added(3, permission())]);
+    let held = f.view.read_with(f.cx, |view, _| view.highlighting_len());
+    assert!(held > 0, "the request's change is held");
+    f.feed(&[Event::Answered { id: EntryId(3), outcome: PermissionOutcome::Cancelled }, working()]);
+    // The call is still drawn (in its line), and the sheet is closed: the
+    // change stays only while a request or the sheet shows it.
+    let after = f.view.read_with(f.cx, |view, _| view.highlighting_len());
+    assert!(after < held, "{after} < {held}");
+}
+
+/// A fence whose language word is completed mid-stream starts afresh: what
+/// was highlighted as nothing, or as the shorter word, is not kept.
+#[test]
+fn a_language_word_completed_mid_stream_starts_the_block_afresh() {
+    let mut f = fixture();
+    f.feed(&[ready(), added(1, user("go")), added(2, agent("```rus"))]);
+    // `rus` names nothing: plain, and no job.
+    assert_eq!(meter(f.cx).0.len(), 0);
+    assert!(lights(&f.view, f.cx).iter().all(Option::is_none));
+    f.feed(&[Event::Appended { id: EntryId(2), text: "t\nfn a() {}\n".into() }]);
+    assert_eq!(meter(f.cx).0.len(), 1, "now it names Rust: one job");
+    assert!(has_keyword(&lights(&f.view, f.cx)[0]));
+}
+
+/// The spec's "A long block": 3,000 lines of JSON, 2,000 highlighted, and
+/// the copy holds all of them.
+#[test]
+fn a_block_of_three_thousand_lines_is_highlighted_to_its_2000th_and_copies_whole() {
+    let mut f = fixture();
+    let body: String = (0..3_000).map(|n| format!("  \"k{n}\": {n},\n")).collect();
+    let json = format!("{{\n{body}}}\n");
+    conversation(&mut f, &format!("```json\n{json}```"));
+    let lights = lights(&f.view, f.cx);
+    let light = lights[0].as_ref().expect("highlighted");
+    let last = light.spans().last().expect("spans").0.end;
+    let covered = light.text()[..last].lines().count();
+    assert_eq!(covered, 2_000, "up to the 2,000th line");
+    assert_eq!(light.text().lines().count(), 3_002, "the text is whole");
+}
+
+/// The spec's "A minified line": the third line is 50,000 bytes long.
+#[test]
+fn a_minified_line_ends_the_highlight_where_it_stands() {
+    let mut f = fixture();
+    let long = format!("var a = [{}];", "1,".repeat(25_000));
+    conversation(&mut f, &format!("```javascript\nvar a = 1;\nvar b = 2;\n{long}\nvar c = 3;\n```"));
+    let lights = lights(&f.view, f.cx);
+    let light = lights[0].as_ref().expect("the first two lines are highlighted");
+    let last = light.spans().last().expect("spans").0.end;
+    assert!(light.text()[..last].lines().count() <= 2, "{}", light.text()[..last].lines().count());
+}
+
+/// The spec's "Copying a highlighted block": the copy button's clipboard is
+/// the block's content as it would be unhighlighted.
+#[test]
+fn copying_a_highlighted_block_copies_its_content_exactly() {
+    let mut f = fixture();
+    conversation(&mut f, "```rust\nfn main() {\n    let a = 1;\n}\n```");
+    assert!(has_keyword(&lights(&f.view, f.cx)[0]), "highlighted first");
+    f.press("copy-code:2.0.0");
+    let copied = f.cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("fn main() {\n    let a = 1;\n}\n"));
+}

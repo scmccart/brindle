@@ -327,6 +327,12 @@ impl AgentView {
         self.highlighting.cache.get(&CodeKey::Attachment { id }, shown_text(text))
     }
 
+    /// How many texts the zone holds highlights for.
+    #[cfg(test)]
+    pub(crate) fn highlighting_len(&self) -> usize {
+        self.highlighting.cache.len() + self.highlighting.diffs.len()
+    }
+
     /// The dump's view of the cache: how far each key has got.
     pub(crate) fn highlight_state(&self, key: &CodeKey, text: &str) -> State {
         self.highlighting.state(key, text)

@@ -94,6 +94,9 @@ impl Cut {
 #[derive(Clone, Default)]
 pub struct Grammars {
     set: Arc<OnceLock<SyntaxSet>>,
+    /// How many times this set was decoded: once, however many jobs raced.
+    #[cfg(test)]
+    decoded: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Grammars {
@@ -107,6 +110,8 @@ impl Grammars {
             // Before the first match anywhere: the limits are the library's globals.
             LIMITS.call_once(|| set_retry_limits(RETRY_PER_MATCH, RETRY_PER_SEARCH));
             let started = Instant::now();
+            #[cfg(test)]
+            self.decoded.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let set = two_face::syntax::extra_newlines();
             log::debug!("highlight: decoded {} syntaxes in {:?}", set.syntaxes().len(), started.elapsed());
             set
@@ -487,6 +492,30 @@ mod tests {
         .expect("the other thread");
         assert_eq!(out.cut, None);
         assert!(has(&roles("let a = \"x\ny\";\n", &out), "y\"", CodeToken::String) || !out.spans.is_empty());
+    }
+
+    /// Jobs racing to be the first decode the set once, and a set nobody
+    /// asked of is not decoded (`agents-code-highlighting` 4.1).
+    #[test]
+    fn two_jobs_racing_decode_the_set_once_and_an_unused_set_is_never_decoded() {
+        let shared = Grammars::new();
+        let idle = shared.clone();
+        assert!(!shared.is_ready(), "decoding waits for a job");
+        let start = Arc::new(std::sync::Barrier::new(3));
+        let jobs: Vec<_> = (0..3)
+            .map(|_| {
+                let (grammars, start) = (shared.clone(), start.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    tokenize(&grammars, &work(Language::Rust, "fn a() {}\n"))
+                })
+            })
+            .collect();
+        for job in jobs {
+            assert!(!job.join().expect("a job").spans.is_empty());
+        }
+        assert!(idle.is_ready(), "the clones share the one set");
+        assert_eq!(shared.decoded.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]
