@@ -32,6 +32,7 @@ The proposal's open questions, answered in design.md: the dependency (decision 1
 - `ui-components`: Code Block and diff lines drawn from highlight spans; code token colours in the neutral sets.
 - `agent-zones`: highlighted code in messages, thoughts, tool text, file changes and opened attachments; streaming, bounds and the dump.
 - `ui-theme-tokens`: code token colours derived from a terminal theme and kept legible.
+- `command-line`: `--export-ui-tokens` prints the seven code colours of each built-in theme (`--code-*`).
 
 ## Impact
 

@@ -61,4 +61,4 @@ Each token set SHALL carry a colour for each of the seven code token roles. The 
 
 #### Scenario: Legible on every line background
 - **WHEN** the built-in light and dark token sets are checked
-- **THEN** each code colour has at least 4.5:1 contrast against the block's background, the muted colour and the destructive tint of its set
+- **THEN** each code colour has at least 4.5:1 contrast against the block's backgrounds (over the card, the window's background and a pending permission's tint), the muted colour and the destructive tint of its set

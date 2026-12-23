@@ -27,8 +27,8 @@ The reference is pinned at shadcn-ui/ui `c1ead5c92572ce6e95dc7bb3221feaf2b3aa59a
 
 ## 3. Theme-derived colours
 
-- [ ] 3.1 `Theme::tokens_over` gains the seven code colours, each pushed with `legible_on` to 4.5:1 against the code block background, `muted` and `destructive_tint` of that set; `ui_tokens_css` exports them as `--code-*`; `ui_tokens_are_legible_for_every_builtin` gains the 21 pairs per set; verify that test and the spec's "Every built-in theme" scenario for window and zone sets.
-- [ ] 3.2 The code colours come from the theme's ANSI palette (gap H1, approved 2026-12-18; design decision 6): comment the muted foreground; keyword red, string cyan, constant blue, entity magenta, variable yellow, tag green, pushed as in 3.1; verify the same legibility test and a unit test that `gruvbox-dark`'s zone set's keyword is derived from its red.
+- [x] 3.1 `Theme::tokens_over` gains the seven code colours, each pushed to 4.5:1 against the five backgrounds of `Tokens::code_backgrounds` (the block's own over the card, the background and a permission's tint, `muted`, `destructive_tint`); `ui_tokens_css` exports them as `--code-*` (a MODIFIED `command-line` requirement, specs/command-line); `ui_tokens_are_legible_for_every_builtin` gains the 35 pairs per set (seven colours on five backgrounds); verify that test and the spec's "Every built-in theme" scenario for window and zone sets.
+- [x] 3.2 The code colours come from the theme's ANSI palette (gap H1, approved 2026-12-18; design decision 6): comment the muted foreground; keyword red, string cyan, constant blue, entity magenta, variable yellow, tag green, pushed as in 3.1; verify the same legibility test and a unit test that `gruvbox-dark`'s zone set's keyword is derived from its red.
 
 ## 4. The shell
 
