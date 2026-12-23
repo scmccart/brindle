@@ -35,6 +35,10 @@ mod message;
 /// `agents-git-status`, task 5.1).
 mod git;
 
+/// The context card and the git row's card take the pointer from what
+/// they are drawn over.
+mod hover_card;
+
 /// A table's copy buttons and the two palette commands (OpenSpec change
 /// `agents-table-copy`, tasks 2.1 and 4.1).
 mod tables;

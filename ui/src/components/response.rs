@@ -1485,6 +1485,9 @@ fn citation_card(
     let card = div()
         .id(ElementId::Name(format!("response-citation-card-{}-{}", key.text, key.index).into()))
         .debug_selector(|| "response-citation-card".into())
+        // Drawn over the text and what is around it, as a hover card is:
+        // the pointer over it is the card's, not what is under it.
+        .occlude()
         .w(rems(16.))
         .p_4()
         .flex()
@@ -2505,6 +2508,8 @@ mod tests {
         over: Option<CitationKey>,
         now: Rc<std::cell::Cell<std::time::Instant>>,
         log: Log,
+        /// Beneath the response, to see what the card lets through.
+        under: test_support::Reach,
     }
 
     const ROUTES: &str = "Routes stream. nextjs.org";
@@ -2520,7 +2525,7 @@ mod tests {
             let log = self.log.clone();
             let host = cx.entity().downgrade();
             let open = self.card.at(self.now.get()).open.then_some(self.over).flatten();
-            div().w(px(600.)).pt(px(200.)).child(
+            div().relative().w(px(600.)).pt(px(200.)).child(self.under.element().absolute().top_0().left_0().size_full()).child(
                 Response::new("response", [paragraph(inline)])
                     .link_modifiers(Modifiers::control())
                     .on_citation(move |citation, modifiers, _, _| log.borrow_mut().push((citation.target.clone(), modifiers)))
@@ -2548,9 +2553,29 @@ mod tests {
             over: None,
             now: clock,
             log: held,
+            under: test_support::Reach::default(),
         });
         cx.run_until_parked();
         (log, now, host, cx)
+    }
+
+    /// The open citation card is drawn over the text and what is behind it:
+    /// the pointer over the card, with a press and the wheel, reaches
+    /// nothing under it; beside the card it still does.
+    #[test]
+    fn a_citations_card_takes_the_pointer_from_what_is_under_it() {
+        use test_support::Reached;
+        let (_, now, host, cx) = cited();
+        let chip = over(cx, "response-text 0", ROUTES, 16);
+        cx.simulate_mouse_move(chip, None, Modifiers::none());
+        cx.run_until_parked();
+        now.set(now.get() + crate::components::hover_card::HOVER_OPEN_DELAY);
+        cx.update(|_, cx| host.update(cx, |_, cx| cx.notify()));
+        cx.run_until_parked();
+        let card = cx.debug_bounds("response-citation-card").expect("the card");
+        let under = cx.update(|_, cx| host.read(cx).under.clone());
+        assert_eq!(under.probe(cx, card.center()), Reached::NONE, "over the card");
+        assert_eq!(under.probe(cx, point(px(590.), px(10.))), Reached::ALL, "beside the card");
     }
 
     /// The spec's "A chip in the sentence" and "The card": the chip follows
