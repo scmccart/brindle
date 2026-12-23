@@ -19,7 +19,7 @@ Tasks marked *after the check* wait for task 1.3. The others don't depend on its
 ## 3. The server's decisions
 
 - [ ] 3.1 Add `acp/reduce/tools_server.rs`: the server and the token of each start, a clear's second one, and their encoding in `session/new`, `session/load`, and `session/resume` and not in `session/fork`; verify with encoder and reducer tests for a new, continued, cleared, refused-clear, forked, and choosing session, tools off, and a missing helper
-- [ ] 3.2 Add the pure part of `server/core/sent.rs`: resolving `~` and relative paths, refused paths for both platforms, what a found file becomes, and the agent's one answer for what can't be sent; verify with unit tests, including UNC, `\\?\`, device, and drive-relative paths on every platform
+- [x] 3.2 Add the pure part of `server/core/sent.rs`: resolving `~` and relative paths, refused paths for both platforms, what a found file becomes, and the agent's one answer for what can't be sent; verify with unit tests, including UNC, `\\?\`, device, and drive-relative paths on every platform
 - [ ] 3.3 Add the pure part of `server/core/tools.rs`: the start a token names, a repeated call's answer, and the rate; verify with unit tests that pass `now`
 - [ ] 3.4 Add `acp/reduce/sent.rs`: a live call's entry in the right conversation, none when nothing can be shown, and none for a start that is over; verify with reducer tests for a subagent's call, two conversations with a running call, a clear during a look, and a rewind after it
 - [ ] 3.5 Say once a start that its tool isn't there, as decision 12's table has it, with weight `detail`; verify with reducer tests for a first turn with and without the announcement, tools off, a continued session, and a clear

@@ -80,6 +80,10 @@ mod policy;
 mod process;
 mod processes;
 mod screen;
+// The worker that looks at an agent's files comes with task 4.4 of
+// `agents-mcp-server`, and is all that will name it.
+#[allow(dead_code)]
+mod sent;
 mod sessions;
 mod usage;
 

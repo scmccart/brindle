@@ -82,8 +82,9 @@ pub enum Stopped<R> {
     /// [`MAX_LINKS`] links or [`MAX_DEPTH`] directories, or through a link
     /// that isn't text.
     Unreadable,
-    /// A drive in it stands for a network share.
-    Network,
+    /// A drive stands for a network share: the path's own, or, `by_link`,
+    /// one that a link in it led to.
+    Network { by_link: bool },
     TooSlow,
 }
 
@@ -141,7 +142,7 @@ pub fn follow<P: Places, R>(
                     (root, _) = leads(&mut links, &root, "", &folder, &mut ahead)?;
                     continue;
                 }
-                Root::Network => return Err(Stopped::Network),
+                Root::Network => return Err(Stopped::Network { by_link: links > 0 }),
             }
         }
         let Some(name) = ahead.pop_front() else {
@@ -600,6 +601,7 @@ mod tests {
                 ("C:\\p\\rooted", Node::Link("\\p\\a.png")),
                 ("C:\\p\\junction", Node::Link("D:\\q")),
                 ("C:\\p\\share", Node::Link("\\\\host\\share\\a.png")),
+                ("C:\\p\\mapped", Node::Link("Z:\\a.png")),
                 ("C:\\p\\volume", Node::Link("\\??\\Volume{1}\\")),
                 ("D:\\", Node::Dir),
                 ("D:\\q", Node::Dir),
@@ -623,7 +625,8 @@ mod tests {
         }
         tree.opened.borrow_mut().clear();
         assert_eq!(tree.go("C:\\p\\share"), Err(Stopped::Refused("refused")));
-        assert_eq!(tree.go("Z:\\a.png"), Err(Stopped::Network));
+        assert_eq!(tree.go("Z:\\a.png"), Err(Stopped::Network { by_link: false }));
+        assert_eq!(tree.go("C:\\p\\mapped"), Err(Stopped::Network { by_link: true }));
         assert_eq!(tree.go("T:\\a.png"), Err(Stopped::Unreadable), "a drive that stands for itself");
         assert!(!tree.opened.borrow().iter().any(|path| path.contains("host") || path.starts_with("Z:\\a")));
         // Never a root this walk starts from.
