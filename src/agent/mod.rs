@@ -2751,6 +2751,21 @@ impl Agent {
         model::git_dir(zone.as_deref(), conversation, home.as_deref(), self.host.path_style(LOCAL_PATH_STYLE))
     }
 
+    /// Where the zone's agent runs, as a sent file's row needs it: this
+    /// machine, or a remote with its name, its home directory as far as its
+    /// own connection's server has said it, and how it writes a path
+    /// (OpenSpec change `agents-mcp-server`, decision 14).
+    pub fn sent_place(&self) -> model::sent::Place {
+        match &self.host {
+            Host::Local => model::sent::Place::Here,
+            Host::Remote { .. } => model::sent::Place::Remote {
+                host: self.host.label(),
+                home: self.requests().and_then(|requests| requests.home()).map(|home| home.as_str().to_string()),
+                style: self.host.path_style(LOCAL_PATH_STYLE),
+            },
+        }
+    }
+
     /// The full directory the agent really runs in, as far as the zone's
     /// directory and its conversation say ([`model::own_dir`]), with no
     /// home standing in for a `~`: what the conversations plans compare a

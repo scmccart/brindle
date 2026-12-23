@@ -233,6 +233,9 @@ pub(super) fn texts(model: &ChatModel) -> Vec<String> {
             | BlockBody::Commentary { line: text }
             | BlockBody::Failure { title: text, .. }
             | BlockBody::Compaction { line: text, .. } => text.to_string(),
+            BlockBody::Sent { caption, files } => {
+                super::sent::plain_text(caption.as_deref(), files, &super::sent::Place::Here)
+            }
             BlockBody::Question { message, summary: None } => message.to_string(),
             BlockBody::Question { message, summary: Some(summary) } => format!("{message} — {summary}"),
             BlockBody::AgentPart { block, .. } => markdown::shown_text(block),

@@ -1903,30 +1903,30 @@ fn billing_is_chosen_from_its_menu_and_saved() {
     let mut w = opened(&config);
     w.actions(&["settings_last", "settings_edit"]);
     w.tree().find(brindle_ui::a11y::Role::ComboBox, "Billing");
-    assert!(w.shown().ends_with(" billing=auto"), "{}", w.shown());
+    assert!(w.shown().ends_with(" billing=auto tools=on"), "{}", w.shown());
     let over = w.hit_or_panic("settings-field:Directory");
     wheel_to(&mut w, "settings-field:Billing", over);
     w.press("settings-field:Billing");
     assert_eq!(w.stop().as_deref(), Some("Billing"));
     // Automatic, Subscription, then API.
     w.keys("down down enter");
-    assert!(w.shown().ends_with(" billing=api"), "after the menu: {}", w.shown());
+    assert!(w.shown().ends_with(" billing=api tools=on"), "after the menu: {}", w.shown());
     w.action("settings_confirm");
     let written = w.config_text();
     let want = config.replace("env = { AGENT_LOG = \"debug\" }\n", "env = { AGENT_LOG = \"debug\" }\nbilling = \"api\"\n");
     assert_eq!(written, want, "the saved config");
 
     w.action("settings_edit");
-    assert!(w.shown().ends_with(" billing=api"), "reopened: {}", w.shown());
+    assert!(w.shown().ends_with(" billing=api tools=on"), "reopened: {}", w.shown());
     wheel_to(&mut w, "settings-field:Billing", over);
     w.press("settings-field:Billing");
     w.keys("up up enter");
-    assert!(w.shown().ends_with(" billing=auto"), "{}", w.shown());
+    assert!(w.shown().ends_with(" billing=auto tools=on"), "{}", w.shown());
     w.action("settings_confirm");
     assert_eq!(w.config_text(), config, "automatic again, the key goes");
 
     let mut w = editing_shell(&config);
-    assert!(w.shown().contains("kind=terminal") && w.shown().ends_with(" billing=-"), "{}", w.shown());
+    assert!(w.shown().contains("kind=terminal") && w.shown().ends_with(" billing=- tools=-"), "{}", w.shown());
     assert_eq!(w.hit("settings-field:Billing"), Err(crate::pointer_hook::Miss::Absent), "no choice for a terminal profile");
 }
 

@@ -348,17 +348,18 @@ pub enum OpenError {
 /// What a failed open says, as a notice on the config line of the window
 /// where the link was clicked (`railway R8`: the action, then the cause).
 pub fn failure_text(uri: &str, error: &OpenError) -> String {
-    format!("couldn't open {uri}: {}", why(error))
+    format!("couldn't open {uri}: {}", reason(error))
 }
 
 /// What a failed attempt to show `path` in its folder says
 /// ([`show_in_folder`]), as [`failure_text`] does of a link.
 pub fn show_failure_text(path: &str, error: &OpenError) -> String {
-    format!("couldn't show {path} in its folder: {}", why(error))
+    format!("couldn't show {path} in its folder: {}", reason(error))
 }
 
-/// The cause half of [`failure_text`] and [`show_failure_text`].
-fn why(error: &OpenError) -> String {
+/// The cause half of [`failure_text`] and [`show_failure_text`]: what a
+/// sent file's row says when its press couldn't show it.
+pub fn reason(error: &OpenError) -> String {
     match error {
         OpenError::Refused(Refusal::NoScheme) => "it has no URI scheme".to_string(),
         OpenError::Refused(Refusal::Scheme(scheme)) => format!("its scheme ({scheme}) isn't one Brindle opens"),
@@ -519,9 +520,8 @@ fn still_there(path: &str) -> Result<(), Gone> {
     names.reverse();
     // The root, or a drive's, has no parent to be changed in.
     for (at, name) in names.iter().enumerate().skip(1) {
-        let meta = std::fs::symlink_metadata(name).map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => Gone::Missing,
-            _ => Gone::Unreadable(error.to_string()),
+        let meta = std::fs::symlink_metadata(name).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound { Gone::Missing } else { Gone::Unreadable(error.to_string()) }
         })?;
         if is_link(&meta) {
             return Err(Gone::Link);

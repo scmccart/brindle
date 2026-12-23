@@ -232,7 +232,7 @@ impl Settings {
     }
 
     /// Makes `opener` show sent files from now on: a test's.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn set_folder_opener(&mut self, opener: FolderOpener) {
         self.folder_opener = opener;
     }

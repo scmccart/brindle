@@ -14,7 +14,7 @@ use crate::agent::table_copy;
 use crate::agent::tool::{self, DetailPart, HintIcon, RowState};
 use crate::agent::transcript::{
     Attachment, Citation, CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, MessagePhase, NoticeLevel, PermissionKind,
-    PermissionOption, PermissionOutcome, SentFiles, SentState, Severity, ThreadId, ToolKind, ToolStatus,
+    PermissionOption, PermissionOutcome, SentFiles, Severity, ThreadId, ToolKind, ToolStatus,
 };
 
 use super::super::attach::AttachedState;
@@ -126,6 +126,11 @@ pub enum BlockBody {
     /// ([`super::steps::summary`]), how it is drawn, whether the group is
     /// open, and the group's key (its first entry), which a press toggles.
     Steps { title: SharedString, description: Option<SharedString>, tone: SummaryTone, open: bool, key: EntryId },
+    /// Files an agent sent (OpenSpec change `agents-mcp-server`, decision
+    /// 14): a line saying how many, the caption, and a row for each file.
+    /// The rows ([`super::super::sent::rows`]) depend on where the agent
+    /// runs, which the view knows, so the block holds the entry's own files.
+    Sent { caption: Option<SharedString>, files: Arc<SentFiles> },
 }
 
 /// A user message's attachment `index`, a row in its bubble under its text
@@ -618,31 +623,11 @@ pub(in crate::agent::model) fn blocks_of(id: EntryId, entry: &Entry, rendered: &
             let (line, tone) = compaction_line(status, facts, error.as_deref());
             one(BlockBody::Compaction { line: line.into(), tone, summary: !summary.is_empty() })
         }
-        // One plain line until the entry has rows of its own
-        // (`agents-mcp-server`, task 5.4).
+        // Its rows are the view's, which knows where the agent runs.
         Entry::Sent { caption, files } => {
-            one(BlockBody::Notice { level: NoticeLevel::Info, text: sent_line(caption.as_deref(), files).into() })
+            one(BlockBody::Sent { caption: caption.clone().map(Into::into), files: Arc::new(files.clone()) })
         }
     }
-}
-
-/// What sent files read as on one line: how many, the caption, and each
-/// file's name, with why when it can't be shown. Plain text: a name or a
-/// caption is an agent's.
-fn sent_line(caption: Option<&str>, files: &SentFiles) -> String {
-    let names: Vec<String> = match files {
-        SentFiles::Looking { files } => files.iter().map(|file| file.name.clone()).collect(),
-        SentFiles::Looked { files } => files
-            .iter()
-            .map(|file| match &file.state {
-                SentState::There { .. } => file.name.clone(),
-                SentState::NotShown { why } => format!("{} ({})", file.name, why.words()),
-            })
-            .collect(),
-    };
-    let count = files.len();
-    let caption = caption.map(|caption| format!("{} \u{b7} ", relayed_line(caption))).unwrap_or_default();
-    format!("Sent {count} file{}: {caption}{}", if count == 1 { "" } else { "s" }, names.join(", "))
 }
 
 /// An agent message's or thought's text rendered ([`markdown::render`]),
@@ -1331,6 +1316,7 @@ impl ChatList {
             | BlockBody::Relayed { .. }
             | BlockBody::Commentary { .. }
             | BlockBody::Steps { .. }
+            | BlockBody::Sent { .. }
             | BlockBody::Question { .. } => None,
         }
     }
@@ -1356,6 +1342,7 @@ impl ChatList {
             | BlockBody::Compaction { .. }
             | BlockBody::Relayed { .. }
             | BlockBody::Commentary { .. }
+            | BlockBody::Sent { .. }
             | BlockBody::Steps { .. } => None,
         }
     }
@@ -1486,7 +1473,7 @@ impl ChatList {
                 }
                 // A failure's and a compaction's words are short and their
                 // own.
-                BlockBody::Failure { .. } | BlockBody::Compaction { .. } | BlockBody::Question { .. } => {}
+                BlockBody::Failure { .. } | BlockBody::Compaction { .. } | BlockBody::Question { .. } | BlockBody::Sent { .. } => {}
                 // A pending permission's detail is its own, not a copy of
                 // an entry's.
                 BlockBody::Permission { .. }
@@ -2258,26 +2245,29 @@ mod tests {
         assert_eq!(line_summary(Some(&"Allow once".into()), Some(&"+12 \u{2212}3".into())).map(|s| s.to_string()).as_deref(), Some("Allow once · +12 \u{2212}3"));
     }
 
-    /// OpenSpec change `agents-mcp-server`, task 2.2: sent files are a line
-    /// of their own, which says their names and why one can't be shown, and
-    /// a look that ends draws it again.
+    /// OpenSpec change `agents-mcp-server`, tasks 2.2 and 5.4: sent files
+    /// are a block of their own, which holds the caption and the entry's
+    /// files (the view draws their rows), and a look that ends draws it
+    /// again.
     #[test]
-    fn sent_files_draw_as_a_line_that_a_look_completes() {
-        use crate::agent::transcript::{NotShown, Original, SentFile, SentPath};
+    fn sent_files_are_a_block_that_a_look_completes() {
+        use crate::agent::transcript::{NotShown, Original, SentFile, SentPath, SentState};
         let paths = SentPath::all(&["/p/a.png", "/p/gone.png"]).expect("files");
-        let line = |zone: &Zone| {
-            let BlockBody::Notice { text, .. } = own(&zone.model, 2) else { panic!("not a line") };
-            text.to_string()
+        let sent_of = |zone: &Zone| {
+            let BlockBody::Sent { caption, files } = own(&zone.model, 2) else { panic!("not sent files") };
+            (caption.as_ref().map(|caption| caption.to_string()), files.clone())
         };
         let mut zone = Zone::ready();
         let sent = Entry::Sent { caption: Some("Before\nand after".into()), files: SentFiles::Looking { files: paths.clone() } };
         zone.feed(&[added(1, user("go")), added(2, sent)]);
-        assert_eq!(line(&zone), "Sent 2 files: Before and after \u{b7} a.png, gone.png");
+        let (caption, files) = sent_of(&zone);
+        assert_eq!(caption.as_deref(), Some("Before\nand after"));
+        assert_eq!(*files, SentFiles::Looking { files: paths.clone() });
         let there = SentState::There { original: Original { path: None, bytes: 9, modified: None } };
         let gone = SentState::NotShown { why: NotShown::Missing };
-        let files = paths.into_iter().zip([there, gone]).map(|(path, state)| SentFile::new(path, state)).collect();
-        zone.feed(&[Event::SentLooked { id: EntryId(2), files }]);
-        assert_eq!(line(&zone), "Sent 2 files: Before and after \u{b7} a.png, gone.png (not found)");
+        let looked = paths.into_iter().zip([there, gone]).map(|(path, state)| SentFile::new(path, state)).collect::<Vec<_>>();
+        zone.feed(&[Event::SentLooked { id: EntryId(2), files: looked.clone() }]);
+        assert_eq!(*sent_of(&zone).1, SentFiles::Looked { files: looked });
         assert_drawn_afresh(&zone.model);
     }
 
@@ -2927,6 +2917,7 @@ mod step_groups {
                     BlockBody::Question { summary: Some(_), .. } => "answered".into(),
                     BlockBody::Failure { .. } => "failure".into(),
                     BlockBody::Compaction { .. } => "compaction".into(),
+                    BlockBody::Sent { .. } => "sent".into(),
                 };
                 let inset = match block.inset {
                     Inset::None => String::new(),

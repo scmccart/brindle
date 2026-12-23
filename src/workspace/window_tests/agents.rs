@@ -3968,6 +3968,7 @@ fn hit_kind(name: &crate::pointer_hook::HitName) -> &'static str {
                 AgentStop::Stop => "stop",
             },
             AgentHit::Entry(_) => "entry",
+            AgentHit::Sent(..) => "sent",
             AgentHit::CopyMessage(_) => "copy-message",
             AgentHit::Rewind(_) => "rewind",
             AgentHit::Fork(_) => "fork",

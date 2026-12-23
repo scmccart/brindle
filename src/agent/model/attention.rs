@@ -145,6 +145,7 @@ fn ask_body(row: &AskRow, more: usize) -> String {
         | BlockBody::Compaction { .. }
         | BlockBody::Relayed { .. }
         | BlockBody::Commentary { .. }
+        | BlockBody::Sent { .. }
         | BlockBody::Steps { .. } => format!("{} asks permission", row.name),
     }
 }

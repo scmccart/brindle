@@ -348,6 +348,10 @@ pub enum AgentHit {
     /// `commentary:N`: commentary N's step line, which opens the zone's
     /// sheet (OpenSpec change `agents-air-codex`).
     Commentary(u64),
+    /// `sent:N.I`: file I of sent-files entry N's row (OpenSpec change
+    /// `agents-mcp-server`); a press on a file of this machine shows it in
+    /// its folder.
+    Sent(u64, usize),
     /// `copy-code:N.P.K`: a code block's copy button.
     CopyCode(PartItem),
     /// `copy-table-md:N.P.K`: a table's `Copy Markdown` button, K counting
@@ -396,6 +400,7 @@ impl fmt::Display for AgentHit {
             AgentHit::Tool(n) => write!(f, "tool:{}", n),
             AgentHit::Steps(n) => write!(f, "steps:{}", n),
             AgentHit::Commentary(n) => write!(f, "commentary:{}", n),
+            AgentHit::Sent(entry, index) => write!(f, "sent:{entry}.{index}"),
             AgentHit::CopyCode(item) => write!(f, "copy-code:{item}"),
             AgentHit::CopyTableMarkdown(item) => write!(f, "copy-table-md:{item}"),
             AgentHit::CopyTableHtml(item) => write!(f, "copy-table-html:{item}"),
@@ -644,6 +649,10 @@ impl FromStr for HitName {
             "tool" => Ok(agent(AgentHit::Tool(entry("n")?))),
             "steps" => Ok(agent(AgentHit::Steps(entry("n")?))),
             "commentary" => Ok(agent(AgentHit::Commentary(entry("n")?))),
+            "sent" => {
+                let (entry, index) = with("n.i")?.split_once('.').ok_or("sent needs ENTRY.INDEX")?;
+                Ok(agent(AgentHit::Sent(number(entry)?, number(index)?)))
+            }
             "copy-code" => Ok(agent(AgentHit::CopyCode(with("n.p.k")?.parse()?))),
             "copy-table-md" => Ok(agent(AgentHit::CopyTableMarkdown(with("n.p.k")?.parse()?))),
             "copy-table-html" => Ok(agent(AgentHit::CopyTableHtml(with("n.p.k")?.parse()?))),
@@ -1108,6 +1117,8 @@ mod tests {
             (agent(AgentHit::Tool(7)), "tool:7"),
             (agent(AgentHit::Steps(8)), "steps:8"),
             (agent(AgentHit::Commentary(9)), "commentary:9"),
+            (agent(AgentHit::Sent(4, 0)), "sent:4.0"),
+            (agent(AgentHit::Sent(12, 19)), "sent:12.19"),
             (agent(AgentHit::CopyCode(item)), "copy-code:2.1.0"),
             (agent(AgentHit::CopyTableMarkdown(item)), "copy-table-md:2.1.0"),
             (agent(AgentHit::CopyTableHtml(item)), "copy-table-html:2.1.0"),

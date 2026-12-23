@@ -68,6 +68,7 @@ mod question;
 mod quota;
 mod recovery;
 mod selection;
+pub mod sent;
 mod sheet;
 mod startup;
 mod suggestion;

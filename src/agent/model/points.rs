@@ -210,6 +210,7 @@ pub fn user_part(body: &BlockBody) -> bool {
         | BlockBody::Commentary { .. }
         | BlockBody::Compaction { .. }
         | BlockBody::Question { .. }
+        | BlockBody::Sent { .. }
         | BlockBody::Steps { .. } => false,
     }
 }

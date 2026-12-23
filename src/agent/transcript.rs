@@ -50,7 +50,7 @@ pub use brindle_transcript::{
 };
 /// Files an agent sent (OpenSpec change `agents-mcp-server`, decision 9).
 pub use brindle_transcript::{SentFiles, SentState};
-/// What the zone's tests build them with, until its rows read them.
+/// What the zone's tests build them with.
 #[cfg(test)]
 pub use brindle_transcript::{NotShown, Original, SentFile, SentPath};
 /// The tests' points; the app reads them inside an [`Entry`].

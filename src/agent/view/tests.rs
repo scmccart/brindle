@@ -50,6 +50,10 @@ mod list;
 /// What is typed or attached before a prompt is answered (issue #337).
 mod in_flight;
 
+/// Files an agent sent, and showing one in its folder (OpenSpec change
+/// `agents-mcp-server`, task 5.4).
+mod sent;
+
 struct Fixture {
     zone: Zone,
     view: Entity<AgentView>,
