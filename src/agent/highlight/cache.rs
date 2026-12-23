@@ -50,6 +50,10 @@ pub const CACHE_BYTES: usize = 8 * 1024 * 1024;
 /// text the weight measures is about twice the state's bytes).
 const RESUME_BASE: usize = 1024;
 
+/// A zone's cache holds at most this many keys: a message of thousands of
+/// one-line fences is held to the ones that fit, the shown first.
+pub const MAX_KEYS: usize = 2_000;
+
 /// A zone whose jobs have run their whole slice this many times asks for no
 /// more jobs (real code runs a job in a few milliseconds).
 pub const MAX_SLOW_JOBS: u32 = 16;
@@ -327,6 +331,8 @@ pub struct HighlightCache {
     /// What keys that were forgotten had used, so a block that is paged out
     /// and shown again, or evicted and wanted again, is not a new allowance.
     ledger: HashMap<CodeKey, Duration>,
+    /// The keys shown, as [`HighlightCache::show`] last said.
+    shown_keys: HashSet<CodeKey>,
     /// How many jobs ran their whole slice.
     slow: u32,
     /// How long all its jobs ran for.
@@ -349,7 +355,7 @@ impl HighlightCache {
 
     /// A cache holding at most `limit` bytes.
     pub fn with_limit(limit: usize) -> Self {
-        Self { entries: HashMap::new(), clock: Cell::new(0), in_flight: None, stop: None, ledger: HashMap::new(), slow: 0, used: Duration::ZERO, jobs: 0, limit }
+        Self { entries: HashMap::new(), clock: Cell::new(0), in_flight: None, stop: None, ledger: HashMap::new(), shown_keys: HashSet::new(), slow: 0, used: Duration::ZERO, jobs: 0, limit }
     }
 
     /// Whether the zone has had all the job time it is given: it asks for no
@@ -404,18 +410,30 @@ impl HighlightCache {
     /// job runs at a time in the whole app and a job is made from the text
     /// as it is then, never from text that moved on while it waited.
     pub fn note(&mut self, wants: &[Want]) {
+        let mut total = self.bytes();
         for want in wants {
             let now = self.tick();
             let text = clip(want.text);
+            let is_shown = self.shown_keys.contains(&want.key);
+            // A key the cache has no room for, and that nobody looks at, is
+            // not taken in (it would be taken out again, or take out what is
+            // drawn): it is drawn plain until it is shown.
+            if !self.entries.contains_key(&want.key) {
+                let room = total + text.len() <= self.limit && self.entries.len() < MAX_KEYS;
+                if !is_shown && !room {
+                    continue;
+                }
+                total += text.len();
+            }
             // What the key used before it was forgotten is still counted.
             let remembered = self.ledger.get(&want.key).copied().unwrap_or_default();
             let giving_up = self.exhausted();
             let entry = self.entries.entry(want.key).or_insert_with(|| {
                 let mut entry = Entry::new(now, want.language, now);
                 entry.spent = remembered;
+                entry.shown = is_shown;
                 entry
             });
-            entry.used.set(now);
             let continues = entry.language == want.language && entry.covered.get(..entry.done_to).is_some_and(|done| text.starts_with(done));
             // What a job out is reading for it is no longer wanted: the text
             // is not the one it started from, up to where the job reads.
@@ -471,6 +489,7 @@ impl HighlightCache {
         for (key, entry) in &mut self.entries {
             entry.shown = shown.contains(key);
         }
+        self.shown_keys.clone_from(shown);
     }
 
     /// Take a job's results: each key's spans, tail and state, unless the
@@ -645,13 +664,26 @@ impl HighlightCache {
     }
 
     /// Drop the least recently used keys until it fits.
+    /// Drop keys until it fits its bytes and its number of keys: the ones
+    /// not shown first, and among them the longest since drawn. One pass:
+    /// the order is made once, not looked for again for each key dropped.
     fn evict(&mut self) {
         let mut total = self.bytes();
-        while total > self.limit && self.entries.len() > 1 {
-            let Some(oldest) = self.entries.iter().min_by_key(|(_, entry)| entry.used.get()).map(|(key, _)| *key) else { break };
-            if let Some(gone) = self.entries.remove(&oldest) {
+        if total <= self.limit && self.entries.len() <= MAX_KEYS {
+            return;
+        }
+        let mut order: Vec<(bool, u64, CodeKey)> = self.entries.iter().map(|(key, entry)| (entry.shown, entry.used.get(), *key)).collect();
+        order.sort_unstable_by_key(|(shown, used, _)| (*shown, *used));
+        for (_, _, key) in order {
+            if (total <= self.limit && self.entries.len() <= MAX_KEYS) || self.entries.len() <= 1 {
+                break;
+            }
+            if let Some(gone) = self.entries.remove(&key) {
                 total = total.saturating_sub(gone.cost());
-                self.remember(oldest, gone.spent);
+                if gone.running {
+                    self.stop_job();
+                }
+                self.remember(key, gone.spent);
             }
         }
     }
@@ -1007,6 +1039,58 @@ mod tests {
         assert!(cache.get(&key(2), "b\n").is_some());
         cache.retain(&HashSet::new());
         assert!(cache.is_empty());
+    }
+
+    /// Review S1: what is shown is spared by eviction, whatever its place in
+    /// the list, and a key that was evicted is not added back (to be
+    /// tokenized again) until it is shown.
+    #[test]
+    fn a_full_cache_spares_what_is_shown_and_does_not_add_back_what_is_not() {
+        let text = |n: u64| format!("{}\n", "k".repeat(48 * 1024 + n as usize));
+        let mut cache = HighlightCache::with_limit(480 * 1024);
+        // The ones a person looks at are the first in the list.
+        cache.show(&HashSet::from([key(1), key(2)]));
+        let wants: Vec<_> = (1..=10).map(|n| (key(n), text(n))).collect();
+        let notes = |cache: &mut HighlightCache| {
+            let wanted: Vec<_> = wants.iter().map(|(key, text)| want(*key, text)).collect();
+            cache.note(&wanted);
+        };
+        notes(&mut cache);
+        let mut done = 0;
+        while let Some(job) = cache.job() {
+            done += job.items.len();
+            cache.settle(answer(job));
+        }
+        assert!(done < 10, "the rest was not taken up: {done}");
+        for n in [1, 2] {
+            assert!(cache.get(&key(n), &wants[n as usize - 1].1).is_some(), "{n} is shown, so coloured");
+        }
+        // Wanted again with nothing changed: no key comes back, no job runs.
+        notes(&mut cache);
+        assert!(!cache.has_work(), "an evicted key is not tokenized again");
+        // Shown, it is taken, and room is made from what is not shown.
+        let late = HashSet::from([key(1), key(2), key(10)]);
+        cache.show(&late);
+        notes(&mut cache);
+        assert!(cache.has_work());
+        while let Some(job) = cache.job() {
+            cache.settle(answer(job));
+        }
+        for n in [1, 2, 10] {
+            assert!(cache.get(&key(n), &wants[n as usize - 1].1).is_some(), "{n} is shown, so coloured");
+        }
+    }
+
+    /// Review S1: a message of many one-line fences holds only so many keys,
+    /// and noting them is not quadratic in what it drops.
+    #[test]
+    fn many_fences_are_held_to_a_number_of_keys() {
+        let mut cache = HighlightCache::new();
+        let texts: Vec<String> = (0..30_000).map(|n| format!("a{n}\n")).collect();
+        let wanted: Vec<_> = texts.iter().enumerate().map(|(n, text)| want(key(n as u64), text)).collect();
+        cache.note(&wanted);
+        assert!(cache.len() <= MAX_KEYS, "{}", cache.len());
+        assert!(cache.len() > 0);
     }
 
     #[test]
@@ -1389,6 +1473,7 @@ mod tests {
         assert!(!cache.has_work());
         // Evicted by a full cache and wanted again.
         let mut small = HighlightCache::with_limit(4 * 1024);
+        small.show(&HashSet::from([key(2)]));
         small.note(&[want(key(1), "a\n")]);
         let job = small.job().unwrap();
         small.settle(answer_spending(job, engine::TOTAL_TIME));

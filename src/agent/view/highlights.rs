@@ -343,7 +343,7 @@ impl AgentView {
             return;
         }
         let ranges = touched_blocks(splices);
-        self.note_blocks(which, &ranges, cx);
+        self.note_blocks(which, &ranges, false, cx);
         if splices.iter().any(|splice| splice.count < splice.range.len()) {
             self.forget_highlights(cx);
         }
@@ -357,9 +357,7 @@ impl AgentView {
         if !cx.has_global::<Highlighter>() {
             return;
         }
-        let keys = self.note_blocks(Which::Main, std::slice::from_ref(&in_view), cx);
-        self.highlighting.in_view = keys;
-        self.highlighting.show();
+        self.note_blocks(Which::Main, std::slice::from_ref(&in_view), true, cx);
         self.ask_turn(cx);
     }
 
@@ -389,9 +387,9 @@ impl AgentView {
             keys.insert(slot.key);
             slots.push(slot);
         }
-        self.highlighting.note(slots, diffs);
         self.highlighting.sheet = keys;
         self.highlighting.show();
+        self.highlighting.note(slots, diffs);
         self.ask_turn(cx);
     }
 
@@ -435,7 +433,7 @@ impl AgentView {
 
     /// Notes the code of the blocks in `ranges` of list `which` (clamped to
     /// the blocks there are), and gives the keys it found.
-    fn note_blocks(&mut self, which: Which, ranges: &[Range<usize>], cx: &mut Context<Self>) -> HashSet<CodeKey> {
+    fn note_blocks(&mut self, which: Which, ranges: &[Range<usize>], in_view: bool, cx: &mut Context<Self>) -> HashSet<CodeKey> {
         let list = list_of(which);
         let (slots, diffs) = {
             let model = self.agent.read(cx).model();
@@ -451,7 +449,12 @@ impl AgentView {
             }
             (slots, self.diff_slots(which, &parts, cx))
         };
-        let keys = slots.iter().map(|slot| slot.key).chain(diffs.iter().flat_map(DiffSlot::keys)).collect();
+        let keys: HashSet<CodeKey> = slots.iter().map(|slot| slot.key).chain(diffs.iter().flat_map(DiffSlot::keys)).collect();
+        if in_view {
+            // Said before noted: a full cache takes in what is shown.
+            self.highlighting.in_view.clone_from(&keys);
+            self.highlighting.show();
+        }
         self.highlighting.note(slots, diffs);
         keys
     }
