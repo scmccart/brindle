@@ -596,6 +596,10 @@ impl ChatModel {
                 self.ledger.set_uncertain(sent, true);
                 return Replied::Nothing;
             }
+            // The core may have sent the message: the replay shows the
+            // slot as it is, or the message in the log (OpenSpec change
+            // `agents-prompt-ghost-text-send-now`, decision 8).
+            (Sent::SendNow, Err(ReplyError::Unanswered(_))) => return Replied::Nothing,
             (sent, outcome) => (sent, outcome.map_err(|why| why.text().to_string())),
         };
         match outcome {

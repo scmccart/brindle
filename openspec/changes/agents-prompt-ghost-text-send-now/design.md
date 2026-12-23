@@ -95,7 +95,7 @@ Both paths build the content blocks with `attach::parts`, as a prompt does, at s
 
 ### 8. The queue row
 
-`Send now` shows while the prompt waits, something runs, the host is connected, and the server has the capability; not while the agent starts, and not on a held prompt, which has send-again. Its tooltip says what it will do: `Give it to the agent now`, or `Stop the turn, then send`. The client knows which from a `steering` field on the agent's state event, optional and false by default. While sending, the row reads `Sending…` in place of `Queued`.
+`Send now` shows while the prompt waits, something runs, the host is connected, and the server has the capability; not while the agent starts, and not on a held prompt, which has send-again. Its tooltip says what it will do: `Give it to the agent now`, or `Stop the turn, then send`. The client knows which from a `steering` field on the agent's state event, optional and false by default. While sending, the row reads `Sending…` in place of `Queued`. A link that drops after the request was written loses only its answer: the zone says nothing, and the reconnect's replay shows the slot, or the message in the conversation. A request that never left is a refusal.
 
 ## Layer map
 

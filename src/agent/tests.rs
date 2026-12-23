@@ -111,11 +111,12 @@ fn send_now_asks_the_core_once_and_its_refusals_go_to_the_notice_line() {
     assert_eq!(drained(&mut refused), [OptionRefused("the message wasn't sent now: the agent is busy".into())]);
     zone.agent.read_with(&cx, |agent, _| assert!(agent.model().send_now_offer().is_some()));
 
-    // A core that doesn't take the request: no button, and a press does nothing.
+    // A core that doesn't take the request: no button, and the palette's
+    // press sends nothing and says so.
     zone.send_nows.set(false);
     zone.agent.update(&mut cx, |agent, cx| agent.send_now(cx));
     assert!(zone.take_calls().is_empty());
-    assert!(drained(&mut refused).is_empty());
+    assert_eq!(drained(&mut refused), [OptionRefused("this server can't send a queued message during a turn".into())]);
     zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().send_now_offer(), None));
 }
 

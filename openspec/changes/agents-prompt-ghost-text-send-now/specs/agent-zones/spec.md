@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Sending the queued message now
-While a queued message waits for a running turn and the zone's server can, its row SHALL show a `Send now` button before the remove button, and the `agent_send_now` action SHALL do the same. Its tooltip SHALL say whether the message goes to the agent mid-turn or the turn is stopped first. Until the agent has the message the row SHALL read `Sending…`. A refusal SHALL show on the notice line. It SHALL NOT show while the agent starts or for a held message. The row of a message held because the agent may have it SHALL say so in place of `not sent` and a reason.
+While a queued message waits for a running turn and the zone's server can, its row SHALL show a `Send now` button before the remove button, and the `agent_send_now` action SHALL do the same. Its tooltip SHALL say whether the message goes to the agent mid-turn or the turn is stopped first. Until the agent has the message the row SHALL read `Sending…`. A refusal SHALL show on the notice line; a link lost before the answer SHALL NOT be shown as one. The button SHALL NOT show while the agent starts or for a held message. The row of a message held because the agent may have it SHALL say so in place of `not sent` and a reason.
 
 #### Scenario: Into the running turn
 - **WHEN** Claude's turn runs, `Also update the changelog` is queued, and the user presses `Send now`
@@ -16,6 +16,14 @@ While a queued message waits for a running turn and the zone's server can, its r
 #### Scenario: While the agent starts
 - **WHEN** a message is queued while the agent starts
 - **THEN** its row shows no `Send now`
+
+#### Scenario: A server that can't
+- **WHEN** a message waits behind a turn on a terminal server that can't send it now, and the user runs `agent_send_now`
+- **THEN** the row shows no `Send now`, the message keeps waiting, and the notice line says the server can't
+
+#### Scenario: The link drops before the answer
+- **WHEN** the user presses `Send now`, and the terminal server's link drops once it has the request
+- **THEN** the notice line doesn't say the message wasn't sent, and after the reconnect the zone shows the message as the server has it
 
 #### Scenario: A message the agent may have
 - **WHEN** the agent exits before answering about `next`, which was given to its running turn

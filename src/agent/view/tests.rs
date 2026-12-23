@@ -807,7 +807,7 @@ fn a_held_row_says_not_sent_only_when_it_wasnt() {
 }
 
 /// An older server that doesn't take the request has no button, and the
-/// action does nothing.
+/// action asks it nothing (`agent::tests` has what it says).
 #[test]
 fn an_older_server_offers_no_send_now() {
     let mut f = Fixture::new();

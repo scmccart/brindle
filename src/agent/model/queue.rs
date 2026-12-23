@@ -360,6 +360,8 @@ pub enum SendNow {
 pub const NOTHING_QUEUED: &str = "nothing is queued";
 /// `agent_send_now` while the agent isn't ready to take a message.
 pub const NOT_READY: &str = "the agent isn't ready; the queued message is sent once it is";
+/// `agent_send_now` on a server without the request (`railway R6`).
+pub const NO_SERVER_SEND_NOW: &str = "this server can't send a queued message during a turn";
 /// `agent_send_now` on a held message, which waits for the person's choice.
 pub const NOT_WAITING: &str = "the queued message wasn't sent; send it again or discard it";
 
@@ -428,13 +430,18 @@ impl ChatModel {
         }
         let asked = self.ledger.holds(|sent| matches!(sent, Sent::SendNow));
         match self.session.slot() {
+            // The launch's `-p` prompt shows as queued while the zone holds
+            // it ([`Self::queue_now`]).
+            Slot::Empty if self.early.launch_text().is_some() => SendNow::Refused(NOT_READY.into()),
             Slot::Empty => SendNow::Refused(NOTHING_QUEUED.into()),
             Slot::Sending { .. } => SendNow::Nothing,
             Slot::Held { .. } => SendNow::Refused(NOT_WAITING.into()),
             Slot::Waiting { .. } if asked => SendNow::Nothing,
-            Slot::Waiting { .. } if !self.send_now_offered => SendNow::Nothing,
             Slot::Waiting { .. } if !self.can_send() => SendNow::Refused(super::LINK_DOWN.into()),
             Slot::Waiting { .. } => match self.session.phase() {
+                AgentPhase::Live(AgentState::Ready { .. }) if !self.send_now_offered => {
+                    SendNow::Refused(NO_SERVER_SEND_NOW.into())
+                }
                 AgentPhase::Live(AgentState::Ready { .. }) => SendNow::Nothing,
                 AgentPhase::Live(_)
                 | AgentPhase::Connecting
@@ -699,7 +706,38 @@ mod tests {
         zone.model.set_link(Link::Up);
         assert!(zone.model.set_send_now_offered(false));
         assert_eq!(zone.model.send_now_offer(), None);
-        assert_eq!(zone.model.send_now(), SendNow::Nothing, "an older server has no such request");
+        assert_eq!(
+            zone.model.send_now(),
+            SendNow::Refused("this server can't send a queued message during a turn".into()),
+            "an older server has no such request"
+        );
+        // Its link down is said first: the next one may be able to.
+        zone.model.set_link(Link::Reconnecting);
+        assert_eq!(zone.model.send_now(), SendNow::Refused(LINK_DOWN.into()));
+    }
+
+    /// A link that drops after the request was written loses its answer, not
+    /// the request: the core may have sent the message, which the
+    /// reconnect's replay shows, so nothing says it wasn't. A request that
+    /// never left says so.
+    #[test]
+    fn a_send_now_whose_answer_was_lost_isnt_called_a_refusal() {
+        let mut zone = Zone::ready();
+        zone.model.set_send_now_offered(true);
+        zone.feed(&[steering_ready(), turn(TurnState::Working), queue(waiting())]);
+        zone.model.sent(5, Sent::SendNow);
+        let lost = "the terminal server went away (the relay ended)";
+        assert_eq!(zone.model.replied(5, Err(ReplyError::Unanswered(lost.into()))), Replied::Nothing);
+        // The replay: the core gave it to the turn.
+        zone.feed(&[queue(sending(SendingHow::Steering))]);
+        assert_eq!(zone.model.send_now(), SendNow::Nothing);
+
+        zone.feed(&[queue(waiting())]);
+        zone.model.sent(6, Sent::SendNow);
+        assert_eq!(
+            zone.model.replied(6, Err(ReplyError::Failed(lost.into()))),
+            Replied::SendNowRefused(format!("the message wasn't sent now: {lost}"))
+        );
     }
 
     /// The button's states beside the other rows: held and sending rows
@@ -719,6 +757,15 @@ mod tests {
         zone.model.set_send_now_offered(true);
         zone.feed(&[agent_state(AgentState::starting()), turn(TurnState::Working), queue(waiting())]);
         assert_eq!(zone.model.send_now_offer(), None, "not while the agent starts");
+        assert_eq!(zone.model.send_now(), SendNow::Refused(NOT_READY.into()));
+        // On an older server too: the agent's readiness sends it.
+        zone.model.set_send_now_offered(false);
+        assert_eq!(zone.model.send_now(), SendNow::Refused(NOT_READY.into()));
+
+        // A launch's `-p` prompt, which the zone holds and shows as queued
+        // while the server's slot is still empty.
+        let zone = Zone::starting(Some("hello"));
+        assert!(matches!(zone.model.queue_now(), QueueRow::Waiting { .. }));
         assert_eq!(zone.model.send_now(), SendNow::Refused(NOT_READY.into()));
     }
 
