@@ -38,6 +38,7 @@ use crate::a11y::Semantic as _;
 use crate::components::Button;
 use crate::components::dialog::dialog_semantics;
 use crate::icon::Icon;
+use crate::primitives::focus_visible::focus_from_pointer;
 use crate::primitives::hit_targets::HitTargetExt;
 use crate::style::{ButtonSize, ButtonVariant};
 use crate::theme::ActiveTheme;
@@ -251,6 +252,7 @@ impl RenderOnce for Sheet {
                     .text_color(t.muted_foreground)
                     .child(description)
             }));
+        let pressed = self.focus.clone();
         let panel = div()
             .id(self.id)
             .semantics(&semantics)
@@ -263,8 +265,18 @@ impl RenderOnce for Sheet {
                 }
             })
             // A press in the panel stays in it: it neither closes the sheet
-            // nor reaches what the overlay covers.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // nor reaches what the overlay covers. One no control took
+            // focuses the panel (Radix's content is focusable), here since
+            // stopping it also keeps it from the panel's tracked focus:
+            // focus may be elsewhere in the window while the sheet is open.
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                if let Some(panel) = &pressed
+                    && !window.default_prevented()
+                {
+                    focus_from_pointer(panel, window, cx);
+                }
+                cx.stop_propagation();
+            })
             .absolute()
             .top_0()
             .h_full()
@@ -440,6 +452,25 @@ mod tests {
             cx.debug_bounds("body").expect("drawn"),
         );
         assert!(title.bottom() <= description.top() && description.bottom() <= body.top());
+    }
+
+    /// A press in the panel that no control takes focuses the panel when
+    /// focus was elsewhere (another part of the window), so the keys after
+    /// it are the sheet's; it closes nothing.
+    #[test]
+    fn a_press_in_the_panel_takes_focus_from_elsewhere() {
+        let mut app = test_support::app();
+        let (host, cx, closed) = host(&mut app);
+        let panel = cx.update(|window, cx| {
+            window.blur(cx);
+            host.read(cx).panel.clone()
+        });
+        cx.run_until_parked();
+        assert!(!cx.update(|window, _| panel.is_focused(window)));
+        let body = cx.debug_bounds("body").expect("drawn");
+        cx.simulate_click(body.center(), Modifiers::none());
+        assert!(cx.update(|window, _| panel.is_focused(window)), "the press focused the panel");
+        assert_eq!(closed.get(), 0);
     }
 
     /// The spec's "A sheet at the start side": on the left, the panel is at

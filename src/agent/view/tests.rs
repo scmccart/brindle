@@ -34,6 +34,10 @@ mod message;
 /// The git row below the breadcrumb's row (OpenSpec change
 /// `agents-git-status`, task 5.1).
 mod git;
+
+/// A table's copy buttons and the two palette commands (OpenSpec change
+/// `agents-table-copy`, tasks 2.1 and 4.1).
+mod tables;
 /// Lists in the prompt input: enter, ctrl-enter, tab and shift-tab
 /// (OpenSpec change `agents-prompt-list-editing`, tasks 3.1 and 3.2).
 mod list;

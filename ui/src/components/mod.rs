@@ -120,7 +120,8 @@ pub use reasoning::{Reasoning, THINKING, THOUGHT};
 pub use chain_of_thought::{ChainOfThought, StepInset};
 pub use response::{
     Code, ColumnAlign, HeadingLevel, CitationKey, Inline, InlineCitation, InlineError, InlineLink, ItemPlace, LeafKind, LinkKey, ListItem,
-    ListKind, Piece, PieceEdges, Response, ResponseTarget, RichBlock, RunBase, RunStyle, Span, Table, Task, TextLeaf, holds_modifiers,
+    ListKind, Piece, PieceEdges, Response, ResponseTarget, RichBlock, RunBase, RunStyle, Span, Table, TableCopy, TableFormat, Task, TextLeaf,
+    holds_modifiers,
     leaf_copy_text, list_marker, spans, text_leaves, text_runs, tooltip_at,
 };
 pub use scroll_bar::{ScrollBar, ScrollBarEvent, ScrollMetrics, Thumb, dragged_offset, thumb_of};

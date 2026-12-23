@@ -3973,6 +3973,8 @@ fn hit_kind(name: &crate::pointer_hook::HitName) -> &'static str {
             AgentHit::Steps(_) => "steps",
             AgentHit::Commentary(_) => "commentary",
             AgentHit::CopyCode(_) => "copy-code",
+            AgentHit::CopyTableMarkdown(_) => "copy-table-md",
+            AgentHit::CopyTableHtml(_) => "copy-table-html",
             AgentHit::Link(_) => "link",
             AgentHit::Citation(_) => "citation",
             AgentHit::Text(_) => "text",
@@ -4018,7 +4020,7 @@ fn every_name_kind_is_recorded_where_the_dump_numbers_it() {
     let mut kinds = std::collections::BTreeSet::new();
     let mut f = FakeAgents::new(FAKE_PROFILE);
     f.w.launch_agent("Fake", "hi");
-    let source = "See [docs](https://docs.rs/gpui) here.\n\n```\ncode\n```\n";
+    let source = "See [docs](https://docs.rs/gpui) here.\n\n```\ncode\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |\n";
     let at = source.find(" here").expect("the cited place") as u64;
     let cited = Event::Cited {
         id: EntryId(3),
@@ -4063,10 +4065,19 @@ fn every_name_kind_is_recorded_where_the_dump_numbers_it() {
     let dump = f.w.dump();
     // The message's items, numbered as its `--- link`, `--- citation` and
     // `--- block` lines number them: part 0's link and citation, part 1's
-    // code block.
+    // code block, part 2's table's two buttons.
     assert!(dump.contains("--- link entry=3 part=0 ") && dump.contains("--- citation entry=3 part=0 "), "{dump}");
     assert!(dump.contains("--- block entry=3 part=1 kind=code"), "{dump}");
-    for name in ["1/link:3.0.0", "1/citation:3.0.0", "1/copy-code:3.1.0", "1/permission:7:allow-once", "zone:1", "zone-close:2"] {
+    for name in [
+        "1/link:3.0.0",
+        "1/citation:3.0.0",
+        "1/copy-code:3.1.0",
+        "1/copy-table-md:3.2.0",
+        "1/copy-table-html:3.2.0",
+        "1/permission:7:allow-once",
+        "zone:1",
+        "zone-close:2",
+    ] {
         assert!(names.iter().any(|n| n == name), "no --- hit {name}: {names:?}");
     }
 
@@ -4136,8 +4147,8 @@ fn every_name_kind_is_recorded_where_the_dump_numbers_it() {
     let shown = [
         "tab", "tab-close", "new-tab", "profile-menu", "menu-item", "palette-row", "zone", "zone-header",
         "zone-split-right", "zone-split-down", "zone-close", "prompt", "queued:remove", "permission", "failure",
-        "sheet:close", "attachment", "entry", "copy-message", "thought", "tool", "steps", "copy-code", "link", "citation",
-        "text", "prompt-add", "submit", "confirm:cancel", "confirm:close", "confirm:open", "backdrop", "settings-section",
+        "sheet:close", "attachment", "entry", "copy-message", "thought", "tool", "steps", "copy-code", "copy-table-md", "copy-table-html",
+        "link", "citation", "text", "prompt-add", "submit", "confirm:cancel", "confirm:close", "confirm:open", "backdrop", "settings-section",
         "settings-row", "settings-field",
     ];
     let missing: Vec<&str> = shown.iter().copied().filter(|kind| !kinds.contains(kind)).collect();
@@ -4385,6 +4396,56 @@ fn the_conversations_palettes_rows_and_more_by_presses() {
     assert_eq!(real.w.tabs(), (3, Some(2)), "a new tab, active");
     assert_eq!(resumed(&real.core.work().join("tab.jsonl")), [serde_json::json!("c3")], "the new tab's agent resumed c3");
     real.stop();
+}
+
+/// The clipboard after a drag of the left button from `from` to `to` and
+/// ctrl-c, focus left where the drag leaves it; `before` when nothing was
+/// copied.
+fn drag_then_ctrl_c(w: &mut Window, from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>) -> Option<String> {
+    use gpui::{Modifiers, MouseButton};
+    w.cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+    w.cx.simulate_mouse_move(from, None, Modifiers::none());
+    w.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    w.settle();
+    w.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    w.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    w.settle();
+    w.keys("ctrl-c");
+    w.cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+/// `agent-zones`, "Copying a selection in the conversation", in a tab split
+/// with a terminal that has focus: a drag over an agent zone's text, in the
+/// conversation or in a user message's open sheet, takes the keys with it,
+/// so ctrl-c copies what was selected, the zone is the active one, and the
+/// terminal is sent nothing.
+#[test]
+fn a_drag_in_an_agent_zone_takes_ctrl_c_from_the_terminal_beside_it() {
+    let long = (0..300).map(|n| format!("line {n} of the message")).collect::<Vec<_>>().join("\n");
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    // An inactive window tells no focus listener.
+    f.w.activate();
+    f.w.launch_profile("Fake");
+    f.feed(0, &[ready(), added(1, user(&long)), added(2, agent("Some words of a reply."))]);
+    f.w.keys("ctrl-shift-e");
+    assert_eq!(f.w.focus(), "terminal", "the dump:\n{}", f.w.dump());
+
+    let (from, to) = (f.w.hit_or_panic("1/text:2.0.0+0,0.5"), f.w.hit_or_panic("1/text:2.0.0+1,0.5"));
+    assert_eq!(drag_then_ctrl_c(&mut f.w, from, to).as_deref(), Some("Some words of a reply."), "the conversation's");
+    assert_eq!(f.w.line("zones").as_deref(), Some("count=2 active=1"));
+
+    f.w.press("1/show-message:1");
+    assert_eq!(f.w.focus(), "agent stop=sheet");
+    f.w.action("focus_zone_right");
+    assert_eq!(f.w.focus(), "terminal", "the sheet stays open behind");
+    let text = f.w.cx.debug_bounds("agent-sheet-text").expect("the sheet's text");
+    let at = |dx: f32| gpui::point(text.left() + gpui::px(dx), text.top() + gpui::px(4.));
+    let copied = drag_then_ctrl_c(&mut f.w, at(1.), at(80.)).expect("a clipboard");
+    assert!(long.starts_with(&copied) && !copied.is_empty(), "the sheet's: {copied:?}");
+    assert_eq!(f.w.focus(), "agent stop=sheet");
+    assert_eq!(f.w.line("zones").as_deref(), Some("count=2 active=1"), "the sheet's zone is the active one");
+    f.w.action("focus_zone_right");
+    assert_eq!(String::from_utf8_lossy(&f.w.written()), "", "the terminal was sent nothing");
 }
 
 // ---- `/clear` and `/rename` (OpenSpec change `agents-clear-rename`, 5.3) ----

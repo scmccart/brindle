@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use brindle_ui::{Code, Inline, RichBlock};
+use brindle_ui::{Code, Inline, RichBlock, TableFormat};
 use gpui::SharedString;
 
 use crate::agent::markdown::{self, Part};
+use crate::agent::table_copy;
 use crate::agent::tool::{self, DetailPart, HintIcon, RowState};
 use crate::agent::transcript::{
     Attachment, Citation, CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, MessagePhase, NoticeLevel, PermissionKind,
@@ -637,7 +638,7 @@ pub(in crate::agent::model) fn render_entry(entry: &Entry) -> Option<(Vec<Part>,
         Ok(parts) => (parts, false),
         Err(_) => {
             let block = RichBlock::Paragraph(Inline::plain(text.clone()));
-            (vec![Part { range: 0..text.len(), block: Arc::new(block), continues: false }], true)
+            (vec![Part::plain(0..text.len(), block)], true)
         }
     })
 }
@@ -1338,6 +1339,47 @@ impl ChatList {
         })
     }
 
+    /// `copy_last_table_*`: the last table, at any depth, of the latest
+    /// agent message that has one (thoughts don't count): its entry and
+    /// the table's start in the entry's text.
+    pub(super) fn last_table(&self) -> Option<(EntryId, usize)> {
+        self.entries.iter().rev().filter(|(_, entry)| matches!(entry, Entry::Agent { .. })).find_map(|(id, _)| {
+            let parts = self.rendered.get(id)?;
+            parts.iter().rev().find_map(|part| part.tables.last().copied()).map(|start| (*id, start))
+        })
+    }
+
+    /// The start in entry `id`'s text of the `index`-th table of its
+    /// rendered part `part`, as a response numbers them.
+    pub(super) fn table_start(&self, id: EntryId, part: usize, index: usize) -> Option<usize> {
+        self.rendered.get(&id)?.get(part)?.tables.get(index).copied()
+    }
+
+    /// The table that starts at `start` in agent message or thought `id`'s
+    /// text, to its end in the text as it is now (rows that came after the
+    /// last draw included), as `format` says, built now and not kept
+    /// (`process R14`). `None` when the entry has no such table, which
+    /// leaves the clipboard alone.
+    pub(super) fn table_text(&self, id: EntryId, start: usize, format: TableFormat) -> Option<String> {
+        let index = self.entries.binary_search_by_key(&id, |(own, _)| *own).ok()?;
+        let text = match &self.entries[index].1 {
+            Entry::Agent { text, .. } | Entry::Thought { text } => text,
+            Entry::User { .. }
+            | Entry::Relayed { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Question { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => return None,
+        };
+        let table = markdown::table_at(text, start)?;
+        Some(match format {
+            TableFormat::Markdown => table_copy::table_markdown(&table),
+            TableFormat::Html => table_copy::table_html(&table),
+        })
+    }
+
     /// Entry `id`'s rendered parts' places in the dump's numbering
     /// ([`markdown::part_places`]), one per part; none for an entry with
     /// no rendered parts.
@@ -1904,7 +1946,7 @@ mod tests {
         assert_eq!(parts, markdown::render("*a*"));
         assert_eq!(render_entry(&user("*a*")), None);
         let mut model = ChatModel::new("Fake", None);
-        let plain = vec![Part { range: 0..3, block: Arc::new(RichBlock::Paragraph(Inline::plain("*a*"))), continues: false }];
+        let plain = vec![Part::plain(0..3, RichBlock::Paragraph(Inline::plain("*a*")))];
         model.list.keep_render(EntryId(1), Some((plain.clone(), true)));
         assert!(model.list.render_failed);
         assert_eq!(model.list.rendered[&EntryId(1)], plain);
@@ -1921,6 +1963,14 @@ mod tests {
                 "## Section {section}\n\nSome prose with **bold**, a [link](https://example.com/{section}) and `code`,\n\
                  wrapped onto a second line.\n\n- item one\n- item two\n  - nested {section}\n\n"
             ));
+            // A long table, split into pieces, which its rows grow into.
+            if section == 10 {
+                text.push_str("| name | size |\n| --- | ---: |\n");
+                for row in 0..240 {
+                    text.push_str(&format!("| row {row} | {row} |\n"));
+                }
+                text.push('\n');
+            }
             if section == 20 {
                 text.push_str("```rust\n");
                 for line in 0..2_000 {
@@ -2000,6 +2050,96 @@ mod tests {
         assert_eq!(zone.model.last_code_block().as_deref(), Some("nested\n"), "a thought doesn't count");
         zone.feed(&[added(6, agent("plain again"))]);
         assert_eq!(zone.model.last_code_block().as_deref(), Some("nested\n"), "the latest message that has one");
+    }
+
+    /// `copy_last_table_*` (OpenSpec change `agents-table-copy`): the last
+    /// table of the latest agent message that has one, nested ones
+    /// included, thoughts skipped.
+    #[test]
+    fn the_last_table() {
+        let table = |name: &str| format!("| {name} |\n| - |\n| 1 |\n");
+        let last = |zone: &Zone, format| zone.model.last_table_copy(format);
+        let mut zone = Zone::ready();
+        assert_eq!(last(&zone, TableFormat::Markdown), None);
+        zone.feed(&[added(1, agent("no table")), added(2, user(&table("user")))]);
+        assert_eq!(last(&zone, TableFormat::Markdown), None, "no agent table");
+        zone.feed(&[added(3, agent(&format!("{}\ntext\n\n{}", table("a"), table("b"))))]);
+        assert_eq!(last(&zone, TableFormat::Markdown).as_deref(), Some("| b |\n| --- |\n| 1 |\n"));
+        assert!(last(&zone, TableFormat::Html).is_some_and(|html| html.contains("<th>b</th>")));
+        zone.feed(&[added(4, agent("- item\n\n  | n |\n  | - |\n  | 1 |\n")), added(5, thought(&table("thought")))]);
+        assert_eq!(last(&zone, TableFormat::Markdown).as_deref(), Some("| n |\n| --- |\n| 1 |\n"), "a thought doesn't count");
+        zone.feed(&[added(6, agent("plain again"))]);
+        assert_eq!(last(&zone, TableFormat::Markdown).as_deref(), Some("| n |\n| --- |\n| 1 |\n"), "the latest message that has one");
+    }
+
+    /// A table wider than the grid limit is drawn as code, which has its own
+    /// copy button: it has no table buttons, and the palette commands pass
+    /// it by to the last table drawn as a grid.
+    #[test]
+    fn a_table_past_the_column_limit_is_not_a_table_to_copy() {
+        let wide = |columns: usize| {
+            let row = |cell: &dyn Fn(usize) -> String| format!("| {} |\n", (0..columns).map(cell).collect::<Vec<_>>().join(" | "));
+            format!("{}{}{}", row(&|n| format!("h{n}")), row(&|_| "-".into()), row(&|n| format!("c{n}")))
+        };
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, agent(&format!("| a |\n| - |\n| 1 |\n\n{}", wide(markdown::MAX_COLUMNS + 1))))]);
+        assert_eq!(zone.model.last_table_copy(TableFormat::Markdown).as_deref(), Some("| a |\n| --- |\n| 1 |\n"), "the grid before it");
+        zone.feed(&[added(2, agent(&wide(markdown::MAX_COLUMNS + 1)))]);
+        assert_eq!(zone.model.last_table_copy(TableFormat::Markdown).as_deref(), Some("| a |\n| --- |\n| 1 |\n"), "none in the later message");
+        zone.feed(&[added(3, agent(&wide(markdown::MAX_COLUMNS)))]);
+        assert!(zone.model.last_table_copy(TableFormat::Markdown).is_some_and(|text| text.contains("h31")), "exactly the limit is a grid");
+    }
+
+    /// A long message arrives in chunks of the transcript's size, one of
+    /// which ends inside a row: the table copies as far as it has come, and
+    /// whole once the rest is in.
+    #[test]
+    fn a_table_cut_at_a_chunk_boundary_copies_as_far_as_it_has_come() {
+        let mut text = String::from("| name | size |\n| --- | --- |\n");
+        let mut n = 0;
+        while text.len() < 3 * crate::agent::transcript::TEXT_CHUNK {
+            text.push_str(&format!("| row number {n} | {n} |\n"));
+            n += 1;
+        }
+        let chunk = crate::agent::transcript::TEXT_CHUNK;
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, agent(&text[..chunk]))]);
+        let rows = |zone: &Zone| zone.model.last_table_copy(TableFormat::Markdown).map(|copy| copy.lines().count());
+        let first = rows(&zone).expect("a table in the first chunk");
+        assert!(first > 1000, "the rows so far: {first}");
+        // The chunk ends inside a row: that row is copied as far as it goes.
+        let copied = zone.model.last_table_copy(TableFormat::Markdown).expect("copied");
+        let last = copied.lines().last().expect("a row");
+        assert!(last.starts_with("| row ") && last.ends_with(" |"), "the cut row, padded to the columns: {last}");
+        zone.feed(&[appended(1, &text[chunk..2 * chunk])]);
+        assert!(rows(&zone) > Some(first));
+        zone.feed(&[appended(1, &text[2 * chunk..])]);
+        assert_eq!(rows(&zone), Some(2 + n), "every row once the rest is in");
+    }
+
+    /// A long table is one table to copy, whichever of its parts holds the
+    /// press, and a thought's tables are numbered by their blocks.
+    #[test]
+    fn a_table_is_copied_whole_from_any_part_and_in_a_thought() {
+        let mut source = String::from("| a | b |\n| - | - |\n");
+        for n in 0..120 {
+            source.push_str(&format!("| r{n} | c{n} |\n"));
+        }
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, agent(&format!("Rows:\n\n{source}"))), added(2, thought(&format!("Why:\n\n| t |\n| - |\n| 1 |\n\n{}", "| u |\n| - |\n| 2 |\n")))]);
+        let parts = zone.model.part_places(EntryId(1)).len();
+        assert!(parts > 3, "a long table is several parts: {parts}");
+        let whole = zone.model.table_copy(crate::agent::model::Which::Main, EntryId(1), 1, 0, TableFormat::Markdown).expect("the first piece");
+        assert_eq!(whole.lines().count(), 122);
+        for part in 2..parts {
+            assert_eq!(zone.model.table_copy(crate::agent::model::Which::Main, EntryId(1), part, 0, TableFormat::Markdown).as_deref(), Some(whole.as_str()), "part {part}");
+        }
+        assert_eq!(zone.model.table_copy(crate::agent::model::Which::Main, EntryId(1), 0, 0, TableFormat::Markdown), None, "the intro holds no table");
+        assert_eq!(zone.model.table_copy(crate::agent::model::Which::Main, EntryId(1), 1, 1, TableFormat::Markdown), None, "one table in the part");
+        assert_eq!(zone.model.table_copy(crate::agent::model::Which::Main, EntryId(1), 99, 0, TableFormat::Markdown), None);
+        assert_eq!(zone.model.table_copy(crate::agent::model::Which::Main, EntryId(9), 0, 0, TableFormat::Markdown), None, "no such entry");
+        assert_eq!(zone.model.table_copy(crate::agent::model::Which::Main, EntryId(2), 1, 0, TableFormat::Html).map(|html| html.contains("<th>t</th>")), Some(true));
+        assert_eq!(zone.model.table_copy(crate::agent::model::Which::Main, EntryId(2), 2, 0, TableFormat::Markdown).as_deref(), Some("| u |\n| --- |\n| 2 |\n"));
     }
 
     // agents-tool-content 5.3–5.7: tool call details.

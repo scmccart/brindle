@@ -38,6 +38,10 @@ pub mod shared;
 // Markdown in agent messages and thoughts: the app's one door to the parser.
 pub mod markdown;
 
+// A table in a message or thought as Markdown or HTML, over what
+// `markdown` reads of it (`agents-table-copy`).
+pub mod table_copy;
+
 // A tool call's detail, summary, copy text and open state.
 pub mod tool;
 

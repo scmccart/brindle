@@ -234,6 +234,8 @@ pub(crate) fn cases() -> Vec<CheckCase> {
         case!("response-texts-record-for-selection-and-a-drag-selects", Response, response_selects),
         case!("code-block-copy-press-reports-the-text-and-keeps-focus", CodeBlock, code_block_copy_press),
         case!("table-pieces-join-as-one-table", Response, table_pieces_join),
+        case!("table-copy-header-places-its-buttons-and-wraps-them", Response, table_copy_header_places_its_buttons),
+        case!("table-copy-press-asks-the-owner-and-keeps-focus", Response, table_copy_press),
         case!("table-columns-fit-their-content-and-line-up", Table, table_columns_fit),
         case!("message-parts-line-up", Message, message_parts_line_up),
         case!("code-block-label-one-line", CodeBlock, code_block_label_one_line),

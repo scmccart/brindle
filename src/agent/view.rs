@@ -37,7 +37,7 @@ use brindle_ui::{
 };
 use brindle_ui::{
     AttachmentItem, ContextLimit, ContextValues, FooterItem, FooterTone, LineEdit, LineKey, MenuItem, Suggestion, SuggestionKey, Suggestions, TextInputBackspace,
-    TextInputPaste,
+    TextInputPaste, TableCopy, TableFormat,
 };
 
 use crate::agent::commands::{Completion, CompletionKey, ItemKind, MenuRow, OptionItem, Pick, ValueTone};
@@ -54,7 +54,7 @@ use brindle_ui::{
 };
 
 use crate::actions::{
-    Copy as CopySelection, AgentAttachFile, AgentCancel, AgentClearAttachments, AgentPasteImage, AgentContinue, AgentConversations, AgentNextMode, AgentOptions, AgentResend, AgentSendNow, AgentScrollToBottom, AgentSubmit, AgentUnqueue, CopyLastAgentMessage, CopyLastCodeBlock,
+    Copy as CopySelection, AgentAttachFile, AgentCancel, AgentClearAttachments, AgentPasteImage, AgentContinue, AgentConversations, AgentNextMode, AgentOptions, AgentResend, AgentSendNow, AgentScrollToBottom, AgentSubmit, AgentUnqueue, CopyLastAgentMessage, CopyLastCodeBlock, CopyLastTableHtml, CopyLastTableMarkdown,
     CopyQueuedPrompt, ScrollPageDown, ScrollPageUp, ScrollToBottom, ToggleAgentSteps, ToggleAgentThoughts, ToggleDetailNotices,
     AgentDismissPlan, ToggleAgentPlan, AgentNextToolCall, AgentPreviousToolCall, AgentRewind, AgentFork,
     AgentBackToMain, AgentNextSubagent, AgentPreviousSubagent, AgentStopTask, AgentPauseGoal, AgentResumeGoal, AgentClearGoal,
@@ -1693,6 +1693,11 @@ impl AgentView {
         }
     }
 
+    /// The open sheet's panel's handle: focus in the sheet is in it.
+    pub fn sheet_focus(&self) -> &FocusHandle {
+        &self.sheet_panel
+    }
+
     /// The background-work dropdown's handle, for the tests.
     #[cfg(test)]
     pub fn background_menu(&self) -> &Entity<DropdownMenu> {
@@ -2410,6 +2415,14 @@ impl AgentView {
     /// message has a code block.
     fn copy_last_code(&mut self, _: &CopyLastCodeBlock, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = self.agent.read(cx).model().last_code_block() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// `copy_last_table_markdown` and `copy_last_table_html`: the clipboard
+    /// is left alone when no agent message has a table.
+    fn copy_last_table(&mut self, format: TableFormat, cx: &mut Context<Self>) {
+        if let Some(text) = self.agent.read(cx).model().last_table_copy(format) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
@@ -3331,15 +3344,32 @@ fn response(
 fn item_names(entry: EntryId, first: usize, places: Rc<[PartPlace]>) -> impl Fn(ResponseTarget) -> SharedString + 'static {
     move |target| {
         let (ResponseTarget::CopyCode { block, index }
+        | ResponseTarget::CopyTable { block, index, .. }
         | ResponseTarget::Link { block, index }
         | ResponseTarget::Citation { block, index }) = target;
         let place = places.get(first + block).copied().unwrap_or(PartPlace { group: first + block, ..PartPlace::default() });
         let item = |base: usize| PartItem { entry: entry.0, part: place.group, index: base + index };
         hit_name(match target {
             ResponseTarget::CopyCode { .. } => AgentHit::CopyCode(item(place.codes)),
+            ResponseTarget::CopyTable { format: TableFormat::Markdown, .. } => AgentHit::CopyTableMarkdown(item(place.tables)),
+            ResponseTarget::CopyTable { format: TableFormat::Html, .. } => AgentHit::CopyTableHtml(item(place.tables)),
             ResponseTarget::Link { .. } => AgentHit::Link(item(place.links)),
             ResponseTarget::Citation { .. } => AgentHit::Citation(item(place.citations)),
         })
+    }
+}
+
+/// A table's copy button, pressed: the `copy.index`-th table of rendered
+/// part `part` of agent message or thought `entry` of the conversation
+/// `which` (the one drawn), as `copy.format` says,
+/// to the clipboard as plain text. Built now, from the entry's text, and
+/// not while drawing; a table the entry no longer has leaves the clipboard
+/// alone (OpenSpec change `agents-table-copy`).
+fn copy_table(view: &WeakEntity<AgentView>, which: Which, entry: EntryId, part: usize, copy: TableCopy, cx: &mut App) {
+    let Some(view) = view.upgrade() else { return };
+    let text = view.read(cx).agent.read(cx).model().table_copy(which, entry, part, copy.index, copy.format);
+    if let Some(text) = text {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 }
 
@@ -3432,6 +3462,9 @@ fn block_element(
     selecting: Selecting,
 ) -> gpui::AnyElement {
     let entry = block.entry;
+    // The conversation the block is drawn in: an entry's number means its
+    // own in each, so a copy reads this list's.
+    let which = selecting.which;
     // The part's place in the dump's numbering, which its texts' names
     // count on from (`agents-chat-selection`).
     let place = places.get(block.part).copied().unwrap_or(PartPlace { group: block.part, ..PartPlace::default() });
@@ -3453,7 +3486,7 @@ fn block_element(
             .tooltip_for("Copy", None)
             .on_click(move |_, _, cx| {
                 let Some(view) = view.upgrade() else { return };
-                let text = view.read(cx).agent.read(cx).model().message_text(entry).map(str::to_string);
+                let text = view.read(cx).agent.read(cx).model().message_text_of(which, entry).map(str::to_string);
                 if let Some(text) = text {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
@@ -3564,8 +3597,9 @@ fn block_element(
         BlockBody::AgentPart { block: rich, .. } => {
             // Its citations' card is the zone's one (decision 3).
             let open = open_citation;
-            let hover = view.clone();
+            let (hover, tables) = (view.clone(), view.clone());
             let content = response(view.clone(), id("response"), [rich.clone()], code_font)
+                .on_copy_table(move |copy, _, cx| copy_table(&tables, which, entry, part, copy, cx))
                 .hit_targets(names(block.part))
                 .open_citation(open)
                 .on_citation_hover(move |key, _, cx| {
@@ -3575,8 +3609,11 @@ fn block_element(
             message(view, MessageFrom::Assistant, content, Vec::new())
         }
         BlockBody::Thought { blocks, open } => {
-            let content =
-                response(view.clone(), id("thought-response"), blocks.iter().cloned(), code_font).hit_targets(names(0));
+            // A thought's blocks are its rendered parts, one to one.
+            let tables = view.clone();
+            let content = response(view.clone(), id("thought-response"), blocks.iter().cloned(), code_font)
+                .on_copy_table(move |copy, _, cx| copy_table(&tables, which, entry, copy.block, copy, cx))
+                .hit_targets(names(0));
             let content = selecting.response(&view, content, (entry, part), (0, 0));
             // Streaming: the conversation's last block while the turn works.
             Reasoning::new(id("thought"), *open)
@@ -4154,6 +4191,8 @@ impl Render for AgentView {
             .capture_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::copy_last))
             .on_action(cx.listener(Self::copy_last_code))
+            .on_action(cx.listener(|this, _: &CopyLastTableMarkdown, _, cx| this.copy_last_table(TableFormat::Markdown, cx)))
+            .on_action(cx.listener(|this, _: &CopyLastTableHtml, _, cx| this.copy_last_table(TableFormat::Html, cx)))
             .on_action(cx.listener(Self::toggle_thoughts))
             .on_action(cx.listener(Self::toggle_steps))
             .on_action(cx.listener(Self::previous_tool_call))
