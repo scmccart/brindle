@@ -934,11 +934,15 @@ A progress bar SHALL be a thin, fully rounded track in the muted colour with an 
 - **THEN** its indicator covers 7% of the track from the start
 
 ### Requirement: Hover cards
-A hover card SHALL open, anchored to its trigger, once the pointer has rested on the trigger for its open delay, and close once the pointer has left both the trigger and the card for its close delay, on the popover colours with a ring and a shadow. Whether it is open SHALL follow from the pointer's times by a pure rule. It SHALL take no focus and be no keyboard stop; what it shows SHALL also be reachable without it.
+A hover card SHALL open, anchored to its trigger, once the pointer has rested on the trigger for its open delay, and close once the pointer has left both the trigger and the card for its close delay, on the popover colours with a ring and a shadow. Whether it is open SHALL follow from the pointer's times by a pure rule. It SHALL take no focus and be no keyboard stop; what it shows SHALL also be reachable without it. An open card SHALL take the pointer from what it is drawn over: a press, a hover, a cursor, a tooltip and a wheel turn over it SHALL NOT reach what is under it, and a press on it SHALL NOT move focus.
 
 #### Scenario: Rest and leave
 - **WHEN** the pointer rests on a hover card's trigger, then leaves it
 - **THEN** the card opens beside the trigger, then closes
+
+#### Scenario: A card over something clickable
+- **WHEN** a hover card is open over an element that takes presses, hover styles and the wheel, and the pointer presses, moves and turns the wheel over the card
+- **THEN** that element sees none of it, and focus stays where it was; beside the card the element still sees all of it
 
 ### Requirement: Input groups
 An input group SHALL frame a control (a text area) with addons above or below it inside one border in the input colour, the control drawing no border of its own. The frame SHALL show the ring while its control has focus, and a press in an addon's empty space SHALL focus the control.
