@@ -401,7 +401,11 @@ rule, not a convenience.
   and down at its last, so an owner's keys reach them. The IME window sits
   at the cursor on its wrapped row. `set_read_only(true)` keeps the text,
   takes no edits and draws no caret. `TextAreaEvent::Changed` follows every
-  edit the person makes (`set_text` sends none). `copy_passes_when_empty()`
+  edit the person makes (`set_text` sends none). An owner that sends the text
+  while the person types on calls `hand_over()`, then `take_handed` once it is
+  accepted: that text goes, what was typed around it stays with the cursor,
+  selection, and composition on it, and an edit inside it keeps it all;
+  `put_before` puts text in front the same way. `copy_passes_when_empty()`
   passes a copy key with nothing selected on to the contexts around it
   (the prompt input sets it, so an agent zone's `Copy` copies the
   conversation's selection), and `collapse_selection` clears the
@@ -530,8 +534,9 @@ rule, not a convenience.
     (an owner that shows the reason and its actions elsewhere, a chat's
     empty state, hides the reason line with `set_actions_shown(false)` and
     draws the actions with `action_handle`, keeping their stops)
-    and never changes its own text: the owner clears it
-    (`set_text("")`) once a prompt is taken. The pure rules are
+    and never changes its own text: the owner says a prompt is sent
+    (`hand_over`) and taken (`take_handed`), and gives one that wasn't sent
+    back (`put_back`, on a line before the draft). The pure rules are
     `button_request`, `enter_submits`, `escape_stops` and `is_blank`. The
     queue row (`set_queued(Some(Queued::..))`) shows the text's first line
     as its title, then `queued` and a ghost `x` (remove) for

@@ -119,9 +119,9 @@ impl Draft {
     }
 }
 
-/// Whether `drafts` are `attachments`, one for one in order.
-pub fn same_attachments(drafts: &[Draft], attachments: &[Attachment]) -> bool {
-    drafts.len() == attachments.len() && drafts.iter().zip(attachments).all(|(draft, kept)| draft.same(kept))
+/// Whether what was `attached` are `attachments`, one for one in order.
+pub fn same_attachments(attached: &[Attached], attachments: &[Attachment]) -> bool {
+    attached.len() == attachments.len() && attached.iter().zip(attachments).all(|(attached, kept)| attached.draft.same(kept))
 }
 
 /// The last part of `path`, split at `/` and at `\` (a Windows host's
@@ -642,6 +642,10 @@ pub(super) struct Outbox {
     /// The send in progress (OpenSpec change `agents-prompt-images`,
     /// decision 6): its uploads go one at a time before the prompt.
     sending: Option<Sending>,
+    /// The attachments the last send took as it started: its prompt's,
+    /// whatever was attached while they uploaded. The next send takes its
+    /// own.
+    carried: Vec<Attached>,
 }
 
 impl Outbox {
@@ -680,12 +684,13 @@ impl Outbox {
 
     /// The prompt that carried `sent` was taken: they go, and what was
     /// attached since stays (issue #337).
-    pub(super) fn prompt_taken(&mut self, sent: &[Draft]) {
-        for draft in sent {
-            if let Some(at) = self.attached.iter().position(|attached| attached.draft == *draft) {
-                self.attached.remove(at);
-            }
-        }
+    pub(super) fn prompt_taken(&mut self, sent: &[Attached]) {
+        self.attached.retain(|attached| !sent.iter().any(|sent| sent.key == attached.key));
+    }
+
+    /// The attachments of the prompt being sent.
+    pub(super) fn carried(&self) -> &[Attached] {
+        &self.carried
     }
 
     /// The send in progress.
@@ -762,6 +767,7 @@ impl ChatModel {
     /// upload, or the prompt when there is nothing to upload. A new
     /// sequence, whose refusals are its own.
     pub fn start_send(&mut self, text: &str) -> SendStep {
+        self.outbox.carried = self.outbox.attached.clone();
         let plan = send_plan(text, &self.drafts());
         let total = plan.total();
         let sending = Sending { plan, numbers: Vec::new(), current: None, done: 0, sent: 0, total };
@@ -1107,7 +1113,8 @@ mod tests {
         assert_eq!(keys(&outbox), [3]);
         outbox.clear();
         outbox.push(Draft::link("d.rs"));
-        outbox.prompt_taken(&[Draft::link("d.rs")]);
+        let sent = outbox.attachments().to_vec();
+        outbox.prompt_taken(&sent);
         outbox.push(Draft::link("e.rs"));
         assert_eq!(keys(&outbox), [5]);
     }
@@ -1132,9 +1139,9 @@ mod tests {
     #[test]
     fn a_sent_prompt_takes_the_attachments_it_carried() {
         let mut outbox = Outbox::default();
-        let sent = [Draft::link("a.rs"), Draft::text("notes", "some text")];
-        outbox.push(sent[0].clone());
-        outbox.push(sent[1].clone());
+        outbox.push(Draft::link("a.rs"));
+        outbox.push(Draft::text("notes", "some text"));
+        let sent = outbox.attachments().to_vec();
         // The same file attached again since is the next prompt's.
         outbox.push(Draft::link("a.rs"));
         outbox.prompt_taken(&sent);
@@ -1437,11 +1444,13 @@ mod tests {
         zone.model.attach(Draft::text("out", "ok\n")).unwrap();
         zone.model.start_send("why?");
         zone.model.uploading(3);
-        let Replied::Send(SendStep::Prompt { .. }) = zone.model.replied(3, Ok(())) else { panic!("the prompt") };
+        zone.model.attach(Draft::link("late.rs")).unwrap();
+        let Replied::Send(SendStep::Prompt { attachments, .. }) = zone.model.replied(3, Ok(())) else { panic!("the prompt") };
+        assert_eq!(attachments.len(), 1);
         zone.model.sent(4, zone.model.sent_prompt("why?", false));
-        assert_eq!(zone.model.replied(4, Ok(())), Replied::Taken("why?".into()));
+        assert_eq!(zone.model.replied(4, Ok(())), Replied::Taken);
         assert_eq!(zone.model.refusal(), None);
-        assert!(zone.model.attachments().is_empty());
+        assert_eq!(zone.model.drafts(), [Draft::link("late.rs")], "attached during the upload: the next prompt's");
     }
 
     /// Task 4.2: every file is read for its first bytes; a directory is
@@ -1563,11 +1572,11 @@ mod tests {
     fn a_lost_prompt_is_taken_only_with_the_same_attachments() {
         use super::super::ledger::{PromptSent, Taken, taken};
         use crate::agent::transcript::Slot;
-        let sent = PromptSent {
-            text: "why?".into(),
-            attachments: vec![Draft::text("cargo test", "ok\n"), Draft::link("src/a.rs"), image("shot.png", 40)],
-            after: None,
-        };
+        let mut outbox = Outbox::default();
+        for draft in [Draft::text("cargo test", "ok\n"), Draft::link("src/a.rs"), image("shot.png", 40)] {
+            outbox.push(draft);
+        }
+        let sent = PromptSent { text: "why?".into(), attachments: outbox.attachments().to_vec(), after: None };
         let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into() };
         let logged = |attachments: Vec<Attachment>| vec![(EntryId(1), user_with("why?", attachments))];
         let same = logged(vec![kept(1, "cargo test", 3), link.clone(), kept_image(2, "shot.png", 40)]);

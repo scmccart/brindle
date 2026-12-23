@@ -100,7 +100,7 @@ pub use list::change::Due;
 pub(crate) use list::change::RENDER_PROBE;
 pub use choosing::{Choose, LaunchChoice, Leaving, ListDone, ListFor, ListerState, OnChoosing, ZoneChoice};
 pub use crate::server::agent::{LINK_DOWN, NotSent, ReplyError, StartFailure, too_old_text};
-pub use ledger::{Replied, Sent, Tidy, typed_since};
+pub use ledger::{Replied, Sent, Tidy};
 pub use points::{
     ActionsKey, FORK_FROM_HERE, FORK_PALETTE_TITLE, FORK_PLACE_TITLE, FORK_UNOPENED, MessageActions,
     REWIND_PALETTE_TITLE, REWIND_TO_HERE, confirm_line, rewind_text, user_part,

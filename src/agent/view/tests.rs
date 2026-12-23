@@ -42,6 +42,9 @@ mod tables;
 /// (OpenSpec change `agents-prompt-list-editing`, tasks 3.1 and 3.2).
 mod list;
 
+/// What is typed or attached before a prompt is answered (issue #337).
+mod in_flight;
+
 struct Fixture {
     zone: Zone,
     view: Entity<AgentView>,
