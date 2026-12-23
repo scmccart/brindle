@@ -214,7 +214,7 @@ pub fn subagent_attention(ctx: &Ctx) -> Result<Outcome> {
         .click_element("breadcrumb-conversation-item:2")
         .wait_for_dump("--- shown thread=1 name=\"Runner\"")
         .wait_for_dump("outcome=pending")
-        .click_element(&format!("permission:{ASKED}:allow-once"))
+        .answer_request(&format!("permission:{ASKED}:allow-once"))
         .dump_when("agent \"Ran it.\"")
         .dump_at(30.0)
         .run()?;
@@ -248,7 +248,7 @@ pub fn subagent_ask_main(ctx: &Ctx) -> Result<Outcome> {
         .first_prompt("go")
         .wait_for(&format!("ask thread=1 entry={ASKED} title=\"Runner asks"))
         .wait_for_dump(&format!("hit 1/{ask} "))
-        .click_element(&ask)
+        .answer_request(&ask)
         .dump_when("child thread=1 parent=main name=\"Runner\" state=running")
         .dump_when("--- shown main")
         .dump_at(30.0)

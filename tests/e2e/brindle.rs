@@ -562,6 +562,15 @@ impl<'a> Run<'a> {
         self.click(&element_pos(name))
     }
 
+    /// Clicks the permission request's button named `name` as a person does,
+    /// a step after the pointer came to it: a press counts once the button
+    /// has been under it for half a second (OpenSpec change
+    /// `agents-moved-request-guard`), and the click keeps the step interval
+    /// after the hover, where it would run at once after a wait.
+    pub fn answer_request(self, name: &str) -> Self {
+        self.hover_element(name).click_element(name)
+    }
+
     /// [`Run::double_click`] on the element named `name`.
     pub fn double_click_element(self, name: &str) -> Self {
         self.double_click(&element_pos(name))

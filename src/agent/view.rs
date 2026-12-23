@@ -71,7 +71,7 @@ use crate::agent::model::{ZoneSheet, CompactionTone, Inset, ShownAction, Summary
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
     QueueRow, Removal, Resend, SendNowHow, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
     BackgroundChoice, DirFit, LineFit, LineWidths, LinePress, Place, Shown, Step, ToolLine, UserShown, Which, ChatPoint,
-    AskRow, WAITING_BADGE, ellipsize, fit_line, short_dir,
+    AskRow, RequestKey, WAITING_BADGE, ellipsize, fit_line, short_dir,
 };
 use crate::agent::tool::{self, DetailPart};
 use crate::motion::{self, Motion};
@@ -979,6 +979,9 @@ pub struct AgentView {
     /// The conversation's texts as the last frame drew them, which a drag
     /// is hit-tested over (decision 4): cleared as the zone renders.
     selection_frame: SelectionFrame<TextAt>,
+    /// Holds back a press on a request that just came under the pointer
+    /// (OpenSpec change `agents-moved-request-guard`).
+    request_guard: RequestGuard,
     /// A text took the press going down now, so the zone's press rule
     /// keeps the selection it started.
     text_pressed: bool,
@@ -1328,6 +1331,7 @@ impl AgentView {
             link_tip_state: HoverCardState::closed(Instant::now()),
             link_tip_timer: None,
             selection_frame: SelectionFrame::new(),
+            request_guard: RequestGuard::default(),
             text_pressed: false,
             drag_pointer: None,
             edge_scroll: None,
@@ -2368,6 +2372,23 @@ impl AgentView {
             };
             self.inputs.push((key, area));
         }
+    }
+
+    /// Whether a press at `at` lands on a request it was hardly meant for,
+    /// and so does nothing at all. Under a sheet no request is pressed.
+    pub fn holds_back_press(&self, at: gpui::Point<Pixels>, cx: &App) -> bool {
+        !self.sheet_open(cx) && self.request_guard.holds_back(at, cx)
+    }
+
+    /// The end of a frame for the guard: the requests pending in the
+    /// conversation shown, its own and its subagents'.
+    fn end_guarded_frame(&self, cx: &App) -> gpui::Canvas<()> {
+        let drawn_in = self.agent.read(cx).model().shown();
+        let own = self.permissions.iter().map(|((entry, _), _)| (None, *entry));
+        let asks = self.asks.iter().map(|((thread, entry, _), _)| (Some(*thread), *entry));
+        let mut waiting: Vec<RequestKey> = own.chain(asks).map(|(asker, entry)| RequestKey { drawn_in, asker, entry }).collect();
+        waiting.dedup();
+        self.request_guard.end(waiting, self.shown_scroller(cx).read(cx).scrolls())
     }
 
     /// The boxes of the request of `asker`, or of the conversation shown
@@ -3493,7 +3514,9 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
                             .collect();
                         let code_font = Settings::get(cx).font().family;
                         let boxes = this.input_boxes(Some(*thread), *entry);
-                        let element = ask_element(view.clone(), row, this.ask_lights(row), &handles, &boxes, &code_font);
+                        let request = RequestKey { drawn_in: model.shown(), asker: Some(*thread), entry: *entry };
+                        let guard = (&this.request_guard, request);
+                        let element = ask_element(view.clone(), row, this.ask_lights(row), &handles, &boxes, &code_font, guard);
                         chat_inset(ChatInset::Item { top: true, bottom: true }).child(element).into_any_element()
                     }
                     None => div().into_any_element(),
@@ -3577,10 +3600,11 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
         link_tip: this.open_link_tip(which, (block.entry, block.part)),
         names: brindle_ui::hit_targets_enabled(cx),
     };
+    let request = RequestKey { drawn_in: this.agent.read(cx).model().shown(), asker: None, entry: block.entry };
     let body = card.unwrap_or_else(|| block_element(
         view.clone(),
         &block,
-        (&handles, &boxes, code_font),
+        (&handles, &boxes, code_font, (&this.request_guard, request)),
         actions,
         speech,
         (
@@ -3615,6 +3639,7 @@ fn ask_element(
     handles: &[(SharedString, FocusHandle)],
     boxes: &[InputBox],
     code_font: &SharedString,
+    (guard, request): Guarding,
 ) -> gpui::AnyElement {
     let (thread, entry) = (row.thread, row.entry);
     let BlockBody::Permission { title, description, options, detail, spoken, call, .. } = &row.block.body else {
@@ -3651,7 +3676,7 @@ fn ask_element(
             let option = key.as_str().to_string();
             view.update(cx, |view, cx| view.agent.update(cx, |agent, cx| agent.answer_ask(thread, entry, &option, cx))).ok();
         });
-    div().debug_selector(|| "agent-ask".into()).child(confirmation).into_any_element()
+    div().debug_selector(|| "agent-ask".into()).child(guard.over(confirmation, request)).into_any_element()
 }
 
 /// The handles a user message's bubble tracks: the attachment row whose
@@ -4078,7 +4103,7 @@ fn detail_element(
 fn block_element(
     view: WeakEntity<AgentView>,
     block: &Block,
-    (handles, boxes, code_font): (&[(SharedString, FocusHandle)], &[InputBox], SharedString),
+    (handles, boxes, code_font, (guard, request)): (&[(SharedString, FocusHandle)], &[InputBox], SharedString, Guarding),
     actions: MessageActions,
     (as_user, as_agent): (Speech, Speech),
     (focus, motion, open_citation, places, line, lights): (
@@ -4340,7 +4365,8 @@ fn block_element(
             // between the title and the buttons.
             let id = |k| ElementId::Name(format!("agent-permission-detail-{}-{k}", entry.0).into());
             let parts = request_parts(&view, id, detail, lights.parts, boxes, &code_font, None);
-            confirmation
+            guard
+                .over(confirmation, request)
                 .when(!parts.is_empty(), |c| {
                     c.child(div().debug_selector(|| "agent-permission-detail".into()).flex().flex_col().children(parts))
                 })
@@ -4727,6 +4753,7 @@ impl Render for AgentView {
         // The texts this frame draws record themselves as they paint
         // (`agents-chat-selection`, decision 4).
         self.selection_frame.clear();
+        self.request_guard.begin();
         self.highlighting.begin_draw();
         let model = self.agent.read(cx).model();
         // While a drag is held, it follows the pointer anywhere in the
@@ -4767,6 +4794,7 @@ impl Render for AgentView {
             drop_frame::<ExternalPaths>(cx).debug_selector(|| "agent-prompt-drop".into()).child(self.prompt.clone())
         });
         let prompt_handle = self.home_focus(cx);
+        let guarded_frame = self.end_guarded_frame(cx);
         let sheet = self.sheet(cx);
         // The zone's surface: the scope's set (the zone's tokens), and its
         // text size as the rem the components inside are sized in, so they
@@ -4907,6 +4935,7 @@ impl Render for AgentView {
             .relative()
             .children(sheet)
             .children(dragging)
+            .child(guarded_frame)
     }
 }
 
@@ -4943,6 +4972,9 @@ fn drag_listeners(view: WeakEntity<AgentView>) -> gpui::Canvas<()> {
 }
 
 mod question;
+
+mod request_guard;
+use request_guard::{Guarding, RequestGuard};
 
 mod highlights;
 pub use highlights::Highlighter;

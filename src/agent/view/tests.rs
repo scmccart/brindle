@@ -23,6 +23,10 @@ mod question;
 /// `agents-air-background-work`, tasks 6.2, 6.5 and 6.6).
 mod background;
 
+/// Presses on a request that just moved or came (OpenSpec change
+/// `agents-moved-request-guard`).
+mod moved;
+
 /// Selecting and copying the conversation's text (OpenSpec change
 /// `agents-chat-selection`, tasks 3.3 and 3.4).
 mod selection;
@@ -208,6 +212,13 @@ impl Fixture {
     fn hover(&mut self, name: &str) {
         let at = self.hit_or_panic(name);
         self.cx.simulate_mouse_move(at, None, Modifiers::none());
+        self.settle();
+    }
+
+    /// Half a second goes by, after which a press on a request that hasn't
+    /// moved counts (OpenSpec change `agents-moved-request-guard`).
+    fn rest(&mut self) {
+        self.cx.executor().advance_clock(Duration::from_millis(500));
         self.settle();
     }
 
@@ -4261,6 +4272,7 @@ fn a_calls_sheet_opens_at_its_start() {
 fn a_press_on_a_permissions_buttons_answers_it() {
     let mut f = Fixture::new();
     f.feed(&[ready(), added(1, user("hi")), working(), added(2, permission())]);
+    f.rest();
     f.press("permission:2:allow-once");
     assert_eq!(f.calls(), [Call::Answer(2, Some("allow-once".into()))]);
     f.feed(&[
@@ -4268,6 +4280,7 @@ fn a_press_on_a_permissions_buttons_answers_it() {
         added(3, permission()),
     ]);
     assert_eq!(f.hit("permission:2:reject-once"), Err(crate::pointer_hook::Miss::Absent), "an answered permission's buttons");
+    f.rest();
     f.press("permission:3:reject-once");
     assert_eq!(f.calls(), [Call::Answer(3, Some("reject-once".into()))]);
 }

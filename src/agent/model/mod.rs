@@ -68,6 +68,7 @@ mod queue;
 mod question;
 mod quota;
 mod recovery;
+mod request_places;
 mod selection;
 mod sheet;
 mod startup;
@@ -92,6 +93,7 @@ pub use background::{
     stop_task_rows,
 };
 pub use asks::AskRow;
+pub use request_places::{Placed, RequestButton, RequestKey, RequestPlaces, Viewed};
 pub use goal::{goal_actions, goal_line, goal_on};
 pub use list::blocks::{
     Block, BlockBody, CompactionTone, Inset, ShownPart, Splice, TailItem, ToolSheet, UserShown, line_summary,

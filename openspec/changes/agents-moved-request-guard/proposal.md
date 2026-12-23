@@ -3,7 +3,7 @@
 **Depends on:** `agents-breadcrumb-menus` (archived 2026-12-23), which shows subagents' requests in the main conversation and lets a double click answer only one.
 **Next:** nothing depends on it.
 
-**Status: proposal stage (2026-12-23).** From the review of `agents-breadcrumb-menus` (its question D1), which left it to a change of its own. It has no design, specs, or tasks yet.
+**Status: proposal stage (2026-12-23).** From the review of `agents-breadcrumb-menus` (its question D1), which left it to a change of its own. The user approved it on 2026-12-23, and the design judges the point pressed rather than the request's move (its decision 1): the recommendation below is what it started from.
 
 ## Why
 
@@ -30,17 +30,19 @@ The main conversation's own requests don't do this: an answered one keeps its ro
 - **Keep an answered request's row,** as the main conversation does for its own, until the person scrolls or the turn ends. Nothing moves, so nothing needs a guard. But answered requests then pile up at the conversation's end, away from the subagent's log where they belong.
 - **Leave it.** The double click is covered, and the rest needs bad timing. But the cost of the mistake is a command allowed unread.
 
-**To decide with the design:** whether a button shows that it is held back for that half second. If it does, it is a gap to approve (`design R3`). And whether the main conversation's requests take the same guard, since they can move when one above them is answered and its row gets shorter.
+**Decided on 2026-12-23:** the buttons don't show it, and the main conversation's requests take the same guard. The questions were whether a button shows that it is held back for that half second. If it does, it is a gap to approve (`design R3`). And whether the main conversation's requests take the same guard, since they can move when one above them is answered and its row gets shorter.
 
 ## Capabilities
 
 ### Modified Capabilities
 
-- `agent-zones`: "A subagent's request in the main conversation" gains what a press does just after a request moved, with scenarios for two slow clicks, a request withdrawn under the pointer, and the keyboard.
+- `agent-zones`: "A subagent's request in the main conversation" gains what a press meant for a request that went does, with scenarios for two slow clicks and a request withdrawn under the pointer. New requirements say when a press on any pending request counts, and that one held back does nothing.
+- `ui-components`: a confirmation reports where its buttons are and lets its owner hold a press back, and a message scroller counts its scrolls.
 
 ## Impact
 
-- **`brindle`**: `src/agent/model/asks.rs` and `src/agent/model/children.rs` (when a request moved, and the check), and `src/agent/view.rs` (the time of the press, passed in).
-- No change to the wire, the terminal server, or `brindle-ui`.
+- **`brindle`**: `src/agent/model/request_places.rs` (the check), `src/agent/view/request_guard.rs` and `src/agent/view.rs` (the frames, and the time of the press, passed in), and `src/zone_view.rs` (an inactive zone stays inactive).
+- **`brindle-ui`**: `Confirmation` and `MessageScroller`.
+- No change to the wire or the terminal server.
 - **Tests:** model tests for each way a request moves and for the bound on both sides, with the time given as a value and no sleep (`testing R7`), and view tests beside `a_double_click_on_one_request_never_answers_another`.
 - **Docs:** `docs/code-map.md`, and the waiting badge's entry in `docs/manual-checks/README.md`.
