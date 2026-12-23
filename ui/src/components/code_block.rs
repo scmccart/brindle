@@ -283,7 +283,7 @@ impl CodeBlock {
 }
 
 /// A pointer-only control: a press on it, or around it, moves no focus.
-fn pointer_only(selector: &'static str, child: impl IntoElement) -> gpui::Div {
+pub(crate) fn pointer_only(selector: &'static str, child: impl IntoElement) -> gpui::Div {
     div()
         .debug_selector(move || selector.into())
         .flex_none()
