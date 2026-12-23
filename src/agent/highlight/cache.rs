@@ -1,0 +1,901 @@
+//! What a zone has highlighted, and what it still has to
+//! (`agents-code-highlighting`, design decisions 3, 4 and 5).
+//!
+//! A GPUI-free model the zone's entity owns, as it owns the chat model
+//! (`fcis R5`, `R8`): the entity says what code its blocks show
+//! ([`HighlightCache::want`]), runs the [`Job`] it gets back on the
+//! background executor, and applies the result ([`HighlightCache::apply`]);
+//! drawing only reads ([`HighlightCache::get`]). Every decision is here, pure
+//! and unit-tested, and none of it reads the clock or the environment
+//! (`fcis R1`–`R3`).
+//!
+//! - **Keys** name a block across redraws ([`CodeKey`]); none is an index
+//!   into what is drawn, so a splice above a block doesn't re-highlight it
+//!   (`types R5`).
+//! - **Streaming**: per key the cache keeps the text up to the last complete
+//!   line that is done, its spans and the engine's [`Resume`] after it. A
+//!   later text that starts with that prefix is tokenized from there; the
+//!   incomplete last line (the tail) is tokenized from the state each time
+//!   and its state never saved. A text that doesn't start with the prefix, or
+//!   a changed language, starts the key again under a new generation, and
+//!   whatever a job in flight returns for the old one is dropped.
+//! - **One job at a time**: a job takes everything wanted at its start,
+//!   longest-waiting key first, up to [`BUDGET`] bytes of source (a large
+//!   block is taken a slice of lines at a time), and what is left or arrived
+//!   meanwhile is the next job.
+//! - **Bounded**: the cache holds at most [`CACHE_BYTES`] of text, spans and
+//!   states, the least recently drawn key out first.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+
+use brindle_ui::{CodeHighlight, CodeSpan};
+
+use super::engine::{self, Cut, Grammars, MAX_BYTES, Output, Resume, Work};
+use super::language::Language;
+use crate::agent::transcript::{AttachmentId, EntryId};
+
+/// A job takes at most this many bytes of source (a whole line over it is
+/// still taken, if it comes first): what the background thread does in one
+/// go, so a fast stream coalesces into a few jobs.
+pub const BUDGET: usize = 64 * 1024;
+
+/// A zone's cache holds at most this many bytes of text, spans and states.
+pub const CACHE_BYTES: usize = 8 * 1024 * 1024;
+
+/// What a saved parse state counts for, besides half its weight (the debug
+/// text the weight measures is about twice the state's bytes).
+const RESUME_BASE: usize = 1024;
+
+/// What an entry counts for beside its text, spans and state.
+const ENTRY_BASE: usize = 512;
+
+/// Which side of a hunk a diff's text is: a removed line and an added one are
+/// different versions, tokenized apart (design decision 10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Side {
+    /// The context and removed lines of a hunk, in order.
+    Old,
+    /// The context and added lines of a hunk, in order.
+    New,
+}
+
+/// A code text a zone highlights, named so that it stays the same while the
+/// text grows and the list around it changes. A closed set (`types R2`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CodeKey {
+    /// A fenced block at the top level of a message or thought: `start` is
+    /// the part's start in the message's source, which stays put while the
+    /// message grows after it.
+    Message { entry: EntryId, start: usize },
+    /// The `index`th code block, in document order, inside a list or quote
+    /// part.
+    Nested { entry: EntryId, start: usize, index: usize },
+    /// A fenced block in a tool call's text item.
+    ToolText { entry: EntryId, item: usize, start: usize, index: usize },
+    /// One side of one hunk of a tool call's diff item: its sheet and its
+    /// permission request's cut copy share it, as they share its text.
+    Diff { entry: EntryId, item: usize, hunk: usize, side: Side },
+    /// An opened text attachment.
+    Attachment { id: AttachmentId },
+}
+
+/// One thing to highlight: the key, its language and its text as it is now.
+#[derive(Clone, Copy, Debug)]
+pub struct Want<'a> {
+    pub key: CodeKey,
+    pub language: Language,
+    pub text: &'a str,
+}
+
+/// How far a key's highlight has got, for the dump and the tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// Nothing is wanted for it: drawn plain.
+    Plain,
+    /// A job is due or running, or the text has moved since the last one.
+    Pending,
+    /// Highlighted to the end of the text.
+    Done,
+    /// Highlighted up to a bound; the rest is plain.
+    Cut(Cut),
+}
+
+impl State {
+    /// The dump's word: `plain`, `pending`, `done` or `cut`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Pending => "pending",
+            Self::Done => "done",
+            Self::Cut(_) => "cut",
+        }
+    }
+}
+
+/// One key's slice of a job.
+#[derive(Clone, Debug)]
+pub struct Item {
+    key: CodeKey,
+    generation: u64,
+    work: Work,
+}
+
+/// What a zone's background thread runs: the pieces of the texts to
+/// tokenize, in order.
+#[derive(Clone, Debug)]
+pub struct Job {
+    /// Which job it is: a result of another is not this one's.
+    id: u64,
+    items: Vec<Item>,
+}
+
+impl Job {
+    /// How many bytes of source it holds.
+    pub fn bytes(&self) -> usize {
+        self.items.iter().map(|item| item.work.text.len()).sum()
+    }
+
+    /// Run it: every item tokenized, on whichever thread calls this.
+    pub fn run(self, grammars: &Grammars) -> Finished {
+        let done = self
+            .items
+            .into_iter()
+            .map(|item| {
+                let output = engine::tokenize(grammars, &item.work);
+                (item, output)
+            })
+            .collect();
+        Finished { job: self.id, done }
+    }
+}
+
+/// A [`Job`]'s results, for [`HighlightCache::apply`].
+#[derive(Debug)]
+pub struct Finished {
+    job: u64,
+    done: Vec<(Item, Output)>,
+}
+
+/// What applying a [`Finished`] did.
+#[derive(Debug)]
+pub struct Applied {
+    /// Whether anything drawn changed: a span, a tail, or a key's state.
+    pub changed: bool,
+    /// The job to run next, if more is wanted.
+    pub next: Option<Job>,
+}
+
+/// One key's highlight so far.
+#[derive(Debug)]
+struct Entry {
+    generation: u64,
+    language: Language,
+    /// The text as last wanted, cut at [`MAX_BYTES`] and a byte: the engine
+    /// needs no more to see it is over the bound.
+    wanted: String,
+    /// The text the spans are over: the done lines and the tail.
+    covered: String,
+    /// The offset after the last whole line that is done.
+    done_to: usize,
+    /// How many lines are done.
+    lines: usize,
+    /// The spans of the done lines.
+    spans: Vec<CodeSpan>,
+    /// The spans of the tail, which the next job redoes.
+    tail: Vec<CodeSpan>,
+    /// The state after the done lines; `None` at the start and after a cut.
+    resume: Option<Resume>,
+    cut: Option<Cut>,
+    /// When it last had work to do and hadn't done it: the order jobs take
+    /// keys in (smaller is older).
+    waiting_since: u64,
+    /// Whether it is in the job that is running.
+    running: bool,
+    /// When it was last wanted or drawn: the order eviction takes keys in.
+    used: Cell<u64>,
+    /// The highlight last built for a shown text, so a draw that finds the
+    /// same text again clones it.
+    built: RefCell<Option<CodeHighlight>>,
+}
+
+impl Entry {
+    fn new(generation: u64, language: Language, used: u64) -> Self {
+        Self {
+            generation,
+            language,
+            wanted: String::new(),
+            covered: String::new(),
+            done_to: 0,
+            lines: 0,
+            spans: Vec::new(),
+            tail: Vec::new(),
+            resume: None,
+            cut: None,
+            waiting_since: used,
+            running: false,
+            used: Cell::new(used),
+            built: RefCell::new(None),
+        }
+    }
+
+    /// Whether there is nothing left to tokenize: the cover reaches the
+    /// wanted text, or a bound ended the highlight.
+    fn settled(&self) -> bool {
+        self.cut.is_some() || self.covered == self.wanted
+    }
+
+    /// What it counts for against [`CACHE_BYTES`].
+    fn cost(&self) -> usize {
+        let spans = (self.spans.len() + self.tail.len()) * std::mem::size_of::<CodeSpan>();
+        let state = self.resume.as_ref().map_or(0, |resume| RESUME_BASE + resume.weight() / 2);
+        // The highlight built for a draw holds the shown text and its spans again.
+        let built = self.built.borrow().as_ref().map_or(0, |built| built.text().len() + std::mem::size_of_val(built.spans()));
+        ENTRY_BASE + self.wanted.len() + self.covered.len() + spans + state + built
+    }
+
+    /// Forget what was tokenized: the text no longer starts with it.
+    fn restart(&mut self, generation: u64, language: Language, waiting_since: u64) {
+        let used = self.used.get();
+        let wanted = std::mem::take(&mut self.wanted);
+        *self = Self::new(generation, language, used);
+        self.wanted = wanted;
+        self.waiting_since = waiting_since;
+    }
+}
+
+/// A zone's highlights.
+#[derive(Debug)]
+pub struct HighlightCache {
+    entries: HashMap<CodeKey, Entry>,
+    /// Counts events: the generations of keys, the order they began waiting,
+    /// and what was last drawn.
+    clock: Cell<u64>,
+    /// The job that is out, if one is: no other is started until it comes back.
+    in_flight: Option<u64>,
+    /// How many jobs have been made.
+    jobs: u64,
+    limit: usize,
+}
+
+impl Default for HighlightCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HighlightCache {
+    pub fn new() -> Self {
+        Self::with_limit(CACHE_BYTES)
+    }
+
+    /// A cache holding at most `limit` bytes.
+    pub fn with_limit(limit: usize) -> Self {
+        Self { entries: HashMap::new(), clock: Cell::new(0), in_flight: None, jobs: 0, limit }
+    }
+
+    fn tick(&self) -> u64 {
+        let now = self.clock.get() + 1;
+        self.clock.set(now);
+        now
+    }
+
+    /// Say what code the zone shows now. A key that is new, whose text
+    /// grew, whose prefix changed or whose language changed has work to do;
+    /// the job to start for it is returned, unless one is already out (then
+    /// [`HighlightCache::apply`] returns it). A key not named here keeps
+    /// what it has until [`HighlightCache::retain`] drops it.
+    pub fn want(&mut self, wants: &[Want]) -> Option<Job> {
+        for want in wants {
+            let now = self.tick();
+            let text = clip(want.text);
+            let entry = self.entries.entry(want.key).or_insert_with(|| Entry::new(now, want.language, now));
+            entry.used.set(now);
+            let continues = entry.language == want.language && text.starts_with(&entry.covered[..entry.done_to]);
+            if !continues {
+                entry.restart(now, want.language, now);
+            }
+            if entry.wanted != text {
+                entry.wanted.clear();
+                entry.wanted.push_str(text);
+            }
+            // A settled key that has something new to do starts waiting now.
+            if !entry.settled() && entry.running_free() {
+                entry.waiting_since = entry.waiting_since.min(now);
+            }
+        }
+        self.evict();
+        self.next_job()
+    }
+
+    /// Take a job's results: each key's spans, tail and state, unless the
+    /// key is gone or began again meanwhile, or its text is no longer the
+    /// one the job read (then it begins again). Returns what changed and the
+    /// next job.
+    pub fn apply(&mut self, finished: Finished) -> Applied {
+        // A result of a job that was abandoned is not the job that is out.
+        if self.in_flight != Some(finished.job) {
+            return Applied { changed: false, next: None };
+        }
+        self.in_flight = None;
+        let mut changed = false;
+        for (item, output) in finished.done {
+            let Some(entry) = self.entries.get_mut(&item.key) else { continue };
+            if entry.generation != item.generation {
+                continue;
+            }
+            entry.running = false;
+            let (base, end) = (item.work.base, output.tail_end);
+            let consumed = end.saturating_sub(base);
+            // The job read the text as it was; it counts only if the text still has those bytes there.
+            let same = base == entry.done_to
+                && end <= entry.wanted.len()
+                && item.work.text.get(..consumed).is_some_and(|read| entry.wanted.get(base..end) == Some(read));
+            if !same {
+                let now = self.clock.get() + 1;
+                self.clock.set(now);
+                let language = entry.language;
+                entry.restart(now, language, now);
+                continue;
+            }
+            let before = (entry.settled(), entry.cut);
+            changed |= !output.spans.is_empty() || output.tail != entry.tail;
+            entry.covered.truncate(entry.done_to);
+            entry.covered.push_str(&entry.wanted[base..end]);
+            entry.spans.extend(output.spans);
+            entry.tail = output.tail;
+            entry.done_to = output.end;
+            entry.lines = output.lines;
+            entry.resume = output.resume;
+            entry.cut = output.cut;
+            // The tail of a cut is not covered: the cover ends where the lines do.
+            if entry.cut.is_some() {
+                entry.covered.truncate(output.tail_end);
+            }
+            changed |= before != (entry.settled(), entry.cut);
+            if !changed {
+                continue;
+            }
+            // What was built for a draw is over the old cover.
+            *entry.built.borrow_mut() = None;
+        }
+        self.evict();
+        Applied { changed, next: self.next_job() }
+    }
+
+    /// Forget a job that will never come back (its task was dropped), so the
+    /// next [`HighlightCache::want`] can start another.
+    pub fn abandon(&mut self) {
+        self.in_flight = None;
+        for entry in self.entries.values_mut() {
+            entry.running = false;
+        }
+    }
+
+    /// The highlight of `text` for `key`: the spans of the cover, if `text`
+    /// starts with the text they are over (a text that grew since, or a key
+    /// that isn't wanted, has what there is, and the rest draws plain).
+    /// `None` when nothing is highlighted yet, or `text` is not the key's.
+    /// Marks the key drawn.
+    pub fn get(&self, key: &CodeKey, text: &str) -> Option<CodeHighlight> {
+        let entry = self.entries.get(key)?;
+        entry.used.set(self.tick());
+        if entry.spans.is_empty() && entry.tail.is_empty() {
+            return None;
+        }
+        if !text.starts_with(&entry.covered) {
+            return None;
+        }
+        if let Some(built) = entry.built.borrow().as_ref().filter(|built| built.text().as_str() == text) {
+            return Some(built.clone());
+        }
+        let spans = entry.spans.iter().chain(&entry.tail).cloned();
+        let built = CodeHighlight::new(text.to_string(), spans)?;
+        *entry.built.borrow_mut() = Some(built.clone());
+        Some(built)
+    }
+
+    /// How far `key`'s highlight of `text` has got (the dump's `state=`).
+    pub fn state(&self, key: &CodeKey, text: &str) -> State {
+        let Some(entry) = self.entries.get(key) else { return State::Plain };
+        if let Some(cut) = entry.cut {
+            return State::Cut(cut);
+        }
+        // Done when the cover is the text shown.
+        if entry.covered == text && entry.wanted == text { State::Done } else { State::Pending }
+    }
+
+    /// Keep only the keys in `keep`: a key whose block left the zone, or was
+    /// replaced, is forgotten, and a job's result for it will be dropped.
+    pub fn retain(&mut self, keep: &HashSet<CodeKey>) {
+        self.entries.retain(|key, _| keep.contains(key));
+    }
+
+    /// How many keys it holds.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// What it holds, in bytes: the figure [`CACHE_BYTES`] bounds.
+    pub fn bytes(&self) -> usize {
+        self.entries.values().map(Entry::cost).sum()
+    }
+
+    /// Drop the least recently used keys until it fits.
+    fn evict(&mut self) {
+        let mut total = self.bytes();
+        while total > self.limit && self.entries.len() > 1 {
+            let Some(oldest) = self.entries.iter().min_by_key(|(_, entry)| entry.used.get()).map(|(key, _)| *key) else { break };
+            if let Some(gone) = self.entries.remove(&oldest) {
+                total = total.saturating_sub(gone.cost());
+            }
+        }
+    }
+
+    /// The job for what is waiting, if no job is out: the keys with work, the
+    /// one waiting longest first, each from where its done lines end, up to
+    /// [`BUDGET`] bytes.
+    fn next_job(&mut self) -> Option<Job> {
+        if self.in_flight.is_some() {
+            return None;
+        }
+        let mut waiting: Vec<(u64, CodeKey)> =
+            self.entries.iter().filter(|(_, entry)| !entry.settled() && !entry.running).map(|(key, entry)| (entry.waiting_since, *key)).collect();
+        waiting.sort_by_key(|(since, _)| *since);
+        let mut items = Vec::new();
+        let mut bytes = 0;
+        for (_, key) in waiting {
+            let Some(entry) = self.entries.get_mut(&key) else { continue };
+            let rest = &entry.wanted[entry.done_to..];
+            let room = BUDGET.saturating_sub(bytes);
+            let slice = if rest.len() <= room {
+                rest
+            } else {
+                // Whole lines that fit; the first line of a job always goes in.
+                match rest[..room].rfind('\n') {
+                    Some(newline) => &rest[..=newline],
+                    None if items.is_empty() => rest.find('\n').map_or(rest, |newline| &rest[..=newline]),
+                    None => break,
+                }
+            };
+            if slice.is_empty() {
+                continue;
+            }
+            bytes += slice.len();
+            entry.running = true;
+            items.push(Item {
+                key,
+                generation: entry.generation,
+                work: Work {
+                    language: entry.language,
+                    text: slice.to_string(),
+                    base: entry.done_to,
+                    lines_before: entry.lines,
+                    resume: entry.resume.clone(),
+                },
+            });
+            if bytes >= BUDGET {
+                break;
+            }
+        }
+        if items.is_empty() {
+            return None;
+        }
+        self.jobs += 1;
+        self.in_flight = Some(self.jobs);
+        Some(Job { id: self.jobs, items })
+    }
+}
+
+impl Entry {
+    /// Whether it is not in the job that is out.
+    fn running_free(&self) -> bool {
+        !self.running
+    }
+}
+
+/// `text` cut to one byte past [`MAX_BYTES`], on a char boundary: the engine
+/// stops at the bound, and a text of any size costs no more to hold.
+fn clip(text: &str) -> &str {
+    if text.len() <= MAX_BYTES + 1 {
+        return text;
+    }
+    let mut end = MAX_BYTES + 1;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brindle_ui::CodeToken;
+
+    fn key(n: u64) -> CodeKey {
+        CodeKey::Message { entry: EntryId(n), start: 0 }
+    }
+
+    /// A job answered by a fake engine: each whole line's first byte is a
+    /// keyword span, the tail's too, and the state is the line count.
+    fn answer(job: Job) -> Finished {
+        let id = job.id;
+        let done = job
+            .items
+            .into_iter()
+            .map(|item| {
+                let mut output = Output { end: item.work.base, lines: item.work.lines_before, tail_end: item.work.base, ..Output::default() };
+                let mut at = 0;
+                while at < item.work.text.len() {
+                    let rest = &item.work.text[at..];
+                    let start = item.work.base + at;
+                    match rest.find('\n') {
+                        Some(newline) => {
+                            output.spans.push((start..start + 1, CodeToken::Keyword));
+                            output.lines += 1;
+                            at += newline + 1;
+                            output.end = item.work.base + at;
+                            output.tail_end = output.end;
+                        }
+                        None => {
+                            output.tail.push((start..start + 1, CodeToken::String));
+                            at = item.work.text.len();
+                            output.tail_end = item.work.base + at;
+                        }
+                    }
+                }
+                (item, output)
+            })
+            .collect();
+        Finished { job: id, done }
+    }
+
+    fn want<'a>(key: CodeKey, text: &'a str) -> Want<'a> {
+        Want { key, language: Language::Rust, text }
+    }
+
+    #[test]
+    fn a_new_key_is_highlighted_by_one_job() {
+        let mut cache = HighlightCache::new();
+        let job = cache.want(&[want(key(1), "fn a() {}\nlet b;\n")]).expect("a job");
+        assert_eq!(job.items.len(), 1);
+        assert_eq!(job.items[0].work.base, 0);
+        assert_eq!(job.items[0].work.text, "fn a() {}\nlet b;\n");
+        assert_eq!(cache.state(&key(1), "fn a() {}\nlet b;\n"), State::Pending);
+        let applied = cache.apply(answer(job));
+        assert!(applied.changed);
+        assert!(applied.next.is_none());
+        let text = "fn a() {}\nlet b;\n";
+        assert_eq!(cache.state(&key(1), text), State::Done);
+        let highlight = cache.get(&key(1), text).expect("a highlight");
+        assert_eq!(highlight.spans(), [(0..1, CodeToken::Keyword), (10..11, CodeToken::Keyword)]);
+        assert_eq!(highlight.text().as_str(), text);
+    }
+
+    #[test]
+    fn a_text_with_nothing_new_asks_for_nothing() {
+        let mut cache = HighlightCache::new();
+        let job = cache.want(&[want(key(1), "a\nb\n")]).unwrap();
+        cache.apply(answer(job));
+        assert!(cache.want(&[want(key(1), "a\nb\n")]).is_none());
+        assert_eq!(cache.state(&key(1), "a\nb\n"), State::Done);
+    }
+
+    #[test]
+    fn a_streaming_text_tokenizes_only_what_is_new_and_the_tail_again() {
+        let mut cache = HighlightCache::new();
+        let job = cache.want(&[want(key(1), "aa\nbb\ncc")]).unwrap();
+        // Two whole lines and a tail, the tail from the start of its line.
+        assert_eq!(job.items[0].work.text, "aa\nbb\ncc");
+        cache.apply(answer(job));
+        let text = "aa\nbb\ncc";
+        assert_eq!(cache.get(&key(1), text).unwrap().spans(), [(0..1, CodeToken::Keyword), (3..4, CodeToken::Keyword), (6..7, CodeToken::String)]);
+        // The tail grows: its line is read again from its start, nothing before it.
+        let job = cache.want(&[want(key(1), "aa\nbb\ncccc")]).unwrap();
+        assert_eq!(job.items[0].work.base, 6);
+        assert_eq!(job.items[0].work.text, "cccc");
+        assert_eq!(job.items[0].work.lines_before, 2);
+        assert!(job.items[0].work.resume.is_none(), "the fake engine gave no state");
+        cache.apply(answer(job));
+        // The tail completes and more arrives: the finished line is saved, the new tail is not.
+        let job = cache.want(&[want(key(1), "aa\nbb\ncccc\ndd")]).unwrap();
+        assert_eq!(job.items[0].work.base, 6);
+        assert_eq!(job.items[0].work.text, "cccc\ndd");
+        let applied = cache.apply(answer(job));
+        assert!(applied.changed);
+        let text = "aa\nbb\ncccc\ndd";
+        let spans = cache.get(&key(1), text).unwrap();
+        assert_eq!(
+            spans.spans(),
+            [(0..1, CodeToken::Keyword), (3..4, CodeToken::Keyword), (6..7, CodeToken::Keyword), (11..12, CodeToken::String)]
+        );
+        // The next growth restarts from the line after `cccc`, not from the start.
+        let job = cache.want(&[want(key(1), "aa\nbb\ncccc\ndd\n")]).unwrap();
+        assert_eq!(job.items[0].work.base, 11);
+        assert_eq!(job.items[0].work.lines_before, 3);
+    }
+
+    #[test]
+    fn a_draw_before_a_job_returns_has_what_there_was() {
+        let mut cache = HighlightCache::new();
+        let job = cache.want(&[want(key(1), "aa\nbb\n")]).unwrap();
+        cache.apply(answer(job));
+        // The text grew; the job isn't done: the old spans over the new text.
+        let _job = cache.want(&[want(key(1), "aa\nbb\ncc\n")]).unwrap();
+        let shown = cache.get(&key(1), "aa\nbb\ncc\n").unwrap();
+        assert_eq!(shown.spans(), [(0..1, CodeToken::Keyword), (3..4, CodeToken::Keyword)]);
+        assert_eq!(shown.text().as_str(), "aa\nbb\ncc\n");
+        assert_eq!(cache.state(&key(1), "aa\nbb\ncc\n"), State::Pending);
+        // Another text than the key's has none.
+        assert!(cache.get(&key(1), "xx\nbb\ncc\n").is_none());
+        assert!(cache.get(&key(2), "aa\n").is_none());
+    }
+
+    #[test]
+    fn a_changed_prefix_starts_the_key_again_and_a_stale_result_is_dropped() {
+        let mut cache = HighlightCache::new();
+        let job = cache.want(&[want(key(1), "aa\nbb\n")]).unwrap();
+        let stale = answer(job);
+        // While the job is out the text is rewritten.
+        assert!(cache.want(&[want(key(1), "zz\nbb\nxx\n")]).is_none(), "one job at a time");
+        let applied = cache.apply(stale);
+        assert!(!applied.changed, "a result for text that is gone changes nothing");
+        // The key starts again from the top, and the job comes back as `next`.
+        let next = applied.next.expect("the rewritten text is next");
+        assert_eq!(next.items[0].work.base, 0);
+        assert_eq!(next.items[0].work.text, "zz\nbb\nxx\n");
+        assert!(cache.get(&key(1), "zz\nbb\nxx\n").is_none());
+        cache.apply(answer(next));
+        assert_eq!(cache.state(&key(1), "zz\nbb\nxx\n"), State::Done);
+        // A new prefix after a result was applied starts the key over as well.
+        let job = cache.want(&[want(key(1), "yy\nbb\nxx\n")]).unwrap();
+        assert_eq!(job.items[0].work.base, 0);
+        assert_eq!(job.items[0].work.lines_before, 0);
+    }
+
+    #[test]
+    fn a_result_for_a_generation_that_moved_on_is_dropped() {
+        let mut cache = HighlightCache::new();
+        let job = cache.want(&[want(key(1), "aa\n")]).unwrap();
+        let stale = answer(job);
+        cache.abandon();
+        // Another language: the key begins a new generation.
+        let job = cache.want(&[Want { key: key(1), language: Language::Python, text: "aa\n" }]).unwrap();
+        assert_eq!(job.items[0].work.language, Language::Python);
+        let applied = cache.apply(stale);
+        assert!(!applied.changed);
+        assert!(applied.next.is_none(), "the job for the new generation is still out");
+        assert_eq!(cache.state(&key(1), "aa\n"), State::Pending);
+        // Its own result is taken.
+        let applied = cache.apply(answer(job));
+        assert!(applied.changed);
+        assert_eq!(cache.state(&key(1), "aa\n"), State::Done);
+    }
+
+    #[test]
+    fn a_text_edited_inside_the_job_is_not_taken() {
+        let mut cache = HighlightCache::new();
+        let job = cache.want(&[want(key(1), "aa\nbb\n")]).unwrap();
+        let result = answer(job);
+        // The prefix before the job's lines is unchanged, but the lines it read are not.
+        cache.want(&[want(key(1), "aa\nxx\n")]);
+        let applied = cache.apply(result);
+        assert!(!applied.changed);
+        let next = applied.next.expect("it is read again");
+        assert_eq!(next.items[0].work.text, "aa\nxx\n");
+    }
+
+    #[test]
+    fn a_job_takes_the_longest_waiting_key_first_within_the_budget() {
+        let mut cache = HighlightCache::new();
+        let big = "x\n".repeat(BUDGET / 2 / 2 + 10);
+        let first = cache.want(&[want(key(1), "one\n")]).unwrap();
+        // Another key arrives while the first job is out; so does a third, a large one.
+        assert!(cache.want(&[want(key(2), &big), want(key(3), "three\n")]).is_none());
+        cache.apply(answer(first));
+        // (`apply` returned it as `next`; ask again through a second apply.)
+        let mut cache = HighlightCache::new();
+        let job = cache.want(&[want(key(2), &big), want(key(3), &big), want(key(4), "four\n")]).unwrap();
+        // Key 2 waited longest and takes the first of the budget; key 3 the rest of it.
+        let keys: Vec<CodeKey> = job.items.iter().map(|item| item.key).collect();
+        assert_eq!(keys.first(), Some(&key(2)));
+        assert!(job.bytes() <= BUDGET + 2, "{} bytes", job.bytes());
+        assert!(job.items.iter().all(|item| item.work.text.ends_with('\n')));
+    }
+
+    #[test]
+    fn a_block_over_the_budget_is_taken_a_slice_of_lines_at_a_time() {
+        let mut cache = HighlightCache::new();
+        let line = format!("{}\n", "y".repeat(99));
+        let text = line.repeat(BUDGET * 3 / 100);
+        let mut job = cache.want(&[want(key(1), &text)]).expect("a job");
+        let mut slices = 0;
+        loop {
+            assert!(job.bytes() <= BUDGET, "{} bytes", job.bytes());
+            assert_eq!(job.items[0].work.base % 100, 0, "a slice starts at a line");
+            slices += 1;
+            let applied = cache.apply(answer(job));
+            match applied.next {
+                Some(next) => job = next,
+                None => break,
+            }
+        }
+        assert!(slices >= 3, "{slices} slices");
+        assert_eq!(cache.state(&key(1), &text), State::Done);
+        assert_eq!(cache.get(&key(1), &text).unwrap().spans().len(), text.len() / 100);
+    }
+
+    #[test]
+    fn a_line_longer_than_the_budget_still_goes_in_alone() {
+        let mut cache = HighlightCache::new();
+        let text = format!("{}\nb\n", "z".repeat(BUDGET + 5));
+        let job = cache.want(&[want(key(1), &text)]).unwrap();
+        assert_eq!(job.items[0].work.text.len(), BUDGET + 6);
+    }
+
+    #[test]
+    fn the_oldest_waiting_key_goes_first() {
+        let mut cache = HighlightCache::new();
+        let big = format!("{}\n", "w".repeat(BUDGET - 1));
+        let first = cache.want(&[want(key(1), "start\n")]).unwrap();
+        assert!(cache.want(&[want(key(2), &big), want(key(3), &big)]).is_none());
+        let applied = cache.apply(answer(first));
+        let job = applied.next.unwrap();
+        // The budget holds one of the two large ones: the first to be wanted.
+        assert_eq!(job.items.len(), 1);
+        assert_eq!(job.items[0].key, key(2));
+        let applied = cache.apply(answer(job));
+        let job = applied.next.unwrap();
+        assert_eq!(job.items[0].key, key(3));
+    }
+
+    #[test]
+    fn retain_forgets_the_rest_and_their_results_are_dropped() {
+        let mut cache = HighlightCache::new();
+        let job = cache.want(&[want(key(1), "a\n"), want(key(2), "b\n")]).unwrap();
+        let result = answer(job);
+        cache.retain(&HashSet::from([key(2)]));
+        assert_eq!(cache.len(), 1);
+        let applied = cache.apply(result);
+        assert!(applied.changed);
+        assert!(cache.get(&key(1), "a\n").is_none());
+        assert!(cache.get(&key(2), "b\n").is_some());
+        cache.retain(&HashSet::new());
+        assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn the_least_recently_drawn_key_goes_first_when_it_is_full() {
+        let text = "k\n".repeat(200);
+        let mut cache = HighlightCache::with_limit(10_000);
+        for n in 1..=3 {
+            let job = cache.want(&[want(key(n), &text)]);
+            if let Some(job) = job {
+                cache.apply(answer(job));
+            }
+        }
+        // Two keys of this size fit in 10 KB; `1` is the oldest and went.
+        for n in 1..=3 {
+            if let Some(job) = cache.want(&[want(key(n), &text)]) {
+                cache.apply(answer(job));
+            }
+        }
+        assert!(cache.bytes() <= 10_000 + 3_000, "{} bytes", cache.bytes());
+        assert!(cache.len() < 3);
+        // Drawing a key keeps it: the oldest by want, drawn last, outlives the newer.
+        let mut cache = HighlightCache::with_limit(20_000);
+        for n in 1..=2 {
+            let job = cache.want(&[want(key(n), &text)]).unwrap();
+            cache.apply(answer(job));
+        }
+        assert!(cache.get(&key(1), &text).is_some());
+        let job = cache.want(&[want(key(3), &text)]).unwrap();
+        cache.apply(answer(job));
+        assert!(cache.get(&key(1), &text).is_some(), "drawn last, so kept");
+        assert!(cache.get(&key(2), &text).is_none(), "drawn least recently, so evicted");
+    }
+
+    #[test]
+    fn a_text_over_the_bound_is_held_to_the_bound() {
+        let mut cache = HighlightCache::new();
+        let text = "q".repeat(MAX_BYTES * 3);
+        cache.want(&[want(key(1), &text)]);
+        assert!(cache.bytes() < MAX_BYTES * 3, "{} bytes", cache.bytes());
+        let multibyte = "\u{1f980}".repeat(MAX_BYTES);
+        cache.want(&[want(key(2), &multibyte)]);
+        assert!(cache.bytes() < MAX_BYTES * 4, "{} bytes", cache.bytes());
+    }
+
+    #[test]
+    fn a_cut_is_final_for_the_text_and_reported() {
+        let mut cache = HighlightCache::new();
+        let job = cache.want(&[want(key(1), "aa\nbb\ncc\n")]).unwrap();
+        let mut result = answer(job);
+        // The engine stopped after the first line.
+        let (item, output) = &mut result.done[0];
+        let _ = item;
+        output.spans.truncate(1);
+        output.end = 3;
+        output.lines = 1;
+        output.tail_end = 3;
+        output.cut = Some(Cut::Lines);
+        output.resume = None;
+        let applied = cache.apply(result);
+        assert!(applied.changed);
+        assert!(applied.next.is_none(), "a cut text has nothing more to do");
+        assert_eq!(cache.state(&key(1), "aa\nbb\ncc\n"), State::Cut(Cut::Lines));
+        assert!(cache.want(&[want(key(1), "aa\nbb\ncc\ndd\n")]).is_none());
+        let shown = cache.get(&key(1), "aa\nbb\ncc\ndd\n").unwrap();
+        assert_eq!(shown.spans(), [(0..1, CodeToken::Keyword)]);
+        // A different start begins again.
+        assert!(cache.want(&[want(key(1), "zz\nbb\n")]).is_some());
+    }
+
+    #[test]
+    fn a_text_with_no_roles_is_done_with_no_highlight() {
+        let mut cache = HighlightCache::new();
+        let job = cache.want(&[want(key(1), "")]);
+        assert!(job.is_none(), "an empty text has nothing to tokenize");
+        assert_eq!(cache.state(&key(1), ""), State::Done);
+        assert!(cache.get(&key(1), "").is_none());
+    }
+
+    /// Run every job the cache has for `wants`, as the zone's entity does:
+    /// one at a time, each applied before the next.
+    fn settle(cache: &mut HighlightCache, grammars: &Grammars, wants: &[Want]) {
+        let mut job = cache.want(wants);
+        while let Some(next) = job {
+            job = cache.apply(next.run(grammars)).next;
+        }
+    }
+
+    /// A text that arrives in pieces ends up coloured as the whole text is,
+    /// whatever the pieces, because the saved state carries over the lines
+    /// that are done and the tail is redone.
+    #[test]
+    fn a_stream_through_the_real_engine_ends_as_the_whole_text_does() {
+        let grammars = Grammars::new();
+        let source = "fn main() {\n    let s = \"a\n  b\";\n    /* c\n d */\n    let n = 42; // e\n}\n";
+        let mut whole = HighlightCache::new();
+        settle(&mut whole, &grammars, &[want(key(1), source)]);
+        let expected = whole.get(&key(1), source).expect("a highlight").spans().to_vec();
+        assert!(expected.len() > 8);
+        for piece in [1, 3, 7, 16, 40] {
+            let mut cache = HighlightCache::new();
+            let mut at = 0;
+            while at < source.len() {
+                at = (at + piece).min(source.len());
+                let text = &source[..at];
+                settle(&mut cache, &grammars, &[want(key(1), text)]);
+                // What is shown in between is the spans so far over the text so far.
+                if let Some(shown) = cache.get(&key(1), text) {
+                    assert_eq!(shown.text().as_str(), text);
+                }
+            }
+            assert_eq!(cache.state(&key(1), source), State::Done, "pieces of {piece}");
+            assert_eq!(cache.get(&key(1), source).expect("a highlight").spans(), expected, "pieces of {piece}");
+        }
+    }
+
+    #[test]
+    fn a_text_over_the_line_bound_is_cut_through_the_real_engine() {
+        let grammars = Grammars::new();
+        let text = format!("let a = 1;\n{}\nlet b = 2;\n", "x".repeat(super::super::engine::MAX_LINE + 1));
+        let mut cache = HighlightCache::new();
+        settle(&mut cache, &grammars, &[want(key(1), &text)]);
+        assert_eq!(cache.state(&key(1), &text), State::Cut(Cut::Line));
+        let shown = cache.get(&key(1), &text).expect("the first line is coloured");
+        assert!(shown.spans().iter().all(|(range, _)| range.end <= 11));
+    }
+
+    #[test]
+    fn the_keys_of_diff_sides_are_distinct() {
+        let side = |hunk, side| CodeKey::Diff { entry: EntryId(1), item: 0, hunk, side };
+        let keys = HashSet::from([side(0, Side::Old), side(0, Side::New), side(1, Side::Old), side(1, Side::New)]);
+        assert_eq!(keys.len(), 4);
+    }
+}
