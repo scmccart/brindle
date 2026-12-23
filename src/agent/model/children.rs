@@ -892,22 +892,34 @@ impl ChatModel {
     /// the conversation shown: its sheet's footer offers Stop (decision
     /// 10).
     pub fn call_task(&self, entry: EntryId) -> Option<String> {
+        self.call_tasks(entry).find(|task| super::sheet::can_stop(task)).map(|task| task.id.clone())
+    }
+
+    /// The tasks whose call is tool entry `entry` of the conversation shown.
+    fn call_tasks(&self, entry: EntryId) -> impl Iterator<Item = &BackgroundTask> {
         let log = self.threads.shown().thread();
-        self.threads
-            .tasks()
-            .iter()
-            .find(|task| task.thread == log && task.call == Some(entry) && super::sheet::can_stop(task))
-            .map(|task| task.id.clone())
+        self.threads.tasks().iter().filter(move |task| task.thread == log && task.call == Some(entry))
+    }
+
+    /// What the sheet of tool entry `entry` of the conversation shown says
+    /// of the background task it started, naming the conversation that owns
+    /// it ([`super::sheet::task_words`]); `None` for a call with no task.
+    pub(super) fn call_task_words(&self, entry: EntryId) -> Option<String> {
+        self.call_tasks(entry).next().map(|task| super::sheet::task_words(task, self.task_owner(task)))
+    }
+
+    /// The conversation that owns `task`, by name: `Main conversation` for
+    /// one whose subagent isn't held.
+    fn task_owner(&self, task: &BackgroundTask) -> &str {
+        task.thread
+            .and_then(|thread| record(self.threads.children(), thread))
+            .map_or(super::background::MAIN_CONVERSATION, |child| child.name.as_str())
     }
 
     /// Task `id`'s own sheet, while the session holds the task.
     pub fn task_sheet(&self, id: &str) -> Option<super::sheet::TaskSheet> {
         let task = self.threads.task(id)?;
-        let owner = task
-            .thread
-            .and_then(|thread| record(self.threads.children(), thread))
-            .map_or(super::background::MAIN_CONVERSATION, |child| child.name.as_str());
-        Some(super::sheet::task_sheet(task, owner))
+        Some(super::sheet::task_sheet(task, self.task_owner(task)))
     }
 }
 
@@ -1204,8 +1216,8 @@ mod tests {
             "--- line conversation=\"Main conversation\" menu tasks=\"1 task\"\n",
             "--- menu conversation\n",
             "--- menu-item conversation 0 \"Main conversation\" checked\n",
-            "--- menu-item conversation 2 \"Explore\" description=\"waiting\" mark=\"Waiting for approval\"\n",
-            "--- menu-item conversation 3 \"code-reviewer\" indent=1 description=\"merged\"\n",
+            "--- menu-item conversation 2 \"Explore\" mark=\"Waiting for approval\"\n",
+            "--- menu-item conversation 3 \"code-reviewer\" indent=1 mark=\"merged\"\n",
             "--- menu tasks\n",
             "--- menu-item tasks 1 \"ping\" description=\"paused · shell\"\n",
         ];

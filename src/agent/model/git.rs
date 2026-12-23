@@ -3,8 +3,9 @@
 //! when the zone asks its host for its directory's git state (on opening,
 //! a directory change and focus; the core reads again by itself after the
 //! agent's tool calls and turns) and keeps what came back; [`GitView::of`]
-//! says what the row and its hover card show, and [`GitView::fit`] which
-//! badges a width keeps. `now` is always passed in (`fcis R2`).
+//! says what the row and its hover card show, and [`fit_line`] what of the
+//! dock's line a width keeps, the badges among it (OpenSpec change
+//! `agents-breadcrumb-menus`). `now` is always passed in (`fcis R2`).
 
 use brindle_remote_protocol::RequestId;
 use brindle_remote_protocol::client::{GitRepo, GitState, Head};
@@ -415,26 +416,6 @@ impl GitView {
             }
         }
     }
-
-    /// Which badges a row `room` wide keeps (decision 7), each badge
-    /// `widths` wide (its gap included), in order: the changed-files mark
-    /// goes first, then the lines, ahead and behind, the worktree and the
-    /// repository's name; the branch (or a muted word) always stays, its
-    /// label cut with an ellipsis when it alone doesn't fit.
-    pub fn fit(&self, widths: &[f32], room: f32) -> Vec<bool> {
-        let mut kept = vec![true; self.badges.len()];
-        let mut total: f32 = widths.iter().take(self.badges.len()).sum();
-        for kind in [BadgeKind::Changed, BadgeKind::Lines, BadgeKind::AheadBehind, BadgeKind::Worktree, BadgeKind::Repo] {
-            if total <= room {
-                break;
-            }
-            if let Some(ix) = self.badges.iter().position(|badge| badge.kind == kind) {
-                kept[ix] = false;
-                total -= widths.get(ix).copied().unwrap_or(0.);
-            }
-        }
-        kept
-    }
 }
 
 /// How much of the directory the line shows (decision 3, steps 6 and 10).
@@ -490,8 +471,7 @@ pub struct LineFit {
 /// Which parts of the dock line a row `room` wide keeps (decision 3), the
 /// steps in order, each taken only while the line is too wide: the git
 /// row's changed-files mark, lines, ahead and behind, worktree and
-/// repository name ([`GitView::fit`]'s order), then the directory is
-/// shortened, `2 tasks` becomes `2`, the branch ends in an ellipsis, the
+/// repository name, then the directory is shortened, `2 tasks` becomes `2`, the branch ends in an ellipsis, the
 /// conversation's label ends in an ellipsis, and the directory goes. The
 /// conversation button and the tasks button never go.
 pub fn fit_line(view: Option<&GitView>, widths: &LineWidths, room: f32) -> LineFit {
@@ -986,27 +966,6 @@ mod tests {
         assert_eq!(repo_name("/srv/app/src", &topless, POSIX), None);
     }
 
-    #[test]
-    fn a_narrow_row_drops_badges_in_order_and_keeps_the_branch() {
-        let mut found = repo("/home/u/src/brindle", "ui");
-        found.worktree = Some(Worktree { name: "fx".into(), path: "/home/u/src/brindle".into(), main: "/srv".into() });
-        let view =
-            GitView::of(&GitShown::Known { state: repo_state(found), at: NOW }, None, "/home/u/src/brindle/ui", POSIX).unwrap();
-        let kinds: Vec<BadgeKind> = view.badges.iter().map(|badge| badge.kind).collect();
-        assert_eq!(
-            kinds,
-            [BadgeKind::Repo, BadgeKind::Branch, BadgeKind::Worktree, BadgeKind::AheadBehind, BadgeKind::Lines, BadgeKind::Changed]
-        );
-        let widths = [10., 10., 10., 10., 10., 10.];
-        assert_eq!(view.fit(&widths, 60.), [true; 6]);
-        assert_eq!(view.fit(&widths, 55.), [true, true, true, true, true, false], "the changed-files mark first");
-        assert_eq!(view.fit(&widths, 45.), [true, true, true, true, false, false], "then the lines");
-        assert_eq!(view.fit(&widths, 35.), [true, true, true, false, false, false], "then ahead and behind");
-        assert_eq!(view.fit(&widths, 25.), [true, true, false, false, false, false], "then the worktree");
-        assert_eq!(view.fit(&widths, 15.), [false, true, false, false, false, false], "then the name");
-        assert_eq!(view.fit(&widths, 2.), [false, true, false, false, false, false], "never the branch");
-    }
-
     /// A row of six badges and the line's other parts, each 10 wide, a join
     /// of 2 between breadcrumb items and a gap of 4 before the git row.
     fn line_view() -> GitView {
@@ -1036,6 +995,10 @@ mod tests {
     #[test]
     fn the_line_gives_up_its_parts_in_the_designs_order() {
         let (view, widths) = (line_view(), line_widths());
+        assert_eq!(
+            view.badges.iter().map(|badge| badge.kind).collect::<Vec<_>>(),
+            [BadgeKind::Repo, BadgeKind::Branch, BadgeKind::Worktree, BadgeKind::AheadBehind, BadgeKind::Lines, BadgeKind::Changed]
+        );
         // 40 + 60 + 30 + two joins (4) + gap 4 + 60 of badges.
         let fit = |room: f32| fit_line(Some(&view), &widths, room);
         let kept = |fit: &LineFit| fit.git.iter().filter(|kept| **kept).count();

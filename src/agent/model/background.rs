@@ -173,9 +173,10 @@ pub fn dock_line(
 
 /// The conversation menu (decision 2): `Main conversation`, then under
 /// `Subagents` each subagent below its parent in the order they started,
-/// indented by depth, each with its state, the shown one checked. A
-/// conversation not shown that holds a pending request says `Waiting for
-/// approval` (`main_waits` for the main one, `waiting` for the subagents).
+/// indented by depth, each with its state at the row's end, the shown one
+/// checked. A conversation not shown that holds a pending request says
+/// `Waiting for approval` there instead, so a row says one thing
+/// (`main_waits` for the main one, `waiting` for the subagents).
 pub fn conversation_menu(children: &[Child], shown: Shown, main_waits: bool, waiting: &[ThreadId]) -> Vec<MenuEntry> {
     let mut main = MenuItem::new(MAIN_CONVERSATION).key(BackgroundChoice::Conversation(Shown::Main).key()).checked(shown == Shown::Main);
     if main_waits && shown != Shown::Main {
@@ -188,14 +189,12 @@ pub fn conversation_menu(children: &[Child], shown: Shown, main_waits: bool, wai
     rows.push(MenuEntry::Label(SUBAGENTS.into()));
     for (child, depth) in tree(children) {
         let own = Shown::Child(child.thread);
-        let mut item = MenuItem::new(child.name.clone())
+        let state = if waiting.contains(&child.thread) && shown != own { WAITING_MARK } else { child_state_word(&child.state) };
+        let item = MenuItem::new(child.name.clone())
             .key(BackgroundChoice::Conversation(own).key())
-            .description(child_state_word(&child.state).to_string())
+            .mark(state.to_string())
             .indent(depth)
             .checked(shown == own);
-        if waiting.contains(&child.thread) && shown != own {
-            item = item.mark(WAITING_MARK);
-        }
         rows.push(MenuEntry::Item(item));
     }
     rows
@@ -288,6 +287,19 @@ pub fn short_dir(label: &str) -> String {
     }
 }
 
+/// The tooltip over the line's conversation item, holding what the width
+/// took from it and from the directory before it: the conversation's whole
+/// `name` once its label is `cut`, after the directory's full path once the
+/// directory is `gone` from the line (its own tooltip went with it). `None`
+/// while the line says both itself.
+pub fn conversation_tip(name: &str, cut: bool, gone: Option<&str>) -> Option<String> {
+    match (gone, cut) {
+        (Some(path), true | false) => Some(format!("{path} › {name}")),
+        (None, true) => Some(name.to_string()),
+        (None, false) => None,
+    }
+}
+
 /// `text` cut to the longest prefix, in characters, that with an ellipsis
 /// after it `fits` (decision 3, steps 8 and 9): the text itself while it
 /// fits, and the ellipsis alone when no prefix does. `fits` is asked of
@@ -328,6 +340,16 @@ mod tests {
         assert_eq!(short_dir("~"), "~");
         assert_eq!(short_dir("/"), "/");
         assert_eq!(short_dir("api"), "api");
+    }
+
+    /// What the width took is in the tooltip: the whole name of a cut one,
+    /// the path of a directory that went, and nothing while both show.
+    #[test]
+    fn the_conversations_tooltip_holds_what_the_width_took() {
+        assert_eq!(conversation_tip("Explore the code", false, None), None);
+        assert_eq!(conversation_tip("Explore the code", true, None).as_deref(), Some("Explore the code"));
+        assert_eq!(conversation_tip("Explore the code", true, Some("/w/api")).as_deref(), Some("/w/api › Explore the code"));
+        assert_eq!(conversation_tip("Plan", false, Some("/w/api")).as_deref(), Some("/w/api › Plan"), "the path has nowhere else");
     }
 
     /// A label is cut at a character with an ellipsis, as far as it fits,
@@ -472,15 +494,15 @@ mod tests {
             [
                 "Main conversation *",
                 "[Subagents]",
-                "Explore (running)",
-                "  code-reviewer (running)",
-                "    linter (running)",
-                "Plan (completed)",
+                "Explore !running",
+                "  code-reviewer !running",
+                "    linter !running",
+                "Plan !completed",
             ]
         );
         let shown = lines(&conversation_menu(&children, Shown::Child(ThreadId(3)), false, &[]));
         assert_eq!(shown[0], "Main conversation");
-        assert_eq!(shown[3], "  code-reviewer (running) *");
+        assert_eq!(shown[3], "  code-reviewer * !running");
     }
 
     /// Sixty-four subagents, each started by the one before, are 64 rows:
@@ -496,18 +518,21 @@ mod tests {
         assert_eq!(items[64].indent, 63);
     }
 
-    /// A conversation not shown that waits says so; the shown one doesn't,
-    /// the main conversation included.
+    /// A conversation not shown that waits says so, in place of its state:
+    /// each row says one thing. The shown one keeps its state, and the main
+    /// conversation, which has none, says nothing.
     #[test]
     fn a_waiting_conversation_not_shown_is_marked() {
         let children = [child(1, None, "Explore", ChildState::Blocked), running(2, "Plan")];
         let waiting = waiting_threads(&children, &[]);
         assert_eq!(waiting, [ThreadId(1)]);
         let main = lines(&conversation_menu(&children, Shown::Main, false, &waiting));
-        assert_eq!(main[2], "Explore (waiting) !Waiting for approval");
+        assert_eq!(main, ["Main conversation *", "[Subagents]", "Explore !Waiting for approval", "Plan !running"]);
         let explore = lines(&conversation_menu(&children, Shown::Child(ThreadId(1)), true, &waiting));
         assert_eq!(explore[0], "Main conversation !Waiting for approval");
-        assert_eq!(explore[2], "Explore (waiting) *", "the shown one isn't marked");
+        assert_eq!(explore[2], "Explore * !waiting", "the shown one keeps its state");
+        let shown_main = lines(&conversation_menu(&children, Shown::Main, true, &waiting));
+        assert_eq!(shown_main[0], "Main conversation *", "its requests are on screen");
     }
 
     /// A request in the main conversation names its subagent, whatever its

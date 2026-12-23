@@ -93,6 +93,16 @@ pub fn task_sheet(task: &BackgroundTask, owner: &str) -> TaskSheet {
     TaskSheet { title: task.name.clone(), rows, stop: can_stop(task) }
 }
 
+/// What the sheet of `task`'s own tool call says of the task under the
+/// call's title (OpenSpec change `agents-breadcrumb-menus`): its kind, its
+/// state, and the conversation `owner` that started it, as [`task_sheet`]
+/// names it: `Shell, running, started by Explore`.
+pub fn task_words(task: &BackgroundTask, owner: &str) -> String {
+    let mut kind = task.kind.name().chars();
+    let kind: String = kind.next().map(|first| first.to_uppercase().chain(kind).collect()).unwrap_or_default();
+    format!("{kind}, {}, started by {owner}", task.state.name())
+}
+
 /// Which way Previous and Next Tool Call step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -248,6 +258,7 @@ mod tests {
             state: TaskState::Running,
             stoppable: true,
         };
+        assert_eq!(task_words(&task, "Explore"), "Workflow, running, started by Explore", "in its call's sheet");
         let sheet = task_sheet(&task, "Explore");
         assert_eq!(sheet.title, "nightly");
         let rows = |sheet: &TaskSheet| sheet.rows.iter().map(|(label, text)| format!("{label}: {text}")).collect::<Vec<_>>();

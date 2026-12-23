@@ -143,7 +143,7 @@ pub fn subagent_open(ctx: &Ctx) -> Result<Outcome> {
         .wait_for_dump("--- shown thread=1 name=\"Explore\"")
         .wait_for_dump("agent \"Found three files.\"")
         .wait_for_dump("--- focus agent stop=conversation")
-        .wait_for_dump("menu-item conversation 2 \"Explore\" description=\"running\" checked")
+        .wait_for_dump("menu-item conversation 2 \"Explore\" checked mark=\"running\"")
         .action("agent_back_to_main")
         .dump_when("--- shown main")
         .dump_when("--- focus agent stop=prompt")
@@ -208,7 +208,7 @@ pub fn subagent_attention(ctx: &Ctx) -> Result<Outcome> {
         .no_git_row()
         .first_prompt("go")
         .wait_for("child thread=1 parent=main name=\"Runner\" state=blocked")
-        .wait_for("menu-item conversation 2 \"Runner\" description=\"waiting\" mark=\"Waiting for approval\"")
+        .wait_for("menu-item conversation 2 \"Runner\" mark=\"Waiting for approval\"")
         .click_element("breadcrumb-conversation")
         .wait_for_dump("hit breadcrumb-conversation-item:2 ")
         .click_element("breadcrumb-conversation-item:2")
@@ -227,7 +227,7 @@ pub fn subagent_attention(ctx: &Ctx) -> Result<Outcome> {
         out.dump.agent
     );
     let row = lines(&out, "menu-item conversation 2 ");
-    ensure!(row == ["\"Runner\" description=\"running\" checked"], "the row shown, no longer marked: {row:?}");
+    ensure!(row == ["\"Runner\" checked mark=\"running\""], "the row shown, its state again: {row:?}");
     answered_once(&received)?;
     Ok(Outcome::Pass)
 }

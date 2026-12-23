@@ -537,8 +537,8 @@ fn a_pushed_state_changes_the_row_and_an_idle_zone_asks_nothing() {
 /// `agents-breadcrumb-menus` 5.2 (design decisions 1 and 3): the dock's
 /// line stays one row at 320, 560, and 1200 px with a long path, a long
 /// branch, a long and a right-to-left subagent name, and tasks; its two
-/// buttons are drawn at every width, and the conversation button's end
-/// doesn't move when the git badges come.
+/// buttons are drawn at every width, and the line's top and height stay as
+/// they were when the git badges come (what is on it may move sideways).
 #[test]
 fn the_line_stays_one_row_at_any_width() {
     use super::background::{child_named, task};

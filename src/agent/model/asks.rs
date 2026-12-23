@@ -217,6 +217,17 @@ fn copies(call: &Entry) -> Vec<(usize, String)> {
     }
 }
 
+/// How many of `now`'s rows were rendered since `before` was drawn: a row
+/// kept as it was shares its rendered detail with the one before.
+#[cfg(test)]
+pub(super) fn rendered(before: &[AskRow], now: &[AskRow]) -> usize {
+    let detail = |row: &AskRow| match &row.block.body {
+        BlockBody::Permission { detail, .. } => detail.clone(),
+        other => panic!("{other:?}"),
+    };
+    now.iter().filter(|row| !before.iter().any(|old| Arc::ptr_eq(&detail(old), &detail(row)))).count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,15 +378,4 @@ mod tests {
         assert_eq!(rendered(&now, &named), 1);
         assert!(permission(&named[2]).0.starts_with("Plan asks"), "{:?}", permission(&named[2]));
     }
-}
-
-/// How many of `now`'s rows were rendered since `before` was drawn: a row
-/// kept as it was shares its rendered detail with the one before.
-#[cfg(test)]
-pub(super) fn rendered(before: &[AskRow], now: &[AskRow]) -> usize {
-    let detail = |row: &AskRow| match &row.block.body {
-        BlockBody::Permission { detail, .. } => detail.clone(),
-        other => panic!("{other:?}"),
-    };
-    now.iter().filter(|row| !before.iter().any(|old| Arc::ptr_eq(&detail(old), &detail(row)))).count()
 }

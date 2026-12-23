@@ -812,12 +812,24 @@ struct LineKept {
 
 /// What the line's trigger buttons read, as the model gave them: the
 /// conversation button's words and badge, the tasks button's words, and
-/// how the width cuts them.
+/// the directory's full path, which the conversation's tooltip takes over
+/// once the width leaves the directory no room.
 #[derive(Clone, Debug, Default)]
 struct CrumbWords {
     conversation: SharedString,
     waiting: bool,
     tasks: Option<(SharedString, SharedString)>,
+    path: Option<SharedString>,
+}
+
+impl CrumbWords {
+    /// The conversation item's tooltip on the line `kept` leaves
+    /// ([`model::conversation_tip`]).
+    fn conversation_tip(&self, kept: Option<&LineKept>) -> Option<SharedString> {
+        let kept = kept?;
+        let gone = self.path.as_ref().filter(|_| kept.fit.dir == DirFit::Gone);
+        model::conversation_tip(&self.conversation, kept.conversation.is_some(), gone.map(SharedString::as_ref)).map(SharedString::from)
+    }
 }
 
 /// How wide a git row badge reading `label` takes in the row (OpenSpec
@@ -1130,24 +1142,29 @@ impl AgentView {
             cx.new(|_| {
                 DropdownMenu::new(
                     move |trigger: &DropdownTrigger, _: &mut Window, _: &mut App| {
-                        let words = words.borrow();
+                        let (words, kept) = (words.borrow(), kept.borrow());
                         let label = kept
-                            .borrow()
                             .as_ref()
                             .and_then(|kept| kept.conversation.clone())
                             .unwrap_or_else(|| words.conversation.clone());
+                        // The whole name whatever the width cuts, with the
+                        // badge's word (gap G26) and what waits.
+                        let name = match words.waiting {
+                            true => format!("{}, {WAITING_BADGE} for approval in another conversation", words.conversation).into(),
+                            false => words.conversation.clone(),
+                        };
                         let mut button = Button::new("agent-crumb-conversation", label)
                             .dropdown(trigger)
                             .trailing_icon(Icon::ChevronDown)
                             .variant(ButtonVariant::Ghost)
                             .size(ButtonSize::Sm)
-                            .focus(&handle);
-                        // The badge's word is in the name (gap G26), with
-                        // what waits.
-                        if words.waiting {
-                            button = button.name(format!("{}, {WAITING_BADGE} for approval in another conversation", words.conversation));
+                            .focus(&handle)
+                            .name(name);
+                        // None over its own open menu.
+                        if let Some(tip) = words.conversation_tip(kept.as_ref()).filter(|_| !trigger.open) {
+                            button = button.tooltip_for(tip, None);
                         }
-                        button.hit_target(hit_name(AgentHit::ConversationMenu))
+                        button.hit_target(hit_name(AgentStop::ConversationMenu))
                     },
                     Vec::<MenuEntry>::new(),
                 )
@@ -1162,14 +1179,20 @@ impl AgentView {
                         let words = words.borrow();
                         let short = kept.borrow().as_ref().is_some_and(|kept| kept.fit.tasks_short);
                         let (full, narrow) = words.tasks.clone().unwrap_or_default();
-                        Button::new("agent-crumb-tasks", if short { narrow } else { full.clone() })
+                        // `2` for `2 tasks`: the words are its tooltip.
+                        let tip = (short && narrow != full && !trigger.open).then(|| full.clone());
+                        let button = Button::new("agent-crumb-tasks", if short { narrow } else { full.clone() })
                             .dropdown(trigger)
                             .trailing_icon(Icon::ChevronDown)
                             .variant(ButtonVariant::Ghost)
                             .size(ButtonSize::Sm)
                             .focus(&handle)
-                            .name(full)
-                            .hit_target(hit_name(AgentHit::TasksMenu))
+                            .name(full);
+                        match tip {
+                            Some(tip) => button.tooltip_for(tip, None),
+                            None => button,
+                        }
+                        .hit_target(hit_name(AgentStop::TasksMenu))
                     },
                     Vec::<MenuEntry>::new(),
                 )
@@ -1368,8 +1391,9 @@ impl AgentView {
     /// The zone's stop with keyboard focus, for the dump's focus line
     /// (`agent stop=…`): `prompt`, `continue`, `queued:remove`,
     /// `queued:send-now`, `queued:send-again`, `queued:discard`,
-    /// `permission:<entry>:<option>`, `failure:<entry>:<action>` or
-    /// `stop`. The words are
+    /// `permission:<entry>:<option>`, `ask:<thread>:<entry>:<option>`,
+    /// `failure:<entry>:<action>`, `breadcrumb-conversation`,
+    /// `breadcrumb-tasks`, `git` or `stop`. The words are
     /// [`AgentStop`]'s, which the pointer steps name the stops by, so the
     /// focus line and the names are one vocabulary.
     pub fn focused_stop(&self, window: &Window, cx: &App) -> Option<String> {
@@ -1419,8 +1443,17 @@ impl AgentView {
         if self.cancel_login.is_focused(window) {
             return Some(AgentStop::LoginCancel);
         }
+        if self.conversation_button.is_focused(window) {
+            return Some(AgentStop::ConversationMenu);
+        }
+        if self.tasks_button.is_focused(window) {
+            return Some(AgentStop::TasksMenu);
+        }
         if self.git_focus.is_focused(window) {
             return Some(AgentStop::Git);
+        }
+        if let Some(((thread, entry, option), _)) = self.asks.iter().find(|(_, handle)| handle.is_focused(window)) {
+            return Some(AgentStop::Ask(thread.0, entry.0, option.to_string()));
         }
         if let Some(((entry, action), _)) = self.failures.iter().find(|(_, handle)| handle.is_focused(window)) {
             return Some(AgentStop::Failure(entry.0, failure_word(*action)));
@@ -2382,6 +2415,12 @@ impl AgentView {
         if let (Some((_, full)), true) = (&dir, conversation_at > 0) {
             trail = trail.tooltip(0, full.clone());
         }
+        // What the width takes from a conversation that is no button (its
+        // button has a tooltip of its own).
+        let tip = self.crumb_words.borrow().conversation_tip(kept.as_ref()).filter(|_| !dock.conversation.menu);
+        if let Some(tip) = tip {
+            trail = trail.tooltip(conversation_at, tip);
+        }
         if dock.conversation.waiting {
             trail = trail.badge(conversation_at, Badge::destructive(WAITING_BADGE));
         }
@@ -2492,6 +2531,7 @@ impl AgentView {
             conversation: line.conversation.label.clone().into(),
             waiting: line.conversation.waiting,
             tasks: line.tasks.as_ref().map(|tasks| (tasks.words.clone().into(), tasks.short.clone().into())),
+            path: self.crumb_root.as_ref().map(|(_, full)| full.clone()),
         };
         self.tasks_shown = line.tasks.is_some();
         self.conversation_menu_shown = line.conversation.menu;

@@ -177,8 +177,14 @@ pub enum AgentStop {
     Ask(u32, u64, String),
     /// `failure:N:ACTION`: entry N's failure alert's action.
     Failure(u64, FailureWord),
-    /// `git`: the git row's trigger below the breadcrumb row (OpenSpec
-    /// change `agents-git-status`).
+    /// `breadcrumb-conversation`: the dock line's conversation button, which
+    /// opens the conversation menu (OpenSpec change
+    /// `agents-breadcrumb-menus`).
+    ConversationMenu,
+    /// `breadcrumb-tasks`: the line's tasks button.
+    TasksMenu,
+    /// `git`: the git badges at the end of the dock's line (OpenSpec change
+    /// `agents-git-status`).
     Git,
     /// `sheet`: the open sheet's panel.
     Sheet,
@@ -302,6 +308,8 @@ impl fmt::Display for AgentStop {
             AgentStop::Permission(entry, option) => write!(f, "permission:{}:{option}", entry),
             AgentStop::Ask(thread, entry, option) => write!(f, "ask:{thread}:{entry}:{option}"),
             AgentStop::Failure(entry, action) => write!(f, "failure:{}:{}", entry, action.word()),
+            AgentStop::ConversationMenu => f.write_str("breadcrumb-conversation"),
+            AgentStop::TasksMenu => f.write_str("breadcrumb-tasks"),
             AgentStop::Git => f.write_str("git"),
             AgentStop::Sheet => f.write_str("sheet"),
             AgentStop::SheetClose => f.write_str("sheet:close"),
@@ -368,14 +376,10 @@ pub enum AgentHit {
     /// `option:ID`: the prompt input's option button, ID as the
     /// `--- option id=` lines print it.
     Option(String),
-    /// `breadcrumb-conversation`: the line's conversation button (OpenSpec
-    /// change `agents-breadcrumb-menus`).
-    ConversationMenu,
     /// `breadcrumb-conversation-item:N`: the open conversation menu's
-    /// entry N, labels and separators counted.
+    /// entry N, labels and separators counted (OpenSpec change
+    /// `agents-breadcrumb-menus`).
     ConversationItem(usize),
-    /// `breadcrumb-tasks`: the line's tasks button.
-    TasksMenu,
     /// `breadcrumb-tasks-item:N`: the open tasks menu's entry N.
     TasksItem(usize),
 }
@@ -403,9 +407,7 @@ impl fmt::Display for AgentHit {
             AgentHit::PromptAdd => f.write_str("prompt-add"),
             AgentHit::Submit => f.write_str("submit"),
             AgentHit::Option(id) => write!(f, "option:{id}"),
-            AgentHit::ConversationMenu => f.write_str("breadcrumb-conversation"),
             AgentHit::ConversationItem(n) => write!(f, "breadcrumb-conversation-item:{n}"),
-            AgentHit::TasksMenu => f.write_str("breadcrumb-tasks"),
             AgentHit::TasksItem(n) => write!(f, "breadcrumb-tasks-item:{n}"),
         }
     }
@@ -654,9 +656,9 @@ impl FromStr for HitName {
             "submit" => none(agent(AgentHit::Submit)),
             "option" => Ok(agent(AgentHit::Option(text_arg("an id")?))),
             "conversation" => none(stop(AgentStop::Conversation)),
-            "breadcrumb-conversation" => none(agent(AgentHit::ConversationMenu)),
+            "breadcrumb-conversation" => none(stop(AgentStop::ConversationMenu)),
             "breadcrumb-conversation-item" => Ok(agent(AgentHit::ConversationItem(number(with("n")?)?))),
-            "breadcrumb-tasks" => none(agent(AgentHit::TasksMenu)),
+            "breadcrumb-tasks" => none(stop(AgentStop::TasksMenu)),
             "breadcrumb-tasks-item" => Ok(agent(AgentHit::TasksItem(number(with("n")?)?))),
             "ask" => {
                 let mut parts = with("t:n:option")?.splitn(3, ':');
@@ -1120,9 +1122,9 @@ mod tests {
             (stop(AgentStop::SheetStop), "sheet:stop"),
             (stop(AgentStop::SheetCopy), "sheet:copy"),
             (stop(AgentStop::Conversation), "conversation"),
-            (agent(AgentHit::ConversationMenu), "breadcrumb-conversation"),
+            (stop(AgentStop::ConversationMenu), "breadcrumb-conversation"),
             (agent(AgentHit::ConversationItem(3)), "breadcrumb-conversation-item:3"),
-            (agent(AgentHit::TasksMenu), "breadcrumb-tasks"),
+            (stop(AgentStop::TasksMenu), "breadcrumb-tasks"),
             (agent(AgentHit::TasksItem(2)), "breadcrumb-tasks-item:2"),
             (stop(AgentStop::Ask(2, 4, "allow-once".into())), "ask:2:4:allow-once"),
             (HitName::ConfirmCancel, "confirm:cancel"),

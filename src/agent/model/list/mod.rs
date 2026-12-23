@@ -503,9 +503,10 @@ impl ChatModel {
         self.shown_list().tool_copy_text(entry, item)
     }
 
-    /// Tool entry `entry`'s sheet.
+    /// Tool entry `entry`'s sheet; a background task's call says so, naming
+    /// the conversation that started it.
     pub fn tool_sheet(&self, entry: EntryId) -> Option<ToolSheet> {
-        self.shown_list().tool_sheet(entry)
+        self.shown_list().tool_sheet(entry, self.call_task_words(entry))
     }
 
     /// Commentary `entry`'s whole text, for its sheet.

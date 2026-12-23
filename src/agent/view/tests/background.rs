@@ -577,6 +577,25 @@ fn the_lines_buttons_are_stops_before_the_git_row() {
     assert!(!stops.contains(&tasks_stop) && stops.contains(&conversation), "{stops:?}");
 }
 
+/// The focus line names a subagent's request's buttons and the line's two,
+/// as a pointer step presses them, wherever tab goes.
+#[test]
+fn the_focus_line_names_the_requests_and_the_lines_buttons() {
+    let mut f = asking((800., 600.), 0, &["npm test"]);
+    f.feed(&[Event::Task { task: task("t1", None, TaskState::Running) }]);
+    f.focus_prompt();
+    let mut names = Vec::new();
+    for _ in 0..5 {
+        f.cx.simulate_keystrokes("tab");
+        let view = f.view.clone();
+        names.push(f.cx.update(|window, cx| view.read(cx).focused_stop(window, cx)).unwrap_or_default());
+    }
+    assert_eq!(names, ["ask:1:3:reject-once", "ask:1:3:allow-once", "breadcrumb-conversation", "breadcrumb-tasks", "prompt"]);
+    for name in &names[..4] {
+        f.hit_or_panic(name);
+    }
+}
+
 /// The conversation button opens its menu with enter, a choice with enter
 /// shows the subagent, escape closes it with focus back on the button, and
 /// typing a name's first letters highlights it.
@@ -696,6 +715,32 @@ fn a_task_of_another_subagent_shows_its_owner_and_opens_its_sheet() {
     // Its lines: the owner, the kind, the state and the description.
     let lines = f.view.read_with(f.cx, |view, cx| view.sheet_scroller.read(cx).item_count());
     assert_eq!(lines, 4);
+}
+
+/// The sheet of a task that has a tool call names the conversation that owns
+/// it too, under the call's title: a subagent's name, or `Main
+/// conversation`; a call that started no task says nothing of one.
+#[test]
+fn a_tasks_call_sheet_names_the_conversation_that_owns_it() {
+    let described = |f: &mut Fixture| {
+        assert!(f.cx.debug_bounds("ui-sheet-description").is_some(), "the description is drawn");
+        f.view.read_with(f.cx, |view, _| view.sheet_head.clone()).and_then(|head| head.description).map(|text| text.to_string())
+    };
+    let mut f = Fixture::new();
+    subagent_shown(&mut f, "main text", ["sub one", "sub two"]);
+    let watching = added(3, call("call_w", "npm run watch", ToolStatus::InProgress)).to_value();
+    f.zone.sink.thread_transcript(ThreadId(1), vec![watching]).unwrap();
+    let theirs = BackgroundTask { thread: Some(ThreadId(1)), ..task("t1", Some(3), TaskState::Running) };
+    f.feed(&[Event::Task { task: theirs }, Event::Task { task: task("t2", Some(2), TaskState::Completed) }]);
+    f.cx.run_until_parked();
+    for (item, words) in [(4, "Shell, running, started by explorer 1"), (1, "Shell, completed, started by Main conversation")] {
+        f.press("breadcrumb-tasks");
+        f.press(&format!("breadcrumb-tasks-item:{item}"));
+        f.cx.run_until_parked();
+        assert_eq!(described(&mut f).as_deref(), Some(words));
+        f.cx.simulate_keystrokes("escape");
+        f.settle();
+    }
 }
 
 /// 5.4: an answer for a request the zone no longer holds (settled, or one

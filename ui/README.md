@@ -1944,7 +1944,8 @@ the additions listed for it.
 - `MenuItem::mark` (G21): muted words at a menu item's end in
   `DropdownMenuShortcut`'s place and look, the highlight's foreground
   while highlighted (a recommended model or effort's `Recommended`,
-  `agents-air-extensions`).
+  `agents-air-extensions`; a subagent's state in the conversation menu,
+  `agents-breadcrumb-menus`).
 - `ChainOfThought::waiting` (agents-tool-steps): a run held on the
   person's answer, drawn with `circle-dot` and no motion.
 - `FooterTone::Destructive` (G22): a footer select's value

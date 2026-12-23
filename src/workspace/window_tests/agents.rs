@@ -3954,6 +3954,8 @@ fn hit_kind(name: &crate::pointer_hook::HitName) -> &'static str {
                 AgentStop::Permission(..) => "permission",
                 AgentStop::Ask(..) => "ask",
                 AgentStop::Failure(..) => "failure",
+                AgentStop::ConversationMenu => "breadcrumb-conversation",
+                AgentStop::TasksMenu => "breadcrumb-tasks",
                 AgentStop::Git => "git",
                 AgentStop::Sheet => "sheet",
                 AgentStop::SheetClose => "sheet:close",
@@ -3984,9 +3986,7 @@ fn hit_kind(name: &crate::pointer_hook::HitName) -> &'static str {
             AgentHit::PromptAdd => "prompt-add",
             AgentHit::Submit => "submit",
             AgentHit::Option(_) => "option",
-            AgentHit::ConversationMenu => "breadcrumb-conversation",
             AgentHit::ConversationItem(_) => "breadcrumb-conversation-item",
-            AgentHit::TasksMenu => "breadcrumb-tasks",
             AgentHit::TasksItem(_) => "breadcrumb-tasks-item",
         },
     }
