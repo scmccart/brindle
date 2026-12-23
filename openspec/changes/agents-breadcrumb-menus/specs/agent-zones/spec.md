@@ -221,6 +221,13 @@ While a zone shows a subagent's conversation, the prompt input SHALL be hidden, 
 - **WHEN** subagent `Explore`'s conversation is shown and holds a pending permission request
 - **THEN** the request's options show in its place in the conversation, and choosing one answers it
 
+### Requirement: A subagent no call is linked to
+A subagent no call is linked to SHALL have no line in its parent's conversation, and SHALL be reached from the conversation menu and Next Subagent.
+
+#### Scenario: A subagent no call is linked to
+- **WHEN** subagent `Explore` runs and no call in the main conversation is linked to it
+- **THEN** the main conversation has no line for it, and the conversation menu lists it
+
 ### Requirement: A background task's sheet
 Opening a task SHALL show the conversation that owns it. With a tool call it SHALL open that call's sheet; without one, a sheet with its name, kind, state, description, summary and output file. Both sheets SHALL end in a `Stop` button while the task runs or is paused and can be stopped, which asks the server to stop it; a refusal SHALL show on the zone's notice line.
 
@@ -229,11 +236,11 @@ Opening a task SHALL show the conversation that owns it. With a tool call it SHA
 - **THEN** the server is asked to stop `ping`, and once it has, the sheet shows no `Stop`
 
 ### Requirement: The dump names the shown conversation and the background work
-The zone's dump SHALL say which conversation is shown while the session holds a subagent, list each subagent, background task and the goal with their facts, each subagent's request the main conversation shows, and the breadcrumb's open menu's items, then print the shown conversation's entries. A session with no subagent, task or goal SHALL add none of these lines.
+The zone's dump SHALL say which conversation is shown while the session holds a subagent, list each subagent, background task and the goal with their facts, each subagent's request the main conversation shows, and the items of the breadcrumb's two menus, open or not, then print the shown conversation's entries. A session with no subagent, task or goal SHALL add none of these lines.
 
 #### Scenario: No background work
 - **WHEN** the session has never had a subagent, a background task or a goal, and the dump is taken
-- **THEN** it holds no `--- shown`, `--- child`, `--- task`, `--- goal` or `--- background` line
+- **THEN** it holds no `--- shown`, `--- child`, `--- task`, `--- goal`, `--- line` or `--- menu-item` line
 
 #### Scenario: A subagent shown
 - **WHEN** the zone shows subagent 1, `Explore`, running, and the dump is taken

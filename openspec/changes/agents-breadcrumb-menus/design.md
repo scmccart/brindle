@@ -103,7 +103,7 @@ Entries in a log are numbered from 1 without gaps, so when no earlier entry is l
 
 - Its lines and this menu both show a subagent's conversation; neither replaces the other. Its `waiting for approval` on a start line stays right.
 - Its "A gone log" scenario and `LOG_DROPPED` have no case left. Whichever change lands second removes them.
-- It modifies "A subagent no call is linked to", "A subagent is linked to the call that started it", and "A subagent's state"; this change leaves all three alone. The first two say "the background-work menu", which is the conversation menu from here on.
+- It modifies "A subagent no call is linked to", "A subagent is linked to the call that started it", and "A subagent's state". The first two named "the background-work menu"; this change says "the conversation menu" in both, and in that change's own deltas, and otherwise leaves all three alone.
 - Both move `LARGEST_CHECKPOINT`; the second recomputes it.
 
 ### 9. Restarts, crashes, and upgrades

@@ -106,6 +106,19 @@ While the agent is ready and a subagent is blocked on a permission request, the 
 - **WHEN** the agent exits while its subagent waits on a permission request
 - **THEN** the session's activity is `error`
 
+## MODIFIED Requirements
+
+### Requirement: A subagent is linked to the call that started it
+The server SHALL link a subagent to the tool call that started it, in its parent's log, only from what the agent sent: the first of the subagent's updates naming as its parent tool use a call its parent's log holds. When none does, the subagent SHALL stay unlinked, reachable from the conversation menu alone.
+
+#### Scenario: Linked by its parent tool use
+- **WHEN** the main log holds tool calls `call_a` and `call_b`, and subagent `child-1`'s first tool call carries `_meta.claudeCode.parentToolUseId` `call_b`
+- **THEN** `child-1` is linked to `call_b`
+
+#### Scenario: A call the log doesn't hold
+- **WHEN** subagent `child-1`'s tool calls carry `_meta.claudeCode.parentToolUseId` `toolu_9`, a call the agent never reported
+- **THEN** the subagent is unlinked
+
 ## REMOVED Requirements
 
 ### Requirement: Subagent conversations are bounded

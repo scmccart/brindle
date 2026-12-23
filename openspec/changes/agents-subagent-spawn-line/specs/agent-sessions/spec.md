@@ -135,7 +135,7 @@ A subagent SHALL be running from its announcement (again when resumed), blocked 
 - **THEN** `child-1` is ended, completed, and its log's turn has ended
 
 ### Requirement: A subagent is linked to the call that started it
-The server SHALL link a subagent to the tool call that started it, in its parent's log, only from what the agent sent: the first of the subagent's updates naming as its parent tool use a call its parent's log holds. When none does, the subagent SHALL stay unlinked, reachable from its subagent entry's line, the background-work menu and Next Subagent.
+The server SHALL link a subagent to the tool call that started it, in its parent's log, only from what the agent sent: the first of the subagent's updates naming as its parent tool use a call its parent's log holds. When none does, the subagent SHALL stay unlinked, reachable from its subagent entry's line, the conversation menu and Next Subagent.
 
 #### Scenario: Linked by its parent tool use
 - **WHEN** the main log holds tool calls `call_a` and `call_b`, and subagent `child-1`'s first tool call carries `_meta.claudeCode.parentToolUseId` `call_b`
