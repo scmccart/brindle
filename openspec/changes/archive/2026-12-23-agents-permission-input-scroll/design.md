@@ -16,7 +16,7 @@ The pure model gives the words (`DetailPart::Input { code, length }`), and the p
 
 ### 2. With no command, the length is by the buttons
 
-When a request names no command, or one that can't be read, the input is what is approved. `DetailPart::InputLength` is then the last part: `This input is 312 lines long: scroll it to see the rest`. The view draws it only while the box scrolls. The dump's `detail=` doesn't count it, and the accessible text leaves it out, since it reads the whole input.
+When a request names no command, or one that can't be read, the input is what is approved. A row can draw two inputs: the one it was asked with, and the one its call has now. So the parts end in a `DetailPart::InputLength` for each, tied to its input by `InputOf`: `This input is 312 lines long: scroll it to see the rest`, or with two, `The input as it was asked is …` and `The input as it is now is …`. The view draws each only while that input's box scrolls. The dump's `detail=` doesn't count it, and the accessible text leaves it out, since it reads the whole input.
 
 ### 3. The wheel
 
@@ -28,7 +28,7 @@ gpui doesn't report when a wheel's scroll starts or ends: every step says `Moved
 
 The reference's viewport has a focus ring, and browsers make a scroll container a stop. The box is a stop just before its request's buttons, only while it scrolls. The arrow keys, page up and down, home, end, and space scroll it. It takes focus only by Tab: a press doesn't move focus.
 
-The zone's `AgentView` keeps each request's boxes, by the conversation it is drawn in, whose request it is, and its entry, so a redraw keeps the place read.
+The zone's `AgentView` keeps a box for each input drawn, by the conversation it is drawn in, whose request it is, its entry, and which input it is, so a redraw keeps the place read, and an input that goes takes its box and its stop with it.
 
 ### Layers
 

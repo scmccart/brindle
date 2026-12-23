@@ -165,6 +165,25 @@ impl Raw {
     }
 }
 
+/// Which of a pending request's raw inputs a part shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputOf {
+    /// The one it asked with.
+    Asked,
+    /// The one its call has now, when an update changed it since.
+    Now,
+}
+
+impl InputOf {
+    /// Its number in its box's name (`permission-input:N:K`).
+    pub fn index(self) -> usize {
+        match self {
+            Self::Asked => 0,
+            Self::Now => 1,
+        }
+    }
+}
+
 /// One part of a tool call's detail, a list item of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DetailPart {
@@ -194,11 +213,11 @@ pub enum DetailPart {
     /// A pending request's raw input ([`super::asked::request`]), drawn in
     /// a box that scrolls past [`DETAIL_LINES`] lines as they wrap, whose
     /// header then says its `length` in words (`312 lines`).
-    Input { code: Code, length: SharedString },
-    /// The words that the first [`DetailPart::Input`] of a request with no
-    /// command of its own is long, right above the buttons: drawn only while
-    /// its box scrolls, which the view alone can tell.
-    InputLength { text: SharedString },
+    Input { of: InputOf, code: Code, length: SharedString },
+    /// The words that input `of` of a request with no command of its own is
+    /// long, right above the buttons: drawn only while that input's box
+    /// scrolls, which the view alone can tell.
+    InputLength { of: InputOf, text: SharedString },
     /// What was left out, in words.
     Mark { text: SharedString },
 }

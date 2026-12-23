@@ -3249,13 +3249,65 @@ fn a_long_input_scrolls_in_its_own_box() {
     }
 }
 
+/// A request whose call's input changed since draws two inputs: the line by
+/// the buttons is there for each one whose box scrolls, and no other, also
+/// when the change comes while the request waits.
+#[test]
+fn each_box_that_scrolls_says_so_by_the_buttons() {
+    use crate::agent::transcript::{Asked, ToolKind, ToolStatus};
+    let long = "one line\n".repeat(40);
+    for (asked, now) in [("ls", long.as_str()), (&long, "ls"), (&long, &format!("{long}more")), ("ls", "make")] {
+        let mut call = Entry::tool("call_1".into(), "Script".into(), ToolKind::Other, ToolStatus::Pending);
+        if let Entry::Tool { input, .. } = &mut call {
+            *input = Some(asked.into());
+        }
+        let Entry::Permission { call: named, options, outcome, .. } = permission() else { unreachable!() };
+        let asks = Some(Asked { run: None, input: Some(asked.into()) });
+        let ask = Entry::Permission { call: named, title: "Go?".into(), description: None, asks, options, outcome };
+        let mut f = Fixture::new();
+        f.cx.simulate_resize(gpui::size(px(700.), px(1200.)));
+        f.feed(&[ready(), added(1, user("go")), added(2, call), added(3, ask)]);
+        let lines = |f: &mut Fixture| ["agent-input-length-0", "agent-input-length-1"].map(|line| f.cx.debug_bounds(line).is_some());
+        let scrolls = |input: &str| input.lines().count() > 16;
+        assert_eq!(lines(&mut f), [scrolls(asked), false], "before any change");
+        let change = |input: &str| Event::ToolChanged {
+            id: EntryId(2),
+            title: None,
+            kind: None,
+            status: None,
+            locations: None,
+            input: Some(Some(input.into())),
+            result: None,
+            more: None,
+            hint: None,
+            backgrounded: false,
+        };
+        f.feed(&[change(now)]);
+        f.settle();
+        assert_eq!(lines(&mut f), [scrolls(asked), scrolls(now)], "{} lines, then {}", asked.lines().count(), now.lines().count());
+        let button = bounds_of(&mut f, "confirmation-button-0");
+        for line in ["agent-input-length-0", "agent-input-length-1"] {
+            if let Some(line) = f.cx.debug_bounds(line) {
+                assert!(line.bottom() < button.top() && button.top() - line.bottom() < px(60.), "{line:?} by {button:?}");
+            }
+        }
+        // A change taken back draws one input, whose box alone is a stop.
+        let stops = |f: &mut Fixture| f.view.read_with(f.cx, |view, _| view.permission_stops().len());
+        assert_eq!(stops(&mut f), 2 + usize::from(scrolls(asked)) + usize::from(scrolls(now)));
+        f.feed(&[change(asked)]);
+        f.settle();
+        assert_eq!(lines(&mut f), [scrolls(asked), false], "taken back");
+        assert_eq!(stops(&mut f), 2 + usize::from(scrolls(asked)));
+    }
+}
+
 /// The wheel over a long input scrolls it and not the conversation; at its
 /// end, and at its start, the conversation, whose scroll it doesn't catch.
 #[test]
 fn the_wheel_over_a_long_input_scrolls_it_then_the_conversation() {
     let input = (0..312).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
     let mut f = asking_with_input(&input, Some("rm -rf x"), false);
-    let state = f.view.read_with(f.cx, |view, _| view.input_boxes(None, EntryId(21)).remove(0).0);
+    let state = f.view.read_with(f.cx, |view, _| view.input_boxes(None, EntryId(21)).remove(0).area);
     let away = |f: &mut Fixture| f.view.read_with(f.cx, |view, cx| view.scroller.read(cx).follow()) == brindle_ui::Follow::Away;
     let at = bounds_of(&mut f, "scroll-area-viewport").center();
     wheel(&mut f, at, 200.);
@@ -3280,7 +3332,7 @@ fn a_long_input_is_a_stop_before_its_buttons() {
         let prompt = f.prompt_handle();
         assert_eq!(f.focused(), Some(prompt.clone()), "nothing took focus");
         let (asker, entry) = if in_main { (Some(crate::agent::transcript::ThreadId(1)), EntryId(3)) } else { (None, EntryId(21)) };
-        let (state, stop) = f.view.read_with(f.cx, |view, _| view.input_boxes(asker, entry).remove(0));
+        let InputBox { area: state, stop, .. } = f.view.read_with(f.cx, |view, _| view.input_boxes(asker, entry).remove(0));
         let reject = f.tabs(2).pop();
         assert_eq!(f.focused(), reject);
         f.cx.simulate_keystrokes("shift-tab");
@@ -3298,7 +3350,7 @@ fn a_long_input_is_a_stop_before_its_buttons() {
         assert_eq!(f.cx.read_from_clipboard().and_then(|item| item.text()), Some(input.clone()));
     }
     let f = asking_with_input("ls", None, false);
-    let state = f.view.read_with(f.cx, |view, _| view.input_boxes(None, EntryId(21)).remove(0).0);
+    let state = f.view.read_with(f.cx, |view, _| view.input_boxes(None, EntryId(21)).remove(0).area);
     let stops = f.view.read_with(f.cx, |view, cx| view.stops(cx));
     assert!(!stops.contains(state.focus_handle()));
 }

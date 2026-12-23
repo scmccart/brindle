@@ -16,11 +16,15 @@ A raw input longer than 16 lines, as they wrap in the row, SHALL be drawn in a b
 - **THEN** it is drawn whole, with no scrollbar
 
 ### Requirement: A box that scrolls says that there is more
-A part of the input that is scrolled out of view SHALL count as shown only because the box says that there is more. While it can scroll, the box SHALL show its scrollbar without the pointer near it, and its header SHALL say how long the input is as drawn, in its lines, or in its characters when it has 16 lines or fewer. When the request names no command that Brindle can read, a line right above the buttons SHALL say it too.
+A part of the input that is scrolled out of view SHALL count as shown only because the box says that there is more. While it can scroll, the box SHALL show its scrollbar without the pointer near it, and its header SHALL say how long the input is as drawn, in its lines, or in its characters when it has 16 lines or fewer. When the request names no command that Brindle can read, a line right above the buttons SHALL say it too, for each input whose box can scroll; when the row shows the input as it was asked and as it is now, the line SHALL name which it means.
 
 #### Scenario: Lines that fill the view
 - **WHEN** the agent asks permission, with no command, for an input of 16 harmless lines and then `rm -rf x`
 - **THEN** the header reads `input, 17 lines` with the scrollbar beside the input, and a line right above the buttons says that the input is 17 lines long
+
+#### Scenario: A short input that became long
+- **WHEN** a request with no command and an input of one line waits, and the agent changes its call's input to one of 40 lines
+- **THEN** a line right above the buttons says that the input as it is now is 40 lines long, and none speaks of the input as it was asked
 
 #### Scenario: Blank lines
 - **WHEN** the input holds 60 blank lines and then `rm -rf x`

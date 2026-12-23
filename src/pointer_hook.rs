@@ -175,8 +175,9 @@ pub enum AgentStop {
     /// `ask:T:N:OPTION`: subagent T's entry N's pending permission's option,
     /// as the main conversation draws it (`agents-breadcrumb-menus`).
     Ask(u32, u64, String),
-    /// `permission-input:N:K`: the K-th box from 0 of entry N's pending
-    /// permission's raw input, while it scrolls (OpenSpec change
+    /// `permission-input:N:K`: the box of entry N's pending permission's raw
+    /// input while it scrolls, K 0 for the one it asked with and 1 for the
+    /// one its call has now (OpenSpec change
     /// `agents-permission-input-scroll`).
     PermissionInput(u64, usize),
     /// `ask-input:T:N:K`: the same of subagent T's, as the main conversation

@@ -20,7 +20,7 @@
 use brindle_ui::Code;
 use gpui::SharedString;
 
-use crate::agent::tool::{self, DETAIL_LINES, DetailPart, DiffHead, DiffRow, OutputHead, Raw};
+use crate::agent::tool::{self, DETAIL_LINES, DetailPart, DiffHead, DiffRow, InputOf, OutputHead, Raw};
 use crate::agent::transcript::{Asked, AskedCommand, AskedRun, DiffLine, Entry, FileChange, ToolItem, draws_blank};
 
 /// How a pending permission request says what it approves.
@@ -205,10 +205,10 @@ pub fn request(pending: Pending) -> Request {
     };
 
     let fields = |content| {
-        let mut fields = input.map(|input| input_parts(input, &Drawn { command, content })).unwrap_or_default();
+        let mut fields = input.map(|input| input_parts(InputOf::Asked, input, &Drawn { command, content })).unwrap_or_default();
         if let Some(changed) = changed {
             fields.push(mark(CHANGED));
-            fields.extend(input_parts(changed, &Drawn::default()));
+            fields.extend(input_parts(InputOf::Now, changed, &Drawn::default()));
         }
         fields
     };
@@ -279,11 +279,22 @@ pub fn request(pending: Pending) -> Request {
         None => no_details(title, call, &mut parts),
     };
     // With no command, the input is what is approved, so its length is by
-    // the buttons too (OpenSpec change `agents-permission-input-scroll`).
-    let length = parts.iter().find_map(|part| if let DetailPart::Input { length, .. } = part { Some(length.clone()) } else { None });
-    if let Some(length) = length.filter(|_| command.is_none()) {
-        let text = format!("This input is {length} long: scroll it to see the rest");
-        parts.push(DetailPart::InputLength { text: text.into() });
+    // the buttons too (OpenSpec change `agents-permission-input-scroll`):
+    // a line for each input, since either's box may scroll.
+    if command.is_none() {
+        let inputs: Vec<(InputOf, SharedString)> = parts
+            .iter()
+            .filter_map(|part| if let DetailPart::Input { of, length, .. } = part { Some((*of, length.clone())) } else { None })
+            .collect();
+        let alone = inputs.len() == 1;
+        parts.extend(inputs.into_iter().map(|(of, length)| {
+            let which = match of {
+                InputOf::Asked if alone => "This input",
+                InputOf::Asked => "The input as it was asked",
+                InputOf::Now => "The input as it is now",
+            };
+            DetailPart::InputLength { of, text: format!("{which} is {length} long: scroll it to see the rest").into() }
+        }));
     }
     let directory = command.and_then(|command| command.cwd.as_ref()).filter(|cwd| !cwd.session);
     let parts: Vec<DetailPart> = parts.into_iter().map(|part| spelled_text(part, content)).collect();
@@ -442,14 +453,14 @@ fn reads_as_written(text: &str) -> bool {
         && text.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | ',' | '.' | '\'' | '-' | '/' | '(' | ')'))
 }
 
-/// Raw input `input` in a request that draws `drawn`: its fields but those
+/// Raw input `input`, which is `of`, in a request that draws `drawn`: its fields but those
 /// drawn, as `key: value` lines when every value is a string, each of
 /// several lines indented under its key so none can pass for another field,
 /// else as JSON; anything but an object whole, and so one that doesn't
 /// write back to what was sent (a key given twice, of which reading keeps
 /// the last); then a mark when the server dropped its end. Nothing when
 /// every field is drawn.
-fn input_parts(input: &str, drawn: &Drawn) -> Vec<DetailPart> {
+fn input_parts(of: InputOf, input: &str, drawn: &Drawn) -> Vec<DetailPart> {
     let whole = serde_json::from_str::<serde_json::Value>(input);
     let text = match &whole {
         Ok(value @ serde_json::Value::Object(fields)) if serde_json::to_string(value).is_ok_and(|written| written == compact(input)) => {
@@ -469,7 +480,7 @@ fn input_parts(input: &str, drawn: &Drawn) -> Vec<DetailPart> {
     let code = Code::drawn_as(Some(Raw::Input.word().into()), text, shown);
     // Of what is drawn, which is what scrolls.
     let length = size_words(code.shown()).into();
-    let mut parts = vec![DetailPart::Input { code, length }];
+    let mut parts = vec![DetailPart::Input { of, code, length }];
     // As the server keeps one past `RAW_LIMIT` (`agents-event-bounds`), and
     // a subagent's shorter log an earlier one.
     if whole.is_err() && input.ends_with('…') {
@@ -603,7 +614,7 @@ pub fn spelled(part: DetailPart) -> DetailPart {
         DetailPart::Title { code } => DetailPart::Title { code: spell(code) },
         DetailPart::Report { item, code } => DetailPart::Report { item, code: spell(code) },
         DetailPart::Raw { which, code } => DetailPart::Raw { which, code: spell(code) },
-        DetailPart::Input { code, length } => DetailPart::Input { code: spell(code), length },
+        DetailPart::Input { of, code, length } => DetailPart::Input { of, code: spell(code), length },
         DetailPart::Diff { item, head, rows, more } => DetailPart::Diff {
             item,
             head: DiffHead { op: word(head.op), path: word(head.path), from: head.from.map(word) },
@@ -672,8 +683,8 @@ pub fn texts(parts: &[DetailPart]) -> Vec<String> {
                 [head.path.to_string()].into_iter().chain(rows.iter().map(|row| row.text.to_string())).collect()
             }
             DetailPart::Locations { lines } => lines.iter().map(ToString::to_string).collect(),
-            DetailPart::Input { code, length } => vec![format!("{}, {length}", label(code).next().unwrap_or_default()), code.shown().to_string()],
-            DetailPart::Mark { text } | DetailPart::InputLength { text } => vec![text.to_string()],
+            DetailPart::Input { code, length, .. } => vec![format!("{}, {length}", label(code).next().unwrap_or_default()), code.shown().to_string()],
+            DetailPart::Mark { text } | DetailPart::InputLength { text, .. } => vec![text.to_string()],
             DetailPart::Text { .. } => Vec::new(),
         })
         .collect()
@@ -742,7 +753,7 @@ pub(in crate::agent) mod tests {
                 DetailPart::Diff { .. } => "diff".into(),
                 DetailPart::Output { .. } => "output".into(),
                 DetailPart::Locations { lines } => format!("locations {}", lines.len()),
-                DetailPart::Mark { text } | DetailPart::InputLength { text } => format!("({text})"),
+                DetailPart::Mark { text } | DetailPart::InputLength { text, .. } => format!("({text})"),
             })
             .collect()
     }
@@ -1034,12 +1045,35 @@ pub(in crate::agent) mod tests {
         assert_eq!(of(&filled, run), ("17 lines".into(), false), "the command is what is by the buttons");
     }
 
+    /// The review of the change's first commit: each input a request with no
+    /// command draws has its own line by the buttons, tied to its box, so the
+    /// view can say it of each one that scrolls; with two, each is named.
+    #[test]
+    fn each_input_has_a_length_of_its_own_by_the_buttons() {
+        let long = "one line\n".repeat(20);
+        let lines = |asked: &str, now: &str| {
+            let call = call(ToolKind::Other, "t", Vec::new(), Some(now));
+            let row = request("Go?", Some(&Asked { run: None, input: Some(asked.into()) }), Some(&call));
+            let of = |part: &DetailPart| if let DetailPart::InputLength { of, text } = part { Some((*of, text.to_string())) } else { None };
+            row.parts.iter().filter_map(of).collect::<Vec<_>>()
+        };
+        let asked = |long: &str| (InputOf::Asked, format!("The input as it was asked is {long} long: scroll it to see the rest"));
+        let now = |long: &str| (InputOf::Now, format!("The input as it is now is {long} long: scroll it to see the rest"));
+        assert_eq!(lines("ls", &long), [asked("2 characters"), now("20 lines")], "short, then long");
+        assert_eq!(lines(&long, "ls"), [asked("20 lines"), now("2 characters")], "long, then short");
+        assert_eq!(lines(&long, &format!("{long}more")), [asked("20 lines"), now("21 lines")], "both long");
+        assert_eq!(lines("ls", "make"), [asked("2 characters"), now("4 characters")], "neither: the view draws no line");
+        let one = (InputOf::Asked, "This input is 20 lines long: scroll it to see the rest".into());
+        assert_eq!(lines(&long, &long), [one], "unchanged");
+        assert_eq!(lines("{}", &long), [now("20 lines")], "nothing asked, and then an input");
+    }
+
     /// The security review's N1: a raw input sent as text shows as it was
     /// sent when reading it would lose some of it, a key given twice or a
     /// number too long to hold, and field by field when it wouldn't.
     #[test]
     fn a_raw_input_that_doesnt_write_back_shows_as_sent() {
-        let input = |raw: &str| shown(&input_parts(raw, &Drawn::default()));
+        let input = |raw: &str| shown(&input_parts(InputOf::Asked, raw, &Drawn::default()));
         for lossy in [
             r#"{"force": "yes", "force": "no"}"#,
             r#"{"n": 123456789012345678901234567890}"#,
@@ -1055,7 +1089,7 @@ pub(in crate::agent) mod tests {
     /// says so.
     #[test]
     fn a_raw_input_reads_field_by_field() {
-        let input = |raw: &str| shown(&input_parts(raw, &Drawn::default()));
+        let input = |raw: &str| shown(&input_parts(InputOf::Asked, raw, &Drawn::default()));
         assert_eq!(input(r#"{"to": "a\nforce: no", "force": "yes"}"#), ["input: to:\n  a\n  force: no\nforce: yes"]);
         assert_eq!(input(r#"{"a: b\nforce": "no"}"#), ["input: {\n  \"a: b\\nforce\": \"no\"\n}"]);
         assert_eq!(input(r#"["ls", "-la"]"#), [r#"input: ["ls", "-la"]"#]);
@@ -1229,7 +1263,7 @@ pub(in crate::agent) mod tests {
     /// scrolls. Its own reading of the row, not the code's.
     fn found(key: &str, value: &serde_json::Value, title: &str, parts: &[DetailPart], call: &Entry) -> bool {
         let raw = parts.iter().any(|part| {
-            let DetailPart::Input { code, length } = part else { return false };
+            let DetailPart::Input { code, length, .. } = part else { return false };
             if *length != long(code.shown()) {
                 return false;
             }
@@ -1302,17 +1336,33 @@ pub(in crate::agent) mod tests {
             let brindles = |part: &DetailPart| matches!(part, DetailPart::Mark { .. } | DetailPart::InputLength { .. });
             assert!(after.iter().all(|part| read(part) || brindles(part)), "{:#?}", shown(parts));
         }
-        // With no command, the length of the input asked about is last.
-        let input = parts.iter().find_map(|part| if let DetailPart::Input { code, .. } = part { Some(long(code.shown())) } else { None });
-        let last = parts.iter().rposition(|part| matches!(part, DetailPart::InputLength { .. })).map(|at| (at + 1, &parts[at]));
-        match input.filter(|_| command.is_none()) {
-            Some(long) => assert!(
-                matches!(last, Some((at, DetailPart::InputLength { text })) if at == parts.len()
-                    && *text == format!("This input is {long} long: scroll it to see the rest")),
-                "{last:?}, not {long:?}"
-            ),
-            None => assert_eq!(last, None),
+        // With no command, the parts end in a line for each input, whichever
+        // of them turn out to scroll, in their order: the one after the
+        // words of a change is the input as it is now.
+        let mut inputs = Vec::new();
+        let mut changed = false;
+        for part in parts {
+            match part {
+                DetailPart::Mark { text } => changed |= text == CHANGED,
+                DetailPart::Input { of, code, .. } => {
+                    assert_eq!(*of, if changed { InputOf::Now } else { InputOf::Asked });
+                    inputs.push((*of, long(code.shown())));
+                }
+                _ => {}
+            }
         }
+        let both = inputs.len() > 1;
+        let lines = inputs.into_iter().filter(|_| command.is_none()).map(|(of, long)| {
+            let which = match of {
+                InputOf::Asked if both => "The input as it was asked",
+                InputOf::Asked => "This input",
+                InputOf::Now => "The input as it is now",
+            };
+            DetailPart::InputLength { of, text: format!("{which} is {long} long: scroll it to see the rest").into() }
+        });
+        let lines: Vec<DetailPart> = lines.collect();
+        assert!(parts.ends_with(&lines), "{lines:#?} aren't last of {parts:#?}");
+        assert_eq!(parts.iter().filter(|part| matches!(part, DetailPart::InputLength { .. })).count(), lines.len());
         let Some(command) = command else { return };
         let Some(at) = parts.iter().rposition(is_command) else {
             assert_eq!(title.trim(), written_out(&command.text).trim());
