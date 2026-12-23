@@ -148,24 +148,27 @@ pub(crate) async fn code_block_highlight_ink(c: &mut Checker) -> Check {
         let left = f32::from(bounds.left()) + 1. + inset;
         grid(left..left + 12., f32::from(bounds.top()) + row * line + 3.0..f32::from(bounds.top()) + (row + 1.) * line - 3.)
     };
-    let highlighted = c.reveal("code-block:highlighted").await?;
-    let plain = c.recorded("code-block:unhighlighted")?;
-    let prefix = c.recorded("code-block:prefix")?;
     let surface = over(t.background, t.background);
     let keyword = over(t.code_keyword, t.background);
     let foreground = over(t.foreground, t.background);
     let read = |pixels: Vec<[u8; 3]>| ink(&pixels, surface);
+    // Each block is revealed (scrolled into the window) just before its
+    // pixels are read: the page is taller than the window, and a block below
+    // it is read where it was recorded, outside the window.
+    let highlighted = c.reveal("code-block:highlighted").await?;
     let shown = read(c.pixels(&first_word(highlighted, 0., line, rem)).await?);
     ensure!(within(shown, keyword, 40), "the highlighted block's `fn` is {shown:?}, not the keyword {keyword:?}");
+    let plain = c.reveal("code-block:unhighlighted").await?;
     let shown = read(c.pixels(&first_word(plain, 0., line, rem)).await?);
     ensure!(within(shown, foreground, 40), "the plain block's `fn` is {shown:?}, not the foreground {foreground:?}");
+    let prefix = c.reveal("code-block:prefix").await?;
     let shown = read(c.pixels(&first_word(prefix, 0., line, rem)).await?);
     ensure!(within(shown, keyword, 40), "the prefix block's first line is {shown:?}, not the keyword {keyword:?}");
     let shown = read(c.pixels(&first_word(prefix, 1., line, rem)).await?);
     ensure!(within(shown, foreground, 40), "the prefix block's second line is {shown:?}, not the foreground {foreground:?}");
     // A diff's lines: removed on the destructive tint, added on `muted`, each
     // with a one-character sign column before its text.
-    let diff = c.recorded("diff:highlighted")?;
+    let diff = c.reveal("diff:highlighted").await?;
     let small = f32::from(brindle_ui::whole_pixel_line_height(px(rem * 0.75), scale));
     for (row, surface_color, which) in [(0., t.destructive_tint, "removed"), (1., t.muted, "added")] {
         let (surface, keyword) = (over(surface_color, surface_color), over(t.code_keyword, surface_color));
