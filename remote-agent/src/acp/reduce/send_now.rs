@@ -20,7 +20,7 @@
 //! A whole pure module (`fcis` R2, R3; `PURE_MODULES`), as the rest of the
 //! reducer.
 
-use brindle_transcript::{AgentTurn, Attachment, Event, HoldReason, NoticeLevel, NoticeWeight, SendingHow, Slot, TurnState};
+use brindle_transcript::{AgentTurn, Attachment, Entry, Event, HoldReason, NoticeLevel, NoticeWeight, SendingHow, Slot, TurnState};
 
 use crate::acp::forms::Steered;
 
@@ -156,7 +156,12 @@ impl Step<'_> {
         let (parts, missing) = self.parts_now(&text, &attachments);
         let forms: Vec<_> = parts.iter().map(attach::Part::form).collect();
         let Some(line) = self.s.rpc.steer_within(&session, &forms, self.s.room) else {
-            self.notice(NoticeLevel::Info, NoticeWeight::Normal, NO_ROOM.to_owned());
+            // Not again for each press while it is the last thing said.
+            let last = self.s.transcript.entries().next_back();
+            let said = matches!(last, Some((_, Entry::Notice { text, .. })) if text == NO_ROOM);
+            if !said {
+                self.notice(NoticeLevel::Info, NoticeWeight::Normal, NO_ROOM.to_owned());
+            }
             return;
         };
         self.slot_is(Slot::Sending { text, attachments, how: SendingHow::Steering });
@@ -940,6 +945,10 @@ mod tests {
         assert!(out.stdin.is_empty());
         assert_eq!(agent.s.rpc().next_id(), next, "no id is taken");
         assert_eq!(*agent.slot(), waiting("next"));
+        // Pressed again with nothing said since: once is enough.
+        assert!(agent.cmd(Command::SendNow).events.is_empty());
+        agent.feed(&said("Working on it."));
+        assert_eq!(shape(&agent.cmd(Command::SendNow).events), ["added notice"], "out of sight by now");
         agent.s.room = share::EMPTY_ROOM;
         agent.end(prompt, "end_turn");
         assert_eq!(times_sent(&agent), 1);
