@@ -186,6 +186,11 @@ actions!(
         /// Lists the background tasks the agent can stop, each stopping
         /// its task (decision 10). Nothing stops all background work.
         AgentStopTask,
+        /// Lists the files the agent sent in the conversation shown, each
+        /// shown in its folder when chosen (OpenSpec change
+        /// `agents-mcp-server`, decision 14): a row is no focus stop, so
+        /// this is the keyboard's way to one.
+        AgentShowSentFile,
         /// Pauses, resumes or clears the agent's goal (decision 12).
         AgentPauseGoal,
         AgentResumeGoal,
@@ -357,6 +362,7 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("toggle_agent_steps", Some("Toggle Agent Steps"), || Box::new(ToggleAgentSteps)),
     ("agent_previous_tool_call", Some("Previous Tool Call"), || Box::new(AgentPreviousToolCall)),
     ("agent_next_tool_call", Some("Next Tool Call"), || Box::new(AgentNextToolCall)),
+    ("agent_show_sent_file", Some("Show Sent File in Folder…"), || Box::new(AgentShowSentFile)),
     ("toggle_detail_notices", Some("Toggle Detail Notices"), || Box::new(ToggleDetailNotices)),
     ("toggle_agent_plan", Some("Toggle Agent Plan"), || Box::new(ToggleAgentPlan)),
     ("agent_dismiss_plan", Some("Dismiss Agent Plan"), || Box::new(AgentDismissPlan)),
@@ -528,6 +534,10 @@ pub struct PaletteFacts {
     pub agent_pause_goal: bool,
     pub agent_resume_goal: bool,
     pub agent_clear_goal: bool,
+    /// The conversation the active agent zone shows has a sent file that
+    /// can be shown in its folder (OpenSpec change `agents-mcp-server`,
+    /// decision 14): Show Sent File in Folder… is listed only then.
+    pub agent_sent_file: bool,
 }
 
 /// The kind of profile a split command asks for, or `None` for any other
@@ -624,6 +634,7 @@ pub fn palette_lists(action: &dyn Action, facts: PaletteFacts) -> bool {
         None if action.partial_eq(&AgentPauseGoal) => facts.agent_pause_goal,
         None if action.partial_eq(&AgentResumeGoal) => facts.agent_resume_goal,
         None if action.partial_eq(&AgentClearGoal) => facts.agent_clear_goal,
+        None if action.partial_eq(&AgentShowSentFile) => facts.agent_sent_file,
         None => true,
     };
     kind_listed
@@ -1025,7 +1036,21 @@ mod tests {
             agent_pause_goal: true,
             agent_resume_goal: true,
             agent_clear_goal: true,
+            agent_sent_file: true,
         }
+    }
+
+    /// `agents-mcp-server`, decision 14: Show Sent File in Folder… only
+    /// while a sent file leads somewhere, never in a terminal zone, and
+    /// with no default key.
+    #[test]
+    fn the_sent_file_command_is_listed_only_while_a_file_can_be_shown() {
+        let command = &AgentShowSentFile as &dyn Action;
+        let all = both_kinds(PaletteZone::Agent);
+        assert!(palette_lists(command, all));
+        assert!(!palette_lists(command, PaletteFacts { agent_sent_file: false, ..all }));
+        assert_eq!(menu_label(command), Some("Show Sent File in Folder…"));
+        assert!(!default_bindings().iter().any(|binding| binding.action().partial_eq(command)));
     }
 
     /// `agents-air-background-work` 6.3: each background-work command only

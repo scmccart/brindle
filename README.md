@@ -1140,14 +1140,17 @@ An agent may show you files with Brindle's own `send_files` tool (`files`,
 one to 20 paths, and an optional `caption`). Each file is a row in the
 conversation, by its name and size, under a line saying how many; a press on a
 row of this machine's shows the file selected in its folder in your file
-manager, and never opens or runs it. An agent on a remote (SSH or a container)
-gets the tool from the remote's own terminal server, and its rows name the
-remote and the file's path there (`A8:~/out/report.pdf`) and don't lead
-anywhere, since the file isn't on this computer; the same path here is another
-file. A file that can't be shown has its row in the error state, with why
-(not found, not a file, can't be read, on another computer, took too long to
-look at, or a hidden character in its path), and a file that has gone, or
-become a link, since says so when pressed.
+manager, and never opens or runs it. From the keyboard, `Show Sent File in
+Folder…` in the command palette (`agent_show_sent_file` for a key of your own)
+lists the shown conversation's files, newest first. An agent on a remote (SSH
+or a container) gets the tool from the remote's own terminal server, and its
+rows name the remote and the file's path there under the file's name
+(`A8:~/out/report.pdf`) and don't lead anywhere, since the file isn't on this
+computer; the same path here is another file. A file that can't be shown has
+its row in the error state, with why under it (not found, not a file, can't be
+read, on another computer, took too long to look at, or a hidden character in
+its path), and a file that has gone, or become a link, since says so when
+pressed.
 
 The agent may send any file you can read, without a question: a row names it
 in your own conversation, and that is all that happens, since nothing is

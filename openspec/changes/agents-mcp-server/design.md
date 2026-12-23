@@ -338,8 +338,12 @@ A sent-files entry ends a step group's run, as any entry that isn't a step does.
 
 **A text that may be long is on a line of its own under the name:** a remote's host and path, why a file isn't shown, and what a press found. An Attachment is 16 rem wide at most and never cuts its description, so there such a text left the name no room. The final review measured `report.pdf` at no width at all beside its own size, host, and path. The line is cut with an ellipsis at the conversation's edge, and the tooltip has the whole path. A marker has no node for a screen reader, so the line is given one of its own.
 
-- **An agent on this machine:** a press, or choosing it from the keyboard, shows the file selected in its folder. If it has gone since, the row says so.
+- **An agent on this machine:** a press shows the file selected in its folder. If it has gone since, the row says so. What a press found is kept by conversation, entry, place, and path, since entry numbers are each conversation's own, and goes with its log.
 - **An agent on a remote:** the line under the name has the host and the path, `~` for the home directory (`agents-remote-home-paths`). It is no link, since its folder isn't on this computer.
+
+**From the keyboard:** a palette command, Show Sent File in Folder… (`agent_show_sent_file`), lists the shown conversation's files that lead somewhere, newest first, with the name as the label and the path as the detail, which tells two of one name apart. Typing filters it, as in every palette. It is the same list as Stop Background Task…'s and Rewind's, so nothing new is drawn. A tab stop for each row isn't the answer: 20 rows an entry would stand between the prompt and a permission's buttons, and tool lines have palette commands instead of stops too. A file that is gone says so on the window's notice line as well, since its row may be far up.
+
+**Copying and selecting sent rows stay out.** Tool lines, notices, and markers can't be selected either, and a screen reader reads each row.
 
 `src/links.rs` gets `show_in_folder`, which answers as `open` does:
 
@@ -357,6 +361,7 @@ A sent-files entry ends a step group's run, as any entry that isn't a step does.
 | --- | --- | --- |
 | A sent file's row | Attachment, `sm`, https://ui.shadcn.com/docs/components, with `on_press` where it leads somewhere, and its error state | none |
 | The caption and count, and the line under a file's name | the conversation's own muted text (`Marker`, the line under a name with `truncate`, G18) | none |
+| The list of Show Sent File in Folder… | Command, https://ui.shadcn.com/docs/components/command, the window's palette | none |
 | "Brindle tools" switch and its note | Switch, https://ui.shadcn.com/docs/components/switch, laid out as "Share agent process" | none |
 | "Brindle allowed send_files" on the call's line | the tool line's existing description for a chosen option | new words only |
 

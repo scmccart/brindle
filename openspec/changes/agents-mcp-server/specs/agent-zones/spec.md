@@ -22,7 +22,7 @@ Files an agent sent to the user SHALL show in the conversation where they were s
 - **THEN** the file's row shows its name, and the line under it says that the file isn't there
 
 ### Requirement: Showing a sent file in its folder
-For an agent on the machine Brindle runs on, a sent file's row SHALL be a link. Pressing it, or choosing it from the keyboard, SHALL show the file selected in its folder in the system's file manager, or its folder alone where the file manager can't select. It SHALL NOT open the file, run it, or interpret its contents. When the file can't be shown, its row SHALL say why.
+For an agent on the machine Brindle runs on, a sent file's row SHALL be a link. Pressing it SHALL show the file selected in its folder in the system's file manager, or its folder alone where the file manager can't select. It SHALL NOT open the file, run it, or interpret its contents. When the file can't be shown, its row, and no other, SHALL say why.
 
 #### Scenario: A report on this machine
 - **WHEN** a local agent sent `/p/report.pdf`, and the user presses its row
@@ -36,9 +36,28 @@ For an agent on the machine Brindle runs on, a sent file's row SHALL be a link. 
 - **WHEN** a local agent sent a file that was deleted afterwards, and the user presses its row
 - **THEN** the row says the file is gone, and no file manager opens
 
+#### Scenario: Another conversation's file
+- **WHEN** entry 2 of the main conversation says that its file is gone, and the user opens a subagent whose entry 2 is a file that is there, or starts a new conversation
+- **THEN** no row there says that its file is gone
+
 #### Scenario: A program named for tests
 - **WHEN** `BRINDLE_FOLDER_OPENER` names a program, and the user presses the row of `/p/report.pdf`
 - **THEN** that program is run with `/p/report.pdf` as its one argument, and `BRINDLE_LINK_OPENER` isn't used
+
+### Requirement: Showing a sent file from the keyboard
+The `agent_show_sent_file` action SHALL list the files of the conversation shown whose rows are links, the newest entry's first, each file once, by its name and its path. Choosing one SHALL do what a press on its row does, and when the file can't be shown the window's notice line SHALL say why as well as the row. The command palette SHALL list the action as Show Sent File in Folder… only while there is such a file. A sent file's row SHALL NOT be a focus stop.
+
+#### Scenario: One of several
+- **WHEN** a local agent sent `/p/a.png` and `/p/b.png` together and `/p/c.png` later, and the user runs Show Sent File in Folder…
+- **THEN** the list has `c.png`, `a.png`, and `b.png`, each with its path, and choosing `b.png` shows it in its folder
+
+#### Scenario: Gone, and out of view
+- **WHEN** the user chooses a file from the list that has been deleted
+- **THEN** the notice line names the file and says that it is gone, and so does its row
+
+#### Scenario: Nothing leads anywhere
+- **WHEN** the conversation shown has no sent file, or only a remote's, or only ones that can't be shown
+- **THEN** the command palette doesn't list Show Sent File in Folder…
 
 ### Requirement: Where a remote's sent file is
 For an agent on a remote, a sent file's row SHALL name the remote and the file's path there on a line under the file's name, written as the zone writes directories of that remote, and SHALL NOT be a link.

@@ -58,6 +58,7 @@ use crate::actions::{
     CopyQueuedPrompt, ScrollPageDown, ScrollPageUp, ScrollToBottom, ToggleAgentSteps, ToggleAgentThoughts, ToggleDetailNotices,
     AgentDismissPlan, ToggleAgentPlan, AgentNextToolCall, AgentPreviousToolCall, AgentRewind, AgentFork,
     AgentBackToMain, AgentNextSubagent, AgentPreviousSubagent, AgentStopTask, AgentPauseGoal, AgentResumeGoal, AgentClearGoal,
+    AgentShowSentFile,
 };
 use brindle_ui::{Plan as UiPlan, PlanItem as UiPlanItem};
 use crate::agent::login::MethodOffer;
@@ -2663,6 +2664,12 @@ impl AgentView {
         self.agent.update(cx, |_, cx| cx.emit(AgentAsk::StopTaskPalette));
     }
 
+    /// `agent_show_sent_file`: the window's palette of the sent files that
+    /// can be shown in their folder.
+    fn sent_palette(&mut self, _: &AgentShowSentFile, _: &mut Window, cx: &mut Context<Self>) {
+        self.agent.update(cx, |_, cx| cx.emit(AgentAsk::SentPalette));
+    }
+
     /// `agent_pause_goal`, `agent_resume_goal` and `agent_clear_goal`
     /// (decision 12).
     fn pause_goal(&mut self, _: &AgentPauseGoal, _: &mut Window, cx: &mut Context<Self>) {
@@ -4599,6 +4606,7 @@ impl Render for AgentView {
             .on_action(cx.listener(Self::next_subagent))
             .on_action(cx.listener(Self::previous_subagent))
             .on_action(cx.listener(Self::stop_task_palette))
+            .on_action(cx.listener(Self::sent_palette))
             .on_action(cx.listener(Self::pause_goal))
             .on_action(cx.listener(Self::resume_goal))
             .on_action(cx.listener(Self::clear_goal))

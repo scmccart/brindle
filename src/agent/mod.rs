@@ -525,6 +525,10 @@ pub enum AgentAsk {
     /// `agent_stop_task` (OpenSpec change `agents-air-background-work`,
     /// decision 10): the window's palette of the tasks the agent can stop.
     StopTaskPalette,
+    /// `agent_show_sent_file` (OpenSpec change `agents-mcp-server`,
+    /// decision 14): the window's palette of the sent files that can be
+    /// shown in their folder.
+    SentPalette,
     /// A fork made conversation `id` in `cwd` (`AGENT_FORKED`, decision
     /// 5): the window asks where to open it.
     Forked { id: String, cwd: String },
@@ -536,8 +540,9 @@ pub enum AgentAsk {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentTidied(pub Tidy, pub Result<(), String>);
 
-/// An attachment the zone refused (OpenSpec change `agents-prompt-context`):
-/// its words, for the window's notice line.
+/// An attachment the zone refused (OpenSpec change `agents-prompt-context`),
+/// or another thing asked of it that can't be done, a sent file that is gone
+/// for one: its words, for the window's notice line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachRefused(pub String);
 
@@ -2767,21 +2772,35 @@ impl Agent {
         }
     }
 
+    /// The Show Sent File in Folder… palette's rows now
+    /// ([`ChatModel::sent_choices`]).
+    pub fn sent_choices(&self) -> Vec<model::sent::SentChoice> {
+        self.model.sent_choices(&self.sent_place())
+    }
+
     /// Shows sent file `at` selected in its folder
     /// ([`links::show_in_folder`]), looking at it first on a thread of its
     /// own (`process R13`). When it is gone, or a link, a folder or a pipe
-    /// now, nothing is opened and its row says so.
-    pub fn show_sent(&mut self, at: model::sent::SentAt, cx: &mut Context<Self>) {
+    /// now, nothing is opened and its row says so; when the palette asked
+    /// (`by`), the window's notice line does too.
+    pub fn show_sent(&mut self, at: model::sent::SentAt, by: model::sent::ShownBy, cx: &mut Context<Self>) {
         let opener = Settings::get(cx).folder_opener().clone();
         let opened = links::show_in_folder(&at.path, &opener, cx);
         cx.spawn(async move |this, cx| {
             // An opener that went without a word has nothing to say.
             let shown = opened.await.unwrap_or(Ok(()));
-            let note = shown.err().map(|error| {
-                log::warn!("{}", links::show_failure_text(&at.path, &error));
-                links::reason(&error)
-            });
-            this.update(cx, |this, cx| this.sent_tried(at, note, cx)).ok();
+            let failed = shown.err().map(|error| (links::show_failure_text(&at.path, &error), links::reason(&error)));
+            if let Some((why, _)) = &failed {
+                log::warn!("{why}");
+            }
+            this.update(cx, |this, cx| {
+                let (why, note) = failed.unzip();
+                if let (Some(why), model::sent::ShownBy::Palette) = (why, by) {
+                    cx.emit(AttachRefused(why));
+                }
+                this.sent_tried(at, note, cx);
+            })
+            .ok();
         })
         .detach();
     }

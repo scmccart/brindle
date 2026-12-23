@@ -55,7 +55,7 @@ pub(super) fn element(
             let agent = this.agent.downgrade();
             attachment = attachment.on_press(move |_, cx| {
                 let at = at.clone();
-                agent.update(cx, |agent, cx| agent.show_sent(at, cx)).ok();
+                agent.update(cx, |agent, cx| agent.show_sent(at, sent::ShownBy::Row, cx)).ok();
             });
         }
         // The attachment is narrow and keeps its description whole, so a

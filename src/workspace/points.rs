@@ -13,6 +13,7 @@ use gpui::{AppContext as _, Context, Window};
 
 use crate::agent::conversations::{Listed, Place, RenameTarget, ZoneAt, rename_target};
 use crate::agent::model::{FORK_PLACE_TITLE, REWIND_PALETTE_TITLE, FORK_PALETTE_TITLE, STOP_TASK_PALETTE_TITLE, stop_task_rows};
+use crate::agent::model::sent::{SHOW_SENT_PALETTE_TITLE, SentChoice, ShownBy};
 use crate::config::Profile;
 use crate::palette_rows::PaletteRow;
 use crate::picker::{Palette, PromptRequest, SubmitFn};
@@ -95,6 +96,27 @@ impl Workspace {
         self.show_palette(palette, PaletteKind::AgentStopTask { from, ids }, window, cx);
     }
 
+    /// `agent_show_sent_file` in zone `from` (OpenSpec change
+    /// `agents-mcp-server`, decision 14): the files sent in the conversation
+    /// it shows that can be shown in their folder, newest first, each by its
+    /// name and its path; nothing when there is none.
+    pub(super) fn open_sent_palette(&mut self, from: ZoneAt, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(agent) = self.tab_zones(from.tab).and_then(|zones| zones.read(cx).agent_of(from.zone, cx)) else { return };
+        let choices = agent.read(cx).sent_choices();
+        if choices.is_empty() {
+            return;
+        }
+        let (rows, files) = choices
+            .into_iter()
+            .map(|SentChoice { name, at }| {
+                let detail = Some(at.path.clone().into());
+                (PaletteRow { label: name.into(), detail, shortcut: None, disabled: false }, at)
+            })
+            .unzip();
+        let palette = cx.new(|cx| Palette::list(rows, SHOW_SENT_PALETTE_TITLE, cx));
+        self.show_palette(palette, PaletteKind::AgentSent { from, files }, window, cx);
+    }
+
     /// `AGENT_FORKED` for zone `from` (decision 5): the question of where
     /// conversation `conversation` opens, as a chosen conversation's from
     /// a zone whose agent runs. The zone gone, the fork is left to the
@@ -153,6 +175,14 @@ impl Workspace {
                 let agent = self.tab_zones(from.tab).and_then(|zones| zones.read(cx).agent_of(from.zone, cx));
                 if let (Some(agent), Some(id)) = (agent, id) {
                     agent.update(cx, |agent, cx| agent.stop_task(&id, cx));
+                }
+            }
+            PaletteKind::AgentSent { from, files } => {
+                let (from, file) = (*from, files.get(ix).cloned());
+                self.dismiss_overlay(window, cx);
+                let agent = self.tab_zones(from.tab).and_then(|zones| zones.read(cx).agent_of(from.zone, cx));
+                if let (Some(agent), Some(file)) = (agent, file) {
+                    agent.update(cx, |agent, cx| agent.show_sent(file, ShownBy::Palette, cx));
                 }
             }
             PaletteKind::ForkPlace(place) => {

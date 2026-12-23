@@ -5013,6 +5013,76 @@ fn a_refused_task_stop_says_why_on_the_notice_line() {
     assert!(config.contains("task t1 wasn't stopped: the task already ended"), "the notice: {config}");
 }
 
+// ---- sent files (OpenSpec change `agents-mcp-server`, decision 14) ----
+
+/// `Show Sent File in Folder…`, the keyboard's way to a sent file: listed
+/// only while the conversation shown has a file that leads somewhere, each
+/// file once and the newest first, and the one chosen is shown by the folder
+/// opener. A file that is gone says so on the notice line too, since its row
+/// may be out of view.
+#[cfg(unix)]
+#[test]
+fn a_sent_file_is_shown_in_its_folder_from_the_palette() {
+    use crate::agent::transcript::{NotShown, Original, SentFile, SentFiles, SentPath, SentState};
+    use gpui::BorrowAppContext as _;
+    const COMMAND: &str = "Show Sent File in Folder…";
+    let dir = crate::test_support::TempDir::new("sent-palette");
+    let log = dir.join("shown.txt");
+    let opener = dir.join("opener");
+    crate::test_support::write_executable(&opener, &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\n", log.display()));
+    let path = |name: &str| dir.join(name).display().to_string();
+    let file = |name: &str| {
+        let original = Original { path: Some(path(name)), bytes: 1, modified: None };
+        SentFile::new(SentPath::new(&path(name)), SentState::There { original })
+    };
+    let sent = |files: Vec<SentFile>| Entry::Sent { caption: None, files: SentFiles::Looked { files } };
+    for name in ["a.png", "b.png"] {
+        std::fs::write(dir.join(name), b"x").unwrap();
+    }
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.cx.update(|_, cx| {
+        cx.update_global::<Settings, _>(|settings, _| {
+            settings.set_folder_opener(crate::settings::FolderOpener::Program(opener.display().to_string()))
+        })
+    });
+    f.w.launch_profile("Fake");
+    let listed = |f: &mut FakeAgents| {
+        f.w.action("open_command_palette");
+        let rows = f.w.palette_labels();
+        f.w.keys("escape");
+        rows.iter().any(|row| row == COMMAND)
+    };
+    let missing = SentFile::new(SentPath::new("/p/never.png"), SentState::NotShown { why: NotShown::Missing });
+    f.feed(0, &[ready(), added(1, user("go")), added(2, sent(vec![missing]))]);
+    assert!(!listed(&mut f), "nothing leads anywhere");
+    f.w.action("agent_show_sent_file");
+    assert!(f.w.palette_list().is_none(), "and no empty list opens");
+
+    f.feed(0, &[added(3, sent(vec![file("a.png"), file("b.png")])), added(4, sent(vec![file("gone.png"), file("a.png")]))]);
+    assert!(listed(&mut f));
+    f.w.action("agent_show_sent_file");
+    let rows = f.w.list_rows();
+    assert_eq!(rows.iter().map(|row| super::label(row)).collect::<Vec<_>>(), ["gone.png", "a.png", "b.png"]);
+    assert!(rows[1].contains(&path("a.png")), "by its path too: {rows:?}");
+    f.w.keys("down down");
+    f.w.action("picker_confirm");
+    assert!(f.w.palette_list().is_none(), "the palette closed");
+    let shown = crate::test_support::wait::until("the folder opener ran", std::time::Duration::from_secs(10), || {
+        f.w.settle();
+        std::fs::read_to_string(&log).ok().filter(|shown| !shown.is_empty())
+    });
+    assert_eq!(shown.lines().collect::<Vec<_>>(), [path("b.png")]);
+
+    f.w.action("agent_show_sent_file");
+    f.w.action("picker_confirm");
+    let said = crate::test_support::wait::until("the notice line says why", std::time::Duration::from_secs(10), || {
+        f.w.settle();
+        f.w.line("config").filter(|line| line.contains("the file is gone"))
+    });
+    assert!(said.contains("gone.png in its folder"), "{said}");
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1, "no program ran for it");
+}
+
 // ---- remembered options (OpenSpec change `agents-option-memory`) ----
 
 /// The fake agent profile, remembering its options over its own model.

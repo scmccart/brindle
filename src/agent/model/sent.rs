@@ -10,7 +10,7 @@
 
 use brindle_term_core::shell_integration::PathStyle;
 
-use crate::agent::transcript::{EntryId, SentFiles, SentState};
+use crate::agent::transcript::{Entry, EntryId, SentFiles, SentState};
 use crate::directory_palette;
 
 use super::{ChatModel, Shown, Splice, Which};
@@ -130,6 +130,27 @@ pub struct SentAt {
     pub path: String,
 }
 
+/// The Show Sent File in Folder… palette's title.
+pub const SHOW_SENT_PALETTE_TITLE: &str = "Show a sent file in its folder…";
+
+/// A row of the Show Sent File in Folder… palette: the file's name, and the
+/// file, whose path is the row's detail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SentChoice {
+    pub name: String,
+    pub at: SentAt,
+}
+
+/// What asked for a sent file to be shown in its folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShownBy {
+    /// A press on its row, which says what went wrong.
+    Row,
+    /// The palette: its row may be out of view, so the window's notice line
+    /// says what went wrong as well.
+    Palette,
+}
+
 /// What the last try to show each file found wrong with it, in words.
 #[derive(Clone, Debug, Default)]
 pub(super) struct SentNotes(Vec<(SentAt, String)>);
@@ -177,6 +198,24 @@ impl ChatModel {
             Which::Subagent => self.shown(),
         };
         row.show.clone().map(|path| SentAt { shown, entry, index: row.index, path })
+    }
+
+    /// The rows of the Show Sent File in Folder… palette: the files of the
+    /// conversation shown that lead to their folder, the newest entry's
+    /// first and each in the order sent. A file that was sent again is
+    /// listed once, where it was sent last. None for an agent on a remote.
+    pub fn sent_choices(&self, place: &Place) -> Vec<SentChoice> {
+        let mut choices: Vec<SentChoice> = Vec::new();
+        for (entry, held) in self.shown_entries().unwrap_or_default().iter().rev() {
+            let Entry::Sent { files, .. } = held else { continue };
+            for row in rows(files, place) {
+                let Some(at) = self.sent_at(self.shown_which(), *entry, &row) else { continue };
+                if !choices.iter().any(|own| own.at.path == at.path) {
+                    choices.push(SentChoice { name: row.name, at });
+                }
+            }
+        }
+        choices
     }
 
     /// Showing `at` in its folder worked, or `note` says why not: the block
@@ -347,6 +386,48 @@ mod tests {
         zone.model.sent_tried(at(Shown::Main, "/p/a.png"), gone());
         zone.replay(&[added(1, user("go")), entry()]);
         assert_eq!(said(&zone, &files), clean, "a new session's log");
+    }
+
+    /// The palette's rows: the files that lead somewhere, the newest entry's
+    /// first, one that was sent twice where it was sent last; none of a
+    /// remote's, and none of the main conversation's while a subagent's
+    /// shows.
+    #[test]
+    fn the_palette_lists_the_shown_conversations_files_newest_first() {
+        use super::super::harness::{Zone, added, user};
+        use crate::agent::transcript::{Child, ChildState, Event, ThreadId};
+        let file = |path: &str| there(path, Some(path), 1);
+        let sent = |id, files| added(id, Entry::Sent { caption: None, files });
+        let gone = SentFile::new(SentPath::new("/p/gone.png"), SentState::NotShown { why: NotShown::Missing });
+        let looking = SentFiles::Looking { files: SentPath::all(&["/p/new.png"]).unwrap() };
+        let mut zone = Zone::ready();
+        assert_eq!(zone.model.sent_choices(&Place::Here), []);
+        zone.feed(&[
+            added(1, user("go")),
+            sent(2, looked(vec![file("/p/a.png"), file("/p/b.png")])),
+            sent(3, looked(vec![gone, there("/p/hidden.png", None, 1), file("/q/a.png"), file("/p/b.png")])),
+            sent(4, looking),
+        ]);
+        let listed = |zone: &Zone, place: &Place| -> Vec<(String, u64, usize, String)> {
+            let choices = zone.model.sent_choices(place).into_iter();
+            choices.map(|SentChoice { name, at }| (name, at.entry.0, at.index, at.path)).collect()
+        };
+        let row = |name: &str, entry, index, path: &str| (name.to_string(), entry, index, path.to_string());
+        let here = [row("a.png", 3, 2, "/q/a.png"), row("b.png", 3, 3, "/p/b.png"), row("a.png", 2, 0, "/p/a.png")];
+        assert_eq!(listed(&zone, &Place::Here), here);
+        assert_eq!(listed(&zone, &remote(None)), []);
+
+        let child = Child {
+            thread: ThreadId(1),
+            parent: None,
+            name: "explorer".into(),
+            task: String::new(),
+            call: None,
+            state: ChildState::Running,
+        };
+        zone.feed(&[Event::Child { child }]);
+        zone.model.show(Shown::Child(ThreadId(1)));
+        assert_eq!(listed(&zone, &Place::Here), [], "its page hasn't come");
     }
 
     /// Files still being looked at show by their names alone, with no press.
