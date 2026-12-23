@@ -39,7 +39,7 @@ The zone's `AgentView` keeps a box for each input drawn, by the conversation it 
 | Part | Follows | Difference |
 | --- | --- | --- |
 | The box | Scroll Area, https://ui.shadcn.com/docs/components/radix/scroll-area | constraints: the wheel is the component's own (gpui lets it through), and it is a group while it scrolls (a stop with no node isn't read) |
-| Its bar | `ScrollBar`, as the conversation's | none: `type="auto"`, shown while it can scroll |
+| Its bar | `ScrollBar`, as the conversation's; `type="auto"`, shown while it can scroll | constraint: the thumb is `muted_foreground`, since a theme's opaque `border` has a contrast of 1.03 on the request's tint |
 | The block round it | Code Block, https://ui.shadcn.com/docs/components/code-block | G42, approved by the user on 2026-12-23: a Scroll Area as its content, and the length in its title |
 | The line by the buttons | the muted text of the detail's marks | none |
 

@@ -97,11 +97,20 @@ pub struct ScrollBar {
     id: ElementId,
     metrics: ScrollMetrics,
     on_scroll: Option<OnScroll>,
+    over_content: bool,
 }
 
 impl ScrollBar {
     pub fn new(id: impl Into<ElementId>, metrics: ScrollMetrics) -> Self {
-        Self { id: id.into(), metrics, on_scroll: None }
+        Self { id: id.into(), metrics, on_scroll: None, over_content: false }
+    }
+
+    /// The bar lies over its owner's content, on any surface, rather than in
+    /// a gutter on the background: its thumb is `muted_foreground`, since a
+    /// theme's `border` is made for its background and can vanish on a tint.
+    pub fn over_content(mut self) -> Self {
+        self.over_content = true;
+        self
     }
 
     /// Called with each drag step and track press.
@@ -189,7 +198,7 @@ impl RenderOnce for ScrollBar {
                         .top(px(PAD + thumb.top))
                         .h(px(thumb.length))
                         .rounded_full()
-                        .bg(t.border),
+                        .bg(if self.over_content { t.muted_foreground } else { t.border }),
                 )
             })
             .child(events)

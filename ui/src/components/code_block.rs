@@ -47,7 +47,7 @@ use gpui::{
 use crate::components::response::Code;
 use crate::components::scroll_area::{ScrollArea, ScrollAreaState};
 use crate::components::tooltip::TooltipFor;
-use crate::components::{Button, one_line};
+use crate::components::{Button, RING_WIDTH, one_line};
 use crate::icon::Icon;
 use crate::primitives::hit_targets::HitTargetExt;
 use crate::primitives::selectable::SelectableText;
@@ -419,7 +419,10 @@ impl RenderOnce for CodeBlock {
                         let mut style = window.text_style();
                         style.font_size = rems(size.text()).into();
                         let height = style.line_height_in_pixels(rem) * lines as f32 + top.to_pixels(rem) + bottom.to_pixels(rem);
-                        ScrollArea::new("scroll", &state, title).max_height(height).child(code).into_any_element()
+                        let area = ScrollArea::new("scroll", &state, title).max_height(height).child(code);
+                        // Room for the area's ring inside the block, or what
+                        // is drawn after the block covers its last edge.
+                        div().when(scrolls, |d| d.py(RING_WIDTH)).child(area).into_any_element()
                     }
                     None => code.into_any_element(),
                 }),

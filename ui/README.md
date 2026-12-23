@@ -1228,6 +1228,11 @@ Scroll Area:
   the thumb shows (OpenSpec change `agents-ui-reference-gaps`, decision 9).
   It doesn't fade in on hover or scroll (Radix's `type="hover"`), and a
   track press pages rather than jumping to the press.
+- **`ScrollArea`'s thumb is `muted_foreground`, not `border`**
+  (`ScrollBar::over_content`). Reason: shadcn's dark `border` is translucent
+  and shows on any surface, but a theme's here is opaque and made for its
+  background, so on a tinted surface (a permission request) it can't be
+  seen: its contrast there is 1.03.
 - **`ScrollArea` takes the wheel itself.** Reason: a gpui scroll container
   scrolls and lets the event through, so the area and the list around it
   would both move. gpui reports no start or end of a wheel's scroll, so a
@@ -1954,9 +1959,9 @@ the additions listed for it.
   the owner and takes no focus (the failed Earlier row's retry).
 - `CodeBlock::show_all` (G8): a footer holding a small ghost `Show all`
   button that asks the owner and takes no focus (a capped tool detail).
-- `CodeBlock::scroll_area` (G42, the user's decision of 2026-12-23): a long
-  code in a Scroll Area under its header, which then says how much there is
-  (a permission request's raw input).
+- `CodeBlock::scroll_area` (G42): a long code in a Scroll Area under its
+  header, which then says how much there is (a permission request's raw
+  input, the user's decision of 2026-12-23).
 - `CodeLine::number` (G11): a line's number, the owner's, in one column
   before its sign (a diff's new line, a removed line's old one).
 - `ContextValues::cost` (G10): a `Cost` row ending the Context card's

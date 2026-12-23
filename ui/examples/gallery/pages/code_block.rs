@@ -87,9 +87,9 @@ pub(crate) async fn code_block_scroll_area(c: &mut Checker) -> Check {
     // The bar's middle, 0.3125rem in from the block's border, near its top.
     let rem = c.with(|_, window, _| f32::from(window.rem_size()))?;
     let thumb = point(block.right() - px(1. + 0.3125 * rem), block.bottom() - px(metrics.view - 8.));
-    let (border, background) = c.with(|_, _, cx| (cx.ui_theme().border, cx.ui_theme().background))?;
+    let (muted, background) = c.with(|_, _, cx| (cx.ui_theme().muted_foreground, cx.ui_theme().background))?;
     let drawn = c.pixel(thumb).await?;
-    ensure!(near(drawn, over(border, background)), "no thumb at {thumb:?}, but {drawn:?}");
+    ensure!(near(drawn, over(muted, background)), "no thumb at {thumb:?}, but {drawn:?}");
     let at = center(block);
     let wheel = |down: f32| {
         PlatformInput::Scroll(ScrollEvent { position: at, delta: ScrollDelta::Pixels(point(px(0.), px(-down))), ..ScrollEvent::default() })

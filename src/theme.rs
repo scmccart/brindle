@@ -1045,6 +1045,9 @@ mod tests {
                 // (agents-zone-attention).
                 ("card_foreground on destructive_tint", t.card_foreground, t.destructive_tint, 4.5),
                 ("destructive on destructive_tint", t.destructive, t.destructive_tint, 3.0),
+                // The bar of its long input (agents-permission-input-scroll),
+                // which `border` is all but invisible as: 1.03.
+                ("muted_foreground on destructive_tint", t.muted_foreground, t.destructive_tint, 2.5),
                 // A code block's added and removed lines (agents-ui-ai-elements).
                 ("foreground on destructive_tint", t.foreground, t.destructive_tint, 4.5),
                 // The sidebar (ui-sidebar, spec "Legible sidebar pairs").

@@ -172,7 +172,7 @@ impl RenderOnce for ScrollArea {
         // press on the bar's track pages, as a key does.
         let bar = scrolls.then(|| {
             let (state, view) = (state.clone(), drawn.view);
-            let bar = ScrollBar::new("bar", drawn).on_scroll(move |event, window, _| {
+            let bar = ScrollBar::new("bar", drawn).over_content().on_scroll(move |event, window, _| {
                 let metrics = state.metrics();
                 match event {
                     ScrollBarEvent::DraggedTo { offset } => state.scroll_to(offset),
