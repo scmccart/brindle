@@ -2233,7 +2233,8 @@ mod tests {
             variant: tool::Sign::Removed,
             number: Some(11),
             text: "    old();".into(),
-            hunk_start: false
+            hunk_start: false,
+            highlight: None,
         });
 
         let absorbed = zone.feed(&[tool_completed(2)]);

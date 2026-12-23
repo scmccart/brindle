@@ -18,7 +18,7 @@ impl Gallery {
             .id("demo-tool-edit")
             .summary("+1 \u{2212}1")
             .opens_sheet(move |_, cx| set_open(opened.clone(), true, cx));
-        let row = |variant, number, text: &str, hunk_start| CodeLine { variant, number: Some(number), text: text.to_string().into(), hunk_start };
+        let row = |variant, number, text: &str, hunk_start| CodeLine { variant, number: Some(number), text: text.to_string().into(), hunk_start, highlight: None };
         let diff = Diff::new(
             "demo-diff",
             [

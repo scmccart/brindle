@@ -68,6 +68,20 @@ pub struct Tokens {
     pub sidebar_border: Hsla,
     /// The focus ring of the sidebar's controls.
     pub sidebar_ring: Hsla,
+    /// The seven code colours (OpenSpec change `agents-code-highlighting`):
+    /// the text of a [`CodeToken`](crate::CodeToken) role in a highlighted
+    /// code block. The neutral sets take the reference's `github-light` and
+    /// `github-dark` colours ([`GITHUB_LIGHT_CODE`], [`GITHUB_DARK_CODE`]),
+    /// pushed where short of 4.5:1 on a backdrop of
+    /// [`Tokens::code_backgrounds`]; a set derived from a terminal theme
+    /// takes them from its ANSI palette, kept as legible.
+    pub code_comment: Hsla,
+    pub code_keyword: Hsla,
+    pub code_string: Hsla,
+    pub code_constant: Hsla,
+    pub code_entity: Hsla,
+    pub code_variable: Hsla,
+    pub code_tag: Hsla,
     /// The base corner radius (`--radius`); see [`Tokens::radius_md`] and
     /// its siblings for the steps components use.
     pub radius: Rems,
@@ -84,6 +98,61 @@ pub struct Tokens {
 /// A colour from a `0xRRGGBB` constant.
 fn hex(rgb_hex: u32) -> Hsla {
     rgb(rgb_hex).into()
+}
+
+/// The reference's `github-light` code colours as `0xRRGGBB`, in
+/// [`CodeToken::ALL`](crate::CodeToken::ALL)'s order: comment, keyword,
+/// string, constant, entity, variable, tag. The neutral light set pushes
+/// the ones short of [`CODE_CONTRAST`] on a code line's background.
+pub const GITHUB_LIGHT_CODE: [u32; 7] = [0x6a737d, 0xd73a49, 0x032f62, 0x005cc5, 0x6f42c1, 0xe36209, 0x22863a];
+
+/// The reference's `github-dark` code colours, in the same order.
+pub const GITHUB_DARK_CODE: [u32; 7] = [0x6a737d, 0xf97583, 0x9ecbff, 0x79b8ff, 0xb392f0, 0xffab70, 0x85e89d];
+
+/// The contrast a code colour has on every code line background (WCAG's
+/// minimum for normal text).
+pub const CODE_CONTRAST: f32 = 4.5;
+
+/// `top` drawn over the opaque `under`, as the renderer blends it.
+fn composite(top: Hsla, under: Hsla) -> Hsla {
+    let (t, u, alpha) = (top.to_rgb(), under.to_rgb(), top.a);
+    let mix = |t: f32, u: f32| t * alpha + u * (1. - alpha);
+    gpui::Rgba { r: mix(t.r, u.r), g: mix(t.g, u.g), b: mix(t.b, u.b), a: 1. }.into()
+}
+
+/// WCAG relative luminance of an opaque colour.
+fn luminance(color: Hsla) -> f32 {
+    let c = color.to_rgb();
+    let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+}
+
+/// WCAG contrast ratio of two opaque colours, in `[1, 21]`.
+pub fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// `color` as text on every one of `backgrounds` (opaque): unchanged when it
+/// has `min` contrast on each, else mixed in steps of 5% towards whichever
+/// of black and white reads better on all of them, until it does, or to that
+/// end when no step does. Pushing against one background and then another
+/// could undo the first push on a mid-grey pair, so all are kept in view.
+pub fn push_legible(color: Hsla, backgrounds: &[Hsla], min: f32) -> Hsla {
+    let worst = |c: Hsla| backgrounds.iter().map(|bg| contrast_ratio(c, *bg)).fold(f32::INFINITY, f32::min);
+    if worst(color) >= min {
+        return color;
+    }
+    let (black, white) = (hex(0x000000), hex(0xffffff));
+    let target = if worst(black) >= worst(white) { black } else { white };
+    let (c, t) = (color.to_rgb(), target.to_rgb());
+    (1..=20)
+        .map(|step| {
+            let f = step as f32 / 20.;
+            gpui::Rgba { r: c.r + (t.r - c.r) * f, g: c.g + (t.g - c.g) * f, b: c.b + (t.b - c.b) * f, a: 1. }.into()
+        })
+        .find(|pushed: &Hsla| worst(*pushed) >= min)
+        .unwrap_or(target)
 }
 
 /// shadcn's radius steps are `--radius` ± a few pixels. They are taken in
@@ -127,9 +196,17 @@ impl Tokens {
             sidebar_accent_foreground: hex(0x171717), // oklch(0.205 0 0)
             sidebar_border: hex(0xe5e5e5),         // oklch(0.922 0 0)
             sidebar_ring: hex(0xa1a1a1),           // oklch(0.708 0 0)
+            code_comment: hex(GITHUB_LIGHT_CODE[0]),
+            code_keyword: hex(GITHUB_LIGHT_CODE[1]),
+            code_string: hex(GITHUB_LIGHT_CODE[2]),
+            code_constant: hex(GITHUB_LIGHT_CODE[3]),
+            code_entity: hex(GITHUB_LIGHT_CODE[4]),
+            code_variable: hex(GITHUB_LIGHT_CODE[5]),
+            code_tag: hex(GITHUB_LIGHT_CODE[6]),
             radius: rems(0.625),
             dark: false,
         }
+        .with_legible_code_colors()
     }
 
     /// shadcn/ui's neutral theme, dark (`.dark`). Its border and input are
@@ -167,9 +244,59 @@ impl Tokens {
             // oklch(0.556 0 0): registry/themes.ts's value, which `shadcn init`
             // writes. The docs page's Theming snippet says oklch(0.439 0 0).
             sidebar_ring: hex(0x737373),
+            code_comment: hex(GITHUB_DARK_CODE[0]),
+            code_keyword: hex(GITHUB_DARK_CODE[1]),
+            code_string: hex(GITHUB_DARK_CODE[2]),
+            code_constant: hex(GITHUB_DARK_CODE[3]),
+            code_entity: hex(GITHUB_DARK_CODE[4]),
+            code_variable: hex(GITHUB_DARK_CODE[5]),
+            code_tag: hex(GITHUB_DARK_CODE[6]),
             radius: rems(0.625),
             dark: true,
         }
+        .with_legible_code_colors()
+    }
+
+    /// The seven code colours in [`CodeToken::ALL`](crate::CodeToken::ALL)'s
+    /// order.
+    pub fn code_colors(&self) -> [Hsla; 7] {
+        [
+            self.code_comment,
+            self.code_keyword,
+            self.code_string,
+            self.code_constant,
+            self.code_entity,
+            self.code_variable,
+            self.code_tag,
+        ]
+    }
+
+    /// The backgrounds a line of code can have in this set, each as drawn
+    /// (opaque): the code block's own over the card, the window's background
+    /// and a pending permission's destructive tint (a code block has no fill
+    /// in a light set and `input` at 30% in a dark one, over whatever it
+    /// sits on), an added line's `muted`, and a removed line's
+    /// `destructive_tint`. A code colour is legible when it has 4.5:1 on
+    /// each.
+    pub fn code_backgrounds(&self) -> [Hsla; 5] {
+        let block = |under: Hsla| if self.dark { composite(self.input.opacity(0.3), under) } else { under };
+        [block(self.card), block(self.background), block(self.destructive_tint), self.muted, self.destructive_tint]
+    }
+
+    /// This set with each code colour pushed towards black or white until it
+    /// has 4.5:1 on every one of [`Tokens::code_backgrounds`] (unchanged when
+    /// it already does), as [`push_legible`] does.
+    pub fn with_legible_code_colors(mut self) -> Self {
+        let backgrounds = self.code_backgrounds();
+        let push = |color: Hsla| push_legible(color, &backgrounds, CODE_CONTRAST);
+        self.code_comment = push(self.code_comment);
+        self.code_keyword = push(self.code_keyword);
+        self.code_string = push(self.code_string);
+        self.code_constant = push(self.code_constant);
+        self.code_entity = push(self.code_entity);
+        self.code_variable = push(self.code_variable);
+        self.code_tag = push(self.code_tag);
+        self
     }
 
     /// `rounded-sm`: radius − 4px.
@@ -464,6 +591,78 @@ mod tests {
                 assert!(text >= 4.5, "{name}: foreground on a {what} line {text:.2}");
             }
         }
+    }
+
+    /// The ui-components scenarios "The dark colours" and "Legible on every
+    /// line background": the reference's github-light and github-dark colours
+    /// as written, and in each neutral set the colour drawn is the reference's
+    /// where that reads at 4.5:1 on every backdrop, else a push of it towards
+    /// black or white that does.
+    #[test]
+    fn the_neutral_code_colours_are_the_references_where_they_read() {
+        let light = [0x6a737d, 0xd73a49, 0x032f62, 0x005cc5, 0x6f42c1, 0xe36209, 0x22863a];
+        let dark = [0x6a737d, 0xf97583, 0x9ecbff, 0x79b8ff, 0xb392f0, 0xffab70, 0x85e89d];
+        assert_eq!((GITHUB_LIGHT_CODE, GITHUB_DARK_CODE), (light, dark));
+        let mut pushed = 0;
+        for (name, set, reference) in [("light", Tokens::neutral_light(), light), ("dark", Tokens::neutral_dark(), dark)] {
+            let backdrops = set.code_backgrounds();
+            for (role, (drawn, wanted)) in set.code_colors().into_iter().zip(reference).enumerate() {
+                let wanted = hex(wanted);
+                for backdrop in backdrops {
+                    let ratio = contrast_ratio(drawn, backdrop);
+                    assert!(ratio >= CODE_CONTRAST, "{name} role {role}: {ratio:.2} on {backdrop:?}");
+                }
+                let reads = backdrops.iter().all(|backdrop| contrast_ratio(wanted, *backdrop) >= CODE_CONTRAST);
+                if reads {
+                    assert_eq!(drawn, wanted, "{name} role {role} reads as written, so it isn't pushed");
+                } else {
+                    pushed += 1;
+                    assert_ne!(drawn, wanted, "{name} role {role} is short, so it is pushed");
+                    // Pushed towards black or white keeps its hue's channels in order.
+                    let (d, w) = (drawn.to_rgb(), wanted.to_rgb());
+                    let toward_white = d.r >= w.r && d.g >= w.g && d.b >= w.b;
+                    let toward_black = d.r <= w.r && d.g <= w.g && d.b <= w.b;
+                    assert!(toward_white || toward_black, "{name} role {role}: {drawn:?} from {wanted:?}");
+                }
+            }
+        }
+        assert!(pushed > 0, "the github colours are short somewhere (the dark comment, the light keyword)");
+    }
+
+    /// Where a code line can sit: a light set's block has no fill, a dark
+    /// one's is `input` at 30% over what is under it; added and removed
+    /// lines are `muted` and the destructive tint.
+    #[test]
+    fn the_code_backgrounds_are_what_a_line_sits_on() {
+        let light = Tokens::neutral_light();
+        assert_eq!(light.code_backgrounds(), [light.card, light.background, light.destructive_tint, light.muted, light.destructive_tint]);
+        let dark = Tokens::neutral_dark();
+        let [on_card, on_background, on_tint, muted, tint] = dark.code_backgrounds();
+        assert_eq!((muted, tint), (dark.muted, dark.destructive_tint));
+        assert_eq!(on_card, composite(dark.input.opacity(0.3), dark.card));
+        for block in [on_card, on_background, on_tint] {
+            assert_eq!(block.a, 1., "drawn opaque");
+        }
+        // A lighter step than what is under it: white at 4.5%.
+        assert!(luminance(on_card) > luminance(dark.card));
+        assert!(luminance(on_background) > luminance(dark.background));
+    }
+
+    /// The push goes only as far as it must, from either side.
+    #[test]
+    fn a_push_stops_at_the_first_step_that_reads() {
+        let white = hex(0xffffff);
+        let grey = hex(0x808080);
+        assert_eq!(push_legible(hex(0x000000), &[white], 4.5), hex(0x000000), "reads already");
+        let darker = push_legible(grey, &[white], 4.5);
+        assert!(contrast_ratio(darker, white) >= 4.5 && darker.to_rgb().r < grey.to_rgb().r);
+        let dim = hex(0x404040);
+        let lighter = push_legible(dim, &[hex(0x000000)], 4.5);
+        assert!(contrast_ratio(lighter, hex(0x000000)) >= 4.5 && lighter.to_rgb().r > dim.to_rgb().r);
+        // Between two backgrounds it can't read on both ways: it goes to the end.
+        let both = [hex(0x404040), hex(0xc0c0c0)];
+        let end = push_legible(grey, &both, 7.);
+        assert!(end == hex(0x000000) || end == hex(0xffffff), "{end:?}");
     }
 
     #[test]

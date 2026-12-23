@@ -57,6 +57,8 @@ use brindle_ui::{
     Item, ItemSize, ItemVariant, Marker, MarkerVariant, Message, MessageFrom, MessageScroller, Plan, PlanItem, PlanStatus,
     PromptInput, PromptInputEvent, PromptStatus, Reasoning, SPINNER_STEPS, Shimmer, Spinner, Tool, TraceIcon, TraceStatus,
 };
+use brindle_ui::{CodeHighlight, CodeToken};
+use std::ops::Range;
 use brindle_ui::{CodeLine, CodeLineVariant, ContextLimit, ContextUsage, ContextValues, Diff, Empty, Progress, RadioGroup, RadioItem};
 use brindle_ui::{Attachment, AttachmentSize, AttachmentState, Sheet, SheetFooter};
 use brindle_ui::{ChainOfThought, StepInset};

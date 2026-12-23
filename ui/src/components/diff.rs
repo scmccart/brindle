@@ -19,10 +19,11 @@
 //! Accessibility: no role; its copy button is a named button.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{App, ElementId, IntoElement, RenderOnce, SharedString, Window, prelude::FluentBuilder};
 
-use crate::components::code_block::{CodeBlock, CodeBlockSize, CodeLine};
+use crate::components::code_block::{CodeBlock, CodeBlockSize, CodeHighlight, CodeLine};
 
 /// The copy button's tooltip.
 pub const COPY_DIFF: &str = "Copy diff";
@@ -35,6 +36,7 @@ pub struct Diff {
     id: ElementId,
     header: Option<(SharedString, SharedString, Option<SharedString>)>,
     rows: Vec<CodeLine>,
+    highlights: Arc<[Option<CodeHighlight>]>,
     font: Option<SharedString>,
     joined: (bool, bool),
     on_copy: Option<OnPress>,
@@ -48,6 +50,7 @@ impl Diff {
             id: id.into(),
             header: None,
             rows: rows.into_iter().collect(),
+            highlights: Arc::from([]),
             font: None,
             joined: (false, false),
             on_copy: None,
@@ -64,6 +67,17 @@ impl Diff {
         from: Option<SharedString>,
     ) -> Self {
         self.header = Some((op.into(), path.into(), from));
+        self
+    }
+
+    /// One optional highlight per row the diff draws, the `n`th over the
+    /// `n`th row's text, which the owner computed: a row with none, or past
+    /// the end of these, is drawn plain, and one over another text than the
+    /// row's is ignored. A diff that draws a run of a longer one is given its
+    /// run's rows' (`CodeHighlight::slice`). Signs, numbers and backgrounds
+    /// are as they are without them.
+    pub fn highlights(mut self, highlights: impl Into<Arc<[Option<CodeHighlight>]>>) -> Self {
+        self.highlights = highlights.into();
         self
     }
 
@@ -97,7 +111,12 @@ impl Diff {
 impl RenderOnce for Diff {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let (above, below) = self.joined;
-        let mut block = CodeBlock::lines(self.id, self.rows)
+        let highlights = self.highlights;
+        let rows = self.rows.into_iter().enumerate().map(move |(n, row)| match highlights.get(n) {
+            Some(Some(highlight)) => CodeLine { highlight: Some(highlight.clone()), ..row },
+            Some(None) | None => row,
+        });
+        let mut block = CodeBlock::lines(self.id, rows)
             .size(CodeBlockSize::Sm)
             .copy_tooltip(COPY_DIFF)
             .joined(above || self.header.is_none(), below);
@@ -126,7 +145,7 @@ mod tests {
     use crate::test_support;
 
     fn rows() -> Vec<CodeLine> {
-        let row = |variant, number, text: &str, hunk_start| CodeLine { variant, number, text: text.to_string().into(), hunk_start };
+        let row = |variant, number, text: &str, hunk_start| CodeLine { variant, number, text: text.to_string().into(), hunk_start, highlight: None };
         vec![
             row(CodeLineVariant::Default, Some(12), "fn main() {", false),
             row(CodeLineVariant::Removed, Some(11), "    old();", false),

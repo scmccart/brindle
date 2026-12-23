@@ -417,7 +417,7 @@ pub fn diff_rows(change: &FileChange) -> Vec<DiffRow> {
                     shown
                 }
             };
-            rows.push(DiffRow { variant, number, text: line.text().to_string().into(), hunk_start: index > 0 && at == 0 });
+            rows.push(DiffRow { variant, number, text: line.text().to_string().into(), hunk_start: index > 0 && at == 0, highlight: None });
         }
     }
     rows

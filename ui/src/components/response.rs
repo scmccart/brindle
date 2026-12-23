@@ -29,7 +29,8 @@
 //! - Quotes have a `border` bar at the start and their text in the muted
 //!   foreground; rules are a `border` line.
 //! - Code blocks are [`CodeBlock`]s, their copy button reporting through
-//!   `.on_copy_code`.
+//!   `.on_copy_code`, and their syntax colours the owner's
+//!   (`.code_highlights`, one per block in [`code_blocks`]' order).
 //! - Tables are a grid of equal-width columns in a `border` frame: the
 //!   header row bold with a line under it, a line between body rows, each
 //!   column aligned from its [`ColumnAlign`], cells wrapping.
@@ -84,7 +85,7 @@ use gpui::{
 };
 
 use crate::components::Button;
-use crate::components::code_block::{CodeBlock, OnCopy, pointer_only};
+use crate::components::code_block::{CodeBlock, CodeHighlight, OnCopy, pointer_only};
 use crate::components::tooltip::Tooltip;
 use crate::icon::Icon;
 use crate::primitives::hit_targets::{HitTargetExt, hit_targets_enabled};
@@ -639,6 +640,24 @@ pub struct TextLeaf {
     pub quote: usize,
 }
 
+/// The code blocks `blocks` draw, in the order [`Response::code_highlights`]
+/// numbers them: document order, lists (item by item) and quotes entered, a
+/// table holding none. The owner computes one highlight per entry, and the
+/// component takes them by the same walk, so they can't disagree.
+pub fn code_blocks<'a>(blocks: impl IntoIterator<Item = &'a RichBlock>) -> Vec<&'a Code> {
+    fn walk<'a>(block: &'a RichBlock, found: &mut Vec<&'a Code>) {
+        match block {
+            RichBlock::Code(code) => found.push(code),
+            RichBlock::List { items, .. } => items.iter().flat_map(|item| &item.blocks).for_each(|block| walk(block, found)),
+            RichBlock::Quote(blocks) => blocks.iter().for_each(|block| walk(block, found)),
+            RichBlock::Paragraph(_) | RichBlock::Heading { .. } | RichBlock::Table(_) | RichBlock::Rule => {}
+        }
+    }
+    let mut found = Vec::new();
+    blocks.into_iter().for_each(|block| walk(block, &mut found));
+    found
+}
+
 /// The texts `blocks` draw, in [`Response`]'s walk order. List markers,
 /// task marks, quote bars and rules are not texts; neither are a code
 /// block's line numbers.
@@ -895,6 +914,7 @@ pub struct Response {
     on_select_press: Option<OnSelectPress>,
     on_link_hover: Option<OnLinkHover>,
     open_link_tooltip: Option<LinkKey>,
+    code_highlights: Arc<[Option<CodeHighlight>]>,
 }
 
 impl Response {
@@ -918,7 +938,17 @@ impl Response {
             on_select_press: None,
             on_link_hover: None,
             open_link_tooltip: None,
+            code_highlights: Arc::from([]),
         }
+    }
+
+    /// One optional highlight per code block, the `n`th over the `n`th
+    /// block's shown text in [`code_blocks`]' order: a block with none, or
+    /// past the end of these, is drawn plain, and one over another text than
+    /// its block's is ignored. A highlight changes only colours.
+    pub fn code_highlights(mut self, highlights: impl Into<Arc<[Option<CodeHighlight>]>>) -> Self {
+        self.code_highlights = highlights.into();
+        self
     }
 
     /// Records each text in `frame` as it paints, under `key` of its index
@@ -1080,6 +1110,10 @@ struct Draw<'a> {
     tables: usize,
     links: usize,
     cites: usize,
+    /// The owner's highlights, by [`code_blocks`]' order, and how many code
+    /// blocks have been drawn: whatever `top` and `codes` are doing.
+    code_highlights: Arc<[Option<CodeHighlight>]>,
+    drawn_codes: usize,
 }
 
 impl Draw<'_> {
@@ -1101,8 +1135,11 @@ impl Draw<'_> {
                 self.codes += 1;
                 let name = self.name_target.as_ref().map(|name| name(ResponseTarget::CopyCode { block: self.top, index }));
                 let text = self.selectable(n, code.shown().clone());
+                let highlight = self.code_highlights.get(self.drawn_codes).cloned().flatten();
+                self.drawn_codes += 1;
                 CodeBlock::new(("response-code", n), code.clone())
                     .code_text(text)
+                    .highlight_shared(highlight)
                     .when_some(self.code_family.clone(), |block, family| block.font(family))
                     .on_copy_shared(self.on_copy.clone())
                     .hit_target_shared(name)
@@ -1516,6 +1553,8 @@ impl RenderOnce for Response {
             tables: 0,
             links: 0,
             cites: 0,
+            code_highlights: self.code_highlights,
+            drawn_codes: 0,
         };
         let blocks: Vec<AnyElement> = self
             .blocks
@@ -1952,6 +1991,32 @@ mod tests {
         assert_eq!(copy_all(&leaves), "Run:\n\ncargo test\n\nthen");
         // Short of its end: no line break.
         assert_eq!(leaf_copy_text(&leaves, &[(1, 0..5)]), "cargo");
+    }
+
+    fn fenced(text: &str) -> RichBlock {
+        RichBlock::Code(Code::new(None, text.to_string()))
+    }
+
+    /// The spec's "Two code blocks": document order, a list's items in
+    /// order and a quote entered, tables, paragraphs and headings none.
+    #[test]
+    fn code_blocks_come_in_document_order_into_lists_and_quotes() {
+        let blocks = [
+            para("intro"),
+            fenced("one\n"),
+            RichBlock::List {
+                kind: ListKind::Bullet,
+                items: vec![
+                    item(None, vec![para("a"), fenced("two\n")]),
+                    item(None, vec![RichBlock::Quote(vec![fenced("three\n"), para("q")])]),
+                ],
+            },
+            RichBlock::Table(two_columns(&[("x", "1")])),
+            fenced("four\n"),
+        ];
+        let shown: Vec<&str> = code_blocks(&blocks).iter().map(|code| code.shown().as_ref()).collect();
+        assert_eq!(shown, ["one", "two", "three", "four"]);
+        assert!(code_blocks(&[para("none")]).is_empty());
     }
 
     // ---- drawing, in a window ----------------------------------------------------
@@ -2715,5 +2780,80 @@ mod tests {
         // No tab stop: tab goes nowhere, so focus stays where it was.
         cx.simulate_keystrokes("tab");
         assert!(cx.update(|window, _| elsewhere.is_focused(window)), "tab moved focus onto a button");
+    }
+
+    use crate::components::code_block::CodeToken;
+
+    /// A response of the blocks, with these highlights over its code blocks.
+    struct Colored {
+        blocks: Vec<Arc<RichBlock>>,
+        highlights: Vec<Option<CodeHighlight>>,
+    }
+
+    impl Render for Colored {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(400.)).child(
+                Response::new("response", self.blocks.iter().cloned())
+                    .code_font("Mono")
+                    .code_highlights(self.highlights.clone()),
+            )
+        }
+    }
+
+    /// The first code colour of each highlighted code block drawn, in the
+    /// order drawn (`None`: drawn plain).
+    fn drawn_roles(blocks: Vec<RichBlock>, highlights: Vec<Option<CodeHighlight>>) -> Vec<Option<Hsla>> {
+        let mut app = test_support::app();
+        crate::components::code_block::drawn::take();
+        let blocks = blocks.into_iter().map(Arc::new).collect();
+        let (_, cx) = app.add_window_view(move |_, _| Colored { blocks, highlights });
+        cx.run_until_parked();
+        crate::components::code_block::drawn::take().into_iter().map(|runs| runs.map(|runs| runs[0].1)).collect()
+    }
+
+    fn keyword_over(code: &str, token: CodeToken) -> Option<CodeHighlight> {
+        let shown = code.strip_suffix('\n').unwrap_or(code).to_string();
+        CodeHighlight::new(shown, [(0..1, token)])
+    }
+
+    /// The spec's "Two code blocks": a paragraph, a code block, a list whose
+    /// item holds a code block, and a third code block, with three
+    /// highlights: the first colours the first, the second the one in the
+    /// list, the third the last.
+    #[test]
+    fn each_code_block_takes_the_highlight_of_its_place() {
+        let t = Tokens::neutral_light();
+        let blocks = vec![
+            para("intro"),
+            fenced("one\n"),
+            RichBlock::List { kind: ListKind::Bullet, items: vec![item(None, vec![para("a"), fenced("two\n")])] },
+            fenced("three\n"),
+        ];
+        let highlights =
+            vec![keyword_over("one\n", CodeToken::Keyword), keyword_over("two\n", CodeToken::String), keyword_over("three\n", CodeToken::Tag)];
+        assert_eq!(drawn_roles(blocks.clone(), highlights), [Some(t.code_keyword), Some(t.code_string), Some(t.code_tag)]);
+        // One owner's answer short, or none for a block: that block is plain,
+        // the others keep theirs.
+        let some = vec![keyword_over("one\n", CodeToken::Keyword), None];
+        assert_eq!(drawn_roles(blocks.clone(), some), [Some(t.code_keyword), None, None]);
+        // A highlight over another text than its block's is ignored, not
+        // given to the next block.
+        let wrong = vec![keyword_over("zzz\n", CodeToken::Keyword), keyword_over("two\n", CodeToken::String)];
+        assert_eq!(drawn_roles(blocks, wrong), [None, Some(t.code_string), None]);
+    }
+
+    /// Highlighting repeats across top-level blocks in the same numbering:
+    /// `Draw::codes` restarts at each, the highlights' count does not.
+    #[test]
+    fn the_highlights_are_counted_through_every_top_level_block() {
+        let t = Tokens::neutral_light();
+        let quote = |text: &str| RichBlock::Quote(vec![fenced(text)]);
+        let blocks = vec![quote("a\n"), quote("b\n"), fenced("c\n")];
+        let highlights = vec![
+            keyword_over("a\n", CodeToken::Comment),
+            keyword_over("b\n", CodeToken::Constant),
+            keyword_over("c\n", CodeToken::Entity),
+        ];
+        assert_eq!(drawn_roles(blocks, highlights), [Some(t.code_comment), Some(t.code_constant), Some(t.code_entity)]);
     }
 }
