@@ -107,6 +107,9 @@ pub struct Gallery {
     /// The layout section's two narrow disabled prompt inputs: the reason
     /// `LAYOUT_REASON`, and a one-letter reason to measure it against.
     pub(crate) narrow_prompts: [Entity<PromptInput>; 2],
+    /// The Table page's narrow table's width: [`crate::pages::TABLE_NARROW`]
+    /// for a person, and what its check sets while it narrows the table.
+    pub(crate) table_narrow: f32,
     /// What the prompt input asked, in order: `submit:TEXT`, `stop`,
     /// `remove`, `resend`.
     pub(crate) prompt_log: Vec<String>,

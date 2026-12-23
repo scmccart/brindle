@@ -9,7 +9,7 @@ use crate::acp::rpc::BadParts;
 /// The four bytes a checkpoint starts with.
 pub const MAGIC: [u8; 4] = *b"BACP";
 
-/// The format [`encode`] writes and the only one [`decode`] reads.
+/// The format [`encode`] writes and the only one read.
 pub const FORMAT: u16 = 2;
 
 /// The magic and the format.

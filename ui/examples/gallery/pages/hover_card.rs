@@ -75,12 +75,15 @@ pub(crate) async fn hover_card_opens_and_closes(c: &mut Checker) -> Check {
     ensure!(!c.with(|gallery, _, _| gallery.hover.open)?, "the card is open before the pointer came");
     c.hover(at).await?;
     ensure!(!c.with(|gallery, _, _| gallery.hover.open)?, "the card opened with no delay");
-    c.cx.background_executor().timer(brindle_ui::HOVER_OPEN_DELAY + TICK).await;
-    c.tick().await;
-    ensure!(c.with(|gallery, _, _| gallery.hover.open)?, "resting on the trigger past the open delay didn't open the card");
+    // The delay is the card's own timer, started by the move above: wait the
+    // delay, then frames until the card reports it is open. A card that
+    // isn't open one more delay later is not going to be.
+    c.cx.background_executor().timer(brindle_ui::HOVER_OPEN_DELAY).await;
+    let opened = c.until(brindle_ui::HOVER_OPEN_DELAY, |gallery| gallery.hover.open).await?;
+    ensure!(opened, "resting on the trigger past the open delay didn't open the card");
     pointer_away(c).await?;
-    c.cx.background_executor().timer(brindle_ui::HOVER_CLOSE_DELAY + TICK).await;
-    c.tick().await;
-    ensure!(!c.with(|gallery, _, _| gallery.hover.open)?, "leaving the trigger didn't close the card after the close delay");
+    c.cx.background_executor().timer(brindle_ui::HOVER_CLOSE_DELAY).await;
+    let closed = c.until(brindle_ui::HOVER_CLOSE_DELAY, |gallery| !gallery.hover.open).await?;
+    ensure!(closed, "leaving the trigger didn't close the card after the close delay");
     Ok(())
 }

@@ -157,6 +157,7 @@ impl Step<'_> {
         if self.s.transcript.entry(entry).is_none() {
             return;
         }
+        self.cancel_from(entry);
         self.emit(Event::Rewound { from: entry });
         self.forget_from(entry);
         // The subagents can't be placed against the cut, since no entry of
@@ -164,6 +165,8 @@ impl Step<'_> {
         // (`agents-air-background-work`).
         self.forget_children();
         self.notice(NoticeLevel::Info, NoticeWeight::Normal, REWOUND.to_owned());
+        // A turn a cut request blocked waits on nothing now.
+        self.unblock();
     }
 
     /// The agent needs a login to rewind (Claude's sign-in case): the login
@@ -298,6 +301,43 @@ mod tests {
         assert_eq!(*agent.slot(), Slot::Empty);
         assert_eq!(agent.last("session/prompt")["params"]["prompt"][0]["text"], "again");
         assert_eq!(texts(&agent), ["one", "One", REWOUND, "again"]);
+    }
+
+    /// A request the agent made while its rewind was out goes with the cut
+    /// entries: answered cancelled, and the turn it blocked is idle, so
+    /// the prompt that waited goes out. One from before the cut stays.
+    #[test]
+    fn a_rewind_answers_the_requests_it_cuts_cancelled() {
+        let mut agent = Agent::managing();
+        let id = rewinding(&mut agent);
+        agent.ask(json!("p1"), &ALLOW_REJECT);
+        assert_eq!(*agent.turn_state(), TurnState::Blocked);
+        agent.prompt("again");
+        let sent = agent.sent.len();
+        let out = agent.feed(&result(id, json!({"rewound": true})));
+        assert_eq!(shape(&out.events)[..3], ["answered", "rewound", "added notice"]);
+        assert_eq!(
+            agent.sent_since(sent)[0],
+            json!({"jsonrpc": "2.0", "id": "p1", "result": {"outcome": {"outcome": "cancelled"}}})
+        );
+        assert!(agent.s.rpc().waiting().is_empty());
+        assert_eq!(texts(&agent), ["one", "One", REWOUND, "again"]);
+        assert_eq!(*agent.turn_state(), TurnState::Working);
+
+        let mut agent = Agent::managing();
+        let id = agent.turn("three");
+        let kept = agent.ask(json!("p1"), &ALLOW_REJECT);
+        agent.end(id, "end_turn");
+        let id = agent.turn("four");
+        agent.feed(&update(json!({"sessionUpdate": "cursor_update", "cursorId": "c4",
+            "capabilities": {"fork": {}, "rewind": {}},
+            "anchor": {"type": "tool_call", "toolCallId": "call_1", "position": "after"}})));
+        agent.end(id, "end_turn");
+        let entry = agent.user_entry("four");
+        assert_eq!(agent.cmd(Command::Rewind { req: 8, entry }).reply, Some(Ok(())));
+        let id = agent.last("_session/rewind")["id"].as_u64().expect("an id");
+        agent.feed(&result(id, json!({"rewound": true})));
+        assert_eq!(agent.s.rpc().waiting().keys().collect::<Vec<_>>(), [&kept]);
     }
 
     #[test]

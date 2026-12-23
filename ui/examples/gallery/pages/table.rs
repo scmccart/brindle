@@ -3,9 +3,14 @@
 use crate::*;
 use crate::check::*;
 
-/// The widths the many-column table is drawn at: one its columns all fit,
-/// and one where those with words give way.
-const WIDTHS: [(&str, f32); 2] = [("table-wide", 660.), ("table-narrow", 440.)];
+/// The width the many-column table is drawn at where its columns all fit.
+const TABLE_WIDE: f32 = 660.;
+
+/// The width the narrow copy of it is drawn at for a person: one where, in
+/// the UI font, the columns with words give way. Its check doesn't rest on
+/// that: another font is wider or narrower, and it narrows the table itself
+/// ([`Gallery::table_narrow`]) until a word would break.
+pub(crate) const TABLE_NARROW: f32 = 440.;
 
 impl Gallery {
     pub(crate) fn table_section(&self, cx: &mut Context<Self>) -> Div {
@@ -50,7 +55,9 @@ impl Gallery {
                     .caption(TableCaption::new("Days are UTC days.")),
             )
             // Columns sized to their content: one table at two widths.
-            .children(WIDTHS.map(|(name, width)| recorded(self.sized_table(name), name, &self.records).w(px(width))))
+            .children([("table-wide", TABLE_WIDE), ("table-narrow", self.table_narrow)].map(|(name, width)| {
+                recorded(self.sized_table(name), name, &self.records).w(px(width))
+            }))
     }
 
     /// A table whose first two columns wrap between words and whose others
@@ -84,21 +91,73 @@ impl Gallery {
     }
 }
 
-/// The columns line up from row to row at either width and stay inside
-/// their table; in the narrow one the long title wraps onto more lines, and
-/// a row of single words, numbers and a date is still one line tall.
-pub(crate) async fn table_columns_fit(c: &mut Checker) -> Check {
-    let mut seen = Vec::new();
-    for (name, _) in WIDTHS {
-        c.reveal(name).await?;
-        let table = c.recorded(name)?;
-        let (running, ended) = (c.recorded(&format!("{name}:running"))?, c.recorded(&format!("{name}:ended"))?);
+/// How much narrower the check makes the narrow table at each step.
+const TABLE_STEP: f32 = 10.;
+
+/// What the check reads of one of the two tables: its height, and how far
+/// the last row's badge is above its bottom, which changes when a word of
+/// that row, all single words, numbers and a date, wraps onto a second line.
+struct Fit {
+    height: Pixels,
+    badge_to_bottom: Pixels,
+}
+
+/// Reads the table `name`, and whether its last column lines up from row to
+/// row and stays inside it.
+async fn read_table(c: &mut Checker, name: &str) -> Result<(Fit, Check), Failure> {
+    c.reveal(name).await?;
+    let table = c.recorded(name)?;
+    let (running, ended) = (c.recorded(&format!("{name}:running"))?, c.recorded(&format!("{name}:ended"))?);
+    let aligned = (|| {
         ensure!((running.left() - ended.left()).abs() <= SNAPPED, "{name}'s last column doesn't line up: {running:?} {ended:?}");
         ensure!(running.left() > table.left() && running.right() <= table.right(), "{name}'s last column is outside it: {running:?} {table:?}");
-        seen.push((table.size.height, table.bottom() - ended.bottom()));
+        Ok(())
+    })();
+    Ok((Fit { height: table.size.height, badge_to_bottom: table.bottom() - ended.bottom() }, aligned))
+}
+
+/// The columns line up from row to row and stay inside their table, and the
+/// long title gives way before any number or word breaks: narrowed a step
+/// at a time from the width where everything fits, the table is a row
+/// taller (the title wraps) at the last width where its row of single words,
+/// numbers and a date is still one line tall. Where that is depends on the
+/// font, so the check finds it and doesn't name a width.
+pub(crate) async fn table_columns_fit(c: &mut Checker) -> Check {
+    let result = narrowing_keeps_words_whole(c).await;
+    c.with(|gallery, _, cx| {
+        gallery.table_narrow = TABLE_NARROW;
+        cx.notify();
+    })?;
+    c.tick().await;
+    result
+}
+
+async fn narrowing_keeps_words_whole(c: &mut Checker) -> Check {
+    let (wide, aligned) = read_table(c, "table-wide").await?;
+    aligned?;
+    let mut whole = None;
+    let mut width = TABLE_WIDE;
+    while width > TABLE_STEP * 4. {
+        c.with(move |gallery, _, cx| {
+            gallery.table_narrow = width;
+            cx.notify();
+        })?;
+        c.tick().await;
+        let (narrow, aligned) = read_table(c, "table-narrow").await?;
+        if (narrow.badge_to_bottom - wide.badge_to_bottom).abs() > SNAPPED {
+            break;
+        }
+        aligned?;
+        whole = Some((width, narrow.height));
+        width -= TABLE_STEP;
     }
-    let [(wide, one_line), (narrow, kept)] = seen[..] else { fail!("not two tables: {seen:?}") };
-    ensure!(narrow > wide, "the narrow table ({narrow:?} tall) wraps no title the wide one ({wide:?}) doesn't");
-    ensure!((one_line - kept).abs() <= SNAPPED, "a number or a word broke in the narrow table: {one_line:?} {kept:?}");
+    let Some((width, height)) = whole else {
+        fail!("a number or a word breaks in the table at {TABLE_WIDE}px, where all its columns fit the wide one")
+    };
+    ensure!(
+        height > wide.height,
+        "at {width}px, the narrowest the table goes with no number or word broken, it is {height:?} tall: no title wrapped, as the wide one ({:?}) has none",
+        wide.height
+    );
     Ok(())
 }

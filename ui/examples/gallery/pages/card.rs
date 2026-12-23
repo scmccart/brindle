@@ -136,7 +136,7 @@ fn inset(bounds: Bounds<Pixels>, inset: Pixels) -> Bounds<Pixels> {
     }
 }
 
-/// The colour of the text drawn across `row` over `surface`: per
+/// The colour of the text drawn over `row` (see [`title_area`]) on `surface`: per
 /// channel, the value farthest from the surface's, as
 /// `tests/e2e/capture.rs`'s `Image::ink` reads it. Subpixel
 /// antialiasing gives each channel its own coverage, so few pixels have
@@ -146,11 +146,23 @@ pub(crate) fn ink(row: &[[u8; 3]], surface: [u8; 3]) -> [u8; 3] {
     std::array::from_fn(|i| row.iter().map(|p| p[i]).max_by_key(|v| v.abs_diff(surface[i])).unwrap_or(surface[i]))
 }
 
-/// The points across a header's title, through its middle: from past
-/// the leading dot to the header's middle.
-fn title_row(header: Bounds<Pixels>) -> Vec<Point<Pixels>> {
+/// How far above and below a header's middle the title's text is read, in
+/// pixels: the line of a 13px title and a little more.
+const TITLE_BAND: i32 = 7;
+
+/// The points over a header's title: from past the leading dot to the
+/// header's middle, and [`TITLE_BAND`] rows each way from its middle. A
+/// single row through the middle crosses only the thin stems of the
+/// letters, where subpixel antialiasing leaves a channel short of the
+/// text's colour (under lavapipe the row's blue came to [27, 27, 52] for
+/// the text [10, 10, 10]); the horizontal strokes and the stems' solid
+/// parts are in the band, and the whole band comes to [23, 27, 21].
+fn title_area(header: Bounds<Pixels>) -> Vec<Point<Pixels>> {
     let (left, right) = (f32::from(header.left()) + 24., f32::from(header.center().x));
-    (0..((right - left) as usize)).map(|dx| point(px(left + dx as f32), header.center().y)).collect()
+    let top = f32::from(header.center().y);
+    (-TITLE_BAND..=TITLE_BAND)
+        .flat_map(|dy| (0..((right - left) as usize)).map(move |dx| point(px(left + dx as f32), px(top + dy as f32))))
+        .collect()
 }
 
 /// The spec's "Header optional": a card drawn without a header has its
@@ -217,7 +229,7 @@ pub(crate) async fn card_owner_colours_in_both_sets(c: &mut Checker, owner: Card
             size: gpui::size(inactive.size.width - CARD_BORDER * 2., CARD_HEADER_HEIGHT),
         };
         let (surface, text, muted) = (over(s.surface, s.surface), over(s.text, s.surface), over(s.muted, s.surface));
-        let shown = ink(&c.pixels(&title_row(inactive_header)).await?, surface);
+        let shown = ink(&c.pixels(&title_area(inactive_header)).await?, surface);
         ensure!(
             within(shown, muted, 32) && !within(shown, text, 32),
             "the muted title's ink is {shown:?}, not the muted {muted:?} (text {text:?})"
@@ -252,7 +264,7 @@ pub(crate) async fn card_colours(
     ensure!(near(shown[1], border), "the {which} card's border is {:?}, not {border:?}", shown[1]);
     ensure!(near(shown[2], border), "the {which} card's header line is {:?}, not {border:?}", shown[2]);
     ensure!(near(shown[3], surround), "the {which} card's corner is {:?}, not the surround {surround:?}", shown[3]);
-    let title = ink(&c.pixels(&title_row(header)).await?, surface);
+    let title = ink(&c.pixels(&title_area(header)).await?, surface);
     ensure!(within(title, text, 32), "the {which} card's title ink is {title:?}, not the text {text:?}");
     Ok(())
 }

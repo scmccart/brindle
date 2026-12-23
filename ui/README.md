@@ -2262,6 +2262,8 @@ The code is `ui/examples/gallery/`:
   and its Tab stops.
 - `check.rs` and `registry.rs`: the checker, and every check registered with
   its page.
+- `x11.rs` (Linux): reads the gallery's own window from the X server, for the
+  checks of what is drawn.
 
 **A check names its page.** In `registry.rs` each check is a
 `case!("check-name", Page, check_fn)`; the runner opens that page first, by
@@ -2270,24 +2272,41 @@ then runs the check, which finds its controls drawn. Opening a page clears
 the bounds the last one recorded, so a control a page doesn't draw fails its
 check in a full run and under `--page` alike. A check that has to look at
 another page opens it itself (`c.open_page(page)`). Check names are stable. Besides each page's own, `every-page-draws` opens every page in turn
-and `sidebar-item-opens-its-page` chooses an item (by Enter, and on Windows
-by a pointer press) and reads the page it opened.
+and `sidebar-item-opens-its-page` chooses an item (by Enter and by a pointer
+press) and reads the page it opened.
 
 `--check` drives the scenarios of the `ui-components` spec (the Verify
 clauses of the change's tasks 4.x and 5.1–5.7) and prints one `ok NAME`,
 `FAIL NAME: why` or `SKIP NAME: why` line per check, exiting non-zero when
 any failed, the app panicked or the run hung. Key presses go through gpui's
 own key dispatch (`Window::dispatch_keystroke`); key releases and pointer
-presses are posted as messages to the gallery's own window on Windows
-(nothing is injected into the desktop) and skipped on other platforms.
-Headless, under `scripts/with-xvfb`, no window opens on the desktop:
+events are handed to the gallery's own window with `Window::dispatch_event`
+(`PlatformInput`s, in this process: nothing is injected into the desktop),
+on Linux and on Windows alike. A check of what is drawn (a focus ring, a
+border, a corner) reads the window's pixels: `PrintWindow` on Windows, and
+on Linux the X server's copy of the window (`x11.rs`, which opens libX11 at
+run time), so on Linux run it on a private X server, where nothing covers
+the window. With no X server to read (a Wayland session, no `DISPLAY`) those
+checks skip with that reason, and fail instead when `BRINDLE_TEST_REQUIRE`
+lists `gallery-pixels`, as CI's gallery step does, so nothing skips there.
+Every wait is for frames the window draws (`Checker::tick`), or a condition
+checked frame by frame (`Checker::until`), or the time a component's own
+timer takes (a tooltip's delay, the typeahead's window); none is a pause that
+a slow machine could outrun. Headless, under `scripts/with-xvfb`, no window
+opens on the desktop:
 
 ```sh
 scripts/with-xvfb target/debug/examples/gallery --check
+BRINDLE_TEST_REQUIRE=gallery-pixels scripts/with-xvfb target/debug/examples/gallery --check   # as CI runs it
 ```
 
 Without it the commands open a window on the desktop, so ask before running
-them on a machine someone is using.
+them on a machine someone is using. The whole run takes one to one and a
+half minutes in a debug build (a check opens its page unless the last one
+left it open, and waits for two frames after every key and press; a few wait
+on a component's own timer: a tooltip's delay, the typeahead's window, an
+overlay's fade); CI runs it in the `test` job
+([`docs/reference/ci.md`](../docs/reference/ci.md)).
 
 The example's unit tests (the catalogue's and the navigation's) are not
 `--check`: they open no window, and `cargo test --workspace` runs them
@@ -2306,9 +2325,9 @@ tests (gpui's `test-support`, a dev-dependency only), which drive keys,
 clicks and input-method text through a headless window
 (`test_support::app()`). gpui keeps a `debug_selector`'s last bounds from
 frame to frame, so a test that something is no longer drawn records the
-paint itself. GUI behaviour is checked by the gallery's `--check` on a
-desktop, and by Brindle's end-to-end suite as each surface adopts a
-component. The accessibility tree a component builds is tested from the
+paint itself. GUI behaviour is checked by the gallery's `--check` (headless
+under `scripts/with-xvfb`, in CI's `test` job), and by Brindle's end-to-end
+suite as each surface adopts a component. The accessibility tree a component builds is tested from the
 app crate (`cargo test -p brindle test_support::a11y`, "Accessibility"
 above). Run alone, `brindle-ui`'s tests need
 `RUST_FONTCONFIG_DLOPEN=on` on Linux (the workspace build sets it

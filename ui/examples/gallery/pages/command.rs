@@ -427,9 +427,8 @@ pub(crate) async fn command_dialog(c: &mut Checker) -> Check {
     ensure!(!c.with(|gallery, _, _| gallery.command_dialog.is_open())?, "enter didn't close the dialog");
     let confirmed = c.with(|gallery, _, _| gallery.confirmed.borrow().clone())?;
     ensure!(confirmed.len() == before + 1 && confirmed.last().map(String::as_str) == Some("Split Right"), "the host recorded {confirmed:?}");
-    if c.key_up("enter").await? {
-        ensure!(!c.with(|gallery, _, _| gallery.command_dialog.is_open())?, "the enter key-up reopened the dialog");
-    }
+    c.key_up("enter").await?;
+    ensure!(!c.with(|gallery, _, _| gallery.command_dialog.is_open())?, "the enter key-up reopened the dialog");
     Ok(())
 }
 
@@ -451,9 +450,7 @@ pub(crate) async fn command_popover_hazard(c: &mut Checker) -> Check {
     ensure!(confirmed.len() == before + 1, "enter didn't confirm ({confirmed:?})");
     ensure!(c.layers()? == 0, "the host didn't close on Confirmed");
     ensure!(c.focused_name("command-popover")?, "focus didn't return to the trigger");
-    if !c.key_up("enter").await? {
-        return Err(Failure::Skip(NO_KEY_UP.to_string()));
-    }
+    c.key_up("enter").await?;
     c.tick().await;
     ensure!(c.layers()? == 0, "the enter key-up clicked the trigger and reopened the popover");
     Ok(())

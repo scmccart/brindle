@@ -56,6 +56,22 @@ impl Anchors {
         self.cursors.retain(|_, entry| *entry > through);
     }
 
+    /// Keeps the message ids within [`bound`] for `log` once a trim left it
+    /// fewer entries, several ids naming one entry: those of the earliest
+    /// entries go, so a cursor after one is ignored. The cursors name an
+    /// entry each, so they always fit.
+    pub fn fit(&mut self, log: &Transcript) {
+        let over = self.messages.len().saturating_sub(bound(log));
+        if over == 0 {
+            return;
+        }
+        let mut ids: Vec<(EntryId, String)> = self.messages.iter().map(|(id, entry)| (*entry, id.clone())).collect();
+        ids.sort_unstable();
+        for (_, id) in ids.into_iter().take(over) {
+            self.messages.remove(&id);
+        }
+    }
+
     /// Forgets the ids of entries `from` and later, as a rewind cuts them:
     /// the next entry takes `from`'s id, so none of them may name it.
     pub fn forget_from(&mut self, from: EntryId) {
