@@ -1333,8 +1333,9 @@ row says why), which you can send again or discard. The row's Send now button
 (also the Send Queued Prompt Now command) gives the waiting prompt to the agent
 at once: into the turn it runs when the agent takes a message mid-turn,
 otherwise after stopping the turn (its tooltip says which). The row then reads
-`Sending…`. The agent's predicted next prompt shows as faint ghost text in the
-empty input; Tab fills the input with it and nothing sends it until you press
+`Sending…`. If the agent never says whether it took the message, the row reads
+`the agent may have received it`, and only you send it again. The agent's
+predicted next prompt shows as faint ghost text in the empty input; Tab fills the input with it and nothing sends it until you press
 enter. Commands in the palette
 while an agent zone has focus: Send Prompt, Stop Agent Turn, Remove Queued
 Prompt, Send Queued Prompt Now, Send Held Prompt Again, Copy, Copy Queued Prompt, Copy Last Agent Message,
