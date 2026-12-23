@@ -43,6 +43,9 @@ mod tables;
 /// (OpenSpec change `agents-code-highlighting`, tasks 4.1 to 4.4).
 mod highlight;
 
+/// The copy button of every place the zone draws code (same change).
+mod code_copy;
+
 /// Lists in the prompt input: enter, ctrl-enter, tab and shift-tab
 /// (OpenSpec change `agents-prompt-list-editing`, tasks 3.1 and 3.2).
 mod list;

@@ -25,7 +25,7 @@ fn highlighting_app() -> gpui::TestAppContext {
 }
 
 /// A fixture in an app that highlights.
-fn fixture() -> Fixture {
+pub(super) fn fixture() -> Fixture {
     let mut app = highlighting_app();
     let zone = Zone::new(None, &mut app);
     Fixture::over(zone, app)
@@ -33,7 +33,7 @@ fn fixture() -> Fixture {
 
 /// A ready zone with a user message (entry 1) and an agent reply (entry 2)
 /// of `reply`.
-fn conversation(f: &mut Fixture, reply: &str) {
+pub(super) fn conversation(f: &mut Fixture, reply: &str) {
     f.feed(&[ready(), added(1, user("hello there")), added(2, agent(reply)), ended(StopReason::EndTurn)]);
 }
 
@@ -244,7 +244,7 @@ use crate::agent::transcript::{AttachmentId, DiffLine, FileChange, FileOp, Hunk,
 use crate::server::agent::AttachmentChunk;
 
 /// A call editing `path`, replacing `old` with `new`.
-fn edit(path: &str, old: &str, new: &str) -> Entry {
+pub(super) fn edit(path: &str, old: &str, new: &str) -> Entry {
     let change = FileChange {
         op: FileOp::Modify,
         path: path.into(),
@@ -258,7 +258,7 @@ fn edit(path: &str, old: &str, new: &str) -> Entry {
     call_with("call_1", &format!("Edit {path}"), ToolKind::Edit, ToolStatus::InProgress, vec![ToolItem::Diff(change)])
 }
 
-fn open_tool_sheet(f: &mut Fixture) {
+pub(super) fn open_tool_sheet(f: &mut Fixture) {
     let line = f.cx.debug_bounds("trace-title").expect("the call's line");
     f.cx.simulate_click(line.center(), Modifiers::none());
     f.settle();

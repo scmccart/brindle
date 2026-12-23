@@ -130,6 +130,7 @@ The table is `github-light.json`'s and `github-dark.json`'s `tokenColors` (Shiki
 - **Neutral sets** (`Tokens::neutral_light`, `neutral_dark`): the github colours, so the gallery and any un-themed window match the reference exactly.
 - **Derived sets** (`Theme::tokens_over`, both the window's and a zone's; gap H1, approved 2026-12-18): the ANSI colours in the last column, each pushed to 4.5:1 against every background a code line can have in that set (`Tokens::code_backgrounds`, five): the block's own over each surface it sits on (no fill in a light set, `input` at 30% in a dark one, over the card, the window's background and a pending permission's destructive tint: a diff in a permission request sits on it), an added line's `muted` and a removed line's `destructive_tint`. The ui crate keeps the one list, so the neutral sets (pushed in `brindle-ui` by `push_legible`, the same 5% steps) and the derived ones (pushed in `src/theme.rs` over the same list) can't disagree. So a profile's theme scope recolours its code, `Theme` changes and previews follow (`ui-theme-tokens`'s existing requirements), and every built-in stays legible (`ui_tokens_are_legible_for_every_builtin` gains the seven pairs per background).
 - Colour is never the only cue: the text reads the same plain, and the copy text is unchanged.
+- **Selected code keeps its colours (review S5, decided by the user on 2026-12-23).** The selection's fill is drawn behind the text and the code colours stay on it, so the worst code colour on the selection reads at 2.25 to 2.90 to 1 (the review's measure), below the 4.5:1 kept on the block's own backgrounds. This is accepted: the selection is short-lived and the text is the same plain. The manual check asks to note any theme where it is too faint to read.
 
 ### 7. What is highlighted
 
@@ -233,6 +234,19 @@ The user answered gaps H1 and H2 on 2026-12-18 (both approved, task 0.1), and ch
 - [HCL drawn through the Terraform grammar] → task 1.4's plain HCL snippet; if it reads badly, `hcl` and `.hcl` go plain and `terraform`, `tf`, `.tf` and `.tfvars` stay.
 - [Mapping drift: a two-face update renames a syntax or changes scopes] → the unit test resolving every `Language`, and the scope-map tests on fixed snippets per language.
 - [A streaming fence briefly shows its tail plain] → at most one job behind; the same as a slow first highlight.
+
+### Measured on the shell (task 5.4, 2026-12-23)
+
+`agent-markdown-stream` (its 1,500-line ```` ```rust ```` fence is highlighted on the branch) and `agent-latency-trickle`, release builds, headless under `scripts/with-xvfb` with lavapipe, on a shared 16-core machine whose load average is noted per pair; the branch against `main` at 166b7312, alternating runs:
+
+| Run (load average at its start) | stream: streamed ms | one chunk ms | trickled ms | trickle echo p50 / p95 ms | paint p50 / p95 ms | frame p50 / p95 ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| branch (20) | 2,451 | 2,326 | 21,606 | 0.30 / 3.96 | 10.8 / 19.7 | 25.9 / 45.5 |
+| main (15) | 2,285 | 2,272 | 21,531 | 0.27 / 3.75 | 10.6 / 18.4 | 25.7 / 36.1 |
+| branch (13) | 2,295 | 2,320 | 21,638 | 0.24 / 1.02 | 9.6 / 16.5 | 23.8 / 31.3 |
+| main (7) | 2,285 | 2,321 | 21,535 | 0.23 / 0.34 | 9.3 / 15.9 | 24.2 / 31.0 |
+
+Under comparable load (the last pair) the branch is within noise of `main` on the trickle's key echo (p50 0.24 against 0.23 ms), paint and frame times, and on the stream's time (2,295 against 2,285 ms): the highlight job's work is not on the UI thread, and the trickled reply's key echo stays well inside one frame. The first pair, at load 15 to 20, is noisier on both sides and shows the same ordering only slightly; the tails (p95) follow the load, not the build. Both builds print the harness's note that the trickled reply ended before the bench did, so the bench ran partly beside an idle zone; that is how the case already behaves on `main`. Neither case needed a `highlighted` run beside it, since both name Rust.
 
 ## Migration Plan
 
