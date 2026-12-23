@@ -9,56 +9,49 @@
 //! and the path and isn't pressable, since its folder isn't on this computer.
 //! A file that can't be shown has the error state and says why.
 //!
-//! What the rows say is the model's ([`crate::agent::model::sent`]); this
-//! draws them and runs a press. The press's work, a look at the file and
-//! the file manager's start, is on a thread of its own and its answer comes
-//! back as the row's words (`process R13`).
+//! What the rows say is the model's ([`crate::agent::model::sent`]), what a
+//! press found included, and the press is the agent's
+//! ([`crate::agent::Agent::show_sent`]); this only draws them.
 
 use std::sync::Arc;
 
-use gpui::{
-    App, Context, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, WeakEntity, div,
-};
+use gpui::{App, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, div};
 
 use brindle_ui::{Attachment, AttachmentSize, AttachmentState, ChatInset, HitTargetExt as _, Icon, Marker, TooltipFor as _, chat_inset};
 
 use super::{AgentView, hit_name, item_padding};
-use crate::agent::model::Block;
-use crate::agent::model::sent;
-use crate::agent::transcript::{EntryId, SentFiles};
-use crate::links;
+use crate::agent::model::{Block, Which, sent};
+use crate::agent::transcript::SentFiles;
 use crate::pointer_hook::AgentHit;
-use crate::settings::Settings;
 
-/// The sent-files entry `block` as the conversation draws it.
+/// The sent-files entry `block` of list `which` as the conversation draws it.
 pub(super) fn element(
-    view: WeakEntity<AgentView>,
     this: &AgentView,
+    which: Which,
     block: &Block,
     caption: Option<&SharedString>,
     files: &Arc<SentFiles>,
     cx: &App,
 ) -> gpui::AnyElement {
     let entry = block.entry;
-    let place = this.agent.read(cx).sent_place();
-    let rows = sent::rows(files, &place);
+    let agent = this.agent.read(cx);
+    let model = agent.model();
+    let rows = model.sent_rows(which, entry, files, &agent.sent_place());
     let (top, bottom) = item_padding(block);
     let id = |what: &str, index: usize| ElementId::Name(format!("agent-sent-{what}-{}-{index}", entry.0).into());
     let heading = sent::heading(files);
     let row_elements = rows.into_iter().map(|row| {
-        // A press that found the file gone says so in its place.
-        let note = this.sent_notes.get(&(entry, row.index));
         let mut attachment = Attachment::new(id("row", row.index), Icon::FileText, row.name.clone())
-            .description(note.cloned().unwrap_or(row.description.clone()))
+            .description(row.description.clone())
             .size(AttachmentSize::Sm);
-        if row.error || note.is_some() {
+        if row.error {
             attachment = attachment.state(AttachmentState::Error);
         }
-        if let Some(path) = row.show.clone() {
-            let (view, index) = (view.clone(), row.index);
+        if let Some(at) = model.sent_at(which, entry, &row) {
+            let agent = this.agent.downgrade();
             attachment = attachment.on_press(move |_, cx| {
-                let path = path.clone();
-                view.update(cx, |view, cx| view.show_sent(entry, index, path, cx)).ok();
+                let at = at.clone();
+                agent.update(cx, |agent, cx| agent.show_sent(at, cx)).ok();
             });
         }
         div()
@@ -84,36 +77,4 @@ pub(super) fn element(
                 .children(row_elements),
         )
         .into_any_element()
-}
-
-impl AgentView {
-    /// A press on a sent file's row: shows `path`, the file's real path, in
-    /// its folder ([`links::show_in_folder`]), looking at it first on a
-    /// thread of its own. When it is gone, or a link, a folder or a pipe now,
-    /// the row says so in place of its description and nothing is opened.
-    pub(super) fn show_sent(&mut self, entry: EntryId, index: usize, path: String, cx: &mut Context<Self>) {
-        let opener = Settings::get(cx).folder_opener().clone();
-        let opened = links::show_in_folder(&path, &opener, cx);
-        cx.spawn(async move |this, cx| {
-            let note = match opened.await {
-                Ok(Ok(())) => None,
-                Ok(Err(error)) => {
-                    log::warn!("{}", links::show_failure_text(&path, &error));
-                    Some(links::reason(&error))
-                }
-                Err(_) => None,
-            };
-            this.update(cx, |this, cx| {
-                let changed = match note {
-                    Some(note) => this.sent_notes.insert((entry, index), note.clone()) != Some(note),
-                    None => this.sent_notes.remove(&(entry, index)).is_some(),
-                };
-                if changed {
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
 }

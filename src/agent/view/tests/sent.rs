@@ -52,6 +52,26 @@ fn recording(f: &mut Fixture, dir: &std::path::Path) -> (std::path::PathBuf, std
     (folder_log, link_log)
 }
 
+/// Whether a row, or the line under one, says `words` to an assistive
+/// technology.
+fn says(f: &mut Fixture, words: &str) -> bool {
+    use crate::test_support::a11y::{A11yTree, activate};
+    use brindle_ui::a11y::Role;
+    activate(f.cx);
+    f.cx.update(|window, _| window.refresh());
+    let tree = A11yTree::read(f.cx);
+    tree.with_role(Role::Group).iter().any(|node| node.name() == words || node.description.as_deref() == Some(words))
+}
+
+/// Waits for what a press found, which a thread of its own looks up.
+#[cfg(unix)]
+fn until_it_says(f: &mut Fixture, words: &str) {
+    crate::test_support::wait::until(words, Duration::from_secs(10), || {
+        f.settle();
+        says(f, words).then_some(())
+    });
+}
+
 #[cfg(unix)]
 fn on_a8() -> Fixture {
     let mut app = app();
@@ -140,8 +160,7 @@ fn a_press_shows_a_local_file_in_its_folder_and_never_opens_a_link() {
     });
     assert_eq!(log.lines().collect::<Vec<_>>(), ["1", real.as_str()], "one argument, whole");
     assert!(!link_log.exists(), "the link opener is never used");
-    let note = f.view.read_with(f.cx, |view, _| view.sent_notes.get(&(EntryId(2), 0)).cloned());
-    assert_eq!(note, None, "nothing wrong to say");
+    assert!(says(&mut f, "1 bytes"), "nothing wrong to say");
 }
 
 /// A file that has gone since says so in its row and starts nothing.
@@ -156,12 +175,53 @@ fn a_file_gone_since_says_so_and_no_program_runs() {
     f.feed(&[ready(), added(1, user("go")), added(2, sent(None, vec![there("a.png", &real.display().to_string(), 1)]))]);
     std::fs::remove_file(&real).unwrap();
     f.press("sent:2.0");
-    let note = crate::test_support::wait::until("the row says the file is gone", Duration::from_secs(10), || {
-        f.settle();
-        f.view.read_with(f.cx, |view, _| view.sent_notes.get(&(EntryId(2), 0)).cloned())
-    });
-    assert_eq!(note, "the file is gone");
+    until_it_says(&mut f, "the file is gone");
     assert!(!folder_log.exists(), "no program ran");
+}
+
+/// What a press found of a file is told on that file's row alone: not on
+/// the row of the same entry number in a subagent's conversation, and not in
+/// a conversation that replaced this one, whose log counts from 1 again.
+#[cfg(unix)]
+#[test]
+fn what_a_press_found_is_told_on_its_own_row_alone() {
+    use crate::actions::{AgentBackToMain, AgentNextSubagent};
+    use crate::agent::transcript::{ChildState, ThreadId};
+    let gone_words = "the file is gone";
+    let dir = crate::test_support::TempDir::new("sent-own-row");
+    let (gone, here) = (dir.join("gone.png"), dir.join("here.png"));
+    std::fs::write(&here, b"x").unwrap();
+    let file = |path: &std::path::Path| there(&path.display().to_string(), &path.display().to_string(), 1);
+    let mut f = Fixture::new();
+    let _logs = recording(&mut f, dir.path());
+    f.feed(&[
+        ready(),
+        added(1, user("go")),
+        added(2, sent(None, vec![file(&gone)])),
+        super::background::child_named(1, "explorer", ChildState::Running),
+    ]);
+    f.press("sent:2.0");
+    until_it_says(&mut f, gone_words);
+
+    f.cx.dispatch_action(AgentNextSubagent);
+    f.settle();
+    let watch = f.zone.last_request();
+    let page = [added(1, user("look")), added(2, sent(None, vec![file(&here)]))];
+    f.zone.sink.thread_page(watch, ThreadId(1), page.iter().map(Event::to_value).collect(), Some(false)).unwrap();
+    f.zone.sink.reply(watch, Ok(()));
+    f.settle();
+    assert!(f.hit_names().iter().any(|name| name == "sent:2.0"), "the subagent's file: {:?}", f.hit_names());
+    assert!(!says(&mut f, gone_words), "the subagent's entry 2 is another file");
+
+    f.cx.dispatch_action(AgentBackToMain);
+    f.settle();
+    assert!(says(&mut f, gone_words), "the row that was pressed still says so");
+
+    f.zone.sink.replay(true);
+    f.feed(&[ready(), added(1, user("again")), added(2, sent(None, vec![file(&gone)]))]);
+    f.zone.sink.replay(false);
+    f.settle();
+    assert!(!says(&mut f, gone_words), "another conversation's entry 2, which nobody pressed");
 }
 
 /// A file that changed into a link since is shown by no program: a link
@@ -180,11 +240,7 @@ fn a_file_that_became_a_link_is_not_shown() {
     std::fs::remove_file(&real).unwrap();
     std::os::unix::fs::symlink(&other, &real).unwrap();
     f.press("sent:2.0");
-    let note = crate::test_support::wait::until("the row says why", Duration::from_secs(10), || {
-        f.settle();
-        f.view.read_with(f.cx, |view, _| view.sent_notes.get(&(EntryId(2), 0)).cloned())
-    });
-    assert_eq!(note, "the file, or a folder above it, is a link now");
+    until_it_says(&mut f, "the file, or a folder above it, is a link now");
     assert!(!folder_log.exists(), "no program ran");
 }
 

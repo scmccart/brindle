@@ -331,6 +331,9 @@ pub struct ChatModel {
     /// The zone's directory's git state, and when it asks for it (OpenSpec
     /// change `agents-git-status`, decision 5).
     git: GitWatch,
+    /// What showing sent files in their folders found wrong (OpenSpec
+    /// change `agents-mcp-server`, decision 14).
+    sent_notes: sent::SentNotes,
 }
 
 /// How the agent's own turn ended (OpenSpec change
@@ -399,6 +402,7 @@ impl ChatModel {
             chosen: options::Chosen::default(),
             conversation_values: options::ConversationValues::default(),
             git: GitWatch::default(),
+            sent_notes: sent::SentNotes::default(),
         }
     }
 

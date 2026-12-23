@@ -73,6 +73,7 @@ use crate::agent::model::{
     ListFor, Choose, LoginChoice, LoginZoneEnd, NotSent, Offer, OnChoosing, ProfileFound, QuestionReply, Replied, Sent, Splice,
     Submit, Tidy, Unqueue, ActionsKey, MessageActions, EpochSeconds,
 };
+use crate::links;
 use crate::server::agent::ForkedConversation;
 use crate::agent::commands::{CompletionKey, RenameRoute, ZoneCommand, ZoneRun};
 use crate::agent::spawn::AgentSpawnRequest;
@@ -2764,6 +2765,36 @@ impl Agent {
                 style: self.host.path_style(LOCAL_PATH_STYLE),
             },
         }
+    }
+
+    /// Shows sent file `at` selected in its folder
+    /// ([`links::show_in_folder`]), looking at it first on a thread of its
+    /// own (`process R13`). When it is gone, or a link, a folder or a pipe
+    /// now, nothing is opened and its row says so.
+    pub fn show_sent(&mut self, at: model::sent::SentAt, cx: &mut Context<Self>) {
+        let opener = Settings::get(cx).folder_opener().clone();
+        let opened = links::show_in_folder(&at.path, &opener, cx);
+        cx.spawn(async move |this, cx| {
+            // An opener that went without a word has nothing to say.
+            let shown = opened.await.unwrap_or(Ok(()));
+            let note = shown.err().map(|error| {
+                log::warn!("{}", links::show_failure_text(&at.path, &error));
+                links::reason(&error)
+            });
+            this.update(cx, |this, cx| {
+                // What is waiting to be drawn goes first, so the block's
+                // place is the scroller's.
+                this.emit_splices(Due::All, cx);
+                match this.model.sent_tried(at, note) {
+                    Some((model::Which::Main, splice)) => this.splices(vec![splice], cx),
+                    Some((model::Which::Subagent, splice)) => this.subagent_splices(vec![splice], cx),
+                    None => {}
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The full directory the agent really runs in, as far as the zone's

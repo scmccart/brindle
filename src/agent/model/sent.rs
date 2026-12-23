@@ -10,8 +10,10 @@
 
 use brindle_term_core::shell_integration::PathStyle;
 
-use crate::agent::transcript::{SentFiles, SentState};
+use crate::agent::transcript::{EntryId, SentFiles, SentState};
 use crate::directory_palette;
+
+use super::{ChatModel, Shown, Splice, Which};
 
 /// The most of a remote's path a row's description shows, in characters:
 /// the end of it, since a name and its folder say most. The tooltip and the
@@ -116,6 +118,87 @@ pub fn rows(files: &SentFiles, place: &Place) -> Vec<SentRow> {
                 },
             })
             .collect(),
+    }
+}
+
+/// A sent file of a zone that a press or the palette shows in its folder.
+/// Entry numbers are each conversation's own (`types R3`), so it names the
+/// conversation too, and the path, which no other file under the same
+/// number has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SentAt {
+    pub shown: Shown,
+    pub entry: EntryId,
+    /// Its place in the entry.
+    pub index: usize,
+    /// The real path that is shown in its folder.
+    pub path: String,
+}
+
+/// What the last try to show each file found wrong with it, in words.
+#[derive(Clone, Debug, Default)]
+pub(super) struct SentNotes(Vec<(SentAt, String)>);
+
+impl SentNotes {
+    /// Another conversation's log is in place: its entries aren't those the
+    /// notes are of.
+    pub(super) fn forget(&mut self) {
+        self.0.clear();
+    }
+
+    /// `at` was tried: `note` in place of what was said of it. Whether that
+    /// changed anything.
+    fn tried(&mut self, at: SentAt, note: Option<String>) -> bool {
+        let old = self.0.iter().position(|(own, _)| *own == at).map(|held| self.0.swap_remove(held).1);
+        let changed = old != note;
+        self.0.extend(note.map(|note| (at, note)));
+        changed
+    }
+
+    fn of(&self, at: &SentAt) -> Option<&str> {
+        self.0.iter().find(|(own, _)| own == at).map(|(_, note)| note.as_str())
+    }
+}
+
+impl ChatModel {
+    /// The rows of sent-files entry `entry` of list `which`, each with what
+    /// a press that couldn't show it found in place of its description.
+    pub fn sent_rows(&self, which: Which, entry: EntryId, files: &SentFiles, place: &Place) -> Vec<SentRow> {
+        let mut rows = rows(files, place);
+        for row in &mut rows {
+            if let Some(note) = self.sent_at(which, entry, row).and_then(|at| self.sent_notes.of(&at)) {
+                row.description = note.to_string();
+                row.error = true;
+            }
+        }
+        rows
+    }
+
+    /// The file of `row`, of entry `entry` of list `which`, when it leads to
+    /// its folder.
+    pub fn sent_at(&self, which: Which, entry: EntryId, row: &SentRow) -> Option<SentAt> {
+        let shown = match which {
+            Which::Main => Shown::Main,
+            Which::Subagent => self.shown(),
+        };
+        row.show.clone().map(|path| SentAt { shown, entry, index: row.index, path })
+    }
+
+    /// Showing `at` in its folder worked, or `note` says why not: the block
+    /// to measure again, and in which list, since the words may take
+    /// another height.
+    pub fn sent_tried(&mut self, at: SentAt, note: Option<String>) -> Option<(Which, Splice)> {
+        let (shown, entry) = (at.shown, at.entry);
+        if !self.sent_notes.tried(at, note) {
+            return None;
+        }
+        let which = match shown {
+            Shown::Main => Which::Main,
+            Shown::Child(_) if shown == self.shown() => Which::Subagent,
+            Shown::Child(_) => return None,
+        };
+        let (block, _) = self.list_of(which).own_block(entry)?;
+        Some((which, Splice { range: block..block + 1, count: 1 }))
     }
 }
 
@@ -246,6 +329,47 @@ mod tests {
         let shown = rows[0].description.strip_prefix("1 bytes \u{b7} A8:").expect("the host");
         assert!(shown.starts_with('\u{2026}') && shown.ends_with("/still/report.pdf") && shown.chars().count() <= SHOWN_PATH, "{shown}");
         assert!(rows[0].tip.ends_with("/deeper/still/report.pdf") && rows[0].tip.starts_with("A8:~/folder"), "{}", rows[0].tip);
+    }
+
+    /// What a press found is said on the row of that file alone, until it is
+    /// tried again: not on the same entry of another conversation, nor on
+    /// another path that came to have its number (a rewind's), and nothing
+    /// is left once another log is in place.
+    #[test]
+    fn a_note_is_of_one_file_of_one_conversation() {
+        use super::super::harness::{Zone, added, user};
+        use crate::agent::transcript::{Entry, Event, ThreadId};
+        let files = looked(vec![there("/p/a.png", Some("/p/a.png"), 1), there("/p/b.png", Some("/p/b.png"), 2)]);
+        let entry = || added(2, Entry::Sent { caption: None, files: files.clone() });
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go")), entry()]);
+        let at = |shown, path: &str| SentAt { shown, entry: EntryId(2), index: 0, path: path.into() };
+        let said = |zone: &Zone, files: &SentFiles| {
+            let rows = zone.model.sent_rows(Which::Main, EntryId(2), files, &Place::Here);
+            rows.iter().map(|row| (row.description.clone(), row.error)).collect::<Vec<_>>()
+        };
+        let clean = vec![("1 bytes".to_string(), false), ("2 bytes".to_string(), false)];
+
+        let gone = || Some("the file is gone".to_string());
+        let (which, splice) = zone.model.sent_tried(at(Shown::Main, "/p/a.png"), gone()).expect("the row is drawn again");
+        assert_eq!((which, splice.count, splice.range.len()), (Which::Main, 1, 1));
+        assert_eq!(zone.model.sent_tried(at(Shown::Main, "/p/a.png"), gone()), None, "the same again changes nothing");
+        assert_eq!(said(&zone, &files), [("the file is gone".to_string(), true), clean[1].clone()]);
+        let other = looked(vec![there("/p/c.png", Some("/p/c.png"), 1), there("/p/b.png", Some("/p/b.png"), 2)]);
+        assert_eq!(said(&zone, &other), clean, "another file has its number now");
+        assert!(zone.model.sent_tried(at(Shown::Main, "/p/a.png"), None).is_some(), "shown after all");
+        assert_eq!(said(&zone, &files), clean);
+
+        let child = Shown::Child(ThreadId(1));
+        assert_eq!(zone.model.sent_tried(at(child, "/p/a.png"), gone()), None, "not the conversation shown");
+        assert_eq!(said(&zone, &files), clean, "a subagent's entry 2 isn't this one");
+
+        zone.model.sent_tried(at(Shown::Main, "/p/a.png"), gone());
+        zone.feed(&[Event::Cleared { through: EntryId(2), listed: false }]);
+        assert_eq!(said(&zone, &files), clean, "a cleared conversation's");
+        zone.model.sent_tried(at(Shown::Main, "/p/a.png"), gone());
+        zone.replay(&[added(1, user("go")), entry()]);
+        assert_eq!(said(&zone, &files), clean, "a new session's log");
     }
 
     /// Files still being looked at show by their names alone, with no press.

@@ -950,10 +950,6 @@ pub struct AgentView {
     /// the row tracks so closing its sheet gives focus back to it.
     row_focus: FocusHandle,
     row_from: Option<(EntryId, usize)>,
-    /// What a press on a sent file's row found of it, in place of the row's
-    /// description: it is gone, or a link now (OpenSpec change
-    /// `agents-mcp-server`, decision 14).
-    sent_notes: std::collections::BTreeMap<(EntryId, usize), String>,
     /// What had focus when a tool call's or a relayed text's sheet opened.
     sheet_return: Option<FocusHandle>,
     /// The body of a tool call's or a relayed text's sheet (OpenSpec change
@@ -1300,7 +1296,6 @@ impl AgentView {
             sheet_close: cx.focus_handle(),
             row_focus: cx.focus_handle(),
             row_from: None,
-            sent_notes: std::collections::BTreeMap::new(),
             sheet_return: None,
             sheet_scroller,
             sheet_items: Vec::new(),
@@ -3397,7 +3392,7 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
     let Some(block) = this.agent.read(cx).model().blocks_of(which).get(ix).cloned() else { return div().into_any_element() };
     // Sent files, drawn by `sent.rs` from where the agent runs.
     if let BlockBody::Sent { caption, files } = &block.body {
-        return sent::element(view.clone(), this, &block, caption.as_ref(), files, cx);
+        return sent::element(this, which, &block, caption.as_ref(), files, cx);
     }
     // The view's stops are the conversation shown's.
     let shown = this.agent.read(cx).model().shown_which() == which;
