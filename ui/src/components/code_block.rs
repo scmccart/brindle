@@ -463,8 +463,12 @@ pub(crate) mod drawn {
 
     use gpui::{Hsla, TextRun};
 
+    /// One draw's runs: each run's length and colour, or none for an element
+    /// drawn with no runs.
+    pub(crate) type Drawn = Vec<Option<Vec<(usize, Hsla)>>>;
+
     thread_local! {
-        static DRAWN: RefCell<Vec<Option<Vec<(usize, Hsla)>>>> = const { RefCell::new(Vec::new()) };
+        static DRAWN: RefCell<Drawn> = const { RefCell::new(Vec::new()) };
     }
 
     pub(super) fn note(runs: Option<&[TextRun]>) {
@@ -1051,7 +1055,9 @@ mod tests {
         assert!(ok("", vec![]));
         assert!(!ok("let", vec![span(0..4, kw)]), "past the end");
         assert!(!ok("let", vec![span(2..2, kw)]), "empty");
-        assert!(!ok("let", vec![span(2..1, kw)]), "backwards");
+        #[allow(clippy::reversed_empty_ranges)]
+        let backwards = span(2..1, kw);
+        assert!(!ok("let", vec![backwards]), "backwards");
         assert!(!ok("let s", vec![span(0..3, kw), span(2..4, st)]), "overlapping");
         assert!(!ok("let s", vec![span(3..4, st), span(0..3, kw)]), "out of order");
         // `é` is two bytes: a span may not end between them.
@@ -1073,7 +1079,9 @@ mod tests {
         assert_eq!(cut.spans(), &[span(0..2, kw), span(6..7, kw)]);
         assert_eq!(whole.slice(0..0).expect("empty").spans(), &[]);
         assert_eq!(whole.slice(0..19), None, "past the end");
-        assert_eq!(whole.slice(5..4), None, "backwards");
+        #[allow(clippy::reversed_empty_ranges)]
+        let backwards = 5..4;
+        assert_eq!(whole.slice(backwards), None, "backwards");
         let accented = CodeHighlight::new("é=1", [span(0..2, st)]).expect("valid");
         assert_eq!(accented.slice(1..3), None, "splits a character");
         assert_eq!(accented.slice(0..2).expect("whole").spans(), &[span(0..2, st)]);
@@ -1143,10 +1151,8 @@ mod tests {
                     .frame(frame, 0);
                 block = block.code_text(text);
             }
-            if let Some(spans) = &self.spans {
-                if let Some(highlight) = CodeHighlight::new(code.shown().clone(), spans.clone()) {
-                    block = block.highlight(highlight);
-                }
+            if let Some(highlight) = self.spans.as_ref().and_then(|spans| CodeHighlight::new(code.shown().clone(), spans.clone())) {
+                block = block.highlight(highlight);
             }
             let block = div().debug_selector(|| "block".into()).child(block);
             div().w(px(400.)).child(match self.scope {
@@ -1156,7 +1162,7 @@ mod tests {
         }
     }
 
-    fn draw(colored: Colored) -> (Vec<Option<Vec<(usize, Hsla)>>>, Bounds<Pixels>) {
+    fn draw(colored: Colored) -> (drawn::Drawn, Bounds<Pixels>) {
         let mut app = test_support::app();
         drawn::take();
         let (_, cx) = app.add_window_view(move |_, _| colored);
@@ -1293,8 +1299,7 @@ mod tests {
             let button = cx.debug_bounds("code-block-copy").expect("drawn");
             cx.simulate_click(button.center(), Modifiers::none());
             cx.run_until_parked();
-            let copied = copied.borrow().clone();
-            copied
+            copied.borrow().clone()
         };
         assert_eq!(copy(true), [SharedString::from("let a;\nlet b;\n")]);
         assert_eq!(copy(false), copy(true));
