@@ -132,6 +132,8 @@ mod format;
 mod state;
 
 #[cfg(test)]
+mod cuts;
+#[cfg(test)]
 mod harness;
 
 pub use adopt::{NOT_RESTORED, adopt};

@@ -2827,6 +2827,7 @@ impl Step<'_> {
         self.out.events.push(event);
         self.s.process.book.forget_through(through);
         self.s.anchors.forget_through(through);
+        self.s.anchors.fit(&self.s.transcript);
         if self.s.process.run.is_some_and(|run| run.entry <= through) {
             self.s.process.run = None;
         }

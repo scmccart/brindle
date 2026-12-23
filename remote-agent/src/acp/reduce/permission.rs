@@ -291,6 +291,20 @@ impl Step<'_> {
         }
     }
 
+    /// Entry `from` and every later one are about to be cut from the log (a
+    /// clear, a rewind): each request waiting there is answered as its kind
+    /// is cancelled and recorded so, since nothing would be left to show or
+    /// answer it, and a checkpoint naming it wouldn't read (`process R2`).
+    pub(super) fn cancel_from(&mut self, from: EntryId) {
+        let cut: Vec<EntryId> = self.s.rpc.waiting().range(from..).map(|(entry, _)| *entry).collect();
+        for entry in cut {
+            if let Some(cancelled) = self.s.rpc.cancel_one(entry) {
+                self.out.stdin.extend(cancelled.answer);
+                let _moment = self.record_cancelled(cancelled.entry, cancelled.ask, QuestionOutcome::Cancelled);
+            }
+        }
+    }
+
     /// With nothing left waiting on a person, a blocked turn works again
     /// (or, with no prompt out, is idle, and a prompt waiting in the slot
     /// is sent: `agents-form-elicitation` decision 14).

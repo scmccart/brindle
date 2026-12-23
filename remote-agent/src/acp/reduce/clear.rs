@@ -186,6 +186,9 @@ impl Step<'_> {
         let next = self.s.transcript.next_id();
         if next > EntryId::FIRST {
             let through = EntryId(next.0 - 1);
+            // One that outlived its turn, or came while the new
+            // conversation opened.
+            self.cancel_from(EntryId::FIRST);
             self.emit(Event::Cleared { through, listed: self.s.lists });
             self.s.process.book.forget_through(through);
         }
@@ -908,6 +911,84 @@ mod tests {
         assert!(agent.notices().is_empty(), "{:?}", agent.notices());
         let model = agent.s.transcript.options().iter().find(|option| option.id == "model").expect("a model");
         assert!(matches!(&model.kind, brindle_transcript::OptionControl::Select { current, .. } if current == "haiku"));
+    }
+
+    /// A form of one boolean, asked as request `id`.
+    fn question(id: &str) -> String {
+        json!({"jsonrpc": "2.0", "id": id, "method": "elicitation/create",
+            "params": {"sessionId": "s1", "mode": "form", "message": "Go on?",
+                "requestedSchema": {"type": "object", "properties": {"go": {"type": "boolean"}}}}})
+        .to_string()
+    }
+
+    /// The agent's permission request and form, both open.
+    fn ask_both(agent: &mut Agent) {
+        agent.ask(json!("p1"), &ALLOW_REJECT);
+        agent.feed(&question("q1"));
+        assert_eq!(agent.s.rpc.waiting().len(), 2);
+    }
+
+    /// The new conversation opened with both requests answered cancelled,
+    /// before the old session's close, and neither shown any more.
+    fn assert_asks_cut(agent: &Agent, sent: usize) {
+        let answers: Vec<&Value> = agent.sent_since(sent).iter().filter(|line| line.get("result").is_some()).collect();
+        assert_eq!(
+            answers,
+            [
+                &json!({"jsonrpc": "2.0", "id": "p1", "result": {"outcome": {"outcome": "cancelled"}}}),
+                &json!({"jsonrpc": "2.0", "id": "q1", "result": {"action": "cancel"}}),
+            ]
+        );
+        let at = |found: &dyn Fn(&Value) -> bool| agent.sent.iter().position(found).expect("sent");
+        assert!(at(&|line| line["id"] == "q1") < at(&|line| line["method"] == "session/close"));
+        assert!(agent.s.rpc.waiting().is_empty());
+        assert_eq!(agent.entries(), []);
+        assert_eq!(*agent.turn_state(), TurnState::Idle);
+        assert_eq!(*agent.s.phase(), Phase::Ready { session: "s2".into() });
+    }
+
+    /// A turn that ended leaves its requests open, since the agent may
+    /// still take their answers: the cut settles them with the log.
+    #[test]
+    fn a_clear_answers_the_requests_that_outlived_their_turn_cancelled() {
+        let mut agent = talked(closing());
+        let id = agent.turn("second");
+        ask_both(&mut agent);
+        agent.end(id, "end_turn");
+        assert_eq!(agent.s.rpc.waiting().len(), 2, "still open after the turn");
+        let sent = agent.sent.len();
+        assert_eq!(agent.cmd(Command::Clear).reply, Some(Ok(())));
+        let out = agent.feed(&result(id_of(&agent, "session/new"), answer("s2", "plan", "sonnet")));
+        assert_eq!(shape(&out.events)[..3], ["answered", "replied", "cleared"]);
+        assert_asks_cut(&agent, sent);
+    }
+
+    #[test]
+    fn requests_that_arrive_while_the_new_conversation_opens_are_answered_cancelled_at_the_cut() {
+        let mut agent = talked(closing());
+        assert_eq!(agent.cmd(Command::Clear).reply, Some(Ok(())));
+        let sent = agent.sent.len();
+        ask_both(&mut agent);
+        agent.feed(&result(id_of(&agent, "session/new"), answer("s2", "plan", "sonnet")));
+        assert_asks_cut(&agent, sent);
+    }
+
+    /// The same cut after the login a clear's `session/new` demanded.
+    #[test]
+    fn a_clear_that_needed_a_login_answers_the_open_requests_cancelled() {
+        let mut agent = Agent::new();
+        agent.spawned();
+        agent.feed(&initialized_with_methods(1, closing()));
+        agent.feed(&result(2, answer("s1", "plan", "sonnet")));
+        agent.cmd(Command::Clear);
+        let sent = agent.sent.len();
+        ask_both(&mut agent);
+        agent.feed(&error(id_of(&agent, "session/new"), AUTH_REQUIRED, "sign in"));
+        assert_eq!(agent.s.rpc.waiting().len(), 2, "the old conversation's, still uncut");
+        agent.login("oauth-personal");
+        agent.feed(&result(agent.authenticate_id(), json!({})));
+        agent.feed(&result(id_of(&agent, "session/new"), answer("s2", "plan", "sonnet")));
+        assert_asks_cut(&agent, sent);
     }
 
     #[test]

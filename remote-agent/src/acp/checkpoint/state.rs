@@ -1229,9 +1229,12 @@ pub(super) fn restore(
     {
         return Err(Unreadable::Field { name: "anchors" });
     }
-    // A rewind out names a user entry the log holds.
+    // A rewind out names a user entry the log holds, or one a clear or a
+    // trim took since, whose late answer cuts nothing (`Step::cut`).
+    let first = transcript.entries().next().map_or(transcript.next_id(), |(id, _)| id);
     for purpose in rpc.outgoing().values() {
         if let Purpose::Rewind { entry, .. } = purpose
+            && *entry >= first
             && !user(entry)
         {
             return Err(Unreadable::Entry { name: "rewind", entry: *entry });
