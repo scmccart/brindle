@@ -1077,6 +1077,26 @@ mod tests {
     }
 
     #[test]
+    fn the_e2e_theme_gives_the_code_colours_the_e2e_harness_expects() {
+        // `tests/e2e/brindle.rs`'s `theme::CODE_KEYWORD` and `CODE_STRING`:
+        // the `e2e` theme's red and cyan, pushed to the contrast code needs
+        // on the zone's code fill (the keyword's red lighter, the cyan as it is).
+        let mut t = Theme::default();
+        t.foreground = Color::hex(0xc0c0c0);
+        t.background = Color::hex(0x101418);
+        for (at, value) in [(1, 0xe04040), (6, 0x40d0d0)] {
+            t.ansi[at] = Color::hex(value);
+        }
+        let zone = t.zone_tokens();
+        let rgb = |color| {
+            let c = Color::of_hsla(color);
+            (c.r, c.g, c.b)
+        };
+        assert_eq!(rgb(zone.code_keyword), (0xe6, 0x66, 0x66));
+        assert_eq!(rgb(zone.code_string), (0x40, 0xd0, 0xd0));
+    }
+
+    #[test]
     fn ui_tokens_are_legible_for_every_builtin() {
         for (name, set, t) in BUILTIN_THEMES.iter().flat_map(|name| {
             let theme = builtin_theme(name).unwrap();
