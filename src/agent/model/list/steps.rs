@@ -118,7 +118,7 @@ fn failed(entry: &Entry) -> bool {
 /// (`live`), when nothing but steps, other commentary and `skipped`
 /// entries follows it. Otherwise (a turn stopped, failed or ended on
 /// commentary) it isn't, and is drawn as a message. A turn ends at the next
-/// user entry.
+/// turn's prompt.
 pub(super) fn commentary_steps(
     entries: &[(EntryId, Entry)],
     live: Live,
@@ -134,7 +134,10 @@ pub(super) fn commentary_steps(
     let (mut answered, mut cut, mut newest) = (false, false, true);
     for (id, entry) in entries.iter().rev() {
         match entry {
-            Entry::User { .. } => (answered, cut, newest) = (false, false, false),
+            Entry::User { steered: false, .. } => (answered, cut, newest) = (false, false, false),
+            // Given to the turn, which goes on (OpenSpec change
+            // `agents-prompt-ghost-text-send-now`, decision 9).
+            Entry::User { steered: true, .. } => {}
             Entry::Agent { phase: Some(MessagePhase::Commentary), .. } => {
                 if answered || (working && newest && !cut) {
                     steps.insert(*id);
@@ -531,6 +534,18 @@ mod tests {
         // An answer is never a step.
         let entries = log(vec![user("go"), commentary("Looking."), answer("Done.")]);
         assert_eq!(commentary_steps(&entries, Live::Over, |_, _| false), BTreeSet::from([EntryId(2)]));
+    }
+
+    /// `agents-prompt-ghost-text-send-now`, decision 9: a message given to
+    /// a running turn doesn't end it, so the commentary before it is
+    /// answered by what follows.
+    #[test]
+    fn a_message_given_to_the_turn_doesnt_end_it_for_commentary() {
+        let mut entries = vec![user("go"), commentary("Looking."), tool(ToolStatus::InProgress), Entry::steered("and the docs")];
+        assert!(commentary_is_step(&log(entries.clone()), EntryId(2), Live::Working), "as before the message came");
+        assert!(!commentary_is_step(&log(entries.clone()), EntryId(2), Live::Over), "a turn ended on commentary");
+        entries.push(answer("Done."));
+        assert!(commentary_is_step(&log(entries), EntryId(2), Live::Over), "the turn's answer");
     }
 
     /// Task 1.2: the words with no failure, a failed status, a failed

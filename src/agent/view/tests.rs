@@ -533,6 +533,7 @@ fn every_focus_line_word_parses_as_its_stops_name() {
         AgentStop::Continue,
         AgentStop::Conversations,
         AgentStop::New,
+        AgentStop::QueuedSendNow,
         AgentStop::QueuedRemove,
         AgentStop::QueuedSendAgain,
         AgentStop::QueuedDiscard,
@@ -543,7 +544,6 @@ fn every_focus_line_word_parses_as_its_stops_name() {
         AgentStop::Permission(2, "allow-once".into()),
         AgentStop::Failure(3, FailureWord::Retry),
         AgentStop::Failure(3, FailureWord::NewConversation),
-        AgentStop::Suggestion,
         AgentStop::Git,
         AgentStop::Sheet,
         AgentStop::SheetClose,
@@ -753,6 +753,72 @@ fn the_draft_is_unchanged_when_a_prompt_becomes_held() {
     assert!(matches!(f.queued(), Some(Queued::Held { .. })));
 }
 
+/// `agents-prompt-ghost-text-send-now`: a waiting message's row offers
+/// `Send now` while a turn runs and the server takes it, the tooltip says
+/// what it will do, a press asks the core once, and the slot's own events
+/// move the row on to `Sending…`.
+#[test]
+fn send_now_on_a_queued_message_asks_the_core_once() {
+    let mut f = Fixture::new();
+    f.zone.send_nows.set(true);
+    f.feed(&[ready(), added(1, user("go")), working(), slot(waiting())]);
+    f.feed(&[slot(waiting())]);
+    let Some(Queued::Waiting { send_now: Some(tip), .. }) = f.queued() else { panic!("{:?}", f.queued()) };
+    assert_eq!(tip.as_ref(), "Stop the turn, then send", "an agent that doesn't steer");
+    let button = f.cx.debug_bounds("prompt-queue-send-now").expect("the button");
+    let remove = f.cx.debug_bounds("prompt-queue-remove").expect("the remove button");
+    assert!(button.right() <= remove.left(), "before remove: {button:?} {remove:?}");
+    f.cx.simulate_click(button.center(), Modifiers::none());
+    f.settle();
+    assert_eq!(f.calls(), [Call::SendNow]);
+    // The request is out: the button goes, and a second press does nothing.
+    assert!(f.cx.debug_bounds("prompt-queue-send-now").is_none(), "the button goes at the press");
+    f.cx.dispatch_action(AgentSendNow);
+    f.settle();
+    assert_eq!(f.calls(), []);
+    // The core's answer, then the slot's own word: stopping the turn.
+    f.zone.sink.reply(1, Ok(()));
+    f.feed(&[slot(Slot::Sending { text: "next".into(), attachments: Vec::new(), how: crate::agent::transcript::SendingHow::Stopping })]);
+    let Some(Queued::Sending { remove, .. }) = f.queued() else { panic!("{:?}", f.queued()) };
+    assert_eq!(remove.as_deref(), Some("Remove queued prompt"), "a stopped turn's message can be taken back");
+    assert_eq!(f.queued().map(|row| row.label()).as_deref(), Some("Sending…"));
+    assert!(f.cx.debug_bounds("prompt-queue-send-now").is_none(), "none on a sending row");
+    // Given to a turn that runs on, it can't be taken back.
+    f.feed(&[slot(Slot::Sending { text: "next".into(), attachments: Vec::new(), how: crate::agent::transcript::SendingHow::Steering })]);
+    let Some(Queued::Sending { remove, .. }) = f.queued() else { panic!("{:?}", f.queued()) };
+    assert_eq!(remove, None, "with the agent while its turn runs");
+    assert!(f.cx.debug_bounds("prompt-queue-remove").is_none());
+}
+
+/// Spec "A held row the agent may have": every reason but one reads `not
+/// sent`; a message the agent may have received doesn't, since that is the
+/// row the person sends it again from.
+#[test]
+fn a_held_row_says_not_sent_only_when_it_wasnt() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("go")), working(), slot(Slot::held("next", HoldReason::Unconfirmed))]);
+    let label = |f: &mut Fixture| f.queued().map(|row| row.label().to_string());
+    assert_eq!(label(&mut f).as_deref(), Some("the agent may have received it"));
+    for reason in [HoldReason::Cancelled, HoldReason::Failed, HoldReason::AgentStopped, HoldReason::OutputLost, HoldReason::LoginRequired] {
+        f.feed(&[slot(Slot::held("next", reason.clone()))]);
+        let says = label(&mut f).expect("a row");
+        assert!(says.starts_with("not sent · "), "{reason:?}: {says}");
+    }
+}
+
+/// An older server that doesn't take the request has no button, and the
+/// action asks it nothing (`agent::tests` has what it says).
+#[test]
+fn an_older_server_offers_no_send_now() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("go")), working(), slot(waiting())]);
+    assert!(matches!(f.queued(), Some(Queued::Waiting { send_now: None, .. })), "{:?}", f.queued());
+    assert!(f.cx.debug_bounds("prompt-queue-send-now").is_none());
+    f.cx.dispatch_action(AgentSendNow);
+    f.settle();
+    assert_eq!(f.calls(), []);
+}
+
 /// The palette's actions: remove and send again act on the slot, the copy
 /// actions put text on the clipboard, toggle opens the thoughts.
 #[test]
@@ -911,10 +977,10 @@ fn the_prompt_state_follows_the_model() {
     assert_eq!(bubble_part(0, false), BubblePart::First);
     assert_eq!(bubble_part(1, false), BubblePart::Middle);
     assert_eq!(bubble_part(2, true), BubblePart::Last);
-    assert_eq!(queued_of(&QueueRow::Waiting { text: "a".into(), attachments: 0 }, None), Some(Queued::waiting("a")));
-    let counted = queued_of(&QueueRow::Waiting { text: "next".into(), attachments: 2 }, None);
+    assert_eq!(queued_of(&QueueRow::Waiting { text: "a".into(), attachments: 0 }, None, None), Some(Queued::waiting("a")));
+    let counted = queued_of(&QueueRow::Waiting { text: "next".into(), attachments: 2 }, None, None);
     assert_eq!(counted, Some(Queued::waiting("next · 2 attachments")));
-    let until = queued_of(&QueueRow::Waiting { text: "next".into(), attachments: 0 }, Some(model::QUEUED_UNTIL_ANSWERED));
+    let until = queued_of(&QueueRow::Waiting { text: "next".into(), attachments: 0 }, Some(model::QUEUED_UNTIL_ANSWERED), None);
     assert_eq!(until.map(|row| row.label()), Some("queued · until the question is answered".into()));
     // The draft's items, keyed by their draft keys (agents-prompt-context
     // 6.1): a text with its size, a link with its path, an image with its
@@ -2402,7 +2468,7 @@ fn closing_an_attachments_sheet_gives_focus_back_to_its_row() {
     use crate::agent::transcript::AttachmentId;
     let mut f = Fixture::new();
     let kept = Attachment::Text { id: AttachmentId(1), name: "out".into(), bytes: 2 };
-    f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept], point: None })]);
+    f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept], point: None, steered: false })]);
     let stops = f.tabs(2);
     f.focus_prompt();
     let row = f.cx.debug_bounds("agent-attached-text").expect("the attachment");
@@ -2716,7 +2782,7 @@ fn a_send_with_an_image_lets_the_motion_clock_go_at_the_turns_end() {
     assert_eq!(f.calls(), [Call::PromptWith("what is it?".into(), vec![PromptAttachment::Upload { upload: 1 }])]);
     f.zone.sink.reply(2, Ok(()));
     let image = Attachment::Image { id: AttachmentId(1), name: "shot.png".into(), kind: ImageType::Png, bytes: 166 };
-    f.feed(&[added(1, Entry::User { text: "what is it?".into(), attachments: vec![image], point: None }), working()]);
+    f.feed(&[added(1, Entry::User { text: "what is it?".into(), attachments: vec![image], point: None, steered: false }), working()]);
     assert!(running(&mut f), "the turn's working row wants the clock");
     f.feed(&[added(2, crate::agent::test_support::agent("A picture.")), ended(StopReason::EndTurn)]);
     assert_eq!(f.draft(), "");
@@ -2773,16 +2839,19 @@ fn the_breadcrumb_above_the_prompt_says_where_the_session_works() {
     assert!(line.contains(&format!(" cwd={full:?}")), "{line}");
 }
 
-/// `agents-zone-breadcrumb`'s "Below a suggestion": the predicted prompt
-/// is above the breadcrumb's row, and the row is directly above the input.
+/// `agents-zone-breadcrumb`'s "Below a suggestion", as ghost text has it
+/// (`agents-prompt-ghost-text-send-now`): the predicted prompt is in the
+/// input, so no row of its own is above the breadcrumb's, and the row is
+/// directly above the input.
 #[test]
-fn the_breadcrumb_sits_between_a_suggestion_and_the_prompt() {
+fn the_breadcrumb_sits_directly_above_a_prompt_with_ghost_text() {
     let (mut f, _) = in_home_dir(&["src", "api"]);
     f.feed(&[ready(), Event::Suggested { text: Some("Run the tests".into()) }]);
-    let suggestion = bounds_of(&mut f, "suggestions");
+    assert!(f.cx.debug_bounds("suggestions").is_none(), "no row of its own");
     let (trail, prompt) = (bounds_of(&mut f, "agent-trail"), bounds_of(&mut f, "agent-prompt-drop"));
-    assert!(suggestion.bottom() <= trail.top(), "{suggestion:?} above {trail:?}");
+    let ghost = bounds_of(&mut f, "prompt-ghost");
     assert!(trail.bottom() <= prompt.top(), "{trail:?} above {prompt:?}");
+    assert!(prompt.contains(&ghost.center()), "{ghost:?} in {prompt:?}");
 }
 
 /// `agents-zone-breadcrumb`'s "A long conversation": paged up several
@@ -2947,7 +3016,7 @@ fn a_tool_calls_line_opens_its_whole_detail_in_the_sheet() {
     let mut f = Fixture::new();
     let kept = Attachment::Text { id: AttachmentId(1), name: "out".into(), bytes: 2 };
     let call = call_with("c1", "cargo test", ToolKind::Execute, ToolStatus::Completed, vec![cargo_output(&lines_of(40))]);
-    f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept], point: None }), added(2, call)]);
+    f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept], point: None, steered: false }), added(2, call)]);
     f.focus_prompt();
     let items = |f: &mut Fixture| f.view.read_with(f.cx, |view, cx| view.scroller.read(cx).item_count());
     let before = items(&mut f);
@@ -3408,39 +3477,55 @@ fn retry_sends_agent_retry_and_a_refusal_shows_beside_the_input() {
     assert_eq!(f.draft(), "draft", "the draft is the person's");
 }
 
-/// The spec's "Predicted prompt": the button shows the prediction above
-/// the input; a press sends it whole as a prompt with no attachments, and
-/// the draft stays, before and after the answer.
-#[test]
-fn a_suggestion_pressed_is_sent_and_the_draft_is_kept() {
-    let mut f = Fixture::new();
-    f.feed(&[ready(), Event::Suggested { text: Some("Run the tests\nthen commit".into()) }]);
-    f.cx.simulate_input("my draft");
-    let row = f.cx.debug_bounds("suggestions").expect("the row");
-    let input = f.cx.debug_bounds("agent-prompt-drop").expect("the prompt input");
-    assert!(row.bottom() <= input.top(), "above the input: {row:?} {input:?}");
-    let button = f.cx.debug_bounds("suggestion-0").expect("the button");
-    f.cx.simulate_click(button.center(), Modifiers::none());
-    f.settle();
-    assert_eq!(f.calls(), [Call::Prompt("Run the tests\nthen commit".into())], "whole, no attachments");
-    assert_eq!(f.draft(), "my draft");
-    f.zone.sink.reply(1, Ok(()));
-    f.settle();
-    assert_eq!(f.draft(), "my draft", "the answer clears nothing");
+/// What the prompt input holds as the prediction (ghost text), as the zone
+/// gave it.
+fn ghost_of(f: &mut Fixture) -> Option<String> {
+    f.view.read_with(f.cx, |view, cx| view.prompt().read(cx).ghost().map(|ghost| ghost.to_string()))
 }
 
-/// The spec's "The suggestion is a keyboard stop": tab from the prompt
-/// input reaches the button, and enter sends the prediction.
+/// The spec's "Predicted prompt" (`agents-prompt-ghost-text-send-now`): the
+/// prediction is ghost text in the empty input, and a person who types
+/// something else never sends it: enter sends nothing, tab fills the input
+/// with the whole prediction (many lines kept), and enter then sends what
+/// is in it, as a prompt the person made.
 #[test]
-fn tab_from_the_prompt_reaches_the_suggestion_and_enter_sends_it() {
+fn the_prediction_is_ghost_text_that_tab_fills_and_enter_sends() {
     let mut f = Fixture::new();
-    f.feed(&[ready(), Event::Suggested { text: Some("Run the tests".into()) }]);
-    let suggestion = f.view.read_with(f.cx, |view, _| view.suggestion_handle().clone());
-    assert_eq!(f.tabs(1), [suggestion]);
-    assert_eq!(stop_of(&mut f).as_deref(), Some("suggestion"));
+    f.feed(&[ready(), Event::Suggested { text: Some("Run the tests\nthen commit".into()) }]);
+    assert_eq!(ghost_of(&mut f).as_deref(), Some("Run the tests\nthen commit"));
+    let ghost = f.cx.debug_bounds("prompt-ghost").expect("the ghost text shows");
+    let input = f.cx.debug_bounds("agent-prompt-drop").expect("the prompt input");
+    assert!(input.contains(&ghost.center()), "inside the input: {ghost:?} {input:?}");
+    assert!(f.cx.debug_bounds("suggestions").is_none(), "no row of its own");
+    f.focus_prompt();
     f.cx.simulate_keystrokes("enter");
     f.settle();
-    assert_eq!(f.calls(), [Call::Prompt("Run the tests".into())]);
+    assert_eq!(f.calls(), [], "enter on the empty input sends nothing");
+    assert_eq!(f.draft(), "");
+    f.cx.simulate_keystrokes("tab");
+    f.settle();
+    assert_eq!(f.draft(), "Run the tests\nthen commit", "whole");
+    assert_eq!(f.calls(), [], "filling sends nothing");
+    assert!(f.cx.debug_bounds("prompt-ghost").is_none(), "the ghost text goes once filled");
+    f.cx.simulate_keystrokes("enter");
+    f.settle();
+    assert_eq!(f.calls(), [Call::Prompt("Run the tests\nthen commit".into())]);
+}
+
+/// The spec's "Ghost text is no focus stop": with ghost text tab fills the
+/// input; with a draft, or after filling, tab and shift-tab go where they
+/// went before, and nothing in the zone is a stop for the prediction.
+#[test]
+fn the_prediction_is_no_focus_stop() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), Event::Suggested { text: Some("Run the tests".into()) }]);
+    f.focus_prompt();
+    let prompt = f.prompt_handle();
+    let stops = f.view.read_with(f.cx, |view, cx| view.stops(cx));
+    assert_eq!(stops, std::slice::from_ref(&prompt), "the input alone: nothing else of the prediction's");
+    f.cx.simulate_keystrokes("tab");
+    f.settle();
+    assert_eq!((f.draft().as_str(), f.focused()), ("Run the tests", Some(prompt)), "filled, still there");
 }
 
 /// The spec's "No suggestion while a turn works" and "Turned off": no
@@ -3450,13 +3535,11 @@ fn tab_from_the_prompt_reaches_the_suggestion_and_enter_sends_it() {
 fn no_suggestion_while_a_turn_works_or_with_the_setting_off() {
     let mut f = Fixture::new();
     f.feed(&[ready(), Event::Suggested { text: Some("Run the tests".into()) }, working()]);
-    assert_eq!(f.view.read_with(f.cx, |view, _| view.suggestion.clone()), None);
-    let stops = f.view.read_with(f.cx, |view, cx| view.stops(cx));
-    let suggestion = f.view.read_with(f.cx, |view, _| view.suggestion_handle().clone());
-    assert!(!stops.contains(&suggestion), "no stop while working");
+    assert_eq!(ghost_of(&mut f), None, "no ghost text while working");
+    assert!(f.cx.debug_bounds("prompt-ghost").is_none());
     let mut off = Fixture::with_config(Some("[agent]\nprompt_suggestions = false\n"));
     off.feed(&[ready(), Event::Suggested { text: Some("Run the tests".into()) }]);
-    assert_eq!(off.view.read_with(off.cx, |view, _| view.suggestion.clone()), None, "the setting is off");
+    assert_eq!(ghost_of(&mut off), None, "the setting is off");
 }
 
 /// The options with AIR's hints: a model menu marking its recommended
@@ -4042,7 +4125,7 @@ mod a11y {
 /// `uses` at.
 fn pointed(id: u64, text: &str, uses: crate::agent::transcript::PointUse) -> Event {
     let point = crate::agent::transcript::Point { cursor: format!("c{id}"), uses };
-    added(id, Entry::User { text: text.into(), attachments: Vec::new(), point: Some(point) })
+    added(id, Entry::User { text: text.into(), attachments: Vec::new(), point: Some(point), steered: false })
 }
 
 /// The conversation, which forks.

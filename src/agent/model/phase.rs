@@ -563,7 +563,7 @@ mod tests {
     }
 
     fn ready_named(name: Option<&str>) -> AgentState {
-        AgentState::Ready { name: name.map(str::to_string), version: None }
+        AgentState::Ready { name: name.map(str::to_string), version: None, steering: false }
     }
 
     /// OpenSpec change `agents-model-state-ownership`, decision 1: `apply`
@@ -669,7 +669,7 @@ mod tests {
         let names = Names { agent: "Fake Agent", command: "fake-acp", endpoint: "A8" };
         let text = |phase: AgentPhase, life| failure_text(&phase, life, names, false).map(|alert| alert.text);
         assert_eq!(text(AgentPhase::Connecting, SessionLife::Open), None);
-        assert_eq!(text(AgentPhase::Live(AgentState::Ready { name: None, version: None }), SessionLife::Open), None);
+        assert_eq!(text(AgentPhase::Live(AgentState::Ready { name: None, version: None, steering: false }), SessionLife::Open), None);
         assert_eq!(text(AgentPhase::Live(AgentState::starting()), SessionLife::Open), None);
         assert_eq!(
             text(AgentPhase::NotStarted(StartFailure::NoServer("no helper".into())), SessionLife::Open).unwrap(),
@@ -704,7 +704,7 @@ mod tests {
             "Brindle can't show this agent session any more; attach it again from Attach Session…"
         );
         assert_eq!(
-            text(AgentPhase::Live(AgentState::Ready { name: None, version: None }), SessionLife::Ended).unwrap(),
+            text(AgentPhase::Live(AgentState::Ready { name: None, version: None, steering: false }), SessionLife::Ended).unwrap(),
             "the agent session on A8 has ended"
         );
 

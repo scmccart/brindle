@@ -257,14 +257,16 @@ fn a_prediction_in_both_forms_is_one_button_that_sends_it() {
     let dump = real.until(&["--- suggestion "]);
     let shown: Vec<&str> = dump.lines().filter(|line| line.starts_with("--- suggestion ")).collect();
     assert_eq!(shown, [format!("--- suggestion {text:?}").as_str()], "{dump}");
-    assert!(real.cx.debug_bounds("suggestion-0").is_some() && real.cx.debug_bounds("suggestion-1").is_none(), "one button");
+    assert!(real.cx.debug_bounds("prompt-ghost").is_some(), "ghost text in the input");
     assert_eq!(real.delivered("suggested"), 1, "{:?}", real.kinds());
-    let button = real.view.read_with(real.cx, |view, _| view.suggestion_handle().clone());
-    focus(&mut real, &button);
-    assert_eq!(real.focused(), "suggestion");
+    // Tab fills the input with it, and enter sends what the person now has.
+    let prompt = real.view.read_with(real.cx, |view, cx| view.focus_handle(cx));
+    focus(&mut real, &prompt);
+    real.cx.simulate_keystrokes("tab");
+    assert_eq!(real.draft(), text);
     real.cx.simulate_keystrokes("enter");
     let dump = real.until(&["agent \"added\""]);
-    assert!(!dump.contains("--- suggestion "), "the button goes once sent: {dump}");
+    assert!(!dump.contains("--- suggestion "), "the prediction goes once sent: {dump}");
     assert_eq!(real.prompts_sent(), ["hi".to_string(), text]);
     real.stop();
 }

@@ -11,8 +11,9 @@
 //!   `call` and `compaction`), so they aren't kept twice.
 //! - **Placement** ([`place`]) is tried once, on a cursor's first update:
 //!   `before` a held user message is that message; `after` a held entity
-//!   is the first user message after it, provided no identified entry
-//!   lies between (a notice, or a chunk without an id, doesn't count).
+//!   is the first turn's prompt after it, provided no identified entry
+//!   lies between (a notice, a chunk without an id, or a message given to
+//!   the running turn doesn't count).
 //!   Anything else is ignored, and not kept for later.
 //! - **The cursors.** [`Anchors::cursors`] maps each placed cursor to its
 //!   entry, so a later update changes its point's uses and keeps its
@@ -138,8 +139,11 @@ fn identified(id: EntryId, entry: &Entry, messages: &BTreeSet<EntryId>) -> bool 
 
 /// The user entry a cursor anchored at `anchor` sits right before, if
 /// Brindle can prove one (decision 3): `before` a held user message, or
-/// `after` a held entity with a user message following and no identified
-/// entry between. `None` for anything else, which is ignored.
+/// `after` a held entity with a turn's prompt following and no identified
+/// entry between. The agents announce cursors at their turns' bounds, so
+/// one passes over a message given to a running turn, which begins none
+/// (`agents-prompt-ghost-text-send-now`, decision 9). `None` for anything
+/// else, which is ignored.
 pub fn place(anchor: &Anchor, log: &Transcript, anchors: &Anchors) -> Option<EntryId> {
     let at = resolve(anchor, log, anchors)?;
     match anchor.position {
@@ -158,7 +162,7 @@ pub fn place(anchor: &Anchor, log: &Transcript, anchors: &Anchors) -> Option<Ent
         Position::After => {
             let messages: BTreeSet<EntryId> = anchors.messages.values().copied().collect();
             for (id, entry) in log.entries_from(at).skip(1) {
-                if matches!(entry, Entry::User { .. }) {
+                if entry.began_turn() {
                     return Some(id);
                 }
                 if identified(id, entry, &messages) {

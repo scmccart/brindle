@@ -703,6 +703,7 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
         | Input::Command(
             Command::Unqueue
             | Command::Resend
+            | Command::SendNow
             | Command::Cancel
             | Command::Answer { .. }
             | Command::AnswerSubagent { .. }
@@ -826,6 +827,16 @@ impl AgentCommand {
             req: Some(request.req),
             session: request.session,
             command: Command::Resend,
+        }
+    }
+
+    /// `AGENT_SEND_NOW` (OpenSpec change
+    /// `agents-prompt-ghost-text-send-now`): `OK` once the slot has moved.
+    pub(super) fn send_now(request: client::AgentRequest) -> Self {
+        Self {
+            req: Some(request.req),
+            session: request.session,
+            command: Command::SendNow,
         }
     }
 
@@ -1300,6 +1311,7 @@ impl<L: EventLoop> Core<L> {
             | Command::AnswerSubagent { .. }
             | Command::Unqueue
             | Command::Resend
+            | Command::SendNow
             | Command::Login { .. }
             | Command::List { .. }
             | Command::Choose { .. }

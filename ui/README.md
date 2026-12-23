@@ -523,7 +523,10 @@ rule, not a convenience.
     and `Selected` as its text area's selection becomes non-empty (an
     owner with a selection of its own clears it; `collapse_selection`
     goes the other way). An owner can take enter, tab and shift-tab on the
-    text as one edit (`set_line_edit`, G33), and ctrl-enter always submits
+    text as one edit (`set_line_edit`, G33), ctrl-enter always submits,
+    and the owner's predicted prompt shows as ghost text in the empty input
+    (`set_ghost`, G39; `ghost_visible`, with the pure `ghost_shown`,
+    `ghost_fill` and `ghost_line`), which tab fills in
     (an owner that shows the reason and its actions elsewhere, a chat's
     empty state, hides the reason line with `set_actions_shown(false)` and
     draws the actions with `action_handle`, keeping their stops)
@@ -532,7 +535,9 @@ rule, not a convenience.
     `button_request`, `enter_submits`, `escape_stops` and `is_blank`. The
     queue row (`set_queued(Some(Queued::..))`) shows the text's first line
     as its title, then `queued` and a ghost `x` (remove) for
-    `Queued::Waiting`, or `not sent · REASON` with ghost `send` (send
+    `Queued::Waiting`, or `not sent · REASON` (`HeldWhy::NotSent`; the
+    owner's words alone for a text that may have been sent,
+    `HeldWhy::Unsure`) with ghost `send` (send
     again, disabled with its
     `Resend::Unavailable` reason as the tooltip) and `x` (discard) for
     `Queued::Held`. Its focus stops for the owner's scope: the text area
@@ -1751,6 +1756,22 @@ forces it), an *approved gap* (naming the change and gap id), or a
   the app (`brindle-ui` reads no Markdown), which gives the prompt input a
   callback that answers one edit of the current line
   (`PromptInput::set_line_edit`).
+- **G39, ghost text in the prompt input** (`agents-prompt-ghost-text-send-now`,
+  approved by the user 2026-12-22, from the mockup): the reference's Prompt
+  Input is a plain `textarea` with a placeholder, and has no suggested text
+  with an accept key. A prediction the owner gives
+  (`PromptInput::set_ghost`) shows in the empty input where the placeholder
+  would be, faded as the placeholder is, on one line ending in an ellipsis
+  when it doesn't fit, with a `Kbd` `Tab` after it, while the input has no
+  text, no composition and no attachment. It is never text: the area holds
+  none of it, a copy never reads it, and its node says `Suggestion: …. Press
+  Tab to use it` in the placeholder's place. Tab, bound only while it shows
+  (the `PromptGhost` key context), fills the input with the whole
+  prediction as one edit; shift-tab and enter are not taken. The placeholder
+  is kept and shows again when the prediction goes. The gpui fact behind the
+  parts: a text area paints one faded string, so the key hint can't sit
+  inside it, and the prompt input draws the ghost over the empty area. The
+  text area has no undo, so the fill has no undo step of its own.
 - **G-S1, a masked input** (`env-secrets`, approved by the user
   2026-12-19): gpui has no password input, and the Secrets section's Set
   and Replace form takes a value that must never show. `TextInput::masked`
@@ -1968,6 +1989,10 @@ the additions listed for it.
   on enter, tab and shift-tab (`LineKey`, `LineEdit`), which the agent
   zone uses for Markdown lists, and ctrl-enter, which always submits
   (`agents-prompt-list-editing`).
+- `PromptInput::set_ghost` (G39): the owner's predicted prompt as faded
+  text in the empty input's place, on one line ending in an ellipsis when it
+  doesn't fit, with a `Kbd` `Tab` after it; tab fills the input with it
+  (`agents-prompt-ghost-text-send-now`).
 - `SidebarInsetHeader` (G-SB1): the page header the reference's block
   `sidebar-01` writes in its own markup: a 4rem row padded 1rem at its
   sides with a border under it, holding the sidebar trigger, a 1rem

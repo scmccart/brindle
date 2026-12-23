@@ -59,7 +59,7 @@ use brindle_remote_protocol::serde_json::{Map, Value};
 use brindle_term_core::shell_integration::PathStyle;
 use brindle_transcript::{
     AgentState, Attachment, AttachmentId, Citation, Conversation, Entry, EntryId, Event, LoginMethod,
-    MAX_CITATIONS, NoticeLevel, NoticeWeight, Plan, Slot, Thread, ThreadId, Transcript, TurnState,
+    MAX_CITATIONS, NoticeLevel, NoticeWeight, Plan, SendingHow, Slot, Thread, ThreadId, Transcript, TurnState,
     chunks, clean,
 };
 use brindle_transcript::{AgentTurn, GoalAction, HoldReason, MAX_EVENT, MessagePhase, QuotaSnapshot};
@@ -108,6 +108,7 @@ mod question;
 mod rename;
 mod restore;
 mod rewind;
+mod send_now;
 mod starting;
 mod suggestion;
 mod tasks;
@@ -200,6 +201,15 @@ pub enum RunKind {
     /// The agent's user-side text during a live turn (OpenSpec change
     /// `agents-ui-reference-gaps`, decision 1).
     Relayed,
+}
+
+/// What a user entry of a prompt holds beside its text: its attachments
+/// (OpenSpec change `agents-prompt-context`), and whether the agent took it
+/// into the turn it ran (`agents-prompt-ghost-text-send-now`, decision 9).
+#[derive(Debug, Default)]
+struct UserParts {
+    attachments: Vec<Attachment>,
+    steered: bool,
 }
 
 /// The chunk run in progress: chunks of `kind` append to `entry` (decision
@@ -1038,6 +1048,10 @@ pub enum Command {
     Unqueue,
     /// `AGENT_RESEND`: send the held prompt again.
     Resend,
+    /// `AGENT_SEND_NOW`: send the waiting prompt before the running turn
+    /// ends (OpenSpec change `agents-prompt-ghost-text-send-now`, decision
+    /// 3).
+    SendNow,
     /// `AGENT_CANCEL`.
     Cancel,
     /// `AGENT_PERMISSION`: the chosen option's id, or `None` for cancelled.
@@ -1168,6 +1182,14 @@ pub enum Refused {
     },
     NothingQueued,
     NoneHeld,
+    /// An `AGENT_SEND_NOW` while the agent isn't ready, whose waiting prompt
+    /// goes once it is (OpenSpec change `agents-prompt-ghost-text-send-now`,
+    /// decision 3).
+    SentOnceReady,
+    /// An `AGENT_UNQUEUE` of a message given to the turn that still runs, or
+    /// an `AGENT_CLEAR` while the agent hasn't answered about one (decision
+    /// 4).
+    WithTheAgent,
     NoSuchRequest {
         entry: EntryId,
     },
@@ -1322,6 +1344,10 @@ impl fmt::Display for Refused {
             ),
             Self::NothingQueued => f.write_str("nothing is queued"),
             Self::NoneHeld => f.write_str("no prompt is held"),
+            Self::SentOnceReady => f.write_str("the agent isn't ready; the queued message is sent once it is"),
+            Self::WithTheAgent => {
+                f.write_str("the queued message is with the agent, which hasn't said whether it took it")
+            }
             Self::NoSuchRequest { entry } => {
                 write!(f, "entry {entry} isn't a permission request")
             }
@@ -1903,7 +1929,7 @@ impl Step<'_> {
                     // when this is the last, so the loop ends whatever
                     // `emit` did.
                     let (now, later) = within_room(rest, limit);
-                    self.new_text_entry_with(thread, kind, phase, now, Vec::new());
+                    self.new_text_entry_with(thread, kind, phase, now, UserParts::default());
                     rest = later;
                     if rest.is_empty() {
                         return;
@@ -1927,25 +1953,24 @@ impl Step<'_> {
     /// A prompt's user entry, with its attachments (OpenSpec change
     /// `agents-prompt-context`): one entry, since a prompt is at most
     /// [`MAX_PROMPT`], within [`ENTRY_LIMIT`]. Returns its id.
-    fn add_prompt(&mut self, text: &str, attachments: Vec<Attachment>) -> EntryId {
+    fn add_prompt(&mut self, text: &str, user: UserParts) -> EntryId {
         const _: () = assert!(MAX_PROMPT <= ENTRY_LIMIT);
         let id = self.s.transcript.next_id();
         self.s.process.run = None;
-        self.new_text_entry_with(Thread::Main, RunKind::User, None, text, attachments);
+        self.new_text_entry_with(Thread::Main, RunKind::User, None, text, user);
         id
     }
 
     /// A new text entry of `kind` in `thread`'s log holding `text`, an
     /// agent message's in `phase`, split into `Appended`s, made the chunk
-    /// run; a user entry with its attachments, which any other kind leaves
-    /// out.
+    /// run; a user entry with `user`, which any other kind leaves out.
     fn new_text_entry_with(
         &mut self,
         thread: Thread,
         kind: RunKind,
         phase: Option<MessagePhase>,
         text: &str,
-        attachments: Vec<Attachment>,
+        user: UserParts,
     ) {
         let id = self.next_id_in(thread);
         let mut pieces = chunks(text);
@@ -1953,8 +1978,9 @@ impl Step<'_> {
         let entry = match kind {
             RunKind::User => Entry::User {
                 text: first,
-                attachments,
+                attachments: user.attachments,
                 point: None,
+                steered: user.steered,
             },
             RunKind::Agent => Entry::agent_in(first, phase),
             RunKind::Thought => Entry::Thought { text: first },
@@ -1997,10 +2023,23 @@ impl Step<'_> {
         self.emit(Event::Agent { state });
     }
 
-    /// Holds a waiting prompt with `reason`; an empty or held slot stays.
-    fn hold_waiting(&mut self, reason: HoldReason) {
-        if let Slot::Waiting { text, attachments } = self.s.transcript.slot() {
-            let (text, attachments) = (text.clone(), attachments.clone());
+    /// The slot's prompt when it goes on its own and hasn't gone to the
+    /// agent: waiting, or the one the turn is being stopped for (OpenSpec
+    /// change `agents-prompt-ghost-text-send-now`, decision 4). Not one
+    /// given to the turn, which only the agent's answer settles.
+    fn unsent(&self) -> Option<(String, Vec<Attachment>)> {
+        match self.s.transcript.slot() {
+            Slot::Waiting { text, attachments } | Slot::Sending { text, attachments, how: SendingHow::Stopping } => {
+                Some((text.clone(), attachments.clone()))
+            }
+            Slot::Empty | Slot::Held { .. } | Slot::Sending { how: SendingHow::Steering, .. } => None,
+        }
+    }
+
+    /// Holds a prompt that goes on its own ([`Self::unsent`]) with `reason`;
+    /// any other slot stays.
+    fn hold_unsent(&mut self, reason: HoldReason) {
+        if let Some((text, attachments)) = self.unsent() {
             self.emit(Event::Queue {
                 slot: Slot::Held {
                     text,
@@ -2219,8 +2258,15 @@ impl Step<'_> {
             "output from the agent was lost while the terminal server restarted".to_owned(),
         );
         let lost = "output was lost while the terminal server restarted";
+        // An answer about a message given to the turn may be in the lost
+        // bytes, and so may the end of a turn stopped for one (OpenSpec
+        // change `agents-prompt-ghost-text-send-now`, decision 6).
+        self.steer_unanswered(send_now::Unanswered::OutputLost);
+        if self.stopping() {
+            self.hold_unsent(HoldReason::OutputLost);
+        }
         if self.s.rpc.forget(Purpose::Prompt) {
-            self.hold_waiting(HoldReason::OutputLost);
+            self.hold_unsent(HoldReason::OutputLost);
             self.cancel_lost_turn();
             self.s.process.run = None;
             self.turn(TurnState::failed(lost));
@@ -2666,7 +2712,7 @@ impl Step<'_> {
             Some((id, at, _)) => (id, at),
             None => {
                 let id = self.next_id_in(thread);
-                self.new_text_entry_with(thread, RunKind::Agent, phase, "", Vec::new());
+                self.new_text_entry_with(thread, RunKind::Agent, phase, "", UserParts::default());
                 (id, 0)
             }
         };
@@ -2717,6 +2763,7 @@ impl Step<'_> {
         match purpose {
             Purpose::NewSession => self.created(result),
             Purpose::Prompt => self.prompted(result),
+            Purpose::Steer { stopped } => self.steered(result, stopped),
             Purpose::Resume | Purpose::Load => self.continued(result),
             Purpose::Authenticate => self.authenticated(result),
             Purpose::List { req, agent, skip } => self.listed(req, ListCursor::new(agent, skip), result),
@@ -2743,6 +2790,7 @@ impl Step<'_> {
             Command::Prompt { text, attachments } => self.prompt(&text, attachments),
             Command::Unqueue => self.unqueue(),
             Command::Resend => self.resend(),
+            Command::SendNow => self.send_now(),
             Command::Cancel => {
                 self.cancel();
                 return;
@@ -4830,13 +4878,17 @@ mod tests {
         let mut differ = Vec::new();
         for (name, log, before) in BEFORE_AIR {
             // Whether the conversation forks came later, with
-            // `agents-air-session-management` (decision 5): the snapshots
-            // predate it.
+            // `agents-air-session-management` (decision 5), and whether the
+            // agent takes steering with `agents-prompt-ghost-text-send-now`
+            // (decision 8): the snapshots predate both.
             let now: Vec<Value> = replay_before(log)
                 .events
                 .iter()
                 .map(|event| {
                     let mut value = event.to_value();
+                    if let Some(state) = value.get_mut("state").and_then(Value::as_object_mut) {
+                        state.remove("steering");
+                    }
                     if let Some(conversation) = value.get_mut("conversation").and_then(Value::as_object_mut) {
                         conversation.remove("fork");
                     }

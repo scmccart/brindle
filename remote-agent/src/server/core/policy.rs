@@ -1017,6 +1017,9 @@ pub(super) enum AgentRequest {
     Permission,
     Unqueue,
     Resend,
+    /// `AGENT_SEND_NOW` (OpenSpec change
+    /// `agents-prompt-ghost-text-send-now`).
+    SendNow,
     Restart,
     Login,
     Fetch,
@@ -1077,6 +1080,7 @@ impl AgentRequest {
             Self::Permission => "AGENT_PERMISSION",
             Self::Unqueue => "AGENT_UNQUEUE",
             Self::Resend => "AGENT_RESEND",
+            Self::SendNow => "AGENT_SEND_NOW",
             Self::Restart => "AGENT_RESTART",
             Self::Login => "AGENT_LOGIN",
             Self::Fetch => "AGENT_FETCH",
@@ -1176,6 +1180,9 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
         }
         ToCore::AgentResend(request) => {
             gated(AgentRequest::Resend, Some(request.req), Some(request.session))
+        }
+        ToCore::AgentSendNow(request) => {
+            gated(AgentRequest::SendNow, Some(request.req), Some(request.session))
         }
         ToCore::AgentRestart(restart) => {
             gated(AgentRequest::Restart, Some(restart.req), Some(restart.session))
@@ -1289,6 +1296,14 @@ pub(super) fn offers_dir_lookup(protocol: u32) -> bool {
 /// `agents-clear-rename`, decision 2): only on [`AGENT_PROTOCOL`] and
 /// later.
 pub(super) fn offers_clear(protocol: u32) -> bool {
+    protocol >= AGENT_PROTOCOL
+}
+
+/// Whether a connection that negotiated `protocol` is told the core takes
+/// `AGENT_SEND_NOW` (`WELCOME`'s `send_now`, OpenSpec change
+/// `agents-prompt-ghost-text-send-now`, decision 7): only on
+/// [`AGENT_PROTOCOL`] and later.
+pub(super) fn offers_send_now(protocol: u32) -> bool {
     protocol >= AGENT_PROTOCOL
 }
 
@@ -3396,6 +3411,7 @@ mod tests {
             (AgentRequest::Permission, "AGENT_PERMISSION needs client protocol 4"),
             (AgentRequest::Unqueue, "AGENT_UNQUEUE needs client protocol 4"),
             (AgentRequest::Resend, "AGENT_RESEND needs client protocol 4"),
+            (AgentRequest::SendNow, "AGENT_SEND_NOW needs client protocol 4"),
             (AgentRequest::Restart, "AGENT_RESTART needs client protocol 4"),
             (AgentRequest::Login, "AGENT_LOGIN needs client protocol 4"),
             (AgentRequest::Fetch, "AGENT_FETCH needs client protocol 4"),
@@ -3443,6 +3459,7 @@ mod tests {
         assert_eq!((1..=4).map(|protocol| offers_usage(protocol, true)).collect::<Vec<_>>(), [false, false, false, true]);
         assert!(!offers_usage(4, false), "a core with no ledger offers none");
         assert_eq!((1..=4).map(offers_clear).collect::<Vec<_>>(), [false, false, false, true]);
+        assert_eq!((1..=4).map(offers_send_now).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!((1..=4).map(offers_manage).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!((1..=4).map(offers_background).collect::<Vec<_>>(), [false, false, false, true]);
     }
@@ -3638,7 +3655,8 @@ mod tests {
                 Some(9),
             ),
             (ToCore::AgentUnqueue(request.clone()), AgentRequest::Unqueue, Some(5), Some(9)),
-            (ToCore::AgentResend(request), AgentRequest::Resend, Some(5), Some(9)),
+            (ToCore::AgentResend(request.clone()), AgentRequest::Resend, Some(5), Some(9)),
+            (ToCore::AgentSendNow(request), AgentRequest::SendNow, Some(5), Some(9)),
             (
                 ToCore::AgentRestart(AgentRestart {
                     req: 5,

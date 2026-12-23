@@ -105,7 +105,7 @@ use brindle_transcript::Continuation;
 use brindle_transcript::{ItemStatus, Plan, PlanBody, PlanItem, Priority};
 use brindle_transcript::{Choice, FieldKind, TextFormat};
 use crate::acp::forms::PlanChange;
-use crate::acp::forms::{BackgroundKind, ProgressForm, SpawnForm, StopAnswer, TaskForm};
+use crate::acp::forms::{BackgroundKind, ProgressForm, SpawnForm, Steered, StopAnswer, TaskForm};
 use brindle_transcript::{ChildEnd, TaskKind, TaskState};
 use crate::acp::forms::{AnswerUsage, MAX_ANSWER_MODELS, Tokens};
 use crate::acp::forms::{Activity, AskedForm, AskedProperty, Elicitation, KnownProperty};
@@ -417,6 +417,9 @@ pub fn initialize_result(mut result: Value) -> Result<Initialized, BadParams> {
     let air = result.get("_meta").map_or_else(AgentAir::default, air::agent_capabilities);
     // So is `quota` (`unstable_quota`, off; `agents-quota-status`).
     let quota = offers_quota(&result);
+    // The adapters' own extension, beside the capabilities
+    // (`agents-prompt-ghost-text-send-now`): `true` alone offers it.
+    let steering = result.pointer("/_meta/steering/supported") == Some(&Value::Bool(true));
     let response: acp::InitializeResponse =
         serde_json::from_value(result).map_err(|e| BadParams::from_serde(&e))?;
     let capabilities = &response.agent_capabilities;
@@ -437,6 +440,7 @@ pub fn initialize_result(mut result: Value) -> Result<Initialized, BadParams> {
         air,
         forks,
         quota,
+        steering,
         agent: response.agent_info.map(|info| AgentInfo {
             name: info.name,
             title: info.title,
@@ -2315,6 +2319,18 @@ pub fn stop_task_result(result: &Value) -> Result<StopAnswer, BadParams> {
         Some(Value::Bool(true)) => Ok(StopAnswer::Stopped),
         Some(Value::Bool(false)) => Ok(StopAnswer::NotStopped),
         Some(_) | None => Err(BadParams::missing("stopped")),
+    }
+}
+
+/// `_session/steering`'s answer `{outcome, reason?}` (OpenSpec change
+/// `agents-prompt-ghost-text-send-now`, decision 4). An outcome Brindle
+/// doesn't know is an error, as a missing one is: the agent may have taken
+/// the message or not. The reason is only why no turn could take it.
+pub fn steering_result(result: &Value) -> Result<Steered, BadParams> {
+    match result.get("outcome").and_then(Value::as_str) {
+        Some("injected") => Ok(Steered::Injected),
+        Some("promptRequired") => Ok(Steered::PromptRequired),
+        Some(_) | None => Err(BadParams::missing("outcome")),
     }
 }
 
@@ -6688,6 +6704,110 @@ pub(crate) mod tests {
         );
         for agent in ["claude", "codex"] {
             assert!(seen.iter().any(|(who, answer)| *who == agent && *answer == RewindAnswer::Rewound), "{agent}");
+        }
+    }
+
+    /// Task 0.1's captures of `_session/steering`.
+    const STEERING_CAPTURES: [(&str, &[u8]); 4] = [
+        (
+            "claude-agent-acp-0.119.2-steering",
+            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.119.2-steering.log"),
+        ),
+        (
+            "claude-agent-acp-0.119.2-steering-permission",
+            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.119.2-steering-permission.log"),
+        ),
+        (
+            "codex-acp-2.17.0-steering",
+            include_bytes!("../../../tests/fixtures/acp/codex-acp-2.17.0-steering.log"),
+        ),
+        (
+            "copilot-1.0.129-steering",
+            include_bytes!("../../../tests/fixtures/acp/copilot-1.0.129-steering.log"),
+        ),
+    ];
+
+    /// OpenSpec change `agents-prompt-ghost-text-send-now`, task 2.1: the
+    /// agents that take steering say so, by `true` alone, in the
+    /// `initialize` answer's own `_meta`; Copilot from 1.0.125, and
+    /// Antigravity never.
+    #[test]
+    fn the_captured_initialize_answers_say_which_agents_take_steering() {
+        let mut read = 0;
+        for (name, bytes) in
+            CAPTURES.iter().chain(LIST_CAPTURES.iter()).chain(STEERING_CAPTURES.iter()).chain(SESSION_CAPTURES.iter())
+        {
+            for answer in initialize_answers(bytes) {
+                let sent = answer.pointer("/_meta/steering/supported") == Some(&json!(true));
+                let Ok(initialized) = initialize_result(answer) else { continue };
+                assert_eq!(initialized.steering, sent, "{name}");
+                let copilot = initialized.agent.as_ref().filter(|agent| agent.name == "Copilot").map(|agent| {
+                    agent.version.rsplit('.').next().and_then(|patch| patch.parse::<u32>().ok()).unwrap_or_default()
+                });
+                let expected = match copilot {
+                    Some(patch) => patch >= 125,
+                    None => name.starts_with("claude-agent-acp") || name.starts_with("codex-acp"),
+                };
+                assert_eq!(sent, expected, "{name}");
+                read += 1;
+            }
+        }
+        assert!(read > 20, "{read}");
+        let steering = |meta: Value| {
+            initialize_result(json!({"protocolVersion": 1, "agentCapabilities": {}, "_meta": meta})).unwrap().steering
+        };
+        assert!(steering(json!({"steering": {"supported": true}})));
+        for meta in [
+            json!(null),
+            json!({}),
+            json!({"steering": true}),
+            json!({"steering": {}}),
+            json!({"steering": {"supported": false}}),
+            json!({"steering": {"supported": "true"}}),
+            json!({"steering": {"supported": 1}}),
+        ] {
+            assert!(!steering(meta.clone()), "{meta}");
+        }
+        // Among the capabilities it isn't the adapters' declaration.
+        let inside = json!({"protocolVersion": 1, "agentCapabilities": {"_meta": {"steering": {"supported": true}}}});
+        assert!(!initialize_result(inside).unwrap().steering);
+    }
+
+    /// The same task: each captured answer reads, by whether a turn could
+    /// take the message, and anything else is an error, never a guess.
+    #[test]
+    fn the_captured_steering_answers_read_and_an_unknown_outcome_is_an_error() {
+        let mut seen = Vec::new();
+        for (name, bytes) in STEERING_CAPTURES {
+            for (method, _, answer) in answers(bytes) {
+                if method == "_session/steering" {
+                    seen.push((name, steering_result(&answer["result"]).expect("an outcome")));
+                }
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                ("claude-agent-acp-0.119.2-steering", Steered::Injected),
+                ("claude-agent-acp-0.119.2-steering", Steered::PromptRequired),
+                ("claude-agent-acp-0.119.2-steering-permission", Steered::Injected),
+                ("codex-acp-2.17.0-steering", Steered::Injected),
+                ("codex-acp-2.17.0-steering", Steered::PromptRequired),
+                ("copilot-1.0.129-steering", Steered::Injected),
+            ]
+        );
+        for bad in [
+            json!(null),
+            json!([]),
+            json!("injected"),
+            json!({}),
+            json!({"outcome": null}),
+            json!({"outcome": 1}),
+            json!({"outcome": "Injected"}),
+            json!({"outcome": "startedTurn"}),
+            json!({"outcome": {"injected": true}}),
+        ] {
+            assert!(steering_result(&bad).is_err(), "{bad}");
         }
     }
 

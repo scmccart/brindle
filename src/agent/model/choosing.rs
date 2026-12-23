@@ -468,7 +468,7 @@ mod tests {
         let live = session_in(AgentState::Choosing { message: None }, SessionHandle::Running);
         assert_eq!(choosing.take_launch(&live, false, true), None);
         assert_eq!(choosing.note(), Some("no earlier conversation"), "kept while choosing");
-        let ready = session_in(AgentState::Ready { name: None, version: None }, SessionHandle::Running);
+        let ready = session_in(AgentState::Ready { name: None, version: None, steering: false }, SessionHandle::Running);
         assert_eq!(choosing.take_launch(&ready, false, true), None);
         assert_eq!((choosing.still_started(), choosing.note()), (false, None));
     }
