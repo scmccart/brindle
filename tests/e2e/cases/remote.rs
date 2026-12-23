@@ -507,7 +507,7 @@ pub fn agent_send_files(ctx: &Ctx) -> Result<Outcome> {
     ssh.container.copy_to(&fake, agent)?;
     ssh.container.exec(&["chmod", "755", agent])?;
     // The files are in the container only: made here and copied in.
-    let (a, b) = (format!("/root/out/a.png"), format!("/root/out/{ODD}"));
+    let (a, b) = ("/root/out/a.png".to_string(), format!("/root/out/{ODD}"));
     ssh.container.exec(&["mkdir", "-p", "/root/out"])?;
     for (name, bytes, at) in [("a.png", &b"123"[..], &a), (ODD, &b"1234"[..], &b)] {
         let made = ctx.dir.join(format!("made-{}", if name == ODD { "odd" } else { "a" }));
