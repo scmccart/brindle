@@ -13,7 +13,10 @@
 //! `align="end"`, `sideOffset=4`), on top of what follows
 //! (`HoverCardContent`: `w-64 rounded-lg border bg-popover p-4
 //! shadow-md`). The trigger and the card take no focus: a hover card is
-//! for a pointer (G9 of `agents-ui-ai-elements`).
+//! for a pointer (G9 of `agents-ui-ai-elements`). The card occludes what
+//! it is drawn over, as every other overlay does: a press, a hover style,
+//! a cursor, a tooltip or a wheel turn over it goes to the card, not to
+//! what is under it, and a press on it moves no focus.
 //!
 //! Accessibility: the trigger is the owner's button; the card, shown on
 //! hover alone, adds no node (Radix's HoverCard is for sighted pointer
@@ -74,6 +77,11 @@ impl RenderOnce for HoverCard {
                     div()
                         .id(card_id)
                         .debug_selector(|| "ui-hover-card".into())
+                        // Drawn over the rest, so it takes the pointer from
+                        // it: presses, hover styles, cursors, tooltips and
+                        // the wheel go to the card, not to what is under it.
+                        // It sets no focus, and a press on it moves none.
+                        .occlude()
                         .w(rems(16.))
                         .p_4()
                         .rounded(style.radius)
@@ -164,6 +172,84 @@ mod tests {
 
     fn ms(start: Instant, at: u64) -> Instant {
         start + Duration::from_millis(at)
+    }
+
+    use std::cell::RefCell;
+
+    use gpui::{Context, Render, point, px};
+
+    use crate::test_support::{self, Reach, Reached};
+
+    /// A hover card open over an element with a cursor, a hover style and
+    /// press, move and wheel handlers; its trigger is lower in the window.
+    struct Host {
+        reach: Reach,
+        open: bool,
+        hovers: Rc<RefCell<Vec<bool>>>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let hovers = self.hovers.clone();
+            let card = HoverCard::new("card", div().debug_selector(|| "trigger".into()).w(px(80.)).h(px(24.)).child("trigger"))
+                .on_hover(move |over, _, _| hovers.borrow_mut().push(over));
+            let card = if self.open { card.open(div().debug_selector(|| "content".into()).h(px(60.)).child("the card")) } else { card };
+            div()
+                .relative()
+                .w(px(600.))
+                .h(px(400.))
+                .child(self.reach.element().absolute().top_0().left_0().size_full())
+                .child(div().absolute().top(px(300.)).left(px(400.)).child(card))
+        }
+    }
+
+    fn host() -> (gpui::TestAppContext, Reach, Rc<RefCell<Vec<bool>>>) {
+        (test_support::app(), Reach::default(), Rc::new(RefCell::new(Vec::new())))
+    }
+
+    /// The card over a clickable element: a press, a hover and a wheel turn
+    /// on the card reach nothing under it; beside it they still do.
+    #[test]
+    fn the_card_takes_the_pointer_from_what_is_under_it() {
+        let (mut app, reach, hovers) = host();
+        let (shared, seen) = (reach.clone(), hovers.clone());
+        let (_, cx) = app.add_window_view(move |_, _| Host { reach: shared, open: true, hovers: seen });
+        cx.run_until_parked();
+        let card = cx.debug_bounds("ui-hover-card").expect("the card is drawn");
+        assert_eq!(reach.probe(cx, card.center()), Reached::NONE, "over the card");
+        assert_eq!(reach.probe(cx, point(card.left() + px(2.), card.top() + px(2.))), Reached::NONE, "over its padding");
+        assert_eq!(reach.probe(cx, point(px(20.), px(20.))), Reached::ALL, "beside the card");
+        assert_eq!(reach.probe(cx, point(card.left() - px(8.), card.center().y)), Reached::ALL, "just off its side");
+    }
+
+    /// The card's callback hears the pointer come to the card and leave it.
+    #[test]
+    fn the_card_still_hears_the_pointer_over_it() {
+        let (mut app, reach, hovers) = host();
+        let (shared, seen) = (reach.clone(), hovers.clone());
+        let (_, cx) = app.add_window_view(move |_, _| Host { reach: shared, open: true, hovers: seen });
+        cx.run_until_parked();
+        let card = cx.debug_bounds("ui-hover-card").expect("drawn");
+        let trigger = cx.debug_bounds("trigger").expect("drawn");
+        hovers.borrow_mut().clear();
+        reach.probe(cx, card.center());
+        assert_eq!(hovers.borrow().last(), Some(&true), "over the card");
+        reach.probe(cx, point(px(20.), px(20.)));
+        assert_eq!(hovers.borrow().last(), Some(&false), "away from it");
+        reach.probe(cx, trigger.center());
+        assert_eq!(hovers.borrow().last(), Some(&true), "over the trigger");
+    }
+
+    /// A closed card draws nothing: where the card would be, the pointer
+    /// reaches what is there.
+    #[test]
+    fn a_closed_card_draws_nothing() {
+        let (mut app, reach, hovers) = host();
+        let (shared, seen) = (reach.clone(), hovers.clone());
+        let (_, cx) = app.add_window_view(move |_, _| Host { reach: shared, open: false, hovers: seen });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ui-hover-card").is_none());
+        assert_eq!(reach.probe(cx, point(px(440.), px(250.))), Reached::ALL);
     }
 
     /// Task 2.1: a leave before the open delay opens nothing.
