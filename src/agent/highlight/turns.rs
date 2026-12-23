@@ -1,16 +1,20 @@
 //! Whose turn it is to highlight (`agents-code-highlighting`, design
 //! decision 3): one job runs at a time in the whole app.
 //!
-//! A regular expression engine written in C cannot be interrupted, and a
-//! hostile fence can hold it for seconds, so highlighting never takes more
-//! than one background thread, and splits its work into jobs so that every
-//! zone gets a turn between two of them. This is the queue behind that: a
-//! pure model of who holds the turn and who waits, with no GPUI in it, which
-//! the app's one `Highlighter` global keeps (`fcis R2`). It reads no clock
-//! and decides only the order:
+//! A regular expression engine written in C cannot be interrupted inside a
+//! line, and a zone may hold any number of hostile fences, each good for
+//! seconds of it. So highlighting never takes more than one background
+//! thread, and its work is split into jobs, with every other zone's turn
+//! between two jobs of one. There is no limit on how many jobs a zone runs:
+//! this line is what keeps a zone from holding up another. It is a pure
+//! model of who holds the turn and who waits, with no GPUI in it, which the
+//! app's one `Highlighter` global keeps (`fcis R2`). It reads no clock and
+//! decides only the order:
 //!
 //! - a zone that shows the code it has to highlight goes before a zone that
-//!   does not (a tab out of view), each group first come, first served;
+//!   does not, each group first come, first served;
+//! - but only once: a zone that does not show its code waits for one turn of
+//!   each other zone at most, however much they have to do;
 //! - the turn passes to the next in line when a job ends, and a zone with
 //!   more to do asks again and goes to the back of its group;
 //! - a zone that is gone while it waits costs nothing: it is skipped.
@@ -33,7 +37,15 @@ pub struct Turns<Id> {
     /// Those waiting whose code is shown, then those whose is not, each in
     /// the order they asked.
     shown: VecDeque<Id>,
-    hidden: VecDeque<Id>,
+    hidden: VecDeque<Hidden<Id>>,
+}
+
+/// A zone waiting whose code is not shown.
+#[derive(Clone, Debug)]
+struct Hidden<Id> {
+    id: Id,
+    /// The zones that went ahead of it since it asked: none does twice.
+    passed: Vec<Id>,
 }
 
 impl<Id> Default for Turns<Id> {
@@ -62,14 +74,14 @@ impl<Id: Copy + PartialEq> Turns<Id> {
         if self.shown.contains(&id) {
             return Asked::Waiting;
         }
-        if let Some(at) = self.hidden.iter().position(|waiting| *waiting == id) {
+        if let Some(at) = self.hidden.iter().position(|waiting| waiting.id == id) {
             if shown {
                 self.hidden.remove(at);
                 self.shown.push_back(id);
             }
             return Asked::Waiting;
         }
-        if shown { self.shown.push_back(id) } else { self.hidden.push_back(id) }
+        if shown { self.shown.push_back(id) } else { self.hidden.push_back(Hidden { id, passed: Vec::new() }) }
         Asked::Waiting
     }
 
@@ -80,15 +92,29 @@ impl<Id: Copy + PartialEq> Turns<Id> {
         if self.running != Some(id) {
             return None;
         }
-        self.running = self.shown.pop_front().or_else(|| self.hidden.pop_front());
+        self.running = self.next();
         self.running
     }
 
+    /// Who is next, taken out of the line: the first that shows its code,
+    /// unless it already went ahead of the hidden zone that waits longest.
+    fn next(&mut self) -> Option<Id> {
+        let been = |zone: &Hidden<Id>| self.shown.front().is_none_or(|shown| zone.passed.contains(shown));
+        if self.hidden.front().is_some_and(been) {
+            return self.hidden.pop_front().map(|zone| zone.id);
+        }
+        let shown = self.shown.pop_front()?;
+        for zone in self.hidden.iter_mut().filter(|zone| !zone.passed.contains(&shown)) {
+            zone.passed.push(shown);
+        }
+        Some(shown)
+    }
+
     /// `id` no longer wants a turn: it leaves the line. The holder keeps the
-    /// turn until [`Turns::done`], since its job cannot be stopped.
+    /// turn until [`Turns::done`]: its job is out until it ends.
     pub fn withdraw(&mut self, id: Id) {
         self.shown.retain(|waiting| *waiting != id);
-        self.hidden.retain(|waiting| *waiting != id);
+        self.hidden.retain(|waiting| waiting.id != id);
     }
 
     /// Who holds the turn.
@@ -142,6 +168,43 @@ mod tests {
         assert_eq!(turns.done(1), Some(4));
         assert_eq!(turns.done(4), Some(2));
         assert_eq!(turns.done(2), Some(3));
+    }
+
+    /// Zones that always have more to do, `slow` of them in view, and one
+    /// more, in view or not: how many turns of the others pass between its
+    /// asking and its own.
+    fn turns_before_its_own(slow: usize, in_view: bool) -> usize {
+        let mut turns = Turns::new();
+        for id in 0..slow {
+            turns.ask(id, true);
+        }
+        // They have been at it for a while.
+        for _ in 0..1_000 {
+            let ran = turns.running().unwrap();
+            turns.done(ran);
+            turns.ask(ran, true);
+        }
+        turns.ask(slow, in_view);
+        let mut passed = 0;
+        while turns.running() != Some(slow) {
+            let ran = turns.running().unwrap();
+            turns.done(ran);
+            turns.ask(ran, true);
+            passed += 1;
+            assert!(passed < 100, "it never runs");
+        }
+        passed
+    }
+
+    /// There is no limit on a zone's jobs, so the line is what keeps one from
+    /// holding up another: a zone waits for the job that is out, and for at
+    /// most one of each other zone's.
+    #[test]
+    fn a_zone_waits_for_one_turn_of_each_other_zone_at_most() {
+        assert_eq!(turns_before_its_own(1, true), 1, "the job that is out");
+        assert_eq!(turns_before_its_own(1, false), 1, "out of view, the same");
+        assert_eq!(turns_before_its_own(8, true), 8);
+        assert_eq!(turns_before_its_own(8, false), 9, "each goes ahead of it once, after the job that is out");
     }
 
     #[test]
@@ -210,8 +273,8 @@ mod tests {
                         }
                     }
                 }
-                assert!(turns.running().is_none_or(|holder| turns.waiting() < 6 && !turns.shown.contains(&holder) && !turns.hidden.contains(&holder)));
-                let mut line: Vec<usize> = turns.shown.iter().chain(&turns.hidden).copied().collect();
+                assert!(turns.running().is_none_or(|holder| turns.waiting() < 6 && !turns.shown.contains(&holder) && !turns.hidden.iter().any(|zone| zone.id == holder)));
+                let mut line: Vec<usize> = turns.shown.iter().copied().chain(turns.hidden.iter().map(|zone| zone.id)).collect();
                 line.sort_unstable();
                 line.dedup();
                 assert_eq!(line.len(), turns.waiting(), "nobody waits twice");
