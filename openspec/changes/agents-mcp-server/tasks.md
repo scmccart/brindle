@@ -27,7 +27,7 @@ Tasks marked *after the check* wait for task 1.3. The others don't depend on its
 - [ ] 3.7 *After the check:* read the structured server, tool, and input for each agent that task 1 pinned, in `acp/v1/decode.rs`, into `McpCall` and the send's form, before anything is cut; verify with unit tests over the fixtures, a title alone, an input that comes in a later update, and malformed input
 - [ ] 3.8 *After the check:* decide the automatic approval by decision 8's four conditions; verify with a reducer test for each condition failing alone, a request with only `allow_always`, a subagent's request, and that no event before the answer marks the session blocked
 - [ ] 3.9 *After the check:* show a replayed call's files again, in place; verify with reducer tests over the `session/load` fixtures, a failed call, a muted replay, and 30 sends in one replay
-- [ ] 3.10 Change `process R19` for the approval and `process R8` for the role and the worker, and add the new whole pure modules to `fcis`'s table and `PURE_MODULES`; verify with `cargo test -p brindle --test architecture`
+- [x] 3.10 Change `process R19` for the approval and `process R8` for the role and the worker, and add the new whole pure modules to `fcis`'s table and `PURE_MODULES`; verify with `cargo test -p brindle --test architecture`
 
 ## 4. The MCP role and the core
 
