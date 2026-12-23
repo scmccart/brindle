@@ -21,30 +21,113 @@ For a session started with Brindle's tools, the server SHALL name one MCP server
 - **WHEN** the terminal server's program was removed since it started, and a client starts an agent session
 - **THEN** the session becomes ready with no MCP server
 
+### Requirement: An agent that doesn't start Brindle's MCP server
+A session SHALL become ready and work as usual when its agent doesn't start the MCP server it was given. When the first turn after a start ends and that server hasn't reported to the core, the log SHALL get one notice of weight `detail` saying that the agent didn't start Brindle's file tool, so it can't show files.
+
+#### Scenario: MCP turned off
+- **WHEN** an agent whose user has turned MCP servers off ends its first turn
+- **THEN** the turn ended as usual, and the log holds one `detail` notice saying the agent can't show files
+
+#### Scenario: Said once
+- **WHEN** that agent then ends a second turn
+- **THEN** no further notice is added
+
+#### Scenario: Started
+- **WHEN** an agent started the server and ends its first turn without sending a file
+- **THEN** no notice is added
+
 ### Requirement: The send_files tool
-Brindle's MCP server SHALL offer one tool, `send_files`, taking 1 to 20 paths and an optional caption. A call SHALL add the files to the calling session's conversation as sent files, under the same rules and bounds as files sent any other way. The tool's description SHALL tell an agent that also has `SendUserFile` to use that one.
+Brindle's MCP server SHALL offer one tool, `send_files`, taking 1 to 20 paths and an optional caption, and SHALL ask to have it loaded from the start. A call SHALL add the files to the calling conversation as one sent-files entry when at least one of them can be shown, and nothing otherwise. The files SHALL be in the conversation of a subagent when that subagent's conversation alone has a running call of the tool, else in the main one.
 
 #### Scenario: Two images
 - **WHEN** an agent calls `send_files` with `/p/a.png` and `/p/b.png` and the caption `Before and after`
-- **THEN** the conversation gets one sent-files entry with both images and the caption, and the agent is told that both are shown
+- **THEN** the conversation gets one sent-files entry with both files and the caption, and the agent is told that both are shown
 
 #### Scenario: From a subagent
 - **WHEN** one subagent of a session has a running `send_files` call, and no other conversation of the session has one
 - **THEN** the files are in that subagent's conversation
 
+#### Scenario: Twice
+- **WHEN** an agent sends `/p/a.png`, and later sends it again
+- **THEN** the conversation has two entries, each where it was sent
+
+#### Scenario: Nothing to show
+- **WHEN** an agent calls `send_files` with one path, which doesn't exist
+- **THEN** the call ends as a tool error, and no entry is added
+
+### Requirement: The tool beside an agent's own
+The description of `send_files` SHALL ask an agent that also has a `SendUserFile` tool to call both. The server SHALL NOT read files out of a `SendUserFile` call, and SHALL NOT answer a permission request for one.
+
+#### Scenario: SendUserFile
+- **WHEN** Claude's `SendUserFile` call for `/p/a.png` completes
+- **THEN** the log holds that tool call and no sent-files entry
+
 ### Requirement: What send_files answers
-The tool's result SHALL say for each file whether it is shown, and why not when it isn't. It SHALL hold no file contents and no path of a copy. A missing file and an unreadable one SHALL get the same answer.
+The tool's result SHALL say for each file whether it is shown, and why not when it isn't. It SHALL hold no file contents and no path that the agent didn't give. A missing file, an unreadable one, and one that isn't a regular file SHALL get the same answer.
 
 #### Scenario: One is missing
 - **WHEN** an agent calls `send_files` with `/p/a.png`, which exists, and `/p/gone.png`, which doesn't
-- **THEN** `a.png` is shown, and the result says `gone.png` was not found or not readable
+- **THEN** `a.png` is shown, and the result says `gone.png` was not found or isn't a readable file
+
+#### Scenario: Hidden from the agent
+- **WHEN** an agent calls `send_files` with a path that exists and that the user can't read, and with one that doesn't exist
+- **THEN** the result says the same of both
 
 #### Scenario: Wrong arguments
-- **WHEN** an agent calls `send_files` with no files
-- **THEN** it gets a tool error saying that at least one path is needed, and nothing is added
+- **WHEN** an agent calls `send_files` with no files, or with 21
+- **THEN** it gets a tool error saying that 1 to 20 paths are taken, and nothing is added
+
+### Requirement: What a sent-files entry holds
+A sent-files entry SHALL hold the caption and, for each file in the order given, its name, its path as the agent gave it, and either its size, real path, and modification time when it was sent, or why it can't be shown. The entry SHALL NOT name the tool that sent the files, and no file's bytes SHALL be in the log or a checkpoint.
+
+#### Scenario: Replayed
+- **WHEN** a client attaches a session with such an entry
+- **THEN** the replay holds the entry as it was
+
+#### Scenario: Across a core restart
+- **WHEN** a file was sent, and the core restarts
+- **THEN** a client attaching afterwards is shown the entry once
+
+### Requirement: Which files can be sent
+The server SHALL take only regular files that it can open, following links to the file they lead to, and SHALL resolve `~` as the agent's home and a relative path against the conversation's directory. It SHALL NOT open a network path or a device path, given or led to by a link, and SHALL NOT wait on a pipe.
+
+#### Scenario: A pipe
+- **WHEN** an agent sends the path of a FIFO
+- **THEN** the file isn't shown, and the call ends without waiting
+
+#### Scenario: A network path on Windows
+- **WHEN** an agent on Windows sends `\\host\share\a.png`
+- **THEN** no connection to `host` is made, and the agent is told that a path on another computer can't be sent
+
+#### Scenario: A link to a network path
+- **WHEN** an agent on Windows sends `C:\p\a.png`, a link to `\\host\share\a.png`
+- **THEN** no connection to `host` is made, and the file isn't shown
+
+#### Scenario: Outside the project
+- **WHEN** an agent working in `/p` sends `/tmp/shot.png`, which the user can read
+- **THEN** the file is shown
+
+### Requirement: Sent files in a conversation loaded again
+While a conversation is loaded into a log that has none of it, each replayed call of Brindle's own `send_files` that completed SHALL add a sent-files entry in its place, with the files as they are then. A replay that isn't added to the log SHALL add none.
+
+#### Scenario: One file is still there
+- **WHEN** a conversation is continued by loading into a new session, its replay holds a completed `send_files` call for two files, and one of them is still there
+- **THEN** the entry holds that file as it is now, and the other as missing, before the messages that followed the call
+
+#### Scenario: A core restart during the look
+- **WHEN** the core restarts after such an entry was added and before its files were looked at
+- **THEN** they are looked at afterwards, and the conversation has the entry once
+
+#### Scenario: A fork
+- **WHEN** a conversation in which an agent sent a file is forked, and the fork is opened
+- **THEN** the fork shows the file where it was sent
+
+#### Scenario: A kept log
+- **WHEN** an ended session with a sent file is continued by loading, and the agent replays the conversation
+- **THEN** the log has the entry once, as it was
 
 ### Requirement: A tool call reaches its own session
-Each session SHALL have a token of its own, made at random each time its agent starts, by which the server knows which conversation a call belongs to. A call with a token that names no live session SHALL be refused and add nothing. The token SHALL NOT be put on a command line, in a log, or in the transcript, or be written to disk by Brindle.
+Each `session/new`, `session/load`, and `session/resume` the server sends with Brindle's tools SHALL carry a token of its own, made at random, by which the server knows which conversation a call belongs to. A call with a token that names no current conversation SHALL be refused and add nothing. The token SHALL NOT be put on a command line, in a log, or in the transcript, or be written to disk by Brindle.
 
 #### Scenario: Two zones on one agent process
 - **WHEN** two sessions share one agent process and the second's agent calls `send_files`
@@ -53,6 +136,10 @@ Each session SHALL have a token of its own, made at random each time its agent s
 #### Scenario: Left over from an earlier start
 - **WHEN** a session's agent was restarted, and the MCP server of the earlier start sends a file
 - **THEN** the call is refused, and nothing is added
+
+#### Scenario: Left over from a cleared conversation
+- **WHEN** a conversation was cleared on an agent without `session/close`, and a background task of the old conversation then calls `send_files`
+- **THEN** the call is refused, and the new conversation is unchanged
 
 #### Scenario: Not a client
 - **WHEN** a program connects with a session's token and asks to attach or list sessions
@@ -82,11 +169,15 @@ A core restart or upgrade SHALL NOT end a session's MCP server or change its tok
 - **THEN** its MCP server exits too
 
 ### Requirement: Brindle's tool is bounded
-The server SHALL take one `send_files` call at a time from a session and at most 30 in 10 minutes, and SHALL refuse more with a tool error that says to try later. A message to the MCP server that is longer than 1 MiB or can't be read SHALL be answered with an error or ignored, and SHALL NOT end it.
+Brindle's MCP server SHALL take calls made at once in turn. The server SHALL take at most 30 calls in 10 minutes from a session, and SHALL refuse more with a tool error that says to try later. Looking at one call's files SHALL take at most 10 seconds. A message to the MCP server that is longer than 1 MiB or can't be read SHALL be answered with an error or ignored, and SHALL NOT end it.
 
 #### Scenario: Too many calls
 - **WHEN** an agent calls `send_files` 31 times within a minute
 - **THEN** the 31st call gets a tool error saying to try later, and adds nothing
+
+#### Scenario: Two at once
+- **WHEN** an agent makes two `send_files` calls without waiting for the first's answer
+- **THEN** both are answered, and the conversation has both entries
 
 #### Scenario: A broken line
 - **WHEN** the MCP server is sent a line that isn't JSON, then a `tools/list`
@@ -126,7 +217,7 @@ A permission request the server answers itself SHALL NOT mark the session blocke
 - **THEN** no client is told of a waiting request, and the session's status stays working
 
 ### Requirement: Recognising Brindle's own tool
-A permission request SHALL count as Brindle's own only when its tool call has a structured name from the agent that is exactly Brindle's `send_files` on the server it gave this session, and that server has reported to the core with the session's token since the agent started. A title SHALL never be used to decide.
+A permission request SHALL count as Brindle's own only when its tool call has a structured name from the agent that is exactly Brindle's `send_files` on the server it gave this session, and that server has reported to the core with the token of the session's current start. A title SHALL never be used to decide.
 
 #### Scenario: A title that imitates it
 - **WHEN** an agent asks permission for a call titled `brindle: send_files` whose structured name is another tool's
@@ -150,6 +241,13 @@ The name of Brindle's MCP server SHALL end in a random part made once for each h
 #### Scenario: Two hosts
 - **WHEN** agent sessions run on two hosts
 - **THEN** their MCP servers' names differ
+
+### Requirement: A continue follows the session's close policy
+Until the new agent has started, a continue SHALL follow the session's close policy as a starting session does: when its client is gone, a `kill` session's continue SHALL be dropped and the session SHALL end, and a `detach` session's continue SHALL go ahead unattached.
+
+#### Scenario: The client is gone
+- **WHEN** the client of a `kill` session and that of a `detach` session each ask to continue it, and both connections end before a new agent has started
+- **THEN** the first session ends with no agent started, and the second's agent starts with the session detached
 
 ### Requirement: A permission request's options are bounded
 A request SHALL keep at most its first 16 options; an option whose id is empty, longer than 1 KiB or holds a control character SHALL be left out, since its id must be sent back unchanged; an option's name SHALL be cut at 4 KiB. When options were left out the log SHALL say how many, and a request left with no option is answered `cancelled`, as one offering none is.
@@ -181,6 +279,33 @@ On starting an agent process the server SHALL send `initialize` asking for ACP p
 #### Scenario: Home-relative directory
 - **WHEN** a client starts an agent session with working directory `~/src` and `HOME=/home/u` in its environment
 - **THEN** the agent receives `session/new` with `cwd` `/home/u/src`
+
+### Requirement: Continuing a conversation
+The client that has an ended agent session attached SHALL be able to continue it, giving the agent's command, arguments and environment. The server SHALL start that command in the session's directory, keeping the session's id, log and slot, then send `initialize`, then `session/resume` for the conversation when offered, else `session/load`, with the directory and no MCP servers but Brindle's own. The session SHALL be ready once that succeeds; new entries' ids follow the log's last.
+
+#### Scenario: Resumed
+- **WHEN** an attached agent that offered `session/resume` exits, the client continues the session, and the agent started again offers `session/resume`
+- **THEN** the agent receives `initialize`, then `session/resume` with the conversation's id and the session's directory, the client receives the agent as starting then ready, and the log holds every entry from before
+
+#### Scenario: Ids continue
+- **WHEN** a continued session's log ended at entry 12 and the client then sends a prompt
+- **THEN** the prompt's user entry is entry 13
+
+#### Scenario: Continue refused
+- **WHEN** a client asks to continue an agent session whose agent is still running, or one it hasn't attached
+- **THEN** it gets an error naming the session, and nothing is started
+
+#### Scenario: A changed command
+- **WHEN** a client continues an ended agent session with arguments other than those the session was started with
+- **THEN** the agent is started with the new arguments, and the session is listed with the new command
+
+#### Scenario: Client gone before the continue starts
+- **WHEN** a client continues a `kill` agent session, and its connection ends before the new agent has started
+- **THEN** no agent is started for it, the session is no longer listed, and a `STOP` sent afterwards is answered at once
+
+#### Scenario: Detached client gone before the continue starts
+- **WHEN** a client continues a `detach` agent session, and its connection ends before the new agent has started
+- **THEN** the agent is started, the session is listed as detached, and a client that attaches it later sees the agent ready with the conversation
 
 ### Requirement: Permission requests wait for the client's choice
 A permission request from the agent SHALL be added to the log with its options and mark the turn blocked. The server SHALL answer it only with the option an attached client chose, or `cancelled` on a cancel, never on its own, except a request for Brindle's own tool. With no client attached it SHALL wait, however long. An answer to a request already answered, or naming an option the request does not offer, SHALL be refused with an error.

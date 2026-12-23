@@ -1,32 +1,40 @@
 # Tasks
 
-## 1. The live check, before anything is built
+Tasks marked *after the check* wait for task 1.3. The others don't depend on its answers and may be built before it.
 
-- [ ] 1.1 Add a `send-files` scenario to `scripts/capture-air.py` and `capture_shared.py`: a stand-in stdio server with design decision 6's tool, name, and description, which records its environment, its start and end, and the methods it is sent; verify it runs against `brindle-fake-acp-agent` or a scripted client with no real agent
-- [ ] 1.2 Have the brindle-windows session run it with Claude, Codex, Copilot, and Antigravity: five tries each of "make a chart of these numbers and show it to me" with the tool never named, the permission request in the agent's default mode, two sessions on one process, a `session/load`, and an agent killed; verify the sanitized fixtures and a table of the results are in the change folder
-- [ ] 1.3 With Claude, also run it with Remote Control on, with a project `.mcp.json` server of the same name, and from a subagent, and look for the token in the agent's files and command lines; verify each result is recorded against design.md's "What task 1 can change"
-- [ ] 1.4 Apply what the results change to design.md, the specs, and these tasks, and take a stop result to the user before going on; verify `openspec validate agents-mcp-server --strict` passes
+## 1. The live check
+
+- [ ] 1.1 Add `scripts/capture-send-files.py`: the stand-in stdio server with design decision 7's name, description, and instructions, the scenarios of the request in `~/.cache/claude-tasks/brindle/feedback-1222/send-files-live-check.md`, and its masking filter, applied in memory before a log is opened; verify it runs every scenario against `brindle-fake-acp-agent` or a scripted client with no real agent, and that a test message holding an email, a path, a token, and a Remote Control link leaves none of them in its output
+- [ ] 1.2 Once the user agrees, have the brindle-windows session run that request with Claude, Codex, Copilot, and Antigravity; verify the masked fixtures are in `remote-agent/tests/fixtures/acp/` with a note in its README, and that the request's results table is filled in
+- [ ] 1.3 Apply the answers to design.md ("What the live check can change"), the specs, and these tasks, and take a stop result to the user before going on; verify `openspec validate agents-mcp-server --strict` passes and no row of that table is left open
 
 ## 2. The shared contracts
 
-- [ ] 2.1 Add `remote-protocol/src/tools.rs`: `TOOL_HELLO`, `TOOL_WELCOME`, `TOOL_SEND`, `TOOL_SENT`, the version range, bounds, and `ToolToken`, whose `Debug` hides it; verify with the transcripts `tools-send` and `tools-refused`, the decoder in `fuzz.rs`, and a test that no debug form holds a token
-- [ ] 2.2 Add `tools` to `SPAWN_AGENT` and `AGENT_RESTART`, left out when false; verify the older fixtures are unchanged and `client-agent-tools` pins the new form
+- [ ] 2.1 Add `transcript/src/sent.rs` and `Entry::Sent`: `SentFiles`, `SentFile`, `SentState`, `NotShown`, `Original`, and the limits; verify with unit tests over names with separators, control characters, and bidirectional overrides, and 21 files
+- [ ] 2.2 Add `Event::SentLooked`, the fold, the log's bounds, the Markdown export, and an optional mark on a permission's outcome that Brindle gave it; verify with `transcript/tests/events.rs`, the fold's tests for a second completion and a wrong kind, `fuzz.rs`, the older fixtures unchanged, and `limits.rs`'s assertions for the largest entry
+- [ ] 2.3 Add `remote-protocol/src/tools.rs`: `TOOL_HELLO`, `TOOL_WELCOME`, `TOOL_SEND`, `TOOL_SENT`, the version range, bounds, and `ToolToken`, whose `Debug` hides it; verify with the transcripts `tools-send` and `tools-refused`, the decoder in `fuzz.rs`, and a test that no debug form holds a token
+- [ ] 2.4 Add `tools` to `SPAWN_AGENT` and `AGENT_RESTART`, left out when false; verify the older fixtures are unchanged and `client-agent-tools` pins the new form
+- [ ] 2.5 Add `follow_links` to `server/platform/{unix,windows}/files.rs`: one link at a time, each target given to a check before it is followed, at most 40; verify with unit tests on both platforms for links, a chain, a loop, dangling links, junctions, and a target the check refuses, which is never opened
 
 ## 3. The server's decisions
 
-- [ ] 3.1 Add `acp/reduce/tools_server.rs`: the server each start is given, and encode it in `session/new`, `session/load`, and `session/resume` and not in `session/fork`; verify with encoder and reducer tests for a new, continued, cleared, and forked session, tools off, and a missing helper
-- [ ] 3.2 Read the structured tool name for each agent task 1 pinned, in `acp/v1/decode.rs`; verify with unit tests over the fixtures, and that a title alone gives no name
-- [ ] 3.3 Decide the automatic approval by decision 7's four conditions; verify with a reducer test for each condition failing alone, a request with only `allow_always`, and a server of the same name with no announcement
-- [ ] 3.4 Add the pure part of `server/core/tools.rs`: the session a token names, repeated calls, and the rate; verify with unit tests that pass `now`
-- [ ] 3.5 Checkpoint the token, the announcement, and the last calls; verify with round-trip tests, and that a new agent start replaces the token
-- [ ] 3.6 Change `process R19` for the approval and `process R8` for the role, and add the new whole pure modules to `fcis`'s table and `PURE_MODULES`; verify with `cargo test -p brindle --test architecture`
+- [ ] 3.1 Add `acp/reduce/tools_server.rs`: the server and the token of each start, a clear's second one, and their encoding in `session/new`, `session/load`, and `session/resume` and not in `session/fork`; verify with encoder and reducer tests for a new, continued, cleared, refused-clear, forked, and choosing session, tools off, and a missing helper
+- [ ] 3.2 Add the pure part of `server/core/sent.rs`: resolving `~` and relative paths, refused paths for both platforms, what a found file becomes, and the agent's one answer for what can't be sent; verify with unit tests, including UNC, `\\?\`, device, and drive-relative paths on every platform
+- [ ] 3.3 Add the pure part of `server/core/tools.rs`: the start a token names, a repeated call's answer, and the rate; verify with unit tests that pass `now`
+- [ ] 3.4 Add `acp/reduce/sent.rs`: a live call's entry in the right conversation, none when nothing can be shown, and none for a start that is over; verify with reducer tests for a subagent's call, two conversations with a running call, a clear during a look, and a rewind after it
+- [ ] 3.5 Say once a start that its tool isn't there, as decision 12's table has it, with weight `detail`; verify with reducer tests for a first turn with and without the announcement, tools off, a continued session, and a clear
+- [ ] 3.6 Checkpoint the starts, their last calls, and `seen`; verify with round-trip tests, a `Looking` entry asking again after an adoption, and `limits.rs`'s largest checkpoint recomputed
+- [ ] 3.7 *After the check:* read the structured server, tool, and input for each agent that task 1 pinned, in `acp/v1/decode.rs`, into `McpCall` and the send's form, before anything is cut; verify with unit tests over the fixtures, a title alone, an input that comes in a later update, and malformed input
+- [ ] 3.8 *After the check:* decide the automatic approval by decision 8's four conditions; verify with a reducer test for each condition failing alone, a request with only `allow_always`, a subagent's request, and that no event before the answer marks the session blocked
+- [ ] 3.9 *After the check:* show a replayed call's files again, in place; verify with reducer tests over the `session/load` fixtures, a failed call, a muted replay, and 30 sends in one replay
+- [ ] 3.10 Change `process R19` for the approval and `process R8` for the role and the worker, and add the new whole pure modules to `fcis`'s table and `PURE_MODULES`; verify with `cargo test -p brindle --test architecture`
 
-## 4. The MCP role
+## 4. The MCP role and the core
 
-- [ ] 4.1 Add `server/mcp/protocol.rs`: both kinds of client, `ping`, `tools/list`, `tools/call`, and errors; verify with unit tests over the messages task 1 captured, unknown versions, over-long lines, and arbitrary bytes
-- [ ] 4.2 Add the `mcp` role in `server/mcp.rs`, with its environment, bounded waits, one repeat of an unanswered send, and its end when stdin closes; verify with real-process tests in `remote-agent/tests/` on Linux and Windows
+- [ ] 4.1 Add `server/mcp/protocol.rs`: both kinds of client, `ping`, `tools/list` with the description, annotations, and `anthropic/alwaysLoad`, `tools/call`, and errors; verify with unit tests over both kinds, unknown versions, over-long lines, wrong arguments, and arbitrary bytes
+- [ ] 4.2 Add the `mcp` role in `server/mcp.rs`, with its environment, bounded waits, one repeat of an unanswered send, calls taken in turn, and its end when stdin closes; verify with real-process tests in `remote-agent/tests/` on Linux and Windows
 - [ ] 4.3 Accept tool connections in the core apart from clients; verify with real-process tests that one can't attach or list sessions, doesn't keep an unused core running, and is refused with a wrong or old token
-- [ ] 4.4 Pass a send to `agents-sent-files`' copy worker, choose its conversation, and answer when the copies end; verify with real-process tests for two sessions on one agent process, a subagent's call, a missing and an unreadable file getting the same answer, and the rate limit
+- [ ] 4.4 Add the worker that looks at a call's files in `server/core/sent_files.rs`, two at once and 10 s a call at most, and answer when it ends; verify with real-process tests for two sessions on one agent process, a link, a FIFO, a missing and an unreadable file getting the same answer, and the rate limit
 - [ ] 4.5 Make the host's name suffix once, readable by the user alone, on both platforms; verify with tests for a missing, damaged, and link-replaced file, and two cores starting at once
 - [ ] 4.6 Test a core restart and an upgrade during a call; verify in `remote-agent/tests/upgrade.rs` that the files show once and the tool gets its answer
 
@@ -34,10 +42,15 @@
 
 - [ ] 5.1 Add `brindle_tools` to agent profiles; verify with `src/config.rs` tests for the default, `false`, and the error on a terminal profile
 - [ ] 5.2 Add the "Brindle tools" switch to the profile editor on shadcn's Switch; verify with view tests for its default, saving, and its absence for a terminal profile
-- [ ] 5.3 Show "Allowed by Brindle" on the call's line and let the fake agent start and call the server it is given; verify with a view test and the e2e case `agent-send-files`, local and remote, and record the role's memory in the change folder
+- [ ] 5.3 Add `links::show_in_folder`: gpui's `reveal_path` on Linux, the existing Explorer call on Windows, and the program `BRINDLE_FOLDER_OPENER` names; verify with unit tests that the program gets the path as its one argument, a missing file is an error, a network path is refused, and `BRINDLE_LINK_OPENER` is never used
+- [ ] 5.4 Add `src/agent/model/sent.rs` and draw the entry's rows on shadcn's Attachment: a press on a local agent's file, and a remote's host and path; verify with unit tests, and view tests in a GPUI test window that use a recording `BRINDLE_FOLDER_OPENER` program from `Settings`
+- [ ] 5.5 Show "Allowed by Brindle" on the call's line; verify with a view test that no row and no attention mark shows
+- [ ] 5.6 Add sent files to the zone's dump and their rows to the pointer steps' names (`src/pointer_hook.rs`), and update `docs/reference/debug-hooks.md`; verify with the dump's unit tests
 
-## 6. Documentation and the last check
+## 6. End to end, docs, and the last check
 
-- [ ] 6.1 Document the tool, the setting, the approval, and what the agent can and can't learn in the README, the default config, `docs/code-map.md`, and `docs/security/`; verify each name matches the code
-- [ ] 6.2 Update the C4 container and component diagrams with the new process; verify they render
-- [ ] 6.3 Have the brindle-windows session repeat task 1.2 against the real build; verify each agent's result, and add what only a person can see (the phone with Remote Control on) to `docs/manual-checks/README.md`
+- [ ] 6.1 Let `brindle-fake-acp-agent` start the MCP server it is given and call it from a script; verify with its parser's tests, and document it in `docs/reference/e2e.md`
+- [ ] 6.2 Add the e2e case `agent-send-files`, local and on a remote: the fake agent sends two files, the rows show, and a local row's press gives its path to a recording `BRINDLE_FOLDER_OPENER`; verify it passes under `scripts/with-xvfb` and in CI's remote job
+- [ ] 6.3 Document the tool, the setting, the approval, what an agent can send and what it learns, commands that cross into WSL or a container, reloads, and `BRINDLE_FOLDER_OPENER` in the README, the default config, and `docs/code-map.md`, and record the role's memory in the change folder; verify each name matches the code
+- [ ] 6.4 Update the C4 container and component diagrams with the new process; verify they render
+- [ ] 6.5 Have the brindle-windows session repeat the check's unprompted, permission, and reload cases against the real build, with the user's leave; verify each agent's result, and add to `docs/manual-checks/README.md` that a press brings the file manager to the front with the file selected on GNOME (Wayland) and Windows, and that both tools' files arrive with Remote Control on
