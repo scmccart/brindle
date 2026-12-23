@@ -1135,6 +1135,17 @@ command = "codex-acp"
 terminals = false    # don't run commands for the agent
 ```
 
+An agent may show you files with Brindle's own `send_files` tool. The
+terminal server looks up each file's size and time on the agent's host and
+reads none of it. In a OneDrive folder whose list isn't on the computer yet,
+that look can make your OneDrive connect to get it. The agent is given a
+token for the tool, and some Claude adapters pass it on in `claude`'s command
+line, which other users of a Linux machine can read:
+`@agentclientprotocol/claude-agent-acp` 0.112.0 when `CLAUDE_CODE_EXECUTABLE`
+is set, and the older `@zed-industries/claude-code-acp` always. They can't
+reach your terminal server with it. Version 0.119.0 of the adapter no longer
+does this.
+
 Zones of one agent profile share one agent process on each host: a second
 zone, a split or a fork of the profile opens its conversation in the agent
 already running there, rather than starting the agent again, as long as it

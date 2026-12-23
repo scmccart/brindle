@@ -143,7 +143,9 @@ impl<L: EventLoop> Core<L> {
                 }
             }));
             if look.is_err() {
-                // The panic's own words may hold a path.
+                // Rust's own hook has written the panic's words to stderr,
+                // the core's log: a path may be in them, never a token,
+                // which no debug form holds.
                 log!("looking at an agent's files failed");
             }
             if sender.send(News::Ended { id }).is_ok() {

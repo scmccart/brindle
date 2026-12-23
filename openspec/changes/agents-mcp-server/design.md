@@ -109,7 +109,17 @@ The token is not a defence against the user's own processes, since those can alr
 | The session's checkpoint | in the holder's memory, never on disk |
 | Logs, dumps, the transcript, `sessions` output | never: `ToolToken`'s `Debug` prints `[token]`, and the ACP line isn't logged |
 
-It is never on a command line. On Linux the environment is `/proc/<pid>/environ`, which the same user and root can read; on Windows the same user can read it from the process's memory. The agent has it in its own configuration of the server, and may give it to more than the server.
+**It is never on a command line of Brindle's.** An agent may put it on one of its own, and Claude's adapter does in one case, read in its packages and not seen in a run (task 1's Q13 looks):
+
+| Adapter | How `claude` gets the servers, with their environment |
+| --- | --- |
+| `claude-agent-acp` 0.119.0, 0.119.2 | over stdin, always |
+| `claude-agent-acp` 0.112.0 | over stdin, but in `--mcp-config` when `CLAUDE_CODE_EXECUTABLE` names the program |
+| `claude-code-acp` 0.16.2, the older one | in `--mcp-config`, always |
+
+On Linux every user of the machine can read a command line, unless `/proc` is mounted with `hidepid`. Such a user has the token then and can do nothing with it, since the core's socket is in a folder that only its own user enters. So the README names the case, and the way round is a newer adapter. Brindle could ask the 0.112.0 adapter for stdin itself (`_meta.claudeCode.options.mcpServersDelivery: "initialize"` in `session/new`), but a Claude Code older than 2.1.326 then fails to start, and which one `CLAUDE_CODE_EXECUTABLE` names isn't known, so it doesn't.
+
+On Linux the environment is `/proc/<pid>/environ`, which the same user and root can read; on Windows the same user can read it from the process's memory. The agent has it in its own configuration of the server, and may give it to more than the server.
 
 **What a leaked token allows**, until its start is over (a clear, a restart, the session's end):
 
@@ -238,6 +248,8 @@ An entry of a conversation loaded again waits up to 60 s for a place, since nobo
 
 **What reaches a network without looking like it.** On Windows a drive letter can stand for a share. What it stands for is asked of the system by name, which contacts nobody, and what was answered is what is opened; a drive that stands for a share is refused as a network path is. On Linux an automount that isn't mounted yet is refused, since looking inside would mount it. A network file system that is already mounted is the user's own and is used.
 
+**A cloud folder may connect.** OneDrive's folders and files are taken for what they look like. A file that is only online is listed without its contents being fetched, but looking inside a folder that isn't filled in yet makes Windows ask the sync program for its list ([placeholders](https://learn.microsoft.com/en-us/windows/win32/api/cfapi/ne-cfapi-cf_placeholder_create_flags)), so the user's own OneDrive may connect (by the documentation; task 4.7 runs it). It is the user's program with the user's account, as when Explorer opens the folder, and the agent names no host. The README says so.
+
 **No system dialog.** By default Windows answers a drive that isn't ready (an empty card reader or optical drive) with a message box on the user's desktop, and the call waits for it. The thread that looks asks for the error instead ([`SetThreadErrorMode`](https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-setthreaderrormode) with `SEM_FAILCRITICALERRORS`). Microsoft advises the process-wide call, but child processes inherit that one, so the user's own programs would change too.
 
 **One answer for what can't be sent.** The person sees the exact reason on a replayed row. The agent is told one thing for missing, unreadable, not a file, and led elsewhere by a link: it would otherwise learn which of them is true of a file its sandbox hides. Two answers are judged by the agent's own text alone, so they give nothing away and have their own words: a network path that it wrote out, and a path that holds a hidden or control character, which "not found" would send it looking for. Where a link led to either, it gets the one answer.
@@ -338,7 +350,7 @@ Task 1 runs real agents through the brindle-windows session, with the user's lea
 | Q10. Does a session start as usual when the server can't start? | as designed | That agent's start is tried once more with no server. |
 | Q11. Does a project's server of the same name replace Brindle's? | condition 3 holds, and the fixture becomes its test | Both run; the names in the call must then tell them apart, or that agent has no automatic approval. |
 | Q12. Does a console window show on Windows? | The role is started through a windowless launcher. | as designed |
-| Q13. Is the token in a file or on a command line after the run? | Named in the README, and that agent's exposure is taken to the user. | as designed |
+| Q13. Is the token in a file or on a command line after the run, `claude`'s own with `CLAUDE_CODE_EXECUTABLE` set included (decision 4)? | Named in the README, and that agent's exposure is taken to the user. | as designed |
 | Q14. Does a call that takes 45 s end in the client's own timeout? | The 15 s and 10 s bounds are checked against the time seen. | as designed |
 
 **What doesn't wait for it:** everything in task groups 2, 4, and 5, and in group 3 all but the tasks marked *after the check*. If Q1 ends in a stop, that work is lost, so building starts with the shared contracts and the entry, which `agents-sent-files` needs in any case.
@@ -383,3 +395,5 @@ Taken as recommended, without asking:
 
 5. **The tool is on by default** for every agent profile, with a switch to turn it off.
 6. **A tool that didn't start is a `detail` notice** (decision 12).
+7. **The agent is told that a path holds a hidden character** (decision 10), from the review of 2026-12-23.
+8. **A look may make the user's OneDrive connect** (decision 10), from the same review.

@@ -157,7 +157,7 @@ While a conversation is loaded into a log that has none of it, each replayed cal
 - **THEN** the log has the entry once, as it was
 
 ### Requirement: A tool call reaches its own session
-Each `session/new`, `session/load`, and `session/resume` the server sends with Brindle's tools SHALL carry a token of its own, made at random, by which the server knows which conversation a call belongs to. A call with a token that names no current conversation SHALL be refused and add nothing. The token SHALL NOT be put on a command line, in a log, or in the transcript, or be written to disk by Brindle.
+Each `session/new`, `session/load`, and `session/resume` the server sends with Brindle's tools SHALL carry a token of its own, made at random, by which the server knows which conversation a call belongs to. A call with a token that names no current conversation SHALL be refused and add nothing. Brindle SHALL NOT put the token on a command line, in a log, or in the transcript, or write it to disk.
 
 #### Scenario: Two zones on one agent process
 - **WHEN** two sessions share one agent process and the second's agent calls `send_files`
