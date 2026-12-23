@@ -5,6 +5,7 @@
 use gpui::SharedString;
 
 use crate::agent::close::AgentBusy;
+use crate::agent::tool::{self, Says};
 use crate::agent::transcript::{
     Activity, AgentState, AgentTurn, BackgroundTask, Entry, EntryId, TaskKind, TaskState, ToolKind, TurnState, status_of,
 };
@@ -109,6 +110,35 @@ pub fn notice_title(profile: &str, zone_title: &str, state: State, asking: Askin
         title.push_str(zone_title);
     }
     title
+}
+
+/// The most characters of a command a notification shows, `…` included.
+const NOTICE_COMMAND: usize = 200;
+
+/// What a permission notification says is asked (OpenSpec change
+/// `agents-permission-command`): the request's `title`, then the command it
+/// doesn't hold, on one line with its breaks as `↵`, and the directory that
+/// isn't the session's. Nothing in it hides or reorders the rest
+/// ([`tool::spell_out`]).
+fn asked_line(title: &str, request: &tool::Request) -> String {
+    let mut line = tool::spell_out(title);
+    match &request.says {
+        Says::Command { text, cut } => {
+            let text = text.trim().replace("\r\n", "\n").replace('\n', " ↵ ");
+            line.push_str(" — ");
+            if *cut || text.chars().count() > NOTICE_COMMAND {
+                line.extend(text.chars().take(NOTICE_COMMAND - 1));
+                line.push('…');
+            } else {
+                line.push_str(&text);
+            }
+        }
+        Says::Shown | Says::NoCommand | Says::NoDetails => {}
+    }
+    if let Some(directory) = &request.directory {
+        line.push_str(&format!(" (in {directory})"));
+    }
+    line
 }
 
 /// A permission notification's body (decision 6): the request's title,
@@ -384,10 +414,13 @@ impl ChatModel {
     /// zone still holds that call, and how many others wait; `Waiting for
     /// permission` when none is pending.
     fn pending_body(&self) -> String {
-        let latest = self.list.facts().pending.keys().next_back().and_then(|id| match self.held(*id) {
+        let latest = self.list.facts().pending.iter().next_back().and_then(|(id, pending)| match self.held(*id) {
             // The request shows its description (`agents-air-extensions`);
             // the notification keeps the title.
-            Some(Entry::Permission { call, title, options, outcome: None, description: _ }) => Some((call, title.as_str(), options.as_slice())),
+            Some(Entry::Permission { call, title, command, options, outcome: None, description: _ }) => {
+                let tool = pending.tool.and_then(|tool| self.held(tool));
+                Some((call, asked_line(title, &tool::request(title, command.as_ref(), tool)), options.as_slice()))
+            }
             Some(
                 Entry::Permission { outcome: Some(_), .. }
                 | Entry::Question { .. }
@@ -403,7 +436,7 @@ impl ChatModel {
         });
         let Some((call, title, options)) = latest else { return "Waiting for permission".into() };
         let kind = call.as_deref().and_then(|call| self.tool_kind(call));
-        permission_body(title, kind, &buttons(options), self.list.facts().asks() - 1)
+        permission_body(&title, kind, &buttons(options), self.list.facts().asks() - 1)
     }
 
     /// The kind of tool call `call`, while the zone holds its entry.
@@ -444,7 +477,7 @@ impl ChatModel {
 
 #[cfg(test)]
 mod tests {
-    use crate::agent::transcript::{Event, PermissionKind, PermissionOutcome, StopReason, ToolStatus};
+    use crate::agent::transcript::{AskedCommand, Event, PermissionKind, PermissionOutcome, StopReason, ToolStatus};
 
     use super::super::harness::*;
     use super::super::*;
@@ -577,6 +610,7 @@ mod tests {
             call: None,
             title: "Run cargo test?".into(),
             description: None,
+            command: None,
             options: vec![
                 option("allow-always", "Always allow", PermissionKind::AllowAlways),
                 option("allow-once", "Allow once", PermissionKind::AllowOnce),
@@ -838,6 +872,7 @@ mod tests {
                     call: Some(call.into()),
                     title: title.into(),
                     description: None,
+                    command: None,
                     options: vec![
                         option("allow-once", "Allow once", PermissionKind::AllowOnce),
                         option("reject-once", "Reject", PermissionKind::RejectOnce),
@@ -857,6 +892,27 @@ mod tests {
             two.feed(&[turn(TurnState::Blocked), asking(3, "call_2", "Write a.txt"), asking(4, "call_9", "Run it")]);
         // The later names a call the zone doesn't hold: no kind word.
         assert_eq!(absorbed.notice.unwrap().body, "Run it\nReject · Allow once · +1 more");
+
+        // `agents-permission-command`: a command the title doesn't hold
+        // follows it on the one line, cut past 200 characters, with its
+        // directory; nothing in it reorders the line.
+        for (text, cwd, line) in [
+            ("npm publish".to_string(), None, "Command: Run command? — npm publish".to_string()),
+            ("make\nmake\u{202e} install".into(), Some("/srv/app"), "Command: Run command? — make ↵ make⟨U+202E⟩ install (in /srv/app)".into()),
+            ("x".repeat(300), None, format!("Command: Run command? — {}…", "x".repeat(199))),
+        ] {
+            let Event::Added { id, entry: Entry::Permission { call, title, description, options, outcome, .. } } =
+                asking(3, "call_2", "Run command?")
+            else {
+                unreachable!()
+            };
+            let command = Some(AskedCommand { text, cwd: cwd.map(str::to_string), cut: false, more: false });
+            let entry = Entry::Permission { call, title, description, command, options, outcome };
+            let mut zone = Zone::ready();
+            zone.feed(&[added(1, user("hi")), turn(TurnState::Working), tool("call_2", ToolKind::Execute)]);
+            let absorbed = zone.feed(&[turn(TurnState::Blocked), Event::Added { id, entry }]);
+            assert_eq!(absorbed.notice.unwrap().body, format!("{line}\nReject · Allow once"));
+        }
 
         let mut none = Zone::ready();
         none.feed(&[turn(TurnState::Working)]);

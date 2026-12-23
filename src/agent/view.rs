@@ -3689,7 +3689,7 @@ fn block_element(
         }
         // `description` (the agent's reason, then the call's summary) in
         // Confirmation's description slot.
-        BlockBody::Permission { title, description, options, outcome, detail, call, .. } => {
+        BlockBody::Permission { title, description, options, outcome, detail, spoken, call, .. } => {
             let state = match outcome {
                 None => ConfirmationState::Requested,
                 Some(PermissionOutcome::Selected { option }) => match options.iter().find(|o| o.id.as_ref() == option) {
@@ -3703,6 +3703,7 @@ fn block_element(
             // answered one plain whatever its tone.
             let mut confirmation = Confirmation::new(id("permission"), title.clone(), state)
                 .tone(ConfirmationTone::Destructive)
+                .spoken(spoken.clone())
                 .hit_targets(move |option| hit_name(AgentStop::Permission(entry.0, option.as_str().to_string())));
             // Its media is the call's icon (decision 2); the destructive
             // tone's warning icon takes its place while pending.

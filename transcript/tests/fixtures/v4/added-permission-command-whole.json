@@ -1,0 +1,1 @@
+{"entry":{"call":"call_1","command":{"cut":true,"cwd":"/srv/app","more":true,"text":"make all\nmake install"},"options":[{"id":"allow-once","kind":"allow_once","name":"Allow"}],"title":"Run command?","type":"permission"},"event":"added","id":5}

@@ -233,6 +233,7 @@ fn permission() -> Entry {
         call: Some("call_1".into()),
         title: "Run cargo test?".into(),
         description: None,
+        command: None,
         options: vec![
             option("reject-once", "Reject", PermissionKind::RejectOnce),
             option("allow-once", "Allow once", PermissionKind::AllowOnce),
@@ -436,6 +437,7 @@ fn permission_allow_first() -> Entry {
         call: Some("call_1".into()),
         title: "Run cargo test?".into(),
         description: None,
+        command: None,
         options: vec![
             option("allow-once", "Allow once", PermissionKind::AllowOnce),
             option("reject-once", "Reject", PermissionKind::RejectOnce),
@@ -4101,6 +4103,23 @@ mod a11y {
         let buttons: Vec<&str> =
             tree.descendants_of(alert).into_iter().filter(|node| node.is(Role::Button)).map(|node| node.name()).collect();
         assert_eq!(buttons, ["Reject", "Allow once"], "{}", tree.outline());
+        assert_eq!(spoken(&tree, alert), Some("There are no details beyond this title"));
+    }
+
+    /// `A command the title doesn't hold` (OpenSpec change
+    /// `agents-permission-command`): the alert, named by the agent's title,
+    /// holds the command and its directory as text.
+    #[test]
+    fn a_pending_permission_reads_its_command() {
+        use crate::agent::transcript::AskedCommand;
+        let Entry::Permission { call, description, options, outcome, .. } = permission() else { unreachable!() };
+        let command = AskedCommand { text: "npm publish".into(), cwd: Some("/srv/app".into()), cut: false, more: false };
+        let ask = Entry::Permission { call, title: "Run command?".into(), description, command: Some(command), options, outcome };
+        let mut f = Fixture::new();
+        f.feed(&[ready(), added(1, user("go")), added(2, ask)]);
+        let tree = f.tree();
+        let alert = tree.find(Role::Alert, "Run command?");
+        assert_eq!(spoken(&tree, alert), Some("npm publish\nIn /srv/app"), "{}", tree.outline());
     }
 
     /// `Focus in the prompt`: the focused node is a multi-line input named

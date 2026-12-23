@@ -1,7 +1,7 @@
 //! The zone's dump lines (`--dump-screen-after`).
 
 use crate::agent::login::MethodOffer;
-use crate::agent::tool;
+use crate::agent::tool::{self, Says};
 use crate::agent::transcript::{
     AgentState, Attachment, CompactionStatus, CompactionTrigger, Conversation, DiffLine, Entry, EntryId, Exit, FailureCategory, FileOp,
     ItemStatus, ModeKind, NoticeLevel, NoticeWeight, OptionCategory, OptionControl, PermissionOutcome, PlanBody, Priority, SessionDetails,
@@ -1162,7 +1162,7 @@ impl ChatModel {
                     content.len()
                 )
             }
-            Entry::Permission { call, title, options, outcome, description } => {
+            Entry::Permission { call, title, options, outcome, description, command: _ } => {
                 let call = call.as_ref().map(|call| format!(" call={call:?}")).unwrap_or_default();
                 // The agent's order, not the row's (the spec's "Debug hooks
                 // in an agent zone").
@@ -1174,8 +1174,21 @@ impl ChatModel {
                 };
                 // The parts of its tool call's detail shown with it, only
                 // when there are some (decision 12).
+                // The command, or what is missing, only as the row says it
+                // (`agents-permission-command`).
                 let shown = match list.own_block(id).map(|(_, body)| body) {
-                    Some(BlockBody::Permission { detail, .. }) if !detail.is_empty() => format!(" detail={}", detail.len()),
+                    Some(BlockBody::Permission { detail, says, directory, .. }) if !detail.is_empty() => {
+                        let says = match says {
+                            Says::Shown => String::new(),
+                            Says::Command { text, cut } => {
+                                format!(" command={:?}{}", text.as_ref(), if *cut { " cut=yes" } else { "" })
+                            }
+                            Says::NoCommand => " command=none".into(),
+                            Says::NoDetails => " details=none".into(),
+                        };
+                        let cwd = directory.as_ref().map(|cwd| format!(" cwd={:?}", cwd.as_ref())).unwrap_or_default();
+                        format!(" detail={}{says}{cwd}", detail.len())
+                    }
                     Some(_) | None => String::new(),
                 };
                 // The agent's description of it (`agents-air-extensions`).
@@ -1510,7 +1523,7 @@ mod tests {
 --- entry 3 thought open=false \"Considering\"
 --- block entry=3 part=0 kind=paragraph \"Considering\"
 --- entry 4 tool call=\"call_1\" kind=read status=completed open=none items=0 \"Read main.rs\"
---- entry 5 permission call=\"call_2\" options=reject-once:\"Reject\"|allow-once:\"Allow once\" outcome=pending \"Run cargo test?\"
+--- entry 5 permission call=\"call_2\" options=reject-once:\"Reject\"|allow-once:\"Allow once\" outcome=pending detail=1 details=none \"Run cargo test?\"
 --- entry 6 notice level=warn \"1 line was not an ACP message\"
 --- working \"Working…\"
 --- queued waiting \"next\"
@@ -2361,7 +2374,7 @@ mod tests {
             took_ms: Some(5_300),
         };
         let Entry::Permission { call, title, options, outcome, .. } = permission("npm test") else { unreachable!() };
-        let asked = Entry::Permission { call, title, description: Some("Reason: verify".into()), options, outcome };
+        let asked = Entry::Permission { call, title, description: Some("Reason: verify".into()), command: None, options, outcome };
         let commands = vec![
             SlashCommand { name: "compact".into(), description: "Free up context".into(), hint: None, skill: None, sets: None, prefix: false },
             SlashCommand {

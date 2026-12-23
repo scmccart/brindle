@@ -917,6 +917,21 @@ pub struct ToolDetail {
     pub parent: Option<String>,
     /// ExitPlanMode's `rawInput.planFilePath` (decision 11).
     pub plan_file: Option<String>,
+    /// The command its raw input runs, when it names one.
+    pub command: Option<CommandForm>,
+}
+
+/// The command a tool call's raw input runs (OpenSpec change
+/// `agents-permission-command`, decision 1), as the agent sent it: not yet
+/// bounded or cleaned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandForm {
+    /// Never blank.
+    pub text: String,
+    /// The directory it runs in, when the agent gave one.
+    pub cwd: Option<String>,
+    /// The raw input holds fields beside these two.
+    pub more: bool,
 }
 
 impl Default for ToolDetail {
@@ -933,6 +948,7 @@ impl Default for ToolDetail {
             backgrounded: false,
             parent: None,
             plan_file: None,
+            command: None,
         }
     }
 }

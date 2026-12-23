@@ -163,6 +163,7 @@ pub struct Confirmation {
     id: ElementId,
     title: SharedString,
     description: Option<SharedString>,
+    spoken: Option<SharedString>,
     state: ConfirmationState,
     tone: ConfirmationTone,
     icon: Icon,
@@ -182,6 +183,7 @@ impl Confirmation {
             id: id.into(),
             title: title.into(),
             description: None,
+            spoken: None,
             state,
             tone: ConfirmationTone::Default,
             icon: Icon::ShieldCheck,
@@ -212,6 +214,14 @@ impl Confirmation {
     /// warning icon takes its place.
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = icon;
+        self
+    }
+
+    /// What the detail in its children reads to a screen reader, as the
+    /// alert's text while requested (a code block's text is no node of its
+    /// own). Nothing drawn changes.
+    pub fn spoken(mut self, text: Option<SharedString>) -> Self {
+        self.spoken = text;
         self
     }
 
@@ -298,7 +308,7 @@ impl RenderOnce for Confirmation {
         let item = buttons.fold(item.footer(has_detail), |item, button| item.action(button));
         // A request is an alert holding its buttons; an answered one is a
         // trace line, as read.
-        div().id(self.id).semantics(&semantics).w_full().min_w_0().child(item).into_any_element()
+        div().id(self.id).semantics(&semantics).text_child(self.spoken).w_full().min_w_0().child(item).into_any_element()
     }
 }
 

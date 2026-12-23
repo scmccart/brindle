@@ -90,7 +90,7 @@ mod fuzz;
 mod harness;
 
 pub use event::{
-    AgentState, AgentTurn, StartStage, Attachment, AttachmentId, IMAGE_HEAD, IMAGE_LIMIT, ImageType, MAX_ATTACHMENT_NAME,
+    AgentState, AgentTurn, AskedCommand, StartStage, Attachment, AttachmentId, IMAGE_HEAD, IMAGE_LIMIT, ImageType, MAX_ATTACHMENT_NAME,
     MAX_ATTACHMENTS, PROMPT_IMAGES, UPLOAD_LIMIT, image_type,
     CALL_LIMIT, Citation, MAX_CITATIONS, OptionDefault, ContentBudget, ContextUsage, Continuation, Conversation, Cost, DecodeError, DiffLine,
     ENTRY_FRAMING, Entry, EntryId, Event, Exit, FileChange, FileOp, HUNK_FRAMING, HoldReason, Hunk,

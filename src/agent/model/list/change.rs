@@ -12,7 +12,7 @@ use brindle_ui::{Inline, RichBlock};
 
 use crate::agent::markdown;
 use crate::agent::shared::{Changes, Dirty};
-use crate::agent::tool::{self, DetailPart};
+use crate::agent::tool::{self, DetailPart, Says};
 use crate::agent::transcript::{Entry, EntryId, Exit, ToolItem, Transcript};
 
 use super::blocks::{Block, BlockBody, ShownPart, Splice, render_entry, tail_splice};
@@ -794,11 +794,12 @@ impl ChatList {
         context: &Context,
     ) -> Option<Splice> {
         // Its own block, past a step group's summary (`agents-tool-steps`).
-        let Some((at, BlockBody::Permission { detail, shows: Some(shows), outcome: None, .. })) = self.own_block(permission)
+        let Some((at, BlockBody::Permission { detail, says, shows: Some(shows), outcome: None, .. })) = self.own_block(permission)
         else {
             return self.redraw(permission, context);
         };
-        if *shows != tool {
+        // A first output may be what a request with no details lacked.
+        if *shows != tool || *says == Says::NoDetails {
             return self.redraw(permission, context);
         }
         let Some(parts) = self.output_shown(tool, grown.item) else { return self.redraw(permission, context) };
@@ -811,7 +812,8 @@ impl ChatList {
             return None;
         }
         let block = &mut self.blocks[at];
-        if let BlockBody::Permission { detail, .. } = &mut block.body {
+        if let BlockBody::Permission { detail, spoken, .. } = &mut block.body {
+            *spoken = tool::spoken(fresh.iter().map(|shown| &shown.part)).map(Into::into);
             *detail = fresh.into();
         }
         Some(Splice { range: at..at + 1, count: 1 })
@@ -895,7 +897,7 @@ mod tests {
     fn asked_tool(zone: &mut Zone, output: &str) {
         running_tool(zone, output);
         let Entry::Permission { title, options, outcome, .. } = permission("Run it") else { unreachable!() };
-        zone.feed(&[added(3, Entry::Permission { call: Some("c1".into()), title, description: None, options, outcome })]);
+        zone.feed(&[added(3, Entry::Permission { call: Some("c1".into()), title, description: None, command: None, options, outcome })]);
         assert!(hidden(&zone.model, 2), "the request stands in its place");
     }
 
@@ -1240,7 +1242,7 @@ mod tests {
                 4 => {
                     let Entry::Permission { title, options, outcome, .. } = permission("May I?") else { unreachable!() };
                     pending.push(id);
-                    Some(added(id, Entry::Permission { call: Some(format!("c{}", next(3))), title, description: None, options, outcome }))
+                    Some(added(id, Entry::Permission { call: Some(format!("c{}", next(3))), title, description: None, command: None, options, outcome }))
                 }
                 5 => {
                     let held: Vec<u64> = pending.iter().copied().filter(|p| *p >= first).collect();

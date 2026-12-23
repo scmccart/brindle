@@ -333,7 +333,7 @@ mod tests {
         let runs = step_runs(&entries, plain, Live::Working, child);
         assert_eq!(runs[0].state, RunState::Live, "text after it, the subagent runs");
         assert!(matches!(step_runs(&entries, plain, Live::Over, idle)[0].state, RunState::Done { steps: 2, .. }));
-        let request = Entry::Permission { call: None, title: "Run?".into(), description: None, options: Vec::new(), outcome: None };
+        let request = Entry::Permission { call: None, title: "Run?".into(), description: None, command: None, options: Vec::new(), outcome: None };
         let entries = log(vec![tool(ToolStatus::Completed), request]);
         let runs = step_runs(&entries, plain, Live::Working, |id| id == EntryId(1));
         assert_eq!(runs[0].state, RunState::Waiting(Ask::Permission));
@@ -417,7 +417,7 @@ mod tests {
     /// `Stopping`.
     #[test]
     fn a_pending_request_waits_and_a_cancel_stops() {
-        let request = Entry::Permission { call: None, title: "Run?".into(), description: None, options: Vec::new(), outcome: None };
+        let request = Entry::Permission { call: None, title: "Run?".into(), description: None, command: None, options: Vec::new(), outcome: None };
         let entries = log(vec![tool(ToolStatus::InProgress), request]);
         let runs = step_runs(&entries, plain, Live::Working, idle);
         assert_eq!(runs[0].state, RunState::Waiting(Ask::Permission));
@@ -460,7 +460,7 @@ mod tests {
         use crate::agent::transcript::Form;
         let question =
             Entry::Question { call: None, message: "Which?".into(), form: Form { title: None, description: None, fields: Vec::new() }, outcome: None };
-        let request = Entry::Permission { call: None, title: "Run?".into(), description: None, options: Vec::new(), outcome: None };
+        let request = Entry::Permission { call: None, title: "Run?".into(), description: None, command: None, options: Vec::new(), outcome: None };
         let entries = log(vec![tool(ToolStatus::Completed), question.clone()]);
         let runs = step_runs(&entries, plain, Live::Working, idle);
         assert_eq!(summary(runs[0].state).0, "Waiting for an answer");

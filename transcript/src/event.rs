@@ -276,6 +276,25 @@ impl MessagePhase {
     }
 }
 
+/// The command a permission request asks to run, from a structured field
+/// of the request or its tool call, never from prose (OpenSpec change
+/// `agents-permission-command`, decision 1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskedCommand {
+    pub text: String,
+    /// The directory it runs in, only when the agent gave one that isn't
+    /// the session's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// The end of `text` was dropped at the producer's bound.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cut: bool,
+    /// The call's raw input says more than the command and its directory,
+    /// so showing the two doesn't stand for it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub more: bool,
+}
+
 /// One entry of the log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -358,13 +377,16 @@ pub enum Entry {
     /// tool call it asks about, when the agent named one. `description` is
     /// what the agent said of the request beside its title (AIR's
     /// permission presentation; `agents-air-extensions`, decision 6), left
-    /// out when unset.
+    /// out when unset. `command` is what it asks to run (OpenSpec change
+    /// `agents-permission-command`), left out when the agent gave none.
     Permission {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         call: Option<String>,
         title: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<AskedCommand>,
         #[serde(default)]
         options: Vec<PermissionOption>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

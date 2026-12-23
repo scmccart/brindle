@@ -11,7 +11,7 @@ use gpui::SharedString;
 
 use crate::agent::markdown::{self, Part};
 use crate::agent::table_copy;
-use crate::agent::tool::{self, DetailPart, HintIcon, RowState};
+use crate::agent::tool::{self, DetailPart, HintIcon, RowState, Says};
 use crate::agent::transcript::{
     Attachment, Citation, CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, MessagePhase, NoticeLevel, PermissionKind,
     PermissionOption, PermissionOutcome, Severity, ToolKind, ToolStatus,
@@ -90,6 +90,13 @@ pub enum BlockBody {
         options: Vec<PermissionButton>,
         outcome: Option<PermissionOutcome>,
         detail: Arc<[ShownPart]>,
+        /// While pending, how it says what it approves, and the directory
+        /// its command runs in (OpenSpec change `agents-permission-command`,
+        /// decision 2: [`tool::request`]).
+        says: Says,
+        directory: Option<SharedString>,
+        /// What the detail reads to a screen reader ([`tool::spoken`]).
+        spoken: Option<SharedString>,
         shows: Option<EntryId>,
         /// While pending, the kind of the call it shows and whether that is
         /// a review: the request's media is the call's icon (decision 2).
@@ -245,6 +252,9 @@ pub struct ToolSheet {
 pub(in crate::agent::model) struct ToolDraw {
     state: Option<RowState>,
     detail: Vec<ShownPart>,
+    /// A pending request's words ([`tool::request`]).
+    says: Says,
+    directory: Option<SharedString>,
     shows: Option<EntryId>,
     /// A user message's attachments' rows, in order.
     rows: Vec<AttachedState>,
@@ -579,7 +589,10 @@ pub(in crate::agent::model) fn blocks_of(id: EntryId, entry: &Entry, rendered: &
             })
         }
         Entry::Permission { title, options, outcome, description, .. } => one(BlockBody::Permission {
-            title: title.clone().into(),
+            title: tool::spell_out(title).into(),
+            says: draw.says,
+            directory: draw.directory,
+            spoken: tool::spoken(draw.detail.iter().map(|shown| &shown.part)).map(Into::into),
             description: if outcome.is_none() {
                 permission_description(description.as_deref(), draw.call_summary.as_ref())
             } else {
@@ -695,11 +708,6 @@ impl ChatList {
         tool::row_state(entry, self.facts.shown_by_permission(id))
     }
 
-    /// Tool entry `id`'s detail parts as drawn, its text items rendered.
-    fn shown_parts(&self, id: EntryId, entry: &Entry) -> Vec<ShownPart> {
-        self.shown(id, tool::detail(entry))
-    }
-
     /// `parts` of tool entry `id` as drawn, its text items rendered.
     fn shown(&self, id: EntryId, parts: Vec<DetailPart>) -> Vec<ShownPart> {
         parts
@@ -726,12 +734,16 @@ impl ChatList {
             Entry::Tool { .. } => {
                 ToolDraw { state: Some(self.tool_state(id, entry)), place: self.place(id, entry), ..ToolDraw::default() }
             }
-            Entry::Permission { .. } => {
+            Entry::Permission { title, command, .. } => {
                 let place = self.place(id, entry);
-                let Some(tool) = self.facts.pending.get(&id).and_then(|pending| pending.tool) else {
+                let Some(pending) = self.facts.pending.get(&id) else {
                     return ToolDraw { place, ..ToolDraw::default() };
                 };
-                let Some(tool_entry) = self.held(tool) else { return ToolDraw { place, ..ToolDraw::default() } };
+                let shown = pending.tool.and_then(|tool| Some((tool, self.held(tool)?)));
+                let request = tool::request(title, command.as_ref(), shown.map(|(_, entry)| entry));
+                let detail = self.shown(shown.map_or(id, |(tool, _)| tool), request.parts);
+                let draw = ToolDraw { detail, says: request.says, directory: request.directory, place, ..ToolDraw::default() };
+                let Some((tool, tool_entry)) = shown else { return draw };
                 let call = match tool_entry {
                     Entry::Tool { kind, .. } => Some((*kind, tool::review(tool_entry).is_some())),
                     Entry::User { .. }
@@ -745,14 +757,7 @@ impl ChatList {
                     | Entry::Compaction { .. } => None,
                 };
                 let call_summary = tool::review(tool_entry).as_ref().map(tool::review_words).or_else(|| tool::summary(tool_entry));
-                ToolDraw {
-                    detail: self.shown_parts(tool, tool_entry),
-                    shows: Some(tool),
-                    place,
-                    call,
-                    call_summary,
-                    ..ToolDraw::default()
-                }
+                ToolDraw { shows: Some(tool), call, call_summary, ..draw }
             }
             Entry::Failure(_) => ToolDraw { actions: shown_actions(id, &self.entries, context.zone()), ..ToolDraw::default() },
             Entry::User { attachments, .. } => ToolDraw {
@@ -2146,7 +2151,7 @@ mod tests {
 
     use crate::agent::tool::DiffRow;
 
-    use crate::agent::transcript::{FileChange, Location, Output};
+    use crate::agent::transcript::{AskedCommand, FileChange, Location, Output};
 
     fn output_item(command: Option<&str>, text: &str, exit: Option<Exit>) -> ToolItem {
         ToolItem::Output(Output { command: command.map(str::to_string), text: text.into(), exit, ..Output::default() })
@@ -2162,7 +2167,7 @@ mod tests {
 
     fn named_permission(call: &str) -> Entry {
         let Entry::Permission { title, options, outcome, .. } = permission("Write a file") else { unreachable!() };
-        Entry::Permission { call: Some(call.into()), title, description: None, options, outcome }
+        Entry::Permission { call: Some(call.into()), title, description: None, command: None, options, outcome }
     }
 
     /// The detail parts permission `id` shows.
@@ -2408,7 +2413,8 @@ mod tests {
         assert!(hidden(&zone.model, 2));
         assert_eq!(row(&zone.model, 1).0, RowState::Closed);
 
-        // No call, or a call the model doesn't hold: as before.
+        // No call, or a call the model doesn't hold: the title, and that
+        // nothing more is known (`agents-permission-command`).
         let mut zone = Zone::ready();
         let mut no_call = named_permission("c1");
         if let Entry::Permission { call, .. } = &mut no_call {
@@ -2416,9 +2422,63 @@ mod tests {
         }
         zone.feed(&[added(1, in_progress("c1", vec![diff_item("/p/a.rs")])), added(2, no_call)]);
         zone.feed(&[added(3, named_permission("elsewhere"))]);
-        assert_eq!((shown_with(&zone.model, 2), shown_with(&zone.model, 3)), (0, 0));
+        assert_eq!((shown_with(&zone.model, 2), shown_with(&zone.model, 3)), (1, 1));
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
-        assert!(dump.contains("outcome=pending \"Write a file\"\n"), "{dump}");
+        assert!(dump.contains("outcome=pending detail=1 details=none \"Write a file\"\n"), "{dump}");
+        zone.feed(&[Event::Answered { id: EntryId(2), outcome: PermissionOutcome::Cancelled }]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(dump.contains("outcome=cancelled \"Write a file\"\n"), "answered: {dump}");
+    }
+
+    /// OpenSpec change `agents-permission-command`: a request titled `Run
+    /// command?` for a call that holds a terminal shows its command first,
+    /// spelled out, then its directory, and reads both to a screen reader;
+    /// answered, it shows none of it. A first output of a call with no
+    /// details takes the place of the words that say so.
+    #[test]
+    fn a_pending_request_shows_the_command_its_title_doesnt_hold() {
+        let asking = |command: Option<AskedCommand>| {
+            let Entry::Permission { call, title, description, options, outcome, .. } = named_permission("c1") else { unreachable!() };
+            Entry::Permission { call, title, description, command, options, outcome }
+        };
+        let command = AskedCommand { text: "rm a\u{202e}b\nmake".into(), cwd: Some("/srv/app".into()), cut: false, more: false };
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go")), turn(TurnState::Working)]);
+        zone.feed(&[added(2, in_progress("c1", vec![ToolItem::Output(Output::default())]))]);
+        zone.feed(&[turn(TurnState::Blocked), added(3, asking(Some(command)))]);
+        let BlockBody::Permission { title, detail, says, directory, spoken, .. } = own(&zone.model, 3).clone() else { panic!() };
+        assert_eq!(title.as_ref(), "Write a file", "the agent's own title");
+        let text = "rm a\u{27e8}U+202E\u{27e9}b\nmake";
+        assert_eq!(says, Says::Command { text: text.into(), cut: false });
+        assert_eq!(directory.as_deref(), Some("/srv/app"));
+        assert_eq!(spoken.as_deref(), Some(format!("{text}\nIn /srv/app").as_str()));
+        assert!(
+            matches!(&detail[0].part, DetailPart::Title { code } if code.shown().as_ref() == text && code.label().is_some_and(|l| l == "command")),
+            "{detail:?}"
+        );
+        assert!(matches!(&detail[1].part, DetailPart::Mark { text } if text == "In /srv/app"), "{detail:?}");
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(dump.contains(" command=\"rm a\u{27e8}U+202E\u{27e9}b\\nmake\" cwd=\"/srv/app\" \"Write a file\"\n"), "{dump}");
+        assert_drawn_afresh(&zone.model);
+        zone.feed(&[out(2, 0, "made\n", None)]);
+        assert_drawn_afresh(&zone.model);
+
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go")), turn(TurnState::Working)]);
+        let Entry::Tool { call, title, status, content, .. } = in_progress("c1", vec![ToolItem::Output(Output::default())]) else {
+            unreachable!()
+        };
+        let mut other = Entry::tool(call, title, ToolKind::Other, status);
+        if let Entry::Tool { title, content: own, .. } = &mut other {
+            *title = "Write a file".into();
+            *own = content;
+        }
+        zone.feed(&[added(2, other)]);
+        zone.feed(&[turn(TurnState::Blocked), added(3, asking(None))]);
+        assert!(matches!(own(&zone.model, 3), BlockBody::Permission { says: Says::NoDetails, .. }));
+        zone.feed(&[out(2, 0, "it writes\n", None)]);
+        assert!(matches!(own(&zone.model, 3), BlockBody::Permission { says: Says::Shown, .. }));
+        assert_drawn_afresh(&zone.model);
     }
 
     /// Decision 15: a restored page whose first entry is the permission's
@@ -2776,6 +2836,7 @@ mod air {
             call: named,
             title,
             description: Some("Reason: Needed to verify the change.".into()),
+            command: None,
             options,
             outcome,
         };

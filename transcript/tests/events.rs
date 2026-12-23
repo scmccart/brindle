@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::Once;
 
 use brindle_transcript::{
-    AgentState, StartStage, Attachment, Citation, OptionDefault, AttachmentId, ImageType, ContextUsage, Continuation, Conversation, DiffLine, Entry, EntryId, Event, Exit, FileChange,
+    AgentState, AskedCommand, StartStage, Attachment, Citation, OptionDefault, AttachmentId, ImageType, ContextUsage, Continuation, Conversation, DiffLine, Entry, EntryId, Event, Exit, FileChange,
     FileOp, HoldReason, Hunk, Location, LoginKind, LoginMethod, NoticeLevel, NoticeWeight, OptionCategory,
     ItemStatus, OptionChoice, OptionControl, Output, PermissionKind, PermissionOption,
     PermissionOutcome, Plan, PlanBody, PlanItem, Priority, SendingHow, SessionOption, SlashCommand, Slot, StopReason, ToolItem, ToolKind, ToolStatus, TurnState,
@@ -655,6 +655,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                     call: Some("call_1".into()),
                     title: "Write notes.md".into(),
                     description: None,
+                    command: None,
                     options: vec![
                         option("allow-once", "Allow", PermissionKind::AllowOnce),
                         option("allow-always", "Always allow", PermissionKind::AllowAlways),
@@ -677,6 +678,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                     call: None,
                     title: "Run make".into(),
                     description: None,
+                    command: None,
                     options: vec![option("allow-once", "Allow", PermissionKind::AllowOnce)],
                     outcome: Some(PermissionOutcome::Selected {
                         option: "allow-once".into(),
@@ -1993,6 +1995,47 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                     call: Some("call_1".into()),
                     title: "Ready to code?".into(),
                     description: Some("Reason: Needed to verify the change.".into()),
+                    command: None,
+                    options: vec![option("allow-once", "Allow", PermissionKind::AllowOnce)],
+                    outcome: None,
+                },
+            ),
+        ),
+        // The command a request asks to run (`agents-permission-command`):
+        // alone, and with every optional field.
+        (
+            "added-permission-command",
+            added(
+                5,
+                Entry::Permission {
+                    call: Some("call_1".into()),
+                    title: "Run command?".into(),
+                    description: None,
+                    command: Some(AskedCommand {
+                        text: "npm publish".into(),
+                        cwd: None,
+                        cut: false,
+                        more: false,
+                    }),
+                    options: vec![option("allow-once", "Allow", PermissionKind::AllowOnce)],
+                    outcome: None,
+                },
+            ),
+        ),
+        (
+            "added-permission-command-whole",
+            added(
+                5,
+                Entry::Permission {
+                    call: Some("call_1".into()),
+                    title: "Run command?".into(),
+                    description: None,
+                    command: Some(AskedCommand {
+                        text: "make all\nmake install".into(),
+                        cwd: Some("/srv/app".into()),
+                        cut: true,
+                        more: true,
+                    }),
                     options: vec![option("allow-once", "Allow", PermissionKind::AllowOnce)],
                     outcome: None,
                 },

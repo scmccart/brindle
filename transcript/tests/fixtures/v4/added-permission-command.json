@@ -1,0 +1,1 @@
+{"entry":{"call":"call_1","command":{"text":"npm publish"},"options":[{"id":"allow-once","kind":"allow_once","name":"Allow"}],"title":"Run command?","type":"permission"},"event":"added","id":5}

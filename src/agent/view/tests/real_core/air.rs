@@ -26,6 +26,9 @@ const CLAUDE_SKILLS: &str =
 const CODEX_SUGGESTION: &str =
     include_str!("../../../../../remote-agent/tests/fixtures/acp/codex-acp-2.13.0-air-suggestion.log");
 
+/// codex-acp 2.14.0's, whose permission requests are titled `Run command?`.
+const CODEX_GOAL: &str = include_str!("../../../../../remote-agent/tests/fixtures/acp/codex-acp-2.14.0-air-goal-codex.log");
+
 /// The messages the agent wrote in `log` that `pick` takes, in order, each
 /// made one for session `s1` (a notification's `params.sessionId`, an
 /// answer's `result.sessionId`).
@@ -224,6 +227,40 @@ fn a_captured_compaction_is_one_line_with_its_facts() {
     assert!(line.starts_with("compaction status=completed trigger=manual before=46657 after=15585 took=5432 summary="), "{dump}");
     assert!(real.cx.debug_bounds("agent-compaction").is_some(), "the marker");
     real.stop();
+}
+
+/// Codex's captured requests (OpenSpec change `agents-permission-command`):
+/// each is titled `Run command?` and names its command only in the call's
+/// raw input. The row shows the command and its directory, for a call that
+/// holds a terminal (the write) and one that holds nothing (the read).
+#[test]
+fn codexs_run_command_request_shows_its_command() {
+    for (label, id, command) in [
+        ("read", "exec-fd711d32-66c9-4a96-bfd9-eaac25cba8b8", r#"-Command 'Get-Content -Raw notes.txt'"#),
+        ("write", "exec-78d33691-6b40-49dc-a8e3-b9069157256d", r#"-Command 'Set-Content -Path notes.txt -Value "- apples`n- bananas`n- oranges"'"#),
+    ] {
+        let call = captured(CODEX_GOAL, |message| kind(message) == "tool_call" && message["params"]["update"]["toolCallId"] == id);
+        let request = captured(CODEX_GOAL, |message| {
+            message["method"] == "session/request_permission" && message["params"]["toolCall"]["toolCallId"] == id
+        });
+        let sent = request[0]["params"]["toolCall"]["rawInput"]["command"].as_str().expect("a command").to_string();
+        assert!(sent.ends_with(command), "{sent}");
+        let Some(mut real) = Real::new(&format!("codex-ask-{label}"), Some("hi"), None, |files| {
+            let mut steps = ready_script(files);
+            steps.push("expect session/prompt".into());
+            steps.extend(call.iter().chain(&request).map(send));
+            steps.push(wait_file(&files.gate("never")));
+            steps
+        }) else {
+            return;
+        };
+        let dump = real.until(&["outcome=pending"]);
+        let line = entry(&dump, 3);
+        assert!(line.ends_with("\"Run command?\""), "the agent's own title: {line}");
+        assert!(line.contains(&format!(" command={sent:?} cwd=\"C:")), "{label}: {line}");
+        assert!(real.cx.debug_bounds("agent-permission-detail").is_some(), "{label}: the command in the row");
+        real.stop();
+    }
 }
 
 /// The predicted prompt in both forms (Codex's captured `_meta` form, then

@@ -1071,7 +1071,8 @@ mod tests {
         stored.saw(agent.feed(&on("c1", json!({"sessionUpdate": "tool_call", "toolCallId": "k1",
             "title": "ls", "kind": "execute", "status": "in_progress"}))));
         stored.saw(agent.feed(&line(json!({"jsonrpc": "2.0", "id": "cp1", "method": "session/request_permission",
-            "params": {"sessionId": "c1", "toolCall": {"toolCallId": "k1"},
+            "params": {"sessionId": "c1", "toolCall": {"toolCallId": "k1",
+                "rawInput": {"command": "ls -la", "cwd": "/elsewhere", "timeout": 5}},
                 "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]}}))));
         stored.saw(agent.feed(&spawned("c2")));
         stored.saw(agent.feed(&child_said("c2", "Done.")));

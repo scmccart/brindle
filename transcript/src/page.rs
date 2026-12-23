@@ -421,6 +421,7 @@ fn replay_entry(id: EntryId, entry: &Entry, events: &mut Vec<Event>) {
             call,
             title,
             description,
+            command,
             options,
             outcome,
         } => {
@@ -430,6 +431,7 @@ fn replay_entry(id: EntryId, entry: &Entry, events: &mut Vec<Event>) {
                     call: call.clone(),
                     title: title.clone(),
                     description: description.clone(),
+                    command: command.clone(),
                     options: options.clone(),
                     outcome: None,
                 },
@@ -820,6 +822,7 @@ mod tests {
                         call,
                         title,
                         description: None,
+                        command: None,
                         options,
                         outcome: None
                     }
