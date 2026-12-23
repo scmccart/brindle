@@ -263,6 +263,19 @@ The user answered gaps H1 and H2 on 2026-12-18 (both approved, task 0.1), and ch
 
 Under comparable load (the last pair) the branch is within noise of `main` on the trickle's key echo (p50 0.24 against 0.23 ms), paint and frame times, and on the stream's time (2,295 against 2,285 ms): the highlight job's work is not on the UI thread, and the trickled reply's key echo stays well inside one frame. The first pair, at load 15 to 20, is noisier on both sides and shows the same ordering only slightly; the tails (p95) follow the load, not the build. Both builds print the harness's note that the trickled reply ended before the bench did, so the bench ran partly beside an idle zone; that is how the case already behaves on `main`. Neither case needed a `highlighted` run beside it, since both name Rust.
 
+After the final review's fixes, against `main` at d17c5aa9, three pairs, alternating, the load average at the start and at the end of each run:
+
+| Run (load, start to end) | stream: streamed ms | one chunk ms | trickled ms | trickle echo p50 / p95 ms | paint p50 / p95 ms | frame p50 / p95 ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| branch (6.6 to 2.8) | 2,294 | 2,283 | 21,569 | 0.28 / 0.42 | 9.8 / 16.8 | 24.6 / 31.1 |
+| main (2.8 to 2.3) | 2,280 | 2,275 | 21,639 | 0.28 / 0.41 | 8.6 / 16.3 | 23.6 / 31.1 |
+| branch (2.3 to 13.9) | 2,325 | 2,314 | 21,605 | 0.94 / 3.67 | 9.9 / 19.7 | 24.7 / 44.7 |
+| main (13.9 to 18.8) | 2,294 | 2,304 | 21,588 | 1.05 / 3.27 | 10.1 / 18.9 | 25.4 / 44.5 |
+| branch (18.8 to 8.2) | 2,327 | 2,319 | 21,556 | 0.27 / 0.39 | 9.2 / 16.5 | 23.9 / 30.9 |
+| main (8.2 to 5.4) | 2,277 | 2,286 | 21,580 | 0.25 / 0.39 | 10.5 / 16.5 | 25.3 / 31.3 |
+
+The echo, paint and frame times are `main`'s within noise in each pair, so a shell beside the zone echoes as promptly. The streamed reply takes 14 to 50 ms longer than `main`'s in each pair, 1 to 2% of a time that holds a step interval of 1 s.
+
 ## Migration Plan
 
 Additive: no config, wire, checkpoint or state file changes. Rolling back is removing the dependency and the module; blocks draw plain as today.
