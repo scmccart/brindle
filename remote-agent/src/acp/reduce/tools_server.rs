@@ -12,9 +12,10 @@
 //!   own, and once it is answered the old conversation's token names
 //!   nothing: a background task of its can't put files into the new one.
 //! - **The random bits are given** (`fcis R2`): the core's shell puts a
-//!   fresh token in [`AgentSession::tool_supply`](super::AgentSession)
-//!   before each step, with the server's name and program, and a step that
-//!   writes a start uses it up. With none, the start names no server.
+//!   fresh token in [`AgentSession::tool_supply`] before each step that may
+//!   write a start ([`AgentSession::may_start`]), with the server's name
+//!   and program, and the step that writes one uses it up. With none, the
+//!   start names no server.
 //! - **The last calls are kept with their answers**, so a call sent again
 //!   because its answer was lost is answered as it was, and adds nothing.
 //!
@@ -27,7 +28,9 @@ use brindle_transcript::{NoticeLevel, NoticeWeight};
 
 use crate::acp::forms::McpServer;
 
-use super::{Moment, Step};
+use super::lifecycle::{Phase, Start as StartOf};
+use super::login::{AfterLogin, Login};
+use super::{AgentSession, Command, Input, Moment, Step};
 
 /// The tool Brindle's MCP server offers.
 pub const TOOL: &str = "send_files";
@@ -256,6 +259,85 @@ impl Tools {
         if let Some(starts) = self.starts() {
             starts.now = None;
             starts.next = None;
+        }
+    }
+}
+
+impl AgentSession {
+    /// Whether stepping `input` may write a start, which takes a
+    /// [`ToolSupply`]: only then does the core's shell look for the
+    /// server's program (`process R8`). True for each input that can, and
+    /// for none of a session that is only busy; the reducer's tests check
+    /// every start they see written against it.
+    pub fn may_start(&self, input: &Input<'_>) -> bool {
+        let after_login = |login: &Login| match &login.then {
+            AfterLogin::Start(start) => start.opens(),
+            AfterLogin::Ready { .. } => false,
+        };
+        match input {
+            Input::Joined { greeted } => greeted.is_ok() && matches!(&self.phase, Phase::Spawning { start } if start.opens()),
+            // The end of the turn that a clear waits for, or a login's
+            // answer.
+            Input::Stdout(_) | Input::TooLong { .. } | Input::OutputLost => {
+                self.pending_clear || matches!(&self.phase, Phase::LoggingIn { login, .. } if after_login(login))
+            }
+            Input::Authenticated => matches!(&self.phase, Phase::LoginRequired(login) if after_login(login)),
+            Input::Command(command) => command.may_start(),
+            Input::Exited { .. }
+            | Input::SharedEnd { .. }
+            | Input::Lost { .. }
+            | Input::Restart
+            | Input::Fault { .. }
+            | Input::Terminal { .. }
+            | Input::TerminalsLost
+            | Input::Tick
+            | Input::Files { .. }
+            | Input::Quota(_)
+            | Input::Login(_)
+            | Input::Spent(_)
+            | Input::ToolSeen { .. }
+            | Input::ToolSent(_)
+            | Input::ToolLooked { .. } => false,
+        }
+    }
+}
+
+impl StartOf {
+    /// Whether it opens a conversation, by a request that names the server.
+    fn opens(&self) -> bool {
+        match self {
+            Self::New | Self::Continue { .. } | Self::Clear(_) => true,
+            Self::Choose => false,
+        }
+    }
+}
+
+impl Command {
+    /// Whether it may write a start: a clear with no turn to wait for, and
+    /// a choice.
+    fn may_start(&self) -> bool {
+        match self {
+            Self::Clear | Self::Choose { .. } => true,
+            Self::Prompt { .. }
+            | Self::Unqueue
+            | Self::Resend
+            | Self::SendNow
+            | Self::Cancel
+            | Self::Answer { .. }
+            | Self::AnswerSubagent { .. }
+            | Self::Login { .. }
+            | Self::List { .. }
+            | Self::SetOption { .. }
+            | Self::SetTitle { .. }
+            | Self::DismissPlan { .. }
+            | Self::Retry { .. }
+            | Self::Reply { .. }
+            | Self::Rewind { .. }
+            | Self::Fork { .. }
+            | Self::Archive { .. }
+            | Self::Rename { .. }
+            | Self::StopTask { .. }
+            | Self::Goal { .. } => false,
         }
     }
 }

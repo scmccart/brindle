@@ -79,7 +79,7 @@ Stdio is the one that covers every agent. MCP over ACP is better for the agents 
 ```
 
 - It goes in `session/new`, `session/load`, and `session/resume`, for each session on a shared process separately. `session/fork` stays empty, because the fork is loaded again with its own. A session that only lists conversations opens none, so it gets none.
-- **The command** is the core's own image, its path taken when the core starts. On Windows that is the per-build copy, so an install is never blocked. The core checks that the file exists each time, and leaves the server out with a log line when it doesn't.
+- **The command** is the core's own image, its path taken when the core starts. On Windows that is the per-build copy, so an install is never blocked. The core checks that the file exists for each start, and leaves the server out with a log line when it doesn't. That is a disk access on its loop, so only a step that may write a start has it (`AgentSession::may_start`), once: a session that is only busy never looks.
 - **An old copy:** a session's agent runs under its holder, whose build's copy stays while the holder does. The one gap is an agent restarting the server from a copy pruned since. The tool then fails as any missing server does, until the agent is started again.
 - Whether a session gets the server isn't part of the shared process's key: it is a session's list, not the process's.
 
@@ -95,7 +95,7 @@ Start  { token: ToolToken, seen: bool, judged: bool, calls: LastCalls }
 
 **Every start is `next` until the agent answers it.** The answer that opens the conversation makes it `now`, and an answer that doesn't drops it. A tool process may say it is there for either, since an agent starts its servers before it answers. Only `now` takes files. So a clear has both while its `session/new` is out: the cut makes `next` the only one, and a clear that fails drops it. An old conversation's agent, or a background task of it that still runs, can't put files into the new one. Agents without `session/close` keep the old MCP server running, which is how that would happen. Both go when the session is done with its agent process.
 
-**Where the random bits come from:** the core's shell makes them and gives the reducer a fresh token before each step (`fcis R2`), which the step uses up when it writes a start. With no helper file or no random bytes it gives none, and the start names no server.
+**Where the random bits come from:** the core's shell makes them and gives the reducer a fresh token before each step that may write a start (`fcis R2`), which the step uses up when it does. With no helper file or no random bytes it gives none, and the start names no server.
 
 **Comparing** a token goes through all 16 bytes whatever differs, and through every session and both its starts whatever matches. One that names nothing, one of an earlier start, and one that was never given get the same words.
 
@@ -131,7 +131,7 @@ A message that doesn't read is an `ERROR` that names the message alone, never wh
 
 A tool connection isn't a client. It can hand over the files of one call and nothing else, sees no session, isn't counted when the core decides to exit, and doesn't change who has a session attached. Any other message, a client's hello included, is refused and ends it. At most 2 are open for a session, and each has 5 s for its hello and 5 s for its call.
 
-- **The core never waits for one.** A refused or answered connection has 1 s to read and close, while the loop goes on. The same now holds for a refused client, which held the loop for that second before.
+- **The core never waits for one.** A refused or answered connection has 1 s to read and close, while the loop goes on. The same now holds for a refused client, which held the loop for that second before. At most 64 are closing at once. For one more, the oldest that was told is let go early, never the new one: whatever others hold open, a refused client learns why and a call gets its answer.
 - **A connection that says nothing** could be a client, so an unused core waits for it, but for 5 s in all, however many come one after the other.
 - **An answer waits for the checkpoint** that has it to be in the holder's socket, so a core that is killed right after it has shown the files.
 - **While a session is being adopted** its tokens aren't known yet. A token that names nothing then gets no answer, and the tool process tries again.

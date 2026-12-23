@@ -10,8 +10,12 @@
 //!   a name for its own life, and its log says why.
 //! - **The program** is the core's own image, by its path when the core
 //!   started. A start names no server when nothing is there any more.
-//! - **The token** is 16 random bytes, given to the reducer before each step
-//!   (`fcis R2`), which uses it up when it writes a start.
+//! - **The token** is 16 random bytes, given to the reducer before a step
+//!   that may write a start (`fcis R2`), which uses it up when it does.
+//!
+//! Looking for the program is a disk access on the core's loop, so it is
+//! done for those steps alone (`AgentSession::may_start`): a home directory
+//! on a file server that is gone holds nobody up while no agent starts.
 
 use std::fs;
 use std::io::{self, Read};
@@ -34,8 +38,9 @@ const TEMPORARY_FILE: &str = "mcp-server-name.tmp";
 /// How long a core waits for another to have made the name.
 const LOCK_WAIT: Duration = Duration::from_secs(1);
 
-/// How long the program counts as being there once it was looked for: a
-/// step comes with every line of an agent's.
+/// How long the program counts as being there, or gone, once it was looked
+/// for: many sessions may start at once, and a clear that waits for its
+/// turn's end asks again with every line while the program is gone.
 const THERE_FOR: Duration = Duration::from_secs(1);
 
 /// The server this core offers its agents.
@@ -43,6 +48,9 @@ pub(super) struct Offer {
     server: Result<ToolServer, String>,
     /// When its program was last looked for, and whether it was there.
     there: Option<(Instant, bool)>,
+    /// How often it was looked for, on the disk.
+    #[cfg(test)]
+    looks: usize,
 }
 
 impl Offer {
@@ -61,12 +69,21 @@ impl Offer {
         if let Err(why) = &server {
             log!("agents aren't given Brindle's MCP server: {why}");
         }
-        Self { server, there: None }
+        Self::of(server)
+    }
+
+    fn of(server: Result<ToolServer, String>) -> Self {
+        Self {
+            server,
+            there: None,
+            #[cfg(test)]
+            looks: 0,
+        }
     }
 
     /// No server.
     pub(super) fn none() -> Self {
-        Self { server: Err("none is offered".into()), there: None }
+        Self::of(Err("none is offered".into()))
     }
 
     /// The server with a fresh token, for one start; none when there is
@@ -77,6 +94,10 @@ impl Offer {
         let there = match looked {
             Some((_, there)) => there,
             None => {
+                #[cfg(test)]
+                {
+                    self.looks += 1;
+                }
                 let there = Path::new(&server.command).is_file();
                 if !there && self.there.is_none_or(|(_, before)| before) {
                     log!("Brindle's MCP server isn't given to agents: {} is gone", server.command);
@@ -170,8 +191,21 @@ fn parse(text: &[u8]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use brindle_remote_protocol::SessionId;
+    use brindle_remote_protocol::holder::{HeldSession, SessionMeta, SpawnMode};
+    use brindle_remote_protocol::serde_json::{Value, json};
+
     use super::*;
+    use crate::acp::checkpoint;
+    use crate::acp::reduce::{self, AgentSession, Command, Input};
+    use crate::server::core::Core;
+    use crate::server::core::agents::Agent;
+    use crate::server::core::sessions::Session;
+    use crate::server::core::tests::core_as;
     use crate::server::dir::tests::TempDir;
+    use crate::server::event_loop::Loop;
+    use crate::server::platform::listen::Identity;
+    use crate::server::platform;
 
     fn is_digits(text: &str) -> bool {
         parse(format!("{text}\n").as_bytes()).as_deref() == Some(text)
@@ -292,6 +326,70 @@ mod tests {
             assert_ne!(kept(&temp.0, Checked::Yes).unwrap(), "00000000");
             assert_eq!(fs::read_to_string(elsewhere.join("known")).unwrap(), "00000000\n");
         }
+    }
+
+    /// `process R8`: the core's loop looks for the program only for a start.
+    /// A session that is as busy as it gets has none looked for, and a clear
+    /// that waits for its turn's end has one, whatever the agent says until
+    /// then.
+    #[test]
+    fn a_busy_session_never_has_its_program_looked_for() {
+        const SESSION: SessionId = 3;
+        let temp = TempDir::new("mcp-looks");
+        let mut acp = AgentSession::new("/w".into(), "test".into(), platform::DIRECTORY_STYLE);
+        acp.set_tools(true);
+        reduce::greeted(&mut acp, json!({"protocolVersion": 1}), Instant::now());
+        reduce::step(&mut acp, Input::Stdout(answer(2, json!({"sessionId": "s1"})).as_bytes()), Instant::now());
+        let held = HeldSession {
+            session: SESSION,
+            pid: 42,
+            cols: 0,
+            rows: 0,
+            exit: None,
+            meta: SessionMeta { cwd: Some("/w".into()), ..SessionMeta::default() }.to_value(),
+            truncated: false,
+            mode: SpawnMode::Pipes,
+        };
+        let (mut session, _) = Session::adopted(7, held, Instant::now()).unwrap();
+        let agent = session.agent().unwrap();
+        *agent = Agent::adopting();
+        agent.checkpoint_read(&checkpoint::encode(&acp).unwrap().bytes);
+        let mut core = core_as(&temp, Identity::own());
+        core.offer = Offer::open(Path::new("/run/core.sock"), Some((&temp.0, Checked::Yes)));
+        core.sessions.insert(SESSION, session);
+        core.agent_adopted(SESSION, false, b"");
+
+        let busy = |core: &mut Core<Loop>| {
+            for n in 0..200 {
+                let update = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("{n} ")}});
+                let line = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": update}});
+                core.agent_step(SESSION, Input::Stdout(format!("{line}\n").as_bytes()));
+            }
+            core.agent_step(SESSION, Input::Tick);
+        };
+        core.agent_step(SESSION, Input::Command(Command::prompt("go")));
+        busy(&mut core);
+        core.agent_step(SESSION, Input::Stdout(answer(3, json!({"stopReason": "end_turn"})).as_bytes()));
+        core.agent_step(SESSION, Input::Command(Command::prompt("go on")));
+        assert_eq!(core.offer.looks, 0);
+
+        let start = |core: &Core<Loop>| {
+            let acp = core.sessions[&SESSION].agent_ref().and_then(|agent| agent.acp()).unwrap();
+            acp.tools().now().is_some()
+        };
+        assert_eq!(core.agent_step(SESSION, Input::Command(Command::Clear)), Some(Ok(())));
+        busy(&mut core);
+        core.agent_step(SESSION, Input::Stdout(answer(4, json!({"stopReason": "cancelled"})).as_bytes()));
+        assert!(!start(&core), "its session/new is out");
+        core.agent_step(SESSION, Input::Stdout(answer(5, json!({"sessionId": "s2"})).as_bytes()));
+        assert!(start(&core), "it named the server");
+        busy(&mut core);
+        assert_eq!(core.offer.looks, 1);
+    }
+
+    /// The agent's answer `result` to request `id`, as a line.
+    fn answer(id: u64, result: Value) -> String {
+        format!("{}\n", json!({"jsonrpc": "2.0", "id": id, "result": result}))
     }
 
     /// A start names no server once the program is gone, and does again

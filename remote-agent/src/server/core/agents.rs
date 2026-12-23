@@ -1599,9 +1599,16 @@ impl<L: EventLoop> Core<L> {
         acp.others = others;
         acp.quota_offered = quota_offered;
         // What a start this step writes names (`agents-mcp-server`, decision
-        // 4), its token used once: a step that writes none leaves it.
-        if acp.tools().is_on() {
-            acp.tool_supply = self.offer.supply(now);
+        // 4), its token used once. Giving it looks at the disk, so only a
+        // step that may write one has it, and it is kept while the next
+        // still may (a clear waiting for its turn's end): one look a start,
+        // however much the agent says.
+        if acp.tools().is_on() && acp.may_start(&input) {
+            if acp.tool_supply.is_none() {
+                acp.tool_supply = self.offer.supply(now);
+            }
+        } else {
+            acp.tool_supply = None;
         }
         let logging_in = acp.logging_in();
         // A step that only carries the total the ledger already has is never

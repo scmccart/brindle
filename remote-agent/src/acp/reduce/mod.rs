@@ -502,8 +502,9 @@ pub struct AgentSession {
     /// gave, and the last calls. Checkpointed.
     pub(super) tools: Tools,
     /// What a start written by the next step may name (decision 3), its
-    /// token fresh: set by the core's shell before each step, none where
-    /// the server can't be offered. Never checkpointed.
+    /// token fresh: set by the core's shell before a step that may write one
+    /// ([`Self::may_start`]), none where the server can't be offered. Never
+    /// checkpointed.
     pub tool_supply: Option<ToolSupply>,
 }
 

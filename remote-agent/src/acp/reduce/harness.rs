@@ -147,7 +147,15 @@ impl Agent {
     }
 
     fn step_once(&mut self, input: Input<'_>) -> Output {
+        let may_start = self.s.may_start(&input);
         let out = run(&mut self.s, input, self.now, self.event_limit);
+        // The shell gives a step what its start names only when it may write
+        // one (`agents-mcp-server`, decision 4).
+        for line in out.stdin.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
+            let line: Value = serde_json::from_slice(line).expect("a JSON line");
+            let starts = matches!(line["method"].as_str(), Some("session/new" | "session/load" | "session/resume"));
+            assert!(may_start || !starts, "a start nobody expected: {line}");
+        }
         for event in &out.events {
             assert_eq!(Event::from_value(&event.to_value()).as_ref(), Ok(event));
             self.client
