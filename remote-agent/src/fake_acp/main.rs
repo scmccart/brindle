@@ -40,15 +40,15 @@ mod script;
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::ExitCode;
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use brindle_remote_protocol::serde_json::Value;
 
-use script::{Received, Step};
+use script::{McpServer, Received, Step};
 
 /// How often a `wait-file` looks for its file.
 const GATE_POLL: Duration = Duration::from_millis(10);
@@ -61,6 +61,10 @@ enum Fault {
     /// A `respond` or `respond-error` when every `expect` so far matched a
     /// notification, which has no `id` to answer.
     NoId { method: String },
+    /// An `mcp-call` before any conversation gave the agent an MCP server.
+    NoServer { tool: String },
+    /// The MCP server's output ended before the answer to a call came.
+    McpClosed { tool: String },
     /// A read or write failed; `what` names it.
     Io { what: String, error: io::Error },
 }
@@ -79,8 +83,97 @@ impl std::fmt::Display for Fault {
             Self::NoId { method } => {
                 write!(f, "the {method} it answers is a notification, with no id")
             }
+            Self::NoServer { tool } => write!(
+                f,
+                "mcp-call {tool} comes before a session/new, session/load or session/resume that gave an MCP server"
+            ),
+            Self::McpClosed { tool } => {
+                write!(f, "the MCP server ended before it answered {tool}")
+            }
             Self::Io { what, error } => write!(f, "{what}: {error}"),
         }
+    }
+}
+
+/// An MCP server the agent started from what a conversation gave it, and
+/// the agent's end of its pipes. Ended with the agent.
+struct McpClient {
+    server: McpServer,
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    /// The id of the next call; 0 was the handshake's.
+    next: u64,
+}
+
+impl McpClient {
+    /// Starts `server` as an agent does, and initializes it.
+    fn start(server: &McpServer) -> Result<Self, Fault> {
+        let mut command = Command::new(&server.command);
+        command
+            .args(&server.args)
+            .envs(server.env.iter().cloned())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let what = format!("starting the MCP server {}", server.command);
+        let mut child = command.spawn().map_err(Fault::io(what.clone()))?;
+        let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+            return Err(Fault::Io {
+                what,
+                error: io::Error::other("no pipes"),
+            });
+        };
+        let mut client = Self {
+            server: server.clone(),
+            child,
+            input,
+            output: BufReader::new(output),
+            next: 1,
+        };
+        client.say(&script::mcp_initialize_line())?;
+        client.answer_to(0, "initialize")?;
+        client.say(&script::mcp_initialized_line())?;
+        Ok(client)
+    }
+
+    fn say(&mut self, line: &str) -> Result<(), Fault> {
+        write_text(&mut self.input, line)
+    }
+
+    /// Reads until the answer to request `id`, which it gives whole.
+    fn answer_to(&mut self, id: u64, tool: &str) -> Result<String, Fault> {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let read = self
+                .output
+                .read_line(&mut line)
+                .map_err(Fault::io("reading the MCP server"))?;
+            if read == 0 {
+                return Err(Fault::McpClosed {
+                    tool: tool.to_owned(),
+                });
+            }
+            if script::mcp_answers(&line, id) {
+                return Ok(line.trim_end().to_owned());
+            }
+        }
+    }
+
+    /// Calls `tool` and waits for its answer.
+    fn call(&mut self, tool: &str, arguments: &Value) -> Result<String, Fault> {
+        let id = self.next;
+        self.next += 1;
+        self.say(&script::mcp_call_line(id, tool, arguments))?;
+        self.answer_to(id, tool)
+    }
+}
+
+impl Drop for McpClient {
+    fn drop(&mut self) {
+        self.child.kill().ok();
+        self.child.wait().ok();
     }
 }
 
@@ -184,6 +277,11 @@ fn play(steps: &[Step]) -> Result<End, Fault> {
     let mut kept: VecDeque<(Vec<u8>, Received)> = VecDeque::new();
     let mut line = Vec::new();
     let mut pacing = Pacing::Off;
+    // The MCP server the last conversation opened gave, the one started
+    // from it, and where its answers are recorded.
+    let mut server: Option<McpServer> = None;
+    let mut mcp: Option<McpClient> = None;
+    let mut mcp_record: Option<File> = None;
     let mut at = 0;
     while let Some(step) = steps.get(at) {
         at += 1;
@@ -217,7 +315,11 @@ fn play(steps: &[Step]) -> Result<End, Fault> {
                     kept: &mut kept,
                     keep: false,
                 };
-                let id = expect(reading, method, wanted, records)?;
+                let received = expect(reading, method, wanted, records)?;
+                let id = received.id;
+                if received.server.is_some() {
+                    server = received.server;
+                }
                 // A notification leaves the request a response answers.
                 if id.is_some() || last.is_none() {
                     last = Some(Last {
@@ -240,7 +342,11 @@ fn play(steps: &[Step]) -> Result<End, Fault> {
                     keep: true,
                 };
                 let what = format!("{method} in {session}");
-                let id = expect(reading, &what, wanted, records)?;
+                let received = expect(reading, &what, wanted, records)?;
+                let id = received.id;
+                if received.server.is_some() {
+                    server = received.server;
+                }
                 if id.is_some() || last.is_none() {
                     last = Some(Last {
                         method: method.clone(),
@@ -316,6 +422,21 @@ fn play(steps: &[Step]) -> Result<End, Fault> {
                 write_text(&mut output, &text)?;
             }
             Step::RecordEnv { path } => record_env(path)?,
+            Step::RecordMcp { path } => mcp_record = Some(appending(path)?),
+            Step::McpCall { tool, arguments } => {
+                let Some(named) = server.as_ref() else {
+                    return Err(Fault::NoServer { tool: tool.clone() });
+                };
+                // A new conversation's server is another process.
+                let client = match mcp.take() {
+                    Some(client) if client.server == *named => client,
+                    Some(_) | None => McpClient::start(named)?,
+                };
+                let answer = mcp.insert(client).call(tool, arguments)?;
+                if let Some(file) = mcp_record.as_mut() {
+                    writeln!(file, "{answer}").map_err(Fault::io("writing the MCP answers"))?;
+                }
+            }
             Step::Stderr { text } => {
                 let mut error = io::stderr().lock();
                 writeln!(error, "{text}")
@@ -360,7 +481,7 @@ fn expect(
     method: &str,
     wanted: impl Fn(&Received) -> bool,
     records: Records<'_>,
-) -> Result<Option<Value>, Fault> {
+) -> Result<Received, Fault> {
     let Reading {
         input,
         line,
@@ -415,7 +536,7 @@ fn expect(
         file.write_all(summary.as_bytes())
             .map_err(Fault::io("writing the record of prompts"))?;
     }
-    Ok(received.id)
+    Ok(received)
 }
 
 /// The files an `expect` appends to: the message it matched (`record`'s),

@@ -50,7 +50,7 @@ Tasks marked *after the check* wait for task 1.3. The others don't depend on its
 
 ## 6. End to end, docs, and the last check
 
-- [ ] 6.1 Let `brindle-fake-acp-agent` start the MCP server it is given and call it from a script; verify with its parser's tests, and document it in `docs/reference/e2e.md`
+- [x] 6.1 Let `brindle-fake-acp-agent` start the MCP server it is given and call it from a script; verify with its parser's tests, and document it in `docs/reference/e2e.md`
 - [ ] 6.2 Add the e2e case `agent-send-files`, local and on a remote: the fake agent sends two files, the rows show, and a local row's press gives its path to a recording `BRINDLE_FOLDER_OPENER`; verify it passes under `scripts/with-xvfb` and in CI's remote job
 - [ ] 6.3 Document the tool (the README's paragraph on `send_files` has only what a look and the token may do so far), the setting, the approval and the agents it is for, that Copilot doesn't use the tool, what an agent can send and what it learns, commands that cross into WSL or a container, reloads, and `BRINDLE_FOLDER_OPENER` in the README, the default config, and `docs/code-map.md`, and record the role's memory in the change folder; verify each name matches the code
 - [ ] 6.4 Update the C4 container and component diagrams with the new process; verify they render
