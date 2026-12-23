@@ -26,6 +26,11 @@
 //! item; space continues a typeahead search instead while one is under way.
 //! Tab does nothing (the menu lists no focus stops).
 //!
+//! Brindle addition (G40): `MenuItem::indent`, a nested item's label
+//! starting further in for each level, which a conversation menu uses for a
+//! subagent started by another (OpenSpec change `agents-breadcrumb-menus`,
+//! design decision 2, "Nested rows are indented").
+//!
 //! Pointer, as Radix's menu with the [`Select`] threshold: moving over an
 //! enabled item highlights it, and over anything else in the menu (a
 //! disabled item, a separator, the padding) or out of it clears the
@@ -95,6 +100,24 @@ pub struct MenuItem {
     /// Muted words at the item's end in a shortcut's place and look (a
     /// choice's `Recommended`; Brindle addition G21).
     pub mark: Option<SharedString>,
+    /// How deep the item sits under the one above it: the label starts
+    /// [`INDENT_STEP`] further in for each level, at most [`MAX_INDENT`]
+    /// levels (Brindle addition G40).
+    pub indent: usize,
+}
+
+/// How far each level of a nested item's indent moves its label in, in rems
+/// (`pl-2` plus this for each level).
+pub const INDENT_STEP: f32 = 0.75;
+
+/// The deepest indent that is drawn: a deeper item sits as the last level
+/// does, so a long chain keeps room for its names.
+pub const MAX_INDENT: usize = 6;
+
+/// The left padding, in rems, of an item `indent` levels deep: the item's
+/// own `pl-2` and a step for each level up to [`MAX_INDENT`].
+pub fn indent_padding(indent: usize) -> f32 {
+    0.5 + INDENT_STEP * indent.min(MAX_INDENT) as f32
 }
 
 impl MenuItem {
@@ -109,7 +132,16 @@ impl MenuItem {
             disabled: false,
             checked: None,
             mark: None,
+            indent: 0,
         }
+    }
+
+    /// Nests the item `depth` levels under the one above it (Brindle
+    /// addition G40): a conversation menu's subagents sit under the subagent
+    /// that started them.
+    pub fn indent(mut self, depth: usize) -> Self {
+        self.indent = depth;
+        self
     }
 
     /// Muted words at the item's end, where `DropdownMenuShortcut` sits and
@@ -691,6 +723,9 @@ fn item_row(item: &MenuItem, highlighted: bool, position: Option<SetPosition>, s
         .gap_2()
         .px_2()
         .py_1p5()
+        // A nested item's label starts further in (G40), by each level up
+        // to the deepest drawn.
+        .when(item.indent > 0, |d| d.pl(rems(indent_padding(item.indent))))
         .rounded(style.item_radius)
         .text_size(style.text_size)
         .whitespace_nowrap()
@@ -885,6 +920,17 @@ mod tests {
     use super::*;
     use gpui::{point, size};
     use std::time::Duration;
+
+    /// G40: each level moves an item's text in a step, up to the deepest
+    /// level drawn; a deeper item sits as that one does.
+    #[test]
+    fn an_indented_item_starts_a_step_further_in_per_level_to_the_deepest() {
+        assert_eq!(MenuItem::new("a").indent, 0);
+        assert_eq!(MenuItem::new("a").indent(2).indent, 2);
+        assert!(indent_padding(1) > indent_padding(0));
+        assert_eq!(indent_padding(2) - indent_padding(1), INDENT_STEP);
+        assert_eq!(indent_padding(MAX_INDENT), indent_padding(MAX_INDENT + 40));
+    }
 
     /// Brindle's tab menu, with Move Tab Left disabled (the first tab).
     fn tab_menu() -> Vec<MenuEntry> {

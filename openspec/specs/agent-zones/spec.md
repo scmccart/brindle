@@ -413,7 +413,7 @@ An agent zone's title SHALL be its conversation's title once the agent has given
 - **THEN** the tab's title stays `Build`, and the zone's own title is `Hello.txt file creation`
 
 ### Requirement: Agent zone status
-An agent zone SHALL hold its session's activity as a status: `working` (starting, logging in, a turn or the agent's own turn running), `blocked` (a permission or a question waiting), `done` (a turn ended normally, the agent's own included), `error` (a turn ended for a refusal or a limit, or failed; the agent needs a login, failed or exited) or `idle` (a cancelled or stopped turn included). The zone header's and tab's dots SHALL show it as a program status record's state.
+An agent zone SHALL hold its session's activity as a status: `working` (starting, logging in, a turn or the agent's own turn running), `blocked` (a permission, a subagent's included, or a question waiting), `done` (a turn ended normally, the agent's own included), `error` (a turn ended for a refusal or a limit, or failed; the agent needs a login, failed or exited) or `idle` (a cancelled or stopped turn included). The zone header's and tab's dots SHALL show it as a program status record's state.
 
 #### Scenario: Blocked in a background tab
 - **WHEN** an agent in a background tab asks permission
@@ -422,6 +422,10 @@ An agent zone SHALL hold its session's activity as a status: `working` (starting
 #### Scenario: A question in a background tab
 - **WHEN** an agent in a background tab asks a question
 - **THEN** that tab shows the yellow status dot
+
+#### Scenario: A subagent asks in a background tab
+- **WHEN** the turn of an agent in a background tab has ended, and its subagent `Explore` asks permission
+- **THEN** that tab shows the yellow status dot, and a notification names `Explore` and what it asks
 
 #### Scenario: Refusal is an error
 - **WHEN** an agent ends a turn with the stop reason `refusal`
@@ -1494,7 +1498,7 @@ A pointer press of any button in an agent zone on anything that doesn't take foc
 - **THEN** the agent receives `Reject`
 
 ### Requirement: A focused permission button is in view
-When keyboard focus moves with tab or shift-tab onto a button of a pending permission row that isn't wholly in view, the conversation SHALL scroll the least distance that shows the row, its top when the row is taller than the view. When a permission button has focus and the user scrolls its row wholly out of view, focus SHALL go back to the prompt input.
+When keyboard focus moves with tab or shift-tab onto a button of a pending permission row that isn't wholly in view, a subagent's in the main conversation included, the conversation SHALL scroll the least distance that shows the row, its top when the row is taller than the view. When a permission button has focus and the user scrolls its row wholly out of view, focus SHALL go back to the prompt input.
 
 #### Scenario: Tab to a request below the view
 - **WHEN** the user has scrolled up, a permission request arrives below the view, and the user presses tab in the prompt input
@@ -1507,6 +1511,10 @@ When keyboard focus moves with tab or shift-tab onto a button of a pending permi
 #### Scenario: Scrolled away from a focused button
 - **WHEN** a permission row's button has focus and the user scrolls the row out of view with the wheel
 - **THEN** the prompt input has focus, and the request stays pending
+
+#### Scenario: More subagents' requests than fit
+- **WHEN** nine subagents' requests wait in the main conversation, which shows its end, and the user presses tab in the prompt input
+- **THEN** the oldest request's row is wholly in view with its first button focused
 
 ### Requirement: Attachments in the prompt input
 An agent zone SHALL show the attachments waiting to go with the next prompt as a row of items above the prompt input's text, each with its kind, its name and, for text, its size. Sending the prompt SHALL send them with it and clear them once the server accepts it, and one attached after the send started SHALL stay for the next prompt; a refused prompt SHALL keep its attachments with its text. Blank text SHALL NOT be sent, with attachments or without. The items SHALL NOT be keyboard stops.
@@ -2494,11 +2502,11 @@ An agent started in a directory chosen in the directory palette that is no longe
 - **THEN** the alert says `a8`, and not `dev@A8:2222`
 
 ### Requirement: An agent zone shows its directory
-An agent zone SHALL show the directory its agent works in, from its first frame and in every phase. A breadcrumb in a row of the dock above the prompt input SHALL show it as its first item, and the prompt input SHALL NOT show it. The home directory SHALL be written `~`. A path longer than 40 characters SHALL keep only its last two components after `…/`. A remote host SHALL be named first. The full path SHALL be the label's tooltip.
+An agent zone SHALL show the directory its agent works in, from its first frame and in every phase. The breadcrumb above the prompt input SHALL show it as its first item, and the prompt input SHALL NOT show it. The home directory SHALL be written `~`. A path longer than 40 characters SHALL keep only its last two components after `…/`. A remote host SHALL be named first. The full path SHALL be the label's tooltip.
 
 #### Scenario: A local directory
 - **WHEN** the user opens a Claude zone in `/home/u/src/api`, which isn't in a git repository
-- **THEN** the breadcrumb directly above the prompt input reads `~/src/api` as its only item, its tooltip reads `/home/u/src/api`, and the prompt input's bottom row holds no directory
+- **THEN** the breadcrumb directly above the prompt input reads `~/src/api` and `Main conversation`, the directory's tooltip reads `/home/u/src/api`, and the prompt input's bottom row holds no directory
 
 #### Scenario: A remote, long directory
 - **WHEN** the user opens `A8 Claude` in `/srv/projects/customer-portal/services/billing-api`
@@ -2914,35 +2922,16 @@ A tool call's, a relayed text's or a compaction's sheet SHALL open scrolled to i
 - **WHEN** the user opens a running `execute` call's sheet and its command prints more lines than the sheet holds
 - **THEN** the sheet still shows the output's first lines, and its scroll button
 
-### Requirement: The directory is the breadcrumb's current item
-While the zone shows its main conversation, the directory SHALL be the breadcrumb's current page: in the foreground colour, not a link, with no separator after it. The breadcrumb's row SHALL be present in every phase, directly above the git row when that shows, else directly above the prompt input when it shows, and below the plans, the alert and the login row when they show, and SHALL NOT scroll with the conversation.
-
-#### Scenario: The only item
-- **WHEN** an agent zone shows its main conversation
-- **THEN** the breadcrumb holds one item, the directory, drawn as the current page, with no separator and nothing to press
-
-#### Scenario: Below a suggestion
-- **WHEN** the agent predicts a prompt, in a directory that isn't in a git repository
-- **THEN** the breadcrumb's row is directly above the prompt input, which shows the prediction
-
-#### Scenario: Above the git row
-- **WHEN** the agent predicts a prompt and the zone's directory is in a repository on `main`
-- **THEN** the dock's rows read, from the top, the breadcrumb's row, the git row and the prompt input
-
-#### Scenario: A long conversation
-- **WHEN** the conversation is scrolled up by several pages
-- **THEN** the breadcrumb and the git row are still above the prompt input, in the same place
-
 ### Requirement: The breadcrumb keeps the conversation's end in view
-In a zone too narrow for the crumb, its text SHALL stay on one line and end in an ellipsis inside the row. When the breadcrumb's row or the git row changes height, appears or goes, a conversation following its end SHALL stay at its end, and one scrolled away SHALL keep the items it shows.
+When the dock's line changes height, a conversation following its end SHALL stay at its end, and one scrolled away SHALL keep the items it shows.
 
 #### Scenario: Narrowed while following the end
-- **WHEN** the conversation is at its end and the zone is narrowed until the crumb's label no longer fits
-- **THEN** the breadcrumb's row is still one line, the crumb ends inside it, and the conversation's last item is still fully in view above the dock
+- **WHEN** the conversation is at its end and the zone is narrowed until the dock's line no longer fits whole
+- **THEN** the line is still one line, and the conversation's last item is still fully in view above the dock
 
 #### Scenario: The git row appears while following the end
 - **WHEN** the conversation is at its end and the zone's first git read is answered with a repository on `main`
-- **THEN** the git row shows, and the conversation's last item is still fully in view above the dock
+- **THEN** the git badges show on the dock's line, and the conversation's last item is still fully in view above the dock
 
 ### Requirement: Starting a new conversation with /clear
 `/clear` SHALL ask the terminal server to start a new conversation with the zone's running agent, and the zone SHALL then show only the new conversation, with the same profile, directory and agent process, and the old session's option values. Until the new conversation is ready the zone SHALL show the old one and say a new one is starting, and prompts sent meanwhile SHALL go to the new conversation.
@@ -3565,34 +3554,12 @@ Choosing `Rename…` SHALL ask for the conversation's title in the `Rename conve
 - **WHEN** the user renames an archived conversation from its menu, and the agent refuses because it is archived
 - **THEN** the notice line says an archived conversation can't be renamed, and the palette stays open
 
-### Requirement: The breadcrumb names the shown subagent
-While the zone shows a subagent's conversation, the directory SHALL be a link back to the main conversation, followed by the shown subagent's ancestors as links and the shown subagent as the current page. Past three items, the items between the directory and the shown subagent's parent SHALL be one ellipsis item.
-
-#### Scenario: A subagent shown
-- **WHEN** the zone in `~/src/api` shows subagent `code-reviewer`'s conversation
-- **THEN** the breadcrumb reads `api › code-reviewer`, `api` a link and `code-reviewer` the current page, and pressing `api` shows the main conversation
-
-#### Scenario: Deep
-- **WHEN** the zone shows subagent `c`, whose parent is `b`, whose parent is `a`, started by the main conversation
-- **THEN** the breadcrumb reads the directory, an ellipsis, `b` and `c`
-
-### Requirement: Showing a subagent's conversation
-An agent zone SHALL show one conversation at a time, the main one or a subagent's, drawn as the main conversation is. The main conversation SHALL keep its scroll position while a subagent's shows, and a subagent's SHALL open at its end. What a zone shows SHALL be its own choice, not the session's. When a shown subagent's record goes, or its log is gone, the zone SHALL show the main conversation, saying so for a gone log.
-
-#### Scenario: Opened and back
-- **WHEN** the user scrolls the main conversation up, opens subagent `Explore`, scrolls to its end and goes back to the main conversation
-- **THEN** the main conversation is at the place the user left it, and opening `Explore` again shows its end
-
-#### Scenario: Taken over
-- **WHEN** one Brindle's zone shows subagent `Explore` and another Brindle takes the session over
-- **THEN** the other Brindle's zone shows the main conversation until it chooses `Explore`
-
 ### Requirement: No prompt input in a subagent's conversation
 While a zone shows a subagent's conversation, the prompt input SHALL be hidden, the predicted prompt with it, and focus SHALL go to the conversation. A permission request in the shown subagent's conversation SHALL be answered there as in the main conversation.
 
 #### Scenario: Hidden
 - **WHEN** the zone shows subagent `Explore`'s conversation
-- **THEN** no prompt input shows, the git row is the dock's last row when it shows and the breadcrumb's row otherwise, and the conversation has focus
+- **THEN** no prompt input shows, the dock's one line is its last row, and the conversation has focus
 
 #### Scenario: No predicted prompt
 - **WHEN** the agent predicted the prompt `Run the tests` and the zone shows subagent `Explore`'s conversation
@@ -3625,41 +3592,11 @@ A press on a subagent's line linked to its subagent SHALL show the subagent's co
 - **THEN** the tool call's sheet opens
 
 ### Requirement: A subagent no call is linked to
-A subagent no call is linked to SHALL have no line in its parent's conversation, and SHALL be reached from the background-work menu and Next Subagent.
+A subagent no call is linked to SHALL have no line in its parent's conversation, and SHALL be reached from the conversation menu and Next Subagent.
 
 #### Scenario: A subagent no call is linked to
 - **WHEN** subagent `Explore` runs and no call in the main conversation is linked to it
-- **THEN** the main conversation has no line for it, and the background-work menu lists it
-
-### Requirement: The background-work menu
-While the session holds a subagent or a background task other than the agent's own turn, the breadcrumb's row SHALL end in a dropdown listing, under `Conversations`, the main conversation and each subagent in start order with its state, the shown one checked; under `Background tasks`, each task with its state and kind. Choosing a conversation SHALL show it; a task, open its sheet. Its button SHALL say what runs.
-
-#### Scenario: Two subagents running
-- **WHEN** the session has subagents `Explore` and `Plan`, both running, and the main conversation is shown
-- **THEN** the button reads `2 subagents running`, and its menu lists `Main conversation` checked, `Explore` and `Plan`
-
-#### Scenario: A task
-- **WHEN** the session has one running shell task `ping` and no subagent
-- **THEN** the button reads `1 task running`, and choosing `ping` opens its sheet
-
-#### Scenario: Nothing in the background
-- **WHEN** the session has never had a subagent or a background task
-- **THEN** the breadcrumb's row holds no dropdown
-
-### Requirement: Attention crosses conversations
-When a conversation that isn't shown, the main one or a subagent's, holds a pending permission request, the background-work menu's row for it SHALL say `Waiting for approval`, the dropdown's button SHALL lead with the count of such conversations, and the conversation's breadcrumb item, when the trail shows one, SHALL carry a destructive badge reading `waiting`.
-
-#### Scenario: An ancestor waits
-- **WHEN** subagent `b`, started by subagent `a`, is shown, and `a` asks permission
-- **THEN** the breadcrumb's `a` item carries a destructive badge `waiting`, and `b`'s doesn't
-
-#### Scenario: A subagent waits while main is shown
-- **WHEN** the main conversation is shown and subagent `Explore` asks permission
-- **THEN** the button reads `1 waiting for approval`, and `Explore`'s row says `Waiting for approval`
-
-#### Scenario: Main waits while a subagent is shown
-- **WHEN** subagent `Explore` is shown and the main conversation asks permission
-- **THEN** the button reads `1 waiting for approval`, and the `Main conversation` row says `Waiting for approval`
+- **THEN** the main conversation has no line for it, and the conversation menu lists it
 
 ### Requirement: A backgrounded command's line
 A tool line whose call was backgrounded SHALL show the running state and the description `in background` while its task runs (`paused` while it is paused), and once the task ends SHALL show the call's own status, saying `failed` or `stopped` when the task did. A press on the line SHALL open the call's sheet when the call has something to show, and otherwise the task's own sheet once the task is known, so the task's `Stop` is reachable before the call has any output.
@@ -3677,7 +3614,7 @@ A tool line whose call was backgrounded SHALL show the running state and the des
 - **THEN** the line shows the call's status and `stopped`
 
 ### Requirement: A background task's sheet
-Opening a task with a tool call SHALL show the conversation the call is in and open that call's sheet; opening a task without one SHALL open a sheet with its name, kind, state, description, summary and output file. Both sheets SHALL end in a `Stop` button while the task runs or is paused and can be stopped, which asks the server to stop it; a refusal SHALL show on the zone's notice line.
+Opening a task SHALL show the conversation that owns it. With a tool call it SHALL open that call's sheet; without one, a sheet with its name, kind, state, description, summary and output file. Both sheets SHALL end in a `Stop` button while the task runs or is paused and can be stopped, which asks the server to stop it; a refusal SHALL show on the zone's notice line.
 
 #### Scenario: Stop
 - **WHEN** the user opens running task `ping`'s sheet and presses `Stop`
@@ -3716,11 +3653,11 @@ Next Subagent and Previous Subagent SHALL step through the subagents in the orde
 - **THEN** the zone shows `a`, then `b`, and then still `b`
 
 ### Requirement: The dump names the shown conversation and the background work
-The zone's dump SHALL say which conversation is shown while the session holds a subagent, list each subagent, background task and the goal with their facts, and the background-work menu's trigger and items while the menu shows, then print the shown conversation's entries. A session with no subagent, task or goal SHALL add none of these lines.
+The zone's dump SHALL say which conversation is shown while the session holds a subagent, list each subagent, background task and the goal with their facts, each subagent's request the main conversation shows, and the items of the breadcrumb's two menus, open or not, then print the shown conversation's entries. A session with no subagent, task or goal SHALL add none of these lines.
 
 #### Scenario: No background work
 - **WHEN** the session has never had a subagent, a background task or a goal, and the dump is taken
-- **THEN** it holds no `--- shown`, `--- child`, `--- task`, `--- goal` or `--- background` line
+- **THEN** it holds no `--- shown`, `--- child`, `--- task`, `--- goal`, `--- line` or `--- menu-item` line
 
 #### Scenario: A subagent shown
 - **WHEN** the zone shows subagent 1, `Explore`, running, and the dump is taken
@@ -4388,11 +4325,11 @@ An Antigravity zone SHALL ask its host for fresh limits when it is shown and whe
 - **THEN** the zone asks nothing
 
 ### Requirement: An agent zone shows its repository's state
-When an agent zone's directory is in a git repository, the zone's git row SHALL show, in order: the repository's top-level directory name, unless the zone's directory is that top level; the branch, or `detached` and the short commit; the linked worktree's name when it is one; commits ahead and behind the upstream when nonzero; lines added and removed against `HEAD` when nonzero; and a changed-files mark with its count when any file changed, each changed file counted once.
+When an agent zone's directory is in a git repository, the dock's line SHALL end in the git row, in order: the repository's name, unless the zone is at its top level; the branch, or `detached` and the short commit; the linked worktree's name when it is one; commits ahead and behind the upstream when nonzero; lines added and removed against `HEAD` when nonzero; and a changed-files mark with its count when any file changed, each changed file counted once.
 
 #### Scenario: A branch with work
 - **WHEN** an agent zone works in `~/src/api` on branch `main`, 2 commits ahead of its upstream, with 5 changed files adding 120 lines and removing 34
-- **THEN** the breadcrumb's row reads `~/src/api`, and the git row below it reads `main`, `↑2`, `+120 −34` and `● 5`, with no repository name since the breadcrumb ends with it
+- **THEN** the breadcrumb starts with `~/src/api`, and the git row on the same line reads `main`, `↑2`, `+120 −34` and `● 5`, with no repository name since the directory ends with it
 
 #### Scenario: A subdirectory
 - **WHEN** an agent zone works in `~/src/brindle/remote-agent`, in the repository whose top level is `~/src/brindle`, on branch `main`, 2 ahead, with 5 changed files adding 40 lines and removing 12
@@ -4414,33 +4351,15 @@ When an agent zone's directory is in a git repository, the zone's git row SHALL 
 - **WHEN** the zone works in `~/wt/feature-x/src`, inside linked worktree `feature-x` on branch `fix`
 - **THEN** the git row shows `feature-x`, `fix` and `wt feature-x`, the name being the worktree's top-level directory
 
-### Requirement: The git row's place
-The git row SHALL be a dock row of its own, directly below the breadcrumb's row and directly above the prompt input, and SHALL NOT scroll with the conversation. It SHALL be the same whichever conversation the zone shows, since it describes the zone's directory; while no prompt input shows, it SHALL be the dock's last row. While it shows nothing it SHALL take no height.
-
-#### Scenario: Below the breadcrumb
-- **WHEN** an agent zone in a repository on `main` shows its main conversation
-- **THEN** the dock's rows read, from the top, the breadcrumb's row, the git row and the prompt input
-
-#### Scenario: A subagent shown
-- **WHEN** the zone shows subagent `Explore`'s conversation
-- **THEN** the breadcrumb's row reads `api › Explore`, the git row below it shows `main` as before, and the git row is the dock's last row
-
-### Requirement: The git row stays one line
-In a zone too narrow for the git row, the row SHALL stay one line, cut from its end: the changed-files mark goes first, then the lines, the ahead and behind counts, the worktree and the repository's name, and only then SHALL the branch's text end in an ellipsis. The hover card SHALL still hold every detail.
-
-#### Scenario: Narrow zone
-- **WHEN** the zone is narrowed until the git row doesn't fit
-- **THEN** the row stays one line, dropping the changed-files mark, the counts and then the repository's name before it cuts the branch's name
-
 ### Requirement: The repository's details
-Hovering the git row, or focusing it with the keyboard, SHALL open a hover card naming the repository's top-level path, the branch and commit, the upstream (or that it is gone), the worktree's and the main worktree's paths, the staged, unstaged, untracked and conflicted counts, the lines added and removed, how long ago the state was read, and whether untracked files weren't counted. The row SHALL be one keyboard stop, after the breadcrumb's row and before the prompt input.
+Hovering the git row, or focusing it with the keyboard, SHALL open a hover card naming the repository's top-level path, the branch and commit, the upstream (or that it is gone), the worktree's and the main worktree's paths, the staged, unstaged, untracked and conflicted counts, the lines added and removed, how long ago the state was read, and whether untracked files weren't counted. The row SHALL be one keyboard stop, after the breadcrumb's buttons.
 
 #### Scenario: Details
 - **WHEN** the user hovers the git row of a zone on branch `main` tracking `origin/main`, with 1 staged, 2 unstaged and 1 untracked file, read 12 s ago
 - **THEN** a hover card shows the repository's top-level path, branch `main`, the commit, `origin/main`, staged 1, unstaged 2, untracked 1, conflicted 0, and "read 12 s ago"
 
 #### Scenario: Keyboard
-- **WHEN** focus moves with tab from the breadcrumb's row to the git row
+- **WHEN** focus moves with tab from the breadcrumb to the git row
 - **THEN** the hover card opens, and a screen reader reads the repository's name when the row shows it, the branch, the ahead and behind counts and the changed-files count
 
 ### Requirement: When an agent zone's repository state is read
@@ -4467,7 +4386,7 @@ The git row SHALL be absent for a directory that isn't in a repository, for a ho
 
 #### Scenario: No repository
 - **WHEN** an agent zone works in `/tmp`
-- **THEN** no git row shows, and the breadcrumb's row is directly above the prompt input
+- **THEN** the dock's line holds the breadcrumb alone, directly above the prompt input
 
 #### Scenario: No git on the host
 - **WHEN** an agent zone on `A8` works in `/srv/app` and `A8` has no `git`
@@ -4930,3 +4849,133 @@ While no turn runs, the agent is ready, nothing is queued, being sent, or held, 
 #### Scenario: While a turn runs
 - **WHEN** the session holds a prediction and a turn is working
 - **THEN** no prediction shows
+
+### Requirement: The dock's one line
+An agent zone SHALL show, on one line directly above the prompt input, or as the dock's last row when no input shows, a breadcrumb of its directory, the shown conversation, and its background tasks when it has any, followed by the git badges. The line SHALL be present in every phase, below every other dock row, SHALL NOT scroll with the conversation, and SHALL hold the directory and git badges of the zone whichever conversation shows.
+
+#### Scenario: Everything on it
+- **WHEN** a zone in `~/src/api` on `main`, with no subagents and two running tasks, shows its main conversation
+- **THEN** one line above the prompt input reads `~/src/api`, `Main conversation`, `2 tasks`, and `main`
+
+#### Scenario: A subagent shown
+- **WHEN** that zone shows subagent `Explore`'s conversation
+- **THEN** the line reads `~/src/api`, `Explore`, `2 tasks`, and `main`, and is the dock's last row
+
+### Requirement: The conversation menu
+The breadcrumb's conversation item SHALL always show, reading `Main conversation` or the shown subagent's name. While the session holds a subagent it SHALL be a button opening a menu of `Main conversation` and, under `Subagents`, each subagent below its parent, indented by depth, with its state, the shown one checked. Choosing one SHALL show it.
+
+#### Scenario: No subagents
+- **WHEN** the session has never had a subagent
+- **THEN** the item reads `Main conversation`, with no chevron and nothing to press
+
+#### Scenario: Nested
+- **WHEN** `Plan` was started by the main conversation and `Review` by `Plan`, and the user opens the menu
+- **THEN** it lists `Main conversation` checked, `Plan`, and `Review` indented under `Plan`, each subagent with its state
+
+#### Scenario: Back to main
+- **WHEN** `Explore`'s conversation is shown and the user chooses `Main conversation`
+- **THEN** the main conversation shows at the place the user left it, with the prompt input
+
+### Requirement: One state for each row of the conversation menu
+A subagent's row in the conversation menu SHALL say its state at the right of its name. A conversation that isn't shown and holds a pending permission request, the main one included, SHALL say `Waiting for approval` there in place of its state.
+
+#### Scenario: Main waits while a subagent is shown
+- **WHEN** subagent `Explore` is shown and the main conversation asks permission
+- **THEN** the menu's `Main conversation` row says `Waiting for approval`
+
+#### Scenario: A subagent waits
+- **WHEN** the main conversation is shown, subagent `Explore` runs, and subagent `Plan` asks permission
+- **THEN** `Explore`'s row ends in `running`, and `Plan`'s in `Waiting for approval` with no other state
+
+### Requirement: The waiting badge
+The breadcrumb's conversation button SHALL carry a `waiting` badge while a permission request is pending that the shown conversation doesn't show, and none otherwise.
+
+#### Scenario: A request waits elsewhere
+- **WHEN** subagent `Explore` is shown and the main conversation asks permission
+- **THEN** the conversation button shows a `waiting` badge until the request is answered
+
+#### Scenario: The main conversation is shown
+- **WHEN** the main conversation is shown and subagent `Explore` asks permission
+- **THEN** the request shows in the main conversation, and the conversation button has no badge
+
+### Requirement: The tasks menu
+While the session holds a background task other than the agent's own turn, the breadcrumb SHALL end in a button reading how many run or are paused (`1 task`, `2 tasks`), or `Tasks` when none does. Its menu SHALL list the tasks with their states under a heading per owning conversation, the main one first. Choosing a task SHALL show the conversation that owns it and open the task's sheet, which SHALL name that conversation.
+
+#### Scenario: Another conversation's task
+- **WHEN** the main conversation is shown, `Dev server` is its task and `Watch tests` is subagent `Explore`'s, and the user chooses `Watch tests`
+- **THEN** the menu listed them under `Main conversation` and `Explore`, the zone shows `Explore`'s conversation, and `Watch tests`'s sheet is open
+
+#### Scenario: A task with a tool call
+- **WHEN** subagent `Explore`'s running shell task has a tool call, and the user chooses it
+- **THEN** that call's sheet opens, saying `Shell, running, started by Explore` under its title
+
+#### Scenario: All ended
+- **WHEN** the session's only task has ended
+- **THEN** the button reads `Tasks`, and its menu lists the task as ended
+
+#### Scenario: Nothing in the background
+- **WHEN** the session has never had a background task
+- **THEN** the breadcrumb ends with the conversation item
+
+### Requirement: The dock's line in a narrow zone
+The line SHALL stay one line at any width, giving up in this order, only as far as needed: the changed-files mark, the lines, the ahead and behind counts, the worktree, the repository's name, the directory but for its last component, the word in the tasks' button, the end of the branch's name, the end of the conversation's name, and the directory. The conversation and tasks buttons SHALL never go, and the tooltips and the hover card SHALL still hold every detail.
+
+#### Scenario: Git details first
+- **WHEN** the zone is narrowed until the line no longer fits by a few pixels
+- **THEN** the changed-files mark goes, and everything else stays whole
+
+#### Scenario: A narrow split
+- **WHEN** a zone in `~/src/api` with two running tasks is narrowed until dropping every git badge but the branch isn't enough
+- **THEN** the directory reads `…/api`, then the tasks' button reads `2`, and both buttons still open their menus
+
+#### Scenario: A name and a directory with no room
+- **WHEN** the zone is so narrow that the shown subagent's name ends in an ellipsis and the directory is gone
+- **THEN** the conversation button's tooltip holds the directory's full path and the whole name, and a screen reader reads the whole name
+
+### Requirement: The dock line's keyboard stops
+The conversation button, the tasks button, and the git badges SHALL each be one keyboard stop while they can be pressed or show, in that order, just before focus comes round to the prompt input or the shown subagent's conversation. Enter, space, or down on a button SHALL open its menu, and closing the menu without a choice SHALL return focus to the button.
+
+#### Scenario: From the prompt
+- **WHEN** the session has a subagent and a task, the zone is in a repository, focus is on the empty prompt input, and the user presses shift-tab three times
+- **THEN** focus goes to the git badges, the tasks button, and the conversation button in turn
+
+### Requirement: A subagent's request in the main conversation
+A subagent's pending permission request SHALL show at the end of the main conversation as a request there does, its title naming the subagent and what it asks, with the detail of its tool call and its options. Several SHALL show oldest first. Choosing an option SHALL answer it for that subagent. Once it is answered in any conversation, or cancelled, it SHALL go from the main one. It SHALL also show in the subagent's own conversation.
+
+#### Scenario: Asked and allowed
+- **WHEN** the main conversation is shown and subagent `Explore` asks to run `npm test`
+- **THEN** its end shows a request saying `Explore` asks to run `npm test`, and once the user presses `Allow once`, `Explore` goes on and the request is gone
+
+#### Scenario: An edit
+- **WHEN** subagent `Plan` asks to edit `src/a.rs`
+- **THEN** the request in the main conversation shows the change to `src/a.rs`
+
+#### Scenario: Answered in its own conversation
+- **WHEN** the user opens `Explore`'s conversation, answers the request there, and goes back
+- **THEN** the main conversation no longer shows it
+
+#### Scenario: A double click with another request waiting
+- **WHEN** `Explore` and then `Plan` ask permission, and the user double-clicks `Allow once` on `Plan`'s request
+- **THEN** `Plan`'s request alone is allowed, though `Explore`'s takes its place under the pointer
+
+### Requirement: A trimmed subagent conversation says so
+When a subagent's older entries were trimmed and none is left to fetch, its conversation SHALL start with a marker saying how many went (`142 earlier entries trimmed`). A finished subagent's conversation SHALL stay open to reading, however long it was.
+
+#### Scenario: A long finished subagent
+- **WHEN** subagent `Plan` ended after 200 entries, of which the last 58 are kept, and the user opens it and scrolls to its start
+- **THEN** it starts with `142 earlier entries trimmed`, and ends with `Plan`'s last message
+
+#### Scenario: Nothing trimmed
+- **WHEN** a subagent's conversation holds every entry
+- **THEN** it shows no marker
+
+### Requirement: Showing one conversation at a time
+An agent zone SHALL show one conversation at a time, the main one or a subagent's, drawn as the main conversation is. The main conversation SHALL keep its scroll position while a subagent's shows, and a subagent's SHALL open at its end. What a zone shows SHALL be its own choice, not the session's. When a shown subagent's record goes, the zone SHALL show the main conversation.
+
+#### Scenario: Opened and back
+- **WHEN** the user scrolls the main conversation up, opens subagent `Explore`, scrolls to its end and goes back to the main conversation
+- **THEN** the main conversation is at the place the user left it, and opening `Explore` again shows its end
+
+#### Scenario: Taken over
+- **WHEN** one Brindle's zone shows subagent `Explore` and another Brindle takes the session over
+- **THEN** the other Brindle's zone shows the main conversation until it chooses `Explore`

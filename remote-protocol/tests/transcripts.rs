@@ -3905,7 +3905,33 @@ fn thread_page(req: u64, session: u32, thread: u32, events: Vec<serde_json::Valu
 /// Subagent thread 1's record (`agents-air-background-work`, decision 4).
 fn child(state: serde_json::Value) -> serde_json::Value {
     json!({"event": "child", "child": {"thread": 1, "name": "Explore", "task": "List the files here",
-        "call": 2, "state": state, "log": "kept"}})
+        "call": 2, "state": state}})
+}
+
+/// Subagent thread 1's request `entry`, told to the main conversation
+/// (`agents-breadcrumb-menus`, decision 4), about `call` when its log holds
+/// it.
+fn asked(entry: u64, request: serde_json::Value, call: Option<serde_json::Value>) -> serde_json::Value {
+    let mut event = json!({"event": "asked", "thread": 1, "entry": entry, "request": request});
+    if let Some(call) = call {
+        event["call"] = call;
+    }
+    event
+}
+
+/// That request settled.
+fn ask_settled(entry: u64) -> serde_json::Value {
+    json!({"event": "ask_settled", "thread": 1, "entry": entry})
+}
+
+fn answer_subagent(req: u64, entry: u64, option: &str) -> Step {
+    c(client::ToCore::AgentPermission(client::AgentPermission {
+        req,
+        session: 1,
+        entry,
+        option: Some(option.into()),
+        thread: Some(1),
+    }))
 }
 
 /// Background task `b1`, a command (decision 7).
@@ -3970,17 +3996,17 @@ fn background_transcripts() -> Vec<Transcript> {
                     Some(false),
                 ),
                 thread_transcript(1, 1, vec![added(2, permission_entry(Some("toolu_9"), "Read the directory"))]),
-                transcript(1, vec![child(json!({"state": "blocked"}))]),
-                c(client::ToCore::AgentPermission(client::AgentPermission {
-                    req: 4,
-                    session: 1,
-                    entry: 2,
-                    option: Some("allow-once".into()),
-                    thread: Some(1),
-                })),
+                transcript(
+                    1,
+                    vec![
+                        child(json!({"state": "blocked"})),
+                        asked(2, permission_entry(Some("toolu_9"), "Read the directory"), None),
+                    ],
+                ),
+                answer_subagent(4, 2, "allow-once"),
                 ok(4),
                 thread_transcript(1, 1, vec![json!({"event": "answered", "id": 2, "outcome": {"outcome": "selected", "option": "allow-once"}})]),
-                transcript(1, vec![child(json!({"state": "running"}))]),
+                transcript(1, vec![child(json!({"state": "running"})), ask_settled(2)]),
                 c(client::ToCore::AgentFetch(client::AgentFetch {
                     req: 5,
                     session: 1,
@@ -4008,6 +4034,75 @@ fn background_transcripts() -> Vec<Transcript> {
                 goal(12, 1, client::GoalAction::Clear),
                 transcript(1, vec![goal_event(None)]),
                 ok(12),
+            ],
+        },
+        // Added by `agents-breadcrumb-menus`, amending protocol 4 in place
+        // by the user's decision (its design decisions 4 and 5).
+        Transcript {
+            name: "client-agent-subagent-asks",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 tells a client that watches no subagent of a subagent's permission request: asked with its tool call beside the main transcript's events, again when the call changes; the first answer, naming the thread, settles it and a second is refused; another request is settled by the subagent's end with no answer from the client; a client that attaches while one waits gets it in its replay. A watched subagent's newest entry is cut when it alone is too large for its log.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_background(),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 1,
+                    command: "fake-acp-agent".into(),
+                    args: vec!["--script".into(), "/home/u/asks.script".into()],
+                    cwd: Some("~/src".into()),
+                    env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+                    policy: Policy::Detach,
+                    profile: Some("Claude".into()),
+                    ..Default::default()
+                })),
+                spawned(1, 1, 5000),
+                transcript(
+                    1,
+                    vec![
+                        conversation("resume_and_load"),
+                        ready(),
+                        child(json!({"state": "running"})),
+                    ],
+                ),
+                transcript(
+                    1,
+                    vec![
+                        child(json!({"state": "blocked"})),
+                        asked(2, permission_entry(Some("toolu_9"), "npm test"), Some(json!({"type": "tool",
+                            "call": "toolu_9", "title": "npm test", "kind": "execute", "status": "pending"}))),
+                    ],
+                ),
+                transcript(
+                    1,
+                    vec![asked(2, permission_entry(Some("toolu_9"), "npm test"), Some(json!({"type": "tool",
+                        "call": "toolu_9", "title": "npm test", "kind": "execute", "status": "pending",
+                        "input": "{\"command\":\"npm test\"}"})))],
+                ),
+                answer_subagent(2, 2, "allow-once"),
+                ok(2),
+                transcript(1, vec![child(json!({"state": "running"})), ask_settled(2)]),
+                answer_subagent(3, 2, "reject-once"),
+                error(Some(3), Some(1), "session 1: permission request 2 was already answered"),
+                transcript(
+                    1,
+                    vec![
+                        child(json!({"state": "blocked"})),
+                        asked(3, permission_entry(None, "Read the directory"), None),
+                    ],
+                ),
+                transcript(
+                    1,
+                    vec![child(json!({"state": "ended", "end": {"end": "completed"}})), ask_settled(3)],
+                ),
+                watch(4, 1, Some(1)),
+                thread_page(
+                    4,
+                    1,
+                    1,
+                    vec![added(1, text_entry("agent", "A long message, to its end")), turn(json!({"turn": "working"}))],
+                    Some(false),
+                ),
+                thread_transcript(1, 1, vec![json!({"event": "cut", "id": 1, "entry": text_entry("agent", "to its end")})]),
             ],
         },
         Transcript {

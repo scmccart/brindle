@@ -3,15 +3,17 @@
 //! entry it names (`process R2`). A core that can't read what the one
 //! before it wrote shows the conversation as not restored, so this drives
 //! the reducer through random steps, cuts among them, and reads a
-//! checkpoint after every one.
+//! checkpoint after every one. The subagents' logs are cut too (OpenSpec
+//! change `agents-breadcrumb-menus`), by trims, by being made short, and
+//! entry by entry, with requests open in them.
 
 use std::collections::BTreeSet;
 
 use brindle_remote_protocol::client::Reply;
 use brindle_remote_protocol::serde_json::{Value, json};
-use brindle_transcript::{Entry, EntryId};
+use brindle_transcript::{Entry, EntryId, Transcript};
 
-use crate::acp::reduce::{Command, Input, Output, Phase};
+use crate::acp::reduce::{Command, Input, Output, Phase, blocked_apart, check_children};
 use crate::acp::rpc::{Ask, Purpose};
 
 use super::harness::*;
@@ -34,6 +36,8 @@ struct Run {
     /// The next id for whatever a step names.
     n: u64,
     cuts: Cuts,
+    /// The subagents' requests as an attached client was told of them.
+    told: Transcript,
 }
 
 /// How often each cut happened, and with a request open.
@@ -43,6 +47,14 @@ struct Cuts {
     rewinds: usize,
     trims: usize,
     settled: usize,
+    /// Of the subagents' logs: their trims, and their newest entries cut.
+    child_trims: usize,
+    child_cuts: usize,
+    /// The subagents' requests told of, and settled.
+    asked: usize,
+    ask_settled: usize,
+    /// The steps after which a rewind had left subagents' logs behind.
+    past: usize,
 }
 
 impl Run {
@@ -61,6 +73,7 @@ impl Run {
             chosen: 0,
             n: 0,
             cuts: Cuts::default(),
+            told: Transcript::new(),
         };
         run.greet(1, closes);
         run.settle(json!({"sessionId": "s0"}));
@@ -132,6 +145,28 @@ impl Run {
             *cut += 1;
             self.cuts.settled += open.saturating_sub(left);
         }
+        for (_, event) in &out.threads {
+            match event {
+                Event::Trimmed { .. } => self.cuts.child_trims += 1,
+                Event::Cut { .. } => self.cuts.child_cuts += 1,
+                _ => {}
+            }
+        }
+        // The main log's events reach a client first: a clear takes the
+        // requests with it.
+        for event in out.events.iter().filter(|event| matches!(event, Event::Cleared { .. })) {
+            self.told = Transcript::new();
+            assert!(!out.asks.iter().any(|ask| matches!(ask, Event::Asked(_))), "asked in the step of {event:?}");
+        }
+        for event in &out.asks {
+            match event {
+                Event::Asked(_) => self.cuts.asked += 1,
+                Event::AskSettled { .. } => self.cuts.ask_settled += 1,
+                other => panic!("not an ask: {other:?}"),
+            }
+            self.told.apply(event).expect("it folds");
+        }
+        self.cuts.past += usize::from(!self.agent.s.children.past.is_empty());
         // No process is left to answer (`process R19`).
         if ends || matches!(self.agent.s.phase, Phase::Restarting { .. } | Phase::Refused) {
             self.ended.extend(std::mem::take(&mut self.asked).into_keys());
@@ -223,7 +258,7 @@ impl Run {
 
     /// The person answers one of the requests open.
     fn choose(&mut self, rng: &mut XorShift) -> Output {
-        let child = self.agent.s.rpc.children_waiting().keys().next().copied();
+        let child = self.agent.s.rpc.children_waiting().first().map(|held| (held.thread, held.entry));
         let main = self.agent.s.rpc.waiting().iter().next().map(|(entry, waiting)| (*entry, waiting.ask));
         let command = match (child, main) {
             (Some((thread, entry)), _) if rng.below(2) == 0 => {
@@ -273,11 +308,18 @@ impl Run {
         }
     }
 
+    /// The subagent a large text or call goes to: mostly one of the last
+    /// four, whose logs are short once all eight are there, so few bytes
+    /// trim and cut them.
+    fn filled(rng: &mut XorShift) -> String {
+        format!("kid{}", if rng.below(4) == 0 { rng.below(4) } else { 4 + rng.below(4) })
+    }
+
     /// One random step, named for a failure's report.
     fn random(&mut self, rng: &mut XorShift, closes: bool) -> &'static str {
         let call = format!("c{}", rng.below(4));
-        let child = format!("kid{}", rng.below(3));
-        match rng.below(38) {
+        let child = format!("kid{}", rng.below(8));
+        match rng.below(48) {
             0..=2 => {
                 self.prompt();
                 "a prompt"
@@ -345,6 +387,46 @@ impl Run {
                 self.cmd(Command::Clear);
                 "a clear"
             }
+            38 | 39 => {
+                let child = Self::filled(rng);
+                if self.agent.s.children.thread(&child).is_some() {
+                    self.on(&child, json!({"sessionUpdate": "agent_message_chunk", "messageId": format!("x{}", rng.below(3)),
+                        "content": {"type": "text", "text": "x".repeat(rng.below(64 * 1024))}}));
+                }
+                "a subagent's long text"
+            }
+            40 | 41 => {
+                let child = Self::filled(rng);
+                if self.agent.s.children.thread(&child).is_some() {
+                    self.on(&child,json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "\"".repeat(rng.below(9000)),
+                        "kind": "edit", "status": "in_progress", "content": [
+                            {"type": "diff", "path": "/w/a", "oldText": "o\n".repeat(rng.below(900)), "newText": "n\n"},
+                            {"type": "content", "content": {"type": "text", "text": "x".repeat(rng.below(128 * 1024))}},
+                            {"type": "terminal", "terminalId": format!("{child}t")}]}));
+                }
+                "a subagent's large call"
+            }
+            42 => {
+                let nested = format!("kid{}", rng.below(8));
+                if nested != child && self.agent.s.children.thread(&child).is_some() {
+                    self.on(&child, json!({"sessionUpdate": "subagent_spawned", "subagentSessionId": nested,
+                        "name": "Nested", "task": "look"}));
+                }
+                "a nested subagent"
+            }
+            43 | 44 => {
+                if self.agent.s.children.thread(&child).is_some() {
+                    self.ask(&child, &call, false);
+                }
+                "a subagent's request alone"
+            }
+            45..=47 => {
+                for n in 0..8 {
+                    self.update(json!({"sessionUpdate": "subagent_spawned", "subagentSessionId": format!("kid{n}"),
+                        "name": "Kid", "task": "look"}));
+                }
+                "eight subagents"
+            }
             26..=28 | 34..=37 => {
                 if let Some(entry) = self.point() {
                     let req = self.next();
@@ -387,8 +469,9 @@ impl Run {
 
     /// What the session writes now reads back as it is, whole and, when
     /// `chained`, as the holder's chain of records; each request is either
-    /// open or answered once, and never once its process ended; and nothing
-    /// was allowed that the person didn't.
+    /// open or answered once, and never once its process ended; nothing was
+    /// allowed that the person didn't; and a client attached all along
+    /// knows the subagents' requests that wait, whose records say so.
     fn check(&mut self, chained: bool) -> Result<(), String> {
         let session = &self.agent.s;
         let same = |read: Result<AgentSession, Unreadable>, how: &str| {
@@ -408,12 +491,26 @@ impl Run {
             self.stored.append(session);
             same(decode(&self.stored.bytes, self.agent.now), "the chain")?;
         }
+        // Before `check_children`, which says the same without the seed.
+        if let Some((thread, state)) = blocked_apart(session) {
+            return Err(format!("a subagent's record and its waiting requests differ: {thread} is {state:?}"));
+        }
+        check_children(session);
+        let mut attached = Transcript::new();
+        for event in session.asks() {
+            attached.apply(&event).expect("it folds");
+        }
+        let places = |copy: &Transcript| copy.asks().iter().map(|ask| (ask.thread, ask.entry)).collect::<Vec<_>>();
+        let waiting: Vec<_> = session.rpc.children_waiting().iter().map(|held| (held.thread, held.entry)).collect();
+        if places(&self.told) != waiting || places(&attached) != waiting {
+            return Err("a client is told of other requests than wait".into());
+        }
         let open: Vec<&str> = session
             .rpc
             .waiting()
             .values()
             .map(|waiting| &waiting.id)
-            .chain(session.rpc.children_waiting().values())
+            .chain(session.rpc.children_waiting().iter().map(|held| &held.id))
             .filter_map(|id| self.asked.get_key_value(id.to_value().as_str()?).map(|(id, _)| id.as_str()))
             .collect();
         for (id, answers) in &self.asked {
@@ -436,12 +533,12 @@ impl Run {
 fn whatever_cuts_the_log_the_next_checkpoint_reads_and_every_request_is_answered_once() {
     let mut total = Cuts::default();
     let mut failures: BTreeMap<String, (usize, String)> = BTreeMap::new();
-    for seed in 0..400u64 {
+    for seed in 0..120u64 {
         let mut rng = XorShift(0x5eed_c075_0000_0001 ^ (seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let closes = rng.below(4) > 0;
         let mut run = Run::ready(closes);
         let mut done = Vec::new();
-        for _ in 0..30 {
+        for _ in 0..60 {
             done.push(run.random(&mut rng, closes));
             let chained = rng.below(4) == 0;
             if let Err(why) = run.check(chained) {
@@ -454,11 +551,20 @@ fn whatever_cuts_the_log_the_next_checkpoint_reads_and_every_request_is_answered
         total.clears += run.cuts.clears;
         total.rewinds += run.cuts.rewinds;
         total.settled += run.cuts.settled;
+        total.child_trims += run.cuts.child_trims;
+        total.child_cuts += run.cuts.child_cuts;
+        total.asked += run.cuts.asked;
+        total.ask_settled += run.cuts.ask_settled;
+        total.past += run.cuts.past;
     }
     assert!(failures.is_empty(), "{failures:#?}");
     assert!(
         total.clears > 50 && total.rewinds > 30 && total.settled > 30,
         "the steps reach every cut: {total:?}"
+    );
+    assert!(
+        total.child_trims > 20 && total.child_cuts > 20 && total.past > 50 && total.asked > 50 && total.ask_settled > 50,
+        "and every cut of a subagent's log: {total:?}"
     );
 }
 

@@ -19,7 +19,7 @@ use crate::acp::limits::FIELD_LIMIT;
 
 use super::text::cut_at;
 use super::tools::placeholder;
-use super::{Step, entry_limit, within_room};
+use super::{Step, within_room};
 
 fn field(text: &str) -> String {
     cut_at(clean(text), FIELD_LIMIT).0
@@ -196,7 +196,7 @@ impl Step<'_> {
             Some(Entry::Compaction { summary, .. }) => summary.len(),
             Some(_) | None => return,
         };
-        let (now, _) = within_room(text, entry_limit(thread).saturating_sub(held));
+        let (now, _) = within_room(text, self.entry_limit(thread).saturating_sub(held));
         for piece in chunks(now).filter(|piece| !piece.is_empty()) {
             self.emit_in(
                 thread,

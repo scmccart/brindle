@@ -38,7 +38,8 @@ impl Transcript {
     /// question's outcome rides in its `Added`),
     /// the slot's `Queue` when it isn't empty, the `Conversation` when there
     /// is one, then `Turn`, `AgentTurn` when it isn't idle, and `Agent`, then `Commands` and `Options` when
-    /// each isn't empty, each plan's `Plan`, each subagent's `Child`, each
+    /// each isn't empty, each plan's `Plan`, each subagent's `Child`, a
+    /// client's copy's `Asked`s (the core's log holds none), each
     /// background task's `Task`, the goal's `Goal` when there is one, and
     /// the predicted prompt's `Suggested` when there is one.
     pub fn replay(&self) -> Vec<Event> {
@@ -161,6 +162,9 @@ impl Transcript {
             | Event::Compacted { .. }
             | Event::Suggested { .. }
             | Event::Child { .. }
+            | Event::Asked(_)
+            | Event::AskSettled { .. }
+            | Event::Cut { .. }
             | Event::Task { .. }
             | Event::TaskRemoved { .. }
             | Event::Goal { .. }
@@ -333,6 +337,9 @@ impl Transcript {
         }
         for child in &self.children {
             emit(Event::Child { child: child.clone() })?;
+        }
+        for ask in &self.asks {
+            emit(Event::Asked(Box::new(ask.clone())))?;
         }
         for task in &self.tasks {
             emit(Event::Task { task: task.clone() })?;

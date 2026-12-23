@@ -215,6 +215,7 @@ pub(crate) fn cases() -> Vec<CheckCase> {
         ),
         case!("prompt-input-attachments-add-no-stops", PromptInput, prompt_attachments_add_no_stops),
         case!("confirmation-space-on-reject-asks-for-it-then-shows-the-outcome", Confirmation, confirmation_space_on_reject),
+        case!("confirmation-a-double-clicks-second-click-asks-nothing", Confirmation, confirmation_second_click),
         case!("confirmation-described-actions-stack-and-a-disabled-one-is-no-stop", RadioGroup, radio_group_login),
         case!(
             "confirmation-destructive-answered-draws-in-the-default-tone",
@@ -240,6 +241,9 @@ pub(crate) fn cases() -> Vec<CheckCase> {
         case!("message-parts-line-up", Message, message_parts_line_up),
         case!("code-block-label-one-line", CodeBlock, code_block_label_one_line),
         case!("text-paints-inside-its-box", Breadcrumb, text_paints_inside_its_box),
+        case!("breadcrumb-menu-button-is-as-wide-as-its-measure-in-the-font-in-use", Breadcrumb, crumb_button_width_is_measured),
+        case!("breadcrumb-menu-enter-space-down-open-it-and-escape-returns-focus", Breadcrumb, crumb_menu_keys),
+        case!("breadcrumb-menu-items-start-further-in-by-their-depth", Breadcrumb, crumb_menu_indents_by_depth),
         case!("prompt-reason-wraps", PromptInput, prompt_reason_wraps),
         case!("hover-card-opens-after-its-delay-and-closes-after-the-pointer-leaves", HoverCard, hover_card_opens_and_closes, away),
         case!("hover-card-takes-the-pointer-from-what-is-under-it", HoverCard, hover_card_takes_the_pointer, away),

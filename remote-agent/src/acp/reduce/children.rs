@@ -11,24 +11,62 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use brindle_transcript::{
-    Child, ChildEnd, ChildLog, ChildState, EntryId, Event, NoticeLevel, NoticeWeight, StopReason, Thread,
-    ThreadId, Transcript, TurnState, clean,
+    Child, ChildEnd, ChildState, Entry, EntryId, Event, NoticeLevel, NoticeWeight, PermissionOutcome, StopReason,
+    Thread, ThreadId, Transcript, TurnState, clean, kept_item,
 };
 
 use crate::acp::forms::{SpawnForm, ToolDetail, Update};
 use crate::acp::limits::{
-    CHILD_ENTRY_LIMIT, CHILD_LOG_LIMIT, CHILD_LOG_TRIM_TO, MAX_CHILD_LOGS, MAX_CHILD_NAME, MAX_CHILD_TASK,
-    MAX_CHILDREN, MAX_OTHER_NAME, MAX_SESSION_ID,
+    CHILD_ENTRY_LIMIT, CHILD_LOG_LIMIT, CHILD_LOG_TRIM_TO, MAX_CHILD_NAME, MAX_CHILD_TASK, MAX_CHILDREN,
+    MAX_FULL_LOGS, MAX_OTHER_NAME, MAX_SESSION_ID, SHORT_ENTRY_LIMIT, SHORT_LOG_LIMIT, SHORT_LOG_TRIM_TO,
 };
 
 use super::text::{bound, cut_at};
-use super::{Run, RunKind, Step, ToolBook};
+use super::{Moment, Run, RunKind, Step, ToolBook};
 
-/// A subagent's log (decision 3): its transcript, its chunk run and its
-/// tool book, as the main log's are the session's transcript and its agent
-/// process's run and book. (`Log` names a continue's kept or fresh log.)
+/// How much of a subagent's log is kept (OpenSpec change
+/// `agents-breadcrumb-menus`, decision 5): at most [`MAX_FULL_LOGS`] are
+/// full, and every other keeps its end. A short log never grows full
+/// again, since what it lost can't come back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::acp) enum LogSize {
+    Full,
+    Short,
+}
+
+impl LogSize {
+    /// What the log measures at most after a step.
+    pub(in crate::acp) fn limit(self) -> usize {
+        match self {
+            Self::Full => CHILD_LOG_LIMIT,
+            Self::Short => SHORT_LOG_LIMIT,
+        }
+    }
+
+    /// What its trim leaves it at, and its newest entry is cut to.
+    pub(in crate::acp) fn trim_to(self) -> usize {
+        match self {
+            Self::Full => CHILD_LOG_TRIM_TO,
+            Self::Short => SHORT_LOG_TRIM_TO,
+        }
+    }
+
+    /// The most text one of its entries holds.
+    pub(in crate::acp) fn entry_limit(self) -> usize {
+        match self {
+            Self::Full => CHILD_ENTRY_LIMIT,
+            Self::Short => SHORT_ENTRY_LIMIT,
+        }
+    }
+}
+
+/// A subagent's log (decision 3): its size, its transcript, its chunk run
+/// and its tool book, as the main log's are the session's transcript and
+/// its agent process's run and book. (`Log` names a continue's kept or
+/// fresh log.)
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::acp) struct ThreadLog {
+    pub(in crate::acp) size: LogSize,
     pub(in crate::acp) transcript: Transcript,
     pub(in crate::acp) run: Option<Run>,
     pub(in crate::acp) book: ToolBook,
@@ -36,8 +74,9 @@ pub(in crate::acp) struct ThreadLog {
 
 impl ThreadLog {
     /// A new subagent's empty log.
-    pub(in crate::acp) fn new() -> Self {
+    pub(in crate::acp) fn new(size: LogSize) -> Self {
         Self {
+            size,
             transcript: Transcript::new(),
             run: None,
             book: ToolBook::default(),
@@ -45,22 +84,28 @@ impl ThreadLog {
     }
 }
 
-/// One announced child session: its thread, its log while kept, and when
-/// it ended, in the session's order of ends (the log of the child that
-/// ended first is the one a new child's replaces, decision 4).
+/// One subagent: its thread, its log, and when it ended, in the session's
+/// order of ends (the full log of the child that ended first is the one
+/// made short for a new child's, `agents-breadcrumb-menus` decision 5).
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::acp) struct Announced {
     pub(in crate::acp) thread: ThreadId,
-    pub(in crate::acp) log: Option<ThreadLog>,
+    pub(in crate::acp) log: ThreadLog,
     pub(in crate::acp) ended: Option<u64>,
 }
 
 /// The session's subagents as the reducer holds them: each announced child
-/// session by its ACP id, and the next thread id, never reused within the
-/// session (`types R3`).
+/// session by its ACP id, those a rewind or another conversation left
+/// behind, and the next thread id, never reused within the session (`types
+/// R3`).
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::acp) struct Children {
     pub(in crate::acp) sessions: BTreeMap<String, Announced>,
+    /// The subagents whose child sessions were forgotten while the main
+    /// log kept their records (`agents-breadcrumb-menus`, decision 5): the
+    /// agent's ids name none of them, and their logs stay to be read. They
+    /// count within [`MAX_CHILDREN`] with [`Self::sessions`].
+    pub(in crate::acp) past: Vec<Announced>,
     pub(in crate::acp) next: ThreadId,
     /// The child sessions a muted replay announced: their traffic is
     /// counted with the rest of the replay, never kept (decision 14). At
@@ -78,6 +123,7 @@ impl Default for Children {
     fn default() -> Self {
         Self {
             sessions: BTreeMap::new(),
+            past: Vec::new(),
             next: ThreadId::FIRST,
             muted: BTreeSet::new(),
             ends: 0,
@@ -113,49 +159,51 @@ impl Children {
         self.muted.contains(session) || generation_base(session).is_some_and(|base| self.muted.contains(base))
     }
 
-    /// The kept log of `thread`.
+    /// Every held subagent, each with its log.
+    pub(in crate::acp) fn all(&self) -> impl Iterator<Item = &Announced> {
+        self.sessions.values().chain(&self.past)
+    }
+
+    /// How many subagents are held, at most [`MAX_CHILDREN`].
+    pub(in crate::acp) fn held(&self) -> usize {
+        self.sessions.len() + self.past.len()
+    }
+
+    /// The log of `thread`, when it is held.
     pub(in crate::acp) fn log(&self, thread: ThreadId) -> Option<&ThreadLog> {
-        self.sessions
-            .values()
-            .find(|announced| announced.thread == thread)
-            .and_then(|announced| announced.log.as_ref())
+        self.all().find(|announced| announced.thread == thread).map(|announced| &announced.log)
     }
 
-    /// The kept log of `thread`, to change.
+    /// The log of `thread`, to change.
     pub(in crate::acp) fn log_mut(&mut self, thread: ThreadId) -> Option<&mut ThreadLog> {
-        self.sessions
-            .values_mut()
-            .find(|announced| announced.thread == thread)
-            .and_then(|announced| announced.log.as_mut())
+        self.announced_mut(thread).map(|announced| &mut announced.log)
     }
 
-    /// How many logs are kept.
-    pub(in crate::acp) fn kept_logs(&self) -> usize {
-        self.sessions.values().filter(|announced| announced.log.is_some()).count()
+    /// How many logs are full.
+    pub(in crate::acp) fn full_logs(&self) -> usize {
+        self.all().filter(|announced| announced.log.size == LogSize::Full).count()
     }
 
-    /// The child with a kept log that ended first, whose log a new child's
-    /// replaces.
-    pub(in crate::acp) fn first_ended(&self) -> Option<ThreadId> {
-        self.sessions
-            .values()
-            .filter(|announced| announced.log.is_some())
+    /// The child with a full log that ended first, whose log is made short
+    /// for a new child's.
+    fn first_ended(&self) -> Option<ThreadId> {
+        self.all()
+            .filter(|announced| announced.log.size == LogSize::Full)
             .filter_map(|announced| announced.ended.map(|ended| (ended, announced.thread)))
             .min()
             .map(|(_, thread)| thread)
     }
 
-    /// The kept logs past `limit`, by thread.
-    pub(in crate::acp) fn over(&self, limit: usize) -> Vec<ThreadId> {
-        self.sessions
-            .values()
-            .filter(|announced| announced.log.as_ref().is_some_and(|log| log.transcript.encoded_len() > limit))
+    /// The logs past their size's limit, by thread.
+    pub(in crate::acp) fn over(&self) -> Vec<ThreadId> {
+        self.all()
+            .filter(|announced| announced.log.transcript.encoded_len() > announced.log.size.limit())
             .map(|announced| announced.thread)
             .collect()
     }
 
     fn announced_mut(&mut self, thread: ThreadId) -> Option<&mut Announced> {
-        self.sessions.values_mut().find(|announced| announced.thread == thread)
+        self.sessions.values_mut().chain(&mut self.past).find(|announced| announced.thread == thread)
     }
 
     /// Remembers a child session a muted replay announced, within
@@ -176,9 +224,17 @@ impl Children {
     }
 
     /// Forgets every child session, keeping the next thread id and the
-    /// order of ends, so a thread id is never given again (`types R3`).
-    fn forget(&mut self) {
-        self.sessions.clear();
+    /// order of ends, so a thread id is never given again (`types R3`). The
+    /// logs of those whose records the main log keeps (`recorded`) stay as
+    /// [`Self::past`], with no run, call or output the agent could still
+    /// name; the others go with their records.
+    fn forget(&mut self, recorded: impl Fn(ThreadId) -> bool) {
+        self.past.extend(std::mem::take(&mut self.sessions).into_values());
+        self.past.retain(|announced| recorded(announced.thread));
+        for Announced { log, .. } in &mut self.past {
+            log.run = None;
+            log.book = ToolBook::starting_at(log.transcript.next_id());
+        }
         self.muted.clear();
         self.full_said = false;
     }
@@ -203,7 +259,7 @@ pub(super) fn bounded_end(end: ChildEnd) -> ChildEnd {
 
 /// The turn a child's log ends at (decision 5): a completed or cancelled
 /// child's own end, a failed one's failure, saying why.
-pub(super) fn ended_turn(end: &ChildEnd) -> TurnState {
+pub(in crate::acp) fn ended_turn(end: &ChildEnd) -> TurnState {
     match end {
         ChildEnd::Completed => TurnState::Ended {
             stop: StopReason::EndTurn,
@@ -236,8 +292,9 @@ impl Step<'_> {
     /// log's first, relayed entry when sent; one already announced (a
     /// repeat, or a resumed generation `BASE:generation:N` of a held base,
     /// `agents-subagent-spawn-line` decision 3a) keeps its first name,
-    /// takes the new task and runs again (decision 3b); a generation of a
-    /// base that isn't held keeps nothing.
+    /// takes the new task and runs again (decision 3b), or stays blocked
+    /// while a request of its own waits; a generation of a base that isn't
+    /// held keeps nothing.
     pub(super) fn subagent_spawned(&mut self, from: Thread, form: SpawnForm) {
         if !usable_session(&form.child) {
             return;
@@ -254,16 +311,18 @@ impl Step<'_> {
             let Some(held) = self.s.transcript.child(thread) else {
                 return;
             };
-            let child = Child {
-                task,
-                state: ChildState::Running,
-                ..held.clone()
+            // One with a request still waiting on a person stays blocked: the
+            // record, the log's turn, and the requests held say one thing.
+            let (state, turn) = match self.s.rpc.child_waiting(thread).next() {
+                Some(_) => (ChildState::Blocked, TurnState::Blocked),
+                None => (ChildState::Running, TurnState::Working),
             };
+            let child = Child { task, state, ..held.clone() };
             self.set_child(child);
             if let Some(announced) = self.s.children.announced_mut(thread) {
                 announced.ended = None;
             }
-            self.child_turn(thread, TurnState::Working);
+            self.child_turn(thread, turn);
             return;
         }
         // A generation is its base's continuation: with no base held it is
@@ -271,7 +330,7 @@ impl Step<'_> {
         if generation_base(&form.child).is_some() {
             return;
         }
-        if self.s.children.sessions.len() >= MAX_CHILDREN {
+        if self.s.children.held() >= MAX_CHILDREN {
             if !self.s.children.full_said {
                 self.s.children.full_said = true;
                 self.notice(
@@ -281,14 +340,14 @@ impl Step<'_> {
             }
             return;
         }
-        let keep = self.room_for_a_log();
+        let size = self.size_for_a_new_log();
         let thread = self.s.children.next;
         self.s.children.next = thread.next();
         self.s.children.sessions.insert(
             form.child,
             Announced {
                 thread,
-                log: keep.then(ThreadLog::new),
+                log: ThreadLog::new(size),
                 ended: None,
             },
         );
@@ -299,14 +358,10 @@ impl Step<'_> {
             task,
             call: None,
             state: ChildState::Running,
-            log: if keep { ChildLog::Kept } else { ChildLog::Dropped },
         });
-        if !keep {
-            return;
-        }
         let child = Thread::Child(thread);
         if let Some(prompt) = form.prompt {
-            let (prompt, _) = cut_at(clean(&prompt), CHILD_ENTRY_LIMIT);
+            let (prompt, _) = cut_at(clean(&prompt), size.entry_limit());
             if !prompt.is_empty() {
                 self.new_text_entry_with(child, RunKind::Relayed, None, &prompt, super::UserParts::default());
                 self.set_run(child, None);
@@ -325,8 +380,22 @@ impl Step<'_> {
         self.end_child(thread, bounded_end(end));
     }
 
-    /// Ends child `thread` with `end`: its record, and its log's turn.
+    /// Ends child `thread` with `end`: its record, and its log's turn. A
+    /// request still waiting in its log is answered cancelled first: an
+    /// ended subagent asks for nothing (`agents-breadcrumb-menus`, decision
+    /// 4).
     pub(super) fn end_child(&mut self, thread: ThreadId, end: ChildEnd) {
+        let waiting: Vec<EntryId> = self.s.rpc.child_waiting(thread).collect();
+        for entry in waiting {
+            self.cancel_child(thread, entry);
+            self.emit_in(
+                Thread::Child(thread),
+                Event::Answered {
+                    id: entry,
+                    outcome: PermissionOutcome::Cancelled,
+                },
+            );
+        }
         let Some(held) = self.s.transcript.child(thread) else {
             return;
         };
@@ -405,13 +474,16 @@ impl Step<'_> {
 
     /// The conversation changed (a clear, a new or other session, a
     /// rewind): its subagents are done with. A running one ends
-    /// `Disconnected`, every log is dropped (a request waiting in one
-    /// answered cancelled), and the child sessions are forgotten, so the
-    /// agent's ids name nothing any more; the thread ids go on.
+    /// `Disconnected`, a request waiting in one's log answered cancelled,
+    /// and the child sessions are forgotten, so the agent's ids name
+    /// nothing any more; the thread ids go on. A subagent the main log
+    /// still has a record of keeps its log to be read
+    /// (`agents-breadcrumb-menus`, decision 5), and a clear, which took the
+    /// records, takes the logs.
     pub(super) fn forget_children(&mut self) {
+        self.cancel_children_waiting(true);
         let threads: Vec<ThreadId> = self.s.children.sessions.values().map(|announced| announced.thread).collect();
         for thread in threads {
-            self.drop_log(thread);
             let running = self
                 .s
                 .transcript
@@ -421,59 +493,46 @@ impl Step<'_> {
                 self.end_child(thread, ChildEnd::Disconnected);
             }
         }
-        self.s.children.forget();
+        let transcript = &self.s.transcript;
+        self.s.children.forget(|thread| transcript.child(thread).is_some());
     }
 
-    /// Whether a new child may keep a log (decision 4): there is room
-    /// under [`MAX_CHILD_LOGS`], or the log of the child that ended first
-    /// is dropped for it; not when every kept log's child still runs.
-    fn room_for_a_log(&mut self) -> bool {
-        if self.s.children.kept_logs() < MAX_CHILD_LOGS {
-            return true;
+    /// Answers the request `entry` of child `thread`'s log cancelled, the
+    /// answer sent after a checkpoint that no longer holds the request, so
+    /// a core that restarts between the two can't answer it again.
+    fn cancel_child(&mut self, thread: ThreadId, entry: EntryId) {
+        if let Some(answer) = self.s.rpc.answer_child_permission(thread, entry, None) {
+            self.out.stdin.extend(answer);
+            self.mark(Moment::Permission);
         }
-        let Some(first) = self.s.children.first_ended() else {
-            return false;
-        };
-        self.drop_log(first);
-        true
     }
 
-    /// Drops child `thread`'s log (decision 4): its record says `Dropped`,
-    /// and a request still waiting in it is answered cancelled, nothing
-    /// being left to show it; its later traffic is dropped.
-    pub(super) fn drop_log(&mut self, thread: ThreadId) {
-        let Some(announced) = self.s.children.announced_mut(thread) else {
-            return;
-        };
-        announced.log = None;
-        let waiting: Vec<EntryId> = self.s.rpc.child_waiting(thread).collect();
-        for entry in waiting {
-            if let Some(answer) = self.s.rpc.answer_child_permission(thread, entry, None) {
-                self.out.stdin.extend(answer);
+    /// The size of a new child's log (`agents-breadcrumb-menus`, decision
+    /// 5): full while there is room under [`MAX_FULL_LOGS`], or once the
+    /// full log of the child that ended first is made short for it, which
+    /// the step's end trims; short when every full log's child still runs.
+    fn size_for_a_new_log(&mut self) -> LogSize {
+        if self.s.children.full_logs() < MAX_FULL_LOGS {
+            return LogSize::Full;
+        }
+        let first = self.s.children.first_ended();
+        match first.and_then(|first| self.s.children.log_mut(first)) {
+            Some(log) => {
+                log.size = LogSize::Short;
+                LogSize::Full
             }
+            None => LogSize::Short,
         }
-        let Some(held) = self.s.transcript.child(thread) else {
-            return;
-        };
-        let state = match &held.state {
-            ChildState::Blocked => ChildState::Running,
-            state @ (ChildState::Running | ChildState::Ended { .. }) => state.clone(),
-        };
-        let child = Child {
-            state,
-            log: ChildLog::Dropped,
-            ..held.clone()
-        };
-        self.set_child(child);
     }
 
-    /// Keeps every subagent's log within [`CHILD_LOG_LIMIT`] (decision 4),
-    /// after each step as the main log's trim: one past it drops its oldest
-    /// entries down to [`CHILD_LOG_TRIM_TO`], and what pointed at them (its
-    /// tool ids, its chunk run, and a request still waiting, answered
-    /// cancelled); one whose newest entry alone passes the mark is dropped.
+    /// Keeps every subagent's log within its size's limit
+    /// (`agents-breadcrumb-menus`, decision 5), after each step as the main
+    /// log's trim: one past it drops its oldest entries down to its trim
+    /// mark, and what pointed at them (its tool ids, its chunk run, and a
+    /// request still waiting, answered cancelled); a newest entry that
+    /// alone passes the mark is cut to it.
     pub(super) fn trim_children(&mut self) {
-        for thread in self.s.children.over(CHILD_LOG_LIMIT) {
+        for thread in self.s.children.over() {
             self.trim_child(thread);
         }
     }
@@ -482,44 +541,69 @@ impl Step<'_> {
         let Some(log) = self.s.children.log_mut(thread) else {
             return;
         };
-        let trimmed = log.transcript.trim_to(CHILD_LOG_TRIM_TO);
-        let still_over = log.transcript.encoded_len() > CHILD_LOG_TRIM_TO;
-        if let Some(Event::Trimmed { through, .. }) = &trimmed {
-            let through = *through;
-            log.book.forget_through(through);
-            if log.run.is_some_and(|run| run.entry <= through) {
-                log.run = None;
-            }
-            let dropped: Vec<EntryId> = self
-                .s
-                .rpc
-                .child_waiting(thread)
-                .filter(|entry| *entry <= through)
-                .collect();
-            for entry in &dropped {
-                if let Some(answer) = self.s.rpc.answer_child_permission(thread, *entry, None) {
-                    self.out.stdin.extend(answer);
+        let mark = log.size.trim_to();
+        let mut dropped: Vec<EntryId> = Vec::new();
+        if let Some(event) = log.transcript.trim_to(mark) {
+            if let Event::Trimmed { through, .. } = &event {
+                let through = *through;
+                log.book.forget_through(through);
+                if log.run.is_some_and(|run| run.entry <= through) {
+                    log.run = None;
                 }
+                dropped = self.s.rpc.child_waiting(thread).filter(|entry| *entry <= through).collect();
             }
-            if let Some(event) = trimmed {
-                self.out.threads.push((thread, event));
-            }
-            if still_over {
-                return self.drop_log(thread);
-            }
-            if !dropped.is_empty() {
-                self.notice_in(
-                    Thread::Child(thread),
-                    NoticeLevel::Warning, NoticeWeight::Normal,
-                    format!(
-                        "{} waiting permission request(s) left the log and were answered cancelled",
-                        dropped.len()
-                    ),
-                );
-                self.child_unblock(thread);
-            }
-        } else if still_over {
-            self.drop_log(thread);
+            self.out.threads.push((thread, event));
+        }
+        // Before a notice makes another entry the newest.
+        self.cut_newest(thread, mark);
+        if dropped.is_empty() {
+            return;
+        }
+        for entry in &dropped {
+            self.cancel_child(thread, *entry);
+        }
+        self.notice_in(
+            Thread::Child(thread),
+            NoticeLevel::Warning, NoticeWeight::Normal,
+            format!(
+                "{} waiting permission request(s) left the log and were answered cancelled",
+                dropped.len()
+            ),
+        );
+        self.child_unblock(thread);
+    }
+
+    /// Cuts child `thread`'s newest entry to `mark` when the log still
+    /// passes it, with what pointed into the entry: an output still
+    /// appended to follows its item, or closes with it, and the calls by
+    /// the agent's ids are read again from the log, as a restart reads
+    /// them. A request waiting there waits on.
+    fn cut_newest(&mut self, thread: ThreadId, mark: usize) {
+        let Some(log) = self.s.children.log_mut(thread) else {
+            return;
+        };
+        if log.transcript.encoded_len() <= mark {
+            return;
+        }
+        let Some((id, entry)) = log.transcript.entries().next_back() else {
+            return;
+        };
+        let item = match entry {
+            Entry::Tool { content, .. } => kept_item(content),
+            Entry::User { .. }
+            | Entry::Agent { .. }
+            | Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Permission { .. }
+            | Entry::Question { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => None,
+        };
+        let event = Event::Cut { id, entry: entry.cut_to(mark) };
+        if log.transcript.apply(&event).is_ok() {
+            log.book.cut(id, item, &log.transcript);
+            self.out.threads.push((thread, event));
         }
     }
 
@@ -622,6 +706,14 @@ impl Step<'_> {
         }
     }
 
+    /// Whether child `thread` has ended, so it asks for nothing.
+    pub(super) fn child_ended(&self, thread: ThreadId) -> bool {
+        self.s.transcript.child(thread).is_some_and(|child| match child.state {
+            ChildState::Ended { .. } => true,
+            ChildState::Running | ChildState::Blocked => false,
+        })
+    }
+
     /// With nothing of child `thread`'s left waiting on a person, a blocked
     /// child runs again.
     pub(super) fn child_unblock(&mut self, thread: ThreadId) {
@@ -653,7 +745,7 @@ impl Step<'_> {
 mod tests {
     use brindle_remote_protocol::serde_json::{self, Value, json};
 
-    use brindle_transcript::{Entry, PlanBody};
+    use brindle_transcript::{PlanBody, ToolItem, ToolStatus};
 
     use super::super::harness::*;
     use super::super::*;
@@ -730,6 +822,19 @@ mod tests {
         update
     }
 
+    /// Subagent `thread` as just announced, its log empty.
+    fn announced(thread: u32) -> Announced {
+        Announced {
+            thread: ThreadId(thread),
+            log: ThreadLog::new(LogSize::Full),
+            ended: None,
+        }
+    }
+
+    fn size(agent: &Agent, thread: u32) -> LogSize {
+        agent.s.children.log(ThreadId(thread)).expect("a log").size
+    }
+
     fn child_log(agent: &Agent, thread: u32) -> &Transcript {
         &agent.s.children.log(ThreadId(thread)).expect("a kept log").transcript
     }
@@ -783,7 +888,6 @@ mod tests {
                 task: "Explore's task".into(),
                 call: None,
                 state: ChildState::Running,
-                log: ChildLog::Kept,
             }
         );
         let entries: Vec<Entry> = child_log(&agent, 1).entries().map(|(_, e)| e.clone()).collect();
@@ -903,8 +1007,8 @@ mod tests {
         agent.feed(&on("s1", spawned("c1:generation:2", "List files in directory", Some("How many?"))));
         let child = agent.s.transcript.child(ThreadId(1)).expect("a record");
         assert_eq!(
-            (child.name.as_str(), child.task.as_str(), &child.state, child.log),
-            ("lister", "List files in directory's task", &ChildState::Running, ChildLog::Kept)
+            (child.name.as_str(), child.task.as_str(), &child.state),
+            ("lister", "List files in directory's task", &ChildState::Running)
         );
         assert_eq!(*child_log(&agent, 1).turn(), TurnState::Working);
         assert_eq!(agent.s.transcript.children().len(), 1, "no second record");
@@ -1002,13 +1106,13 @@ mod tests {
     #[test]
     fn a_muted_replay_naming_a_generation_of_a_live_child_is_refused_and_not_muted() {
         let mut agent = Agent::muted_load();
-        agent.s.children.sessions.insert("c1".into(), Announced { thread: ThreadId(1), log: None, ended: None });
+        agent.s.children.sessions.insert("c1".into(), announced(1));
         agent.feed(&on("s1", spawned("c1:generation:2", "Again", None)));
         assert!(agent.s.children.muted.is_empty(), "{:?}", agent.s.children.muted);
         assert_eq!(agent.notices().last().map(String::as_str), Some(UNREAD_SPAWN));
         // The same through the set itself.
         let mut children = Children::default();
-        children.sessions.insert("c1".into(), Announced { thread: ThreadId(1), log: None, ended: None });
+        children.sessions.insert("c1".into(), announced(1));
         assert!(!children.mute("c1:generation:2".into(), Some("s1")));
         assert!(children.muted.is_empty());
     }
@@ -1144,7 +1248,7 @@ mod tests {
         assert_eq!(agent.notices().last().map(String::as_str), Some(UNREAD_SPAWN));
         // A child announced live can't be muted either.
         let mut children = Children::default();
-        children.sessions.insert("c1".into(), Announced { thread: ThreadId(1), log: None, ended: None });
+        children.sessions.insert("c1".into(), announced(1));
         assert!(!children.mute("c1".into(), Some("s1")));
         assert!(!children.mute("s1".into(), Some("s1")));
         assert!(children.mute("s1:replay-subagent:t".into(), Some("s1")));
@@ -1180,21 +1284,59 @@ mod tests {
     fn a_rewind_forgets_the_subagents_and_ends_the_running_ones_disconnected() {
         let mut agent = Agent::managing();
         agent.feed(&on("s1", spawned("c1", "Explore", None)));
+        agent.feed(&on("c1", text("Found three.")));
+        agent.feed(&child_permission("c1", 31));
+        rewind(&mut agent);
+        let child = agent.s.transcript.child(ThreadId(1)).expect("a record");
+        assert_eq!(child.state, ChildState::Ended { end: ChildEnd::Disconnected });
+        assert!(agent.s.children.sessions.is_empty());
+        // Its log stays to be read (`agents-breadcrumb-menus`, decision 5),
+        // its request answered cancelled.
+        let log = agent.s.thread_log(ThreadId(1)).expect("its log");
+        assert!(log.entries().any(|(_, entry)| *entry == Entry::agent("Found three.".to_owned())));
+        assert!(log.entries().any(|(_, entry)| matches!(
+            entry,
+            Entry::Permission { outcome: Some(PermissionOutcome::Cancelled), .. }
+        )));
+        assert!(agent.s.asks().is_empty());
+        assert_eq!(agent.round_trip(), agent.s);
+        // The agent's id names it no more, for its text or a new subagent.
+        let before = log.clone();
+        let out = agent.feed(&on("c1", text("late")));
+        assert!(out.events.is_empty() && out.threads.is_empty());
+        agent.feed(&on("s1", spawned("c1", "Again", None)));
+        assert!(agent.s.transcript.child(ThreadId(2)).is_some(), "thread ids go on");
+        agent.feed(&on("c1", text("new")));
+        assert_eq!(agent.s.thread_log(ThreadId(1)), Some(&before));
+    }
+
+    /// Rewinds the managing agent's conversation to its second prompt.
+    fn rewind(agent: &mut Agent) {
         let entry = agent.user_entry("two");
         assert_eq!(agent.cmd(Command::Rewind { req: 7, entry }).reply, Some(Ok(())));
         let id = agent.last("_session/rewind")["id"].as_u64().expect("an id");
         agent.feed(&result(id, json!({"rewound": true})));
-        let child = agent.s.transcript.child(ThreadId(1)).expect("a record");
-        assert_eq!(
-            (child.state.clone(), child.log),
-            (ChildState::Ended { end: ChildEnd::Disconnected }, ChildLog::Dropped)
-        );
-        assert!(agent.s.children.sessions.is_empty());
-        let out = agent.feed(&on("c1", text("late")));
-        assert!(out.events.is_empty() && out.threads.is_empty());
-        // Thread ids go on.
-        agent.feed(&on("s1", spawned("c2", "Again", None)));
-        assert!(agent.s.transcript.child(ThreadId(2)).is_some());
+    }
+
+    /// Subagents a rewind left behind count among the 64, and their full
+    /// logs are the first made short.
+    #[test]
+    fn the_subagents_a_rewind_leaves_behind_count_and_give_up_their_full_logs() {
+        let mut agent = Agent::managing();
+        for n in 1..=4 {
+            agent.feed(&on("s1", spawned(&format!("c{n}"), "Worker", None)));
+        }
+        rewind(&mut agent);
+        assert_eq!((agent.s.children.held(), agent.s.children.full_logs()), (4, 4));
+        agent.feed(&on("s1", spawned("d1", "New", None)));
+        assert_eq!((size(&agent, 1), size(&agent, 5)), (LogSize::Short, LogSize::Full));
+        for n in 2..=MAX_CHILDREN {
+            agent.feed(&on("s1", spawned(&format!("d{n}"), "New", None)));
+        }
+        assert_eq!(agent.s.children.held(), MAX_CHILDREN);
+        assert_eq!(agent.s.transcript.children().len(), MAX_CHILDREN);
+        assert!(agent.notices().iter().any(|notice| notice.contains("more than 64 subagents")));
+        assert_eq!(agent.round_trip(), agent.s);
     }
 
     #[test]
@@ -1314,78 +1456,162 @@ mod tests {
         assert!(out.events.is_empty() && out.threads.is_empty());
     }
 
+    /// `agents-breadcrumb-menus` task 2.3: a fifth subagent takes a full
+    /// log, the one that ended first keeping the end of its own.
     #[test]
-    fn a_fifth_log_replaces_the_log_of_the_child_that_ended_first() {
+    fn a_fifth_log_makes_the_log_of_the_child_that_ended_first_short() {
         let mut agent = Agent::ready();
         agent.turn("go");
         for n in 1..=4 {
             agent.feed(&on("s1", spawned(&format!("c{n}"), "Worker", None)));
         }
+        // c2's log: five messages of 100 KiB, the last the end of the scenario
+        // "Made short".
+        for n in 0..5 {
+            agent.feed(&on("c2", json!({"sessionUpdate": "agent_thought_chunk",
+                "content": {"type": "text", "text": "x"}})));
+            agent.feed(&on("c2", text(&format!("{n}{}the end", "y".repeat(100 * 1024)))));
+        }
         agent.feed(&on("s1", state("c2", "completed")));
         agent.feed(&on("s1", state("c1", "completed")));
-        agent.feed(&on("s1", spawned("c5", "Fifth", None)));
-        let log = |agent: &Agent, n: u32| agent.s.transcript.child(ThreadId(n)).map(|child| child.log);
-        assert_eq!(log(&agent, 5), Some(ChildLog::Kept));
-        assert_eq!(log(&agent, 2), Some(ChildLog::Dropped), "c2 ended first");
-        assert_eq!(log(&agent, 1), Some(ChildLog::Kept));
-        assert!(agent.s.children.log(ThreadId(2)).is_none());
+        assert!(child_log(&agent, 2).encoded_len() > 500 * 1024);
+        let out = agent.feed(&on("s1", spawned("c5", "Fifth", None)));
+        assert_eq!((size(&agent, 5), size(&agent, 1)), (LogSize::Full, LogSize::Full));
+        assert_eq!(size(&agent, 2), LogSize::Short, "c2 ended first");
+        let entries: Vec<Entry> = child_log(&agent, 2).entries().map(|(_, entry)| entry.clone()).collect();
+        assert!(matches!(entries.as_slice(), [Entry::Agent { text, .. }]
+            if text.ends_with("the end") && text.len() > 47 * 1024), "{} entries", entries.len());
+        assert!(child_log(&agent, 2).encoded_len() <= SHORT_LOG_TRIM_TO);
+        // A client watching it is told: the older entries go, then the cut.
+        let told: Vec<&str> = out.threads.iter().filter(|(of, _)| *of == ThreadId(2)).map(|(_, e)| e.kind()).collect();
+        assert_eq!(told, ["trimmed", "cut"]);
+        // How many went is the first held entry's number less one.
+        let first = child_log(&agent, 2).entries().next().map(|(id, _)| id.0 - 1);
+        assert_eq!(first, Some(child_log(&agent, 2).dropped()));
         agent.feed(&on("s1", spawned("c6", "Sixth", None)));
-        assert_eq!(log(&agent, 1), Some(ChildLog::Dropped));
-        // Every kept log's child runs: the next keeps its record, no log.
-        agent.feed(&on("s1", spawned("c7", "Seventh", Some("hello"))));
-        assert_eq!(log(&agent, 7), Some(ChildLog::Dropped));
-        assert_eq!(agent.s.children.kept_logs(), MAX_CHILD_LOGS);
-        let out = agent.feed(&on("c7", text("not kept")));
-        assert!(out.threads.is_empty());
-        // Its permission request has nowhere to wait: answered cancelled.
-        let request = json!({"jsonrpc": "2.0", "id": 9, "method": "session/request_permission",
-            "params": {"sessionId": "c7", "toolCall": {"toolCallId": "t1", "title": "Run"},
-            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]}});
-        let out = agent.feed(&request.to_string());
-        let answer: Value = serde_json::from_slice(&out.stdin).expect("an answer");
-        assert_eq!((answer["id"].clone(), answer["result"]["outcome"]["outcome"].clone()), (json!(9), json!("cancelled")));
+        assert_eq!((size(&agent, 1), size(&agent, 6)), (LogSize::Short, LogSize::Full));
+        assert_eq!(agent.s.children.full_logs(), MAX_FULL_LOGS);
+    }
+
+    /// With four full logs' subagents all running, a fifth has a short log:
+    /// its text and its requests are kept as any other's.
+    #[test]
+    fn a_fifth_while_four_run_starts_with_a_short_log_and_stays_so() {
+        let mut agent = Agent::ready();
+        agent.turn("go");
+        for n in 1..=4 {
+            agent.feed(&on("s1", spawned(&format!("c{n}"), "Worker", Some("hello"))));
+        }
+        agent.feed(&on("s1", spawned("c5", "Fifth", Some(&"p".repeat(20 * 1024)))));
+        assert_eq!(size(&agent, 5), LogSize::Short);
+        let relayed = |agent: &Agent| match child_log(agent, 5).entries().next() {
+            Some((_, Entry::Relayed { text })) => text.len(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(relayed(&agent), SHORT_ENTRY_LIMIT);
+        agent.feed(&on("c5", text("kept")));
+        assert!(child_log(&agent, 5).entries().any(|(_, entry)| *entry == Entry::agent("kept".to_owned())));
+        // Streamed text past its entries' bound goes on in new ones.
+        agent.feed(&on("c5", text(&"z".repeat(20 * 1024))));
+        let said = child_log(&agent, 5).entries().filter(|(_, entry)| matches!(entry, Entry::Agent { .. })).count();
+        assert_eq!(said, 2);
+        agent.feed(&child_permission("c5", 9));
+        assert_eq!(agent.s.asks().len(), 1, "its request waits on the person");
         assert_eq!(*agent.turn_state(), TurnState::Working);
+        for n in 1..=4 {
+            assert_eq!(size(&agent, n), LogSize::Full, "the four keep theirs");
+            assert_eq!(child_log(&agent, n).entries().count(), 1);
+        }
+        // Resumed, with room for a full log, it keeps the short one.
+        agent.feed(&on("s1", state("c1", "completed")));
+        agent.feed(&on("s1", state("c5", "completed")));
+        agent.feed(&on("s1", spawned("c5:generation:2", "Fifth", None)));
+        assert_eq!(size(&agent, 5), LogSize::Short);
+        agent.feed(&on("c5:generation:2", text(&"w".repeat(100 * 1024))));
+        assert!(child_log(&agent, 5).encoded_len() <= SHORT_LOG_LIMIT);
+        assert!(matches!(child_log(&agent, 5).entries().last(), Some((_, Entry::Agent { text, .. })) if text.ends_with('w')));
     }
 
     #[test]
-    fn a_threads_log_is_given_while_kept_and_says_why_otherwise() {
+    fn a_threads_log_is_given_while_its_record_is_held() {
         let mut agent = Agent::ready();
         let id = agent.turn("go");
         for n in 1..=5 {
             agent.feed(&on("s1", spawned(&format!("c{n}"), "Worker", Some("hello"))));
         }
         let entries = |log: &Transcript| log.entries().map(|(_, entry)| entry.clone()).collect::<Vec<_>>();
-        let kept = agent.s.thread_log(ThreadId(1)).expect("a kept log");
-        assert_eq!(entries(kept), [Entry::Relayed { text: "hello".into() }]);
-        // Four logs are kept while their children run: the fifth isn't.
-        assert_eq!(agent.s.thread_log(ThreadId(5)), Err(ThreadGone::Dropped));
-        assert_eq!(agent.s.thread_log(ThreadId(6)), Err(ThreadGone::Unknown));
+        for n in 1..=5 {
+            let kept = agent.s.thread_log(ThreadId(n)).expect("a log");
+            assert_eq!(entries(kept), [Entry::Relayed { text: "hello".into() }]);
+        }
+        assert_eq!(agent.s.thread_log(ThreadId(6)), None);
         // A new conversation takes the records, so no thread is known.
         agent.end(id, "end_turn");
         assert_eq!(agent.cmd(Command::Clear).reply, Some(Ok(())));
         let id = agent.last("session/new")["id"].as_u64().expect("an id");
         agent.feed(&result(id, json!({"sessionId": "s2"})));
-        assert_eq!(agent.s.thread_log(ThreadId(1)), Err(ThreadGone::Unknown));
+        assert_eq!(agent.s.thread_log(ThreadId(1)), None);
+        assert_eq!(agent.s.children.held(), 0, "the clear took the logs with the records");
     }
 
+    /// A request in entries a trim takes is answered cancelled, settled for
+    /// the main conversation, and checkpointed before the answer is sent;
+    /// the log says so, and the subagent runs again.
     #[test]
-    fn a_dropped_log_answers_its_waiting_request_cancelled() {
+    fn a_request_trimmed_away_is_answered_cancelled_and_settled() {
         let mut agent = Agent::ready();
         agent.turn("go");
-        agent.feed(&on("s1", spawned("c1", "Asker", None)));
-        let request = json!({"jsonrpc": "2.0", "id": 4, "method": "session/request_permission",
-            "params": {"sessionId": "c1", "toolCall": {"toolCallId": "t1", "title": "Run"},
-            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]}});
-        agent.feed(&request.to_string());
-        agent.feed(&on("s1", state("c1", "completed")));
-        for n in 2..=5 {
+        for n in 1..=5 {
             agent.feed(&on("s1", spawned(&format!("c{n}"), "Worker", None)));
         }
-        let child = agent.s.transcript.child(ThreadId(1)).expect("a record");
-        assert_eq!(child.log, ChildLog::Dropped);
-        assert!(agent.s.rpc.child_waiting(ThreadId(1)).next().is_none());
-        let answer = agent.sent.iter().rev().find(|line| line["id"] == json!(4)).expect("answered");
-        assert_eq!(answer["result"]["outcome"]["outcome"], "cancelled");
+        agent.feed(&child_permission("c5", 4));
+        let mut settled = None;
+        for _ in 0..8 {
+            let out = agent.feed(&on("c5", text(&"y".repeat(15 * 1024))));
+            if !out.asks.is_empty() {
+                assert_eq!(out.checkpoint, Some(Moment::Permission));
+                assert!(settled.replace(out.asks).is_none(), "settled once");
+            }
+        }
+        assert!(matches!(settled.as_deref(), Some([Event::AskSettled { thread: ThreadId(5), .. }])));
+        assert!(agent.s.rpc.child_waiting(ThreadId(5)).next().is_none());
+        let answers: Vec<&Value> = agent.sent.iter().filter(|line| line["id"] == json!(4)).collect();
+        assert_eq!(answers.len(), 1);
+        assert_eq!(answers[0]["result"]["outcome"]["outcome"], "cancelled");
+        assert!(child_log(&agent, 5).entries().any(|(_, entry)| matches!(entry, Entry::Notice { text, .. }
+            if text.contains("left the log and were answered cancelled"))));
+        assert_eq!(agent.s.transcript.child(ThreadId(5)).map(|c| c.state.clone()), Some(ChildState::Running));
+        assert_eq!(agent.round_trip(), agent.s);
+    }
+
+    /// A request larger than its log's mark is cut, stays pending with
+    /// every option, and is answered by the person as any other.
+    #[test]
+    fn a_request_cut_to_its_logs_mark_still_waits_and_takes_its_answer() {
+        let mut agent = Agent::ready();
+        agent.turn("go");
+        for n in 1..=5 {
+            agent.feed(&on("s1", spawned(&format!("c{n}"), "Worker", None)));
+        }
+        let options: Vec<Value> = (0..16)
+            .map(|n| json!({"optionId": format!("{n:02}{}", "\"".repeat(1000)), "name": "n".repeat(4000), "kind": "allow_once"}))
+            .collect();
+        let request = json!({"jsonrpc": "2.0", "id": 9, "method": "session/request_permission",
+            "params": {"sessionId": "c5", "toolCall": {"toolCallId": "t1", "title": format!("rm {}", "\"".repeat(60_000))},
+            "options": options}});
+        let out = agent.feed(&request.to_string());
+        assert!(out.stdin.is_empty(), "nothing is answered by a cut");
+        assert!(out.threads.iter().any(|(_, event)| matches!(event, Event::Cut { .. })));
+        let [Event::Asked(ask)] = out.asks.as_slice() else {
+            panic!("{} asks", out.asks.len())
+        };
+        assert_eq!(agent.round_trip(), agent.s);
+        assert_eq!(agent.s.asks().len(), 1);
+        let option = format!("03{}", "\"".repeat(1000));
+        let out = agent.cmd(Command::AnswerSubagent { thread: ThreadId(5), entry: ask.entry, option: Some(option.clone()) });
+        assert_eq!(out.reply, Some(Ok(())));
+        let answer: Value = serde_json::from_slice(&out.stdin).expect("an answer");
+        assert_eq!(answer["result"]["outcome"]["optionId"], json!(option));
     }
 
     #[test]
@@ -1406,11 +1632,12 @@ mod tests {
         let log = child_log(&agent, 1);
         assert!(log.encoded_len() <= CHILD_LOG_TRIM_TO + 256 * 1024);
         assert!(matches!(log.entries().last(), Some((_, Entry::Agent { text, .. })) if text.starts_with('7')));
-        assert_eq!(agent.s.transcript.child(ThreadId(1)).map(|child| child.log), Some(ChildLog::Kept));
+        assert_eq!(size(&agent, 1), LogSize::Full);
     }
 
-    /// Decision 4's invariant over a session of many children: after every
-    /// step at most four logs are kept, each within its limit.
+    /// The bound over a session of many children: after every step every
+    /// one has a log within its size's limit, at most four of them full,
+    /// which the harness checks too.
     #[test]
     fn many_busy_subagents_keep_every_log_within_its_bound() {
         let mut agent = Agent::ready();
@@ -1420,14 +1647,17 @@ mod tests {
             agent.feed(&on("s1", spawned(&child, "Worker", Some(&"p".repeat(200 * 1024)))));
             for _ in 0..8 {
                 agent.feed(&on(&child, text(&"w".repeat(100 * 1024))));
-                assert!(agent.s.children.kept_logs() <= MAX_CHILD_LOGS);
-                assert!(agent.s.children.over(CHILD_LOG_LIMIT).is_empty());
+                assert!(agent.s.children.full_logs() <= MAX_FULL_LOGS);
+                assert!(agent.s.children.over().is_empty());
             }
             if n % 2 == 0 {
                 agent.feed(&on("s1", state(&child, "completed")));
             }
         }
         assert_eq!(agent.s.transcript.children().len(), 10);
+        for n in 1..=10 {
+            assert!(matches!(child_log(&agent, n).entries().last(), Some((_, Entry::Agent { .. }))), "{n} kept its end");
+        }
     }
 
     #[test]
@@ -1449,8 +1679,50 @@ mod tests {
         assert!(lens[0] <= CHILD_ENTRY_LIMIT && lens.iter().sum::<usize>() == 180 * 1024, "{lens:?}");
     }
 
+    /// `agents-breadcrumb-menus` decision 5: a call too large for its log's
+    /// mark is cut to the end of its output, and what pointed into it goes
+    /// on: the output still open takes the command's later text, in its new
+    /// place, and an unchanged diff sent again isn't taken for one held.
     #[test]
-    fn a_subagent_log_whose_newest_entry_alone_passes_its_mark_is_dropped() {
+    fn a_cut_call_keeps_its_open_output_and_takes_its_later_updates() {
+        let mut agent = Agent::ready();
+        agent.turn("go");
+        for n in 1..=5 {
+            agent.feed(&on("s1", spawned(&format!("c{n}"), "Worker", None)));
+        }
+        let old: String = (0..400).map(|n| format!("{n}{}\n", "o".repeat(150))).collect();
+        let diff = json!({"type": "diff", "path": "/w/a.rs", "oldText": old, "newText": old.replace('o', "n")});
+        let content = json!([diff, {"type": "terminal", "terminalId": "term"}]);
+        agent.feed(&on("c5", json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run",
+            "kind": "execute", "status": "in_progress", "content": content})));
+        let write = |data: String| on("c5", json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1",
+            "_meta": {"terminal_output_delta": {"terminal_id": "term", "data": data}}}));
+        let call = |agent: &Agent| match child_log(agent, 5).entries().last() {
+            Some((_, Entry::Tool { content, more, title, status, .. })) => {
+                (content.clone(), *more, title.clone(), *status)
+            }
+            other => panic!("{other:?}"),
+        };
+        let out = agent.feed(&write("first\n".into()));
+        let cut = out.threads.iter().any(|(_, event)| matches!(event, Event::Cut { .. }))
+            || !matches!(call(&agent).0.first(), Some(ToolItem::Diff(_)));
+        assert!(cut, "the diff alone passes the mark");
+        for n in 0..40 {
+            agent.feed(&write(format!("{n} {}\n", "x".repeat(2000))));
+        }
+        let (content, more, title, status) = call(&agent);
+        assert!(matches!(content.as_slice(), [ToolItem::Output(output)] if output.text.contains("39 xxx")), "{more}");
+        assert!(more >= 1, "it says the diff was left out");
+        assert_eq!((title.as_str(), status), ("Run", ToolStatus::InProgress));
+        assert_eq!(agent.round_trip(), agent.s);
+        // The same diff again is a diff again, not an item long gone.
+        agent.feed(&on("c5", json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1",
+            "content": [{"type": "diff", "path": "/w/a.rs", "oldText": "a\n", "newText": "b\n"}]})));
+        assert!(matches!(call(&agent).0.as_slice(), [ToolItem::Diff(_)]));
+    }
+
+    #[test]
+    fn a_full_logs_newest_entry_past_its_mark_is_cut_and_not_dropped() {
         let mut agent = Agent::ready();
         agent.turn("go");
         agent.feed(&on("s1", spawned("c1", "Huge", None)));
@@ -1463,8 +1735,11 @@ mod tests {
             .collect();
         agent.feed(&on("c1", json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read",
             "kind": "read", "status": "completed", "content": items})));
-        assert_eq!(agent.s.transcript.child(ThreadId(1)).map(|child| child.log), Some(ChildLog::Dropped));
-        assert!(agent.s.children.log(ThreadId(1)).is_none());
+        let log = child_log(&agent, 1);
+        assert!(log.encoded_len() <= CHILD_LOG_TRIM_TO, "{}", log.encoded_len());
+        let entries: Vec<&Entry> = log.entries().map(|(_, entry)| entry).collect();
+        assert!(matches!(entries.as_slice(), [Entry::Tool { title, status: ToolStatus::Completed, more, .. }]
+            if title == "Read" && *more >= 1), "{} entries", entries.len());
     }
 
     #[test]

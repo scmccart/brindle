@@ -109,7 +109,7 @@ use crate::style::ring_geometry;
 
 pub use alert::{Alert, AlertAction, AlertStyle, AlertVariant, alert_style};
 pub use attachment::{Attachment, AttachmentSize, AttachmentState};
-pub use breadcrumb::{Breadcrumb, BreadcrumbItem};
+pub use breadcrumb::{Breadcrumb, BreadcrumbItem, join_width as breadcrumb_join_width, text_width as breadcrumb_text_width};
 pub use badge::{Badge, BadgeContent, TITLE_KEEPS, kept_title};
 pub use confirmation::{
     Confirmation, ConfirmationAction, ConfirmationFrame, ConfirmationState, ConfirmationTone, confirmation_frame,
@@ -164,8 +164,8 @@ pub use kbd::{Kbd, KbdStyle, kbd_style, keycaps};
 pub use label::{Label, LabelStyle, label_style};
 pub use marker::{Marker, MarkerVariant};
 pub use menu::{
-    Menu, MenuAnchor, MenuEntry, MenuEvent, MenuItem, MenuJump, MenuNav, MenuPress, MenuTargets, chosen, entry_keyed, menu_item_release,
-    menu_overlay, page_key, release_over, render_menu,
+    Menu, MenuAnchor, MenuEntry, MenuEvent, MenuItem, MenuJump, MenuNav, MenuPress, MenuTargets, chosen, entry_keyed, indent_padding,
+    menu_item_release, menu_overlay, page_key, release_over, render_menu,
 };
 pub use message::{
     Bubble, BubbleEdges, BubblePart, BubbleStyle, BubbleVariant, From as MessageFrom, Message, bubble_style,

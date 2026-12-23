@@ -50,7 +50,7 @@ use std::time::Instant;
 use common::Selection;
 use common::server::{Suite, private_dir};
 pub use common::Result;
-use report::{AttachResult, LatencyResult, StartResult, StreamResult, Summary, ThroughputResult, ToolHeavyResult};
+use report::{AttachResult, LatencyResult, StartResult, StreamResult, SubagentsResult, Summary, ThroughputResult, ToolHeavyResult};
 
 pub enum Measured {
     Latency(LatencyResult),
@@ -58,6 +58,7 @@ pub enum Measured {
     Stream(StreamResult),
     Attach(AttachResult),
     ToolHeavy(ToolHeavyResult),
+    Subagents(SubagentsResult),
     Start(StartResult),
     Skip(String),
 }
@@ -108,6 +109,7 @@ fn cases() -> Vec<Case> {
         Case { name: "agent-start", run: agent::start },
         Case { name: "agent-tool-output", run: agent::tool_output },
         Case { name: "agent-tool-heavy", run: agent::tool_heavy },
+        Case { name: "agent-subagents", run: agent::subagents },
         Case { name: "agent-latency-quiet", run: agent::latency_quiet },
         Case { name: "agent-latency-trickle", run: agent::latency_trickle },
         Case { name: "agent-latency-table", run: agent::latency_table },
@@ -272,6 +274,10 @@ fn main() {
                 println!("measured {} ({took:.0}s)", case.name);
                 summary.tool_heavy.insert(case.name.into(), result);
             }
+            Ok(Measured::Subagents(result)) => {
+                println!("measured {} ({took:.0}s)", case.name);
+                summary.subagents.insert(case.name.into(), result);
+            }
             Ok(Measured::Start(result)) => {
                 println!("measured {} ({took:.0}s)", case.name);
                 summary.start.insert(case.name.into(), result);
@@ -349,6 +355,7 @@ fn self_test() -> i32 {
         ("agent start", agent::self_test_start),
         ("agent tool output", agent::self_test_tool_output),
         ("agent tool heavy", agent::self_test_tool_heavy),
+        ("agent subagents", agent::self_test_subagents),
         ("agent latency", agent::self_test_latency),
         ("agent user paste", agent::self_test_paste),
         ("fake agent lookup", common::fake_agent::self_test),

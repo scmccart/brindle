@@ -7,6 +7,8 @@
 
 **Revised 2026-12-18 with the SendMessage capture** (task 0.1, done: commit `b4084282` on `capture/spawn-line-sendmessage`). Claude resumes a subagent under a new id, `BASE:generation:N`, which the shipped reducer takes for a new subagent: a bug in shipped behaviour, fixed here (design decision 3a). **Tier** (the user, 2026-12-18): task 2.1, the fix, goes to Tier 1 and lands first on its own; the rest stays in Tier 2. **Revised again 2026-12-18 by the user:** the Messaged line replaces the SendMessage tool row when one matches the resume (design decision 6a, "Decided by the user", 5, superseding the earlier answer that both show). Each resume is matched to its own SendMessage call by tool name, recipient and message text, first in first out among identical messages, so several messages to one subagent each become their own Messaged line.
 
+**To refresh before building (2026-12-23):** `agents-breadcrumb-menus` landed first. A held subagent always has a log now, so the "A gone log" scenario, task 3.3's `LOG_DROPPED`, and the design's rewind note have no case left. The background-work menu is the conversation menu. `LARGEST_CHECKPOINT` moved, so its sum here must be worked out again.
+
 ## Why
 
 The user's 2026-12-06 decision is that a subagent's own tool line opens its conversation. `agents-air-background-work` draws that line only on a call a subagent is linked to, linked from structured data alone, never guessed. The captures of `agents-air-background-work` (2026-12-11, `remote-agent/tests/fixtures/acp/`, its design's "Capture results") show that for most subagents there is no such call:

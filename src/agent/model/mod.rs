@@ -39,6 +39,7 @@ use crate::agent::transcript::{Activity, AgentTurn, Conversation, Slot, Window};
 use phase::SessionLife;
 use prompt::Early;
 
+mod asks;
 mod attach;
 mod attention;
 mod background;
@@ -83,10 +84,12 @@ pub use attention::WorkingRow;
 #[cfg(test)]
 pub use attention::{PROMPT_PLACEHOLDER, QUESTION_PLACEHOLDER, QUEUED_UNTIL_ANSWERED};
 pub use sheet::{Direction, ZoneSheet, opened_line};
-pub use children::{Crumb, LinePress, ShowStep, Shown, Step, ToolLine, Which};
+pub use children::{LinePress, ShowStep, Shown, Step, ToolLine, Which, trim_marker_words};
 pub use background::{
-    BackgroundChoice, MAIN_CONVERSATION, STOP_TASK_PALETTE_TITLE, background_menu, background_trigger, stop_task_rows,
+    BackgroundChoice, DockLine, STOP_TASK_PALETTE_TITLE, WAITING_BADGE, conversation_tip, ellipsize, short_dir,
+    stop_task_rows,
 };
+pub use asks::AskRow;
 pub use goal::{goal_actions, goal_line, goal_on};
 pub use list::blocks::{
     Block, BlockBody, CompactionTone, Inset, ShownPart, Splice, TailItem, ToolSheet, UserShown, line_summary,
@@ -135,7 +138,7 @@ pub use quota::{STALE_AFTER, SectionPool, section_pools};
 // When a zone asks for Antigravity's limits (`agents-usage-antigravity`).
 pub use quota::{QuotaAsk, quota_reader};
 // The git row (`agents-git-status`).
-pub use git::{GitView, GitWatch, RowTone, Trigger as GitTrigger, git_dir, own_dir};
+pub use git::{DirFit, GitView, GitWatch, LineFit, LineWidths, RowTone, Trigger as GitTrigger, fit_line, git_dir, own_dir};
 #[cfg(test)]
 pub use limits::LimitSection;
 #[cfg(test)]

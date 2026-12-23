@@ -4,7 +4,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::Output;
-use crate::background::{BackgroundTask, Child, Goal};
+use crate::background::{Ask, BackgroundTask, Child, Goal, ThreadId};
 use crate::billing::{Login, SpentCost};
 use crate::quota::QuotaSnapshot;
 
@@ -2568,6 +2568,25 @@ pub enum Event {
     /// The background task with this id, whole: added after the others, or
     /// replacing the one held with its id (decision 7).
     Task { task: BackgroundTask },
+    /// A subagent's permission request that waits on a person, told to the
+    /// main conversation (OpenSpec change `agents-breadcrumb-menus`,
+    /// decision 4): added after the others, or replacing the one held with
+    /// its thread and entry, as when its tool call changed. Only the core
+    /// makes one, for a client: its own log holds none, so no checkpoint
+    /// does. The fold refuses one whose `request` isn't a permission no one
+    /// has answered, or whose `call` isn't a tool call.
+    Asked(Box<Ask>),
+    /// The request `entry` of `thread`'s log no longer waits: answered,
+    /// cancelled or trimmed. Nothing when the copy holds no such ask, since
+    /// one may be settled before anyone was told of it.
+    AskSettled { thread: ThreadId, entry: EntryId },
+    /// The entry `id` is now `entry`, a cut of what it was
+    /// ([`Entry::cut_to`]; decision 5): a subagent's log keeps its newest
+    /// entry, cut when it alone is too large. Only ever live: a replay and
+    /// a page send the entry as it is. The fold refuses an entry of another
+    /// kind, and one that would answer a request
+    /// ([`Entry::is_cut_of`]).
+    Cut { id: EntryId, entry: Entry },
     /// The background task with this id is gone; nothing when none has it.
     TaskRemoved { id: String },
     /// The agent's goal (decision 12); left out, there is none.
@@ -2638,6 +2657,9 @@ impl Event {
             Self::Compacted { .. } => "compacted",
             Self::Suggested { .. } => "suggested",
             Self::Child { .. } => "child",
+            Self::Asked(_) => "asked",
+            Self::AskSettled { .. } => "ask_settled",
+            Self::Cut { .. } => "cut",
             Self::Task { .. } => "task",
             Self::TaskRemoved { .. } => "task_removed",
             Self::Goal { .. } => "goal",
