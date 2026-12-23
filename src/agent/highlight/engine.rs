@@ -19,16 +19,21 @@
 //!   (`railway R1`), and a panic from a grammar's pattern is caught at the
 //!   door and ends it the same way;
 //! - the one thing a line's time depends on is Oniguruma, which cannot be
-//!   interrupted from outside: a search stops by itself at its retry limit
-//!   (`onig`'s `retry-limit-in-match`, 10 million steps a start position),
-//!   and the line's length bound keeps the number of start positions small.
+//!   interrupted from outside: a search stops by itself at its retry limits
+//!   ([`RETRY_PER_MATCH`] a start position and [`RETRY_PER_SEARCH`] a
+//!   search, set before the first match), and the line's length bound keeps
+//!   the number of start positions small. Between lines a job asks whether
+//!   to go on ([`tokenize_while`]): it ends with what it has when its time
+//!   slice is over ([`SLICE`]) or its zone told it to stop, and a text that
+//!   has used [`TOTAL_TIME`] of jobs is cut for good ([`Cut::Time`]).
 //!   `tests` measures the slowest grammars on the worst input each has.
 
 use std::collections::HashMap;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Once, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use brindle_ui::{CodeSpan, CodeToken};
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
@@ -55,10 +60,27 @@ pub const MAX_LINE: usize = 4_096;
 /// 14 KB).
 pub const MAX_STATE: usize = 128 * 1024;
 
+/// A highlight has at most this many spans (a text of `<a<a<a` makes one a
+/// byte): a redraw builds a text run for each and every `notify` redraws the
+/// window, so a hostile text must not make that cost grow with its size.
+pub const MAX_SPANS: usize = 20_000;
+
+/// A job ends after this long, between two lines, with what it has: the
+/// others waiting for the app's one job get their turn.
+pub const SLICE: Duration = Duration::from_millis(250);
+
+/// A text that has used this much of jobs is not highlighted any more: a
+/// hostile one costs this at most, once, however it is streamed.
+pub const TOTAL_TIME: Duration = Duration::from_secs(2);
+
 /// Why a text is not highlighted to its end. A cut is final for that text:
 /// what comes after is drawn plain (and what comes before keeps its colours).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cut {
+    /// The text has used [`TOTAL_TIME`] of jobs.
+    Time,
+    /// The highlight has more than [`MAX_SPANS`] spans.
+    Spans,
     /// The text has more than [`MAX_LINES`] lines.
     Lines,
     /// The text is longer than [`MAX_BYTES`].
@@ -78,6 +100,8 @@ impl Cut {
     /// The dump's word for it.
     pub fn name(self) -> &'static str {
         match self {
+            Self::Time => "time",
+            Self::Spans => "spans",
             Self::Lines => "lines",
             Self::Bytes => "bytes",
             Self::Line => "line",
@@ -89,7 +113,7 @@ impl Cut {
 }
 
 /// The grammars, decoded on first use. Cheap to clone: the clones share the
-/// one set, which the first [`Grammars::set`] decodes (about a second of
+/// one set, which the first [`Grammars::set`] decodes (a few milliseconds of
 /// work is never on the UI thread, because only a job calls it).
 #[derive(Clone, Default)]
 pub struct Grammars {
@@ -136,7 +160,7 @@ const RETRY_PER_MATCH: u64 = 20_000;
 
 /// Oniguruma's limit on one search's backtracking, over all its start
 /// positions.
-const RETRY_PER_SEARCH: u64 = 200_000;
+const RETRY_PER_SEARCH: u64 = 20_000;
 
 /// Set Oniguruma's two limits on a match's work (process-wide), in retries
 /// of its backtracking: one start position's, and one search's whole.
@@ -243,6 +267,8 @@ pub struct Work {
     pub base: usize,
     /// How many lines come before `base`.
     pub lines_before: usize,
+    /// How many spans the lines before `base` have.
+    pub spans_before: usize,
     /// The state at `base`; `None` at the start of the whole text.
     pub resume: Option<Resume>,
 }
@@ -265,6 +291,11 @@ pub struct Output {
     pub tail_end: usize,
     /// Why it stops short, if it does.
     pub cut: Option<Cut>,
+    /// Whether it was told to stop between two lines: the text goes on from
+    /// `end` with `resume`, and nothing is cut.
+    pub stopped: bool,
+    /// How long it ran: what [`TOTAL_TIME`] adds up.
+    pub spent: Duration,
 }
 
 /// The state at the start of a [`Work`], or why there is none.
@@ -278,7 +309,25 @@ fn start_state(grammars: &Grammars, work: &Work) -> Result<Resume, Cut> {
 /// Tokenize `work`. Never panics, and always within the bounds: see the
 /// module's docs.
 pub fn tokenize(grammars: &Grammars, work: &Work) -> Output {
-    guarded(work, || run(grammars, work))
+    tokenize_while(grammars, work, &mut || true)
+}
+
+/// [`tokenize`], asking `go_on` before each line whether to continue: when
+/// it says no, the job ends with the lines it has and the state after them
+/// (`stopped`). The clock and the stop flag are the caller's, as values in
+/// `go_on` ([`pace`]), so the decision is tested by counting lines.
+pub fn tokenize_while(grammars: &Grammars, work: &Work, go_on: &mut dyn FnMut() -> bool) -> Output {
+    let started = Instant::now();
+    let mut out = guarded(work, || run(grammars, work, go_on));
+    out.spent = started.elapsed();
+    out
+}
+
+/// What a job asks between lines: whether its zone has not told it to stop
+/// and its [`SLICE`] is not over. The slice starts now.
+pub fn pace(stop: Arc<AtomicBool>) -> impl FnMut() -> bool {
+    let started = Instant::now();
+    move || !stop.load(Ordering::Acquire) && started.elapsed() < SLICE
 }
 
 /// `run`, with a panic in it turned into a cut at the start of `work`. A
@@ -299,7 +348,7 @@ fn guarded(work: &Work, run: impl FnOnce() -> Output) -> Output {
     })
 }
 
-fn run(grammars: &Grammars, work: &Work) -> Output {
+fn run(grammars: &Grammars, work: &Work, go_on: &mut dyn FnMut() -> bool) -> Output {
     let mut out = Output { end: work.base, lines: work.lines_before, tail_end: work.base, ..Output::default() };
     let mut state = match start_state(grammars, work) {
         Ok(state) => state,
@@ -312,6 +361,10 @@ fn run(grammars: &Grammars, work: &Work) -> Output {
     let mut names: HashMap<Scope, Box<str>> = HashMap::new();
     let mut at = 0;
     while at < work.text.len() {
+        if !go_on() {
+            out.stopped = true;
+            break;
+        }
         // `at` is always the start of a line (0, or just past a newline), so
         // these cannot miss; if one ever did, the text ends there as a cut.
         let Some(rest) = work.text.get(at..) else {
@@ -356,6 +409,12 @@ fn run(grammars: &Grammars, work: &Work) -> Output {
                 at += piece.len();
                 out.end = work.base + at;
                 out.tail_end = out.end;
+                // A line may pass the bound by its own spans; the text ends here.
+                if work.spans_before + out.spans.len() >= MAX_SPANS {
+                    out.cut = Some(Cut::Spans);
+                    out.resume = None;
+                    return out;
+                }
             }
             Ok(spans) => {
                 out.tail = spans;
@@ -446,7 +505,7 @@ mod tests {
     }
 
     fn work(language: Language, text: &str) -> Work {
-        Work { language, text: text.to_string(), base: 0, lines_before: 0, resume: None }
+        Work { language, text: text.to_string(), base: 0, lines_before: 0, spans_before: 0, resume: None }
     }
 
     fn run_all(language: Language, text: &str) -> Output {
@@ -776,6 +835,7 @@ mod tests {
                         text: text[first.end..].to_string(),
                         base: first.end,
                         lines_before: lines,
+                        spans_before: 0,
                         resume: first.resume.clone(),
                     },
                 );
@@ -1011,6 +1071,69 @@ mod tests {
             // Measured well under a second a case; unbounded, the first took over a minute.
             assert!(took < Duration::from_secs(10), "{language:?} {unit:?}: {lines} lines took {took:?}");
         }
+    }
+
+    /// Review B1: Python strings that open a quote and then repeat a unit
+    /// the grammar backtracks on cost seconds a line under the old per-search
+    /// limit (a 4,096-byte line of `x = "${${${` took 1.7 to 3.2 s). Under
+    /// the limit of 20,000 a line costs well under a second.
+    #[test]
+    fn hostile_python_lines_finish_under_the_per_search_limit() {
+        for opener in ["x = \"", "$x = \""] {
+            for unit in ["${", ".{>"] {
+                let line = format!("{opener}{}", unit.repeat((MAX_LINE - opener.len()) / unit.len()));
+                let text = format!("{line}\n").repeat(4);
+                let started = Instant::now();
+                let out = run_all(Language::Python, &text);
+                let took = started.elapsed();
+                assert_valid(&text, &out);
+                // 0.14 to 0.19 s a line under the limit of 20,000; 1.5 s a line under the old 200,000.
+                assert!(took < Duration::from_secs(2), "{opener:?} {unit:?}: 4 lines took {took:?}");
+            }
+        }
+    }
+
+    /// A job is asked between lines whether to go on, and ends with what it
+    /// has when told not to: the state at the end of its last whole line,
+    /// from which the text goes on, to the same spans as one run.
+    #[test]
+    fn a_job_told_to_stop_between_lines_ends_with_a_state_to_go_on_from() {
+        let text = "fn a() {}\nfn b() {}\nfn c() {}\nfn d() {}\n";
+        let whole = run_all(Language::Rust, text);
+        let mut asked = 0;
+        let first = tokenize_while(&grammars(), &work(Language::Rust, text), &mut || {
+            asked += 1;
+            asked <= 2
+        });
+        assert!(first.stopped && first.cut.is_none());
+        assert_eq!((first.lines, first.end), (2, 20), "two lines, each asked about first");
+        assert_eq!(asked, 3, "asked before each line, and once more where it stopped");
+        let rest = Work { text: text[first.end..].into(), base: first.end, lines_before: first.lines, resume: first.resume.clone(), ..work(Language::Rust, "") };
+        let second = tokenize(&grammars(), &rest);
+        assert!(!second.stopped);
+        let joined: Vec<_> = first.spans.iter().chain(&second.spans).cloned().collect();
+        assert_eq!(joined, whole.spans);
+        // Told to stop at once, it has done nothing and says so.
+        let none = tokenize_while(&grammars(), &work(Language::Rust, text), &mut || false);
+        assert!((none.stopped, none.lines, none.end, none.spans.len()) == (true, 0, 0, 0) && none.cut.is_none());
+    }
+
+    /// Review S3: a text with more spans than [`MAX_SPANS`] ends at the line
+    /// that passes it, so a redraw never builds more runs than that.
+    #[test]
+    fn a_text_of_many_spans_ends_at_the_bound() {
+        let text = "<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a\n".repeat(1_000);
+        let out = run_all(Language::Html, &text);
+        assert_valid(&text, &out);
+        assert!(out.spans.len() < 2 * MAX_SPANS, "{}", out.spans.len());
+        // A hostile text that makes a span a byte reaches it in far fewer than 2,000 lines.
+        let dense = "<a ".repeat(1_300) + "\n";
+        let out = run_all(Language::Html, &dense.repeat(1_000));
+        assert_eq!(out.cut, Some(Cut::Spans), "{} spans, {} lines", out.spans.len(), out.lines);
+        assert!(out.resume.is_none());
+        // And with the spans of the jobs before counted.
+        let few = Work { spans_before: MAX_SPANS - 1, ..work(Language::Rust, "fn a() {}\nfn b() {}\n") };
+        assert_eq!(tokenize(&grammars(), &few).cut, Some(Cut::Spans));
     }
 
     #[test]

@@ -28,10 +28,13 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use brindle_ui::{CodeHighlight, CodeSpan};
 
-use super::engine::{self, Cut, Grammars, MAX_BYTES, Output, Resume, Work};
+use super::engine::{self, Cut, Grammars, MAX_BYTES, Output, Resume, TOTAL_TIME, Work};
 use super::language::Language;
 use crate::agent::transcript::{AttachmentId, EntryId};
 
@@ -138,6 +141,9 @@ pub struct Job {
     /// Which job it is: a result of another is not this one's.
     id: u64,
     items: Vec<Item>,
+    /// Set by the cache when the zone no longer wants its result (it closed,
+    /// or a text it holds moved on): the job ends between two lines.
+    stop: Arc<AtomicBool>,
 }
 
 impl Job {
@@ -146,17 +152,31 @@ impl Job {
         self.items.iter().map(|item| item.work.text.len()).sum()
     }
 
-    /// Run it: every item tokenized, on whichever thread calls this.
+    /// Run it, on whichever thread calls this: every item tokenized in turn,
+    /// until its time slice is over or it is told to stop, between lines
+    /// ([`engine::pace`]); what it did not get to is the next job's.
     pub fn run(self, grammars: &Grammars) -> Finished {
+        let mut go_on = engine::pace(self.stop.clone());
+        self.run_while(grammars, &mut go_on)
+    }
+
+    /// [`Job::run`] with the question of whether to go on given.
+    pub fn run_while(self, grammars: &Grammars, go_on: &mut dyn FnMut() -> bool) -> Finished {
         let done = self
             .items
             .into_iter()
             .map(|item| {
-                let output = engine::tokenize(grammars, &item.work);
+                let output = engine::tokenize_while(grammars, &item.work, go_on);
                 (item, output)
             })
             .collect();
         Finished { job: self.id, done }
+    }
+
+    /// Whether it was told to stop.
+    #[cfg(test)]
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
     }
 }
 
@@ -197,11 +217,15 @@ struct Entry {
     /// The state after the done lines; `None` at the start and after a cut.
     resume: Option<Resume>,
     cut: Option<Cut>,
+    /// How long jobs have run for it: [`TOTAL_TIME`] of it cuts the text.
+    spent: Duration,
     /// When it last had work to do and hadn't done it: the order jobs take
     /// keys in (smaller is older).
     waiting_since: u64,
     /// Whether it is in the job that is running.
     running: bool,
+    /// Where in the wanted text the job that is running reads to.
+    reading: usize,
     /// Whether its code is in view or in a sheet ([`HighlightCache::show`]):
     /// a job takes the shown keys before the others.
     shown: bool,
@@ -225,8 +249,10 @@ impl Entry {
             tail: Vec::new(),
             resume: None,
             cut: None,
+            spent: Duration::ZERO,
             waiting_since: used,
             running: false,
+            reading: 0,
             shown: false,
             used: Cell::new(used),
             built: RefCell::new(None),
@@ -268,6 +294,8 @@ pub struct HighlightCache {
     clock: Cell<u64>,
     /// The job that is out, if one is: no other is started until it comes back.
     in_flight: Option<u64>,
+    /// The flag of the job that is out ([`Job::stop`]).
+    stop: Option<Arc<AtomicBool>>,
     /// How many jobs have been made.
     jobs: u64,
     limit: usize,
@@ -286,7 +314,16 @@ impl HighlightCache {
 
     /// A cache holding at most `limit` bytes.
     pub fn with_limit(limit: usize) -> Self {
-        Self { entries: HashMap::new(), clock: Cell::new(0), in_flight: None, jobs: 0, limit }
+        Self { entries: HashMap::new(), clock: Cell::new(0), in_flight: None, stop: None, jobs: 0, limit }
+    }
+
+    /// Tell the job that is out to end between two lines: its zone is
+    /// closing, or its result is no longer wanted. The result is dropped or
+    /// applied as far as it got, as it stands.
+    pub fn stop_job(&self) {
+        if let Some(stop) = &self.stop {
+            stop.store(true, Ordering::Release);
+        }
     }
 
     fn tick(&self) -> u64 {
@@ -317,6 +354,10 @@ impl HighlightCache {
             let entry = self.entries.entry(want.key).or_insert_with(|| Entry::new(now, want.language, now));
             entry.used.set(now);
             let continues = entry.language == want.language && entry.covered.get(..entry.done_to).is_some_and(|done| text.starts_with(done));
+            // What a job out is reading for it is no longer wanted: the text
+            // is not the one it started from, up to where the job reads.
+            let reading = entry.reading;
+            let moved_on = entry.running && (!continues || text.get(..reading) != entry.wanted.get(..reading));
             if !continues {
                 entry.restart(now, want.language, now);
             }
@@ -327,6 +368,9 @@ impl HighlightCache {
             // A settled key that has something new to do starts waiting now.
             if !entry.settled() && entry.running_free() {
                 entry.waiting_since = entry.waiting_since.min(now);
+            }
+            if moved_on {
+                self.stop_job();
             }
         }
         self.evict();
@@ -369,6 +413,7 @@ impl HighlightCache {
             return Applied { changed: false, next: None };
         }
         self.in_flight = None;
+        self.stop = None;
         let mut changed = false;
         for (item, output) in finished.done {
             let Some(entry) = self.entries.get_mut(&item.key) else { continue };
@@ -390,6 +435,7 @@ impl HighlightCache {
                 continue;
             }
             let before = (entry.settled(), entry.cut);
+            let (stopped, spent) = (output.stopped, output.spent);
             changed |= !output.spans.is_empty() || output.tail != entry.tail;
             truncate_at(&mut entry.covered, entry.done_to);
             entry.covered.push_str(entry.wanted.get(base..end).unwrap_or_default());
@@ -402,6 +448,23 @@ impl HighlightCache {
             // The tail of a cut is not covered: the cover ends where the lines do.
             if entry.cut.is_some() {
                 truncate_at(&mut entry.covered, output.tail_end);
+            }
+            // The time it has used. A text that has used its total is not
+            // tried again, on a redraw or a new piece: what it has stays
+            // coloured and the rest is plain.
+            entry.spent += spent;
+            if entry.cut.is_none() && entry.spent >= TOTAL_TIME && !entry.settled() {
+                entry.cut = Some(Cut::Time);
+                entry.resume = None;
+                entry.tail.clear();
+                let done_to = entry.done_to;
+                truncate_at(&mut entry.covered, done_to);
+            }
+            // A job that was told to stop leaves the rest of the text to the
+            // next one, behind the others that wait.
+            if stopped {
+                entry.waiting_since = self.clock.get() + 1;
+                self.clock.set(entry.waiting_since);
             }
             changed |= before != (entry.settled(), entry.cut);
             if !changed {
@@ -428,6 +491,8 @@ impl HighlightCache {
     /// Forget a job that will never come back (its task was dropped), so the
     /// next [`HighlightCache::want`] can start another.
     pub fn abandon(&mut self) {
+        self.stop_job();
+        self.stop = None;
         self.in_flight = None;
         for entry in self.entries.values_mut() {
             entry.running = false;
@@ -470,6 +535,10 @@ impl HighlightCache {
     /// Keep only the keys in `keep`: a key whose block left the zone, or was
     /// replaced, is forgotten, and a job's result for it will be dropped.
     pub fn retain(&mut self, keep: &HashSet<CodeKey>) {
+        // A job reading a key that goes has nothing to do for it.
+        if self.entries.iter().any(|(key, entry)| entry.running && !keep.contains(key)) {
+            self.stop_job();
+        }
         self.entries.retain(|key, _| keep.contains(key));
     }
 
@@ -536,6 +605,7 @@ impl HighlightCache {
             }
             bytes += slice.len();
             entry.running = true;
+            entry.reading = entry.done_to + slice.len();
             items.push(Item {
                 key,
                 generation: entry.generation,
@@ -544,6 +614,7 @@ impl HighlightCache {
                     text: slice.to_string(),
                     base: entry.done_to,
                     lines_before: entry.lines,
+                    spans_before: entry.spans.len(),
                     resume: entry.resume.clone(),
                 },
             });
@@ -556,7 +627,9 @@ impl HighlightCache {
         }
         self.jobs += 1;
         self.in_flight = Some(self.jobs);
-        Some(Job { id: self.jobs, items })
+        let stop = Arc::new(AtomicBool::new(false));
+        self.stop = Some(stop.clone());
+        Some(Job { id: self.jobs, items, stop })
     }
 }
 
@@ -935,6 +1008,28 @@ mod tests {
     /// A text that arrives in pieces ends up coloured as the whole text is,
     /// whatever the pieces, because the saved state carries over the lines
     /// that are done and the tail is redone.
+    /// Review B1 through the real engine: a job of hostile Python (each line
+    /// costs about 0.15 s) ends on its time slice with some of its lines,
+    /// where it ran for a minute before, and what it did is kept. A line
+    /// costs more than a few milliseconds on any machine that runs this, so
+    /// 40 of them cannot all be done in a slice of 250 ms.
+    #[test]
+    fn a_hostile_job_ends_at_its_slice_with_the_lines_it_did() {
+        let grammars = Grammars::new();
+        let line = format!("x = \"{}\n", "${".repeat(2_000));
+        let text = line.repeat(40);
+        let mut cache = HighlightCache::new();
+        let want = Want { key: key(1), language: Language::Python, text: &text };
+        cache.note(&[want]);
+        let finished = cache.job().unwrap().run(&grammars);
+        let (_, output) = &finished.done[0];
+        assert!(output.stopped, "told to stop between lines by its slice");
+        assert!(output.lines > 0 && output.lines < 40, "{} lines", output.lines);
+        assert!(output.resume.is_some() && output.cut.is_none(), "it goes on from there");
+        assert!(cache.settle(finished));
+        assert_eq!(cache.state(&key(1), &text), State::Pending);
+    }
+
     #[test]
     fn a_stream_through_the_real_engine_ends_as_the_whole_text_does() {
         let grammars = Grammars::new();
@@ -1124,6 +1219,101 @@ mod tests {
         assert!(cache.shown_waiting());
         cache.show(&HashSet::new());
         assert!(!cache.shown_waiting());
+    }
+
+    /// A job answered as if it stopped after `lines` lines of its first
+    /// item, having run for `spent`.
+    fn answer_stopped(job: Job, lines: usize, spent: Duration) -> Finished {
+        let mut finished = answer(job);
+        let (item, output) = &mut finished.done[0];
+        let mut end = 0;
+        for _ in 0..lines {
+            end += item.work.text[end..].find('\n').map_or(item.work.text.len(), |newline| newline + 1);
+        }
+        output.spans.retain(|(range, _)| range.end <= item.work.base + end);
+        output.tail.clear();
+        (output.lines, output.end, output.tail_end) = (item.work.lines_before + lines, item.work.base + end, item.work.base + end);
+        (output.stopped, output.spent) = (true, spent);
+        finished
+    }
+
+    /// Review B1: a job that is out is told to stop (it ends between two
+    /// lines) when the text it reads moved on, when the key is forgotten, or
+    /// when the zone closes; growth of the text it reads is no reason.
+    #[test]
+    fn a_job_is_told_to_stop_when_what_it_reads_is_no_longer_wanted() {
+        let mut cache = HighlightCache::new();
+        cache.note(&[want(key(1), "a\nb\n")]);
+        let job = cache.job().unwrap();
+        cache.note(&[want(key(1), "a\nb\nc\n")]);
+        assert!(!job.stopped(), "a text that grew is read on");
+        cache.note(&[want(key(1), "z\nb\n")]);
+        assert!(job.stopped(), "its prefix changed");
+
+        let mut cache = HighlightCache::new();
+        cache.note(&[want(key(1), "a\n"), want(key(2), "b\n")]);
+        let job = cache.job().unwrap();
+        cache.retain(&HashSet::from([key(2)]));
+        assert!(job.stopped(), "a key it reads is forgotten");
+
+        let mut cache = HighlightCache::new();
+        cache.note(&[want(key(1), "a\n"), want(key(2), "b\n")]);
+        let job = cache.job().unwrap();
+        cache.retain(&HashSet::from([key(1), key(2), key(3)]));
+        assert!(!job.stopped(), "nothing it reads is gone");
+        cache.stop_job();
+        assert!(job.stopped(), "the zone closes");
+    }
+
+    /// Review B1: a job that ended on its time slice has done what it did,
+    /// and its key waits behind the others for the rest.
+    #[test]
+    fn a_job_stopped_by_its_slice_keeps_its_lines_and_its_key_goes_to_the_back() {
+        let big = "x\n".repeat(BUDGET);
+        let mut cache = HighlightCache::new();
+        cache.note(&[want(key(1), &big)]);
+        cache.note(&[want(key(2), "y\n")]);
+        let job = cache.job().unwrap();
+        assert_eq!(job.items.len(), 1, "the big one fills the job");
+        assert!(cache.settle(answer_stopped(job, 10, Duration::from_millis(250))));
+        assert_eq!(cache.state(&key(1), &big), State::Pending);
+        let next = cache.job().unwrap();
+        assert_eq!(next.items[0].key, key(2), "the one that waited goes first now");
+        assert_eq!(next.items[1].key, key(1));
+        assert_eq!(next.items[1].work.base, 20, "from where it stopped");
+    }
+
+    /// Review B1, the user's point: a block that has used its time is cut for
+    /// good, keeps its colours, and is not tried again on a redraw or a new
+    /// piece.
+    #[test]
+    fn a_text_that_has_used_its_time_is_cut_and_never_tried_again() {
+        let mut cache = HighlightCache::new();
+        let text = "x\n".repeat(100);
+        cache.note(&[want(key(1), &text)]);
+        let job = cache.job().unwrap();
+        assert!(cache.settle(answer_stopped(job, 10, engine::TOTAL_TIME)));
+        assert_eq!(cache.state(&key(1), &text), State::Cut(Cut::Time));
+        assert!(!cache.has_work(), "nothing more is asked for it");
+        let more = format!("{text}more\n");
+        cache.note(&[want(key(1), &more)]);
+        assert!(!cache.has_work(), "a new piece does not start it again");
+        assert!(cache.job().is_none());
+        let light = cache.get(&key(1), &more).expect("what it had stays coloured");
+        assert_eq!(light.spans().len(), 10);
+        // A text of the same key that begins differently is another text.
+        cache.note(&[want(key(1), "other\n")]);
+        assert!(cache.has_work());
+        // The sum of what its jobs spent cuts it, not one job's.
+        let mut cache = HighlightCache::new();
+        cache.note(&[want(key(1), &text)]);
+        let slice = engine::TOTAL_TIME / 4;
+        for round in 1..=4 {
+            let job = cache.job().expect("still wanted");
+            cache.settle(answer_stopped(job, 5, slice));
+            let cut = matches!(cache.state(&key(1), &text), State::Cut(Cut::Time));
+            assert_eq!(cut, round == 4, "round {round}");
+        }
     }
 
     #[test]

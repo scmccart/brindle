@@ -32,7 +32,6 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use brindle_ui::CodeHighlight;
 use gpui::{App, EntityId, Global};
@@ -168,8 +167,6 @@ pub(super) struct Highlighting {
     /// noted.
     attached: Option<(AttachmentId, usize)>,
     turn: Turn,
-    /// Cleared when the zone is gone, so a job not yet started is dropped.
-    live: Arc<AtomicBool>,
 }
 
 impl Highlighting {
@@ -181,13 +178,13 @@ impl Highlighting {
             sheet: HashSet::new(),
             attached: None,
             turn: Turn::Idle,
-            live: Arc::new(AtomicBool::new(true)),
         }
     }
 
-    /// The zone is closing: a job of its that has not started is dropped.
+    /// The zone is closing: its job that is out ends between two lines, and
+    /// one that has not started ends at once.
     pub(super) fn close(&self) {
-        self.live.store(false, Ordering::Release);
+        self.cache.stop_job();
     }
 
     /// What the zone shows now: texts to highlight, and file changes (each
@@ -529,8 +526,7 @@ impl AgentView {
         let highlighter = cx.global_mut::<Highlighter>();
         highlighter.begin(id);
         let grammars = highlighter.grammars.clone();
-        let live = self.highlighting.live.clone();
-        let task = cx.background_spawn(async move { live.load(Ordering::Acquire).then(|| job.run(&grammars)) });
+        let task = cx.background_spawn(async move { job.run(&grammars) });
         cx.spawn(async move |this, cx| {
             let finished = task.await;
             let applied = this.update(cx, |view, cx| view.job_ended(finished, cx));
@@ -547,9 +543,9 @@ impl AgentView {
 
     /// The zone's job ended: its result is taken, the turn passes to the next
     /// zone in line, and what is left to do asks again behind it.
-    fn job_ended(&mut self, finished: Option<Finished>, cx: &mut Context<Self>) {
+    fn job_ended(&mut self, finished: Finished, cx: &mut Context<Self>) {
         let id = cx.entity_id();
-        let changed = finished.is_some_and(|finished| self.highlighting.settle(finished));
+        let changed = self.highlighting.settle(finished);
         self.highlighting.turn = Turn::Idle;
         cx.global_mut::<Highlighter>().end();
         pass_turn(id, cx);

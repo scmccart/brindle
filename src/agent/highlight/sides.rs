@@ -315,7 +315,7 @@ mod tests {
             for (at, hunk) in sides.hunks.iter().enumerate() {
                 for side in [Side::Old, Side::New] {
                     let text = hunk.text(side);
-                    let out = tokenize(&grammars, &Work { language, text: text.to_string(), base: 0, lines_before: 0, resume: None });
+                    let out = tokenize(&grammars, &Work { language, text: text.to_string(), base: 0, lines_before: 0, spans_before: 0, resume: None });
                     let spans: Vec<CodeSpan> = out.spans.iter().chain(&out.tail).cloned().collect();
                     per_side.insert((at, side), split_lines(text, &spans));
                 }
@@ -361,6 +361,7 @@ mod tests {
                 text: new.clone(),
                 base: 0,
                 lines_before: 0,
+                spans_before: 0,
                 resume: None,
             },
         );
