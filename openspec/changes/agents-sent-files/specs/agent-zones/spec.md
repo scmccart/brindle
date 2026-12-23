@@ -2,25 +2,6 @@
 
 ## ADDED Requirements
 
-### Requirement: Sent files in the conversation
-Files an agent sent to the user SHALL show in the conversation where they were sent, outside any step group: a line saying how many of what were sent, the caption, a thumbnail with its name for each image, and an attachment with its name and size for each other file. A file the server has no copy of SHALL show its name and why.
-
-#### Scenario: Three images
-- **WHEN** an agent sends three PNG images
-- **THEN** the conversation shows `Sent 3 images` and three thumbnails with their names
-
-#### Scenario: Images and a file
-- **WHEN** an agent sends two images and `report.pdf` with the caption `Before and after`
-- **THEN** the conversation shows the caption, two thumbnails, and an attachment `report.pdf` with its size
-
-#### Scenario: From a remote agent
-- **WHEN** an agent zone on a remote shows images its agent sent
-- **THEN** the thumbnails show as they would for a local agent
-
-#### Scenario: A missing file
-- **WHEN** an agent sends a file that was gone when it was sent
-- **THEN** its row shows its name and says the file wasn't there
-
 ### Requirement: Thumbnails of sent images
 A thumbnail SHALL keep the image's proportions, SHALL be fetched only when its row is near the visible part of the conversation, and SHALL show a placeholder of the same size until it arrives, so the conversation doesn't move.
 
@@ -31,6 +12,10 @@ A thumbnail SHALL keep the image's proportions, SHALL be fetched only when its r
 #### Scenario: A narrow zone
 - **WHEN** a zone is too narrow for three thumbnails side by side
 - **THEN** they wrap onto more rows, and none is cut off
+
+#### Scenario: From a remote agent
+- **WHEN** an agent zone on a remote shows images its agent sent
+- **THEN** the thumbnails show as they would for a local agent
 
 ### Requirement: The image view
 Pressing a sent image's thumbnail, or choosing it from the keyboard, SHALL open the image over the zone, scaled to fit and never enlarged past its own size, with its name, its place among the images, previous and next buttons, Show in Folder, and a close button. While it loads the view SHALL show how much has arrived. Escape, the close button, or a press outside the image SHALL close it, and focus SHALL return to where it was. Other zones SHALL stay usable.
@@ -45,11 +30,15 @@ Pressing a sent image's thumbnail, or choosing it from the keyboard, SHALL open 
 
 #### Scenario: Another zone
 - **WHEN** the image view is open in one zone of a split tab
-- **THEN** the other zone is uncovered and takes input
+- **THEN** the other zone is uncovered and takes input, and a press in the view gives the view the keys again
 
 #### Scenario: No longer kept
 - **WHEN** the user opens an image whose copy the server has removed
 - **THEN** the view says the image is no longer kept, and still offers Show in Folder
+
+#### Scenario: Cleared
+- **WHEN** the image view is open and the conversation is cleared
+- **THEN** the view closes
 
 ### Requirement: Moving between sent images
 In the image view, the previous and next buttons, the left and right arrow keys, and `<` and `>` SHALL move through the images sent in the shown conversation that the zone holds, oldest first, whichever send they came in. At either end the button for going further SHALL be disabled and its keys SHALL do nothing.
@@ -66,27 +55,8 @@ In the image view, the previous and next buttons, the left and right arrow keys,
 - **WHEN** the view shows image 2 of 2 and the agent sends another
 - **THEN** the view still shows the same image, now 2 of 3, and the next button works
 
-### Requirement: Showing a sent file in its folder
-A sent file that isn't an image SHALL be a link. Pressing it, choosing it from the keyboard, or choosing Show in Folder in the image view SHALL show the file selected in its folder in the system's file manager, or its folder alone where the file manager can't select. It SHALL NOT open the file, run it, or interpret its contents. While it isn't yet shown the link's row or the image view SHALL show the progress, and afterwards why it failed when it did.
-
-#### Scenario: A report on this machine
-- **WHEN** a local agent sent `/p/report.pdf`, and the user presses its link
-- **THEN** the file manager shows the folder `/p` with `report.pdf` selected
-
-#### Scenario: A page
-- **WHEN** the user presses the link of the sent file `report.html`
-- **THEN** the file manager shows it, and no browser opens
-
-#### Scenario: An image
-- **WHEN** the image view shows `/p/chart.png`, sent by a local agent, and the user chooses Show in Folder
-- **THEN** the file manager shows the folder `/p` with `chart.png` selected
-
-#### Scenario: Nothing to show
-- **WHEN** a sent file's original is gone, its copy is no longer kept, it was never downloaded, and the user presses its link
-- **THEN** its row says the file is no longer kept, and no file manager opens
-
 ### Requirement: The original, or a download of what was sent
-For an agent on the machine Brindle runs on, the file shown SHALL be the original while its size and modification time are those it had when sent. Otherwise, and always for a remote's agent, Brindle SHALL download the copy the server keeps and show that. A download already there SHALL be shown again and never overwritten.
+For an agent on the machine Brindle runs on, the file shown SHALL be the original while its size and modification time are those it had when sent. Otherwise, and always for a remote's agent, Brindle SHALL download the copy the server keeps and show that. A download already there SHALL be shown again and never overwritten. An original that changed, with no copy kept, SHALL be shown as it is, its row saying that it has changed since.
 
 #### Scenario: From a remote
 - **WHEN** an agent on a remote sent `report.pdf`, and the user presses its link
@@ -165,3 +135,56 @@ In the conversation an image attachment SHALL show its name, type and size. A po
 #### Scenario: An agent's image is not drawn
 - **WHEN** an agent's message holds a Markdown image
 - **THEN** it is named, as before, and never fetched or drawn
+
+### Requirement: Sent files in the conversation
+Files an agent sent to the user SHALL show in the conversation where they were sent, outside any step group: a line saying how many of what were sent, the caption, a thumbnail with its name for each image, and for each other file a row with its name and its size. A file that can't be shown SHALL have a row with its name and why. While the files of a conversation loaded again are still being looked at, the entry SHALL say so with their names.
+
+#### Scenario: Two files with a caption
+- **WHEN** an agent sends `chart.png` and `report.pdf` with the caption `Before and after`
+- **THEN** the conversation shows `Sent 2 files`, the caption, a thumbnail for `chart.png`, and a row for `report.pdf` with its name and size
+
+#### Scenario: Three images
+- **WHEN** an agent sends three PNG images
+- **THEN** the conversation shows `Sent 3 images` and three thumbnails with their names
+
+#### Scenario: Between steps
+- **WHEN** an agent runs two commands, sends a file, and runs two more
+- **THEN** the conversation shows a step group, the sent file, and another step group
+
+#### Scenario: Sent while Brindle was closed
+- **WHEN** an agent sends a file while no Brindle window is attached, and the user opens its zone later
+- **THEN** the conversation shows the file where it was sent
+
+#### Scenario: Gone after a reload
+- **WHEN** a conversation is loaded again, and a file its agent sent is gone
+- **THEN** the file's row shows its name and says that the file isn't there
+
+### Requirement: Showing a sent file in its folder
+A sent file's row SHALL be a link, for a remote's agent too. Pressing it, choosing it from the keyboard, or choosing Show in Folder in the image view SHALL show the file selected in its folder in the system's file manager, or its folder alone where the file manager can't select. It SHALL NOT open the file, run it, or interpret its contents. The row or the image view SHALL show the progress until then, and why it failed when it did.
+
+#### Scenario: A report on this machine
+- **WHEN** a local agent sent `/p/report.pdf`, and the user presses its row
+- **THEN** the file manager shows the folder `/p` with `report.pdf` selected
+
+#### Scenario: A page
+- **WHEN** the user presses the row of the sent file `report.html`
+- **THEN** the file manager shows it, and no browser opens
+
+#### Scenario: An image
+- **WHEN** the image view shows `/p/chart.png`, sent by a local agent, and the user chooses Show in Folder
+- **THEN** the file manager shows the folder `/p` with `chart.png` selected
+
+#### Scenario: Gone since
+- **WHEN** a local agent sent a file that was deleted afterwards, its copy is no longer kept, it was never downloaded, and the user presses its row
+- **THEN** the row says the file is no longer kept, and no file manager opens
+
+#### Scenario: A program named for tests
+- **WHEN** `BRINDLE_FOLDER_OPENER` names a program, and the user presses the row of `/p/report.pdf`
+- **THEN** that program is run with `/p/report.pdf` as its one argument, and `BRINDLE_LINK_OPENER` isn't used
+
+### Requirement: Where a remote's sent file is
+For an agent on a remote, a sent file's row SHALL name the remote and the file's path there, written as the zone writes directories of that remote. Once the file was downloaded, the row's tooltip SHALL name the download's path.
+
+#### Scenario: On a remote
+- **WHEN** the home directory on `A8` is `/home/u`, and an agent there sent `/home/u/out/report.pdf`
+- **THEN** its row reads `report.pdf` with its size and `A8:~/out/report.pdf`

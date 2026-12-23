@@ -2,19 +2,53 @@
 
 ## ADDED Requirements
 
-### Requirement: Files sent with Brindle's tool
-Files an agent sends with Brindle's `send_files` tool SHALL show exactly as files it sends any other way.
+### Requirement: Sent files in the conversation
+Files an agent sent to the user SHALL show in the conversation where they were sent, outside any step group: a line saying how many, the caption, and for each file a row with its name and its size. A file that can't be shown SHALL have a row with its name and why. While the files of a conversation loaded again are still being looked at, the entry SHALL say so with their names.
 
-#### Scenario: An agent without SendUserFile
-- **WHEN** a Codex agent sends two images with `send_files`
-- **THEN** the conversation shows two thumbnails, and pressing one opens the image view
+#### Scenario: Two files with a caption
+- **WHEN** an agent sends `chart.png` and `report.pdf` with the caption `Before and after`
+- **THEN** the conversation shows `Sent 2 files`, the caption, and a row for each with its name and size
+
+#### Scenario: Between steps
+- **WHEN** an agent runs two commands, sends a file, and runs two more
+- **THEN** the conversation shows a step group, the sent file, and another step group
 
 #### Scenario: Sent while Brindle was closed
-- **WHEN** an agent sends an image while no Brindle window is attached, and the user opens its zone later
-- **THEN** the conversation shows the image where it was sent
+- **WHEN** an agent sends a file while no Brindle window is attached, and the user opens its zone later
+- **THEN** the conversation shows the file where it was sent
+
+#### Scenario: Gone after a reload
+- **WHEN** a conversation is loaded again, and a file its agent sent is gone
+- **THEN** the file's row shows its name and says that the file isn't there
+
+### Requirement: Showing a sent file in its folder
+For an agent on the machine Brindle runs on, a sent file's row SHALL be a link. Pressing it, or choosing it from the keyboard, SHALL show the file selected in its folder in the system's file manager, or its folder alone where the file manager can't select. It SHALL NOT open the file, run it, or interpret its contents. When the file can't be shown, its row SHALL say why.
+
+#### Scenario: A report on this machine
+- **WHEN** a local agent sent `/p/report.pdf`, and the user presses its row
+- **THEN** the file manager shows the folder `/p` with `report.pdf` selected
+
+#### Scenario: A page
+- **WHEN** the user presses the row of the sent file `report.html`
+- **THEN** the file manager shows it, and no browser opens
+
+#### Scenario: Gone since
+- **WHEN** a local agent sent a file that was deleted afterwards, and the user presses its row
+- **THEN** the row says the file is gone, and no file manager opens
+
+#### Scenario: A program named for tests
+- **WHEN** `BRINDLE_FOLDER_OPENER` names a program, and the user presses the row of `/p/report.pdf`
+- **THEN** that program is run with `/p/report.pdf` as its one argument, and `BRINDLE_LINK_OPENER` isn't used
+
+### Requirement: Where a remote's sent file is
+For an agent on a remote, a sent file's row SHALL name the remote and the file's path there, written as the zone writes directories of that remote, and SHALL NOT be a link.
+
+#### Scenario: On a remote
+- **WHEN** the home directory on `A8` is `/home/u`, and an agent there sent `/home/u/out/report.pdf`
+- **THEN** its row reads `report.pdf` with its size and `A8:~/out/report.pdf`
 
 ### Requirement: A permission Brindle answered
-A tool call whose permission Brindle answered itself SHALL show no permission row and SHALL NOT mark the zone or its tab as needing attention. The call's line SHALL say that Brindle allowed it.
+A tool call whose permission Brindle answered itself SHALL show no permission row and SHALL NOT mark the zone or its tab as needing attention. The call's line SHALL say that Brindle allowed it, in place of an option's name.
 
 #### Scenario: Brindle's own tool
 - **WHEN** Claude asks permission to use Brindle's `send_files`
