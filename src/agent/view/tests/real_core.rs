@@ -369,9 +369,9 @@ impl Real {
         });
         if !shown {
             // The dump leaves the input's text out: a prompt never sent is
-            // still there.
-            let input = self.draft();
-            panic!("never showed {what}; the input holds {input:?}; the dump:\n{dump}\n{}", self.core.logs());
+            // still there. Nor does it say where a key would have gone.
+            let (input, focus) = (self.draft(), self.focused());
+            panic!("never showed {what}; the input holds {input:?}; the focus is on {focus:?}; the dump:\n{dump}\n{}", self.core.logs());
         }
         dump
     }

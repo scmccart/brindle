@@ -255,6 +255,13 @@ impl Step<'_> {
         }
     }
 
+    /// `AGENT_RESEND`: the held prompt goes at once, or waits while a turn
+    /// runs. A stop holds the prompt before the agent has answered it, so
+    /// this can come while the turn is still stopping: the prompt then goes
+    /// at that turn's end, as one the turn is stopped for (issue #346). Only
+    /// waiting, it would be held again by the cancelled end, and the
+    /// person's press lost. With a clear waiting for that end it waits, for
+    /// the new conversation.
     pub(super) fn resend(&mut self) -> Result<(), Refused> {
         let Slot::Held {
             text, attachments, ..
@@ -264,7 +271,12 @@ impl Step<'_> {
         };
         let (text, attachments) = (text.clone(), attachments.clone());
         self.readiness()?;
-        if self.holds_prompts() {
+        if *self.s.transcript.turn() == TurnState::Cancelling && !self.s.pending_clear {
+            self.emit(Event::Queue {
+                slot: Slot::Sending { text, attachments, how: SendingHow::Stopping },
+            });
+            self.mark(Moment::QueueChanged);
+        } else if self.holds_prompts() {
             self.emit(Event::Queue {
                 slot: Slot::Waiting { text, attachments },
             });
@@ -1088,6 +1100,44 @@ mod tests {
         assert_eq!(*agent.turn_state(), TurnState::Cancelling);
         agent.end(id, "cancelled");
         assert_eq!(*agent.turn_state(), ended(StopReason::Cancelled));
+    }
+
+    /// Issue #346: the prompt is held at the stop, before the agent has
+    /// answered it, so the person can send it again in between. The stopped
+    /// turn's end doesn't undo that, however it ends, and the prompt goes
+    /// once.
+    #[test]
+    fn a_held_prompt_sent_again_while_the_turn_is_stopping_goes_at_its_end() {
+        for stop in ["cancelled", "end_turn", "max_tokens"] {
+            let mut agent = Agent::ready();
+            let id = agent.turn("one");
+            agent.prompt("two");
+            agent.cmd(Command::Cancel);
+            assert_eq!(*agent.slot(), held("two", HoldReason::Cancelled));
+            let out = agent.cmd(Command::Resend);
+            assert_eq!(out.reply, Some(Ok(())));
+            assert!(out.stdin.is_empty(), "nothing goes while the turn is stopping");
+            let out = agent.end(id, stop);
+            assert_eq!(shape(&out.events), ["turn ended", "queue empty", "added user", "turn working"], "{stop}");
+            assert_eq!(agent.last("session/prompt")["params"]["prompt"][0]["text"], "two");
+            assert_eq!(agent.sent_methods().iter().filter(|method| **method == "session/prompt").count(), 2);
+        }
+    }
+
+    /// As above, with the turn stopped for a clear, which would leave a held
+    /// prompt behind: it goes to the new conversation, as a waiting one does.
+    #[test]
+    fn a_held_prompt_sent_again_while_a_clear_stops_the_turn_waits_for_the_new_conversation() {
+        let mut agent = Agent::ready();
+        let id = agent.turn("one");
+        agent.prompt("two");
+        agent.cmd(Command::Cancel);
+        assert_eq!(agent.cmd(Command::Clear).reply, Some(Ok(())));
+        assert_eq!(agent.cmd(Command::Resend).reply, Some(Ok(())));
+        assert_eq!(*agent.slot(), waiting("two"));
+        let out = agent.end(id, "cancelled");
+        assert!(!shape(&out.events).contains(&"queue held".to_owned()), "{:?}", out.events);
+        assert_eq!(*agent.slot(), waiting("two"));
     }
 
     #[test]
