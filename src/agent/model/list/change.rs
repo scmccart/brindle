@@ -779,7 +779,9 @@ impl ChatList {
                 | DetailPart::Diff { .. }
                 | DetailPart::Output { .. }
                 | DetailPart::Locations { .. }
-                | DetailPart::Raw { .. } => return None,
+                | DetailPart::Raw { .. }
+                | DetailPart::Input { .. }
+                | DetailPart::InputLength { .. } => return None,
             }
         } else {
             first

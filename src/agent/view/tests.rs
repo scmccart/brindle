@@ -555,6 +555,8 @@ fn every_focus_line_word_parses_as_its_stops_name() {
         AgentStop::Failure(3, FailureWord::Retry),
         AgentStop::Failure(3, FailureWord::NewConversation),
         AgentStop::Ask(1, 2, "allow-once".into()),
+        AgentStop::PermissionInput(2, 0),
+        AgentStop::AskInput(1, 2, 0),
         AgentStop::ConversationMenu,
         AgentStop::TasksMenu,
         AgentStop::Git,
@@ -3163,6 +3165,142 @@ fn a_requests_command_is_in_view_with_its_buttons() {
         let whole = if command.contains('\n') { code.size.height > px(300. * 16.) } else { code.size.height < px(60.) };
         assert!(whole, "{case}: the last block, at {code:?}, isn't the command's");
     }
+}
+
+/// A zone 700 by 700 with twenty replies and a request titled `Go?` whose
+/// raw input is `input`, to run `command` when it runs one; as a subagent's
+/// in the main conversation when `in_main`.
+fn asking_with_input(input: &str, command: Option<&str>, in_main: bool) -> Fixture {
+    use crate::agent::transcript::{Ask, Asked, AskedCommand, AskedRun, ThreadId};
+    let Entry::Permission { options, outcome, .. } = permission() else { unreachable!() };
+    let run = command.map(|text| AskedRun::Command(AskedCommand { text: text.into(), cwd: None, cut: false }));
+    let ask = Entry::Permission {
+        call: None,
+        title: "Go?".into(),
+        description: None,
+        asks: Some(Asked { run, input: Some(input.into()) }),
+        options,
+        outcome,
+    };
+    let mut f = Fixture::new();
+    f.cx.simulate_resize(gpui::size(px(700.), px(700.)));
+    let mut events = vec![ready()];
+    events.extend((1..=20).map(|n| added(n, crate::agent::test_support::agent(&format!("Reply {n}")))));
+    f.feed(&events);
+    f.feed(&match in_main {
+        true => vec![Event::Asked(Box::new(Ask { thread: ThreadId(1), entry: EntryId(3), request: ask, call: None }))],
+        false => vec![added(21, ask)],
+    });
+    f.settle();
+    f
+}
+
+fn wheel(f: &mut Fixture, at: gpui::Point<Pixels>, down: f32) {
+    f.cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-down))),
+        modifiers: Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    f.settle();
+}
+
+/// OpenSpec change `agents-permission-input-scroll`: a raw input longer
+/// than 16 lines as they wrap is in a box of about that height, whose bar
+/// is drawn with no pointer near it, with what follows it in view: the
+/// command and the buttons, or, with no command, the line of its length
+/// right above them. A short one is as it was.
+#[test]
+fn a_long_input_scrolls_in_its_own_box() {
+    let lines = (0..312).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+    let filled = format!("{}rm -rf x", "all is well\n".repeat(17));
+    for (input, scrolls) in [
+        (lines.as_str(), true),
+        (&"words ".repeat(800), true),
+        (&"x".repeat(5000), true),
+        (&"\u{202e}a\n".repeat(20), true),
+        (&filled, true),
+        (&"\n".repeat(400), false),
+        ("ls -la\nmake", false),
+        (&"short\n".repeat(16), false),
+    ] {
+        for (command, in_main) in [(None, false), (Some("rm -rf x"), false), (Some("rm -rf x"), true), (None, true)] {
+            let case = format!("{:?}, {command:?}, in main: {in_main}", &input[..input.len().min(20)]);
+            let mut f = asking_with_input(input, command, in_main);
+            let (view, content) = (bounds_of(&mut f, "scroll-area-viewport"), bounds_of(&mut f, "scroll-area-content"));
+            // The conversation has a bar of its own.
+            assert_eq!(f.cx.debug_bounds("scroll-area-bar").is_some(), scrolls, "{case}: the bar");
+            assert_eq!(content.size.height > view.size.height + px(1.), scrolls, "{case}: {content:?} in {view:?}");
+            let line = px(20.);
+            assert!(view.size.height <= line * 18., "{case}: {view:?}");
+            assert!(!scrolls || view.size.height > line * 16., "{case}: {view:?}");
+            let button = bounds_of(&mut f, "confirmation-button-0");
+            assert!(view.top() > px(0.) && button.bottom() < px(700.), "{case}: all in view, {view:?} to {button:?}");
+            let above = button.top() - view.bottom();
+            match command {
+                Some(_) => assert!(bounds_of(&mut f, "code-block-code").top() > view.bottom(), "{case}: the command under it"),
+                None => {
+                    let said = f.cx.debug_bounds("trace-text").filter(|said| said.top() >= view.bottom() - px(1.) && said.bottom() < button.top());
+                    assert_eq!(said.is_some(), scrolls, "{case}: its length by the buttons, {above:?} below it");
+                }
+            }
+        }
+    }
+}
+
+/// The wheel over a long input scrolls it and not the conversation; at its
+/// end, and at its start, the conversation, whose scroll it doesn't catch.
+#[test]
+fn the_wheel_over_a_long_input_scrolls_it_then_the_conversation() {
+    let input = (0..312).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+    let mut f = asking_with_input(&input, Some("rm -rf x"), false);
+    let state = f.view.read_with(f.cx, |view, _| view.input_boxes(None, EntryId(21)).remove(0).0);
+    let away = |f: &mut Fixture| f.view.read_with(f.cx, |view, cx| view.scroller.read(cx).follow()) == brindle_ui::Follow::Away;
+    let at = bounds_of(&mut f, "scroll-area-viewport").center();
+    wheel(&mut f, at, 200.);
+    assert_eq!((state.metrics().offset, away(&mut f)), (200., false));
+    wheel(&mut f, at, -500.);
+    assert_eq!((state.metrics().offset, away(&mut f)), (0., false), "back to its start");
+    wheel(&mut f, at, -60.);
+    assert!(away(&mut f), "at its start the conversation goes on");
+    // The conversation moves under the still pointer; the box isn't caught.
+    wheel(&mut f, at, 20.);
+    assert_eq!(state.metrics().offset, 0.);
+}
+
+/// The keyboard: a box that scrolls is a stop before its request's buttons,
+/// which takes no focus by itself; its keys scroll it, and its copy button
+/// copies all of it. A short input is no stop.
+#[test]
+fn a_long_input_is_a_stop_before_its_buttons() {
+    let input = (0..312).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+    for in_main in [false, true] {
+        let mut f = asking_with_input(&input, None, in_main);
+        let prompt = f.prompt_handle();
+        assert_eq!(f.focused(), Some(prompt.clone()), "nothing took focus");
+        let (asker, entry) = if in_main { (Some(crate::agent::transcript::ThreadId(1)), EntryId(3)) } else { (None, EntryId(21)) };
+        let (state, stop) = f.view.read_with(f.cx, |view, _| view.input_boxes(asker, entry).remove(0));
+        let reject = f.tabs(2).pop();
+        assert_eq!(f.focused(), reject);
+        f.cx.simulate_keystrokes("shift-tab");
+        assert_eq!(f.focused().as_ref(), Some(state.focus_handle()), "in main: {in_main}");
+        let named = f.cx.update(|window, cx| f.view.read(cx).focused_stop(window, cx));
+        assert_eq!(named, Some(stop.to_string()));
+        f.hit_or_panic(&stop.to_string());
+        f.cx.simulate_keystrokes("end");
+        f.settle();
+        let metrics = state.metrics();
+        assert_eq!(metrics.offset, metrics.content - metrics.view);
+        assert_eq!(f.calls(), [], "it answers nothing");
+        let copy = bounds_of(&mut f, "code-block-copy").center();
+        f.cx.simulate_click(copy, Modifiers::none());
+        assert_eq!(f.cx.read_from_clipboard().and_then(|item| item.text()), Some(input.clone()));
+    }
+    let f = asking_with_input("ls", None, false);
+    let state = f.view.read_with(f.cx, |view, _| view.input_boxes(None, EntryId(21)).remove(0).0);
+    let stops = f.view.read_with(f.cx, |view, cx| view.stops(cx));
+    assert!(!stops.contains(state.focus_handle()));
 }
 
 /// `agents-air-codex` 5.1: a commentary step is one trace line in its

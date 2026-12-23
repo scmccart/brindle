@@ -227,6 +227,8 @@ pub fn request(pending: Pending) -> Request {
         | DetailPart::Diff { .. }
         | DetailPart::Output { .. }
         | DetailPart::Locations { .. }
+        | DetailPart::Input { .. }
+        | DetailPart::InputLength { .. }
         | DetailPart::Mark { .. } => true,
     });
     for part in &mut parts {
@@ -276,6 +278,13 @@ pub fn request(pending: Pending) -> Request {
         None if parts.iter().any(|part| tells(part, content)) => Says::Shown,
         None => no_details(title, call, &mut parts),
     };
+    // With no command, the input is what is approved, so its length is by
+    // the buttons too (OpenSpec change `agents-permission-input-scroll`).
+    let length = parts.iter().find_map(|part| if let DetailPart::Input { length, .. } = part { Some(length.clone()) } else { None });
+    if let Some(length) = length.filter(|_| command.is_none()) {
+        let text = format!("This input is {length} long: scroll it to see the rest");
+        parts.push(DetailPart::InputLength { text: text.into() });
+    }
     let directory = command.and_then(|command| command.cwd.as_ref()).filter(|cwd| !cwd.session);
     let parts: Vec<DetailPart> = parts.into_iter().map(|part| spelled_text(part, content)).collect();
     // A text or a diff isn't read out, so it stands for no field here.
@@ -311,12 +320,19 @@ fn beside_command(command: &AskedCommand, parameters: bool) -> (Option<DetailPar
     let long = |text: &str| text.lines().count() > DETAIL_LINES || text.chars().count() > LONG_COMMAND;
     // What is drawn can be longer than what was sent.
     if long(&command.text) || long(&written_out(&command.text)) {
-        let (lines, chars) = (command.text.lines().count(), command.text.chars().count());
-        let size = if lines > DETAIL_LINES { format!("{lines} lines") } else { format!("{chars} characters") };
         let above = if parameters { "its start and its other parameters are above" } else { "its start is above" };
-        under.push(mark(&format!("This command is {size} long: {above}")));
+        under.push(mark(&format!("This command is {} long: {above}", size_words(&command.text))));
     }
     (directory, under)
+}
+
+/// How long `text` is, in words: its lines, or, of one with too few lines
+/// to fill a part, its characters.
+fn size_words(text: &str) -> String {
+    match text.lines().count() {
+        lines if lines > DETAIL_LINES => format!("{lines} lines"),
+        _ => format!("{} characters", text.chars().count()),
+    }
 }
 
 /// The call's own title, when it says something the request's doesn't, else
@@ -352,8 +368,9 @@ fn tells(part: &DetailPart, content: &[ToolItem]) -> bool {
         | DetailPart::Report { .. }
         | DetailPart::Diff { .. }
         | DetailPart::Locations { .. }
+        | DetailPart::Input { .. }
         | DetailPart::Raw { .. } => true,
-        DetailPart::Mark { .. } => false,
+        DetailPart::Mark { .. } | DetailPart::InputLength { .. } => false,
     }
 }
 
@@ -449,7 +466,10 @@ fn input_parts(input: &str, drawn: &Drawn) -> Vec<DetailPart> {
         Ok(_) | Err(_) => input.to_string(),
     };
     let shown = written_out(&text);
-    let mut parts = vec![DetailPart::Raw { which: Raw::Input, code: Code::drawn_as(Some(Raw::Input.word().into()), text, shown) }];
+    let code = Code::drawn_as(Some(Raw::Input.word().into()), text, shown);
+    // Of what is drawn, which is what scrolls.
+    let length = size_words(code.shown()).into();
+    let mut parts = vec![DetailPart::Input { code, length }];
     // As the server keeps one past `RAW_LIMIT` (`agents-event-bounds`), and
     // a subagent's shorter log an earlier one.
     if whole.is_err() && input.ends_with('…') {
@@ -583,6 +603,7 @@ pub fn spelled(part: DetailPart) -> DetailPart {
         DetailPart::Title { code } => DetailPart::Title { code: spell(code) },
         DetailPart::Report { item, code } => DetailPart::Report { item, code: spell(code) },
         DetailPart::Raw { which, code } => DetailPart::Raw { which, code: spell(code) },
+        DetailPart::Input { code, length } => DetailPart::Input { code: spell(code), length },
         DetailPart::Diff { item, head, rows, more } => DetailPart::Diff {
             item,
             head: DiffHead { op: word(head.op), path: word(head.path), from: head.from.map(word) },
@@ -595,7 +616,7 @@ pub fn spelled(part: DetailPart) -> DetailPart {
         }
         DetailPart::Locations { lines } => DetailPart::Locations { lines: lines.iter().cloned().map(word).collect() },
         // A text's is `spelled_text`'s; a mark is written out as it is made.
-        other @ (DetailPart::Text { .. } | DetailPart::Mark { .. }) => other,
+        other @ (DetailPart::Text { .. } | DetailPart::Mark { .. } | DetailPart::InputLength { .. }) => other,
     }
 }
 
@@ -608,7 +629,9 @@ fn spoken(parts: &[DetailPart], content: &[ToolItem]) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for (at, part) in parts.iter().enumerate() {
         match part {
-            DetailPart::Title { code } | DetailPart::Raw { code, .. } => lines.push(code.shown().to_string()),
+            DetailPart::Title { code } | DetailPart::Raw { code, .. } | DetailPart::Input { code, .. } => {
+                lines.push(code.shown().to_string());
+            }
             DetailPart::Diff { item, head, .. } => {
                 let change = match content.get(*item) {
                     Some(ToolItem::Diff(change)) => change.hunks.iter().flat_map(|hunk| &hunk.lines),
@@ -627,7 +650,8 @@ fn spoken(parts: &[DetailPart], content: &[ToolItem]) -> Vec<String> {
                 if matches!(parts.get(at + 1), Some(DetailPart::Output { item, .. })
                     if matches!(content.get(*item), Some(ToolItem::Output(output)) if output.omitted > 0)) => {}
             DetailPart::Mark { text } => lines.push(text.to_string()),
-            DetailPart::Text { .. } | DetailPart::Report { .. } | DetailPart::Output { .. } => {}
+            // The whole input is read out, so nothing of it is out of view.
+            DetailPart::Text { .. } | DetailPart::Report { .. } | DetailPart::Output { .. } | DetailPart::InputLength { .. } => {}
         }
     }
     lines
@@ -648,7 +672,8 @@ pub fn texts(parts: &[DetailPart]) -> Vec<String> {
                 [head.path.to_string()].into_iter().chain(rows.iter().map(|row| row.text.to_string())).collect()
             }
             DetailPart::Locations { lines } => lines.iter().map(ToString::to_string).collect(),
-            DetailPart::Mark { text } => vec![text.to_string()],
+            DetailPart::Input { code, length } => vec![format!("{}, {length}", label(code).next().unwrap_or_default()), code.shown().to_string()],
+            DetailPart::Mark { text } | DetailPart::InputLength { text } => vec![text.to_string()],
             DetailPart::Text { .. } => Vec::new(),
         })
         .collect()
@@ -702,11 +727,14 @@ pub(in crate::agent) mod tests {
         Asked { run: Some(AskedRun::Command(command)), input: Some(input.into()) }
     }
 
+    /// `parts` in words, but the length of an input, which only a box that
+    /// scrolls draws ([`the_input_says_how_long_it_is`]).
     fn shown(parts: &[DetailPart]) -> Vec<String> {
         parts
             .iter()
+            .filter(|part| !matches!(part, DetailPart::InputLength { .. }))
             .map(|part| match part {
-                DetailPart::Title { code } | DetailPart::Raw { code, .. } => {
+                DetailPart::Title { code } | DetailPart::Raw { code, .. } | DetailPart::Input { code, .. } => {
                     format!("{}: {}", code.label().map(|label| label.as_ref()).unwrap_or_default(), code.shown())
                 }
                 DetailPart::Text { .. } => "text".into(),
@@ -714,7 +742,7 @@ pub(in crate::agent) mod tests {
                 DetailPart::Diff { .. } => "diff".into(),
                 DetailPart::Output { .. } => "output".into(),
                 DetailPart::Locations { lines } => format!("locations {}", lines.len()),
-                DetailPart::Mark { text } => format!("({text})"),
+                DetailPart::Mark { text } | DetailPart::InputLength { text } => format!("({text})"),
             })
             .collect()
     }
@@ -984,6 +1012,28 @@ pub(in crate::agent) mod tests {
         );
     }
 
+    /// OpenSpec change `agents-permission-input-scroll`: an input says how
+    /// long it is as it is drawn, whatever it is made of, so nothing below
+    /// what its box shows goes unsaid; and by the buttons too, when it is
+    /// what is approved.
+    #[test]
+    fn the_input_says_how_long_it_is() {
+        let of = |input: &str, run: Option<AskedRun>| {
+            let row = request("Go?", Some(&Asked { run, input: Some(input.into()) }), None);
+            let length = row.parts.iter().find_map(|part| if let DetailPart::Input { length, .. } = part { Some(length.to_string()) } else { None });
+            let by_the_buttons = matches!(row.parts.last(), Some(DetailPart::InputLength { .. }));
+            assert!(row.spoken.is_some_and(|spoken| !spoken.contains("scroll it")), "it is read whole");
+            (length.unwrap_or_default(), by_the_buttons)
+        };
+        let filled = format!("{}rm -rf x", "all is well\n".repeat(16));
+        assert_eq!(of(&filled, None), ("17 lines".into(), true), "a view filled, and one line more");
+        assert_eq!(of(&"x".repeat(5000), Some(AskedRun::Unread)), ("5000 characters".into(), true));
+        assert_eq!(of(&format!("a{}\nrm -rf x", "\n".repeat(60)), None), ("27 characters".into(), true), "blank lines are written out");
+        assert_eq!(of(&"\u{202e}a\n".repeat(20), None).0, "20 lines");
+        let run = Some(AskedRun::Command(command("ls")));
+        assert_eq!(of(&filled, run), ("17 lines".into(), false), "the command is what is by the buttons");
+    }
+
     /// The security review's N1: a raw input sent as text shows as it was
     /// sent when reading it would lose some of it, a key given twice or a
     /// number too long to hold, and field by field when it wouldn't.
@@ -1163,16 +1213,26 @@ pub(in crate::agent) mod tests {
         }
     }
 
+    /// How long a person who scrolled all of `shown` would say it is.
+    fn long(shown: &str) -> String {
+        let lines = shown.strip_suffix('\n').unwrap_or(shown).split('\n').count();
+        if lines > 16 { format!("{lines} lines") } else { format!("{} characters", shown.chars().count()) }
+    }
+
     /// Whether `field: value` can be found in what a row draws, the title
     /// `title` over `parts`: in a raw input's part, with its key, written
     /// out; or letter for letter and whole in the part its key names. A
     /// diff's header and a code block's label are cut to their width, and a
     /// diff with more behind `Show all`, or one or a text the server cut,
-    /// isn't whole, so none of them counts. Its own reading of the row, not
-    /// the code's.
+    /// isn't whole, so none of them counts. A raw input can be scrolled out
+    /// of its box, so it counts only with the length its box says while it
+    /// scrolls. Its own reading of the row, not the code's.
     fn found(key: &str, value: &serde_json::Value, title: &str, parts: &[DetailPart], call: &Entry) -> bool {
         let raw = parts.iter().any(|part| {
-            let DetailPart::Raw { which: Raw::Input, code } = part else { return false };
+            let DetailPart::Input { code, length } = part else { return false };
+            if *length != long(code.shown()) {
+                return false;
+            }
             let json = |value: &serde_json::Value| serde_json::to_string_pretty(value).unwrap();
             let as_json = written_out(&format!("{}: {}", json(&key.into()), json(value).replace('\n', "\n  ")));
             let lines = value.as_str().map(|value| match value.contains('\n') {
@@ -1236,10 +1296,22 @@ pub(in crate::agent) mod tests {
             "This command is N characters long: its start and its other parameters are above",
         ];
         let is_command = |part: &DetailPart| matches!(part, DetailPart::Title { code } if code.label().is_some_and(|label| label == "command"));
-        let read = |part: &DetailPart| is_command(part) || matches!(part, DetailPart::Raw { which: Raw::Input, .. });
+        let read = |part: &DetailPart| is_command(part) || matches!(part, DetailPart::Input { .. });
         if let Some(first) = parts.iter().position(read) {
             let after = &parts[first..];
-            assert!(after.iter().all(|part| read(part) || matches!(part, DetailPart::Mark { .. })), "{:#?}", shown(parts));
+            let brindles = |part: &DetailPart| matches!(part, DetailPart::Mark { .. } | DetailPart::InputLength { .. });
+            assert!(after.iter().all(|part| read(part) || brindles(part)), "{:#?}", shown(parts));
+        }
+        // With no command, the length of the input asked about is last.
+        let input = parts.iter().find_map(|part| if let DetailPart::Input { code, .. } = part { Some(long(code.shown())) } else { None });
+        let last = parts.iter().rposition(|part| matches!(part, DetailPart::InputLength { .. })).map(|at| (at + 1, &parts[at]));
+        match input.filter(|_| command.is_none()) {
+            Some(long) => assert!(
+                matches!(last, Some((at, DetailPart::InputLength { text })) if at == parts.len()
+                    && *text == format!("This input is {long} long: scroll it to see the rest")),
+                "{last:?}, not {long:?}"
+            ),
+            None => assert_eq!(last, None),
         }
         let Some(command) = command else { return };
         let Some(at) = parts.iter().rposition(is_command) else {
@@ -1352,7 +1424,7 @@ pub(in crate::agent) mod tests {
                             }
                         }
                         _ => assert!(
-                            parts.iter().any(|part| matches!(part, DetailPart::Raw { code, .. } if code.copy_text() == *input)),
+                            parts.iter().any(|part| matches!(part, DetailPart::Input { code, .. } if code.copy_text() == *input)),
                             "{input:?} is not in {:#?}",
                             shown(&parts)
                         ),

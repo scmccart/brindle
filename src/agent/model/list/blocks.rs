@@ -741,6 +741,8 @@ impl ChatList {
                     | DetailPart::Output { .. }
                     | DetailPart::Locations { .. }
                     | DetailPart::Raw { .. }
+                    | DetailPart::Input { .. }
+                    | DetailPart::InputLength { .. }
                     | DetailPart::Mark { .. } => Arc::from([]),
                 };
                 ShownPart { entry: id, part, text }

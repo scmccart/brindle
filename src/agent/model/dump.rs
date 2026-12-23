@@ -1306,7 +1306,9 @@ fn asked_words(body: &BlockBody) -> String {
     };
     let cwd = directory.as_ref().map(|cwd| format!(" cwd={:?}", cwd.as_ref())).unwrap_or_default();
     let parameters = if *parameters { " parameters=yes" } else { "" };
-    format!(" detail={}{says}{cwd}{parameters}", detail.len())
+    // An input's length by the buttons is drawn only while its box scrolls.
+    let parts = detail.iter().filter(|shown| !matches!(shown.part, tool::DetailPart::InputLength { .. })).count();
+    format!(" detail={parts}{says}{cwd}{parameters}")
 }
 
 fn severity_word(severity: Severity) -> &'static str {

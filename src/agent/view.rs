@@ -48,6 +48,7 @@ use brindle_ui::{CitationKey, Code, CodeBlock, CodeBlockSize, Diff, HoverCard, H
 use brindle_ui::a11y::Semantic as _;
 use gpui::{AnyElement, px};
 use brindle_ui::{LinkKey, SelectableText, SelectionFrame, TextPress};
+use brindle_ui::ScrollAreaState;
 use std::cell::RefCell;
 use brindle_ui::{
     Attachment as UiAttachment, AttachmentSize, ChatInset, ChatSurface, Empty, FieldError, PartSpace, chat_inset, drop_frame,
@@ -877,6 +878,10 @@ pub struct AgentView {
     /// The subagents' pending requests' buttons, in the order they are
     /// drawn, keyed by thread, entry and option (`types R3`).
     asks: Vec<((ThreadId, EntryId, SharedString), FocusHandle)>,
+    /// The boxes that the pending requests shown draw their raw inputs in
+    /// (OpenSpec change `agents-permission-input-scroll`), by request: each
+    /// keeps its place between frames, and is a stop while it scrolls.
+    inputs: Vec<(RequestKey, [ScrollAreaState; INPUTS])>,
     /// The task Stop in the sheet's footer, a stop beside its close button.
     sheet_stop: FocusHandle,
     /// A user message's sheet's `Copy`, a stop beside its close button
@@ -1035,7 +1040,7 @@ impl FocusStops for AgentView {
         // messages'.
         if self.agent.read(cx).model().shown_which() == Which::Subagent {
             let mut stops = vec![self.conversation_focus.clone()];
-            stops.extend(self.permissions.iter().map(|(_, handle)| handle.clone()));
+            stops.extend(self.permission_stops());
             stops.extend(self.messages.iter().map(|(_, handle)| handle.clone()));
             // The line's stops: the conversation button, the tasks button,
             // then the git row's, just before the conversation going round
@@ -1048,10 +1053,9 @@ impl FocusStops for AgentView {
         stops.extend(prompt.action_stops());
         stops.extend(prompt.row_stops());
         stops.extend(self.login_stops());
-        stops.extend(self.permissions.iter().map(|(_, handle)| handle.clone()));
-        // The subagents' requests', after the main conversation's own
+        // The subagents' requests' come after the main conversation's own
         // (`agents-breadcrumb-menus`, decision 4).
-        stops.extend(self.asks.iter().map(|(_, handle)| handle.clone()));
+        stops.extend(self.permission_stops());
         stops.extend(self.question_stops(cx).into_iter().map(|(_, handle)| handle));
         stops.extend(self.failures.iter().map(|(_, handle)| handle.clone()));
         stops.extend(self.messages.iter().map(|(_, handle)| handle.clone()));
@@ -1266,6 +1270,7 @@ impl AgentView {
             tasks_shown: false,
             conversation_menu_shown: false,
             asks: Vec::new(),
+            inputs: Vec::new(),
             sheet_stop: cx.focus_handle(),
             sheet_copy: cx.focus_handle(),
             prompt,
@@ -1451,6 +1456,12 @@ impl AgentView {
         }
         if self.git_focus.is_focused(window) {
             return Some(AgentStop::Git);
+        }
+        for (key, _) in &self.inputs {
+            let boxes = self.input_boxes(key.asker, key.entry);
+            if let Some((_, stop)) = boxes.into_iter().find(|(area, _)| area.focus_handle().is_focused(window)) {
+                return Some(stop);
+            }
         }
         if let Some(((thread, entry, option), _)) = self.asks.iter().find(|(_, handle)| handle.is_focused(window)) {
             return Some(AgentStop::Ask(thread.0, entry.0, option.to_string()));
@@ -2246,6 +2257,7 @@ impl AgentView {
             }
         }
         self.refresh_background(cx);
+        self.refresh_inputs(cx);
         let agent = self.agent.read(cx);
         // The conversation shown's: a subagent's requests are answered in
         // its conversation (decision 13).
@@ -2273,9 +2285,64 @@ impl AgentView {
         }
     }
 
-    /// The pending request whose button `handle` is, if it is one.
+    /// The stops of the pending requests the conversation shown draws, its
+    /// own, then its subagents': each request's boxes that scroll, as they
+    /// are drawn, then its buttons.
+    fn permission_stops(&self) -> Vec<FocusHandle> {
+        let own = self.permissions.iter().map(|((entry, _), handle)| (None, *entry, handle));
+        let asks = self.asks.iter().map(|((thread, entry, _), handle)| (Some(*thread), *entry, handle));
+        let mut stops = Vec::new();
+        let mut before = None;
+        for (asker, entry, handle) in own.chain(asks) {
+            if before.replace((asker, entry)) != Some((asker, entry)) {
+                let boxes = self.inputs.iter().filter(|(key, _)| (key.asker, key.entry) == (asker, entry)).flat_map(|(_, boxes)| boxes);
+                stops.extend(boxes.filter(|area| area.scrolls()).map(|area| area.focus_handle().clone()));
+            }
+            stops.push(handle.clone());
+        }
+        stops
+    }
+
+    /// Keeps a request's boxes while the conversation shown draws it.
+    fn refresh_inputs(&mut self, cx: &App) {
+        let model = self.agent.read(cx).model();
+        let drawn_in = model.shown();
+        let own = model.shown_pending_permissions().into_iter().map(|(entry, _)| (None, entry));
+        let asks = model.ask_rows().iter().map(|row| (Some(row.thread), row.entry));
+        let keys: Vec<RequestKey> = own.chain(asks).map(|(asker, entry)| RequestKey { drawn_in, asker, entry }).collect();
+        if keys.iter().eq(self.inputs.iter().map(|(key, _)| key)) {
+            return;
+        }
+        let mut kept = std::mem::take(&mut self.inputs);
+        for key in keys {
+            let boxes = match kept.iter().position(|(own, _)| *own == key) {
+                Some(at) => kept.swap_remove(at).1,
+                None => std::array::from_fn(|_| ScrollAreaState::new(cx)),
+            };
+            self.inputs.push((key, boxes));
+        }
+    }
+
+    /// The boxes of the request of `asker`, or of the conversation shown
+    /// itself, whose entry is `entry`, each with its stop's name.
+    fn input_boxes(&self, asker: Option<ThreadId>, entry: EntryId) -> Vec<InputBox> {
+        let boxes = self.inputs.iter().filter(|(key, _)| (key.asker, key.entry) == (asker, entry)).flat_map(|(_, boxes)| boxes);
+        let stop = |n| match asker {
+            Some(thread) => AgentStop::AskInput(thread.0, entry.0, n),
+            None => AgentStop::PermissionInput(entry.0, n),
+        };
+        boxes.enumerate().map(|(n, area)| (area.clone(), stop(n))).collect()
+    }
+
+    /// The request whose box `handle` is the stop of, if it is one's.
+    fn input_of(&self, handle: &FocusHandle) -> Option<RequestKey> {
+        self.inputs.iter().find(|(_, boxes)| boxes.iter().any(|area| area.focus_handle() == handle)).map(|(key, _)| *key)
+    }
+
+    /// The pending request whose button or box `handle` is, if it is one.
     fn permission_of(&self, handle: &FocusHandle) -> Option<EntryId> {
-        self.permissions.iter().find(|(_, own)| own == handle).map(|((entry, _), _)| *entry)
+        let input = self.input_of(handle).filter(|key| key.asker.is_none()).map(|key| key.entry);
+        input.or_else(|| self.permissions.iter().find(|(_, own)| own == handle).map(|((entry, _), _)| *entry))
     }
 
     /// Brings the block of the permission button or question control Tab
@@ -2302,9 +2369,12 @@ impl AgentView {
         self.question_of(handle, cx).map(|entry| model.question_block(entry))
     }
 
-    /// The subagent's pending request whose button `handle` is, if it is
-    /// one the main conversation draws.
+    /// The subagent's pending request whose button or box `handle` is, if it
+    /// is one the main conversation draws.
     fn ask_of(&self, handle: &FocusHandle) -> Option<(ThreadId, EntryId)> {
+        if let Some(RequestKey { asker: Some(thread), entry, .. }) = self.input_of(handle) {
+            return Some((thread, entry));
+        }
         self.asks.iter().find(|(_, own)| own == handle).map(|((thread, entry, _), _)| (*thread, *entry))
     }
 
@@ -3377,7 +3447,7 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
                             .map(|((_, _, option), handle)| (option.clone(), handle.clone()))
                             .collect();
                         let code_font = Settings::get(cx).font().family;
-                        let element = ask_element(view.clone(), row, &handles, &code_font);
+                        let element = ask_element(view.clone(), row, &handles, &this.input_boxes(Some(*thread), *entry), &code_font);
                         chat_inset(ChatInset::Item { top: true, bottom: true }).child(element).into_any_element()
                     }
                     None => div().into_any_element(),
@@ -3402,6 +3472,8 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
                 .map(|((_, action), handle)| (SharedString::from(action.word()), handle.clone())),
         )
         .collect();
+    // A pending request's raw inputs' boxes.
+    let boxes = if shown { this.input_boxes(None, block.entry) } else { Vec::new() };
     let code_font = Settings::get(cx).font().family;
     // The entry's parts' places in the dump's numbering, which its items'
     // names follow; only while names are recorded.
@@ -3462,7 +3534,7 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
     let body = card.unwrap_or_else(|| block_element(
         view.clone(),
         &block,
-        (&handles, code_font),
+        (&handles, &boxes, code_font),
         actions,
         speech,
         (
@@ -3493,6 +3565,7 @@ fn ask_element(
     view: WeakEntity<AgentView>,
     row: &AskRow,
     handles: &[(SharedString, FocusHandle)],
+    boxes: &[InputBox],
     code_font: &SharedString,
 ) -> gpui::AnyElement {
     let (thread, entry) = (row.thread, row.entry);
@@ -3522,14 +3595,8 @@ fn ask_element(
         }
         confirmation = confirmation.action(action);
     }
-    let parts: Vec<gpui::AnyElement> = detail
-        .iter()
-        .enumerate()
-        .map(|(k, shown)| {
-            let id = ElementId::Name(format!("agent-ask-detail-{}-{}-{k}", thread.0, entry.0).into());
-            detail_element(&view, id, shown, code_font, Some(thread))
-        })
-        .collect();
+    let id = |k| ElementId::Name(format!("agent-ask-detail-{}-{}-{k}", thread.0, entry.0).into());
+    let parts = request_parts(&view, id, detail, boxes, code_font, Some(thread));
     let confirmation = confirmation
         .when(!parts.is_empty(), |c| c.child(div().debug_selector(|| "agent-ask-detail".into()).flex().flex_col().children(parts)))
         .on_action(move |key: &ItemKey, _, cx| {
@@ -3800,6 +3867,68 @@ fn show_all(view: &WeakEntity<AgentView>, ask: Option<ThreadId>, entry: EntryId,
     .ok();
 }
 
+/// The most raw inputs a pending request draws: the one it asked with, and
+/// the one its call has now.
+const INPUTS: usize = 2;
+
+/// A raw input's box, and its stop's name.
+type InputBox = (ScrollAreaState, AgentStop);
+
+/// A pending request the zone draws: in which conversation, whose it is
+/// there (`None`: that conversation's own), and its entry in its log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RequestKey {
+    drawn_in: Shown,
+    asker: Option<ThreadId>,
+    entry: EntryId,
+}
+
+/// The parts of a pending request's `detail`, each under `id` of its place:
+/// a raw input longer than [`tool::DETAIL_LINES`] lines, as they wrap, in
+/// one of `boxes`, which scrolls (OpenSpec change
+/// `agents-permission-input-scroll`), and the line of its length by the
+/// buttons only while it does; the rest as [`detail_element`] draws them.
+fn request_parts(
+    view: &WeakEntity<AgentView>,
+    id: impl Fn(usize) -> ElementId,
+    detail: &[ShownPart],
+    boxes: &[InputBox],
+    code_font: &SharedString,
+    ask: Option<ThreadId>,
+) -> Vec<gpui::AnyElement> {
+    let mut left = boxes.iter();
+    detail
+        .iter()
+        .enumerate()
+        .filter_map(|(k, shown)| match &shown.part {
+            DetailPart::Input { code, length } => {
+                let block = CodeBlock::new(id(k), code.clone())
+                    .font(code_font.clone())
+                    .on_copy(|text, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())));
+                Some(match left.next() {
+                    Some((area, stop)) => {
+                        let title = format!("{}, {length}", code.label().cloned().unwrap_or_default());
+                        let name = area.scrolls().then(|| hit_name(stop.clone()));
+                        div().child(block.scroll_area(area, tool::DETAIL_LINES, title)).maybe_hit_target(name).into_any_element()
+                    }
+                    None => block.into_any_element(),
+                })
+            }
+            DetailPart::InputLength { text } => {
+                boxes.first().is_some_and(|(area, _)| area.scrolls()).then(|| TraceText::new(text.clone()).into_any_element())
+            }
+            DetailPart::Text { .. }
+            | DetailPart::Diff { .. }
+            | DetailPart::Output { .. }
+            | DetailPart::Title { .. }
+            | DetailPart::Report { .. }
+            | DetailPart::Raw { .. }
+            | DetailPart::Locations { .. }
+            | DetailPart::Mark { .. } => Some(detail_element(view, id(k), shown, code_font, ask)),
+        })
+        .collect()
+}
+
 /// One part of a tool call's detail (`agents-tool-content` decision 10):
 /// a text item as a response, a run of a diff's lines as a [`Diff`], a run
 /// of an output's or a raw value as a [`CodeBlock`], the locations as a
@@ -3847,7 +3976,7 @@ fn detail_element(
                 .on_copy(move |_, _, cx| copy_tool_item(&view, ask, entry, item, cx))
                 .into_any_element()
         }
-        DetailPart::Raw { code, .. } => {
+        DetailPart::Raw { code, .. } | DetailPart::Input { code, .. } => {
             CodeBlock::new(id, code.clone())
                 .font(code_font.clone())
                 .on_copy(|text, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))
@@ -3860,14 +3989,14 @@ fn detail_element(
             .flex_col()
             .children(lines.iter().map(|line| TraceText::new(line.clone()).font(code_font.clone())))
             .into_any_element(),
-        DetailPart::Mark { text } => TraceText::new(text.clone()).into_any_element(),
+        DetailPart::Mark { text } | DetailPart::InputLength { text } => TraceText::new(text.clone()).into_any_element(),
     }
 }
 
 fn block_element(
     view: WeakEntity<AgentView>,
     block: &Block,
-    (handles, code_font): (&[(SharedString, FocusHandle)], SharedString),
+    (handles, boxes, code_font): (&[(SharedString, FocusHandle)], &[InputBox], SharedString),
     actions: MessageActions,
     (as_user, as_agent): (Speech, Speech),
     (focus, motion, open_citation, places, line): (UserFocus, LineMotion, Option<CitationKey>, Rc<[PartPlace]>, ToolLine),
@@ -4118,11 +4247,8 @@ fn block_element(
             }
             // A pending request shows its call's detail inside its alert,
             // between the title and the buttons.
-            let parts = detail.iter().enumerate().map(|(k, shown)| {
-                let id = ElementId::Name(format!("agent-permission-detail-{}-{k}", entry.0).into());
-                detail_element(&view, id, shown, &code_font, None)
-            });
-            let parts: Vec<gpui::AnyElement> = parts.collect();
+            let id = |k| ElementId::Name(format!("agent-permission-detail-{}-{k}", entry.0).into());
+            let parts = request_parts(&view, id, detail, boxes, &code_font, None);
             confirmation
                 .when(!parts.is_empty(), |c| {
                     c.child(div().debug_selector(|| "agent-permission-detail".into()).flex().flex_col().children(parts))

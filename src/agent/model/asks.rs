@@ -150,6 +150,8 @@ fn shown(id: EntryId, call: Option<&Entry>, parts: Vec<DetailPart>) -> Vec<Shown
                 | DetailPart::Output { .. }
                 | DetailPart::Locations { .. }
                 | DetailPart::Raw { .. }
+                | DetailPart::Input { .. }
+                | DetailPart::InputLength { .. }
                 | DetailPart::Mark { .. } => Arc::from([]),
             };
             ShownPart { entry: id, part, text }

@@ -191,6 +191,14 @@ pub enum DetailPart {
     Locations { lines: Arc<[SharedString]> },
     /// A raw value, as text, labelled with its word.
     Raw { which: Raw, code: Code },
+    /// A pending request's raw input ([`super::asked::request`]), drawn in
+    /// a box that scrolls past [`DETAIL_LINES`] lines as they wrap, whose
+    /// header then says its `length` in words (`312 lines`).
+    Input { code: Code, length: SharedString },
+    /// The words that the first [`DetailPart::Input`] of a request with no
+    /// command of its own is long, right above the buttons: drawn only while
+    /// its box scrolls, which the view alone can tell.
+    InputLength { text: SharedString },
     /// What was left out, in words.
     Mark { text: SharedString },
 }
