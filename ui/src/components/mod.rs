@@ -109,7 +109,7 @@ use crate::style::ring_geometry;
 
 pub use alert::{Alert, AlertAction, AlertStyle, AlertVariant, alert_style};
 pub use attachment::{Attachment, AttachmentSize, AttachmentState};
-pub use breadcrumb::{Breadcrumb, BreadcrumbItem};
+pub use breadcrumb::{Breadcrumb, BreadcrumbItem, join_width as breadcrumb_join_width, text_width as breadcrumb_text_width};
 pub use badge::{Badge, BadgeContent, TITLE_KEEPS, kept_title};
 pub use confirmation::{
     Confirmation, ConfirmationAction, ConfirmationFrame, ConfirmationState, ConfirmationTone, confirmation_frame,

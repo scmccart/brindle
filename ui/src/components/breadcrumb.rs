@@ -18,19 +18,26 @@
 //! no part for: an agent zone marks the conversation on its trail that
 //! waits for an answer with a destructive `waiting` badge (OpenSpec change
 //! `agents-air-background-work`, approved 2026-12-13).
+//!
+//! Brindle addition (G41): `BreadcrumbItem::Menu`, an item that is a
+//! [`DropdownMenu`] the owner holds, its trigger a button and a stop of the
+//! page; `Breadcrumb::one_line`, the list as one row that never wraps, its
+//! text items cut with an ellipsis; and `Breadcrumb::cap`, a text item's
+//! greatest width, for an owner that measured the room (OpenSpec change
+//! `agents-breadcrumb-menus`).
 
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, rems,
+    App, ElementId, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rems,
 };
 
 use crate::a11y::{Role, Semantic as _, Semantics};
-use crate::components::Badge;
+use crate::components::{Badge, DropdownMenu};
 use crate::components::accepts_click;
 use crate::icon::{Icon, IconElement};
-use crate::theme::ActiveTheme;
+use crate::theme::{ActiveFont, ActiveTheme};
 
 type OnPress = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
 
@@ -43,6 +50,8 @@ pub enum BreadcrumbItem {
     Link(SharedString, OnPress),
     /// Items left out (`BreadcrumbEllipsis`).
     Ellipsis,
+    /// Brindle addition (G41): a dropdown the owner holds, as an item.
+    Menu(Entity<DropdownMenu>),
 }
 
 impl BreadcrumbItem {
@@ -63,13 +72,56 @@ pub struct Breadcrumb {
     /// The badges after items' texts (G26), by the item's place in
     /// `items`.
     badges: Vec<(usize, Badge)>,
+    /// The list as one row that never wraps (G41).
+    one_line: bool,
+    /// A text item's greatest width (G41), by the item's place.
+    caps: Vec<(usize, Pixels)>,
+}
+
+/// The space the list puts between two items: the gap, the separator's
+/// chevron and the gap (the list's `gap-1.5` and the chevron's 0.875rem).
+/// For an owner fitting items in a row.
+pub fn join_width(window: &Window) -> Pixels {
+    let rem = window.rem_size();
+    rem * 0.375 * 2. + rem * 0.875
+}
+
+/// How wide `text` is as a text item of a trail (the list's `text-sm` in the
+/// chrome's font). Measured with the text system: for `prepaint`, never
+/// `render`.
+pub fn text_width(text: impl Into<SharedString>, window: &mut Window, cx: &App) -> Pixels {
+    let text: SharedString = text.into();
+    let run = gpui::TextRun {
+        len: text.len(),
+        font: gpui::font(cx.ui_font()),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let size = rems(0.875).to_pixels(window.rem_size());
+    window.text_system().shape_line(text, size, &[run], None).width
 }
 
 impl Breadcrumb {
     /// A trail of `items`; `id` gives it its node, so it is unique among
     /// its siblings.
     pub fn new(id: impl Into<ElementId>, items: impl IntoIterator<Item = BreadcrumbItem>) -> Self {
-        Self { id: id.into(), items: items.into_iter().collect(), badges: Vec::new() }
+        Self { id: id.into(), items: items.into_iter().collect(), badges: Vec::new(), one_line: false, caps: Vec::new() }
+    }
+
+    /// Brindle addition (G41): the list as one row that never wraps; a
+    /// text item that doesn't fit is cut with an ellipsis.
+    pub fn one_line(mut self) -> Self {
+        self.one_line = true;
+        self
+    }
+
+    /// Brindle addition (G41): the item at `item` is at most `width` wide
+    /// (a text item, cut with an ellipsis).
+    pub fn cap(mut self, item: usize, width: Pixels) -> Self {
+        self.caps.push((item, width));
+        self
     }
 
     /// Brindle addition (G26): `badge` after the text of the item at
@@ -115,18 +167,27 @@ impl RenderOnce for Breadcrumb {
             let selector = format!("breadcrumb-item-{ix}");
             // `inline-flex items-center gap-1.5`.
             let cell = div().debug_selector(move || selector.clone()).flex().items_center().gap_1p5().min_w_0();
+            let cap = self.caps.iter().find(|(at, _)| *at == ix).map(|(_, width)| *width);
             let content = match item {
                 // An item's text is one line with an ellipsis, not shadcn's
                 // `wrap-break-word` (user, 2026-12-09): GPUI keeps one text
                 // layout per element, and wrapping `min-w-0` text measured
                 // at no width in some hosts keeps those lines, a letter a
                 // line in a right-sized box. Unwrapped text has one layout.
-                BreadcrumbItem::Page(text) => div().min_w_0().truncate().text_color(foreground).child(text).into_any_element(),
+                BreadcrumbItem::Page(text) => div()
+                    .min_w_0()
+                    .truncate()
+                    .when_some(cap, |d, width| d.max_w(width))
+                    .text_color(foreground)
+                    .child(text)
+                    .into_any_element(),
+                BreadcrumbItem::Menu(menu) => div().flex_none().child(menu).into_any_element(),
                 BreadcrumbItem::Link(text, on_press) => div()
                     .id(("breadcrumb-link", ix))
                     .semantics(&breadcrumb_link_semantics(&text))
                     .min_w_0()
                     .truncate()
+                    .when_some(cap, |d, width| d.max_w(width))
                     .cursor_pointer()
                     .hover(move |s| s.text_color(foreground))
                     // A press asks the owner and takes no focus.
@@ -159,7 +220,8 @@ impl RenderOnce for Breadcrumb {
         // text-muted-foreground`, whole items wrapping onto lines.
         let list = div()
             .flex()
-            .flex_wrap()
+            .when(!self.one_line, |d| d.flex_wrap())
+            .when(self.one_line, |d| d.flex_nowrap().overflow_hidden())
             .items_center()
             .gap_1p5()
             .min_w_0()

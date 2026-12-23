@@ -1772,6 +1772,22 @@ forces it), an *approved gap* (naming the change and gap id), or a
   parts: a text area paints one faded string, so the key hint can't sit
   inside it, and the prompt input draws the ghost over the empty area. The
   text area has no undo, so the fill has no undo step of its own.
+- **G40, an indented menu item** (`agents-breadcrumb-menus`, approved with
+  the change's mockup): shadcn's Dropdown Menu has no item nested under
+  another, and the conversation menu lists each subagent under the one
+  that started it. `MenuItem::indent` sets how many levels an item sits in
+  (0.75rem each, at most six), the item's text starting that far in; the
+  item is otherwise a plain one, with the keys, check and mark of the rest.
+- **G41, a menu as a breadcrumb item, in one row** (`agents-breadcrumb-menus`,
+  approved with the change's mockup): shadcn's Breadcrumb has `BreadcrumbItem`
+  parts for a link, a page and an ellipsis, and its dropdown example puts a
+  `DropdownMenu` around the ellipsis; an item whose button is a stop with
+  a name and a badge, and a list that never wraps, are not there.
+  `BreadcrumbItem::Menu` is a `DropdownMenu` the owner holds, drawn as the
+  item, with `Breadcrumb::badge` (G26) after it; `Breadcrumb::one_line`
+  makes the list one row, and `Breadcrumb::cap` sets a text item's greatest
+  width, the owner having measured the room (`join_width` gives the space
+  between two items, `Button::trailing_icon_width` a button's width).
 - **G-S1, a masked input** (`env-secrets`, approved by the user
   2026-12-19): gpui has no password input, and the Secrets section's Set
   and Replace form takes a value that must never show. `TextInput::masked`
@@ -1945,6 +1961,12 @@ the additions listed for it.
 - `Breadcrumb::badge` (G26): a `Badge` after an item's text, inside the
   item (a destructive `waiting` on the trail's conversation that waits,
   `agents-air-background-work`).
+- `MenuItem::indent` (G40): an item nested under another, its text
+  starting 0.75rem in for each level (the conversation menu's subagents,
+  `agents-breadcrumb-menus`).
+- `BreadcrumbItem::Menu` (G41): a `DropdownMenu` the owner holds, as an
+  item of the trail, with `Breadcrumb::one_line` and `Breadcrumb::cap`
+  (the zone's dock line, `agents-breadcrumb-menus`).
 - `Response::on_copy_table` (G38): a header above each table's head,
   inside its frame, on the `sidebar` surface, with two ghost `Sm` text
   buttons at its end, `Copy Markdown` and `Copy HTML`, that ask the owner
