@@ -36,7 +36,7 @@ use brindle_ui::{
     TraceLine, TraceStatus, TraceText, RadioGroup, RadioItem, radio_focused,
 };
 use brindle_ui::{
-    AttachmentItem, ContextLimit, ContextValues, FooterItem, FooterTone, LineEdit, LineKey, MenuItem, Suggestion, SuggestionKey, Suggestions, TextInputBackspace,
+    AttachmentItem, ContextLimit, ContextValues, FooterItem, FooterTone, HeldWhy, LineEdit, LineKey, MenuItem, Suggestion, SuggestionKey, Suggestions, TextInputBackspace,
     TextInputPaste, TableCopy, TableFormat,
 };
 
@@ -54,7 +54,7 @@ use brindle_ui::{
 };
 
 use crate::actions::{
-    Copy as CopySelection, AgentAttachFile, AgentCancel, AgentClearAttachments, AgentPasteImage, AgentContinue, AgentConversations, AgentNextMode, AgentOptions, AgentResend, AgentScrollToBottom, AgentSubmit, AgentUnqueue, CopyLastAgentMessage, CopyLastCodeBlock, CopyLastTableHtml, CopyLastTableMarkdown,
+    Copy as CopySelection, AgentAttachFile, AgentCancel, AgentClearAttachments, AgentPasteImage, AgentContinue, AgentConversations, AgentNextMode, AgentOptions, AgentResend, AgentSendNow, AgentScrollToBottom, AgentSubmit, AgentUnqueue, CopyLastAgentMessage, CopyLastCodeBlock, CopyLastTableHtml, CopyLastTableMarkdown,
     CopyQueuedPrompt, ScrollPageDown, ScrollPageUp, ScrollToBottom, ToggleAgentSteps, ToggleAgentThoughts, ToggleDetailNotices,
     AgentDismissPlan, ToggleAgentPlan, AgentNextToolCall, AgentPreviousToolCall, AgentRewind, AgentFork,
     AgentBackToMain, AgentNextSubagent, AgentPreviousSubagent, AgentStopTask, AgentPauseGoal, AgentResumeGoal, AgentClearGoal,
@@ -67,12 +67,12 @@ use std::rc::Rc;
 use crate::pointer_hook::{AgentHit, AgentStop, FailureWord, HitName, PartItem};
 use crate::agent::model::{ZoneSheet, CompactionTone, Inset, ShownAction, SummaryTone, MessageActions, FORK_FROM_HERE, REWIND_TO_HERE,
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
-    QueueRow, Resend, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
+    QueueRow, Removal, Resend, SendNowHow, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
     BackgroundChoice, Crumb, LinePress, MAIN_CONVERSATION, Place, Shown, Step, ToolLine, UserShown, Which, ChatPoint,
 };
 use crate::agent::tool::{self, DetailPart};
 use crate::motion::{self, Motion};
-use crate::agent::transcript::{Attachment, EntryId, GoalAction, NoticeLevel, PermissionKind, PermissionOutcome, Severity};
+use crate::agent::transcript::{Attachment, EntryId, GoalAction, HoldReason, NoticeLevel, PermissionKind, PermissionOutcome, Severity};
 use crate::agent::{Agent, AgentAsk, AgentUpdate, AttachRefused};
 use crate::directory_palette::directory_label;
 use crate::server::homes::home_of;
@@ -162,9 +162,6 @@ pub fn item_padding(block: &Block) -> (bool, bool) {
         BlockBody::Steps { open, .. } => (true, !open),
     }
 }
-
-/// The predicted prompt's button's key: the row holds one.
-const SUGGESTION_KEY: &str = "suggestion";
 
 /// The mark after a recommended choice in an option's menu (G21).
 pub const RECOMMENDED: &str = "Recommended";
@@ -274,6 +271,7 @@ fn prompt_target_name(target: PromptTarget) -> SharedString {
         PromptTarget::Submit => AgentHit::Submit.into(),
         PromptTarget::Stop => AgentStop::Stop.into(),
         PromptTarget::Option(key) => AgentHit::Option(key.to_string()).into(),
+        PromptTarget::SendNow => AgentStop::QueuedSendNow.into(),
         PromptTarget::Remove => AgentStop::QueuedRemove.into(),
         PromptTarget::SendAgain => AgentStop::QueuedSendAgain.into(),
         PromptTarget::Discard => AgentStop::QueuedDiscard.into(),
@@ -335,7 +333,7 @@ pub fn prompt_state(model: &ChatModel, offer: &Offer, now: EpochSeconds) -> Prom
     let warning = reason.as_ref().is_some_and(|shown| model.refusal() == Some(shown.as_ref()));
     PromptState {
         status,
-        queued: queued_of(&model.queue_at(now), model.queue_waits_for()),
+        queued: queued_of(&model.queue_at(now), model.queue_waits_for(), model.send_now_offer()),
         reason,
         warning,
         actions: model.zone_choices(offer),
@@ -622,16 +620,39 @@ fn counted(text: &SharedString, attachments: usize) -> SharedString {
 
 /// The prompt input's queue row for the model's [`QueueRow`], a waiting
 /// prompt's row saying what it waits for when `until` does
-/// (`agents-form-elicitation`, decision 10).
-pub fn queued_of(row: &QueueRow, until: Option<&'static str>) -> Option<Queued> {
+/// (`agents-form-elicitation`, decision 10), a `Send now` button on it
+/// while the model offers one (`send_now`: what it will do, as its tooltip
+/// says), and a sending row's remove button while the model allows it
+/// (`agents-prompt-ghost-text-send-now`).
+pub fn queued_of(row: &QueueRow, until: Option<&'static str>, send_now: Option<SendNowHow>) -> Option<Queued> {
     match row {
         QueueRow::None => None,
-        QueueRow::Waiting { text, attachments } => {
-            Some(Queued::Waiting { text: counted(text, *attachments), until: until.map(SharedString::from) })
-        }
-        QueueRow::Held { text, attachments, why, resend, reason: _ } => Some(Queued::Held {
+        QueueRow::Waiting { text, attachments } => Some(Queued::Waiting {
             text: counted(text, *attachments),
-            reason: why.clone(),
+            until: until.map(SharedString::from),
+            send_now: send_now.map(|how| SharedString::from(how.tooltip())),
+        }),
+        QueueRow::Sending { text, attachments, how: _, removal } => Some(Queued::Sending {
+            text: counted(text, *attachments),
+            remove: match removal {
+                Removal::No => None,
+                Removal::Remove => Some(SharedString::from("Remove queued prompt")),
+                Removal::Discard => Some(SharedString::from("Discard")),
+            },
+        }),
+        QueueRow::Held { text, attachments, why, resend, reason } => Some(Queued::Held {
+            text: counted(text, *attachments),
+            why: match reason {
+                // The agent may have it, so the row doesn't say it wasn't
+                // sent.
+                HoldReason::Unconfirmed => HeldWhy::Unsure(why.clone()),
+                HoldReason::Cancelled
+                | HoldReason::Failed
+                | HoldReason::Stopped { .. }
+                | HoldReason::LoginRequired
+                | HoldReason::AgentStopped
+                | HoldReason::OutputLost => HeldWhy::NotSent(why.clone()),
+            },
             resend: match resend {
                 Resend::Available => UiResend::Available,
                 Resend::Unavailable(why) => UiResend::Unavailable(why.clone()),
@@ -844,11 +865,6 @@ pub struct AgentView {
     /// Where the cards' previews sit, for the conversation's width the
     /// last frame laid out.
     placement: model::Placement,
-    /// The predicted prompt's button (decision 8), a stop right after the
-    /// prompt input while it shows.
-    suggestion_focus: FocusHandle,
-    /// The predicted prompt the button shows, as the model last gave it.
-    suggestion: Option<SharedString>,
     /// The breadcrumb's root, the zone's directory, as last drawn: its
     /// label and full path (OpenSpec change `agents-zone-breadcrumb`).
     crumb_root: Option<(SharedString, SharedString)>,
@@ -986,7 +1002,6 @@ impl FocusStops for AgentView {
         }
         let prompt = self.prompt.read(cx);
         let mut stops = vec![prompt.focus_handle(cx)];
-        stops.extend(self.suggestion.is_some().then(|| self.suggestion_focus.clone()));
         stops.extend(prompt.action_stops());
         stops.extend(prompt.row_stops());
         stops.extend(self.login_stops());
@@ -1156,8 +1171,6 @@ impl AgentView {
             failures: Vec::new(),
             questions: Vec::new(),
             placement: model::Placement::Beside,
-            suggestion_focus: cx.focus_handle(),
-            suggestion: None,
             crumb_root: None,
             login: LoginRow::None,
             login_choice: None,
@@ -1265,8 +1278,9 @@ impl AgentView {
 
     /// The zone's stop with keyboard focus, for the dump's focus line
     /// (`agent stop=…`): `prompt`, `continue`, `queued:remove`,
-    /// `queued:send-again`, `queued:discard`, `permission:<entry>:<option>`,
-    /// `failure:<entry>:<action>`, `suggestion` or `stop`. The words are
+    /// `queued:send-now`, `queued:send-again`, `queued:discard`,
+    /// `permission:<entry>:<option>`, `failure:<entry>:<action>` or
+    /// `stop`. The words are
     /// [`AgentStop`]'s, which the pointer steps name the stops by, so the
     /// focus line and the names are one vocabulary.
     pub fn focused_stop(&self, window: &Window, cx: &App) -> Option<String> {
@@ -1295,6 +1309,7 @@ impl AgentView {
         if let Some(stop) = self.prompt.read(cx).focused(window, cx) {
             return Some(match stop {
                 PromptFocus::Text => AgentStop::Prompt,
+                PromptFocus::SendNow => AgentStop::QueuedSendNow,
                 PromptFocus::Remove => AgentStop::QueuedRemove,
                 PromptFocus::SendAgain => AgentStop::QueuedSendAgain,
                 PromptFocus::Discard => AgentStop::QueuedDiscard,
@@ -1314,9 +1329,6 @@ impl AgentView {
         }
         if self.cancel_login.is_focused(window) {
             return Some(AgentStop::LoginCancel);
-        }
-        if self.suggestion_focus.is_focused(window) {
-            return Some(AgentStop::Suggestion);
         }
         if self.git_focus.is_focused(window) {
             return Some(AgentStop::Git);
@@ -1752,10 +1764,7 @@ impl AgentView {
             Which::Subagent => (self.prompt.read(cx).focus_handle(cx), self.conversation_focus.clone()),
         };
         let focused = window.focused(cx);
-        // The predicted prompt's button goes with the input (decision 13),
-        // so focus left on it moves too.
-        let on_suggestion = which == Which::Subagent && self.suggestion_focus.is_focused(window);
-        if focused.is_none() || focused.as_ref() == Some(&from) || from.contains_focused(window, cx) || on_suggestion {
+        if focused.is_none() || focused.as_ref() == Some(&from) || from.contains_focused(window, cx) {
             window.focus(&to, cx);
         }
         cx.notify();
@@ -1857,6 +1866,7 @@ impl AgentView {
             PromptInputEvent::Stop => self.agent.update(cx, |agent, cx| agent.cancel(cx)),
             PromptInputEvent::RemoveQueued => self.agent.update(cx, |agent, cx| agent.unqueue(cx)),
             PromptInputEvent::ResendQueued => self.agent.update(cx, |agent, cx| agent.resend(cx)),
+            PromptInputEvent::SendNow => self.agent.update(cx, |agent, cx| agent.send_now(cx)),
             PromptInputEvent::SuggestionKey(key) => {
                 let key = completion_key_of(*key);
                 self.agent.update(cx, |agent, cx| agent.completion(Some(key), None, cx));
@@ -2022,6 +2032,10 @@ impl AgentView {
         self.login_choice = choice;
         self.login = login;
         let suggestions = agent.model().completion().map(suggestions_of);
+        // The predicted prompt, ghost text in the empty input
+        // (`agents-prompt-ghost-text-send-now`): the input draws one line
+        // of it, and Tab fills it whole.
+        let ghost = agent.model().suggestion().map(|text| SharedString::from(text.to_string()));
         let mut footer = footer_of(&agent.model().option_items());
         footer.extend(pending_footer(agent.model().pending_options()));
         let next_change = agent.model().limits_note(now).and_then(|view| view.next_change);
@@ -2053,14 +2067,14 @@ impl AgentView {
             // state's, in the conversation's place.
             prompt.set_actions_shown(!choosing, cx);
             prompt.set_suggestions(suggestions, cx);
+            prompt.set_ghost(ghost, cx);
             prompt.set_footer(footer, cx);
             prompt.set_context(context, cx);
         });
         self.time_limit(next_change, clock, cx);
-        // The predicted prompt's button, and the newest failure's buttons,
-        // each handle kept by its key while its stop stays.
+        // The newest failure's buttons, each handle kept by its key while
+        // its stop stays.
         let model = self.agent.read(cx).model();
-        self.suggestion = model.suggestion().map(|text| SharedString::from(text.to_string()));
         let failures = model.failure_stops();
         if !failures.iter().eq(self.failures.iter().map(|(key, _)| key)) {
             let mut kept = std::mem::take(&mut self.failures);
@@ -2175,20 +2189,6 @@ impl AgentView {
         self.failures.iter().find(|((_, own), _)| *own == action).map(|(_, handle)| handle)
     }
 
-    /// The predicted prompt's button's handle.
-    #[cfg(test)]
-    pub fn suggestion_handle(&self) -> &FocusHandle {
-        &self.suggestion_focus
-    }
-
-    /// The predicted prompt's button pressed (decision 8).
-    fn send_suggestion(&mut self, cx: &mut Context<Self>) {
-        self.agent.update(cx, |agent, cx| agent.send_suggestion(cx));
-    }
-
-    /// The predicted prompt's row above the prompt input while it shows:
-    /// one button labelled with the prediction on one line
-    /// ([`model::suggestion_label`]), a stop asking the agent to send it.
     /// The dock's breadcrumb row: the zone's directory as the trail's
     /// current page, its full path the tooltip, the row's end left free
     /// (OpenSpec change `agents-zone-breadcrumb`, decision 3).
@@ -2259,21 +2259,6 @@ impl AgentView {
         });
     }
 
-    fn suggestion_row(&self, view: WeakEntity<Self>) -> Option<brindle_ui::suggestion::Suggestions> {
-        let text = self.suggestion.as_ref()?;
-        Some(
-            brindle_ui::suggestion::Suggestions::new("agent-suggestions")
-                .suggestion(
-                    brindle_ui::suggestion::Suggestion::new(model::suggestion_label(text))
-                        .key(SUGGESTION_KEY)
-                        .focus(&self.suggestion_focus),
-                )
-                .on_suggest(move |_, _, cx| {
-                    view.update(cx, |view, cx| view.send_suggestion(cx)).ok();
-                }),
-        )
-    }
-
     fn submit(&mut self, _: &AgentSubmit, _: &mut Window, cx: &mut Context<Self>) {
         let area = self.prompt.read(cx).area().read(cx);
         let (text, composing) = (area.text().to_string(), area.composing());
@@ -2286,6 +2271,12 @@ impl AgentView {
 
     fn unqueue(&mut self, _: &AgentUnqueue, _: &mut Window, cx: &mut Context<Self>) {
         self.agent.update(cx, |agent, cx| agent.unqueue(cx));
+    }
+
+    /// `agent_send_now`: as the queue row's `Send now`; when it can't, the
+    /// notice line says why.
+    fn send_now(&mut self, _: &AgentSendNow, _: &mut Window, cx: &mut Context<Self>) {
+        self.agent.update(cx, |agent, cx| agent.send_now(cx));
     }
 
     fn resend(&mut self, _: &AgentResend, _: &mut Window, cx: &mut Context<Self>) {
@@ -4123,8 +4114,6 @@ impl Render for AgentView {
         let alert = self.alert(cx);
         let login = self.login_row(cx.weak_entity(), cx);
         let plans = self.plans(cx.weak_entity(), cx);
-        let suggestion =
-            self.suggestion_row(cx.weak_entity()).map(|row| row.hit_target(hit_name(AgentStop::Suggestion)));
         let trail = self.trail(cx.weak_entity(), cx);
         let git_row = self.git_row(window, cx);
         let family = Settings::get(cx).ui_font_family();
@@ -4189,6 +4178,7 @@ impl Render for AgentView {
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::unqueue))
+            .on_action(cx.listener(Self::send_now))
             .on_action(cx.listener(Self::resend))
             .on_action(cx.listener(Self::continue_conversation))
             .on_action(cx.listener(Self::conversations))
@@ -4274,9 +4264,6 @@ impl Render for AgentView {
                             .children(plans)
                             .children(alert)
                             .children(login)
-                            // The predicted prompt above the input (AI
-                            // Elements' Suggestion, decision 8).
-                            .children(suggestion)
                             // The breadcrumb, directly above the input
                             // (gap G23 of `agents-zone-breadcrumb`).
                             .children(trail)

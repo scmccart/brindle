@@ -179,6 +179,7 @@ pub fn subagent_attention(ctx: &Ctx) -> Result<Outcome> {
     let out = Run::new(ctx, "attention")
         .config(&profile)
         .agent("Fake")
+        .no_git_row()
         .first_prompt("go")
         .wait_for("child thread=1 parent=main name=\"Runner\" state=blocked")
         .wait_for("background trigger=\"1 waiting for approval\"")

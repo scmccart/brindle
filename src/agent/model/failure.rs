@@ -46,9 +46,10 @@ pub struct ZoneNow {
 /// The buttons failure entry `entry` of `log` (the zone's entries, in id
 /// order) shows while the zone is `zone`: none unless it is the newest
 /// failure held, no turn runs and the agent is ready; else the record's
-/// actions in the agent's order, a retry only when a user entry comes
-/// before the record (the failed turn's prompt, the last one before it)
-/// and a login never.
+/// actions in the agent's order, a retry only when a turn's prompt comes
+/// before the record (the failed turn's, the last one before it; a message
+/// given to the turn isn't one, `agents-prompt-ghost-text-send-now`,
+/// decision 9) and a login never.
 pub fn shown_actions(entry: EntryId, log: &[(EntryId, Entry)], zone: ZoneNow) -> Vec<ShownAction> {
     if zone.running || !zone.ready {
         return Vec::new();
@@ -59,18 +60,7 @@ pub fn shown_actions(entry: EntryId, log: &[(EntryId, Entry)], zone: ZoneNow) ->
     if newer {
         return Vec::new();
     }
-    let prompt = log[..at].iter().rev().find_map(|(id, earlier)| match earlier {
-        Entry::User { .. } => Some(*id),
-        Entry::Agent { .. }
-        | Entry::Thought { .. }
-        | Entry::Relayed { .. }
-        | Entry::Tool { .. }
-        | Entry::Permission { .. }
-        | Entry::Question { .. }
-        | Entry::Notice { .. }
-        | Entry::Failure(_)
-        | Entry::Compaction { .. } => None,
-    });
+    let prompt = log[..at].iter().rev().find(|(_, earlier)| earlier.began_turn()).map(|(id, _)| *id);
     failure
         .actions
         .iter()
@@ -118,6 +108,18 @@ mod tests {
         );
         assert_eq!(ShownAction::Retry { prompt: EntryId(1) }.label(), "Retry");
         assert_eq!(ShownAction::NewConversation.label(), "New conversation");
+    }
+
+    /// Spec "Retry after a message given to the turn": Retry sends the
+    /// failed turn's own prompt, not the message the turn took later; with
+    /// that prompt above the page there is nothing to send.
+    #[test]
+    fn retry_sends_the_turns_prompt_not_a_message_given_to_it() {
+        let retry = || failure("i1", vec![FailureAction::Retry]);
+        let turn = log(vec![Entry::user("implement the parser"), Entry::steered("also update the changelog"), retry()]);
+        assert_eq!(shown_actions(EntryId(3), &turn, IDLE), [ShownAction::Retry { prompt: EntryId(1) }]);
+        let cut = log(vec![Entry::steered("also update the changelog"), retry()]);
+        assert_eq!(shown_actions(EntryId(2), &cut, IDLE), []);
     }
 
     #[test]

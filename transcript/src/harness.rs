@@ -204,6 +204,7 @@ pub(crate) fn ready() -> AgentState {
     AgentState::Ready {
         name: Some("fake".into()),
         version: None,
+        steering: false,
     }
 }
 

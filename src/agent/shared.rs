@@ -550,7 +550,7 @@ mod tests {
             Event::Answered { id: EntryId(5), outcome: PermissionOutcome::Selected { option: "allow-once".into() } },
             Event::Queue { slot: Slot::waiting("next") },
             Event::Turn { state: TurnState::Working },
-            Event::Agent { state: AgentState::Ready { name: Some("Fake Agent".into()), version: None } },
+            Event::Agent { state: AgentState::Ready { name: Some("Fake Agent".into()), version: None, steering: false } },
             added(7, agent("new")),
             Event::Appended { id: EntryId(7), text: " text".into() },
         ];
@@ -603,7 +603,7 @@ mod tests {
                 added(2, agent("Hello!")),
                 Event::Queue { slot: slot.clone() },
                 Event::Turn { state: TurnState::Ended { stop: StopReason::EndTurn } },
-                Event::Agent { state: AgentState::Ready { name: None, version: None } },
+                Event::Agent { state: AgentState::Ready { name: None, version: None, steering: false } },
             ] {
                 source.apply(&event).unwrap();
             }
@@ -660,7 +660,7 @@ mod tests {
         shared.apply(&values(&[Event::Turn { state: TurnState::Idle }])).unwrap();
         shared.replay_end();
         // A replay starts the log over, so its first entry is 1 again.
-        shared.apply(&values(&[added(1, agent("live")), Event::Agent { state: AgentState::Ready { name: None, version: None } }])).unwrap();
+        shared.apply(&values(&[added(1, agent("live")), Event::Agent { state: AgentState::Ready { name: None, version: None, steering: false } }])).unwrap();
         assert_eq!(shared.take_changes().status_from, StatusFrom::Live, "the live one came last");
         shared.replay_start();
         shared.apply(&values(&[Event::Turn { state: TurnState::Idle }])).unwrap();
@@ -847,7 +847,7 @@ mod tests {
         let mut source = Transcript::new();
         for event in [
             added(1, Entry::user("hi")),
-            Event::Agent { state: AgentState::Ready { name: None, version: None } },
+            Event::Agent { state: AgentState::Ready { name: None, version: None, steering: false } },
             commands(),
             options(),
         ] {

@@ -72,6 +72,9 @@ actions!(
         PromptSuggestionEnter,
         PromptSuggestionTab,
         PromptSuggestionEscape,
+        // A prompt input's ghost text while it shows: tab fills the input
+        // with it (OpenSpec change `agents-prompt-ghost-text-send-now`).
+        PromptGhostAccept,
     ]
 );
 
@@ -213,6 +216,12 @@ pub fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("tab", PromptSuggestionTab, suggesting),
         KeyBinding::new("escape", PromptSuggestionEscape, suggesting),
     ]);
+    // While a prompt input shows ghost text, tab fills the input with it,
+    // before the owner's edit of the line and the focus scope's next stop.
+    // Only tab: shift-tab is never taken, so the keyboard can always leave.
+    // The input shows no ghost text while its list shows, so the two never
+    // meet.
+    bindings.push(KeyBinding::new("tab", PromptGhostAccept, Some("PromptGhost > TextArea")));
     bindings
 }
 
@@ -298,6 +307,10 @@ mod tests {
         assert_eq!(line, ["brindle_ui::PromptLineEnter", "brindle_ui::PromptLineIndent", "brindle_ui::PromptLineOutdent"]);
         let suggesting = in_context(&bindings, "PromptSuggesting > TextArea");
         assert_eq!(suggesting.len(), 5);
+        // Ghost text takes tab alone.
+        let ghost = in_context(&bindings, "PromptGhost > TextArea");
+        assert_eq!(ghost.len(), 1);
+        assert_eq!(ghost[0].1, "brindle_ui::PromptGhostAccept");
         // Every binding is in one of the crate's contexts.
         assert_eq!(
             bindings.len(),
@@ -311,6 +324,7 @@ mod tests {
                 + prompt.len()
                 + line.len()
                 + suggesting.len()
+                + ghost.len()
         );
     }
 
@@ -367,5 +381,29 @@ mod tests {
         }
         assert_eq!(names("up", false)[0], "brindle_ui::TextAreaUp");
         assert_eq!(names("escape", false)[0], "brindle_ui::PromptStop");
+    }
+
+    /// While a prompt input shows ghost text, tab is its fill, before the
+    /// owner's edit of the line and the focus scope's next stop; shift-tab,
+    /// enter and every other key are as without it.
+    #[test]
+    fn ghost_text_takes_tab_alone() {
+        use gpui::{KeyContext, Keymap, Keystroke};
+        let keymap = Keymap::new(default_bindings());
+        let names = |key: &'static str, ghost: bool| -> Vec<String> {
+            let mut prompt = KeyContext::parse("PromptInput").unwrap();
+            if ghost {
+                prompt.add("PromptGhost");
+            }
+            let stack = vec![KeyContext::parse("UiFocusScope").unwrap(), prompt, KeyContext::parse("TextArea").unwrap()];
+            let press = Keystroke::parse(key).unwrap();
+            let (bindings, _) = keymap.bindings_for_input(&[press], &stack);
+            bindings.iter().map(|b| b.action().name().to_string()).collect()
+        };
+        assert_eq!(names("tab", true), ["brindle_ui::PromptGhostAccept", "brindle_ui::PromptLineIndent", "brindle_ui::FocusNext"]);
+        assert_eq!(names("tab", false), ["brindle_ui::PromptLineIndent", "brindle_ui::FocusNext"]);
+        for key in ["shift-tab", "enter", "ctrl-enter", "escape", "up", "down"] {
+            assert_eq!(names(key, true), names(key, false), "{key}");
+        }
     }
 }

@@ -273,7 +273,9 @@ impl ChatModel {
         let agent = AgentNow { ready: super::suggestion::agent_ready(self.session.phase()), manages: self.manages };
         let waiting = match self.session.slot() {
             crate::agent::transcript::Slot::Empty => false,
-            crate::agent::transcript::Slot::Waiting { .. } | crate::agent::transcript::Slot::Held { .. } => true,
+            crate::agent::transcript::Slot::Waiting { .. }
+            | crate::agent::transcript::Slot::Held { .. }
+            | crate::agent::transcript::Slot::Sending { .. } => true,
         };
         let managing = self.rewinding() || self.clearing() || self.forking();
         let turn = TurnNow { running: self.turn_running(), waiting, managing };
@@ -373,7 +375,7 @@ mod tests {
     use crate::agent::transcript::{Continuation, Event, Point, StopReason};
 
     fn pointed(text: &str, uses: PointUse) -> Entry {
-        Entry::User { text: text.into(), attachments: Vec::new(), point: Some(Point { cursor: format!("c-{text}"), uses }) }
+        Entry::User { text: text.into(), attachments: Vec::new(), point: Some(Point { cursor: format!("c-{text}"), uses }), steered: false }
     }
 
     fn forking() -> Conversation {
@@ -458,7 +460,7 @@ mod tests {
             (EntryId(2), agent("answer")),
             (EntryId(3), pointed("Second", PointUse::ForkAndRewind)),
             (EntryId(4), user("no point")),
-            (EntryId(5), Entry::User { text: String::new(), attachments: Vec::new(), point: Some(Point { cursor: "c5".into(), uses: PointUse::Rewind }) }),
+            (EntryId(5), Entry::User { text: String::new(), attachments: Vec::new(), point: Some(Point { cursor: "c5".into(), uses: PointUse::Rewind }), steered: false }),
         ];
         let fork = forking();
         let row = |entry: Option<u64>, label: &str| MessageRow { entry: entry.map(EntryId), label: label.into() };

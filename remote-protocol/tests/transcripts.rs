@@ -53,7 +53,7 @@ macro_rules! forms {
 forms!(to_core_form, TO_CORE_FORMS, client::ToCore, "client::ToCore::":
     Hello, Spawn, Data, Resize, Close, Attach, Detach, List, Kill, Status, Stop, StepDown,
     Reparent, SetLayout, SpawnAgent, AgentPrompt, AgentCancel, AgentPermission, AgentUnqueue,
-    AgentResend, AgentRestart, AgentLogin, AgentFetch, AgentList, AgentChoose, AgentSetOption,
+    AgentResend, AgentSendNow, AgentRestart, AgentLogin, AgentFetch, AgentList, AgentChoose, AgentSetOption,
     AgentReadAttachment, AgentUploadBegin, AgentUploadChunk, AgentUploadEnd, AgentFindFiles,
     AgentSetTitle, AgentDismissPlan, FindDirs, AgentRetry, AgentClear, AgentReply, Usage,
     AgentRewind, AgentFork, AgentArchive, AgentRename, AgentWatch, AgentStopTask, AgentGoal, QuotaRead,
@@ -161,6 +161,16 @@ fn home_form(welcome: &client::Welcome) -> &'static str {
     }
 }
 const HOME_FORMS: &[&str] = &["client::Welcome.home=Some", "client::Welcome.home=None"];
+
+/// Whether a `WELCOME` takes `AGENT_SEND_NOW`
+/// (`agents-prompt-ghost-text-send-now`).
+fn send_now_form(welcome: &client::Welcome) -> &'static str {
+    match welcome.send_now {
+        true => "client::Welcome.send_now=true",
+        false => "client::Welcome.send_now=false",
+    }
+}
+const SEND_NOW_FORMS: &[&str] = &["client::Welcome.send_now=true", "client::Welcome.send_now=false"];
 
 /// Whether a `GIT_STATUS` names the command its reads run
 /// (`agents-git-status`, the `[agent] git_command` key).
@@ -587,6 +597,7 @@ fn expected_forms() -> Vec<&'static str> {
         QUOTA_FAILED_FORMS,
         GIT_FORMS,
         HOME_FORMS,
+        SEND_NOW_FORMS,
         GIT_COMMAND_FORMS,
         GIT_STATE_FORMS,
         HEAD_FORMS,
@@ -743,6 +754,7 @@ impl Step {
                     forms.push(quota_form(welcome));
                     forms.push(git_form(welcome));
                     forms.push(home_form(welcome));
+                    forms.push(send_now_form(welcome));
                 }
                 if let client::ToClient::Git(git) = message {
                     forms.extend(git_answer_forms(git));
@@ -1178,6 +1190,7 @@ fn welcome_2() -> Step {
         quota: false,
         git: false,
         home: None,
+        send_now: false,
     }))
 }
 
@@ -1208,6 +1221,7 @@ fn welcome() -> Step {
         quota: false,
         git: false,
         home: None,
+        send_now: false,
     }))
 }
 
@@ -1500,6 +1514,7 @@ fn transcripts() -> Vec<Transcript> {
                         quota: false,
                         git: false,
                         home: None,
+                        send_now: false,
                     })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(0)) })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(1)) })),
@@ -2141,6 +2156,7 @@ fn transcripts() -> Vec<Transcript> {
     .chain(plan_transcripts())
     .chain(air_transcripts())
     .chain(clear_transcripts())
+    .chain(send_now_transcripts())
     .chain(reply_transcripts())
     .chain(usage_transcripts())
     .chain(billing_transcripts())
@@ -2457,6 +2473,7 @@ fn welcome_4_usage() -> Step {
         quota: false,
         git: false,
         home: None,
+        send_now: false,
     }))
 }
 
@@ -2609,6 +2626,7 @@ fn usage_transcripts() -> Vec<Transcript> {
                     quota: false,
                     git: false,
                     home: None,
+                    send_now: false,
                 })),
                 usage(2, None),
                 error(Some(2), None, "USAGE needs client protocol 4"),
@@ -2830,6 +2848,7 @@ fn welcome_4_quota() -> Step {
         quota: true,
         git: false,
         home: None,
+        send_now: false,
     }))
 }
 
@@ -2895,6 +2914,7 @@ fn welcome_4_git() -> Step {
         quota: true,
         git: true,
         home: None,
+        send_now: false,
     }))
 }
 
@@ -3488,6 +3508,7 @@ fn reply_transcripts() -> Vec<Transcript> {
                     quota: false,
                     git: false,
                     home: None,
+                    send_now: false,
                 })),
                 reply(2, 2, 1, client::Reply::Skip),
                 error(Some(2), Some(2), "AGENT_REPLY needs client protocol 4"),
@@ -3533,6 +3554,7 @@ fn clear_transcripts() -> Vec<Transcript> {
                     quota: false,
                     git: false,
                     home: None,
+                    send_now: false,
                 })),
                 c(client::ToCore::SpawnAgent(client::SpawnAgent {
                     req: 1,
@@ -3598,9 +3620,143 @@ fn clear_transcripts() -> Vec<Transcript> {
                     quota: false,
                     git: false,
                     home: None,
+                    send_now: false,
                 })),
                 clear(2, 2),
                 error(Some(2), Some(2), "AGENT_CLEAR needs client protocol 4"),
+            ],
+        },
+    ]
+}
+
+/// [`welcome_4_git`] from a core that takes `AGENT_SEND_NOW`.
+fn welcome_4_send_now() -> Step {
+    let Step::CoreToClient(client::ToClient::Welcome(welcome)) = welcome_4_git() else { unreachable!("a WELCOME") };
+    s(client::ToClient::Welcome(client::Welcome { send_now: true, ..welcome }))
+}
+
+fn send_now(req: u64, session: u32) -> Step {
+    c(client::ToCore::AgentSendNow(client::AgentRequest { req, session }))
+}
+
+/// Added by `agents-prompt-ghost-text-send-now`, amending the released
+/// protocol 4 in place (its design decision 7).
+fn send_now_transcripts() -> Vec<Transcript> {
+    let spawn = || {
+        c(client::ToCore::SpawnAgent(client::SpawnAgent {
+            req: 1,
+            command: "fake-acp-agent".into(),
+            cwd: Some("~/src".into()),
+            env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+            policy: Policy::Detach,
+            profile: Some("Agent".into()),
+            ..Default::default()
+        }))
+    };
+    let steering = json!({"event": "agent", "state": {"agent": "ready", "name": "fake-acp-agent", "version": "1.0.0", "steering": true}});
+    let working = |entry: u64| vec![added(entry, text_entry("user", "hello")), turn(json!({"turn": "working"}))];
+    vec![
+        Transcript {
+            name: "client-agent-send-now-steered",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 sending now: a core that takes AGENT_SEND_NOW says so in its WELCOME. With an agent whose ready state takes steering, the waiting prompt is given to the running turn: the slot says sending, then empties as the prompt becomes a user entry, the turn going on. With nothing waiting it is refused. A second prompt whose answer couldn't be read is held as unconfirmed.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_send_now(),
+                spawn(),
+                spawned(1, 1, 5000),
+                transcript(1, vec![conversation("resume_and_load"), steering]),
+                prompt(2, 1, "hello"),
+                ok(2),
+                transcript(1, working(1)),
+                prompt(3, 1, "and the changelog"),
+                ok(3),
+                transcript(1, vec![queue(json!({"slot": "waiting", "text": "and the changelog"}))]),
+                send_now(4, 1),
+                transcript(1, vec![queue(json!({"slot": "sending", "text": "and the changelog", "how": "steering"}))]),
+                ok(4),
+                transcript(1, vec![queue(json!({"slot": "empty"})), added(2, text_entry("user", "and the changelog"))]),
+                send_now(5, 1),
+                error(Some(5), Some(1), "session 1: nothing is queued"),
+                prompt(6, 1, "and the docs"),
+                ok(6),
+                transcript(1, vec![queue(json!({"slot": "waiting", "text": "and the docs"}))]),
+                send_now(7, 1),
+                transcript(1, vec![queue(json!({"slot": "sending", "text": "and the docs", "how": "steering"}))]),
+                ok(7),
+                transcript(
+                    1,
+                    vec![queue(json!({"slot": "held", "text": "and the docs", "reason": {"hold": "unconfirmed"}}))],
+                ),
+            ],
+        },
+        Transcript {
+            name: "client-agent-send-now-stopped",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 sending now with an agent that takes no steering: the turn is stopped, the slot saying so, and the prompt sent at its end.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_send_now(),
+                spawn(),
+                spawned(1, 1, 5000),
+                transcript(1, vec![conversation("resume_and_load"), ready()]),
+                prompt(2, 1, "hello"),
+                ok(2),
+                transcript(1, working(1)),
+                prompt(3, 1, "stop that"),
+                ok(3),
+                transcript(1, vec![queue(json!({"slot": "waiting", "text": "stop that"}))]),
+                send_now(4, 1),
+                transcript(
+                    1,
+                    vec![
+                        queue(json!({"slot": "sending", "text": "stop that", "how": "stopping"})),
+                        turn(json!({"turn": "cancelling"})),
+                    ],
+                ),
+                ok(4),
+                transcript(
+                    1,
+                    vec![
+                        turn(json!({"turn": "ended", "stop": {"reason": "cancelled"}})),
+                        queue(json!({"slot": "empty"})),
+                        added(2, text_entry("user", "stop that")),
+                        turn(json!({"turn": "working"})),
+                    ],
+                ),
+            ],
+        },
+        Transcript {
+            name: "client-agent-send-now-old-client",
+            protocol: Protocol::Client3,
+            about: "A protocol 3 client sending AGENT_SEND_NOW is refused, and a protocol 3 WELCOME doesn't take it.",
+            steps: vec![
+                c(client::ToCore::Hello(client::Hello {
+                    min: 1,
+                    max: 3,
+                    client_version: "0.5.0".into(),
+                    client_token: TOKEN.into(),
+                    ..Default::default()
+                })),
+                s(client::ToClient::Welcome(client::Welcome {
+                    protocol: 3,
+                    core_version: "0.7.0".into(),
+                    core_build: "c7d2".into(),
+                    pid: 4242,
+                    holder_protocols: vec![3],
+                    find_files: false,
+                    find_dirs: false,
+                    clear: false,
+                    usage: false,
+                    manage: false,
+                    background: false,
+                    quota: false,
+                    git: false,
+                    home: None,
+                    send_now: false,
+                })),
+                send_now(2, 2),
+                error(Some(2), Some(2), "AGENT_SEND_NOW needs client protocol 4"),
             ],
         },
     ]
@@ -3622,6 +3778,7 @@ fn welcome_4_manage() -> Step {
         quota: false,
         git: false,
         home: None,
+        send_now: false,
     }))
 }
 
@@ -3708,6 +3865,7 @@ fn welcome_4_background() -> Step {
         quota: false,
         git: false,
         home: None,
+        send_now: false,
     }))
 }
 
@@ -3879,6 +4037,7 @@ fn background_transcripts() -> Vec<Transcript> {
                     quota: false,
                     git: false,
                     home: None,
+                    send_now: false,
                 })),
                 watch(2, 2, Some(1)),
                 error(Some(2), Some(2), "AGENT_WATCH needs client protocol 4"),
@@ -4052,6 +4211,7 @@ fn manage_transcripts() -> Vec<Transcript> {
                     quota: false,
                     git: false,
                     home: None,
+                    send_now: false,
                 })),
                 rewind(2, 2, 3),
                 error(Some(2), Some(2), "AGENT_REWIND needs client protocol 4"),
@@ -4218,6 +4378,7 @@ fn air_transcripts() -> Vec<Transcript> {
                     quota: false,
                     git: false,
                     home: None,
+                    send_now: false,
                 })),
                 retry(2, 2, 1),
                 error(Some(2), Some(2), "AGENT_RETRY needs client protocol 4"),
@@ -4323,6 +4484,7 @@ fn plan_transcripts() -> Vec<Transcript> {
                     quota: false,
                     git: false,
                     home: None,
+                    send_now: false,
                 })),
                 dismiss_plan(2, 2, None),
                 error(Some(2), Some(2), "AGENT_DISMISS_PLAN needs client protocol 4"),
@@ -4788,6 +4950,7 @@ fn welcome_4_files() -> Step {
         quota: false,
         git: false,
         home: None,
+        send_now: false,
     }))
 }
 
@@ -4884,6 +5047,7 @@ fn file_search_transcripts() -> Vec<Transcript> {
                     quota: false,
                     git: false,
                     home: None,
+                    send_now: false,
                 })),
                 find(2, 2, "ma"),
                 error(Some(2), Some(2), "AGENT_FIND_FILES needs client protocol 4"),
@@ -4934,6 +5098,7 @@ fn welcome_4_dirs() -> Step {
         quota: false,
         git: false,
         home: None,
+        send_now: false,
     }))
 }
 
@@ -5004,6 +5169,7 @@ fn directory_transcripts() -> Vec<Transcript> {
                     quota: false,
                     git: false,
                     home: None,
+                    send_now: false,
                 })),
                 find_dirs(2, &["/home/u"], None),
                 error(Some(2), None, "FIND_DIRS needs client protocol 4"),
@@ -5191,6 +5357,7 @@ fn title_transcripts() -> Vec<Transcript> {
                     quota: false,
                     git: false,
                     home: None,
+                    send_now: false,
                 })),
                 set_title(2, 2, "Build"),
                 error(Some(2), Some(2), "AGENT_SET_TITLE needs client protocol 4"),
@@ -5468,6 +5635,7 @@ fn options_transcripts() -> Vec<Transcript> {
                     quota: false,
                     git: false,
                     home: None,
+                    send_now: false,
                 })),
                 set_option(2, 2, "mode", choice_value("plan")),
                 error(Some(2), Some(2), "AGENT_SET_OPTION needs client protocol 4"),
@@ -5841,6 +6009,7 @@ fn session_list_transcripts() -> Vec<Transcript> {
                     quota: false,
                     git: false,
                     home: None,
+                    send_now: false,
                 })),
                 list(2, 2, None),
                 error(Some(2), Some(2), "AGENT_LIST needs client protocol 4"),
@@ -5915,6 +6084,7 @@ fn welcome_4() -> Step {
         quota: false,
         git: false,
         home: None,
+        send_now: false,
     }))
 }
 
@@ -6204,6 +6374,7 @@ fn paging_transcripts() -> Vec<Transcript> {
                     quota: false,
                     git: false,
                     home: None,
+                    send_now: false,
                 })),
                 fetch(2, 2, 5, 262_144),
                 error(Some(2), Some(2), "AGENT_FETCH needs client protocol 4"),
@@ -6731,6 +6902,7 @@ fn agent_transcripts() -> Vec<Transcript> {
                     quota: false,
                     git: false,
                     home: None,
+                    send_now: false,
                 })),
                 c(client::ToCore::List(client::Request { req: 1 })),
                 s(client::ToClient::Sessions(client::Sessions {

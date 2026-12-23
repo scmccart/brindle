@@ -242,9 +242,7 @@ pub(crate) async fn select_enter_keyup(c: &mut Checker) -> Check {
     c.key("down").await?;
     c.key("enter").await?;
     ensure!(!is_open(c, &shell)?, "enter didn't close the menu");
-    if !c.key_up("enter").await? {
-        return Err(Failure::Skip(NO_KEY_UP.to_string()));
-    }
+    c.key_up("enter").await?;
     ensure!(!is_open(c, &shell)?, "the enter key-up reopened the menu through a keyboard click");
     ensure!(c.layers()? == 0, "a layer is open after the key-up");
     Ok(())

@@ -344,7 +344,7 @@ fn a_login_running_when_the_core_is_killed_is_carried_on_by_the_next_core() {
         [
             logging_in("oauth-personal", "Log in with Google"),
             AgentState::starting_in(StartStage::Opening),
-            AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()) },
+            AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()), steering: false },
         ]
     );
     assert_eq!(methods(&record), ["initialize", "session/new", "authenticate", "session/new"]);

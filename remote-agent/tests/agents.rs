@@ -23,7 +23,7 @@ use brindle_remote_protocol::client::{self, AgentActivity, AgentInfo, ToClient};
 use brindle_remote_protocol::serde_json::{self, Value, json};
 use brindle_transcript::{
     AgentState, StartStage, Attachment, CompactionFacts, CompactionStatus, CompactionTrigger, Severity, AttachmentId, DiffLine, Entry, EntryId, Exit, FileChange, FileOp, HoldReason, ITEM_LIMIT, LoginKind,
-    LoginMethod, OptionControl, Output, PermissionOutcome, Slot, StopReason, ToolItem, ToolKind,
+    LoginMethod, OptionControl, Output, PermissionOutcome, SendingHow, Slot, StopReason, ToolItem, ToolKind,
     ToolStatus, TurnState,
 };
 
@@ -96,6 +96,8 @@ mod recovery;
 mod usage_antigravity;
 #[path = "agents/scenarios.rs"]
 mod scenarios;
+#[path = "agents/send_now.rs"]
+mod send_now;
 #[path = "agents/session_list.rs"]
 mod session_list;
 #[path = "agents/shared_process.rs"]
@@ -377,6 +379,7 @@ fn shape(event: &Event) -> String {
             Slot::Empty => "queue empty".into(),
             Slot::Waiting { text, .. } => format!("queue waiting {text}"),
             Slot::Held { text, reason, .. } => format!("queue held {text} {reason:?}"),
+            Slot::Sending { text, how, .. } => format!("queue sending {text} {how:?}"),
         },
         Event::Turn { state } => format!("turn {state:?}"),
         Event::AgentTurn { state } => format!("agent turn {state:?}"),

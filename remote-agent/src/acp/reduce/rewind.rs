@@ -70,7 +70,7 @@ impl Step<'_> {
         match self.s.transcript.slot() {
             Slot::Empty => {}
             Slot::Waiting { .. } => return Err(Refused::StopTurnFirst),
-            Slot::Held { .. } => return Err(Refused::AlreadyQueued),
+            Slot::Held { .. } | Slot::Sending { .. } => return Err(Refused::AlreadyQueued),
         }
         let cursor = match self.s.transcript.entry(entry).and_then(Entry::point) {
             Some(point) if point.uses.rewinds() => point.cursor.clone(),

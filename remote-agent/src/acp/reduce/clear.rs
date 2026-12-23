@@ -111,7 +111,11 @@ impl Step<'_> {
     /// `AGENT_CLEAR`: with the agent ready, a new conversation is opened
     /// at once; during a turn the turn is cancelled as `AGENT_CANCEL` does,
     /// and the clear waits for the prompt's answer. Refused while a clear
-    /// is under way, and as a prompt is while the agent isn't ready.
+    /// is under way, as a prompt is while the agent isn't ready, and while
+    /// the agent hasn't answered about a message given to its turn, since
+    /// the answer is the old conversation's (OpenSpec change
+    /// `agents-prompt-ghost-text-send-now`, decision 4). A message the turn
+    /// is already being stopped for goes to the new conversation.
     pub(super) fn clear(&mut self) -> Result<(), Refused> {
         if self.s.pending_clear || clearing(&self.s.phase) {
             return Err(Refused::ClearBusy);
@@ -121,17 +125,19 @@ impl Step<'_> {
             Err(Refused::NotReady) => return Err(Refused::ClearNotReady),
             Err(why) => return Err(why),
         };
+        if self.s.rpc.steering() {
+            return Err(Refused::WithTheAgent);
+        }
+        // The agent's own turn has no answer to wait for: it is stopped,
+        // and the new conversation opened at once
+        // (`agents-form-elicitation`, decision 14).
+        if self.running() || self.s.transcript.agent_turn() == AgentTurn::Running {
+            self.cancel();
+        }
+        self.requeue_stopping();
         if self.running() {
-            self.cancel();
-            if self.running() {
-                self.s.pending_clear = true;
-                return Ok(());
-            }
-        } else if self.s.transcript.agent_turn() == AgentTurn::Running {
-            // The agent's own turn has no answer to wait for: it is
-            // stopped, and the new conversation opened at once
-            // (`agents-form-elicitation`, decision 14).
-            self.cancel();
+            self.s.pending_clear = true;
+            return Ok(());
         }
         self.begin_clear(session);
         Ok(())
@@ -179,10 +185,7 @@ impl Step<'_> {
             .transcript
             .conversation()
             .map_or_else(|| self.s.cwd.clone(), |conversation| conversation.cwd.clone());
-        let waiting = match self.s.transcript.slot() {
-            Slot::Waiting { text, attachments } => Some((text.clone(), attachments.clone())),
-            Slot::Empty | Slot::Held { .. } => None,
-        };
+        let waiting = self.unsent();
         let next = self.s.transcript.next_id();
         if next > EntryId::FIRST {
             let through = EntryId(next.0 - 1);
@@ -923,6 +926,7 @@ mod tests {
             version: None,
             continuation: Continuation::Neither,
             retitle: false,
+            steering: false,
         };
         assert!(super::clearing(&Phase::Spawning { start: Start::Clear(clearing()) }));
         assert!(!super::clearing(&Phase::Spawning { start: Start::New }));

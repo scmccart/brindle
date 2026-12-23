@@ -308,7 +308,7 @@ impl Step<'_> {
         if let Some(prompt) = form.prompt {
             let (prompt, _) = cut_at(clean(&prompt), CHILD_ENTRY_LIMIT);
             if !prompt.is_empty() {
-                self.new_text_entry_with(child, RunKind::Relayed, None, &prompt, Vec::new());
+                self.new_text_entry_with(child, RunKind::Relayed, None, &prompt, super::UserParts::default());
                 self.set_run(child, None);
             }
         }

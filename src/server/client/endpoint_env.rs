@@ -60,6 +60,7 @@ pub fn start_of(message: &ToCore) -> Option<Start> {
         | ToCore::AgentPermission(_)
         | ToCore::AgentUnqueue(_)
         | ToCore::AgentResend(_)
+        | ToCore::AgentSendNow(_)
         | ToCore::AgentLogin(_)
         | ToCore::AgentFetch(_)
         | ToCore::AgentList(_)
@@ -216,6 +217,7 @@ pub fn over_endpoint(message: &ToCore, endpoint: &EndpointEnv) -> Option<(ToCore
         | ToCore::AgentPermission(_)
         | ToCore::AgentUnqueue(_)
         | ToCore::AgentResend(_)
+        | ToCore::AgentSendNow(_)
         | ToCore::AgentLogin(_)
         | ToCore::AgentFetch(_)
         | ToCore::AgentList(_)
@@ -357,6 +359,7 @@ mod tests {
             (ToCore::AgentPermission(AgentPermission { req: 1, session: 1, entry: 1, option: None, thread: None }), None),
             (ToCore::AgentUnqueue(AgentRequest { req: 1, session: 1 }), None),
             (ToCore::AgentResend(AgentRequest { req: 1, session: 1 }), None),
+            (ToCore::AgentSendNow(AgentRequest { req: 1, session: 1 }), None),
             (ToCore::AgentRestart(restart(BTreeMap::new())), Some(Start::Program)),
             (ToCore::AgentLogin(AgentLogin { req: 1, session: 1, method: "m".into() }), None),
             (ToCore::AgentFetch(AgentFetch { req: 1, session: 1, before: 9, max_bytes: 1024, thread: None }), None),

@@ -1,7 +1,7 @@
 //! The predicted next prompt (OpenSpec change `agents-air-extensions`,
-//! decision 8): whether its button shows above the prompt input, and the
-//! button's one-line label. A whole pure module (`fcis R1`–`R3`): plain
-//! values in and out.
+//! decision 8; `agents-prompt-ghost-text-send-now` made it ghost text in the
+//! prompt input): whether it shows. A whole pure module (`fcis R1`–`R3`):
+//! plain values in and out.
 
 use crate::agent::transcript::{AgentState, TurnState};
 use crate::config::Suggestions;
@@ -29,13 +29,15 @@ pub(super) fn agent_ready(phase: &AgentPhase) -> bool {
     }
 }
 
-/// The prediction the button shows: `suggestion` while no turn works, is
+/// The prediction the ghost text shows: `suggestion` while no turn works, is
 /// blocked or is cancelling, the agent in `agent` is ready, the queue row
-/// (`slot`) holds no prompt, the setting is on and the main conversation is
-/// shown (`shown`); else none. Like the prompt input, the button isn't
-/// drawn while a subagent's conversation shows, since a press sends to the
-/// main conversation (OpenSpec change `agents-air-background-work`,
-/// decision 13). Whether the prompt input holds a draft doesn't matter.
+/// (`slot`) holds no prompt, none is being sent, the setting is on and the
+/// main conversation is shown (`shown`); else none. Like the prompt input,
+/// it isn't drawn while a subagent's conversation shows, since a prompt
+/// goes to the main conversation (OpenSpec change
+/// `agents-air-background-work`, decision 13). Whether the prompt input
+/// holds a draft doesn't matter here: the input shows the ghost text only
+/// while it is empty.
 pub fn shown_suggestion<'a>(
     turn: &TurnState,
     agent: &AgentPhase,
@@ -54,7 +56,7 @@ pub fn shown_suggestion<'a>(
     };
     let empty = match slot {
         QueueRow::None => true,
-        QueueRow::Waiting { .. } | QueueRow::Held { .. } => false,
+        QueueRow::Waiting { .. } | QueueRow::Sending { .. } | QueueRow::Held { .. } => false,
     };
     let on = match setting {
         Suggestions::On => true,
@@ -63,20 +65,13 @@ pub fn shown_suggestion<'a>(
     suggestion.filter(|text| idle && empty && on && main && agent_ready(agent) && !text.trim().is_empty())
 }
 
-/// The button's label: the prediction on one line, each run of line
-/// breaks (and the spaces around them) one space, its ends trimmed. The
-/// press sends the prediction whole, as it is.
-pub fn suggestion_label(text: &str) -> String {
-    text.split(['\r', '\n']).map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agent::transcript::{HoldReason, StopReason};
 
     fn ready() -> AgentPhase {
-        AgentPhase::Live(AgentState::Ready { name: None, version: None })
+        AgentPhase::Live(AgentState::Ready { name: None, version: None, steering: false })
     }
 
     fn shown(turn: &TurnState, agent: &AgentPhase, slot: &QueueRow, setting: Suggestions) -> Option<String> {
@@ -150,9 +145,13 @@ mod tests {
     }
 
     #[test]
-    fn the_label_is_one_line() {
-        assert_eq!(suggestion_label("Run the tests"), "Run the tests");
-        assert_eq!(suggestion_label("Fix it\n\nthen\r\n  run the tests\n"), "Fix it then run the tests");
-        assert_eq!(suggestion_label("  padded  "), "padded");
+    fn a_message_on_its_way_hides_it() {
+        let sending = QueueRow::Sending {
+            text: "next".into(),
+            attachments: 0,
+            how: crate::agent::transcript::SendingHow::Stopping,
+            removal: super::super::Removal::Remove,
+        };
+        assert_eq!(shown(&TurnState::Idle, &ready(), &sending, Suggestions::On), None);
     }
 }

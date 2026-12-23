@@ -149,7 +149,7 @@ impl Step<'_> {
             },
         };
         self.s.process.run = None;
-        self.hold_waiting(HoldReason::LoginRequired);
+        self.hold_unsent(HoldReason::LoginRequired);
         self.turn(TurnState::failed(message));
         self.needs_login(login);
         self.mark(Moment::TurnEnded);
@@ -321,6 +321,7 @@ mod tests {
                     version: Some("2.0".into()),
                     continuation: Continuation::ResumeAndLoad,
                     retitle: false,
+                    steering: false,
                 },
                 message: "Authentication required".into(),
                 then: AfterLogin::Start(Start::New),
@@ -433,7 +434,8 @@ mod tests {
             *agent.agent_state(),
             AgentState::Ready {
                 name: Some("fake".into()),
-                version: Some("2.0".into())
+                version: Some("2.0".into()),
+                steering: false
             }
         );
         assert_eq!(agent.turn("hi"), 5);
@@ -514,7 +516,8 @@ mod tests {
             *agent.agent_state(),
             AgentState::Ready {
                 name: Some("fake".into()),
-                version: Some("2.0".into())
+                version: Some("2.0".into()),
+                steering: false
             }
         );
         // The next prompt goes to the same session.
