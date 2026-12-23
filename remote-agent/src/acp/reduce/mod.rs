@@ -141,7 +141,7 @@ pub(in crate::acp) use usage::UsageFacts;
 pub(super) use tools::{ToolBook, tool_index};
 
 #[cfg(test)]
-pub(super) use harness::check_children;
+pub(super) use harness::{blocked_apart, check_children};
 #[cfg(test)]
 pub(super) use permission::pending_permissions;
 

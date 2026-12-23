@@ -177,6 +177,15 @@ impl Step<'_> {
             );
         } else if *self.s.transcript.turn() == TurnState::Cancelling {
             self.cancel_now(thread, entry, &id);
+        } else if thread.child().is_some_and(|child| self.child_ended(child)) {
+            // An ended subagent asks for nothing (`agents-breadcrumb-menus`,
+            // decision 4), so one that comes after the end isn't held.
+            self.cancel_now(thread, entry, &id);
+            self.notice_in(
+                thread,
+                NoticeLevel::Warning, NoticeWeight::Normal,
+                format!("permission request {entry} came after the subagent ended, so it was answered cancelled"),
+            );
         } else if self.hold_permission(thread, entry, &id).is_err() {
             self.cancel_now(thread, entry, &id);
             self.notice_in(

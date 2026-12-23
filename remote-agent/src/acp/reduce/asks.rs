@@ -138,7 +138,7 @@ impl Step<'_> {
 #[cfg(test)]
 mod tests {
     use brindle_remote_protocol::serde_json::{Value, json};
-    use brindle_transcript::{ChildEnd, ChildState, MAX_EVENT, PermissionOutcome, StopReason, ToolItem, TurnState};
+    use brindle_transcript::{Activity, ChildEnd, ChildState, MAX_EVENT, PermissionOutcome, StopReason, ToolItem, TurnState};
 
     use super::super::harness::*;
     use super::super::*;
@@ -294,6 +294,54 @@ mod tests {
         let state = agent.s.transcript.child(ThreadId(1)).map(|child| child.state.clone());
         assert_eq!(state, Some(ChildState::Ended { end: ChildEnd::Completed }));
         assert_eq!(agent.s.asks().len(), 1, "the other still waits");
+    }
+
+    /// A subagent announced again, by its own id or as a resumed generation,
+    /// while its request waits stays blocked, its log's turn too, so the
+    /// session list goes on saying so; once answered it runs.
+    #[test]
+    fn a_subagent_announced_again_while_it_waits_stays_blocked() {
+        for again in ["c1", "c1:generation:2"] {
+            let mut agent = working();
+            let entry = entry(&agent.feed(&permission("c1", 7, "npm test")).asks);
+            let says = |agent: &Agent| {
+                let child = agent.s.transcript.child(ThreadId(1)).expect("a record");
+                let turn = agent.s.children.log(ThreadId(1)).expect("a log").transcript.turn().clone();
+                (child.state.clone(), turn, agent.s.transcript.activity())
+            };
+            let blocked = (ChildState::Blocked, TurnState::Blocked, Activity::Blocked);
+            assert_eq!(says(&agent), blocked);
+            let out = agent.feed(&spawned(again));
+            assert_eq!(says(&agent), blocked, "{again}");
+            assert!(out.asks.is_empty(), "{again}: it waits as it did");
+            agent.cmd(Command::AnswerSubagent { thread: ThreadId(1), entry, option: Some("allow".into()) });
+            assert_eq!(says(&agent), (ChildState::Running, TurnState::Working, Activity::Working), "{again}");
+        }
+    }
+
+    /// The design's "an ended subagent has none", for a request that comes
+    /// after the end: answered cancelled at once, with a notice in the
+    /// subagent's log, never told of, and the session isn't blocked.
+    #[test]
+    fn a_request_from_an_ended_subagent_is_answered_cancelled_at_once() {
+        let mut agent = working();
+        agent.feed(&ended("c1"));
+        let out = agent.feed(&permission("c1", 7, "npm test"));
+        assert!(out.asks.is_empty(), "{:?}", out.asks);
+        assert_eq!(agent.sent.last().map(|line| (line["id"].clone(), line["result"]["outcome"]["outcome"].clone())),
+            Some((json!(7), json!("cancelled"))));
+        assert_eq!(out.checkpoint, Some(Moment::Permission));
+        assert!(agent.s.rpc.children_waiting().is_empty() && agent.s.asks().is_empty());
+        let log = &agent.s.children.log(ThreadId(1)).expect("a log").transcript;
+        let last: Vec<&Entry> = log.entries().rev().take(2).map(|(_, entry)| entry).collect();
+        assert!(
+            matches!(last.as_slice(), [Entry::Notice { text, .. }, Entry::Permission { outcome: Some(PermissionOutcome::Cancelled), .. }]
+                if text.contains("after the subagent ended")),
+            "{last:?}"
+        );
+        let state = agent.s.transcript.child(ThreadId(1)).map(|child| child.state.clone());
+        assert_eq!(state, Some(ChildState::Ended { end: ChildEnd::Completed }));
+        assert_eq!(agent.s.transcript.activity(), Activity::Working);
     }
 
     #[test]
