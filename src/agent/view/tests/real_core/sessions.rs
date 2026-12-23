@@ -399,8 +399,12 @@ fn a_held_prompt_sent_again_before_the_agent_answers_the_stop_is_sent_at_the_tur
     real.until_that("the held prompt taken again", |dump| !dump.contains("--- queued held"));
     assert_eq!(real.prompts_sent(), ["one"], "not before the turn has ended");
     real.open("cancelled");
+    // The prompt's row, since the zone reads as working while the turn stops
+    // too, and the agent can have the prompt before the zone hears of it.
     let record = real.files.received();
-    let dump = real.until_that("the held prompt sent", |dump| dump.contains(WORKING) && prompts_in(&record).len() == 2);
+    let dump = real.until_that("the held prompt sent", |dump| {
+        dump.contains("user \"two\"") && dump.contains(WORKING) && prompts_in(&record).len() == 2
+    });
     assert_eq!(entries(&dump), ["user \"one\"", "user \"two\""], "{dump}");
     assert_eq!(real.prompts_sent(), ["one", "two"]);
     assert_eq!(real.focused(), "prompt", "the row's button gave the focus back");
