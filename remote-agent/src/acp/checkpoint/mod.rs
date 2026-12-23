@@ -47,7 +47,7 @@
 //! each held option's key by its id (`option_keys`) and the mode values
 //! last in effect (`modes`), each left out when empty; the commands and
 //! options themselves are log events, and a set of an option out isn't
-//! kept. The tool calls by call id aren't written: [`decode`] rebuilds
+//! kept. The tool calls by call id aren't written: reading rebuilds
 //! them from the log, as the tool entries from `tool_epoch` on.
 //!
 //! A segment's state has `events` in place of `log`: the events the session
@@ -82,7 +82,7 @@
 //! segments' growth over it (OpenSpec change
 //! `agents-checkpoint-partial-line`, decision 2).
 //!
-//! [`decode`] folds the base's log, then each segment's events; joins the
+//! Reading folds the base's log, then each segment's events; joins the
 //! partial line's bytes; takes the last `methods` and `dismissed` written
 //! (none before `agents-plans`) and patches the
 //! `outputs`; and takes the rest from the last record. A record with no
@@ -115,6 +115,11 @@
 //! `Failed` and left running, its lines ignored, so prompts are refused
 //! rather than sent with lost ids.
 //!
+//! One fault is repaired instead, since an earlier core wrote it in ordinary
+//! use: a clear or a rewind that cut an open permission request or question
+//! from the log and went on awaiting it. The request is taken out
+//! ([`Restored::cut`]), and [`adopt`] has it answered cancelled.
+//!
 //! A whole pure module (`fcis` R2, R3; `PURE_MODULES`): time is an argument.
 
 use std::collections::BTreeMap;
@@ -125,12 +130,15 @@ use brindle_transcript::{EntryId, Event, LoginMethod, Plan, ThreadId};
 
 use super::lines::Partial;
 use super::reduce::{AgentSession, OpenOutput};
+use super::rpc::Cancelled;
 
 mod adopt;
 pub mod connection;
 mod format;
 mod state;
 
+#[cfg(test)]
+mod cuts;
 #[cfg(test)]
 mod harness;
 
@@ -459,10 +467,34 @@ fn merged_threads(threads: Vec<(ThreadId, Event)>) -> Vec<(ThreadId, Event)> {
     out
 }
 
+/// A session read from a checkpoint, and the requests its core still
+/// awaited though a clear or a rewind had cut their entries: taken out of
+/// the session, each with its cancelled answer. Cores before the cut
+/// answered them wrote such checkpoints; this one writes none.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Restored {
+    pub(super) session: AgentSession,
+    pub(super) cut: Vec<Cancelled>,
+}
+
+/// The session `bytes` encode as they are: a checkpoint that needs a repair
+/// ([`Restored::cut`]) is refused, so a test finds a core that writes one.
+#[cfg(test)]
+pub fn decode(bytes: &[u8], now: Instant) -> Result<AgentSession, Unreadable> {
+    let Restored { session, cut } = read(bytes, now)?;
+    match cut.first() {
+        None => Ok(session),
+        Some(cancelled) => Err(Unreadable::Entry {
+            name: state::ask_name(cancelled.ask),
+            entry: cancelled.entry,
+        }),
+    }
+}
+
 /// The session `bytes` encode, or why they don't. A bad-line run comes
 /// back with `now` as its last line's time, so its notice is written a
 /// quiet second after the adoption.
-pub fn decode(bytes: &[u8], now: Instant) -> Result<AgentSession, Unreadable> {
+fn read(bytes: &[u8], now: Instant) -> Result<Restored, Unreadable> {
     let prefix = bytes
         .get(..PREFIX_LEN)
         .ok_or(Unreadable::Short { len: bytes.len() })?;
@@ -477,7 +509,7 @@ pub fn decode(bytes: &[u8], now: Instant) -> Result<AgentSession, Unreadable> {
 }
 
 /// Format 2: a base record, then segments in sequence (decision 6).
-fn decode_2(mut rest: &[u8], now: Instant) -> Result<AgentSession, Unreadable> {
+fn decode_2(mut rest: &[u8], now: Instant) -> Result<Restored, Unreadable> {
     let Some(base) = next_record(&mut rest)? else {
         return Err(Unreadable::NoBase);
     };

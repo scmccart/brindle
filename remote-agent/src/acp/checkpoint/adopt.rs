@@ -1,12 +1,12 @@
 use std::time::Instant;
 
 use brindle_term_core::shell_integration::PathStyle;
-use brindle_transcript::{AgentState, Entry, EntryId, Event, NoticeLevel, NoticeWeight};
+use brindle_transcript::{AgentState, Entry, EntryId, Event, NoticeLevel, NoticeWeight, Slot};
 
 use crate::acp::reduce::{self, AgentSession, BAD_RUN_QUIET, Input, Output, Phase};
 
-use super::decode;
 use super::format::Unreadable;
+use super::{Restored, read};
 
 /// What the log of a session whose checkpoint couldn't be read says, and
 /// its agent's failure.
@@ -53,13 +53,19 @@ pub struct Adopted {
     pub output: Output,
     /// Whether the checkpoint was read, and why not.
     pub restored: Result<(), Unreadable>,
+    /// The entries of the requests the checkpoint still awaited though an
+    /// earlier core's clear or rewind had cut them from the log
+    /// ([`Restored::cut`]); the output answers each cancelled.
+    pub cut: Vec<EntryId>,
 }
 
 /// Adopts an agent session from its holder's `checkpoint`, whose tail was
 /// `truncated` (its front cut, decision 11). The core then feeds the tail
 /// through [`reduce::step`] as `Stdout`.
 ///
-/// - A checkpoint that reads: the session as it was. After a truncated
+/// - A checkpoint that reads: the session as it was, but for the requests
+///   an earlier core's cut left awaited ([`Restored::cut`]), which are
+///   answered cancelled first. After a truncated
 ///   tail, [`Input::OutputLost`] is stepped: a prompt awaiting its response
 ///   is forgotten and its turn `Failed`, a waiting prompt is held
 ///   (`OutputLost`), a held one stays as it was. One still spawning (the
@@ -96,13 +102,20 @@ pub fn adopt(
             session,
             output,
             restored: Ok(()),
+            cut: Vec::new(),
         };
     }
-    match decode(checkpoint, now) {
-        Ok(mut session) => {
+    match read(checkpoint, now) {
+        Ok(Restored { mut session, cut }) => {
             // Not checkpointed: the host's, which is this core's.
             session.style = style;
-            let mut output = if truncated {
+            let entries: Vec<EntryId> = cut.iter().map(|cancelled| cancelled.entry).collect();
+            let repair = if cut.is_empty() {
+                Output::default()
+            } else {
+                reduce::step(&mut session, Input::CutUnanswered(cut), now)
+            };
+            let after = if truncated {
                 reduce::step(&mut session, Input::OutputLost, now)
             } else {
                 Output {
@@ -113,11 +126,17 @@ pub fn adopt(
             // The commands the last core ran for it were hung up with it
             // (`agents-client-terminals` decision 5): the requests waiting
             // on them are answered.
-            output = output.then(reduce::step(&mut session, Input::TerminalsLost, now));
+            let mut output = repair.then(after).then(reduce::step(&mut session, Input::TerminalsLost, now));
+            // A prompt that waited for the turn the cut requests blocked
+            // goes at the next tick, once its attachments are read.
+            if !entries.is_empty() && matches!(session.transcript.slot(), Slot::Waiting { .. }) {
+                output.wake = Some(now);
+            }
             Adopted {
                 session,
                 output,
                 restored: Ok(()),
+                cut: entries,
             }
         }
         Err(why) => {
@@ -129,6 +148,7 @@ pub fn adopt(
                 session,
                 output: Output::default(),
                 restored: Err(why),
+                cut: Vec::new(),
             }
         }
     }
@@ -229,6 +249,142 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Event::Queue { .. }))
         );
+    }
+
+    // --- requests an earlier core cut unanswered ------------------------
+
+    /// What a core at 9e0b0e06 left its holder, a fake agent's permission
+    /// request `p1` and form `q1` having outlived the turn a clear then
+    /// cut: the new conversation `s2` with one turn, both still awaited.
+    const CLEARED: &[u8] = include_bytes!("../../../tests/fixtures/checkpoint/cleared-with-open-requests.bacp");
+
+    /// The same core's after a rewind cut `p1`'s entry, 6: the turn before
+    /// and the rewind's notice, `p1` still awaited.
+    const REWOUND_LOG: &[u8] = include_bytes!("../../../tests/fixtures/checkpoint/rewound-with-an-open-request.bacp");
+
+    fn adopt_old(checkpoint: &[u8]) -> Adopted {
+        adopt(checkpoint, false, "/", "0.5.0", PathStyle::Posix, Instant::now())
+    }
+
+    /// `change` made to the one record of `checkpoint`.
+    fn changed(checkpoint: &[u8], change: impl FnOnce(&mut Value)) -> Vec<u8> {
+        let (mut state, partial) = state_of(checkpoint);
+        change(&mut state);
+        rebuild(&state, &partial)
+    }
+
+    fn log_of(state: &mut Value) -> &mut Vec<Value> {
+        state["log"].as_array_mut().expect("a log")
+    }
+
+    /// Adopted with the requests at `cut` gone and answered with `answers`,
+    /// in a state that reads back as it is and awaits nothing, so the next
+    /// core answers none of them again.
+    fn assert_repaired(adopted: &Adopted, cut: &[u64], answers: &[Value]) {
+        assert_eq!(adopted.restored, Ok(()));
+        assert_eq!(adopted.cut, cut.iter().copied().map(EntryId).collect::<Vec<_>>());
+        assert_eq!(sent(&adopted.output.stdin), answers);
+        assert!(adopted.output.checkpoint.is_some(), "checkpointed before the answers are written");
+        assert!(adopted.session.rpc.waiting().is_empty());
+        let again = adopt_old(&encode(&adopted.session).expect("it fits").bytes);
+        assert_eq!((again.restored, again.cut.len()), (Ok(()), 0));
+        assert_eq!(again.session, adopted.session);
+        assert!(again.output.stdin.is_empty(), "answered once");
+    }
+
+    fn cancelled_permission(id: &str) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": {"outcome": "cancelled"}}})
+    }
+
+    fn said(session: &AgentSession) -> Vec<String> {
+        entries(session)
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::User { text, .. } | Entry::Agent { text, .. } | Entry::Notice { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_checkpoint_awaiting_requests_an_old_clear_cut_is_restored_and_they_are_answered_cancelled() {
+        let adopted = adopt_old(CLEARED);
+        assert_repaired(
+            &adopted,
+            &[4, 5],
+            &[cancelled_permission("p1"), json!({"jsonrpc": "2.0", "id": "q1", "result": {"action": "cancel"}})],
+        );
+        assert_eq!(said(&adopted.session), ["two", "second"]);
+        assert!(adopted.output.events.is_empty(), "the log never showed them to this conversation");
+        assert_eq!(adopted.session.phase, Phase::Ready { session: "s2".into() });
+        let mut agent = Agent::with(adopted.session, Instant::now());
+        let out = agent.prompt("three");
+        assert_eq!(out.reply, Some(Ok(())));
+        assert_eq!(sent(&out.stdin)[0]["params"]["sessionId"], "s2");
+    }
+
+    #[test]
+    fn a_checkpoint_awaiting_a_request_an_old_rewind_cut_is_restored_also_when_its_id_was_given_again() {
+        let adopted = adopt_old(REWOUND_LOG);
+        assert_repaired(&adopted, &[6], &[cancelled_permission("p1")]);
+        assert_eq!(said(&adopted.session), ["one", "One", reduce::REWOUND]);
+
+        let regrown = changed(REWOUND_LOG, |state| {
+            for id in 4..8 {
+                log_of(state).insert(id - 1, json!({"event": "added", "id": id, "entry": {"type": "user", "text": "again"}}));
+            }
+        });
+        assert_repaired(&adopt_old(&regrown), &[6], &[cancelled_permission("p1")]);
+    }
+
+    /// The turn the cut request blocked is idle again, and a prompt that
+    /// waited for it goes at the tick the adoption asks for, not before.
+    #[test]
+    fn a_turn_blocked_by_a_request_an_old_rewind_cut_goes_on() {
+        let blocked = changed(REWOUND_LOG, |state| {
+            let log = log_of(state);
+            let turn = log.iter_mut().find(|event| event["event"] == "turn").expect("a turn");
+            turn["state"] = json!({"turn": "blocked"});
+            log.push(json!({"event": "queue", "slot": {"slot": "waiting", "text": "next"}}));
+        });
+        let adopted = adopt_old(&blocked);
+        assert_eq!(adopted.cut, [EntryId(6)]);
+        assert_eq!(sent(&adopted.output.stdin), [cancelled_permission("p1")]);
+        assert_eq!(*adopted.session.transcript.turn(), TurnState::Idle);
+        assert!(adopted.output.wake.is_some());
+        let mut agent = Agent::with(adopted.session, Instant::now());
+        let out = agent.step(Input::Tick);
+        assert_eq!(sent(&out.stdin)[0]["params"]["prompt"][0]["text"], "next");
+    }
+
+    /// Only what the old cuts could write is repaired: a request awaited at
+    /// an entry no clear took and no rewind could have, one the log trimmed
+    /// since (a trim answers it), and one whose entry is another open
+    /// request are refused as before.
+    #[test]
+    fn a_request_awaited_at_an_entry_no_cut_took_is_still_unreadable() {
+        let refused = |checkpoint: &[u8], name: &'static str, entry: u64| {
+            let adopted = adopt_old(checkpoint);
+            assert_eq!(adopted.restored, Err(Unreadable::Entry { name, entry: EntryId(entry) }));
+            assert_not_restored(&adopted);
+        };
+        // The new conversation's own entries, of an agent that can't rewind.
+        for entry in [6, 9] {
+            let moved = changed(CLEARED, |state| state["rpc"]["permissions"] = json!([[entry, "p1"]]));
+            refused(&moved, "permissions", entry);
+        }
+        let trimmed = changed(CLEARED, |state| {
+            let log = log_of(state);
+            log.remove(1);
+            log.insert(1, json!({"event": "trimmed", "through": 6, "dropped": 1}));
+        });
+        refused(&trimmed, "permissions", 4);
+        // Before the rewind's notice, which cut nothing there.
+        let kept = changed(REWOUND_LOG, |state| state["rpc"]["permissions"] = json!([[2, "p1"]]));
+        refused(&kept, "permissions", 2);
+        // Another fault beside it: nothing is repaired.
+        let run = changed(CLEARED, |state| state["run"] = json!({"kind": "agent", "entry": 99}));
+        refused(&run, "run", 99);
     }
 
     // --- a prompt being sent now (OpenSpec change
