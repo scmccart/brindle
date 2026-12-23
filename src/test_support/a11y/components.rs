@@ -569,6 +569,39 @@ mod inputs {
         assert_eq!(find.value.as_deref(), Some("cat"));
         assert_eq!(tree.focused().map(|node| node.id.clone()), Some(find.id.clone()));
     }
+
+    /// A prompt input with ghost text reads its prediction as a suggestion
+    /// with its key in the placeholder's place, with an empty value; with
+    /// text in it, the value is the text alone.
+    #[test]
+    fn a_prompt_input_with_ghost_text_speaks_the_suggestion_and_its_key() {
+        let slot = shared(None::<gpui::Entity<brindle_ui::PromptInput>>);
+        let held = slot.clone();
+        let (_, cx) = open(move |_, _, cx| {
+            let prompt = held
+                .borrow_mut()
+                .get_or_insert_with(|| {
+                    cx.new(|cx| {
+                        let mut prompt = brindle_ui::PromptInput::new(cx);
+                        prompt.set_name("Prompt", cx);
+                        prompt.set_placeholder("Send a message", cx);
+                        prompt.set_ghost(Some("Run the tests".into()), cx);
+                        prompt
+                    })
+                })
+                .clone();
+            div().w(gpui::px(400.)).child(prompt).into_any_element()
+        });
+        let prompt = slot.borrow().clone().expect("drawn");
+        let tree = A11yTree::read(cx);
+        let node = tree.find(Role::MultilineTextInput, "Prompt");
+        assert_eq!(node.value.as_deref(), Some(""), "the suggestion is not the value");
+        assert_eq!(node.placeholder.as_deref(), Some("Suggestion: Run the tests. Press Tab to use it"));
+        cx.update(|_, cx| prompt.update(cx, |prompt, cx| prompt.set_ghost(None, cx)));
+        cx.run_until_parked();
+        let tree = A11yTree::read(cx);
+        assert_eq!(tree.find(Role::MultilineTextInput, "Prompt").placeholder.as_deref(), Some("Send a message"));
+    }
 }
 
 mod status {

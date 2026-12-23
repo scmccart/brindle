@@ -94,7 +94,7 @@ pub use list::blocks::{
 };
 pub use list::steps::SummaryTone;
 pub use failure::{ShownAction, ZoneNow, shown_actions};
-pub use suggestion::{shown_suggestion, suggestion_label};
+pub use suggestion::shown_suggestion;
 pub use list::change::Due;
 #[cfg(test)]
 pub(crate) use list::change::RENDER_PROBE;
@@ -123,7 +123,7 @@ pub use question::{
     StepTab, StepTabs, card_action, placement, question_key, shown_fields,
     Direction as StepDirection,
 };
-pub use queue::{QueueRow, Resend, Unqueue, attachment_count};
+pub use queue::{QueueRow, Removal, Resend, SendNow, SendNowHow, Unqueue, attachment_count};
 pub use recovery::{NoOffer, Offer, ProfileFound};
 pub use selection::{ChatPoint, Place};
 pub use limits::EpochSeconds;
@@ -298,6 +298,9 @@ pub struct ChatModel {
     /// change `agents-clear-rename`).
     clears: bool,
     clear: options::ClearProgress,
+    /// Whether the session's core takes `AGENT_SEND_NOW` (its `WELCOME`'s
+    /// `send_now`; OpenSpec change `agents-prompt-ghost-text-send-now`).
+    send_now_offered: bool,
     /// Whether the session's core takes `AGENT_REWIND`, `AGENT_FORK`,
     /// `AGENT_ARCHIVE` and `AGENT_RENAME` (its `WELCOME`'s `manage`;
     /// OpenSpec change `agents-air-session-management`): a user message
@@ -385,6 +388,7 @@ impl ChatModel {
             suggestions: crate::config::Suggestions::On,
             clears: false,
             clear: options::ClearProgress::None,
+            send_now_offered: false,
             manages: false,
             questions: question::Questions::default(),
             threads: children::Threads::default(),

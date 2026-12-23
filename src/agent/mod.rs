@@ -123,6 +123,14 @@ pub trait Requests {
     fn find_files(&self, query: &str) -> Result<RequestId, NotSent>;
     fn resend(&self) -> Result<RequestId, NotSent>;
     fn unqueue(&self) -> Result<RequestId, NotSent>;
+    /// `AGENT_SEND_NOW` (OpenSpec change `agents-prompt-ghost-text-send-now`):
+    /// the waiting prompt goes to the agent now, into the running turn or
+    /// after the turn is stopped, as the core decides. Never sent on a core
+    /// that doesn't offer it ([`NotSent::NotOffered`]).
+    fn send_now(&self) -> Result<RequestId, NotSent>;
+    /// Whether the session's core takes `AGENT_SEND_NOW` (its `WELCOME`'s
+    /// `send_now`).
+    fn offers_send_now(&self) -> bool;
     fn answer(&self, entry: u64, option: Option<String>) -> Result<RequestId, NotSent>;
     /// `AGENT_REPLY` (OpenSpec change `agents-form-elicitation`): the
     /// question in entry `entry` answered with its values, or skipped.
@@ -292,6 +300,14 @@ impl Requests for crate::server::AgentLink {
 
     fn unqueue(&self) -> Result<RequestId, NotSent> {
         crate::server::AgentLink::unqueue(self)
+    }
+
+    fn send_now(&self) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::send_now(self)
+    }
+
+    fn offers_send_now(&self) -> bool {
+        crate::server::AgentLink::offers_send_now(self)
     }
 
     fn answer(&self, entry: u64, option: Option<String>) -> Result<RequestId, NotSent> {
@@ -1539,6 +1555,9 @@ impl Agent {
                     // whether the core manages (`WELCOME.manage`), which
                     // the message actions read.
                     this.follow_manages();
+                    // The same for the queue row's `Send now`
+                    // (`WELCOME.send_now`).
+                    this.follow_send_now();
                     // It may have said its host's home directory, which
                     // every zone and palette on that host then shows by.
                     let home = this.requests().and_then(|requests| requests.home());
@@ -1951,6 +1970,7 @@ impl Agent {
             | Replied::ClearRefused(text)
             | Replied::RewindRefused(text)
             | Replied::ForkRefused(text)
+            | Replied::SendNowRefused(text)
             | Replied::BackgroundRefused(text) => cx.emit(OptionRefused(text)),
             Replied::Tidied(tidy, outcome) => cx.emit(AgentTidied(tidy, outcome)),
             Replied::Send(step) => self.send_step(step, cx),
@@ -2475,14 +2495,28 @@ impl Agent {
         self.send(Sent::Retry, |requests| requests.retry(prompt.0), cx);
     }
 
-    /// The predicted prompt's button (decision 8): the prediction sent
-    /// whole as a prompt with no attachments, the draft and its
-    /// attachments left as they are. Nothing while no button shows or a
-    /// prompt is on its way.
-    pub fn send_suggestion(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = self.model.suggestion_to_send() else { return };
-        let sent = self.model.suggested_prompt(text.clone());
-        self.send(sent, |requests| requests.prompt(&text, Vec::new()), cx);
+    /// The queue row's `Send now`, or `agent_send_now` (OpenSpec change
+    /// `agents-prompt-ghost-text-send-now`): the waiting message goes to the
+    /// agent now. Nothing happens on a second press; a refusal's reason goes
+    /// to the window's notice line.
+    pub fn send_now(&mut self, cx: &mut Context<Self>) {
+        self.follow_send_now();
+        match self.model.send_now() {
+            model::SendNow::Send => {
+                self.send(Sent::SendNow, |requests| requests.send_now(), cx);
+                // The button goes at the press, not at the server's answer.
+                cx.notify();
+            }
+            model::SendNow::Nothing => {}
+            model::SendNow::Refused(text) => cx.emit(OptionRefused(text)),
+        }
+    }
+
+    /// Whether the session's core takes `AGENT_SEND_NOW`, as its link says
+    /// now; the queue row follows.
+    fn follow_send_now(&mut self) -> bool {
+        let offered = self.requests().is_some_and(|requests| requests.offers_send_now());
+        self.model.set_send_now_offered(offered)
     }
 
     /// The held prompt's send again (`agent_resend`).

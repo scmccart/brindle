@@ -14,7 +14,7 @@ fn long_line() -> String {
 }
 
 fn sent(f: &mut Fixture, text: &str, attachments: Vec<Attachment>) {
-    f.feed(&[ready(), added(1, Entry::User { text: text.into(), attachments, point: None })]);
+    f.feed(&[ready(), added(1, Entry::User { text: text.into(), attachments, point: None, steered: false })]);
 }
 
 fn kept(name: &str) -> Attachment {

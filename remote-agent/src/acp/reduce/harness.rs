@@ -1,5 +1,5 @@
 use brindle_remote_protocol::serde_json::{self, json};
-use brindle_transcript::{Activity, AgentTurn, Continuation, LoginKind, StopReason, ToolItem};
+use brindle_transcript::{Activity, AgentTurn, Continuation, LoginKind, SendingHow, StopReason, ToolItem};
 
 use super::list::Page;
 use super::*;
@@ -160,6 +160,12 @@ impl Agent {
             super::question::waiting_questions(&self.s.transcript),
             self.s.rpc.waiting_entries(crate::acp::rpc::Ask::Question),
             "the log's waiting questions aren't the ones awaited"
+        );
+        assert_eq!(
+            matches!(self.s.transcript.slot(), Slot::Sending { how: SendingHow::Steering, .. }),
+            self.s.rpc.steering(),
+            "a message is with the agent exactly while its answer is awaited: {:?}",
+            self.s.transcript.slot()
         );
         if matches!(
             self.s.phase,
@@ -395,6 +401,8 @@ pub(super) fn shape(events: &[Event]) -> Vec<String> {
                 Slot::Empty => "queue empty".into(),
                 Slot::Waiting { .. } => "queue waiting".into(),
                 Slot::Held { .. } => "queue held".into(),
+                Slot::Sending { how: SendingHow::Steering, .. } => "queue steering".into(),
+                Slot::Sending { how: SendingHow::Stopping, .. } => "queue stopping".into(),
             },
             Event::Turn { state } => format!("turn {}", turn_name(state)),
             Event::AgentTurn { state } => format!("agent turn {}", agent_turn_name(*state)),

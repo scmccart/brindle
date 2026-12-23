@@ -688,7 +688,7 @@ mod tests {
     fn with_image(text: &str) -> Entry {
         let attachment =
             Attachment::Image { id: AttachmentId(7), kind: ImageType::Png, bytes: 64, name: "shot.png".into() };
-        Entry::User { text: text.into(), attachments: vec![attachment], point: None }
+        Entry::User { text: text.into(), attachments: vec![attachment], point: None, steered: false }
     }
 
     #[test]

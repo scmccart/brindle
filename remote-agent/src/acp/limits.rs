@@ -37,7 +37,7 @@
 //! | `Replied` | an outcome as above | [`REPLIED_EVENT`] |
 //! | `AgentTurn` (decision 14) | a state's name | [`AGENT_TURN_EVENT`] |
 //! | `Cited` | a [`MAX_CITATION_URI`] URI and three [`MAX_CITATION_TEXT`] texts; at most [`MAX_CITATIONS`] an agent message, together [`CITATIONS_LEN`] (`agents-ui-reference-gaps`) | [`CITED_EVENT`] |
-//! | `Queue` | a [`MAX_PROMPT`] prompt, a held slot's [`FIELD_LIMIT`] stop name, its attachments | [`QUEUE_EVENT`] |
+//! | `Queue` | a [`MAX_PROMPT`] prompt, a held slot's [`FIELD_LIMIT`] stop name (a sending one's `how` within F), its attachments | [`QUEUE_EVENT`] |
 //! | `Added` of a prompt's user entry | one `chunks` piece, [`MAX_ATTACHMENTS`] attachments of a [`MAX_PATH`] path and a [`MAX_ATTACHMENT_NAME`] name ([`ATTACHMENTS_LEN`]), in a replay its point ([`POINT_LEN`], `agents-air-session-management`) | [`PROMPT_ADDED_EVENT`] |
 //! | `Pointed` (`agents-air-session-management`, decision 13) | a point: a [`MAX_CURSOR_ID`] cursor and its uses | [`POINTED_EVENT`] |
 //! | `Turn` | a failure message or stop name, and a refusal's limit: a pool and a meter of [`MAX_QUOTA_TEXT`] and a time (`agents-quota-status`) | 2T + F |
@@ -342,7 +342,7 @@ const PHASE_STATE: usize =
 /// `Conversation`, `Turn`, `Agent` with its login methods, `Suggested`, and
 /// four small ones), the phase, `kept` and `restoring`, `starting`,
 /// `option_keys`, `modes`, the directory (96 KiB, measured), the waiting ids
-/// with `next_id` and Brindle's eight checkpointed purposes, the store's and
+/// with `next_id` and Brindle's nine checkpointed purposes, the store's and
 /// the files' homes (three [`MAX_PATH`] paths each), the small fields (a
 /// session id, two usage names, the version, the task ends), the keys,
 /// flags, and the record's header, and the over-long line's scan.
@@ -358,7 +358,7 @@ pub const STATE_PARTS: usize = QUEUE_EVENT
     + MAX_OPTIONS * (2 * MAX_OPTION_ID + 2 * MAX_OPTION_ID + 32)
     + MAX_OPTIONS * (2 * MAX_OPTION_ID + 2 * MAX_OPTION_ID + 8)
     + (2 * 96 * 1024 + 2)
-    + (MAX_WAITING * (2 * MAX_ID_LEN + 48) + 64 + 8 * 64)
+    + (MAX_WAITING * (2 * MAX_ID_LEN + 48) + 64 + 9 * 64)
     + (2 * 3 * 2 * MAX_PATH + 224)
     + (2 * MAX_SESSION_ID + 2 * 2 * USAGE_TEXT + MAX_TASKS * 10 + 40)
     + 2_250
@@ -500,7 +500,9 @@ pub const AGENT_TURN_EVENT: usize = EVENT_FIELDS;
 pub const ATTACHMENTS_LEN: usize =
     MAX_ATTACHMENTS * (2 * MAX_PATH + 2 * MAX_ATTACHMENT_NAME + 64);
 
-/// The most one `session/prompt` line encodes to (OpenSpec change
+/// The most one `session/prompt` line, or one `_session/steering` line,
+/// which holds the same parts and a fixed `_meta`
+/// (`agents-prompt-ghost-text-send-now`), encodes to (OpenSpec change
 /// `agents-prompt-images`, decision 4): its text escaped, a prompt's images
 /// as base64, the rest of its attachments embedded texts of
 /// [`EMBED_LIMIT`] (each byte at most three once cleaned) and every
@@ -794,8 +796,9 @@ const _: () = assert!(LARGEST_CHECKPOINT <= MAX_CHECKPOINT_LEN);
 // With a member's slot and stream (`agents-shared-process`), and the
 // conversation's quota at `MAX_QUOTA` (`agents-quota-status`, decision 7),
 // and its login and total with the session's billing setting
-// (`agents-billing-plan`).
-const _: () = assert!(STATE_PARTS == 3_249_412);
+// (`agents-billing-plan`), and the message given to a turn
+// (`agents-prompt-ghost-text-send-now`: the `steer` purpose).
+const _: () = assert!(STATE_PARTS == 3_249_476);
 // A shared process's connection checkpoint (`agents-shared-process`,
 // decision 14) is far under what a holder stores.
 const _: () = assert!(CONNECTION_CHECKPOINT as u64 <= MAX_CHECKPOINT_LEN / 3);
@@ -1157,6 +1160,7 @@ mod tests {
             version: Some(quotes(TEXT_CHUNK)),
             continuation: Continuation::ResumeAndLoad,
             retitle: true,
+            steering: true,
         };
         let clearing = Clearing {
             old: quotes(MAX_SESSION_ID),
@@ -1194,9 +1198,10 @@ mod tests {
         assert_eq!(MAX_CHECKPOINT_LEN, 100_663_296);
         // With a member's slot and stream (`agents-shared-process`), and
         // the conversation's quota (`agents-quota-status`, 16 KiB more), and
-        // its login and total (`agents-billing-plan`, under 6 KiB more).
-        assert_eq!(LARGEST_CHECKPOINT, 68_160_933);
-        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 32_502_363);
+        // its login and total (`agents-billing-plan`, under 6 KiB more),
+        // and one more request out (`agents-prompt-ghost-text-send-now`).
+        assert_eq!(LARGEST_CHECKPOINT, 68_160_997);
+        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 32_502_299);
     }
 
     /// The largest tool hint: an MCP call's two fields at their bound.
@@ -1515,6 +1520,13 @@ mod tests {
                     attachments: attachments.clone(),
                 },
             }),
+            ("queue sending", Event::Queue {
+                slot: Slot::Sending {
+                    text: quotes(MAX_PROMPT),
+                    attachments: attachments.clone(),
+                    how: brindle_transcript::SendingHow::Steering,
+                },
+            }),
             ("turn", Event::Turn {
                 state: TurnState::Failed {
                     message: field.clone(),
@@ -1576,6 +1588,7 @@ mod tests {
                     text: text.clone(),
                     attachments: attachments.clone(),
                     point: Some(largest_point()),
+                    steered: true,
                 },
             }),
             ("relayed", Event::Added { id, entry: Entry::Relayed { text: text.clone() } }),
@@ -1916,6 +1929,9 @@ mod tests {
         Answer(Value),
         /// What a command the server runs did (`agents-client-terminals`).
         Command(String, CommandMove),
+        /// The waiting prompt sent now, or the agent's answer about one
+        /// given to its turn: this result, or this error's message.
+        Steer(Result<Value, String>),
     }
 
     enum CommandMove {
@@ -1998,6 +2014,14 @@ mod tests {
         }
         if moves == Moves::Lists && rng.below(3) == 0 {
             return list_move(rng);
+        }
+        if moves == Moves::Steers && rng.below(2) == 0 {
+            return Move::Steer(match rng.below(4) {
+                0 => Ok(json!({"outcome": "injected"})),
+                1 => Ok(json!({"outcome": "promptRequired", "reason": rng.sized(64 * 1024)})),
+                2 => Ok(json!({"outcome": rng.sized(64 * 1024)})),
+                _ => Err(rng.sized(128 * 1024)),
+            });
         }
         match rng.below(14) {
             0..=2 => {
@@ -2476,6 +2500,21 @@ mod tests {
         }
     }
 
+    /// How many steps [`every_steering_event_fits_a_frame_over_adversarial_agent_output`]
+    /// takes.
+    const STEER_STEPS: usize = 160;
+
+    /// The same property with an agent that takes a message into its
+    /// running turn, waiting prompts sent now, and answers about them of any
+    /// kind and size (OpenSpec change `agents-prompt-ghost-text-send-now`).
+    #[test]
+    fn every_steering_event_fits_a_frame_over_adversarial_agent_output() {
+        let kinds = adversarial_run(0x57ee_2222_0001, STEER_STEPS, Moves::Steers);
+        for kind in ["steering", "unconfirmed", "queue", "turn"] {
+            assert!(kinds.get(kind).is_some_and(|n| *n > 0), "no {kind} event in {kinds:?}");
+        }
+    }
+
     /// Which moves beside the plain ones a run makes.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Moves {
@@ -2483,6 +2522,7 @@ mod tests {
         Air,
         Forms,
         Lists,
+        Steers,
     }
 
     /// A list past the budget: commands of any size, with option ids past
@@ -2519,7 +2559,9 @@ mod tests {
         let now = Instant::now();
         let mut s = AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix);
         assert!(s.offer_terminals(Some(&BTreeMap::from([("HOME".to_owned(), "/h".to_owned())]))));
-        greeted(&mut s, json!({"protocolVersion": 1, "agentInfo": {"name": "fake", "version": "1.0"}}), now);
+        let answer = json!({"protocolVersion": 1, "agentInfo": {"name": "fake", "version": "1.0"},
+            "_meta": {"steering": {"supported": moves == Moves::Steers}}});
+        greeted(&mut s, answer, now);
         step(&mut s, Input::Stdout(&line(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1"}}))), now);
         let mut rng = XorShift(seed, false);
         let mut prompt: Option<u64> = None;
@@ -2568,7 +2610,7 @@ mod tests {
                     let command = match (waiting, s.transcript().slot()) {
                         (Some((entry, option)), _) => Command::Answer { entry, option },
                         (None, Slot::Held { .. }) => Command::Unqueue,
-                        (None, Slot::Empty | Slot::Waiting { .. }) => Command::prompt(text),
+                        (None, Slot::Empty | Slot::Waiting { .. } | Slot::Sending { .. }) => Command::prompt(text),
                     };
                     match question {
                         Some((entry, values)) => {
@@ -2584,6 +2626,16 @@ mod tests {
                         None => step(&mut s, Input::Command(command), now),
                     }
                 }
+                Move::Steer(answer) => match s.rpc().steer_out() {
+                    Some(id) => {
+                        let answer = match answer {
+                            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                            Err(message) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": message}}),
+                        };
+                        step(&mut s, Input::Stdout(&line(answer)), now)
+                    }
+                    None => step(&mut s, Input::Command(Command::SendNow), now),
+                },
                 Move::Command(terminal, what) => {
                     let event = match &what {
                         CommandMove::Started => CommandEvent::Started,
@@ -2610,6 +2662,16 @@ mod tests {
             assert!(!s.transcript().has_pending_list(), "step {at}");
             for event in &out.events {
                 *kinds.entry(event.kind()).or_default() += 1;
+                if let Event::Queue { slot } = event {
+                    assert!(event.encoded_len() <= QUEUE_EVENT, "step {at}");
+                    match slot {
+                        Slot::Sending { .. } => *kinds.entry("steering").or_default() += 1,
+                        Slot::Held { reason: HoldReason::Unconfirmed, .. } => {
+                            *kinds.entry("unconfirmed").or_default() += 1;
+                        }
+                        Slot::Empty | Slot::Waiting { .. } | Slot::Held { .. } => {}
+                    }
+                }
                 if let Event::Added { entry: entry @ Entry::Question { .. }, .. } = event {
                     assert!(event.encoded_len() <= QUESTION_EVENT, "step {at}");
                     let measured = brindle_remote_protocol::serde_json::to_vec(entry).map_or(usize::MAX, |e| e.len());
@@ -2787,7 +2849,9 @@ mod tests {
                 let command = match (waiting, s.transcript().slot()) {
                     (Some((entry, option)), _) => Command::Answer { entry, option },
                     (None, Slot::Held { .. }) => Command::Unqueue,
-                    (None, Slot::Empty | Slot::Waiting { .. }) => Command::prompt(format!("p{at}")),
+                    (None, Slot::Empty | Slot::Waiting { .. } | Slot::Sending { .. }) => {
+                        Command::prompt(format!("p{at}"))
+                    }
                 };
                 step(&mut s, Input::Command(command), now)
             } else {

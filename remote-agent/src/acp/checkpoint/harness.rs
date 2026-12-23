@@ -111,13 +111,23 @@ impl Agent {
     /// Spawned, `initialize` (id 1, offering load and resume) and
     /// `session/new` (id 2) answered.
     pub(super) fn ready() -> Self {
+        Self::ready_with(json!({}))
+    }
+
+    /// [`Self::ready`] with an agent that takes a message into its running
+    /// turn (`agents-prompt-ghost-text-send-now`).
+    pub(super) fn steerable() -> Self {
+        Self::ready_with(json!({"steering": {"supported": true}}))
+    }
+
+    fn ready_with(meta: Value) -> Self {
         let mut agent = Self::new();
         agent.spawned();
         agent.feed(&result(
             1,
             json!({"protocolVersion": 1,
             "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"resume": {}}},
-            "agentInfo": {"name": "fake", "version": "1.0"}}),
+            "agentInfo": {"name": "fake", "version": "1.0"}, "_meta": meta}),
         ));
         agent.feed(&result(2, json!({"sessionId": "s1"})));
         assert_eq!(

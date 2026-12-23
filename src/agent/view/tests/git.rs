@@ -255,7 +255,13 @@ fn shown(f: &mut Fixture) -> Option<model::GitView> {
     f.view.read_with(f.cx, |view, _| view.git_view.clone())
 }
 
-fn git_focus(f: &mut Fixture) -> FocusHandle {
+/// A zone whose git row shows, so its stops are the prompt input and that
+/// row.
+pub(super) fn zone_with_a_git_row() -> Fixture {
+    settled_in(BRINDLE, repo(BRINDLE, "", 1))
+}
+
+pub(super) fn git_focus(f: &mut Fixture) -> FocusHandle {
     f.view.read_with(f.cx, |view, _| view.git_focus.clone())
 }
 

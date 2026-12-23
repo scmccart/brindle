@@ -285,12 +285,19 @@ pub enum Entry {
     /// encodes as before attachments existed), and the agent's point
     /// before it, while it has one (OpenSpec change
     /// `agents-air-session-management`, decision 3; left out when unset).
+    ///
+    /// `steered` when the agent took it into the turn it ran, so it began
+    /// none and isn't its turn's prompt (OpenSpec change
+    /// `agents-prompt-ghost-text-send-now`, decision 9); left out when
+    /// false. [`Entry::began_turn`] reads it.
     User {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<Attachment>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         point: Option<Point>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        steered: bool,
     },
     /// What the agent said, with the links it cited in it (OpenSpec
     /// change `agents-ui-reference-gaps`, decision 3), in the order they
@@ -587,6 +594,36 @@ impl Entry {
             text: text.into(),
             attachments: Vec::new(),
             point: None,
+            steered: false,
+        }
+    }
+
+    /// A user entry the agent took into its running turn, with no
+    /// attachments and no point.
+    pub fn steered(text: impl Into<String>) -> Self {
+        Self::User {
+            text: text.into(),
+            attachments: Vec::new(),
+            point: None,
+            steered: true,
+        }
+    }
+
+    /// Whether the entry is a turn's prompt: a user message, but for one
+    /// given to a turn already running. What reads a turn's prompt, or
+    /// where a turn starts, asks this.
+    pub fn began_turn(&self) -> bool {
+        match self {
+            Self::User { steered, .. } => !steered,
+            Self::Agent { .. }
+            | Self::Thought { .. }
+            | Self::Relayed { .. }
+            | Self::Tool { .. }
+            | Self::Permission { .. }
+            | Self::Question { .. }
+            | Self::Notice { .. }
+            | Self::Failure(_)
+            | Self::Compaction { .. } => false,
         }
     }
 
@@ -1558,6 +1595,28 @@ pub enum Slot {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<Attachment>,
     },
+    /// Being sent before the running turn ends, as a client asked, `how`
+    /// saying by what (OpenSpec change `agents-prompt-ghost-text-send-now`,
+    /// decision 4, amending protocol 4 in place). The slot is taken until
+    /// it is settled: a further prompt is refused.
+    Sending {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
+        how: SendingHow,
+    },
+}
+
+/// How a prompt in the slot is being sent (`agents-prompt-ghost-text-send-now`,
+/// decision 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendingHow {
+    /// Given to the agent for the turn it runs; the agent hasn't said
+    /// whether it took it.
+    Steering,
+    /// The running turn is being stopped, and its end sends the prompt.
+    Stopping,
 }
 
 impl Slot {
@@ -1578,11 +1637,22 @@ impl Slot {
         }
     }
 
+    /// A prompt being sent with no attachments.
+    pub fn sending(text: impl Into<String>, how: SendingHow) -> Self {
+        Self::Sending {
+            text: text.into(),
+            attachments: Vec::new(),
+            how,
+        }
+    }
+
     /// The attachments of the prompt it holds; none when empty.
     pub fn attachments(&self) -> &[Attachment] {
         match self {
             Self::Empty => &[],
-            Self::Waiting { attachments, .. } | Self::Held { attachments, .. } => attachments,
+            Self::Waiting { attachments, .. } | Self::Held { attachments, .. } | Self::Sending { attachments, .. } => {
+                attachments
+            }
         }
     }
 }
@@ -1604,6 +1674,12 @@ pub enum HoldReason {
     AgentStopped,
     /// A restart lost the end of the turn it waited for.
     OutputLost,
+    /// It was given to the agent for its running turn, and the agent's
+    /// answer couldn't be read or never comes (the agent stopped, or a
+    /// restart lost it), so the agent may have it (OpenSpec change
+    /// `agents-prompt-ghost-text-send-now`, decision 4, amending protocol 4
+    /// in place).
+    Unconfirmed,
 }
 
 /// Where the session's turn is.
@@ -1703,11 +1779,16 @@ pub enum AgentState {
         stage: StartStage,
     },
     /// Takes prompts. The name and version are what the agent gave.
+    /// `steering` says it takes a message into its running turn (OpenSpec
+    /// change `agents-prompt-ghost-text-send-now`, decision 8); left out
+    /// when it doesn't.
     Ready {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        steering: bool,
     },
     /// The agent needs a login: its message, and the login methods it
     /// advertised in `initialize`, in its order (none encodes as before
@@ -2708,6 +2789,7 @@ mod tests {
                     text: "what is wrong here?".into(),
                     attachments: vec![image.clone()],
                     point: None,
+                    steered: false,
                 },
             };
             let value = event.to_value();
@@ -2736,6 +2818,7 @@ mod tests {
                     bytes: 1,
                 }],
                 point: None,
+                steered: false,
             },
         }
         .to_value();
@@ -2804,8 +2887,48 @@ mod tests {
         );
     }
 
+    /// OpenSpec change `agents-prompt-ghost-text-send-now`, task 1.1: a
+    /// prompt being sent names how, the agent's `steering` is left out when
+    /// it has none, so a ready state encodes as before, and a value no
+    /// release knows is an error.
+    #[test]
+    fn a_prompt_being_sent_and_steering_encode_as_named_and_unknown_ones_are_refused() {
+        let queue = |slot| Event::Queue { slot }.to_value();
+        assert_eq!(
+            queue(Slot::sending("next", SendingHow::Steering)),
+            serde_json::json!({"event": "queue", "slot": {"slot": "sending", "text": "next", "how": "steering"}})
+        );
+        assert_eq!(
+            queue(Slot::sending("next", SendingHow::Stopping)),
+            serde_json::json!({"event": "queue", "slot": {"slot": "sending", "text": "next", "how": "stopping"}})
+        );
+        assert_eq!(
+            queue(Slot::held("next", HoldReason::Unconfirmed)),
+            serde_json::json!({"event": "queue", "slot": {"slot": "held", "text": "next", "reason": {"hold": "unconfirmed"}}})
+        );
+        let ready = |steering| {
+            let state = AgentState::Ready { name: Some("a".into()), version: None, steering };
+            Event::Agent { state }.to_value()
+        };
+        assert_eq!(ready(false), serde_json::json!({"event": "agent", "state": {"agent": "ready", "name": "a"}}));
+        assert_eq!(
+            ready(true),
+            serde_json::json!({"event": "agent", "state": {"agent": "ready", "name": "a", "steering": true}})
+        );
+        for bad in [
+            serde_json::json!({"event": "queue", "slot": {"slot": "sending", "text": "next"}}),
+            serde_json::json!({"event": "queue", "slot": {"slot": "sending", "text": "next", "how": "later"}}),
+            serde_json::json!({"event": "queue", "slot": {"slot": "sending", "text": "next", "how": 3}}),
+            serde_json::json!({"event": "queue", "slot": {"slot": "sending", "how": "steering"}}),
+            serde_json::json!({"event": "queue", "slot": {"slot": "held", "text": "next", "reason": {"hold": "later"}}}),
+            serde_json::json!({"event": "agent", "state": {"agent": "ready", "steering": "yes"}}),
+        ] {
+            assert!(Event::from_value(&bad).is_err(), "{bad}");
+        }
+    }
+
     /// OpenSpec change `agents-prompt-context`, task 1.2: a user entry and
-    /// both slots that hold a prompt carry their attachments in order, each
+    /// the slots that hold a prompt carry their attachments in order, each
     /// form round-trips, and none encodes as before they existed.
     #[test]
     fn attachments_round_trip_and_none_encode_as_before() {
@@ -2827,6 +2950,7 @@ mod tests {
                     text: "why?".into(),
                     attachments: attachments.clone(),
                     point: None,
+                    steered: false,
                 },
             },
             Event::Queue {
@@ -2840,6 +2964,13 @@ mod tests {
                     text: "next".into(),
                     reason: HoldReason::Failed,
                     attachments: attachments.clone(),
+                },
+            },
+            Event::Queue {
+                slot: Slot::Sending {
+                    text: "next".into(),
+                    attachments: attachments.clone(),
+                    how: SendingHow::Steering,
                 },
             },
         ];

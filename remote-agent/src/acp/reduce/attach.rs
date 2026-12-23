@@ -571,6 +571,7 @@ mod tests {
                 text: "why?".into(),
                 attachments: vec![small, link("~/a.rs")],
                 point: None,
+                steered: false,
             }]
         );
     }
@@ -672,6 +673,7 @@ mod tests {
                 text: "what is this?".into(),
                 attachments: vec![shot.clone()],
                 point: None,
+                steered: false,
             }]
         );
         let mut agent = embeds();

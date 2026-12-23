@@ -2249,7 +2249,7 @@ mod tests {
             }
             model
         };
-        let ready = AgentState::Ready { name: None, version: None };
+        let ready = AgentState::Ready { name: None, version: None, steering: false };
         let ended = [
             zone(&[ready.clone(), AgentState::Exited { code: Some(1), stderr: String::new() }]),
             zone(&[ready.clone(), AgentState::Lost { message: "its holder ended".into() }]),

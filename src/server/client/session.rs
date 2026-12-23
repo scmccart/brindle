@@ -453,6 +453,18 @@ impl Session {
         self.running(Running::unqueue)
     }
 
+    /// Gives the waiting prompt to the agent now (`AGENT_SEND_NOW`), as
+    /// [`Session::prompt`]; sent only to a core whose `WELCOME` offered it.
+    pub fn send_now(&self) -> Result<RequestId, NotSent> {
+        self.running(Running::send_now)
+    }
+
+    /// Whether the session's core takes `AGENT_SEND_NOW`; false until it
+    /// runs.
+    pub fn offers_send_now(&self) -> bool {
+        self.running(|running| Ok(running.offers_send_now())).unwrap_or(false)
+    }
+
     /// Runs the session's ended agent again to continue its conversation
     /// (`AGENT_RESTART`), as [`Session::prompt`].
     pub fn restart(&self, request: AgentRestartRequest) -> Result<RequestId, NotSent> {
@@ -915,6 +927,7 @@ mod tests {
                 quota: false,
                 git: false,
                 home: None,
+                send_now: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -974,6 +987,7 @@ mod tests {
                 quota: false,
                 git: false,
                 home: None,
+                send_now: false,
             };
             send(&mut stream, ToClient::Welcome(welcome));
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -1131,6 +1145,7 @@ mod tests {
                     quota: false,
                     git: false,
                     home: None,
+                    send_now: false,
                 };
                 send(stream, ToClient::Welcome(welcome));
             };
@@ -1921,7 +1936,7 @@ mod tests {
             match message {
                 ToCore::SpawnAgent(spawn) => {
                     send(stream, ToClient::Spawned(Spawned { req: spawn.req, session: AGENT, pid: 4242, key: "k7".into() }));
-                    let ready = AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()) };
+                    let ready = AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()), steering: false };
                     transcript(stream, &[Event::Agent { state: ready }]);
                 }
                 ToCore::AgentPrompt(prompt) if !self.running => {
@@ -1955,7 +1970,9 @@ mod tests {
                         events.extend(self.start_turn(&text));
                         transcript(stream, &events);
                     }
-                    Slot::Empty | Slot::Waiting { .. } => refuse(stream, request.req, "no prompt is held"),
+                    Slot::Empty | Slot::Waiting { .. } | Slot::Sending { .. } => {
+                        refuse(stream, request.req, "no prompt is held");
+                    }
                 },
                 ToCore::AgentUnqueue(request) => {
                     ok(stream, request.req);
@@ -2122,7 +2139,7 @@ mod tests {
         use client::PromptAttachment;
         let kept = Attachment::Text { id: AttachmentId(1), name: "cargo test".into(), bytes: 3 };
         let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into() };
-        let entry = Entry::User { text: "why?".into(), attachments: vec![kept.clone(), link.clone()], point: None };
+        let entry = Entry::User { text: "why?".into(), attachments: vec![kept.clone(), link.clone()], point: None, steered: false };
         let mut mini = MiniAgent::default();
         let mut agent = agent_session_with("agent-attach", None, move |message, stream| match message {
             ToCore::AgentUploadBegin(begin) => ok(stream, begin.req),
@@ -2169,7 +2186,7 @@ mod tests {
         let ended = |log: &Transcript| *log.turn() == TurnState::Ended { stop: StopReason::EndTurn };
         assert_eq!(shows(&mut agent.feed, "the turn's end", ended), [reply(upload), reply(prompt)]);
         let held: Vec<Entry> = agent.feed.shared.lock().transcript().entries().map(|(_, entry)| entry.clone()).collect();
-        assert_eq!(held, [Entry::User { text: "why?".into(), attachments: vec![kept, link], point: None }]);
+        assert_eq!(held, [Entry::User { text: "why?".into(), attachments: vec![kept, link], point: None, steered: false }]);
 
         let read = agent.session.read_attachment(1, 0).unwrap();
         let asked = client::AgentReadAttachment { req: read, session: AGENT, id: 1, offset: 0 };
@@ -2224,7 +2241,7 @@ mod tests {
         let mut agent = agent_session_with("agent-restart", None, move |message, stream| match message {
             ToCore::SpawnAgent(spawn) => {
                 send(stream, ToClient::Spawned(Spawned { req: spawn.req, session: AGENT, pid: 4242, key: "k7".into() }));
-                let ready = AgentState::Ready { name: Some("fake".into()), version: None };
+                let ready = AgentState::Ready { name: Some("fake".into()), version: None, steering: false };
                 transcript(stream, &[Event::Agent { state: ready }]);
             }
             // The agent exits on its first prompt; the core keeps the
@@ -2242,7 +2259,7 @@ mod tests {
                     weight: crate::agent::transcript::NoticeWeight::Normal,
                     text: "the agent was started again to continue the conversation".into(),
                 };
-                let ready = AgentState::Ready { name: Some("fake".into()), version: None };
+                let ready = AgentState::Ready { name: Some("fake".into()), version: None, steering: false };
                 transcript(
                     stream,
                     &[
@@ -2301,7 +2318,7 @@ mod tests {
         let mut agent = agent_session_with("agent-list", None, move |message, stream| match message {
             ToCore::SpawnAgent(spawn) => {
                 send(stream, ToClient::Spawned(Spawned { req: spawn.req, session: AGENT, pid: 4242, key: "k7".into() }));
-                let ready = AgentState::Ready { name: Some("fake".into()), version: None };
+                let ready = AgentState::Ready { name: Some("fake".into()), version: None, steering: false };
                 transcript(stream, &[Event::Agent { state: ready }]);
             }
             ToCore::AgentList(list) => {
@@ -2344,7 +2361,7 @@ mod tests {
         let mut agent = agent_session_with("agent-set-option", None, move |message, stream| match message {
             ToCore::SpawnAgent(spawn) => {
                 send(stream, ToClient::Spawned(Spawned { req: spawn.req, session: AGENT, pid: 4242, key: "k7".into() }));
-                let ready = AgentState::Ready { name: Some("fake".into()), version: None };
+                let ready = AgentState::Ready { name: Some("fake".into()), version: None, steering: false };
                 transcript(stream, &[Event::Agent { state: ready }]);
             }
             ToCore::AgentSetOption(set) if set.option == "mode" => ok(stream, set.req),
@@ -2375,7 +2392,7 @@ mod tests {
                 // The scripted core takes the login whatever the agent's
                 // state; the fold of `LoginRequired` is the transcript's.
                 send(stream, ToClient::Spawned(Spawned { req: spawn.req, session: AGENT, pid: 4242, key: "k7".into() }));
-                let ready = AgentState::Ready { name: Some("fake".into()), version: None };
+                let ready = AgentState::Ready { name: Some("fake".into()), version: None, steering: false };
                 transcript(stream, &[Event::Agent { state: ready }]);
             }
             ToCore::AgentLogin(login) if logins == 0 => {

@@ -45,6 +45,10 @@ use crate::text_input::{
 /// another number.
 pub const DEFAULT_MAX_LINES: usize = 8;
 
+/// How faded the placeholder is against the text, and what a component
+/// draws in its place.
+pub(crate) const PLACEHOLDER_OPACITY: f32 = 0.45;
+
 pub enum TextAreaEvent {
     /// The text changed through the user (typing, paste, deletion, IME).
     Changed,
@@ -157,6 +161,10 @@ pub struct TextArea {
     /// A copy key with nothing selected goes on to the contexts around
     /// the area ([`TextArea::copy_passes_when_empty`]).
     copy_passes_when_empty: bool,
+    /// An owner draws a suggestion over the empty area
+    /// ([`TextArea::set_ghost`]): what the node says in the placeholder's
+    /// place.
+    ghost: Option<SharedString>,
 }
 
 /// A multi-line input's node: named by its owner, its value the text, the
@@ -193,7 +201,27 @@ impl TextArea {
             selecting: false,
             name: None,
             copy_passes_when_empty: false,
+            ghost: None,
         }
+    }
+
+    /// An owner draws a suggestion over the area while it is empty (a
+    /// prompt input's ghost text): the area paints no placeholder then, and
+    /// its node says `spoken` in the placeholder's place, so assistive
+    /// technology hears the suggestion and not the placeholder. `None`
+    /// brings the placeholder back. The area never takes the suggestion for
+    /// its text.
+    pub fn set_ghost(&mut self, spoken: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.ghost != spoken {
+            self.ghost = spoken;
+            cx.notify();
+        }
+    }
+
+    /// What the node says in the placeholder's place, while a suggestion is
+    /// drawn over the area.
+    pub fn ghost(&self) -> Option<&SharedString> {
+        self.ghost.as_ref()
     }
 
     /// Passes a copy key on to the contexts around the area when nothing is
@@ -704,7 +732,11 @@ impl Render for TextArea {
         // A fixed id: the entity's view scopes it.
         div()
             .id("ui-text-area")
-            .semantics(&text_area_semantics(self.name.as_ref(), self.state.text(), &self.placeholder))
+            .semantics(&text_area_semantics(
+                self.name.as_ref(),
+                self.state.text(),
+                self.ghost.as_ref().unwrap_or(&self.placeholder),
+            ))
             .key_context("TextArea")
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
@@ -778,8 +810,10 @@ fn shown_text(area: &TextArea, window: &Window) -> (SharedString, Vec<TextRun>) 
         strikethrough: None,
     };
     if area.state.shows_placeholder() {
-        let text = area.placeholder.clone();
-        let faded = TextRun { len: text.len(), color: color.opacity(0.45), ..run };
+        // A suggestion drawn over the empty area takes the placeholder's
+        // place.
+        let text = if area.ghost.is_some() { SharedString::default() } else { area.placeholder.clone() };
+        let faded = TextRun { len: text.len(), color: color.opacity(PLACEHOLDER_OPACITY), ..run };
         return (text, vec![faded]);
     }
     let color = if area.read_only { color.opacity(0.5) } else { color };

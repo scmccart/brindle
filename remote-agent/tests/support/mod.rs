@@ -1884,6 +1884,14 @@ impl TestClient {
         self.agent_reply(req)
     }
 
+    /// `AGENT_SEND_NOW` (`agents-prompt-ghost-text-send-now`): the waiting
+    /// prompt goes before the running turn ends.
+    pub fn send_now(&mut self, session: SessionId) -> Result<(), client::ErrorMessage> {
+        let req = self.take_req();
+        self.send(client::ToCore::AgentSendNow(client::AgentRequest { req, session }));
+        self.agent_reply(req)
+    }
+
     /// `AGENT_RETRY` (`agents-air-extensions`): user entry `entry` sent
     /// again as a new prompt.
     pub fn retry(&mut self, session: SessionId, entry: u64) -> Result<(), client::ErrorMessage> {

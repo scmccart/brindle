@@ -296,7 +296,7 @@ impl Transcript {
         }
         match &self.slot {
             Slot::Empty => {}
-            slot @ (Slot::Waiting { .. } | Slot::Held { .. }) => {
+            slot @ (Slot::Waiting { .. } | Slot::Held { .. } | Slot::Sending { .. }) => {
                 emit(Event::Queue { slot: slot.clone() })?;
             }
         }
@@ -380,6 +380,7 @@ fn replay_entry(id: EntryId, entry: &Entry, events: &mut Vec<Event>) {
             text,
             attachments,
             point,
+            steered,
         } => replay_text(
             id,
             text,
@@ -387,6 +388,7 @@ fn replay_entry(id: EntryId, entry: &Entry, events: &mut Vec<Event>) {
                 text,
                 attachments: attachments.clone(),
                 point: point.clone(),
+                steered: *steered,
             },
             events,
         ),
@@ -590,7 +592,7 @@ mod tests {
     #[test]
     fn a_replay_folds_back_to_the_same_log() {
         let mut rng = XorShift::new(0x7a5c_0001);
-        let mut slots = [0usize; 3];
+        let mut slots = [0usize; 4];
         let mut conversations = [0usize; 3];
         let mut lost = 0usize;
         for _ in 0..400 {
@@ -599,6 +601,7 @@ mod tests {
                 Slot::Empty => 0,
                 Slot::Waiting { .. } => 1,
                 Slot::Held { .. } => 2,
+                Slot::Sending { .. } => 3,
             }] += 1;
             conversations[match transcript.conversation() {
                 None => 0,
@@ -704,6 +707,21 @@ mod tests {
             .unwrap();
         assert_eq!(transcript.conversation(), Some(&second));
         assert_eq!(transcript.next_id(), EntryId::FIRST, "no entry was added");
+    }
+
+    /// OpenSpec change `agents-prompt-ghost-text-send-now`, decision 6: a
+    /// replay, whole or a page, says a prompt is being sent and how, so a
+    /// client that attaches meanwhile knows.
+    #[test]
+    fn a_replay_and_a_page_carry_a_prompt_being_sent() {
+        for how in [SendingHow::Steering, SendingHow::Stopping] {
+            let sending = Slot::sending("next", how);
+            let transcript = fold(&[added(1, agent("hi")), Event::Queue { slot: sending.clone() }]).unwrap();
+            for replay in [transcript.replay(), transcript.page(1)] {
+                assert!(replay.contains(&Event::Queue { slot: sending.clone() }), "{how:?}");
+                assert_eq!(fold(&replay).unwrap().slot(), &sending);
+            }
+        }
     }
 
     #[test]

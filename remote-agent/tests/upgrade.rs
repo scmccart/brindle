@@ -23,12 +23,12 @@ use brindle_remote_protocol::client::{self, ReplayStart};
 use brindle_remote_protocol::holder as h1;
 use brindle_remote_protocol::serde_json::json;
 use brindle_transcript::{
-    AgentState, DiffLine, Entry, Exit, FileChange, FileOp, HoldReason, Slot, StartStage, StopReason, ToolItem,
+    AgentState, DiffLine, Entry, Exit, FileChange, FileOp, HoldReason, SendingHow, Slot, StartStage, StopReason, ToolItem,
     TurnState,
 };
 
 use support::fake_agent::{
-    LISTS, LOAD_ONLY, NEITHER, TWO_LOGINS, ask, elicit, fruit_form, initialized, methods, offering_logins, prompts, recorded,
+    LISTS, LOAD_ONLY, NEITHER, STEERS, TWO_LOGINS, ask, declaring, elicit, fruit_form, initialized, methods, offering_logins, prompts, recorded,
     responses, said, started, stop, update, user_said,
 };
 use support::programs::{self, ENTER, say};
@@ -947,6 +947,56 @@ fn an_older_core_isnt_shown_an_agent_session_and_a_newer_one_gets_it_back() {
     assert_eq!(says(&log), ["user: go", "agent: before and after"]);
 }
 
+/// OpenSpec change `agents-prompt-ghost-text-send-now`, decision 6: the
+/// core steps down between a message sent now and what settles it, the
+/// agent's answer about a steer or the end of the turn being stopped. The
+/// next core settles it, and the agent gets the message once.
+#[test]
+fn a_message_being_sent_now_at_an_upgrade_is_settled_by_the_next_core() {
+    for (name, how) in [("steering", SendingHow::Steering), ("stopping", SendingHow::Stopping)] {
+        let (mut dir, mut client) = agent_core(&format!("agent-upgrade-send-now-{name}"));
+        let meta = if how == SendingHow::Steering { STEERS } else { "{}" };
+        let (mut script, record) = declaring(&dir.path, name, NEITHER, meta);
+        script.step("expect session/new").step(r#"respond {"sessionId":"s1"}"#).step("expect-in s1 session/prompt");
+        let gate = match how {
+            SendingHow::Steering => {
+                script.step("expect _session/steering");
+                let gate = script.gate();
+                script.step(r#"respond {"outcome":"injected"}"#).step(said("Done."));
+                gate
+            }
+            SendingHow::Stopping => {
+                script.step("expect session/cancel");
+                script.gate()
+            }
+        };
+        script.step(r#"respond-in s1 {"stopReason":"end_turn"}"#);
+        if how == SendingHow::Stopping {
+            script.step("expect session/prompt").step(said("Done.")).step(stop("end_turn"));
+        }
+        let spawn = client::SpawnAgent { policy: client::Policy::Detach, ..client_agent(&script.write()) };
+        let (id, pid) = client.spawn_agent(spawn);
+        dir.track(pid);
+        client.transcript_until(id, "is ready", agent_ready);
+        client.prompt(id, "one").unwrap();
+        client.prompt(id, "next").unwrap();
+        client.send_now(id).unwrap();
+        let sending = Slot::sending("next", how);
+        client.transcript_until(id, "is sending", |log| *log.slot() == sending);
+
+        let mut client = upgraded(&mut dir, &mut client, id, pid);
+        assert_eq!(*client.transcript(id).slot(), sending, "the replay says so");
+        gate.open();
+        let log = client.transcript_until(id, "has the message answered", |log| {
+            says(log).contains(&"agent: Done.".to_owned()) && matches!(log.turn(), TurnState::Ended { .. })
+        });
+        assert_eq!(says(&log), ["user: one", "user: next", "agent: Done."], "{name}");
+        assert_eq!(*log.slot(), Slot::Empty);
+        let sent = recorded(&record).iter().filter(|line| line["params"]["prompt"][0]["text"] == "next").count();
+        assert_eq!(sent, 1, "{name}");
+    }
+}
+
 /// OpenSpec change `agents-login`, task 5.2: the core steps down while the
 /// agent logs in, and the agent answers `authenticate` only once the next
 /// core has adopted it; that core carries the login on to `session/new`.
@@ -978,7 +1028,7 @@ fn a_login_running_at_an_upgrade_is_carried_on_by_the_next_core() {
         .collect();
     assert_eq!(
         states,
-        [logging_in, AgentState::starting_in(StartStage::Opening), AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()) }]
+        [logging_in, AgentState::starting_in(StartStage::Opening), AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()), steering: false }]
     );
     assert_eq!(methods(&record), ["initialize", "session/new", "authenticate", "session/new"]);
     let authenticate = recorded(&record).into_iter().find(|value| value["method"] == "authenticate").expect("authenticate");

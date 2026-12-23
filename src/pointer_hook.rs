@@ -156,8 +156,9 @@ pub enum AgentStop {
     Continue,
     Conversations,
     New,
-    /// `queued:remove`, `queued:send-again`, `queued:discard`: the queue
-    /// row's buttons.
+    /// `queued:send-now`, `queued:remove`, `queued:send-again`,
+    /// `queued:discard`: the queue row's buttons.
+    QueuedSendNow,
     QueuedRemove,
     QueuedSendAgain,
     QueuedDiscard,
@@ -173,8 +174,6 @@ pub enum AgentStop {
     Permission(u64, String),
     /// `failure:N:ACTION`: entry N's failure alert's action.
     Failure(u64, FailureWord),
-    /// `suggestion`: the suggestion row.
-    Suggestion,
     /// `git`: the git row's trigger below the breadcrumb row (OpenSpec
     /// change `agents-git-status`).
     Git,
@@ -289,6 +288,7 @@ impl fmt::Display for AgentStop {
             AgentStop::Continue => f.write_str("continue"),
             AgentStop::Conversations => f.write_str("conversations"),
             AgentStop::New => f.write_str("new"),
+            AgentStop::QueuedSendNow => f.write_str("queued:send-now"),
             AgentStop::QueuedRemove => f.write_str("queued:remove"),
             AgentStop::QueuedSendAgain => f.write_str("queued:send-again"),
             AgentStop::QueuedDiscard => f.write_str("queued:discard"),
@@ -298,7 +298,6 @@ impl fmt::Display for AgentStop {
             AgentStop::LoginCancel => f.write_str("login:cancel"),
             AgentStop::Permission(entry, option) => write!(f, "permission:{}:{option}", entry),
             AgentStop::Failure(entry, action) => write!(f, "failure:{}:{}", entry, action.word()),
-            AgentStop::Suggestion => f.write_str("suggestion"),
             AgentStop::Git => f.write_str("git"),
             AgentStop::Sheet => f.write_str("sheet"),
             AgentStop::SheetClose => f.write_str("sheet:close"),
@@ -580,11 +579,12 @@ impl FromStr for HitName {
             "continue" => none(stop(AgentStop::Continue)),
             "conversations" => none(stop(AgentStop::Conversations)),
             "new" => none(stop(AgentStop::New)),
-            "queued" => match with("remove, send-again or discard")? {
+            "queued" => match with("send-now, remove, send-again or discard")? {
+                "send-now" => Ok(stop(AgentStop::QueuedSendNow)),
                 "remove" => Ok(stop(AgentStop::QueuedRemove)),
                 "send-again" => Ok(stop(AgentStop::QueuedSendAgain)),
                 "discard" => Ok(stop(AgentStop::QueuedDiscard)),
-                other => Err(format!("queued:{other} isn't remove, send-again or discard")),
+                other => Err(format!("queued:{other} isn't send-now, remove, send-again or discard")),
             },
             "login" => match with("an id")? {
                 "" => Err("login needs an id, submit or cancel".into()),
@@ -606,7 +606,6 @@ impl FromStr for HitName {
                 };
                 Ok(stop(AgentStop::Failure(entry, action)))
             }
-            "suggestion" => none(stop(AgentStop::Suggestion)),
             "git" => none(stop(AgentStop::Git)),
             "sheet" => match args {
                 None => Ok(stop(AgentStop::Sheet)),
@@ -1046,6 +1045,7 @@ mod tests {
             (stop(AgentStop::Continue), "continue"),
             (stop(AgentStop::Conversations), "conversations"),
             (stop(AgentStop::New), "new"),
+            (stop(AgentStop::QueuedSendNow), "queued:send-now"),
             (stop(AgentStop::QueuedRemove), "queued:remove"),
             (stop(AgentStop::QueuedSendAgain), "queued:send-again"),
             (stop(AgentStop::QueuedDiscard), "queued:discard"),
@@ -1056,7 +1056,6 @@ mod tests {
             (stop(AgentStop::Permission(4, "allow-once".into())), "permission:4:allow-once"),
             (stop(AgentStop::Failure(5, FailureWord::Retry)), "failure:5:retry"),
             (stop(AgentStop::Failure(5, FailureWord::NewConversation)), "failure:5:new_conversation"),
-            (stop(AgentStop::Suggestion), "suggestion"),
             (stop(AgentStop::Git), "git"),
             (stop(AgentStop::Sheet), "sheet"),
             (stop(AgentStop::SheetClose), "sheet:close"),

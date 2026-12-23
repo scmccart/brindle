@@ -203,8 +203,7 @@ pub(crate) async fn theme_scope_menu_open(c: &mut Checker) -> Check {
     let at = point(px(200.), px(40.));
     for (tokens, surface) in [(Some(scoped), scoped.popover), (None, window.popover)] {
         c.with(move |gallery, window, cx| gallery.open_context_menu_in(at, tokens, window, cx))?;
-        c.tick().await;
-        c.tick().await;
+        c.faded_in().await;
         let set = c.with(|gallery, _, cx| gallery.context_menu.read(cx).token_set().copied())?;
         ensure!(set == tokens, "the context menu holds {set:?}, not {tokens:?}");
         let bounds = menu_bounds(c, Which::Context)?;

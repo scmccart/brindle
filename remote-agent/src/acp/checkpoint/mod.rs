@@ -2292,8 +2292,11 @@ mod tests {
     #[test]
     fn random_steps_checkpointed_whole_or_appended_decode_to_the_live_session() {
         let mut rng = XorShift(0x5eed_5e9e_0000_0002);
+        let mut steers = 0;
         for _ in 0..300 {
-            let mut agent = Agent::ready();
+            // Half take a message into their running turn
+            // (`agents-prompt-ghost-text-send-now`).
+            let mut agent = if rng.below(2) == 0 { Agent::ready() } else { Agent::steerable() };
             // It offers lists too, so a list can be out when it stops.
             agent.s.lists = true;
             let mut stored = Stored::whole(&agent.s);
@@ -2304,7 +2307,39 @@ mod tests {
             // decision 3), and how much of it is fed.
             let mut long: Option<(Vec<u8>, usize)> = None;
             for _ in 0..40 {
-                let out = match rng.below(22) {
+                let out = match rng.below(25) {
+                    // The waiting prompt sent now, by steering or by
+                    // stopping the turn, and the agent's answers.
+                    22 => {
+                        for text in ["go on", "and then"] {
+                            let out = agent.prompt(text);
+                            if let Some(id) = sent(&out.stdin).first().and_then(|m| m["id"].as_u64()) {
+                                prompt_id = Some(id);
+                            }
+                            stored.saw(out);
+                        }
+                        agent.step(Input::Command(Command::SendNow))
+                    }
+                    23 | 24 => {
+                        let answer = match rng.below(4) {
+                            0 => json!({"outcome": "injected"}),
+                            1 => json!({"outcome": "promptRequired"}),
+                            2 => json!({"outcome": "later"}),
+                            _ => Value::Null,
+                        };
+                        match agent.s.rpc.steer_out() {
+                            Some(id) if answer.is_null() => agent.feed(&auth_error(id, "no")),
+                            Some(id) => {
+                                steers += 1;
+                                let out = agent.feed(&result(id, answer));
+                                if let Some(id) = sent(&out.stdin).first().and_then(|m| m["id"].as_u64()) {
+                                    prompt_id = Some(id);
+                                }
+                                out
+                            }
+                            None => agent.step(Input::Tick),
+                        }
+                    }
                     0 => {
                         let out = agent.prompt("go on");
                         if let Some(id) = sent(&out.stdin).first().and_then(|m| m["id"].as_u64()) {
@@ -2424,14 +2459,21 @@ mod tests {
                 }
             }
             // A list out isn't checkpointed (`agents-session-list` flag
-            // 4): it is answered before the comparison.
+            // 4): it is answered before the comparison, on a line of its
+            // own, since a line left in pieces may have swallowed an
+            // earlier answer to it.
+            let list_id = agent.s.rpc.outgoing().iter().find_map(|(id, purpose)| {
+                matches!(purpose, crate::acp::rpc::Purpose::List { .. }).then_some(*id)
+            });
             if let Some(id) = list_id {
+                stored.saw(agent.feed(b"\n"));
                 stored.saw(agent.feed(&result(id, json!({"sessions": []}))));
                 invariant(&agent.s);
             }
             stored.append(&agent.s);
             assert_eq!(stored.decode(agent.now), agent.s);
         }
+        assert!(steers > 20, "only {steers} steers were answered");
     }
 
     // --- fuzz -----------------------------------------------------------

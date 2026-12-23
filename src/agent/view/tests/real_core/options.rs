@@ -173,7 +173,7 @@ fn the_agents_commands_are_listed_and_a_chosen_one_goes_as_a_prompt() {
     real.cx.simulate_keystrokes("escape");
     let dump = real.until_that("the list closed", |dump| completion(dump).is_none());
     real.cx.simulate_keystrokes("tab");
-    assert_eq!(real.focused(), "queued:remove", "with the list closed, tab is the zone's");
+    assert_eq!(real.focused(), "queued:send-now", "with the list closed, tab is the zone's");
     assert_eq!(field(&dump, "turn"), Some("working"), "{dump}");
     assert_eq!(real.sent("session/cancel"), 0, "a cancel was sent");
     real.stop();

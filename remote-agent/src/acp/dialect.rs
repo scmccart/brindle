@@ -12,7 +12,7 @@ use brindle_transcript::Login;
 use super::envelope::{BadParams, Id, RpcError};
 use super::forms::{
     Answered, Continued, Elicitation, Failure, Initialized, Listing, Methods, NewSession, NotificationKind, Offered, OfferedOption, OptionKey,
-    PermissionRequest, QuotaRead, Request, RequestKind, SessionUpdate, StopAnswer, TerminalMethod, TerminalRequest,
+    PermissionRequest, QuotaRead, Request, RequestKind, SessionUpdate, Steered, StopAnswer, TerminalMethod, TerminalRequest,
 };
 use super::v1;
 
@@ -176,6 +176,15 @@ impl Dialect {
     pub fn stop_task_result(self, result: &Value) -> Result<StopAnswer, BadParams> {
         match self {
             Self::V1 => v1::decode::stop_task_result(result),
+        }
+    }
+
+    /// The answer to a message given to the running turn (OpenSpec change
+    /// `agents-prompt-ghost-text-send-now`, decision 4); an outcome Brindle
+    /// doesn't know doesn't read.
+    pub fn steering_result(self, result: &Value) -> Result<Steered, BadParams> {
+        match self {
+            Self::V1 => v1::decode::steering_result(result),
         }
     }
 
