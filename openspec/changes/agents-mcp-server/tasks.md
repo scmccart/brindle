@@ -36,7 +36,7 @@ Tasks marked *after the check* wait for task 1.3. The others don't depend on its
 - [x] 4.3 Accept tool connections in the core apart from clients; verify with real-process tests that one can't attach or list sessions, doesn't keep an unused core running, and is refused with a wrong or old token
 - [x] 4.4 Add the worker that looks at a call's files in `server/core/sent_files.rs`, two at once and 10 s a call at most, and answer when it ends; verify with real-process tests for two sessions on one agent process, a link, a FIFO, a missing and an unreadable file getting the same answer, the rate limit, and a look that is stuck for good holding up no other session, a step-down, or a stop
 - [ ] 4.5 Make the host's name suffix once, readable by the user alone, on both platforms; verify with tests for a missing, damaged, and link-replaced file, and two cores starting at once. (2026-12-23: built, and `core::tool_server`'s tests pass on Linux; on Windows they are type-checked only. Check this off once they pass there)
-- [ ] 4.6 Test a core restart and an upgrade during a call; verify in `remote-agent/tests/upgrade.rs` that the files show once and the tool gets its answer
+- [x] 4.6 Test a core restart and an upgrade during a call; verify in `remote-agent/tests/upgrade.rs` that the files show once and the tool gets its answer
 
 ## 5. The app
 

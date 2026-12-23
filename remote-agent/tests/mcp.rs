@@ -8,6 +8,9 @@ mod support;
 
 #[path = "mcp/connections.rs"]
 mod connections;
+#[cfg(unix)]
+#[path = "mcp/ends.rs"]
+mod ends;
 #[path = "mcp/files.rs"]
 mod files;
 

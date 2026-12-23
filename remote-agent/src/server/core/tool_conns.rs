@@ -183,7 +183,11 @@ impl<L: EventLoop> Core<L> {
             .and_then(|agent| agent.begin_call(&start, send.call(), &running, now))
             .unwrap_or(Begin::Refused(Refused::Over));
         match begun {
-            Begin::Look => self.look_at_call(id, start, send, now),
+            Begin::Look => {
+                // At most `tools::MAX_CALLS` lines in ten minutes.
+                log!("session {id}: its agent sends {} file(s)", send.files().len());
+                self.look_at_call(id, start, send, now);
+            }
             Begin::Running => {}
             Begin::Again(answers) => self.answer_call(id, &start, send.call(), ToolAnswer::Told(answers), None),
             Begin::Refused(refused) => self.refuse_tool(token, &refused.to_string()),

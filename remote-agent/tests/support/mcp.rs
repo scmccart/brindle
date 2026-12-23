@@ -17,7 +17,7 @@ use brindle_remote_protocol::{Frame, client};
 use brindle_transcript::{Entry, SentFile, SentFiles, Transcript};
 
 use super::fake_agent::recorded;
-use super::{BIN, TIMEOUT, client_agent, connect, eventually, limit};
+use super::{BIN, TIMEOUT, client_agent, connect, eventually, limit, retry_busy_exec};
 
 pub const ENDPOINT: &str = "BRINDLE_TOOLS_ENDPOINT";
 pub const TOKEN: &str = "BRINDLE_TOOLS_TOKEN";
@@ -43,7 +43,7 @@ pub struct Server {
 impl Server {
     /// It started as an agent starts it, and initialized.
     pub fn start(&self) -> Mcp {
-        Mcp::begun(&self.endpoint, &self.token)
+        Mcp::begun_with(Path::new(&self.command), &self.endpoint, &self.token)
     }
 }
 
@@ -84,7 +84,11 @@ pub fn sent_entries(count: usize) -> impl FnMut(&Transcript) -> bool {
 
 /// `brindle-remote mcp` with what a core would tell it, not started yet.
 pub fn command(endpoint: &Path, token: &str) -> Command {
-    let mut command = Command::new(BIN);
+    command_of(Path::new(BIN), endpoint, token)
+}
+
+fn command_of(program: &Path, endpoint: &Path, token: &str) -> Command {
+    let mut command = Command::new(program);
     command.arg("mcp").env(ENDPOINT, endpoint).env(TOKEN, token);
     command
 }
@@ -100,8 +104,13 @@ pub struct Mcp {
 
 impl Mcp {
     pub fn start(endpoint: &Path, token: &str) -> Self {
-        let mut command = command(endpoint, token);
-        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        Self::start_with(Path::new(BIN), endpoint, token)
+    }
+
+    fn start_with(program: &Path, endpoint: &Path, token: &str) -> Self {
+        let mut command = command_of(program, endpoint, token);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = retry_busy_exec(|| command.spawn()).unwrap();
         let (send, lines) = mpsc::channel();
         let stdout = child.stdout.take().unwrap();
         thread::spawn(move || {
@@ -126,7 +135,12 @@ impl Mcp {
 
     /// [`Mcp::start`], initialized as an agent does it.
     pub fn begun(endpoint: &Path, token: &str) -> Self {
-        let mut mcp = Self::start(endpoint, token);
+        Self::begun_with(Path::new(BIN), endpoint, token)
+    }
+
+    /// [`Mcp::begun`] of `program`, a helper of any build.
+    pub fn begun_with(program: &Path, endpoint: &Path, token: &str) -> Self {
+        let mut mcp = Self::start_with(program, endpoint, token);
         let hello = mcp.request("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {}}));
         assert_eq!(mcp.answer_to(hello)["result"]["protocolVersion"], "2025-06-18");
         mcp.write(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string());
