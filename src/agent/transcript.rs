@@ -68,17 +68,20 @@ pub use brindle_transcript::{Failure, SkillMark};
 /// [`Plan`].
 #[cfg(test)]
 pub use brindle_transcript::PlanItem;
-/// The tests' kept-text ids; the app reads them inside an [`Attachment`].
-#[cfg(test)]
+/// A kept text's id: a shown attachment's highlight is named by it
+/// (`agents-code-highlighting`).
 pub use brindle_transcript::AttachmentId;
 /// The tests' resolved defaults; the app reads them inside a
 /// [`SessionOption`].
 #[cfg(test)]
 pub use brindle_transcript::OptionDefault;
 
+/// A diff's hunks, which a highlight reads the two sides of
+/// (`agents-code-highlighting`).
+pub use brindle_transcript::Hunk;
 /// What the zone's tests build tool content with.
 #[cfg(test)]
-pub use brindle_transcript::{Hunk, ITEM_LIMIT, Location};
+pub use brindle_transcript::{ITEM_LIMIT, Location};
 
 /// What the zone's tests build conversations with; the zone itself reads
 /// only whether one is continuable.

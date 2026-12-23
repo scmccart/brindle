@@ -795,6 +795,7 @@ dependencies = [
  "gpui_platform",
  "libc",
  "log",
+ "onig_sys",
  "oo7",
  "parking_lot",
  "pulldown-cmark",
