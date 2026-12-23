@@ -1130,6 +1130,13 @@ impl ZoneTreeView {
         Some(&self.zones.get(&self.active)?.content)
     }
 
+    /// The token set the active zone is drawn in: an agent zone's own
+    /// theme's, the one its code blocks take their colours from.
+    #[cfg(test)]
+    pub(crate) fn active_scope(&self) -> Option<Tokens> {
+        self.scope_of(self.active)
+    }
+
     /// The active zone's agent dump block; `None` for a terminal zone.
     pub fn describe_active_agent(&self, cx: &App) -> Option<String> {
         self.active_content()?.describe_agent(self.active, cx)

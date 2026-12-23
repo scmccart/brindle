@@ -1063,6 +1063,56 @@ fn the_command_palette_lists_restart_agent_and_continue_only_for_a_stopped_agent
     assert!(!f.w.palette_labels().iter().any(|label| label == RESTART), "listed for an agent that can't continue");
 }
 
+impl Window {
+    /// The keyword colour the active agent zone draws its code in: its
+    /// scope's `code_keyword`.
+    fn agent_keyword(&mut self) -> gpui::Hsla {
+        let scope = self.ws.read_with(self.cx, |ws, cx| ws.active_tab()?.zones()?.read(cx).active_scope());
+        scope.expect("an agent zone is active").code_keyword
+    }
+}
+
+/// `agents-code-highlighting` 5.2: the keyword colour a zone draws code in
+/// follows the theme that is previewed in the settings dialog, and goes
+/// back with the preview.
+#[test]
+fn an_agent_zones_code_colours_follow_a_previewed_theme() {
+    let mut f = FakeAgents::new(&format!("theme = \"brindle-dark\"\n{FAKE_PROFILE}"));
+    f.w.launch_agent("Fake", "hi");
+    let dark = crate::theme::builtin_theme("brindle-dark").unwrap().zone_tokens().code_keyword;
+    let light = crate::theme::builtin_theme("brindle-light").unwrap().zone_tokens().code_keyword;
+    assert_ne!(dark, light, "the case needs two themes with unlike keywords");
+    assert_eq!(f.w.agent_keyword(), dark, "the configured theme");
+
+    let preview = crate::theme::builtin_theme("brindle-light");
+    f.w.ws.update(f.w.cx, |ws, cx| ws.set_theme_preview(preview, cx));
+    f.w.settle();
+    assert_eq!(f.w.agent_keyword(), light, "the previewed theme");
+
+    f.w.ws.update(f.w.cx, |ws, cx| ws.set_theme_preview(None, cx));
+    f.w.settle();
+    assert_eq!(f.w.agent_keyword(), dark, "after the preview ends");
+}
+
+/// `agents-code-highlighting` 5.2: an agent profile's own theme, unlike the
+/// window's, is the one its zone's code is coloured in, and a preview of
+/// the global theme leaves it be.
+#[test]
+fn an_agent_profiles_theme_colours_its_code_whatever_the_windows() {
+    let toml = FAKE_PROFILE.replace("type = \"agent\"\n", "type = \"agent\"\ntheme = \"gruvbox-dark\"\n");
+    let mut f = FakeAgents::new(&format!("theme = \"brindle-light\"\n{toml}"));
+    f.w.launch_agent("Fake", "hi");
+    let gruvbox = crate::theme::builtin_theme("gruvbox-dark").unwrap().zone_tokens().code_keyword;
+    let light = crate::theme::builtin_theme("brindle-light").unwrap().zone_tokens().code_keyword;
+    assert_ne!(gruvbox, light, "the case needs two themes with unlike keywords");
+    assert_eq!(f.w.agent_keyword(), gruvbox, "the profile's theme under the window's");
+
+    let preview = crate::theme::builtin_theme("tokyo-night");
+    f.w.ws.update(f.w.cx, |ws, cx| ws.set_theme_preview(preview, cx));
+    f.w.settle();
+    assert_eq!(f.w.agent_keyword(), gruvbox, "a global preview doesn't reach a profile with its own theme");
+}
+
 /// `agents-resume-asks-directory` 2.3: `agent_continue` pressed in a zone
 /// with nothing to continue changes nothing and says why on the notice line:
 /// the agent still runs, or it stopped and can't continue conversations.
