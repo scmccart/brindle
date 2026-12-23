@@ -966,26 +966,20 @@ mod tests {
         assert_asks_cut(&agent, sent);
     }
 
-    #[test]
-    fn requests_that_arrive_while_the_new_conversation_opens_are_answered_cancelled_at_the_cut() {
-        let mut agent = talked(closing());
-        assert_eq!(agent.cmd(Command::Clear).reply, Some(Ok(())));
-        let sent = agent.sent.len();
-        ask_both(&mut agent);
-        agent.feed(&result(id_of(&agent, "session/new"), answer("s2", "plan", "sonnet")));
-        assert_asks_cut(&agent, sent);
-    }
-
-    /// The same cut after the login a clear's `session/new` demanded.
+    /// The same cut after the login a clear's `session/new` demanded. A
+    /// request that comes once the clear is under way never gets here: its
+    /// process's connection answers it (`Connection::unowned_answer`).
     #[test]
     fn a_clear_that_needed_a_login_answers_the_open_requests_cancelled() {
         let mut agent = Agent::new();
         agent.spawned();
         agent.feed(&initialized_with_methods(1, closing()));
         agent.feed(&result(2, answer("s1", "plan", "sonnet")));
-        agent.cmd(Command::Clear);
-        let sent = agent.sent.len();
+        let id = agent.turn("first");
         ask_both(&mut agent);
+        agent.end(id, "end_turn");
+        let sent = agent.sent.len();
+        agent.cmd(Command::Clear);
         agent.feed(&error(id_of(&agent, "session/new"), AUTH_REQUIRED, "sign in"));
         assert_eq!(agent.s.rpc.waiting().len(), 2, "the old conversation's, still uncut");
         agent.login("oauth-personal");
