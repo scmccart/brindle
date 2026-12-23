@@ -419,6 +419,20 @@ fn a_language_word_completed_mid_stream_starts_the_block_afresh() {
     assert!(has_keyword(&lights(&f.view, f.cx)[0]));
 }
 
+/// Review S2: the closing fence arriving in two pieces does not turn the
+/// block plain or tokenize it again.
+#[test]
+fn a_closing_fence_split_across_chunks_keeps_the_blocks_colours() {
+    let mut f = fixture();
+    f.feed(&[ready(), added(1, user("go")), added(2, agent("```rust\nfn a() {}\nfn b() {}\n``"))]);
+    let jobs = meter(f.cx).0.len();
+    assert!(jobs > 0);
+    assert!(has_keyword(&lights(&f.view, f.cx)[0]));
+    f.feed(&[Event::Appended { id: EntryId(2), text: "`".into() }]);
+    assert!(has_keyword(&lights(&f.view, f.cx)[0]), "still coloured once the fence is closed");
+    assert_eq!(meter(f.cx).0.len(), jobs, "no job for it");
+}
+
 /// The spec's "A long block": 3,000 lines of JSON, 2,000 highlighted, and
 /// the copy holds all of them.
 #[test]

@@ -278,8 +278,11 @@ impl Entry {
 
     /// Whether there is nothing left to tokenize: the cover reaches the
     /// wanted text, or a bound ended the highlight.
+    /// A wanted text that is a prefix of the cover (a closing fence's first
+    /// backticks were the code's last line, and are gone) is settled: the
+    /// cover is drawn clipped to it.
     fn settled(&self) -> bool {
-        self.cut.is_some() || self.covered == self.wanted
+        self.cut.is_some() || self.covered.starts_with(&self.wanted)
     }
 
     /// What it counts for against [`CACHE_BYTES`].
@@ -434,7 +437,10 @@ impl HighlightCache {
                 entry.shown = is_shown;
                 entry
             });
-            let continues = entry.language == want.language && entry.covered.get(..entry.done_to).is_some_and(|done| text.starts_with(done));
+            // The text goes on from what is done, or is a prefix of what
+            // the cover holds: both keep the key as it is.
+            let continues = entry.language == want.language
+                && (entry.covered.get(..entry.done_to).is_some_and(|done| text.starts_with(done)) || entry.covered.starts_with(text));
             // What a job out is reading for it is no longer wanted: the text
             // is not the one it started from, up to where the job reads.
             let reading = entry.reading;
@@ -612,13 +618,17 @@ impl HighlightCache {
         if entry.spans.is_empty() && entry.tail.is_empty() {
             return None;
         }
-        if !text.starts_with(&entry.covered) {
+        let longer = text.starts_with(&entry.covered);
+        if !longer && !entry.covered.starts_with(text) {
             return None;
         }
         if let Some(built) = entry.built.borrow().as_ref().filter(|built| built.text().as_str() == text) {
             return Some(built.clone());
         }
-        let spans = entry.spans.iter().chain(&entry.tail).cloned();
+        // A text shorter than the cover has the cover's spans clipped to it.
+        let spans = entry.spans.iter().chain(&entry.tail).filter(|(range, _)| longer || range.start < text.len()).map(|(range, token)| {
+            (range.start..if longer { range.end } else { range.end.min(text.len()) }, *token)
+        });
         let built = CodeHighlight::new(text.to_string(), spans)?;
         *entry.built.borrow_mut() = Some(built.clone());
         Some(built)
@@ -631,7 +641,7 @@ impl HighlightCache {
             return State::Cut(cut);
         }
         // Done when the cover is the text shown.
-        if entry.covered == text && entry.wanted == text { State::Done } else { State::Pending }
+        if entry.wanted == text && entry.settled() { State::Done } else { State::Pending }
     }
 
     /// Keep only the keys in `keep`: a key whose block left the zone, or was
@@ -1039,6 +1049,32 @@ mod tests {
         assert!(cache.get(&key(2), "b\n").is_some());
         cache.retain(&HashSet::new());
         assert!(cache.is_empty());
+    }
+
+    /// Review S2: while the closing fence's first backticks have arrived they
+    /// are the code's last line; when the third comes the text is a prefix of
+    /// what was highlighted. The block keeps its colours and no job runs.
+    #[test]
+    fn a_text_that_ends_before_what_was_highlighted_keeps_its_colours_and_starts_no_job() {
+        let mut cache = HighlightCache::new();
+        let open = "fn a() {}\nfn b() {}\n``";
+        cache.note(&[want(key(1), open)]);
+        let job = cache.job().unwrap();
+        assert!(cache.settle(answer(job)));
+        let before = cache.get(&key(1), open).expect("coloured").spans().len();
+        let closed = "fn a() {}\nfn b() {}";
+        cache.note(&[want(key(1), closed)]);
+        assert!(!cache.has_work(), "no job for a text that is a prefix of the cover");
+        assert_eq!(cache.state(&key(1), closed), State::Done);
+        let light = cache.get(&key(1), closed).expect("still coloured");
+        assert_eq!(light.text().as_str(), closed);
+        assert!(light.spans().len() >= 2 && light.spans().len() <= before);
+        assert!(light.spans().iter().all(|(range, _)| range.end <= closed.len()));
+        // And it goes on from there when the text grows past it again.
+        let more = "fn a() {}\nfn b() {}\nfn c() {}\n";
+        cache.note(&[want(key(1), more)]);
+        let job = cache.job().expect("a new line is a job");
+        assert_eq!(job.items[0].work.base, 20, "from the lines that are done");
     }
 
     /// Review S1: what is shown is spared by eviction, whatever its place in
