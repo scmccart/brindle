@@ -359,8 +359,10 @@ pub fn line_summary(answer: Option<&SharedString>, summary: Option<&SharedString
 }
 
 /// What a request the server answered itself says in an option's place
-/// (OpenSpec change `agents-mcp-server`, decision 8).
-pub const ALLOWED_BY_BRINDLE: &str = "Allowed by Brindle";
+/// (OpenSpec change `agents-mcp-server`, decision 8). It names the one tool
+/// it answers for, in Brindle's own words: the title beside it is the
+/// agent's, which may change it to anything after the answer.
+pub const ALLOWED_BY_BRINDLE: &str = "Brindle allowed send_files";
 
 /// What an answered permission request's call line says first: the chosen
 /// option's name (its id when the request lists none by it), or

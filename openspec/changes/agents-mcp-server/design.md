@@ -217,7 +217,7 @@ A look-alike name (another case, an invisible or a similar character, a space) i
 
 An agent with no pinned field, or a request that fails any condition, gets the ordinary permission row. No agent is guessed at.
 
-The core decides before it tells anyone of the request, so an approved one never marks the zone blocked, notifies, or shows as a subagent's request in the main conversation (`agents-breadcrumb-menus`, `Event::Asked`). The request is in the log with its answer from the moment it is added, so no copy of the log ever shows it waiting. The answer is an outcome of its own (`AllowedByBrindle`), not a mark on a person's choice, so no reader can take one for the other, and the call's line shows it.
+The core decides before it tells anyone of the request, so an approved one never marks the zone blocked, notifies, or shows as a subagent's request in the main conversation (`agents-breadcrumb-menus`, `Event::Asked`). The request is in the log with its answer from the moment it is added, so no copy of the log ever shows it waiting. The answer is an outcome of its own (`AllowedByBrindle`), not a mark on a person's choice, so no reader can take one for the other, and the call's line shows it: `Brindle allowed send_files`. The words are Brindle's own and name the tool, since the title beside them is the agent's and may change afterwards: "Allowed by Brindle" beside `rm -rf ~` would vouch for something else.
 
 ### 9. The entry
 
@@ -352,7 +352,7 @@ A sent-files entry ends a step group's run, as any entry that isn't a step does.
 | A sent file's row | Attachment, `sm`, https://ui.shadcn.com/docs/components, with `on_press` where it leads somewhere, and its error state | none |
 | The caption and count, and the line under a file's name | the conversation's own muted text (`Marker`, the line under a name with `truncate`, G18) | none |
 | "Brindle tools" switch and its note | Switch, https://ui.shadcn.com/docs/components/switch, laid out as "Share agent process" | none |
-| "Allowed by Brindle" on the call's line | the tool line's existing description for a chosen option | new words only |
+| "Brindle allowed send_files" on the call's line | the tool line's existing description for a chosen option | new words only |
 
 No gap to approve.
 

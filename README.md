@@ -1166,7 +1166,7 @@ The tool is for Claude (`@agentclientprotocol/claude-agent-acp`), Codex, and
 Antigravity. Copilot CLI (1.0.129) is given the tool and doesn't use it. When
 one of these agents asks permission to use Brindle's own `send_files`, Brindle
 answers it with Allow once itself, with no request, no mark on the tab, and
-`Allowed by Brindle` on the call's line; a tool of another server that is
+`Brindle allowed send_files` on the call's line; a tool of another server that is
 titled alike is asked about as usual. An agent profile's `brindle_tools = false`
 (the profile editor's "Brindle tools" switch, on by default, an error on a
 terminal profile) gives the agent no tool; it applies when an agent starts or

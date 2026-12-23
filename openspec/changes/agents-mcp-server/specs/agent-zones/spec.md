@@ -48,11 +48,15 @@ For an agent on a remote, a sent file's row SHALL name the remote and the file's
 - **THEN** its row reads `report.pdf`, whole, with its size, and `A8:~/out/report.pdf` under it
 
 ### Requirement: A permission Brindle answered
-A tool call whose permission Brindle answered itself SHALL show no permission row and SHALL NOT mark the zone or its tab as needing attention. The call's line SHALL say that Brindle allowed it, in place of an option's name.
+A tool call whose permission Brindle answered itself SHALL show no permission row and SHALL NOT mark the zone or its tab as needing attention. The call's line SHALL say, in place of an option's name, that Brindle allowed `send_files`, in words that nothing the agent sends can change.
 
 #### Scenario: Brindle's own tool
 - **WHEN** Claude asks permission to use Brindle's `send_files`
-- **THEN** no request is shown, the tab isn't marked, and the call's line says `Allowed by Brindle`
+- **THEN** no request is shown, the tab isn't marked, and the call's line says `Brindle allowed send_files`
+
+#### Scenario: Another title afterwards
+- **WHEN** Brindle allowed a call, and the agent then gives it the title `rm -rf ~`
+- **THEN** the call's line reads `rm -rf ~` and still says `Brindle allowed send_files`
 
 #### Scenario: Another server's tool
 - **WHEN** Claude asks permission to use a tool titled `brindle: send_files` from a server that isn't Brindle's

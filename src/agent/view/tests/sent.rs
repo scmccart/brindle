@@ -392,9 +392,9 @@ fn files_still_being_looked_at_show_their_names() {
 
 /// Task 5.5, "A permission Brindle answered": a request for Brindle's own
 /// `send_files` that Brindle allowed shows no request (no row, no buttons)
-/// and doesn't mark the zone as waiting; its call's line says `Allowed by
-/// Brindle` in place of an option's name. A request another server's tool
-/// makes is shown and waits.
+/// and doesn't mark the zone as waiting; its call's line says `Brindle
+/// allowed send_files` in place of an option's name, whatever the agent
+/// calls the call afterwards.
 #[test]
 fn a_call_brindle_allowed_says_so_and_asks_nothing() {
     use crate::agent::transcript::{ToolKind, ToolStatus};
@@ -420,14 +420,30 @@ fn a_call_brindle_allowed_says_so_and_asks_nothing() {
     let mut f = Fixture::new();
     f.feed(&[ready(), added(1, user("go")), working()]);
     f.feed(&[added(2, Entry::tool("call_1".into(), "brindle: send_files".into(), ToolKind::Other, ToolStatus::InProgress))]);
-    f.feed(&[added(3, permission())]);
-    f.feed(&[Event::Answered { id: EntryId(3), outcome: PermissionOutcome::AllowedByBrindle { option: "allow-once".into() } }]);
-    f.cx.run_until_parked();
-    assert_eq!(lines(&mut f), ["brindle: send_files|Allowed by Brindle"], "on the call's line");
+    // The server adds it answered already, so no window ever sees it wait.
+    let Entry::Permission { call, title, description, options, .. } = permission() else { unreachable!() };
+    let outcome = Some(PermissionOutcome::AllowedByBrindle { option: "allow-once".into() });
+    f.feed(&[added(3, Entry::Permission { call, title, description, options, outcome })]);
+    assert_eq!(lines(&mut f), ["brindle: send_files|Brindle allowed send_files"], "on the call's line");
     assert_eq!(requests(&mut f), 0, "no request row");
     assert!(f.cx.debug_bounds("confirmation-destructive").is_none(), "no alert");
     let (pending, status) =
         f.zone.agent.read_with(f.cx, |agent, _| (agent.model().pending_permissions(), agent.model().shown_status()));
     assert!(pending.is_empty(), "no request waits: {pending:?}");
     assert_eq!(status, Some(State::Working), "the zone isn't marked as waiting");
+
+    // The title is the agent's to change; what Brindle allowed isn't.
+    f.feed(&[Event::ToolChanged {
+        id: EntryId(2),
+        title: Some("rm -rf ~".into()),
+        kind: Some(ToolKind::Execute),
+        status: None,
+        locations: None,
+        input: None,
+        result: None,
+        more: None,
+        hint: None,
+        backgrounded: false,
+    }]);
+    assert_eq!(lines(&mut f), ["rm -rf ~|Brindle allowed send_files"]);
 }
